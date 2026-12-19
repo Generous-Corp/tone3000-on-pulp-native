@@ -2,6 +2,7 @@
 
 #include <pulp/audio/audio_file.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <fstream>
@@ -233,6 +234,20 @@ bool Processor::removeLastBlock() {
   if (rig_->blocks.empty()) return false;
   auto rig = std::make_unique<Rig>(*rig_);
   rig->blocks.pop_back();
+  publishRig(std::move(rig));
+  flag_state_dirty();
+  return true;
+}
+
+bool Processor::moveBlock(std::size_t from, std::size_t to) {
+  std::lock_guard lock(rigMutex_);
+  if (from >= rig_->blocks.size() || to >= rig_->blocks.size() || from == to) return false;
+  auto rig = std::make_unique<Rig>(*rig_);
+  const auto first = rig->blocks.begin();
+  if (from < to)
+    std::rotate(first + from, first + from + 1, first + to + 1);
+  else
+    std::rotate(first + to, first + from, first + from + 1);
   publishRig(std::move(rig));
   flag_state_dirty();
   return true;

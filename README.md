@@ -13,6 +13,8 @@ cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH
 
 The default macOS build produces Standalone, AUv2, VST3, and CLAP. The preview starts on CPU. Enable **GPU audio** for an eligible WaveNet model in a 48 kHz session. **Audio Stats** shows delivered blocks, CPU fallback, and added latency. Each active GPU NAM stage adds 384 samples at 48 kHz. Unsupported models and hosts continue on CPU.
 
+Select a NAM or IR with **Previous** and **Next**. **Move Earlier** and **Move Later** change its position in the serial chain and preserve its settings. The resulting order is saved in native presets and host sessions.
+
 ## Performance
 
 The upstream v0.0.14 VST3 and this port's CPU mode ran in the same offline Pulp v1.301.0 host on an Apple M5 Ultra. Each run used the same A2 Lite model, mono IR and stereo input at 48 kHz with 128-frame callbacks. Each result is the median of twelve runs per build after warmup. Process CPU and resident memory include the host and plugin threads.

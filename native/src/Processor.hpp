@@ -90,6 +90,7 @@ public:
   void loadModel(const std::filesystem::path& file, bool append = false);
   void loadCabinet(const std::filesystem::path& file, bool append = false);
   bool removeLastBlock();
+  bool moveBlock(std::size_t from, std::size_t to);
   std::size_t blockCount() const;
   std::optional<BlockSettings> blockSettings(std::size_t index) const;
   bool blockIsModel(std::size_t index) const;

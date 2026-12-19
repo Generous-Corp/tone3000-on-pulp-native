@@ -216,7 +216,33 @@ int main(int argc, char** argv) {
     reference.state().set_value(t3k::gateRangeId, 0.5f);
     reference.prepare(48000, 128, 2, 2);
     if (std::getenv("T3K_TEST_EDIT_BLOCKS")) processor.loadModel(argv[1]);
+    const bool reorder = std::getenv("T3K_TEST_REORDER_BLOCKS") != nullptr;
+    std::vector<float> original;
+    if (reorder) {
+      const auto originalState = reference.save_state();
+      const auto last = processor.blockCount() - 1;
+      const auto model = processor.blockSettings(0);
+      const auto impulse = processor.blockSettings(last);
+      require(!processor.moveBlock(0, last + 1) && !processor.moveBlock(0, 0),
+              "An invalid move changed the rig");
+      require(reference.save_state() == originalState, "An invalid move changed serialized state");
+      require(processor.moveBlock(0, last), "Could not move the first model after the IR");
+      require(processor.blockIsModel(last) && processor.blockSettings(last) == model &&
+              !processor.blockIsModel(last - 1) && processor.blockSettings(last - 1) == impulse,
+              "Moving a block detached its assets or settings");
+      require(processor.moveBlock(last, 0) && reference.save_state() == originalState,
+              "Moving a block back did not restore the original state");
+      require(processor.moveBlock(0, last), "Could not restore the test order");
+      pulp::format::HeadlessHost baseline(createTone3000);
+      require(baseline.load_state(originalState), "Could not restore the original order");
+      baseline.prepare(48000, 128, 2, 2);
+      original = render(baseline);
+    }
     const auto expected = render(reference);
+    if (reorder) {
+      require(expected != original, "Reordering did not change the rendered signal");
+      std::cout << "Moving a block preserved its settings and changed the audible signal order.\n";
+    }
     const auto state = reference.save_state();
     if (const char* presetDir = std::getenv("T3K_TEST_PRESET_DIR"))
       checkPreset(presetDir, processor, expected);
@@ -256,6 +282,9 @@ int main(int argc, char** argv) {
     if (argc >= 4) checkClapState(argv[3], state, before, expected, processor.descriptor().tail_samples);
     if (argc == 5) checkVst3State(argv[4], state, expected);
 #endif
+    if (reorder)
+      require(processor.moveBlock(processor.blockCount() - 1, 0),
+              "Could not restore the original order for the removal check");
     require(processor.removeLastBlock(), "Could not remove the cabinet");
     require(processor.descriptor().tail_samples == 0, "Removed cabinet still reported a tail");
     require(processor.removeLastBlock(), "Could not remove the model");

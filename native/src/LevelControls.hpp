@@ -91,6 +91,16 @@ public:
     addButton(*selection, "Next", [this] { ++selected_; refreshBlock(); }, 90);
     controls->add_child(std::move(selection));
 
+    auto order = std::make_unique<vellum::view::View>();
+    order->flex().direction = vellum::view::FlexDirection::row;
+    order->flex().justify_content = vellum::view::FlexJustify::space_around;
+    order->flex().preferred_height = 34;
+    moveEarlier_ = addButton(*order, "Move Earlier", [this] {
+      if (selected_ > 0) moveSelected(selected_ - 1);
+    });
+    moveLater_ = addButton(*order, "Move Later", [this] { moveSelected(selected_ + 1); });
+    controls->add_child(std::move(order));
+
     auto modelOptions = std::make_unique<vellum::view::View>();
     modelOptions->flex().direction = vellum::view::FlexDirection::row;
     modelOptions->flex().justify_content = vellum::view::FlexJustify::space_around;
@@ -155,7 +165,7 @@ public:
     refreshBlock();
   }
 
-  pulp::format::EditorSize preferred_editor_size() const { return {390, 586}; }
+  pulp::format::EditorSize preferred_editor_size() const { return {390, 620}; }
   void editor_opened() { refreshBlock(); }
 
   void editor_closing() { dialog_.cancel(); }
@@ -177,11 +187,13 @@ private:
     }
   };
 
-  void addButton(vellum::view::View& row, const char* title, std::function<void()> action, int width = 162) {
+  ActionButton* addButton(vellum::view::View& row, const char* title, std::function<void()> action, int width = 162) {
     auto button = std::make_unique<ActionButton>(title);
     button->flex().preferred_width = width;
     button->on_click = std::move(action);
+    auto* handle = button.get();
     row.add_child(std::move(button));
+    return handle;
   }
 
   void showAbout(bool show) {
@@ -275,11 +287,26 @@ private:
     }
   }
 
+  void moveSelected(std::size_t destination) {
+    try {
+      if (processor_.moveBlock(selected_, destination)) {
+        selected_ = destination;
+        status_->set_text("Block moved");
+      }
+      refreshBlock();
+    } catch (const std::exception& error) {
+      status_->set_text(error.what());
+    }
+  }
+
   void refreshBlock() {
     gpu_->set_on(processor_.gpuStatus().requested);
     const auto count = processor_.blockCount();
     selected_ = count ? std::min(selected_, count - 1) : 0;
-    blockLabel_->set_text(count ? "Block " + std::to_string(selected_ + 1) + " of " + std::to_string(count)
+    moveEarlier_->set_enabled(selected_ > 0);
+    moveLater_->set_enabled(selected_ + 1 < count);
+    blockLabel_->set_text(count ? std::string(processor_.blockIsModel(selected_) ? "NAM " : "IR ")
+                                      + std::to_string(selected_ + 1) + " of " + std::to_string(count)
                                 : "No blocks");
     const auto settings = processor_.blockSettings(selected_);
     for (auto* knob : blockKnobs_) knob->set_visible(settings.has_value());
@@ -381,6 +408,8 @@ private:
   vellum::view::Label* status_ = nullptr;
   vellum::view::ToggleButton* gpu_ = nullptr;
   vellum::view::Label* blockLabel_ = nullptr;
+  ActionButton* moveEarlier_ = nullptr;
+  ActionButton* moveLater_ = nullptr;
   vellum::view::ToggleButton* tier_ = nullptr;
   vellum::view::ToggleButton* normalize_ = nullptr;
   std::size_t selected_ = 0;
