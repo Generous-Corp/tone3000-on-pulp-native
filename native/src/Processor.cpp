@@ -1,0 +1,472 @@
+#include "Processor.hpp"
+
+#include <pulp/audio/audio_file.hpp>
+
+#include <array>
+#include <bit>
+#include <fstream>
+
+namespace t3k {
+namespace {
+
+constexpr std::array<uint8_t, 4> gpuStateTag{'T', '3', 'G', '1'};
+constexpr std::array<uint8_t, 4> stateTag{'T', '3', 'R', '1'};
+constexpr std::array<uint8_t, 4> oldChainTag{'T', '3', 'R', '2'};
+constexpr std::array<uint8_t, 4> trimChainTag{'T', '3', 'R', '3'};
+constexpr std::array<uint8_t, 4> chainTag{'T', '3', 'R', '4'};
+constexpr std::array<uint8_t, 4> oldPresetTag{'T', '3', 'P', '1'};
+constexpr std::array<uint8_t, 4> gatePresetTag{'T', '3', 'P', '2'};
+constexpr std::array<uint8_t, 4> presetTag{'T', '3', 'P', '3'};
+constexpr std::size_t modelLimit = 64 * 1024 * 1024;
+// Ten seconds of stereo float64 at the maximum accepted IR rate, plus headers.
+constexpr std::size_t cabinetLimit = 64 * 1024 * 1024;
+constexpr std::size_t rigLimit = modelLimit + cabinetLimit;
+constexpr std::size_t maxBlocks = 16;
+constexpr std::size_t blockOverhead = 1 + 6 * sizeof(uint32_t);
+
+bool validBlockSettings(const BlockSettings& settings) {
+  const auto normalized = [](float value) { return value >= 0.0f && value <= 1.0f; };
+  return normalized(settings.input) && normalized(settings.output) && normalized(settings.modelSize) &&
+      (settings.mix == -1.0f || normalized(settings.mix));
+}
+
+std::vector<uint8_t> readAsset(const std::filesystem::path& file, std::size_t limit) {
+  std::ifstream input(file, std::ios::binary | std::ios::ate);
+  const auto length = input.tellg();
+  if (length <= 0 || static_cast<std::uintmax_t>(length) > limit)
+    throw std::runtime_error("The selected file is unreadable, empty, or too large");
+  std::vector<uint8_t> bytes(static_cast<std::size_t>(length));
+  input.seekg(0);
+  if (!input.read(reinterpret_cast<char*>(bytes.data()), length))
+    throw std::runtime_error("Could not read the selected file");
+  return bytes;
+}
+
+void appendU32(std::vector<uint8_t>& state, uint32_t value) {
+  for (unsigned shift = 0; shift < 32; shift += 8)
+    state.push_back(static_cast<uint8_t>(value >> shift));
+}
+
+void appendAsset(std::vector<uint8_t>& state, std::span<const uint8_t> bytes) {
+  appendU32(state, static_cast<uint32_t>(bytes.size()));
+  state.insert(state.end(), bytes.begin(), bytes.end());
+}
+
+uint32_t takeU32(std::span<const uint8_t>& state) {
+  if (state.size() < 4) throw std::runtime_error("Truncated rig state");
+  uint32_t value = 0;
+  for (unsigned i = 0; i < 4; ++i)
+    value |= static_cast<uint32_t>(state[i]) << (8 * i);
+  state = state.subspan(4);
+  return value;
+}
+
+std::span<const uint8_t> takeAsset(std::span<const uint8_t>& state, std::size_t limit) {
+  const auto length = takeU32(state);
+  if (length > limit || length > state.size()) throw std::runtime_error("Invalid rig asset length");
+  const auto payload = state.first(length);
+  state = state.subspan(length);
+  return payload;
+}
+
+template<typename Asset>
+std::span<const uint8_t> bytesOf(const Asset* asset) {
+  return asset ? std::span<const uint8_t>(asset->bytes) : std::span<const uint8_t>{};
+}
+
+}  // namespace
+
+void Processor::Rig::summarize() {
+  nam = nullptr;
+  cabinet = nullptr;
+  stereoStartIr = nullptr;
+  simple = true;
+  std::size_t payloadBytes = 0;
+  if (blocks.size() > maxBlocks) throw std::runtime_error("The rig has too many blocks");
+  for (auto& block : blocks) {
+    if (!validBlockSettings(block.settings)) throw std::runtime_error("Invalid block gain or mix");
+    block.inputGain = gain(block.settings.input);
+    block.outputGain = gain(block.settings.output);
+    simple = simple && block.settings == BlockSettings{};
+    payloadBytes += std::visit([](const auto& asset) { return asset->bytes.size(); }, block.asset);
+    if (auto model = std::get_if<ModelAsset>(&block.asset)) {
+      simple = simple && !nam && !cabinet;
+      nam = model->get();
+    } else {
+      simple = simple && !cabinet;
+      cabinet = std::get<IrAsset>(block.asset).get();
+    }
+  }
+  if (payloadBytes > rigLimit) throw std::runtime_error("The rig exceeds the embedded asset size limit");
+
+  // Only IRs after the last NAM can open the mono chain into stereo.
+  // Record the first stereo IR in playback order.
+  for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
+    const auto ir = std::get_if<IrAsset>(&it->asset);
+    if (!ir) break;
+    if ((*ir)->stage.hasStereoKernel()) stereoStartIr = ir->get();
+  }
+}
+
+void Processor::publishRig(std::unique_ptr<Rig> rig) {
+  rig->summarize();
+  retired_.push_back(std::move(rig_));
+  rig_ = std::move(rig);
+  published_.store(rig_.get());
+  updateTail();
+  updateLatency();
+  if (readers_.load() == 0) retired_.clear();
+}
+
+void Processor::updateTail() {
+  int chainTail = 0;
+  if (ChainRate::processingRate(rigRate_) == ChainRate::baseRate)
+    for (const auto& block : rig_->blocks)
+      if (const auto ir = std::get_if<IrAsset>(&block.asset)) chainTail += (*ir)->stage.tailSamples();
+  const int samples = static_cast<int>(std::ceil(chainTail * rigRate_ / ChainRate::baseRate));
+  if (tailSamples_.exchange(samples, std::memory_order_relaxed) != samples)
+    flag_tail_changed();
+}
+
+void Processor::updateLatency() {
+  int samples = conversionLatency_;
+  for (const auto& block : rig_->blocks)
+    if (const auto model = std::get_if<ModelAsset>(&block.asset))
+      samples += (*model)->stage.latencySamples();
+  if (latency_.exchange(samples, std::memory_order_relaxed) != samples) flag_latency_changed();
+}
+
+Processor::GpuStatus Processor::gpuStatus() const {
+  std::lock_guard lock(rigMutex_);
+  GpuStatus status{.requested = rig_->gpuRequested};
+  for (const auto& block : rig_->blocks) {
+    if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
+      status.latencySamples += (*model)->stage.latencySamples();
+      const auto delivery = (*model)->stage.gpuDelivery();
+      status.gpuBlocks += delivery.gpu_blocks;
+      status.fallbackBlocks += delivery.cpu_fallback_blocks;
+      const auto transport = (*model)->stage.gpuTransportStatus();
+      status.completedBlocks += transport.produced_blocks;
+      if (transport.recovery_reason != pulp::gpu_audio::GpuAudioRecoveryReason::None)
+        status.recovery = transport.recovery_reason;
+    }
+  }
+  return status;
+}
+
+void Processor::setGpuRequested(bool requested) {
+  std::lock_guard lock(rigMutex_);
+  if (rig_->gpuRequested == requested) return;
+  auto replacement = std::make_unique<Rig>(*rig_);
+  replacement->gpuRequested = requested;
+  for (auto& block : replacement->blocks) {
+    if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
+      auto next = std::make_shared<Asset<NamStage>>();
+      next->bytes = (*model)->bytes;
+      next->stage.load(next->bytes);
+      block.asset = std::move(next);
+      if (rigPrepared_) prepareBlock(block, requested);
+    }
+  }
+  publishRig(std::move(replacement));
+  flag_state_dirty();
+}
+
+void Processor::prepareBlock(Block& block, bool gpuRequested) const {
+  const auto rate = ChainRate::processingRate(rigRate_);
+  if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
+    const auto gpuModel = gpuRequested && rigRate_ == ChainRate::baseRate
+        ? std::span<const uint8_t>((*model)->bytes) : std::span<const uint8_t>{};
+    (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel);
+  } else {
+    std::get<IrAsset>(block.asset)->stage.prepare(rate);
+  }
+}
+
+void Processor::prepareRig(double rate, int frames, int conversionLatency) {
+  std::lock_guard lock(rigMutex_);
+  rigRate_ = rate;
+  rigFrames_ = frames;
+  conversionLatency_ = conversionLatency;
+  for (auto& block : rig_->blocks) prepareBlock(block, rig_->gpuRequested);
+  rigPrepared_ = true;
+  updateTail();
+  updateLatency();
+  if (readers_.load() == 0) retired_.clear();
+}
+
+void Processor::installBlock(BlockAsset asset, bool append) {
+  std::lock_guard lock(rigMutex_);
+  auto rig = std::make_unique<Rig>(*rig_);
+  Block block{std::move(asset)};
+  const auto same = std::find_if(rig->blocks.begin(), rig->blocks.end(),
+      [&](const Block& item) { return item.asset.index() == block.asset.index(); });
+  if (!append && same != rig->blocks.end()) block.settings = same->settings;
+  if (rigPrepared_) prepareBlock(block, rig->gpuRequested);
+  if (!append && same != rig->blocks.end()) {
+    *same = std::move(block);
+  } else if (!append && std::holds_alternative<ModelAsset>(block.asset)) {
+    rig->blocks.insert(rig->blocks.begin(), std::move(block));
+  } else {
+    rig->blocks.push_back(std::move(block));
+  }
+  publishRig(std::move(rig));
+  flag_state_dirty();
+}
+
+void Processor::loadModel(const std::filesystem::path& file, bool append) {
+  auto asset = std::make_shared<Asset<NamStage>>();
+  asset->bytes = readAsset(file, modelLimit);
+  asset->stage.load(asset->bytes);
+  installBlock(std::move(asset), append);
+}
+
+void Processor::loadCabinet(const std::filesystem::path& file, bool append) {
+  auto asset = std::make_shared<Asset<CabinetStage>>();
+  asset->bytes = readAsset(file, cabinetLimit);
+  asset->stage.load(asset->bytes);
+  installBlock(std::move(asset), append);
+}
+
+bool Processor::removeLastBlock() {
+  std::lock_guard lock(rigMutex_);
+  if (rig_->blocks.empty()) return false;
+  auto rig = std::make_unique<Rig>(*rig_);
+  rig->blocks.pop_back();
+  publishRig(std::move(rig));
+  flag_state_dirty();
+  return true;
+}
+
+std::size_t Processor::blockCount() const {
+  std::lock_guard lock(rigMutex_);
+  return rig_->blocks.size();
+}
+
+std::optional<BlockSettings> Processor::blockSettings(std::size_t index) const {
+  std::lock_guard lock(rigMutex_);
+  if (index >= rig_->blocks.size()) return std::nullopt;
+  const auto& block = rig_->blocks[index];
+  auto settings = block.settings;
+  if (settings.mix < 0.0f) {
+    const auto ir = std::get_if<IrAsset>(&block.asset);
+    settings.mix = ir ? (*ir)->stage.defaultMix() : 1.0f;
+  }
+  return settings;
+}
+
+bool Processor::blockIsModel(std::size_t index) const {
+  std::lock_guard lock(rigMutex_);
+  return index < rig_->blocks.size() && std::holds_alternative<ModelAsset>(rig_->blocks[index].asset);
+}
+
+bool Processor::blockHasTiers(std::size_t index) const {
+  std::lock_guard lock(rigMutex_);
+  if (index >= rig_->blocks.size()) return false;
+  const auto model = std::get_if<ModelAsset>(&rig_->blocks[index].asset);
+  return model && (*model)->stage.hasTiers();
+}
+
+bool Processor::setBlockSettings(std::size_t index, BlockSettings settings) {
+  std::lock_guard lock(rigMutex_);
+  if (index >= rig_->blocks.size() || !validBlockSettings(settings)) return false;
+  const auto& current = rig_->blocks[index];
+  const auto model = std::get_if<ModelAsset>(&current.asset);
+  if (!model && (settings.modelSize != 0.0f || settings.normalizeModel)) return false;
+  if (current.settings == settings) return true;
+  auto rig = std::make_unique<Rig>(*rig_);
+  auto& block = rig->blocks[index];
+  block.settings = settings;
+  if (model && (*model)->stage.hasTiers() && current.settings.modelSize != settings.modelSize) {
+    // A tier change can reset or allocate inside the NAM engine. Prepare a
+    // replacement instance before publishing to keep that work off audio.
+    auto next = std::make_shared<Asset<NamStage>>();
+    next->bytes = (*model)->bytes;
+    next->stage.load(next->bytes);
+    block.asset = std::move(next);
+    if (rigPrepared_) prepareBlock(block, rig->gpuRequested);
+  }
+  publishRig(std::move(rig));
+  flag_state_dirty();
+  return true;
+}
+
+void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, float targetDb) {
+  bool stereoOpened = false;
+  for (const auto& block : rig.blocks) {
+    const float mix = block.settings.mix;
+    if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
+      auto& nam = (*model)->stage;
+      if (!nam.active()) continue;
+      const float wetMix = mix < 0.0f ? 1.0f : mix;
+      const float dryMix = 1.0f - wetMix;
+      const float normalization = block.settings.normalizeModel ? nam.normalizationGain(targetDb) : 1.0f;
+      for (std::size_t offset = 0; offset < frames; offset += nam.chunkSize()) {
+        const auto count = std::min(nam.chunkSize(), frames - offset);
+        for (std::size_t i = 0; i < count; ++i)
+          nam.input()[i] = chainScratch_[offset + i] * block.inputGain;
+        const auto* samples = nam.process(count);
+        for (std::size_t i = 0; i < count; ++i) {
+          auto& dry = chainScratch_[offset + i];
+          dry = (nam.delayDry(dry) * dryMix + (static_cast<float>(samples[i]) * normalization) * wetMix) * block.outputGain;
+        }
+      }
+    } else {
+      const auto& ir = std::get<IrAsset>(block.asset);
+      if (!ir->stage.active()) continue;
+      const bool opensStereo = stereo && ir.get() == rig.stereoStartIr;
+      const float wetMix = mix < 0.0f ? ir->stage.defaultMix() : mix;
+      const float dryMix = 1.0f - wetMix;
+      for (std::size_t i = 0; i < frames; ++i) {
+        const float dry = chainScratch_[i];
+        const float driven = dry * block.inputGain;
+        chainScratch_[i] = (dry * dryMix + ir->stage.processWet(driven) * wetMix) * block.outputGain;
+        if (opensStereo || stereoOpened) {
+          const float rightDry = opensStereo ? dry : rightScratch_[i];
+          const float rightWet = ir->stage.processWet(rightDry * block.inputGain, 1);
+          rightScratch_[i] = (rightDry * dryMix + rightWet * wetMix) * block.outputGain;
+        }
+      }
+      stereoOpened = stereoOpened || opensStereo;
+    }
+  }
+}
+
+void Processor::savePreset(const std::filesystem::path& file) const {
+  std::vector<uint8_t> header(presetTag.begin(), presetTag.end());
+  for (const auto& control : controls)
+    appendU32(header, std::bit_cast<uint32_t>(state().get_value(control.id)));
+  const auto rig = serialize_plugin_state();
+  if (!pulp::audio::write_file_atomically(file.string(), pulp::audio::WavReplace::Replace,
+      [&](std::ostream& stream) {
+        stream.write(reinterpret_cast<const char*>(header.data()), header.size());
+        return static_cast<bool>(stream.write(reinterpret_cast<const char*>(rig.data()), rig.size()));
+      })) {
+    throw std::runtime_error("Could not save the rig preset");
+  }
+}
+
+PresetValues Processor::loadPreset(const std::filesystem::path& file) {
+  constexpr auto payloadOverhead = presetTag.size() + stateTag.size() + 2 * sizeof(uint32_t);
+  constexpr auto currentOverhead = payloadOverhead + controls.size() * sizeof(uint32_t);
+  constexpr auto oldOverhead = payloadOverhead + 2 * sizeof(uint32_t);
+  const auto bytes = readAsset(file, rigLimit + currentOverhead + maxBlocks * blockOverhead + gpuStateTag.size());
+  const bool old = bytes.size() >= oldOverhead &&
+      std::equal(oldPresetTag.begin(), oldPresetTag.end(), bytes.begin());
+  constexpr auto gateControlCount = 7;
+  const bool gate = bytes.size() >= payloadOverhead + gateControlCount * sizeof(uint32_t) &&
+      std::equal(gatePresetTag.begin(), gatePresetTag.end(), bytes.begin());
+  if (!old && !gate &&
+      (bytes.size() < currentOverhead || !std::equal(presetTag.begin(), presetTag.end(), bytes.begin())))
+    throw std::runtime_error("Invalid native rig preset");
+  const auto storedControls = old ? 2u : gate ? gateControlCount : controls.size();
+  auto remaining = std::span<const uint8_t>(bytes).subspan(presetTag.size());
+  PresetValues values{};
+  for (std::size_t i = 0; i < controls.size(); ++i) {
+    const float value = i >= storedControls ? controls[i].initial : std::bit_cast<float>(takeU32(remaining));
+    if (!std::isfinite(value) || value < 0.0f || value > 1.0f)
+      throw std::runtime_error("Invalid control value in rig preset");
+    values[i] = value;
+  }
+  if (!deserialize_plugin_state(remaining))
+    throw std::runtime_error("Could not restore the rig preset");
+  flag_state_dirty();
+  return values;
+}
+
+std::vector<uint8_t> Processor::serialize_plugin_state() const {
+  std::lock_guard lock(rigMutex_);
+  std::vector<uint8_t> state;
+  if (rig_->gpuRequested) state.insert(state.end(), gpuStateTag.begin(), gpuStateTag.end());
+  if (rig_->simple) {
+    state.insert(state.end(), stateTag.begin(), stateTag.end());
+    appendAsset(state, bytesOf(rig_->nam));
+    appendAsset(state, bytesOf(rig_->cabinet));
+    return state;
+  }
+  state.insert(state.end(), chainTag.begin(), chainTag.end());
+  appendU32(state, static_cast<uint32_t>(rig_->blocks.size()));
+  for (const auto& block : rig_->blocks) {
+    state.push_back(static_cast<uint8_t>(block.asset.index()));
+    appendU32(state, std::bit_cast<uint32_t>(block.settings.input));
+    appendU32(state, std::bit_cast<uint32_t>(block.settings.output));
+    appendU32(state, std::bit_cast<uint32_t>(block.settings.mix));
+    appendU32(state, std::bit_cast<uint32_t>(block.settings.modelSize));
+    appendU32(state, block.settings.normalizeModel ? 1u : 0u);
+    std::visit([&](const auto& asset) { appendAsset(state, asset->bytes); }, block.asset);
+  }
+  return state;
+}
+
+bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
+  try {
+    auto rig = std::make_unique<Rig>();
+    const auto add = [&]<typename Stage>(std::span<const uint8_t> data, BlockSettings settings = {}) {
+      if (data.empty()) return;
+      auto asset = std::make_shared<Asset<Stage>>();
+      asset->bytes.assign(data.begin(), data.end());
+      asset->stage.load(asset->bytes);
+      rig->blocks.push_back(Block{std::move(asset), settings});
+    };
+    if (bytes.size() >= gpuStateTag.size() &&
+        std::equal(gpuStateTag.begin(), gpuStateTag.end(), bytes.begin())) {
+      rig->gpuRequested = true;
+      bytes = bytes.subspan(gpuStateTag.size());
+      if (bytes.empty()) return false;
+    }
+    if (!bytes.empty()) {
+      if (bytes.size() < stateTag.size() || bytes.size() > rigLimit + 8 + maxBlocks * blockOverhead)
+        return false;
+      const bool simple = std::equal(stateTag.begin(), stateTag.end(), bytes.begin());
+      const bool old = std::equal(oldChainTag.begin(), oldChainTag.end(), bytes.begin());
+      const bool trim = std::equal(trimChainTag.begin(), trimChainTag.end(), bytes.begin());
+      if (!simple && !old && !trim && !std::equal(chainTag.begin(), chainTag.end(), bytes.begin())) return false;
+      bytes = bytes.subspan(stateTag.size());
+      if (simple) {
+        add.template operator()<NamStage>(takeAsset(bytes, modelLimit));
+        add.template operator()<CabinetStage>(takeAsset(bytes, cabinetLimit));
+      } else {
+        const auto count = takeU32(bytes);
+        if (count > maxBlocks) return false;
+        for (uint32_t i = 0; i < count; ++i) {
+          if (bytes.empty()) return false;
+          const auto kind = bytes.front();
+          bytes = bytes.subspan(1);
+          if (kind > 1) return false;
+          BlockSettings settings;
+          if (!old) {
+            settings = {std::bit_cast<float>(takeU32(bytes)), std::bit_cast<float>(takeU32(bytes)),
+                        std::bit_cast<float>(takeU32(bytes))};
+            if (!trim) {
+              settings.modelSize = std::bit_cast<float>(takeU32(bytes));
+              const auto normalize = takeU32(bytes);
+              if (normalize > 1 || (kind == 1 && (normalize != 0 || settings.modelSize != 0.0f)))
+                return false;
+              settings.normalizeModel = normalize != 0;
+            }
+            if (!validBlockSettings(settings)) return false;
+          }
+          const auto data = takeAsset(bytes, kind == 0 ? modelLimit : cabinetLimit);
+          if (data.empty()) return false;
+          if (kind == 0) add.template operator()<NamStage>(data, settings);
+          else add.template operator()<CabinetStage>(data, settings);
+        }
+      }
+      if (!bytes.empty()) return false;
+    }
+    std::lock_guard lock(rigMutex_);
+    if (rigPrepared_)
+      for (auto& block : rig->blocks) prepareBlock(block, rig->gpuRequested);
+    publishRig(std::move(rig));
+    return true;
+  } catch (const std::exception& error) {
+    pulp::runtime::log_warn("Could not restore TONE3000 rig: {}", error.what());
+    return false;
+  }
+}
+
+}  // namespace t3k
+
+std::unique_ptr<pulp::format::Processor> createTone3000() {
+  return std::make_unique<t3k::Processor>();
+}

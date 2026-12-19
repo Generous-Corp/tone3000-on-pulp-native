@@ -1,0 +1,91 @@
+#pragma once
+
+#include "GpuNam.hpp"
+
+#include <NAM/get_dsp.h>
+#include <NAM/slimmable.h>
+#include <pulp/runtime/log.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+namespace t3k {
+
+class NamStage {
+public:
+  void load(std::span<const uint8_t> bytes) {
+    auto model = nam::get_dsp(nlohmann::json::parse(bytes.begin(), bytes.end()));
+    if (!model || model->NumInputChannels() != 1 || model->NumOutputChannels() != 1)
+      throw std::runtime_error("Expected a mono NAM model");
+    const double rate = model->GetExpectedSampleRate();
+    if (rate > 0.0 && rate != 48000.0)
+      throw std::runtime_error("The preview supports 48 kHz NAM models");
+    const double loudness = model->HasLoudness() ? model->GetLoudness() : 1.0;
+    loudness_ = std::isfinite(loudness) && loudness >= -100.0 && loudness <= 0.0
+        ? std::optional<float>(static_cast<float>(loudness)) : std::nullopt;
+    model_ = std::move(model);
+  }
+
+  void prepare(double rate, int maxFrames, float modelSize = 0.0f, std::span<const uint8_t> gpuModel = {}) {
+    gpu_.reset();
+    active_ = false;
+    if (!model_) return;
+    if (rate != 48000.0) {
+      pulp::runtime::log_warn("NAM bypassed: preview requires 48 kHz audio, host is at {} Hz", rate);
+      return;
+    }
+    input_.resize(static_cast<std::size_t>(std::clamp(maxFrames, 1, 256)));
+    output_.resize(input_.size());
+    if (!gpuModel.empty() && !hasTiers()) {
+      try {
+        gpu_ = GpuNam::create(gpuModel, *model_);
+      } catch (const std::exception& error) {
+        pulp::runtime::log_warn("GPU NAM preparation failed: {}", error.what());
+      }
+    }
+    const int cpuBufferSize = static_cast<int>(input_.size());
+    model_->ResetAndPrewarm(rate, gpu_ ? std::max(cpuBufferSize, GpuNam::blockSize) : cpuBufferSize);
+    if (auto* slimmable = dynamic_cast<nam::SlimmableModel*>(model_.get()))
+      slimmable->SetSlimmableSize(modelSize);
+    active_ = true;
+  }
+
+  [[nodiscard]] bool active() const noexcept { return active_; }
+  [[nodiscard]] std::size_t chunkSize() const noexcept { return input_.size(); }
+  [[nodiscard]] bool hasTiers() const noexcept { return dynamic_cast<nam::SlimmableModel*>(model_.get()); }
+  [[nodiscard]] float normalizationGain(float targetDb) const noexcept {
+    return loudness_ ? std::pow(10.0f, (targetDb - *loudness_) * 0.05f) : 1.0f;
+  }
+  int latencySamples() const noexcept { return gpu_ ? GpuNam::latency : 0; }
+  auto gpuTransportStatus() const noexcept {
+    return gpu_ ? gpu_->transportStatus() : pulp::gpu_audio::GpuAudioStatus{};
+  }
+  GpuNam::Delivery gpuDelivery() const noexcept { return gpu_ ? gpu_->delivery() : GpuNam::Delivery{}; }
+  float delayDry(float sample) noexcept { return gpu_ ? gpu_->delayDry(sample) : sample; }
+  NAM_SAMPLE* input() noexcept { return input_.data(); }
+
+  const NAM_SAMPLE* process(std::size_t frames) {
+    if (gpu_) {
+      for (std::size_t i = 0; i < frames; ++i)
+        output_[i] = gpu_->processSample(static_cast<float>(input_[i]));
+      return output_.data();
+    }
+    NAM_SAMPLE* inputs[] = {input_.data()};
+    NAM_SAMPLE* outputs[] = {output_.data()};
+    model_->process(inputs, outputs, static_cast<int>(frames));
+    return output_.data();
+  }
+
+private:
+  std::unique_ptr<nam::DSP> model_;
+  std::optional<float> loudness_;
+  std::vector<NAM_SAMPLE> input_, output_;
+  std::unique_ptr<GpuNam> gpu_;
+  bool active_ = false;
+};
+
+}  // namespace t3k

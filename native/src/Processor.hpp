@@ -1,0 +1,320 @@
+#pragma once
+
+#include "CabinetStage.hpp"
+#include "ChainRate.hpp"
+#include "NoiseGate.hpp"
+#include "NamStage.hpp"
+
+#include <pulp/format/processor.hpp>
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <mutex>
+#include <optional>
+#include <variant>
+
+namespace t3k {
+
+inline constexpr pulp::state::ParamID inputLevelId = 1368695258u;
+inline constexpr pulp::state::ParamID outputLevelId = 3452570371u;
+inline constexpr pulp::state::ParamID gateThresholdId = 3572886496u;
+inline constexpr pulp::state::ParamID gateEnabledId = 2784553974u;
+inline constexpr pulp::state::ParamID gateReleaseId = 1189775548u;
+inline constexpr pulp::state::ParamID gateHoldId = 2725861418u;
+inline constexpr pulp::state::ParamID gateRangeId = 2906145586u;
+inline constexpr pulp::state::ParamID targetLoudnessId = 826871130u;
+
+struct Control {
+  pulp::state::ParamID id;
+  const char* name;
+  float initial;
+  float step = 0.0001f;
+};
+
+inline constexpr std::array controls{
+    Control{inputLevelId, "inputLevel", 0.5f},
+    Control{outputLevelId, "outputLevel", 0.5f},
+    Control{gateThresholdId, "gateThreshold", 0.2f},
+    Control{gateEnabledId, "gateEnabled", 1.0f, 1.0f},
+    Control{gateReleaseId, "gateRelease", 0.5f},
+    Control{gateHoldId, "gateHold", 0.1f},
+    Control{gateRangeId, "gateRange", 1.0f},
+    Control{targetLoudnessId, "targetLoudness", 0.7f},
+};
+
+using PresetValues = std::array<float, controls.size()>;
+
+struct BlockSettings {
+  float input = 0.5f;
+  float output = 0.5f;
+  float mix = -1.0f;  // Use the model or IR's default mix.
+  float modelSize = 0.0f;
+  bool normalizeModel = false;
+  bool operator==(const BlockSettings&) const = default;
+};
+
+inline float levelDb(float value) { return (value - 0.5f) * 48.0f; }
+inline float gateThresholdDb(float value) { return -100.0f + 100.0f * value; }
+inline float gateReleaseMs(float value) { return 5.0f * std::pow(100.0f, value); }
+inline float gateHoldMs(float value) { return 200.0f * value; }
+inline float gateRangeDb(float value) { return 20.0f + 60.0f * value; }
+inline float targetLoudnessDb(float value) { return -60.0f + 60.0f * value; }
+
+class Processor final : public pulp::format::Processor {
+public:
+  pulp::format::PluginDescriptor descriptor() const override {
+    return {
+        .name = PULP_PLUGIN_NAME,
+        .manufacturer = PULP_PLUGIN_VENDOR,
+        .bundle_id = PULP_BUNDLE_ID,
+        .version = PULP_PLUGIN_VERSION,
+        .category = pulp::format::PluginCategory::Effect,
+        .input_buses = {{"Input", 2, false}},
+        .output_buses = {{"Output", 2, false}},
+        .tail_samples = tailSamples_.load(std::memory_order_relaxed),
+        .supported_bus_layouts = {{{2}, {2}, "Stereo"}, {{1}, {1}, "Mono"}},
+    };
+  }
+
+  void define_parameters(pulp::state::StateStore& store) override {
+    for (const auto& control : controls) {
+      store.add_parameter({.id = control.id, .name = control.name,
+                           .range = {0.0f, 1.0f, control.initial, control.step}});
+    }
+  }
+
+  int latency_samples() const override { return latency_.load(std::memory_order_relaxed); }
+
+  bool wants_sample_accurate_parameters() const override { return false; }
+
+  void loadModel(const std::filesystem::path& file, bool append = false);
+  void loadCabinet(const std::filesystem::path& file, bool append = false);
+  bool removeLastBlock();
+  std::size_t blockCount() const;
+  std::optional<BlockSettings> blockSettings(std::size_t index) const;
+  bool blockIsModel(std::size_t index) const;
+  bool blockHasTiers(std::size_t index) const;
+  struct GpuStatus {
+    bool requested = false;
+    int latencySamples = 0;
+    uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
+    pulp::gpu_audio::GpuAudioRecoveryReason recovery{};
+  };
+  GpuStatus gpuStatus() const;
+  void setGpuRequested(bool requested);
+  bool setBlockSettings(std::size_t index, BlockSettings settings);
+  void savePreset(const std::filesystem::path& file) const;
+  PresetValues loadPreset(const std::filesystem::path& file);
+  std::vector<uint8_t> serialize_plugin_state() const override;
+  bool deserialize_plugin_state(std::span<const uint8_t> bytes) override;
+
+  void prepare(const pulp::format::PrepareContext& context) override {
+    inputLevel_ = state().param_reader(inputLevelId);
+    outputLevel_ = state().param_reader(outputLevelId);
+    gateThreshold_ = state().param_reader(gateThresholdId);
+    gateEnabled_ = state().param_reader(gateEnabledId);
+    gateRelease_ = state().param_reader(gateReleaseId);
+    gateHold_ = state().param_reader(gateHoldId);
+    gateRange_ = state().param_reader(gateRangeId);
+    targetLoudness_ = state().param_reader(targetLoudnessId);
+    lastGateRelease_ = -1.0f;
+    rampSamples_ = std::max(1, static_cast<int>(context.sample_rate * 0.02));
+    remaining_ = 0;
+    outputGain_ = outputTarget_ = gain(outputLevel_.get());
+    gate_.prepare(context.sample_rate);
+    convertRate_ = ChainRate::needsConversion(context.sample_rate);
+    prepareRig(context.sample_rate, context.max_buffer_size,
+               chainRate_.prepare(context.sample_rate, context.max_buffer_size));
+    const float k = std::tan(std::numbers::pi_v<float> * (5.0f / static_cast<float>(context.sample_rate)));
+    dcB0_ = 1.0f / (1.0f + k);
+    dcA1_ = (k - 1.0f) * dcB0_;
+    dcDelay_.fill(0.0f);
+  }
+
+  void process(pulp::audio::BufferView<float>& output,
+               const pulp::audio::BufferView<const float>& input,
+               pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
+               const pulp::format::ProcessContext&) override {
+    RigRead read(*this);
+    auto* nam = read.rig->nam ? &read.rig->nam->stage : nullptr;
+    auto* cabinet = read.rig->cabinet ? &read.rig->cabinet->stage : nullptr;
+    const bool stereoIr = read.rig->stereoStartIr && read.rig->stereoStartIr->stage.stereo() &&
+                          output.num_channels() > 1;
+    const float inputGain = gain(inputLevel_.get());
+    const bool gateEnabled = gateEnabled_.get() >= 0.5f;
+    if (gateEnabled) {
+      if (!gateWasEnabled_) gate_.reset();
+      const float normalizedRelease = gateRelease_.get();
+      if (normalizedRelease != lastGateRelease_) {
+        lastGateRelease_ = normalizedRelease;
+        gateReleaseMs_ = gateReleaseMs(normalizedRelease);
+      }
+      gate_.setParams({gateThresholdDb(gateThreshold_.get()), gateReleaseMs_,
+                      gateHoldMs(gateHold_.get()), gateRangeDb(gateRange_.get())});
+    }
+    gateWasEnabled_ = gateEnabled;
+    const float nextTarget = gain(outputLevel_.get());
+    if (nextTarget != outputTarget_) {
+      outputTarget_ = nextTarget;
+      remaining_ = rampSamples_;
+      outputStep_ = (outputTarget_ - outputGain_) / static_cast<float>(remaining_);
+    }
+
+    const auto* left = input.num_channels() > 0 ? input.channel_ptr(0) : nullptr;
+    const auto* right = input.num_channels() > 1 ? input.channel_ptr(1) : nullptr;
+    auto gateInput = [&](std::size_t sample) {
+      // The default rig has one mono chain fed by the stereo fold-down.
+      float mono = left ? left[sample] : 0.0f;
+      if (right) mono = mono * 0.5f + right[sample] * 0.5f;
+      const float driven = mono * inputGain;
+      return gateEnabled ? gate_.processMono(driven) : driven;
+    };
+    auto writeOutput = [&](std::size_t sample, float wet, float wetRight) {
+      if (remaining_ > 0)
+        outputGain_ = --remaining_ == 0 ? outputTarget_ : outputGain_ + outputStep_;
+      auto highpass = [&](float sampleValue, std::size_t channel) {
+        const float filtered = dcB0_ * sampleValue + dcDelay_[channel];
+        dcDelay_[channel] = -dcB0_ * sampleValue - dcA1_ * filtered;
+        return filtered;
+      };
+      const float highpassed = highpass(wet, 0);
+      if (stereoIr) {
+        output.channel_ptr(0)[sample] = highpassed * outputGain_;
+        output.channel_ptr(1)[sample] = highpass(wetRight, 1) * outputGain_;
+        return;
+      }
+      dcDelay_[1] = dcDelay_[0];
+      for (std::size_t channel = 0; channel < output.num_channels(); ++channel)
+        output.channel_ptr(channel)[sample] = highpassed * outputGain_;
+    };
+
+    auto renderChain = [&](std::size_t frames, auto source, auto sink) {
+      if (!read.rig->simple) {
+        for (std::size_t offset = 0; offset < frames; offset += chainScratch_.size()) {
+          const auto count = std::min(chainScratch_.size(), frames - offset);
+          for (std::size_t i = 0; i < count; ++i) chainScratch_[i] = source(offset + i);
+          renderSerial(*read.rig, count, stereoIr, targetLoudnessDb(targetLoudness_.get()));
+          for (std::size_t i = 0; i < count; ++i)
+            sink(offset + i, chainScratch_[i], stereoIr ? rightScratch_[i] : chainScratch_[i]);
+        }
+        return;
+      }
+      auto applyIr = [&](std::size_t frame, float value) {
+        const float wet = cabinet ? cabinet->process(value) : value;
+        const float wetRight = stereoIr ? cabinet->process(value, 1) : wet;
+        sink(frame, wet, wetRight);
+      };
+      if (!nam || !nam->active()) {
+        for (std::size_t i = 0; i < frames; ++i) applyIr(i, source(i));
+        return;
+      }
+      for (std::size_t offset = 0; offset < frames; offset += nam->chunkSize()) {
+        const auto count = std::min(nam->chunkSize(), frames - offset);
+        auto* modelInput = nam->input();
+        for (std::size_t i = 0; i < count; ++i) modelInput[i] = source(offset + i);
+        const auto* modelOutput = nam->process(count);
+        for (std::size_t i = 0; i < count; ++i)
+          applyIr(offset + i, static_cast<float>(modelOutput[i]));
+      }
+    };
+
+    if (convertRate_) {
+      chainRate_.process(output.num_samples(), gateInput,
+          [&](const float* source, float* wet, float* wetRight, std::size_t frames) {
+            renderChain(frames, [&](std::size_t i) { return source[i]; },
+                        [&](std::size_t i, float l, float r) { wet[i] = l; wetRight[i] = r; });
+          }, writeOutput);
+    } else {
+      renderChain(output.num_samples(), gateInput, writeOutput);
+    }
+  }
+
+private:
+  template<typename Stage>
+  struct Asset {
+    std::vector<uint8_t> bytes;
+    Stage stage;
+  };
+
+  using ModelAsset = std::shared_ptr<Asset<NamStage>>;
+  using IrAsset = std::shared_ptr<Asset<CabinetStage>>;
+  using BlockAsset = std::variant<ModelAsset, IrAsset>;
+  struct Block {
+    BlockAsset asset;
+    BlockSettings settings{};
+    float inputGain = 1.0f;
+    float outputGain = 1.0f;
+  };
+
+  struct Rig {
+    std::vector<Block> blocks;
+    Asset<NamStage>* nam = nullptr;
+    Asset<CabinetStage>* cabinet = nullptr;
+    Asset<CabinetStage>* stereoStartIr = nullptr;
+    bool simple = true;
+    bool gpuRequested = false;
+
+    void summarize();
+  };
+
+  struct RigRead {
+    explicit RigRead(Processor& owner) : processor(owner) {
+      processor.readers_.fetch_add(1);
+      rig = processor.published_.load();
+    }
+    ~RigRead() { processor.readers_.fetch_sub(1); }
+    RigRead(const RigRead&) = delete;
+    RigRead& operator=(const RigRead&) = delete;
+
+    Processor& processor;
+    Rig* rig;
+  };
+
+  void prepareRig(double rate, int frames, int conversionLatency);
+  void prepareBlock(Block& block, bool gpuRequested) const;
+  void installBlock(BlockAsset asset, bool append);
+  void publishRig(std::unique_ptr<Rig> rig);
+  void updateTail();
+  void updateLatency();
+  void renderSerial(const Rig& rig, std::size_t frames, bool stereo, float targetDb);
+
+  // Control operations publish whole rigs. Retire the previous owners on the
+  // control side, after every callback that could have loaded them has left.
+  mutable std::mutex rigMutex_;
+  std::unique_ptr<Rig> rig_ = std::make_unique<Rig>();
+  std::vector<std::unique_ptr<Rig>> retired_;
+  std::atomic<Rig*> published_{rig_.get()};
+  std::atomic<unsigned> readers_{0};
+  std::atomic<int> tailSamples_{0};
+  std::atomic<int> latency_{0};
+  double rigRate_ = 48000.0;
+  int rigFrames_ = 128;
+  int conversionLatency_ = 0;
+  bool rigPrepared_ = false;
+  bool convertRate_ = false;
+  ChainRate chainRate_;
+  std::array<float, 256> chainScratch_{}, rightScratch_{};
+
+  static float gain(float value) { return std::pow(10.0f, levelDb(value) * 0.05f); }
+
+  pulp::state::ParamReader inputLevel_;
+  pulp::state::ParamReader outputLevel_;
+  pulp::state::ParamReader gateThreshold_, gateEnabled_, gateRelease_, gateHold_, gateRange_;
+  pulp::state::ParamReader targetLoudness_;
+  NoiseGate gate_;
+  float lastGateRelease_ = -1.0f;
+  float gateReleaseMs_ = 50.0f;
+  bool gateWasEnabled_ = false;
+  float dcB0_ = 1.0f;
+  float dcA1_ = 0.0f;
+  std::array<float, 2> dcDelay_{};
+  int rampSamples_ = 1;
+  int remaining_ = 0;
+  float outputGain_ = 1.0f;
+  float outputTarget_ = 1.0f;
+  float outputStep_ = 0.0f;
+};
+
+}  // namespace t3k
+
+std::unique_ptr<pulp::format::Processor> createTone3000();

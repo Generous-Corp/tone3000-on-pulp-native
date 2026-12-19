@@ -1,0 +1,13 @@
+#pragma once
+
+#include <string_view>
+
+namespace t3k::upstream {
+
+inline constexpr std::string_view repository = R"t3k(@T3K_UPSTREAM_repository@)t3k";
+inline constexpr std::string_view commit = R"t3k(@T3K_UPSTREAM_commit@)t3k";
+inline constexpr std::string_view version = R"t3k(@T3K_UPSTREAM_version@)t3k";
+inline constexpr std::string_view tag = R"t3k(@T3K_UPSTREAM_tag@)t3k";
+inline constexpr std::string_view releaseNotesUrl = R"t3k(@T3K_UPSTREAM_release_notes_url@)t3k";
+
+}  // namespace t3k::upstream

@@ -1,0 +1,65 @@
+[
+  {
+    "repository": "https://github.com/Generous-Corp/tone3000-on-pulp",
+    "commit": "bc0b5603760b23400811b8f6f1852f5bee726be2",
+    "destination": ".",
+    "paths": [
+      "native/CMakeLists.txt",
+      "native/LICENSE",
+      "native/cmake",
+      "native/licenses",
+      "native/src",
+      "native/tools",
+      "upstream-source.json",
+      "plugin/src/NamA2Engine.cpp"
+    ]
+  },
+  {
+    "repository": "https://github.com/sdatkinson/NeuralAmpModelerCore",
+    "commit": "a17870c3b0dfc0a3a49dc053d6f34d6bd2e7a018",
+    "destination": "plugin/NeuralAmpModelerCore/",
+    "paths": [
+      "NAM",
+      "LICENSE",
+      "Dependencies/nlohmann"
+    ]
+  },
+  {
+    "repository": "https://gitlab.com/libeigen/eigen",
+    "commit": "bc3b39870ecb690a623a3f49149a358b95c5781d",
+    "destination": "plugin/NeuralAmpModelerCore/Dependencies/eigen/",
+    "paths": [
+      "Eigen",
+      "LICENSE",
+      "COPYING.APACHE",
+      "COPYING.BSD",
+      "COPYING.MINPACK",
+      "COPYING.MPL2",
+      "COPYING.README",
+      "unsupported/Eigen/FFT",
+      "unsupported/Eigen/src/FFT"
+    ]
+  },
+  {
+    "repository": "https://github.com/sdatkinson/AudioDSPTools",
+    "commit": "0827c6c2fc0deced568536142ea86f189e0b98a1",
+    "destination": "plugin/AudioDSPTools/",
+    "paths": [
+      "LICENSE",
+      "dsp/ResamplingContainer"
+    ]
+  },
+  {
+    "repository": "https://github.com/tone-3000/nam-a2-engine",
+    "commit": "69e58b70d9c1bbc76befe88be1ecf23bf3603db3",
+    "destination": "plugin/nam-a2-engine/",
+    "paths": [
+      "LICENSE",
+      "NOTICE",
+      "engines/simd",
+      "adapters/nam-core/a2_engine_dsp.cpp",
+      "adapters/nam-core/a2_engine_dsp.h",
+      "adapters/nam-core/a2_engine_install.h"
+    ]
+  }
+]

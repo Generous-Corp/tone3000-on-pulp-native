@@ -1,0 +1,270 @@
+#include "src/Processor.hpp"
+#include <pulp/format/headless.hpp>
+
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <stdexcept>
+
+#if defined(__APPLE__)
+#include <clap/clap.h>
+#include <dlfcn.h>
+#include <pulp/host/plugin_slot.hpp>
+#endif
+
+namespace {
+
+void require(bool ok, const char* description) {
+  if (!ok) throw std::runtime_error(description);
+}
+
+template <typename Process>
+std::vector<float> renderBlocks(Process process) {
+  pulp::audio::Buffer<float> input(2, 128);
+  pulp::audio::Buffer<float> output(2, 128);
+  const auto inView = std::as_const(input).view();
+  auto outView = output.view();
+  std::vector<float> samples;
+  for (int block = 0; block < 64; ++block) {
+    for (int i = 0; i < 128; ++i) {
+      input.channel(0)[i] = 0.07f * std::sin(static_cast<float>(block * 128 + i) * 0.025f);
+      input.channel(1)[i] = 0.08f * std::sin(static_cast<float>(block * 128 + i) * 0.067f);
+    }
+    process(outView, inView);
+    for (std::size_t i = 0; i < output.num_channels(); ++i) {
+      const auto channel = output.channel(i);
+      samples.insert(samples.end(), channel.begin(), channel.end());
+    }
+  }
+  return samples;
+}
+
+std::vector<float> render(pulp::format::HeadlessHost& host) {
+  return renderBlocks([&](auto& out, const auto& in) { host.process(out, in); });
+}
+
+void checkPreset(const std::filesystem::path& directory, const t3k::Processor& source,
+                 const std::vector<float>& expected) {
+  const auto path = directory / "rig.tonepreset";
+  require(!std::filesystem::exists(path), "Use an empty directory for the preset check");
+  source.savePreset(path);
+  pulp::format::HeadlessHost restored(createTone3000);
+  auto& processor = static_cast<t3k::Processor&>(*restored.processor());
+  const auto values = processor.loadPreset(path);
+  for (std::size_t i = 0; i < t3k::controls.size(); ++i) {
+    const auto id = t3k::controls[i].id;
+    require(values[i] == source.state().get_value(id), "Preset changed a saved control");
+    restored.state().set_value(id, values[i]);
+  }
+  restored.prepare(48000, 128, 2, 2);
+  require(render(restored) == expected, "Preset restore produced different samples");
+  const auto before = processor.serialize_plugin_state();
+  std::filesystem::resize_file(path, std::filesystem::file_size(path) - 1);
+  bool rejected = false;
+  try {
+    processor.loadPreset(path);
+  } catch (const std::runtime_error&) {
+    rejected = true;
+  }
+  require(rejected && processor.serialize_plugin_state() == before, "Truncated preset changed the active rig");
+  source.savePreset(path);
+  std::cout << "Preset retained all controls and rendered identical samples. Truncation was rejected.\n";
+  if (const char* oldPath = std::getenv("T3K_TEST_OLD_PRESET")) {
+    const auto oldValues = processor.loadPreset(oldPath);
+    require(oldValues[0] == 0.375f && oldValues[1] == 0.625f, "Legacy preset levels changed");
+    for (std::size_t i = 2; i < t3k::controls.size(); ++i)
+      require(oldValues[i] == t3k::controls[i].initial, "Legacy preset did not default a gate control");
+    std::cout << "Legacy two-level preset reopened with default gate controls.\n";
+  }
+}
+
+#if defined(__APPLE__)
+void checkClapState(const char* binary, const std::vector<uint8_t>& seed,
+                    const std::vector<uint8_t>& assets, const std::vector<float>& expected,
+                    uint32_t expectedTail) {
+  const std::unique_ptr<void, decltype(&dlclose)> module(dlopen(binary, RTLD_LOCAL | RTLD_NOW), dlclose);
+  if (!module) throw std::runtime_error(dlerror());
+  const auto* entry = static_cast<const clap_plugin_entry_t*>(dlsym(module.get(), "clap_entry"));
+  require(entry && entry->init(binary), "Could not initialize the CLAP entry");
+  const std::unique_ptr<const clap_plugin_entry_t, void(*)(const clap_plugin_entry_t*)>
+      initialized(entry, [](const clap_plugin_entry_t* instance) { instance->deinit(); });
+  const auto* factory = static_cast<const clap_plugin_factory_t*>(entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
+  require(factory && factory->get_plugin_count(factory) == 1, "Expected one CLAP descriptor");
+  const auto* descriptor = factory->get_plugin_descriptor(factory, 0);
+  require(descriptor != nullptr, "Could not read the CLAP descriptor");
+  const auto noOp = [](const clap_host_t*) {};
+  const clap_host_t host{CLAP_VERSION, nullptr, "TONE3000 State Check", "Generous Corp",
+                         "", "1", [](const clap_host_t*, const char*) -> const void* { return nullptr; },
+                         noOp, noOp, noOp};
+  const std::unique_ptr<const clap_plugin_t, void(*)(const clap_plugin_t*)> plugin(
+      factory->create_plugin(factory, &host, descriptor->id),
+      [](const clap_plugin_t* instance) { instance->destroy(instance); });
+  require(plugin && plugin->init(plugin.get()), "Could not initialize the CLAP plugin");
+  const auto* state = static_cast<const clap_plugin_state_t*>(
+      plugin->get_extension(plugin.get(), CLAP_EXT_STATE));
+  require(state != nullptr, "CLAP state extension missing");
+
+  auto load = [&](std::span<const uint8_t> bytes) {
+    const clap_istream_t stream{&bytes, [](const clap_istream_t* input, void* dest, uint64_t requested) -> int64_t {
+      auto& remaining = *static_cast<std::span<const uint8_t>*>(input->ctx);
+      const auto count = std::min<uint64_t>(requested, remaining.size());
+      if (count == 0) return 0;
+      std::memcpy(dest, remaining.data(), count);
+      remaining = remaining.subspan(count);
+      return static_cast<int64_t>(count);
+    }};
+    return state->load(plugin.get(), &stream);
+  };
+  auto save = [&] {
+    std::vector<uint8_t> bytes;
+    const clap_ostream_t stream{&bytes, [](const clap_ostream_t* output, const void* source, uint64_t count) -> int64_t {
+      auto& dest = *static_cast<std::vector<uint8_t>*>(output->ctx);
+      const auto* first = static_cast<const uint8_t*>(source);
+      dest.insert(dest.end(), first, first + count);
+      return static_cast<int64_t>(count);
+    }};
+    require(state->save(plugin.get(), &stream), "CLAP state save failed");
+    return bytes;
+  };
+
+  auto verify = [&](const std::vector<uint8_t>& bytes) {
+    pulp::format::HeadlessHost restored(createTone3000);
+    require(restored.load_state(bytes), "Could not restore the state saved by CLAP");
+    require(restored.processor()->serialize_plugin_state() == assets, "CLAP changed the embedded assets");
+    require(std::abs(restored.state().get_value(t3k::inputLevelId) - 0.375f) < 1e-5f, "CLAP changed the input level");
+    require(std::abs(restored.state().get_value(t3k::outputLevelId) - 0.625f) < 1e-5f, "CLAP changed the output level");
+    restored.prepare(48000, 128, 2, 2);
+    require(render(restored) == expected, "State saved by CLAP rendered different samples");
+  };
+  require(load(seed), "CLAP rejected the embedded rig");
+  const auto* tail = static_cast<const clap_plugin_tail_t*>(
+      plugin->get_extension(plugin.get(), CLAP_EXT_TAIL));
+  require(tail && tail->get(plugin.get()) == expectedTail, "CLAP reported the wrong IR tail length");
+  auto saved = save();
+  verify(saved);
+  require(!load(std::span(saved).first(saved.size() - 1)), "CLAP accepted truncated host state");
+  verify(save());
+  std::cout << "CLAP preserved the assets and both levels, and rejected a truncated stream.\n";
+}
+
+void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
+                    const std::vector<float>& expected) {
+  pulp::host::PluginInfo info;
+  info.name = "TONE3000 Native Preview";
+  info.path = bundle;
+  info.format = pulp::host::PluginFormat::VST3;
+  auto first = pulp::host::PluginSlot::load(info);
+  require(first != nullptr, "Could not load VST3 bundle");
+  require(first->restore_state(seed), "VST3 rejected the embedded rig");
+  auto saved = first->save_state();
+  require(!saved.empty(), "VST3 did not save state");
+  first.reset();
+
+  auto reopened = pulp::host::PluginSlot::load(info);
+  require(reopened != nullptr, "Could not reopen VST3 bundle");
+  require(reopened->restore_state(saved), "VST3 could not reopen its saved state");
+  auto truncated = saved;
+  truncated.pop_back();
+  require(!reopened->restore_state(truncated), "VST3 accepted truncated state");
+  require(reopened->save_state() == saved, "Rejected restore changed the VST3 state");
+  require(reopened->prepare(48000, 128), "Could not prepare reopened VST3");
+  pulp::midi::MidiBuffer midiIn, midiOut;
+  const pulp::host::ParameterEventQueue parameters;
+  const auto rendered = renderBlocks([&](auto& out, const auto& in) {
+    reopened->process(out, in, midiIn, midiOut, parameters, 128);
+  });
+  reopened->release();
+  require(rendered == expected, "Reopened VST3 rendered different samples");
+  std::cout << "A fresh VST3 instance restored its saved rig and rendered identical samples.\n";
+}
+#endif
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc != 3
+#if defined(__APPLE__)
+      && argc != 4 && argc != 5
+#endif
+  ) {
+    std::cerr << "Usage: " << argv[0] << " <file.nam> <cabinet.wav>"
+#if defined(__APPLE__)
+              << " [CLAP bundle executable [VST3 bundle]]"
+#endif
+              << '\n';
+    return 2;
+  }
+  try {
+    pulp::format::HeadlessHost reference(createTone3000);
+    auto& processor = static_cast<t3k::Processor&>(*reference.processor());
+    processor.loadModel(argv[1]);
+    if (const char* followingModel = std::getenv("T3K_TEST_APPEND_NAM"))
+      processor.loadModel(followingModel, true);
+    processor.loadCabinet(argv[2]);
+    if (std::getenv("T3K_TEST_EDIT_BLOCKS")) {
+      require(processor.setBlockSettings(0, {0.625f, 0.375f, 0.75f, 1.0f, true}),
+              "Could not set model trims, mix, tier, and normalization");
+      require(processor.setBlockSettings(processor.blockCount() - 1, {0.5625f, 0.4375f, 0.4f}),
+              "Could not set IR trims and mix");
+    }
+    reference.state().set_value(t3k::inputLevelId, 0.375f);
+    reference.state().set_value(t3k::outputLevelId, 0.625f);
+    reference.state().set_value(t3k::gateThresholdId, 0.85f);
+    reference.state().set_value(t3k::gateReleaseId, 0.4f);
+    reference.state().set_value(t3k::gateHoldId, 0.2f);
+    reference.state().set_value(t3k::gateRangeId, 0.5f);
+    reference.prepare(48000, 128, 2, 2);
+    if (std::getenv("T3K_TEST_EDIT_BLOCKS")) processor.loadModel(argv[1]);
+    const auto expected = render(reference);
+    const auto state = reference.save_state();
+    if (const char* presetDir = std::getenv("T3K_TEST_PRESET_DIR"))
+      checkPreset(presetDir, processor, expected);
+
+    pulp::format::HeadlessHost restored(createTone3000);
+    require(restored.load_state(state), "Could not restore host state");
+    require(std::abs(restored.state().get_value(t3k::inputLevelId) - 0.375f) < 1e-5f, "Input level was not restored");
+    require(std::abs(restored.state().get_value(t3k::outputLevelId) - 0.625f) < 1e-5f, "Output level was not restored");
+    restored.prepare(48000, 128, 2, 2);
+    require(render(restored) == expected, "Restored rig rendered different samples");
+
+    auto before = restored.processor()->serialize_plugin_state();
+    require(before.size() > 12, "The saved processor state had no model bytes");
+    auto truncated = before;
+    truncated.pop_back();
+    require(!restored.processor()->deserialize_plugin_state(truncated), "Truncated rig was accepted");
+    require(restored.processor()->serialize_plugin_state() == before, "Invalid restore changed the active rig");
+    std::cout << "Host state restored both parameters and rendered identical model/cabinet output. "
+                 "Truncated processor state was rejected.\n";
+    for (const auto rate : {44100, 96000}) {
+      pulp::format::HeadlessHost loaded(createTone3000), empty(createTone3000);
+      require(loaded.load_state(state), "Could not restore rig at alternate host rate");
+      for (const auto& control : t3k::controls)
+        empty.state().set_value(control.id, reference.state().get_value(control.id));
+      loaded.prepare(rate, 128, 2, 2);
+      empty.prepare(rate, 128, 2, 2);
+      const int latency = loaded.processor()->latency_samples();
+      require(latency > 0 && latency == empty.processor()->latency_samples(),
+              "Conversion latency must be reported and independent of rig state");
+      const auto audio = render(loaded);
+      require(std::all_of(audio.begin(), audio.end(), [](float sample) { return std::isfinite(sample); }),
+              "Resampled rig produced nonfinite output");
+      require(audio != render(empty), "Resampled processor bypassed the loaded rig");
+      std::cout << "Loaded rig rendered at " << rate << " Hz with " << latency << " samples of latency.\n";
+    }
+#if defined(__APPLE__)
+    if (argc >= 4) checkClapState(argv[3], state, before, expected, processor.descriptor().tail_samples);
+    if (argc == 5) checkVst3State(argv[4], state, expected);
+#endif
+    require(processor.removeLastBlock(), "Could not remove the cabinet");
+    require(processor.descriptor().tail_samples == 0, "Removed cabinet still reported a tail");
+    require(processor.removeLastBlock(), "Could not remove the model");
+    if (std::getenv("T3K_TEST_APPEND_NAM"))
+      require(processor.removeLastBlock(), "Could not remove the appended model");
+    require(!processor.removeLastBlock(), "An empty chain reported a removed block");
+    return 0;
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}

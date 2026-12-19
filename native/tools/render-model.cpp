@@ -1,0 +1,312 @@
+#include "src/Processor.hpp"
+
+#include <pulp/audio/audio_file.hpp>
+#include <pulp/format/headless.hpp>
+#include <pulp/host/plugin_slot.hpp>
+#include <pulp/runtime/trace_session.hpp>
+#include <charconv>
+#include <chrono>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <locale>
+#include <sstream>
+#include <string_view>
+#include <thread>
+#include <utility>
+
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <sys/resource.h>
+#endif
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+#if defined(__APPLE__)
+struct ProcessSample {
+  long long cpuUs;
+  uint64_t residentBytes;
+  uint64_t peakResidentBytes;
+};
+
+ProcessSample sampleProcess() {
+  rusage usage{};
+  mach_task_basic_info_data_t info{};
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (getrusage(RUSAGE_SELF, &usage) != 0 ||
+      task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &count)
+          != KERN_SUCCESS)
+    throw std::runtime_error("Could not read benchmark process resources");
+  const auto microseconds = [](const timeval& time) {
+    return 1'000'000LL * time.tv_sec + time.tv_usec;
+  };
+  return {microseconds(usage.ru_utime) + microseconds(usage.ru_stime), info.resident_size,
+          static_cast<uint64_t>(usage.ru_maxrss)};
+}
+#endif
+
+std::filesystem::path modelPath, cabinetPath;
+bool gpuRequested = false;
+std::vector<std::pair<bool, std::filesystem::path>> appendedBlocks;
+std::vector<std::pair<std::size_t, t3k::BlockSettings>> blockSettings;
+
+std::unique_ptr<pulp::format::Processor> createModelProcessor() {
+  auto processor = std::make_unique<t3k::Processor>();
+  processor->setGpuRequested(gpuRequested);
+  processor->loadModel(modelPath);
+  if (!cabinetPath.empty()) processor->loadCabinet(cabinetPath);
+  for (const auto& [model, path] : appendedBlocks) {
+    if (model) processor->loadModel(path, true);
+    else processor->loadCabinet(path, true);
+  }
+  for (const auto& [index, settings] : blockSettings)
+    if (!processor->setBlockSettings(index, settings))
+      throw std::runtime_error("Invalid block index or settings");
+  return processor;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 4) {
+    std::cerr << "Usage: " << argv[0]
+              << " <file.nam> <input.wav> <output.wav> [timings.txt] [--cabinet <file.wav>] [--block <frames>]"
+                 " [--append-model <file.nam> | --append-ir <file.wav>]..."
+                 " [--block-settings <index,input,output,mix[,size,normalize]>]"
+                 " [--vst3 <bundle> [--state <component-state-file>] [--settle-ms <ms>] [--preroll <blocks>]]"
+                 " [--metrics <file.json>] [--save-state <file>] [--gpu on] [--pace on]\n";
+    return 2;
+  }
+
+  try {
+    modelPath = argv[1];
+    std::filesystem::path vst3Path, statePath, saveStatePath;
+    std::size_t block = 128;
+    unsigned settleMs = 0;
+    unsigned prerollBlocks = 0;
+    bool pace = false;
+    const char* timingPath = nullptr;
+    const char* metricsPath = nullptr;
+    int option = 4;
+    if (option < argc && !std::string_view(argv[option]).starts_with("--"))
+      timingPath = argv[option++];
+    for (; option < argc; option += 2) {
+      const std::string_view name(argv[option]);
+      if (option + 1 == argc) throw std::runtime_error("Missing value for " + std::string(name));
+      if (name == "--gpu") {
+        if (std::string_view(argv[option + 1]) != "on")
+          throw std::runtime_error("Expected --gpu on");
+        gpuRequested = true;
+      } else if (name == "--pace") {
+        if (std::string_view(argv[option + 1]) != "on")
+          throw std::runtime_error("Expected --pace on");
+        pace = true;
+      } else if (name == "--cabinet") {
+        cabinetPath = argv[option + 1];
+      } else if (name == "--append-model" || name == "--append-ir") {
+        appendedBlocks.emplace_back(name == "--append-model", argv[option + 1]);
+      } else if (name == "--block-settings") {
+        std::istringstream fields(argv[option + 1]);
+        fields.imbue(std::locale::classic());
+        std::size_t index = 0;
+        char first = 0, second = 0, third = 0;
+        t3k::BlockSettings settings;
+        if (!(fields >> index >> first >> settings.input >> second >> settings.output >> third >> settings.mix) ||
+            first != ',' || second != ',' || third != ',')
+          throw std::runtime_error("Expected --block-settings index,input,output,mix[,size,normalize]");
+        if ((fields >> std::ws).peek() != EOF) {
+          char fourth = 0, fifth = 0;
+          int normalize = 0;
+          if (!(fields >> fourth >> settings.modelSize >> fifth >> normalize) ||
+              fourth != ',' || fifth != ',' || (normalize != 0 && normalize != 1) ||
+              (fields >> std::ws).peek() != EOF)
+            throw std::runtime_error("Expected model size and normalize (0 or 1)");
+          settings.normalizeModel = normalize == 1;
+        }
+        blockSettings.emplace_back(index, settings);
+      } else if (name == "--vst3") {
+        vst3Path = argv[option + 1];
+      } else if (name == "--state") {
+        statePath = argv[option + 1];
+      } else if (name == "--save-state") {
+        saveStatePath = argv[option + 1];
+      } else if (name == "--metrics") {
+        metricsPath = argv[option + 1];
+      } else if (name == "--settle-ms" || name == "--preroll") {
+        auto& value = name == "--settle-ms" ? settleMs : prerollBlocks;
+        const std::string_view number(argv[option + 1]);
+        const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), value);
+        if (error != std::errc{} || end != number.data() + number.size() || value > 60000)
+          throw std::runtime_error(std::string(name) + " must be between 0 and 60000");
+      } else if (name == "--block") {
+        const std::string_view number(argv[option + 1]);
+        const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), block);
+        if (error != std::errc{} || end != number.data() + number.size() || block == 0 || block > 8192)
+          throw std::runtime_error("Block size must be between 1 and 8192");
+      } else {
+        throw std::runtime_error("Unknown option: " + std::string(name));
+      }
+    }
+    auto input = pulp::audio::read_audio_file(argv[2]);
+    if (!input || input->empty() || input->num_channels() != 2 ||
+        (input->sample_rate != t3k::ChainRate::baseRate && !t3k::ChainRate::needsConversion(input->sample_rate)))
+      throw std::runtime_error("Expected nonempty stereo PCM at a supported host rate");
+
+    if (gpuRequested && !statePath.empty())
+      throw std::runtime_error("--state already supplies the saved GPU preference");
+    if ((!statePath.empty() || settleMs != 0 || prerollBlocks != 0) && vst3Path.empty())
+      throw std::runtime_error("--state, --settle-ms, and --preroll require --vst3");
+#if !defined(__APPLE__)
+    if (metricsPath) throw std::runtime_error("--metrics requires macOS");
+#endif
+    auto saveState = [&](const std::vector<uint8_t>& state) {
+      if (saveStatePath.empty()) return;
+      if (state.empty()) throw std::runtime_error("No state to save");
+      std::ofstream file(saveStatePath, std::ios::binary);
+      if (!file.write(reinterpret_cast<const char*>(state.data()), state.size()))
+        throw std::runtime_error("Could not write component state");
+    };
+    const bool paced = pace || gpuRequested;
+    const bool tracing = paced && std::getenv("PULP_TRACE_PATH") &&
+                         pulp::runtime::Tracing::start();
+    [[maybe_unused]] Clock::duration pluginLoad{}, stateRestoreCall{}, pluginPrepare{};
+    std::unique_ptr<pulp::format::HeadlessHost> host;
+    std::unique_ptr<pulp::host::PluginSlot> plugin;
+    if (!vst3Path.empty()) {
+      std::vector<uint8_t> state;
+      if (statePath.empty()) {
+        pulp::format::HeadlessHost seed(createModelProcessor);
+        state = seed.save_state();
+      } else {
+        std::ifstream file(statePath, std::ios::binary);
+        if (!file) throw std::runtime_error("Could not open VST3 component state");
+        state.assign(std::istreambuf_iterator<char>(file), {});
+      }
+      pulp::host::PluginInfo info;
+      info.path = std::filesystem::absolute(vst3Path).string();
+      info.name = vst3Path.stem().string();
+      info.format = pulp::host::PluginFormat::VST3;
+      auto stageStart = Clock::now();
+      plugin = pulp::host::PluginSlot::load(info);
+      pluginLoad = Clock::now() - stageStart;
+      if (!plugin) throw std::runtime_error("Could not load VST3 bundle");
+      stageStart = Clock::now();
+      if (!plugin->restore_state(state)) throw std::runtime_error("VST3 rejected the component state");
+      stateRestoreCall = Clock::now() - stageStart;
+      pulp::host::PluginHostSettings settings;
+      settings.process_mode = paced ? pulp::format::ProcessMode::Realtime
+                                    : pulp::format::ProcessMode::Offline;
+      if (!plugin->set_host_settings(settings))
+        throw std::runtime_error("VST3 host did not accept the requested process mode");
+      stageStart = Clock::now();
+      if (!plugin->prepare(input->sample_rate, static_cast<int>(block)))
+        throw std::runtime_error("Could not prepare VST3 bundle");
+      pluginPrepare = Clock::now() - stageStart;
+      std::this_thread::sleep_for(std::chrono::milliseconds(settleMs));
+      if (paced) std::cout << "host_latency_samples=" << plugin->latency_samples() << '\n';
+      if (!saveStatePath.empty()) saveState(plugin->save_state());
+    } else {
+      host = std::make_unique<pulp::format::HeadlessHost>(createModelProcessor);
+      host->prepare(input->sample_rate, static_cast<int>(block), 2, 2);
+      if (!saveStatePath.empty()) saveState(host->save_state());
+    }
+    pulp::audio::AudioFileData output{{
+        std::vector<float>(input->num_frames()), std::vector<float>(input->num_frames())}, input->sample_rate};
+    std::vector<Clock::duration> timings;
+    pulp::midi::MidiBuffer midiIn, midiOut;
+    const pulp::host::ParameterEventQueue parameters;
+    const auto waitForFrame = [&](std::size_t frame, Clock::time_point origin) {
+      if (!paced) return;
+      const auto elapsed = std::chrono::duration<double>(static_cast<double>(frame) / input->sample_rate);
+      std::this_thread::sleep_until(origin + std::chrono::duration_cast<Clock::duration>(elapsed));
+    };
+    if (prerollBlocks != 0) {
+      pulp::audio::Buffer<float> silence(2, block), scratch(2, block);
+      const auto inView = std::as_const(silence).view();
+      auto outView = scratch.view();
+      const auto prerollStart = Clock::now();
+      for (unsigned i = 0; i < prerollBlocks; ++i) {
+        waitForFrame(i * block, prerollStart);
+        plugin->process(outView, inView, midiIn, midiOut, parameters, static_cast<int>(block));
+      }
+    }
+    if (timingPath) timings.reserve((input->num_frames() + block - 1) / block);
+#if defined(__APPLE__)
+    const ProcessSample before = metricsPath ? sampleProcess() : ProcessSample{};
+#endif
+    const auto renderStart = Clock::now();
+    for (std::size_t frame = 0; frame < input->num_frames(); frame += block) {
+      waitForFrame(frame, renderStart);
+      const auto frames = std::min<std::size_t>(block, input->num_frames() - frame);
+      const float* in[] = {input->channels[0].data() + frame, input->channels[1].data() + frame};
+      float* out[] = {output.channels[0].data() + frame, output.channels[1].data() + frame};
+      const pulp::audio::BufferView<const float> inputView(in, 2, frames);
+      pulp::audio::BufferView<float> outputView(out, 2, frames);
+      const auto render = [&] {
+        if (plugin) {
+          plugin->process(outputView, inputView, midiIn, midiOut, parameters, static_cast<int>(frames));
+        } else {
+          host->process(outputView, inputView);
+        }
+      };
+      if (timingPath) {
+        const auto start = Clock::now();
+        render();
+        timings.push_back(Clock::now() - start);
+      } else {
+        render();
+      }
+    }
+#if defined(__APPLE__)
+    if (metricsPath) {
+      const auto after = sampleProcess();
+      std::ofstream file(metricsPath);
+      file << "{\n";
+      if (plugin) {
+        const auto micros = [](Clock::duration elapsed) {
+          return std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
+        };
+        file << "  \"plugin_load_us\": " << micros(pluginLoad) << ",\n"
+             << "  \"plugin_state_restore_call_us\": " << micros(stateRestoreCall) << ",\n"
+             << "  \"plugin_prepare_us\": " << micros(pluginPrepare) << ",\n";
+      }
+      file
+           << "  \"render_process_cpu_us\": " << after.cpuUs - before.cpuUs << ",\n"
+           << "  \"prerender_rss_bytes\": " << before.residentBytes << ",\n"
+           << "  \"postrender_rss_bytes\": " << after.residentBytes << ",\n"
+           << "  \"process_peak_rss_bytes\": " << after.peakResidentBytes << "\n}\n";
+      if (!file) throw std::runtime_error("Could not write process metrics");
+    }
+#endif
+    if (gpuRequested && host) {
+      const auto status = static_cast<t3k::Processor*>(host->processor())->gpuStatus();
+      std::cout << "gpu_blocks=" << status.gpuBlocks << " fallback_blocks=" << status.fallbackBlocks
+                << " completed_blocks=" << status.completedBlocks
+                << " recovery_reason=" << static_cast<int>(status.recovery)
+                << " added_latency_samples=" << status.latencySamples << '\n';
+    }
+    if (plugin) {
+      plugin->release();
+      plugin.reset();
+    } else {
+      host->release();
+    }
+    host.reset();
+    if (tracing && !pulp::runtime::Tracing::stop().ok)
+      throw std::runtime_error("Could not save the GPU trace");
+    if (!pulp::audio::write_wav_file(argv[3], output, pulp::audio::WavBitDepth::Float32))
+      throw std::runtime_error("Could not write the render");
+    if (timingPath) {
+      std::ofstream file(timingPath);
+      for (const auto elapsed : timings)
+        file << std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count() << '\n';
+      if (!file) throw std::runtime_error("Could not write callback timings");
+    }
+    return 0;
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}
