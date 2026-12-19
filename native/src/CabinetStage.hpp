@@ -65,7 +65,7 @@ public:
         : 1.0f;
   }
 
-  void prepare(double rate) {
+  void prepare(double rate, bool useStereo = true) {
     active_ = false;
     if (kernels_[0].empty()) return;
     if (rate != chainRate) {
@@ -73,11 +73,12 @@ public:
       return;
     }
     players_[0].prepare(kernels_[0], isLong_);
-    players_[1].prepare(kernels_[stereo_ ? 1 : 0], isLong_);
+    stereoPlayback_ = stereo_ && useStereo;
+    players_[1].prepare(kernels_[stereoPlayback_ ? 1 : 0], isLong_);
     active_ = true;
   }
 
-  [[nodiscard]] bool stereo() const noexcept { return active_ && stereo_; }
+  [[nodiscard]] bool stereo() const noexcept { return active_ && stereoPlayback_; }
   [[nodiscard]] bool hasStereoKernel() const noexcept { return stereo_; }
   [[nodiscard]] bool active() const noexcept { return active_; }
   [[nodiscard]] float defaultMix() const noexcept { return isLong_ ? 0.5f : 1.0f; }
@@ -183,6 +184,7 @@ private:
   std::array<KernelPlayer, 2> players_;
   float normalization_ = 1.0f;
   bool stereo_ = false;
+  bool stereoPlayback_ = false;
   bool isLong_ = false;
   bool active_ = false;
 };

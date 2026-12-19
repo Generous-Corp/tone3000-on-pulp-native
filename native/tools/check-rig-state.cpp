@@ -1,16 +1,31 @@
 #include "src/Processor.hpp"
 #include <pulp/format/headless.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 
-#if defined(__APPLE__)
+#if defined(T3K_CHECK_PLUGIN_FORMATS)
 #include <clap/clap.h>
-#include <dlfcn.h>
 #include <pulp/host/plugin_slot.hpp>
+#if defined(_WIN32)
+#include <filesystem>
+#include <system_error>
+#include <type_traits>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 #endif
 
 namespace {
@@ -79,13 +94,22 @@ void checkPreset(const std::filesystem::path& directory, const t3k::Processor& s
   }
 }
 
-#if defined(__APPLE__)
+#if defined(T3K_CHECK_PLUGIN_FORMATS)
 void checkClapState(const char* binary, const std::vector<uint8_t>& seed,
                     const std::vector<uint8_t>& assets, const std::vector<float>& expected,
                     uint32_t expectedTail) {
-  const std::unique_ptr<void, decltype(&dlclose)> module(dlopen(binary, RTLD_LOCAL | RTLD_NOW), dlclose);
+#if defined(_WIN32)
+  const auto closeModule = [](HMODULE handle) { FreeLibrary(handle); };
+  const std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(closeModule)> module(
+      LoadLibraryW(std::filesystem::path(binary).c_str()), closeModule);
+  if (!module) throw std::system_error(GetLastError(), std::system_category(), "Could not load CLAP");
+  const auto* entry = reinterpret_cast<const clap_plugin_entry_t*>(GetProcAddress(module.get(), "clap_entry"));
+#else
+  const auto closeModule = [](void* handle) { dlclose(handle); };
+  const std::unique_ptr<void, decltype(closeModule)> module(dlopen(binary, RTLD_LOCAL | RTLD_NOW), closeModule);
   if (!module) throw std::runtime_error(dlerror());
   const auto* entry = static_cast<const clap_plugin_entry_t*>(dlsym(module.get(), "clap_entry"));
+#endif
   require(entry && entry->init(binary), "Could not initialize the CLAP entry");
   const std::unique_ptr<const clap_plugin_entry_t, void(*)(const clap_plugin_entry_t*)>
       initialized(entry, [](const clap_plugin_entry_t* instance) { instance->deinit(); });
@@ -145,7 +169,29 @@ void checkClapState(const char* binary, const std::vector<uint8_t>& seed,
   verify(saved);
   require(!load(std::span(saved).first(saved.size() - 1)), "CLAP accepted truncated host state");
   verify(save());
-  std::cout << "CLAP preserved the assets and both levels, and rejected a truncated stream.\n";
+  require(plugin->activate(plugin.get(), 48000, 128, 128), "Could not activate CLAP");
+  const bool started = plugin->start_processing(plugin.get());
+  if (!started) plugin->deactivate(plugin.get());
+  require(started, "Could not start CLAP processing");
+  bool processed = true;
+  const clap_input_events_t inputEvents{nullptr, [](const clap_input_events_t*) -> uint32_t { return 0; },
+      [](const clap_input_events_t*, uint32_t) -> const clap_event_header_t* { return nullptr; }};
+  const clap_output_events_t outputEvents{nullptr,
+      [](const clap_output_events_t*, const clap_event_header_t*) { return false; }};
+  const auto rendered = renderBlocks([&](auto& out, const auto& in) {
+    float* input[]{const_cast<float*>(in.channel_ptr(0)), const_cast<float*>(in.channel_ptr(1))};
+    float* output[]{out.channel_ptr(0), out.channel_ptr(1)};
+    const clap_audio_buffer_t inputAudio{.data32 = input, .channel_count = 2};
+    clap_audio_buffer_t outputAudio{.data32 = output, .channel_count = 2};
+    const clap_process_t process{
+        .steady_time = -1, .frames_count = 128, .audio_inputs = &inputAudio, .audio_outputs = &outputAudio,
+        .audio_inputs_count = 1, .audio_outputs_count = 1, .in_events = &inputEvents, .out_events = &outputEvents};
+    processed &= plugin->process(plugin.get(), &process) != CLAP_PROCESS_ERROR;
+  });
+  plugin->stop_processing(plugin.get());
+  plugin->deactivate(plugin.get());
+  require(processed && rendered == expected, "Hosted CLAP rendered different samples");
+  std::cout << "Hosted CLAP rendered identical samples, preserved state, and rejected truncation.\n";
 }
 
 void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
@@ -183,16 +229,36 @@ void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "--verify-preset") {
+    try {
+      pulp::format::HeadlessHost host(createTone3000);
+      auto& processor = static_cast<t3k::Processor&>(*host.processor());
+      const auto values = processor.loadPreset(argv[2]);
+      for (std::size_t i = 0; i < values.size(); ++i)
+        host.state().set_value(t3k::controls[i].id, values[i]);
+      host.prepare(48000, 128, 2, 2);
+      const auto samples = render(host);
+      require(std::all_of(samples.begin(), samples.end(), [](float value) {
+        return std::isfinite(value);
+      }), "Preset rendered nonfinite samples");
+      std::cout << "Loaded " << processor.blockCount() << " blocks and rendered "
+                << samples.size() / 2 << " stereo frames\n";
+      return 0;
+    } catch (const std::exception& error) {
+      std::cerr << error.what() << '\n';
+      return 1;
+    }
+  }
   if (argc != 3
-#if defined(__APPLE__)
+#if defined(T3K_CHECK_PLUGIN_FORMATS)
       && argc != 4 && argc != 5
 #endif
   ) {
     std::cerr << "Usage: " << argv[0] << " <file.nam> <cabinet.wav>"
-#if defined(__APPLE__)
+#if defined(T3K_CHECK_PLUGIN_FORMATS)
               << " [CLAP bundle executable [VST3 bundle]]"
 #endif
-              << '\n';
+              << "\n       " << argv[0] << " --verify-preset <file.tonepreset>\n";
     return 2;
   }
   try {
@@ -278,7 +344,7 @@ int main(int argc, char** argv) {
       require(audio != render(empty), "Resampled processor bypassed the loaded rig");
       std::cout << "Loaded rig rendered at " << rate << " Hz with " << latency << " samples of latency.\n";
     }
-#if defined(__APPLE__)
+#if defined(T3K_CHECK_PLUGIN_FORMATS)
     if (argc >= 4) checkClapState(argv[3], state, before, expected, processor.descriptor().tail_samples);
     if (argc == 5) checkVst3State(argv[4], state, expected);
 #endif

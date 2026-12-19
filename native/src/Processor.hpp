@@ -50,6 +50,8 @@ struct BlockSettings {
   float mix = -1.0f;  // Use the model or IR's default mix.
   float modelSize = 0.0f;
   bool normalizeModel = false;
+  bool enabled = true;
+  bool stereoIr = true;
   bool operator==(const BlockSettings&) const = default;
 };
 
@@ -95,6 +97,7 @@ public:
   std::optional<BlockSettings> blockSettings(std::size_t index) const;
   bool blockIsModel(std::size_t index) const;
   bool blockHasTiers(std::size_t index) const;
+  bool blockHasStereoIr(std::size_t index) const;
   struct GpuStatus {
     bool requested = false;
     int latencySamples = 0;

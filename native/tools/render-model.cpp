@@ -54,6 +54,7 @@ std::vector<std::pair<std::size_t, t3k::BlockSettings>> blockSettings;
 
 std::unique_ptr<pulp::format::Processor> createModelProcessor() {
   auto processor = std::make_unique<t3k::Processor>();
+  if (modelPath.extension() == ".tonepreset") return processor;
   processor->setGpuRequested(gpuRequested);
   processor->loadModel(modelPath);
   if (!cabinetPath.empty()) processor->loadCabinet(cabinetPath);
@@ -67,12 +68,21 @@ std::unique_ptr<pulp::format::Processor> createModelProcessor() {
   return processor;
 }
 
+void loadPresetInput(pulp::format::HeadlessHost& host) {
+  if (modelPath.extension() != ".tonepreset") return;
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  const auto values = processor.loadPreset(modelPath);
+  for (std::size_t i = 0; i < values.size(); ++i)
+    host.state().set_value(t3k::controls[i].id, values[i]);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc < 4) {
     std::cerr << "Usage: " << argv[0]
-              << " <file.nam> <input.wav> <output.wav> [timings.txt] [--cabinet <file.wav>] [--block <frames>]"
+              << " <file.nam|file.tonepreset> <input.wav> <output.wav> [timings.txt]"
+                 " [--cabinet <file.wav>] [--block <frames>]"
                  " [--append-model <file.nam> | --append-ir <file.wav>]..."
                  " [--block-settings <index,input,output,mix[,size,normalize]>]"
                  " [--vst3 <bundle> [--state <component-state-file>] [--settle-ms <ms>] [--preroll <blocks>]]"
@@ -156,6 +166,10 @@ int main(int argc, char** argv) {
 
     if (gpuRequested && !statePath.empty())
       throw std::runtime_error("--state already supplies the saved GPU preference");
+    if (modelPath.extension() == ".tonepreset" &&
+        (gpuRequested || !statePath.empty() || !cabinetPath.empty() ||
+         !appendedBlocks.empty() || !blockSettings.empty()))
+      throw std::runtime_error("A preset already supplies the rig, controls and GPU preference");
     if ((!statePath.empty() || settleMs != 0 || prerollBlocks != 0) && vst3Path.empty())
       throw std::runtime_error("--state, --settle-ms, and --preroll require --vst3");
 #if !defined(__APPLE__)
@@ -178,6 +192,7 @@ int main(int argc, char** argv) {
       std::vector<uint8_t> state;
       if (statePath.empty()) {
         pulp::format::HeadlessHost seed(createModelProcessor);
+        loadPresetInput(seed);
         state = seed.save_state();
       } else {
         std::ifstream file(statePath, std::ios::binary);
@@ -209,6 +224,7 @@ int main(int argc, char** argv) {
       if (!saveStatePath.empty()) saveState(plugin->save_state());
     } else {
       host = std::make_unique<pulp::format::HeadlessHost>(createModelProcessor);
+      loadPresetInput(*host);
       host->prepare(input->sample_rate, static_cast<int>(block), 2, 2);
       if (!saveStatePath.empty()) saveState(host->save_state());
     }

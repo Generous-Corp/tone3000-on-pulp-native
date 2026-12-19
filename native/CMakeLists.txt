@@ -2,56 +2,100 @@ cmake_minimum_required(VERSION 3.24)
 project(Tone3000Native LANGUAGES C CXX)
 
 find_package(Pulp 1.300.3 CONFIG REQUIRED)
-include("${Pulp_DIR}/PulpVellumEditorPackage.cmake")
-set(PULP_PLUGIN_ENTRY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
 include(cmake/Nam.cmake)
 
-set(T3K_UPSTREAM_RECEIPT "${CMAKE_CURRENT_SOURCE_DIR}/../upstream-source.json")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${T3K_UPSTREAM_RECEIPT}")
-file(READ "${T3K_UPSTREAM_RECEIPT}" _upstream_receipt)
-foreach(_field IN ITEMS repository commit version tag release_notes_url)
-    string(JSON T3K_UPSTREAM_${_field} GET "${_upstream_receipt}" "${_field}")
-endforeach()
-configure_file(src/UpstreamSource.hpp.in generated/UpstreamSource.hpp @ONLY)
+option(T3K_PROCESSOR_ONLY "Build the offline processor tools without the editor or plugin formats" OFF)
+option(T3K_FORMAT_TEST_ONLY "Build editor-free CLAP and VST3 modules for hosted verification" OFF)
+if(T3K_PROCESSOR_ONLY AND T3K_FORMAT_TEST_ONLY)
+    message(FATAL_ERROR "Choose either offline processor tools or hosted format verification")
+endif()
+if(T3K_FORMAT_TEST_ONLY)
+    set(_plugin_name "TONE3000 Format Test")
+    set(_bundle_id "com.generouscorp.tone3000.formattest")
+else()
+    set(_plugin_name "TONE3000 Native Preview")
+    set(_bundle_id "com.generouscorp.tone3000.preview")
+endif()
+set(_vendor "Generous Corp")
+set(_plugin_version "0.0.1")
 
-pulp_add_vellum_editor_package(tone3000-controls
-    VIEW_HEADER src/LevelControls.hpp
-    VIEW_TYPE t3k::LevelControls)
-
-set(_formats VST3 CLAP Standalone)
-option(T3K_MACOS_AUV3 "Build a macOS AUv3 preview instead of the AUv2 component" OFF)
-set(_component_code TnPv)
-if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    if(T3K_MACOS_AUV3)
-        enable_language(OBJC OBJCXX)
-        list(APPEND _formats AUv3)
-        set(_component_code TnP3)
-        set(PULP_AUV3_ENTRY_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/au_v3_entry.cpp")
+if(T3K_PROCESSOR_ONLY)
+    add_library(Tone3000Native_Core STATIC src/Processor.cpp)
+    add_library(Tone3000Native::Processor ALIAS Tone3000Native_Core)
+    target_include_directories(Tone3000Native_Core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(Tone3000Native_Core PUBLIC
+        PULP_PLUGIN_NAME="${_plugin_name}"
+        PULP_BUNDLE_ID="${_bundle_id}"
+        PULP_PLUGIN_VENDOR="${_vendor}"
+        PULP_PLUGIN_VERSION="${_plugin_version}")
+    target_link_libraries(Tone3000Native_Core PUBLIC Pulp::format-core)
+else()
+    set(PULP_PLUGIN_ENTRY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    if(T3K_FORMAT_TEST_ONLY)
+        set(_editor NO_EDITOR)
+        set(_formats VST3 CLAP)
+        set(_component_code TnFt)
     else()
-        list(APPEND _formats AU)
+        include("${Pulp_DIR}/PulpVellumEditorPackage.cmake")
+
+        set(T3K_UPSTREAM_RECEIPT "${CMAKE_CURRENT_SOURCE_DIR}/../upstream-source.json")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${T3K_UPSTREAM_RECEIPT}")
+        file(READ "${T3K_UPSTREAM_RECEIPT}" _upstream_receipt)
+        foreach(_field IN ITEMS repository commit version tag release_notes_url)
+            string(JSON T3K_UPSTREAM_${_field} GET "${_upstream_receipt}" "${_field}")
+        endforeach()
+        configure_file(src/UpstreamSource.hpp.in generated/UpstreamSource.hpp @ONLY)
+
+        pulp_add_vellum_editor_package(tone3000-controls
+            VIEW_HEADER src/LevelControls.hpp
+            VIEW_TYPE t3k::LevelControls)
+
+        set(_formats VST3 CLAP Standalone)
+        option(T3K_MACOS_AUV3 "Build a macOS AUv3 preview instead of the AUv2 component" OFF)
+        set(_component_code TnPv)
+        if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+            if(T3K_MACOS_AUV3)
+                enable_language(OBJC OBJCXX)
+                list(APPEND _formats AUv3)
+                set(_component_code TnP3)
+                set(PULP_AUV3_ENTRY_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/au_v3_entry.cpp")
+            else()
+                list(APPEND _formats AU)
+            endif()
+        endif()
+
+        set(_editor UI tone3000-controls)
+    endif()
+
+    pulp_add_plugin(Tone3000Native
+        ${_editor}
+        FORMATS ${_formats}
+        PLUGIN_CODE ${_component_code}
+        MANUFACTURER_CODE Gnrs
+        PLUGIN_NAME "${_plugin_name}"
+        BUNDLE_ID "${_bundle_id}"
+        MANUFACTURER "${_vendor}"
+        VERSION "${_plugin_version}"
+        CATEGORY Effect
+        PROCESSOR_FACTORY createTone3000
+        SOURCES src/Processor.cpp)
+    if(NOT T3K_FORMAT_TEST_ONLY)
+        target_include_directories(Tone3000Native_Core PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated")
     endif()
 endif()
 
-pulp_add_plugin(Tone3000Native
-    UI tone3000-controls
-    FORMATS ${_formats}
-    PLUGIN_CODE ${_component_code}
-    MANUFACTURER_CODE Gnrs
-    PLUGIN_NAME "TONE3000 Native Preview"
-    BUNDLE_ID "com.generouscorp.tone3000.preview"
-    MANUFACTURER "Generous Corp"
-    VERSION "0.0.1"
-    CATEGORY Effect
-    PROCESSOR_FACTORY createTone3000
-    SOURCES src/Processor.cpp)
-
 target_compile_features(Tone3000Native_Core PUBLIC cxx_std_23)
-target_include_directories(Tone3000Native_Core PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(Tone3000Native_Core SYSTEM PUBLIC
     "${T3K_NAM_SOURCE_ROOT}/AudioDSPTools/dsp/ResamplingContainer")
+# The bundled resampler's WDL headers require signed plain char. On Linux
+# AArch64, GCC and Clang default to unsigned char.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    target_compile_options(Tone3000Native_Core PUBLIC
+        "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>:-fsigned-char>")
+endif()
 target_link_libraries(Tone3000Native_Core PUBLIC "$<LINK_LIBRARY:WHOLE_ARCHIVE,Tone3000Nam>" Pulp::gpu-audio)
 
-if(APPLE)
+if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
     set_source_files_properties(LICENSE "${T3K_UPSTREAM_RECEIPT}" PROPERTIES
         HEADER_FILE_ONLY TRUE
         MACOSX_PACKAGE_LOCATION Resources)
@@ -82,6 +126,7 @@ target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pu
 
 add_executable(tone3000-check-rig-state EXCLUDE_FROM_ALL tools/check-rig-state.cpp)
 target_link_libraries(tone3000-check-rig-state PRIVATE Tone3000Native::Processor)
-if(APPLE)
-    target_link_libraries(tone3000-check-rig-state PRIVATE Pulp::host)
+if(APPLE OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(tone3000-check-rig-state PRIVATE T3K_CHECK_PLUGIN_FORMATS)
+    target_link_libraries(tone3000-check-rig-state PRIVATE Pulp::host Pulp::clap ${CMAKE_DL_LIBS})
 endif()

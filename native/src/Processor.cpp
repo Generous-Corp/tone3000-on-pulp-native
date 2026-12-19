@@ -6,6 +6,7 @@
 #include <array>
 #include <bit>
 #include <fstream>
+#include <type_traits>
 
 namespace t3k {
 namespace {
@@ -15,6 +16,11 @@ constexpr std::array<uint8_t, 4> stateTag{'T', '3', 'R', '1'};
 constexpr std::array<uint8_t, 4> oldChainTag{'T', '3', 'R', '2'};
 constexpr std::array<uint8_t, 4> trimChainTag{'T', '3', 'R', '3'};
 constexpr std::array<uint8_t, 4> chainTag{'T', '3', 'R', '4'};
+constexpr std::array<uint8_t, 4> bypassChainTag{'T', '3', 'R', '5'};
+constexpr std::array<uint8_t, 4> irRoutingChainTag{'T', '3', 'R', '6'};
+constexpr uint32_t normalizeModelFlag = 1;
+constexpr uint32_t bypassBlockFlag = 2;
+constexpr uint32_t monoIrFlag = 4;
 constexpr std::array<uint8_t, 4> oldPresetTag{'T', '3', 'P', '1'};
 constexpr std::array<uint8_t, 4> gatePresetTag{'T', '3', 'P', '2'};
 constexpr std::array<uint8_t, 4> presetTag{'T', '3', 'P', '3'};
@@ -103,9 +109,10 @@ void Processor::Rig::summarize() {
   // Only IRs after the last NAM can open the mono chain into stereo.
   // Record the first stereo IR in playback order.
   for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
+    if (!it->settings.enabled) continue;
     const auto ir = std::get_if<IrAsset>(&it->asset);
     if (!ir) break;
-    if ((*ir)->stage.hasStereoKernel()) stereoStartIr = ir->get();
+    if (it->settings.stereoIr && (*ir)->stage.hasStereoKernel()) stereoStartIr = ir->get();
   }
 }
 
@@ -122,8 +129,10 @@ void Processor::publishRig(std::unique_ptr<Rig> rig) {
 void Processor::updateTail() {
   int chainTail = 0;
   if (ChainRate::processingRate(rigRate_) == ChainRate::baseRate)
-    for (const auto& block : rig_->blocks)
+    for (const auto& block : rig_->blocks) {
+      if (!block.settings.enabled) continue;
       if (const auto ir = std::get_if<IrAsset>(&block.asset)) chainTail += (*ir)->stage.tailSamples();
+    }
   const int samples = static_cast<int>(std::ceil(chainTail * rigRate_ / ChainRate::baseRate));
   if (tailSamples_.exchange(samples, std::memory_order_relaxed) != samples)
     flag_tail_changed();
@@ -131,9 +140,11 @@ void Processor::updateTail() {
 
 void Processor::updateLatency() {
   int samples = conversionLatency_;
-  for (const auto& block : rig_->blocks)
+  for (const auto& block : rig_->blocks) {
+    if (!block.settings.enabled) continue;
     if (const auto model = std::get_if<ModelAsset>(&block.asset))
       samples += (*model)->stage.latencySamples();
+  }
   if (latency_.exchange(samples, std::memory_order_relaxed) != samples) flag_latency_changed();
 }
 
@@ -141,6 +152,7 @@ Processor::GpuStatus Processor::gpuStatus() const {
   std::lock_guard lock(rigMutex_);
   GpuStatus status{.requested = rig_->gpuRequested};
   for (const auto& block : rig_->blocks) {
+    if (!block.settings.enabled) continue;
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
       status.latencySamples += (*model)->stage.latencySamples();
       const auto delivery = (*model)->stage.gpuDelivery();
@@ -161,6 +173,7 @@ void Processor::setGpuRequested(bool requested) {
   auto replacement = std::make_unique<Rig>(*rig_);
   replacement->gpuRequested = requested;
   for (auto& block : replacement->blocks) {
+    if (!block.settings.enabled) continue;
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
       auto next = std::make_shared<Asset<NamStage>>();
       next->bytes = (*model)->bytes;
@@ -174,13 +187,14 @@ void Processor::setGpuRequested(bool requested) {
 }
 
 void Processor::prepareBlock(Block& block, bool gpuRequested) const {
+  if (!block.settings.enabled) return;
   const auto rate = ChainRate::processingRate(rigRate_);
   if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
     const auto gpuModel = gpuRequested && rigRate_ == ChainRate::baseRate
         ? std::span<const uint8_t>((*model)->bytes) : std::span<const uint8_t>{};
     (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel);
   } else {
-    std::get<IrAsset>(block.asset)->stage.prepare(rate);
+    std::get<IrAsset>(block.asset)->stage.prepare(rate, block.settings.stereoIr);
   }
 }
 
@@ -282,23 +296,36 @@ bool Processor::blockHasTiers(std::size_t index) const {
   return model && (*model)->stage.hasTiers();
 }
 
+bool Processor::blockHasStereoIr(std::size_t index) const {
+  std::lock_guard lock(rigMutex_);
+  if (index >= rig_->blocks.size()) return false;
+  const auto ir = std::get_if<IrAsset>(&rig_->blocks[index].asset);
+  return ir && (*ir)->stage.hasStereoKernel();
+}
+
 bool Processor::setBlockSettings(std::size_t index, BlockSettings settings) {
   std::lock_guard lock(rigMutex_);
   if (index >= rig_->blocks.size() || !validBlockSettings(settings)) return false;
   const auto& current = rig_->blocks[index];
   const auto model = std::get_if<ModelAsset>(&current.asset);
   if (!model && (settings.modelSize != 0.0f || settings.normalizeModel)) return false;
+  if (model && !settings.stereoIr) return false;
   if (current.settings == settings) return true;
   auto rig = std::make_unique<Rig>(*rig_);
   auto& block = rig->blocks[index];
   block.settings = settings;
-  if (model && (*model)->stage.hasTiers() && current.settings.modelSize != settings.modelSize) {
-    // A tier change can reset or allocate inside the NAM engine. Prepare a
-    // replacement instance before publishing to keep that work off audio.
-    auto next = std::make_shared<Asset<NamStage>>();
-    next->bytes = (*model)->bytes;
-    next->stage.load(next->bytes);
-    block.asset = std::move(next);
+  const bool tierChanged = model && (*model)->stage.hasTiers() &&
+      current.settings.modelSize != settings.modelSize;
+  const bool irRoutingChanged = current.settings.stereoIr != settings.stereoIr;
+  if (settings.enabled && (!current.settings.enabled || tierChanged || irRoutingChanged)) {
+    // Start with fresh DSP history after a bypass, tier, or IR routing change. The audio
+    // reader may still be using the previous asset until publication.
+    block.asset = std::visit([](const auto& asset) -> BlockAsset {
+      auto next = std::make_shared<typename std::decay_t<decltype(asset)>::element_type>();
+      next->bytes = asset->bytes;
+      next->stage.load(next->bytes);
+      return next;
+    }, current.asset);
     if (rigPrepared_) prepareBlock(block, rig->gpuRequested);
   }
   publishRig(std::move(rig));
@@ -309,6 +336,7 @@ bool Processor::setBlockSettings(std::size_t index, BlockSettings settings) {
 void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, float targetDb) {
   bool stereoOpened = false;
   for (const auto& block : rig.blocks) {
+    if (!block.settings.enabled) continue;
     const float mix = block.settings.mix;
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
       auto& nam = (*model)->stage;
@@ -399,7 +427,14 @@ std::vector<uint8_t> Processor::serialize_plugin_state() const {
     appendAsset(state, bytesOf(rig_->cabinet));
     return state;
   }
-  state.insert(state.end(), chainTag.begin(), chainTag.end());
+  const bool monoIr = std::any_of(rig_->blocks.begin(), rig_->blocks.end(), [](const Block& block) {
+    return !block.settings.stereoIr;
+  });
+  const bool bypass = std::any_of(rig_->blocks.begin(), rig_->blocks.end(), [](const Block& block) {
+    return !block.settings.enabled;
+  });
+  const auto& tag = monoIr ? irRoutingChainTag : bypass ? bypassChainTag : chainTag;
+  state.insert(state.end(), tag.begin(), tag.end());
   appendU32(state, static_cast<uint32_t>(rig_->blocks.size()));
   for (const auto& block : rig_->blocks) {
     state.push_back(static_cast<uint8_t>(block.asset.index()));
@@ -407,7 +442,9 @@ std::vector<uint8_t> Processor::serialize_plugin_state() const {
     appendU32(state, std::bit_cast<uint32_t>(block.settings.output));
     appendU32(state, std::bit_cast<uint32_t>(block.settings.mix));
     appendU32(state, std::bit_cast<uint32_t>(block.settings.modelSize));
-    appendU32(state, block.settings.normalizeModel ? 1u : 0u);
+    appendU32(state, (block.settings.normalizeModel ? normalizeModelFlag : 0u) |
+                     (block.settings.enabled ? 0u : bypassBlockFlag) |
+                     (block.settings.stereoIr ? 0u : monoIrFlag));
     std::visit([&](const auto& asset) { appendAsset(state, asset->bytes); }, block.asset);
   }
   return state;
@@ -435,7 +472,10 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
       const bool simple = std::equal(stateTag.begin(), stateTag.end(), bytes.begin());
       const bool old = std::equal(oldChainTag.begin(), oldChainTag.end(), bytes.begin());
       const bool trim = std::equal(trimChainTag.begin(), trimChainTag.end(), bytes.begin());
-      if (!simple && !old && !trim && !std::equal(chainTag.begin(), chainTag.end(), bytes.begin())) return false;
+      const bool bypass = std::equal(bypassChainTag.begin(), bypassChainTag.end(), bytes.begin());
+      const bool irRouting = std::equal(irRoutingChainTag.begin(), irRoutingChainTag.end(), bytes.begin());
+      if (!simple && !old && !trim && !bypass && !irRouting &&
+          !std::equal(chainTag.begin(), chainTag.end(), bytes.begin())) return false;
       bytes = bytes.subspan(stateTag.size());
       if (simple) {
         add.template operator()<NamStage>(takeAsset(bytes, modelLimit));
@@ -454,10 +494,16 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
                         std::bit_cast<float>(takeU32(bytes))};
             if (!trim) {
               settings.modelSize = std::bit_cast<float>(takeU32(bytes));
-              const auto normalize = takeU32(bytes);
-              if (normalize > 1 || (kind == 1 && (normalize != 0 || settings.modelSize != 0.0f)))
+              const auto flags = takeU32(bytes);
+              const auto allowed = normalizeModelFlag | ((bypass || irRouting) ? bypassBlockFlag : 0u) |
+                  (irRouting ? monoIrFlag : 0u);
+              settings.normalizeModel = (flags & normalizeModelFlag) != 0;
+              settings.enabled = (flags & bypassBlockFlag) == 0;
+              settings.stereoIr = (flags & monoIrFlag) == 0;
+              if ((flags & ~allowed) != 0 ||
+                  (kind == 1 && (settings.normalizeModel || settings.modelSize != 0.0f)) ||
+                  (kind == 0 && !settings.stereoIr))
                 return false;
-              settings.normalizeModel = normalize != 0;
             }
             if (!validBlockSettings(settings)) return false;
           }

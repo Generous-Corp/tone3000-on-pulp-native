@@ -1,7 +1,7 @@
 [
   {
     "repository": "https://github.com/Generous-Corp/tone3000-on-pulp",
-    "commit": "c1bb619d85140f29f3bfb73edb229ca7da306932",
+    "commit": "c2e76c7027c6c82b717fe7e32aaa14185d3551e6",
     "destination": ".",
     "paths": [
       "native/CMakeLists.txt",
@@ -11,7 +11,8 @@
       "native/src",
       "native/tools",
       "upstream-source.json",
-      "plugin/src/NamA2Engine.cpp"
+      "plugin/src/NamA2Engine.cpp",
+      "tools/inspect_upstream_preset.py"
     ]
   },
   {

@@ -3,6 +3,7 @@
 #include "Processor.hpp"
 #include "UpstreamSource.hpp"
 
+#include <pulp/platform/open_url.hpp>
 #include <pulp/vellum/editor_env.hpp>
 #include <vellum/platform/file_dialog.hpp>
 #include <vellum/view/buttons.hpp>
@@ -64,7 +65,7 @@ public:
     chain->flex().preferred_height = 34;
     addButton(*chain, "Append NAM", [this] { chooseAsset("Append NAM", Asset::Model, true); }, 120);
     addButton(*chain, "Append IR", [this] { chooseAsset("Append IR", Asset::Impulse, true); }, 120);
-    addButton(*chain, "Remove Last", [this] {
+    removeLast_ = addButton(*chain, "Remove Last", [this] {
       try {
         status_->set_text(processor_.removeLastBlock() ? "Last block removed" : "The chain is empty");
         refreshBlock();
@@ -79,7 +80,7 @@ public:
     selection->flex().justify_content = vellum::view::FlexJustify::space_around;
     selection->flex().align_items = vellum::view::FlexAlign::center;
     selection->flex().preferred_height = 34;
-    addButton(*selection, "Previous", [this] {
+    previous_ = addButton(*selection, "Previous", [this] {
       if (selected_ != 0) --selected_;
       refreshBlock();
     }, 90);
@@ -88,7 +89,7 @@ public:
     selected->flex().preferred_width = 150;
     blockLabel_ = selected.get();
     selection->add_child(std::move(selected));
-    addButton(*selection, "Next", [this] { ++selected_; refreshBlock(); }, 90);
+    next_ = addButton(*selection, "Next", [this] { ++selected_; refreshBlock(); }, 90);
     controls->add_child(std::move(selection));
 
     auto order = std::make_unique<vellum::view::View>();
@@ -105,11 +106,17 @@ public:
     modelOptions->flex().direction = vellum::view::FlexDirection::row;
     modelOptions->flex().justify_content = vellum::view::FlexJustify::space_around;
     modelOptions->flex().preferred_height = 34;
-    addModelToggle(*modelOptions, "Full Tier", tier_, [](BlockSettings& settings, bool on) {
+    addBlockToggle(*modelOptions, "Active", enabled_, [](BlockSettings& settings, bool on) {
+      settings.enabled = on;
+    });
+    addBlockToggle(*modelOptions, "Full Tier", tier_, [](BlockSettings& settings, bool on) {
       settings.modelSize = on ? 1.0f : 0.0f;
     });
-    addModelToggle(*modelOptions, "Normalize", normalize_, [](BlockSettings& settings, bool on) {
+    addBlockToggle(*modelOptions, "Normalize", normalize_, [](BlockSettings& settings, bool on) {
       settings.normalizeModel = on;
+    });
+    addBlockToggle(*modelOptions, "Stereo IR", stereoIr_, [](BlockSettings& settings, bool on) {
+      settings.stereoIr = on;
     });
     controls->add_child(std::move(modelOptions));
 
@@ -216,11 +223,10 @@ private:
       view->flex().preferred_height = 32;
       about->add_child(std::move(view));
     };
-    auto link = [&about](std::string text, std::string url) {
-      auto view = std::make_unique<vellum::view::HyperlinkButton>(std::move(text), std::move(url));
-      view->flex().preferred_width = 190;
-      view->flex().preferred_height = 32;
-      about->add_child(std::move(view));
+    auto link = [this, &about](const std::string& text, std::string url) {
+      addButton(*about, text.c_str(), [url = std::move(url)] {
+        pulp::platform::open_url(url);
+      }, 285);
     };
 
     label(std::string("TONE3000 on Pulp ") + PULP_PLUGIN_VERSION);
@@ -303,28 +309,37 @@ private:
     gpu_->set_on(processor_.gpuStatus().requested);
     const auto count = processor_.blockCount();
     selected_ = count ? std::min(selected_, count - 1) : 0;
-    moveEarlier_->set_enabled(selected_ > 0);
-    moveLater_->set_enabled(selected_ + 1 < count);
+    const bool hasPrevious = selected_ > 0;
+    const bool hasNext = selected_ + 1 < count;
+    previous_->set_enabled(hasPrevious);
+    next_->set_enabled(hasNext);
+    moveEarlier_->set_enabled(hasPrevious);
+    moveLater_->set_enabled(hasNext);
+    removeLast_->set_enabled(count != 0);
     blockLabel_->set_text(count ? std::string(processor_.blockIsModel(selected_) ? "NAM " : "IR ")
                                       + std::to_string(selected_ + 1) + " of " + std::to_string(count)
                                 : "No blocks");
     const auto settings = processor_.blockSettings(selected_);
     for (auto* knob : blockKnobs_) knob->set_visible(settings.has_value());
+    enabled_->set_visible(settings.has_value());
     tier_->set_visible(processor_.blockHasTiers(selected_));
     normalize_->set_visible(processor_.blockIsModel(selected_));
+    stereoIr_->set_visible(processor_.blockHasStereoIr(selected_));
     if (!settings) return;
+    enabled_->set_on(settings->enabled);
     tier_->set_on(settings->modelSize > 0.0f);
     normalize_->set_on(settings->normalizeModel);
+    stereoIr_->set_on(settings->stereoIr);
     blockKnobs_[0]->set_value(settings->input);
     blockKnobs_[1]->set_value(settings->output);
     blockKnobs_[2]->set_value(settings->mix);
   }
 
-  void addModelToggle(vellum::view::View& row, const char* label, vellum::view::ToggleButton*& handle,
+  void addBlockToggle(vellum::view::View& row, const char* label, vellum::view::ToggleButton*& handle,
                       void (*update)(BlockSettings&, bool)) {
     auto toggle = std::make_unique<vellum::view::ToggleButton>();
     toggle->set_label(label);
-    toggle->flex().preferred_width = 162;
+    toggle->flex().preferred_width = 110;
     toggle->flex().preferred_height = 34;
     toggle->on_toggle = [this, update](bool on) {
       try {
@@ -408,10 +423,15 @@ private:
   vellum::view::Label* status_ = nullptr;
   vellum::view::ToggleButton* gpu_ = nullptr;
   vellum::view::Label* blockLabel_ = nullptr;
+  ActionButton* previous_ = nullptr;
+  ActionButton* next_ = nullptr;
+  ActionButton* removeLast_ = nullptr;
   ActionButton* moveEarlier_ = nullptr;
   ActionButton* moveLater_ = nullptr;
   vellum::view::ToggleButton* tier_ = nullptr;
+  vellum::view::ToggleButton* enabled_ = nullptr;
   vellum::view::ToggleButton* normalize_ = nullptr;
+  vellum::view::ToggleButton* stereoIr_ = nullptr;
   std::size_t selected_ = 0;
   std::array<vellum::view::Knob*, 3> blockKnobs_{};
   std::vector<vellum::view::ParameterBinding> bindings_;

@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""Validate upstream T3KH/T3KB preset framing without framework dependencies."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import struct
+from pathlib import Path
+
+MAX_FILE_BYTES = 128 * 1024 * 1024
+MAX_ASSET_BYTES = 64 * 1024 * 1024
+CONTROLS = {
+    "inputLevel": (0.0, 1.0, 0.5),
+    "outputLevel": (0.0, 1.0, 0.5),
+    "gateThreshold": (-100.0, 0.0, -80.0),
+    "gateEnabled": (0.0, 1.0, 1.0),
+    "gateRelease": (5.0, 500.0, 50.0),
+    "gateHold": (0.0, 200.0, 20.0),
+    "gateRange": (20.0, 80.0, 80.0),
+    "targetLoudness": (-60.0, 0.0, -18.0),
+}
+DEFAULT_EQ_BANDS = (
+    ("lowshelf", 100.0, 0.71),
+    ("bell", 250.0, 1.0),
+    ("bell", 650.0, 1.0),
+    ("bell", 1600.0, 1.0),
+    ("bell", 3500.0, 1.4),
+    ("highshelf", 8000.0, 0.71),
+)
+
+
+def read_compressed_int(data: bytes, offset: int = 0) -> tuple[int, int]:
+    """Read a bounded compressed integer."""
+    if offset >= len(data):
+        raise ValueError("missing compressed integer prefix")
+    prefix = data[offset]
+    count = prefix & 0x7f
+    if count > 4 or offset + 1 + count > len(data):
+        raise ValueError("invalid compressed integer length")
+    magnitude = int.from_bytes(data[offset + 1:offset + 1 + count], "little")
+    return (-magnitude if prefix & 0x80 else magnitude), offset + 1 + count
+
+
+def read_string(data: bytes, offset: int = 0) -> tuple[str, int]:
+    """Read a NUL-terminated UTF-8 stream string with a bounded scan."""
+    end = data.find(b"\0", offset)
+    if end < 0:
+        raise ValueError("unterminated stream string")
+    try:
+        value = data[offset:end].decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError("invalid UTF-8 stream string") from error
+    return value, end + 1
+
+
+def read_variant(data: bytes, offset: int = 0, depth: int = 0) -> tuple[object, int]:
+    """Read scalar JUCE-compatible variant values with strict bounds."""
+    size, cursor = read_compressed_int(data, offset)
+    if size <= 0 or cursor >= len(data):
+        raise ValueError("invalid variant payload length")
+    if depth > 32:
+        raise ValueError("variant nesting is too deep")
+    end = cursor + size
+    if end > len(data):
+        raise ValueError("variant payload exceeds input")
+    marker = data[cursor]
+    cursor += 1
+    if marker == 1 and end - cursor == 4:
+        return int.from_bytes(data[cursor:end], "little", signed=True), end
+    if marker == 2 and cursor == end:
+        return True, end
+    if marker == 3 and cursor == end:
+        return False, end
+    if marker == 4 and end - cursor == 8:
+        return struct.unpack_from("<d", data, cursor)[0], end
+    if marker == 5:
+        value, next_cursor = read_string(data, cursor)
+        if next_cursor != end:
+            raise ValueError("string variant has trailing bytes")
+        return value, end
+    if marker == 6 and end - cursor == 8:
+        return int.from_bytes(data[cursor:end], "little", signed=True), end
+    if marker == 8:
+        return bytes(data[cursor:end]), end
+    if marker == 7:
+        count, cursor = read_compressed_int(data, cursor)
+        if count < 0 or count > 4096:
+            raise ValueError("invalid variant array length")
+        values = []
+        for _ in range(count):
+            value, cursor = read_variant(data, cursor, depth + 1)
+            values.append(value)
+        if cursor != end:
+            raise ValueError("array variant has trailing bytes")
+        return values, end
+    raise ValueError(f"unsupported or malformed variant marker {marker}")
+
+
+def read_node(data: bytes, offset: int = 0, depth: int = 0) -> tuple[dict[str, object], int]:
+    """Read a bounded serialized property node."""
+    if depth > 32:
+        raise ValueError("node nesting is too deep")
+    node_type, cursor = read_string(data, offset)
+    if not node_type:
+        raise ValueError("node type is empty")
+    prop_count, cursor = read_compressed_int(data, cursor)
+    if prop_count < 0 or prop_count > 4096:
+        raise ValueError("invalid node property count")
+    properties: dict[str, object] = {}
+    for _ in range(prop_count):
+        name, cursor = read_string(data, cursor)
+        if not name or name in properties:
+            raise ValueError("invalid or repeated node property")
+        properties[name], cursor = read_variant(data, cursor, depth)
+    child_count, cursor = read_compressed_int(data, cursor)
+    if child_count < 0 or child_count > 4096:
+        raise ValueError("invalid node child count")
+    children = []
+    for _ in range(child_count):
+        child, cursor = read_node(data, cursor, depth + 1)
+        children.append(child)
+    return {"type": node_type, "properties": properties, "children": children}, cursor
+
+
+def chain_block_types(node: dict[str, object]) -> list[str]:
+    """Collect upstream ChainBlock type values in serialized order."""
+    result: list[str] = []
+    if node["type"] == "ChainBlock":
+        value = node["properties"].get("type")
+        if not isinstance(value, str):
+            raise ValueError("ChainBlock type is not a string")
+        result.append(value)
+    for child in node["children"]:
+        result.extend(chain_block_types(child))
+    return result
+
+
+def active_asset(block: dict[str, object]) -> tuple[int, bytes]:
+    """Resolve exactly the embedded asset referenced by a NAM or IR block."""
+    model_id = block["properties"].get("activeModelId")
+    if type(model_id) is not int:
+        raise ValueError("invalid or missing active model ID")
+    caches = [child for child in block["children"] if child["type"] == "ModelCache"]
+    if len(caches) != 1:
+        raise ValueError("expected exactly one embedded model cache")
+    matches = [
+        item["properties"].get("data")
+        for item in caches[0]["children"]
+        if item["type"] == "CachedModel"
+        and type(item["properties"].get("modelId")) is int
+        and item["properties"]["modelId"] == model_id
+    ]
+    if len(matches) != 1:
+        raise ValueError("active model is missing or duplicated in the cache")
+    payload = matches[0]
+    if not isinstance(payload, bytes) or not 0 < len(payload) <= MAX_ASSET_BYTES:
+        raise ValueError("invalid embedded asset size or type")
+    return model_id, payload
+
+
+def is_default_eq(node: dict) -> bool:
+    properties = node["properties"]
+    if (set(properties) - {"enabled", "pre"} or
+            type(properties.get("enabled", True)) is not bool or
+            properties.get("pre", False) is not False):
+        return False
+    bands = node["children"]
+    if len(bands) > len(DEFAULT_EQ_BANDS):
+        return False
+    for band, (kind, frequency, q) in zip(bands, DEFAULT_EQ_BANDS):
+        settings = band["properties"]
+        # Upstream stores a float Q promoted to a double.
+        stored_q = struct.unpack("<f", struct.pack("<f", q))[0]
+        if (band["type"] != "Band" or band["children"] or settings != {
+                "type": kind, "freqHz": frequency, "gainDb": 0.0, "q": stored_q,
+        }):
+            return False
+    return True
+
+
+def conversion_diagnostics(node: dict[str, object]) -> list[str]:
+    """Return explicit blockers for the currently supported native contract."""
+    diagnostics: list[str] = []
+    supported_blocks = {"nam", "ir"}
+
+    if node["type"] != "T3KPreset":
+        diagnostics.append(f"unsupported preset body: {node['type']}")
+    snapshots = [child for child in node["children"] if child["type"] == "ChainSnapshot"]
+    if len(snapshots) != 1:
+        diagnostics.append("expected exactly one chain snapshot")
+    for snapshot in snapshots:
+        properties = snapshot["properties"]
+        for field in ("stereoEnabled", "branched", "merged", "spreadPre", "branchAfterBlockId"):
+            if properties.get(field):
+                diagnostics.append(f"unsupported routing: {field}")
+        lanes = snapshot["children"]
+        if sum(lane["type"] == "ChainBlocks" for lane in lanes) != 1:
+            diagnostics.append("expected exactly one primary chain lane")
+        for lane in lanes:
+            if lane["type"] != "ChainBlocks" and lane["children"]:
+                diagnostics.append(f"unsupported populated chain lane: {lane['type']}")
+
+    def walk(current: dict[str, object]) -> None:
+        if current["type"] == "ChainBlock":
+            block_type = current["properties"].get("type")
+            if not isinstance(block_type, str) or block_type not in supported_blocks:
+                diagnostics.append(f"unsupported block type: {block_type}")
+            else:
+                try:
+                    active_asset(current)
+                except ValueError as error:
+                    diagnostics.append(f"{block_type} block asset: {error}")
+                eq_nodes = [child for child in current["children"] if child["type"] == "Eq"]
+                if len(eq_nodes) > 1 or any(not is_default_eq(eq) for eq in eq_nodes):
+                    diagnostics.append(f"unsupported {block_type} block EQ settings")
+        if current["type"] == "Param":
+            param_id = current["properties"].get("id")
+            if not isinstance(param_id, str) or param_id not in CONTROLS:
+                diagnostics.append(f"unsupported parameter: {param_id}")
+        for child in current["children"]:
+            walk(child)
+
+    walk(node)
+    return diagnostics
+
+
+def read_preset(path: Path) -> tuple[dict, dict | None, dict | None]:
+    with path.open("rb") as stream:
+        data = stream.read(MAX_FILE_BYTES + 1)
+    if len(data) > MAX_FILE_BYTES:
+        raise ValueError(f"file exceeds {MAX_FILE_BYTES} byte limit")
+    if len(data) < 4:
+        raise ValueError("file is shorter than its framing tag")
+    tag = data[:4].decode("ascii", "replace")
+    result: dict[str, object] = {
+        "path": str(path),
+        "tag": tag,
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+    if tag == "T3KH":
+        if len(data) < 8:
+            raise ValueError("T3KH file is missing its header length")
+        header_bytes = struct.unpack_from("<I", data, 4)[0]
+        if header_bytes > len(data) - 8:
+            raise ValueError("T3KH header extends past the file")
+        result["header_bytes"] = header_bytes
+        result["body_offset"] = 8 + header_bytes
+        body_offset = 8 + header_bytes
+        header, header_end = read_node(data[:body_offset], 8)
+        body, body_end = read_node(data, body_offset)
+        if header_end != body_offset or body_end != len(data):
+            raise ValueError("serialized trees do not match framing bounds")
+        if header["type"] != "T3KPresetHeader":
+            raise ValueError(f"unsupported identity header: {header['type']}")
+        result["header_type"] = header["type"]
+        result["body_type"] = body["type"]
+        result["chain_block_types"] = chain_block_types(body)
+        result["conversion_diagnostics"] = conversion_diagnostics(body)
+        return result, header, body
+    elif tag == "T3KB":
+        result["legacy"] = True
+        result["conversion_diagnostics"] = ["legacy framing has no supported conversion path"]
+    else:
+        raise ValueError(f"unsupported framing tag {tag!r}")
+    return result, None, None
+
+
+def inspect(path: Path) -> dict[str, object]:
+    return read_preset(path)[0]
+
+
+def number(value: object, low: float, high: float, field: str) -> float:
+    if type(value) not in (int, float) or not low <= value <= high:
+        raise ValueError(f"invalid {field}: expected a number in [{low}, {high}]")
+    return float(value)
+
+
+def native_preset(body: dict) -> bytes:
+    """Encode supported serial rigs in the native T3P3 preset format."""
+    diagnostics = conversion_diagnostics(body)
+    if diagnostics:
+        raise ValueError("; ".join(diagnostics))
+    if body["properties"].get("schemaVersion") != 1:
+        raise ValueError("unsupported preset schema version")
+    if any(child["type"] not in {"ChainSnapshot", "Params"} for child in body["children"]):
+        raise ValueError("unsupported preset state")
+    params = [child for child in body["children"] if child["type"] == "Params"]
+    if len(params) > 1:
+        raise ValueError("duplicate parameter tree")
+    values = {}
+    for param in params[0]["children"] if params else []:
+        fields = param["properties"]
+        key = fields.get("id")
+        if param["type"] != "Param" or not isinstance(key, str) or key not in CONTROLS or key in values:
+            raise ValueError("invalid or duplicate parameter")
+        values[key] = fields.get("value")
+    controls = []
+    for key, (low, high, default) in CONTROLS.items():
+        value = number(values.get(key, default), low, high, key)
+        if key == "gateEnabled" and value not in {0, 1}:
+            raise ValueError("gateEnabled must be 0 or 1")
+        controls.append(math.log(value / low) / math.log(high / low)
+                        if key == "gateRelease" else (value - low) / (high - low))
+
+    snapshot = next(child for child in body["children"] if child["type"] == "ChainSnapshot")
+    lane = next(child for child in snapshot["children"] if child["type"] == "ChainBlocks")
+    blocks = lane["children"]
+    if len(blocks) > 16:
+        raise ValueError("the rig exceeds the native block limit")
+    header = b"T3P3" + struct.pack("<8f", *controls)
+    if not blocks:
+        return header + struct.pack("<4sII", b"T3R1", 0, 0)
+    bypass = any(block["properties"].get("enabled", True) is False for block in blocks)
+    mono_ir = any(block["properties"].get("type") == "ir" and
+                  block["properties"].get("irStereo", True) is False for block in blocks)
+    tag = b"T3R6" if mono_ir else b"T3R5" if bypass else b"T3R4"
+    encoded = bytearray(header + struct.pack("<4sI", tag, len(blocks)))
+    for block in blocks:
+        props = block["properties"]
+        enabled = props.get("enabled", True)
+        if block["type"] != "ChainBlock" or type(enabled) is not bool:
+            raise ValueError("invalid chain entry or enabled flag")
+        if any(child["type"] not in {"ModelCache", "Eq"} for child in block["children"]):
+            raise ValueError("unsupported block state")
+        is_model = props["type"] == "nam"
+        stereo_ir = True if is_model else props.get("irStereo", True)
+        if type(stereo_ir) is not bool:
+            raise ValueError("invalid IR stereo flag")
+        model_size = number(props.get("slimSize", 0.0), 0.0, 1.0, "slimSize") if is_model else 0.0
+        normalize = props.get("normalize", True) if is_model else False
+        if type(normalize) is not bool:
+            raise ValueError("invalid normalize flag")
+        _, asset = active_asset(block)
+        encoded.extend(struct.pack(
+            "<B4fII", int(not is_model),
+            number(props.get("inputGain", 0.5), 0.0, 1.0, "inputGain"),
+            number(props.get("outputGain", 0.5), 0.0, 1.0, "outputGain"),
+            number(props.get("mix", 1.0), 0.0, 1.0, "mix"),
+            model_size, int(normalize) | (0 if enabled else 2) | (0 if stereo_ir else 4), len(asset),
+        ))
+        encoded.extend(asset)
+    return bytes(encoded)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("paths", nargs="+", type=Path)
+    parser.add_argument("--preflight", action="store_true")
+    parser.add_argument("--output", type=Path, help="write one supported preset as .tonepreset")
+    args = parser.parse_args()
+    if args.output:
+        if len(args.paths) != 1 or args.preflight or args.output.suffix != ".tonepreset":
+            parser.error("--output requires one input and a .tonepreset destination")
+        try:
+            item, header, body = read_preset(args.paths[0])
+            if body is None:
+                raise ValueError("legacy framing has no supported conversion path")
+            output = native_preset(body)
+            identity = header["properties"]
+            receipt = {
+                "source_sha256": item["sha256"],
+                "output_sha256": hashlib.sha256(output).hexdigest(),
+                "id": identity.get("id"),
+                "name": identity.get("name"),
+            }
+            receipt_text = json.dumps(receipt)
+            with args.output.open("xb") as stream:
+                stream.write(output)
+            print(receipt_text)
+        except (OSError, TypeError, ValueError) as error:
+            parser.exit(1, f"{error}\n")
+        return 0
+    failed = False
+    for path in args.paths:
+        try:
+            item = inspect(path)
+        except (OSError, ValueError) as error:
+            print(f"INVALID {path}: {error}")
+            failed = True
+            continue
+        fields = " ".join(f"{key}={value}" for key, value in item.items())
+        print(f"OK {fields}")
+        if args.preflight and item.get("conversion_diagnostics"):
+            for diagnostic in item["conversion_diagnostics"]:
+                print(f"BLOCKED {path}: {diagnostic}")
+            failed = True
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

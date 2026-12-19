@@ -13,7 +13,11 @@ cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH
 
 The default macOS build produces Standalone, AUv2, VST3, and CLAP. The preview starts on CPU. Enable **GPU audio** for an eligible WaveNet model in a 48 kHz session. **Audio Stats** shows delivered blocks, CPU fallback, and added latency. Each active GPU NAM stage adds 384 samples at 48 kHz. Unsupported models and hosts continue on CPU.
 
-Select a NAM or IR with **Previous** and **Next**. **Move Earlier** and **Move Later** change its position in the serial chain and preserve its settings. The resulting order is saved in native presets and host sessions.
+Select a NAM or IR with **Previous** and **Next**. **Move Earlier** and **Move Later** change its position in the serial chain and preserve its settings. The resulting order is saved in native presets and host sessions. **Active** bypasses the selected block while keeping its settings and assets. **Stereo IR** selects stereo playback or the left impulse response for both channels.
+
+## Presets
+
+For an upstream preset with a supported serial NAM and IR chain, run `python3 tools/inspect_upstream_preset.py input.t3kpreset --output output.tonepreset`. The converter embeds the active assets and reports unsupported routing, effects, and parameters. Open the resulting file with **Open Preset**.
 
 ## Performance
 
@@ -30,7 +34,7 @@ The peak sample difference between the two builds was −115.47 dBFS for the cab
 
 A separate paced WaveNet test compared the port's CPU and GPU modes at 48 kHz in 127-frame callbacks. GPU mode delivered 1,873 blocks with zero fallback and added 384 samples (8 ms). This fixture used more process CPU (697.27 vs. 313.64 ms) and resident memory (42.34 vs. 19.50 MiB) in GPU mode. The GPU path keeps a CPU model advancing so it can supply latency-aligned output if a GPU deadline is missed.
 
-The `tone3000-render-model` build target supports `--vst3`, `--metrics`, `--block`, `--pace on`, and `--gpu on` for reproducing these workload classes.
+The `tone3000-render-model` build target accepts a `.tonepreset` or NAM as input and supports `--vst3`, `--metrics`, `--block`, `--pace on`, and `--gpu on` for reproducing these workload classes.
 
 ## Licenses and provenance
 
