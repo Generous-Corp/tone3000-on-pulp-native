@@ -86,7 +86,8 @@ int main(int argc, char** argv) {
                  " [--append-model <file.nam> | --append-ir <file.wav>]..."
                  " [--block-settings <index,input,output,mix[,size,normalize]>]"
                  " [--vst3 <bundle> [--state <component-state-file>] [--settle-ms <ms>] [--preroll <blocks>]]"
-                 " [--metrics <file.json>] [--save-state <file>] [--gpu on] [--pace on]\n";
+                 " [--metrics <file.json>] [--save-state <file>] [--gpu on] [--pace on]"
+                 " [--deadline-burst on]\n";
     return 2;
   }
 
@@ -97,6 +98,7 @@ int main(int argc, char** argv) {
     unsigned settleMs = 0;
     unsigned prerollBlocks = 0;
     bool pace = false;
+    bool deadlineBurst = false;
     const char* timingPath = nullptr;
     const char* metricsPath = nullptr;
     int option = 4;
@@ -113,6 +115,10 @@ int main(int argc, char** argv) {
         if (std::string_view(argv[option + 1]) != "on")
           throw std::runtime_error("Expected --pace on");
         pace = true;
+      } else if (name == "--deadline-burst") {
+        if (std::string_view(argv[option + 1]) != "on")
+          throw std::runtime_error("Expected --deadline-burst on");
+        deadlineBurst = true;
       } else if (name == "--cabinet") {
         cabinetPath = argv[option + 1];
       } else if (name == "--append-model" || name == "--append-ir") {
@@ -172,6 +178,11 @@ int main(int argc, char** argv) {
       throw std::runtime_error("A preset already supplies the rig, controls and GPU preference");
     if ((!statePath.empty() || settleMs != 0 || prerollBlocks != 0) && vst3Path.empty())
       throw std::runtime_error("--state, --settle-ms, and --preroll require --vst3");
+    constexpr std::size_t burstStart = 128;
+    constexpr std::size_t burstEnd = burstStart + 32;
+    if (deadlineBurst && ((!gpuRequested && statePath.empty()) ||
+                          input->num_frames() <= burstEnd * block))
+      throw std::runtime_error("--deadline-burst requires --gpu on or a saved GPU state and more than 160 blocks");
 #if !defined(__APPLE__)
     if (metricsPath) throw std::runtime_error("--metrics requires macOS");
 #endif
@@ -182,7 +193,7 @@ int main(int argc, char** argv) {
       if (!file.write(reinterpret_cast<const char*>(state.data()), state.size()))
         throw std::runtime_error("Could not write component state");
     };
-    const bool paced = pace || gpuRequested;
+    const bool paced = pace || gpuRequested || deadlineBurst;
     const bool tracing = paced && std::getenv("PULP_TRACE_PATH") &&
                          pulp::runtime::Tracing::start();
     [[maybe_unused]] Clock::duration pluginLoad{}, stateRestoreCall{}, pluginPrepare{};
@@ -254,7 +265,11 @@ int main(int argc, char** argv) {
 #endif
     const auto renderStart = Clock::now();
     for (std::size_t frame = 0; frame < input->num_frames(); frame += block) {
-      waitForFrame(frame, renderStart);
+      const auto callback = frame / block;
+      // Pack 32 callbacks together after the GPU has reached steady state.
+      // Return to the original clock immediately afterward.
+      if (!deadlineBurst || callback <= burstStart || callback >= burstEnd)
+        waitForFrame(frame, renderStart);
       const auto frames = std::min<std::size_t>(block, input->num_frames() - frame);
       const float* in[] = {input->channels[0].data() + frame, input->channels[1].data() + frame};
       float* out[] = {output.channels[0].data() + frame, output.channels[1].data() + frame};
@@ -302,6 +317,11 @@ int main(int argc, char** argv) {
                 << " completed_blocks=" << status.completedBlocks
                 << " recovery_reason=" << static_cast<int>(status.recovery)
                 << " added_latency_samples=" << status.latencySamples << '\n';
+      if (status.latencySamples == 0 && !status.problem.empty())
+        std::cout << "GPU unavailable: " << status.problem << '\n';
+      if (status.gpuStages > 0 && status.cpuStages > 0)
+        std::cout << "GPU NAM stages=" << status.gpuStages << " CPU NAM stages=" << status.cpuStages
+                  << ": " << status.problem << '\n';
     }
     if (plugin) {
       plugin->release();

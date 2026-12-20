@@ -3,6 +3,12 @@ project(Tone3000Native LANGUAGES C CXX)
 
 find_package(Pulp 1.300.3 CONFIG REQUIRED)
 include(cmake/Nam.cmake)
+set(T3K_RESAMPLER_INCLUDE_DIR "${T3K_NAM_SOURCE_ROOT}/AudioDSPTools/dsp/ResamplingContainer")
+if(NOT EXISTS "${T3K_RESAMPLER_INCLUDE_DIR}/ResamplingContainer.h")
+    message(FATAL_ERROR
+        "Missing the pinned AudioDSPTools resampler. Initialize plugin/AudioDSPTools "
+        "with git submodule update --init --recursive, or restore it in the source bundle.")
+endif()
 
 option(T3K_PROCESSOR_ONLY "Build the offline processor tools without the editor or plugin formats" OFF)
 option(T3K_FORMAT_TEST_ONLY "Build editor-free CLAP and VST3 modules for hosted verification" OFF)
@@ -49,6 +55,15 @@ else()
         pulp_add_vellum_editor_package(tone3000-controls
             VIEW_HEADER src/LevelControls.hpp
             VIEW_TYPE t3k::LevelControls)
+        set(T3K_CATALOG_CLIENT_ID "" CACHE STRING "Public TONE3000 OAuth client identifier")
+        if(NOT T3K_CATALOG_CLIENT_ID MATCHES "^[A-Za-z0-9._~-]*$")
+            message(FATAL_ERROR "T3K_CATALOG_CLIENT_ID contains unsupported characters")
+        endif()
+        target_compile_definitions(tone3000-controls INTERFACE
+            T3K_CATALOG_CLIENT_ID="${T3K_CATALOG_CLIENT_ID}")
+        if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+            target_link_libraries(tone3000-controls INTERFACE curl)
+        endif()
 
         set(_formats VST3 CLAP Standalone)
         option(T3K_MACOS_AUV3 "Build a macOS AUv3 preview instead of the AUv2 component" OFF)
@@ -85,8 +100,7 @@ else()
 endif()
 
 target_compile_features(Tone3000Native_Core PUBLIC cxx_std_23)
-target_include_directories(Tone3000Native_Core SYSTEM PUBLIC
-    "${T3K_NAM_SOURCE_ROOT}/AudioDSPTools/dsp/ResamplingContainer")
+target_include_directories(Tone3000Native_Core SYSTEM PUBLIC "${T3K_RESAMPLER_INCLUDE_DIR}")
 # The bundled resampler's WDL headers require signed plain char. On Linux
 # AArch64, GCC and Clang default to unsigned char.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
@@ -94,6 +108,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarc
         "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>:-fsigned-char>")
 endif()
 target_link_libraries(Tone3000Native_Core PUBLIC "$<LINK_LIBRARY:WHOLE_ARCHIVE,Tone3000Nam>" Pulp::gpu-audio)
+if(DEFINED PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO AND NOT PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO)
+    message(STATUS "TONE3000: installed Pulp SDK declares no Dawn shared-I/O WaveNet provider")
+endif()
 
 if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
     set_source_files_properties(LICENSE "${T3K_UPSTREAM_RECEIPT}" PROPERTIES

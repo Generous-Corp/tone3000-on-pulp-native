@@ -4,6 +4,7 @@
 #include "ChainRate.hpp"
 #include "NoiseGate.hpp"
 #include "NamStage.hpp"
+#include "ToneStack.hpp"
 
 #include <pulp/format/processor.hpp>
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <filesystem>
 #include <mutex>
 #include <optional>
+#include <string_view>
 #include <variant>
 
 namespace t3k {
@@ -23,6 +25,10 @@ inline constexpr pulp::state::ParamID gateReleaseId = 1189775548u;
 inline constexpr pulp::state::ParamID gateHoldId = 2725861418u;
 inline constexpr pulp::state::ParamID gateRangeId = 2906145586u;
 inline constexpr pulp::state::ParamID targetLoudnessId = 826871130u;
+inline constexpr pulp::state::ParamID toneBassId = 3875328266u;
+inline constexpr pulp::state::ParamID toneMidId = 3501274088u;
+inline constexpr pulp::state::ParamID toneTrebleId = 606831207u;
+inline constexpr pulp::state::ParamID toneEnabledId = 3963902915u;
 
 struct Control {
   pulp::state::ParamID id;
@@ -40,6 +46,10 @@ inline constexpr std::array controls{
     Control{gateHoldId, "gateHold", 0.1f},
     Control{gateRangeId, "gateRange", 1.0f},
     Control{targetLoudnessId, "targetLoudness", 0.7f},
+    Control{toneBassId, "toneBass", 0.5f},
+    Control{toneMidId, "toneMid", 0.5f},
+    Control{toneTrebleId, "toneTreble", 0.5f},
+    Control{toneEnabledId, "toneEqEnabled", 1.0f, 1.0f},
 };
 
 using PresetValues = std::array<float, controls.size()>;
@@ -61,6 +71,9 @@ inline float gateReleaseMs(float value) { return 5.0f * std::pow(100.0f, value);
 inline float gateHoldMs(float value) { return 200.0f * value; }
 inline float gateRangeDb(float value) { return 20.0f + 60.0f * value; }
 inline float targetLoudnessDb(float value) { return -60.0f + 60.0f * value; }
+inline float toneBassDb(float value) { return (value * 10.0f - 5.0f) * 4.0f; }
+inline float toneMidDb(float value) { return (value * 10.0f - 5.0f) * 3.0f; }
+inline float toneTrebleDb(float value) { return (value * 10.0f - 5.0f) * 2.0f; }
 
 class Processor final : public pulp::format::Processor {
 public:
@@ -91,6 +104,7 @@ public:
 
   void loadModel(const std::filesystem::path& file, bool append = false);
   void loadCabinet(const std::filesystem::path& file, bool append = false);
+  void loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append);
   bool removeLastBlock();
   bool moveBlock(std::size_t from, std::size_t to);
   std::size_t blockCount() const;
@@ -101,8 +115,10 @@ public:
   struct GpuStatus {
     bool requested = false;
     int latencySamples = 0;
+    std::size_t cpuStages = 0, gpuStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
     pulp::gpu_audio::GpuAudioRecoveryReason recovery{};
+    std::string_view problem;
   };
   GpuStatus gpuStatus() const;
   void setGpuRequested(bool requested);
@@ -121,6 +137,11 @@ public:
     gateHold_ = state().param_reader(gateHoldId);
     gateRange_ = state().param_reader(gateRangeId);
     targetLoudness_ = state().param_reader(targetLoudnessId);
+    toneBass_ = state().param_reader(toneBassId);
+    toneMid_ = state().param_reader(toneMidId);
+    toneTreble_ = state().param_reader(toneTrebleId);
+    toneEnabled_ = state().param_reader(toneEnabledId);
+    toneStack_.prepare(context.sample_rate);
     lastGateRelease_ = -1.0f;
     rampSamples_ = std::max(1, static_cast<int>(context.sample_rate * 0.02));
     remaining_ = 0;
@@ -157,6 +178,8 @@ public:
                       gateHoldMs(gateHold_.get()), gateRangeDb(gateRange_.get())});
     }
     gateWasEnabled_ = gateEnabled;
+    const bool toneActive = toneStack_.configure(toneEnabled_.get() >= 0.5f,
+        {toneBassDb(toneBass_.get()), toneMidDb(toneMid_.get()), toneTrebleDb(toneTreble_.get())});
     const float nextTarget = gain(outputLevel_.get());
     if (nextTarget != outputTarget_) {
       outputTarget_ = nextTarget;
@@ -181,15 +204,19 @@ public:
         dcDelay_[channel] = -dcB0_ * sampleValue - dcA1_ * filtered;
         return filtered;
       };
-      const float highpassed = highpass(wet, 0);
+      auto postChain = [&](float value, std::size_t channel) {
+        const float filtered = highpass(value, channel);
+        return (toneActive ? toneStack_.process(filtered, channel) : filtered) * outputGain_;
+      };
+      const float leftOutput = postChain(wet, 0);
       if (stereoIr) {
-        output.channel_ptr(0)[sample] = highpassed * outputGain_;
-        output.channel_ptr(1)[sample] = highpass(wetRight, 1) * outputGain_;
+        output.channel_ptr(0)[sample] = leftOutput;
+        output.channel_ptr(1)[sample] = postChain(wetRight, 1);
         return;
       }
       dcDelay_[1] = dcDelay_[0];
       for (std::size_t channel = 0; channel < output.num_channels(); ++channel)
-        output.channel_ptr(channel)[sample] = highpassed * outputGain_;
+        output.channel_ptr(channel)[sample] = leftOutput;
     };
 
     auto renderChain = [&](std::size_t frames, auto source, auto sink) {
@@ -231,6 +258,7 @@ public:
     } else {
       renderChain(output.num_samples(), gateInput, writeOutput);
     }
+    if (toneActive && !stereoIr) toneStack_.syncMono();
   }
 
 private:
@@ -276,6 +304,7 @@ private:
 
   void prepareRig(double rate, int frames, int conversionLatency);
   void prepareBlock(Block& block, bool gpuRequested) const;
+  void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append);
   void installBlock(BlockAsset asset, bool append);
   void publishRig(std::unique_ptr<Rig> rig);
   void updateTail();
@@ -305,7 +334,9 @@ private:
   pulp::state::ParamReader outputLevel_;
   pulp::state::ParamReader gateThreshold_, gateEnabled_, gateRelease_, gateHold_, gateRange_;
   pulp::state::ParamReader targetLoudness_;
+  pulp::state::ParamReader toneBass_, toneMid_, toneTreble_, toneEnabled_;
   NoiseGate gate_;
+  ToneStack toneStack_;
   float lastGateRelease_ = -1.0f;
   float gateReleaseMs_ = 50.0f;
   bool gateWasEnabled_ = false;
