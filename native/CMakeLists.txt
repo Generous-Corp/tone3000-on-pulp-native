@@ -55,6 +55,15 @@ else()
         pulp_add_vellum_editor_package(tone3000-controls
             VIEW_HEADER src/LevelControls.hpp
             VIEW_TYPE t3k::LevelControls)
+        set(T3K_CATALOG_CLIENT_ID "" CACHE STRING "Public TONE3000 OAuth client identifier")
+        if(NOT T3K_CATALOG_CLIENT_ID MATCHES "^[A-Za-z0-9._~-]*$")
+            message(FATAL_ERROR "T3K_CATALOG_CLIENT_ID contains unsupported characters")
+        endif()
+        target_compile_definitions(tone3000-controls INTERFACE
+            T3K_CATALOG_CLIENT_ID="${T3K_CATALOG_CLIENT_ID}")
+        if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+            target_link_libraries(tone3000-controls INTERFACE curl)
+        endif()
 
         set(_formats VST3 CLAP Standalone)
         option(T3K_MACOS_AUV3 "Build a macOS AUv3 preview instead of the AUv2 component" OFF)

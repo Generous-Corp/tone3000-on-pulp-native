@@ -241,18 +241,32 @@ void Processor::installBlock(BlockAsset asset, bool append) {
   flag_state_dirty();
 }
 
+void Processor::loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append) {
+  if (isModel) {
+    auto asset = std::make_shared<Asset<NamStage>>();
+    asset->bytes = std::move(bytes);
+    asset->stage.load(asset->bytes);
+    installBlock(std::move(asset), append);
+  } else {
+    auto asset = std::make_shared<Asset<CabinetStage>>();
+    asset->bytes = std::move(bytes);
+    asset->stage.load(asset->bytes);
+    installBlock(std::move(asset), append);
+  }
+}
+
 void Processor::loadModel(const std::filesystem::path& file, bool append) {
-  auto asset = std::make_shared<Asset<NamStage>>();
-  asset->bytes = readAsset(file, modelLimit);
-  asset->stage.load(asset->bytes);
-  installBlock(std::move(asset), append);
+  loadAsset(readAsset(file, modelLimit), true, append);
 }
 
 void Processor::loadCabinet(const std::filesystem::path& file, bool append) {
-  auto asset = std::make_shared<Asset<CabinetStage>>();
-  asset->bytes = readAsset(file, cabinetLimit);
-  asset->stage.load(asset->bytes);
-  installBlock(std::move(asset), append);
+  loadAsset(readAsset(file, cabinetLimit), false, append);
+}
+
+void Processor::loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append) {
+  if (bytes.empty() || bytes.size() > (isModel ? modelLimit : cabinetLimit))
+    throw std::runtime_error("Invalid catalog asset size");
+  loadAsset(std::move(bytes), isModel, append);
 }
 
 bool Processor::removeLastBlock() {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Catalog.hpp"
+#include "CatalogSignIn.hpp"
 #include "Processor.hpp"
 #include "UpstreamSource.hpp"
 
@@ -9,6 +11,7 @@
 #include <vellum/view/buttons.hpp>
 #include <vellum/view/parameter_binding.hpp>
 #include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/text_editor.hpp>
 #include <vellum/view/widgets.hpp>
 
 #include <cstdio>
@@ -152,9 +155,10 @@ public:
     presets->flex().direction = vellum::view::FlexDirection::row;
     presets->flex().justify_content = vellum::view::FlexJustify::space_around;
     presets->flex().preferred_height = 34;
-    addButton(*presets, "Open Preset", [this] { chooseAsset("Open Preset", Asset::Preset); }, 120);
-    addButton(*presets, "Save Preset", [this] { savePreset(); }, 120);
-    addButton(*presets, "About", [this] { showAbout(true); }, 100);
+    addButton(*presets, "Open Preset", [this] { chooseAsset("Open Preset", Asset::Preset); }, 100);
+    addButton(*presets, "Save Preset", [this] { savePreset(); }, 100);
+    addButton(*presets, "Catalog", [this] { openCatalog(); }, 85);
+    addButton(*presets, "About", [this] { showAbout(true); }, 70);
     controls->add_child(std::move(presets));
 
     auto performance = std::make_unique<vellum::view::View>();
@@ -162,7 +166,7 @@ public:
     performance->flex().justify_content = vellum::view::FlexJustify::space_around;
     performance->flex().preferred_height = 34;
     auto gpu = std::make_unique<vellum::view::ToggleButton>();
-    gpu->set_label("GPU audio");
+    gpu->set_label("GPU NAM");
     gpu->flex().preferred_width = 150;
     gpu->flex().preferred_height = 34;
     gpu->on_toggle = [this](bool requested) {
@@ -186,13 +190,99 @@ public:
     controls->add_child(std::move(status));
     add_child(std::move(controls));
     addAboutView();
+    addCatalogView();
     refreshBlock();
   }
 
   pulp::format::EditorSize preferred_editor_size() const { return {390, 730}; }
   void editor_opened() { refreshBlock(); }
 
-  void editor_closing() { dialog_.cancel(); }
+  void editor_idle() {
+    if (catalog_->visible() && catalogAuth_.update()) refreshCatalogSignIn();
+    if (pendingCatalogTone_) {
+      catalogResultsPage_ = catalogPage_;
+      catalogTone_ = std::exchange(pendingCatalogTone_, {});
+      requestCatalogPage(1);
+    }
+    if (catalogDownload_ && catalogJob_.is_finished()) {
+      auto download = std::exchange(catalogDownload_, {});
+      if (download->needsSignIn) expireCatalogSignIn();
+      if (!download->error.empty()) {
+        catalogStatus_->set_text(download->error);
+        return;
+      }
+      try {
+        processor_.loadCatalogAsset(std::move(download->bytes), catalogTone_->format == "nam",
+                                    catalogAppend_);
+        if (catalogAppend_) selected_ = processor_.blockCount();
+        closeCatalog();
+        refreshBlock();
+        status_->set_text(catalogAppend_ ? "Catalog asset appended" : "Catalog asset loaded");
+      } catch (const std::exception&) {
+        catalogStatus_->set_text("Could not load the downloaded asset");
+      }
+      return;
+    }
+    if (!catalogResult_ || !catalogJob_.is_finished()) return;
+    auto result = std::exchange(catalogResult_, {});
+    if (result->needsSignIn) expireCatalogSignIn();
+    const bool canAppend = catalogTone_ && processor_.blockCount() != 0;
+    for (auto& tone : result->tones) {
+      auto item = std::make_unique<vellum::view::View>();
+      item->flex().direction = vellum::view::FlexDirection::row;
+      item->flex().justify_content = vellum::view::FlexJustify::space_between;
+      item->flex().preferred_width = 366;
+      item->flex().preferred_height = 44;
+      auto* row = addButton(*item, "", [this, tone, isModel = catalogTone_.has_value()] {
+        if (isModel) {
+          downloadCatalogModel(tone.url, false);
+        } else if (tone.id > 0 && (tone.format == "nam" || tone.format == "ir") &&
+                   !catalogAuth_.accessToken.empty()) {
+          pendingCatalogTone_ = tone;
+        } else {
+          pulp::platform::open_url(tone.url);
+        }
+      }, canAppend ? 278 : 366);
+      row->flex().preferred_height = 44;
+      row->flex().justify_content = vellum::view::FlexJustify::center;
+      row->flex().align_items = vellum::view::FlexAlign::center;
+      row->set_access_label(tone.title);
+      auto label = std::make_unique<vellum::view::Label>(std::move(tone.title));
+      label->set_text_align(vellum::view::LabelAlign::center);
+      label->set_multi_line(true);
+      label->set_line_clamp(2);
+      label->set_access_hidden("true");
+      label->flex().preferred_width = canAppend ? 254 : 342;
+      row->add_child(std::move(label));
+      if (canAppend) {
+        auto* append = addButton(*item, "Append", [this, url = tone.url] {
+          downloadCatalogModel(url, true);
+        }, 80);
+        append->flex().preferred_height = 44;
+      }
+      catalogTones_->add_child(std::move(item));
+    }
+    if (!result->error.empty()) {
+      catalogStatus_->set_text(result->error);
+    } else if (catalogTone_) {
+      catalogStatus_->set_text(result->tones.empty() ? "No compatible models" :
+          "Models · Page " + std::to_string(catalogPage_) + " of " + std::to_string(result->totalPages));
+    } else if (catalogQuery_.empty()) {
+      catalogStatus_->set_text(result->tones.empty() ? "No trending tones" : "Trending on TONE3000");
+    } else {
+      catalogStatus_->set_text(result->tones.empty() ? "No matching tones" :
+          "Results · Page " + std::to_string(catalogPage_) + " of " + std::to_string(result->totalPages));
+    }
+    catalogPrevious_->set_enabled((catalogTone_ || !catalogQuery_.empty()) && catalogPage_ > 1 &&
+                                  !catalogAuth_.accessToken.empty());
+    catalogNext_->set_enabled((catalogTone_ || !catalogQuery_.empty()) && catalogPage_ < result->totalPages &&
+                              result->error.empty());
+  }
+
+  void editor_closing() {
+    dialog_.cancel();
+    if (catalog_->visible()) closeCatalog();
+  }
 
 private:
   enum class Asset { Model, Impulse, Preset };
@@ -223,6 +313,220 @@ private:
   void showAbout(bool show) {
     controls_->set_visible(!show);
     about_->set_visible(show);
+  }
+
+  void addCatalogView() {
+    auto catalog = std::make_unique<vellum::view::View>();
+    catalog->flex().direction = vellum::view::FlexDirection::column;
+    catalog->flex().align_items = vellum::view::FlexAlign::center;
+    catalog->flex().flex_grow = 1;
+
+    auto search = std::make_unique<vellum::view::View>();
+    search->flex().direction = vellum::view::FlexDirection::row;
+    search->flex().justify_content = vellum::view::FlexJustify::space_between;
+    search->flex().preferred_width = 366;
+    search->flex().preferred_height = 38;
+    auto input = std::make_unique<vellum::view::TextEditor>();
+    input->placeholder = "Search tones";
+    input->max_length = 256;
+    input->set_access_label("Search tones");
+    input->flex().preferred_width = 270;
+    input->on_return = [this](const std::string&) { searchCatalog(); };
+    catalogSearch_ = input.get();
+    search->add_child(std::move(input));
+    addButton(*search, "Search", [this] { searchCatalog(); }, 88);
+    catalog->add_child(std::move(search));
+
+    auto status = std::make_unique<vellum::view::Label>();
+    status->set_text_align(vellum::view::LabelAlign::center);
+    status->flex().preferred_width = 366;
+    status->flex().preferred_height = 42;
+    catalogStatus_ = status.get();
+    catalog->add_child(std::move(status));
+
+    auto rows = std::make_unique<vellum::view::View>();
+    rows->flex().direction = vellum::view::FlexDirection::column;
+    rows->flex().flex_grow = 1;
+    catalogTones_ = rows.get();
+    catalog->add_child(std::move(rows));
+
+    auto pages = std::make_unique<vellum::view::View>();
+    pages->flex().direction = vellum::view::FlexDirection::row;
+    pages->flex().justify_content = vellum::view::FlexJustify::space_around;
+    pages->flex().preferred_width = 366;
+    pages->flex().preferred_height = 36;
+    catalogPrevious_ = addButton(*pages, "Previous", [this] {
+      requestCatalogPage(catalogPage_ - 1);
+    }, 100);
+    addButton(*pages, "Trending", [this] {
+      catalogSearch_->set_text("");
+      requestCatalog({}, 1);
+    }, 100);
+    catalogNext_ = addButton(*pages, "Next", [this] {
+      requestCatalogPage(catalogPage_ + 1);
+    }, 100);
+    catalog->add_child(std::move(pages));
+
+    if constexpr (!CatalogSignIn::clientId.empty()) {
+      auto authStatus = std::make_unique<vellum::view::Label>();
+      authStatus->set_text_align(vellum::view::LabelAlign::center);
+      authStatus->flex().preferred_width = 366;
+      authStatus->flex().preferred_height = 26;
+      catalogAuthStatus_ = authStatus.get();
+      catalog->add_child(std::move(authStatus));
+
+      auto actions = std::make_unique<vellum::view::View>();
+      actions->flex().direction = vellum::view::FlexDirection::row;
+      actions->flex().justify_content = vellum::view::FlexJustify::space_around;
+      actions->flex().preferred_width = 366;
+      actions->flex().preferred_height = 38;
+      catalogSignIn_ = addButton(*actions, "Sign In", [this] {
+        if (catalogAuth_.accessToken.empty()) {
+          catalogAuth_.start();
+        } else {
+          catalogAuth_.accessToken.clear();
+          catalogAuth_.status = "Signed out";
+          catalogSearch_->set_text("");
+          requestCatalog({}, 1);
+        }
+        refreshCatalogSignIn();
+      });
+      catalogVerify_ = addButton(*actions, "Open TONE3000", [this] {
+        if (!catalogAuth_.verificationUrl.empty())
+          pulp::platform::open_url(catalogAuth_.verificationUrl);
+      });
+      catalog->add_child(std::move(actions));
+      refreshCatalogSignIn();
+    }
+    catalogBack_ = addButton(*catalog, "Back", [this] {
+      if (catalogAuth_.update()) refreshCatalogSignIn();
+      if (!catalogTone_) {
+        closeCatalog();
+      } else if (catalogAuth_.accessToken.empty()) {
+        catalogSearch_->set_text("");
+        requestCatalog({}, 1);
+      } else {
+        requestCatalog(catalogQuery_, catalogResultsPage_);
+      }
+    });
+    catalogBack_->flex().preferred_height = 42;
+    catalog_ = catalog.get();
+    catalog_->set_visible(false);
+    add_child(std::move(catalog));
+  }
+
+  void openCatalog() {
+    if (catalogAuth_.update()) refreshCatalogSignIn();
+    controls_->set_visible(false);
+    catalog_->set_visible(true);
+    catalogSearch_->set_text("");
+    requestCatalog({}, 1);
+  }
+
+  void searchCatalog() {
+    auto query = catalogSearch_->text();
+    const auto first = query.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) {
+      requestCatalog({}, 1);
+      return;
+    }
+    query = query.substr(first, query.find_last_not_of(" \t\r\n") - first + 1);
+    if (query.size() > 256) {
+      catalogStatus_->set_text("Search text is too long");
+      return;
+    }
+    requestCatalog(std::move(query), 1);
+  }
+
+  void requestCatalog(std::string query, int page) {
+    if (catalogAuth_.update()) refreshCatalogSignIn();
+    cancelCatalogRequest();
+    if (!query.empty() && catalogAuth_.accessToken.empty()) {
+      catalogStatus_->set_text(CatalogSignIn::clientId.empty() ?
+          "Sign-in is unavailable in this build" : "Sign in to search TONE3000");
+      return;
+    }
+    catalogTone_.reset();
+    catalogQuery_ = std::move(query);
+    requestCatalogPage(page);
+  }
+
+  void requestCatalogPage(int page) {
+    if (catalogAuth_.update()) refreshCatalogSignIn();
+    cancelCatalogRequest();
+    if (catalogTone_ && catalogAuth_.accessToken.empty()) {
+      catalogStatus_->set_text("Sign in to browse models");
+      return;
+    }
+    while (catalogTones_->child_count() > 0)
+      catalogTones_->remove_child(catalogTones_->child_at(0));
+    catalogPage_ = page;
+    catalogBack_->set_label(catalogTone_ ? "Back to Tones" : "Back");
+    catalogPrevious_->set_enabled(false);
+    catalogNext_->set_enabled(false);
+    catalogStatus_->set_text(catalogTone_ ? "Loading models…" :
+        catalogQuery_.empty() ? "Loading trending tones…" : "Searching TONE3000…");
+    catalogResult_ = std::make_shared<CatalogResult>();
+    catalogJob_ = catalogJobs().submit({.name = "TONE3000 catalog"},
+        [result = catalogResult_, token = catalogAuth_.accessToken, query = catalogQuery_, tone = catalogTone_, page](auto& job) {
+      try {
+        *result = tone ? fetchCatalogModels(job, *tone, page, token) :
+                         fetchCatalogTones(job, query, page, token);
+      } catch (const std::exception&) {
+        result->error = "Could not load tones";
+      }
+    });
+  }
+
+  void expireCatalogSignIn() {
+    catalogAuth_.accessToken.clear();
+    catalogAuth_.status = "Sign-in expired";
+    refreshCatalogSignIn();
+  }
+
+  void cancelCatalogRequest() {
+    catalogJob_.cancel();
+    catalogResult_.reset();
+    catalogDownload_.reset();
+    pendingCatalogTone_.reset();
+  }
+
+  void downloadCatalogModel(std::string url, bool append) {
+    if (catalogAuth_.update()) refreshCatalogSignIn();
+    if (catalogAuth_.accessToken.empty()) {
+      catalogStatus_->set_text("Sign in to download tones");
+      return;
+    }
+    cancelCatalogRequest();
+    catalogAppend_ = append;
+    catalogStatus_->set_text("Downloading…");
+    catalogDownload_ = std::make_shared<CatalogAsset>();
+    catalogJob_ = catalogJobs().submit({.name = "TONE3000 model download"},
+        [result = catalogDownload_, url = std::move(url), token = catalogAuth_.accessToken](auto& job) {
+      try {
+        *result = downloadCatalogAsset(job, url, token);
+      } catch (const std::exception&) {
+        result->error = "Could not download the model";
+      }
+    });
+  }
+
+  void closeCatalog() {
+    cancelCatalogRequest();
+    catalogTone_.reset();
+    catalogAuth_.cancel();
+    catalogAuth_.status.clear();
+    refreshCatalogSignIn();
+    catalog_->set_visible(false);
+    controls_->set_visible(true);
+  }
+
+  void refreshCatalogSignIn() {
+    if (!catalogAuthStatus_) return;
+    catalogSignIn_->set_label(catalogAuth_.accessToken.empty() ? "Sign In" : "Sign Out");
+    catalogVerify_->set_visible(!catalogAuth_.verificationUrl.empty());
+    catalogAuthStatus_->set_text(catalogAuth_.code.empty() ? catalogAuth_.status :
+                                 catalogAuth_.status + ": " + catalogAuth_.code);
   }
 
   void addAboutView() {
@@ -439,6 +743,26 @@ private:
   pulp::vellum::ParamPortModel& params_;
   vellum::view::View* controls_ = nullptr;
   vellum::view::View* about_ = nullptr;
+  vellum::view::View* catalog_ = nullptr;
+  vellum::view::View* catalogTones_ = nullptr;
+  vellum::view::Label* catalogStatus_ = nullptr;
+  vellum::view::Label* catalogAuthStatus_ = nullptr;
+  vellum::view::TextEditor* catalogSearch_ = nullptr;
+  ActionButton* catalogPrevious_ = nullptr;
+  ActionButton* catalogNext_ = nullptr;
+  ActionButton* catalogBack_ = nullptr;
+  ActionButton* catalogSignIn_ = nullptr;
+  ActionButton* catalogVerify_ = nullptr;
+  CatalogSignIn catalogAuth_;
+  std::optional<CatalogTone> catalogTone_;
+  std::optional<CatalogTone> pendingCatalogTone_;
+  std::shared_ptr<CatalogAsset> catalogDownload_;
+  bool catalogAppend_ = false;
+  std::string catalogQuery_;
+  int catalogPage_ = 1;
+  int catalogResultsPage_ = 1;
+  std::shared_ptr<CatalogResult> catalogResult_;
+  pulp::runtime::BackgroundJobHandle catalogJob_;
   vellum::view::Label* status_ = nullptr;
   vellum::view::ToggleButton* gpu_ = nullptr;
   vellum::view::Label* blockLabel_ = nullptr;

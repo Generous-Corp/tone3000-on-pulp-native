@@ -1,0 +1,138 @@
+#pragma once
+
+#include "Catalog.hpp"
+
+#include <pulp/runtime/url.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <string>
+
+namespace t3k {
+
+class CatalogSignIn {
+public:
+  static constexpr std::string_view clientId = T3K_CATALOG_CLIENT_ID;
+
+  ~CatalogSignIn() { cancel(); }
+
+  void start() {
+    cancel();
+    status = "Requesting a sign-in code…";
+    submit("/api/v1/oauth/device_authorization", "client_id=" + std::string(clientId));
+  }
+
+  void cancel() {
+    job_.cancel();
+    response_.reset();
+    deviceCode_.clear();
+    code.clear();
+    verificationUrl.clear();
+  }
+
+  bool update() {
+    const auto now = Clock::now();
+    if (!accessToken.empty() && now >= tokenExpires_) {
+      accessToken.clear();
+      status = "Sign-in expired";
+      return true;
+    }
+    if (!deviceCode_.empty() && now >= codeExpires_) {
+      cancel();
+      status = "Sign-in code expired";
+      return true;
+    }
+    if (!response_) {
+      if (!deviceCode_.empty() && now >= nextPoll_) {
+        submit("/api/v1/oauth/token",
+               "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=" +
+               pulp::runtime::form_encode(deviceCode_) + "&client_id=" + std::string(clientId));
+      }
+      return false;
+    }
+    if (!job_.is_finished()) return false;
+    const auto response = std::exchange(response_, {});
+    const auto reply = nlohmann::json::parse(response->body, nullptr, false);
+    const auto text = [&reply](const char* key) -> std::string {
+      if (!reply.is_object() || !reply.contains(key) || !reply[key].is_string()) return {};
+      return reply[key].get<std::string>();
+    };
+    const auto seconds = [&reply](const char* key, int fallback) {
+      if (!reply.is_object() || !reply.contains(key) || !reply[key].is_number_integer())
+        return std::chrono::seconds(fallback);
+      return std::chrono::seconds(std::clamp(reply[key].get<std::int64_t>(), std::int64_t{1},
+                                             std::int64_t{86400}));
+    };
+
+    if (deviceCode_.empty()) {
+      auto deviceCode = text("device_code");
+      auto userCode = text("user_code");
+      auto url = text("verification_uri");
+      const auto parsed = pulp::runtime::Url::parse(url);
+      if (!response->ok() || deviceCode.empty() || deviceCode.size() > 4096 ||
+          userCode.empty() || userCode.size() > 40 || !parsed || parsed->scheme != "https" ||
+          (parsed->host != "www.tone3000.com" && parsed->host != "tone3000.com") ||
+          !parsed->user.empty() || !parsed->password.empty() || parsed->effective_port() != 443) {
+        status = "Could not start TONE3000 sign-in";
+        return true;
+      }
+      deviceCode_ = std::move(deviceCode);
+      code = std::move(userCode);
+      verificationUrl = std::move(url);
+      pollInterval_ = seconds("interval", 5);
+      nextPoll_ = now + pollInterval_;
+      codeExpires_ = now + seconds("expires_in", 600);
+      status = "Enter this code on TONE3000";
+      return true;
+    }
+
+    if (auto token = text("access_token"); response->ok() && !token.empty() && token.size() <= 8192 &&
+        token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") ==
+            std::string::npos) {
+      accessToken = std::move(token);
+      tokenExpires_ = now + seconds("expires_in", 3600);
+      cancel();
+      status = "Signed in to TONE3000";
+      return true;
+    }
+    const auto error = text("error");
+    if (error == "slow_down" || !response->error.empty()) pollInterval_ += std::chrono::seconds(5);
+    if (error == "authorization_pending" || error == "slow_down" || !response->error.empty()) {
+      nextPoll_ = now + pollInterval_;
+      return false;
+    }
+    cancel();
+    status = error == "access_denied" ? "Sign-in declined" : "Could not sign in to TONE3000";
+    return true;
+  }
+
+  std::string status;
+  std::string code;
+  std::string verificationUrl;
+  std::string accessToken;
+
+private:
+  using Clock = std::chrono::steady_clock;
+
+  void submit(std::string_view route, std::string form) {
+    response_ = std::make_shared<pulp::runtime::HttpResponse>();
+    job_ = catalogJobs().submit({.name = "TONE3000 sign-in"},
+        [reply = response_, route, form = std::move(form)](auto& job) {
+          try {
+            *reply = catalogRequest(job, route, form);
+          } catch (const std::exception&) {
+            reply->error = "Request failed";
+          }
+        });
+  }
+
+  std::shared_ptr<pulp::runtime::HttpResponse> response_;
+  pulp::runtime::BackgroundJobHandle job_;
+  std::string deviceCode_;
+  std::chrono::seconds pollInterval_{5};
+  Clock::time_point nextPoll_;
+  Clock::time_point codeExpires_;
+  Clock::time_point tokenExpires_;
+};
+
+}  // namespace t3k

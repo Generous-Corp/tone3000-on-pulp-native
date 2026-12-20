@@ -104,6 +104,7 @@ public:
 
   void loadModel(const std::filesystem::path& file, bool append = false);
   void loadCabinet(const std::filesystem::path& file, bool append = false);
+  void loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append);
   bool removeLastBlock();
   bool moveBlock(std::size_t from, std::size_t to);
   std::size_t blockCount() const;
@@ -303,6 +304,7 @@ private:
 
   void prepareRig(double rate, int frames, int conversionLatency);
   void prepareBlock(Block& block, bool gpuRequested) const;
+  void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append);
   void installBlock(BlockAsset asset, bool append);
   void publishRig(std::unique_ptr<Rig> rig);
   void updateTail();

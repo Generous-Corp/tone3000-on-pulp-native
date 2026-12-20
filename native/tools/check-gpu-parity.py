@@ -24,6 +24,8 @@ def main():
     parser.add_argument("cpu_wave", type=Path)
     parser.add_argument("gpu_wave", type=Path)
     parser.add_argument("gpu_log", type=Path, help="stdout from the paced headless GPU render")
+    parser.add_argument("--require-fallback", action="store_true",
+                        help="require both GPU delivery and CPU deadline fallback")
     args = parser.parse_args()
     try:
         stats = re.findall(
@@ -34,8 +36,12 @@ def main():
         if len(stats) != 1:
             raise ValueError("expected one GPU delivery report")
         delivered, fallback, latency = map(int, stats[0])
-        if delivered == 0 or fallback != 0 or latency == 0:
-            raise ValueError("expected GPU delivery, zero fallback and positive latency")
+        if delivered == 0 or latency == 0:
+            raise ValueError("expected GPU delivery and positive latency")
+        if args.require_fallback and fallback == 0:
+            raise ValueError("expected CPU deadline fallback")
+        if not args.require_fallback and fallback != 0:
+            raise ValueError("expected zero CPU deadline fallbacks")
         cpu, gpu = samples(args.cpu_wave), samples(args.gpu_wave)
         if len(cpu) != len(gpu) or len(cpu) <= latency * 2:
             raise ValueError("expected equal render lengths with a nonempty aligned interval")
@@ -47,7 +53,8 @@ def main():
         residual = 20 * math.log10(peak) if peak else -math.inf
     except (OSError, UnicodeError, ValueError) as error:
         parser.exit(2, f"{error}\n")
-    print(f"{delivered} GPU blocks, {latency} samples latency, {residual:.2f} dBFS peak residual")
+    print(f"{delivered} GPU blocks, {fallback} CPU fallbacks, "
+          f"{latency} samples latency, {residual:.2f} dBFS peak residual")
     return 0 if residual <= -95 else 1
 
 
