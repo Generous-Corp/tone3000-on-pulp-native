@@ -16,7 +16,7 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  t3k::MainScreen root([](std::size_t) {}, [] {}, [] {});
+  t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {});
   root.addKnob("Input", 54).set_value(.5f);
   root.addKnob("Gate", 185).set_value(.2f);
   root.addKnob("Bass", 345).set_value(.5f);

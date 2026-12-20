@@ -22,9 +22,10 @@ public:
   static constexpr int designHeight = coreHeight + hintHeight;
 
   MainScreen(std::function<void(std::size_t)> select, std::function<void()> settings,
-             std::function<void()> toggleGpu)
+             std::function<void(bool)> selectGpu)
       : settings_(&addAction("Settings", std::move(settings))),
-        gpu_(&addAction("CPU / GPU audio", std::move(toggleGpu))),
+        cpu_(&addAction("Use CPU audio", [selectGpu] { selectGpu(false); })),
+        gpu_(&addAction("Use GPU audio", [selectGpu] { selectGpu(true); })),
         inputClip_(&addAction("Clear input clipping", [this] { clearClip(inputMeter_, *inputClip_); })),
         outputClip_(&addAction("Clear output clipping", [this] { clearClip(outputMeter_, *outputClip_); })) {
     inputClip_->set_visible(false);
@@ -106,10 +107,14 @@ public:
     if (inputChanged || outputChanged) request_repaint();
   }
 
-  void setGpuStatus(std::string text) {
-    if (gpuText_ == text) return;
-    gpuText_ = std::move(text);
-    request_repaint();
+  void setGpuPreference(bool requested, std::string text) {
+    if (gpuRequested_ == requested && gpuText_ == text) return;
+    gpuRequested_ = requested;
+    setFooter(std::move(text));
+  }
+
+  void setNotice(std::string text) {
+    setFooter(std::move(text));
   }
 
   bool owns_child_layout() const override { return true; }
@@ -136,7 +141,8 @@ public:
       position(*detailRemove_, fit, 870, 130 + stretch, 31, 38);
     }
     position(*settings_, fit, 929, 12, 71, 40);
-    position(*gpu_, fit, 600, coreHeight + fit.stretch, 400, hintHeight);
+    position(*cpu_, fit, 897, coreHeight + fit.stretch + 5, 50, 26);
+    position(*gpu_, fit, 947, coreHeight + fit.stretch + 5, 50, 26);
     position(*inputClip_, fit, 47, 91 + fit.stretch / 2, 16, 16);
     position(*outputClip_, fit, 961, 91 + fit.stretch / 2, 16, 16);
   }
@@ -171,14 +177,39 @@ public:
     canvas.fill_rect(0, plateTop, designWidth, 108);
     separator(canvas, plateTop);
     separator(canvas, coreHeight + fit.stretch);
-    canvas.set_fill_color(Color::rgba(.59f, .59f, .62f, 1));
-    canvas.set_text_align(vellum::canvas::TextAlign::right);
-    canvas.set_font("sans-serif", 12);
-    canvas.fill_text(gpuText_, 960, coreHeight + fit.stretch + 23);
+    paintAudioFooter(canvas, coreHeight + fit.stretch);
     canvas.restore();
   }
 
 private:
+  void setFooter(std::string text) {
+    gpuText_ = std::move(text);
+    const auto fit = fitWindow();
+    request_repaint({fit.left, (coreHeight + fit.stretch) * fit.scale,
+                     designWidth * fit.scale, hintHeight * fit.scale});
+  }
+
+  void paintAudioFooter(vellum::canvas::Canvas& canvas, float top) {
+    using vellum::canvas::Color;
+    canvas.save();
+    canvas.clip_rect(24, top + 1, 858, hintHeight - 1);
+    canvas.set_fill_color(Color::rgba(.59f, .59f, .62f, 1));
+    canvas.set_text_align(vellum::canvas::TextAlign::right);
+    canvas.set_font("sans-serif", 12);
+    canvas.fill_text(gpuText_, 880, top + 23);
+    canvas.restore();
+
+    canvas.set_fill_color(Color::rgba(.10f, .10f, .11f, 1));
+    canvas.fill_rounded_rect(897, top + 5, 100, 26, 13);
+    canvas.set_fill_color(Color::rgba(.24f, .24f, .25f, 1));
+    canvas.fill_rounded_rect(gpuRequested_ ? 947 : 899, top + 7, 48, 22, 11);
+    canvas.set_fill_color(Color::rgba(.9f, .9f, .92f, 1));
+    canvas.set_text_align(vellum::canvas::TextAlign::center);
+    canvas.set_font("sans-serif", 12);
+    canvas.fill_text("CPU", 922, top + 22);
+    canvas.fill_text("GPU", 972, top + 22);
+  }
+
   void paintDetail(vellum::canvas::Canvas& canvas, float stretch) {
     using vellum::canvas::Color;
     label(canvas, "←", 114, 105, 17);
@@ -368,6 +399,7 @@ private:
   std::vector<PositionedKnob> knobs_;
   std::vector<std::string> blocks_;
   Action* settings_;
+  Action* cpu_;
   Action* gpu_;
   Action* inputClip_;
   Action* outputClip_;
@@ -381,6 +413,7 @@ private:
   Meter inputMeter_;
   Meter outputMeter_;
   std::string gpuText_ = "CPU audio";
+  bool gpuRequested_ = false;
 };
 
 }  // namespace t3k

@@ -175,15 +175,7 @@ public:
     gpu->set_label("GPU NAM");
     gpu->flex().preferred_width = 150;
     gpu->flex().preferred_height = 34;
-    gpu->on_toggle = [this](bool requested) {
-      try {
-        processor_.setGpuRequested(requested);
-        showGpuStatus();
-      } catch (const std::exception& error) {
-        status_->set_text(error.what());
-      }
-      gpu_->set_on(processor_.gpuStatus().requested);
-    };
+    gpu->on_toggle = [this](bool requested) { selectGpu(requested); };
     gpu_ = gpu.get();
     performance->add_child(std::move(gpu));
     addButton(*performance, "Audio Stats", [this] { showGpuStatus(); }, 120);
@@ -207,7 +199,7 @@ public:
           }
         },
         [this] { showControls(true); },
-        [this] { toggleMainGpu(); });
+        [this](bool requested) { selectGpu(requested); });
     main->flex().flex_grow = 1;
     main_ = main.get();
     main_->addDetailActions(
@@ -227,7 +219,7 @@ public:
             processor_.removeBlock(selected_);
             refreshBlock();
           } catch (const std::exception& error) {
-            main_->setGpuStatus(error.what());
+            showMainNotice(error.what());
           }
         });
     mainBlockKnobs_[0] = &main_->addKnob("", 146, true);
@@ -279,6 +271,10 @@ public:
     if (metering_) {
       const auto now = std::chrono::steady_clock::now();
       const float elapsed = std::chrono::duration<float>(now - lastMeterUpdate_).count();
+      if (now >= mainNoticeUntil_ && now >= nextGpuRefresh_) {
+        updateMainGpuStatus(processor_.gpuStatus());
+        nextGpuRefresh_ = now + std::chrono::milliseconds(250);
+      }
       if (elapsed >= 1.0f / 60.0f) {
         lastMeterUpdate_ = now;
         const auto peaks = processor_.takeMeterPeaks();
@@ -431,15 +427,21 @@ private:
     updateMetering();
   }
 
-  void toggleMainGpu() {
+  void selectGpu(bool requested) {
     try {
-      processor_.setGpuRequested(!processor_.gpuStatus().requested);
+      processor_.setGpuRequested(requested);
+      mainNoticeUntil_ = {};
       showGpuStatus();
-      main_->setGpuStatus(status_->text());
-      refreshBlock();
     } catch (const std::exception& error) {
-      main_->setGpuStatus(error.what());
+      gpu_->set_on(processor_.gpuStatus().requested);
+      status_->set_text(error.what());
+      showMainNotice(error.what());
     }
+  }
+
+  void showMainNotice(std::string text) {
+    mainNoticeUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    main_->setNotice(std::move(text));
   }
 
   void showAbout(bool show) {
@@ -863,19 +865,28 @@ private:
         });
   }
 
+  static std::string describeGpuStatus(const Processor::GpuStatus& status) {
+    if (!status.requested) return "CPU audio";
+    if (status.gpuStages == 0) return "CPU audio · " + std::string(status.problem);
+    const char* backend = status.gpuBlocks == 0 ? "GPU ready" : "GPU audio";
+    if (status.recovery != pulp::gpu_audio::GpuAudioRecoveryReason::None)
+      backend = "CPU fallback";
+    auto text = std::string(backend) + " · GPU blocks " + std::to_string(status.gpuBlocks) +
+                " · Fallback " + std::to_string(status.fallbackBlocks);
+    if (status.cpuStages > 0) text += " · CPU NAM " + std::to_string(status.cpuStages);
+    text += " · +" + std::to_string(status.latencySamples) + " samples";
+    return text;
+  }
+
+  void updateMainGpuStatus(const Processor::GpuStatus& status) {
+    gpu_->set_on(status.requested);
+    main_->setGpuPreference(status.requested, describeGpuStatus(status));
+  }
+
   void showGpuStatus() {
     const auto status = processor_.gpuStatus();
-    if (!status.requested) {
-      status_->set_text("CPU audio");
-    } else if (status.latencySamples == 0) {
-      status_->set_text("CPU audio · " + std::string(status.problem));
-    } else {
-      auto text = "GPU " + std::to_string(status.gpuBlocks) + " · Fallback " +
-                  std::to_string(status.fallbackBlocks);
-      if (status.cpuStages > 0) text += " · CPU NAM " + std::to_string(status.cpuStages);
-      text += " · +" + std::to_string(status.latencySamples) + " samples";
-      status_->set_text(text);
-    }
+    updateMainGpuStatus(status);
+    status_->set_text(describeGpuStatus(status));
   }
 
   void moveSelected(std::size_t destination) {
@@ -891,7 +902,8 @@ private:
   }
 
   void refreshBlock() {
-    gpu_->set_on(processor_.gpuStatus().requested);
+    if (std::chrono::steady_clock::now() >= mainNoticeUntil_)
+      updateMainGpuStatus(processor_.gpuStatus());
     const auto count = processor_.blockCount();
     selected_ = count ? std::min(selected_, count - 1) : 0;
     std::vector<std::string> blocks;
@@ -972,7 +984,7 @@ private:
       processor_.setBlockSettings(selected_, settings);
     } catch (const std::exception& error) {
       status_->set_text(error.what());
-      if (detailOpen_) main_->setGpuStatus(error.what());
+      if (detailOpen_) showMainNotice(error.what());
     }
   }
 
@@ -1035,6 +1047,8 @@ private:
   std::array<vellum::view::Knob*, 3> mainBlockKnobs_{};
   bool detailOpen_ = false;
   std::chrono::steady_clock::time_point lastMeterUpdate_;
+  std::chrono::steady_clock::time_point nextGpuRefresh_{};
+  std::chrono::steady_clock::time_point mainNoticeUntil_{};
   bool metering_ = false;
   bool catalogFromMain_ = false;
   vellum::view::View* controls_ = nullptr;
