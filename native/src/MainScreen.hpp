@@ -1,0 +1,228 @@
+#pragma once
+
+#include "EditorAssets.hpp"
+
+#include <vellum/view/buttons.hpp>
+#include <vellum/view/widgets.hpp>
+
+#include <algorithm>
+#include <array>
+#include <vector>
+#include <cmath>
+#include <functional>
+
+namespace t3k {
+
+class MainScreen final : public vellum::view::View {
+public:
+  static constexpr int designWidth = 1024;
+  static constexpr int coreHeight = 578;
+  static constexpr int hintHeight = 36;
+  static constexpr int designHeight = coreHeight + hintHeight;
+
+  MainScreen(std::function<void(std::size_t)> select, std::function<void()> settings,
+             std::function<void()> toggleGpu)
+      : settings_(&addAction("Settings", std::move(settings))),
+        gpu_(&addAction("CPU / GPU audio", std::move(toggleGpu))) {
+    for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
+      slots_[slot] = &addAction("Select tone slot", [select, slot] { select(slot); });
+    }
+  }
+
+  void setBlocks(std::vector<std::string> blocks) {
+    if (blocks_ == blocks) return;
+    blocks_ = std::move(blocks);
+    for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
+      slots_[slot]->set_label(slot < blocks_.size() ? blocks_[slot] : "Add tone");
+    }
+    request_repaint();
+  }
+
+  vellum::view::Knob& addKnob(std::string name, float center) {
+    auto knob = std::make_unique<FaceplateKnob>(std::move(name));
+    auto* result = knob.get();
+    knobs_.push_back({result, center});
+    add_child(std::move(knob));
+    return *result;
+  }
+
+  void setGpuStatus(std::string text) {
+    if (gpuText_ == text) return;
+    gpuText_ = std::move(text);
+    request_repaint();
+  }
+
+  bool owns_child_layout() const override { return true; }
+
+  void layout_children() override {
+    const auto fit = fitWindow();
+    for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
+      position(*slots_[slot], fit, 114 + 248 * slot, 155 + fit.stretch / 2, 224, 224);
+    }
+    for (const auto& knob : knobs_) {
+      position(*knob.view, fit, knob.center - 35, 483 + fit.stretch, 70, 85);
+    }
+    position(*settings_, fit, 929, 12, 71, 40);
+    position(*gpu_, fit, 600, coreHeight + fit.stretch, 400, hintHeight);
+  }
+
+  void paint(vellum::canvas::Canvas& canvas) override {
+    using vellum::canvas::Color;
+    const auto fit = fitWindow();
+    const auto area = local_bounds();
+    canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
+    canvas.fill_rect(0, 0, area.width, area.height);
+    canvas.save();
+    canvas.translate(fit.left, 0);
+    canvas.scale(fit.scale, fit.scale);
+    canvas.clip_rect(0, 0, designWidth, designHeight + fit.stretch);
+
+    canvas.draw_svg(editorLogo, 24, 20, 160, 24.38f);
+    canvas.set_fill_color(Color::rgba(43 / 255.f, 43 / 255.f, 46 / 255.f, 1));
+    canvas.fill_rounded_rect(315, 14, 202, 36, 8);
+    label(canvas, "Presets", 392, 37, 14);
+    label(canvas, "☰   ●", 943, 38, 16);
+    separator(canvas, 63);
+    label(canvas, "SIGNAL CHAIN", 114, 104, 16, "monospace");
+
+    const float top = 155 + fit.stretch / 2;
+    const float center = top + 112;
+    canvas.save();
+    canvas.clip_rect(114, top - 2, 827, 228);
+    for (int index = 0; index < 4; ++index) {
+      const float left = 114 + 248 * index;
+      canvas.set_fill_color(Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1));
+      canvas.fill_rounded_rect(left, top, 224, 224, 16);
+      canvas.set_stroke_color(Color::rgba(102 / 255.f, 102 / 255.f, 106 / 255.f, 1));
+      canvas.set_line_width(2);
+      const float dash[] = {6, 6};
+      canvas.set_line_dash(dash, 2, 0);
+      canvas.stroke_rounded_rect(left + 1, top + 1, 222, 222, 16);
+      canvas.set_line_dash(nullptr, 0, 0);
+    }
+    canvas.set_stroke_color(Color::rgba(1, 1, 1, 1));
+    canvas.stroke_line(226, center, 941, center);
+    for (int index = 0; index < 3; ++index) {
+      const float x = 226 + 248 * index;
+      canvas.set_fill_color(Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1));
+      canvas.fill_circle(x, center, 20);
+      canvas.stroke_circle(x, center, 20);
+      if (static_cast<std::size_t>(index) < blocks_.size()) {
+        label(canvas, blocks_[index], x - 15, center + 5, 14);
+      } else {
+        canvas.stroke_line(x - 9, center, x + 9, center);
+        canvas.stroke_line(x, center - 9, x, center + 9);
+      }
+    }
+    const Color fade[] = {Color::rgba(0, 0, 0, 0), Color::rgba(0, 0, 0, 1)};
+    const float stops[] = {0, 1};
+    canvas.set_fill_gradient_linear(908, top, 941, top, fade, stops, 2);
+    canvas.fill_rect(908, top - 2, 33, 228);
+    canvas.clear_fill_gradient();
+    canvas.restore();
+
+    const float plateTop = 470 + fit.stretch;
+    canvas.set_fill_color(Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1));
+    canvas.fill_rect(0, plateTop, designWidth, 108);
+    separator(canvas, plateTop);
+    separator(canvas, coreHeight + fit.stretch);
+    canvas.set_fill_color(Color::rgba(.59f, .59f, .62f, 1));
+    canvas.set_text_align(vellum::canvas::TextAlign::right);
+    canvas.set_font("sans-serif", 12);
+    canvas.fill_text(gpuText_, 960, coreHeight + fit.stretch + 23);
+    canvas.restore();
+  }
+
+private:
+  struct WindowFit {
+    float scale;
+    float left;
+    float stretch;
+  };
+
+  WindowFit fitWindow() const {
+    const auto area = local_bounds();
+    const float scale = std::max(.05f, std::min(area.width / designWidth, area.height / designHeight));
+    const float stretch = std::clamp(std::floor(area.height / scale) - designHeight,
+                                     0.0f, static_cast<float>(coreHeight));
+    return {scale, (area.width - designWidth * scale) / 2, stretch};
+  }
+
+  static void position(View& view, WindowFit fit, float x, float y, float width, float height) {
+    view.set_bounds({fit.left + x * fit.scale, y * fit.scale, width * fit.scale, height * fit.scale});
+  }
+
+  static void separator(vellum::canvas::Canvas& canvas, float y) {
+    canvas.set_fill_color(vellum::canvas::Color::rgba(55 / 255.f, 55 / 255.f, 57 / 255.f, 1));
+    canvas.fill_rect(0, y, designWidth, 1);
+  }
+
+  static void label(vellum::canvas::Canvas& canvas, const std::string& text,
+                    float x, float y, float size, const char* family = "sans-serif") {
+    canvas.set_fill_color(vellum::canvas::Color::rgba(.91f, .91f, .93f, 1));
+    canvas.set_text_align(vellum::canvas::TextAlign::left);
+    canvas.set_font(family, size);
+    canvas.fill_text(text, x, y);
+  }
+
+  class Action final : public vellum::view::TextButton {
+  public:
+    using TextButton::TextButton;
+    void paint(vellum::canvas::Canvas&) override {}
+  };
+
+  Action& addAction(const char* title, std::function<void()> callback) {
+    auto action = std::make_unique<Action>(title);
+    action->on_click = std::move(callback);
+    auto* result = action.get();
+    add_child(std::move(action));
+    return *result;
+  }
+
+  class FaceplateKnob final : public vellum::view::Knob {
+  public:
+    explicit FaceplateKnob(std::string name) : name_(std::move(name)) { set_label(name_); }
+
+    void paint(vellum::canvas::Canvas& canvas) override {
+      using vellum::canvas::Color;
+      const float scale = local_bounds().width / 70;
+      canvas.save();
+      canvas.scale(scale, scale);
+      canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
+      canvas.fill_circle(35, 30, 24);
+      canvas.set_stroke_color(Color::rgba(1, 1, 0, 1));
+      canvas.set_line_width(2);
+      canvas.stroke_arc(35, 30, 22, 2.35f, 2.35f + value() * 4.71f);
+      const Color colors[] = {Color::rgba(.65f, .65f, .65f, 1), Color::rgba(.12f, .12f, .13f, 1)};
+      const float stops[] = {0, 1};
+      canvas.set_fill_gradient_linear(35, 10, 35, 50, colors, stops, 2);
+      canvas.fill_circle(35, 30, 20);
+      canvas.clear_fill_gradient();
+      const float angle = 2.35f + value() * 4.71f;
+      canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
+      canvas.fill_circle(35 + 13 * std::cos(angle), 30 + 13 * std::sin(angle), 3);
+      canvas.set_fill_color(Color::rgba(.59f, .59f, .62f, 1));
+      canvas.set_text_align(vellum::canvas::TextAlign::center);
+      canvas.set_font("sans-serif", 14);
+      canvas.fill_text(name_, 35, 76);
+      canvas.restore();
+    }
+
+  private:
+    std::string name_;
+  };
+
+  struct PositionedKnob {
+    FaceplateKnob* view;
+    float center;
+  };
+
+  std::array<Action*, 3> slots_{};
+  std::vector<PositionedKnob> knobs_;
+  std::vector<std::string> blocks_;
+  Action* settings_;
+  Action* gpu_;
+  std::string gpuText_ = "CPU audio";
+};
+
+}  // namespace t3k

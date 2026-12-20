@@ -1,0 +1,5 @@
+#pragma once
+
+namespace t3k {
+inline constexpr char editorLogo[] = R"T3KSVG(@T3K_EDITOR_LOGO@)T3KSVG";
+}

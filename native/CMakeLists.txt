@@ -61,9 +61,19 @@ else()
         endforeach()
         configure_file(src/UpstreamSource.hpp.in generated/UpstreamSource.hpp @ONLY)
 
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS assets/t3k.svg)
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/assets/t3k.svg" T3K_EDITOR_LOGO)
+        configure_file(src/EditorAssets.hpp.in generated/EditorAssets.hpp @ONLY)
+
         pulp_add_vellum_editor_package(tone3000-controls
             VIEW_HEADER src/LevelControls.hpp
             VIEW_TYPE t3k::LevelControls)
+        if(TARGET skia::skia)
+            add_executable(tone3000-capture-main EXCLUDE_FROM_ALL tools/capture-main.cpp)
+            target_include_directories(tone3000-capture-main PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+            target_link_libraries(tone3000-capture-main PRIVATE tone3000-controls skia::skia)
+            target_compile_features(tone3000-capture-main PRIVATE cxx_std_23)
+        endif()
         set(T3K_CATALOG_CLIENT_ID "" CACHE STRING "Public TONE3000 OAuth client identifier")
         if(NOT T3K_CATALOG_CLIENT_ID MATCHES "^[A-Za-z0-9._~-]*$")
             message(FATAL_ERROR "T3K_CATALOG_CLIENT_ID contains unsupported characters")

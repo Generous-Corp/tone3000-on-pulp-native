@@ -2,6 +2,7 @@
 
 #include "Catalog.hpp"
 #include "CatalogSignIn.hpp"
+#include "MainScreen.hpp"
 #include "Processor.hpp"
 #include "UpstreamSource.hpp"
 
@@ -158,6 +159,7 @@ public:
     addButton(*presets, "Open Preset", [this] { chooseAsset("Open Preset", Asset::Preset); }, 100);
     addButton(*presets, "Save Preset", [this] { savePreset(); }, 100);
     addButton(*presets, "Catalog", [this] { openCatalog(); }, 85);
+    addButton(*presets, "Main", [this] { showControls(false); }, 70);
     addButton(*presets, "About", [this] { showAbout(true); }, 70);
     controls->add_child(std::move(presets));
 
@@ -188,13 +190,49 @@ public:
     status->flex().preferred_height = 30;
     status_ = status.get();
     controls->add_child(std::move(status));
+    controls_->set_visible(false);
     add_child(std::move(controls));
+    auto main = std::make_unique<MainScreen>(
+        [this](std::size_t slot) {
+          if (slot < processor_.blockCount()) {
+            selected_ = slot;
+            refreshBlock();
+            showControls(true);
+          } else {
+            openCatalog();
+          }
+        },
+        [this] { showControls(true); },
+        [this] { toggleMainGpu(); });
+    main->flex().flex_grow = 1;
+    main_ = main.get();
+    auto bindFaceplate = [&](pulp::state::ParamID id, const char* name, float x) {
+      auto& knob = main_->addKnob(name, x);
+      bindings_.push_back(vellum::view::bind_parameter(knob, params_, params_.resolve(std::to_string(id))));
+    };
+    bindFaceplate(inputLevelId, "Input", 54);
+    bindFaceplate(gateThresholdId, "Gate", 185);
+    bindFaceplate(toneBassId, "Bass", 345);
+    bindFaceplate(toneMidId, "Middle", 417);
+    bindFaceplate(toneTrebleId, "Treble", 489);
+    bindFaceplate(outputLevelId, "Output", 970);
+    add_child(std::move(main));
     addAboutView();
     addCatalogView();
     refreshBlock();
   }
 
-  pulp::format::EditorSize preferred_editor_size() const { return {390, 730}; }
+  pulp::format::ViewSize editor_view_size() const {
+    return {
+        .preferred_width = MainScreen::designWidth,
+        .preferred_height = MainScreen::designHeight,
+        .min_width = MainScreen::designWidth,
+        .min_height = MainScreen::designHeight,
+        .max_width = 2 * MainScreen::designWidth,
+        .max_height = 2 * (MainScreen::designHeight + MainScreen::coreHeight),
+        .viewport_policy = pulp::format::ViewportPolicy::Responsive,
+    };
+  }
   void editor_opened() { refreshBlock(); }
 
   void editor_idle() {
@@ -310,6 +348,22 @@ private:
     return handle;
   }
 
+  void showControls(bool show) {
+    main_->set_visible(!show);
+    controls_->set_visible(show);
+  }
+
+  void toggleMainGpu() {
+    try {
+      processor_.setGpuRequested(!processor_.gpuStatus().requested);
+      showGpuStatus();
+      main_->setGpuStatus(status_->text());
+      refreshBlock();
+    } catch (const std::exception& error) {
+      main_->setGpuStatus(error.what());
+    }
+  }
+
   void showAbout(bool show) {
     controls_->set_visible(!show);
     about_->set_visible(show);
@@ -417,6 +471,8 @@ private:
 
   void openCatalog() {
     if (catalogAuth_.update()) refreshCatalogSignIn();
+    catalogFromMain_ = main_->visible();
+    main_->set_visible(false);
     controls_->set_visible(false);
     catalog_->set_visible(true);
     catalogSearch_->set_text("");
@@ -518,7 +574,7 @@ private:
     catalogAuth_.status.clear();
     refreshCatalogSignIn();
     catalog_->set_visible(false);
-    controls_->set_visible(true);
+    showControls(!catalogFromMain_);
   }
 
   void refreshCatalogSignIn() {
@@ -632,6 +688,11 @@ private:
     gpu_->set_on(processor_.gpuStatus().requested);
     const auto count = processor_.blockCount();
     selected_ = count ? std::min(selected_, count - 1) : 0;
+    std::vector<std::string> blocks;
+    for (std::size_t index = 0; index < std::min<std::size_t>(count, 3); ++index) {
+      blocks.emplace_back(processor_.blockIsModel(index) ? "NAM" : "IR");
+    }
+    main_->setBlocks(std::move(blocks));
     const bool hasPrevious = selected_ > 0;
     const bool hasNext = selected_ + 1 < count;
     previous_->set_enabled(hasPrevious);
@@ -741,6 +802,8 @@ private:
 
   Processor& processor_;
   pulp::vellum::ParamPortModel& params_;
+  MainScreen* main_ = nullptr;
+  bool catalogFromMain_ = false;
   vellum::view::View* controls_ = nullptr;
   vellum::view::View* about_ = nullptr;
   vellum::view::View* catalog_ = nullptr;
