@@ -200,8 +200,8 @@ public:
         [this](std::size_t slot) {
           if (slot < processor_.blockCount()) {
             selected_ = slot;
+            detailOpen_ = true;
             refreshBlock();
-            showControls(true);
           } else {
             openCatalog();
           }
@@ -210,6 +210,36 @@ public:
         [this] { toggleMainGpu(); });
     main->flex().flex_grow = 1;
     main_ = main.get();
+    main_->addDetailActions(
+        [this] { detailOpen_ = false; refreshBlock(); },
+        [this] {
+          if (auto settings = processor_.blockSettings(selected_)) {
+            settings->enabled = !settings->enabled;
+            updateSelectedSettings(*settings);
+          }
+          refreshBlock();
+        },
+        [this] { if (selected_ > 0) --selected_; refreshBlock(); },
+        [this] { ++selected_; refreshBlock(); },
+        [this] { openCatalog(); },
+        [this] {
+          try {
+            processor_.removeBlock(selected_);
+            refreshBlock();
+          } catch (const std::exception& error) {
+            main_->setGpuStatus(error.what());
+          }
+        });
+    mainBlockKnobs_[0] = &main_->addKnob("", 146, true);
+    mainBlockKnobs_[1] = &main_->addKnob("", 876, true);
+    mainBlockKnobs_[2] = &main_->addKnob("", 817, true);
+    constexpr float BlockSettings::* members[] = {
+        &BlockSettings::input, &BlockSettings::output, &BlockSettings::mix};
+    constexpr const char* names[] = {"Block input", "Block output", "Block mix"};
+    for (std::size_t i = 0; i < mainBlockKnobs_.size(); ++i) {
+      mainBlockKnobs_[i]->set_access_label(names[i]);
+      bindBlockKnob(*mainBlockKnobs_[i], members[i]);
+    }
     auto bindFaceplate = [&](pulp::state::ParamID id, const char* name, float x) {
       auto& knob = main_->addKnob(name, x);
       bindings_.push_back(vellum::view::bind_parameter(knob, params_, params_.resolve(std::to_string(id))));
@@ -880,6 +910,13 @@ private:
                                       + std::to_string(selected_ + 1) + " of " + std::to_string(count)
                                 : "No blocks");
     const auto settings = processor_.blockSettings(selected_);
+    if (!settings) detailOpen_ = false;
+    if (detailOpen_) {
+      main_->setDetail(MainScreen::DetailState{
+          processor_.blockIsModel(selected_) ? "NAM" : "IR", selected_, count, settings->enabled});
+    } else {
+      main_->setDetail({});
+    }
     for (auto* knob : blockKnobs_) knob->set_visible(settings.has_value());
     enabled_->set_visible(settings.has_value());
     tier_->set_visible(processor_.blockHasTiers(selected_));
@@ -893,6 +930,9 @@ private:
     blockKnobs_[0]->set_value(settings->input);
     blockKnobs_[1]->set_value(settings->output);
     blockKnobs_[2]->set_value(settings->mix);
+    mainBlockKnobs_[0]->set_value(settings->input);
+    mainBlockKnobs_[1]->set_value(settings->output);
+    mainBlockKnobs_[2]->set_value(settings->mix);
   }
 
   void addBlockToggle(vellum::view::View& row, const char* label, vellum::view::ToggleButton*& handle,
@@ -922,7 +962,22 @@ private:
     knob->set_label(label);
     knob->flex().preferred_width = 90;
     knob->flex().preferred_height = 110;
-    knob->set_format([member](float normalized) {
+    bindBlockKnob(*knob, member);
+    blockKnobs_[index] = knob.get();
+    row.add_child(std::move(knob));
+  }
+
+  void updateSelectedSettings(BlockSettings settings) {
+    try {
+      processor_.setBlockSettings(selected_, settings);
+    } catch (const std::exception& error) {
+      status_->set_text(error.what());
+      if (detailOpen_) main_->setGpuStatus(error.what());
+    }
+  }
+
+  void bindBlockKnob(vellum::view::Knob& knob, float BlockSettings::* member) {
+    knob.set_format([member](float normalized) {
       char text[32];
       if (member == &BlockSettings::mix)
         std::snprintf(text, sizeof(text), "%.0f%%", 100.0f * normalized);
@@ -930,14 +985,12 @@ private:
         std::snprintf(text, sizeof(text), "%+.1f dB", levelDb(normalized));
       return std::string(text);
     });
-    knob->on_change = [this, member](float value) {
+    knob.on_change = [this, member](float value) {
       auto settings = processor_.blockSettings(selected_);
       if (!settings) return;
       (*settings).*member = value;
-      processor_.setBlockSettings(selected_, *settings);
+      updateSelectedSettings(*settings);
     };
-    blockKnobs_[index] = knob.get();
-    row.add_child(std::move(knob));
   }
 
   void savePreset() {
@@ -979,6 +1032,8 @@ private:
   Processor& processor_;
   pulp::vellum::ParamPortModel& params_;
   MainScreen* main_ = nullptr;
+  std::array<vellum::view::Knob*, 3> mainBlockKnobs_{};
+  bool detailOpen_ = false;
   std::chrono::steady_clock::time_point lastMeterUpdate_;
   bool metering_ = false;
   bool catalogFromMain_ = false;

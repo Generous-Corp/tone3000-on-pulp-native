@@ -10,8 +10,9 @@
 #include <iostream>
 
 int main(int argc, char** argv) {
-  if (argc != 2) {
-    std::cerr << "Usage: tone3000-capture-main <main-empty.png>\n";
+  const bool detail = argc == 3 && std::string_view(argv[2]) == "--detail";
+  if (argc != 2 && !detail) {
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail]\n";
     return 2;
   }
 
@@ -22,6 +23,14 @@ int main(int argc, char** argv) {
   root.addKnob("Middle", 417).set_value(.5f);
   root.addKnob("Treble", 489).set_value(.5f);
   root.addKnob("Output", 970).set_value(.5f);
+  if (detail) {
+    const auto action = [] {};
+    root.addDetailActions(action, action, action, action, action, action);
+    root.addKnob("", 146, true).set_value(.5f);
+    root.addKnob("", 817, true).set_value(1.0f);
+    root.addKnob("", 876, true).set_value(.5f);
+    root.setDetail(t3k::MainScreen::DetailState{"NAM", 0, 2, true});
+  }
   root.set_bounds({0, 0, t3k::MainScreen::designWidth, t3k::MainScreen::designHeight});
   // The upstream main-empty fixture has live-looking meter levels.
   root.setMeterPeaks(.105f, .208f, 0);

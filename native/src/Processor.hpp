@@ -107,6 +107,7 @@ public:
   void loadCabinet(const std::filesystem::path& file, bool append = false);
   void loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append);
   bool removeLastBlock();
+  bool removeBlock(std::size_t index);
   bool moveBlock(std::size_t from, std::size_t to);
   std::size_t blockCount() const;
   std::optional<BlockSettings> blockSettings(std::size_t index) const;
@@ -358,6 +359,7 @@ private:
   void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append);
   void installBlock(BlockAsset asset, bool append);
   void publishRig(std::unique_ptr<Rig> rig);
+  bool removeBlockLocked(std::size_t index);
   void updateTail();
   void updateLatency();
   void renderSerial(const Rig& rig, std::size_t frames, bool stereo, float targetDb);

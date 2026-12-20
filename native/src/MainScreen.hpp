@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <vector>
 #include <cmath>
 #include <functional>
@@ -33,6 +34,43 @@ public:
     }
   }
 
+  struct DetailState {
+    std::string type;
+    std::size_t index;
+    std::size_t count;
+    bool enabled;
+  };
+
+  void addDetailActions(std::function<void()> back, std::function<void()> bypass,
+                        std::function<void()> previous, std::function<void()> next,
+                        std::function<void()> replace, std::function<void()> remove) {
+    detailBack_ = &addAction("Back to signal chain", std::move(back));
+    detailBypass_ = &addAction("Bypass block", std::move(bypass));
+    detailPrevious_ = &addAction("Previous block", std::move(previous));
+    detailNext_ = &addAction("Next block", std::move(next));
+    detailReplace_ = &addAction("Browse tones", std::move(replace));
+    detailRemove_ = &addAction("Remove block", std::move(remove));
+    setDetail({});
+  }
+
+  void setDetail(std::optional<DetailState> detail) {
+    detail_ = std::move(detail);
+    const bool open = detail_.has_value();
+    for (auto* slot : slots_) slot->set_visible(!open);
+    for (auto* action : {detailBack_, detailBypass_, detailPrevious_, detailNext_, detailReplace_, detailRemove_}) {
+      if (action) action->set_visible(open);
+    }
+    for (const auto& knob : knobs_) {
+      if (knob.detail) knob.view->set_visible(open);
+    }
+    if (detail_) {
+      detailPrevious_->set_enabled(detail_->index > 0);
+      detailNext_->set_enabled(detail_->index + 1 < detail_->count);
+      detailBypass_->set_label(detail_->enabled ? "Bypass block" : "Enable block");
+    }
+    request_repaint();
+  }
+
   void setBlocks(std::vector<std::string> blocks) {
     if (blocks_ == blocks) return;
     blocks_ = std::move(blocks);
@@ -42,10 +80,11 @@ public:
     request_repaint();
   }
 
-  vellum::view::Knob& addKnob(std::string name, float center) {
+  vellum::view::Knob& addKnob(std::string name, float center, bool detail = false) {
     auto knob = std::make_unique<FaceplateKnob>(std::move(name));
     auto* result = knob.get();
-    knobs_.push_back({result, center});
+    knobs_.push_back({result, center, detail});
+    knob->set_visible(!detail || detail_.has_value());
     add_child(std::move(knob));
     return *result;
   }
@@ -81,7 +120,20 @@ public:
       position(*slots_[slot], fit, 114 + 248 * slot, 155 + fit.stretch / 2, 224, 224);
     }
     for (const auto& knob : knobs_) {
-      position(*knob.view, fit, knob.center - 35, 483 + fit.stretch, 70, 85);
+      if (knob.detail) {
+        position(*knob.view, fit, knob.center - 25, 363 + fit.stretch / 2, 50, 61);
+      } else {
+        position(*knob.view, fit, knob.center - 35, 483 + fit.stretch, 70, 85);
+      }
+    }
+    if (detail_) {
+      const float stretch = fit.stretch / 2;
+      position(*detailBack_, fit, 106, 82, 29, 32);
+      position(*detailBypass_, fit, 122, 130 + stretch, 35, 38);
+      position(*detailPrevious_, fit, 191, 395 + stretch, 42, 36);
+      position(*detailNext_, fit, 640, 395 + stretch, 42, 36);
+      position(*detailReplace_, fit, 813, 130 + stretch, 56, 38);
+      position(*detailRemove_, fit, 870, 130 + stretch, 31, 38);
     }
     position(*settings_, fit, 929, 12, 71, 40);
     position(*gpu_, fit, 600, coreHeight + fit.stretch, 400, hintHeight);
@@ -106,9 +158,58 @@ public:
     label(canvas, "Presets", 392, 37, 14);
     label(canvas, "☰   ●", 943, 38, 16);
     separator(canvas, 63);
+    if (detail_) {
+      paintDetail(canvas, fit.stretch / 2);
+    } else {
+      paintGallery(canvas, fit.stretch / 2);
+    }
+
+    drawMeter(canvas, inputMeter_, 55, 42, 99 + fit.stretch / 2);
+    drawMeter(canvas, outputMeter_, 969, 996, 99 + fit.stretch / 2);
+    const float plateTop = 470 + fit.stretch;
+    canvas.set_fill_color(Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1));
+    canvas.fill_rect(0, plateTop, designWidth, 108);
+    separator(canvas, plateTop);
+    separator(canvas, coreHeight + fit.stretch);
+    canvas.set_fill_color(Color::rgba(.59f, .59f, .62f, 1));
+    canvas.set_text_align(vellum::canvas::TextAlign::right);
+    canvas.set_font("sans-serif", 12);
+    canvas.fill_text(gpuText_, 960, coreHeight + fit.stretch + 23);
+    canvas.restore();
+  }
+
+private:
+  void paintDetail(vellum::canvas::Canvas& canvas, float stretch) {
+    using vellum::canvas::Color;
+    label(canvas, "←", 114, 105, 17);
+    label(canvas, "BLOCK", 144, 105, 16, "monospace");
+    canvas.set_stroke_color(Color::rgba(.21f, .21f, .22f, 1));
+    canvas.set_line_width(1);
+    canvas.stroke_rounded_rect(112, 126 + stretch, 800, 320, 16);
+    canvas.stroke_line(112, 171 + stretch, 912, 171 + stretch);
+    label(canvas, detail_->enabled ? "⏻" : "○", 132, 155 + stretch, 17);
+    label(canvas, "Browse", 817, 154 + stretch, 12);
+    label(canvas, "×", 880, 155 + stretch, 18);
+    canvas.set_fill_color(Color::rgba(.10f, .10f, .11f, 1));
+    canvas.fill_rounded_rect(189, 188 + stretch, 192, 192, 8);
+    label(canvas, detail_->type, 260, 292 + stretch, 22);
+    label(canvas, detail_->type + " block", 405, 236 + stretch, 20);
+    label(canvas, "In", 141, 383 + stretch, 13);
+    label(canvas, "Mix", 805, 383 + stretch, 13);
+    label(canvas, "Out", 864, 383 + stretch, 13);
+    canvas.set_fill_color(Color::rgba(.17f, .17f, .18f, 1));
+    canvas.fill_rounded_rect(189, 395 + stretch, 586, 36, 8);
+    if (detail_->index > 0) label(canvas, "‹", 207, 418 + stretch, 20);
+    if (detail_->index + 1 < detail_->count) label(canvas, "›", 656, 418 + stretch, 20);
+    label(canvas, "Block " + std::to_string(detail_->index + 1) + " / " +
+          std::to_string(detail_->count), 398, 419 + stretch, 14);
+  }
+
+  void paintGallery(vellum::canvas::Canvas& canvas, float stretch) {
+    using vellum::canvas::Color;
     label(canvas, "SIGNAL CHAIN", 114, 104, 16, "monospace");
 
-    const float top = 155 + fit.stretch / 2;
+    const float top = 155 + stretch;
     const float center = top + 112;
     canvas.save();
     canvas.clip_rect(114, top - 2, 827, 228);
@@ -143,22 +244,8 @@ public:
     canvas.fill_rect(908, top - 2, 33, 228);
     canvas.clear_fill_gradient();
     canvas.restore();
-
-    drawMeter(canvas, inputMeter_, 55, 42, 99 + fit.stretch / 2);
-    drawMeter(canvas, outputMeter_, 969, 996, 99 + fit.stretch / 2);
-    const float plateTop = 470 + fit.stretch;
-    canvas.set_fill_color(Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1));
-    canvas.fill_rect(0, plateTop, designWidth, 108);
-    separator(canvas, plateTop);
-    separator(canvas, coreHeight + fit.stretch);
-    canvas.set_fill_color(Color::rgba(.59f, .59f, .62f, 1));
-    canvas.set_text_align(vellum::canvas::TextAlign::right);
-    canvas.set_font("sans-serif", 12);
-    canvas.fill_text(gpuText_, 960, coreHeight + fit.stretch + 23);
-    canvas.restore();
   }
 
-private:
   struct Meter {
     float db = -61;
     int dots = 0;
@@ -274,6 +361,7 @@ private:
   struct PositionedKnob {
     FaceplateKnob* view;
     float center;
+    bool detail;
   };
 
   std::array<Action*, 3> slots_{};
@@ -283,6 +371,13 @@ private:
   Action* gpu_;
   Action* inputClip_;
   Action* outputClip_;
+  Action* detailBack_ = nullptr;
+  Action* detailBypass_ = nullptr;
+  Action* detailPrevious_ = nullptr;
+  Action* detailNext_ = nullptr;
+  Action* detailReplace_ = nullptr;
+  Action* detailRemove_ = nullptr;
+  std::optional<DetailState> detail_;
   Meter inputMeter_;
   Meter outputMeter_;
   std::string gpuText_ = "CPU audio";

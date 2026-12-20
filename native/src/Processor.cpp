@@ -271,9 +271,18 @@ void Processor::loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool 
 
 bool Processor::removeLastBlock() {
   std::lock_guard lock(rigMutex_);
-  if (rig_->blocks.empty()) return false;
+  return !rig_->blocks.empty() && removeBlockLocked(rig_->blocks.size() - 1);
+}
+
+bool Processor::removeBlock(std::size_t index) {
+  std::lock_guard lock(rigMutex_);
+  return removeBlockLocked(index);
+}
+
+bool Processor::removeBlockLocked(std::size_t index) {
+  if (index >= rig_->blocks.size()) return false;
   auto rig = std::make_unique<Rig>(*rig_);
-  rig->blocks.pop_back();
+  rig->blocks.erase(rig->blocks.begin() + index);
   publishRig(std::move(rig));
   flag_state_dirty();
   return true;

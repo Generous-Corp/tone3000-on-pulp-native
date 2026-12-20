@@ -348,6 +348,18 @@ int main(int argc, char** argv) {
     if (argc >= 4) checkClapState(argv[3], state, before, expected, processor.descriptor().tail_samples);
     if (argc == 5) checkVst3State(argv[4], state, expected);
 #endif
+    {
+      auto& edited = static_cast<t3k::Processor&>(*restored.processor());
+      const auto count = edited.blockCount();
+      require(!edited.removeBlock(count), "Out-of-range deletion succeeded");
+      require(restored.save_state() == state, "Out-of-range deletion changed the rig");
+      const auto nextType = edited.blockIsModel(1);
+      const auto nextSettings = edited.blockSettings(1);
+      require(edited.removeBlock(0) && edited.blockCount() == count - 1,
+              "Could not delete the first selected block");
+      require(edited.blockIsModel(0) == nextType && edited.blockSettings(0) == nextSettings,
+              "Selected-block deletion changed the next block");
+    }
     if (reorder)
       require(processor.moveBlock(processor.blockCount() - 1, 0),
               "Could not restore the original order for the removal check");
