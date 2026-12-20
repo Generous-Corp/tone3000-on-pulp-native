@@ -42,6 +42,8 @@ public:
     std::size_t index;
     std::size_t count;
     bool enabled;
+    std::string title;
+    std::string model;
   };
 
   void addDetailActions(std::function<void()> back, std::function<void()> bypass,
@@ -225,7 +227,12 @@ private:
     canvas.set_fill_color(Color::rgba(.10f, .10f, .11f, 1));
     canvas.fill_rounded_rect(189, 188 + stretch, 192, 192, 8);
     label(canvas, detail_->type, 260, 292 + stretch, 22);
-    label(canvas, detail_->type + " block", 405, 236 + stretch, 20);
+    canvas.save();
+    canvas.clip_rect(405, 188 + stretch, 429, 166);
+    label(canvas, detail_->title.empty() ? detail_->type + " block" : detail_->title,
+          405, 236 + stretch, 20);
+    if (!detail_->title.empty()) label(canvas, detail_->type, 405, 267 + stretch, 14);
+    canvas.restore();
     label(canvas, "In", 141, 383 + stretch, 13);
     label(canvas, "Mix", 805, 383 + stretch, 13);
     label(canvas, "Out", 864, 383 + stretch, 13);
@@ -233,8 +240,15 @@ private:
     canvas.fill_rounded_rect(189, 395 + stretch, 586, 36, 8);
     if (detail_->index > 0) label(canvas, "‹", 207, 418 + stretch, 20);
     if (detail_->index + 1 < detail_->count) label(canvas, "›", 656, 418 + stretch, 20);
-    label(canvas, "Block " + std::to_string(detail_->index + 1) + " / " +
-          std::to_string(detail_->count), 398, 419 + stretch, 14);
+    canvas.save();
+    canvas.clip_rect(234, 395 + stretch, 402, 36);
+    if (detail_->model.empty()) {
+      label(canvas, "Block " + std::to_string(detail_->index + 1) + " / " +
+            std::to_string(detail_->count), 398, 419 + stretch, 14);
+    } else {
+      label(canvas, detail_->model, 244, 419 + stretch, 14);
+    }
+    canvas.restore();
   }
 
   struct Meter {

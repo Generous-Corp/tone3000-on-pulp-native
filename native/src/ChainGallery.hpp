@@ -172,8 +172,11 @@ private:
         canvas.fill_circle(x, center, radius);
         canvas.stroke_circle(x, center, radius);
         if (i < blocks_.size()) {
+          canvas.save();
+          canvas.clip_rect(x - tile / 2 + 12, center + 30, tile - 24, 24);
           canvas.set_fill_color(white);
-          canvas.fill_text(blocks_[i], x, center + 5);
+          canvas.fill_text(blocks_[i], x, center + 48);
+          canvas.restore();
         } else {
           canvas.stroke_line(x - 9, center, x + 9, center);
           canvas.stroke_line(x, center - 9, x, center + 9);

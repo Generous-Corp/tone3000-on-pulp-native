@@ -303,7 +303,8 @@ public:
       }
       try {
         processor_.loadCatalogAsset(std::move(download->bytes), catalogTone_->format == "nam",
-                                    catalogAppend_, catalogReplace_);
+                                    catalogAppend_, catalogReplace_,
+                                    {catalogTone_->title, catalogDownloadModelName_});
         const bool replaced = catalogReplace_.has_value();
         if (replaced) {
           selected_ = catalogReplace_->index;
@@ -342,7 +343,7 @@ public:
       auto& tone = result->tones[index];
       auto card = std::make_unique<CatalogCard>(tone, [this, tone, models] {
         if (models) {
-          downloadCatalogModel(tone.url, catalogPurpose_ == CatalogPurpose::append);
+          downloadCatalogModel(tone.url, tone.title, catalogPurpose_ == CatalogPurpose::append);
         } else if (tone.id > 0 && (tone.format == "nam" || tone.format == "ir") &&
                    !catalogAuth_.accessToken.empty()) {
           pendingCatalogTone_ = tone;
@@ -353,8 +354,8 @@ public:
       catalogCards_.push_back(card.get());
       gridRow->add_child(std::move(card));
       if (canAppend) {
-        addButton(*gridRow, "Append", [this, url = tone.url] {
-          downloadCatalogModel(url, true);
+        addButton(*gridRow, "Append", [this, url = tone.url, name = tone.title] {
+          downloadCatalogModel(url, name, true);
         }, 100);
       } else if (!models && index % 2 == 0 && index + 1 == result->tones.size()) {
         auto spacer = std::make_unique<vellum::view::View>();
@@ -762,7 +763,7 @@ private:
     pendingCatalogTone_.reset();
   }
 
-  void downloadCatalogModel(std::string url, bool append) {
+  void downloadCatalogModel(std::string url, std::string name, bool append) {
     if (catalogAuth_.update()) refreshCatalogSignIn();
     if (catalogAuth_.accessToken.empty()) {
       catalogStatus_->set_text("Sign in to download tones");
@@ -770,6 +771,7 @@ private:
     }
     cancelCatalogRequest();
     catalogAppend_ = append;
+    catalogDownloadModelName_ = std::move(name);
     catalogStatus_->set_text("Downloading…");
     catalogDownload_ = std::make_shared<CatalogAsset>();
     catalogJob_ = catalogJobs().submit({.name = "TONE3000 model download"},
@@ -929,7 +931,9 @@ private:
     std::vector<std::string> blocks;
     blocks.reserve(count);
     for (std::size_t index = 0; index < count; ++index) {
-      blocks.emplace_back(processor_.blockIsModel(index) ? "NAM" : "IR");
+      auto names = processor_.blockNames(index);
+      blocks.emplace_back(names.tone.empty() ? (processor_.blockIsModel(index) ? "NAM" : "IR")
+                                             : std::move(names.tone));
     }
     main_->setBlocks(std::move(blocks), count < Processor::maxBlocks);
     const bool hasPrevious = selected_ > 0;
@@ -945,8 +949,10 @@ private:
     const auto settings = processor_.blockSettings(selected_);
     if (!settings) detailOpen_ = false;
     if (detailOpen_) {
+      auto names = processor_.blockNames(selected_);
       main_->setDetail(MainScreen::DetailState{
-          processor_.blockIsModel(selected_) ? "NAM" : "IR", selected_, count, settings->enabled});
+          processor_.blockIsModel(selected_) ? "NAM" : "IR", selected_, count, settings->enabled,
+          std::move(names.tone), std::move(names.model)});
     } else {
       main_->setDetail({});
     }
@@ -1101,6 +1107,7 @@ private:
   CatalogPurpose catalogPurpose_ = CatalogPurpose::browse;
   std::optional<Processor::CatalogReplaceTarget> catalogReplace_;
   bool catalogAppend_ = false;
+  std::string catalogDownloadModelName_;
   std::string catalogQuery_;
   int catalogPage_ = 1;
   int catalogResultsPage_ = 1;

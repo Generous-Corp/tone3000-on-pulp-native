@@ -11,6 +11,10 @@
 namespace t3k {
 namespace {
 
+constexpr std::array<uint8_t, 4> blockNamesTag{'T', '3', 'N', '1'};
+constexpr std::size_t blockNameLimit = 512;
+constexpr auto namesOverhead = blockNamesTag.size() + sizeof(uint32_t) +
+    Processor::maxBlocks * 2 * (sizeof(uint32_t) + blockNameLimit);
 constexpr std::array<uint8_t, 4> gpuStateTag{'T', '3', 'G', '1'};
 constexpr std::array<uint8_t, 4> stateTag{'T', '3', 'R', '1'};
 constexpr std::array<uint8_t, 4> oldChainTag{'T', '3', 'R', '2'};
@@ -75,6 +79,34 @@ std::span<const uint8_t> takeAsset(std::span<const uint8_t>& state, std::size_t 
   const auto payload = state.first(length);
   state = state.subspan(length);
   return payload;
+}
+
+std::string cleanBlockName(std::string name) {
+  if (name.size() > blockNameLimit) {
+    auto length = blockNameLimit;
+    while (length > 0 && (static_cast<unsigned char>(name[length]) & 0xc0) == 0x80)
+      --length;
+    name.resize(length);
+  }
+  for (auto& ch : name) {
+    if (static_cast<unsigned char>(ch) < 32 || ch == 127) ch = ' ';
+  }
+  return name;
+}
+
+std::string takeBlockName(std::span<const uint8_t>& bytes) {
+  const auto value = takeAsset(bytes, blockNameLimit);
+  if (value.empty()) return {};
+  return cleanBlockName(std::string(reinterpret_cast<const char*>(value.data()), value.size()));
+}
+
+void appendBlockName(std::vector<uint8_t>& bytes, const std::string& name) {
+  appendAsset(bytes, {reinterpret_cast<const uint8_t*>(name.data()), name.size()});
+}
+
+std::string localBlockName(const std::filesystem::path& path) {
+  const auto utf8 = path.stem().u8string();
+  return {reinterpret_cast<const char*>(utf8.data()), utf8.size()};
 }
 
 template<typename Asset>
@@ -221,6 +253,11 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   if (readers_.load() == 0) retired_.clear();
 }
 
+Processor::BlockNames Processor::blockNames(std::size_t index) const {
+  std::lock_guard lock(rigMutex_);
+  return index < rig_->blocks.size() ? rig_->blocks[index].names : BlockNames{};
+}
+
 std::optional<Processor::CatalogReplaceTarget> Processor::catalogReplaceTarget(std::size_t index) const {
   std::lock_guard lock(rigMutex_);
   if (index >= rig_->blocks.size()) return {};
@@ -230,7 +267,7 @@ std::optional<Processor::CatalogReplaceTarget> Processor::catalogReplaceTarget(s
 }
 
 void Processor::installBlock(BlockAsset asset, bool append,
-                             const std::optional<CatalogReplaceTarget>& replace) {
+                             const std::optional<CatalogReplaceTarget>& replace, BlockNames names) {
   std::lock_guard lock(rigMutex_);
   if (replace) {
     const auto target = replace->identity.lock();
@@ -242,7 +279,8 @@ void Processor::installBlock(BlockAsset asset, bool append,
   }
 
   auto rig = std::make_unique<Rig>(*rig_);
-  Block block{std::move(asset)};
+  Block block{.asset = std::move(asset),
+              .names = {cleanBlockName(std::move(names.tone)), cleanBlockName(std::move(names.model))}};
   auto destination = rig->blocks.end();
   if (replace) {
     destination = rig->blocks.begin() + replace->index;
@@ -274,33 +312,33 @@ void Processor::installBlock(BlockAsset asset, bool append,
 }
 
 void Processor::loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
-                          std::optional<CatalogReplaceTarget> replace) {
+                          std::optional<CatalogReplaceTarget> replace, BlockNames names) {
   if (isModel) {
     auto asset = std::make_shared<Asset<NamStage>>();
     asset->bytes = std::move(bytes);
     asset->stage.load(asset->bytes);
-    installBlock(std::move(asset), append, replace);
+    installBlock(std::move(asset), append, replace, std::move(names));
   } else {
     auto asset = std::make_shared<Asset<CabinetStage>>();
     asset->bytes = std::move(bytes);
     asset->stage.load(asset->bytes);
-    installBlock(std::move(asset), append, replace);
+    installBlock(std::move(asset), append, replace, std::move(names));
   }
 }
 
 void Processor::loadModel(const std::filesystem::path& file, bool append) {
-  loadAsset(readAsset(file, modelLimit), true, append);
+  loadAsset(readAsset(file, modelLimit), true, append, {}, {localBlockName(file), {}});
 }
 
 void Processor::loadCabinet(const std::filesystem::path& file, bool append) {
-  loadAsset(readAsset(file, cabinetLimit), false, append);
+  loadAsset(readAsset(file, cabinetLimit), false, append, {}, {localBlockName(file), {}});
 }
 
 void Processor::loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
-                                 std::optional<CatalogReplaceTarget> replace) {
+                                 std::optional<CatalogReplaceTarget> replace, BlockNames names) {
   if (bytes.empty() || bytes.size() > (isModel ? modelLimit : cabinetLimit))
     throw std::runtime_error("Invalid catalog asset size");
-  loadAsset(std::move(bytes), isModel, append, std::move(replace));
+  loadAsset(std::move(bytes), isModel, append, std::move(replace), std::move(names));
 }
 
 bool Processor::removeLastBlock() {
@@ -477,7 +515,7 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
   constexpr auto payloadOverhead = presetTag.size() + stateTag.size() + 2 * sizeof(uint32_t);
   constexpr auto currentOverhead = payloadOverhead + controls.size() * sizeof(uint32_t);
   constexpr auto oldOverhead = payloadOverhead + 2 * sizeof(uint32_t);
-  const auto bytes = readAsset(file, rigLimit + currentOverhead + maxBlocks * blockOverhead + gpuStateTag.size());
+  const auto bytes = readAsset(file, rigLimit + currentOverhead + maxBlocks * blockOverhead + gpuStateTag.size() + namesOverhead);
   const bool old = bytes.size() >= oldOverhead &&
       std::equal(oldPresetTag.begin(), oldPresetTag.end(), bytes.begin());
   constexpr auto gateControlCount = 7;
@@ -510,6 +548,16 @@ std::vector<uint8_t> Processor::serialize_plugin_state() const {
   std::lock_guard lock(rigMutex_);
   std::vector<uint8_t> state;
   if (rig_->gpuRequested) state.insert(state.end(), gpuStateTag.begin(), gpuStateTag.end());
+  if (std::any_of(rig_->blocks.begin(), rig_->blocks.end(), [](const Block& block) {
+        return !block.names.tone.empty() || !block.names.model.empty();
+      })) {
+    state.insert(state.end(), blockNamesTag.begin(), blockNamesTag.end());
+    appendU32(state, static_cast<uint32_t>(rig_->blocks.size()));
+    for (const auto& block : rig_->blocks) {
+      appendBlockName(state, block.names.tone);
+      appendBlockName(state, block.names.model);
+    }
+  }
   if (rig_->simple) {
     state.insert(state.end(), stateTag.begin(), stateTag.end());
     appendAsset(state, bytesOf(rig_->nam));
@@ -553,6 +601,18 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
         std::equal(gpuStateTag.begin(), gpuStateTag.end(), bytes.begin())) {
       rig->gpuRequested = true;
       bytes = bytes.subspan(gpuStateTag.size());
+      if (bytes.empty()) return false;
+    }
+    std::optional<std::vector<BlockNames>> savedNames;
+    if (bytes.size() >= blockNamesTag.size() &&
+        std::equal(blockNamesTag.begin(), blockNamesTag.end(), bytes.begin())) {
+      bytes = bytes.subspan(blockNamesTag.size());
+      const auto count = takeU32(bytes);
+      if (count == 0 || count > maxBlocks || bytes.empty()) return false;
+      savedNames.emplace();
+      savedNames->reserve(count);
+      for (uint32_t i = 0; i < count; ++i)
+        savedNames->push_back({takeBlockName(bytes), takeBlockName(bytes)});
       if (bytes.empty()) return false;
     }
     if (!bytes.empty()) {
@@ -603,6 +663,11 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
         }
       }
       if (!bytes.empty()) return false;
+    }
+    if (savedNames) {
+      if (savedNames->size() != rig->blocks.size()) return false;
+      for (std::size_t i = 0; i < savedNames->size(); ++i)
+        rig->blocks[i].names = std::move((*savedNames)[i]);
     }
     std::lock_guard lock(rigMutex_);
     if (rigPrepared_)

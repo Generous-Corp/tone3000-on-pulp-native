@@ -373,7 +373,7 @@ int main(int argc, char** argv) {
         return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(file), {});
       };
       catalog.loadCatalogAsset(assetBytes(argv[2]), false, true);
-      catalog.loadCatalogAsset(assetBytes(argv[1]), true, true);
+      catalog.loadCatalogAsset(assetBytes(argv[1]), true, true, {}, {"Example Amp", "Crunch"});
       require(catalog.blockCount() == 3 && catalog.blockIsModel(0) &&
               !catalog.blockIsModel(1) && catalog.blockIsModel(2),
               "Catalog append did not preserve the existing model and chain order");
@@ -382,6 +382,26 @@ int main(int argc, char** argv) {
       pulp::format::HeadlessHost catalogRestore(createTone3000);
       require(catalogRestore.load_state(catalogState) && catalogRestore.save_state() == catalogState,
               "Catalog append did not round-trip the complete chain");
+      auto& named = static_cast<t3k::Processor&>(*catalogRestore.processor());
+      require(named.blockNames(0).tone == std::filesystem::path(argv[1]).stem().string() &&
+              named.blockNames(2).tone == "Example Amp" && named.blockNames(2).model == "Crunch",
+              "Local and catalog names did not survive restore");
+      auto invalidNames = named.serialize_plugin_state();
+      invalidNames[4] = 0;
+      require(!named.deserialize_plugin_state(invalidNames) && catalogRestore.save_state() == catalogState,
+              "Invalid metadata changed the active rig");
+
+      // Rebuild a pre-metadata simple rig with two actual assets.
+      std::vector<std::uint8_t> legacy{'T', '3', 'R', '1'};
+      for (const auto* path : {argv[1], argv[2]}) {
+        const auto bytes = assetBytes(path);
+        for (unsigned shift = 0; shift < 32; shift += 8)
+          legacy.push_back(static_cast<std::uint8_t>(bytes.size() >> shift));
+        legacy.insert(legacy.end(), bytes.begin(), bytes.end());
+      }
+      require(named.deserialize_plugin_state(legacy) && named.blockCount() == 2 &&
+              named.blockNames(0).tone.empty() && named.serialize_plugin_state() == legacy,
+              "Legacy simple rig state did not round-trip");
 
       // Replace the second NAM, leaving the earlier NAM and interleaved IR
       // alone. The two NAMs use the same fixture bytes but have distinct slots.
