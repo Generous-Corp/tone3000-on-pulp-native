@@ -67,7 +67,8 @@ else()
 
         pulp_add_vellum_editor_package(tone3000-controls
             VIEW_HEADER src/LevelControls.hpp
-            VIEW_TYPE t3k::LevelControls)
+            VIEW_TYPE t3k::LevelControls
+            SOURCES vendor/qrcodegen/qrcodegen.cpp)
         if(TARGET skia::skia)
             add_executable(tone3000-capture-main EXCLUDE_FROM_ALL tools/capture-main.cpp)
             target_include_directories(tone3000-capture-main PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -166,6 +167,7 @@ if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
         configure_file("${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/eigen/${_notice}"
                        "${_model_notices}/Eigen-${_notice}.txt" COPYONLY)
     endforeach()
+    configure_file(vendor/qrcodegen/LICENSE.txt "${_model_notices}/QRCodeGenerator.txt" COPYONLY)
     set(_notices licenses/nlohmann-json.txt licenses/audio-dsp-tools-resampling.txt)
     file(GLOB _nam_notices "${_model_notices}/*.txt")
     list(APPEND _notices ${_nam_notices})

@@ -4,11 +4,13 @@
 #include "CatalogSignIn.hpp"
 #include "CatalogViews.hpp"
 #include "MainScreen.hpp"
+#include "SignInViews.hpp"
 #include "Processor.hpp"
 #include "UpstreamSource.hpp"
 
 #include <pulp/platform/open_url.hpp>
 #include <pulp/vellum/editor_env.hpp>
+#include <vellum/platform/clipboard.hpp>
 #include <vellum/platform/file_dialog.hpp>
 #include <vellum/view/buttons.hpp>
 #include <vellum/view/parameter_binding.hpp>
@@ -253,7 +255,13 @@ public:
         main_->setMeterPeaks(peaks.input, peaks.output, elapsed);
       }
     }
-    if (catalog_->visible() && catalogAuth_.update()) refreshCatalogSignIn();
+    if ((catalog_->visible() || (signIn_ && signIn_->visible())) && catalogAuth_.update()) {
+      refreshCatalogSignIn();
+      if (signIn_ && signIn_->visible() && !catalogAuth_.accessToken.empty()) {
+        showCatalogSignIn(false);
+        requestCatalog(catalogQuery_, 1);
+      }
+    }
     if (pendingCatalogTone_) {
       catalogResultsPage_ = catalogPage_;
       catalogTone_ = std::exchange(pendingCatalogTone_, {});
@@ -340,7 +348,7 @@ public:
 
   void editor_closing() {
     dialog_.cancel();
-    if (catalog_->visible()) closeCatalog();
+    if (catalog_->visible() || (signIn_ && signIn_->visible())) closeCatalog();
     stopMetering();
   }
 
@@ -484,42 +492,113 @@ private:
     catalogNext_ = addButton(*pages, "Next", [this] {
       requestCatalogPage(catalogPage_ + 1);
     }, 100);
-    catalog->add_child(std::move(pages));
 
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      auto authStatus = std::make_unique<vellum::view::Label>();
-      authStatus->set_text_align(vellum::view::LabelAlign::center);
-      authStatus->flex().preferred_width = 366;
-      authStatus->flex().preferred_height = 26;
-      catalogAuthStatus_ = authStatus.get();
-      catalog->add_child(std::move(authStatus));
-
-      auto actions = std::make_unique<vellum::view::View>();
-      actions->flex().direction = vellum::view::FlexDirection::row;
-      actions->flex().justify_content = vellum::view::FlexJustify::space_around;
-      actions->flex().preferred_width = 366;
-      actions->flex().preferred_height = 38;
-      catalogSignIn_ = addButton(*actions, "Sign In", [this] {
+      catalogSignIn_ = addButton(*pages, "Sign In", [this] {
         if (catalogAuth_.accessToken.empty()) {
           catalogAuth_.start();
+          refreshCatalogSignIn();
+          showCatalogSignIn(true);
         } else {
           catalogAuth_.accessToken.clear();
           catalogAuth_.status = "Signed out";
           catalogSearch_->set_text("");
           requestCatalog({}, 1);
+          refreshCatalogSignIn();
         }
-        refreshCatalogSignIn();
-      });
-      catalogVerify_ = addButton(*actions, "Open TONE3000", [this] {
-        if (!catalogAuth_.verificationUrl.empty())
-          pulp::platform::open_url(catalogAuth_.verificationUrl);
-      });
-      catalog->add_child(std::move(actions));
-      refreshCatalogSignIn();
+      }, 110);
     }
+    catalog->add_child(std::move(pages));
     catalog_ = catalog.get();
     catalog_->set_visible(false);
     add_child(std::move(catalog));
+    if constexpr (!CatalogSignIn::clientId.empty()) addCatalogSignInView();
+  }
+
+  void addCatalogSignInView() {
+    using namespace vellum::view;
+    auto panel = std::make_unique<View>();
+    panel->set_background_color(vellum::canvas::Color::rgba(0, 0, 0, 1));
+    panel->flex().flex_grow = 1;
+    panel->flex().gap = 16;
+    panel->flex().padding_left = 32;
+    panel->flex().padding_right = 32;
+    panel->add_child(std::make_unique<CatalogHeader>());
+
+    auto back = addButton(*panel, "← Back to tones", [this] {
+      catalogAuth_.cancel();
+      catalogAuth_.status.clear();
+      refreshCatalogSignIn();
+      showCatalogSignIn(false);
+    }, 130);
+    back->flex().align_self = FlexAlign::start;
+    back->flex().preferred_height = 34;
+
+    auto content = std::make_unique<View>();
+    content->flex().align_items = FlexAlign::center;
+    content->flex().gap = 16;
+    auto heading = std::make_unique<Label>("Sign in to TONE3000");
+    heading->set_font_size(24);
+    content->add_child(std::move(heading));
+
+    auto status = std::make_unique<Label>();
+    status->set_text_align(LabelAlign::center);
+    status->flex().preferred_width = 480;
+    status->flex().preferred_height = 24;
+    catalogAuthStatus_ = status.get();
+    content->add_child(std::move(status));
+
+    auto cards = std::make_unique<View>();
+    cards->flex().direction = FlexDirection::row;
+    cards->flex().align_items = FlexAlign::center;
+    cards->flex().gap = 20;
+    cards->flex().preferred_height = 160;
+    auto qr = std::make_unique<SignInQr>();
+    signInQr_ = qr.get();
+    cards->add_child(std::move(qr));
+
+    auto actions = std::make_unique<View>();
+    actions->flex().gap = 8;
+    actions->flex().preferred_width = 236;
+    auto code = std::make_unique<TextEditor>();
+    code->read_only = true;
+    code->set_font_size(22);
+    code->set_font_family("monospace");
+    code->set_access_label("Device code");
+    code->flex().preferred_height = 46;
+    signInCode_ = code.get();
+    actions->add_child(std::move(code));
+    addButton(*actions, "Copy Code", [this] {
+      const bool copied = vellum::platform::Clipboard::set_text(catalogAuth_.code);
+      catalogAuthStatus_->set_text(copied ? "Code copied" : "Could not copy code");
+    }, 236)->flex().preferred_height = 32;
+    addButton(*actions, "Open TONE3000", [this] {
+      if (!catalogAuth_.verificationCompleteUrl.empty())
+        pulp::platform::open_url(catalogAuth_.verificationCompleteUrl);
+    }, 236)->flex().preferred_height = 32;
+    addButton(*actions, "Copy Link", [this] {
+      const bool copied = vellum::platform::Clipboard::set_text(catalogAuth_.verificationCompleteUrl);
+      catalogAuthStatus_->set_text(copied ? "Link copied" : "Could not copy link");
+    }, 236)->flex().preferred_height = 32;
+
+    cards->add_child(std::move(actions));
+    signInCards_ = cards.get();
+    content->add_child(std::move(cards));
+    signInRetry_ = addButton(*content, "Get a new code", [this] {
+      catalogAuth_.start();
+      refreshCatalogSignIn();
+    }, 180);
+    signInRetry_->flex().preferred_height = 34;
+    panel->add_child(std::move(content));
+    signIn_ = panel.get();
+    signIn_->set_visible(false);
+    add_child(std::move(panel));
+    refreshCatalogSignIn();
+  }
+
+  void showCatalogSignIn(bool show) {
+    signIn_->set_visible(show);
+    catalog_->set_visible(!show);
   }
 
   void openCatalog() {
@@ -637,15 +716,18 @@ private:
     refreshCatalogSignIn();
     clearCatalogCards();
     catalog_->set_visible(false);
+    if (signIn_) signIn_->set_visible(false);
     showControls(!catalogFromMain_);
   }
 
   void refreshCatalogSignIn() {
     if (!catalogAuthStatus_) return;
     catalogSignIn_->set_label(catalogAuth_.accessToken.empty() ? "Sign In" : "Sign Out");
-    catalogVerify_->set_visible(!catalogAuth_.verificationUrl.empty());
-    catalogAuthStatus_->set_text(catalogAuth_.code.empty() ? catalogAuth_.status :
-                                 catalogAuth_.status + ": " + catalogAuth_.code);
+    catalogAuthStatus_->set_text(catalogAuth_.status);
+    signInCode_->set_text(catalogAuth_.code);
+    signInQr_->setUrl(catalogAuth_.verificationCompleteUrl);
+    signInCards_->set_visible(!catalogAuth_.code.empty());
+    signInRetry_->set_visible(catalogAuth_.code.empty() && !catalogAuth_.requesting());
   }
 
   void addAboutView() {
@@ -882,7 +964,11 @@ private:
   ActionButton* catalogNext_ = nullptr;
   ActionButton* catalogBack_ = nullptr;
   ActionButton* catalogSignIn_ = nullptr;
-  ActionButton* catalogVerify_ = nullptr;
+  vellum::view::View* signIn_ = nullptr;
+  vellum::view::View* signInCards_ = nullptr;
+  vellum::view::TextEditor* signInCode_ = nullptr;
+  SignInQr* signInQr_ = nullptr;
+  ActionButton* signInRetry_ = nullptr;
   CatalogSignIn catalogAuth_;
   std::optional<CatalogTone> catalogTone_;
   std::optional<CatalogTone> pendingCatalogTone_;

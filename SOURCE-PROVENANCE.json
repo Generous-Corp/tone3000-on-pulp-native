@@ -62,5 +62,15 @@
       "adapters/nam-core/a2_engine_dsp.h",
       "adapters/nam-core/a2_engine_install.h"
     ]
+  },
+  {
+    "repository": "https://github.com/tone-3000/tone3000-plugin",
+    "commit": "39e00606870ef0532c8020a029fde9e1d922106f",
+    "destination": "native/",
+    "paths": [
+      "assets/t3k.svg",
+      "vendor/qrcodegen"
+    ],
+    "source_directory": "plugin/ui/"
   }
 ]
