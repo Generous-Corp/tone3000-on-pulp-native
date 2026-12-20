@@ -91,7 +91,9 @@ void checkPreset(const std::filesystem::path& directory, const t3k::Processor& s
   const auto last = directory / "z-last.tonepreset";
   std::filesystem::copy_file(path, first);
   std::filesystem::copy_file(path, last);
-  t3k::PresetFolder presets;
+  t3k::PresetFolder presets(directory);
+  require(presets.selected().empty() && presets.step(1) == first && presets.step(-1) == last,
+          "A newly opened preset browser did not discover existing files");
   presets.select(path);
   require(presets.step(-1) == first && presets.step(1) == last,
           "Previous and next did not follow filename order");

@@ -5,28 +5,33 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace t3k {
 
 class PresetFolder {
 public:
+  explicit PresetFolder(std::filesystem::path directory) : directory_(std::move(directory)) {
+    refresh();
+  }
+
   void select(const std::filesystem::path& file) {
-    current_ = file;
+    current_ = file.lexically_normal();
+    directory_ = file.has_parent_path() ? file.parent_path() : std::filesystem::path(".");
     refresh();
   }
 
   void refresh() {
     presets_.clear();
-    if (current_.empty()) return;
+    if (directory_.empty()) return;
     std::error_code error;
-    const auto folder = current_.has_parent_path() ? current_.parent_path() : std::filesystem::path(".");
-    for (std::filesystem::directory_iterator it(folder, error), end; !error && it != end;
+    for (std::filesystem::directory_iterator it(directory_, error), end; !error && it != end;
          it.increment(error)) {
       std::error_code entryError;
       const auto& path = it->path();
       if (path.extension() == ".tonepreset" && it->is_regular_file(entryError))
-        presets_.push_back(current_.has_parent_path() ? path : path.filename());
+        presets_.push_back(path.lexically_normal());
     }
     std::sort(presets_.begin(), presets_.end());
   }
@@ -45,9 +50,11 @@ public:
   }
 
   const auto& files() const { return presets_; }
+  const auto& directory() const { return directory_; }
   const auto& selected() const { return current_; }
 
 private:
+  std::filesystem::path directory_;
   std::filesystem::path current_;
   std::vector<std::filesystem::path> presets_;
 };

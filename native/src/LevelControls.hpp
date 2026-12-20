@@ -10,6 +10,7 @@
 #include "UpstreamSource.hpp"
 
 #include <pulp/platform/open_url.hpp>
+#include <pulp/platform/special_dir.hpp>
 #include <pulp/vellum/editor_env.hpp>
 #include <vellum/platform/clipboard.hpp>
 #include <vellum/platform/file_dialog.hpp>
@@ -27,7 +28,8 @@ namespace t3k {
 class LevelControls final : public vellum::view::View {
 public:
   LevelControls(pulp::vellum::EditorEnv& env, pulp::format::Processor& processor)
-      : processor_(static_cast<Processor&>(processor)), params_(env.params) {
+      : processor_(static_cast<Processor&>(processor)),
+        presetFolder_(userPresetDirectory()), params_(env.params) {
     flex().direction = vellum::view::FlexDirection::column;
     auto controls = std::make_unique<vellum::view::View>();
     controls->flex().direction = vellum::view::FlexDirection::column;
@@ -209,6 +211,7 @@ public:
         [this] { stepPreset(1); },
         [this] { showPresetMenu(); },
         [this] { savePreset(); });
+    refreshPresetBar();
     main_->addDetailActions(
         [this] { detailOpen_ = false; refreshBlock(); },
         [this] {
@@ -869,8 +872,8 @@ private:
     auto* host = plugin_view_host();
     vellum::platform::FileDialog::OpenRequest request;
     request.title = title;
-    if (asset == Asset::Preset && !presetFolder_.selected().empty())
-      request.default_path = presetFolder_.selected().parent_path().string();
+    if (asset == Asset::Preset)
+      request.default_path = presetFolder_.directory().string();
     switch (asset) {
       case Asset::Model: request.filters = {{"NAM model", "nam"}}; break;
       case Asset::Impulse: request.filters = {{"Impulse response WAV", "wav"}}; break;
@@ -1041,6 +1044,12 @@ private:
     };
   }
 
+  static std::filesystem::path userPresetDirectory() {
+    const auto base = pulp::platform::special_dir(pulp::platform::SpecialDir::app_data);
+    if (base.empty()) return {};
+    return base / "TONE3000 on Pulp" / "Presets";
+  }
+
   void refreshPresetBar() {
     main_->setPresetName(PresetFolder::name(presetFolder_.selected()), !presetFolder_.files().empty());
   }
@@ -1093,8 +1102,11 @@ private:
     request.title = "Save Preset";
     request.default_name = presetFolder_.selected().empty() ? "TONE3000.tonepreset"
                                                              : presetFolder_.selected().filename().string();
-    if (!presetFolder_.selected().empty())
-      request.default_path = presetFolder_.selected().parent_path().string();
+    if (const auto& directory = presetFolder_.directory(); !directory.empty()) {
+      std::error_code error;
+      std::filesystem::create_directories(directory, error);
+      if (!error) request.default_path = directory.string();
+    }
     request.filters = {{"TONE3000 native preset", "tonepreset"}};
     dialog_ = vellum::platform::FileDialog::save_async(dialogScope_, host ? host->native_handle() : nullptr,
         std::move(request), [this](std::optional<std::string> file) {
