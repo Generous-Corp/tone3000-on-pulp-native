@@ -29,6 +29,11 @@ struct CatalogTone {
   std::string url;
   int id = 0;
   std::string format;
+  std::string gear;
+  std::string creator;
+  std::string artwork;
+  int downloads = 0;
+  int modelCount = 0;
 };
 
 struct CatalogResult {
@@ -187,7 +192,32 @@ inline CatalogResult parseCatalogTones(std::string_view body) {
     const int id = item.contains("id") && item["id"].is_number_integer() ? item["id"].get<int>() : 0;
     auto format = item.contains("format") && item["format"].is_string()
         ? item["format"].get<std::string>() : std::string{};
-    result.tones.push_back({std::move(title), std::move(url), id, std::move(format)});
+    const auto text = [](const nlohmann::json& object, const char* key) {
+      const auto it = object.find(key);
+      return it != object.end() && it->is_string() ? it->get<std::string>() : std::string{};
+    };
+    const auto count = [&](const char* key) {
+      const auto it = item.find(key);
+      return it != item.end() && it->is_number_integer()
+          ? static_cast<int>(std::clamp(it->get<std::int64_t>(), std::int64_t{0}, std::int64_t{1000000000}))
+          : 0;
+    };
+    CatalogTone tone{std::move(title), std::move(url), id, std::move(format)};
+    tone.gear = text(item, "gear");
+    const auto user = item.find("user");
+    if (user != item.end() && user->is_object()) {
+      tone.creator = text(*user, "display_name");
+      if (tone.creator.empty()) tone.creator = text(*user, "username");
+    }
+    const auto images = item.find("images");
+    if (images != item.end() && images->is_array() && !images->empty() && images->front().is_string()) {
+      auto image = images->front().get<std::string>();
+      if (image.starts_with("https://assets.tone3000.com/") && isCatalogDownloadUrl(image))
+        tone.artwork = std::move(image);
+    }
+    tone.downloads = count("downloads_count");
+    tone.modelCount = count("models_count");
+    result.tones.push_back(std::move(tone));
     if (result.tones.size() == 10) break;
   }
   return result;
