@@ -382,6 +382,33 @@ int main(int argc, char** argv) {
       pulp::format::HeadlessHost catalogRestore(createTone3000);
       require(catalogRestore.load_state(catalogState) && catalogRestore.save_state() == catalogState,
               "Catalog append did not round-trip the complete chain");
+
+      // Replace the second NAM, leaving the earlier NAM and interleaved IR
+      // alone. The two NAMs use the same fixture bytes but have distinct slots.
+      const auto selected = catalog.catalogReplaceTarget(2);
+      require(selected.has_value(), "Could not target the selected catalog block");
+      const auto selectedTrims = t3k::BlockSettings{.input = .45f, .output = .55f, .mix = .25f};
+      require(catalog.setBlockSettings(2, selectedTrims), "Could not set selected block trims");
+      catalog.loadCatalogAsset(assetBytes(argv[2]), false, false, selected);
+      require(catalog.blockCount() == 3 && catalog.blockIsModel(0) &&
+              !catalog.blockIsModel(1) && !catalog.blockIsModel(2),
+              "Replacing the selected NAM modified an unrelated slot");
+      require(catalog.blockSettings(0) == trims, "Replacement changed the earlier model trims");
+      const auto replaced = catalog.blockSettings(2);
+      require(replaced && replaced->input == selectedTrims.input && replaced->output == selectedTrims.output,
+              "Cross-format replacement dropped the selected block trims");
+
+      const auto targetBeforeMove = catalog.catalogReplaceTarget(2);
+      require(catalog.moveBlock(2, 1), "Could not move the block during a pending replacement");
+      const auto beforeStaleLoad = catalogHost.save_state();
+      bool rejectedStaleTarget = false;
+      try {
+        catalog.loadCatalogAsset(assetBytes(argv[1]), true, false, targetBeforeMove);
+      } catch (const std::runtime_error&) {
+        rejectedStaleTarget = true;
+      }
+      require(rejectedStaleTarget && catalogHost.save_state() == beforeStaleLoad,
+              "A stale replacement target modified the chain");
     }
     if (reorder)
       require(processor.moveBlock(processor.blockCount() - 1, 0),

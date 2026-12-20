@@ -214,7 +214,7 @@ public:
         },
         [this] { if (selected_ > 0) --selected_; refreshBlock(); },
         [this] { ++selected_; refreshBlock(); },
-        [this] { openCatalog(); },
+        [this] { openCatalog(CatalogPurpose::replace); },
         [this] {
           try {
             processor_.removeBlock(selected_);
@@ -303,16 +303,22 @@ public:
       }
       try {
         processor_.loadCatalogAsset(std::move(download->bytes), catalogTone_->format == "nam",
-                                    catalogAppend_);
-        if (catalogAppend_) {
+                                    catalogAppend_, catalogReplace_);
+        const bool replaced = catalogReplace_.has_value();
+        if (replaced) {
+          selected_ = catalogReplace_->index;
+          detailOpen_ = true;
+        } else if (catalogAppend_) {
           selected_ = processor_.blockCount() - 1;
           if (catalogPurpose_ == CatalogPurpose::append) detailOpen_ = true;
         }
         closeCatalog();
         refreshBlock();
-        status_->set_text(catalogAppend_ ? "Catalog asset appended" : "Catalog asset loaded");
-      } catch (const std::exception&) {
-        catalogStatus_->set_text("Could not load the downloaded asset");
+        status_->set_text(replaced ? "Catalog asset replaced" :
+                          catalogAppend_ ? "Catalog asset appended" : "Catalog asset loaded");
+      } catch (const std::exception& error) {
+        catalogStatus_->set_visible(true);
+        catalogStatus_->set_text(error.what());
       }
       return;
     }
@@ -385,7 +391,7 @@ public:
 
 private:
   enum class Asset { Model, Impulse, Preset };
-  enum class CatalogPurpose { browse, append };
+  enum class CatalogPurpose { browse, append, replace };
 
   class ActionButton final : public vellum::view::TextButton {
   public:
@@ -660,6 +666,12 @@ private:
   }
 
   void openCatalog(CatalogPurpose purpose = CatalogPurpose::browse) {
+    catalogReplace_ = purpose == CatalogPurpose::replace ? processor_.catalogReplaceTarget(selected_) : std::nullopt;
+    if (purpose == CatalogPurpose::replace && !catalogReplace_) {
+      showMainNotice("The selected block is no longer available");
+      refreshBlock();
+      return;
+    }
     catalogPurpose_ = purpose;
     if (catalogAuth_.update()) refreshCatalogSignIn();
     catalogFromMain_ = main_->visible();
@@ -780,6 +792,7 @@ private:
   void closeCatalog() {
     cancelCatalogRequest();
     catalogTone_.reset();
+    catalogReplace_.reset();
     catalogAuth_.cancel();
     catalogAuth_.status.clear();
     refreshCatalogSignIn();
@@ -1086,6 +1099,7 @@ private:
   std::optional<CatalogTone> pendingCatalogTone_;
   std::shared_ptr<CatalogAsset> catalogDownload_;
   CatalogPurpose catalogPurpose_ = CatalogPurpose::browse;
+  std::optional<Processor::CatalogReplaceTarget> catalogReplace_;
   bool catalogAppend_ = false;
   std::string catalogQuery_;
   int catalogPage_ = 1;

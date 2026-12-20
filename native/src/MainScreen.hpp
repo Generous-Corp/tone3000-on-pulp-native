@@ -51,7 +51,7 @@ public:
     detailBypass_ = &addAction("Bypass block", std::move(bypass));
     detailPrevious_ = &addAction("Previous block", std::move(previous));
     detailNext_ = &addAction("Next block", std::move(next));
-    detailReplace_ = &addAction("Browse tones", std::move(replace));
+    detailReplace_ = &addAction("Replace block", std::move(replace));
     detailRemove_ = &addAction("Remove block", std::move(remove));
     setDetail({});
   }
@@ -220,7 +220,7 @@ private:
     canvas.stroke_rounded_rect(112, 126 + stretch, 800, 320, 16);
     canvas.stroke_line(112, 171 + stretch, 912, 171 + stretch);
     label(canvas, detail_->enabled ? "⏻" : "○", 132, 155 + stretch, 17);
-    label(canvas, "Browse", 817, 154 + stretch, 12);
+    label(canvas, "Replace", 817, 154 + stretch, 12);
     label(canvas, "×", 880, 155 + stretch, 18);
     canvas.set_fill_color(Color::rgba(.10f, .10f, .11f, 1));
     canvas.fill_rounded_rect(189, 188 + stretch, 192, 192, 8);

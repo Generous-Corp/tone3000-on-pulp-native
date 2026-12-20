@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cmath>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string_view>
@@ -106,7 +107,13 @@ public:
 
   void loadModel(const std::filesystem::path& file, bool append = false);
   void loadCabinet(const std::filesystem::path& file, bool append = false);
-  void loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append);
+  struct CatalogReplaceTarget {
+    std::size_t index;
+    std::weak_ptr<const void> identity;
+  };
+  std::optional<CatalogReplaceTarget> catalogReplaceTarget(std::size_t index) const;
+  void loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
+                        std::optional<CatalogReplaceTarget> replace = {});
   bool removeLastBlock();
   bool removeBlock(std::size_t index);
   bool moveBlock(std::size_t from, std::size_t to);
@@ -357,8 +364,9 @@ private:
 
   void prepareRig(double rate, int frames, int conversionLatency);
   void prepareBlock(Block& block, bool gpuRequested) const;
-  void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append);
-  void installBlock(BlockAsset asset, bool append);
+  void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
+                 std::optional<CatalogReplaceTarget> replace = {});
+  void installBlock(BlockAsset asset, bool append, const std::optional<CatalogReplaceTarget>& replace);
   void publishRig(std::unique_ptr<Rig> rig);
   bool removeBlockLocked(std::size_t index);
   void updateTail();

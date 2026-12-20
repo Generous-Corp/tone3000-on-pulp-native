@@ -221,16 +221,49 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   if (readers_.load() == 0) retired_.clear();
 }
 
-void Processor::installBlock(BlockAsset asset, bool append) {
+std::optional<Processor::CatalogReplaceTarget> Processor::catalogReplaceTarget(std::size_t index) const {
   std::lock_guard lock(rigMutex_);
+  if (index >= rig_->blocks.size()) return {};
+  return CatalogReplaceTarget{index, std::visit([](const auto& asset) -> std::weak_ptr<const void> {
+    return asset;
+  }, rig_->blocks[index].asset)};
+}
+
+void Processor::installBlock(BlockAsset asset, bool append,
+                             const std::optional<CatalogReplaceTarget>& replace) {
+  std::lock_guard lock(rigMutex_);
+  if (replace) {
+    const auto target = replace->identity.lock();
+    if (!target || replace->index >= rig_->blocks.size() ||
+        !std::visit([&](const auto& current) { return current.get() == target.get(); },
+                    rig_->blocks[replace->index].asset)) {
+      throw std::runtime_error("The selected block changed during the download");
+    }
+  }
+
   auto rig = std::make_unique<Rig>(*rig_);
   Block block{std::move(asset)};
-  const auto same = std::find_if(rig->blocks.begin(), rig->blocks.end(),
-      [&](const Block& item) { return item.asset.index() == block.asset.index(); });
-  if (!append && same != rig->blocks.end()) block.settings = same->settings;
+  auto destination = rig->blocks.end();
+  if (replace) {
+    destination = rig->blocks.begin() + replace->index;
+  } else if (!append) {
+    destination = std::find_if(rig->blocks.begin(), rig->blocks.end(),
+        [&](const Block& item) { return item.asset.index() == block.asset.index(); });
+  }
+  if (destination != rig->blocks.end()) {
+    const auto& previous = destination->settings;
+    if (destination->asset.index() == block.asset.index()) {
+      block.settings = previous;
+    } else {
+      // Tier, normalization, stereo routing and default mix are asset-specific.
+      block.settings.input = previous.input;
+      block.settings.output = previous.output;
+      block.settings.enabled = previous.enabled;
+    }
+  }
   if (rigPrepared_) prepareBlock(block, rig->gpuRequested);
-  if (!append && same != rig->blocks.end()) {
-    *same = std::move(block);
+  if (destination != rig->blocks.end()) {
+    *destination = std::move(block);
   } else if (!append && std::holds_alternative<ModelAsset>(block.asset)) {
     rig->blocks.insert(rig->blocks.begin(), std::move(block));
   } else {
@@ -240,17 +273,18 @@ void Processor::installBlock(BlockAsset asset, bool append) {
   flag_state_dirty();
 }
 
-void Processor::loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append) {
+void Processor::loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
+                          std::optional<CatalogReplaceTarget> replace) {
   if (isModel) {
     auto asset = std::make_shared<Asset<NamStage>>();
     asset->bytes = std::move(bytes);
     asset->stage.load(asset->bytes);
-    installBlock(std::move(asset), append);
+    installBlock(std::move(asset), append, replace);
   } else {
     auto asset = std::make_shared<Asset<CabinetStage>>();
     asset->bytes = std::move(bytes);
     asset->stage.load(asset->bytes);
-    installBlock(std::move(asset), append);
+    installBlock(std::move(asset), append, replace);
   }
 }
 
@@ -262,10 +296,11 @@ void Processor::loadCabinet(const std::filesystem::path& file, bool append) {
   loadAsset(readAsset(file, cabinetLimit), false, append);
 }
 
-void Processor::loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append) {
+void Processor::loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
+                                 std::optional<CatalogReplaceTarget> replace) {
   if (bytes.empty() || bytes.size() > (isModel ? modelLimit : cabinetLimit))
     throw std::runtime_error("Invalid catalog asset size");
-  loadAsset(std::move(bytes), isModel, append);
+  loadAsset(std::move(bytes), isModel, append, std::move(replace));
 }
 
 bool Processor::removeLastBlock() {
