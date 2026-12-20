@@ -1,3 +1,4 @@
+#include "src/PresetFolder.hpp"
 #include "src/Processor.hpp"
 #include <pulp/format/headless.hpp>
 
@@ -86,6 +87,24 @@ void checkPreset(const std::filesystem::path& directory, const t3k::Processor& s
   }
   require(rejected && processor.serialize_plugin_state() == before, "Truncated preset changed the active rig");
   source.savePreset(path);
+  const auto first = directory / "a-first.tonepreset";
+  const auto last = directory / "z-last.tonepreset";
+  std::filesystem::copy_file(path, first);
+  std::filesystem::copy_file(path, last);
+  t3k::PresetFolder presets;
+  presets.select(path);
+  require(presets.step(-1) == first && presets.step(1) == last,
+          "Previous and next did not follow filename order");
+  presets.select(first);
+  require(presets.step(-1) == last, "Previous did not wrap from the first preset");
+  presets.select(last);
+  require(presets.step(1) == first, "Next did not wrap from the last preset");
+  std::filesystem::remove(last);
+  presets.refresh();
+  require(presets.step(1) == first && presets.step(-1) == path,
+          "Navigation after removing the active preset did not start at a list endpoint");
+  std::filesystem::remove(first);
+  std::cout << "Preset order, wraparound, and rescan passed.\n";
   std::cout << "Preset retained all controls and rendered identical samples. Truncation was rejected.\n";
   if (const char* oldPath = std::getenv("T3K_TEST_OLD_PRESET")) {
     const auto oldValues = processor.loadPreset(oldPath);

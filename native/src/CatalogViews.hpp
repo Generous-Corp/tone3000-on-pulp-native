@@ -4,7 +4,6 @@
 #include "EditorAssets.hpp"
 
 #include <vellum/view/buttons.hpp>
-#include <vellum/view/ui_components.hpp>
 #include <vellum/view/widgets.hpp>
 
 namespace t3k {
@@ -21,38 +20,6 @@ public:
     canvas.set_fill_color(vellum::canvas::Color::rgba(.22f, .22f, .23f, 1));
     canvas.fill_rect(0, 63, local_bounds().width, 1);
   }
-};
-
-class CatalogScroll final : public vellum::view::ScrollView {
-public:
-  CatalogScroll() {
-    auto content = std::make_unique<vellum::view::View>();
-    content->flex().gap = 16;
-    content_ = content.get();
-    add_child(std::move(content));
-  }
-
-  View& content() { return *content_; }
-
-  void setRows(std::size_t count, float rowHeight) {
-    contentHeight_ = count == 0 ? 0.0f
-        : count * rowHeight + (count - 1) * content_->flex().gap;
-    invalidate_layout();
-    set_scroll(0, 0);
-  }
-
-  bool owns_child_layout() const override { return true; }
-
-  void layout_children() override {
-    const auto area = local_bounds();
-    content_->set_bounds({0, 0, area.width, contentHeight_});
-    content_->layout_children_if_needed();
-    set_content_size({area.width, contentHeight_});
-  }
-
-private:
-  View* content_;
-  float contentHeight_ = 0;
 };
 
 class CatalogGearChip final : public vellum::view::ToggleButton {

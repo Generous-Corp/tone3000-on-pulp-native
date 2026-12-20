@@ -2,6 +2,7 @@
 
 #include "ChainGallery.hpp"
 #include "EditorAssets.hpp"
+#include "FixedRowScroll.hpp"
 
 #include <vellum/view/buttons.hpp>
 #include <vellum/view/widgets.hpp>
@@ -45,6 +46,65 @@ public:
     std::string title;
     std::string model;
   };
+
+  void addPresetControls(std::function<void()> previous, std::function<void()> next,
+                         std::function<void()> browse, std::function<void()> save) {
+    presetPrevious_ = &addAction("Previous preset", std::move(previous));
+    presetNext_ = &addAction("Next preset", std::move(next));
+    presetBrowse_ = &addAction("Browse presets", std::move(browse));
+    presetSave_ = &addAction("Save preset", std::move(save));
+    setPresetName({}, false);
+  }
+
+  void setPresetName(std::string name, bool hasPresets) {
+    presetName_ = name.empty() ? "Presets" : std::move(name);
+    hasPresets_ = hasPresets;
+    presetPrevious_->set_enabled(hasPresets);
+    presetNext_->set_enabled(hasPresets);
+    presetBrowse_->set_access_label("Browse presets: " + presetName_);
+    request_repaint();
+  }
+
+  void showPresetMenu(std::vector<std::pair<std::string, std::function<void()>>> rows,
+                      std::function<void()> openFile) {
+    if (presetPanel_ && presetPanel_->visible()) {
+      closePresetMenu();
+      return;
+    }
+    if (presetPanel_) {
+      remove_child(presetPanel_);
+      remove_child(presetDismiss_);
+    }
+    presetRowHeight_ = 0;
+    auto dismiss = std::make_unique<Action>("Close preset browser");
+    dismiss->on_click = [this] { closePresetMenu(); };
+    dismiss->set_z_index(1);
+    presetDismiss_ = dismiss.get();
+    add_child(std::move(dismiss));
+
+    auto panel = std::make_unique<View>();
+    panel->set_background_color(vellum::canvas::Color::rgba(.10f, .10f, .11f, 1));
+    panel->set_border_radius(12);
+    panel->set_z_index(2);
+    auto open = makePresetRow("Open preset file…", std::move(openFile));
+    presetOpenFile_ = open.get();
+    panel->add_child(std::move(open));
+    auto scroll = std::make_unique<FixedRowScroll>(0);
+    scroll->flex().flex_grow = 1;
+    for (auto& [name, activate] : rows)
+      scroll->content().add_child(makePresetRow(std::move(name), std::move(activate)));
+    presetScroll_ = scroll.get();
+    panel->add_child(std::move(scroll));
+    presetPanel_ = panel.get();
+    add_child(std::move(panel));
+  }
+
+  void closePresetMenu() {
+    if (!presetPanel_) return;
+    // Closing can run inside a button handler owned by the popover.
+    presetPanel_->set_visible(false);
+    presetDismiss_->set_visible(false);
+  }
 
   void addDetailActions(std::function<void()> back, std::function<void()> bypass,
                         std::function<void()> previous, std::function<void()> next,
@@ -152,6 +212,29 @@ public:
       position(*detailReplace_, fit, 813, 130 + stretch, 56, 38);
       position(*detailRemove_, fit, 870, 130 + stretch, 31, 38);
     }
+    if (presetBrowse_) {
+      position(*presetPrevious_, fit, 319, 14, 22, 36);
+      position(*presetBrowse_, fit, 341, 14, 150, 36);
+      position(*presetNext_, fit, 491, 14, 22, 36);
+      position(*presetSave_, fit, 525, 18, 28, 28);
+    }
+    if (presetPanel_ && presetPanel_->visible()) {
+      const auto bounds = local_bounds();
+      presetDismiss_->set_bounds(bounds);
+      const float rowHeight = 32 * fit.scale;
+      auto& rows = presetScroll_->content();
+      if (presetRowHeight_ != rowHeight || presetRowCount_ != rows.child_count()) {
+        presetRowHeight_ = rowHeight;
+        presetRowCount_ = rows.child_count();
+        for (std::size_t i = 0; i < presetRowCount_; ++i)
+          rows.child_at(i)->flex().preferred_height = rowHeight;
+        presetScroll_->setRows(presetRowCount_, rowHeight);
+      }
+      presetPanel_->flex().padding = 8 * fit.scale;
+      presetOpenFile_->flex().preferred_height = rowHeight;
+      position(*presetPanel_, fit, 307, 60, 332, 48 + 32 * std::min<std::size_t>(10, presetRowCount_));
+      presetPanel_->layout_children_if_needed();
+    }
     position(*addTone_, fit, 558, 14, 34, 36);
     position(*settings_, fit, 929, 12, 71, 40);
     position(*cpu_, fit, 897, coreHeight + fit.stretch + 5, 50, 26);
@@ -174,7 +257,7 @@ public:
     canvas.draw_svg(editorLogo, 24, 20, 160, 24.38f);
     canvas.set_fill_color(Color::rgba(43 / 255.f, 43 / 255.f, 46 / 255.f, 1));
     canvas.fill_rounded_rect(315, 14, 202, 36, 8);
-    label(canvas, "Presets", 392, 37, 14);
+    paintPresetBar(canvas);
     label(canvas, "+", 568, 39, 20);
     label(canvas, "☰   ●", 943, 38, 16);
     separator(canvas, 63);
@@ -201,6 +284,29 @@ private:
     const auto fit = fitWindow();
     request_repaint({fit.left, (coreHeight + fit.stretch) * fit.scale,
                      designWidth * fit.scale, hintHeight * fit.scale});
+  }
+
+  void paintPresetBar(vellum::canvas::Canvas& canvas) {
+    using vellum::canvas::Color;
+    canvas.save();
+    canvas.clip_rect(344, 14, 144, 36);
+    canvas.set_text_align(vellum::canvas::TextAlign::center);
+    canvas.set_font("sans-serif", 14);
+    canvas.set_fill_color(Color::rgba(.62f, .62f, .65f, 1));
+    canvas.fill_text(presetName_, 416, 37);
+    canvas.restore();
+
+    canvas.set_line_width(1.25f);
+    const float brightness = hasPresets_ ? .9f : .56f;
+    canvas.set_stroke_color(Color::rgba(brightness, brightness, brightness, 1));
+    canvas.stroke_line(332, 28, 328, 32);
+    canvas.stroke_line(328, 32, 332, 36);
+    canvas.stroke_line(500, 28, 504, 32);
+    canvas.stroke_line(504, 32, 500, 36);
+    canvas.set_stroke_color(Color::rgba(.94f, .94f, .96f, 1));
+    canvas.stroke_rounded_rect(532, 25, 14, 14, 2);
+    canvas.stroke_rect(535, 33, 7, 6);
+    canvas.stroke_line(535, 28, 540, 28);
   }
 
   void paintAudioFooter(vellum::canvas::Canvas& canvas, float top) {
@@ -333,6 +439,18 @@ private:
     void paint(vellum::canvas::Canvas&) override {}
   };
 
+  std::unique_ptr<vellum::view::TextButton> makePresetRow(
+      std::string name, std::function<void()> activate) {
+    auto row = std::make_unique<vellum::view::TextButton>(std::move(name));
+    row->flex().flex_shrink = 0;
+    row->set_style(vellum::view::TextButton::Style::ghost);
+    row->on_click = [this, activate = std::move(activate)] {
+      closePresetMenu();
+      activate();
+    };
+    return row;
+  }
+
   Action& addAction(const char* title, std::function<void()> callback) {
     auto action = std::make_unique<Action>(title);
     action->on_click = std::move(callback);
@@ -411,6 +529,18 @@ private:
   Action* gpu_;
   Action* inputClip_;
   Action* outputClip_;
+  Action* presetPrevious_ = nullptr;
+  Action* presetNext_ = nullptr;
+  Action* presetBrowse_ = nullptr;
+  Action* presetSave_ = nullptr;
+  Action* presetDismiss_ = nullptr;
+  View* presetPanel_ = nullptr;
+  FixedRowScroll* presetScroll_ = nullptr;
+  vellum::view::TextButton* presetOpenFile_ = nullptr;
+  float presetRowHeight_ = 0;
+  std::size_t presetRowCount_ = 0;
+  std::string presetName_ = "Presets";
+  bool hasPresets_ = false;
   Action* detailBack_ = nullptr;
   Action* detailBypass_ = nullptr;
   Action* detailPrevious_ = nullptr;

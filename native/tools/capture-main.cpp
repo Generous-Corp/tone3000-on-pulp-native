@@ -40,17 +40,50 @@ int checkGallery() {
   return 0;
 }
 
+int checkPresetControls() {
+  for (const float scale : {1.0f, 1.5f}) {
+    int action = 0;
+    t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
+    root.addPresetControls([&] { action = -1; }, [&] { action = 1; }, [&] {
+      root.showPresetMenu({{"First preset", [&] { action = 2; }}}, [&] { action = 3; });
+    }, [&] { action = 4; });
+    root.setPresetName("First preset", true);
+    root.set_bounds({0, 0, t3k::MainScreen::designWidth * scale,
+                     t3k::MainScreen::designHeight * scale});
+    const auto click = [&](float x, float y) {
+      root.layout_children();
+      auto* target = root.hit_test({x * scale, y * scale});
+      if (!target || target == &root) return false;
+      const auto bounds = target->local_bounds();
+      target->on_mouse_down({bounds.width / 2, bounds.height / 2});
+      target->on_mouse_up({bounds.width / 2, bounds.height / 2});
+      return true;
+    };
+    if (!click(330, 32) || action != -1 || !click(502, 32) || action != 1 ||
+        !click(416, 32) || !click(416, 114) || action != 2 ||
+        !click(539, 32) || action != 4) {
+      std::cerr << "Preset header or popover hit test failed at " << scale
+                << "x (last action " << action << ").\n";
+      return 1;
+    }
+  }
+  std::cout << "Preset header and row activation passed at 1x and 1.5x.\n";
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-gallery") return checkGallery();
+  if (argc == 2 && std::string_view(argv[1]) == "--check-presets") return checkPresetControls();
   const bool detail = argc == 3 && std::string_view(argv[2]) == "--detail";
   if (argc != 2 && !detail) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail] or --check-gallery\n";
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail] or --check-gallery or --check-presets\n";
     return 2;
   }
 
   t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
+  root.addPresetControls([] {}, [] {}, [] {}, [] {});
   root.addKnob("Input", 54).set_value(.5f);
   root.addKnob("Gate", 185).set_value(.2f);
   root.addKnob("Bass", 345).set_value(.5f);

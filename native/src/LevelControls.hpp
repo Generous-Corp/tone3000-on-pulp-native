@@ -4,6 +4,7 @@
 #include "CatalogSignIn.hpp"
 #include "CatalogViews.hpp"
 #include "MainScreen.hpp"
+#include "PresetFolder.hpp"
 #include "SignInViews.hpp"
 #include "Processor.hpp"
 #include "UpstreamSource.hpp"
@@ -203,6 +204,11 @@ public:
         [this] { openCatalog(CatalogPurpose::append); });
     main->flex().flex_grow = 1;
     main_ = main.get();
+    main_->addPresetControls(
+        [this] { stepPreset(-1); },
+        [this] { stepPreset(1); },
+        [this] { showPresetMenu(); },
+        [this] { savePreset(); });
     main_->addDetailActions(
         [this] { detailOpen_ = false; refreshBlock(); },
         [this] {
@@ -541,7 +547,7 @@ private:
     catalogStatus_ = status.get();
     catalog->add_child(std::move(status));
 
-    auto scroll = std::make_unique<CatalogScroll>();
+    auto scroll = std::make_unique<FixedRowScroll>();
     scroll->flex().flex_grow = 1;
     catalogTones_ = &scroll->content();
     catalogScroll_ = scroll.get();
@@ -863,6 +869,8 @@ private:
     auto* host = plugin_view_host();
     vellum::platform::FileDialog::OpenRequest request;
     request.title = title;
+    if (asset == Asset::Preset && !presetFolder_.selected().empty())
+      request.default_path = presetFolder_.selected().parent_path().string();
     switch (asset) {
       case Asset::Model: request.filters = {{"NAM model", "nam"}}; break;
       case Asset::Impulse: request.filters = {{"Impulse response WAV", "wav"}}; break;
@@ -875,20 +883,15 @@ private:
             switch (asset) {
               case Asset::Model: processor_.loadModel(files.front(), append); break;
               case Asset::Impulse: processor_.loadCabinet(files.front(), append); break;
-              case Asset::Preset: {
-                const auto values = processor_.loadPreset(files.front());
-                for (std::size_t i = 0; i < controls.size(); ++i)
-                  params_.set_normalized(params_.resolve(std::to_string(controls[i].id)), values[i]);
-                break;
-              }
+              case Asset::Preset: openPreset(files.front()); return;
             }
             if (append && processor_.blockCount() != 0)
               selected_ = processor_.blockCount() - 1;
-            if (asset == Asset::Preset) selected_ = 0;
             refreshBlock();
             status_->set_text(std::filesystem::path(files.front()).filename().string() + " loaded");
           } catch (const std::exception& error) {
             status_->set_text(error.what());
+            if (main_->visible()) showMainNotice(error.what());
           }
         });
   }
@@ -1038,19 +1041,69 @@ private:
     };
   }
 
+  void refreshPresetBar() {
+    main_->setPresetName(PresetFolder::name(presetFolder_.selected()), !presetFolder_.files().empty());
+  }
+
+  void openPreset(const std::filesystem::path& file) {
+    const auto values = processor_.loadPreset(file);
+    for (std::size_t i = 0; i < controls.size(); ++i)
+      params_.set_normalized(params_.resolve(std::to_string(controls[i].id)), values[i]);
+    selected_ = 0;
+    detailOpen_ = false;
+    presetFolder_.select(file);
+    refreshPresetBar();
+    refreshBlock();
+    status_->set_text(PresetFolder::name(file) + " loaded");
+  }
+
+  void stepPreset(int direction) {
+    if (dialog_.open()) return;
+    presetFolder_.refresh();
+    refreshPresetBar();
+    if (const auto file = presetFolder_.step(direction)) {
+      try {
+        openPreset(*file);
+      } catch (const std::exception& error) {
+        showMainNotice(error.what());
+      }
+    }
+  }
+
+  void showPresetMenu() {
+    presetFolder_.refresh();
+    refreshPresetBar();
+    std::vector<std::pair<std::string, std::function<void()>>> rows;
+    for (const auto& file : presetFolder_.files()) {
+      rows.emplace_back(PresetFolder::name(file), [this, file] {
+        try {
+          openPreset(file);
+        } catch (const std::exception& error) {
+          showMainNotice(error.what());
+        }
+      });
+    }
+    main_->showPresetMenu(std::move(rows), [this] { chooseAsset("Open Preset", Asset::Preset); });
+  }
+
   void savePreset() {
     if (dialog_.open()) return;
     auto* host = plugin_view_host();
     vellum::platform::FileDialog::SaveRequest request;
     request.title = "Save Preset";
-    request.default_name = "TONE3000.tonepreset";
+    request.default_name = presetFolder_.selected().empty() ? "TONE3000.tonepreset"
+                                                             : presetFolder_.selected().filename().string();
+    if (!presetFolder_.selected().empty())
+      request.default_path = presetFolder_.selected().parent_path().string();
     request.filters = {{"TONE3000 native preset", "tonepreset"}};
     dialog_ = vellum::platform::FileDialog::save_async(dialogScope_, host ? host->native_handle() : nullptr,
         std::move(request), [this](std::optional<std::string> file) {
           if (!file) return;
           try {
             processor_.savePreset(*file);
-            status_->set_text(std::filesystem::path(*file).filename().string() + " saved");
+            presetFolder_.select(*file);
+            refreshPresetBar();
+            status_->set_text(PresetFolder::name(*file) + " saved");
           } catch (const std::exception& error) {
             status_->set_text(error.what());
           }
@@ -1075,6 +1128,7 @@ private:
   }
 
   Processor& processor_;
+  PresetFolder presetFolder_;
   pulp::vellum::ParamPortModel& params_;
   MainScreen* main_ = nullptr;
   std::array<vellum::view::Knob*, 3> mainBlockKnobs_{};
@@ -1088,7 +1142,7 @@ private:
   vellum::view::View* about_ = nullptr;
   vellum::view::View* catalog_ = nullptr;
   std::vector<CatalogCard*> catalogCards_;
-  CatalogScroll* catalogScroll_ = nullptr;
+  FixedRowScroll* catalogScroll_ = nullptr;
   vellum::view::View* catalogTones_ = nullptr;
   vellum::view::Label* catalogStatus_ = nullptr;
   vellum::view::Label* catalogAuthStatus_ = nullptr;
