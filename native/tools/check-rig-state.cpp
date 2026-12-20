@@ -460,6 +460,13 @@ int main(int argc, char** argv) {
     if (std::getenv("T3K_TEST_APPEND_NAM"))
       require(processor.removeLastBlock(), "Could not remove the appended model");
     require(!processor.removeLastBlock(), "An empty chain reported a removed block");
+    processor.setGpuRequested(true);
+    processor.loadCabinet(argv[2]);
+    require(processor.blockCount() == 1, "Could not load a block for the new rig check");
+    processor.clearBlocks();
+    require(processor.blockCount() == 0 && processor.descriptor().tail_samples == 0 &&
+            processor.gpuStatus().requested, "New rig retained a block or lost the GPU preference");
+    std::cout << "New rig cleared the chain and preserved the GPU preference.\n";
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

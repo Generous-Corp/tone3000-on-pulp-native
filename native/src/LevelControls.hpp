@@ -203,7 +203,7 @@ public:
         },
         [this] { showControls(true); },
         [this](bool requested) { selectGpu(requested); },
-        [this] { openCatalog(CatalogPurpose::append); });
+        [this] { resetRig(); });
     main->flex().flex_grow = 1;
     main_ = main.get();
     main_->addPresetControls(
@@ -1052,6 +1052,20 @@ private:
 
   void refreshPresetBar() {
     main_->setPresetName(PresetFolder::name(presetFolder_.selected()), !presetFolder_.files().empty());
+  }
+
+  void resetRig() {
+    if (dialog_.open()) return;
+    main_->closePresetMenu();
+    processor_.clearBlocks();
+    for (const auto& control : controls)
+      params_.set_normalized(params_.resolve(std::to_string(control.id)), control.initial);
+    selected_ = 0;
+    detailOpen_ = false;
+    presetFolder_.clearSelection();
+    refreshPresetBar();
+    refreshBlock();
+    status_->set_text("New rig");
   }
 
   void openPreset(const std::filesystem::path& file) {

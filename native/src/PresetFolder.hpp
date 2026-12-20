@@ -22,6 +22,8 @@ public:
     refresh();
   }
 
+  void clearSelection() { current_.clear(); }
+
   void refresh() {
     presets_.clear();
     if (directory_.empty()) return;

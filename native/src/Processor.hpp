@@ -119,6 +119,7 @@ public:
   std::optional<CatalogReplaceTarget> catalogReplaceTarget(std::size_t index) const;
   void loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
                         std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});
+  void clearBlocks();
   bool removeLastBlock();
   bool removeBlock(std::size_t index);
   bool moveBlock(std::size_t from, std::size_t to);

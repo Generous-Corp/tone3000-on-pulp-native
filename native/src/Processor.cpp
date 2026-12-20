@@ -341,6 +341,15 @@ void Processor::loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool 
   loadAsset(std::move(bytes), isModel, append, std::move(replace), std::move(names));
 }
 
+void Processor::clearBlocks() {
+  std::lock_guard lock(rigMutex_);
+  if (rig_->blocks.empty()) return;
+  auto empty = std::make_unique<Rig>();
+  empty->gpuRequested = rig_->gpuRequested;
+  publishRig(std::move(empty));
+  flag_state_dirty();
+}
+
 bool Processor::removeLastBlock() {
   std::lock_guard lock(rigMutex_);
   return !rig_->blocks.empty() && removeBlockLocked(rig_->blocks.size() - 1);

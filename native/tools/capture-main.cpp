@@ -43,7 +43,7 @@ int checkGallery() {
 int checkPresetControls() {
   for (const float scale : {1.0f, 1.5f}) {
     int action = 0;
-    t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
+    t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [&] { action = 5; });
     root.addPresetControls([&] { action = -1; }, [&] { action = 1; }, [&] {
       root.showPresetMenu({{"First preset", [&] { action = 2; }}}, [&] { action = 3; });
     }, [&] { action = 4; });
@@ -61,7 +61,7 @@ int checkPresetControls() {
     };
     if (!click(330, 32) || action != -1 || !click(502, 32) || action != 1 ||
         !click(416, 32) || !click(416, 114) || action != 2 ||
-        !click(539, 32) || action != 4) {
+        !click(539, 32) || action != 4 || !click(575, 32) || action != 5) {
       std::cerr << "Preset header or popover hit test failed at " << scale
                 << "x (last action " << action << ").\n";
       return 1;

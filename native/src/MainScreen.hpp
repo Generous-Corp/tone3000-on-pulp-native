@@ -24,8 +24,8 @@ public:
   static constexpr int designHeight = coreHeight + hintHeight;
 
   MainScreen(std::function<void(std::size_t)> select, std::function<void()> settings,
-             std::function<void(bool)> selectGpu, std::function<void()> addTone)
-      : addTone_(&addAction("Add tone", std::move(addTone))),
+             std::function<void(bool)> selectGpu, std::function<void()> resetRig)
+      : resetRig_(&addAction("New rig", std::move(resetRig))),
         settings_(&addAction("Settings", std::move(settings))),
         cpu_(&addAction("Use CPU audio", [selectGpu] { selectGpu(false); })),
         gpu_(&addAction("Use GPU audio", [selectGpu] { selectGpu(true); })),
@@ -138,7 +138,6 @@ public:
   }
 
   void setBlocks(std::vector<std::string> blocks, bool canAppend) {
-    addTone_->set_enabled(canAppend);
     gallery_->setBlocks(std::move(blocks), canAppend);
   }
 
@@ -235,7 +234,7 @@ public:
       position(*presetPanel_, fit, 307, 60, 332, 48 + 32 * std::min<std::size_t>(10, presetRowCount_));
       presetPanel_->layout_children_if_needed();
     }
-    position(*addTone_, fit, 558, 14, 34, 36);
+    position(*resetRig_, fit, 561, 18, 28, 28);
     position(*settings_, fit, 929, 12, 71, 40);
     position(*cpu_, fit, 897, coreHeight + fit.stretch + 5, 50, 26);
     position(*gpu_, fit, 947, coreHeight + fit.stretch + 5, 50, 26);
@@ -523,7 +522,7 @@ private:
   ChainGallery* gallery_ = nullptr;
   std::vector<PositionedKnob> knobs_;
   std::vector<PositionedPower> powerButtons_;
-  Action* addTone_;
+  Action* resetRig_;
   Action* settings_;
   Action* cpu_;
   Action* gpu_;
