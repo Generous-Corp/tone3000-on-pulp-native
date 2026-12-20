@@ -1,7 +1,12 @@
 cmake_minimum_required(VERSION 3.24)
 project(Tone3000Native LANGUAGES C CXX)
 
-find_package(Pulp 1.300.3 CONFIG REQUIRED)
+set(T3K_SPARKLE_FEED_URL "" CACHE STRING "Appcast URL for standalone app updates")
+if(T3K_SPARKLE_FEED_URL AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    find_package(Pulp 1.301.0 CONFIG REQUIRED)
+else()
+    find_package(Pulp 1.300.3 CONFIG REQUIRED)
+endif()
 include(cmake/Nam.cmake)
 set(T3K_RESAMPLER_INCLUDE_DIR "${T3K_NAM_SOURCE_ROOT}/AudioDSPTools/dsp/ResamplingContainer")
 if(NOT EXISTS "${T3K_RESAMPLER_INCLUDE_DIR}/ResamplingContainer.h")
@@ -23,7 +28,11 @@ else()
     set(_bundle_id "com.generouscorp.tone3000.preview")
 endif()
 set(_vendor "Generous Corp")
-set(_plugin_version "0.0.1")
+set(T3K_BUILD_VERSION "0.0.1" CACHE STRING "Numeric app and plugin bundle version")
+if(NOT T3K_BUILD_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+$")
+    message(FATAL_ERROR "T3K_BUILD_VERSION must have three numeric components")
+endif()
+set(_plugin_version "${T3K_BUILD_VERSION}")
 
 if(T3K_PROCESSOR_ONLY)
     add_library(Tone3000Native_Core STATIC src/Processor.cpp)
@@ -94,6 +103,29 @@ else()
         CATEGORY Effect
         PROCESSOR_FACTORY createTone3000
         SOURCES src/Processor.cpp)
+    if(TARGET Tone3000Native_Standalone AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        if(T3K_SPARKLE_FEED_URL)
+            include("${Pulp_DIR}/PulpSparkle.cmake")
+            set(_sparkle_version "2.11.0")
+            set(_sparkle_sha256 "34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e")
+            pulp_add_sparkle(Tone3000Native_Standalone
+                VERSION "${_sparkle_version}"
+                SHA256 "${_sparkle_sha256}"
+                FEED_URL "${T3K_SPARKLE_FEED_URL}"
+                PUBLIC_ED_KEY "UUpHihx0UWfVMbSlw2+aGsi7aysz3ZclwYyRSxpvTUU="
+                RELEASES_URL "https://github.com/Generous-Corp/tone3000-on-pulp-native/releases"
+                INSTALLER app
+                AUTOMATIC_INSTALL OFF)
+            pulp_resolve_sparkle_distribution(_sparkle_distribution
+                VERSION "${_sparkle_version}" SHA256 "${_sparkle_sha256}")
+            configure_file("${_sparkle_distribution}/LICENSE"
+                "${CMAKE_CURRENT_BINARY_DIR}/Sparkle-LICENSE.txt" COPYONLY)
+            set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/Sparkle-LICENSE.txt"
+                PROPERTIES HEADER_FILE_ONLY TRUE MACOSX_PACKAGE_LOCATION Resources)
+            target_sources(Tone3000Native_Standalone PRIVATE
+                "${CMAKE_CURRENT_BINARY_DIR}/Sparkle-LICENSE.txt")
+        endif()
+    endif()
     if(NOT T3K_FORMAT_TEST_ONLY)
         target_include_directories(Tone3000Native_Core PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated")
     endif()
