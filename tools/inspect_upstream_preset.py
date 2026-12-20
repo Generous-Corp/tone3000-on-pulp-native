@@ -87,7 +87,7 @@ def read_string(data: bytes, offset: int = 0) -> tuple[str, int]:
 
 
 def read_variant(data: bytes, offset: int = 0, depth: int = 0) -> tuple[object, int]:
-    """Read scalar JUCE-compatible variant values with strict bounds."""
+    """Read scalar preset values with strict bounds."""
     size, cursor = read_compressed_int(data, offset)
     if size <= 0 or cursor >= len(data):
         raise ValueError("invalid variant payload length")
