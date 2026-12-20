@@ -462,7 +462,26 @@ private:
     catalogSearch_ = input.get();
     search->add_child(std::move(input));
     addButton(*search, "Search", [this] { searchCatalog(); }, 88);
+    catalogSearchRow_ = search.get();
     catalog->add_child(std::move(search));
+
+    auto filters = std::make_unique<vellum::view::View>();
+    filters->flex().direction = vellum::view::FlexDirection::row;
+    filters->flex().gap = 10;
+    filters->flex().preferred_height = 38;
+    filters->flex().flex_shrink = 0;
+    for (const auto& gear : catalogGears) {
+      auto chip = std::make_unique<CatalogGearChip>(gear);
+      chip->on_toggle = [this, id = gear.id](bool on) {
+        catalogGear_ = on ? id : std::string_view{};
+        refreshCatalogFilters();
+        requestCatalog(catalogQuery_, 1);
+      };
+      catalogGearChips_.push_back(chip.get());
+      filters->add_child(std::move(chip));
+    }
+    catalogFilters_ = filters.get();
+    catalog->add_child(std::move(filters));
 
     auto status = std::make_unique<vellum::view::Label>();
     status->set_text_align(vellum::view::LabelAlign::center);
@@ -510,6 +529,7 @@ private:
     }
     catalog->add_child(std::move(pages));
     catalog_ = catalog.get();
+    refreshCatalogFilters();
     catalog_->set_visible(false);
     add_child(std::move(catalog));
     if constexpr (!CatalogSignIn::clientId.empty()) addCatalogSignInView();
@@ -641,6 +661,14 @@ private:
     requestCatalogPage(page);
   }
 
+  void refreshCatalogFilters() {
+    catalogFilters_->set_visible(!catalogTone_);
+    catalogSearchRow_->set_visible(!catalogTone_ && !catalogAuth_.accessToken.empty());
+    for (std::size_t i = 0; i < std::size(catalogGears); ++i) {
+      catalogGearChips_[i]->set_on(catalogGear_ == catalogGears[i].id);
+    }
+  }
+
   void requestCatalogPage(int page) {
     if (catalogAuth_.update()) refreshCatalogSignIn();
     cancelCatalogRequest();
@@ -648,6 +676,7 @@ private:
       catalogStatus_->set_text("Sign in to browse models");
       return;
     }
+    refreshCatalogFilters();
     clearCatalogCards();
     catalogStatus_->set_visible(true);
     catalogPage_ = page;
@@ -658,10 +687,11 @@ private:
         catalogQuery_.empty() ? "Loading trending tones…" : "Searching TONE3000…");
     catalogResult_ = std::make_shared<CatalogResult>();
     catalogJob_ = catalogJobs().submit({.name = "TONE3000 catalog"},
-        [result = catalogResult_, token = catalogAuth_.accessToken, query = catalogQuery_, tone = catalogTone_, page](auto& job) {
+        [result = catalogResult_, token = catalogAuth_.accessToken, query = catalogQuery_,
+         tone = catalogTone_, gear = catalogGear_, page](auto& job) {
       try {
         *result = tone ? fetchCatalogModels(job, *tone, page, token) :
-                         fetchCatalogTones(job, query, page, token);
+                         fetchCatalogTones(job, query, page, token, gear);
       } catch (const std::exception&) {
         result->error = "Could not load tones";
       }
@@ -721,6 +751,7 @@ private:
   }
 
   void refreshCatalogSignIn() {
+    refreshCatalogFilters();
     if (!catalogAuthStatus_) return;
     catalogSignIn_->set_label(catalogAuth_.accessToken.empty() ? "Sign In" : "Sign Out");
     catalogAuthStatus_->set_text(catalogAuth_.status);
@@ -959,6 +990,10 @@ private:
   vellum::view::View* catalogTones_ = nullptr;
   vellum::view::Label* catalogStatus_ = nullptr;
   vellum::view::Label* catalogAuthStatus_ = nullptr;
+  vellum::view::View* catalogSearchRow_ = nullptr;
+  vellum::view::View* catalogFilters_ = nullptr;
+  std::vector<CatalogGearChip*> catalogGearChips_;
+  std::string_view catalogGear_;
   vellum::view::TextEditor* catalogSearch_ = nullptr;
   ActionButton* catalogPrevious_ = nullptr;
   ActionButton* catalogNext_ = nullptr;

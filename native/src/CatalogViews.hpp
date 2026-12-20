@@ -5,6 +5,7 @@
 
 #include <vellum/view/buttons.hpp>
 #include <vellum/view/ui_components.hpp>
+#include <vellum/view/widgets.hpp>
 
 namespace t3k {
 
@@ -54,6 +55,31 @@ private:
   float contentHeight_ = 0;
 };
 
+class CatalogGearChip final : public vellum::view::ToggleButton {
+public:
+  explicit CatalogGearChip(const CatalogGear& gear) {
+    set_label(gear.label);
+    flex().preferred_width = gear.chipWidth;
+  }
+
+  void paint(vellum::canvas::Canvas& canvas) override {
+    using vellum::canvas::Color;
+    const auto bounds = local_bounds();
+    const float radius = bounds.height / 2;
+    canvas.set_fill_color(is_on() ? Color::rgba(.16f, .16f, .17f, 1) : Color::rgba(0, 0, 0, 1));
+    canvas.fill_rounded_rect(0, 0, bounds.width, bounds.height, radius);
+    canvas.set_stroke_color(is_on() ? Color::rgba(.92f, .92f, .94f, 1)
+                                    : Color::rgba(.25f, .25f, .27f, 1));
+    canvas.set_line_width(1);
+    canvas.stroke_rounded_rect(.5f, .5f, bounds.width - 1, bounds.height - 1, radius);
+    canvas.set_font("sans-serif", 14);
+    canvas.set_text_align(vellum::canvas::TextAlign::center);
+    canvas.set_fill_color(Color::rgba(.89f, .89f, .91f, 1));
+    canvas.fill_text(label(), bounds.width / 2, bounds.height / 2 + 5);
+  }
+
+};
+
 class CatalogCard final : public vellum::view::TextButton {
 public:
   CatalogCard(CatalogTone tone, std::function<void()> select)
@@ -99,7 +125,12 @@ public:
         canvas.restore();
       }
       std::string type = tone_.gear;
-      std::replace(type.begin(), type.end(), '-', ' ');
+      for (const auto& gear : catalogGears) {
+        if (tone_.gear == gear.id) {
+          type = gear.label;
+          break;
+        }
+      }
       if (!tone_.format.empty()) {
         if (!type.empty()) type += "   ";
         type += tone_.format == "nam" ? "NAM" : "IR";

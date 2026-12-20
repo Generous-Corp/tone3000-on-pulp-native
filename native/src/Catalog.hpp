@@ -24,6 +24,22 @@
 
 namespace t3k {
 
+struct CatalogGear {
+  std::string_view id;
+  const char* label;
+  int chipWidth;
+};
+
+inline constexpr CatalogGear catalogGears[] = {
+    {"amp-cab", "Amp + Cab", 130},
+    {"amp", "Amp Head", 126},
+    {"cab", "Cabinet", 112},
+    {"pedal", "Pedal", 92},
+    {"outboard", "Outboard", 124},
+    {"space", "Spaces", 106},
+    {"experimental", "Experimental", 144},
+};
+
 struct CatalogTone {
   std::string title;
   std::string url;
@@ -163,10 +179,16 @@ inline CatalogAsset downloadCatalogAsset(pulp::runtime::BackgroundJobContext& jo
   return {.error = "Could not download the model"};
 }
 
-inline std::string catalogRoute(std::string_view query, int page) {
-  if (query.empty()) return "/api/v1/tones/trending";
-  return "/api/v1/tones/search?page_size=10&page=" + std::to_string(page) +
-         "&query=" + pulp::runtime::percent_encode(query);
+inline std::string catalogRoute(std::string_view query, int page, std::string_view gear = {}) {
+  if (query.empty()) {
+    auto path = std::string("/api/v1/tones/trending");
+    if (!gear.empty()) path += "?gear=" + pulp::runtime::percent_encode(gear);
+    return path;
+  }
+  auto path = "/api/v1/tones/search?page_size=10&page=" + std::to_string(page) +
+              "&query=" + pulp::runtime::percent_encode(query);
+  if (!gear.empty()) path += "&gears=" + pulp::runtime::percent_encode(gear);
+  return path;
 }
 
 inline CatalogResult parseCatalogTones(std::string_view body) {
@@ -224,8 +246,9 @@ inline CatalogResult parseCatalogTones(std::string_view body) {
 }
 
 inline CatalogResult fetchCatalogTones(pulp::runtime::BackgroundJobContext& job,
-                                       std::string_view query, int page, std::string_view accessToken) {
-  const auto response = catalogRequest(job, catalogRoute(query, page), {}, accessToken);
+                                       std::string_view query, int page, std::string_view accessToken,
+                                       std::string_view gear = {}) {
+  const auto response = catalogRequest(job, catalogRoute(query, page, gear), {}, accessToken);
   if (!response.ok()) {
     if (!job.is_cancelled())
       pulp::runtime::log_warn("TONE3000 catalog request failed (HTTP {}): {}",
