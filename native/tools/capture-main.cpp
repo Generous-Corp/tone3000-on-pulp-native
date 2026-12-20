@@ -57,6 +57,8 @@ int main(int argc, char** argv) {
   root.addKnob("Middle", 417).set_value(.5f);
   root.addKnob("Treble", 489).set_value(.5f);
   root.addKnob("Output", 970).set_value(.5f);
+  root.addPower("Gate enabled", 223).set_on(true);
+  root.addPower("Tone EQ enabled", 534).set_on(true);
   if (detail) {
     const auto action = [] {};
     root.addDetailActions(action, action, action, action, action, action);

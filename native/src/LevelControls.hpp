@@ -243,6 +243,12 @@ public:
     bindFaceplate(toneMidId, "Middle", 417);
     bindFaceplate(toneTrebleId, "Treble", 489);
     bindFaceplate(outputLevelId, "Output", 970);
+    auto& gatePower = main_->addPower("Gate enabled", 223);
+    bindings_.push_back(vellum::view::bind_parameter(
+        gatePower, params_, params_.resolve(std::to_string(gateEnabledId))));
+    auto& eqPower = main_->addPower("Tone EQ enabled", 534);
+    bindings_.push_back(vellum::view::bind_parameter(
+        eqPower, params_, params_.resolve(std::to_string(toneEnabledId))));
     add_child(std::move(main));
     addAboutView();
     addCatalogView();

@@ -91,6 +91,15 @@ public:
     return *result;
   }
 
+  vellum::view::ToggleButton& addPower(const char* name, float center) {
+    auto power = std::make_unique<FaceplatePower>();
+    power->set_label(name);
+    auto* result = power.get();
+    powerButtons_.push_back({result, center});
+    add_child(std::move(power));
+    return *result;
+  }
+
   void setMeterPeaks(float input, float output, float seconds) {
     const auto update = [seconds](Meter& meter, float peak) {
       const float db = peak > .001f ? 20.0f * std::log10(peak) : -61.0f;
@@ -132,6 +141,8 @@ public:
         position(*knob.view, fit, knob.center - 35, 483 + fit.stretch, 70, 85);
       }
     }
+    for (const auto& power : powerButtons_)
+      position(*power.view, fit, power.center - 10, 512 + fit.stretch, 20, 20);
     if (detail_) {
       const float stretch = fit.stretch / 2;
       position(*detailBack_, fit, 106, 82, 29, 32);
@@ -363,6 +374,28 @@ private:
     std::string name_;
   };
 
+  class FaceplatePower final : public vellum::view::ToggleButton {
+  public:
+    void paint(vellum::canvas::Canvas& canvas) override {
+      using vellum::canvas::Color;
+      const float scale = local_bounds().width / 20;
+      canvas.save();
+      canvas.scale(scale, scale);
+      canvas.set_stroke_color(is_on() ? Color::rgba(.94f, .94f, .96f, 1)
+                                      : Color::rgba(.40f, .40f, .44f, 1));
+      canvas.set_line_width(1.35f);
+      canvas.stroke_arc(10, 11, 5, -0.95f, 4.1f);
+      canvas.stroke_line(10, 4, 10, 10);
+      if (has_focus()) canvas.stroke_rounded_rect(1, 1, 18, 18, 4);
+      canvas.restore();
+    }
+  };
+
+  struct PositionedPower {
+    FaceplatePower* view;
+    float center;
+  };
+
   struct PositionedKnob {
     FaceplateKnob* view;
     float center;
@@ -371,6 +404,7 @@ private:
 
   ChainGallery* gallery_ = nullptr;
   std::vector<PositionedKnob> knobs_;
+  std::vector<PositionedPower> powerButtons_;
   Action* addTone_;
   Action* settings_;
   Action* cpu_;
