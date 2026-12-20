@@ -30,6 +30,7 @@ public:
   LevelControls(pulp::vellum::EditorEnv& env, pulp::format::Processor& processor)
       : processor_(static_cast<Processor&>(processor)),
         presetFolder_(userPresetDirectory()), params_(env.params) {
+    PULP_TRACE_SCOPE_NAMED("lifecycle", "tone3000_editor_construct");
     flex().direction = vellum::view::FlexDirection::column;
     auto controls = std::make_unique<vellum::view::View>();
     controls->flex().direction = vellum::view::FlexDirection::column;

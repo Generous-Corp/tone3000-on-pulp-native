@@ -1,5 +1,7 @@
 #include "src/MainScreen.hpp"
 
+#include <pulp/runtime/trace_session.hpp>
+
 #include <vellum/canvas/skia_canvas.hpp>
 #include <include/core/SkCanvas.h>
 #include <include/core/SkData.h>
@@ -76,12 +78,14 @@ int checkPresetControls() {
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-gallery") return checkGallery();
   if (argc == 2 && std::string_view(argv[1]) == "--check-presets") return checkPresetControls();
+  const bool resize = argc == 3 && std::string_view(argv[2]) == "--resize";
   const bool detail = argc == 3 && std::string_view(argv[2]) == "--detail";
-  if (argc != 2 && !detail) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail] or --check-gallery or --check-presets\n";
+  if (argc != 2 && !detail && !resize) {
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--resize] or --check-gallery or --check-presets\n";
     return 2;
   }
 
+  pulp::runtime::ScopedTracingAttachment tracing;
   t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
   root.addPresetControls([] {}, [] {}, [] {}, [] {});
   root.addKnob("Input", 54).set_value(.5f);
@@ -105,13 +109,26 @@ int main(int argc, char** argv) {
   root.setMeterPeaks(.105f, .208f, 0);
   root.layout_children();
 
+  const int rasterScale = resize ? 3 : 2;
   auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(
-      2 * t3k::MainScreen::designWidth, 2 * t3k::MainScreen::designHeight));
+      rasterScale * t3k::MainScreen::designWidth, rasterScale * t3k::MainScreen::designHeight));
   if (!surface) return 1;
   auto* pixels = surface->getCanvas();
   pixels->scale(2, 2);
   vellum::canvas::SkiaCanvas canvas(pixels);
-  root.paint_all(canvas);
+  if (resize) {
+    for (int frame = 0; frame < 120; ++frame) {
+      PULP_TRACE_SCOPE_NAMED("render", "tone3000_offscreen_resize");
+      const float scale = 1 + std::min(frame, 119 - frame) / 118.0f;
+      root.set_bounds({0, 0, scale * t3k::MainScreen::designWidth,
+                       scale * t3k::MainScreen::designHeight});
+      root.layout_children_if_needed();
+      pixels->clear(SK_ColorBLACK);
+      root.paint_all(canvas);
+    }
+  } else {
+    root.paint_all(canvas);
+  }
   SkPixmap image;
   if (!surface->peekPixels(&image)) return 1;
   const auto png = SkPngEncoder::Encode(image, {});

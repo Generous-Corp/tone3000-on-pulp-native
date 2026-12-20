@@ -4,6 +4,7 @@
 #include "EditorAssets.hpp"
 #include "FixedRowScroll.hpp"
 
+#include <pulp/runtime/trace.hpp>
 #include <vellum/view/buttons.hpp>
 #include <vellum/view/widgets.hpp>
 
@@ -189,6 +190,7 @@ public:
   bool owns_child_layout() const override { return true; }
 
   void layout_children() override {
+    PULP_TRACE_SCOPE_NAMED("render", "tone3000_main_layout");
     const auto fit = fitWindow();
     gallery_->setDesignScale(fit.scale);
     position(*gallery_, fit, 114, 153 + fit.stretch / 2, ChainGallery::width, ChainGallery::height);
@@ -243,6 +245,7 @@ public:
   }
 
   void paint(vellum::canvas::Canvas& canvas) override {
+    PULP_TRACE_SCOPE_NAMED("render", "tone3000_main_paint");
     using vellum::canvas::Color;
     const auto fit = fitWindow();
     const auto area = local_bounds();
