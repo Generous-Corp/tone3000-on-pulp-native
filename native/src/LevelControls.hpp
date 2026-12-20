@@ -15,6 +15,7 @@
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/widgets.hpp>
 
+#include <chrono>
 #include <cstdio>
 
 namespace t3k {
@@ -233,9 +234,23 @@ public:
         .viewport_policy = pulp::format::ViewportPolicy::Responsive,
     };
   }
-  void editor_opened() { refreshBlock(); }
+  ~LevelControls() override { stopMetering(); }
+
+  void editor_opened() {
+    refreshBlock();
+    updateMetering();
+  }
 
   void editor_idle() {
+    if (metering_) {
+      const auto now = std::chrono::steady_clock::now();
+      const float elapsed = std::chrono::duration<float>(now - lastMeterUpdate_).count();
+      if (elapsed >= 1.0f / 60.0f) {
+        lastMeterUpdate_ = now;
+        const auto peaks = processor_.takeMeterPeaks();
+        main_->setMeterPeaks(peaks.input, peaks.output, elapsed);
+      }
+    }
     if (catalog_->visible() && catalogAuth_.update()) refreshCatalogSignIn();
     if (pendingCatalogTone_) {
       catalogResultsPage_ = catalogPage_;
@@ -320,6 +335,7 @@ public:
   void editor_closing() {
     dialog_.cancel();
     if (catalog_->visible()) closeCatalog();
+    stopMetering();
   }
 
 private:
@@ -348,9 +364,27 @@ private:
     return handle;
   }
 
+  void updateMetering() {
+    if (!main_->visible()) {
+      stopMetering();
+    } else if (!metering_) {
+      lastMeterUpdate_ = std::chrono::steady_clock::now();
+      processor_.takeMeterPeaks();
+      processor_.setMetering(true);
+      metering_ = true;
+    }
+  }
+
+  void stopMetering() {
+    if (!metering_) return;
+    processor_.setMetering(false);
+    metering_ = false;
+  }
+
   void showControls(bool show) {
     main_->set_visible(!show);
     controls_->set_visible(show);
+    updateMetering();
   }
 
   void toggleMainGpu() {
@@ -473,6 +507,7 @@ private:
     if (catalogAuth_.update()) refreshCatalogSignIn();
     catalogFromMain_ = main_->visible();
     main_->set_visible(false);
+    updateMetering();
     controls_->set_visible(false);
     catalog_->set_visible(true);
     catalogSearch_->set_text("");
@@ -803,6 +838,8 @@ private:
   Processor& processor_;
   pulp::vellum::ParamPortModel& params_;
   MainScreen* main_ = nullptr;
+  std::chrono::steady_clock::time_point lastMeterUpdate_;
+  bool metering_ = false;
   bool catalogFromMain_ = false;
   vellum::view::View* controls_ = nullptr;
   vellum::view::View* about_ = nullptr;

@@ -23,6 +23,8 @@ int main(int argc, char** argv) {
   root.addKnob("Treble", 489).set_value(.5f);
   root.addKnob("Output", 970).set_value(.5f);
   root.set_bounds({0, 0, t3k::MainScreen::designWidth, t3k::MainScreen::designHeight});
+  // The upstream main-empty fixture has live-looking meter levels.
+  root.setMeterPeaks(.105f, .208f, 0);
   root.layout_children();
 
   auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(

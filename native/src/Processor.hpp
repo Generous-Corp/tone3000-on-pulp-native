@@ -8,6 +8,7 @@
 
 #include <pulp/format/processor.hpp>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <mutex>
@@ -156,6 +157,24 @@ public:
     dcDelay_.fill(0.0f);
   }
 
+  struct MeterPeaks {
+    float input;
+    float output;
+  };
+
+  void setMetering(bool enabled) noexcept {
+    if (enabled) {
+      meterReaders_.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      meterReaders_.fetch_sub(1, std::memory_order_relaxed);
+    }
+  }
+
+  MeterPeaks takeMeterPeaks() noexcept {
+    return {inputMeterPeak_.exchange(0.0f, std::memory_order_relaxed),
+            outputMeterPeak_.exchange(0.0f, std::memory_order_relaxed)};
+  }
+
   void process(pulp::audio::BufferView<float>& output,
                const pulp::audio::BufferView<const float>& input,
                pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
@@ -189,6 +208,18 @@ public:
 
     const auto* left = input.num_channels() > 0 ? input.channel_ptr(0) : nullptr;
     const auto* right = input.num_channels() > 1 ? input.channel_ptr(1) : nullptr;
+    const bool meterAudio = meterReaders_.load(std::memory_order_relaxed) != 0;
+    if (meterAudio && left) {
+      float peak = 0;
+      if (right) {
+        for (std::size_t i = 0; i < input.num_samples(); ++i)
+          peak = std::max(peak, std::abs(left[i] * 0.5f + right[i] * 0.5f));
+      } else {
+        for (std::size_t i = 0; i < input.num_samples(); ++i)
+          peak = std::max(peak, std::abs(left[i]));
+      }
+      accumulatePeak(inputMeterPeak_, peak * inputGain);
+    }
     auto gateInput = [&](std::size_t sample) {
       // The default rig has one mono chain fed by the stereo fold-down.
       float mono = left ? left[sample] : 0.0f;
@@ -259,9 +290,29 @@ public:
       renderChain(output.num_samples(), gateInput, writeOutput);
     }
     if (toneActive && !stereoIr) toneStack_.syncMono();
+    if (meterAudio) {
+      float peak = 0;
+      const auto channels = std::min<std::size_t>(output.num_channels(), stereoIr ? 2 : 1);
+      for (std::size_t channel = 0; channel < channels; ++channel) {
+        const float* samples = output.channel_ptr(channel);
+        for (std::size_t i = 0; i < output.num_samples(); ++i)
+          peak = std::max(peak, std::abs(samples[i]));
+      }
+      accumulatePeak(outputMeterPeak_, peak);
+    }
   }
 
 private:
+  static void accumulatePeak(std::atomic<float>& meter, float peak) noexcept {
+    float previous = meter.load(std::memory_order_relaxed);
+    while (peak > previous && !meter.compare_exchange_weak(
+        previous, peak, std::memory_order_relaxed)) {}
+  }
+
+  std::atomic<unsigned> meterReaders_{0};
+  std::atomic<float> inputMeterPeak_{0};
+  std::atomic<float> outputMeterPeak_{0};
+
   template<typename Stage>
   struct Asset {
     std::vector<uint8_t> bytes;

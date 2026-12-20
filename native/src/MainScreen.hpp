@@ -23,7 +23,11 @@ public:
   MainScreen(std::function<void(std::size_t)> select, std::function<void()> settings,
              std::function<void()> toggleGpu)
       : settings_(&addAction("Settings", std::move(settings))),
-        gpu_(&addAction("CPU / GPU audio", std::move(toggleGpu))) {
+        gpu_(&addAction("CPU / GPU audio", std::move(toggleGpu))),
+        inputClip_(&addAction("Clear input clipping", [this] { clearClip(inputMeter_, *inputClip_); })),
+        outputClip_(&addAction("Clear output clipping", [this] { clearClip(outputMeter_, *outputClip_); })) {
+    inputClip_->set_visible(false);
+    outputClip_->set_visible(false);
     for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
       slots_[slot] = &addAction("Select tone slot", [select, slot] { select(slot); });
     }
@@ -46,6 +50,23 @@ public:
     return *result;
   }
 
+  void setMeterPeaks(float input, float output, float seconds) {
+    const auto update = [seconds](Meter& meter, float peak) {
+      const float db = peak > .001f ? 20.0f * std::log10(peak) : -61.0f;
+      meter.db = std::max(db, meter.db - 42.0f * seconds);
+      const int dots = std::clamp(static_cast<int>(std::floor((meter.db + 60.0f) * 21 / 60.0f)) + 1, 0, 21);
+      const bool changed = dots != meter.dots || (peak >= 1 && !meter.clipped);
+      meter.dots = dots;
+      meter.clipped |= peak >= 1;
+      return changed;
+    };
+    const bool inputChanged = update(inputMeter_, input);
+    const bool outputChanged = update(outputMeter_, output);
+    inputClip_->set_visible(inputMeter_.clipped);
+    outputClip_->set_visible(outputMeter_.clipped);
+    if (inputChanged || outputChanged) request_repaint();
+  }
+
   void setGpuStatus(std::string text) {
     if (gpuText_ == text) return;
     gpuText_ = std::move(text);
@@ -64,6 +85,8 @@ public:
     }
     position(*settings_, fit, 929, 12, 71, 40);
     position(*gpu_, fit, 600, coreHeight + fit.stretch, 400, hintHeight);
+    position(*inputClip_, fit, 47, 91 + fit.stretch / 2, 16, 16);
+    position(*outputClip_, fit, 961, 91 + fit.stretch / 2, 16, 16);
   }
 
   void paint(vellum::canvas::Canvas& canvas) override {
@@ -121,6 +144,8 @@ public:
     canvas.clear_fill_gradient();
     canvas.restore();
 
+    drawMeter(canvas, inputMeter_, 55, 42, 99 + fit.stretch / 2);
+    drawMeter(canvas, outputMeter_, 969, 996, 99 + fit.stretch / 2);
     const float plateTop = 470 + fit.stretch;
     canvas.set_fill_color(Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1));
     canvas.fill_rect(0, plateTop, designWidth, 108);
@@ -134,6 +159,40 @@ public:
   }
 
 private:
+  struct Meter {
+    float db = -61;
+    int dots = 0;
+    bool clipped = false;
+  };
+
+  void clearClip(Meter& meter, View& button) {
+    meter.clipped = false;
+    button.set_visible(false);
+    request_repaint();
+  }
+
+  static void drawMeter(vellum::canvas::Canvas& canvas, const Meter& meter,
+                        float x, float labelRight, float top) {
+    using vellum::canvas::Color;
+    constexpr int lastDot = 21;
+    for (int i = 0; i <= lastDot; ++i) {
+      const float position = static_cast<float>(i) / lastDot;
+      const float blue = std::max(0.0f, 1.0f - 2 * position);
+      const float red = std::min(1.0f, 2 * position);
+      const float green = 1.0f - std::abs(2 * position - 1.0f);
+      const bool lit = i == lastDot ? meter.clipped : i < meter.dots;
+      canvas.set_fill_color(Color::rgba(red, green, blue, lit ? 1.0f : .22f));
+      canvas.fill_circle(x, top + 16 * (lastDot - i), 3);
+    }
+    canvas.set_fill_color(Color::rgba(.55f, .55f, .58f, 1));
+    canvas.set_font("monospace", 8);
+    canvas.set_text_align(vellum::canvas::TextAlign::right);
+    for (const int db : {-60, -48, -36, -24, -18, -12, -9, -6, -3, 0}) {
+      const float y = top + 16 * lastDot * (-db / 60.0f);
+      canvas.fill_text(std::to_string(db), labelRight, y + 3);
+    }
+  }
+
   struct WindowFit {
     float scale;
     float left;
@@ -222,6 +281,10 @@ private:
   std::vector<std::string> blocks_;
   Action* settings_;
   Action* gpu_;
+  Action* inputClip_;
+  Action* outputClip_;
+  Meter inputMeter_;
+  Meter outputMeter_;
   std::string gpuText_ = "CPU audio";
 };
 
