@@ -58,10 +58,10 @@ public:
     reveal_.reset();
   }
 
-  void paint_all(vellum::canvas::Canvas& canvas) override {
-    ScrollView::paint_all(canvas);
+  void paint(vellum::canvas::Canvas& canvas) override {
+    ScrollView::paint(canvas);
     const auto area = local_bounds();
-    const float fade = 33 * scale_;
+    const float fade = 32 * scale_;
     const float remaining = content_size().width - area.width - scroll_x();
     paintFade(canvas, area.width - fade, area.width, area.height,
               std::clamp(remaining / fade, 0.0f, 1.0f), false);

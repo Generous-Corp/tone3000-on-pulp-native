@@ -141,8 +141,8 @@ public:
     gallery_->setBlocks(std::move(blocks), canAppend);
   }
 
-  vellum::view::Knob& addKnob(std::string name, float center, bool detail = false) {
-    auto knob = std::make_unique<FaceplateKnob>(std::move(name));
+  vellum::view::Knob& addKnob(std::string name, float center, bool detail = false, float diameter = 48) {
+    auto knob = std::make_unique<FaceplateKnob>(std::move(name), diameter);
     auto* result = knob.get();
     knobs_.push_back({result, center, detail});
     knob->set_visible(!detail || detail_.has_value());
@@ -460,13 +460,19 @@ private:
 
   class FaceplateKnob final : public vellum::view::Knob {
   public:
-    explicit FaceplateKnob(std::string name) : name_(std::move(name)) { set_label(name_); }
+    FaceplateKnob(std::string name, float diameter)
+        : name_(std::move(name)), diameter_(diameter) { set_label(name_); }
 
     void paint(vellum::canvas::Canvas& canvas) override {
       using vellum::canvas::Color;
       const float scale = local_bounds().width / 70;
       canvas.save();
       canvas.scale(scale, scale);
+      canvas.save();
+      // The controls share a baseline. The smaller gate knob sits lower.
+      const float diskScale = diameter_ / 48;
+      canvas.translate(35 * (1 - diskScale), 54 * (1 - diskScale));
+      canvas.scale(diskScale, diskScale);
       canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
       canvas.fill_circle(35, 30, 24);
       canvas.set_stroke_color(Color::rgba(1, 1, 0, 1));
@@ -480,6 +486,7 @@ private:
       const float angle = 2.35f + value() * 4.71f;
       canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
       canvas.fill_circle(35 + 13 * std::cos(angle), 30 + 13 * std::sin(angle), 3);
+      canvas.restore();
       canvas.set_fill_color(Color::rgba(.59f, .59f, .62f, 1));
       canvas.set_text_align(vellum::canvas::TextAlign::center);
       canvas.set_font("sans-serif", 14);
@@ -489,6 +496,7 @@ private:
 
   private:
     std::string name_;
+    float diameter_;
   };
 
   class FaceplatePower final : public vellum::view::ToggleButton {

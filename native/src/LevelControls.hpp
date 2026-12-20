@@ -242,12 +242,12 @@ public:
       mainBlockKnobs_[i]->set_access_label(names[i]);
       bindBlockKnob(*mainBlockKnobs_[i], members[i]);
     }
-    auto bindFaceplate = [&](pulp::state::ParamID id, const char* name, float x) {
-      auto& knob = main_->addKnob(name, x);
+    auto bindFaceplate = [&](pulp::state::ParamID id, const char* name, float x, float diameter = 48) {
+      auto& knob = main_->addKnob(name, x, false, diameter);
       bindings_.push_back(vellum::view::bind_parameter(knob, params_, params_.resolve(std::to_string(id))));
     };
     bindFaceplate(inputLevelId, "Input", 54);
-    bindFaceplate(gateThresholdId, "Gate", 185);
+    bindFaceplate(gateThresholdId, "Gate", 185, 36);
     bindFaceplate(toneBassId, "Bass", 345);
     bindFaceplate(toneMidId, "Middle", 417);
     bindFaceplate(toneTrebleId, "Treble", 489);
