@@ -256,10 +256,16 @@ public:
     canvas.scale(fit.scale, fit.scale);
     canvas.clip_rect(0, 0, designWidth, designHeight + fit.stretch);
 
-    canvas.draw_svg(editorLogo, 24, 20, 160, 24.38f);
+    {
+      PULP_TRACE_SCOPE_NAMED("render", "tone3000_draw_logo");
+      canvas.draw_svg(editorLogo, 24, 20, 160, 24.38f);
+    }
     canvas.set_fill_color(Color::rgba(43 / 255.f, 43 / 255.f, 46 / 255.f, 1));
     canvas.fill_rounded_rect(315, 14, 202, 36, 8);
-    paintPresetBar(canvas);
+    {
+      PULP_TRACE_SCOPE_NAMED("render", "tone3000_draw_preset_header");
+      paintPresetBar(canvas);
+    }
     label(canvas, "+", 568, 39, 20);
     label(canvas, "☰   ●", 943, 38, 16);
     separator(canvas, 63);
@@ -295,7 +301,10 @@ private:
     canvas.set_text_align(vellum::canvas::TextAlign::center);
     canvas.set_font("sans-serif", 14);
     canvas.set_fill_color(Color::rgba(.62f, .62f, .65f, 1));
-    canvas.fill_text(presetName_, 416, 37);
+    {
+      PULP_TRACE_SCOPE_NAMED("render", "tone3000_draw_preset_name");
+      canvas.fill_text(presetName_, 416, 37);
+    }
     canvas.restore();
 
     canvas.set_line_width(1.25f);
