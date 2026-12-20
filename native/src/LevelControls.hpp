@@ -195,11 +195,12 @@ public:
             detailOpen_ = true;
             refreshBlock();
           } else {
-            openCatalog();
+            openCatalog(CatalogPurpose::append);
           }
         },
         [this] { showControls(true); },
-        [this](bool requested) { selectGpu(requested); });
+        [this](bool requested) { selectGpu(requested); },
+        [this] { openCatalog(CatalogPurpose::append); });
     main->flex().flex_grow = 1;
     main_ = main.get();
     main_->addDetailActions(
@@ -303,7 +304,10 @@ public:
       try {
         processor_.loadCatalogAsset(std::move(download->bytes), catalogTone_->format == "nam",
                                     catalogAppend_);
-        if (catalogAppend_) selected_ = processor_.blockCount();
+        if (catalogAppend_) {
+          selected_ = processor_.blockCount() - 1;
+          if (catalogPurpose_ == CatalogPurpose::append) detailOpen_ = true;
+        }
         closeCatalog();
         refreshBlock();
         status_->set_text(catalogAppend_ ? "Catalog asset appended" : "Catalog asset loaded");
@@ -315,7 +319,8 @@ public:
     if (!catalogResult_ || !catalogJob_.is_finished()) return;
     auto result = std::exchange(catalogResult_, {});
     if (result->needsSignIn) expireCatalogSignIn();
-    const bool canAppend = catalogTone_ && processor_.blockCount() != 0;
+    const bool canAppend = catalogTone_ && catalogPurpose_ == CatalogPurpose::browse &&
+                           processor_.blockCount() != 0;
     vellum::view::View* gridRow = nullptr;
     const bool models = catalogTone_.has_value();
     for (std::size_t index = 0; index < result->tones.size(); ++index) {
@@ -331,7 +336,7 @@ public:
       auto& tone = result->tones[index];
       auto card = std::make_unique<CatalogCard>(tone, [this, tone, models] {
         if (models) {
-          downloadCatalogModel(tone.url, false);
+          downloadCatalogModel(tone.url, catalogPurpose_ == CatalogPurpose::append);
         } else if (tone.id > 0 && (tone.format == "nam" || tone.format == "ir") &&
                    !catalogAuth_.accessToken.empty()) {
           pendingCatalogTone_ = tone;
@@ -380,6 +385,7 @@ public:
 
 private:
   enum class Asset { Model, Impulse, Preset };
+  enum class CatalogPurpose { browse, append };
 
   class ActionButton final : public vellum::view::TextButton {
   public:
@@ -653,7 +659,8 @@ private:
     catalog_->set_visible(!show);
   }
 
-  void openCatalog() {
+  void openCatalog(CatalogPurpose purpose = CatalogPurpose::browse) {
+    catalogPurpose_ = purpose;
     if (catalogAuth_.update()) refreshCatalogSignIn();
     catalogFromMain_ = main_->visible();
     main_->set_visible(false);
@@ -1077,6 +1084,7 @@ private:
   std::optional<CatalogTone> catalogTone_;
   std::optional<CatalogTone> pendingCatalogTone_;
   std::shared_ptr<CatalogAsset> catalogDownload_;
+  CatalogPurpose catalogPurpose_ = CatalogPurpose::browse;
   bool catalogAppend_ = false;
   std::string catalogQuery_;
   int catalogPage_ = 1;

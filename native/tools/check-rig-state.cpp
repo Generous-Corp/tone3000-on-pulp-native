@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string_view>
 
@@ -359,6 +361,27 @@ int main(int argc, char** argv) {
               "Could not delete the first selected block");
       require(edited.blockIsModel(0) == nextType && edited.blockSettings(0) == nextSettings,
               "Selected-block deletion changed the next block");
+    }
+    {
+      pulp::format::HeadlessHost catalogHost(createTone3000);
+      auto& catalog = static_cast<t3k::Processor&>(*catalogHost.processor());
+      catalog.loadModel(argv[1]);
+      const auto trims = t3k::BlockSettings{.input = .625f, .output = .375f, .mix = .75f};
+      require(catalog.setBlockSettings(0, trims), "Could not set the existing block trims");
+      const auto assetBytes = [](const char* path) {
+        std::ifstream file(path, std::ios::binary);
+        return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(file), {});
+      };
+      catalog.loadCatalogAsset(assetBytes(argv[2]), false, true);
+      catalog.loadCatalogAsset(assetBytes(argv[1]), true, true);
+      require(catalog.blockCount() == 3 && catalog.blockIsModel(0) &&
+              !catalog.blockIsModel(1) && catalog.blockIsModel(2),
+              "Catalog append did not preserve the existing model and chain order");
+      require(catalog.blockSettings(0) == trims, "Catalog append changed existing block trims");
+      const auto catalogState = catalogHost.save_state();
+      pulp::format::HeadlessHost catalogRestore(createTone3000);
+      require(catalogRestore.load_state(catalogState) && catalogRestore.save_state() == catalogState,
+              "Catalog append did not round-trip the complete chain");
     }
     if (reorder)
       require(processor.moveBlock(processor.blockCount() - 1, 0),

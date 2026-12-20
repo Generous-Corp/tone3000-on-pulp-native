@@ -22,8 +22,9 @@ public:
   static constexpr int designHeight = coreHeight + hintHeight;
 
   MainScreen(std::function<void(std::size_t)> select, std::function<void()> settings,
-             std::function<void(bool)> selectGpu)
-      : settings_(&addAction("Settings", std::move(settings))),
+             std::function<void(bool)> selectGpu, std::function<void()> addTone)
+      : addTone_(&addAction("Add tone", std::move(addTone))),
+        settings_(&addAction("Settings", std::move(settings))),
         cpu_(&addAction("Use CPU audio", [selectGpu] { selectGpu(false); })),
         gpu_(&addAction("Use GPU audio", [selectGpu] { selectGpu(true); })),
         inputClip_(&addAction("Clear input clipping", [this] { clearClip(inputMeter_, *inputClip_); })),
@@ -140,6 +141,7 @@ public:
       position(*detailReplace_, fit, 813, 130 + stretch, 56, 38);
       position(*detailRemove_, fit, 870, 130 + stretch, 31, 38);
     }
+    position(*addTone_, fit, 558, 14, 34, 36);
     position(*settings_, fit, 929, 12, 71, 40);
     position(*cpu_, fit, 897, coreHeight + fit.stretch + 5, 50, 26);
     position(*gpu_, fit, 947, coreHeight + fit.stretch + 5, 50, 26);
@@ -162,6 +164,7 @@ public:
     canvas.set_fill_color(Color::rgba(43 / 255.f, 43 / 255.f, 46 / 255.f, 1));
     canvas.fill_rounded_rect(315, 14, 202, 36, 8);
     label(canvas, "Presets", 392, 37, 14);
+    label(canvas, "+", 568, 39, 20);
     label(canvas, "☰   ●", 943, 38, 16);
     separator(canvas, 63);
     if (detail_) {
@@ -398,6 +401,7 @@ private:
   std::array<Action*, 3> slots_{};
   std::vector<PositionedKnob> knobs_;
   std::vector<std::string> blocks_;
+  Action* addTone_;
   Action* settings_;
   Action* cpu_;
   Action* gpu_;
