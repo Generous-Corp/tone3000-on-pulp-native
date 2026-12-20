@@ -78,6 +78,7 @@ inline float toneTrebleDb(float value) { return (value * 10.0f - 5.0f) * 2.0f; }
 
 class Processor final : public pulp::format::Processor {
 public:
+  static constexpr std::size_t maxBlocks = 16;
   pulp::format::PluginDescriptor descriptor() const override {
     return {
         .name = PULP_PLUGIN_NAME,

@@ -30,7 +30,6 @@ constexpr std::size_t modelLimit = 64 * 1024 * 1024;
 // Ten seconds of stereo float64 at the maximum accepted IR rate, plus headers.
 constexpr std::size_t cabinetLimit = 64 * 1024 * 1024;
 constexpr std::size_t rigLimit = modelLimit + cabinetLimit;
-constexpr std::size_t maxBlocks = 16;
 constexpr std::size_t blockOverhead = 1 + 6 * sizeof(uint32_t);
 
 bool validBlockSettings(const BlockSettings& settings) {

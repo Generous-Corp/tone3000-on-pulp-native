@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ChainGallery.hpp"
 #include "EditorAssets.hpp"
 
 #include <vellum/view/buttons.hpp>
@@ -31,9 +32,9 @@ public:
         outputClip_(&addAction("Clear output clipping", [this] { clearClip(outputMeter_, *outputClip_); })) {
     inputClip_->set_visible(false);
     outputClip_->set_visible(false);
-    for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
-      slots_[slot] = &addAction("Select tone slot", [select, slot] { select(slot); });
-    }
+    auto gallery = std::make_unique<ChainGallery>(std::move(select));
+    gallery_ = gallery.get();
+    add_child(std::move(gallery));
   }
 
   struct DetailState {
@@ -56,9 +57,10 @@ public:
   }
 
   void setDetail(std::optional<DetailState> detail) {
+    if (detail_ && !detail) gallery_->reveal(detail_->index);
     detail_ = std::move(detail);
     const bool open = detail_.has_value();
-    for (auto* slot : slots_) slot->set_visible(!open);
+    gallery_->set_visible(!open);
     for (auto* action : {detailBack_, detailBypass_, detailPrevious_, detailNext_, detailReplace_, detailRemove_}) {
       if (action) action->set_visible(open);
     }
@@ -73,13 +75,9 @@ public:
     request_repaint();
   }
 
-  void setBlocks(std::vector<std::string> blocks) {
-    if (blocks_ == blocks) return;
-    blocks_ = std::move(blocks);
-    for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
-      slots_[slot]->set_label(slot < blocks_.size() ? blocks_[slot] : "Add tone");
-    }
-    request_repaint();
+  void setBlocks(std::vector<std::string> blocks, bool canAppend) {
+    addTone_->set_enabled(canAppend);
+    gallery_->setBlocks(std::move(blocks), canAppend);
   }
 
   vellum::view::Knob& addKnob(std::string name, float center, bool detail = false) {
@@ -122,9 +120,9 @@ public:
 
   void layout_children() override {
     const auto fit = fitWindow();
-    for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
-      position(*slots_[slot], fit, 114 + 248 * slot, 155 + fit.stretch / 2, 224, 224);
-    }
+    gallery_->setDesignScale(fit.scale);
+    position(*gallery_, fit, 114, 153 + fit.stretch / 2, ChainGallery::width, ChainGallery::height);
+    gallery_->layout_children_if_needed();
     for (const auto& knob : knobs_) {
       if (knob.detail) {
         position(*knob.view, fit, knob.center - 25, 363 + fit.stretch / 2, 50, 61);
@@ -170,7 +168,7 @@ public:
     if (detail_) {
       paintDetail(canvas, fit.stretch / 2);
     } else {
-      paintGallery(canvas, fit.stretch / 2);
+      label(canvas, "SIGNAL CHAIN", 114, 104, 16, "monospace");
     }
 
     drawMeter(canvas, inputMeter_, 55, 42, 99 + fit.stretch / 2);
@@ -237,47 +235,6 @@ private:
     if (detail_->index + 1 < detail_->count) label(canvas, "›", 656, 418 + stretch, 20);
     label(canvas, "Block " + std::to_string(detail_->index + 1) + " / " +
           std::to_string(detail_->count), 398, 419 + stretch, 14);
-  }
-
-  void paintGallery(vellum::canvas::Canvas& canvas, float stretch) {
-    using vellum::canvas::Color;
-    label(canvas, "SIGNAL CHAIN", 114, 104, 16, "monospace");
-
-    const float top = 155 + stretch;
-    const float center = top + 112;
-    canvas.save();
-    canvas.clip_rect(114, top - 2, 827, 228);
-    for (int index = 0; index < 4; ++index) {
-      const float left = 114 + 248 * index;
-      canvas.set_fill_color(Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1));
-      canvas.fill_rounded_rect(left, top, 224, 224, 16);
-      canvas.set_stroke_color(Color::rgba(102 / 255.f, 102 / 255.f, 106 / 255.f, 1));
-      canvas.set_line_width(2);
-      const float dash[] = {6, 6};
-      canvas.set_line_dash(dash, 2, 0);
-      canvas.stroke_rounded_rect(left + 1, top + 1, 222, 222, 16);
-      canvas.set_line_dash(nullptr, 0, 0);
-    }
-    canvas.set_stroke_color(Color::rgba(1, 1, 1, 1));
-    canvas.stroke_line(226, center, 941, center);
-    for (int index = 0; index < 3; ++index) {
-      const float x = 226 + 248 * index;
-      canvas.set_fill_color(Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1));
-      canvas.fill_circle(x, center, 20);
-      canvas.stroke_circle(x, center, 20);
-      if (static_cast<std::size_t>(index) < blocks_.size()) {
-        label(canvas, blocks_[index], x - 15, center + 5, 14);
-      } else {
-        canvas.stroke_line(x - 9, center, x + 9, center);
-        canvas.stroke_line(x, center - 9, x, center + 9);
-      }
-    }
-    const Color fade[] = {Color::rgba(0, 0, 0, 0), Color::rgba(0, 0, 0, 1)};
-    const float stops[] = {0, 1};
-    canvas.set_fill_gradient_linear(908, top, 941, top, fade, stops, 2);
-    canvas.fill_rect(908, top - 2, 33, 228);
-    canvas.clear_fill_gradient();
-    canvas.restore();
   }
 
   struct Meter {
@@ -398,9 +355,8 @@ private:
     bool detail;
   };
 
-  std::array<Action*, 3> slots_{};
+  ChainGallery* gallery_ = nullptr;
   std::vector<PositionedKnob> knobs_;
-  std::vector<std::string> blocks_;
   Action* addTone_;
   Action* settings_;
   Action* cpu_;

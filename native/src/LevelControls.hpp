@@ -914,10 +914,11 @@ private:
     const auto count = processor_.blockCount();
     selected_ = count ? std::min(selected_, count - 1) : 0;
     std::vector<std::string> blocks;
-    for (std::size_t index = 0; index < std::min<std::size_t>(count, 3); ++index) {
+    blocks.reserve(count);
+    for (std::size_t index = 0; index < count; ++index) {
       blocks.emplace_back(processor_.blockIsModel(index) ? "NAM" : "IR");
     }
-    main_->setBlocks(std::move(blocks));
+    main_->setBlocks(std::move(blocks), count < Processor::maxBlocks);
     const bool hasPrevious = selected_ > 0;
     const bool hasNext = selected_ + 1 < count;
     previous_->set_enabled(hasPrevious);

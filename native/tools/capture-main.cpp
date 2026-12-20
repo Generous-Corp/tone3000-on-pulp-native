@@ -9,10 +9,44 @@
 #include <fstream>
 #include <iostream>
 
+namespace {
+
+int checkGallery() {
+  std::optional<std::size_t> selected;
+  t3k::ChainGallery gallery([&](std::size_t index) { selected = index; });
+  gallery.setBlocks(std::vector<std::string>(15, "NAM"), true);
+  for (const float scale : {1.0f, 1.5f}) {
+    gallery.setDesignScale(scale);
+    gallery.set_bounds({0, 0, t3k::ChainGallery::width * scale, t3k::ChainGallery::height * scale});
+    gallery.reveal(15);
+    gallery.layout_children_if_needed();
+    auto* slot = dynamic_cast<vellum::view::TextButton*>(gallery.hit_test(
+        {(t3k::ChainGallery::width - 112) * scale, 114 * scale}));
+    if (!slot || slot->label() != "Add tone") return 1;
+    slot->on_mouse_down({112 * scale, 112 * scale});
+    slot->on_mouse_up({112 * scale, 112 * scale});
+    if (selected != 15) return 1;
+
+    selected.reset();
+    gallery.reveal(0);
+    gallery.layout_children_if_needed();
+    slot = dynamic_cast<vellum::view::TextButton*>(gallery.hit_test({112 * scale, 114 * scale}));
+    if (!slot || slot->label() != "NAM block 1") return 1;
+    slot->on_mouse_down({112 * scale, 112 * scale});
+    slot->on_mouse_up({112 * scale, 112 * scale});
+    if (selected != 0) return 1;
+  }
+  std::cout << "Gallery hit tests passed for the first block and final insert slot at 1x and 1.5x.\n";
+  return 0;
+}
+
+}  // namespace
+
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--check-gallery") return checkGallery();
   const bool detail = argc == 3 && std::string_view(argv[2]) == "--detail";
   if (argc != 2 && !detail) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail]\n";
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail] or --check-gallery\n";
     return 2;
   }
 
