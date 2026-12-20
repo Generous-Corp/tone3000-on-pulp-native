@@ -302,6 +302,11 @@ int main(int argc, char** argv) {
                 << " completed_blocks=" << status.completedBlocks
                 << " recovery_reason=" << static_cast<int>(status.recovery)
                 << " added_latency_samples=" << status.latencySamples << '\n';
+      if (status.latencySamples == 0 && !status.problem.empty())
+        std::cout << "GPU unavailable: " << status.problem << '\n';
+      if (status.gpuStages > 0 && status.cpuStages > 0)
+        std::cout << "GPU NAM stages=" << status.gpuStages << " CPU NAM stages=" << status.cpuStages
+                  << ": " << status.problem << '\n';
     }
     if (plugin) {
       plugin->release();

@@ -23,7 +23,9 @@ constexpr uint32_t bypassBlockFlag = 2;
 constexpr uint32_t monoIrFlag = 4;
 constexpr std::array<uint8_t, 4> oldPresetTag{'T', '3', 'P', '1'};
 constexpr std::array<uint8_t, 4> gatePresetTag{'T', '3', 'P', '2'};
-constexpr std::array<uint8_t, 4> presetTag{'T', '3', 'P', '3'};
+constexpr std::array<uint8_t, 4> loudnessPresetTag{'T', '3', 'P', '3'};
+constexpr std::array<uint8_t, 4> presetTag{'T', '3', 'P', '4'};
+constexpr std::size_t loudnessControlCount = 8;
 constexpr std::size_t modelLimit = 64 * 1024 * 1024;
 // Ten seconds of stereo float64 at the maximum accepted IR rate, plus headers.
 constexpr std::size_t cabinetLimit = 64 * 1024 * 1024;
@@ -154,7 +156,11 @@ Processor::GpuStatus Processor::gpuStatus() const {
   for (const auto& block : rig_->blocks) {
     if (!block.settings.enabled) continue;
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
-      status.latencySamples += (*model)->stage.latencySamples();
+      if (status.problem.empty()) status.problem = (*model)->stage.gpuProblem();
+      const auto stageLatency = (*model)->stage.latencySamples();
+      if (stageLatency > 0) ++status.gpuStages;
+      else ++status.cpuStages;
+      status.latencySamples += stageLatency;
       const auto delivery = (*model)->stage.gpuDelivery();
       status.gpuBlocks += delivery.gpu_blocks;
       status.fallbackBlocks += delivery.cpu_fallback_blocks;
@@ -163,6 +169,12 @@ Processor::GpuStatus Processor::gpuStatus() const {
       if (transport.recovery_reason != pulp::gpu_audio::GpuAudioRecoveryReason::None)
         status.recovery = transport.recovery_reason;
     }
+  }
+  if (status.requested && status.latencySamples == 0) {
+    if (status.cpuStages == 0) status.problem = "No active NAM model";
+    else if (!rigPrepared_) status.problem = "Audio processing has not started";
+    else if (rigRate_ != ChainRate::baseRate) status.problem = "GPU audio requires a 48 kHz host";
+    else if (status.problem.empty()) status.problem = "GPU audio could not start";
   }
   return status;
 }
@@ -335,6 +347,7 @@ bool Processor::setBlockSettings(std::size_t index, BlockSettings settings) {
 
 void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, float targetDb) {
   bool stereoOpened = false;
+  std::size_t padding = 0;
   for (const auto& block : rig.blocks) {
     if (!block.settings.enabled) continue;
     const float mix = block.settings.mix;
@@ -344,7 +357,11 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
       const float wetMix = mix < 0.0f ? 1.0f : mix;
       const float dryMix = 1.0f - wetMix;
       const float normalization = block.settings.normalizeModel ? nam.normalizationGain(targetDb) : 1.0f;
-      for (std::size_t offset = 0; offset < frames; offset += nam.chunkSize()) {
+      const auto upstreamPadding = padding;
+      // A delayed GPU stage has no output history during startup. Wait for
+      // real input before advancing each downstream stage's prewarmed state.
+      padding += std::min(nam.startupPadding(), frames - padding);
+      for (std::size_t offset = upstreamPadding; offset < frames; offset += nam.chunkSize()) {
         const auto count = std::min(nam.chunkSize(), frames - offset);
         for (std::size_t i = 0; i < count; ++i)
           nam.input()[i] = chainScratch_[offset + i] * block.inputGain;
@@ -360,7 +377,7 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
       const bool opensStereo = stereo && ir.get() == rig.stereoStartIr;
       const float wetMix = mix < 0.0f ? ir->stage.defaultMix() : mix;
       const float dryMix = 1.0f - wetMix;
-      for (std::size_t i = 0; i < frames; ++i) {
+      for (std::size_t i = padding; i < frames; ++i) {
         const float dry = chainScratch_[i];
         const float driven = dry * block.inputGain;
         chainScratch_[i] = (dry * dryMix + ir->stage.processWet(driven) * wetMix) * block.outputGain;
@@ -373,12 +390,22 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
       stereoOpened = stereoOpened || opensStereo;
     }
   }
+  std::fill_n(chainScratch_.begin(), padding, 0.0f);
+  if (stereo) std::fill_n(rightScratch_.begin(), padding, 0.0f);
 }
 
 void Processor::savePreset(const std::filesystem::path& file) const {
-  std::vector<uint8_t> header(presetTag.begin(), presetTag.end());
-  for (const auto& control : controls)
-    appendU32(header, std::bit_cast<uint32_t>(state().get_value(control.id)));
+  PresetValues values{};
+  for (std::size_t i = 0; i < controls.size(); ++i)
+    values[i] = state().get_value(controls[i].id);
+  bool saveTone = false;
+  for (std::size_t i = loudnessControlCount; i < controls.size(); ++i)
+    saveTone |= values[i] != controls[i].initial;
+  const auto& tag = saveTone ? presetTag : loudnessPresetTag;
+  std::vector<uint8_t> header(tag.begin(), tag.end());
+  const auto count = saveTone ? controls.size() : loudnessControlCount;
+  for (std::size_t i = 0; i < count; ++i)
+    appendU32(header, std::bit_cast<uint32_t>(values[i]));
   const auto rig = serialize_plugin_state();
   if (!pulp::audio::write_file_atomically(file.string(), pulp::audio::WavReplace::Replace,
       [&](std::ostream& stream) {
@@ -399,10 +426,15 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
   constexpr auto gateControlCount = 7;
   const bool gate = bytes.size() >= payloadOverhead + gateControlCount * sizeof(uint32_t) &&
       std::equal(gatePresetTag.begin(), gatePresetTag.end(), bytes.begin());
-  if (!old && !gate &&
+  const bool loudness = bytes.size() >= payloadOverhead + loudnessControlCount * sizeof(uint32_t) &&
+      std::equal(loudnessPresetTag.begin(), loudnessPresetTag.end(), bytes.begin());
+  if (!old && !gate && !loudness &&
       (bytes.size() < currentOverhead || !std::equal(presetTag.begin(), presetTag.end(), bytes.begin())))
     throw std::runtime_error("Invalid native rig preset");
-  const auto storedControls = old ? 2u : gate ? gateControlCount : controls.size();
+  std::size_t storedControls = controls.size();
+  if (old) storedControls = 2;
+  if (gate) storedControls = gateControlCount;
+  if (loudness) storedControls = loudnessControlCount;
   auto remaining = std::span<const uint8_t>(bytes).subspan(presetTag.size());
   PresetValues values{};
   for (std::size_t i = 0; i < controls.size(); ++i) {

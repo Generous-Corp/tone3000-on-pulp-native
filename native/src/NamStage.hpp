@@ -32,6 +32,8 @@ public:
 
   void prepare(double rate, int maxFrames, float modelSize = 0.0f, std::span<const uint8_t> gpuModel = {}) {
     gpu_.reset();
+    startupPadding_ = 0;
+    gpuProblem_ = {};
     active_ = false;
     if (!model_) return;
     if (rate != 48000.0) {
@@ -40,15 +42,21 @@ public:
     }
     input_.resize(static_cast<std::size_t>(std::clamp(maxFrames, 1, 256)));
     output_.resize(input_.size());
-    if (!gpuModel.empty() && !hasTiers()) {
-      try {
-        gpu_ = GpuNam::create(gpuModel, *model_);
-      } catch (const std::exception& error) {
-        pulp::runtime::log_warn("GPU NAM preparation failed: {}", error.what());
+    if (!gpuModel.empty()) {
+      if (hasTiers()) {
+        gpuProblem_ = "NAM model is incompatible with GPU audio";
+      } else {
+        try {
+          gpu_ = GpuNam::create(gpuModel, *model_, gpuProblem_);
+        } catch (const std::exception& error) {
+          gpuProblem_ = "GPU model preparation failed";
+          pulp::runtime::log_warn("GPU NAM preparation failed: {}", error.what());
+        }
       }
     }
     const int cpuBufferSize = static_cast<int>(input_.size());
     model_->ResetAndPrewarm(rate, gpu_ ? std::max(cpuBufferSize, GpuNam::blockSize) : cpuBufferSize);
+    startupPadding_ = gpu_ ? GpuNam::latency : 0;
     if (auto* slimmable = dynamic_cast<nam::SlimmableModel*>(model_.get()))
       slimmable->SetSlimmableSize(modelSize);
     active_ = true;
@@ -61,6 +69,8 @@ public:
     return loudness_ ? std::pow(10.0f, (targetDb - *loudness_) * 0.05f) : 1.0f;
   }
   int latencySamples() const noexcept { return gpu_ ? GpuNam::latency : 0; }
+  std::size_t startupPadding() const noexcept { return startupPadding_; }
+  std::string_view gpuProblem() const noexcept { return gpuProblem_; }
   auto gpuTransportStatus() const noexcept {
     return gpu_ ? gpu_->transportStatus() : pulp::gpu_audio::GpuAudioStatus{};
   }
@@ -70,6 +80,7 @@ public:
 
   const NAM_SAMPLE* process(std::size_t frames) {
     if (gpu_) {
+      startupPadding_ -= std::min(startupPadding_, frames);
       for (std::size_t i = 0; i < frames; ++i)
         output_[i] = gpu_->processSample(static_cast<float>(input_[i]));
       return output_.data();
@@ -85,6 +96,8 @@ private:
   std::optional<float> loudness_;
   std::vector<NAM_SAMPLE> input_, output_;
   std::unique_ptr<GpuNam> gpu_;
+  std::string_view gpuProblem_;
+  std::size_t startupPadding_ = 0;
   bool active_ = false;
 };
 

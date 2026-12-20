@@ -51,6 +51,23 @@ public:
     addKnob(*gate, env, gateRangeId, "Range", gateRangeDb);
     controls->add_child(std::move(gate));
 
+    auto tone = std::make_unique<vellum::view::View>();
+    tone->flex().direction = vellum::view::FlexDirection::row;
+    tone->flex().justify_content = vellum::view::FlexJustify::space_around;
+    tone->flex().align_items = vellum::view::FlexAlign::center;
+    tone->flex().preferred_height = 110;
+    addKnob(*tone, env, toneBassId, "Bass", toneBassDb);
+    addKnob(*tone, env, toneMidId, "Mid", toneMidDb);
+    addKnob(*tone, env, toneTrebleId, "Treble", toneTrebleDb);
+    auto toneToggle = std::make_unique<vellum::view::ToggleButton>();
+    toneToggle->set_label("Tone EQ");
+    toneToggle->flex().preferred_width = 92;
+    toneToggle->flex().preferred_height = 34;
+    bindings_.push_back(vellum::view::bind_parameter(
+        *toneToggle, params_, params_.resolve(std::to_string(toneEnabledId))));
+    tone->add_child(std::move(toneToggle));
+    controls->add_child(std::move(tone));
+
     auto assets = std::make_unique<vellum::view::View>();
     assets->flex().direction = vellum::view::FlexDirection::row;
     assets->flex().justify_content = vellum::view::FlexJustify::space_around;
@@ -172,7 +189,7 @@ public:
     refreshBlock();
   }
 
-  pulp::format::EditorSize preferred_editor_size() const { return {390, 620}; }
+  pulp::format::EditorSize preferred_editor_size() const { return {390, 730}; }
   void editor_opened() { refreshBlock(); }
 
   void editor_closing() { dialog_.cancel(); }
@@ -285,11 +302,13 @@ private:
     if (!status.requested) {
       status_->set_text("CPU audio");
     } else if (status.latencySamples == 0) {
-      status_->set_text("CPU audio · GPU unavailable for this rig");
+      status_->set_text("CPU audio · " + std::string(status.problem));
     } else {
-      status_->set_text("GPU " + std::to_string(status.gpuBlocks) + " · CPU fallback " +
-                        std::to_string(status.fallbackBlocks) + " · +" +
-                        std::to_string(status.latencySamples) + " samples");
+      auto text = "GPU " + std::to_string(status.gpuBlocks) + " · Fallback " +
+                  std::to_string(status.fallbackBlocks);
+      if (status.cpuStages > 0) text += " · CPU NAM " + std::to_string(status.cpuStages);
+      text += " · +" + std::to_string(status.latencySamples) + " samples";
+      status_->set_text(text);
     }
   }
 
