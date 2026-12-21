@@ -13,7 +13,7 @@ cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH
 
 The default macOS build produces Standalone, AUv2, VST3, and CLAP. The preview starts on CPU. The **CPU/GPU** control in the editor footer selects the processing preference. With a compatible A1 WaveNet capture at 48 kHz, the footer reports GPU deliveries, CPU fallbacks, and added latency. Each active GPU NAM stage adds 384 samples at 48 kHz. A2 NAM, cabinets, and reverb IRs use CPU. The footer reports why the current rig stays on CPU when GPU is selected.
 
-The v1.302.0 Intel SDK includes DSP and format support, but its full editor configuration lacks the Vellum view target. The macOS universal package needs an x86_64 Vellum SDK with the native editor bridge. Windows x64 and ARM64 and Linux x64 and AArch64 require native build, host, and package qualification.
+The v1.302.0 Intel SDK builds the processor, and the x86_64 test runner passed under Rosetta 2. Its full editor configuration lacks the Vellum view target. The macOS universal package needs an x86_64 Vellum SDK with the native editor bridge. Windows x64 and ARM64 and Linux x64 and AArch64 require native build, host, and package qualification.
 
 Select a signal-chain tile to open its block controls. The power button bypasses the selected block and preserves its settings and assets. For a Catalog block, click the model name to search its captures or use the arrows to switch models.
 

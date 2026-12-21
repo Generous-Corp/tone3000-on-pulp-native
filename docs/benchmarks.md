@@ -735,6 +735,21 @@ The port's first trial was over half a second. Reopens were consistently
 faster in this round. The sample is too small for a cold-start comparison.
 Local probe receipts are under `build-sdk-1.302.0/local-arm64-b21c1a6/fixed-size-abba`.
 
+## Intel processor qualification
+
+The published Pulp v1.302.0 x64 archive was verified against its release
+SHA-256. Its package reports `PULP_SDK_HAS_VELLUM_BRIDGE=OFF`. Full editor
+configuration stops because `Vellum::MirrorView_core` is unavailable.
+A separate x86_64 processor-only build ran on M5 Ultra under Rosetta 2.
+The rig tests passed for NAM and IR state restore, PRE and POST EQ, blend,
+tuner, metering, and sample-rate conversion. At 48 kHz with 128-frame
+callbacks, the arm64 and translated x86_64 renderer produced a peak
+difference of −132.65 dBFS across 96,000 stereo frames using the same
+NAM and cabinet. This qualifies the processor smoke test. Native Intel
+host and editor checks and a signed universal package still need an Intel
+Vellum editor SDK. Local receipts are in
+`build-sdk-1.302.0/intel-qualification`.
+
 ## macOS AUv3 validation
 
 On M5 Ultra, the port at revision
