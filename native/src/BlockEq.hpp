@@ -53,37 +53,63 @@ struct BlockEqSettings {
 
 class BlockEq {
 public:
+  class History {
+  public:
+    void retune(const BlockEq& eq) noexcept {
+      for (std::size_t i = 0; i < active_.size(); ++i) {
+        if (!eq.active_[i]) continue;
+        const auto next = eq.coefficients_[i];
+        const auto current = filters_.front()[i].coefficients();
+        if (active_[i] && next.b0 == current.b0 && next.b1 == current.b1 &&
+            next.b2 == current.b2 && next.a1 == current.a1 && next.a2 == current.a2) continue;
+        for (auto& channel : filters_) {
+          if (!active_[i]) channel[i].reset();
+          channel[i].set_coefficients(next);
+        }
+      }
+      active_ = eq.active_;
+    }
+
+    float process(float sample, std::size_t channel) noexcept {
+      for (std::size_t i = 0; i < active_.size(); ++i)
+        if (active_[i]) sample = filters_[channel][i].process(sample);
+      return sample;
+    }
+
+  private:
+    std::array<std::array<pulp::signal::BiquadT<float>, 6>, 2> filters_{};
+    std::array<bool, 6> active_{};
+  };
+
   BlockEq(const BlockEqSettings& settings, double rate) {
     using Type = pulp::signal::BiquadT<double>::Type;
     constexpr Type types[]{Type::highpass, Type::low_shelf, Type::peaking, Type::high_shelf, Type::lowpass};
     if (!settings.enabled) return;
-    for (const auto& band : settings.bands) {
+    for (std::size_t i = 0; i < settings.bands.size(); ++i) {
+      const auto& band = settings.bands[i];
       if (!band.active()) continue;
       pulp::signal::BiquadT<double> design;
       design.set_coefficients(types[static_cast<std::size_t>(band.type)], band.frequency, band.q, rate, band.gainDb);
-      for (auto& channel : filters_) channel[count_].set_coefficients(design.coefficients());
-      ++count_;
+      const auto c = design.coefficients();
+      coefficients_[i] = {static_cast<float>(c.b0), static_cast<float>(c.b1), static_cast<float>(c.b2),
+                          static_cast<float>(c.a1), static_cast<float>(c.a2)};
+      active_[i] = true;
     }
   }
 
-  bool active() const noexcept { return count_ != 0; }
+  bool active() const noexcept { return std::ranges::any_of(active_, [](bool active) { return active; }); }
 
   float magnitudeDb(double frequency, double rate) const {
     const double omega = pulp::signal::angular_frequency(frequency, rate);
     double magnitude = 1.0;
-    for (std::size_t i = 0; i < count_; ++i)
-      magnitude *= pulp::signal::section_magnitude(filters_[0][i].coefficients(), omega);
+    for (std::size_t i = 0; i < active_.size(); ++i)
+      if (active_[i]) magnitude *= pulp::signal::section_magnitude(coefficients_[i], omega);
     return pulp::signal::magnitude_to_db(magnitude);
   }
 
-  float process(float sample, std::size_t channel = 0) noexcept {
-    for (std::size_t i = 0; i < count_; ++i) sample = filters_[channel][i].process(sample);
-    return sample;
-  }
-
 private:
-  std::array<std::array<pulp::signal::BiquadT<float>, 6>, 2> filters_{};
-  std::size_t count_ = 0;
+  std::array<pulp::signal::BiquadCoefficients, 6> coefficients_{};
+  std::array<bool, 6> active_{};
 };
 
 }  // namespace t3k

@@ -602,6 +602,26 @@ int main(int argc, char** argv) {
         std::cout << "Block spectrum captured audio, preserved samples, and rejected stale packets.\n";
       }
       settings.eq.bands[2].gainDb = 12.0f;
+      {
+        t3k::BlockEq::History live;
+        live.retune(t3k::BlockEq(settings.eq, 48000));
+        for (int sample = 0; sample < 24; ++sample) {
+          live.process(.5f, 0);
+          live.process(-.25f, 1);
+        }
+        auto edited = settings.eq;
+        edited.bands[1].gainDb = 3.0f;
+        edited.bands[2].gainDb = 11.9f;
+        const t3k::BlockEq updated(edited, 48000);
+        live.retune(updated);
+        t3k::BlockEq::History reset;
+        reset.retune(updated);
+        const auto leftTail = live.process(0, 0);
+        const auto rightTail = live.process(0, 1);
+        require(std::abs(leftTail) > .001f && std::abs(rightTail + leftTail * .5f) < 1e-6f &&
+                    reset.process(0, 0) == 0 && reset.process(0, 1) == 0,
+                "A live EQ edit discarded or exchanged the two channels' filter history");
+      }
       require(eqProcessor.setBlockSettings(0, settings), "Could not set the EQ band");
       const auto postState = eqHost.save_state();
       const auto post = renderState(postState);

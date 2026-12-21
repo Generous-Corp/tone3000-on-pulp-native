@@ -248,9 +248,13 @@ void Processor::prepareBlock(Block& block, bool gpuRequested) const {
   if (!block.settings.enabled) return;
   const auto rate = ChainRate::processingRate(rigRate_);
   block.eq.reset();
+  block.eqHistory.reset();
   if (block.settings.eq != BlockEqSettings{}) {
     auto eq = std::make_shared<BlockEq>(block.settings.eq, rate);
-    if (eq->active()) block.eq = std::move(eq);
+    if (eq->active()) {
+      block.eq = std::move(eq);
+      block.eqHistory = std::make_shared<BlockEq::History>();
+    }
   }
   if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
     const auto gpuModel = gpuRequested && rigRate_ == ChainRate::baseRate
@@ -477,6 +481,9 @@ bool Processor::setBlockSettings(std::size_t index, BlockSettings settings) {
   } else if (rigPrepared_ && settings.enabled && current.settings.eq != settings.eq) {
     auto eq = std::make_shared<BlockEq>(settings.eq, ChainRate::processingRate(rigRate_));
     block.eq = eq->active() ? std::move(eq) : nullptr;
+    if (!block.eq) block.eqHistory.reset();
+    else if (!block.eqHistory || current.settings.eq.pre != settings.eq.pre)
+      block.eqHistory = std::make_shared<BlockEq::History>();
   }
   publishRig(std::move(rig));
   flag_state_dirty();
@@ -500,8 +507,11 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
     }
     const float mix = block.settings.mix;
     // The dry tap precedes input gain and both EQ positions.
-    auto* preEq = block.settings.eq.pre ? block.eq.get() : nullptr;
-    auto* postEq = block.settings.eq.pre ? nullptr : block.eq.get();
+    auto* eq = block.eqHistory.get();
+    // Only the audio reader mutates filter history. A rig edit publishes coefficients.
+    if (eq) eq->retune(*block.eq);
+    auto* preEq = block.settings.eq.pre ? eq : nullptr;
+    auto* postEq = block.settings.eq.pre ? nullptr : eq;
     float filteredInputPeak = 0;
     const auto drive = [&](float dry, std::size_t channel) {
       const float input = dry * block.inputGain;

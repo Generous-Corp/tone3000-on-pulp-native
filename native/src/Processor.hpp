@@ -426,7 +426,8 @@ private:
     BlockNames names;
     float inputGain = 1.0f;
     float outputGain = 1.0f;
-    std::shared_ptr<BlockEq> eq;
+    std::shared_ptr<const BlockEq> eq;
+    std::shared_ptr<BlockEq::History> eqHistory;
   };
 
   struct Rig {
