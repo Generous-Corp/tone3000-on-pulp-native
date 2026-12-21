@@ -48,6 +48,14 @@ To reproduce the paced hosted comparison, select a compatible A1 model for `MODE
 
 For GPU-delivery counters, repeat both modes without `--vst3`, `--settle-ms`, and `--preroll`. Save the GPU run's stdout and pass the two direct renders and GPU log to `native/tools/check-gpu-parity.py`. Compare the direct runs with each other because the hosted runs include preroll.
 
+### Independent scaling benchmark
+
+GPU Audio’s ADC24 NAM presentation reports roughly 2.4× real-time throughput for 64 tracks at 128 samples per buffer on an Apple M2 Max. This chart measures throughput in GPU Audio’s scheduler. A comparable port test would sweep simultaneous instances at 1, 8, 16, 32, and 64 tracks, recording missed deadlines, fallbacks, host CPU, RSS, and added latency. [GPU Audio’s NAM presentation, slides 24–28](https://github.com/gpuaudio/gpuaudio-sdk/blob/main/Guides/NeuralAmpModeler.pdf)
+
+The GPU NAM project also measured its three-channel WaveNet A1 example at 10.4 µs per CPU callback and 21.3 µs per GPU callback at 128 frames on M5 Max. A paced local check with the same model on M5 Ultra measured 14.96 µs CPU and 19.71 µs GPU median callbacks, with 1,873 GPU deliveries, zero fallbacks, and a −135.51 dBFS aligned peak residual. These harnesses and machines differ. Both ran this small capture faster on CPU. [GPU NAM benchmark receipt](https://github.com/danielraffel/pulp-gpu-nam/blob/main/src/docs/macos-gpu-benchmark-20261217.md)
+
+The nine factory presets in upstream v0.0.14 contain 21 active A2 models across their serial and parallel lanes. The port’s GPU path supports compatible A1 WaveNet captures. A factory-preset GPU comparison therefore needs A2 inference support in addition to the remaining preset-conversion work. [Upstream factory presets](https://github.com/tone-3000/tone3000-plugin/tree/v0.0.14/resources/factory-presets)
+
 ## IR workloads
 
 The current GPU switch applies to NAM inference. The cabinet and reverb convolution stays on CPU. In a separate experimental GPU-convolution harness, the 2.67 s stereo room fixture used about 1,262 ms process CPU and 189 MiB RSS on GPU, versus 97 ms and 32 MiB on CPU. The 8 s synthetic stereo control also favored CPU. These are diagnostic workloads with a separate provider build.
