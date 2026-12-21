@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
     root.addKnob("", 146, true).set_value(.5f);
     root.addKnob("", 817, true).set_value(1.0f);
     root.addKnob("", 876, true).set_value(.5f);
-    root.setDetail(t3k::MainScreen::DetailState{"NAM", 0, 2, true, "Vox AC30/6 Top Boost", "AC30-6 TB Brl 3"});
+    root.setDetail(t3k::MainScreen::DetailState{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3", true});
   }
   root.set_bounds({0, 0, t3k::MainScreen::designWidth, t3k::MainScreen::designHeight});
   // The upstream main-empty fixture has live-looking meter levels.

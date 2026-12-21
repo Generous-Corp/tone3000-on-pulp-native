@@ -979,7 +979,7 @@ private:
       auto names = processor_.blockNames(selected_);
       main_->setDetail(MainScreen::DetailState{
           processor_.blockIsModel(selected_) ? "NAM" : "IR", selected_, count, settings->enabled,
-          std::move(names.tone), std::move(names.model)});
+          std::move(names.tone), std::move(names.model), processor_.blockHasTiers(selected_)});
     } else {
       main_->setDetail({});
     }

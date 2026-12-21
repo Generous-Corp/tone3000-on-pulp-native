@@ -47,6 +47,7 @@ public:
     bool enabled;
     std::string title;
     std::string model;
+    bool hasModelTiers = false;
   };
 
   void addPresetControls(std::function<void()> previous, std::function<void()> next,
@@ -178,7 +179,7 @@ public:
     gallery_->layout_children_if_needed();
     for (const auto& knob : knobs_) {
       if (knob.detail) {
-        position(*knob.view, fit, knob.center - 25, 363 + fit.stretch / 2, 50, 61);
+        position(*knob.view, fit, knob.center - 25, 391 + fit.stretch / 2, 50, 46);
       } else {
         position(*knob.view, fit, knob.center - 35, 483 + fit.stretch, 70, 85);
       }
@@ -191,7 +192,7 @@ public:
       position(*detailBypass_, fit, 122, 130 + stretch, 35, 38);
       position(*detailPrevious_, fit, 191, 395 + stretch, 42, 36);
       position(*detailNext_, fit, 640, 395 + stretch, 42, 36);
-      position(*detailReplace_, fit, 813, 130 + stretch, 56, 38);
+      position(*detailReplace_, fit, 824, 130 + stretch, 34, 38);
       position(*detailRemove_, fit, 870, 130 + stretch, 31, 38);
     }
     if (presetBrowse_) {
@@ -330,17 +331,22 @@ private:
     canvas.stroke_rounded_rect(112, 126 + stretch, 800, 320, 16);
     canvas.stroke_line(112, 171 + stretch, 912, 171 + stretch);
     label(canvas, detail_->enabled ? "⏻" : "○", 132, 155 + stretch, 17);
-    label(canvas, "Replace", 817, 154 + stretch, 12);
-    label(canvas, "×", 880, 155 + stretch, 18);
-    canvas.set_fill_color(Color::rgba(.10f, .10f, .11f, 1));
+    paintBlockTools(canvas, stretch);
+
+    canvas.set_fill_color(Color::rgba(.086f, .086f, .093f, 1));
     canvas.fill_rounded_rect(189, 188 + stretch, 192, 192, 8);
-    label(canvas, detail_->type, 260, 292 + stretch, 22);
+    paintBlockGlyph(canvas, stretch);
+    const auto title = detail_->title.empty() ? detail_->type + " block" : detail_->title;
     canvas.save();
     canvas.clip_rect(405, 188 + stretch, 429, 166);
-    label(canvas, detail_->title.empty() ? detail_->type + " block" : detail_->title,
-          405, 236 + stretch, 20);
-    if (!detail_->title.empty()) label(canvas, detail_->type, 405, 267 + stretch, 14);
+    canvas.set_font_full("sans-serif", 18, 700, 0, 0);
+    canvas.set_text_align(vellum::canvas::TextAlign::left);
+    canvas.set_fill_color(Color::rgba(.97f, .97f, .98f, 1));
+    canvas.fill_text(title, 405, 276 + stretch);
+    paintBlockBadge(canvas, detail_->type, 405, 292 + stretch, 34);
+    if (detail_->hasModelTiers) paintBlockBadge(canvas, "A2", 449, 292 + stretch, 18);
     canvas.restore();
+
     label(canvas, "In", 141, 383 + stretch, 13);
     label(canvas, "Mix", 805, 383 + stretch, 13);
     label(canvas, "Out", 864, 383 + stretch, 13);
@@ -350,12 +356,63 @@ private:
     if (detail_->index + 1 < detail_->count) label(canvas, "›", 656, 418 + stretch, 20);
     canvas.save();
     canvas.clip_rect(234, 395 + stretch, 402, 36);
-    if (detail_->model.empty()) {
-      label(canvas, "Block " + std::to_string(detail_->index + 1) + " / " +
-            std::to_string(detail_->count), 398, 419 + stretch, 14);
+    canvas.set_fill_color(Color::rgba(.91f, .91f, .93f, 1));
+    canvas.set_text_align(vellum::canvas::TextAlign::center);
+    canvas.set_font("sans-serif", 14);
+    canvas.fill_text(detail_->model.empty() ? title : detail_->model, 435, 418 + stretch);
+    canvas.restore();
+  }
+
+  static void paintBlockBadge(vellum::canvas::Canvas& canvas, const std::string& text,
+                              float x, float y, float width) {
+    using vellum::canvas::Color;
+    canvas.set_fill_color(Color::rgba(.62f, .62f, .65f, 1));
+    canvas.fill_rounded_rect(x, y, width, 18, 2);
+    canvas.set_fill_color(Color::rgba(.07f, .07f, .08f, 1));
+    canvas.set_text_align(vellum::canvas::TextAlign::center);
+    canvas.set_font("monospace", 11);
+    canvas.fill_text(text, x + width / 2, y + 13);
+  }
+
+  void paintBlockGlyph(vellum::canvas::Canvas& canvas, float stretch) const {
+    using vellum::canvas::Color;
+    const auto grey = Color::rgba(.55f, .55f, .58f, 1);
+    canvas.save();
+    canvas.translate(285, 284 + stretch);
+    canvas.set_line_width(4);
+    canvas.set_stroke_color(grey);
+    if (detail_->type == "NAM") {
+      canvas.stroke_rounded_rect(-30, -12, 60, 29, 4);
+      canvas.stroke_arc(0, 3, 22, 3.9f, 5.52f);
+      canvas.set_fill_color(grey);
+      canvas.fill_rounded_rect(-21, 2, 42, 15, 4);
+      canvas.set_fill_color(Color::rgba(.086f, .086f, .093f, 1));
+      for (const float x : {-12.0f, 0.0f, 12.0f}) canvas.fill_circle(x, 9, 2.6f);
     } else {
-      label(canvas, detail_->model, 244, 419 + stretch, 14);
+      canvas.stroke_rounded_rect(-23, -26, 46, 52, 6);
+      canvas.stroke_circle(0, 5, 13);
+      canvas.set_fill_color(grey);
+      canvas.fill_circle(0, -14, 4);
     }
+    canvas.restore();
+  }
+
+  static void paintBlockTools(vellum::canvas::Canvas& canvas, float stretch) {
+    using vellum::canvas::Color;
+    canvas.save();
+    canvas.translate(0, stretch);
+    canvas.set_line_width(1.4f);
+    canvas.set_stroke_color(Color::rgba(.91f, .91f, .93f, 1));
+    canvas.stroke_line(836, 146, 846, 146);
+    canvas.stroke_line(836, 146, 839, 143);
+    canvas.stroke_line(836, 146, 839, 149);
+    canvas.stroke_line(836, 152, 846, 152);
+    canvas.stroke_line(846, 152, 843, 149);
+    canvas.stroke_line(846, 152, 843, 155);
+    canvas.stroke_line(879, 146, 891, 146);
+    canvas.stroke_line(883, 144, 887, 144);
+    canvas.stroke_rounded_rect(881, 146, 8, 9, 1);
+    canvas.stroke_line(885, 148, 885, 153);
     canvas.restore();
   }
 
