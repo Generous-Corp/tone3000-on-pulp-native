@@ -474,6 +474,38 @@ The VST3 receipts, input digests and summaries are in `runs`. The
 paced runs are in `gpu-runs` and `gpu-eight`. The separate
 Perfetto diagnostic is in `gpu-runs`.
 
+### Offscreen AUv2 editor and resize
+
+The Pulp v1.302.0 offscreen host ran upstream v0.0.14 and the local
+Vellum port at revision `e6d576b` in two upstream/port/port/upstream
+rounds. All eight trials attached, passed the state check, completed two
+reopens each, and reported zero render errors. Times and memory values
+below are medians across trials. Footprint and peak RSS are different
+process measurements.
+
+| Measurement | Upstream | Vellum port |
+| --- | ---: | ---: |
+| First Metal content | 129.42 ms | 43.39 ms |
+| First Metal content on reopen | 94.16 ms | 10.00 ms |
+| Peak RSS during capture | 135.56 MiB | 588.88 MiB |
+| Footprint after reopen closes | 310.85 MB | 1313.17 MB |
+
+Both builds accepted 248 resize requests. At 2× backing scale, the
+expanded upstream capture remained 2048 × 1228 and the port expanded
+to 2560 × 1720. The two editors rendered different workloads, so the
+resize timing does not establish a performance comparison.
+
+With frame checks and screenshots disabled, two port resize runs
+peaked at 189–195 MiB RSS and still recorded 922–934 MB footprint
+after reopen closes. Two fixed-size port controls peaked at 103–105
+MiB RSS and recorded 38–276 MB after reopen closes. Resize footprint
+remains an open issue even without readback.
+
+The offscreen VST3 probe attached to the port and read all 65 initial
+sampled frames. The upstream VST3 ran audio but the probe could not
+open its editor. Local receipts are in
+`build-sdk-1.302.0/current-benchmark/hosted-editor`.
+
 ## macOS AUv3 validation
 
 On M5 Ultra, the port at revision
