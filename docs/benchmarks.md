@@ -183,6 +183,37 @@ on the GPU. A batch of independent IR lanes gives a better like-for-like
 test of that design than extrapolating from one long IR.
 [GPU Audio SDK architecture and FIR example](https://github.com/gpuaudio/gpuaudio-sdk/blob/4cde62009594e0f4f1db712d27be4fea8b0d06c8/README.md)
 
+### Offline batch reamping prototype
+
+On M5 Ultra with Pulp v1.302.0 and Vellum v0.2.8, grouped GPU WaveNet
+rendered the Standard A1 capture on 64 distinct generated mono inputs.
+Each track had 400,384 samples at 48 kHz, including 16,384 warmup samples.
+The GPU path processed all tracks as a group in 512-sample blocks. The
+parallel CPU path used the port's NAM Core model and assigned complete
+tracks to 24 workers. Both wrote identical-size planar float32 outputs.
+Tests ran in CPU/GPU/GPU/CPU order.
+
+| Mode | Render wall time | Per-batch setup, render, and output write |
+| --- | ---: | ---: |
+| CPU, 24 workers | 1,864 ms | 2,146 ms |
+| Grouped GPU | 1,047 ms | 1,198 ms |
+
+Values are medians of two runs per mode. Per-batch setup includes model or
+group preparation and input buffers. Measurements exclude the initial
+device availability check, model descriptor parsing, WAV decoding and any
+DAW work. Both CPU renders matched byte for byte. Both GPU renders matched
+the CPU reference within −105.60 dBFS peak across all 64 tracks, including
+startup. Shorter CPU tuning runs at 8, 16 and 24 workers informed the
+24-worker control. Local source, inputs and receipts are under
+`build-sdk-1.302.0/local-arm64-b21c1a6/offline-reamp`.
+
+In a separate 32-track check, a forced GPU failure after eight blocks
+produced no partial output. Rerunning the batch on CPU yielded byte-identical
+output to the CPU control. Offline batch reamping can use that retry policy
+without maintaining a live CPU shadow. This diagnostic measures a batch
+of compatible A1 captures. The released plugin does not yet use this
+grouped path for DAW bounces or A2 presets.
+
 ## IR workloads
 
 The current GPU switch applies to NAM inference. Cabinet and reverb
