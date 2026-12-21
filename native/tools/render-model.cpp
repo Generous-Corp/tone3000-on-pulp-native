@@ -87,13 +87,13 @@ int main(int argc, char** argv) {
                  " [--block-settings <index,input,output,mix[,size,normalize]>]"
                  " [--vst3 <bundle> [--state <component-state-file>] [--settle-ms <ms>] [--preroll <blocks>]]"
                  " [--metrics <file.json>] [--save-state <file>] [--gpu on] [--pace on]"
-                 " [--deadline-burst on] [--instances <1..64>]\n";
+                 " [--deadline-burst on] [--instances <1..64>] [--lane-output-prefix <path>]\n";
     return 2;
   }
 
   try {
     modelPath = argv[1];
-    std::filesystem::path vst3Path, statePath, saveStatePath;
+    std::filesystem::path vst3Path, statePath, saveStatePath, laneOutputPrefix;
     std::size_t block = 128;
     unsigned instanceCount = 1;
     unsigned settleMs = 0;
@@ -151,6 +151,8 @@ int main(int argc, char** argv) {
         saveStatePath = argv[option + 1];
       } else if (name == "--metrics") {
         metricsPath = argv[option + 1];
+      } else if (name == "--lane-output-prefix") {
+        laneOutputPrefix = argv[option + 1];
       } else if (name == "--instances") {
         const std::string_view number(argv[option + 1]);
         const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), instanceCount);
@@ -186,6 +188,8 @@ int main(int argc, char** argv) {
       throw std::runtime_error("--state, --settle-ms, and --preroll require --vst3");
     if (instanceCount > 1 && (!vst3Path.empty() || !saveStatePath.empty() || deadlineBurst || !timingPath))
       throw std::runtime_error("Multiple instances require headless rendering and a timing output");
+    if (!laneOutputPrefix.empty() && instanceCount == 1)
+      throw std::runtime_error("--lane-output-prefix requires multiple instances");
     constexpr std::size_t burstStart = 128;
     constexpr std::size_t burstEnd = burstStart + 32;
     if (deadlineBurst && ((!gpuRequested && statePath.empty()) ||
@@ -257,6 +261,18 @@ int main(int argc, char** argv) {
     pulp::audio::Buffer<float> instanceScratch(2, block);
     pulp::audio::AudioFileData output{{
         std::vector<float>(input->num_frames()), std::vector<float>(input->num_frames())}, input->sample_rate};
+    std::vector<pulp::audio::AudioFileData> laneInputs, laneOutputs;
+    if (!laneOutputPrefix.empty()) {
+      laneInputs.reserve(extraHosts.size());
+      laneOutputs.reserve(extraHosts.size());
+      for (std::size_t index = 0; index < extraHosts.size(); ++index) {
+        auto& lane = laneInputs.emplace_back(*input);
+        const float gain = 1.0f - static_cast<float>(index + 1) / (2.0f * instanceCount);
+        for (auto& channel : lane.channels)
+          for (auto& sample : channel) sample *= gain;
+        laneOutputs.push_back(output);
+      }
+    }
     std::vector<Clock::duration> timings;
     pulp::midi::MidiBuffer midiIn, midiOut;
     const pulp::host::ParameterEventQueue parameters;
@@ -301,7 +317,19 @@ int main(int argc, char** argv) {
           if (!extraHosts.empty()) {
             float* scratch[] = {instanceScratch.channel(0).data(), instanceScratch.channel(1).data()};
             pulp::audio::BufferView<float> scratchView(scratch, 2, frames);
-            for (auto& extra : extraHosts) extra->process(scratchView, inputView);
+            if (laneOutputs.empty()) {
+              for (auto& extra : extraHosts) extra->process(scratchView, inputView);
+            } else {
+              for (std::size_t index = 0; index < extraHosts.size(); ++index) {
+                const auto& laneIn = laneInputs[index].channels;
+                auto& laneOut = laneOutputs[index].channels;
+                const float* laneRead[] = {laneIn[0].data() + frame, laneIn[1].data() + frame};
+                float* laneWrite[] = {laneOut[0].data() + frame, laneOut[1].data() + frame};
+                const pulp::audio::BufferView<const float> laneInputView(laneRead, 2, frames);
+                pulp::audio::BufferView<float> laneOutputView(laneWrite, 2, frames);
+                extraHosts[index]->process(laneOutputView, laneInputView);
+              }
+            }
           }
         }
       };
@@ -393,6 +421,11 @@ int main(int argc, char** argv) {
       throw std::runtime_error("Could not save the GPU trace");
     if (!pulp::audio::write_wav_file(argv[3], output, pulp::audio::WavBitDepth::Float32))
       throw std::runtime_error("Could not write the render");
+    for (std::size_t index = 0; index < laneOutputs.size(); ++index) {
+      const auto path = laneOutputPrefix.string() + "-" + std::to_string(index + 2) + ".wav";
+      if (!pulp::audio::write_wav_file(path, laneOutputs[index], pulp::audio::WavBitDepth::Float32))
+        throw std::runtime_error("Could not write lane render: " + path);
+    }
     if (timingPath) {
       std::ofstream file(timingPath);
       for (const auto elapsed : timings)
