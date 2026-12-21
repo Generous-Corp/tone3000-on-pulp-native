@@ -46,7 +46,7 @@ jobs:
         with:
           repository: danielraffel/Shipyard
           # This reviewed guard honors the base branch fleet review policy.
-          ref: d79794a653f00683183c9304d4f8df910dd15aff
+          ref: 6f38fd4896674c6835eeb032bb911c24a759f7e6
           persist-credentials: false
       - name: Set up Python
         id: python
@@ -56,4 +56,5 @@ jobs:
       - name: Post review-verdict
         env:
           GH_TOKEN: ${{ github.token }}
+          REVIEW_VERDICT_TRIGGER_BLOB: ce065f4ea98e53e4ad77c64d292dc18ad04f20cc
         run: '"${{ steps.python.outputs.python-path }}" scripts/review_verdict_status.py'
