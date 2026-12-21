@@ -1,5 +1,32 @@
 # TONE3000 benchmarks
 
+## Repeat for each release
+
+Pair the latest official [TONE3000 release](https://github.com/tone-3000/tone3000-plugin/releases/latest)
+with the exact installer from the latest [port release](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases).
+Add a dated comparison here with both tags, source revisions, installer
+SHA-256 digests, platform and architecture, SDK versions, and harness revision.
+Label any prepublication test by its commit and package digest.
+
+1. Extract both installers and run their VST3 bundles in fresh host processes
+   on the same machine. Keep the host, OS, sample rate, block size, processing
+   mode, channel layout, input, models, gain, and restored settings fixed.
+   Use the shared A2 NAM and IR fixtures below and record input asset digests.
+2. Alternate upstream/port/port/upstream for at least two rounds. Save every
+   timing and render receipt. Report callback median and p95, process CPU,
+   peak RSS, instantiation time, host-reported latency, and the aligned audio
+   difference. Retain first runs and show the spread when cold startup varies.
+3. Repeat with AUv2 for editor measurements. Use the same logical size and
+   backing scale. Record first content, reopen time, frame errors, and memory.
+   Verify the actual rendered dimensions before comparing a resize workload.
+4. Use a separate paced A1 test for the port's CPU and GPU modes at one and
+   eight instances. Report latency, deadlines, GPU delivery counts where the
+   harness observes them, CPU fallback counts, CPU time, and memory.
+   Keep provider tracing separate from the exact release timings.
+
+Publish the fixture identities, commands, and measurements together. Include
+regressions and unsupported comparisons in the release entry.
+
 ## Released upstream VST3 and the Vellum port
 
 The upstream v0.0.14 VST3 and the port at revision `7c8bd2c6f65f4d61c21dc8758e74a964ea37d9c5` ran in the same offline Pulp v1.301.0 host on Apple M5 Ultra. The port used AppleClang 21.0.0.21000503 in Release mode. Each fixture used the same A2 Lite NAM, mono IR, and five seconds of stereo input at 48 kHz with 128-frame callbacks. The editor was closed. Each result is the median of twelve runs per build in six upstream/port/port/upstream rounds. CPU and RSS include the host.
@@ -505,6 +532,27 @@ The offscreen VST3 probe attached to the port and read all 65 initial
 sampled frames. The upstream VST3 ran audio but the probe could not
 open its editor. Local receipts are in
 `build-sdk-1.302.0/current-benchmark/hosted-editor`.
+
+### Notarized arm64 preview fixed-size AUv2 check
+
+The official v0.0.14 AU and the signed payload of local port revision
+`b21c1a6e9156d44e3347d02debaa3b239df524cd` ran in two fresh host processes
+per build in upstream/port/port/upstream order on M5 Ultra. The port uses
+Pulp v1.302.0 and Vellum v0.2.8. The stapled package SHA-256 is
+`63eed9ae63fb9f9f5b14cee725f47890ff73f4d6000aaf04121c379ac1946da3`.
+Both editors opened at 1024 × 614 logical pixels at 2×. No frame readback
+or screenshot capture was enabled. All four runs passed attach and state
+restore and completed two reopens each without render errors.
+
+| Measurement | Upstream | Port |
+| --- | ---: | ---: |
+| First Metal content, both trials | 81.30, 75.77 ms | 536.59, 44.02 ms |
+| First Metal content on reopen, range | 29.21–45.06 ms | 15.23–17.42 ms |
+| Peak process RSS, range | 103.53–103.66 MiB | 97.97–100.25 MiB |
+
+The port's first trial was over half a second. Reopens were consistently
+faster in this round. The sample is too small for a cold-start comparison.
+Local probe receipts are under `build-sdk-1.302.0/local-arm64-b21c1a6/fixed-size-abba`.
 
 ## macOS AUv3 validation
 
