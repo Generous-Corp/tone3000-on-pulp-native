@@ -235,6 +235,12 @@ public:
             showMainNotice(error.what());
           }
         }, [this] { chooseCatalogModel(); });
+    main_->addBlockEqControls([this](const BlockEqSettings& eq) {
+      if (auto settings = processor_.blockSettings(selected_)) {
+        settings->eq = eq;
+        updateSelectedSettings(*settings);
+      }
+    });
     mainBlockKnobs_[0] = &main_->addKnob("", 146, true);
     mainBlockKnobs_[1] = &main_->addKnob("", 876, true);
     mainBlockKnobs_[2] = &main_->addKnob("", 817, true);
@@ -1159,7 +1165,7 @@ private:
       main_->setDetail(MainScreen::DetailState{
           processor_.blockIsModel(selected_) ? "NAM" : "IR", selected_, count, settings->enabled,
           std::move(names.tone), std::move(names.model), processor_.blockHasTiers(selected_), selectedArtwork,
-          names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_, std::move(gearLabel)});
+          names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_, std::move(gearLabel), settings->eq});
     } else {
       main_->setDetail({});
     }

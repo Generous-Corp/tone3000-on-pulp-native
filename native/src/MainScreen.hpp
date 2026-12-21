@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BlockEq.hpp"
 #include "BlockIcons.hpp"
 #include "ChainGallery.hpp"
 #include "EditorAssets.hpp"
@@ -55,6 +56,7 @@ public:
     bool canChooseModel = false;
     bool canStepModel = false;
     std::string gearLabel;
+    BlockEqSettings eq;
   };
 
   void addTunerControls(std::function<void()> toggle, std::function<void()> mute) {
@@ -134,8 +136,41 @@ public:
     setDetail({});
   }
 
+  void addBlockEqControls(std::function<void(const BlockEqSettings&)> change) {
+    eqChange_ = std::move(change);
+    detailEq_ = &addAction("Edit block EQ", [this] {
+      eqVisible_ = !eqVisible_;
+      updateDetailEqControls();
+      request_repaint();
+    });
+    eqPower_ = &addAction("Toggle block EQ", [this] {
+      auto settings = detail_->eq;
+      settings.enabled = !settings.enabled;
+      changeEq(settings);
+    });
+    eqPre_ = &addAction("Toggle EQ before or after the block", [this] {
+      auto settings = detail_->eq;
+      settings.pre = !settings.pre;
+      changeEq(settings);
+    });
+    eqReset_ = &addAction("Reset block EQ", [this] { changeEq(BlockEqSettings{}); });
+    for (std::size_t i = 0; i < eqGains_.size(); ++i) {
+      auto fader = std::make_unique<EqFader>();
+      fader->set_access_label("EQ band " + std::to_string(i + 1) + " gain");
+      fader->on_change = [this, i](float value) {
+        auto settings = detail_->eq;
+        settings.bands[i].gainDb = std::clamp(std::round((value * 30 - 15) * 10) / 10, -15.0f, 15.0f);
+        changeEq(settings);
+      };
+      eqGains_[i] = fader.get();
+      add_child(std::move(fader));
+    }
+    updateDetailEqControls();
+  }
+
   void setDetail(std::optional<DetailState> detail) {
     if (detail_ && !detail) gallery_->reveal(detail_->index);
+    if (!detail || !detail_ || detail_->index != detail->index) eqVisible_ = false;
     detail_ = std::move(detail);
     const bool open = detail_.has_value();
     gallery_->set_visible(!open && !tunerVisible_);
@@ -151,6 +186,7 @@ public:
       detailModel_->set_enabled(detail_->canChooseModel);
       detailBypass_->set_label(detail_->enabled ? "Bypass block" : "Enable block");
     }
+    updateDetailEqControls();
     request_repaint();
   }
 
@@ -255,6 +291,14 @@ public:
       position(*detailModel_, fit, 231, 395 + stretch, 411, 36);
       position(*detailReplace_, fit, 824, 130 + stretch, 34, 38);
       position(*detailRemove_, fit, 870, 130 + stretch, 31, 38);
+      if (detailEq_) {
+        position(*detailEq_, fit, 781, 130 + stretch, 34, 38);
+        position(*eqPower_, fit, 543, 135 + stretch, 26, 27);
+        position(*eqPre_, fit, 580, 135 + stretch, 36, 27);
+        position(*eqReset_, fit, 624, 135 + stretch, 55, 27);
+        for (std::size_t i = 0; i < eqGains_.size(); ++i)
+          position(*eqGains_[i], fit, 180 + 127.5f * i, 196 + stretch, 26, 226);
+      }
     }
     if (presetBrowse_) {
       position(*presetPrevious_, fit, 319, 14, 22, 36);
@@ -483,6 +527,30 @@ private:
     canvas.stroke_line(112, 171 + stretch, 912, 171 + stretch);
     label(canvas, detail_->enabled ? "⏻" : "○", 132, 155 + stretch, 17);
     paintBlockTools(canvas, stretch);
+    if (detailEq_) {
+      canvas.set_line_width(1);
+      if (eqVisible_) {
+        canvas.set_fill_color(Color::rgba(.16f, .16f, .17f, 1));
+        canvas.fill_rounded_rect(532, 135 + stretch, 288, 28, 14);
+        label(canvas, detail_->eq.enabled ? "⏻" : "○", 550, 154 + stretch, 15);
+        label(canvas, detail_->eq.pre ? "PRE" : "POST", 580, 153 + stretch, 12);
+        label(canvas, "Reset", 634, 153 + stretch, 12);
+        canvas.set_fill_color(Color::rgba(.94f, .94f, .95f, 1));
+        canvas.fill_rounded_rect(783, 139 + stretch, 24, 19, 2);
+        canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
+      } else {
+        canvas.set_stroke_color(Color::rgba(.24f, .24f, .25f, 1));
+        canvas.stroke_rounded_rect(783, 139 + stretch, 24, 19, 2);
+        canvas.set_fill_color(Color::rgba(.56f, .56f, .59f, 1));
+      }
+      canvas.set_text_align(vellum::canvas::TextAlign::center);
+      canvas.set_font("monospace", 12);
+      canvas.fill_text("EQ", 795, 153 + stretch);
+      if (eqVisible_) {
+        paintBlockEq(canvas, stretch);
+        return;
+      }
+    }
     drawMeterDots(canvas, blockInputMeter_, 147, blockMeterTop + stretch,
                   blockMeterSteps, blockMeterPitch, 2, false);
     drawMeterDots(canvas, blockOutputMeter_, 877, blockMeterTop + stretch,
@@ -550,6 +618,50 @@ private:
     canvas.set_font("Arial", 14);
     canvas.fill_text(detail_->model.empty() ? title : detail_->model, 436.5f, 417.5f + stretch);
     canvas.restore();
+  }
+
+  void changeEq(const BlockEqSettings& settings) {
+    if (!detail_ || !eqVisible_) return;
+    detail_->eq = settings;
+    if (eqChange_) eqChange_(settings);
+    updateDetailEqControls();
+  }
+
+  void updateDetailEqControls() {
+    if (!detailEq_) return;
+    const bool open = detail_.has_value();
+    const bool eqOpen = open && eqVisible_;
+    detailEq_->set_visible(open);
+    for (auto* action : {eqPower_, eqPre_, eqReset_}) action->set_visible(eqOpen);
+    for (auto* action : {detailPrevious_, detailNext_, detailModel_}) action->set_visible(open && !eqOpen);
+    for (const auto& knob : knobs_)
+      if (knob.detail) knob.view->set_visible(open && !eqOpen);
+    for (std::size_t i = 0; i < eqGains_.size(); ++i) {
+      eqGains_[i]->set_visible(eqOpen);
+      if (eqOpen) eqGains_[i]->set_value((detail_->eq.bands[i].gainDb + 15) / 30);
+    }
+    request_repaint();
+  }
+
+  void paintBlockEq(vellum::canvas::Canvas& canvas, float stretch) const {
+    using vellum::canvas::Color;
+    canvas.set_line_width(1);
+    for (int db = -15; db <= 15; db += 5) {
+      const float y = 196 + (15 - db) * 226 / 30.0f + stretch;
+      canvas.set_stroke_color(db == 0 ? Color::rgba(.19f, .19f, .21f, 1)
+                                     : Color::rgba(.10f, .10f, .11f, 1));
+      canvas.stroke_line(113, y, 911, y);
+      label(canvas, std::to_string(db), 122, y + 8, 9);
+    }
+    canvas.set_text_align(vellum::canvas::TextAlign::center);
+    canvas.set_font("Arial", 11);
+    canvas.set_fill_color(Color::rgba(.56f, .56f, .59f, 1));
+    for (std::size_t i = 0; i < detail_->eq.bands.size(); ++i) {
+      const auto& band = detail_->eq.bands[i];
+      char text[40];
+      std::snprintf(text, sizeof(text), "%.0f Hz", band.frequency);
+      canvas.fill_text(text, 193 + 127.5f * i, 438 + stretch);
+    }
   }
 
   static void paintBlockBadge(vellum::canvas::Canvas& canvas, const std::string& text,
@@ -877,6 +989,22 @@ private:
     bool secondary_;
   };
 
+  class EqFader final : public vellum::view::Fader {
+  public:
+    void paint(vellum::canvas::Canvas& canvas) override {
+      using vellum::canvas::Color;
+      const auto box = local_bounds();
+      const float scale = box.width / 26;
+      const float y = (1 - value()) * (box.height - 12 * scale);
+      canvas.set_fill_color(Color::rgba(.16f, .16f, .17f, 1));
+      canvas.fill_rect(9 * scale, 0, 8 * scale, box.height);
+      canvas.set_fill_color(Color::rgba(.87f, .87f, .89f, 1));
+      canvas.fill_rect(0, y, box.width, 12 * scale);
+      canvas.set_fill_color(Color::rgba(.11f, .11f, .12f, 1));
+      canvas.fill_rect(0, y + 5 * scale, box.width, 2 * scale);
+    }
+  };
+
   class FaceplatePower final : public vellum::view::ToggleButton {
   public:
     void paint(vellum::canvas::Canvas& canvas) override {
@@ -941,6 +1069,13 @@ private:
   Action* detailReplace_ = nullptr;
   Action* detailRemove_ = nullptr;
   Action* detailModel_ = nullptr;
+  Action* detailEq_ = nullptr;
+  Action* eqPower_ = nullptr;
+  Action* eqPre_ = nullptr;
+  Action* eqReset_ = nullptr;
+  bool eqVisible_ = false;
+  std::array<EqFader*, 6> eqGains_{};
+  std::function<void(const BlockEqSettings&)> eqChange_;
   std::optional<DetailState> detail_;
   Meter inputMeter_;
   Meter blockInputMeter_;

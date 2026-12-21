@@ -98,14 +98,48 @@ int checkPresetControls() {
   return 0;
 }
 
+int checkBlockEqControls() {
+  for (const float scale : {1.0f, 1.5f}) {
+    t3k::BlockEqSettings settings;
+    t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
+    const auto action = [] {};
+    root.addDetailActions(action, action, action, action, action, action);
+    root.addBlockEqControls([&](const auto& value) { settings = value; });
+    root.set_bounds({0, 0, t3k::MainScreen::designWidth * scale,
+                     t3k::MainScreen::designHeight * scale});
+    root.setDetail(t3k::MainScreen::DetailState{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3"});
+    root.layout_children();
+    const auto click = [&](float x, float y) {
+      auto* target = root.hit_test({x * scale, y * scale});
+      if (!target || target == &root) return false;
+      const auto box = target->local_bounds();
+      target->on_mouse_down({box.width / 2, box.height / 2});
+      target->on_mouse_up({box.width / 2, box.height / 2});
+      return true;
+    };
+    if (!click(795, 150)) return 1;
+    auto* fader = dynamic_cast<vellum::view::Fader*>(root.hit_test({193 * scale, 300 * scale}));
+    if (!fader) return 1;
+    fader->set_current_value(.7);
+    if (settings.bands[0].gainDb != 6 || !click(599, 150) || !settings.pre ||
+        !click(555, 150) || settings.enabled || !click(649, 150) ||
+        settings != t3k::BlockEqSettings{} || fader->value() != .5f ||
+        !click(795, 150) || fader->visible()) return 1;
+  }
+  std::cout << "EQ panel, gain, pre/post, power, and reset passed at 1x and 1.5x.\n";
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-gallery") return checkGallery();
   if (argc == 2 && std::string_view(argv[1]) == "--check-presets") return checkPresetControls();
   if (argc == 2 && std::string_view(argv[1]) == "--check-models") return checkModelNavigation();
+  if (argc == 2 && std::string_view(argv[1]) == "--check-eq") return checkBlockEqControls();
   const bool resize = argc == 3 && std::string_view(argv[2]) == "--resize";
-  const bool detail = argc == 3 && std::string_view(argv[2]) == "--detail";
+  const bool eq = argc == 3 && std::string_view(argv[2]) == "--eq";
+  const bool detail = eq || (argc == 3 && std::string_view(argv[2]) == "--detail");
   const bool account = argc == 3 && std::string_view(argv[2]) == "--account";
   const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
   const bool tuner = argc == 3 && std::string_view(argv[2]) == "--tuner";
@@ -135,6 +169,7 @@ int main(int argc, char** argv) {
   if (detail) {
     const auto action = [] {};
     root.addDetailActions(action, action, action, action, action, action);
+    root.addBlockEqControls([](const auto&) {});
     root.addKnob("", 146, true).set_value(.5f);
     root.addKnob("", 817, true).set_value(1.0f);
     root.addKnob("", 876, true).set_value(.5f);
@@ -164,6 +199,13 @@ int main(int argc, char** argv) {
     root.setBlocks({{"Studio 3 Live Room", cover}}, true);
   }
   root.layout_children();
+  if (eq) {
+    auto* target = root.hit_test({795, 150});
+    if (!target || target == &root) return 1;
+    const auto box = target->local_bounds();
+    target->on_mouse_down({box.width / 2, box.height / 2});
+    target->on_mouse_up({box.width / 2, box.height / 2});
+  }
 
   const int rasterScale = resize ? 3 : 2;
   auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(
