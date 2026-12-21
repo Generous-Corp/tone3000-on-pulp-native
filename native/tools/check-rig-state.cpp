@@ -15,6 +15,9 @@
 #if defined(T3K_CHECK_PLUGIN_FORMATS)
 #include <clap/clap.h>
 #include <pulp/host/plugin_slot.hpp>
+#if defined(T3K_CHECK_AUV2)
+#include <AudioToolbox/AudioToolbox.h>
+#endif
 #if defined(_WIN32)
 #include <filesystem>
 #include <system_error>
@@ -217,6 +220,119 @@ void checkClapState(const char* binary, const std::vector<uint8_t>& seed,
   std::cout << "Hosted CLAP rendered identical samples, preserved state, and rejected truncation.\n";
 }
 
+#if defined(T3K_CHECK_AUV2)
+void checkAuState(const char* binary, const std::vector<uint8_t>& seed,
+                  const std::vector<float>& expected) {
+  const auto closeModule = [](void* handle) { dlclose(handle); };
+  const std::unique_ptr<void, decltype(closeModule)> module(dlopen(binary, RTLD_LOCAL | RTLD_NOW), closeModule);
+  if (!module) throw std::runtime_error(dlerror());
+  const auto factory = reinterpret_cast<AudioComponentFactoryFunction>(
+      dlsym(module.get(), "Tone3000NativeAUFactory"));
+  require(factory != nullptr, "Could not find the AU factory");
+  const AudioComponentDescription description{kAudioUnitType_Effect, 'TnPv', 'Gnrs', 0, 0};
+  const auto component = AudioComponentRegister(&description, CFSTR("TONE3000 local state check"), 1, factory);
+  require(component != nullptr, "Could not register the local AU");
+
+  const auto dispose = [](AudioUnit unit) { AudioComponentInstanceDispose(unit); };
+  const auto makeUnit = [&] {
+    AudioUnit unit = nullptr;
+    require(AudioComponentInstanceNew(component, &unit) == noErr && unit != nullptr,
+            "Could not instantiate the local AU");
+    return std::unique_ptr<std::remove_pointer_t<AudioUnit>, decltype(dispose)>(unit, dispose);
+  };
+  const auto restore = [](AudioUnit unit, CFPropertyListRef state) {
+    return AudioUnitSetProperty(unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0,
+                                &state, sizeof(state)) == noErr;
+  };
+  auto original = makeUnit();
+  CFPropertyListRef templateState = nullptr;
+  UInt32 templateSize = sizeof(templateState);
+  require(AudioUnitGetProperty(original.get(), kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global,
+                               0, &templateState, &templateSize) == noErr && templateState &&
+              CFGetTypeID(templateState) == CFDictionaryGetTypeID(), "AU could not supply ClassInfo");
+  CFMutableDictionaryRef seedPlist = CFDictionaryCreateMutableCopy(
+      nullptr, 0, static_cast<CFDictionaryRef>(templateState));
+  CFRelease(templateState);
+  require(seedPlist != nullptr, "Could not copy AU ClassInfo");
+  CFDataRef data = CFDataCreate(nullptr, seed.data(), static_cast<CFIndex>(seed.size()));
+  require(data != nullptr, "Could not create AU state payload");
+  CFDictionaryRemoveValue(seedPlist, CFSTR("pulp-state-v2"));
+  CFDictionarySetValue(seedPlist, CFSTR("pulp-state"), data);
+  CFRelease(data);
+  const bool restored = restore(original.get(), seedPlist);
+  CFRelease(seedPlist);
+  require(restored, "AU rejected active rig state");
+
+  CFPropertyListRef saved = nullptr;
+  UInt32 savedSize = sizeof(saved);
+  require(AudioUnitGetProperty(original.get(), kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global,
+                               0, &saved, &savedSize) == noErr && saved, "AU could not save ClassInfo");
+  auto reopened = makeUnit();
+  const bool reopenedOk = restore(reopened.get(), saved);
+  CFRelease(saved);
+  require(reopenedOk, "A fresh AU rejected saved ClassInfo");
+  const auto unit = reopened.get();
+
+  AudioStreamBasicDescription stream{};
+  stream.mSampleRate = 48000;
+  stream.mFormatID = kAudioFormatLinearPCM;
+  stream.mFormatFlags = static_cast<UInt32>(kAudioFormatFlagsNativeFloatPacked) | kAudioFormatFlagIsNonInterleaved;
+  stream.mBytesPerPacket = stream.mBytesPerFrame = sizeof(float);
+  stream.mFramesPerPacket = 1;
+  stream.mChannelsPerFrame = 2;
+  stream.mBitsPerChannel = 32;
+  for (const auto scope : {kAudioUnitScope_Input, kAudioUnitScope_Output}) {
+    require(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, scope, 0,
+                                 &stream, sizeof(stream)) == noErr, "AU rejected the test stream");
+  }
+
+  struct Input {
+    const pulp::audio::BufferView<const float>* block = nullptr;
+  } input;
+  AURenderCallbackStruct callback{
+      [](void* context, AudioUnitRenderActionFlags*, const AudioTimeStamp*, UInt32, UInt32 frames,
+         AudioBufferList* buffers) -> OSStatus {
+        const auto* block = static_cast<Input*>(context)->block;
+        if (!block || buffers->mNumberBuffers != 2 || frames != block->num_samples())
+          return kAudioUnitErr_InvalidPropertyValue;
+        for (UInt32 channel = 0; channel < 2; ++channel) {
+          auto& buffer = buffers->mBuffers[channel];
+          const auto* source = block->channel_ptr(channel);
+          if (buffer.mData) {
+            if (buffer.mDataByteSize < frames * sizeof(float)) return kAudioUnitErr_InvalidPropertyValue;
+            std::memcpy(buffer.mData, source, frames * sizeof(float));
+          } else {
+            buffer.mData = const_cast<float*>(source);
+          }
+          buffer.mDataByteSize = frames * sizeof(float);
+          buffer.mNumberChannels = 1;
+        }
+        return noErr;
+      }, &input};
+  require(AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input,
+                               0, &callback, sizeof(callback)) == noErr, "Could not connect the AU input");
+  require(AudioUnitInitialize(unit) == noErr, "Could not initialize the reopened AU");
+
+  AudioTimeStamp timestamp{};
+  timestamp.mFlags = kAudioTimeStampSampleTimeValid;
+  const auto rendered = renderBlocks([&](auto& output, const auto& source) {
+    input.block = &source;
+    struct StereoBuffers {
+      UInt32 count = 2;
+      AudioBuffer buffers[2]{};
+    } buffers;
+    for (UInt32 channel = 0; channel < 2; ++channel)
+      buffers.buffers[channel] = {1, 128 * sizeof(float), output.channel_ptr(channel)};
+    require(AudioUnitRender(unit, nullptr, &timestamp, 0, 128,
+                            reinterpret_cast<AudioBufferList*>(&buffers)) == noErr, "AU render failed");
+    timestamp.mSampleTime += 128;
+  });
+  require(AudioUnitUninitialize(unit) == noErr, "Could not uninitialize the AU");
+  require(rendered == expected, "Reopened AU rendered different samples");
+  std::cout << "A fresh AU restored its saved ClassInfo and rendered identical samples.\n";
+}
+#endif
+
 void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
                     const std::vector<float>& expected) {
   pulp::host::PluginInfo info;
@@ -275,11 +391,18 @@ int main(int argc, char** argv) {
   if (argc != 3
 #if defined(T3K_CHECK_PLUGIN_FORMATS)
       && argc != 4 && argc != 5
+#if defined(T3K_CHECK_AUV2)
+      && argc != 6
+#endif
 #endif
   ) {
     std::cerr << "Usage: " << argv[0] << " <file.nam> <cabinet.wav>"
 #if defined(T3K_CHECK_PLUGIN_FORMATS)
-              << " [CLAP bundle executable [VST3 bundle]]"
+              << " [CLAP bundle executable [VST3 bundle"
+#if defined(T3K_CHECK_AUV2)
+              << " [AU bundle executable]"
+#endif
+              << "]]"
 #endif
               << "\n       " << argv[0] << " --verify-preset <file.tonepreset>\n";
     return 2;
@@ -494,7 +617,10 @@ int main(int argc, char** argv) {
     }
 #if defined(T3K_CHECK_PLUGIN_FORMATS)
     if (argc >= 4) checkClapState(argv[3], state, before, expected, processor.descriptor().tail_samples);
-    if (argc == 5) checkVst3State(argv[4], state, expected);
+    if (argc >= 5) checkVst3State(argv[4], state, expected);
+#if defined(T3K_CHECK_AUV2)
+    if (argc == 6) checkAuState(argv[5], state, expected);
+#endif
 #endif
     {
       auto& edited = static_cast<t3k::Processor&>(*restored.processor());

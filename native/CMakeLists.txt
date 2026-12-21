@@ -192,4 +192,8 @@ target_link_libraries(tone3000-check-rig-state PRIVATE Tone3000Native::Processor
 if(APPLE OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(tone3000-check-rig-state PRIVATE T3K_CHECK_PLUGIN_FORMATS)
     target_link_libraries(tone3000-check-rig-state PRIVATE Pulp::host Pulp::clap ${CMAKE_DL_LIBS})
+    if(APPLE AND NOT IOS)
+        target_compile_definitions(tone3000-check-rig-state PRIVATE T3K_CHECK_AUV2)
+        target_link_libraries(tone3000-check-rig-state PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
+    endif()
 endif()
