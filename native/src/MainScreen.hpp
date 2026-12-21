@@ -6,6 +6,7 @@
 #include "ChainGallery.hpp"
 #include "EditorAssets.hpp"
 #include "FixedRowScroll.hpp"
+#include "ModelPicker.hpp"
 #include "Tuner.hpp"
 #include "tone3000_tuner_font_data.hpp"
 
@@ -125,6 +126,40 @@ public:
   void showAccountMenu(MenuRows rows) {
     showHeaderMenu(std::move(rows), 810, 190, true);
   }
+
+  bool modelPickerOpen() const { return modelPicker_ && modelPicker_->visible(); }
+
+  void closeModelPicker() {
+    if (!modelPickerOpen()) return;
+    modelPicker_->releaseSearchFocus();
+    modelPicker_->set_visible(false);
+    modelPickerDismiss_->set_visible(false);
+    request_repaint();
+  }
+
+  ModelPicker& openModelPicker(std::function<void(int)> select) {
+    closeHeaderMenu();
+    if (modelPicker_) {
+      remove_child(modelPicker_);
+      remove_child(modelPickerDismiss_);
+    }
+    auto dismiss = std::make_unique<Action>("Close model picker");
+    dismiss->on_click = [this] { closeModelPicker(); };
+    dismiss->set_z_index(3);
+    modelPickerDismiss_ = dismiss.get();
+    add_child(std::move(dismiss));
+    auto picker = std::make_unique<ModelPicker>([this, select = std::move(select)](int id) {
+      closeModelPicker();
+      select(id);
+    }, [this] { closeModelPicker(); });
+    picker->set_z_index(4);
+    modelPicker_ = picker.get();
+    add_child(std::move(picker));
+    invalidate_layout();
+    return *modelPicker_;
+  }
+
+  ModelPicker* modelPicker() { return modelPickerOpen() ? modelPicker_ : nullptr; }
 
   void addLocalFileAction(std::function<void()> load) {
     gallery_->onEmptySlotMenu([this, load = std::move(load)](vellum::view::Point point) {
@@ -312,11 +347,13 @@ public:
   void setDetail(std::optional<DetailState> detail) {
     if (detail_ && !detail) gallery_->reveal(detail_->index);
     if (!detail || !detail_ || detail_->index != detail->index) {
+      closeModelPicker();
       eqVisible_ = false;
       infoVisible_ = false;
     }
     if (detail && !detail->catalogToneId) infoVisible_ = false;
     if (!detail || !detail_ || detail_->catalogToneId != detail->catalogToneId) {
+      closeModelPicker();
       infoVisible_ = false;
       infoCounts_.reset();
     }
@@ -446,6 +483,14 @@ public:
       position(*detailPrevious_, fit, 201, 395 + stretch, 20, 36);
       position(*detailNext_, fit, 652 - normalizeRailWidth(), 395 + stretch, 20, 36);
       position(*detailModel_, fit, 231, 395 + stretch, 411 - normalizeRailWidth(), 36);
+      if (modelPickerOpen()) {
+        modelPickerDismiss_->set_bounds(local_bounds());
+        modelPicker_->setDesignScale(fit.scale);
+        const auto height = modelPicker_->designHeight();
+        position(*modelPicker_, fit, 189, 391 + stretch - height,
+                 586 - normalizeRailWidth(), height);
+        modelPicker_->layout_children_if_needed();
+      }
       if (detailLite_) position(*detailLite_, fit, 157, 137 + stretch, 34, 24);
       if (detailFull_) position(*detailFull_, fit, 191, 137 + stretch, 35, 24);
       if (detailNormalize_) position(*detailNormalize_, fit, 827, 402 + stretch, 24, 23);
@@ -1584,6 +1629,8 @@ private:
   vellum::view::Label* infoDescription_ = nullptr;
   Action* detailRemove_ = nullptr;
   Action* detailModel_ = nullptr;
+  Action* modelPickerDismiss_ = nullptr;
+  ModelPicker* modelPicker_ = nullptr;
   Action* detailEq_ = nullptr;
   Action* eqPower_ = nullptr;
   Action* eqPre_ = nullptr;

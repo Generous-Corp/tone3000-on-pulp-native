@@ -3,9 +3,9 @@
 Upstream is [TONE3000 v0.0.14](https://github.com/tone-3000/tone3000-plugin/tree/v0.0.14).
 The port capture is from `d2b1884ea56f5de73a3a282d61a20a322e48235d`. The inventory below uses
 all 126 named upstream testbed states. All 126 upstream captures exist. The
-baseline run produced 10 equal-size pairs. A separate Settings run added one
-pair, leaving 115 states without matching port captures. All 11 pairs have
-pixel differences. Differences include renderer and fixture differences and
+baseline run produced 10 equal-size pairs. The Settings and inline model
+picker runs added three pairs, leaving 113 states without matching port
+captures. All 13 pairs have pixel differences. Differences include renderer and fixture differences and
 require review by control. No row has enough evidence to sign off as 1:1.
 
 The pair paths below are relative to the checkout. The files are local build
@@ -75,8 +75,8 @@ Load local models and IRs. Open and close each detail, toggle bypass, and verify
 | Block detail - info view, signed out (`main-detail-info-signed-out`) | Different | Partial. Info, sign-in action and scrolling fixture | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-info-signed-out.png) |
 | Block EQ - slider view (`main-detail-eq-sliders`) | Different | Partial. EQ open, enable and control edits | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-eq-sliders.png) |
 | Block EQ - curve view (`main-detail-eq-curve`) | Different | Partial. Band drag, Q and filter type edits | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-eq-curve.png) |
-| Block detail - model picker open (`main-detail-model-select`) | Port picker capture missing. The loaded block fixture shows the folder tally. | Partial. Model neighbors, page wrap, and tally restore pass in fixtures. The model name opens the picker. | — |
-| Block detail - model picker searched (`main-detail-model-search`) | Port capture missing | Unverified | — |
+| Block detail - model picker open (`main-detail-model-select`) | Different. Inline list matches the upstream placement and shows the current model. | Partial. Fixture opens from model name and selects a row. Model neighbor, page wrap and tally restore checks pass. | [A/B](../build-parity-latest/inline-model-picker/main-detail-model-select-ab.png) |
+| Block detail - model picker searched (`main-detail-model-search`) | Different. The same query displays the same first five results. | Partial. Fixture types the query and selects the first match by pointer. Live selection, keyboard navigation and DAW testing remain open. | [A/B](../build-parity-latest/inline-model-picker/main-detail-model-search-ab.png) |
 | Signal chain - stereo, independent lanes (`main-stereo`) | Port capture missing | Unverified | — |
 | Signal chain - stereo, branched (`main-stereo-branched`) | Port capture missing | Unverified | — |
 | Signal chain - stereo, merged (`main-stereo-merged`) | Port capture missing | Unverified | — |

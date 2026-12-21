@@ -450,7 +450,9 @@ int main(int argc, char** argv) {
   const bool eq = eqCurve || (argc == 3 && std::string_view(argv[2]) == "--eq");
   const bool signedOutInfo = argc == 3 && std::string_view(argv[2]) == "--detail-info-signed-out";
   const bool shareNotice = argc == 3 && std::string_view(argv[2]) == "--detail-share";
-  const bool catalogDetail = shareNotice || signedOutInfo || (argc == 3 && std::string_view(argv[2]) == "--detail-catalog");
+  const bool modelSearch = argc == 3 && std::string_view(argv[2]) == "--detail-model-search";
+  const bool modelSelect = modelSearch || (argc == 3 && std::string_view(argv[2]) == "--detail-model-select");
+  const bool catalogDetail = modelSelect || shareNotice || signedOutInfo || (argc == 3 && std::string_view(argv[2]) == "--detail-catalog");
   const bool bypassed = argc == 3 && std::string_view(argv[2]) == "--detail-bypassed";
   const bool blockOptions = argc == 3 && std::string_view(argv[2]) == "--detail-block-options";
   const bool detail = eq || catalogDetail || bypassed || blockOptions || (argc == 3 && std::string_view(argv[2]) == "--detail");
@@ -471,7 +473,7 @@ int main(int argc, char** argv) {
   });
   const bool tuner = tunerFixture != std::end(tunerFixtures);
   if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner|--settings] or --check-gallery or --check-presets\n"
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner|--settings] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n";
     return 2;
   }
@@ -496,12 +498,27 @@ int main(int argc, char** argv) {
   t3k::MainScreen::DetailState display{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3",
                                        true, {}, false, false, "Amp Head"};
   bool shareClicked = false;
+  int pickedModel = 0;
   if (detail) {
     const auto action = [] {};
     root.addDetailActions(action, [&] {
       display.enabled = !display.enabled;
       root.setDetail(display);
-    }, action, action, action, action, {}, [&] {
+    }, action, action, action, action, [&] {
+      auto& picker = root.openModelPicker([&](int id) { pickedModel = id; });
+      if (modelSearch) {
+        picker.setOptions({{1, "AC30-6 TB Brl 3"}, {2, "AC30-6 TB Brl 2"},
+                           {3, "AC30-6 TB Brl 4"}, {4, "AC30-6 TB Nrm 2"},
+                           {5, "AC30-6 TB Nrm 3"}, {6, "AC30-6 TB Nrm 4"},
+                           {7, "AC30-6 TB Brl 5"}, {8, "AC30-6 TB Brl 6"},
+                           {9, "AC30-6 TB Brl 7"}, {10, "AC30-6 TB Nrm 5"},
+                           {11, "AC30-6 TB Nrm 6"}, {12, "AC30-6 TB Nrm 7"}}, 1);
+      } else {
+        picker.setOptions({{1, "AC30-6 TB Brl 3"}, {2, "AC30-6 TB Brl 2"},
+                           {3, "AC30-6 TB Brl 4"}, {4, "AC30-6 TB Nrm 2"},
+                           {5, "AC30-6 TB Nrm 3"}, {6, "AC30-6 TB Nrm 4"}}, 1);
+      }
+    }, [&] {
       shareClicked = true;
       root.setNotice("Link Copied");
     });
@@ -520,6 +537,11 @@ int main(int argc, char** argv) {
     root.addKnob("", 817, true).set_value(.85f);
     root.addKnob("", 877, true).set_value(.5f);
     display.catalogToneId = catalogDetail || eq ? 42 : 0;
+    if (modelSelect) {
+      display.title = "'02 Vox AC30/6 Top Boost";
+      display.model = "AC30-6 TB Brl 3";
+      display.canStepModel = true;
+    }
     if (signedOutInfo) display.title = "'02 Vox AC30/6 Top Boost";
     if (eq) {
       display.eq.bands[0] = {t3k::BlockEqType::lowCut, 80, 0, .71f};
@@ -541,8 +563,8 @@ int main(int argc, char** argv) {
     }
     if (catalogDetail && !signedOutInfo) {
       display.canChooseModel = true;
-      display.modelPosition = 2;
-      display.modelCount = 6;
+      display.modelPosition = modelSelect ? 1 : 2;
+      display.modelCount = modelSearch ? 12 : 6;
     }
     root.setDetail(display);
     if (catalogDetail && !signedOutInfo) root.setBlockInfoCounts({5246, 320, 6});
@@ -602,6 +624,26 @@ int main(int argc, char** argv) {
     }
   }
 
+  if (modelSelect) {
+    auto* trigger = root.hit_test({436, 413});
+    if (!trigger || trigger == &root) return 1;
+    trigger->on_mouse_down({20, 18});
+    trigger->on_mouse_up({20, 18});
+    if (!root.modelPickerOpen()) return 1;
+    root.layout_children_if_needed();
+    auto* search = dynamic_cast<vellum::view::TextEditor*>(root.hit_test({218, 166}));
+    if (!search) return 1;
+    if (modelSearch) {
+      search->on_text_input({"nrm"});
+      root.layout_children_if_needed();
+      if (search->text() != "nrm") return 1;
+      const auto pickerBounds = root.modelPicker()->bounds();
+      const float y = pickerBounds.y + 66;
+      auto* row = dynamic_cast<vellum::view::TextButton*>(root.hit_test({250, y}));
+      if (!row || row->label() != "AC30-6 TB Nrm 2") return 1;
+    }
+  }
+
   const int rasterScale = resize ? 3 : 2;
   auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(
       rasterScale * t3k::MainScreen::designWidth, rasterScale * t3k::MainScreen::designHeight));
@@ -626,6 +668,14 @@ int main(int argc, char** argv) {
     }
   } else {
     root.paint_all(canvas);
+  }
+  if (modelSelect) {
+    const auto pickerBounds = root.modelPicker()->bounds();
+    auto* row = root.hit_test({250, pickerBounds.y + 66});
+    if (!row) return 1;
+    row->on_mouse_down({15, 15});
+    row->on_mouse_up({15, 15});
+    if (pickedModel != (modelSearch ? 4 : 1) || root.modelPickerOpen()) return 1;
   }
   SkPixmap image;
   if (!surface->peekPixels(&image)) return 1;
