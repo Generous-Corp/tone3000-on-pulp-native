@@ -164,12 +164,13 @@ int checkBlockEqControls() {
     graph->on_mouse_down({250 * scale, 75 * scale});
     graph->on_mouse_drag({313 * scale, 238 * scale});
     graph->on_mouse_up({313 * scale, 238 * scale});
-    if (root.hit_test({426 * scale, 410 * scale}) != graph ||
-        !click(150, 412) || settings.bands[0].type != t3k::BlockEqType::lowCut) return 1;
-    auto* q = dynamic_cast<vellum::view::Fader*>(root.hit_test({430 * scale, 412 * scale}));
+    if (root.hit_test({426 * scale, 410 * scale}) != graph) return 1;
+    auto* q = dynamic_cast<vellum::view::Fader*>(root.hit_test({404 * scale, 150 * scale}));
     if (!q) return 1;
     q->set_current_value(.7);
-    if (settings.bands[0].q <= 1 || !click(795, 150) || q->visible() || shares != 0) return 1;
+    if (settings.bands[0].q <= 1 || !click(177, 150) ||
+        settings.bands[0].type != t3k::BlockEqType::lowCut ||
+        !click(795, 150) || q->visible() || shares != 0) return 1;
 
     root.setDetail(t3k::MainScreen::DetailState{
         .type = "NAM", .index = 0, .count = 1, .enabled = true,

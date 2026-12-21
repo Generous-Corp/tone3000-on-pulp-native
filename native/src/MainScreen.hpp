@@ -441,8 +441,8 @@ public:
         position(*eqPre_, fit, 580 - shift, 135 + stretch, 36, 27);
         position(*eqReset_, fit, 624 - shift, 135 + stretch, 55, 27);
         position(*eqMode_, fit, 712 - shift, 135 + stretch, 56, 27);
-        position(*eqType_, fit, 120, 401 + stretch, 68, 22);
-        position(*eqQ_, fit, 387, 402 + stretch, 90, 20);
+        position(*eqType_, fit, 152, 137 + stretch, 65, 24);
+        position(*eqQ_, fit, 373, 139 + stretch, 62, 20);
         position(*eqCurveInput_, fit, eqPlotX, eqPlotY + stretch, eqPlotWidth, eqPlotHeight);
         for (std::size_t i = 0; i < eqGains_.size(); ++i)
           position(*eqGains_[i], fit, 180 + 127.5f * i, 196 + stretch, 26, 226);
@@ -1009,8 +1009,8 @@ private:
     canvas.fill_text(typeLabel, typeX, labelY);
     char text[64];
     std::snprintf(text, sizeof(text), "%.0f Hz   %+.1f dB   Q %.2f", band.frequency, eqBandGain(band), band.q);
-    label(canvas, types[static_cast<std::size_t>(band.type)], 129, 415 + stretch, 11);
-    label(canvas, text, 198, 415 + stretch, 11, "monospace");
+    label(canvas, types[static_cast<std::size_t>(band.type)], 158, 154 + stretch, 11);
+    label(canvas, text, 222, 154 + stretch, 10, "monospace");
   }
 
   static void paintBlockBadge(vellum::canvas::Canvas& canvas, const std::string& text,
