@@ -513,10 +513,23 @@ private:
     label(canvas, "Out", 864, 383 + stretch, 13);
     canvas.set_fill_color(Color::rgba(.17f, .17f, .18f, 1));
     canvas.fill_rounded_rect(189, 395 + stretch, 586, 36, 8);
-    if (detail_->canStepModel) {
-      label(canvas, "‹", 207, 418 + stretch, 20);
-      label(canvas, "›", 656, 418 + stretch, 20);
+    const auto navigationColor = detail_->canStepModel ? Color::rgba(.91f, .91f, .93f, 1)
+                                                       : Color::rgba(.55f, .55f, .57f, 1);
+    canvas.set_stroke_color(navigationColor);
+    canvas.set_line_width(1.15f);
+    for (const float direction : {-1.0f, 1.0f}) {
+      const float x = direction < 0 ? 208.0f : 664.0f;
+      canvas.stroke_line(x - 5 * direction, 408 + stretch, x, 413 + stretch);
+      canvas.stroke_line(x, 413 + stretch, x - 5 * direction, 418 + stretch);
     }
+    canvas.set_stroke_color(Color::rgba(.28f, .28f, .30f, 1));
+    canvas.stroke_line(682.5f, 400 + stretch, 682.5f, 426 + stretch);
+    canvas.set_stroke_color(Color::rgba(.65f, .65f, .67f, 1));
+    canvas.stroke_rounded_rect(710, 410 + stretch, 11, 6, 1);
+    canvas.stroke_line(710, 410 + stretch, 710, 407 + stretch);
+    canvas.stroke_line(710, 407 + stretch, 715, 407 + stretch);
+    canvas.stroke_line(715, 407 + stretch, 718, 410 + stretch);
+    if (!detail_->canChooseModel) label(canvas, "1/1", 730, 418 + stretch, 12);
     canvas.save();
     canvas.clip_rect(234, 395 + stretch, 402, 36);
     canvas.set_fill_color(Color::rgba(.91f, .91f, .93f, 1));
@@ -575,7 +588,8 @@ private:
     canvas.stroke_line(879, 146, 891, 146);
     canvas.stroke_line(883, 144, 887, 144);
     canvas.stroke_rounded_rect(881, 146, 8, 9, 1);
-    canvas.stroke_line(885, 148, 885, 153);
+    canvas.stroke_line(884, 148, 884, 153);
+    canvas.stroke_line(886, 148, 886, 153);
     canvas.restore();
   }
 
@@ -810,15 +824,21 @@ private:
       const float diskScale = diameter_ / 48;
       canvas.translate(35 * (1 - diskScale), 54 * (1 - diskScale));
       canvas.scale(diskScale, diskScale);
-      canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
-      canvas.fill_circle(35, 30, 24);
-      canvas.set_stroke_color(Color::rgba(1, 1, 0, 1));
-      canvas.set_line_width(2);
-      canvas.stroke_arc(35, 30, 22, 2.35f, 2.35f + value() * 4.71f);
       const auto gray = [](int value) {
         const float shade = value / 255.0f;
         return Color::rgba(shade, shade, shade, 1);
       };
+      canvas.set_fill_color(gray(29));
+      canvas.fill_circle(35, 30, 24);
+      canvas.set_fill_color(gray(0));
+      canvas.fill_circle(35, 30, 24 * .984f);
+      constexpr float start = 2.35619449f, sweep = 4.71238898f;
+      const float angle = start + value() * sweep;
+      if (angle - start > .00436f) {
+        canvas.set_stroke_color(Color::rgba(1, 1, 0, 1));
+        canvas.set_line_width(24 * .1012f);
+        canvas.stroke_arc(35, 30, 24 * .9156f, start, angle);
+      }
       canvas.set_fill_color(gray(29));
       canvas.fill_circle(35, 30, 24 * .864f);
       const int primary[][2] = {{168, 61}, {169, 36}, {151, 35}};
@@ -833,9 +853,17 @@ private:
         canvas.fill_circle(35, 30, radius);
       }
       canvas.clear_fill_gradient();
-      const float angle = 2.35f + value() * 4.71f;
-      canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
-      canvas.fill_circle(35 + 13 * std::cos(angle), 30 + 13 * std::sin(angle), 3);
+      const float pointerX = 35 + 24 * .51f * std::cos(angle);
+      const float pointerY = 30 + 24 * .51f * std::sin(angle);
+      constexpr float pointerRadius = 24 * .144f;
+      const Color bevel[] = {gray(4), gray(27), gray(98), gray(169), gray(169)};
+      const float bevelStops[] = {0, .2f, .5f, .78f, 1};
+      canvas.set_fill_gradient_linear(pointerX, pointerY - pointerRadius, pointerX,
+                                      pointerY + pointerRadius, bevel, bevelStops, 5);
+      canvas.fill_circle(pointerX, pointerY, pointerRadius);
+      canvas.clear_fill_gradient();
+      canvas.set_fill_color(gray(0));
+      canvas.fill_circle(pointerX, pointerY, 24 * .1025f);
       canvas.restore();
       canvas.set_fill_color(Color::rgba(.59f, .59f, .62f, 1));
       canvas.set_text_align(vellum::canvas::TextAlign::center);
