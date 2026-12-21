@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BlockEq.hpp"
+#include "BlockSpectrum.hpp"
 #include "BlockIcons.hpp"
 #include "ChainGallery.hpp"
 #include "EditorAssets.hpp"
@@ -134,6 +135,14 @@ public:
     detailRemove_ = &addAction("Remove block", std::move(remove));
     detailModel_ = &addAction("Browse models", std::move(chooseModel));
     setDetail({});
+  }
+
+  bool blockEqOpen() const noexcept { return detail_.has_value() && eqVisible_; }
+
+  void setBlockSpectrum(std::optional<BlockSpectrum::Bins> bins) {
+    if (bins == blockSpectrum_) return;
+    blockSpectrum_ = std::move(bins);
+    request_repaint();
   }
 
   void addBlockEqControls(std::function<void(const BlockEqSettings&)> change) {
@@ -601,6 +610,7 @@ private:
       canvas.set_font("monospace", 12);
       canvas.fill_text("EQ", 795, 153 + stretch);
       if (eqVisible_) {
+        paintBlockSpectrum(canvas, stretch);
         if (eqCurveVisible_) paintBlockEqCurve(canvas, stretch);
         else paintBlockEq(canvas, stretch);
         return;
@@ -731,6 +741,27 @@ private:
   static float eqFrequency(float position) { return 20 * std::pow(1000.0f, position); }
   static float eqFrequencyPosition(float hz) { return std::log(hz / 20) / std::log(1000.0f); }
   static float eqGainPosition(float db) { return std::clamp((15 - db) / 30, 0.0f, 1.0f); }
+
+  void paintBlockSpectrum(vellum::canvas::Canvas& canvas, float stretch) const {
+    if (!blockSpectrum_) return;
+    using vellum::canvas::Color;
+    const float top = eqPlotY + stretch;
+    const float floor = 446 + stretch;
+    std::array<vellum::canvas::Point2D, BlockSpectrum::Bins{}.size() + 2> points;
+    points.front() = {eqPlotX, floor};
+    points.back() = {eqPlotX + eqPlotWidth, floor};
+    for (std::size_t i = 0; i < blockSpectrum_->size(); ++i) {
+      const float x = eqPlotX + eqPlotWidth * i / (blockSpectrum_->size() - 1);
+      const float level = std::clamp(((*blockSpectrum_)[i] + 80) / 80, 0.0f, 1.0f);
+      points[i + 1] = {x, floor - (floor - top) * level};
+    }
+    const Color colors[] = {Color::rgba(0, 0, 1, .30f), Color::rgba(1, 1, 0, .30f),
+                            Color::rgba(1, 0, 0, .30f), Color::rgba(1, 0, 0, .30f)};
+    const float stops[] = {0, .4f, .7f, 1};
+    canvas.set_fill_gradient_linear(eqPlotX, floor, eqPlotX, top, colors, stops, 4);
+    canvas.fill_path(points.data(), points.size());
+    canvas.clear_fill_gradient();
+  }
 
   void paintBlockEqCurve(vellum::canvas::Canvas& canvas, float stretch) const {
     using vellum::canvas::Color;
@@ -1209,6 +1240,7 @@ private:
   std::size_t eqBand_ = 0;
   bool eqCurveVisible_ = false;
   bool eqCurveDragging_ = false;
+  std::optional<BlockSpectrum::Bins> blockSpectrum_;
   bool eqVisible_ = false;
   std::array<EqFader*, 6> eqGains_{};
   std::function<void(const BlockEqSettings&)> eqChange_;

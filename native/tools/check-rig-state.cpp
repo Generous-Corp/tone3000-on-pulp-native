@@ -300,6 +300,25 @@ int main(int argc, char** argv) {
         return render(host);
       };
       const auto flat = renderState(flatState);
+      {
+        pulp::format::HeadlessHost spectrumHost(createTone3000);
+        require(spectrumHost.load_state(flatState), "Could not restore the spectrum fixture");
+        auto& spectrumProcessor = static_cast<t3k::Processor&>(*spectrumHost.processor());
+        auto& spectrum = spectrumProcessor.blockSpectrum();
+        spectrumHost.prepare(48000, 128, 2, 2);
+        require(spectrum.open(0) && !spectrum.open(1), "Spectrum allowed two simultaneous readers");
+        require(render(spectrumHost) == flat, "Spectrum tap changed audio");
+        const auto bins = spectrum.read(1.0 / 30);
+        require(*std::max_element(bins.begin(), bins.end()) > -60, "Spectrum did not receive block audio");
+        render(spectrumHost);
+        spectrum.close();
+        require(spectrum.open(1), "Could not switch the spectrum to a different block");
+        const auto resetBins = spectrum.read(1.0 / 30);
+        require(*std::max_element(resetBins.begin(), resetBins.end()) <= -99,
+                "Spectrum retained queued audio from the previous block");
+        spectrum.close();
+        std::cout << "Block spectrum captured audio, preserved samples, and rejected stale packets.\n";
+      }
       settings.eq.bands[2].gainDb = 12.0f;
       require(eqProcessor.setBlockSettings(0, settings), "Could not set the EQ band");
       const auto postState = eqHost.save_state();

@@ -469,6 +469,7 @@ bool Processor::setBlockSettings(std::size_t index, BlockSettings settings) {
 void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, float targetDb, bool meterAudio) {
   bool stereoOpened = false;
   std::size_t padding = 0;
+  const auto spectrumSelection = blockSpectrum_.selection();
   for (std::size_t index = 0; index < rig.blocks.size(); ++index) {
     const auto& block = rig.blocks[index];
     if (!block.settings.enabled) continue;
@@ -533,6 +534,11 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
         }
       }
       stereoOpened = stereoOpened || opensStereo;
+    }
+    if (BlockSpectrum::selected(spectrumSelection, index)) {
+      for (std::size_t i = padding; i < frames; ++i)
+        blockSpectrum_.capture(spectrumSelection, chainScratch_[i],
+                               stereoOpened ? rightScratch_[i] : chainScratch_[i]);
     }
     if (metered) {
       float outPeak = peakOf(chainScratch_.data() + padding, frames - padding);

@@ -294,6 +294,7 @@ public:
   void editor_idle() {
     finishCatalogModelStep();
     if (tunerOpen_) main_->setTunerReading(processor_.tuner().read());
+    updateBlockSpectrum();
     for (auto* card : catalogCards_) card->updateArtwork();
     for (auto& [url, artwork] : chainArtwork_)
       if (artwork->update()) main_->request_repaint();
@@ -476,7 +477,29 @@ private:
     main_->resetBlockMeters();
   }
 
+  void updateBlockSpectrum() {
+    const auto target = metering_ && main_->blockEqOpen() ? meteredBlock_ : std::nullopt;
+    auto& spectrum = processor_.blockSpectrum();
+    if (target != spectrumBlock_) {
+      if (spectrumBlock_) spectrum.close();
+      spectrumBlock_.reset();
+      main_->setBlockSpectrum(std::nullopt);
+      if (target && spectrum.open(*target)) spectrumBlock_ = target;
+    }
+    if (!spectrumBlock_) return;
+    const auto now = std::chrono::steady_clock::now();
+    const auto elapsed = std::chrono::duration<double>(now - lastSpectrumUpdate_).count();
+    if (elapsed < 1.0 / 30.0) return;
+    lastSpectrumUpdate_ = now;
+    main_->setBlockSpectrum(spectrum.read(elapsed));
+  }
+
   void stopMetering() {
+    if (spectrumBlock_) {
+      processor_.blockSpectrum().close();
+      spectrumBlock_.reset();
+      main_->setBlockSpectrum(std::nullopt);
+    }
     closeTuner();
     if (!metering_) return;
     processor_.setMetering(false);
@@ -1369,7 +1392,8 @@ private:
   bool metering_ = false;
   bool tunerOpen_ = false;
   bool tunerMuted_ = false;
-  std::optional<std::size_t> meteredBlock_;
+  std::optional<std::size_t> meteredBlock_, spectrumBlock_;
+  std::chrono::steady_clock::time_point lastSpectrumUpdate_;
   bool catalogFromMain_ = false;
   bool catalogFromModelPicker_ = false;
   vellum::view::View* controls_ = nullptr;

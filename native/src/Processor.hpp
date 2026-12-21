@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BlockEq.hpp"
+#include "BlockSpectrum.hpp"
 #include "CabinetStage.hpp"
 #include "ChainRate.hpp"
 #include "NoiseGate.hpp"
@@ -203,6 +204,7 @@ public:
   }
 
   TunerInput& tuner() noexcept { return tuner_; }
+  BlockSpectrum& blockSpectrum() noexcept { return blockSpectrum_; }
 
   void setBlockMetering(std::size_t index, bool enabled) noexcept {
     if (index >= blockMeters_.size()) return;
@@ -309,6 +311,9 @@ public:
       const bool meterNam = meterAudio && nam && blockMeterRequested(0);
       const bool meterCabinet = meterAudio && cabinet && blockMeterRequested(cabinetIndex);
       MeterPeaks namPeaks{}, cabinetPeaks{};
+      const auto spectrumSelection = blockSpectrum_.selection();
+      const bool spectrumNam = nam && BlockSpectrum::selected(spectrumSelection, 0);
+      const bool spectrumCabinet = cabinet && BlockSpectrum::selected(spectrumSelection, cabinetIndex);
       const auto applyIr = [&](std::size_t frame, float value) {
         const float wet = cabinet ? cabinet->process(value) : value;
         const float wetRight = stereoIr ? cabinet->process(value, 1) : wet;
@@ -316,6 +321,7 @@ public:
           cabinetPeaks.input = std::max(cabinetPeaks.input, std::abs(value));
           cabinetPeaks.output = std::max({cabinetPeaks.output, std::abs(wet), std::abs(wetRight)});
         }
+        if (spectrumCabinet) blockSpectrum_.capture(spectrumSelection, wet, wetRight);
         sink(frame, wet, wetRight);
       };
       if (!nam || !nam->active()) {
@@ -328,8 +334,11 @@ public:
           if (meterNam) namPeaks.input = std::max(namPeaks.input, peakOf(modelInput, count));
           const auto* modelOutput = nam->process(count);
           if (meterNam) namPeaks.output = std::max(namPeaks.output, peakOf(modelOutput, count));
-          for (std::size_t i = 0; i < count; ++i)
-            applyIr(offset + i, static_cast<float>(modelOutput[i]));
+          for (std::size_t i = 0; i < count; ++i) {
+            const auto wet = static_cast<float>(modelOutput[i]);
+            if (spectrumNam) blockSpectrum_.capture(spectrumSelection, wet, wet);
+            applyIr(offset + i, wet);
+          }
         }
       }
       if (meterNam) publishBlockPeaks(0, namPeaks);
@@ -366,6 +375,7 @@ private:
   }
 
   TunerInput tuner_;
+  BlockSpectrum blockSpectrum_;
   std::atomic<unsigned> meterReaders_{0};
   std::atomic<float> inputMeterPeak_{0};
   std::atomic<float> outputMeterPeak_{0};
