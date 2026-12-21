@@ -104,4 +104,6 @@ A local trace-off ABBA comparison on M5 Ultra used the same 16-channel A1 fixtur
 
 In a separate one-instance forced burst, each build delivered 718 GPU blocks. Warm fallback supplied 30 blocks and matched the aligned CPU reference to −104.83 dBFS peak. GPU-only with silence substitution differed by −7.71 dBFS peak across 30 consecutive blocks, about 80 ms of disrupted output. The silence policy is a diagnostic control. The product uses the warm CPU fallback.
 
+The paced renderer also reports completion misses against the original sample clock, maximum callback start delay, and maximum completion lateness. With warm fallback at 48 kHz and 128 frames, one current M5 Ultra run at eight instances finished all 750 periods on time, with a 0.425 ms maximum start delay. At 64 instances all 750 periods missed and maximum completion lateness accumulated to 5.022 s, even though the transport reported 47,872 GPU deliveries and zero CPU fallbacks. The serial headless harness keeps its initial clock when overloaded. Its accumulated lateness measures throughput shortfall over the run. It is separate from reported plugin latency. The deliberate burst option changes release timing while retaining the nominal sample-clock deadlines.
+
 See the [shared GPU audio implementation and benchmark plan](gpu-audio-plan.md).

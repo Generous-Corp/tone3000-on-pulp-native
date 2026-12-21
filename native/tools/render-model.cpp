@@ -260,10 +260,9 @@ int main(int argc, char** argv) {
     std::vector<Clock::duration> timings;
     pulp::midi::MidiBuffer midiIn, midiOut;
     const pulp::host::ParameterEventQueue parameters;
-    const auto waitForFrame = [&](std::size_t frame, Clock::time_point origin) {
-      if (!paced) return;
+    const auto frameTime = [&](std::size_t frame, Clock::time_point origin) {
       const auto elapsed = std::chrono::duration<double>(static_cast<double>(frame) / input->sample_rate);
-      std::this_thread::sleep_until(origin + std::chrono::duration_cast<Clock::duration>(elapsed));
+      return origin + std::chrono::duration_cast<Clock::duration>(elapsed);
     };
     if (prerollBlocks != 0) {
       pulp::audio::Buffer<float> silence(2, block), scratch(2, block);
@@ -271,7 +270,7 @@ int main(int argc, char** argv) {
       auto outView = scratch.view();
       const auto prerollStart = Clock::now();
       for (unsigned i = 0; i < prerollBlocks; ++i) {
-        waitForFrame(i * block, prerollStart);
+        if (paced) std::this_thread::sleep_until(frameTime(i * block, prerollStart));
         plugin->process(outView, inView, midiIn, midiOut, parameters, static_cast<int>(block));
       }
     }
@@ -280,13 +279,15 @@ int main(int argc, char** argv) {
     const ProcessSample before = metricsPath ? sampleProcess() : ProcessSample{};
 #endif
     const auto renderStart = Clock::now();
-    std::size_t callbackOverruns = 0;
+    std::size_t callbackOverruns = 0, scheduledDeadlineMisses = 0;
+    Clock::duration maxCallbackStartDelay{}, maxCompletionLateness{};
     for (std::size_t frame = 0; frame < input->num_frames(); frame += block) {
       const auto callback = frame / block;
       // Pack 32 callbacks together after the GPU has reached steady state.
       // Return to the original clock immediately afterward.
-      if (!deadlineBurst || callback <= burstStart || callback >= burstEnd)
-        waitForFrame(frame, renderStart);
+      const auto scheduledStart = frameTime(frame, renderStart);
+      if (paced && (!deadlineBurst || callback <= burstStart || callback >= burstEnd))
+        std::this_thread::sleep_until(scheduledStart);
       const auto frames = std::min<std::size_t>(block, input->num_frames() - frame);
       const float* in[] = {input->channels[0].data() + frame, input->channels[1].data() + frame};
       float* out[] = {output.channels[0].data() + frame, output.channels[1].data() + frame};
@@ -304,11 +305,18 @@ int main(int argc, char** argv) {
           }
         }
       };
-      if (timingPath) {
+      if (timingPath || paced) {
         const auto start = Clock::now();
         render();
-        const auto duration = Clock::now() - start;
-        timings.push_back(duration);
+        const auto finish = Clock::now();
+        const auto duration = finish - start;
+        if (timingPath) timings.push_back(duration);
+        if (paced) {
+          const auto deadline = frameTime(frame + frames, renderStart);
+          scheduledDeadlineMisses += finish > deadline;
+          maxCallbackStartDelay = std::max(maxCallbackStartDelay, start - scheduledStart);
+          maxCompletionLateness = std::max(maxCompletionLateness, finish - deadline);
+        }
         if (instanceCount > 1 && duration > std::chrono::duration<double>(
                 static_cast<double>(frames) / input->sample_rate))
           ++callbackOverruns;
@@ -337,6 +345,14 @@ int main(int argc, char** argv) {
       if (!file) throw std::runtime_error("Could not write process metrics");
     }
 #endif
+    if (paced) {
+      const auto ns = [](Clock::duration elapsed) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+      };
+      std::cout << "scheduled_deadline_misses=" << scheduledDeadlineMisses
+                << " max_callback_start_delay_ns=" << ns(maxCallbackStartDelay)
+                << " max_completion_lateness_ns=" << ns(maxCompletionLateness) << '\n';
+    }
     if (gpuRequested && host) {
       const auto status = static_cast<t3k::Processor*>(host->processor())->gpuStatus();
       std::cout << "gpu_blocks=" << status.gpuBlocks << " fallback_blocks=" << status.fallbackBlocks
