@@ -212,3 +212,42 @@ An empty rig's first insert, clicked at logical (226, 267), opened the live
 Catalog and rendered its public results. The host state check passed.
 Authenticated downloads, loaded-block EQ interaction and a same-host
 upstream startup comparison are separate acceptance checks.
+
+## Factory preset coverage
+
+Run the preflight against the upstream v0.0.14 factory preset directory.
+
+```sh
+python3 tools/inspect_upstream_preset.py --preflight "$UPSTREAM"/resources/factory-presets/*.t3kpreset
+```
+
+Ampeg Bass Drive passes. Marshall Bluesbreaker and Matchless Crunch
+are the next serial fixtures for output balance and alignment. Dumble
+Spread also requires spread controls. Mesa Pitch Shift needs the pitch
+stage. Bogner Fullstack, Dual Orange Merge, Stereo Crunch Verb, and
+Stereo Fuzz have additional chain lanes or routing flags that the serial
+processor cannot reproduce. Keep the preflight rejection for each
+unsupported setting until the corresponding DSP and state are verified
+with the pinned upstream preset as the reference.
+
+## macOS AUv3 validation
+
+On M5 Ultra, the port at revision
+`5e209bb9b7572a22293e7419f7691c6891e91ecd` built with Pulp v1.301.2 and
+Vellum v0.2.8 using `-DT3K_MACOS_AUV3=ON`. A local copy signed with the
+generated host and extension entitlements passed strict signature
+verification. With only that extension registered for the Audio Unit
+identity, both `auval -v aufx TnP3 Gnrs` and the same command with
+`-oop` passed.
+
+A Core Audio test host instantiated the extension out of process and
+restored saved CPU and GPU WaveNet A1 sessions. Each rendered 144,018
+frames at 48 kHz in 127-frame callbacks. Host-reported latency was zero
+samples for CPU and 384 for GPU. The aligned peak residual was
+−105.34 dBFS. Selecting missing user preset −1000 preserved the loaded
+rig and its reported latency, with a peak residual of −108.1 dBFS
+against the preceding GPU render.
+
+These runs used an ad hoc signed arm64 build. The test host does not
+collect GPU delivery or CPU fallback counts. AUv3 editor interaction in
+a DAW, distribution signing, and iPad runtime verification remain open.
