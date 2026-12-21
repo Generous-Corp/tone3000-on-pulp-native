@@ -129,3 +129,9 @@ capture at the 1024×614 logical design size. Run the importer's
 These regions isolate the fill from the pointer and silhouette. The previous
 capture failed all six checks and the updated standalone passed all six. Keep
 the full-screen comparisons and interaction captures for the rest of each control.
+
+For `main-detail-local-matched`, check the three darker block knob interiors at
+`137 406 4 13`, `808 406 4 13`, and `867 406 4 13`. All three passed with
+the fixture's current knob values. Check that each block meter contains all 12
+dots at x=147 and x=877, starting at y=195 with 14 pixels between centers. Use
+matched input and output peaks for a color comparison of the lit dots.
