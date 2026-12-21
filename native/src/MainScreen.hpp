@@ -926,25 +926,39 @@ private:
     using vellum::canvas::Color;
     const float top = eqPlotY + stretch;
     canvas.set_line_width(1);
-    canvas.set_stroke_color(Color::rgba(.09f, .09f, .10f, 1));
-    for (const float hz : {50, 100, 200, 500, 1000, 2000, 5000, 10000}) {
-      const float x = eqPlotX + eqFrequencyPosition(hz) * eqPlotWidth;
+    constexpr std::array frequencies{50.f, 100.f, 200.f, 500.f, 1000.f, 2000.f, 5000.f, 10000.f};
+    constexpr std::array frequencyLabels{"50", "100", "200", "500", "1k", "2k", "5k", "10k"};
+    canvas.set_stroke_color(Color::rgba(.92f, .92f, .96f, .07f));
+    canvas.set_fill_color(Color::rgba(.92f, .92f, .96f, .40f));
+    canvas.set_text_align(vellum::canvas::TextAlign::left);
+    canvas.set_font("sans-serif", 10);
+    for (std::size_t i = 0; i < frequencies.size(); ++i) {
+      const float x = eqPlotX + eqFrequencyPosition(frequencies[i]) * eqPlotWidth;
       canvas.stroke_line(x, top, x, top + eqPlotHeight);
+      canvas.fill_text(frequencyLabels[i], std::round(x + 4), 442 + stretch);
     }
     for (const float position : {.25f, .5f, .75f}) {
       const float y = top + position * eqPlotHeight;
+      canvas.set_stroke_color(Color::rgba(.92f, .92f, .96f, position == .5f ? .18f : .05f));
       canvas.stroke_line(eqPlotX, y, eqPlotX + eqPlotWidth, y);
     }
     const auto& settings = detail_->eq;
     const BlockEq response(settings, 48000);
-    std::array<vellum::canvas::Point2D, 160> points;
-    for (std::size_t i = 0; i < points.size(); ++i) {
-      const float position = static_cast<float>(i) / (points.size() - 1);
+    constexpr auto curveSamples = static_cast<std::size_t>(eqPlotWidth);
+    std::array<vellum::canvas::Point2D, curveSamples + 2> points;
+    for (std::size_t i = 0; i < curveSamples; ++i) {
+      const float position = static_cast<float>(i) / (curveSamples - 1);
       points[i] = {eqPlotX + position * eqPlotWidth,
                    top + eqGainPosition(response.magnitudeDb(eqFrequency(position), 48000)) * eqPlotHeight};
     }
-    canvas.set_stroke_color(Color::rgba(.58f, .58f, .61f, 1));
-    canvas.stroke_path(points.data(), points.size());
+    const float zero = top + eqGainPosition(0) * eqPlotHeight;
+    points[curveSamples] = {eqPlotX + eqPlotWidth, zero};
+    points[curveSamples + 1] = {eqPlotX, zero};
+    canvas.set_fill_color(Color::rgba(142 / 255.f, 142 / 255.f, 147 / 255.f, .1f));
+    canvas.fill_path(points.data(), points.size());
+    canvas.set_stroke_color(Color::rgba(142 / 255.f, 142 / 255.f, 147 / 255.f, 1));
+    canvas.set_line_width(1.25f);
+    canvas.stroke_path(points.data(), curveSamples);
     for (std::size_t i = 0; i < settings.bands.size(); ++i) {
       const auto& band = settings.bands[i];
       const float x = eqPlotX + eqFrequencyPosition(band.frequency) * eqPlotWidth;
@@ -958,7 +972,8 @@ private:
     }
     const auto& band = settings.bands[eqBand_];
     const char* types[] = {"Low cut", "Low shelf", "Bell", "High shelf", "High cut"};
-    label(canvas, types[static_cast<std::size_t>(band.type)], 125, 431 + stretch, 11);
+    label(canvas, "Band " + std::to_string(eqBand_ + 1) + " · " +
+                      types[static_cast<std::size_t>(band.type)], eqPlotX + 16, top + 23, 11);
     char text[64];
     std::snprintf(text, sizeof(text), "%.0f Hz   %+.1f dB   Q %.2f", band.frequency, band.gainDb, band.q);
     label(canvas, text, 198, 431 + stretch, 11, "monospace");

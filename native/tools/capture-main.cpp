@@ -272,13 +272,25 @@ int main(int argc, char** argv) {
     root.addKnob("", 877, true).set_value(.5f);
     t3k::MainScreen::DetailState display{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3",
                                          true, {}, false, false, "Amp Head"};
-    display.catalogToneId = catalogDetail ? 42 : 0;
+    display.catalogToneId = catalogDetail || eq ? 42 : 0;
     if (signedOutInfo) display.title = "'02 Vox AC30/6 Top Boost";
-    if (eqCurve) {
+    if (eq) {
       display.eq.bands[0] = {t3k::BlockEqType::lowCut, 80, 0, .71f};
       display.eq.bands[1] = {t3k::BlockEqType::bell, 220, -2.5f, 1.2f};
-      display.eq.bands[2] = {t3k::BlockEqType::bell, 800, 3, 1};
+      display.eq.bands[2] = {t3k::BlockEqType::bell, 800, 3, .9f};
+      display.eq.bands[3] = {t3k::BlockEqType::bell, 2200, 1.5f, 1.4f};
+      display.eq.bands[4] = {t3k::BlockEqType::bell, 4500, -1, 2};
       display.eq.bands[5] = {t3k::BlockEqType::highCut, 9500, 0, .71f};
+
+      // Recreate the reference testbed spectrum for the seeded EQ scenarios.
+      t3k::BlockSpectrum::Bins bins{};
+      for (std::size_t i = 0; i < bins.size(); ++i) {
+        const double x = static_cast<double>(i) / (bins.size() - 1);
+        const double offset = x - .28;
+        const double level = -18 - 220 * offset * offset + 4 * std::sin(i * 1.7) * std::exp(-x * 1.5);
+        bins[i] = static_cast<float>(std::clamp(level, -100.0, -8.0));
+      }
+      root.setBlockSpectrum(bins);
     }
     root.setDetail(std::move(display));
     if (catalogDetail && !signedOutInfo) root.setBlockInfoCounts({5246, 320, 6});
@@ -318,8 +330,19 @@ int main(int argc, char** argv) {
     };
     if (signedOutInfo) {
       if (!click(753) || !root.blockInfoOpen()) return 1;
-    } else if (!click(795) || (eqCurve && !click(737))) {
+    } else if (!click(707) || (eqCurve && !click(649))) {
       return 1;
+    }
+    if (eqCurve) {
+      // Select the second band shown in the upstream curve capture.
+      constexpr float plotLeft = 113;
+      constexpr float plotTop = 172;
+      const float x = 798 * std::log(220.f / 20) / std::log(1000.f);
+      const float y = 239 * (15.f + 2.5f) / 30;
+      auto* curve = root.hit_test({plotLeft + x, plotTop + y});
+      if (!curve || curve == &root) return 1;
+      curve->on_mouse_down({x, y});
+      curve->on_mouse_up({x, y});
     }
   }
 
