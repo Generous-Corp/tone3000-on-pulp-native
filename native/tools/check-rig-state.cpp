@@ -285,6 +285,46 @@ int main(int argc, char** argv) {
     return 2;
   }
   try {
+    {
+      pulp::format::HeadlessHost eqHost(createTone3000);
+      auto& eqProcessor = static_cast<t3k::Processor&>(*eqHost.processor());
+      eqProcessor.loadModel(argv[1]);
+      auto settings = *eqProcessor.blockSettings(0);
+      settings.mix = 1.0f;
+      require(eqProcessor.setBlockSettings(0, settings), "Could not set the EQ test mix");
+      const auto flatState = eqHost.save_state();
+      const auto renderState = [](const auto& state) {
+        pulp::format::HeadlessHost host(createTone3000);
+        require(host.load_state(state), "Could not load EQ test state");
+        host.prepare(48000, 128, 2, 2);
+        return render(host);
+      };
+      const auto flat = renderState(flatState);
+      settings.eq.bands[2].gainDb = 12.0f;
+      require(eqProcessor.setBlockSettings(0, settings), "Could not set the EQ band");
+      const auto postState = eqHost.save_state();
+      const auto post = renderState(postState);
+      require(post != flat && std::all_of(post.begin(), post.end(), [](float x) { return std::isfinite(x); }),
+              "Post EQ did not shape the wet signal");
+      pulp::format::HeadlessHost reopen(createTone3000);
+      require(reopen.load_state(postState) && reopen.save_state() == postState,
+              "EQ settings did not round-trip");
+      settings.eq.pre = true;
+      require(eqProcessor.setBlockSettings(0, settings) && renderState(eqHost.save_state()) != post,
+              "Pre EQ did not change the order of processing");
+      settings.eq.enabled = false;
+      require(eqProcessor.setBlockSettings(0, settings) && renderState(eqHost.save_state()) == flat,
+              "Bypassed EQ changed audio");
+      settings.mix = 0.0f;
+      require(eqProcessor.setBlockSettings(0, settings), "Could not set the EQ test dry mix");
+      const auto dry = renderState(eqHost.save_state());
+      settings.eq.enabled = true;
+      require(eqProcessor.setBlockSettings(0, settings) && renderState(eqHost.save_state()) == dry,
+              "Block EQ changed the fully dry signal");
+      settings.eq.bands[2].q = 0.0f;
+      require(!eqProcessor.setBlockSettings(0, settings), "Accepted an invalid EQ band");
+      std::cout << "Block EQ passed pre/post processing, bypass and state restore.\n";
+    }
     pulp::format::HeadlessHost reference(createTone3000);
     auto& processor = static_cast<t3k::Processor&>(*reference.processor());
     processor.loadModel(argv[1]);

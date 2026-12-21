@@ -38,12 +38,13 @@ constexpr std::size_t modelLimit = 64 * 1024 * 1024;
 // Ten seconds of stereo float64 at the maximum accepted IR rate, plus headers.
 constexpr std::size_t cabinetLimit = 64 * 1024 * 1024;
 constexpr std::size_t rigLimit = modelLimit + cabinetLimit;
-constexpr std::size_t blockOverhead = 1 + 6 * sizeof(uint32_t);
+constexpr std::size_t blockOverhead = 1 + (7 + 6 * 4) * sizeof(uint32_t);
+constexpr std::array<uint8_t, 4> eqChainTag{'T', '3', 'R', '7'};
 
 bool validBlockSettings(const BlockSettings& settings) {
   const auto normalized = [](float value) { return value >= 0.0f && value <= 1.0f; };
   return normalized(settings.input) && normalized(settings.output) && normalized(settings.modelSize) &&
-      (settings.mix == -1.0f || normalized(settings.mix));
+      (settings.mix == -1.0f || normalized(settings.mix)) && settings.eq.valid();
 }
 
 std::vector<uint8_t> readAsset(const std::filesystem::path& file, std::size_t limit) {
@@ -236,6 +237,11 @@ void Processor::setGpuRequested(bool requested) {
 void Processor::prepareBlock(Block& block, bool gpuRequested) const {
   if (!block.settings.enabled) return;
   const auto rate = ChainRate::processingRate(rigRate_);
+  block.eq.reset();
+  if (block.settings.eq != BlockEqSettings{}) {
+    auto eq = std::make_shared<BlockEq>(block.settings.eq, rate);
+    if (eq->active()) block.eq = std::move(eq);
+  }
   if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
     const auto gpuModel = gpuRequested && rigRate_ == ChainRate::baseRate
         ? std::span<const uint8_t>((*model)->bytes) : std::span<const uint8_t>{};
@@ -451,6 +457,9 @@ bool Processor::setBlockSettings(std::size_t index, BlockSettings settings) {
       return next;
     }, current.asset);
     if (rigPrepared_) prepareBlock(block, rig->gpuRequested);
+  } else if (rigPrepared_ && settings.enabled && current.settings.eq != settings.eq) {
+    auto eq = std::make_shared<BlockEq>(settings.eq, ChainRate::processingRate(rigRate_));
+    block.eq = eq->active() ? std::move(eq) : nullptr;
   }
   publishRig(std::move(rig));
   flag_state_dirty();
@@ -472,6 +481,19 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
         inPeak = std::max(inPeak, peakOf(rightScratch_.data() + firstSample, frames - firstSample));
     }
     const float mix = block.settings.mix;
+    auto* preEq = block.settings.eq.pre ? block.eq.get() : nullptr;
+    auto* postEq = block.settings.eq.pre ? nullptr : block.eq.get();
+    float filteredInputPeak = 0;
+    const auto drive = [&](float dry, std::size_t channel) {
+      const float input = dry * block.inputGain;
+      if (!preEq) return input;
+      const float filtered = preEq->process(input, channel);
+      if (metered) filteredInputPeak = std::max(filteredInputPeak, std::abs(filtered));
+      return filtered;
+    };
+    const auto filterWet = [&](float wet, std::size_t channel) {
+      return postEq ? postEq->process(wet, channel) : wet;
+    };
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
       auto& nam = (*model)->stage;
       if (!nam.active()) continue;
@@ -485,11 +507,13 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
       for (std::size_t offset = upstreamPadding; offset < frames; offset += nam.chunkSize()) {
         const auto count = std::min(nam.chunkSize(), frames - offset);
         for (std::size_t i = 0; i < count; ++i)
-          nam.input()[i] = chainScratch_[offset + i] * block.inputGain;
+          nam.input()[i] = drive(chainScratch_[offset + i], 0);
         const auto* samples = nam.process(count);
         for (std::size_t i = 0; i < count; ++i) {
           auto& dry = chainScratch_[offset + i];
-          dry = (nam.delayDry(dry) * dryMix + (static_cast<float>(samples[i]) * normalization) * wetMix) * block.outputGain;
+          const float wet = static_cast<float>(samples[i]) * normalization;
+          const float filtered = offset + i < padding ? wet : filterWet(wet, 0);
+          dry = (nam.delayDry(dry) * dryMix + filtered * wetMix) * block.outputGain;
         }
       }
     } else {
@@ -500,11 +524,11 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
       const float dryMix = 1.0f - wetMix;
       for (std::size_t i = padding; i < frames; ++i) {
         const float dry = chainScratch_[i];
-        const float driven = dry * block.inputGain;
-        chainScratch_[i] = (dry * dryMix + ir->stage.processWet(driven) * wetMix) * block.outputGain;
+        const float wet = filterWet(ir->stage.processWet(drive(dry, 0)), 0);
+        chainScratch_[i] = (dry * dryMix + wet * wetMix) * block.outputGain;
         if (opensStereo || stereoOpened) {
           const float rightDry = opensStereo ? dry : rightScratch_[i];
-          const float rightWet = ir->stage.processWet(rightDry * block.inputGain, 1);
+          const float rightWet = filterWet(ir->stage.processWet(drive(rightDry, 1), 1), 1);
           rightScratch_[i] = (rightDry * dryMix + rightWet * wetMix) * block.outputGain;
         }
       }
@@ -514,7 +538,7 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
       float outPeak = peakOf(chainScratch_.data() + padding, frames - padding);
       if (stereoOpened)
         outPeak = std::max(outPeak, peakOf(rightScratch_.data() + padding, frames - padding));
-      publishBlockPeaks(index, {inPeak * block.inputGain, outPeak});
+      publishBlockPeaks(index, {preEq ? filteredInputPeak : inPeak * block.inputGain, outPeak});
     }
   }
   std::fill_n(chainScratch_.begin(), padding, 0.0f);
@@ -617,7 +641,10 @@ std::vector<uint8_t> Processor::serialize_plugin_state() const {
   const bool bypass = std::any_of(rig_->blocks.begin(), rig_->blocks.end(), [](const Block& block) {
     return !block.settings.enabled;
   });
-  const auto& tag = monoIr ? irRoutingChainTag : bypass ? bypassChainTag : chainTag;
+  const bool hasEq = std::any_of(rig_->blocks.begin(), rig_->blocks.end(), [](const Block& block) {
+    return block.settings.eq != BlockEqSettings{};
+  });
+  const auto& tag = hasEq ? eqChainTag : monoIr ? irRoutingChainTag : bypass ? bypassChainTag : chainTag;
   state.insert(state.end(), tag.begin(), tag.end());
   appendU32(state, static_cast<uint32_t>(rig_->blocks.size()));
   for (const auto& block : rig_->blocks) {
@@ -629,6 +656,16 @@ std::vector<uint8_t> Processor::serialize_plugin_state() const {
     appendU32(state, (block.settings.normalizeModel ? normalizeModelFlag : 0u) |
                      (block.settings.enabled ? 0u : bypassBlockFlag) |
                      (block.settings.stereoIr ? 0u : monoIrFlag));
+    if (hasEq) {
+      const auto& eq = block.settings.eq;
+      appendU32(state, (eq.enabled ? 1u : 0u) | (eq.pre ? 2u : 0u));
+      for (const auto& band : eq.bands) {
+        appendU32(state, static_cast<uint32_t>(band.type));
+        appendU32(state, std::bit_cast<uint32_t>(band.frequency));
+        appendU32(state, std::bit_cast<uint32_t>(band.gainDb));
+        appendU32(state, std::bit_cast<uint32_t>(band.q));
+      }
+    }
     std::visit([&](const auto& asset) { appendAsset(state, asset->bytes); }, block.asset);
   }
   return state;
@@ -698,7 +735,8 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
       const bool old = std::equal(oldChainTag.begin(), oldChainTag.end(), bytes.begin());
       const bool trim = std::equal(trimChainTag.begin(), trimChainTag.end(), bytes.begin());
       const bool bypass = std::equal(bypassChainTag.begin(), bypassChainTag.end(), bytes.begin());
-      const bool irRouting = std::equal(irRoutingChainTag.begin(), irRoutingChainTag.end(), bytes.begin());
+      const bool hasEq = std::equal(eqChainTag.begin(), eqChainTag.end(), bytes.begin());
+      const bool irRouting = hasEq || std::equal(irRoutingChainTag.begin(), irRoutingChainTag.end(), bytes.begin());
       if (!simple && !old && !trim && !bypass && !irRouting &&
           !std::equal(chainTag.begin(), chainTag.end(), bytes.begin())) return false;
       bytes = bytes.subspan(stateTag.size());
@@ -729,6 +767,20 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
                   (kind == 1 && (settings.normalizeModel || settings.modelSize != 0.0f)) ||
                   (kind == 0 && !settings.stereoIr))
                 return false;
+            }
+            if (hasEq) {
+              const auto flags = takeU32(bytes);
+              if (flags > 3) return false;
+              settings.eq.enabled = (flags & 1u) != 0;
+              settings.eq.pre = (flags & 2u) != 0;
+              for (auto& band : settings.eq.bands) {
+                const auto type = takeU32(bytes);
+                if (type > static_cast<uint32_t>(BlockEqType::highCut)) return false;
+                band = {static_cast<BlockEqType>(type),
+                        std::bit_cast<float>(takeU32(bytes)),
+                        std::bit_cast<float>(takeU32(bytes)),
+                        std::bit_cast<float>(takeU32(bytes))};
+              }
             }
             if (!validBlockSettings(settings)) return false;
           }

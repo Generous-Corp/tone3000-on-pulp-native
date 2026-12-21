@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BlockEq.hpp"
 #include "CabinetStage.hpp"
 #include "ChainRate.hpp"
 #include "NoiseGate.hpp"
@@ -65,6 +66,7 @@ struct BlockSettings {
   bool normalizeModel = false;
   bool enabled = true;
   bool stereoIr = true;
+  BlockEqSettings eq;
   bool operator==(const BlockSettings&) const = default;
 };
 
@@ -406,6 +408,7 @@ private:
     BlockNames names;
     float inputGain = 1.0f;
     float outputGain = 1.0f;
+    std::shared_ptr<BlockEq> eq;
   };
 
   struct Rig {
