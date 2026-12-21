@@ -575,7 +575,8 @@ Run the preflight against the upstream v0.0.14 factory preset directory.
 python3 tools/inspect_upstream_preset.py --preflight "$UPSTREAM"/resources/factory-presets/*.t3kpreset
 ```
 
-Ampeg Bass Drive, Bogner Fullstack, Marshall Bluesbreaker and Matchless Crunch convert.
+The current preflight converts 4 of 9 factory presets: Ampeg Bass Drive,
+Bogner Fullstack, Marshall Bluesbreaker, and Matchless Crunch.
 Marshall and Matchless store off-center balance and enabled alignment
 but select a mono serial chain with spread disabled. Upstream leaves
 alignment idle and centers balance on this route. With the same
@@ -587,6 +588,12 @@ Stereo Fuzz have additional chain lanes or routing flags that the serial
 processor cannot reproduce. Keep the preflight rejection for each
 unsupported setting until the corresponding DSP and state are verified
 with the pinned upstream preset as the reference.
+
+The current rejection matrix has three groups. Dumble Spread and the two
+stereo serial presets require the image stage. Dual Orange Merge and the
+two stereo presets require branched or merged lanes. Mesa Pitch Shift
+requires the pitch stage. The preflight reports each setting independently
+and does not silently discard it.
 
 The official upstream VST3 now has reference WAVs for all nine v0.0.14
 presets. For each reference, the host state preserves the preset's
