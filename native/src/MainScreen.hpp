@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BlockIcons.hpp"
 #include "ChainGallery.hpp"
 #include "EditorAssets.hpp"
 #include "FixedRowScroll.hpp"
@@ -513,22 +514,14 @@ private:
     label(canvas, "Out", 864, 383 + stretch, 13);
     canvas.set_fill_color(Color::rgba(.17f, .17f, .18f, 1));
     canvas.fill_rounded_rect(189, 395 + stretch, 586, 36, 8);
-    const auto navigationColor = detail_->canStepModel ? Color::rgba(.91f, .91f, .93f, 1)
-                                                       : Color::rgba(.55f, .55f, .57f, 1);
-    canvas.set_stroke_color(navigationColor);
-    canvas.set_line_width(1.15f);
-    for (const float direction : {-1.0f, 1.0f}) {
-      const float x = direction < 0 ? 208.0f : 664.0f;
-      canvas.stroke_line(x - 5 * direction, 408 + stretch, x, 413 + stretch);
-      canvas.stroke_line(x, 413 + stretch, x - 5 * direction, 418 + stretch);
-    }
+    canvas.draw_svg(detail_->canStepModel ? blockPreviousIcon : blockPreviousIconDisabled,
+                    201, 403 + stretch, 20, 20);
+    canvas.draw_svg(detail_->canStepModel ? blockNextIcon : blockNextIconDisabled,
+                    652, 403 + stretch, 20, 20);
     canvas.set_stroke_color(Color::rgba(.28f, .28f, .30f, 1));
+    canvas.set_line_width(1);
     canvas.stroke_line(682.5f, 400 + stretch, 682.5f, 426 + stretch);
-    canvas.set_stroke_color(Color::rgba(.65f, .65f, .67f, 1));
-    canvas.stroke_rounded_rect(710, 410 + stretch, 11, 6, 1);
-    canvas.stroke_line(710, 410 + stretch, 710, 407 + stretch);
-    canvas.stroke_line(710, 407 + stretch, 715, 407 + stretch);
-    canvas.stroke_line(715, 407 + stretch, 718, 410 + stretch);
+    canvas.draw_svg(blockFolderIcon, 708, 405 + stretch, 16, 16);
     if (!detail_->canChooseModel) label(canvas, "1/1", 730, 418 + stretch, 12);
     canvas.save();
     canvas.clip_rect(234, 395 + stretch, 402, 36);
@@ -574,23 +567,8 @@ private:
   }
 
   static void paintBlockTools(vellum::canvas::Canvas& canvas, float stretch) {
-    using vellum::canvas::Color;
-    canvas.save();
-    canvas.translate(0, stretch);
-    canvas.set_line_width(1.4f);
-    canvas.set_stroke_color(Color::rgba(.91f, .91f, .93f, 1));
-    canvas.stroke_line(836, 146, 846, 146);
-    canvas.stroke_line(836, 146, 839, 143);
-    canvas.stroke_line(836, 146, 839, 149);
-    canvas.stroke_line(836, 152, 846, 152);
-    canvas.stroke_line(846, 152, 843, 149);
-    canvas.stroke_line(846, 152, 843, 155);
-    canvas.stroke_line(879, 146, 891, 146);
-    canvas.stroke_line(883, 144, 887, 144);
-    canvas.stroke_rounded_rect(881, 146, 8, 9, 1);
-    canvas.stroke_line(884, 148, 884, 153);
-    canvas.stroke_line(886, 148, 886, 153);
-    canvas.restore();
+    canvas.draw_svg(blockSwapIcon, 834, 142 + stretch, 14, 14);
+    canvas.draw_svg(blockRemoveIcon, 878, 142 + stretch, 14, 14);
   }
 
   struct Meter {

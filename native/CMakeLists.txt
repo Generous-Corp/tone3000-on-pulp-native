@@ -170,7 +170,7 @@ if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
                        "${_model_notices}/Eigen-${_notice}.txt" COPYONLY)
     endforeach()
     configure_file(vendor/qrcodegen/LICENSE.txt "${_model_notices}/QRCodeGenerator.txt" COPYONLY)
-    set(_notices licenses/nlohmann-json.txt licenses/audio-dsp-tools-resampling.txt)
+    set(_notices licenses/nlohmann-json.txt licenses/audio-dsp-tools-resampling.txt licenses/lucide.txt)
     file(GLOB _nam_notices "${_model_notices}/*.txt")
     list(APPEND _notices ${_nam_notices})
     set_source_files_properties(${_notices} PROPERTIES
