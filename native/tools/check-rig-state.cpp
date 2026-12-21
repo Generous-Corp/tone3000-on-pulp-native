@@ -611,8 +611,9 @@ int main(int argc, char** argv) {
       require(reopen.load_state(postState) && reopen.save_state() == postState,
               "EQ settings did not round-trip");
       settings.eq.pre = true;
-      require(eqProcessor.setBlockSettings(0, settings) && renderState(eqHost.save_state()) != post,
-              "Pre EQ did not change the order of processing");
+      require(eqProcessor.setBlockSettings(0, settings), "Could not enable pre EQ");
+      const auto pre = renderState(eqHost.save_state());
+      require(pre != post, "Pre EQ did not change the order of processing");
       settings.eq.enabled = false;
       require(eqProcessor.setBlockSettings(0, settings) && renderState(eqHost.save_state()) == flat,
               "Bypassed EQ changed audio");
@@ -622,9 +623,34 @@ int main(int argc, char** argv) {
       settings.eq.enabled = true;
       require(eqProcessor.setBlockSettings(0, settings) && renderState(eqHost.save_state()) == dry,
               "Block EQ changed the fully dry signal");
+      const auto verifyBlend = [](const auto& mixed, const auto& dry, const auto& wet) {
+        require(mixed.size() == dry.size() && mixed.size() == wet.size(), "EQ render lengths differ");
+        for (std::size_t i = 0; i < mixed.size(); ++i)
+          require(std::abs(mixed[i] - (0.75f * dry[i] + 0.25f * wet[i])) < 2e-6f,
+                  "Partial mix did not preserve the dry tap before PRE EQ");
+      };
+      settings.mix = 0.25f;
+      require(eqProcessor.setBlockSettings(0, settings), "Could not set partial NAM mix");
+      verifyBlend(renderState(eqHost.save_state()), dry, pre);
+
+      pulp::format::HeadlessHost irHost(createTone3000);
+      auto& irProcessor = static_cast<t3k::Processor&>(*irHost.processor());
+      irProcessor.loadCabinet(argv[2]);
+      auto irSettings = *irProcessor.blockSettings(0);
+      irSettings.eq = settings.eq;
+      irSettings.mix = 1.0f;
+      require(irProcessor.setBlockSettings(0, irSettings), "Could not set the wet IR reference");
+      const auto wetIr = renderState(irHost.save_state());
+      irSettings.mix = 0.0f;
+      require(irProcessor.setBlockSettings(0, irSettings), "Could not set the dry IR reference");
+      const auto dryIr = renderState(irHost.save_state());
+      irSettings.mix = 0.25f;
+      require(irProcessor.setBlockSettings(0, irSettings), "Could not set partial IR mix");
+      verifyBlend(renderState(irHost.save_state()), dryIr, wetIr);
+
       settings.eq.bands[2].q = 0.0f;
       require(!eqProcessor.setBlockSettings(0, settings), "Accepted an invalid EQ band");
-      std::cout << "Block EQ passed pre/post processing, bypass and state restore.\n";
+      std::cout << "Block EQ passed pre/post processing, partial NAM and IR mix, bypass and state restore.\n";
     }
     pulp::format::HeadlessHost reference(createTone3000);
     auto& processor = static_cast<t3k::Processor&>(*reference.processor());

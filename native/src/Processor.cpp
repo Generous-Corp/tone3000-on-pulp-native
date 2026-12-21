@@ -499,6 +499,7 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
         inPeak = std::max(inPeak, peakOf(rightScratch_.data() + firstSample, frames - firstSample));
     }
     const float mix = block.settings.mix;
+    // The dry tap precedes input gain and both EQ positions.
     auto* preEq = block.settings.eq.pre ? block.eq.get() : nullptr;
     auto* postEq = block.settings.eq.pre ? nullptr : block.eq.get();
     float filteredInputPeak = 0;
