@@ -695,6 +695,7 @@ private:
     signInCode_ = code.get();
     actions->add_child(std::move(code));
     addButton(*actions, "Copy Code", [this] {
+      if (catalogAuth_.code.empty()) return;
       const bool copied = vellum::platform::Clipboard::set_text(catalogAuth_.code);
       catalogAuthStatus_->set_text(copied ? "Code copied" : "Could not copy code");
     }, 236)->flex().preferred_height = 32;
@@ -703,6 +704,7 @@ private:
         pulp::platform::open_url(catalogAuth_.verificationCompleteUrl);
     }, 236)->flex().preferred_height = 32;
     addButton(*actions, "Copy Link", [this] {
+      if (catalogAuth_.verificationCompleteUrl.empty()) return;
       const bool copied = vellum::platform::Clipboard::set_text(catalogAuth_.verificationCompleteUrl);
       catalogAuthStatus_->set_text(copied ? "Link copied" : "Could not copy link");
     }, 236)->flex().preferred_height = 32;
@@ -997,10 +999,12 @@ private:
     if (!catalogAuthStatus_) return;
     catalogSignIn_->set_label(catalogAuth_.accessToken.empty() ? "Sign In" : "Sign Out");
     catalogAuthStatus_->set_text(catalogAuth_.status);
-    signInCode_->set_text(catalogAuth_.code);
+    if (signInCode_->text() != catalogAuth_.code)
+      signInCode_->set_text(catalogAuth_.code);
     signInQr_->setUrl(catalogAuth_.verificationCompleteUrl);
     signInCards_->set_visible(!catalogAuth_.code.empty());
-    signInRetry_->set_visible(catalogAuth_.code.empty() && !catalogAuth_.requesting());
+    signInRetry_->set_visible(catalogAuth_.accessToken.empty() && catalogAuth_.code.empty() &&
+                              !catalogAuth_.requesting());
   }
 
   void addAboutView() {
