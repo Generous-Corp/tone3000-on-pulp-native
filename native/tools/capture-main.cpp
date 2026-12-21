@@ -164,7 +164,8 @@ int checkBlockEqControls() {
     graph->on_mouse_down({250 * scale, 75 * scale});
     graph->on_mouse_drag({313 * scale, 238 * scale});
     graph->on_mouse_up({313 * scale, 238 * scale});
-    if (root.hit_test({426 * scale, 410 * scale}) != graph) return 1;
+    if (root.hit_test({426 * scale, 410 * scale}) != graph ||
+        root.hit_test({435 * scale, 410 * scale}) != graph) return 1;
     auto* q = dynamic_cast<vellum::view::Fader*>(root.hit_test({404 * scale, 150 * scale}));
     if (!q) return 1;
     q->set_current_value(.7);

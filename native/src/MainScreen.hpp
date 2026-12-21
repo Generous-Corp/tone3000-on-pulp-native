@@ -900,14 +900,17 @@ private:
   std::optional<std::size_t> eqBandAt(float x, float y) const {
     if (!detail_) return {};
     std::optional<std::size_t> hit;
-    float nearest = 7.f * 7.f;
+    constexpr float dotHitRadius = 7.f;
+    constexpr float selectedHitRadius = 10.f;
+    float nearest = selectedHitRadius * selectedHitRadius;
     const auto& bands = detail_->eq.bands;
     for (std::size_t i = 0; i < bands.size(); ++i) {
       const auto& band = bands[i];
       const float dx = (x - eqFrequencyPosition(band.frequency)) * eqPlotWidth;
       const float dy = (y - eqGainPosition(eqBandGain(band))) * eqPlotHeight;
       const float distance = dx * dx + dy * dy;
-      if (distance <= nearest) {
+      const float radius = i == eqBand_ ? selectedHitRadius : dotHitRadius;
+      if (distance <= nearest && distance <= radius * radius) {
         hit = i;
         nearest = distance;
       }
