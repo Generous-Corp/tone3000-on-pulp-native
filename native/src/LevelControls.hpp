@@ -246,6 +246,19 @@ public:
           const bool copied = vellum::platform::Clipboard::set_text(link);
           showMainNotice(copied ? "Link copied" : "Could not copy link");
         });
+    main_->addBlockOptions([this](bool full) {
+      if (auto settings = processor_.blockSettings(selected_); settings && processor_.blockHasTiers(selected_)) {
+        settings->modelSize = full ? 1.0f : 0.0f;
+        updateSelectedSettings(*settings);
+        refreshBlock();
+      }
+    }, [this] {
+      if (auto settings = processor_.blockSettings(selected_); settings && processor_.blockIsModel(selected_)) {
+        settings->normalizeModel = !settings->normalizeModel;
+        updateSelectedSettings(*settings);
+        refreshBlock();
+      }
+    });
     main_->addBlockInfoControls([this] { requestBlockInfo(); }, [this] {
       if (!catalogAuth_.accessToken.empty()) return;
       openCatalog();
@@ -607,6 +620,7 @@ private:
     if (show) settings_->refresh();
     main_->set_visible(!show);
     settings_->set_visible(show);
+    if (!show) refreshBlock();
     updateMetering();
   }
 
@@ -1321,7 +1335,9 @@ private:
       main_->setDetail(MainScreen::DetailState{
           processor_.blockIsModel(selected_) ? "NAM" : "IR", selected_, count, settings->enabled,
           std::move(names.tone), std::move(names.model), processor_.blockHasTiers(selected_), selectedArtwork,
-          names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_, std::move(gearLabel), settings->eq, names.toneId});
+          names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_, std::move(gearLabel), settings->eq, names.toneId,
+          settings->modelSize > 0.0f, settings_->fullDefault(), settings_->showsBlockSize(),
+          settings_->showsBlockNormalize() && processor_.blockIsModel(selected_), settings->normalizeModel});
     } else {
       main_->setDetail({});
     }

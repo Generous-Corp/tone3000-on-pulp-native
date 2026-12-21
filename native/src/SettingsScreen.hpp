@@ -43,6 +43,9 @@ public:
     full->on_click = [this] { savePreference(fullNamTierPreference, true); };
     full_ = full.get();
     add_child(std::move(full));
+
+    blockSize_ = &addSwitch("Per-Block NAM Size", blockSizeControlPreference);
+    blockNormalize_ = &addSwitch("Per-Block Normalization", blockNormalizeControlPreference);
     if (!version.empty() && about) {
       auto versionLink = std::make_unique<VersionButton>("TONE3000 v" + version);
       versionLink->set_access_label(versionLink->label() + ", version and licenses");
@@ -59,12 +62,18 @@ public:
     const bool visible = preferences.get_bool("showGate").value_or(true);
     gate_->set_on(visible, false);
     applyGateVisibility_(visible);
-    const bool full = preferences.get_bool(fullNamTierPreference).value_or(false);
-    lite_->setSelected(!full);
-    full_->setSelected(full);
+    fullDefault_ = preferences.get_bool(fullNamTierPreference).value_or(false);
+    lite_->setSelected(!fullDefault_);
+    full_->setSelected(fullDefault_);
+    blockSize_->set_on(preferences.get_bool(blockSizeControlPreference).value_or(false), false);
+    blockNormalize_->set_on(preferences.get_bool(blockNormalizeControlPreference).value_or(false), false);
     saveFailed_ = false;
     request_repaint();
   }
+
+  bool fullDefault() const { return fullDefault_; }
+  bool showsBlockSize() const { return blockSize_->is_on(); }
+  bool showsBlockNormalize() const { return blockNormalize_->is_on(); }
 
   bool owns_child_layout() const override { return true; }
 
@@ -74,7 +83,9 @@ public:
     gate_->set_bounds({left + width - 40, 76, 40, 24});
     lite_->set_bounds({left, 232, width, 48});
     full_->set_bounds({left, 286, width, 48});
-    if (version_) version_->set_bounds({left, 371, width, 24});
+    blockSize_->set_bounds({left + width - 40, 349, 40, 24});
+    blockNormalize_->set_bounds({left + width - 40, 424, 40, 24});
+    if (version_) version_->set_bounds({left, 527, width, 24});
   }
 
   void paint(vellum::canvas::Canvas& canvas) override {
@@ -100,7 +111,15 @@ public:
     canvas.set_font("Arial", 14);
     canvas.fill_text("Default size for new NAM blocks. Existing blocks keep their", left, 202);
     canvas.fill_text("own, so presets load as saved.", left, 221);
-    if (saveFailed_) canvas.fill_text("Could not save settings.", left, 355);
+    canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
+    canvas.set_font_full("Arial", 16, 600, 0, 0);
+    canvas.fill_text("Per-Block NAM Size", left, 366);
+    canvas.fill_text("Per-Block Normalization", left, 441);
+    canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
+    canvas.set_font("Arial", 14);
+    canvas.fill_text("Show the LITE/FULL switch on A2 NAM blocks.", left, 392);
+    canvas.fill_text("Show the normalization control on each NAM block.", left, 467);
+    if (saveFailed_) canvas.fill_text("Could not save settings.", left, 505);
     canvas.restore();
   }
 
@@ -204,10 +223,22 @@ private:
     }
   };
 
+  GateSwitch& addSwitch(const char* label, std::string_view preference) {
+    auto control = std::make_unique<GateSwitch>();
+    control->set_access_label(label);
+    control->on_toggle = [this, preference](bool on) { savePreference(preference, on); };
+    auto* handle = control.get();
+    add_child(std::move(control));
+    return *handle;
+  }
+
   std::string preferencesPath_;
   std::function<void(bool)> applyGateVisibility_;
   CloseButton* close_ = nullptr;
   GateSwitch* gate_ = nullptr;
+  GateSwitch* blockSize_ = nullptr;
+  GateSwitch* blockNormalize_ = nullptr;
+  bool fullDefault_ = false;
   TierButton* lite_ = nullptr;
   TierButton* full_ = nullptr;
   VersionButton* version_ = nullptr;

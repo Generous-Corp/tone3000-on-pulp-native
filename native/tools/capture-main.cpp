@@ -58,7 +58,15 @@ int checkSettings(const std::string& path) {
   lite->on_mouse_up({24, 15});
   if (!preferences.load(path) || preferences.get_bool(t3k::fullNamTierPreference) != false) return 1;
 
-  auto* version = settings.hit_test({320, 383});
+  auto* blockSize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 361}));
+  auto* blockNormalize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 436}));
+  if (!blockSize || !blockNormalize) return 1;
+  blockSize->on_mouse_down({20, 12});
+  blockNormalize->on_mouse_down({20, 12});
+  reopened.refresh();
+  if (!reopened.showsBlockSize() || !reopened.showsBlockNormalize()) return 1;
+
+  auto* version = settings.hit_test({320, 539});
   if (!version || version == &settings) return 1;
   version->on_mouse_down({24, 12});
   version->on_mouse_up({24, 12});
@@ -80,6 +88,47 @@ int checkSettings(const std::string& path) {
   if (!unsaved->is_on() || !showGate) return 1;
 
   std::cout << "Settings gate and A2 default persisted; version, close and save failure passed.\n";
+  return 0;
+}
+
+int checkBlockOptions() {
+  t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
+  const auto action = [] {};
+  root.addDetailActions(action, action, action, action, action, action);
+  root.addBlockEqControls([](const auto&) {});
+  t3k::MainScreen::DetailState detail{
+      .type = "NAM", .index = 0, .count = 1, .enabled = true,
+      .hasModelTiers = true, .normalized = true};
+  root.addBlockOptions([&](bool full) {
+    detail.fullTier = full;
+    root.setDetail(detail);
+  }, [&] {
+    detail.normalized = !detail.normalized;
+    root.setDetail(detail);
+  });
+  root.set_bounds({0, 0, 1024, 614});
+  const auto click = [&](float x, float y, std::string_view label) {
+    root.layout_children_if_needed();
+    auto* button = dynamic_cast<vellum::view::TextButton*>(root.hit_test({x, y}));
+    if (!button || button->label() != label) return false;
+    button->on_mouse_down({4, 4});
+    button->on_mouse_up({4, 4});
+    return true;
+  };
+  root.setDetail(detail);
+  if (click(206, 149, "Use A2-Full for this block") || click(839, 413, "Normalize block output"))
+    return 1;
+  detail.showTierControls = true;
+  detail.showNormalize = true;
+  root.setDetail(detail);
+  if (!click(206, 149, "Use A2-Full for this block") || !detail.fullTier ||
+      !click(839, 413, "Normalize block output") || detail.normalized ||
+      !click(174, 149, "Use A2-Lite for this block") || detail.fullTier)
+    return 1;
+  detail.enabled = false;
+  root.setDetail(detail);
+  if (click(839, 413, "Normalize block output")) return 1;
+  std::cout << "Block options reveal A2 and normalization actions and respect bypass.\n";
   return 0;
 }
 
@@ -373,6 +422,7 @@ int checkBlockEqControls() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--check-block-options") return checkBlockOptions();
   if (argc == 3 && std::string_view(argv[1]) == "--check-settings") return checkSettings(argv[2]);
   if (argc == 2 && std::string_view(argv[1]) == "--check-gallery") return checkGallery();
   if (argc == 2 && std::string_view(argv[1]) == "--check-presets") return checkPresetControls();
@@ -385,7 +435,8 @@ int main(int argc, char** argv) {
   const bool signedOutInfo = argc == 3 && std::string_view(argv[2]) == "--detail-info-signed-out";
   const bool catalogDetail = signedOutInfo || (argc == 3 && std::string_view(argv[2]) == "--detail-catalog");
   const bool bypassed = argc == 3 && std::string_view(argv[2]) == "--detail-bypassed";
-  const bool detail = eq || catalogDetail || bypassed || (argc == 3 && std::string_view(argv[2]) == "--detail");
+  const bool blockOptions = argc == 3 && std::string_view(argv[2]) == "--detail-block-options";
+  const bool detail = eq || catalogDetail || bypassed || blockOptions || (argc == 3 && std::string_view(argv[2]) == "--detail");
   const bool account = argc == 3 && std::string_view(argv[2]) == "--account";
   const bool settings = argc == 3 && std::string_view(argv[2]) == "--settings";
   const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
@@ -403,7 +454,7 @@ int main(int argc, char** argv) {
   });
   const bool tuner = tunerFixture != std::end(tunerFixtures);
   if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-catalog|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner|--settings] or --check-gallery or --check-presets\n"
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner|--settings] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n";
     return 2;
   }
@@ -437,6 +488,13 @@ int main(int argc, char** argv) {
       root.setBlockInfo("Sign in to TONE3000 to see tone details.", true);
     }, action);
     root.addBlockEqControls([](const auto&) {});
+    if (blockOptions) {
+      root.addBlockOptions([](bool) {}, action);
+      display.showTierControls = true;
+      display.fullTier = true;
+      display.showNormalize = true;
+      display.normalized = true;
+    }
     root.addKnob("", 147, true).set_value(.5f);
     root.addKnob("", 817, true).set_value(.85f);
     root.addKnob("", 877, true).set_value(.5f);

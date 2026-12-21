@@ -301,7 +301,7 @@ public:
     };
 
     auto renderChain = [&](std::size_t frames, auto source, auto sink) {
-      if (!read.rig->simple) {
+      if (!read.rig->compact) {
         for (std::size_t offset = 0; offset < frames; offset += chainScratch_.size()) {
           const auto count = std::min(chainScratch_.size(), frames - offset);
           for (std::size_t i = 0; i < count; ++i) chainScratch_[i] = source(offset + i);
@@ -331,6 +331,8 @@ public:
       if (!nam || !nam->active()) {
         for (std::size_t i = 0; i < frames; ++i) applyIr(i, source(i));
       } else {
+        const float normalization = read.rig->normalizeNam
+            ? nam->normalizationGain(targetLoudnessDb(targetLoudness_.get())) : 1.0f;
         for (std::size_t offset = 0; offset < frames; offset += nam->chunkSize()) {
           const auto count = std::min(nam->chunkSize(), frames - offset);
           auto* modelInput = nam->input();
@@ -339,7 +341,7 @@ public:
           const auto* modelOutput = nam->process(count);
           if (meterNam) namPeaks.output = std::max(namPeaks.output, peakOf(modelOutput, count));
           for (std::size_t i = 0; i < count; ++i) {
-            const auto wet = static_cast<float>(modelOutput[i]);
+            const auto wet = static_cast<float>(modelOutput[i]) * normalization;
             if (spectrumNam) blockSpectrum_.capture(spectrumSelection, wet, wet);
             applyIr(offset + i, wet);
           }
@@ -431,6 +433,8 @@ private:
     Asset<CabinetStage>* cabinet = nullptr;
     Asset<CabinetStage>* stereoStartIr = nullptr;
     bool simple = true;
+    bool compact = true;
+    bool normalizeNam = false;
     bool gpuRequested = false;
 
     void summarize();

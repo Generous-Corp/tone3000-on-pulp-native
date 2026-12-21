@@ -128,6 +128,8 @@ void Processor::Rig::summarize() {
   cabinet = nullptr;
   stereoStartIr = nullptr;
   simple = true;
+  compact = true;
+  normalizeNam = false;
   std::size_t payloadBytes = 0;
   if (blocks.size() > maxBlocks) throw std::runtime_error("The rig has too many blocks");
   for (auto& block : blocks) {
@@ -137,13 +139,18 @@ void Processor::Rig::summarize() {
     simple = simple && block.settings == BlockSettings{};
     payloadBytes += std::visit([](const auto& asset) { return asset->bytes.size(); }, block.asset);
     if (auto model = std::get_if<ModelAsset>(&block.asset)) {
-      simple = simple && !nam && !cabinet;
+      auto settings = block.settings;
+      settings.modelSize = 0.0f;
+      settings.normalizeModel = false;
+      compact = compact && !nam && !cabinet && settings == BlockSettings{};
       nam = model->get();
+      normalizeNam = block.settings.normalizeModel;
     } else {
-      simple = simple && !cabinet;
+      compact = compact && !cabinet && block.settings == BlockSettings{};
       cabinet = std::get<IrAsset>(block.asset).get();
     }
   }
+  simple = simple && compact;
   if (payloadBytes > rigLimit) throw std::runtime_error("The rig exceeds the embedded asset size limit");
 
   // Only IRs after the last NAM can open the mono chain into stereo.
@@ -299,6 +306,7 @@ void Processor::installBlock(BlockAsset asset, bool append,
                         std::clamp(names.modelPage, 1, 100000), names.hasOtherModels,
                         cleanBlockName(std::move(names.gear))}};
   block.settings.modelSize = initialModelSize;
+  block.settings.normalizeModel = std::holds_alternative<ModelAsset>(block.asset);
   auto destination = rig->blocks.end();
   if (replace) {
     destination = rig->blocks.begin() + replace->index;

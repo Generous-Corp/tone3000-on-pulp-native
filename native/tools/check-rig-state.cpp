@@ -393,6 +393,29 @@ int main(int argc, char** argv) {
       require(processor.blockHasTiers(0) && processor.blockSettings(0)->modelSize == 0.0f,
               "Expected an A2-Lite block from the default settings");
 
+      require(processor.blockSettings(0)->normalizeModel, "New NAM blocks should normalize by default");
+      const auto renderWith = [&](bool normalized, bool forceSerial) {
+        pulp::format::HeadlessHost fixture(factory);
+        auto& model = static_cast<t3k::Processor&>(*fixture.processor());
+        model.loadModel(argv[2]);
+        auto settings = *model.blockSettings(0);
+        settings.normalizeModel = normalized;
+        if (forceSerial) settings.mix = 1.0f;
+        require(model.setBlockSettings(0, settings), "Could not set the normalization fixture");
+        fixture.prepare(48000, 128, 2, 2);
+        return render(fixture);
+      };
+      const auto normalized = renderWith(true, false);
+      const auto serial = renderWith(true, true);
+      const auto raw = renderWith(false, false);
+      require(normalized.size() == serial.size() &&
+                  std::equal(normalized.begin(), normalized.end(), serial.begin(),
+                             [](float a, float b) { return std::abs(a - b) < 1e-6f; }),
+              "Compact and serial normalization must render the same signal");
+      require(raw != normalized, "The normalization fixture must exercise model loudness metadata");
+      auto first = *processor.blockSettings(0);
+      first.normalizeModel = false;
+      require(processor.setBlockSettings(0, first), "Could not turn off block normalization");
       pulp::state::PropertiesFile preferences;
       preferences.set_bool(t3k::fullNamTierPreference, true);
       require(preferences.save(path), "Could not save the A2-Full preference");
@@ -409,15 +432,17 @@ int main(int argc, char** argv) {
       pulp::format::HeadlessHost restored(factory);
       require(restored.load_state(saved), "Could not restore both A2 tiers");
       auto& reopened = static_cast<t3k::Processor&>(*restored.processor());
-      require(reopened.blockSettings(0)->modelSize == 0.0f && reopened.blockSettings(1)->modelSize == 1.0f,
-              "Restoring a rig must keep saved tiers");
+      require(reopened.blockSettings(0)->modelSize == 0.0f && reopened.blockSettings(1)->modelSize == 1.0f &&
+                  !reopened.blockSettings(0)->normalizeModel && reopened.blockSettings(1)->normalizeModel,
+              "Restoring a rig must keep saved tiers and normalization");
       reopened.loadModel(argv[2], true);
       require(reopened.blockSettings(2)->modelSize == 0.0f, "New blocks must use the current A2-Lite default");
       reopened.loadPreset(presetPath);
       require(reopened.blockCount() == 2 && reopened.blockSettings(0)->modelSize == 0.0f &&
                   reopened.blockSettings(1)->modelSize == 1.0f,
               "Loading a preset must preserve both saved A2 tiers");
-      std::cout << "New A2 defaults preserve existing blocks, host state, and saved presets.\n";
+      std::cout << "A2 defaults and normalization preserve existing blocks, host state, and saved presets.\n"
+                << "Compact and serial normalization match and differ from disabled normalization.\n";
       return 0;
     } catch (const std::exception& error) {
       std::cerr << error.what() << '\n';

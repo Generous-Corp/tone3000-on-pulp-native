@@ -61,6 +61,11 @@ public:
     std::string gearLabel;
     BlockEqSettings eq;
     int catalogToneId = 0;
+    bool fullTier = false;
+    bool defaultFullTier = false;
+    bool showTierControls = false;
+    bool showNormalize = false;
+    bool normalized = false;
   };
 
   void addTunerControls(std::function<void()> toggle, std::function<void()> mute) {
@@ -134,6 +139,16 @@ public:
     // Button callbacks can close the popover they belong to.
     headerMenu_->set_visible(false);
     headerDismiss_->set_visible(false);
+  }
+
+  void addBlockOptions(std::function<void(bool)> setTier, std::function<void()> toggleNormalize) {
+    detailLite_ = &addAction("Use A2-Lite for this block", [setTier] { setTier(false); });
+    detailFull_ = &addAction("Use A2-Full for this block", [setTier] { setTier(true); });
+    detailNormalize_ = &addAction("Normalize block output", std::move(toggleNormalize));
+    detailLite_->set_access_role(AccessRole::radio);
+    detailFull_->set_access_role(AccessRole::radio);
+    detailNormalize_->set_access_role(AccessRole::toggle);
+    updateBlockOptionControls();
   }
 
   void addDetailActions(std::function<void()> back, std::function<void()> bypass,
@@ -411,7 +426,8 @@ public:
         // The secondary face is 36 px across and shares the trim rail's centerline.
         constexpr float paintWidth = 70.0f * 36.0f / 48.0f;
         constexpr float paintTop = 413.0f - 30.0f * paintWidth / 70.0f;
-        position(*knob.view, fit, knob.center - paintWidth / 2, paintTop + fit.stretch / 2,
+        const float center = knob.center == 817 ? knob.center - normalizeRailWidth() : knob.center;
+        position(*knob.view, fit, center - paintWidth / 2, paintTop + fit.stretch / 2,
                  paintWidth, 46);
       } else {
         position(*knob.view, fit, knob.center - 35, 483 + fit.stretch, 70, 85);
@@ -424,8 +440,11 @@ public:
       position(*detailBack_, fit, 106, 82, 29, 32);
       position(*detailBypass_, fit, 122, 130 + stretch, 35, 38);
       position(*detailPrevious_, fit, 201, 395 + stretch, 20, 36);
-      position(*detailNext_, fit, 652, 395 + stretch, 20, 36);
-      position(*detailModel_, fit, 231, 395 + stretch, 411, 36);
+      position(*detailNext_, fit, 652 - normalizeRailWidth(), 395 + stretch, 20, 36);
+      position(*detailModel_, fit, 231, 395 + stretch, 411 - normalizeRailWidth(), 36);
+      if (detailLite_) position(*detailLite_, fit, 157, 137 + stretch, 34, 24);
+      if (detailFull_) position(*detailFull_, fit, 191, 137 + stretch, 35, 24);
+      if (detailNormalize_) position(*detailNormalize_, fit, 827, 402 + stretch, 24, 23);
       position(*detailReplace_, fit, 824, 130 + stretch, 34, 38);
       position(*detailRemove_, fit, 870, 130 + stretch, 31, 38);
       if (detailShare_) position(*detailShare_, fit, 780, 130 + stretch, 34, 38);
@@ -697,6 +716,7 @@ private:
     canvas.stroke_rounded_rect(112, 126 + stretch, 800, 320, 16);
     canvas.stroke_line(112, 171 + stretch, 912, 171 + stretch);
     paintPowerButton(canvas, 139, 149 + stretch, detail_->enabled);
+    paintBlockTier(canvas, stretch);
     paintBlockTools(canvas, stretch);
     if (detail_->catalogToneId) {
       canvas.draw_svg(blockShareIcon, 790, 142 + stretch, 14, 14);
@@ -812,30 +832,41 @@ private:
     canvas.restore();
 
     label(canvas, "In", 141, 383 + stretch, 13);
-    label(canvas, "Mix", 805, 383 + stretch, 13);
+    const float rail = normalizeRailWidth();
+    if (rail > 0) {
+      if (!detail_->normalized) {
+        canvas.set_fill_color(Color::rgba(235 / 255.f, 235 / 255.f, 245 / 255.f, .18f));
+        canvas.fill_rounded_rect(829, 403 + stretch, 20, 20, 2);
+      }
+      canvas.set_stroke_color(detail_->normalized ? Color::rgba(1, 1, 1, 1) : Color::rgba(.56f, .56f, .59f, 1));
+      canvas.set_line_width(1.2f);
+      canvas.stroke_line(835, 411.25f + stretch, 843, 411.25f + stretch);
+      canvas.stroke_line(835, 414.75f + stretch, 843, 414.75f + stretch);
+    }
+    label(canvas, "Mix", 805 - rail, 383 + stretch, 13);
     label(canvas, "Out", 864, 383 + stretch, 13);
     canvas.set_fill_color(Color::rgba(.17f, .17f, .18f, 1));
-    canvas.fill_rounded_rect(189, 395 + stretch, 586, 36, 8);
+    canvas.fill_rounded_rect(189, 395 + stretch, 586 - rail, 36, 8);
     canvas.draw_svg(detail_->canStepModel ? blockPreviousIcon : blockPreviousIconDisabled,
                     201, 403 + stretch, 20, 20);
     canvas.draw_svg(detail_->canStepModel ? blockNextIcon : blockNextIconDisabled,
-                    652, 403 + stretch, 20, 20);
+                    652 - rail, 403 + stretch, 20, 20);
     canvas.set_stroke_color(Color::rgba(84 / 255.0f, 84 / 255.0f, 88 / 255.0f, .65f));
     canvas.set_line_width(1);
-    canvas.stroke_line(682.5f, 403 + stretch, 682.5f, 423 + stretch);
-    canvas.draw_svg(blockFolderIcon, 709, 406 + stretch, 14, 14);
+    canvas.stroke_line(682.5f - rail, 403 + stretch, 682.5f - rail, 423 + stretch);
+    canvas.draw_svg(blockFolderIcon, 709 - rail, 406 + stretch, 14, 14);
     if (!detail_->canChooseModel) {
       canvas.set_fill_color(Color::rgba(1, 1, 1, .60f));
       canvas.set_text_align(vellum::canvas::TextAlign::left);
       canvas.set_font("Arial", 13);
-      canvas.fill_text("1/1", 729, 418 + stretch);
+      canvas.fill_text("1/1", 729 - rail, 418 + stretch);
     }
     canvas.save();
-    canvas.clip_rect(231, 395 + stretch, 411, 36);
+    canvas.clip_rect(231, 395 + stretch, 411 - rail, 36);
     canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
     canvas.set_text_align(vellum::canvas::TextAlign::center);
     canvas.set_font("Arial", 14);
-    canvas.fill_text(detail_->model.empty() ? title : detail_->model, 436.5f, 418 + stretch);
+    canvas.fill_text(detail_->model.empty() ? title : detail_->model, 436.5f - rail / 2, 418 + stretch);
     canvas.restore();
   }
 
@@ -861,7 +892,49 @@ private:
     updateDetailEqControls();
   }
 
+  float normalizeRailWidth() const {
+    return detail_ && detail_->showNormalize && !eqVisible_ && !infoVisible_ ? 30.0f : 0.0f;
+  }
+
+  void updateBlockOptionControls() {
+    if (!detailLite_) return;
+    const bool tiers = detail_ && detail_->hasModelTiers && detail_->showTierControls;
+    detailLite_->set_visible(tiers);
+    detailFull_->set_visible(tiers);
+    detailNormalize_->set_visible(normalizeRailWidth() > 0);
+    detailNormalize_->set_enabled(detail_ && detail_->enabled);
+    detailNormalize_->View::set_enabled(detail_ && detail_->enabled);
+    if (detail_) {
+      detailLite_->set_access_checked(detail_->fullTier ? "false" : "true");
+      detailFull_->set_access_checked(detail_->fullTier ? "true" : "false");
+      detailNormalize_->set_access_checked(detail_->normalized ? "true" : "false");
+    }
+    invalidate_layout();
+  }
+
+  void paintBlockTier(vellum::canvas::Canvas& canvas, float stretch) const {
+    if (!detail_->hasModelTiers || (!detail_->showTierControls && detail_->fullTier == detail_->defaultFullTier))
+      return;
+    using vellum::canvas::Color;
+    const float y = 139 + stretch;
+    const bool controls = detail_->showTierControls;
+    canvas.save();
+    canvas.set_fill_color(Color::rgba(.16f, .16f, .17f, 1));
+    canvas.fill_rounded_rect(157, y, controls ? 69 : 37, 20, 4);
+    if (controls) {
+      canvas.set_fill_color(Color::rgba(.30f, .30f, .32f, 1));
+      canvas.fill_rounded_rect(detail_->fullTier ? 191 : 157, y, 34, 20, 4);
+    }
+    canvas.set_fill_color(Color::rgba(.95f, .95f, .96f, 1));
+    canvas.set_text_align(vellum::canvas::TextAlign::center);
+    canvas.set_font("Arial", 11);
+    canvas.fill_text(controls || !detail_->fullTier ? "LITE" : "FULL", 174, y + 14);
+    if (controls) canvas.fill_text("FULL", 208, y + 14);
+    canvas.restore();
+  }
+
   void updateDetailEqControls() {
+    updateBlockOptionControls();
     if (!detailEq_) return;
     const bool open = detail_.has_value();
     const bool eqOpen = open && eqVisible_;
@@ -1501,6 +1574,9 @@ private:
   bool eqVisible_ = false;
   std::array<EqFader*, 6> eqGains_{};
   std::function<void(const BlockEqSettings&)> eqChange_;
+  Action* detailLite_ = nullptr;
+  Action* detailFull_ = nullptr;
+  Action* detailNormalize_ = nullptr;
   std::optional<DetailState> detail_;
   Meter inputMeter_;
   Meter blockInputMeter_;
