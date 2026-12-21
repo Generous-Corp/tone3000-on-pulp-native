@@ -990,16 +990,17 @@ private:
     } else {
       main_->setBlockInfoDescription(std::move(result->description), std::move(result->creator));
       main_->setBlockInfoCounts(result->counts);
-      if (!result->url.empty()) {
-        shareToneId_ = blockInfoToneId_;
-        shareToneUrl_ = std::move(result->url);
-      }
+      shareToneId_ = blockInfoToneId_;
+      shareToneUrl_ = std::move(result->url);
     }
   }
 
   CatalogTone selectedTone(const Processor::BlockNames& names) const {
-    return {.title = names.tone, .id = names.toneId,
-            .format = processor_.blockIsModel(selected_) ? "nam" : "ir", .gear = names.gear, .artwork = names.artwork};
+    return {.title = names.tone,
+            .url = names.toneId == shareToneId_ ? shareToneUrl_ : std::string{},
+            .id = names.toneId,
+            .format = processor_.blockIsModel(selected_) ? "nam" : "ir",
+            .gear = names.gear, .artwork = names.artwork};
   }
 
   bool canChangeCatalogModel() {
