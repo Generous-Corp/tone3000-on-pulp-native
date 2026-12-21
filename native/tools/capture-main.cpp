@@ -433,7 +433,8 @@ int main(int argc, char** argv) {
   const bool eqCurve = resizeEqCurve || (argc == 3 && std::string_view(argv[2]) == "--eq-curve");
   const bool eq = eqCurve || (argc == 3 && std::string_view(argv[2]) == "--eq");
   const bool signedOutInfo = argc == 3 && std::string_view(argv[2]) == "--detail-info-signed-out";
-  const bool catalogDetail = signedOutInfo || (argc == 3 && std::string_view(argv[2]) == "--detail-catalog");
+  const bool shareNotice = argc == 3 && std::string_view(argv[2]) == "--detail-share";
+  const bool catalogDetail = shareNotice || signedOutInfo || (argc == 3 && std::string_view(argv[2]) == "--detail-catalog");
   const bool bypassed = argc == 3 && std::string_view(argv[2]) == "--detail-bypassed";
   const bool blockOptions = argc == 3 && std::string_view(argv[2]) == "--detail-block-options";
   const bool detail = eq || catalogDetail || bypassed || blockOptions || (argc == 3 && std::string_view(argv[2]) == "--detail");
@@ -454,7 +455,7 @@ int main(int argc, char** argv) {
   });
   const bool tuner = tunerFixture != std::end(tunerFixtures);
   if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner|--settings] or --check-gallery or --check-presets\n"
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner|--settings] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n";
     return 2;
   }
@@ -478,12 +479,16 @@ int main(int argc, char** argv) {
   root.addPower("Tone EQ enabled", 534).set_on(true);
   t3k::MainScreen::DetailState display{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3",
                                        true, {}, false, false, "Amp Head"};
+  bool shareClicked = false;
   if (detail) {
     const auto action = [] {};
     root.addDetailActions(action, [&] {
       display.enabled = !display.enabled;
       root.setDetail(display);
-    }, action, action, action, action, {}, action);
+    }, action, action, action, action, {}, [&] {
+      shareClicked = true;
+      root.setNotice("Link Copied");
+    });
     root.addBlockInfoControls([&] {
       root.setBlockInfo("Sign in to TONE3000 to see tone details.", true);
     }, action);
@@ -545,7 +550,7 @@ int main(int argc, char** argv) {
     root.setBlocks({{"Studio 3 Live Room", cover}}, true);
   }
   root.layout_children();
-  if (eq || signedOutInfo || bypassed) {
+  if (eq || signedOutInfo || bypassed || shareNotice) {
     const auto click = [&](float x) {
       auto* target = root.hit_test({x, 150});
       if (!target || target == &root) return false;
@@ -556,6 +561,8 @@ int main(int argc, char** argv) {
     };
     if (bypassed) {
       if (!click(139) || display.enabled) return 1;
+    } else if (shareNotice) {
+      if (!click(797) || !shareClicked) return 1;
     } else if (signedOutInfo) {
       if (!click(753) || !root.blockInfoOpen()) return 1;
     } else if (!click(707) || (eqCurve && !click(649))) {

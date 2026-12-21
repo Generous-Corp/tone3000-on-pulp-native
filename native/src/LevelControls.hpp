@@ -244,7 +244,7 @@ public:
           const auto link = toneId == shareToneId_ && !shareToneUrl_.empty()
               ? shareToneUrl_ : std::string(catalogOrigin) + "/tones/" + std::to_string(toneId);
           const bool copied = vellum::platform::Clipboard::set_text(link);
-          showMainNotice(copied ? "Link copied" : "Could not copy link");
+          showMainNotice(copied ? "Link Copied" : "Could not copy link");
         });
     main_->addBlockOptions([this](bool full) {
       if (auto settings = processor_.blockSettings(selected_); settings && processor_.blockHasTiers(selected_)) {
@@ -344,10 +344,14 @@ public:
     for (auto* card : catalogCards_) card->updateArtwork();
     for (auto& [url, artwork] : chainArtwork_)
       if (artwork->update()) main_->request_repaint();
+    const auto now = std::chrono::steady_clock::now();
+    if (mainNoticeUntil_ != std::chrono::steady_clock::time_point{} && now >= mainNoticeUntil_) {
+      mainNoticeUntil_ = {};
+      main_->setNotice({});
+    }
     if (metering_) {
-      const auto now = std::chrono::steady_clock::now();
       const float elapsed = std::chrono::duration<float>(now - lastMeterUpdate_).count();
-      if (now >= mainNoticeUntil_ && now >= nextGpuRefresh_) {
+      if (now >= nextGpuRefresh_) {
         updateMainGpuStatus(processor_.gpuStatus());
         nextGpuRefresh_ = now + std::chrono::milliseconds(250);
       }
@@ -597,6 +601,7 @@ private:
     try {
       processor_.setGpuRequested(requested);
       mainNoticeUntil_ = {};
+      main_->setNotice({});
       showGpuStatus();
     } catch (const std::exception& error) {
       gpu_->set_on(processor_.gpuStatus().requested);
@@ -1289,8 +1294,7 @@ private:
   }
 
   void refreshBlock() {
-    if (std::chrono::steady_clock::now() >= mainNoticeUntil_)
-      updateMainGpuStatus(processor_.gpuStatus());
+    updateMainGpuStatus(processor_.gpuStatus());
     const auto count = processor_.blockCount();
     selected_ = count ? std::min(selected_, count - 1) : 0;
     std::vector<ChainGallery::Tile> blocks;

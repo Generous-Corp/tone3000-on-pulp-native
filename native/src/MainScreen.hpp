@@ -410,7 +410,9 @@ public:
   }
 
   void setNotice(std::string text) {
-    setFooter(std::move(text));
+    if (notice_ == text) return;
+    notice_ = std::move(text);
+    request_repaint();
   }
 
   bool owns_child_layout() const override { return true; }
@@ -558,6 +560,7 @@ public:
     separator(canvas, plateTop);
     separator(canvas, coreHeight + fit.stretch);
     paintAudioFooter(canvas, coreHeight + fit.stretch);
+    paintNotice(canvas, plateTop - 24);
     canvas.restore();
   }
 
@@ -593,6 +596,22 @@ private:
     canvas.stroke_rounded_rect(532, 25, 14, 14, 2);
     canvas.stroke_rect(535, 33, 7, 6);
     canvas.stroke_line(535, 28, 540, 28);
+  }
+
+  void paintNotice(vellum::canvas::Canvas& canvas, float bottom) {
+    if (notice_.empty()) return;
+    using vellum::canvas::Color;
+    canvas.save();
+    canvas.set_font("sans-serif", 16);
+    const float width = std::min(designWidth - 48.0f, canvas.measure_text(notice_) + 48.0f);
+    const float left = (designWidth - width) / 2;
+    canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
+    canvas.fill_rounded_rect(left, bottom - 44, width, 44, 16);
+    canvas.clip_rect(left + 24, bottom - 44, width - 48, 44);
+    canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
+    canvas.set_text_align(vellum::canvas::TextAlign::center);
+    canvas.fill_text(notice_, designWidth / 2, bottom - 16);
+    canvas.restore();
   }
 
   void paintAudioFooter(vellum::canvas::Canvas& canvas, float top) {
@@ -1582,6 +1601,7 @@ private:
   Meter blockInputMeter_;
   Meter blockOutputMeter_;
   Meter outputMeter_;
+  std::string notice_;
   std::string gpuText_ = "CPU audio";
   bool gpuRequested_ = false;
 };
