@@ -75,6 +75,20 @@ To reproduce the paced hosted comparison, select a compatible A1 model for `MODE
 
 For GPU-delivery counters, repeat both modes without `--vst3`, `--settle-ms`, and `--preroll`. Save the GPU run's stdout and pass the two direct renders and GPU log to `native/tools/check-gpu-parity.py`. Compare the direct runs with each other because the hosted runs include preroll.
 
+For a per-track parity check, render every instance with distinct gain
+using `--lane-output-prefix`. The checker compares each aligned output
+and uses the aggregate GPU and fallback counts. This headless test calls
+instances in sequence on a simulated audio callback.
+
+```sh
+"$HOST" "$MODEL" "$INPUT" cpu.wav cpu.ns --pace on --block 128 \
+  --instances 8 --lane-output-prefix cpu-lane --metrics cpu.json > cpu.log
+"$HOST" "$MODEL" "$INPUT" gpu.wav gpu.ns --gpu on --pace on --block 128 \
+  --instances 8 --lane-output-prefix gpu-lane --metrics gpu.json > gpu.log
+python3 native/tools/check-gpu-parity.py cpu.wav gpu.wav gpu.log \
+  --lanes cpu-lane gpu-lane
+```
+
 ### Independent scaling benchmark
 
 GPU Audio’s ADC24 NAM presentation reports roughly 2.4× real-time throughput for 64 tracks at 128 samples per buffer on an Apple M2 Max. This chart measures throughput in GPU Audio’s scheduler. The public plugin source is a candidate for a future same-host A/B. It has no release binaries on GitHub, and its documented build refers to an Artifactory dependency. [GPU Audio plugin source](https://github.com/gpuaudio/nam_plugin/tree/e908af61a33eba8d908c6e02bd063c1b690ed6ab) [GPU Audio’s NAM presentation, slides 24–28](https://github.com/gpuaudio/gpuaudio-sdk/blob/main/Guides/NeuralAmpModeler.pdf)

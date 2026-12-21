@@ -19,6 +19,18 @@ def samples(path):
     return tuple(value for (value,) in struct.iter_unpack("<f", wav[44:]))
 
 
+def aligned_peak_residual(cpu_wave, gpu_wave, latency):
+    cpu, gpu = samples(cpu_wave), samples(gpu_wave)
+    if len(cpu) != len(gpu) or len(cpu) <= latency * 2:
+        raise ValueError("expected equal render lengths with a nonempty aligned interval")
+    if not all(map(math.isfinite, cpu)) or not all(map(math.isfinite, gpu)):
+        raise ValueError("render contains nonfinite samples")
+    if not any(cpu[:len(cpu) - latency * 2]):
+        raise ValueError("CPU reference is silent")
+    peak = max(abs(a - b) for a, b in zip(cpu, gpu[latency * 2:]))
+    return 20 * math.log10(peak) if peak else -math.inf
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cpu_wave", type=Path)
@@ -26,35 +38,49 @@ def main():
     parser.add_argument("gpu_log", type=Path, help="stdout from the paced headless GPU render")
     parser.add_argument("--require-fallback", action="store_true",
                         help="require both GPU delivery and CPU deadline fallback")
+    parser.add_argument("--lanes", nargs=2, metavar=("CPU_PREFIX", "GPU_PREFIX"),
+                        help="also check every lane written by --lane-output-prefix")
     args = parser.parse_args()
     try:
+        log = args.gpu_log.read_text()
         stats = re.findall(
             r"^gpu_blocks=(\d+) fallback_blocks=(\d+) completed_blocks=\d+ "
             r"recovery_reason=\d+ added_latency_samples=(\d+)$",
-            args.gpu_log.read_text(), re.MULTILINE,
+            log, re.MULTILINE,
         )
         if len(stats) != 1:
             raise ValueError("expected one GPU delivery report")
         delivered, fallback, latency = map(int, stats[0])
         if delivered == 0 or latency == 0:
             raise ValueError("expected GPU delivery and positive latency")
+        pairs = [(args.cpu_wave, args.gpu_wave)]
+        summary = re.findall(
+            r"^instances=(\d+) gpu_instances=(\d+) total_gpu_blocks=(\d+) "
+            r"total_fallback_blocks=(\d+) callback_overruns=\d+$",
+            log, re.MULTILINE,
+        )
+        if args.lanes:
+            if len(summary) != 1:
+                raise ValueError("expected one aggregate delivery report for lane renders")
+            instances, active, delivered, fallback = map(int, summary[0])
+            if instances < 2 or active != instances or delivered == 0:
+                raise ValueError("expected active GPU delivery across the benchmark instances")
+            cpu_prefix, gpu_prefix = args.lanes
+            pairs.extend((Path(f"{cpu_prefix}-{lane}.wav"), Path(f"{gpu_prefix}-{lane}.wav"))
+                         for lane in range(2, instances + 1))
         if args.require_fallback and fallback == 0:
             raise ValueError("expected CPU deadline fallback")
         if not args.require_fallback and fallback != 0:
             raise ValueError("expected zero CPU deadline fallbacks")
-        cpu, gpu = samples(args.cpu_wave), samples(args.gpu_wave)
-        if len(cpu) != len(gpu) or len(cpu) <= latency * 2:
-            raise ValueError("expected equal render lengths with a nonempty aligned interval")
-        if not all(map(math.isfinite, cpu)) or not all(map(math.isfinite, gpu)):
-            raise ValueError("render contains nonfinite samples")
-        if not any(cpu[:len(cpu) - latency * 2]):
-            raise ValueError("CPU reference is silent")
-        peak = max(abs(a - b) for a, b in zip(cpu, gpu[latency * 2:]))
-        residual = 20 * math.log10(peak) if peak else -math.inf
+        residuals = [aligned_peak_residual(cpu, gpu, latency) for cpu, gpu in pairs]
+        worst_lane = max(range(len(residuals)), key=residuals.__getitem__)
+        residual = residuals[worst_lane]
     except (OSError, UnicodeError, ValueError) as error:
         parser.exit(2, f"{error}\n")
     print(f"{delivered} GPU blocks, {fallback} CPU fallbacks, "
           f"{latency} samples latency, {residual:.2f} dBFS peak residual")
+    if args.lanes:
+        print(f"Checked {len(pairs)} lanes. Worst aligned residual on lane {worst_lane + 1}.")
     return 0 if residual <= -95 else 1
 
 
