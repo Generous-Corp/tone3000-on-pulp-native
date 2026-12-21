@@ -2,9 +2,10 @@
 
 Upstream is [TONE3000 v0.0.14](https://github.com/tone-3000/tone3000-plugin/tree/v0.0.14).
 The port capture is from `d2b1884ea56f5de73a3a282d61a20a322e48235d`. The inventory below uses
-all 126 named upstream testbed states. All 126 upstream captures exist. This run
-produced 10 equal-size pairs, each with pixel differences. The other 116 still need
-matching port captures. Differences include renderer and fixture differences and
+all 126 named upstream testbed states. All 126 upstream captures exist. The
+baseline run produced 10 equal-size pairs. A separate Settings run added one
+pair, leaving 115 states without matching port captures. All 11 pairs have
+pixel differences. Differences include renderer and fixture differences and
 require review by control. No row has enough evidence to sign off as 1:1.
 
 The pair paths below are relative to the checkout. The files are local build
@@ -189,9 +190,21 @@ Replay recorded results and click through chips, search, sort, scrolling, tone c
 
 Open Settings through the account menu. Exercise Plugin Settings and standalone System Settings. Check every applicable option against the original, including its default, whether it applies immediately, and whether it survives reopen or restart.
 
+The Settings pair is from `8b1e48194780276b0a9d322d59e5168f410a26e0`. The
+offscreen test clicks **Show Gate**, recreates the screen using the saved
+preferences, toggles it back, and checks the version action, Close, and a
+failed save. The editor preserves the original rule that an active gate stays
+visible even when the display preference is off. The fixture exercises the
+preference and callbacks. A native host switching the gate through automation
+and the remaining Settings controls still need verification.
+
+Regenerate the port capture with `tone3000-capture-main settings-plugin.png
+--settings`. The comparison report and interaction log are in
+`build-parity-latest/settings-proof`.
+
 | Upstream state | Visual comparison | Functional evidence | Pair |
 | --- | --- | --- | --- |
-| Plugin Settings (in a DAW) (`settings-plugin`) | Port capture missing | Unverified | — |
+| Plugin Settings (in a DAW) (`settings-plugin`) | Different | Partial. Show Gate persistence, version action and close in offscreen fixture | [A/B](../build-parity-latest/settings-proof/pairs/settings-plugin.png) |
 | Plugin Settings - Advanced (`settings-advanced`) | Port capture missing | Unverified | — |
 | MIDI Mapping - empty (`settings-midi-empty`) | Port capture missing | Unverified | — |
 | MIDI Mapping - mappings + learn armed (`settings-midi-learning`) | Port capture missing | Unverified | — |
