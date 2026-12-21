@@ -449,6 +449,23 @@ def embedded_assets(node: dict):
 def extract_assets(paths: list[Path], destination: Path) -> None:
     """Export a hash-deduplicated fixture library with its preset provenance."""
     destination.mkdir()
+    created: list[Path] = []
+    try:
+        write_asset_library(paths, destination, created)
+    except BaseException:
+        for path in created:
+            path.unlink(missing_ok=True)
+        destination.rmdir()
+        raise
+
+
+def write_asset_library(paths: list[Path], destination: Path, created: list[Path]) -> None:
+    def write(name: str, contents: bytes) -> None:
+        path = destination / name
+        with path.open("xb") as stream:
+            created.append(path)
+            stream.write(contents)
+
     assets: dict[str, dict] = {}
     for path in paths:
         receipt, _, body = read_preset(path)
@@ -459,7 +476,7 @@ def extract_assets(paths: list[Path], destination: Path) -> None:
             if digest not in assets:
                 suffix = "nam" if kind == "nam" else "wav"
                 name = f"{digest}.{suffix}"
-                (destination / name).write_bytes(payload)
+                write(name, payload)
                 assets[digest] = {
                     "file": name, "sha256": digest, "bytes": len(payload),
                     "kind": kind, "sources": [],
@@ -467,8 +484,7 @@ def extract_assets(paths: list[Path], destination: Path) -> None:
             source = {"preset": path.name, "preset_sha256": receipt["sha256"], "model_id": model_id}
             if source not in assets[digest]["sources"]:
                 assets[digest]["sources"].append(source)
-    (destination / "manifest.json").write_text(
-        json.dumps(list(assets.values()), indent=2) + "\n", encoding="utf-8")
+    write("manifest.json", (json.dumps(list(assets.values()), indent=2) + "\n").encode("utf-8"))
 
 
 def main() -> int:
