@@ -87,7 +87,7 @@ int main(int argc, char** argv) {
                  " [--block-settings <index,input,output,mix[,size,normalize]>]"
                  " [--vst3 <bundle> [--state <component-state-file>] [--settle-ms <ms>] [--preroll <blocks>]]"
                  " [--metrics <file.json>] [--save-state <file>] [--gpu on] [--pace on]"
-                 " [--deadline-burst on]\n";
+                 " [--deadline-burst on] [--instances <1..64>]\n";
     return 2;
   }
 
@@ -95,6 +95,7 @@ int main(int argc, char** argv) {
     modelPath = argv[1];
     std::filesystem::path vst3Path, statePath, saveStatePath;
     std::size_t block = 128;
+    unsigned instanceCount = 1;
     unsigned settleMs = 0;
     unsigned prerollBlocks = 0;
     bool pace = false;
@@ -150,6 +151,11 @@ int main(int argc, char** argv) {
         saveStatePath = argv[option + 1];
       } else if (name == "--metrics") {
         metricsPath = argv[option + 1];
+      } else if (name == "--instances") {
+        const std::string_view number(argv[option + 1]);
+        const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), instanceCount);
+        if (error != std::errc{} || end != number.data() + number.size() || instanceCount < 1 || instanceCount > 64)
+          throw std::runtime_error("Instances must be between 1 and 64");
       } else if (name == "--settle-ms" || name == "--preroll") {
         auto& value = name == "--settle-ms" ? settleMs : prerollBlocks;
         const std::string_view number(argv[option + 1]);
@@ -178,6 +184,8 @@ int main(int argc, char** argv) {
       throw std::runtime_error("A preset already supplies the rig, controls and GPU preference");
     if ((!statePath.empty() || settleMs != 0 || prerollBlocks != 0) && vst3Path.empty())
       throw std::runtime_error("--state, --settle-ms, and --preroll require --vst3");
+    if (instanceCount > 1 && (!vst3Path.empty() || !saveStatePath.empty() || deadlineBurst || !timingPath))
+      throw std::runtime_error("Multiple instances require headless rendering and a timing output");
     constexpr std::size_t burstStart = 128;
     constexpr std::size_t burstEnd = burstStart + 32;
     if (deadlineBurst && ((!gpuRequested && statePath.empty()) ||
@@ -239,6 +247,14 @@ int main(int argc, char** argv) {
       host->prepare(input->sample_rate, static_cast<int>(block), 2, 2);
       if (!saveStatePath.empty()) saveState(host->save_state());
     }
+    std::vector<std::unique_ptr<pulp::format::HeadlessHost>> extraHosts;
+    for (unsigned index = 1; index < instanceCount; ++index) {
+      auto extra = std::make_unique<pulp::format::HeadlessHost>(createModelProcessor);
+      loadPresetInput(*extra);
+      extra->prepare(input->sample_rate, static_cast<int>(block), 2, 2);
+      extraHosts.push_back(std::move(extra));
+    }
+    pulp::audio::Buffer<float> instanceScratch(2, block);
     pulp::audio::AudioFileData output{{
         std::vector<float>(input->num_frames()), std::vector<float>(input->num_frames())}, input->sample_rate};
     std::vector<Clock::duration> timings;
@@ -264,6 +280,7 @@ int main(int argc, char** argv) {
     const ProcessSample before = metricsPath ? sampleProcess() : ProcessSample{};
 #endif
     const auto renderStart = Clock::now();
+    std::size_t callbackOverruns = 0;
     for (std::size_t frame = 0; frame < input->num_frames(); frame += block) {
       const auto callback = frame / block;
       // Pack 32 callbacks together after the GPU has reached steady state.
@@ -280,12 +297,21 @@ int main(int argc, char** argv) {
           plugin->process(outputView, inputView, midiIn, midiOut, parameters, static_cast<int>(frames));
         } else {
           host->process(outputView, inputView);
+          if (!extraHosts.empty()) {
+            float* scratch[] = {instanceScratch.channel(0).data(), instanceScratch.channel(1).data()};
+            pulp::audio::BufferView<float> scratchView(scratch, 2, frames);
+            for (auto& extra : extraHosts) extra->process(scratchView, inputView);
+          }
         }
       };
       if (timingPath) {
         const auto start = Clock::now();
         render();
-        timings.push_back(Clock::now() - start);
+        const auto duration = Clock::now() - start;
+        timings.push_back(duration);
+        if (instanceCount > 1 && duration > std::chrono::duration<double>(
+                static_cast<double>(frames) / input->sample_rate))
+          ++callbackOverruns;
       } else {
         render();
       }
@@ -322,6 +348,23 @@ int main(int argc, char** argv) {
       if (status.gpuStages > 0 && status.cpuStages > 0)
         std::cout << "GPU NAM stages=" << status.gpuStages << " CPU NAM stages=" << status.cpuStages
                   << ": " << status.problem << '\n';
+    }
+    if (instanceCount > 1) {
+      std::size_t gpuInstances = 0;
+      uint64_t delivered = 0;
+      uint64_t fallback = 0;
+      const auto collect = [&](auto& instance) {
+        const auto gpu = static_cast<t3k::Processor*>(instance.processor())->gpuStatus();
+        gpuInstances += gpu.gpuStages > 0;
+        delivered += gpu.gpuBlocks;
+        fallback += gpu.fallbackBlocks;
+      };
+      collect(*host);
+      for (auto& extra : extraHosts) collect(*extra);
+      std::cout << "instances=" << instanceCount << " gpu_instances=" << gpuInstances
+                << " total_gpu_blocks=" << delivered << " total_fallback_blocks=" << fallback
+                << " callback_overruns=" << callbackOverruns << '\n';
+      for (auto& extra : extraHosts) extra->release();
     }
     if (plugin) {
       plugin->release();
