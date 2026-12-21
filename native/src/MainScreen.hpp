@@ -128,7 +128,7 @@ public:
   }
 
   vellum::view::Knob& addKnob(std::string name, float center, bool detail = false, float diameter = 48) {
-    auto knob = std::make_unique<FaceplateKnob>(std::move(name), diameter);
+    auto knob = std::make_unique<FaceplateKnob>(std::move(name), diameter, detail || diameter < 48);
     auto* result = knob.get();
     knobs_.push_back({result, center, detail});
     knob->set_visible(!detail || detail_.has_value());
@@ -642,8 +642,8 @@ private:
 
   class FaceplateKnob final : public vellum::view::Knob {
   public:
-    FaceplateKnob(std::string name, float diameter)
-        : name_(std::move(name)), diameter_(diameter) { set_label(name_); }
+    FaceplateKnob(std::string name, float diameter, bool secondary)
+        : name_(std::move(name)), diameter_(diameter), secondary_(secondary) { set_label(name_); }
 
     void paint(vellum::canvas::Canvas& canvas) override {
       using vellum::canvas::Color;
@@ -660,7 +660,10 @@ private:
       canvas.set_stroke_color(Color::rgba(1, 1, 0, 1));
       canvas.set_line_width(2);
       canvas.stroke_arc(35, 30, 22, 2.35f, 2.35f + value() * 4.71f);
-      const Color colors[] = {Color::rgba(.65f, .65f, .65f, 1), Color::rgba(.12f, .12f, .13f, 1)};
+      const Color colors[] = {
+          secondary_ ? Color::rgba(80 / 255.0f, 80 / 255.0f, 80 / 255.0f, 1)
+                     : Color::rgba(.65f, .65f, .65f, 1),
+          secondary_ ? Color::rgba(0, 0, 0, 1) : Color::rgba(.12f, .12f, .13f, 1)};
       const float stops[] = {0, 1};
       canvas.set_fill_gradient_linear(35, 10, 35, 50, colors, stops, 2);
       canvas.fill_circle(35, 30, 20);
@@ -679,6 +682,7 @@ private:
   private:
     std::string name_;
     float diameter_;
+    bool secondary_;
   };
 
   class FaceplatePower final : public vellum::view::ToggleButton {
