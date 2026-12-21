@@ -108,8 +108,9 @@ int main(int argc, char** argv) {
   const bool detail = argc == 3 && std::string_view(argv[2]) == "--detail";
   const bool account = argc == 3 && std::string_view(argv[2]) == "--account";
   const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
-  if (argc != 2 && !detail && !resize && !account && !artwork) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--resize|--account] or --check-gallery or --check-presets\n"
+  const bool tuner = argc == 3 && std::string_view(argv[2]) == "--tuner";
+  if (argc != 2 && !detail && !resize && !account && !artwork && !tuner) {
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--resize|--account|--tuner] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n";
     return 2;
   }
@@ -117,6 +118,12 @@ int main(int argc, char** argv) {
   pulp::runtime::ScopedTracingAttachment tracing;
   t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
   root.addPresetControls([] {}, [] {}, [] {}, [] {});
+  root.addTunerControls([] {}, [] {});
+  if (tuner) {
+    root.setPresetName("Crunch Rhythm", true);
+    root.setTuner(true, false);
+    root.setTunerReading({110.0, 0, 9});
+  }
   root.addKnob("Input", 54).set_value(.5f);
   root.addKnob("Gate", 185, false, 36).set_value(.2f);
   root.addKnob("Bass", 345).set_value(.5f);

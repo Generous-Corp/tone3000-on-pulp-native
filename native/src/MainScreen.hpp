@@ -3,6 +3,7 @@
 #include "ChainGallery.hpp"
 #include "EditorAssets.hpp"
 #include "FixedRowScroll.hpp"
+#include "Tuner.hpp"
 
 #include <pulp/runtime/trace.hpp>
 #include <vellum/view/buttons.hpp>
@@ -15,6 +16,7 @@
 #include <vector>
 #include <cmath>
 #include <functional>
+#include <cstdio>
 
 namespace t3k {
 
@@ -52,6 +54,33 @@ public:
     bool canChooseModel = false;
     bool canStepModel = false;
   };
+
+  void addTunerControls(std::function<void()> toggle, std::function<void()> mute) {
+    tunerButton_ = &addAction("Tuner", toggle);
+    tunerClose_ = &addAction("Close tuner", std::move(toggle));
+    tunerMute_ = &addAction("Mute output while tuning", std::move(mute));
+    tunerClose_->set_visible(false);
+    tunerMute_->set_visible(false);
+  }
+
+  void setTuner(bool visible, bool muted) {
+    tunerVisible_ = visible;
+    tunerMuted_ = muted;
+    tunerClose_->set_visible(visible);
+    tunerMute_->set_visible(visible);
+    tunerMute_->set_label(muted ? "Unmute output" : "Mute output while tuning");
+    gallery_->set_visible(!visible && !detail_);
+    if (!visible) tunerReading_ = {};
+    request_repaint();
+  }
+
+  void setTunerReading(TunerInput::Reading reading) {
+    if (tunerReading_ == reading) return;
+    tunerReading_ = reading;
+    const auto fit = fitWindow();
+    request_repaint({fit.left + 40 * fit.scale, (123 + fit.stretch / 2) * fit.scale,
+                     944 * fit.scale, 288 * fit.scale});
+  }
 
   void addPresetControls(std::function<void()> previous, std::function<void()> next,
                          std::function<void()> browse, std::function<void()> save) {
@@ -107,7 +136,7 @@ public:
     if (detail_ && !detail) gallery_->reveal(detail_->index);
     detail_ = std::move(detail);
     const bool open = detail_.has_value();
-    gallery_->set_visible(!open);
+    gallery_->set_visible(!open && !tunerVisible_);
     for (auto* action : {detailBack_, detailBypass_, detailPrevious_, detailNext_, detailReplace_, detailRemove_, detailModel_}) {
       if (action) action->set_visible(open);
     }
@@ -247,6 +276,11 @@ public:
                    std::min<std::size_t>(11, rows.child_count()));
       headerMenu_->layout_children_if_needed();
     }
+    if (tunerButton_) {
+      position(*tunerButton_, fit, 749, 18, 28, 28);
+      position(*tunerMute_, fit, 939, 78, 30, 32);
+      position(*tunerClose_, fit, 975, 78, 30, 32);
+    }
     position(*resetRig_, fit, 561, 18, 28, 28);
     position(*account_, fit, 929, 12, 71, 40);
     position(*cpu_, fit, 897, coreHeight + fit.stretch + 5, 50, 26);
@@ -280,14 +314,19 @@ public:
     label(canvas, "+", 568, 39, 20);
     paintAccountButton(canvas);
     separator(canvas, 63);
-    if (detail_) {
+    if (tunerButton_) paintTunerButton(canvas);
+    if (tunerVisible_) {
+      paintTuner(canvas, fit.stretch / 2);
+    } else if (detail_) {
       paintDetail(canvas, fit.stretch / 2);
     } else {
       label(canvas, "SIGNAL CHAIN", 114, 104, 16, "monospace");
     }
 
-    drawMeter(canvas, inputMeter_, inputMeterX, 42, meterTop + fit.stretch / 2);
-    drawMeter(canvas, outputMeter_, outputMeterX, 996, meterTop + fit.stretch / 2);
+    if (!tunerVisible_) {
+      drawMeter(canvas, inputMeter_, inputMeterX, 42, meterTop + fit.stretch / 2);
+      drawMeter(canvas, outputMeter_, outputMeterX, 996, meterTop + fit.stretch / 2);
+    }
     const float plateTop = 470 + fit.stretch;
     canvas.set_fill_color(Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1));
     canvas.fill_rect(0, plateTop, designWidth, 108);
@@ -350,6 +389,86 @@ private:
     canvas.set_font("sans-serif", 12);
     canvas.fill_text("CPU", 922, top + 22);
     canvas.fill_text("GPU", 972, top + 22);
+  }
+
+  void paintTunerButton(vellum::canvas::Canvas& canvas) const {
+    using vellum::canvas::Color;
+    if (tunerVisible_) {
+      canvas.set_fill_color(Color::rgba(.17f, .17f, .18f, 1));
+      canvas.fill_rounded_rect(749, 18, 28, 28, 3);
+    }
+    canvas.set_line_width(1.5f);
+    canvas.set_stroke_color(Color::rgba(.94f, .94f, .95f, 1));
+    canvas.stroke_line(760, 25, 760, 31);
+    canvas.stroke_line(766, 25, 766, 31);
+    canvas.stroke_arc(763, 31, 3, 0, 3.14159265f);
+    canvas.stroke_line(763, 34, 763, 39);
+  }
+
+  void paintTuner(vellum::canvas::Canvas& canvas, float stretch) const {
+    using vellum::canvas::Color;
+    canvas.set_line_width(1.5f);
+    canvas.set_stroke_color(Color::rgba(.94f, .94f, .95f, 1));
+    const vellum::canvas::Point2D speaker[] = {
+        {946, 91}, {950, 91}, {954, 87}, {954, 101}, {950, 97}, {946, 97}, {946, 91}};
+    canvas.stroke_path(speaker, 7);
+    if (tunerMuted_) {
+      canvas.stroke_line(957, 91, 963, 97);
+      canvas.stroke_line(957, 97, 963, 91);
+    } else {
+      canvas.stroke_arc(953, 94, 5, -.7f, .7f);
+      canvas.stroke_arc(953, 94, 9, -.7f, .7f);
+    }
+    canvas.stroke_line(985, 89, 995, 99);
+    canvas.stroke_line(985, 99, 995, 89);
+    canvas.save();
+    canvas.translate(0, stretch);
+    const auto blue = Color::rgba(0, 0, 1, 1);
+    const auto yellow = Color::rgba(1, 1, 0, 1);
+    const auto red = Color::rgba(1, 0, 0, 1);
+    const Color bands[] = {blue, yellow, yellow, red, red, red};
+    const int cents = tunerReading_.cents;
+    const bool voiced = tunerReading_.frequency > 0;
+    constexpr int inTuneCents = 5;
+    const bool inTune = voiced && std::abs(cents) <= inTuneCents;
+    const int lit = 1 + std::clamp((std::abs(cents) - inTuneCents + 4) / 9, 0, 5);
+    for (const int side : {-1, 1}) {
+      const int count = !voiced ? 0 : inTune ? 1 : cents * side > 0 ? lit : 0;
+      for (int index = 0; index < 6; ++index) {
+        const float inner = 512 + side * (92 + 66 * index);
+        const float outer = inner + side * 50;
+        const vellum::canvas::Point2D points[] = {{outer, 177}, {inner, 207}, {inner, 328}, {outer, 358}};
+        canvas.set_fill_color(index < count ? bands[index] : Color::rgba(.11f, .11f, .12f, 1));
+        canvas.fill_path(points, 4);
+      }
+    }
+    if (voiced) {
+      canvas.set_fill_color(blue);
+      const vellum::canvas::Point2D down[] = {{481, 123}, {542, 123}, {512, 176}};
+      const vellum::canvas::Point2D up[] = {{481, 411}, {542, 411}, {512, 358}};
+      if (inTune || cents > 0) canvas.fill_path(down, 3);
+      if (inTune || cents < 0) canvas.fill_path(up, 3);
+      constexpr const char* notes[] = {"C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"};
+      canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
+      canvas.set_text_align(vellum::canvas::TextAlign::center);
+      canvas.set_font_full("sans-serif", 112, 700, 0, 0);
+      const std::string name = notes[tunerReading_.note];
+      const std::string letter = name.substr(0, 1);
+      const float letterWidth = canvas.measure_text(letter);
+      canvas.fill_text(letter, 512, 306);
+      if (name.size() > 1) {
+        canvas.set_text_align(vellum::canvas::TextAlign::left);
+        canvas.set_font_full("sans-serif", 39, 700, 0, 0);
+        canvas.fill_text(name.substr(1), 512 + letterWidth / 2, 255);
+        canvas.set_text_align(vellum::canvas::TextAlign::center);
+      }
+      char text[48];
+      std::snprintf(text, sizeof(text), "%.1f Hz %+d¢", tunerReading_.frequency, cents);
+      canvas.set_fill_color(Color::rgba(.56f, .56f, .59f, 1));
+      canvas.set_font("monospace", 13);
+      canvas.fill_text(text, 512, 331);
+    }
+    canvas.restore();
   }
 
   void paintDetail(vellum::canvas::Canvas& canvas, float stretch) {
@@ -752,6 +871,12 @@ private:
   ChainGallery* gallery_ = nullptr;
   std::vector<PositionedKnob> knobs_;
   std::vector<PositionedPower> powerButtons_;
+  Action* tunerButton_ = nullptr;
+  Action* tunerClose_ = nullptr;
+  Action* tunerMute_ = nullptr;
+  TunerInput::Reading tunerReading_;
+  bool tunerVisible_ = false;
+  bool tunerMuted_ = false;
   Action* resetRig_;
   Action* account_;
   Action* cpu_;

@@ -208,6 +208,7 @@ public:
         [this] { resetRig(); });
     main->flex().flex_grow = 1;
     main_ = main.get();
+    main_->addTunerControls([this] { toggleTuner(); }, [this] { toggleTunerMute(); });
     main_->addPresetControls(
         [this] { stepPreset(-1); },
         [this] { stepPreset(1); },
@@ -277,7 +278,7 @@ public:
         .viewport_policy = pulp::format::ViewportPolicy::Responsive,
     };
   }
-  ~LevelControls() override { modelStepJob_.cancel(); stopMetering(); }
+  ~LevelControls() override { modelStepJob_.cancel(); closeTuner(); stopMetering(); }
 
   void editor_opened() {
     refreshBlock();
@@ -286,6 +287,7 @@ public:
 
   void editor_idle() {
     finishCatalogModelStep();
+    if (tunerOpen_) main_->setTunerReading(processor_.tuner().read());
     for (auto* card : catalogCards_) card->updateArtwork();
     for (auto& [url, artwork] : chainArtwork_)
       if (artwork->update()) main_->request_repaint();
@@ -468,10 +470,41 @@ private:
   }
 
   void stopMetering() {
+    closeTuner();
     if (!metering_) return;
     processor_.setMetering(false);
     metering_ = false;
     updateBlockMetering();
+  }
+
+  void toggleTuner() {
+    if (tunerOpen_) {
+      closeTuner();
+      return;
+    }
+    if (!processor_.tuner().open()) {
+      showMainNotice("The tuner is already in use");
+      return;
+    }
+    tunerOpen_ = true;
+    detailOpen_ = false;
+    refreshBlock();
+    processor_.tuner().setMuted(tunerMuted_);
+    main_->setTuner(true, tunerMuted_);
+  }
+
+  void toggleTunerMute() {
+    if (!tunerOpen_) return;
+    tunerMuted_ = !tunerMuted_;
+    processor_.tuner().setMuted(tunerMuted_);
+    main_->setTuner(true, tunerMuted_);
+  }
+
+  void closeTuner() {
+    if (!tunerOpen_) return;
+    processor_.tuner().close();
+    tunerOpen_ = false;
+    main_->setTuner(false, false);
   }
 
   void showControls(bool show) {
@@ -1212,6 +1245,7 @@ private:
   void resetRig() {
     if (dialog_.open()) return;
     main_->closeHeaderMenu();
+    closeTuner();
     processor_.clearBlocks();
     for (const auto& control : controls)
       params_.set_normalized(params_.resolve(std::to_string(control.id)), control.initial);
@@ -1225,6 +1259,7 @@ private:
 
   void openPreset(const std::filesystem::path& file) {
     const auto values = processor_.loadPreset(file);
+    closeTuner();
     for (std::size_t i = 0; i < controls.size(); ++i)
       params_.set_normalized(params_.resolve(std::to_string(controls[i].id)), values[i]);
     selected_ = 0;
@@ -1318,6 +1353,8 @@ private:
   std::chrono::steady_clock::time_point nextGpuRefresh_{};
   std::chrono::steady_clock::time_point mainNoticeUntil_{};
   bool metering_ = false;
+  bool tunerOpen_ = false;
+  bool tunerMuted_ = false;
   std::optional<std::size_t> meteredBlock_;
   bool catalogFromMain_ = false;
   bool catalogFromModelPicker_ = false;

@@ -5,6 +5,7 @@
 #include "NoiseGate.hpp"
 #include "NamStage.hpp"
 #include "ToneStack.hpp"
+#include "Tuner.hpp"
 
 #include <pulp/format/processor.hpp>
 #include <algorithm>
@@ -165,6 +166,7 @@ public:
     toneTreble_ = state().param_reader(toneTrebleId);
     toneEnabled_ = state().param_reader(toneEnabledId);
     toneStack_.prepare(context.sample_rate);
+    tuner_.prepare(context.sample_rate);
     lastGateRelease_ = -1.0f;
     rampSamples_ = std::max(1, static_cast<int>(context.sample_rate * 0.02));
     remaining_ = 0;
@@ -196,6 +198,8 @@ public:
     return {inputMeterPeak_.exchange(0.0f, std::memory_order_relaxed),
             outputMeterPeak_.exchange(0.0f, std::memory_order_relaxed)};
   }
+
+  TunerInput& tuner() noexcept { return tuner_; }
 
   void setBlockMetering(std::size_t index, bool enabled) noexcept {
     if (index >= blockMeters_.size()) return;
@@ -235,7 +239,7 @@ public:
     gateWasEnabled_ = gateEnabled;
     const bool toneActive = toneStack_.configure(toneEnabled_.get() >= 0.5f,
         {toneBassDb(toneBass_.get()), toneMidDb(toneMid_.get()), toneTrebleDb(toneTreble_.get())});
-    const float nextTarget = gain(outputLevel_.get());
+    const float nextTarget = tuner_.muted() ? 0.0f : gain(outputLevel_.get());
     if (nextTarget != outputTarget_) {
       outputTarget_ = nextTarget;
       remaining_ = rampSamples_;
@@ -244,6 +248,7 @@ public:
 
     const auto* left = input.num_channels() > 0 ? input.channel_ptr(0) : nullptr;
     const auto* right = input.num_channels() > 1 ? input.channel_ptr(1) : nullptr;
+    tuner_.capture(left, right, input.num_samples());
     const bool meterAudio = meterReaders_.load(std::memory_order_relaxed) != 0;
     if (meterAudio && left) {
       float peak = 0;
@@ -357,6 +362,7 @@ private:
         previous, peak, std::memory_order_relaxed)) {}
   }
 
+  TunerInput tuner_;
   std::atomic<unsigned> meterReaders_{0};
   std::atomic<float> inputMeterPeak_{0};
   std::atomic<float> outputMeterPeak_{0};

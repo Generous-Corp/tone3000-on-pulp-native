@@ -327,6 +327,41 @@ int main(int argc, char** argv) {
       baseline.prepare(48000, 128, 2, 2);
       original = render(baseline);
     }
+    {
+      pulp::format::HeadlessHost tunerHost(createTone3000);
+      auto& tunerProcessor = static_cast<t3k::Processor&>(*tunerHost.processor());
+      tunerHost.prepare(48000, 128, 2, 2);
+      auto& tuner = tunerProcessor.tuner();
+      require(tuner.open(), "Could not open tuner");
+      require(!tuner.open(), "A second reader acquired the same tuner input");
+      t3k::TunerInput::Reading reading;
+      pulp::audio::Buffer<float> tone(2, 128), out(2, 128);
+      const auto in = std::as_const(tone).view();
+      auto output = out.view();
+      for (int block = 0; block < 60; ++block) {
+        for (int i = 0; i < 128; ++i) {
+          const float sample = .2f * std::sin(2 * std::numbers::pi_v<float> * 110 *
+                                              (block * 128 + i) / 48000);
+          tone.channel(0)[i] = sample;
+          tone.channel(1)[i] = sample;
+        }
+        tunerHost.process(output, in);
+        reading = tuner.read();
+      }
+      require(reading.note == 9 && std::abs(reading.frequency - 110) < .25 && std::abs(reading.cents) < 4,
+              "Tuner did not resolve A2 at 110 Hz");
+      tuner.setMuted(true);
+      for (int block = 0; block < 12; ++block) tunerHost.process(output, in);
+      require(std::all_of(out.channel(0).begin(), out.channel(0).end(),
+                          [](float sample) { return sample == 0; }),
+              "Tuner mute did not silence the output");
+      tuner.close();
+      for (int block = 0; block < 12; ++block) tunerHost.process(output, in);
+      require(std::any_of(out.channel(0).begin(), out.channel(0).end(),
+                          [](float sample) { return std::abs(sample) > .01f; }),
+              "Closing the tuner did not restore output");
+      std::cout << "Tuner resolved 110 Hz, muted output, and restored it on close.\n";
+    }
     const auto expected = render(reference);
     if (reorder) {
       require(expected != original, "Reordering did not change the rendered signal");
