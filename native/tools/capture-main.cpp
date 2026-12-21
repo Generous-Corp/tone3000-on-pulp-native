@@ -91,8 +91,18 @@ int checkModelNavigation() {
   if (t3k::catalogModelNeighbor(models, 101, 2, -1, adjoining) || adjoining != 1) return 1;
   adjoining = 0;
   if (t3k::catalogModelNeighbor(models, 999, 2, -1, adjoining) || adjoining != 0) return 1;
-  t3k::CatalogCard modelCard({.title = "Crunch BAL3 CAB2", .id = 101, .format = "nam"},
-                             t3k::CatalogCard::Kind::model, [] {});
+  const auto replay = t3k::parseCatalogModels(R"json({"data":[
+    {"id":99,"name":"Invalid URL","model_url":"http://example.org/no.nam"},
+    {"id":101,"name":"Crunch BAL3 CAB2","model_url":"https://files.tone3000.com/first.nam"},
+    {"id":102,"name":"Drive","model_url":"https://files.tone3000.com/second.nam"}],
+    "total_pages":2})json", "nam");
+  if (!replay.error.empty() || replay.tones.size() != 2 || replay.totalPages != 2 ||
+      replay.tones.front().id != 101 || replay.tones.front().format != "nam") return 1;
+
+  int selections = 0;
+  t3k::CatalogCard modelCard(replay.tones.front(), t3k::CatalogCard::Kind::model, [&] {
+    ++selections;
+  });
   modelCard.set_bounds({0, 0, 300, 48});
   auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(300, 136));
   if (!surface) return 1;
@@ -110,7 +120,30 @@ int checkModelNavigation() {
     }
   }
   if (!titleVisible) return 1;
-  std::cout << "Catalog model neighbors, duplicate names, page wraparound, and model row clipping passed.\n";
+  modelCard.on_mouse_down({150, 24});
+  modelCard.on_mouse_up({150, 24});
+  if (selections != 1) return 1;
+  modelCard.setPicking(replay.tones.front().id);
+  modelCard.on_mouse_down({150, 24});
+  modelCard.on_mouse_up({150, 24});
+  if (modelCard.effectively_enabled() || selections != 1) {
+    std::cerr << "A pending model card must reject clicks.\n";
+    return 1;
+  }
+  surface->getCanvas()->clear(SK_ColorTRANSPARENT);
+  modelCard.paint_all(canvas);
+  if (!surface->peekPixels(&image) || SkColorGetR(image.getColor(150, 24)) < 220) {
+    std::cerr << "A pending model card must paint the center progress dot.\n";
+    return 1;
+  }
+  modelCard.setPicking({});
+  modelCard.on_mouse_down({150, 24});
+  modelCard.on_mouse_up({150, 24});
+  if (selections != 2) {
+    std::cerr << "Clearing the pending state must restore model card clicks.\n";
+    return 1;
+  }
+  std::cout << "Catalog replay, model navigation, row clipping, and picking state passed.\n";
   return 0;
 }
 

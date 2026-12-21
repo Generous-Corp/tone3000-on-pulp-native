@@ -334,16 +334,8 @@ inline CatalogToneInfo fetchCatalogToneInfo(pulp::runtime::BackgroundJobContext&
   return parseCatalogToneInfo(response.body, toneId);
 }
 
-inline CatalogResult fetchCatalogModels(pulp::runtime::BackgroundJobContext& job,
-                                        const CatalogTone& tone, int page, std::string_view token) {
-  auto route = "/api/v1/models?tone_id=" + std::to_string(tone.id) +
-               "&page=" + std::to_string(page) + "&page_size=10";
-  if (tone.format == "nam") route += "&architecture=2";
-  const auto response = catalogRequest(job, route, {}, token);
-  if (response.status_code == 401)
-    return {.error = "Sign in to browse models", .needsSignIn = true};
-  if (!response.ok()) return {.error = "Could not load models"};
-  const auto document = nlohmann::json::parse(response.body, nullptr, false);
+inline CatalogResult parseCatalogModels(std::string_view body, std::string_view format) {
+  const auto document = nlohmann::json::parse(body, nullptr, false);
   if (!document.is_object() || !document.contains("data") || !document["data"].is_array())
     return {.error = "Could not read the model list"};
   CatalogResult result;
@@ -359,10 +351,22 @@ inline CatalogResult fetchCatalogModels(pulp::runtime::BackgroundJobContext& job
     const auto id = model.contains("id") && model["id"].is_number_integer()
         ? model["id"].get<std::int64_t>() : 0;
     if (id < 0 || id > INT32_MAX) continue;
-    result.tones.push_back({model["name"].get<std::string>(), std::move(url), static_cast<int>(id), tone.format});
+    result.tones.push_back({model["name"].get<std::string>(), std::move(url), static_cast<int>(id), std::string(format)});
     if (result.tones.size() == 10) break;
   }
   return result;
+}
+
+inline CatalogResult fetchCatalogModels(pulp::runtime::BackgroundJobContext& job,
+                                        const CatalogTone& tone, int page, std::string_view token) {
+  auto route = "/api/v1/models?tone_id=" + std::to_string(tone.id) +
+               "&page=" + std::to_string(page) + "&page_size=10";
+  if (tone.format == "nam") route += "&architecture=2";
+  const auto response = catalogRequest(job, route, {}, token);
+  if (response.status_code == 401)
+    return {.error = "Sign in to browse models", .needsSignIn = true};
+  if (!response.ok()) return {.error = "Could not load models"};
+  return parseCatalogModels(response.body, tone.format);
 }
 
 struct CatalogModelStep {

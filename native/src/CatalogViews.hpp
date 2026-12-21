@@ -6,6 +6,8 @@
 #include <vellum/view/buttons.hpp>
 #include <vellum/view/widgets.hpp>
 
+#include <optional>
+
 namespace t3k {
 
 class CatalogHeader final : public vellum::view::View {
@@ -59,6 +61,14 @@ public:
     flex().flex_basis = 0;
   }
 
+  void setPicking(std::optional<int> active) {
+    picking_ = active && *active == tone_.id;
+    View::set_enabled(!active);
+    TextButton::set_enabled(!active);
+    set_opacity(active && !picking_ ? .45f : 1.0f);
+    request_repaint();
+  }
+
   void updateArtwork() {
     if (artwork_.update()) request_repaint();
   }
@@ -72,6 +82,7 @@ public:
     canvas.clip_rect(0, 0, area.width, area.height);
     if (kind_ == Kind::model) {
       text(canvas, tone_.title, 16, area.height / 2 + 5, 15, area.width, 1.0f);
+      paintPicking(canvas, area);
       canvas.restore();
       return;
     }
@@ -99,10 +110,21 @@ public:
     text(canvas, tone_.creator, textX, 86, 13, area.width, .62f);
     text(canvas, "↓ " + std::to_string(tone_.downloads) + "   ·   " +
          std::to_string(tone_.modelCount) + " models", textX, 113, 12, area.width, .62f);
+    paintPicking(canvas, area);
     canvas.restore();
   }
 
 private:
+  void paintPicking(vellum::canvas::Canvas& canvas, const vellum::view::Rect& area) const {
+    if (!picking_) return;
+    using vellum::canvas::Color;
+    canvas.set_fill_color(Color::rgba(0, 0, 0, .65f));
+    canvas.fill_rounded_rect(0, 0, area.width, area.height, 12);
+    canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
+    for (float x : {-12.0f, 0.0f, 12.0f})
+      canvas.fill_circle(area.width / 2 + x, area.height / 2, 3);
+  }
+
   static void text(vellum::canvas::Canvas& canvas, const std::string& title,
                    float x, float y, float size, float width, float brightness) {
     canvas.save();
@@ -116,6 +138,7 @@ private:
 
   CatalogTone tone_;
   Kind kind_;
+  bool picking_ = false;
   CatalogArtwork artwork_;
 };
 
