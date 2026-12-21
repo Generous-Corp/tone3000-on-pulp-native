@@ -170,3 +170,21 @@ and used 128-frame callbacks, 850 ms settling, 64 silent preroll callbacks,
 and the same 96,000-frame input. The upstream state came from the same edited
 factory snapshot. This is an active-EQ correctness check. Eight factory rigs
 still have unsupported routing or other parameter requirements.
+
+## Offscreen AU editor host
+
+On M5 Ultra, the local Pulp v1.301.2 AU attached in `pulp-editor-ab-probe`
+at 48 kHz and 128 frames. Use `--format au --plugin <component> --scale 2
+--check-frames` and run outside the visible screen through the probe's
+offscreen host. The first run accepted 30 corner-resize steps between
+1024×614 and 1280×860 and attached on both reopens. The initial session
+read back 64/64 frames and recorded zero render errors or callback overruns.
+First Metal content measured 622 ms on that first run, around 10 ms on each
+reopen, and 41 ms on a separate attach. The resize/reopen run left one
+layer observed after final close, while the separate attach closed with
+zero. The source of that difference remains open.
+
+An empty rig's first insert, clicked at logical (226, 267), opened the live
+Catalog and rendered its public results. The host state check passed.
+Authenticated downloads, loaded-block EQ interaction and a same-host
+upstream startup comparison are separate acceptance checks.
