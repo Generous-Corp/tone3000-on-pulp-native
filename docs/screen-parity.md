@@ -1,0 +1,228 @@
+# TONE3000 screen and interaction parity
+
+Upstream is [TONE3000 v0.0.14](https://github.com/tone-3000/tone3000-plugin/tree/v0.0.14).
+The port capture is from `d2b1884ea56f5de73a3a282d61a20a322e48235d`. The inventory below uses
+all 126 named upstream testbed states. All 126 upstream captures exist. This run
+produced 10 equal-size pairs, each with pixel differences. The other 116 still need
+matching port captures. Differences include renderer and fixture differences and
+require review by control. No row has enough evidence to sign off as 1:1.
+
+The pair paths below are relative to the checkout. The files are local build
+artifacts. Each pair places upstream on the left and the Vellum port on the right.
+The raw counts are in `report.json` and the port fixture checks are in
+`interaction.log`, both under `build-parity-latest/screen-parity-d2b1884`.
+The later Catalog fixes have local fixture evidence in
+`catalog-change-interactions.log` and `catalog-fixture-rig.log` in the same directory.
+
+## How to verify a state
+
+1. Use the upstream scenario as the reference. Pin the revision, logical size, scale,
+   wrapper and seeded state. For network-backed screens, replay the same response
+   and artwork in both builds so content does not shift during comparison.
+2. Drive both builds through the real entry point with the same click, tap, key,
+   scroll or load. Assert the resulting state. Capture before and after for
+   controls that change appearance, even when the full screen barely changes.
+3. Attach the equal-size pair and compare named regions for the affected controls.
+   Record missing controls, extra controls, layout differences and any unverified
+   behavior in the matching row. Keep port-specific GPU controls as the documented
+   feature exception.
+4. Run a separate live service pass. Assert the result shape and interaction outcome
+   even when results or artwork change. Verify authentication, selection, progress,
+   cancellation, file delivery, loading, audible playback, and state restore.
+   The prior live download attempt reached model enumeration but received HTTP 403
+   from the file host. Download and playback from the live Catalog remain unverified. The port now
+   starts the first compatible model download from the tone card and keeps the
+   model list for the loaded block. The fixture checks cover parsing a model
+   response, displaying progress, blocking repeat clicks and clearing the
+   pending state. The separate rig fixture verifies loading and restoring local
+   model bytes. These tests leave live delivery and the full browser comparison open.
+
+Catalog screens in both products are native controls backed by TONE3000 API
+responses. On desktop, sign-in and external links use the system browser.
+Upstream iOS uses the system-provided authentication sheet for sign-in.
+
+Generate a comparison report and image pairs from the two capture directories.
+
+```sh
+python3 native/tools/compare-editor-captures.py "$SCENARIOS" "$UPSTREAM_CAPTURES" "$PORT_CAPTURES" \
+  --side-by-side "$PARITY_PAIRS" > "$PARITY_REPORT"
+```
+
+The command exits 1 when raw pixels differ or a capture is missing. Keep its
+JSON and the action logs together. Repeat on the exact release build, including
+native host checks for AU and VST3. Use a test host away from the desktop for
+AUv3 validation and check extension crash reports in addition to the validator.
+
+
+## Main editor and block detail
+
+Load local models and IRs. Open and close each detail, toggle bypass, and verify the audio changes. Change EQ, select another model, and compare state and rendered audio. Repeat with mono, stereo, branch and merge routes, active meters, tuner modes and resizing.
+
+| Upstream state | Visual comparison | Functional evidence | Pair |
+| --- | --- | --- | --- |
+| Signal chain - mono (`main-mono`) | Port capture missing | Unverified | — |
+| Signal chain - hot meters (clip latched) (`main-meters-hot`) | Port capture missing | Unverified | — |
+| Signal chain - empty (`main-empty`) | Different | Partial. Insert hit test and live Trending entry | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-empty.png) |
+| Block detail card (`main-detail`) | Port capture missing | Unverified | — |
+| Block detail card, local file (`main-detail-local`) | Different | Partial. Bypass click and changed power state | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-local.png) |
+| Block detail card, local file matched to its TONE3000 tone (`main-detail-local-matched`) | Port capture missing | Unverified | — |
+| Signal chain - mono, stretched column (`main-mono-stretched`) | Port capture missing | Unverified | — |
+| Block detail card, stretched column (`main-detail-stretched`) | Port capture missing | Unverified | — |
+| Block detail - info view (`main-detail-info`) | Port capture missing | Unverified | — |
+| Block detail - info view, signed out (`main-detail-info-signed-out`) | Different | Partial. Info, sign-in action and scrolling fixture | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-info-signed-out.png) |
+| Block EQ - slider view (`main-detail-eq-sliders`) | Different | Partial. EQ open, enable and control edits | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-eq-sliders.png) |
+| Block EQ - curve view (`main-detail-eq-curve`) | Different | Partial. Band drag, Q and filter type edits | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-eq-curve.png) |
+| Block detail - model picker open (`main-detail-model-select`) | Port capture missing | Partial. Model neighbors and page wrap in fixture | — |
+| Block detail - model picker searched (`main-detail-model-search`) | Port capture missing | Unverified | — |
+| Signal chain - stereo, independent lanes (`main-stereo`) | Port capture missing | Unverified | — |
+| Signal chain - stereo, branched (`main-stereo-branched`) | Port capture missing | Unverified | — |
+| Signal chain - stereo, merged (`main-stereo-merged`) | Port capture missing | Unverified | — |
+| Signal chain - stereo, merged into an amp (`main-stereo-merged-amp`) | Port capture missing | Unverified | — |
+| Signal chain - stereo, branched and merged (`main-stereo-branch-merge`) | Port capture missing | Unverified | — |
+| Signal chain - stereo, routing menu (`main-stereo-routing-menu`) | Port capture missing | Unverified | — |
+| Tuner - no signal (`main-tuner-idle`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-tuner-idle.png) |
+| Tuner - in tune (`main-tuner-intune`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-tuner-intune.png) |
+| Tuner - flat (`main-tuner-flat`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-tuner-flat.png) |
+| Tuner - sharp (`main-tuner-sharp`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-tuner-sharp.png) |
+| Tuner - accidental (`main-tuner-accidental`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-tuner-accidental.png) |
+
+
+## Loading, transfers and sign-in
+
+Drive the real controls through loading, success, failure, cancel and retry. Verify that cancelling keeps the previous rig and leaves no partial model. After success, verify the downloaded asset, its destination or cache policy, the active block, audible output and saved-state restore. Check browser handoff, return, expired codes and offline behavior.
+
+| Upstream state | Visual comparison | Functional evidence | Pair |
+| --- | --- | --- | --- |
+| Block downloading (gallery) (`load-tile-loading`) | Port capture missing | Unverified | — |
+| Block downloading (detail card) (`load-detail-loading`) | Port capture missing | Unverified | — |
+| Block download failed (detail card) (`load-detail-failed`) | Port capture missing | Unverified | — |
+| Offline modal (`load-offline-modal`) | Port capture missing | Unverified | — |
+| Offline with cached models (`load-offline-cached`) | Port capture missing | Unverified | — |
+| Sign in - waiting on the browser (`load-oauth-leaving`) | Port capture missing | Unverified | — |
+| Sign in - browser could not be opened (`load-oauth-browser-failed`) | Port capture missing | Unverified | — |
+| Sign in - AUv3: the device page, the app as the other way in (`load-oauth-app-device`) | Port capture missing | Unverified | — |
+| Sign in - AUv3: code expired (`load-oauth-app-device-expired`) | Port capture missing | Unverified | — |
+| Sign in - link copied (`load-oauth-copied`) | Port capture missing | Unverified | — |
+| Sign in - phone: getting a code (`load-oauth-device-requesting`) | Port capture missing | Unverified | — |
+| Sign in - phone: scan or type the code (`load-oauth-device`) | Port capture missing | Unverified | — |
+| Sign in - phone: code expired (`load-oauth-device-expired`) | Port capture missing | Unverified | — |
+| OAuth - returning from TONE3000 (`load-oauth-returning`) | Port capture missing | Unverified | — |
+| Sign in - failed (`load-oauth-error`) | Port capture missing | Unverified | — |
+| Update available (`load-update-notice`) | Port capture missing | Unverified | — |
+
+
+## Host and device banners
+
+Change the audio device, permissions or stream configuration that triggers each banner. Verify the action, dismissal and recovery on the matching platform and wrapper.
+
+| Upstream state | Visual comparison | Functional evidence | Pair |
+| --- | --- | --- | --- |
+| Banner - microphone access denied (`banner-mic-denied`) | Port capture missing | Unverified | — |
+| Banner - no audio input (`banner-no-input`) | Port capture missing | Unverified | — |
+| Banner - device disconnected (`banner-disconnected`) | Port capture missing | Unverified | — |
+| Banner - no audio output (`banner-no-output`) | Port capture missing | Unverified | — |
+| Banner - input muted (by the user) (`banner-input-muted`) | Port capture missing | Unverified | — |
+| Banner - input muted to prevent feedback (`banner-feedback-muted`) | Port capture missing | Unverified | — |
+| Banner - feedback risk (`banner-feedback-risk`) | Port capture missing | Unverified | — |
+| Banner - ASIO available (Windows) (`banner-asio`) | Port capture missing | Unverified | — |
+| Banner - large buffer latency (`banner-buffer`) | Port capture missing | Unverified | — |
+| Banner - not running at 48 kHz (`banner-rate`) | Port capture missing | Unverified | — |
+
+
+## Catalog and model picker
+
+Replay recorded results and click through chips, search, sort, scrolling, tone cards, model selection and return. Cover empty, error and loading states. Separately verify the live service through authentication, model selection and download.
+
+| Upstream state | Visual comparison | Functional evidence | Pair |
+| --- | --- | --- | --- |
+| Tone browser - search (signed in) (`browser-search`) | Port capture missing | Unverified | — |
+| Toast - over the tone browser (`browser-toast`) | Port capture missing | Unverified | — |
+| Tone browser - clearing a chip closes its open menu (`browser-sort-cleared`) | Port capture missing | Unverified | — |
+| Tone browser - window at 1.3x, the body holds 1x (`browser-zoom-wide`) | Port capture missing | Unverified | — |
+| Tone browser - window at 1.6x, three columns (`browser-zoom-three-up`) | Port capture missing | Unverified | — |
+| Tone browser - window at 1.6x, a filter menu (`browser-zoom-menu`) | Port capture missing | Unverified | — |
+| Tone browser - signed out: trending preview (`browser-signed-out`) | Port capture missing | Partial. Live Trending results in the standalone | — |
+| Tone browser - signed out: gear chip (`browser-signed-out-gear`) | Port capture missing | Unverified | — |
+| Tone browser - signed out: no trending tones of a type (`browser-signed-out-empty`) | Port capture missing | Unverified | — |
+| Tone browser - signed out: the CTA under the list (`browser-signed-out-footer`) | Port capture missing | Unverified | — |
+| Tone browser - signed out: a card clicked (`browser-signed-out-card`) | Port capture missing | Unverified | — |
+| Tone browser - signed out: signing in (`browser-signed-out-signing-in`) | Port capture missing | Unverified | — |
+| Tone browser - signed out: signed in from the CTA (`browser-signed-out-signed-in`) | Port capture missing | Unverified | — |
+| Tone browser - signed out: loading (`browser-signed-out-loading`) | Port capture missing | Unverified | — |
+| Tone browser - signed out: trending failed (`browser-signed-out-error`) | Port capture missing | Unverified | — |
+| Tone browser - loading (`browser-loading`) | Port capture missing | Unverified | — |
+| Tone browser - nothing found (`browser-empty`) | Port capture missing | Unverified | — |
+| Tone browser - search failed (`browser-error`) | Port capture missing | Unverified | — |
+| Tone browser - loading a picked tone (`browser-picking`) | Port capture missing | Partial. Model response, clipping and pending click fixtures. Live download unverified | — |
+| Tone browser - results scrolled under the filter row (`browser-scrolled`) | Port capture missing | Unverified | — |
+| Tone browser - search text (`browser-search-typed`) | Port capture missing | Unverified | — |
+| Tone browser - gear chip (`browser-gear`) | Port capture missing | Unverified | — |
+| Tone browser - verified creators (`browser-verified`) | Port capture missing | Unverified | — |
+| Tone browser - Profile menu (`browser-profile-menu`) | Port capture missing | Unverified | — |
+| Tone browser - Recently used (`browser-profile-recent`) | Port capture missing | Unverified | — |
+| Tone browser - Search within a profile (`browser-profile-search`) | Port capture missing | Unverified | — |
+| Tone browser - empty profile stream (`browser-profile-empty`) | Port capture missing | Unverified | — |
+| Tone browser - more filters (`browser-filters-expanded`) | Port capture missing | Unverified | — |
+| Tone browser - Sort menu (`browser-sort-menu`) | Port capture missing | Unverified | — |
+| Tone browser - Format: IR (`browser-format-ir`) | Port capture missing | Unverified | — |
+| Tone browser - Tags menu (`browser-tags-menu`) | Port capture missing | Unverified | — |
+| Tone browser - tags picked (`browser-tags-picked`) | Port capture missing | Unverified | — |
+| Tone browser - Sort set (`browser-sort-newest`) | Port capture missing | Unverified | — |
+| Tone browser - Calibrated parked under IR gear (`browser-calibrated-ir`) | Port capture missing | Unverified | — |
+| Tone browser - Format menu (`browser-format-menu`) | Port capture missing | Unverified | — |
+| Tone browser - Creators menu (`browser-creators-menu`) | Port capture missing | Unverified | — |
+| Tone browser - back where it was left (`browser-return`) | Port capture missing | Unverified | — |
+| Tone browser - filters set, collapsed (`browser-filters-active-collapsed`) | Port capture missing | Unverified | — |
+| Tone browser - search by audio (`browser-audio-modal`) | Port capture missing | Unverified | — |
+| Tone browser - audio clip ready (`browser-audio-ready`) | Port capture missing | Unverified | — |
+| Tone browser - audio file refused (`browser-audio-file-error`) | Port capture missing | Unverified | — |
+| Tone browser - audio search listening (`browser-audio-searching`) | Port capture missing | Unverified | — |
+| Tone browser - audio search could not listen (`browser-audio-search-error`) | Port capture missing | Unverified | — |
+| Tone browser - audio results (`browser-audio-results`) | Port capture missing | Unverified | — |
+| Tone browser - audio results, filters open (`browser-audio-filters`) | Port capture missing | Unverified | — |
+| Tone browser - audio results loading (`browser-audio-loading`) | Port capture missing | Unverified | — |
+| Tone browser - audio search failed (`browser-audio-failed`) | Port capture missing | Unverified | — |
+| Tone browser - audio search, no matches (`browser-audio-empty`) | Port capture missing | Unverified | — |
+
+
+## Settings
+
+Open Settings through the account menu. Exercise Plugin Settings and standalone System Settings. Check every applicable option against the original, including its default, whether it applies immediately, and whether it survives reopen or restart.
+
+| Upstream state | Visual comparison | Functional evidence | Pair |
+| --- | --- | --- | --- |
+| Plugin Settings (in a DAW) (`settings-plugin`) | Port capture missing | Unverified | — |
+| Plugin Settings - Advanced (`settings-advanced`) | Port capture missing | Unverified | — |
+| MIDI Mapping - empty (`settings-midi-empty`) | Port capture missing | Unverified | — |
+| MIDI Mapping - mappings + learn armed (`settings-midi-learning`) | Port capture missing | Unverified | — |
+| MIDI Mapping - choosing a control (`settings-midi-picker`) | Port capture missing | Unverified | — |
+| Presets (`settings-presets`) | Port capture missing | Unverified | — |
+| Account (`settings-account`) | Port capture missing | Unverified | — |
+| System Settings (standalone) (`settings-system`) | Port capture missing | Unverified | — |
+| System Settings - mic access denied (`settings-system-mic-denied`) | Port capture missing | Unverified | — |
+| System Settings - feedback risk (`settings-system-feedback-risk`) | Port capture missing | Unverified | — |
+| System Settings - input muted to prevent feedback (`settings-system-input-muted`) | Port capture missing | Unverified | — |
+| System Settings - sample rate warning (`settings-system-rate96`) | Port capture missing | Unverified | — |
+
+
+## Menus, popovers and controls
+
+Open each menu or deck with its actual trigger. Verify selection, dismissal, keyboard navigation and the effect on the rig or saved preferences.
+
+| Upstream state | Visual comparison | Functional evidence | Pair |
+| --- | --- | --- | --- |
+| Account menu - signed out (`chrome-account-signed-out`) | Port capture missing | Unverified | — |
+| Account menu - signed in (`chrome-account-signed-in`) | Port capture missing | Unverified | — |
+| Preset save popover (`chrome-preset-save`) | Port capture missing | Unverified | — |
+| Preset browser (`chrome-preset-browse`) | Port capture missing | Unverified | — |
+| Toast - Preset Saved (`chrome-toast-saved`) | Port capture missing | Unverified | — |
+| Spread enabled (mono) (`chrome-spread-on`) | Port capture missing | Unverified | — |
+| Gate advanced deck (`chrome-gate-deck`) | Port capture missing | Unverified | — |
+| Pitch advanced deck (`chrome-pitch-deck`) | Port capture missing | Unverified | — |
+| Spread advanced deck (`chrome-spread-deck`) | Port capture missing | Unverified | — |
+| Align advanced deck (advert state) (`chrome-align-deck`) | Port capture missing | Unverified | — |
+| Auto-balance listening (`chrome-auto-balance`) | Port capture missing | Unverified | — |
+| Input mode menu (`chrome-input-mode`) | Port capture missing | Unverified | — |
+| Dual mono (`chrome-dual-mono`) | Port capture missing | Unverified | — |
+| Tile context menu (`chrome-tile-menu`) | Port capture missing | Unverified | — |
+| Hint bar hidden (`chrome-hints-off`) | Port capture missing | Unverified | — |

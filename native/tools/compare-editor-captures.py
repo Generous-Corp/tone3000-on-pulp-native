@@ -3,12 +3,13 @@
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 from PIL import Image, ImageChops
 
 
-def compare(reference_path, candidate_path):
+def compare(reference_path, candidate_path, comparison_path=None):
     missing = [label for label, path in
                (("reference", reference_path), ("candidate", candidate_path))
                if not path.is_file()]
@@ -18,7 +19,14 @@ def compare(reference_path, candidate_path):
     with Image.open(reference_path) as reference, Image.open(candidate_path) as candidate:
         if reference.size != candidate.size:
             return {"reference_size": reference.size, "candidate_size": candidate.size}
-        difference = ImageChops.difference(reference.convert("RGBA"), candidate.convert("RGBA"))
+        reference_rgba = reference.convert("RGBA")
+        candidate_rgba = candidate.convert("RGBA")
+        if comparison_path is not None:
+            pair = Image.new("RGBA", (reference.width * 2, reference.height))
+            pair.paste(reference_rgba, (0, 0))
+            pair.paste(candidate_rgba, (reference.width, 0))
+            pair.save(comparison_path)
+        difference = ImageChops.difference(reference_rgba, candidate_rgba)
         channels = difference.split()
         maximum = channels[0]
         for channel in channels[1:]:
@@ -38,21 +46,30 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--scenario", action="append",
                         help="Limit the run to a named scenario. Default is the entire suite.")
+    parser.add_argument("--side-by-side", type=Path,
+                        help="Write equal-size pairs with upstream on the left.")
     args = parser.parse_args()
     scenario_ids = [scene["id"] for scene in json.loads(args.fixtures.read_text())["scenarios"]]
-    if not scenario_ids or len(set(scenario_ids)) != len(scenario_ids):
-        parser.error("fixture scenario IDs must be unique and nonempty")
+    if (not scenario_ids or len(set(scenario_ids)) != len(scenario_ids) or
+            any(not re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in scenario_ids)):
+        parser.error("fixture scenario IDs must be unique and use letters, digits, hyphens or underscores")
     selected = set(args.scenario or scenario_ids)
     if unknown := selected.difference(scenario_ids):
         parser.error(f"unknown scenarios: {', '.join(sorted(unknown))}")
 
+    if args.side_by_side is not None:
+        output = args.side_by_side.resolve()
+        if any(output == source.resolve() for source in (args.reference, args.candidate)):
+            parser.error("write comparison images to a separate directory")
+        output.mkdir(parents=True, exist_ok=True)
     results = {}
     for scenario_id in scenario_ids:
         if scenario_id not in selected:
             continue
         filename = f"{scenario_id}.png"
         try:
-            results[scenario_id] = compare(args.reference / filename, args.candidate / filename)
+            comparison = args.side_by_side / filename if args.side_by_side else None
+            results[scenario_id] = compare(args.reference / filename, args.candidate / filename, comparison)
         except OSError as error:
             results[scenario_id] = {"error": str(error)}
     compared = sum("changed_pixels" in result for result in results.values())
