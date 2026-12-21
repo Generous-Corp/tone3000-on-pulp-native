@@ -157,6 +157,15 @@ The replay reconstructs the output for this fixture, but the 64-stream case exce
 
 See the [shared GPU audio implementation and benchmark plan](gpu-audio-plan.md).
 
+## Tuner comparison states
+
+Capture `--tuner-idle`, `--tuner-intune`, `--tuner-flat`, `--tuner-sharp`, and
+`--tuner-accidental` to compare with the upstream testbed's five tuner
+scenarios. These fixtures seed the displayed reading, including the +27¢
+shown in the sharp reference, and exercise the Vellum paint path. They do not
+measure pitch tracking from audio. Use `native/tools/tuner-parity-regions.json`
+at 1024×614 to check the bars, note glyphs, and numeric readout.
+
 ## Block-detail comparison states
 
 Use the upstream `main-detail-local.png` screenshot for the offscreen

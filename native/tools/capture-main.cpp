@@ -251,7 +251,19 @@ int main(int argc, char** argv) {
   const bool detail = eq || catalogDetail || (argc == 3 && std::string_view(argv[2]) == "--detail");
   const bool account = argc == 3 && std::string_view(argv[2]) == "--account";
   const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
-  const bool tuner = argc == 3 && std::string_view(argv[2]) == "--tuner";
+  const std::string_view mode = argc == 3 ? argv[2] : "";
+  constexpr std::pair<std::string_view, t3k::TunerInput::Reading> tunerFixtures[] = {
+      {"--tuner", {110.0, 0, 9}},
+      {"--tuner-idle", {}},
+      {"--tuner-intune", {110.0, 0, 9}},
+      {"--tuner-flat", {193.4, -23, 7}},
+      {"--tuner-sharp", {335.0, 27, 4}},
+      {"--tuner-accidental", {371.9, 9, 6}},
+  };
+  const auto tunerFixture = std::ranges::find_if(tunerFixtures, [mode](const auto& fixture) {
+    return fixture.first == mode;
+  });
+  const bool tuner = tunerFixture != std::end(tunerFixtures);
   if (argc != 2 && !detail && !resize && !account && !artwork && !tuner) {
     std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-catalog|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n";
@@ -265,7 +277,7 @@ int main(int argc, char** argv) {
   if (tuner) {
     root.setPresetName("Crunch Rhythm", true);
     root.setTuner(true, false);
-    root.setTunerReading({110.0, 0, 9});
+    root.setTunerReading(tunerFixture->second);
   }
   root.addKnob("Input", 54).set_value(.5f);
   root.addKnob("Gate", 185, false, 36).set_value(.2f);
