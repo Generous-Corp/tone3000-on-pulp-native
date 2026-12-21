@@ -185,6 +185,14 @@ fails the readout, graph, and frequency label regions. Removing just the readout
 unchanged reference passed the whole-frame tolerance but failed the readout
 region and the overall comparison.
 
+The `--resize-eq-curve` capture mode profiles 120 offscreen raster paints of
+this fixture during proportional resize. In two interleaved runs per variant,
+the curve paint took 1.04–1.07 ms median with the existing renderer and
+1.03–1.11 ms with a prototype cache of the filter response. The cache
+recalculated once at about 0.044 ms and the captures were byte identical.
+The timing ranges overlapped, so the cache was dropped. This measures the
+offscreen raster harness rather than GPU presentation in a DAW.
+
 ## Visual parity for knob interiors
 
 Compare the pinned upstream `main-empty` scenario and the offscreen standalone
@@ -353,6 +361,15 @@ The Perfetto run for that same A1 fixture measured 0.174 ms p95 in the submit
 call and 1.396 ms p95 from submission to observed completion. Preparing the
 CPU fallback took 0.446 ms p95 per block, even though output always used GPU.
 The trace did not report GPU-only execution time.
+
+With tracing disabled, the same Standard A1 model ran a three-second input
+at 48 kHz in the paced offline host, using 128-frame callbacks. In one
+CPU/GPU/GPU/CPU round, CPU and GPU median callback times were 160.0 and
+228.6 µs, callback p95 values were 525.3 and 539.9 µs, and process CPU
+times were 274.9 and 581.6 ms. Peak RSS was 17.41 and 39.21 MiB.
+Each GPU run delivered 1,123 blocks without a CPU fallback, added 384
+samples of latency, and matched the aligned CPU render to −109.23 dBFS
+peak. Single-instance GPU mode did not improve performance in this test.
 
 Keep catalog sampling separate from the factory matrix. The factory captures
 are a narrow band of A2 file sizes. For live coverage, select user-requested

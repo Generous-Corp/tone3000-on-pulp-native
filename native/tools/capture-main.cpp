@@ -234,8 +234,9 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-presets") return checkPresetControls();
   if (argc == 2 && std::string_view(argv[1]) == "--check-models") return checkModelNavigation();
   if (argc == 2 && std::string_view(argv[1]) == "--check-eq") return checkBlockEqControls();
-  const bool resize = argc == 3 && std::string_view(argv[2]) == "--resize";
-  const bool eqCurve = argc == 3 && std::string_view(argv[2]) == "--eq-curve";
+  const bool resizeEqCurve = argc == 3 && std::string_view(argv[2]) == "--resize-eq-curve";
+  const bool resize = resizeEqCurve || (argc == 3 && std::string_view(argv[2]) == "--resize");
+  const bool eqCurve = resizeEqCurve || (argc == 3 && std::string_view(argv[2]) == "--eq-curve");
   const bool eq = eqCurve || (argc == 3 && std::string_view(argv[2]) == "--eq");
   const bool signedOutInfo = argc == 3 && std::string_view(argv[2]) == "--detail-info-signed-out";
   const bool catalogDetail = signedOutInfo || (argc == 3 && std::string_view(argv[2]) == "--detail-catalog");
@@ -244,7 +245,7 @@ int main(int argc, char** argv) {
   const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
   const bool tuner = argc == 3 && std::string_view(argv[2]) == "--tuner";
   if (argc != 2 && !detail && !resize && !account && !artwork && !tuner) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-catalog|--detail-info-signed-out|--resize|--account|--tuner] or --check-gallery or --check-presets\n"
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-catalog|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n";
     return 2;
   }

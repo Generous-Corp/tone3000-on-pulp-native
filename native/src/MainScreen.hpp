@@ -940,6 +940,7 @@ private:
   }
 
   void paintBlockEqCurve(vellum::canvas::Canvas& canvas, float stretch) const {
+    PULP_TRACE_SCOPE_NAMED("render", "tone3000_eq_curve_paint");
     using vellum::canvas::Color;
     const float top = eqPlotY + stretch;
     canvas.set_line_width(1);
