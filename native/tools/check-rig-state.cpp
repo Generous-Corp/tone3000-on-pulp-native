@@ -356,6 +356,18 @@ int main(int argc, char** argv) {
       require(processor.setBlockSettings(processor.blockCount() - 1, {0.5625f, 0.4375f, 0.4f}),
               "Could not set IR trims and mix");
     }
+    if (std::getenv("T3K_TEST_BLOCK_EQ")) {
+      auto modelSettings = *processor.blockSettings(0);
+      modelSettings.eq.pre = true;
+      modelSettings.eq.bands[2].gainDb = 6;
+      require(processor.setBlockSettings(0, modelSettings), "Could not set hosted NAM EQ");
+      const auto cabinetIndex = processor.blockCount() - 1;
+      auto cabinetSettings = *processor.blockSettings(cabinetIndex);
+      cabinetSettings.eq.bands.back().type = t3k::BlockEqType::highCut;
+      cabinetSettings.eq.bands.back().frequency = 3800;
+      require(processor.setBlockSettings(cabinetIndex, cabinetSettings), "Could not set hosted IR EQ");
+      std::cout << "Using active pre-NAM and post-IR EQ for the host round-trip.\n";
+    }
     reference.state().set_value(t3k::inputLevelId, 0.375f);
     reference.state().set_value(t3k::outputLevelId, 0.625f);
     reference.state().set_value(t3k::gateThresholdId, 0.85f);
