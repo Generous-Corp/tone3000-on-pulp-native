@@ -129,6 +129,60 @@ The GPU NAM project also measured its three-channel WaveNet A1 example at 10.4 �
 
 The nine factory presets in upstream v0.0.14 contain 21 active A2 models across their serial and parallel lanes. The port’s GPU path supports compatible A1 WaveNet captures. A factory-preset GPU comparison therefore needs A2 inference support in addition to the remaining preset-conversion work. [Upstream factory presets](https://github.com/tone-3000/tone3000-plugin/tree/v0.0.14/resources/factory-presets)
 
+### Grouped A1 with CPU recovery on separate workers
+
+On M5 Ultra, a fixed-group prototype using Pulp v1.301.2 and Vellum v0.2.8
+processed the Standard A1 WaveNet with 16 or 32 independent inputs. One GPU
+worker dispatched each group, and four CPU workers kept a separate NAM history
+for each stream. The producer checked for ready output without waiting, three
+128-sample periods after input release at 48 kHz. Each run had 1,125 measured
+periods. A deliberate 15 ms GPU-worker stall tested recovery.
+
+| A1 tracks | Steady GPU misses | Forced GPU misses | Recovered periods | Missing output |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 0, 0 | 5, 6 | 5, 6 | 0, 0 |
+| 32 | 0, 0 | 7, 7 | 7, 7 | 0, 0 |
+
+The table counts observations by the paced producer. One 32-track stall run
+had eight GPU completions past the nominal schedule, seven of which were
+still late when the producer checked. The selected outputs across all tracks
+matched the independent reference within −107.90 dBFS peak over 148,096
+frames per track. At 32 tracks the four CPU workers together used 6.18–6.35
+seconds of CPU time during each three-second run.
+
+A separate CPU/grouped/grouped/CPU round at 32 tracks used the same four CPU
+workers with a one-second measurement window and the same three-block output
+deadline. All 375 output periods were ready in each run. The numerical
+comparison excludes the warmup so the CPU model's prewarm and the GPU's
+initial history have time to converge. The worst grouped residual was
+−111.32 dBFS peak across all 32 measured streams. This load did not establish
+a steady-state deadline advantage over the parallel CPU renderer.
+
+A separate diagnostic stalled one CPU worker for 15 ms with the same
+32-track schedule. With CPU processing alone, nine output periods were
+unavailable when checked. With grouped GPU processing, the CPU shadow
+was late for 12 periods and the GPU still supplied every period. The grouped
+run's aligned output matched the reference to −111.32 dBFS peak. The
+CPU-only run's numerical check scores eventual output and excludes the
+delivery gaps. This is a fault injection test. It shows what independent
+GPU and CPU scheduling can cover, while the ordinary DAW load and the
+frequency of comparable CPU stalls remain unmeasured. Local logs and the
+diagnostic source are under
+`build-sdk-1.302.0/local-arm64-b21c1a6/grouped-use-case/cpu-control`.
+
+The prototype uses a fixed group and prerecorded buffers. It has no dynamic
+admission, DAW integration, or editor GPU load. The next live comparison
+uses 16 and 32 independent guitar tracks with contention on the same machine.
+For an offline experiment, batch independent stem renders and retry a failed
+batch on CPU. Compare complete render wall time and output against the
+parallel CPU path.
+
+The cross-track aggregation is also documented in GPU Audio's host scheduler.
+Its FIR example uses uniform partitioned overlap-save and processes FFTs
+on the GPU. A batch of independent IR lanes gives a better like-for-like
+test of that design than extrapolating from one long IR.
+[GPU Audio SDK architecture and FIR example](https://github.com/gpuaudio/gpuaudio-sdk/blob/4cde62009594e0f4f1db712d27be4fea8b0d06c8/README.md)
+
 ## IR workloads
 
 The current GPU switch applies to NAM inference. Cabinet and reverb
@@ -514,6 +568,29 @@ Local repeat evidence is under `build-sdk-1.302.0/current-benchmark`.
 The VST3 receipts, input digests and summaries are in `runs`. The
 paced runs are in `gpu-runs` and `gpu-eight`. The separate
 Perfetto diagnostic is in `gpu-runs`.
+
+### Small host buffers with A1
+
+The v1.302.0 headless renderer repeated the 16-channel A1 workload at 48 kHz
+with 32- and 64-frame host callbacks. Each setting ran CPU/GPU/GPU/CPU with
+144,000 input frames. Four-instance runs used independent input gain per lane.
+GPU inference and its CPU shadow still consume 128-frame quanta. GPU mode
+adds 384 samples, independent of the host buffer setting.
+
+| Host frames | A1 instances | CPU / GPU callback p95 | CPU deadline misses | GPU deadline misses |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 1 | 137 / 174 µs | 75, 41 | 21, 25 |
+| 32 | 4 | 316 / 606 µs | 94, 0 | 856, 963 |
+| 64 | 1 | 274 / 363 µs | 8, 1 | 5, 0 |
+| 64 | 4 | 701 / 702 µs | 1, 0 | 1, 6 |
+
+The p95 columns are medians of the two per-run observations. Deadlines are
+measured on the scheduled sample clock and include callback start jitter.
+At 32 frames the per-period budget is 667 µs. Four GPU instances had over
+850 misses in both runs despite zero CPU fallback deliveries. The one-instance
+runs had fewer observed misses on GPU, higher p95 callback time, and 8 ms
+of added audio latency. These runs give no dependable low-buffer use case
+for the current GPU implementation.
 
 ### Offscreen AUv2 editor and resize
 
