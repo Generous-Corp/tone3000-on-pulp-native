@@ -50,7 +50,27 @@ For GPU-delivery counters, repeat both modes without `--vst3`, `--settle-ms`, an
 
 ### Independent scaling benchmark
 
-GPU Audio’s ADC24 NAM presentation reports roughly 2.4× real-time throughput for 64 tracks at 128 samples per buffer on an Apple M2 Max. This chart measures throughput in GPU Audio’s scheduler. A comparable port test would sweep simultaneous instances at 1, 8, 16, 32, and 64 tracks, recording missed deadlines, fallbacks, host CPU, RSS, and added latency. [GPU Audio’s NAM presentation, slides 24–28](https://github.com/gpuaudio/gpuaudio-sdk/blob/main/Guides/NeuralAmpModeler.pdf)
+GPU Audio’s ADC24 NAM presentation reports roughly 2.4× real-time throughput for 64 tracks at 128 samples per buffer on an Apple M2 Max. This chart measures throughput in GPU Audio’s scheduler. The public plugin source is a candidate for a future same-host A/B. It has no release binaries on GitHub, and its documented build refers to an Artifactory dependency. [GPU Audio plugin source](https://github.com/gpuaudio/nam_plugin/tree/e908af61a33eba8d908c6e02bd063c1b690ed6ab) [GPU Audio’s NAM presentation, slides 24–28](https://github.com/gpuaudio/gpuaudio-sdk/blob/main/Guides/NeuralAmpModeler.pdf)
+
+The local port ran 96,000 samples at 48 kHz with 128-frame callbacks on M5 Ultra using the 16-channel A1 model and no IR. The headless host calls its plugin instances serially within each paced period. The port gives each instance its own GPU session and keeps its CPU fallback processing active. This sweep was one run per cell. The 750 periods each had a 2.67 ms processing budget.
+
+| Instances | CPU callback p95 | GPU callback p95 | CPU / GPU over-budget periods | GPU fallback blocks |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 1.49 ms | 1.24 ms | 0 / 0 | 0 |
+| 16 | 2.56 ms | 2.66 ms | 20 / 37 | 0 |
+| 32 | 4.59 ms | 4.77 ms | 750 / 750 | 0 |
+| 64 | 9.32 ms | 9.89 ms | 750 / 750 | 0 |
+
+At 64 instances, CPU mode used 6.57 s process CPU and 132 MiB RSS. GPU mode used 16.87 s process CPU and 549 MiB RSS, delivered 47,872 blocks, and added 384 samples of latency per instance. The first track’s aligned output matched to −104.83 dBFS peak at all five instance counts. GPU block delivery and host callback deadlines measure different parts of the system. The 64-instance run did not reach real time.
+
+To repeat this experiment, pass `--instances` to the headless renderer at both settings. The output WAV contains the first track. Timing and process metrics cover all instances.
+
+```sh
+"$HOST" "$MODEL" "$INPUT" cpu64.wav cpu64.ns \
+  --instances 64 --pace on --block 128 --metrics cpu64.json
+"$HOST" "$MODEL" "$INPUT" gpu64.wav gpu64.ns \
+  --instances 64 --pace on --gpu on --block 128 --metrics gpu64.json
+```
 
 The GPU NAM project also measured its three-channel WaveNet A1 example at 10.4 µs per CPU callback and 21.3 µs per GPU callback at 128 frames on M5 Max. A paced local check with the same model on M5 Ultra measured 14.96 µs CPU and 19.71 µs GPU median callbacks, with 1,873 GPU deliveries, zero fallbacks, and a −135.51 dBFS aligned peak residual. These harnesses and machines differ. Both ran this small capture faster on CPU. [GPU NAM benchmark receipt](https://github.com/danielraffel/pulp-gpu-nam/blob/main/src/docs/macos-gpu-benchmark-20261217.md)
 
