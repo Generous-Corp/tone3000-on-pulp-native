@@ -234,6 +234,26 @@ processor cannot reproduce. Keep the preflight rejection for each
 unsupported setting until the corresponding DSP and state are verified
 with the pinned upstream preset as the reference.
 
+### Factory preset performance
+
+The released upstream v0.0.14 VST3 and the port's Pulp v1.301.2 VST3
+ran in the same offline host on M5 Ultra with the editor closed.
+Each fixture used 96,000 stereo frames at 48 kHz, 128-frame callbacks,
+850 ms of settling, and 8,192 silent preroll frames. Values are medians
+across four runs per build in two upstream/port/port/upstream rounds.
+CPU and post-render resident memory include the host.
+
+| Factory preset | Build | Callback median | Callback p95 | Process CPU | RSS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Marshall Bluesbreaker | Upstream | 20.96 µs | 92.23 µs | 24.94 ms | 142.61 MiB |
+| Marshall Bluesbreaker | Port | 17.19 µs | 32.60 µs | 15.27 ms | 36.61 MiB |
+| Matchless Crunch | Upstream | 41.29 µs | 50.90 µs | 32.12 ms | 52.83 MiB |
+| Matchless Crunch | Port | 37.66 µs | 44.87 µs | 29.13 ms | 25.26 MiB |
+
+Across all timed runs, each build reproduced its own output sample for
+sample. Worst cross-build peak residuals were −105.48 dBFS for Marshall
+and −97.64 dBFS for Matchless.
+
 ## macOS AUv3 validation
 
 On M5 Ultra, the port at revision
