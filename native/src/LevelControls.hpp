@@ -300,6 +300,10 @@ public:
         lastMeterUpdate_ = now;
         const auto peaks = processor_.takeMeterPeaks();
         main_->setMeterPeaks(peaks.input, peaks.output, elapsed);
+        if (meteredBlock_) {
+          const auto peaks = processor_.takeBlockMeterPeaks(*meteredBlock_);
+          main_->setBlockMeterPeaks(peaks.input, peaks.output, elapsed);
+        }
       }
     }
     if ((catalog_->visible() || (signIn_ && signIn_->visible())) && catalogAuth_.update()) {
@@ -448,12 +452,26 @@ private:
       processor_.setMetering(true);
       metering_ = true;
     }
+    updateBlockMetering();
+  }
+
+  void updateBlockMetering() {
+    const auto target = metering_ && detailOpen_ ? std::optional{selected_} : std::nullopt;
+    if (target == meteredBlock_) return;
+    if (meteredBlock_) processor_.setBlockMetering(*meteredBlock_, false);
+    meteredBlock_ = target;
+    if (meteredBlock_) {
+      processor_.takeBlockMeterPeaks(*meteredBlock_);
+      processor_.setBlockMetering(*meteredBlock_, true);
+    }
+    main_->resetBlockMeters();
   }
 
   void stopMetering() {
     if (!metering_) return;
     processor_.setMetering(false);
     metering_ = false;
+    updateBlockMetering();
   }
 
   void showControls(bool show) {
@@ -1109,6 +1127,7 @@ private:
     tier_->set_visible(processor_.blockHasTiers(selected_));
     normalize_->set_visible(processor_.blockIsModel(selected_));
     stereoIr_->set_visible(processor_.blockHasStereoIr(selected_));
+    updateBlockMetering();
     if (!settings) return;
     enabled_->set_on(settings->enabled);
     tier_->set_on(settings->modelSize > 0.0f);
@@ -1299,6 +1318,7 @@ private:
   std::chrono::steady_clock::time_point nextGpuRefresh_{};
   std::chrono::steady_clock::time_point mainNoticeUntil_{};
   bool metering_ = false;
+  std::optional<std::size_t> meteredBlock_;
   bool catalogFromMain_ = false;
   bool catalogFromModelPicker_ = false;
   vellum::view::View* controls_ = nullptr;

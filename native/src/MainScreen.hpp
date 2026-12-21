@@ -165,6 +165,29 @@ public:
     update(outputMeter_, *outputClip_, outputMeterX, output);
   }
 
+  void setBlockMeterPeaks(float input, float output, float seconds) {
+    const auto update = [this, seconds](Meter& meter, float x, float peak) {
+      const float db = peak > .001f ? 20.0f * std::log10(peak) : -61.0f;
+      meter.db = std::max(db, meter.db - 42.0f * seconds);
+      const int dots = std::clamp(static_cast<int>(std::floor((meter.db + 60.0f) * blockMeterSteps / 60.0f)) + 1,
+                                  0, blockMeterSteps + 1);
+      if (dots == meter.dots) return;
+      meter.dots = dots;
+      const auto fit = fitWindow();
+      request_repaint({fit.left + (x - 4) * fit.scale,
+                       (blockMeterTop + fit.stretch / 2 - 4) * fit.scale,
+                       8 * fit.scale, (blockMeterPitch * blockMeterSteps + 8) * fit.scale});
+    };
+    update(blockInputMeter_, 147, input);
+    update(blockOutputMeter_, 877, output);
+  }
+
+  void resetBlockMeters() {
+    blockInputMeter_ = {};
+    blockOutputMeter_ = {};
+    if (detail_) request_repaint();
+  }
+
   void setGpuPreference(bool requested, std::string text) {
     if (gpuRequested_ == requested && gpuText_ == text) return;
     gpuRequested_ = requested;
@@ -339,6 +362,10 @@ private:
     canvas.stroke_line(112, 171 + stretch, 912, 171 + stretch);
     label(canvas, detail_->enabled ? "⏻" : "○", 132, 155 + stretch, 17);
     paintBlockTools(canvas, stretch);
+    drawMeterDots(canvas, blockInputMeter_, 147, blockMeterTop + stretch,
+                  blockMeterSteps, blockMeterPitch, 2, false);
+    drawMeterDots(canvas, blockOutputMeter_, 877, blockMeterTop + stretch,
+                  blockMeterSteps, blockMeterPitch, 2, false);
 
     canvas.set_fill_color(Color::rgba(.086f, .086f, .093f, 1));
     canvas.fill_rounded_rect(189, 188 + stretch, 192, 192, 8);
@@ -439,6 +466,9 @@ private:
     bool clipped = false;
   };
 
+  static constexpr int blockMeterSteps = 11;
+  static constexpr float blockMeterTop = 195;
+  static constexpr float blockMeterPitch = 14;
   static constexpr int meterSteps = 21;
   static constexpr float meterTop = 99;
   static constexpr float meterPitch = 16;
@@ -462,21 +492,27 @@ private:
   static void drawMeter(vellum::canvas::Canvas& canvas, const Meter& meter,
                         float x, float labelRight, float top) {
     using vellum::canvas::Color;
-    for (int i = 0; i <= meterSteps; ++i) {
-      const float position = static_cast<float>(i) / meterSteps;
-      const float blue = std::max(0.0f, 1.0f - 2 * position);
-      const float red = std::min(1.0f, 2 * position);
-      const float green = 1.0f - std::abs(2 * position - 1.0f);
-      const bool lit = i == meterSteps ? meter.clipped : i < meter.dots;
-      canvas.set_fill_color(Color::rgba(red, green, blue, lit ? 1.0f : .22f));
-      canvas.fill_circle(x, top + meterPitch * (meterSteps - i), 3);
-    }
+    drawMeterDots(canvas, meter, x, top, meterSteps, meterPitch, 3, true);
     canvas.set_fill_color(Color::rgba(.55f, .55f, .58f, 1));
     canvas.set_font("monospace", 8);
     canvas.set_text_align(vellum::canvas::TextAlign::right);
     for (const int db : {-60, -48, -36, -24, -18, -12, -9, -6, -3, 0}) {
       const float y = top + meterPitch * meterSteps * (-db / 60.0f);
       canvas.fill_text(std::to_string(db), labelRight, y + 3);
+    }
+  }
+
+  static void drawMeterDots(vellum::canvas::Canvas& canvas, const Meter& meter, float x, float top,
+                            int steps, float pitch, float radius, bool clipIndicator) {
+    using vellum::canvas::Color;
+    for (int i = 0; i <= steps; ++i) {
+      const float position = static_cast<float>(i) / steps;
+      const float blue = std::max(0.0f, 1.0f - 2 * position);
+      const float red = std::min(1.0f, 2 * position);
+      const float green = 1.0f - std::abs(2 * position - 1.0f);
+      const bool lit = clipIndicator && i == steps ? meter.clipped : i < meter.dots;
+      canvas.set_fill_color(Color::rgba(red, green, blue, lit ? 1.0f : .22f));
+      canvas.fill_circle(x, top + pitch * (steps - i), radius);
     }
   }
 
@@ -745,6 +781,8 @@ private:
   Action* detailModel_ = nullptr;
   std::optional<DetailState> detail_;
   Meter inputMeter_;
+  Meter blockInputMeter_;
+  Meter blockOutputMeter_;
   Meter outputMeter_;
   std::string gpuText_ = "CPU audio";
   bool gpuRequested_ = false;

@@ -333,6 +333,25 @@ int main(int argc, char** argv) {
       std::cout << "Moving a block preserved its settings and changed the audible signal order.\n";
     }
     const auto state = reference.save_state();
+    {
+      pulp::format::HeadlessHost observed(createTone3000);
+      require(observed.load_state(state), "Could not restore rig for block meter test");
+      auto& monitored = static_cast<t3k::Processor&>(*observed.processor());
+      observed.prepare(48000, 128, 2, 2);
+      monitored.setMetering(true);
+      monitored.setBlockMetering(0, true);
+      require(render(observed) == expected, "Metering changed rendered audio");
+      const auto live = monitored.takeBlockMeterPeaks(0);
+      const auto unsubscribed = monitored.takeBlockMeterPeaks(1);
+      require(live.input > 0 && live.output > 0 && unsubscribed.input == 0 &&
+              unsubscribed.output == 0, "Only the selected block should report live peaks");
+      monitored.setBlockMetering(0, false);
+      render(observed);
+      const auto stopped = monitored.takeBlockMeterPeaks(0);
+      require(stopped.input == 0 && stopped.output == 0, "Closed block meter kept publishing");
+      monitored.setMetering(false);
+      std::cout << "Selected block reported peaks without changing audio and stopped when closed.\n";
+    }
     if (const char* presetDir = std::getenv("T3K_TEST_PRESET_DIR"))
       checkPreset(presetDir, processor, expected);
 

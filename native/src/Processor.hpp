@@ -197,6 +197,20 @@ public:
             outputMeterPeak_.exchange(0.0f, std::memory_order_relaxed)};
   }
 
+  void setBlockMetering(std::size_t index, bool enabled) noexcept {
+    if (index >= blockMeters_.size()) return;
+    auto& readers = blockMeters_[index].readers;
+    if (enabled) readers.fetch_add(1, std::memory_order_relaxed);
+    else readers.fetch_sub(1, std::memory_order_relaxed);
+  }
+
+  MeterPeaks takeBlockMeterPeaks(std::size_t index) noexcept {
+    if (index >= blockMeters_.size()) return {};
+    auto& meter = blockMeters_[index];
+    return {meter.input.exchange(0, std::memory_order_relaxed),
+            meter.output.exchange(0, std::memory_order_relaxed)};
+  }
+
   void process(pulp::audio::BufferView<float>& output,
                const pulp::audio::BufferView<const float>& input,
                pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
@@ -277,29 +291,41 @@ public:
         for (std::size_t offset = 0; offset < frames; offset += chainScratch_.size()) {
           const auto count = std::min(chainScratch_.size(), frames - offset);
           for (std::size_t i = 0; i < count; ++i) chainScratch_[i] = source(offset + i);
-          renderSerial(*read.rig, count, stereoIr, targetLoudnessDb(targetLoudness_.get()));
+          renderSerial(*read.rig, count, stereoIr, targetLoudnessDb(targetLoudness_.get()), meterAudio);
           for (std::size_t i = 0; i < count; ++i)
             sink(offset + i, chainScratch_[i], stereoIr ? rightScratch_[i] : chainScratch_[i]);
         }
         return;
       }
-      auto applyIr = [&](std::size_t frame, float value) {
+      const std::size_t cabinetIndex = nam ? 1 : 0;
+      const bool meterNam = meterAudio && nam && blockMeterRequested(0);
+      const bool meterCabinet = meterAudio && cabinet && blockMeterRequested(cabinetIndex);
+      MeterPeaks namPeaks{}, cabinetPeaks{};
+      const auto applyIr = [&](std::size_t frame, float value) {
         const float wet = cabinet ? cabinet->process(value) : value;
         const float wetRight = stereoIr ? cabinet->process(value, 1) : wet;
+        if (meterCabinet) {
+          cabinetPeaks.input = std::max(cabinetPeaks.input, std::abs(value));
+          cabinetPeaks.output = std::max({cabinetPeaks.output, std::abs(wet), std::abs(wetRight)});
+        }
         sink(frame, wet, wetRight);
       };
       if (!nam || !nam->active()) {
         for (std::size_t i = 0; i < frames; ++i) applyIr(i, source(i));
-        return;
+      } else {
+        for (std::size_t offset = 0; offset < frames; offset += nam->chunkSize()) {
+          const auto count = std::min(nam->chunkSize(), frames - offset);
+          auto* modelInput = nam->input();
+          for (std::size_t i = 0; i < count; ++i) modelInput[i] = source(offset + i);
+          if (meterNam) namPeaks.input = std::max(namPeaks.input, peakOf(modelInput, count));
+          const auto* modelOutput = nam->process(count);
+          if (meterNam) namPeaks.output = std::max(namPeaks.output, peakOf(modelOutput, count));
+          for (std::size_t i = 0; i < count; ++i)
+            applyIr(offset + i, static_cast<float>(modelOutput[i]));
+        }
       }
-      for (std::size_t offset = 0; offset < frames; offset += nam->chunkSize()) {
-        const auto count = std::min(nam->chunkSize(), frames - offset);
-        auto* modelInput = nam->input();
-        for (std::size_t i = 0; i < count; ++i) modelInput[i] = source(offset + i);
-        const auto* modelOutput = nam->process(count);
-        for (std::size_t i = 0; i < count; ++i)
-          applyIr(offset + i, static_cast<float>(modelOutput[i]));
-      }
+      if (meterNam) publishBlockPeaks(0, namPeaks);
+      if (meterCabinet) publishBlockPeaks(cabinetIndex, cabinetPeaks);
     };
 
     if (convertRate_) {
@@ -334,6 +360,29 @@ private:
   std::atomic<unsigned> meterReaders_{0};
   std::atomic<float> inputMeterPeak_{0};
   std::atomic<float> outputMeterPeak_{0};
+
+  struct BlockMeter {
+    std::atomic<unsigned> readers{0};
+    std::atomic<float> input{0};
+    std::atomic<float> output{0};
+  };
+  std::array<BlockMeter, maxBlocks> blockMeters_;
+
+  bool blockMeterRequested(std::size_t index) const noexcept {
+    return blockMeters_[index].readers.load(std::memory_order_relaxed) != 0;
+  }
+  void publishBlockPeaks(std::size_t index, MeterPeaks peaks) noexcept {
+    accumulatePeak(blockMeters_[index].input, peaks.input);
+    accumulatePeak(blockMeters_[index].output, peaks.output);
+  }
+
+  template<typename Sample>
+  static float peakOf(const Sample* data, std::size_t count) noexcept {
+    float peak = 0;
+    for (std::size_t i = 0; i < count; ++i)
+      peak = std::max(peak, std::abs(static_cast<float>(data[i])));
+    return peak;
+  }
 
   template<typename Stage>
   struct Asset {
@@ -386,7 +435,7 @@ private:
   bool removeBlockLocked(std::size_t index);
   void updateTail();
   void updateLatency();
-  void renderSerial(const Rig& rig, std::size_t frames, bool stereo, float targetDb);
+  void renderSerial(const Rig& rig, std::size_t frames, bool stereo, float targetDb, bool meterAudio);
 
   // Control operations publish whole rigs. Retire the previous owners on the
   // control side, after every callback that could have loaded them has left.

@@ -455,11 +455,20 @@ bool Processor::setBlockSettings(std::size_t index, BlockSettings settings) {
   return true;
 }
 
-void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, float targetDb) {
+void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, float targetDb, bool meterAudio) {
   bool stereoOpened = false;
   std::size_t padding = 0;
-  for (const auto& block : rig.blocks) {
+  for (std::size_t index = 0; index < rig.blocks.size(); ++index) {
+    const auto& block = rig.blocks[index];
     if (!block.settings.enabled) continue;
+    const bool metered = meterAudio && blockMeterRequested(index);
+    const auto firstSample = padding;
+    float inPeak = 0;
+    if (metered) {
+      inPeak = peakOf(chainScratch_.data() + firstSample, frames - firstSample);
+      if (stereoOpened)
+        inPeak = std::max(inPeak, peakOf(rightScratch_.data() + firstSample, frames - firstSample));
+    }
     const float mix = block.settings.mix;
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
       auto& nam = (*model)->stage;
@@ -498,6 +507,12 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
         }
       }
       stereoOpened = stereoOpened || opensStereo;
+    }
+    if (metered) {
+      float outPeak = peakOf(chainScratch_.data() + padding, frames - padding);
+      if (stereoOpened)
+        outPeak = std::max(outPeak, peakOf(rightScratch_.data() + padding, frames - padding));
+      publishBlockPeaks(index, {inPeak * block.inputGain, outPeak});
     }
   }
   std::fill_n(chainScratch_.begin(), padding, 0.0f);
