@@ -229,22 +229,14 @@ public:
       eqCurveVisible_ = !eqCurveVisible_;
       updateDetailEqControls();
     });
-    auto curve = std::make_unique<EqCurveInput>([this](float x, float y, bool select) {
+    auto curve = std::make_unique<EqCurveInput>([this](float x, float y) {
+      return eqBandAt(x, y).has_value();
+    }, [this](float x, float y, bool select) {
       auto settings = detail_->eq;
       if (select) {
-        eqCurveDragging_ = false;
-        float best = .055f * .055f;
-        for (std::size_t i = 0; i < settings.bands.size(); ++i) {
-          const auto& band = settings.bands[i];
-          const auto dx = x - eqFrequencyPosition(band.frequency);
-          const auto dy = y - eqGainPosition(eqBandGain(band));
-          const auto distance = dx * dx + dy * dy / 10;
-          if (distance < best) {
-            best = distance;
-            eqBand_ = i;
-            eqCurveDragging_ = true;
-          }
-        }
+        const auto band = eqBandAt(x, y);
+        eqCurveDragging_ = band.has_value();
+        if (band) eqBand_ = *band;
         updateDetailEqControls();
         return;
       }
@@ -256,7 +248,6 @@ public:
       changeEq(settings);
     });
     eqCurveInput_ = curve.get();
-    add_child(std::move(curve));
     eqType_ = &addAction("Switch selected EQ band between shelf and cut", [this] {
       auto settings = detail_->eq;
       auto& type = settings.bands[eqBand_].type;
@@ -274,6 +265,7 @@ public:
     };
     eqQ_ = q.get();
     add_child(std::move(q));
+    add_child(std::move(curve));
     for (std::size_t i = 0; i < eqGains_.size(); ++i) {
       auto fader = std::make_unique<EqFader>();
       fader->set_access_label("EQ band " + std::to_string(i + 1) + " gain");
@@ -905,6 +897,24 @@ private:
     return band.type == BlockEqType::lowCut || band.type == BlockEqType::highCut ? 0 : band.gainDb;
   }
 
+  std::optional<std::size_t> eqBandAt(float x, float y) const {
+    if (!detail_) return {};
+    std::optional<std::size_t> hit;
+    float nearest = 7.f * 7.f;
+    const auto& bands = detail_->eq.bands;
+    for (std::size_t i = 0; i < bands.size(); ++i) {
+      const auto& band = bands[i];
+      const float dx = (x - eqFrequencyPosition(band.frequency)) * eqPlotWidth;
+      const float dy = (y - eqGainPosition(eqBandGain(band))) * eqPlotHeight;
+      const float distance = dx * dx + dy * dy;
+      if (distance <= nearest) {
+        hit = i;
+        nearest = distance;
+      }
+    }
+    return hit;
+  }
+
   void paintBlockSpectrum(vellum::canvas::Canvas& canvas, float stretch) const {
     if (!blockSpectrum_) return;
     using vellum::canvas::Color;
@@ -1330,10 +1340,17 @@ private:
 
   class EqCurveInput final : public vellum::view::View {
   public:
-    explicit EqCurveInput(std::function<void(float, float, bool)> edit) : edit_(std::move(edit)) {
+    EqCurveInput(std::function<bool(float, float)> hitsBand, std::function<void(float, float, bool)> edit)
+        : hitsBand_(std::move(hitsBand)), edit_(std::move(edit)) {
       set_access_label("EQ curve");
     }
     bool wants_mouse_input() const override { return true; }
+    View* hit_test(vellum::view::Point pos) override {
+      const auto box = local_bounds();
+      if (box.width <= 0 || box.height <= 0 || !hitsBand_(pos.x / box.width, pos.y / box.height))
+        return nullptr;
+      return View::hit_test(pos);
+    }
     void on_mouse_down(vellum::view::Point pos) override { update(pos, true); }
     void on_mouse_drag(vellum::view::Point pos) override { update(pos, false); }
 
@@ -1344,6 +1361,7 @@ private:
       edit_(std::clamp(pos.x / box.width, 0.0f, 1.0f),
             std::clamp(pos.y / box.height, 0.0f, 1.0f), select);
     }
+    std::function<bool(float, float)> hitsBand_;
     std::function<void(float, float, bool)> edit_;
   };
 
