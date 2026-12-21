@@ -250,9 +250,9 @@ public:
       const float stretch = fit.stretch / 2;
       position(*detailBack_, fit, 106, 82, 29, 32);
       position(*detailBypass_, fit, 122, 130 + stretch, 35, 38);
-      position(*detailPrevious_, fit, 191, 395 + stretch, 42, 36);
-      position(*detailNext_, fit, 640, 395 + stretch, 42, 36);
-      position(*detailModel_, fit, 234, 395 + stretch, 406, 36);
+      position(*detailPrevious_, fit, 201, 395 + stretch, 20, 36);
+      position(*detailNext_, fit, 652, 395 + stretch, 20, 36);
+      position(*detailModel_, fit, 231, 395 + stretch, 411, 36);
       position(*detailReplace_, fit, 824, 130 + stretch, 34, 38);
       position(*detailRemove_, fit, 870, 130 + stretch, 31, 38);
     }
@@ -533,17 +533,22 @@ private:
                     201, 403 + stretch, 20, 20);
     canvas.draw_svg(detail_->canStepModel ? blockNextIcon : blockNextIconDisabled,
                     652, 403 + stretch, 20, 20);
-    canvas.set_stroke_color(Color::rgba(.28f, .28f, .30f, 1));
+    canvas.set_stroke_color(Color::rgba(84 / 255.0f, 84 / 255.0f, 88 / 255.0f, .65f));
     canvas.set_line_width(1);
-    canvas.stroke_line(682.5f, 400 + stretch, 682.5f, 426 + stretch);
-    canvas.draw_svg(blockFolderIcon, 708, 405 + stretch, 16, 16);
-    if (!detail_->canChooseModel) label(canvas, "1/1", 730, 418 + stretch, 12);
+    canvas.stroke_line(682.5f, 403 + stretch, 682.5f, 423 + stretch);
+    canvas.draw_svg(blockFolderIcon, 709, 406 + stretch, 14, 14);
+    if (!detail_->canChooseModel) {
+      canvas.set_fill_color(Color::rgba(1, 1, 1, .60f));
+      canvas.set_text_align(vellum::canvas::TextAlign::left);
+      canvas.set_font("Arial", 13);
+      canvas.fill_text("1/1", 729, 418 + stretch);
+    }
     canvas.save();
-    canvas.clip_rect(234, 395 + stretch, 402, 36);
-    canvas.set_fill_color(Color::rgba(.91f, .91f, .93f, 1));
+    canvas.clip_rect(231, 395 + stretch, 411, 36);
+    canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
     canvas.set_text_align(vellum::canvas::TextAlign::center);
-    canvas.set_font("sans-serif", 14);
-    canvas.fill_text(detail_->model.empty() ? title : detail_->model, 435, 418 + stretch);
+    canvas.set_font("Arial", 14);
+    canvas.fill_text(detail_->model.empty() ? title : detail_->model, 436.5f, 417.5f + stretch);
     canvas.restore();
   }
 
