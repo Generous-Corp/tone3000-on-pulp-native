@@ -196,6 +196,8 @@ target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pu
 
 add_executable(tone3000-check-rig-state EXCLUDE_FROM_ALL tools/check-rig-state.cpp)
 target_link_libraries(tone3000-check-rig-state PRIVATE Tone3000Native::Processor)
+target_include_directories(tone3000-check-rig-state PRIVATE
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
 if(APPLE OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(tone3000-check-rig-state PRIVATE T3K_CHECK_PLUGIN_FORMATS)
     target_link_libraries(tone3000-check-rig-state PRIVATE Pulp::host Pulp::clap ${CMAKE_DL_LIBS})

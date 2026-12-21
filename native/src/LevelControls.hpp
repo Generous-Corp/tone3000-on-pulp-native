@@ -985,18 +985,17 @@ private:
     catalogJob_ = catalogJobs().submit({.name = "TONE3000 model download"},
         [download, resolve = !model, token = catalogAuth_.accessToken](auto& job) {
       try {
+        auto fetchAsset = [&](const std::string& url) {
+          return downloadCatalogAsset(job, url, token);
+        };
         if (resolve) {
-          auto models = fetchCatalogModels(job, download->tone, 1, token);
-          if (models.tones.empty() || !models.error.empty()) {
-            download->asset.error = models.error.empty() ? "No compatible models" : std::move(models.error);
-            download->asset.needsSignIn = models.needsSignIn;
-            return;
-          }
-          download->hasOtherModels = models.totalPages > 1 || models.tones.size() > 1;
-          download->model = std::move(models.tones.front());
+          auto result = downloadFirstCatalogModel(fetchCatalogModels(job, download->tone, 1, token), fetchAsset);
+          download->hasOtherModels = result.hasOtherModels;
+          download->model = std::move(result.model);
+          download->asset = std::move(result.asset);
+        } else {
+          download->asset = fetchAsset(download->model.url);
         }
-        if (!job.is_cancelled())
-          download->asset = downloadCatalogAsset(job, download->model.url, token);
       } catch (const std::exception&) {
         download->asset.error = "Could not download the model";
       }

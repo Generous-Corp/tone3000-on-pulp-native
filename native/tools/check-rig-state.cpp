@@ -1,3 +1,4 @@
+#include "src/Catalog.hpp"
 #include "src/PresetFolder.hpp"
 #include "src/Processor.hpp"
 
@@ -380,6 +381,83 @@ void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 4 && std::string_view(argv[1]) == "--replay-catalog-download") {
+    try {
+      for (const bool nam : {true, false}) {
+        const auto* file = argv[nam ? 2 : 3];
+        const std::string format = nam ? "nam" : "ir";
+        std::ifstream input(file, std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(input)), {});
+        require(!bytes.empty(), "Replay asset is empty");
+        constexpr auto modelResponse = R"json({"data":[
+          {"id":41,"name":"First model","model_url":"https://files.tone3000.com/models/first"},
+          {"id":42,"name":"Second model","model_url":"https://files.tone3000.com/models/second"}
+        ],"total_pages":1})json";
+        constexpr std::string_view token = "fixture-token";
+        int requests = 0;
+        bool cancelled = false;
+        auto replay = [&](bool cancelAfterResponse, int assetStatus) {
+          requests = 0;
+          cancelled = false;
+          return t3k::downloadFirstCatalogModel(t3k::parseCatalogModels(modelResponse, format),
+              [&](const std::string& path) {
+                return t3k::downloadCatalogAsset(path, token,
+                    [&](const std::string& endpoint, std::string_view authorization) -> pulp::runtime::HttpResponse {
+                      ++requests;
+                      if (requests == 1) {
+                        require(endpoint == "https://files.tone3000.com/models/first" && authorization == token,
+                                "Expected the first compatible model on the authenticated file host");
+                        return {.status_code = 302, .headers = {{"location", "https://assets.example.org/download"}}};
+                      }
+                      require(requests == 2 && endpoint == "https://assets.example.org/download" && authorization.empty(),
+                              "The external asset host must receive no bearer token");
+                      cancelled = cancelAfterResponse;
+                      return {.status_code = assetStatus, .body = assetStatus == 200 ? bytes : std::string{}};
+                    }, [&] { return cancelled; });
+              });
+        };
+
+        auto downloaded = replay(false, 200);
+        require(downloaded.asset.error.empty() && downloaded.model.id == 41 &&
+                    downloaded.hasOtherModels && requests == 2,
+                "Could not resolve and download the replay model");
+        require(downloaded.asset.bytes == std::vector<uint8_t>(bytes.begin(), bytes.end()),
+                "The downloaded bytes differ from the fixture");
+
+        pulp::format::HeadlessHost catalog(createTone3000), local(createTone3000);
+        auto& catalogProcessor = static_cast<t3k::Processor&>(*catalog.processor());
+        auto& localProcessor = static_cast<t3k::Processor&>(*local.processor());
+        catalogProcessor.loadCatalogAsset(std::move(downloaded.asset.bytes), nam, true, {},
+                                          {"Replay tone", downloaded.model.title, {}, 7, downloaded.model.id, 1, true});
+        if (nam) localProcessor.loadModel(file);
+        else localProcessor.loadCabinet(file);
+        catalog.prepare(48000, 128, 2, 2);
+        local.prepare(48000, 128, 2, 2);
+        const auto expected = render(local);
+        require(render(catalog) == expected, "The downloaded model did not render like the local file");
+
+        auto restoredState = catalog.save_state();
+        pulp::format::HeadlessHost restored(createTone3000);
+        require(restored.load_state(restoredState), "Could not restore the downloaded rig");
+        restored.prepare(48000, 128, 2, 2);
+        require(render(restored) == expected, "The restored download did not match the local render");
+        const auto names = static_cast<t3k::Processor&>(*restored.processor()).blockNames(0);
+        require(names.toneId == 7 && names.modelId == 41, "Catalog provenance was lost on restore");
+
+        const auto denied = replay(false, 403);
+        require(denied.asset.bytes.empty() && denied.asset.error.find("403") != std::string::npos,
+                "A denied download must report the server status without returning an asset");
+        const auto stopped = replay(true, 200);
+        require(stopped.asset.bytes.empty() && !stopped.asset.error.empty() && requests == 2,
+                "An in-flight cancellation must discard even a successful response");
+        std::cout << format << ": first model downloaded, rendered and restored; denial and cancellation passed.\n";
+      }
+      return 0;
+    } catch (const std::exception& error) {
+      std::cerr << error.what() << '\n';
+      return 1;
+    }
+  }
   if (argc == 4 && std::string_view(argv[1]) == "--verify-a2-default") {
     try {
       static const std::string path = argv[3];

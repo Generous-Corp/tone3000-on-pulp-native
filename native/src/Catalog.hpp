@@ -167,12 +167,13 @@ inline bool isCatalogAuthenticatedDownloadUrl(std::string_view url) {
          url.starts_with("https://files.tone3000.com/");
 }
 
-inline CatalogAsset downloadCatalogAsset(pulp::runtime::BackgroundJobContext& job,
-                                         std::string url, std::string_view token) {
-  for (int hop = 0; hop < 5 && !job.is_cancelled() && isCatalogDownloadUrl(url); ++hop) {
+template <typename Transfer, typename Cancelled>
+CatalogAsset downloadCatalogAsset(std::string url, std::string_view token,
+                                  Transfer transfer, Cancelled cancelled) {
+  for (int hop = 0; hop < 5 && !cancelled() && isCatalogDownloadUrl(url); ++hop) {
     const bool firstParty = isCatalogAuthenticatedDownloadUrl(url);
-    auto response = catalogTransfer(job, url, {}, firstParty ? token : std::string_view{},
-                                    64 * 1024 * 1024, 30);
+    auto response = transfer(url, firstParty ? token : std::string_view{});
+    if (cancelled()) break;
     if (response.ok() && !response.body.empty())
       return {.bytes = {response.body.begin(), response.body.end()}};
     if (firstParty && response.status_code == 401)
@@ -191,6 +192,32 @@ inline CatalogAsset downloadCatalogAsset(pulp::runtime::BackgroundJobContext& jo
       url = location->second;
   }
   return {.error = "Could not download the model"};
+}
+
+inline CatalogAsset downloadCatalogAsset(pulp::runtime::BackgroundJobContext& job,
+                                         std::string url, std::string_view token) {
+  return downloadCatalogAsset(std::move(url), token,
+      [&job](const std::string& endpoint, std::string_view authorization) {
+        return catalogTransfer(job, endpoint, {}, authorization, 64 * 1024 * 1024, 30);
+      }, [&job] { return job.is_cancelled(); });
+}
+
+struct CatalogModelDownload {
+  CatalogTone model;
+  CatalogAsset asset;
+  bool hasOtherModels = false;
+};
+
+template <typename Download>
+CatalogModelDownload downloadFirstCatalogModel(CatalogResult models, Download download) {
+  if (models.tones.empty() || !models.error.empty()) {
+    auto error = models.error.empty() ? std::string("No compatible models") : std::move(models.error);
+    return {.asset = {.error = std::move(error), .needsSignIn = models.needsSignIn}};
+  }
+  const bool hasOtherModels = models.totalPages > 1 || models.tones.size() > 1;
+  auto model = std::move(models.tones.front());
+  auto asset = download(model.url);
+  return {std::move(model), std::move(asset), hasOtherModels};
 }
 
 inline std::string catalogRoute(std::string_view query, int page, std::string_view gear = {}) {
