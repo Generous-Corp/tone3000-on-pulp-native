@@ -161,3 +161,12 @@ renders extra metadata. The local fixture seeds the block meters at −22 dBFS
 input and −16 dBFS output. With those levels and the original blue–yellow–red
 ramp, both strips pass the region check. Six of the thirteen regions pass on
 the local-detail capture.
+
+The converter also preserves EQ bypass, placement, and all six bands. A
+modified Ampeg fixture added +6 dB at 650 Hz before the first NAM and a 3.8 kHz
+high cut after the cabinet. One paced 48 kHz VST3 run per build on M5 Ultra
+matched to −104.70 dBFS peak and −117.46 dBFS RMS. Both reported zero latency
+and used 128-frame callbacks, 850 ms settling, 64 silent preroll callbacks,
+and the same 96,000-frame input. The upstream state came from the same edited
+factory snapshot. This is an active-EQ correctness check. Eight factory rigs
+still have unsupported routing or other parameter requirements.

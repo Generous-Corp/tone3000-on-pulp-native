@@ -191,24 +191,38 @@ def active_asset(block: dict[str, object]) -> tuple[int, bytes]:
     return model_id, payload
 
 
-def is_default_eq(node: dict) -> bool:
-    properties = node["properties"]
-    if (set(properties) - {"enabled", "pre"} or
-            type(properties.get("enabled", True)) is not bool or
-            properties.get("pre", False) is not False):
-        return False
-    bands = node["children"]
-    if len(bands) > len(DEFAULT_EQ_BANDS):
-        return False
-    for band, (kind, frequency, q) in zip(bands, DEFAULT_EQ_BANDS):
-        settings = band["properties"]
-        # Upstream stores a float Q promoted to a double.
-        stored_q = struct.unpack("<f", struct.pack("<f", q))[0]
-        if (band["type"] != "Band" or band["children"] or settings != {
-                "type": kind, "freqHz": frequency, "gainDb": 0.0, "q": stored_q,
-        }):
-            return False
-    return True
+EQ_TYPES = ("lowcut", "lowshelf", "bell", "highshelf", "highcut")
+
+
+def encode_block_eq(block: dict) -> bytes:
+    """Encode the block's six native EQ bands, preserving bypass and placement."""
+    nodes = [child for child in block["children"] if child["type"] == "Eq"]
+    if len(nodes) > 1:
+        raise ValueError("duplicate EQ settings")
+    props = nodes[0]["properties"] if nodes else {}
+    children = nodes[0]["children"] if nodes else []
+    enabled, pre = props.get("enabled", True), props.get("pre", False)
+    if set(props) - {"enabled", "pre"} or type(enabled) is not bool or type(pre) is not bool:
+        raise ValueError("invalid EQ bypass or placement")
+    if len(children) > len(DEFAULT_EQ_BANDS):
+        raise ValueError("too many EQ bands")
+    data = bytearray(struct.pack("<I", int(enabled) | (int(pre) << 1)))
+    for index, (kind, hz, q) in enumerate(DEFAULT_EQ_BANDS):
+        gain = 0.0
+        if index < len(children):
+            child = children[index]
+            values = child["properties"]
+            if child["type"] != "Band" or child["children"] or set(values) != {"type", "freqHz", "gainDb", "q"}:
+                raise ValueError(f"invalid EQ band {index + 1}")
+            kind = values["type"]
+            allowed = EQ_TYPES[:2] if index == 0 else EQ_TYPES[-2:] if index == 5 else ("bell",)
+            if kind not in allowed:
+                raise ValueError(f"unsupported EQ band type at band {index + 1}")
+            hz = number(values["freqHz"], 20, 20000, "EQ frequency")
+            gain = number(values["gainDb"], -15, 15, "EQ gain")
+            q = number(values["q"], .1, 10, "EQ Q")
+        data.extend(struct.pack("<I3f", EQ_TYPES.index(kind), hz, gain, q))
+    return bytes(data)
 
 
 def is_empty_insert(node: dict[str, object]) -> bool:
@@ -263,9 +277,10 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
                     active_asset(current)
                 except ValueError as error:
                     diagnostics.append(f"{block_type} block asset: {error}")
-                eq_nodes = [child for child in current["children"] if child["type"] == "Eq"]
-                if len(eq_nodes) > 1 or any(not is_default_eq(eq) for eq in eq_nodes):
-                    diagnostics.append(f"unsupported {block_type} block EQ settings")
+                try:
+                    encode_block_eq(current)
+                except ValueError as error:
+                    diagnostics.append(f"{block_type} block EQ: {error}")
         if current["type"] == "Param":
             fields = current["properties"]
             param_id = fields.get("id")
@@ -378,9 +393,12 @@ def native_preset(body: dict) -> bytes:
     bypass = any(block["properties"].get("enabled", True) is False for block in blocks)
     mono_ir = any(block["properties"].get("type") == "ir" and
                   block["properties"].get("irStereo", True) is False for block in blocks)
-    tag = b"T3R6" if mono_ir else b"T3R5" if bypass else b"T3R4"
+    default_eq = encode_block_eq({"children": []})
+    block_eq = [encode_block_eq(block) for block in blocks]
+    has_eq = any(eq != default_eq for eq in block_eq)
+    tag = b"T3R7" if has_eq else b"T3R6" if mono_ir else b"T3R5" if bypass else b"T3R4"
     encoded = bytearray(header + struct.pack("<4sI", tag, len(blocks)))
-    for block in blocks:
+    for block, eq in zip(blocks, block_eq):
         props = block["properties"]
         enabled = props.get("enabled", True)
         if block["type"] != "ChainBlock" or type(enabled) is not bool:
@@ -397,12 +415,15 @@ def native_preset(body: dict) -> bytes:
             raise ValueError("invalid normalize flag")
         _, asset = active_asset(block)
         encoded.extend(struct.pack(
-            "<B4fII", int(not is_model),
+            "<B4fI", int(not is_model),
             number(props.get("inputGain", 0.5), 0.0, 1.0, "inputGain"),
             number(props.get("outputGain", 0.5), 0.0, 1.0, "outputGain"),
             number(props.get("mix", 1.0), 0.0, 1.0, "mix"),
-            model_size, int(normalize) | (0 if enabled else 2) | (0 if stereo_ir else 4), len(asset),
+            model_size, int(normalize) | (0 if enabled else 2) | (0 if stereo_ir else 4),
         ))
+        if has_eq:
+            encoded.extend(eq)
+        encoded.extend(struct.pack("<I", len(asset)))
         encoded.extend(asset)
     return bytes(encoded)
 
