@@ -2,6 +2,7 @@
 
 #include <pulp/signal/frequency_response.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -16,6 +17,10 @@ struct BlockEqBand {
   float gainDb;
   float q;
   bool operator==(const BlockEqBand&) const = default;
+
+  bool active() const noexcept {
+    return type == BlockEqType::lowCut || type == BlockEqType::highCut || std::abs(gainDb) >= .05f;
+  }
 };
 
 struct BlockEqSettings {
@@ -27,6 +32,10 @@ struct BlockEqSettings {
   bool enabled = true;
   bool pre = false;
   bool operator==(const BlockEqSettings&) const = default;
+
+  bool active() const noexcept {
+    return enabled && std::ranges::any_of(bands, &BlockEqBand::active);
+  }
 
   bool valid() const noexcept {
     for (std::size_t i = 0; i < bands.size(); ++i) {
@@ -49,8 +58,7 @@ public:
     constexpr Type types[]{Type::highpass, Type::low_shelf, Type::peaking, Type::high_shelf, Type::lowpass};
     if (!settings.enabled) return;
     for (const auto& band : settings.bands) {
-      if (band.type != BlockEqType::lowCut && band.type != BlockEqType::highCut &&
-          std::abs(band.gainDb) < .05f) continue;
+      if (!band.active()) continue;
       pulp::signal::BiquadT<double> design;
       design.set_coefficients(types[static_cast<std::size_t>(band.type)], band.frequency, band.q, rate, band.gainDb);
       for (auto& channel : filters_) channel[count_].set_coefficients(design.coefficients());

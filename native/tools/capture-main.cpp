@@ -44,6 +44,30 @@ int checkGallery() {
 }
 
 int checkModelNavigation() {
+  constexpr auto infoJson = R"json({"id":42,"description":"Amp capture","format":"nam","downloads_count":5246,"favorites_count":320,"models_count":7,"a2_models_count":6,"user":{"username":"maker"}})json";
+  const auto info = t3k::parseCatalogToneInfo(infoJson, 42);
+  if (!info.error.empty() || info.description != "Amp capture" || info.creator != "maker" ||
+      info.counts != std::array{5246, 320, 6} ||
+      t3k::parseCatalogToneInfo(infoJson, 43).error.empty() ||
+      t3k::parseCatalogToneInfo("[]", 42).error.empty()) {
+    std::cerr << "Catalog tone detail parsing or identity validation failed.\n";
+    return 1;
+  }
+
+  const auto catalog = t3k::parseCatalogTones(R"json({"data":[
+    {"id":1,"title":"NAM","url":"https://www.tone3000.com/tones/nam-1",
+     "format":"nam","models_count":9,"a2_models_count":0},
+    {"id":2,"title":"IR","url":"https://www.tone3000.com/tones/ir-2",
+     "format":"ir","models_count":4,"a2_models_count":0},
+    {"id":3,"title":"Older NAM","url":"https://www.tone3000.com/tones/nam-3",
+     "format":"nam","models_count":2}
+  ]})json");
+  if (catalog.tones.size() != 3 || catalog.tones[0].modelCount != 0 ||
+      catalog.tones[1].modelCount != 4 || catalog.tones[2].modelCount != 2) {
+    std::cerr << "Catalog model counts do not match the picker format.\n";
+    return 1;
+  }
+
   t3k::CatalogResult models;
   models.tones = {{.title = "Crunch", .id = 101}, {.title = "Crunch", .id = 102}};
   int adjoining = 0;
@@ -103,8 +127,13 @@ int checkBlockEqControls() {
     t3k::BlockEqSettings settings;
     t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
     const auto action = [] {};
-    root.addDetailActions(action, action, action, action, action, action);
+    int shares = 0;
+    root.addDetailActions(action, action, action, action, action, action, {}, [&] { ++shares; });
     root.addBlockEqControls([&](const auto& value) { settings = value; });
+    int infoLogins = 0;
+    root.addBlockInfoControls([&] {
+      root.setBlockInfo("Sign in to TONE3000 to see tone details.", true);
+    }, [&] { ++infoLogins; });
     root.set_bounds({0, 0, t3k::MainScreen::designWidth * scale,
                      t3k::MainScreen::designHeight * scale});
     root.setDetail(t3k::MainScreen::DetailState{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3"});
@@ -135,9 +164,59 @@ int checkBlockEqControls() {
     auto* q = dynamic_cast<vellum::view::Fader*>(root.hit_test({430 * scale, 425 * scale}));
     if (!q) return 1;
     q->set_current_value(.7);
-    if (settings.bands[0].q <= 1 || !click(795, 150) || q->visible()) return 1;
+    if (settings.bands[0].q <= 1 || !click(795, 150) || q->visible() || shares != 0) return 1;
+
+    root.setDetail(t3k::MainScreen::DetailState{
+        .type = "NAM", .index = 0, .count = 1, .enabled = true,
+        .title = "AC30 Brl 3", .model = "AC30 Brl 3", .catalogToneId = 42});
+    root.layout_children_if_needed();
+    if (!click(795, 150) || shares != 1 || root.blockEqOpen() ||
+        !click(707, 150) || !root.blockEqOpen() ||
+        !click(753, 150) || !root.blockInfoOpen() || root.blockEqOpen() ||
+        !click(604, 430) || infoLogins != 1 ||
+        !click(707, 150) || !root.blockEqOpen() || root.blockInfoOpen()) return 1;
+
+    if (!click(753, 150) || !root.blockInfoOpen()) return 1;
+    std::string longDescription;
+    for (int i = 0; i < 30; ++i)
+      longDescription += "An amp capture with a long description that wraps in the Info panel. ";
+    root.setBlockInfoDescription(std::move(longDescription), "Capture author");
+    root.layout_children_if_needed();
+    auto* target = root.hit_test({400 * scale, 380 * scale});
+    vellum::view::ScrollView* scroller = nullptr;
+    for (auto* view = target; view && !scroller; view = view->parent())
+      scroller = dynamic_cast<vellum::view::ScrollView*>(view);
+    if (!scroller) return 1;
+    const float collapsedHeight = scroller->content_size().height;
+    if (!click(332, 430)) return 1;
+    root.layout_children_if_needed();
+    if (scroller->content_size().height <= collapsedHeight + 100 * scale) return 1;
+    scroller->scroll_by(0, 40 * scale, false);
+    if (scroller->scroll_y() <= 0 || !click(332, 430)) return 1;
+    root.layout_children_if_needed();
+    if (scroller->content_size().height != collapsedHeight || scroller->scroll_y() != 0) return 1;
+
+    t3k::BlockEqSettings activeEq;
+    activeEq.bands[0].type = t3k::BlockEqType::lowCut;
+    const auto buttonColor = [&](bool enabled) {
+      activeEq.enabled = enabled;
+      root.setDetail(t3k::MainScreen::DetailState{
+          .type = "NAM", .index = 1, .count = 2, .enabled = true,
+          .title = "AC30 Brl 3", .model = "AC30 Brl 3", .eq = activeEq});
+      auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(
+          static_cast<int>(t3k::MainScreen::designWidth * scale),
+          static_cast<int>(t3k::MainScreen::designHeight * scale)));
+      if (!surface) return SK_ColorTRANSPARENT;
+      vellum::canvas::SkiaCanvas canvas(surface->getCanvas());
+      root.layout_children_if_needed();
+      root.paint_all(canvas);
+      SkPixmap image;
+      if (!surface->peekPixels(&image)) return SK_ColorTRANSPARENT;
+      return image.getColor(static_cast<int>(786 * scale), static_cast<int>(149 * scale));
+    };
+    if (buttonColor(true) != SK_ColorYELLOW || buttonColor(false) != SK_ColorBLACK) return 1;
   }
-  std::cout << "EQ faders, curve drag, Q, cut type, pre/post, power, and reset passed at 1x and 1.5x.\n";
+  std::cout << "EQ controls, active/bypassed paint, Catalog header hit targets, and Info scrolling passed at 1x and 1.5x.\n";
   return 0;
 }
 
@@ -151,12 +230,14 @@ int main(int argc, char** argv) {
   const bool resize = argc == 3 && std::string_view(argv[2]) == "--resize";
   const bool eqCurve = argc == 3 && std::string_view(argv[2]) == "--eq-curve";
   const bool eq = eqCurve || (argc == 3 && std::string_view(argv[2]) == "--eq");
-  const bool detail = eq || (argc == 3 && std::string_view(argv[2]) == "--detail");
+  const bool signedOutInfo = argc == 3 && std::string_view(argv[2]) == "--detail-info-signed-out";
+  const bool catalogDetail = signedOutInfo || (argc == 3 && std::string_view(argv[2]) == "--detail-catalog");
+  const bool detail = eq || catalogDetail || (argc == 3 && std::string_view(argv[2]) == "--detail");
   const bool account = argc == 3 && std::string_view(argv[2]) == "--account";
   const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
   const bool tuner = argc == 3 && std::string_view(argv[2]) == "--tuner";
   if (argc != 2 && !detail && !resize && !account && !artwork && !tuner) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--resize|--account|--tuner] or --check-gallery or --check-presets\n"
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-catalog|--detail-info-signed-out|--resize|--account|--tuner] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n";
     return 2;
   }
@@ -180,13 +261,18 @@ int main(int argc, char** argv) {
   root.addPower("Tone EQ enabled", 534).set_on(true);
   if (detail) {
     const auto action = [] {};
-    root.addDetailActions(action, action, action, action, action, action);
+    root.addDetailActions(action, action, action, action, action, action, {}, action);
+    root.addBlockInfoControls([&] {
+      root.setBlockInfo("Sign in to TONE3000 to see tone details.", true);
+    }, action);
     root.addBlockEqControls([](const auto&) {});
-    root.addKnob("", 146, true).set_value(.5f);
-    root.addKnob("", 817, true).set_value(1.0f);
-    root.addKnob("", 876, true).set_value(.5f);
+    root.addKnob("", 147, true).set_value(.5f);
+    root.addKnob("", 817, true).set_value(.85f);
+    root.addKnob("", 877, true).set_value(.5f);
     t3k::MainScreen::DetailState display{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3",
                                          true, {}, false, false, "Amp Head"};
+    display.catalogToneId = catalogDetail ? 42 : 0;
+    if (signedOutInfo) display.title = "'02 Vox AC30/6 Top Boost";
     if (eqCurve) {
       display.eq.bands[0] = {t3k::BlockEqType::lowCut, 80, 0, .71f};
       display.eq.bands[1] = {t3k::BlockEqType::bell, 220, -2.5f, 1.2f};
@@ -194,6 +280,7 @@ int main(int argc, char** argv) {
       display.eq.bands[5] = {t3k::BlockEqType::highCut, 9500, 0, .71f};
     }
     root.setDetail(std::move(display));
+    if (catalogDetail && !signedOutInfo) root.setBlockInfoCounts({5246, 320, 6});
     // The local-model reference seeds block input at -22 dBFS and output at -16 dBFS.
     root.setBlockMeterPeaks(std::pow(10.0f, -22.0f / 20.0f), std::pow(10.0f, -16.0f / 20.0f), 0);
   }
@@ -219,7 +306,7 @@ int main(int argc, char** argv) {
     root.setBlocks({{"Studio 3 Live Room", cover}}, true);
   }
   root.layout_children();
-  if (eq) {
+  if (eq || signedOutInfo) {
     const auto click = [&](float x) {
       auto* target = root.hit_test({x, 150});
       if (!target || target == &root) return false;
@@ -228,7 +315,11 @@ int main(int argc, char** argv) {
       target->on_mouse_up({box.width / 2, box.height / 2});
       return true;
     };
-    if (!click(795) || (eqCurve && !click(737))) return 1;
+    if (signedOutInfo) {
+      if (!click(753) || !root.blockInfoOpen()) return 1;
+    } else if (!click(795) || (eqCurve && !click(737))) {
+      return 1;
+    }
   }
 
   const int rasterScale = resize ? 3 : 2;

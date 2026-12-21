@@ -234,15 +234,26 @@ public:
           } catch (const std::exception& error) {
             showMainNotice(error.what());
           }
-        }, [this] { chooseCatalogModel(); });
+        }, [this] { chooseCatalogModel(); }, [this] {
+          const auto toneId = processor_.blockNames(selected_).toneId;
+          if (toneId <= 0) return;
+          const auto link = "https://www.tone3000.com/tones/" + std::to_string(toneId);
+          const bool copied = vellum::platform::Clipboard::set_text(link);
+          showMainNotice(copied ? "Link copied" : "Could not copy link");
+        });
+    main_->addBlockInfoControls([this] { requestBlockInfo(); }, [this] {
+      if (!catalogAuth_.accessToken.empty()) return;
+      openCatalog();
+      toggleCatalogSignIn();
+    });
     main_->addBlockEqControls([this](const BlockEqSettings& eq) {
       if (auto settings = processor_.blockSettings(selected_)) {
         settings->eq = eq;
         updateSelectedSettings(*settings);
       }
     });
-    mainBlockKnobs_[0] = &main_->addKnob("", 146, true);
-    mainBlockKnobs_[1] = &main_->addKnob("", 876, true);
+    mainBlockKnobs_[0] = &main_->addKnob("", 147, true);
+    mainBlockKnobs_[1] = &main_->addKnob("", 877, true);
     mainBlockKnobs_[2] = &main_->addKnob("", 817, true);
     constexpr float BlockSettings::* members[] = {
         &BlockSettings::input, &BlockSettings::output, &BlockSettings::mix};
@@ -284,7 +295,12 @@ public:
         .viewport_policy = pulp::format::ViewportPolicy::Responsive,
     };
   }
-  ~LevelControls() override { modelStepJob_.cancel(); closeTuner(); stopMetering(); }
+  ~LevelControls() override {
+    blockInfoJob_.cancel();
+    modelStepJob_.cancel();
+    closeTuner();
+    stopMetering();
+  }
 
   void editor_opened() {
     refreshBlock();
@@ -293,6 +309,7 @@ public:
 
   void editor_idle() {
     finishCatalogModelStep();
+    finishBlockInfo();
     if (tunerOpen_) main_->setTunerReading(processor_.tuner().read());
     updateBlockSpectrum();
     for (auto* card : catalogCards_) card->updateArtwork();
@@ -931,6 +948,45 @@ private:
     catalog_->set_visible(false);
     if (signIn_) signIn_->set_visible(false);
     showControls(!catalogFromMain_);
+    if (main_->blockInfoOpen()) requestBlockInfo();
+  }
+
+  void requestBlockInfo() {
+    blockInfoJob_.cancel();
+    pendingBlockInfo_.reset();
+    blockInfoToneId_ = processor_.blockNames(selected_).toneId;
+    if (blockInfoToneId_ <= 0) return;
+    if (catalogAuth_.update()) refreshCatalogSignIn();
+    if (catalogAuth_.accessToken.empty()) {
+      main_->setBlockInfo("Sign in to TONE3000 to see tone details.", true);
+      return;
+    }
+    main_->setBlockInfo("Loading tone details…");
+    pendingBlockInfo_ = std::make_shared<CatalogToneInfo>();
+    blockInfoJob_ = catalogJobs().submit({.name = "TONE3000 tone details"},
+        [result = pendingBlockInfo_, id = blockInfoToneId_,
+         token = catalogAuth_.accessToken](auto& job) {
+      try {
+        *result = fetchCatalogToneInfo(job, id, token);
+      } catch (const std::exception&) {
+        result->error = "Failed to load tone details.";
+      }
+    });
+  }
+
+  void finishBlockInfo() {
+    if (!pendingBlockInfo_ || !blockInfoJob_.is_finished()) return;
+    auto result = std::exchange(pendingBlockInfo_, {});
+    if (!main_->blockInfoOpen() || processor_.blockNames(selected_).toneId != blockInfoToneId_) return;
+    if (result->needsSignIn) {
+      expireCatalogSignIn();
+      main_->setBlockInfo("Sign in to TONE3000 to see tone details.", true);
+    } else if (!result->error.empty()) {
+      main_->setBlockInfo(std::move(result->error));
+    } else {
+      main_->setBlockInfoDescription(std::move(result->description), std::move(result->creator));
+      main_->setBlockInfoCounts(result->counts);
+    }
   }
 
   CatalogTone selectedTone(const Processor::BlockNames& names) const {
@@ -1188,7 +1244,7 @@ private:
       main_->setDetail(MainScreen::DetailState{
           processor_.blockIsModel(selected_) ? "NAM" : "IR", selected_, count, settings->enabled,
           std::move(names.tone), std::move(names.model), processor_.blockHasTiers(selected_), selectedArtwork,
-          names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_, std::move(gearLabel), settings->eq});
+          names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_, std::move(gearLabel), settings->eq, names.toneId});
     } else {
       main_->setDetail({});
     }
@@ -1430,6 +1486,9 @@ private:
   int catalogDownloadModelId_ = 0;
   std::shared_ptr<PendingModelStep> modelStep_;
   pulp::runtime::BackgroundJobHandle modelStepJob_;
+  std::shared_ptr<CatalogToneInfo> pendingBlockInfo_;
+  pulp::runtime::BackgroundJobHandle blockInfoJob_;
+  int blockInfoToneId_ = 0;
   std::string catalogDownloadModelName_;
   std::string catalogQuery_;
   int catalogPage_ = 1;

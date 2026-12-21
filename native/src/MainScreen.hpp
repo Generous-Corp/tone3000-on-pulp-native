@@ -58,6 +58,7 @@ public:
     bool canStepModel = false;
     std::string gearLabel;
     BlockEqSettings eq;
+    int catalogToneId = 0;
   };
 
   void addTunerControls(std::function<void()> toggle, std::function<void()> mute) {
@@ -126,7 +127,7 @@ public:
   void addDetailActions(std::function<void()> back, std::function<void()> bypass,
                         std::function<void()> previous, std::function<void()> next,
                         std::function<void()> replace, std::function<void()> remove,
-                        std::function<void()> chooseModel = {}) {
+                        std::function<void()> chooseModel = {}, std::function<void()> share = {}) {
     detailBack_ = &addAction("Back to signal chain", std::move(back));
     detailBypass_ = &addAction("Bypass block", std::move(bypass));
     detailPrevious_ = &addAction("Previous model", std::move(previous));
@@ -134,8 +135,67 @@ public:
     detailReplace_ = &addAction("Replace block", std::move(replace));
     detailRemove_ = &addAction("Remove block", std::move(remove));
     detailModel_ = &addAction("Browse models", std::move(chooseModel));
+    if (share) detailShare_ = &addAction("Copy tone link", std::move(share));
     setDetail({});
   }
+
+  void addBlockInfoControls(std::function<void()> load, std::function<void()> signIn) {
+    detailInfo_ = &addAction("Tone info", [this, load = std::move(load)] {
+      infoVisible_ = !infoVisible_;
+      if (infoVisible_) {
+        eqVisible_ = false;
+        load();
+      }
+      updateDetailEqControls();
+    });
+    detailInfoSignIn_ = &addAction("Log In", std::move(signIn));
+    detailInfoMore_ = &addAction("More", [this] {
+      infoExpanded_ = !infoExpanded_;
+      detailInfoMore_->set_label(infoExpanded_ ? "Less" : "More");
+      infoScroll_->set_scroll(0, 0);
+      invalidate_layout();
+      request_repaint();
+    });
+    detailInfoMore_->set_visible(false);
+    detailInfo_->set_visible(false);
+    detailInfoSignIn_->set_visible(false);
+    auto scroll = std::make_unique<vellum::view::ScrollView>();
+    auto description = std::make_unique<vellum::view::Label>();
+    description->set_font_family("sans-serif");
+    description->set_font_size(14);
+    description->set_multi_line(true);
+    description->set_text_color(vellum::canvas::Color::rgba(1, 1, 1, 1));
+    infoDescription_ = description.get();
+    scroll->add_child(std::move(description));
+    infoScroll_ = scroll.get();
+    infoScroll_->set_visible(false);
+    add_child(std::move(scroll));
+  }
+
+  void setBlockInfo(std::string message, bool needsSignIn = false) {
+    infoMessage_ = std::move(message);
+    infoCreator_.clear();
+    infoExpanded_ = false;
+    if (detailInfoMore_) detailInfoMore_->set_label("More");
+    if (infoDescription_) infoDescription_->set_text({});
+    infoNeedsSignIn_ = needsSignIn;
+    updateDetailEqControls();
+  }
+
+  void setBlockInfoDescription(std::string description, std::string creator) {
+    setBlockInfo(description.empty() ? "No description available." : "");
+    infoCreator_ = std::move(creator);
+    infoDescription_->set_text(std::move(description));
+    infoScroll_->set_scroll(0, 0);
+    updateDetailEqControls();
+  }
+
+  void setBlockInfoCounts(std::array<int, 3> counts) {
+    infoCounts_ = counts;
+    request_repaint();
+  }
+
+  bool blockInfoOpen() const noexcept { return detail_.has_value() && infoVisible_; }
 
   bool blockEqOpen() const noexcept { return detail_.has_value() && eqVisible_; }
 
@@ -149,6 +209,7 @@ public:
     eqChange_ = std::move(change);
     detailEq_ = &addAction("Edit block EQ", [this] {
       eqVisible_ = !eqVisible_;
+      if (eqVisible_) infoVisible_ = false;
       updateDetailEqControls();
       request_repaint();
     });
@@ -228,13 +289,22 @@ public:
 
   void setDetail(std::optional<DetailState> detail) {
     if (detail_ && !detail) gallery_->reveal(detail_->index);
-    if (!detail || !detail_ || detail_->index != detail->index) eqVisible_ = false;
+    if (!detail || !detail_ || detail_->index != detail->index) {
+      eqVisible_ = false;
+      infoVisible_ = false;
+    }
+    if (detail && !detail->catalogToneId) infoVisible_ = false;
+    if (!detail || !detail_ || detail_->catalogToneId != detail->catalogToneId) {
+      infoVisible_ = false;
+      infoCounts_.reset();
+    }
     detail_ = std::move(detail);
     const bool open = detail_.has_value();
     gallery_->set_visible(!open && !tunerVisible_);
     for (auto* action : {detailBack_, detailBypass_, detailPrevious_, detailNext_, detailReplace_, detailRemove_, detailModel_}) {
       if (action) action->set_visible(open);
     }
+    if (detailShare_) detailShare_->set_visible(open && detail_->catalogToneId);
     for (const auto& knob : knobs_) {
       if (knob.detail) knob.view->set_visible(open);
     }
@@ -333,7 +403,11 @@ public:
     gallery_->layout_children_if_needed();
     for (const auto& knob : knobs_) {
       if (knob.detail) {
-        position(*knob.view, fit, knob.center - 25, 391 + fit.stretch / 2, 50, 46);
+        // The secondary face is 36 px across and shares the trim rail's centerline.
+        constexpr float paintWidth = 70.0f * 36.0f / 48.0f;
+        constexpr float paintTop = 413.0f - 30.0f * paintWidth / 70.0f;
+        position(*knob.view, fit, knob.center - paintWidth / 2, paintTop + fit.stretch / 2,
+                 paintWidth, 46);
       } else {
         position(*knob.view, fit, knob.center - 35, 483 + fit.stretch, 70, 85);
       }
@@ -349,12 +423,31 @@ public:
       position(*detailModel_, fit, 231, 395 + stretch, 411, 36);
       position(*detailReplace_, fit, 824, 130 + stretch, 34, 38);
       position(*detailRemove_, fit, 870, 130 + stretch, 31, 38);
+      if (detailShare_) position(*detailShare_, fit, 780, 130 + stretch, 34, 38);
+      if (detailInfo_) position(*detailInfo_, fit, 736, 130 + stretch, 34, 38);
+      if (detailInfoSignIn_) position(*detailInfoSignIn_, fit, 565, 413 + stretch, 78, 36);
+      if (infoScroll_ && infoScroll_->visible()) {
+        const float width = 581 * fit.scale;
+        infoDescription_->set_font_size(14 * fit.scale);
+        infoDescription_->set_line_clamp(0);
+        const float fullHeight = infoDescription_->measured_height(width);
+        const float collapsedHeight = 57 * fit.scale;
+        const bool expandable = fullHeight > collapsedHeight;
+        infoDescription_->set_line_clamp(expandable && !infoExpanded_ ? 3 : 0);
+        const float height = infoDescription_->measured_height(width);
+        position(*infoScroll_, fit, 313, 357 + stretch, 581, expandable ? 57 : 88);
+        infoDescription_->set_bounds({0, 0, width, height});
+        infoScroll_->set_content_size({width, height});
+        detailInfoMore_->set_visible(expandable);
+        position(*detailInfoMore_, fit, 313, 420 + stretch, 66, 24);
+      }
       if (detailEq_) {
-        position(*detailEq_, fit, 781, 130 + stretch, 34, 38);
-        position(*eqPower_, fit, 543, 135 + stretch, 26, 27);
-        position(*eqPre_, fit, 580, 135 + stretch, 36, 27);
-        position(*eqReset_, fit, 624, 135 + stretch, 55, 27);
-        position(*eqMode_, fit, 712, 135 + stretch, 56, 27);
+        const float shift = detail_->catalogToneId ? 88 : 0;
+        position(*detailEq_, fit, 781 - shift, 130 + stretch, 34, 38);
+        position(*eqPower_, fit, 543 - shift, 135 + stretch, 26, 27);
+        position(*eqPre_, fit, 580 - shift, 135 + stretch, 36, 27);
+        position(*eqReset_, fit, 624 - shift, 135 + stretch, 55, 27);
+        position(*eqMode_, fit, 712 - shift, 135 + stretch, 56, 27);
         position(*eqType_, fit, 120, 414 + stretch, 68, 24);
         position(*eqQ_, fit, 387, 414 + stretch, 90, 20);
         position(*eqCurveInput_, fit, eqPlotX, eqPlotY + stretch, eqPlotWidth, eqPlotHeight);
@@ -589,7 +682,19 @@ private:
     canvas.stroke_line(112, 171 + stretch, 912, 171 + stretch);
     label(canvas, detail_->enabled ? "⏻" : "○", 132, 155 + stretch, 17);
     paintBlockTools(canvas, stretch);
+    if (detail_->catalogToneId) {
+      canvas.draw_svg(blockShareIcon, 790, 142 + stretch, 14, 14);
+      if (detailInfo_) {
+        if (infoVisible_) {
+          canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
+          canvas.fill_rounded_rect(743, 139 + stretch, 20, 20, 3);
+        }
+        canvas.draw_svg(infoVisible_ ? blockInfoIconActive : blockInfoIcon, 746, 142 + stretch, 14, 14);
+      }
+    }
     if (detailEq_) {
+      canvas.save();
+      if (detail_->catalogToneId) canvas.translate(-88, 0);
       canvas.set_line_width(1);
       if (eqVisible_) {
         canvas.set_fill_color(Color::rgba(.16f, .16f, .17f, 1));
@@ -598,23 +703,52 @@ private:
         label(canvas, detail_->eq.pre ? "PRE" : "POST", 580, 153 + stretch, 12);
         label(canvas, "Reset", 634, 153 + stretch, 12);
         label(canvas, eqCurveVisible_ ? "Faders" : "Curve", 720, 153 + stretch, 12);
-        canvas.set_fill_color(Color::rgba(.94f, .94f, .95f, 1));
-        canvas.fill_rounded_rect(783, 139 + stretch, 24, 19, 2);
+      }
+      if (eqVisible_ || detail_->eq.active()) {
+        canvas.set_fill_color(eqVisible_ ? Color::rgba(1, 1, 1, 1) : Color::rgba(1, 1, 0, 1));
+        canvas.fill_rounded_rect(783, 139 + stretch, 24, 20, 3);
         canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
       } else {
         canvas.set_stroke_color(Color::rgba(.24f, .24f, .25f, 1));
-        canvas.stroke_rounded_rect(783, 139 + stretch, 24, 19, 2);
+        canvas.stroke_rounded_rect(783.5f, 139.5f + stretch, 23, 19, 2.5f);
         canvas.set_fill_color(Color::rgba(.56f, .56f, .59f, 1));
       }
       canvas.set_text_align(vellum::canvas::TextAlign::center);
       canvas.set_font("monospace", 12);
       canvas.fill_text("EQ", 795, 153 + stretch);
+      canvas.restore();
       if (eqVisible_) {
         paintBlockSpectrum(canvas, stretch);
         if (eqCurveVisible_) paintBlockEqCurve(canvas, stretch);
         else paintBlockEq(canvas, stretch);
         return;
       }
+    }
+    if (infoVisible_) {
+      canvas.set_fill_color(Color::rgba(.086f, .086f, .093f, 1));
+      canvas.fill_rounded_rect(129, 188 + stretch, 160, 160, 8);
+      if (detail_->artwork) detail_->artwork->drawSquare(canvas, 129, 188 + stretch, 160);
+      label(canvas, detail_->title, 313, 207 + stretch, 18);
+      label(canvas, detail_->gearLabel, 313, 237 + stretch, 14);
+      if (infoCounts_) paintBlockInfoCounts(canvas, 313, 258 + stretch);
+      if (!infoCreator_.empty()) label(canvas, infoCreator_, 313, 310 + stretch, 14);
+      canvas.set_stroke_color(Color::rgba(.24f, .24f, .25f, 1));
+      canvas.stroke_line(313, 345 + stretch, 894, 345 + stretch);
+      canvas.save();
+      canvas.clip_rect(313, 352 + stretch, 581, 84);
+      canvas.set_text_align(vellum::canvas::TextAlign::center);
+      canvas.set_font("sans-serif", 14);
+      canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
+      canvas.fill_text(infoMessage_, 604, 391 + stretch);
+      canvas.restore();
+      if (detailInfoMore_ && detailInfoMore_->visible())
+        label(canvas, infoExpanded_ ? "LESS" : "MORE", 315, 437 + stretch, 12);
+      if (infoNeedsSignIn_) {
+        canvas.fill_rounded_rect(565, 413 + stretch, 78, 36, 18);
+        canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
+        canvas.fill_text("Log In", 604, 435 + stretch);
+      }
+      return;
     }
     drawMeterDots(canvas, blockInputMeter_, 147, blockMeterTop + stretch,
                   blockMeterSteps, blockMeterPitch, 2, false);
@@ -639,21 +773,25 @@ private:
     canvas.set_text_align(vellum::canvas::TextAlign::left);
     canvas.set_fill_color(Color::rgba(.97f, .97f, .98f, 1));
     canvas.fill_text(title, 405, 276 + stretch);
-    float badgeX = 405;
-    if (!detail_->gearLabel.empty()) {
-      canvas.set_font("sans-serif", 14);
-      canvas.set_fill_color(Color::rgba(.56f, .56f, .59f, 1));
-      canvas.fill_text(detail_->gearLabel, 405, 306 + stretch);
-      badgeX += std::round(canvas.measure_text(detail_->gearLabel)) + 16;
-    }
-    const float badgeWidth = detail_->type == "IR" ? 27 : 34;
-    paintBlockBadge(canvas, detail_->type, badgeX, 292 + stretch, badgeWidth);
-    if (detail_->hasModelTiers) {
-      static const std::string a2Mark = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+    if (infoCounts_) {
+      paintBlockInfoCounts(canvas, 405, 286 + stretch);
+    } else {
+      float badgeX = 405;
+      if (!detail_->gearLabel.empty()) {
+        canvas.set_font("sans-serif", 14);
+        canvas.set_fill_color(Color::rgba(.56f, .56f, .59f, 1));
+        canvas.fill_text(detail_->gearLabel, 405, 306 + stretch);
+        badgeX += std::round(canvas.measure_text(detail_->gearLabel)) + 16;
+      }
+      const float badgeWidth = detail_->type == "IR" ? 27 : 34;
+      paintBlockBadge(canvas, detail_->type, badgeX, 292 + stretch, badgeWidth);
+      if (detail_->hasModelTiers) {
+        static const std::string a2Mark = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
 <path d="M20 0C22.2091 2.57702e-07 24 1.79086 24 4V20C24 22.2091 22.2091 24 20 24H4C1.79086 24 6.44266e-08 22.2091 0 20V4C2.57706e-07 1.79086 1.79086 6.44256e-08 4 0H20ZM6.3125 6.16406L2.40039 18.1074H4.82812L5.5332 15.6143H9.11816L9.81543 18.1074H12.2441L8.4043 6.16406H6.3125ZM17.0674 6C16.433 6 15.8531 6.10373 15.3281 6.31152C14.8086 6.51387 14.3654 6.79297 13.999 7.14844C13.6272 7.50388 13.34 7.91977 13.1377 8.39551C12.9354 8.86575 12.834 9.3661 12.834 9.89648H15.123C15.123 9.57383 15.1641 9.28672 15.2461 9.03516C15.3281 8.78359 15.4488 8.57285 15.6074 8.40332C15.7605 8.23941 15.9521 8.11616 16.1816 8.03418C16.4167 7.9468 16.6872 7.90334 16.9932 7.90332C17.2281 7.90332 17.4415 7.94114 17.6328 8.01758C17.8296 8.09409 17.9995 8.20366 18.1416 8.3457C18.2783 8.49329 18.3854 8.67121 18.4619 8.87891C18.5385 9.08667 18.5762 9.32488 18.5762 9.59277C18.5762 9.77313 18.5464 9.95911 18.4863 10.1504C18.4317 10.3417 18.3415 10.547 18.2158 10.7656C18.0846 10.9898 17.9148 11.236 17.707 11.5039C17.4992 11.7718 17.2451 12.0704 16.9443 12.3984L13.0801 16.5488V18.1074H21.2266V16.2783H15.9844L18.2324 13.8994C18.6205 13.5004 18.973 13.1205 19.29 12.7598C19.6072 12.3934 19.8807 12.0346 20.1104 11.6846C20.3345 11.3347 20.5067 10.9822 20.627 10.627C20.7527 10.266 20.8164 9.88789 20.8164 9.49414C20.8164 8.97476 20.7343 8.50165 20.5703 8.0752C20.4062 7.64318 20.1682 7.27401 19.8564 6.96777C19.5393 6.66152 19.1451 6.42344 18.6748 6.25391C18.2101 6.08447 17.6742 6.00002 17.0674 6ZM8.57715 13.6533H6.09961L7.35449 9.25684L8.57715 13.6533Z" fill="url(#a2g)"/>
 <defs><linearGradient id="a2g" x1="12" y1="0" x2="12" y2="24" gradientUnits="userSpaceOnUse"><stop stop-color="white"/><stop offset="1" stop-color="#434343"/></linearGradient></defs>
 </svg>)svg";
-      canvas.draw_svg(a2Mark, badgeX + badgeWidth + 10, 292 + stretch, 18, 18);
+        canvas.draw_svg(a2Mark, badgeX + badgeWidth + 10, 292 + stretch, 18, 18);
+      }
     }
     canvas.restore();
 
@@ -681,8 +819,23 @@ private:
     canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
     canvas.set_text_align(vellum::canvas::TextAlign::center);
     canvas.set_font("Arial", 14);
-    canvas.fill_text(detail_->model.empty() ? title : detail_->model, 436.5f, 417.5f + stretch);
+    canvas.fill_text(detail_->model.empty() ? title : detail_->model, 436.5f, 418 + stretch);
     canvas.restore();
+  }
+
+  void paintBlockInfoCounts(vellum::canvas::Canvas& canvas, float x, float y) const {
+    const std::string* icons[]{&blockDownloadIcon, &blockBookmarkIcon, &blockFolderIcon};
+    canvas.set_text_align(vellum::canvas::TextAlign::left);
+    canvas.set_font("sans-serif", 14);
+    canvas.set_fill_color(vellum::canvas::Color::rgba(141 / 255.0f, 141 / 255.0f, 147 / 255.0f, 1));
+    for (std::size_t index = 0; index < infoCounts_->size(); ++index) {
+      auto value = std::to_string((*infoCounts_)[index]);
+      for (int digit = static_cast<int>(value.size()) - 3; digit > 0; digit -= 3)
+        value.insert(static_cast<std::size_t>(digit), ",");
+      canvas.draw_svg(*icons[index], x, y, 16, 16);
+      canvas.fill_text(value, x + 24, y + 12.5f);
+      x += 48 + std::round(canvas.measure_text(value));
+    }
   }
 
   void changeEq(const BlockEqSettings& settings) {
@@ -697,6 +850,11 @@ private:
     const bool open = detail_.has_value();
     const bool eqOpen = open && eqVisible_;
     detailEq_->set_visible(open);
+    if (detailInfo_) detailInfo_->set_visible(open && detail_->catalogToneId);
+    if (detailInfoSignIn_) detailInfoSignIn_->set_visible(open && infoVisible_ && infoNeedsSignIn_);
+    if (infoScroll_) infoScroll_->set_visible(open && infoVisible_ && !infoDescription_->text().empty());
+    if (detailInfoMore_ && (!open || !infoVisible_ || infoDescription_->text().empty()))
+      detailInfoMore_->set_visible(false);
     for (auto* action : {eqPower_, eqPre_, eqReset_, eqMode_}) action->set_visible(eqOpen);
     const bool curveOpen = eqOpen && eqCurveVisible_;
     eqCurveInput_->set_visible(curveOpen);
@@ -705,9 +863,9 @@ private:
     eqQ_->set_visible(curveOpen);
     if (curveOpen)
       eqQ_->set_value(std::log(detail_->eq.bands[eqBand_].q / .1f) / std::log(100.0f));
-    for (auto* action : {detailPrevious_, detailNext_, detailModel_}) action->set_visible(open && !eqOpen);
+    for (auto* action : {detailPrevious_, detailNext_, detailModel_}) action->set_visible(open && !eqOpen && !infoVisible_);
     for (const auto& knob : knobs_)
-      if (knob.detail) knob.view->set_visible(open && !eqOpen);
+      if (knob.detail) knob.view->set_visible(open && !eqOpen && !infoVisible_);
     for (std::size_t i = 0; i < eqGains_.size(); ++i) {
       eqGains_[i]->set_visible(eqOpen && !curveOpen);
       if (eqOpen) eqGains_[i]->set_value((detail_->eq.bands[i].gainDb + 15) / 30);
@@ -1227,6 +1385,18 @@ private:
   Action* detailPrevious_ = nullptr;
   Action* detailNext_ = nullptr;
   Action* detailReplace_ = nullptr;
+  Action* detailShare_ = nullptr;
+  Action* detailInfo_ = nullptr;
+  Action* detailInfoSignIn_ = nullptr;
+  Action* detailInfoMore_ = nullptr;
+  bool infoExpanded_ = false;
+  bool infoVisible_ = false;
+  bool infoNeedsSignIn_ = false;
+  std::string infoMessage_;
+  std::string infoCreator_;
+  std::optional<std::array<int, 3>> infoCounts_;
+  vellum::view::ScrollView* infoScroll_ = nullptr;
+  vellum::view::Label* infoDescription_ = nullptr;
   Action* detailRemove_ = nullptr;
   Action* detailModel_ = nullptr;
   Action* detailEq_ = nullptr;

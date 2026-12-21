@@ -108,7 +108,31 @@ The paced renderer also reports completion misses against the original sample cl
 
 For per-track parity add `--lane-output-prefix cpu` or `--lane-output-prefix gpu` to the corresponding multi-instance command. The original output is track one. Additional WAVs use the prefix and a one-based track suffix, and each receives the same fixture at a distinct deterministic gain. Check every CPU/GPU pair against its own reference. An eight-track run yielded a worst aligned peak residual of −103.05 dBFS with zero scheduled misses and zero CPU fallbacks. Pairing CPU track one with GPU track eight failed at −6.25 dBFS. These runs used the existing independent GPU sessions and checked the render interval available after alignment.
 
+A local on-demand replay diagnostic tested whether recent input could reconstruct CPU state after a GPU miss. For each stream, it processed 4,093 history samples and the 128-sample output block through the actual 16-channel A1 CPU model. The reference processed each distinct stream continuously at 48 kHz. Across two 12-trial runs per configuration, the one-stream replay on one worker took 5.44–5.58 ms median and up to 6.12 ms. At 64 streams on eight workers, replay took 48.11–51.42 ms median and up to 54.77 ms. Peak residuals were −143.47 dBFS and −137.45 dBFS respectively.
+
+The replay reconstructs the output for this fixture, but the 64-stream case exceeds the full 8 ms delivery budget before accounting for miss detection or scheduling. Even the single-stream result would require more than 6 ms of advance notice at the observed maximum. Keep warm CPU fallback for the grouped prototype and measure cheaper recovery under forced misses before changing the product path.
+
 See the [shared GPU audio implementation and benchmark plan](gpu-audio-plan.md).
+
+## Block-detail comparison states
+
+Use the upstream `main-detail-local.png` screenshot for the offscreen
+`tone3000-capture-main --detail` fixture. Both show the local AC30 Brl 3
+model with 50% input and output trim and 85% mix. Compare at 1024×614 using
+the regions in `native/tools/block-detail-parity-regions.json`.
+
+The similarly named `main-detail-local-matched.png` capture renders a catalog
+match for the same local model. It adds Info and Share, shifts EQ to their
+left, and shows download, favorite, and model counts in place of the local
+gear badges. Create the candidate with `tone3000-capture-main <capture.png>
+--detail-catalog` and use `native/tools/block-catalog-header-parity-regions.json`
+for the header and statistics comparison.
+
+For the signed-out Info panel, render `--detail-info-signed-out` as
+`main-detail-info-signed-out.png` and compare it with the pinned upstream
+fixture of the same name. This opens Info through the editor hit target and
+renders the sign-in prompt. A full-frame comparison still includes artwork,
+statistics, routing controls and any other differences elsewhere in the frame.
 
 ## Visual parity for knob interiors
 

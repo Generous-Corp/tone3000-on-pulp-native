@@ -55,9 +55,19 @@ def main():
             results[scenario_id] = compare(args.reference / filename, args.candidate / filename)
         except OSError as error:
             results[scenario_id] = {"error": str(error)}
+    compared = sum("changed_pixels" in result for result in results.values())
     identical = sum(result.get("changed_pixels") == 0 for result in results.values())
-    print(json.dumps({"compared": len(results), "identical": identical, "scenarios": results},
-                     indent=2))
+    print(json.dumps({
+        "requested": len(results),
+        "compared": compared,
+        "identical": identical,
+        "different": compared - identical,
+        "missing_reference": sum("reference" in result.get("missing", ()) for result in results.values()),
+        "missing_candidate": sum("candidate" in result.get("missing", ()) for result in results.values()),
+        "size_mismatch": sum("reference_size" in result for result in results.values()),
+        "read_error": sum("error" in result for result in results.values()),
+        "scenarios": results,
+    }, indent=2))
     return int(identical != len(results))
 
 

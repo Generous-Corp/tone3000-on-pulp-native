@@ -1,0 +1,8 @@
+{
+  "block EQ button": [688, 135, 39, 29],
+  "tone info button": [739, 135, 28, 29],
+  "share tone button": [783, 135, 28, 29],
+  "replace button": [828, 135, 27, 28],
+  "remove button": [872, 135, 27, 28],
+  "catalog tone statistics": [401, 283, 195, 30]
+}

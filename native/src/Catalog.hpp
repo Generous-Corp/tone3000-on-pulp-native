@@ -16,6 +16,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -242,7 +243,11 @@ inline CatalogResult parseCatalogTones(std::string_view body) {
         tone.artwork = std::move(image);
     }
     tone.downloads = count("downloads_count");
-    tone.modelCount = count("models_count");
+    // The model picker requests A2 for NAM, so the card should count the same set.
+    const auto a2Models = item.find("a2_models_count");
+    tone.modelCount = count(tone.format == "nam" && a2Models != item.end() &&
+                                    a2Models->is_number_integer()
+                                ? "a2_models_count" : "models_count");
     result.tones.push_back(std::move(tone));
     if (result.tones.size() == 10) break;
   }
@@ -262,6 +267,55 @@ inline CatalogResult fetchCatalogTones(pulp::runtime::BackgroundJobContext& job,
     return {{}, query.empty() ? "Could not load trending tones" : "Could not search TONE3000"};
   }
   return parseCatalogTones(response.body);
+}
+
+struct CatalogToneInfo {
+  std::string description;
+  std::string creator;
+  std::array<int, 3> counts{};
+  std::string error;
+  bool needsSignIn = false;
+};
+
+inline CatalogToneInfo parseCatalogToneInfo(std::string_view body, int toneId) {
+  const auto document = nlohmann::json::parse(body, nullptr, false);
+  if (!document.is_object()) return {.error = "Could not read tone details"};
+  const auto id = document.find("id");
+  if (id == document.end() || !id->is_number_integer() || *id != toneId)
+    return {.error = "Could not read tone details"};
+
+  const auto text = [](const nlohmann::json& object, const char* key) {
+    const auto field = object.find(key);
+    return field != object.end() && field->is_string() ? field->get<std::string>() : std::string{};
+  };
+  auto creator = std::string{};
+  const auto user = document.find("user");
+  if (user != document.end() && user->is_object()) {
+    creator = text(*user, "display_name");
+    if (creator.empty()) creator = text(*user, "username");
+  }
+  const auto count = [&](const char* key) {
+    const auto field = document.find(key);
+    if (field == document.end() || !field->is_number_integer()) return 0;
+    return static_cast<int>(std::clamp(field->get<std::int64_t>(), std::int64_t{0},
+                                       std::int64_t{1000000000}));
+  };
+  const auto a2Models = document.find("a2_models_count");
+  const bool hasA2Count = text(document, "format") == "nam" &&
+                         a2Models != document.end() && a2Models->is_number_integer();
+  return {.description = text(document, "description"), .creator = std::move(creator),
+          .counts = {count("downloads_count"), count("favorites_count"),
+                     count(hasA2Count ? "a2_models_count" : "models_count")}};
+}
+
+inline CatalogToneInfo fetchCatalogToneInfo(pulp::runtime::BackgroundJobContext& job,
+                                            int toneId, std::string_view token) {
+  if (toneId <= 0) return {.error = "Could not read tone details"};
+  if (token.empty()) return {.needsSignIn = true};
+  const auto response = catalogRequest(job, "/api/v1/tones/" + std::to_string(toneId), {}, token);
+  if (response.status_code == 401) return {.needsSignIn = true};
+  if (!response.ok()) return {.error = "Failed to load tone details."};
+  return parseCatalogToneInfo(response.body, toneId);
 }
 
 inline CatalogResult fetchCatalogModels(pulp::runtime::BackgroundJobContext& job,
