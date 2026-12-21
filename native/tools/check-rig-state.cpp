@@ -390,7 +390,7 @@ int main(int argc, char** argv) {
         const std::string bytes((std::istreambuf_iterator<char>(input)), {});
         require(!bytes.empty(), "Replay asset is empty");
         constexpr auto modelResponse = R"json({"data":[
-          {"id":41,"name":"First model","model_url":"https://files.tone3000.com/models/first"},
+          {"id":41,"name":"First model","model_url":"https://www.tone3000.com/api/v1/models/first"},
           {"id":42,"name":"Second model","model_url":"https://files.tone3000.com/models/second"}
         ],"total_pages":1})json";
         constexpr std::string_view token = "fixture-token";
@@ -405,12 +405,12 @@ int main(int argc, char** argv) {
                     [&](const std::string& endpoint, std::string_view authorization) -> pulp::runtime::HttpResponse {
                       ++requests;
                       if (requests == 1) {
-                        require(endpoint == "https://files.tone3000.com/models/first" && authorization == token,
+                        require(endpoint == "https://www.tone3000.com/api/v1/models/first" && authorization == token,
                                 "Expected the first compatible model on the authenticated file host");
-                        return {.status_code = 302, .headers = {{"location", "https://assets.example.org/download"}}};
+                        return {.status_code = 302, .headers = {{"location", "https://files.tone3000.com/download"}}};
                       }
-                      require(requests == 2 && endpoint == "https://assets.example.org/download" && authorization.empty(),
-                              "The external asset host must receive no bearer token");
+                      require(requests == 2 && endpoint == "https://files.tone3000.com/download" && authorization.empty(),
+                              "The file host must receive no bearer token");
                       cancelled = cancelAfterResponse;
                       return {.status_code = assetStatus, .body = assetStatus == 200 ? bytes : std::string{}};
                     }, [&] { return cancelled; });

@@ -163,8 +163,7 @@ inline bool isCatalogDownloadUrl(std::string_view url) {
 
 inline bool isCatalogAuthenticatedDownloadUrl(std::string_view url) {
   return url.starts_with("https://www.tone3000.com/") ||
-         url.starts_with("https://tone3000.com/") ||
-         url.starts_with("https://files.tone3000.com/");
+         url.starts_with("https://tone3000.com/");
 }
 
 template <typename Transfer, typename Cancelled>

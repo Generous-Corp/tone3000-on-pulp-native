@@ -176,7 +176,7 @@ int checkGallery() {
 }
 
 int checkModelNavigation() {
-  if (!t3k::isCatalogAuthenticatedDownloadUrl("https://files.tone3000.com/model.nam") ||
+  if (t3k::isCatalogAuthenticatedDownloadUrl("https://files.tone3000.com/model.nam") ||
       !t3k::isCatalogAuthenticatedDownloadUrl("https://www.tone3000.com/api/v1/models/42") ||
       t3k::isCatalogAuthenticatedDownloadUrl("https://files.tone3000.com.example.org/model.nam") ||
       t3k::isCatalogAuthenticatedDownloadUrl("https://files.tone3000.com@example.org/model.nam") ||
