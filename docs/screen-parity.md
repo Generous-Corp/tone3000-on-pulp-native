@@ -190,21 +190,21 @@ Replay recorded results and click through chips, search, sort, scrolling, tone c
 
 Open Settings through the account menu. Exercise Plugin Settings and standalone System Settings. Check every applicable option against the original, including its default, whether it applies immediately, and whether it survives reopen or restart.
 
-The Settings pair is from `8b1e48194780276b0a9d322d59e5168f410a26e0`. The
-offscreen test clicks **Show Gate**, recreates the screen using the saved
-preferences, toggles it back, and checks the version action, Close, and a
-failed save. The editor preserves the original rule that an active gate stays
-visible even when the display preference is off. The fixture exercises the
-preference and callbacks. A native host switching the gate through automation
-and the remaining Settings controls still need verification.
+The Settings pair is from `1c09ebe1e3c5c57f0f91dc89af56460687c10753`.
+The offscreen test clicks **Show Gate** and both **NAM A2 Size** choices,
+reopens the preferences, and checks the version action, Close, and a failed
+save. The editor keeps an active gate visible even when the display preference
+is off. A processor fixture loads a real A2 capture and verifies that changing
+the default leaves existing blocks, saved presets, and host state intact.
+The remaining settings and native-host automation still need verification.
 
 Regenerate the port capture with `tone3000-capture-main settings-plugin.png
 --settings`. The comparison report and interaction log are in
-`build-parity-latest/settings-proof`.
+`build-parity-latest/a2-settings-proof`.
 
 | Upstream state | Visual comparison | Functional evidence | Pair |
 | --- | --- | --- | --- |
-| Plugin Settings (in a DAW) (`settings-plugin`) | Different | Partial. Show Gate persistence, version action and close in offscreen fixture | [A/B](../build-parity-latest/settings-proof/pairs/settings-plugin.png) |
+| Plugin Settings (in a DAW) (`settings-plugin`) | Different | Partial. Show Gate and NAM A2 Size persistence, version action and close | [A/B](../build-parity-latest/a2-settings-proof/pairs/settings-plugin.png) |
 | Plugin Settings - Advanced (`settings-advanced`) | Port capture missing | Unverified | — |
 | MIDI Mapping - empty (`settings-midi-empty`) | Port capture missing | Unverified | — |
 | MIDI Mapping - mappings + learn armed (`settings-midi-learning`) | Port capture missing | Unverified | — |
