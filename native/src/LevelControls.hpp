@@ -1072,7 +1072,10 @@ private:
     modelPickerJob_ = catalogJobs().submit({.name = "TONE3000 list block captures"},
         [pending, tone = selectedTone(names), token = catalogAuth_.accessToken](auto& job) {
       try {
-        pending->result = fetchCatalogModels(job, tone, 1, token, catalogModelPickerLimit);
+        pending->result = collectCatalogModelPages([&](int page) {
+          if (job.is_cancelled()) return CatalogResult{.error = "Could not load models"};
+          return fetchCatalogModels(job, tone, page, token, catalogModelPickerLimit);
+        });
       } catch (const std::exception&) {
         pending->result.error = "Could not load models";
       }

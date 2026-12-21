@@ -409,6 +409,23 @@ inline CatalogResult fetchCatalogModels(pulp::runtime::BackgroundJobContext& job
   return parseCatalogModels(response.body, tone.format, page, pageSize);
 }
 
+template <class FetchPage>
+CatalogResult collectCatalogModelPages(FetchPage fetchPage) {
+  auto result = fetchPage(1);
+  if (!result.error.empty() || result.needsSignIn) return result;
+  for (int page = 2; page <= result.totalPages; ++page) {
+    auto next = fetchPage(page);
+    if (!next.error.empty() || next.needsSignIn) return next;
+    result.totalPages = next.totalPages;
+    for (auto& model : next.tones) result.tones.push_back(std::move(model));
+  }
+  if (!result.tones.empty()) {
+    const int modelCount = result.tones.back().modelCount;
+    for (auto& model : result.tones) model.modelCount = modelCount;
+  }
+  return result;
+}
+
 struct CatalogModelStep {
   CatalogTone model;
   int page;

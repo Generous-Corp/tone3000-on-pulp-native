@@ -246,6 +246,24 @@ int checkModelNavigation() {
       replay.tones.front().id != 101 || replay.tones.front().format != "nam" ||
       replay.tones.front().modelPosition != 12 || replay.tones.front().modelCount != 13) return 1;
 
+  std::vector<int> requestedPages;
+  const auto pickerModels = t3k::collectCatalogModelPages([&](int page) {
+    requestedPages.push_back(page);
+    return t3k::parseCatalogModels(page == 1
+        ? R"json({"data":[{"id":201,"name":"First","model_url":"https://files.tone3000.com/first.nam"}],"total_pages":2})json"
+        : R"json({"data":[{"id":202,"name":"Later","model_url":"https://files.tone3000.com/later.nam"}],"total_pages":2})json",
+        "nam", page, t3k::catalogModelPickerLimit);
+  });
+  if (requestedPages != std::vector<int>{1, 2} || pickerModels.tones.size() != 2 ||
+      pickerModels.tones.back().id != 202 ||
+      pickerModels.tones.back().modelPosition != t3k::catalogModelPickerLimit + 1 ||
+      pickerModels.tones.front().modelCount != t3k::catalogModelPickerLimit + 1) return 1;
+  const auto failedPicker = t3k::collectCatalogModelPages([&](int page) {
+    if (page == 1) return pickerModels;
+    return t3k::CatalogResult{.error = "Sign in to browse models", .needsSignIn = true};
+  });
+  if (!failedPicker.needsSignIn || failedPicker.error.empty() || !failedPicker.tones.empty()) return 1;
+
   int selections = 0;
   t3k::CatalogCard modelCard(replay.tones.front(), t3k::CatalogCard::Kind::model, [&] {
     ++selections;
