@@ -161,8 +161,8 @@ int checkBlockEqControls() {
     graph->on_mouse_drag({250 * scale, 75 * scale});
     graph->on_mouse_up({250 * scale, 75 * scale});
     if (settings.bands[0].frequency <= 100 || settings.bands[0].gainDb <= 0 ||
-        !click(150, 426) || settings.bands[0].type != t3k::BlockEqType::lowCut) return 1;
-    auto* q = dynamic_cast<vellum::view::Fader*>(root.hit_test({430 * scale, 425 * scale}));
+        !click(150, 412) || settings.bands[0].type != t3k::BlockEqType::lowCut) return 1;
+    auto* q = dynamic_cast<vellum::view::Fader*>(root.hit_test({430 * scale, 412 * scale}));
     if (!q) return 1;
     q->set_current_value(.7);
     if (settings.bands[0].q <= 1 || !click(795, 150) || q->visible() || shares != 0) return 1;
