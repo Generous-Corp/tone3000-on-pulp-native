@@ -390,7 +390,9 @@ public:
         processor_.loadCatalogAsset(std::move(download->asset.bytes), tone.format == "nam",
                                     download->append, catalogReplace_,
                                     {tone.title, download->model.title, tone.artwork, tone.id,
-                                     download->model.id, download->page, download->hasOtherModels, tone.gear});
+                                     download->model.id, download->page, download->hasOtherModels, tone.gear,
+                                     download->model.modelPosition, download->model.modelCount > 0
+                                         ? download->model.modelCount : tone.modelCount});
         shareToneId_ = tone.id;
         shareToneUrl_ = tone.url;
         const bool replaced = catalogReplace_.has_value();
@@ -1073,7 +1075,7 @@ private:
             .url = names.toneId == shareToneId_ ? shareToneUrl_ : std::string{},
             .id = names.toneId,
             .format = processor_.blockIsModel(selected_) ? "nam" : "ir",
-            .gear = names.gear, .artwork = names.artwork};
+            .gear = names.gear, .artwork = names.artwork, .modelCount = names.modelCount};
   }
 
   bool canChangeCatalogModel() {
@@ -1135,6 +1137,8 @@ private:
         result->names.model = std::move(model->model.title);
         result->names.modelId = model->model.id;
         result->names.modelPage = model->page;
+        result->names.modelPosition = model->model.modelPosition;
+        if (model->model.modelCount > 0) result->names.modelCount = model->model.modelCount;
       } catch (const std::exception&) {
         result->asset.error = "Could not switch the model";
       }
@@ -1340,7 +1344,8 @@ private:
           std::move(names.tone), std::move(names.model), processor_.blockHasTiers(selected_), selectedArtwork,
           names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_, std::move(gearLabel), settings->eq, names.toneId,
           settings->modelSize > 0.0f, settings_->fullDefault(), settings_->showsBlockSize(),
-          settings_->showsBlockNormalize() && processor_.blockIsModel(selected_), settings->normalizeModel});
+          settings_->showsBlockNormalize() && processor_.blockIsModel(selected_), settings->normalizeModel,
+          names.modelPosition, names.modelCount});
     } else {
       main_->setDetail({});
     }

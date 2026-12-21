@@ -226,9 +226,10 @@ int checkModelNavigation() {
     {"id":99,"name":"Invalid URL","model_url":"http://example.org/no.nam"},
     {"id":101,"name":"Crunch BAL3 CAB2","model_url":"https://files.tone3000.com/first.nam"},
     {"id":102,"name":"Drive","model_url":"https://files.tone3000.com/second.nam"}],
-    "total_pages":2})json", "nam");
+    "total_pages":2})json", "nam", 2);
   if (!replay.error.empty() || replay.tones.size() != 2 || replay.totalPages != 2 ||
-      replay.tones.front().id != 101 || replay.tones.front().format != "nam") return 1;
+      replay.tones.front().id != 101 || replay.tones.front().format != "nam" ||
+      replay.tones.front().modelPosition != 12 || replay.tones.front().modelCount != 13) return 1;
 
   int selections = 0;
   t3k::CatalogCard modelCard(replay.tones.front(), t3k::CatalogCard::Kind::model, [&] {
@@ -522,6 +523,11 @@ int main(int argc, char** argv) {
         bins[i] = static_cast<float>(std::clamp(level, -100.0, -8.0));
       }
       root.setBlockSpectrum(bins);
+    }
+    if (catalogDetail && !signedOutInfo) {
+      display.canChooseModel = true;
+      display.modelPosition = 2;
+      display.modelCount = 6;
     }
     root.setDetail(display);
     if (catalogDetail && !signedOutInfo) root.setBlockInfoCounts({5246, 320, 6});

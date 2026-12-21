@@ -91,6 +91,8 @@ struct BlockNames {
   int modelPage = 1;
   bool hasOtherModels = false;
   std::string gear;
+  int modelPosition = 0;
+  int modelCount = 0;
 };
 
 class Processor final : public pulp::format::Processor {

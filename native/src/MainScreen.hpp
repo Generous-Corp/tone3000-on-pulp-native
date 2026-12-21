@@ -66,6 +66,8 @@ public:
     bool showTierControls = false;
     bool showNormalize = false;
     bool normalized = false;
+    int modelPosition = 0;
+    int modelCount = 0;
   };
 
   void addTunerControls(std::function<void()> toggle, std::function<void()> mute) {
@@ -873,13 +875,17 @@ private:
     canvas.set_stroke_color(Color::rgba(84 / 255.0f, 84 / 255.0f, 88 / 255.0f, .65f));
     canvas.set_line_width(1);
     canvas.stroke_line(682.5f - rail, 403 + stretch, 682.5f - rail, 423 + stretch);
-    canvas.draw_svg(blockFolderIcon, 709 - rail, 406 + stretch, 14, 14);
-    if (!detail_->canChooseModel) {
-      canvas.set_fill_color(Color::rgba(1, 1, 1, .60f));
-      canvas.set_text_align(vellum::canvas::TextAlign::left);
-      canvas.set_font("Arial", 13);
-      canvas.fill_text("1/1", 729 - rail, 418 + stretch);
-    }
+    const auto tally = detail_->catalogToneId == 0 ? std::string("1/1")
+        : detail_->modelPosition > 0 && detail_->modelCount >= detail_->modelPosition
+            ? std::to_string(detail_->modelPosition) + "/" + std::to_string(detail_->modelCount)
+            : std::string{};
+    canvas.set_font("Arial", 13);
+    const float clusterWidth = tally.empty() ? 14.0f : 20.0f + canvas.measure_text(tally);
+    const float clusterLeft = 729 - rail - clusterWidth / 2;
+    canvas.draw_svg(blockFolderIcon, clusterLeft, 406 + stretch, 14, 14);
+    canvas.set_fill_color(Color::rgba(1, 1, 1, .60f));
+    canvas.set_text_align(vellum::canvas::TextAlign::left);
+    canvas.fill_text(tally, clusterLeft + 20, 418 + stretch);
     canvas.save();
     canvas.clip_rect(231, 395 + stretch, 411 - rail, 36);
     canvas.set_fill_color(Color::rgba(1, 1, 1, 1));

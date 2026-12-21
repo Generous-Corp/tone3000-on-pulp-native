@@ -55,6 +55,7 @@ struct CatalogTone {
   std::string artwork;
   int downloads = 0;
   int modelCount = 0;
+  int modelPosition = 0;
 };
 
 struct CatalogResult {
@@ -360,7 +361,9 @@ inline CatalogToneInfo fetchCatalogToneInfo(pulp::runtime::BackgroundJobContext&
   return parseCatalogToneInfo(response.body, toneId);
 }
 
-inline CatalogResult parseCatalogModels(std::string_view body, std::string_view format) {
+inline constexpr int catalogModelsPerPage = 10;
+
+inline CatalogResult parseCatalogModels(std::string_view body, std::string_view format, int page = 1) {
   const auto document = nlohmann::json::parse(body, nullptr, false);
   if (!document.is_object() || !document.contains("data") || !document["data"].is_array())
     return {.error = "Could not read the model list"};
@@ -368,7 +371,11 @@ inline CatalogResult parseCatalogModels(std::string_view body, std::string_view 
   if (document.contains("total_pages") && document["total_pages"].is_number_integer())
     result.totalPages = static_cast<int>(std::clamp(document["total_pages"].get<std::int64_t>(),
                                                    std::int64_t{1}, std::int64_t{100000}));
+  const int offset = (std::clamp(page, 1, 100000) - 1) * catalogModelsPerPage;
+  const int rows = static_cast<int>(std::min<std::size_t>(document["data"].size(), catalogModelsPerPage));
+  int position = offset;
   for (const auto& model : document["data"]) {
+    if (++position > offset + rows) break;
     if (!model.is_object() || !model.contains("name") || !model["name"].is_string() ||
         !model.contains("model_url") || !model["model_url"].is_string())
       continue;
@@ -378,7 +385,8 @@ inline CatalogResult parseCatalogModels(std::string_view body, std::string_view 
         ? model["id"].get<std::int64_t>() : 0;
     if (id < 0 || id > INT32_MAX) continue;
     result.tones.push_back({model["name"].get<std::string>(), std::move(url), static_cast<int>(id), std::string(format)});
-    if (result.tones.size() == 10) break;
+    result.tones.back().modelPosition = position;
+    if (page == result.totalPages) result.tones.back().modelCount = offset + rows;
   }
   return result;
 }
@@ -386,13 +394,13 @@ inline CatalogResult parseCatalogModels(std::string_view body, std::string_view 
 inline CatalogResult fetchCatalogModels(pulp::runtime::BackgroundJobContext& job,
                                         const CatalogTone& tone, int page, std::string_view token) {
   auto route = "/api/v1/models?tone_id=" + std::to_string(tone.id) +
-               "&page=" + std::to_string(page) + "&page_size=10";
+               "&page=" + std::to_string(page) + "&page_size=" + std::to_string(catalogModelsPerPage);
   if (tone.format == "nam") route += "&architecture=2";
   const auto response = catalogRequest(job, route, {}, token);
   if (response.status_code == 401)
     return {.error = "Sign in to browse models", .needsSignIn = true};
   if (!response.ok()) return {.error = "Could not load models"};
-  return parseCatalogModels(response.body, tone.format);
+  return parseCatalogModels(response.body, tone.format, page);
 }
 
 struct CatalogModelStep {

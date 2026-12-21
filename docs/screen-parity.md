@@ -75,7 +75,7 @@ Load local models and IRs. Open and close each detail, toggle bypass, and verify
 | Block detail - info view, signed out (`main-detail-info-signed-out`) | Different | Partial. Info, sign-in action and scrolling fixture | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-info-signed-out.png) |
 | Block EQ - slider view (`main-detail-eq-sliders`) | Different | Partial. EQ open, enable and control edits | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-eq-sliders.png) |
 | Block EQ - curve view (`main-detail-eq-curve`) | Different | Partial. Band drag, Q and filter type edits | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-eq-curve.png) |
-| Block detail - model picker open (`main-detail-model-select`) | Port capture missing. Catalog strip omits the model tally beside the folder glyph. | Partial. Model neighbors and page wrap in fixture. Upstream v0.0.14 opens the picker from the model name and draws the folder beside the current/total tally. | — |
+| Block detail - model picker open (`main-detail-model-select`) | Port picker capture missing. The loaded block fixture shows the folder tally. | Partial. Model neighbors, page wrap, and tally restore pass in fixtures. The model name opens the picker. | — |
 | Block detail - model picker searched (`main-detail-model-search`) | Port capture missing | Unverified | — |
 | Signal chain - stereo, independent lanes (`main-stereo`) | Port capture missing | Unverified | — |
 | Signal chain - stereo, branched (`main-stereo-branched`) | Port capture missing | Unverified | — |
