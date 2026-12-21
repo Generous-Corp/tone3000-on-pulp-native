@@ -4,7 +4,7 @@ Native development preview of TONE3000 with a serial NAM and cabinet or reverb c
 
 ## Build on macOS arm64
 
-Use the [Pulp v1.301.0 macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/tag/v1.301.0), which includes Vellum. Verify the archive against the published checksum and set `PULP_SDK` to its extracted directory. Set `PULP_SOURCE` to a Pulp checkout for the governed build wrapper.
+Use the [Pulp v1.301.2 macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/tag/v1.301.2), which includes Vellum v0.2.8. Verify the archive against the published checksum and set `PULP_SDK` to its extracted directory. Set `PULP_SOURCE` to a Pulp checkout for the governed build wrapper.
 
 ```sh
 cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PULP_SDK"

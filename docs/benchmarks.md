@@ -72,6 +72,14 @@ To repeat this experiment, pass `--instances` to the headless renderer at both s
   --instances 64 --pace on --gpu on --block 128 --metrics gpu64.json
 ```
 
+### Grouped compute on the current SDK
+
+The released Pulp v1.301.2 SDK pins Vellum v0.2.8 with Skia m158 and Dawn revision `1716e88cc9e58398fab5d4473f7f2e858667b677`. Its low-level GPU compute API can group same-shape WaveNet instances in shared buffers and dispatch the whole group per pass. The plugin-facing realtime session still accepts one causal stream.
+
+The Pulp scaling probe tested the same 16-channel A1 model at 64 streams, 48 kHz, and 128 samples on M5 Ultra. Across four unpaced group runs, average wall time per period ranged from 0.56 to 0.82 ms (3.25–4.76× real-time compute throughput). The slowest p99 was 1.17 ms, with zero periods above 2.67 ms, and the worst checked null residual was −124.1 dBFS. The separate one-submit batch path, which still encodes each model’s passes independently, took 15.18 ms mean in its 64-stream run. The grouped numbers exclude live callback admission, fallback work, and editor GPU activity.
+
+The next integration step is a deadline-aware shared provider for compatible WaveNet streams behind Pulp’s realtime API. It needs per-stream history, bounded admission and delivery, and parity and overload tests before the product can use it. Compare that implementation against the existing paced plugin path, then against GPU Audio’s plugin with the same model, track count, and local host.
+
 The GPU NAM project also measured its three-channel WaveNet A1 example at 10.4 µs per CPU callback and 21.3 µs per GPU callback at 128 frames on M5 Max. A paced local check with the same model on M5 Ultra measured 14.96 µs CPU and 19.71 µs GPU median callbacks, with 1,873 GPU deliveries, zero fallbacks, and a −135.51 dBFS aligned peak residual. These harnesses and machines differ. Both ran this small capture faster on CPU. [GPU NAM benchmark receipt](https://github.com/danielraffel/pulp-gpu-nam/blob/main/src/docs/macos-gpu-benchmark-20261217.md)
 
 The nine factory presets in upstream v0.0.14 contain 21 active A2 models across their serial and parallel lanes. The port’s GPU path supports compatible A1 WaveNet captures. A factory-preset GPU comparison therefore needs A2 inference support in addition to the remaining preset-conversion work. [Upstream factory presets](https://github.com/tone-3000/tone3000-plugin/tree/v0.0.14/resources/factory-presets)
