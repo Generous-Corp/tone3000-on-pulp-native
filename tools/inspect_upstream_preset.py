@@ -60,6 +60,14 @@ DEFAULT_IMAGE_CONTROLS = {
     "chainInvertLeft": 0.0,
     "chainInvertRight": 0.0,
 }
+PITCH_CONTROL_RANGES = {
+    "pitchEnabled": (0.0, 0.0),
+    "pitchSemitones": (-24.0, 24.0),
+    "pitchStep": (0.0, 1.0),
+    "pitchTonality": (1000.0, 20000.0),
+    "pitchWindow": (0.0, 3.0),
+    "pitchMix": (0.0, 1.0),
+}
 
 
 def read_compressed_int(data: bytes, offset: int = 0) -> tuple[int, int]:
@@ -129,8 +137,7 @@ def read_variant(data: bytes, offset: int = 0, depth: int = 0) -> tuple[object, 
     raise ValueError(f"unsupported or malformed variant marker {marker}")
 
 
-def read_node(data: bytes, offset: int = 0, depth: int = 0) -> tuple[dict[str, object], int]:
-    """Read a bounded serialized property node."""
+def read_node_header(data: bytes, offset: int, depth: int) -> tuple[str, dict, int, int]:
     if depth > 32:
         raise ValueError("node nesting is too deep")
     node_type, cursor = read_string(data, offset)
@@ -148,6 +155,12 @@ def read_node(data: bytes, offset: int = 0, depth: int = 0) -> tuple[dict[str, o
     child_count, cursor = read_compressed_int(data, cursor)
     if child_count < 0 or child_count > 4096:
         raise ValueError("invalid node child count")
+    return node_type, properties, child_count, cursor
+
+
+def read_node(data: bytes, offset: int = 0, depth: int = 0) -> tuple[dict[str, object], int]:
+    """Read a bounded serialized property node."""
+    node_type, properties, child_count, cursor = read_node_header(data, offset, depth)
     children = []
     for _ in range(child_count):
         child, cursor = read_node(data, cursor, depth + 1)
@@ -232,6 +245,8 @@ def is_empty_insert(node: dict[str, object]) -> bool:
         "type": "insert", "enabled": True, "normalize": True,
         "slimSize": 0.0, "inputGain": 0.5, "outputGain": 0.5, "mix": 1.0,
     }
+    if props.get("irStereo") is True:
+        defaults["irStereo"] = True
     return (node["type"] == "ChainBlock" and not node["children"] and
             isinstance(props.get("id"), str) and
             {key: value for key, value in props.items() if key != "id"} == defaults)
@@ -259,11 +274,15 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
             if lane["type"] != "ChainBlocks" and any(not is_empty_insert(block) for block in lane["children"]):
                 diagnostics.append(f"unsupported populated chain lane: {lane['type']}")
 
-    spread_enabled = any(
-        param["properties"].get("id") == "spreadEnabled" and param["properties"].get("value") != 0
+    params = [
+        param["properties"]
         for group in node["children"] if group["type"] == "Params"
         for param in group["children"]
-    )
+    ]
+    spread_enabled = any(param.get("id") == "spreadEnabled" and param.get("value") != 0
+                         for param in params)
+    pitch_enabled = [param.get("value") for param in params if param.get("id") == "pitchEnabled"]
+    pitch_bypassed = len(pitch_enabled) == 1 and type(pitch_enabled[0]) in (int, float) and pitch_enabled[0] == 0
 
     mono_serial = (not diagnostics and not spread_enabled and
                    snapshots[0]["properties"].get("stereoEnabled") is False)
@@ -298,6 +317,11 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
                 )
                 if not numeric or (not inactive and value != DEFAULT_IMAGE_CONTROLS[param_id]):
                     diagnostics.append(f"unsupported image setting: {param_id}")
+            elif isinstance(param_id, str) and param_id in PITCH_CONTROL_RANGES:
+                low, high = PITCH_CONTROL_RANGES[param_id]
+                if (not pitch_bypassed or type(value) not in (int, float) or not low <= value <= high or
+                        (param_id in {"pitchStep", "pitchWindow"} and int(value) != value)):
+                    diagnostics.append(f"unsupported pitch setting: {param_id}")
             elif not isinstance(param_id, str) or param_id not in PRESET_CONTROLS:
                 diagnostics.append(f"unsupported parameter: {param_id}")
         for child in current["children"]:
@@ -307,11 +331,19 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
     return diagnostics
 
 
-def read_preset(path: Path) -> tuple[dict, dict | None, dict | None]:
+def read_preset_bytes(path: Path) -> bytes:
     with path.open("rb") as stream:
         data = stream.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
         raise ValueError(f"file exceeds {MAX_FILE_BYTES} byte limit")
+    return data
+
+
+def read_preset(path: Path) -> tuple[dict, dict | None, dict | None]:
+    return parse_preset(read_preset_bytes(path), path)
+
+
+def parse_preset(data: bytes, path: Path) -> tuple[dict, dict | None, dict | None]:
     if len(data) < 4:
         raise ValueError("file is shorter than its framing tag")
     tag = data[:4].decode("ascii", "replace")
@@ -353,6 +385,29 @@ def inspect(path: Path) -> dict[str, object]:
     return read_preset(path)[0]
 
 
+def upstream_vst3_state(data: bytes, body_offset: int) -> bytes:
+    """Wrap the preset's original parameter and chain trees for upstream rendering."""
+    body_type, props, count, cursor = read_node_header(data, body_offset, 0)
+    version = props.get("schemaVersion")
+    if body_type != "T3KPreset" or type(version) is not int or version != 1:
+        raise ValueError("reference export requires a schema 1 preset")
+    parts = {}
+    for _ in range(count):
+        name, contents = read_string(data, cursor)
+        _, end = read_node(data, cursor, 1)
+        if name in parts or name not in {"ChainSnapshot", "Params"}:
+            raise ValueError("reference export requires one chain and one parameter tree")
+        parts[name] = data[cursor:end] if name == "ChainSnapshot" else b"PARAMETERS\0" + data[contents:end]
+        cursor = end
+    if parts.keys() != {"ChainSnapshot", "Params"} or cursor != len(data):
+        raise ValueError("reference export requires one chain and one parameter tree")
+    # Schema 1, stereo input, and two children. Keep original child bytes intact.
+    prefix = (b"T3KBTONE3000State\0\x01\x02"
+              b"schemaVersion\0\x01\x05\x01\x01\x00\x00\x00"
+              b"inputMode\0\x01\x08\x05Stereo\0\x01\x02")
+    return prefix + parts["Params"] + parts["ChainSnapshot"]
+
+
 def number(value: object, low: float, high: float, field: str) -> float:
     if type(value) not in (int, float) or not low <= value <= high:
         raise ValueError(f"invalid {field}: expected a number in [{low}, {high}]")
@@ -376,7 +431,8 @@ def native_preset(body: dict) -> bytes:
         fields = param["properties"]
         key = fields.get("id")
         if (param["type"] != "Param" or param["children"] or not isinstance(key, str) or
-                key in values or (key not in PRESET_CONTROLS and key not in DEFAULT_IMAGE_CONTROLS)):
+                key in values or (key not in PRESET_CONTROLS and key not in DEFAULT_IMAGE_CONTROLS and
+                                  key not in PITCH_CONTROL_RANGES)):
             raise ValueError("invalid or duplicate parameter")
         values[key] = fields.get("value")
     controls = []
@@ -493,6 +549,8 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preflight", action="store_true")
     mode.add_argument("--output", type=Path, help="write one supported preset as .tonepreset")
+    mode.add_argument("--upstream-vst3-state", type=Path,
+                      help="write one stereo reference state for the upstream VST3")
     mode.add_argument("--extract-assets", type=Path,
                       help="extract active NAM and IR fixtures into a new directory")
     args = parser.parse_args()
@@ -502,14 +560,18 @@ def main() -> int:
         except (OSError, ValueError) as error:
             parser.exit(1, f"{error}\n")
         return 0
-    if args.output:
-        if len(args.paths) != 1 or args.output.suffix != ".tonepreset":
-            parser.error("--output requires one input and a .tonepreset destination")
+    destination = args.output or args.upstream_vst3_state
+    if destination:
+        suffix = ".tonepreset" if args.output else ".state"
+        if len(args.paths) != 1 or destination.suffix != suffix:
+            parser.error(f"output requires one input and a {suffix} destination")
         try:
-            item, header, body = read_preset(args.paths[0])
+            path = args.paths[0]
+            data = read_preset_bytes(path)
+            item, header, body = parse_preset(data, path)
             if body is None:
                 raise ValueError("legacy framing has no supported conversion path")
-            output = native_preset(body)
+            output = native_preset(body) if args.output else upstream_vst3_state(data, item["body_offset"])
             identity = header["properties"]
             receipt = {
                 "source_sha256": item["sha256"],
@@ -518,7 +580,7 @@ def main() -> int:
                 "name": identity.get("name"),
             }
             receipt_text = json.dumps(receipt)
-            with args.output.open("xb") as stream:
+            with destination.open("xb") as stream:
                 stream.write(output)
             print(receipt_text)
         except (OSError, TypeError, ValueError) as error:

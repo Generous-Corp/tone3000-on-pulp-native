@@ -575,18 +575,45 @@ Run the preflight against the upstream v0.0.14 factory preset directory.
 python3 tools/inspect_upstream_preset.py --preflight "$UPSTREAM"/resources/factory-presets/*.t3kpreset
 ```
 
-Ampeg Bass Drive, Marshall Bluesbreaker and Matchless Crunch pass.
+Ampeg Bass Drive, Bogner Fullstack, Marshall Bluesbreaker and Matchless Crunch convert.
 Marshall and Matchless store off-center balance and enabled alignment
 but select a mono serial chain with spread disabled. Upstream leaves
 alignment idle and centers balance on this route. With the same
 48 kHz input and 128-frame VST3 callbacks, the converted presets matched
 the upstream renders to −105.48 dBFS and −97.64 dBFS peak respectively.
 The converter still rejects active stereo routing and spread. Dumble Spread requires
-spread controls. Mesa Pitch Shift needs the pitch stage. Bogner Fullstack, Dual Orange Merge, Stereo Crunch Verb, and
+spread controls. Mesa Pitch Shift needs the pitch stage. Dual Orange Merge, Stereo Crunch Verb, and
 Stereo Fuzz have additional chain lanes or routing flags that the serial
 processor cannot reproduce. Keep the preflight rejection for each
 unsupported setting until the corresponding DSP and state are verified
 with the pinned upstream preset as the reference.
+
+The official upstream VST3 now has reference WAVs for all nine v0.0.14
+presets. For each reference, the host state preserves the preset's
+parameter and chain trees and selects stereo input. The generated Marshall
+state matched the existing benchmark state byte for byte. The three
+supported conversions also ran through the notarized candidate's VST3.
+All used the same 96,000-frame input at 48 kHz, 128-frame blocks, 850 ms of
+restore settling, and 8,192 silent preroll frames. Peak differences were
+−103.38 dBFS for Ampeg, −105.41 dBFS for Marshall, and −99.50 dBFS for
+Matchless. Bogner Fullstack uses a bypassed pitch stage and empty
+insertion slots with a default stereo flag. The converter accepts both
+as inactive settings. The packaged port measured −87.28 dBFS with
+8,192 frames of silent preroll and −101.98 dBFS with 16,384 or 32,768
+frames. Startup parity is still open. The five other WAVs remain
+upstream references for future parity tests. Per-preset state and render digests are in
+`build-sdk-1.302.0/local-arm64-release-candidate-59a3735/upstream-factory-reference`.
+
+To generate a reference for a factory preset, use the original VST3 and
+the same input and preroll as the port comparison. The export preserves
+the preset's embedded assets, effect settings, and chain routing.
+
+```sh
+python3 tools/inspect_upstream_preset.py "$PRESET" --upstream-vst3-state upstream.state
+"$HOST" - "$INPUT" upstream.wav upstream.ns \
+  --vst3 "$UPSTREAM" --state upstream.state --block 128 \
+  --settle-ms 850 --preroll 64 --metrics upstream.json
+```
 
 ### Individual model and IR coverage
 
@@ -683,6 +710,28 @@ Each build reproduced its own output sample for sample. The worst
 cross-build peak differences were −105.41 dBFS for Marshall and
 −99.50 dBFS for Matchless. These results measure the restored rigs in the
 offline host. They do not measure editor presentation or other presets.
+
+### Notarized macOS candidate repeat
+
+We reran the same two rigs with the VST3 extracted from the notarized
+arm64 installer at port revision `59a3735945c7a433b0f5e146252a035d760746b4`.
+The upstream bundle, fixtures, host settings, and three ABBA rounds
+were the same as above. RSS is process resident memory after rendering.
+
+| Factory preset | Build | Callback median | Callback p95 | Render CPU | RSS | Instantiation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Marshall Bluesbreaker | Upstream | 20.79 µs | 91.46 µs | 24.51 ms | 133.81 MiB | 12.06 ms |
+| Marshall Bluesbreaker | Packaged port | 16.65 µs | 20.29 µs | 14.21 ms | 35.05 MiB | 1.16 ms |
+| Matchless Crunch | Upstream | 40.60 µs | 44.27 µs | 31.02 ms | 50.66 MiB | 11.23 ms |
+| Matchless Crunch | Packaged port | 36.96 µs | 40.33 µs | 28.25 ms | 24.27 MiB | 1.17 ms |
+
+Each build produced byte-identical WAVs across all six runs of each rig.
+Peak differences between builds were −105.41 dBFS for Marshall and
+−99.50 dBFS for Matchless. Receipts are in
+`build-sdk-1.302.0/local-arm64-release-candidate-59a3735/packaged-ab`.
+The packaged VST3 also completed a separate paced A1 GPU run with 384
+samples of reported latency. The release host emitted no Perfetto file,
+so that run provides no per-block GPU delivery or fallback evidence.
 
 ### Paced A1 repeat with Pulp v1.302.0
 
@@ -812,6 +861,17 @@ host and editor checks and a signed universal package still need an Intel
 Vellum editor SDK. Local receipts are in
 `build-sdk-1.302.0/intel-qualification`.
 
+### Windows and Linux SDK qualification
+
+The four Pulp v1.302.0 archives for Windows x64, Windows ARM64, Linux x64,
+and Linux AArch64 matched the release checksums. Every archive declares
+`PULP_SDK_HAS_VELLUM_BRIDGE=OFF` and lacks a packaged Vellum CMake config
+or targets file. This is an archive inspection. Full editor builds, host
+discovery, interaction, audio parity, and installers on those platforms
+remain open. The released Vellum v0.2.8 SDK is macOS arm64. The Vellum
+release work tracks Linux x64 and Windows x64 first.
+[Pulp v1.302.0 assets](https://github.com/Generous-Corp/pulp/releases/tag/v1.302.0) · [Vellum release matrix](https://github.com/Generous-Corp/vellum/issues/1228)
+
 ## macOS AUv3 validation
 
 On M5 Ultra, the port at revision
@@ -833,3 +893,13 @@ against the preceding GPU render.
 These runs used an ad hoc signed arm64 build. The test host does not
 collect GPU delivery or CPU fallback counts. AUv3 editor interaction in
 a DAW, distribution signing, and iPad runtime verification remain open.
+
+A later macOS 27.3 validation printed a success line while the secondary
+AUv3 extension crashed during the host user-preset request
+`presetStateFor:reply:`. Treat the validator result as incomplete unless
+the extension stays up and the correlated crash and XPC logs are clean.
+The current port builds against released Pulp v1.302.0, which predates
+the proposed preset capability guard. A diagnostic build with the guard
+registered in PluginKit on a separate M5 laptop, but Core Audio did not
+discover it in that run, so the guard remains unverified in this port.
+[Pulp AUv3 preset fix](https://github.com/Generous-Corp/pulp/pull/13961)

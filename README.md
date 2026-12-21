@@ -13,7 +13,7 @@ cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH
 
 The default macOS build produces Standalone, AUv2, VST3, and CLAP. The preview starts on CPU. The **CPU/GPU** control in the editor footer selects the processing preference. With a compatible A1 WaveNet capture at 48 kHz, the footer reports GPU deliveries, CPU fallbacks, and added latency. Each active GPU NAM stage adds 384 samples at 48 kHz. A2 NAM, cabinets, and reverb IRs use CPU. The footer reports why the current rig stays on CPU when GPU is selected.
 
-The v1.302.0 Intel SDK builds the processor, and the x86_64 test runner passed under Rosetta 2. Its full editor configuration lacks the Vellum view target. The macOS universal package needs an x86_64 Vellum SDK with the native editor bridge. Windows x64 and ARM64 and Linux x64 and AArch64 require native build, host, and package qualification.
+The v1.302.0 Intel SDK builds the processor, and the x86_64 test runner passed under Rosetta 2. The macOS universal package needs an x86_64 Vellum SDK with the native editor bridge. The released Pulp SDKs for Windows x64 and ARM64 and Linux x64 and AArch64 also lack that bridge. Full editor delivery on those platforms needs a released Vellum editor SDK and native build, host, and package qualification. [Linux and Windows SDK release work](https://github.com/Generous-Corp/vellum/issues/1228)
 
 Select a signal-chain tile to open its block controls. The power button bypasses the selected block and preserves its settings and assets. For a Catalog block, click the model name to search its captures or use the arrows to switch models.
 
@@ -25,7 +25,7 @@ Click an empty signal-chain slot to browse the public Trending feed. Configure w
 
 The editor browses saved user presets from its per-user preset folder. The header arrows step through the list and wrap at either end. **New rig** clears the chain and restores the audio controls to their defaults while retaining the CPU/GPU choice.
 
-For an upstream preset with a supported serial NAM and IR chain, run `python3 tools/inspect_upstream_preset.py input.t3kpreset --output output.tonepreset`. The converter embeds the active assets and reports unsupported routing, effects, and parameters. Open the resulting file with **Open Preset**. Ampeg Bass Drive, Marshall Bluesbreaker, and Matchless Crunch from upstream v0.0.14 convert and render locally. The remaining factory presets require additional routing or effect support.
+For an upstream preset with a supported serial NAM and IR chain, run `python3 tools/inspect_upstream_preset.py input.t3kpreset --output output.tonepreset`. The converter embeds the active assets and reports unsupported routing, effects, and parameters. Open the resulting file with **Open Preset**. Ampeg Bass Drive, Bogner Fullstack, Marshall Bluesbreaker, and Matchless Crunch from upstream v0.0.14 convert and render locally. Bogner matches after audio preroll. The other five factory presets require additional routing or effect support.
 
 ## Performance
 
