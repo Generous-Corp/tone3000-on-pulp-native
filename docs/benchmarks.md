@@ -261,8 +261,29 @@ zero. The source of that difference remains open.
 
 An empty rig's first insert, clicked at logical (226, 267), opened the live
 Catalog and rendered its public results. The host state check passed.
-Authenticated downloads, loaded-block EQ interaction and a same-host
-upstream startup comparison are separate acceptance checks.
+Authenticated downloads and hosted loaded-block EQ interaction are separate
+acceptance checks.
+
+An empty-rig startup comparison at 2× used four interleaved runs per AU
+against the upstream v0.0.14 release. Median time to first content was
+99.31 ms upstream and 43.93 ms in the port. Peak RSS was 100.10 MB and
+97.97 MB respectively. The harness detected no flashes in either build.
+The audio-level gate failed during its state exercise, so these results
+support the startup comparison with audio parity still open.
+
+Median physical footprint was 291.54 MB upstream and 619.78 MB in the port
+at editor open, then 291.66 MB and 107.88 MB after the first 250 ms idle.
+A separate run per build with `EDITOR_AB_FOOTPRINT_DETAIL=1` found the port's
+dirty graphics memory fell from 562 MB to 50 MB over that interval, while
+512 MB appeared as reclaimable graphics memory. Upstream reported
+219.12 MB dirty at both points. After the state exercise and final close,
+the port retained 211.66 MB of dirty graphics memory versus 10.50 MB
+upstream in that detailed run. Startup, steady idle, and retention after
+close are distinct measurements. A repeat with raw macOS footprint output
+reported 208 MB of dirty owned, unmapped graphics memory and about 3.7 MB
+of dirty IOAccelerator memory after close. IOSurface had no dirty bytes at
+that point. The categories identify the accounting source, but they do not
+identify the allocation owner in the renderer.
 
 ## Factory preset coverage
 
