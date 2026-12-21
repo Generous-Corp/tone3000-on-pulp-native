@@ -44,6 +44,14 @@ int checkGallery() {
 }
 
 int checkModelNavigation() {
+  if (!t3k::isCatalogAuthenticatedDownloadUrl("https://files.tone3000.com/model.nam") ||
+      !t3k::isCatalogAuthenticatedDownloadUrl("https://www.tone3000.com/api/v1/models/42") ||
+      t3k::isCatalogAuthenticatedDownloadUrl("https://files.tone3000.com.example.org/model.nam") ||
+      t3k::isCatalogAuthenticatedDownloadUrl("https://files.tone3000.com@example.org/model.nam") ||
+      t3k::isCatalogAuthenticatedDownloadUrl("http://files.tone3000.com/model.nam")) {
+    std::cerr << "Catalog model downloads must authenticate only to the documented HTTPS hosts.\n";
+    return 1;
+  }
   constexpr auto infoJson = R"json({"id":42,"url":"https://www.tone3000.com/tones/amp-42","description":"Amp capture","format":"nam","downloads_count":5246,"favorites_count":320,"models_count":7,"a2_models_count":6,"user":{"username":"maker"}})json";
   const auto info = t3k::parseCatalogToneInfo(infoJson, 42);
   if (!info.error.empty() || info.description != "Amp capture" || info.creator != "maker" ||

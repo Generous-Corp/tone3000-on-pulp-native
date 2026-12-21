@@ -161,11 +161,16 @@ inline bool isCatalogDownloadUrl(std::string_view url) {
              "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") == url.npos;
 }
 
+inline bool isCatalogAuthenticatedDownloadUrl(std::string_view url) {
+  return url.starts_with("https://www.tone3000.com/") ||
+         url.starts_with("https://tone3000.com/") ||
+         url.starts_with("https://files.tone3000.com/");
+}
+
 inline CatalogAsset downloadCatalogAsset(pulp::runtime::BackgroundJobContext& job,
                                          std::string url, std::string_view token) {
   for (int hop = 0; hop < 5 && !job.is_cancelled() && isCatalogDownloadUrl(url); ++hop) {
-    const bool firstParty = url.starts_with(std::string(catalogOrigin) + "/") ||
-                            url.starts_with("https://tone3000.com/");
+    const bool firstParty = isCatalogAuthenticatedDownloadUrl(url);
     auto response = catalogTransfer(job, url, {}, firstParty ? token : std::string_view{},
                                     64 * 1024 * 1024, 30);
     if (response.ok() && !response.body.empty())
