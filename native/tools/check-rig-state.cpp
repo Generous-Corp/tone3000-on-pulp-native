@@ -538,22 +538,29 @@ int main(int argc, char** argv) {
       auto& tuner = tunerProcessor.tuner();
       require(tuner.open(), "Could not open tuner");
       require(!tuner.open(), "A second reader acquired the same tuner input");
-      t3k::TunerInput::Reading reading;
       pulp::audio::Buffer<float> tone(2, 128), out(2, 128);
       const auto in = std::as_const(tone).view();
       auto output = out.view();
-      for (int block = 0; block < 60; ++block) {
-        for (int i = 0; i < 128; ++i) {
-          const float sample = .2f * std::sin(2 * std::numbers::pi_v<float> * 110 *
-                                              (block * 128 + i) / 48000);
-          tone.channel(0)[i] = sample;
-          tone.channel(1)[i] = sample;
+      const t3k::TunerInput::Reading expectedPitches[] = {
+          {110.0, 0, 9}, {193.4133, -23, 7}, {335.0046, 28, 4}, {371.9184, 9, 6},
+      };
+      for (const auto& expectedPitch : expectedPitches) {
+        t3k::TunerInput::Reading reading;
+        for (int block = 0; block < 60; ++block) {
+          for (int i = 0; i < 128; ++i) {
+            const auto sample = static_cast<float>(
+                .2 * std::sin(2 * std::numbers::pi * expectedPitch.frequency * (block * 128 + i) / 48000));
+            tone.channel(0)[i] = sample;
+            tone.channel(1)[i] = sample;
+          }
+          tunerHost.process(output, in);
+          reading = tuner.read();
         }
-        tunerHost.process(output, in);
-        reading = tuner.read();
+        require(reading.note == expectedPitch.note &&
+                    std::abs(reading.frequency - expectedPitch.frequency) < .5 &&
+                    std::abs(reading.cents - expectedPitch.cents) < 4,
+                "Tuner did not resolve the expected note and cents");
       }
-      require(reading.note == 9 && std::abs(reading.frequency - 110) < .25 && std::abs(reading.cents) < 4,
-              "Tuner did not resolve A2 at 110 Hz");
       tuner.setMuted(true);
       for (int block = 0; block < 12; ++block) tunerHost.process(output, in);
       require(std::all_of(out.channel(0).begin(), out.channel(0).end(),
@@ -564,7 +571,7 @@ int main(int argc, char** argv) {
       require(std::any_of(out.channel(0).begin(), out.channel(0).end(),
                           [](float sample) { return std::abs(sample) > .01f; }),
               "Closing the tuner did not restore output");
-      std::cout << "Tuner resolved 110 Hz, muted output, and restored it on close.\n";
+      std::cout << "Tuner resolved in-tune, flat, sharp and accidental input, muted output, and restored it on close.\n";
     }
     const auto expected = render(reference);
     if (reorder) {
