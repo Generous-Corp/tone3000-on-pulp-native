@@ -75,7 +75,7 @@ public:
   }
 
   void showAccountMenu(MenuRows rows) {
-    showHeaderMenu(std::move(rows), 810, 190);
+    showHeaderMenu(std::move(rows), 810, 190, true);
   }
 
   void closeHeaderMenu() {
@@ -202,7 +202,7 @@ public:
     }
     if (headerMenu_ && headerMenu_->visible()) {
       headerDismiss_->set_bounds(local_bounds());
-      const float rowHeight = 32 * fit.scale;
+      const float rowHeight = headerDesignRowHeight_ * fit.scale;
       auto& rows = headerScroll_->content();
       if (headerRowHeight_ != rowHeight) {
         headerRowHeight_ = rowHeight;
@@ -210,9 +210,10 @@ public:
           rows.child_at(i)->flex().preferred_height = rowHeight;
         headerScroll_->setRows(rows.child_count(), rowHeight);
       }
-      headerMenu_->flex().padding = 8 * fit.scale;
+      headerMenu_->flex().padding = headerMenuPadding_ * fit.scale;
       position(*headerMenu_, fit, headerMenuLeft_, 60, headerMenuWidth_,
-               16 + 32 * std::min<std::size_t>(11, rows.child_count()));
+               2 * headerMenuPadding_ + headerDesignRowHeight_ *
+                   std::min<std::size_t>(11, rows.child_count()));
       headerMenu_->layout_children_if_needed();
     }
     position(*resetRig_, fit, 561, 18, 28, 28);
@@ -457,7 +458,55 @@ private:
     canvas.fill_rounded_rect(975.5f, 34, 13, 6, 3);
   }
 
-  void showHeaderMenu(MenuRows rows, float left, float width) {
+  class AccountRow final : public vellum::view::TextButton {
+  public:
+    AccountRow(std::string name, bool settings)
+        : TextButton(std::move(name)), settings_(settings) {}
+
+    void paint(vellum::canvas::Canvas& canvas) override {
+      using vellum::canvas::Color;
+      const auto area = local_bounds();
+      canvas.save();
+      const float scale = area.height / 38;
+      canvas.scale(scale, scale);
+      if (is_hovered() || is_pressed() || has_focus()) {
+        canvas.set_fill_color(Color::rgba(.19f, .19f, .20f, 1));
+        canvas.fill_rounded_rect(0, 0, area.width / scale, 38, 7);
+      }
+      const auto white = Color::rgba(.96f, .96f, .97f, 1);
+      canvas.set_stroke_color(white);
+      canvas.set_line_width(1.5f);
+      if (settings_) {
+        canvas.stroke_circle(20, 19, 2.2f);
+        for (int tooth = 0; tooth < 6; ++tooth) {
+          const float angle = tooth * 1.04719755f;
+          canvas.stroke_line(20 + 5 * std::cos(angle), 19 + 5 * std::sin(angle),
+                             20 + 7 * std::cos(angle), 19 + 7 * std::sin(angle));
+        }
+        canvas.stroke_circle(20, 19, 5.2f);
+      } else {
+        const bool logout = label() == "Logout";
+        const float tip = logout ? 13 : 22;
+        const float wing = logout ? 17 : 18;
+        canvas.stroke_line(13, 19, 22, 19);
+        canvas.stroke_line(tip, 19, wing, 15);
+        canvas.stroke_line(tip, 19, wing, 23);
+        canvas.stroke_line(22, 12, 27, 12);
+        canvas.stroke_line(27, 12, 27, 26);
+        canvas.stroke_line(27, 26, 22, 26);
+      }
+      canvas.set_fill_color(white);
+      canvas.set_text_align(vellum::canvas::TextAlign::left);
+      canvas.set_font("sans-serif", 14);
+      canvas.fill_text(label(), 41, 24);
+      canvas.restore();
+    }
+
+  private:
+    bool settings_;
+  };
+
+  void showHeaderMenu(MenuRows rows, float left, float width, bool account = false) {
     if (headerMenu_ && headerMenu_->visible()) {
       closeHeaderMenu();
       return;
@@ -469,6 +518,8 @@ private:
     headerRowHeight_ = 0;
     headerMenuLeft_ = left;
     headerMenuWidth_ = width;
+    headerDesignRowHeight_ = account ? 38 : 32;
+    headerMenuPadding_ = account ? 9 : 8;
     auto dismiss = std::make_unique<Action>("Close menu");
     dismiss->on_click = [this] { closeHeaderMenu(); };
     dismiss->set_z_index(1);
@@ -477,12 +528,22 @@ private:
 
     auto panel = std::make_unique<View>();
     panel->set_background_color(vellum::canvas::Color::rgba(.10f, .10f, .11f, 1));
+    if (account) {
+      panel->set_border_width(1);
+      panel->set_border_color(vellum::canvas::Color::rgba(.25f, .25f, .27f, 1));
+    }
     panel->set_border_radius(12);
     panel->set_z_index(2);
     auto scroll = std::make_unique<FixedRowScroll>(0);
     scroll->flex().flex_grow = 1;
     for (auto& [name, activate] : rows) {
-      auto row = std::make_unique<vellum::view::TextButton>(std::move(name));
+      std::unique_ptr<vellum::view::TextButton> row;
+      if (account) {
+        const bool settings = name == "Settings";
+        row = std::make_unique<AccountRow>(std::move(name), settings);
+      } else {
+        row = std::make_unique<vellum::view::TextButton>(std::move(name));
+      }
       row->flex().flex_shrink = 0;
       row->set_style(vellum::view::TextButton::Style::ghost);
       row->on_click = [this, activate = std::move(activate)] {
@@ -593,6 +654,8 @@ private:
   float headerRowHeight_ = 0;
   float headerMenuLeft_ = 0;
   float headerMenuWidth_ = 0;
+  float headerDesignRowHeight_ = 32;
+  float headerMenuPadding_ = 8;
   std::string presetName_ = "Presets";
   bool hasPresets_ = false;
   Action* detailBack_ = nullptr;

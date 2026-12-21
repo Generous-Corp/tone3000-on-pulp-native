@@ -47,7 +47,7 @@ int checkPresetControls() {
     int action = 0;
     t3k::MainScreen root([](std::size_t) {}, [&] {
       root.showAccountMenu({{"Settings", [&] { action = 6; }},
-                            {"Sign in", [&] { action = 7; }}});
+                            {"Login", [&] { action = 7; }}});
     }, [](bool) {}, [&] { action = 5; });
     root.addPresetControls([&] { action = -1; }, [&] { action = 1; }, [&] {
       root.showPresetMenu({{"First preset", [&] { action = 2; }}}, [&] { action = 3; });
@@ -86,8 +86,9 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-presets") return checkPresetControls();
   const bool resize = argc == 3 && std::string_view(argv[2]) == "--resize";
   const bool detail = argc == 3 && std::string_view(argv[2]) == "--detail";
-  if (argc != 2 && !detail && !resize) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--resize] or --check-gallery or --check-presets\n";
+  const bool account = argc == 3 && std::string_view(argv[2]) == "--account";
+  if (argc != 2 && !detail && !resize && !account) {
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--resize|--account] or --check-gallery or --check-presets\n";
     return 2;
   }
 
@@ -113,6 +114,11 @@ int main(int argc, char** argv) {
   root.set_bounds({0, 0, t3k::MainScreen::designWidth, t3k::MainScreen::designHeight});
   // The upstream main-empty fixture has live-looking meter levels.
   root.setMeterPeaks(.105f, .208f, 0);
+  if (account) {
+    root.setPresetName("Crunch Rhythm", true);
+    root.setBlocks({"Green Russian Big Muff + BD-2"}, true);
+    root.showAccountMenu({{"Settings", [] {}}, {"Login", [] {}}});
+  }
   root.layout_children();
 
   const int rasterScale = resize ? 3 : 2;

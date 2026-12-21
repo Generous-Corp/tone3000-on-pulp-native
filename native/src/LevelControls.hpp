@@ -669,7 +669,7 @@ private:
     MainScreen::MenuRows rows{{"Settings", [this] { showControls(true); }}};
     if constexpr (!CatalogSignIn::clientId.empty()) {
       if (catalogAuth_.update()) refreshCatalogSignIn();
-      rows.emplace_back(catalogAuth_.accessToken.empty() ? "Sign in" : "Sign out", [this] {
+      rows.emplace_back(catalogAuth_.accessToken.empty() ? "Login" : "Logout", [this] {
         if (catalogAuth_.accessToken.empty()) openCatalog();
         toggleCatalogSignIn();
       });
