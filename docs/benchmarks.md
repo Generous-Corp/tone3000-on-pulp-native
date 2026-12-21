@@ -268,8 +268,15 @@ An empty-rig startup comparison at 2× used four interleaved runs per AU
 against the upstream v0.0.14 release. Median time to first content was
 99.31 ms upstream and 43.93 ms in the port. Peak RSS was 100.10 MB and
 97.97 MB respectively. The harness detected no flashes in either build.
-The audio-level gate failed during its state exercise, so these results
-support the startup comparison with audio parity still open.
+The audio-level gate failed during its state exercise, which temporarily
+changes every automatable control independently for each plugin. The
+upstream AU exposes 44 controls and the port exposes 13. Across four runs,
+the median levels before mutation were −15.05 dBFS for both. During the
+mutation they were −56.01 dBFS upstream and −15.05 dBFS in the port.
+In the last 200 ms after restore, both were again −15.05 dBFS and all
+parameter readbacks matched each plugin's starting values. The mutated
+states are different workloads, so this run verifies the empty-rig
+restored level and does not establish loaded-rig automation parity.
 
 Median physical footprint was 291.54 MB upstream and 619.78 MB in the port
 at editor open, then 291.66 MB and 107.88 MB after the first 250 ms idle.
@@ -284,6 +291,12 @@ reported 208 MB of dirty owned, unmapped graphics memory and about 3.7 MB
 of dirty IOAccelerator memory after close. IOSurface had no dirty bytes at
 that point. The categories identify the accounting source, but they do not
 identify the allocation owner in the renderer.
+
+An additional port run reopened the AU four times in the same process.
+Dirty graphics memory after each intermediate close was 1.31, 228.06,
+227.66, and 227.66 MB. The first reopen changed the retained footprint,
+but the next two close samples did not show continued growth. The final
+close after the state exercise retained 211.66 MB with zero live layers.
 
 ## Factory preset coverage
 
