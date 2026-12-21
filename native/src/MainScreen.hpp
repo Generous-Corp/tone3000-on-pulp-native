@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <utility>
 #include <vector>
 #include <cmath>
 #include <functional>
@@ -30,8 +31,8 @@ public:
         settings_(&addAction("Settings", std::move(settings))),
         cpu_(&addAction("Use CPU audio", [selectGpu] { selectGpu(false); })),
         gpu_(&addAction("Use GPU audio", [selectGpu] { selectGpu(true); })),
-        inputClip_(&addAction("Clear input clipping", [this] { clearClip(inputMeter_, *inputClip_); })),
-        outputClip_(&addAction("Clear output clipping", [this] { clearClip(outputMeter_, *outputClip_); })) {
+        inputClip_(&addAction("Clear input clipping", [this] { clearClip(inputMeter_, *inputClip_, inputMeterX); })),
+        outputClip_(&addAction("Clear output clipping", [this] { clearClip(outputMeter_, *outputClip_, outputMeterX); })) {
     inputClip_->set_visible(false);
     outputClip_->set_visible(false);
     auto gallery = std::make_unique<ChainGallery>(std::move(select));
@@ -161,20 +162,23 @@ public:
   }
 
   void setMeterPeaks(float input, float output, float seconds) {
-    const auto update = [seconds](Meter& meter, float peak) {
+    const auto update = [this, seconds](Meter& meter, View& clip, float x, float peak) {
       const float db = peak > .001f ? 20.0f * std::log10(peak) : -61.0f;
       meter.db = std::max(db, meter.db - 42.0f * seconds);
-      const int dots = std::clamp(static_cast<int>(std::floor((meter.db + 60.0f) * 21 / 60.0f)) + 1, 0, 21);
-      const bool changed = dots != meter.dots || (peak >= 1 && !meter.clipped);
-      meter.dots = dots;
-      meter.clipped |= peak >= 1;
-      return changed;
+      const int dots = std::clamp(static_cast<int>(std::floor((meter.db + 60.0f) * meterSteps / 60.0f)) + 1,
+                                  0, meterSteps);
+      if (dots != meter.dots) {
+        const int previous = std::exchange(meter.dots, dots);
+        repaintMeterDots(x, std::min(dots, previous), std::max(dots, previous) - 1);
+      }
+      if (peak >= 1 && !meter.clipped) {
+        meter.clipped = true;
+        clip.set_visible(true);
+        repaintMeterDots(x, meterSteps, meterSteps);
+      }
     };
-    const bool inputChanged = update(inputMeter_, input);
-    const bool outputChanged = update(outputMeter_, output);
-    inputClip_->set_visible(inputMeter_.clipped);
-    outputClip_->set_visible(outputMeter_.clipped);
-    if (inputChanged || outputChanged) request_repaint();
+    update(inputMeter_, *inputClip_, inputMeterX, input);
+    update(outputMeter_, *outputClip_, outputMeterX, output);
   }
 
   void setGpuPreference(bool requested, std::string text) {
@@ -275,8 +279,8 @@ public:
       label(canvas, "SIGNAL CHAIN", 114, 104, 16, "monospace");
     }
 
-    drawMeter(canvas, inputMeter_, 55, 42, 99 + fit.stretch / 2);
-    drawMeter(canvas, outputMeter_, 969, 996, 99 + fit.stretch / 2);
+    drawMeter(canvas, inputMeter_, inputMeterX, 42, meterTop + fit.stretch / 2);
+    drawMeter(canvas, outputMeter_, outputMeterX, 996, meterTop + fit.stretch / 2);
     const float plateTop = 470 + fit.stretch;
     canvas.set_fill_color(Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1));
     canvas.fill_rect(0, plateTop, designWidth, 108);
@@ -385,30 +389,43 @@ private:
     bool clipped = false;
   };
 
-  void clearClip(Meter& meter, View& button) {
+  static constexpr int meterSteps = 21;
+  static constexpr float meterTop = 99;
+  static constexpr float meterPitch = 16;
+  static constexpr float inputMeterX = 55;
+  static constexpr float outputMeterX = 969;
+
+  void repaintMeterDots(float x, int first, int last) {
+    const auto fit = fitWindow();
+    constexpr float halo = 5;
+    const float top = meterTop + fit.stretch / 2 + meterPitch * (meterSteps - last);
+    request_repaint({fit.left + (x - halo) * fit.scale, (top - halo) * fit.scale,
+                     2 * halo * fit.scale, (meterPitch * (last - first) + 2 * halo) * fit.scale});
+  }
+
+  void clearClip(Meter& meter, View& button, float x) {
     meter.clipped = false;
     button.set_visible(false);
-    request_repaint();
+    repaintMeterDots(x, meterSteps, meterSteps);
   }
 
   static void drawMeter(vellum::canvas::Canvas& canvas, const Meter& meter,
                         float x, float labelRight, float top) {
     using vellum::canvas::Color;
-    constexpr int lastDot = 21;
-    for (int i = 0; i <= lastDot; ++i) {
-      const float position = static_cast<float>(i) / lastDot;
+    for (int i = 0; i <= meterSteps; ++i) {
+      const float position = static_cast<float>(i) / meterSteps;
       const float blue = std::max(0.0f, 1.0f - 2 * position);
       const float red = std::min(1.0f, 2 * position);
       const float green = 1.0f - std::abs(2 * position - 1.0f);
-      const bool lit = i == lastDot ? meter.clipped : i < meter.dots;
+      const bool lit = i == meterSteps ? meter.clipped : i < meter.dots;
       canvas.set_fill_color(Color::rgba(red, green, blue, lit ? 1.0f : .22f));
-      canvas.fill_circle(x, top + 16 * (lastDot - i), 3);
+      canvas.fill_circle(x, top + meterPitch * (meterSteps - i), 3);
     }
     canvas.set_fill_color(Color::rgba(.55f, .55f, .58f, 1));
     canvas.set_font("monospace", 8);
     canvas.set_text_align(vellum::canvas::TextAlign::right);
     for (const int db : {-60, -48, -36, -24, -18, -12, -9, -6, -3, 0}) {
-      const float y = top + 16 * lastDot * (-db / 60.0f);
+      const float y = top + meterPitch * meterSteps * (-db / 60.0f);
       canvas.fill_text(std::to_string(db), labelRight, y + 3);
     }
   }
