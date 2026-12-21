@@ -44,10 +44,11 @@ int checkGallery() {
 }
 
 int checkModelNavigation() {
-  constexpr auto infoJson = R"json({"id":42,"description":"Amp capture","format":"nam","downloads_count":5246,"favorites_count":320,"models_count":7,"a2_models_count":6,"user":{"username":"maker"}})json";
+  constexpr auto infoJson = R"json({"id":42,"url":"https://www.tone3000.com/tones/amp-42","description":"Amp capture","format":"nam","downloads_count":5246,"favorites_count":320,"models_count":7,"a2_models_count":6,"user":{"username":"maker"}})json";
   const auto info = t3k::parseCatalogToneInfo(infoJson, 42);
   if (!info.error.empty() || info.description != "Amp capture" || info.creator != "maker" ||
-      info.counts != std::array{5246, 320, 6} ||
+      info.counts != std::array{5246, 320, 6} || info.url != "https://www.tone3000.com/tones/amp-42" ||
+      !t3k::parseCatalogToneInfo(R"json({"id":42,"url":"https://example.org/tones/amp-42"})json", 42).url.empty() ||
       t3k::parseCatalogToneInfo(infoJson, 43).error.empty() ||
       t3k::parseCatalogToneInfo("[]", 42).error.empty()) {
     std::cerr << "Catalog tone detail parsing or identity validation failed.\n";

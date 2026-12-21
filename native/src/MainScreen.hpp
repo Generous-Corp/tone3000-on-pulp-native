@@ -175,6 +175,7 @@ public:
   void setBlockInfo(std::string message, bool needsSignIn = false) {
     infoMessage_ = std::move(message);
     infoCreator_.clear();
+    infoCounts_.reset();
     infoExpanded_ = false;
     if (detailInfoMore_) detailInfoMore_->set_label("More");
     if (infoDescription_) infoDescription_->set_text({});

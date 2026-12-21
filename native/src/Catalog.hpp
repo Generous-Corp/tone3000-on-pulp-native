@@ -196,8 +196,14 @@ inline std::string catalogRoute(std::string_view query, int page, std::string_vi
   return path;
 }
 
-inline CatalogResult parseCatalogTones(std::string_view body) {
+inline bool isCatalogToneUrl(std::string_view url) {
   constexpr std::string_view tonePrefix = "https://www.tone3000.com/tones/";
+  if (!url.starts_with(tonePrefix)) return false;
+  const auto slug = url.substr(tonePrefix.size());
+  return !slug.empty() && slug.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == slug.npos;
+}
+
+inline CatalogResult parseCatalogTones(std::string_view body) {
   const auto document = nlohmann::json::parse(body, nullptr, false);
   if (!document.is_object() || !document.contains("data") || !document["data"].is_array())
     return {{}, "Could not read the catalog response"};
@@ -212,10 +218,7 @@ inline CatalogResult parseCatalogTones(std::string_view body) {
       continue;
     auto title = item["title"].get<std::string>();
     auto url = item["url"].get<std::string>();
-    if (title.empty() || !url.starts_with(tonePrefix)) continue;
-    const auto slug = std::string_view(url).substr(tonePrefix.size());
-    if (slug.empty() || slug.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != slug.npos)
-      continue;
+    if (title.empty() || !isCatalogToneUrl(url)) continue;
     const int id = item.contains("id") && item["id"].is_number_integer() ? item["id"].get<int>() : 0;
     auto format = item.contains("format") && item["format"].is_string()
         ? item["format"].get<std::string>() : std::string{};
@@ -273,6 +276,7 @@ struct CatalogToneInfo {
   std::string description;
   std::string creator;
   std::array<int, 3> counts{};
+  std::string url;
   std::string error;
   bool needsSignIn = false;
 };
@@ -303,9 +307,12 @@ inline CatalogToneInfo parseCatalogToneInfo(std::string_view body, int toneId) {
   const auto a2Models = document.find("a2_models_count");
   const bool hasA2Count = text(document, "format") == "nam" &&
                          a2Models != document.end() && a2Models->is_number_integer();
+  auto url = text(document, "url");
+  if (!isCatalogToneUrl(url)) url.clear();
   return {.description = text(document, "description"), .creator = std::move(creator),
           .counts = {count("downloads_count"), count("favorites_count"),
-                     count(hasA2Count ? "a2_models_count" : "models_count")}};
+                     count(hasA2Count ? "a2_models_count" : "models_count")},
+          .url = std::move(url)};
 }
 
 inline CatalogToneInfo fetchCatalogToneInfo(pulp::runtime::BackgroundJobContext& job,

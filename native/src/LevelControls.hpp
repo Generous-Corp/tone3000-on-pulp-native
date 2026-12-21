@@ -237,7 +237,9 @@ public:
         }, [this] { chooseCatalogModel(); }, [this] {
           const auto toneId = processor_.blockNames(selected_).toneId;
           if (toneId <= 0) return;
-          const auto link = "https://www.tone3000.com/tones/" + std::to_string(toneId);
+          // The numeric path is the site's canonical URL for restored presets.
+          const auto link = toneId == shareToneId_ && !shareToneUrl_.empty()
+              ? shareToneUrl_ : std::string(catalogOrigin) + "/tones/" + std::to_string(toneId);
           const bool copied = vellum::platform::Clipboard::set_text(link);
           showMainNotice(copied ? "Link copied" : "Could not copy link");
         });
@@ -357,6 +359,8 @@ public:
                                     {catalogTone_->title, catalogDownloadModelName_, catalogTone_->artwork,
                                      catalogTone_->id, catalogDownloadModelId_, catalogPage_, catalogHasOtherModels_,
                                      catalogTone_->gear});
+        shareToneId_ = catalogTone_->id;
+        shareToneUrl_ = catalogTone_->url;
         const bool replaced = catalogReplace_.has_value();
         if (replaced) {
           selected_ = catalogReplace_->index;
@@ -986,6 +990,10 @@ private:
     } else {
       main_->setBlockInfoDescription(std::move(result->description), std::move(result->creator));
       main_->setBlockInfoCounts(result->counts);
+      if (!result->url.empty()) {
+        shareToneId_ = blockInfoToneId_;
+        shareToneUrl_ = std::move(result->url);
+      }
     }
   }
 
@@ -1489,6 +1497,8 @@ private:
   std::shared_ptr<CatalogToneInfo> pendingBlockInfo_;
   pulp::runtime::BackgroundJobHandle blockInfoJob_;
   int blockInfoToneId_ = 0;
+  int shareToneId_ = 0;
+  std::string shareToneUrl_;
   std::string catalogDownloadModelName_;
   std::string catalogQuery_;
   int catalogPage_ = 1;
