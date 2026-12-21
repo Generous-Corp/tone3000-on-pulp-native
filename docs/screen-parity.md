@@ -92,6 +92,16 @@ Load local models and IRs. Open and close each detail, toggle bypass, and verify
 
 Drive the real controls through loading, success, failure, cancel and retry. Verify that cancelling keeps the previous rig and leaves no partial model. After success, verify the downloaded asset, its destination or cache policy, the active block, audible output and saved-state restore. Check browser handoff, return, expired codes and offline behavior.
 
+The recorded-response host test at `6392330a6774ca5151c9fe9fe5a6200b4bb6fb34`
+resolves the first compatible model and replays file delivery and redirects
+for A2 NAM and WAV IR bytes. Both loaded and recalled rigs render identically
+to direct local-file loads. It also checks a denied response and cancellation
+after a successful response. The fixture does not authenticate, contact the
+file service, or exercise the native progress UI. Run with
+`tone3000-check-rig-state --replay-catalog-download <file.nam> <cabinet.wav>`.
+See `build-parity-latest/catalog-replay-proof/replay.log` and
+`long-ir-replay.log`, which includes the 7.64-second upstream factory IR.
+
 | Upstream state | Visual comparison | Functional evidence | Pair |
 | --- | --- | --- | --- |
 | Block downloading (gallery) (`load-tile-loading`) | Port capture missing | Unverified | — |
@@ -154,7 +164,7 @@ Replay recorded results and click through chips, search, sort, scrolling, tone c
 | Tone browser - loading (`browser-loading`) | Port capture missing | Unverified | — |
 | Tone browser - nothing found (`browser-empty`) | Port capture missing | Unverified | — |
 | Tone browser - search failed (`browser-error`) | Port capture missing | Unverified | — |
-| Tone browser - loading a picked tone (`browser-picking`) | Port capture missing | Partial. Model response, clipping and pending click fixtures. Live download unverified | — |
+| Tone browser - loading a picked tone (`browser-picking`) | Port capture missing | Partial. Picking UI fixtures and recorded NAM/IR delivery, load and restore. Live unverified | — |
 | Tone browser - results scrolled under the filter row (`browser-scrolled`) | Port capture missing | Unverified | — |
 | Tone browser - search text (`browser-search-typed`) | Port capture missing | Unverified | — |
 | Tone browser - gear chip (`browser-gear`) | Port capture missing | Unverified | — |
@@ -189,6 +199,11 @@ Replay recorded results and click through chips, search, sort, scrolling, tone c
 ## Settings
 
 Open Settings through the account menu. Exercise Plugin Settings and standalone System Settings. Check every applicable option against the original, including its default, whether it applies immediately, and whether it survives reopen or restart.
+
+Pulp’s released editor contract can open a separate Audio/MIDI settings
+window. It does not provide audio-device enumeration, hardware setting
+readback, or mutations to the editor. The inline System Settings tab needs
+a host-owned device interface for those operations.
 
 The Settings pair is from `88b04a8e2d004369eb1d4c1e7064d07569b9dbd6`.
 Offscreen tests exercise **Show Gate**, both **NAM A2 Size** choices, the
