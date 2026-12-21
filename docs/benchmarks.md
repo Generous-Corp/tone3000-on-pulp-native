@@ -90,7 +90,43 @@ The nine factory presets in upstream v0.0.14 contain 21 active A2 models across 
 
 ## IR workloads
 
-The current GPU switch applies to NAM inference. The cabinet and reverb convolution stays on CPU. In a separate experimental GPU-convolution harness, the 2.67 s stereo room fixture used about 1,262 ms process CPU and 189 MiB RSS on GPU, versus 97 ms and 32 MiB on CPU. The 8 s synthetic stereo control also favored CPU. These are diagnostic workloads with a separate provider build.
+The current GPU switch applies to NAM inference. Cabinet and reverb
+convolution runs on CPU. The separate provider-enabled convolution harness
+ran each IR in CPU/GPU/GPU/CPU order on M5 Ultra. These are medians of two
+runs per mode. Process CPU excludes the separately measured tail drain.
+
+| IR fixture | CPU / GPU callback median | CPU / GPU process CPU | CPU / GPU RSS |
+| --- | ---: | ---: | ---: |
+| 0.50 s cabinet | 35.52 / 22.46 µs | 73.73 / 969.13 ms | 15.09 / 58.55 MiB |
+| 2.67 s stereo room | 51.83 / 72.42 µs | 98.96 / 1201.36 ms | 33.52 / 190.39 MiB |
+| 8 s synthetic stereo | 57.79 / 236.08 µs | 104.80 / 2663.14 ms | 77.39 / 615.00 MiB |
+
+GPU mode added 384 samples. The worst aligned peak residual among the
+fixtures was −129.89 dBFS. The cabinet shortened the audio callback but
+increased total process CPU and memory. Neither long IR gave an overall
+GPU gain in this harness.
+
+The [Black Lagoon reservoir IR](https://www.tone3000.com/tones/74633)
+provides a real long-tail example. The upstream v0.0.14 Stereo Crunch Verb
+preset embeds tone 74633, model 653271 as a 7.64 s stereo 44.1 kHz WAV
+(SHA-256 `66a910c9d1321454fe1ad383915f6d7ddb9bb21c9bc6383bc30eae4891bfca18`).
+With the same CPU/GPU/GPU/CPU test order, median process CPU was 130.55 ms
+on CPU and 2,986.75 ms on GPU, excluding tail drain. Median callback time
+was 74.40 µs and 244.79 µs respectively. GPU added 384 samples and
+delivered 4,364 blocks per channel with two fallbacks per channel in
+each run. Both aligned renders matched within −117.59 dBFS peak. A separate
+four-second stack sample included setup and rendering. During rendering
+the callback entered `GpuConvolver::prime_fallback`, while transport
+workers entered Dawn queue submission and Metal command encoding.
+An instrumented run using macOS thread accounting measured 387.86 ms
+on the GPU run's callback thread and 2,596.31 ms across all other
+threads during active input. The CPU run measured 142.67 ms on its
+callback thread. A second GPU run with the diagnostic trace flags set
+measured 392.74 ms on the callback thread and 2,708.18 ms elsewhere,
+but the diagnostic provider SDK was built with `PULP_TRACING=OFF`,
+so the runtime attachment could not produce a Perfetto file. Rebuild
+the diagnostic provider SDK with `PULP_TRACING=ON` for per-stage tracing.
+Keep the trace-off runs as the performance baseline.
 
 [Studio 3 Live Room](https://www.tone3000.com/tones/studio-3-live-room-99227) is a real stereo room candidate with a documented 17 ms pre-delay. [Tone Charm’s spring-style reverb](https://www.tone3000.com/tones/delay-and-reverb-ambient-shoegaze-machine-by-tone-charm-audio-free-88860) is a fully wet effect candidate. The original WAV downloads require sign-in. Their duration and performance remain unmeasured here.
 
