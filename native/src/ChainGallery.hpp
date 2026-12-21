@@ -67,7 +67,6 @@ public:
   }
 
   void paint(vellum::canvas::Canvas& canvas) override {
-    ScrollView::paint(canvas);
     const auto area = local_bounds();
     const float fade = 32 * scale_;
     const float remaining = content_size().width - area.width - scroll_x();

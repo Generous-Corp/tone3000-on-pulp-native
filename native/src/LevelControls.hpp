@@ -398,7 +398,8 @@ public:
         catalogTones_->add_child(std::move(row));
       }
       auto& tone = result->tones[index];
-      auto card = std::make_unique<CatalogCard>(tone, [this, tone, models] {
+      const auto kind = models ? CatalogCard::Kind::model : CatalogCard::Kind::tone;
+      auto card = std::make_unique<CatalogCard>(tone, kind, [this, tone, models] {
         if (models) {
           downloadCatalogModel(tone.url, tone.title, catalogPurpose_ == CatalogPurpose::append, tone.id);
         } else if (tone.id > 0 && (tone.format == "nam" || tone.format == "ir") &&

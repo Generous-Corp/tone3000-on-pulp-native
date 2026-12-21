@@ -229,11 +229,16 @@ dots at x=147 and x=877, starting at y=195 with 14 pixels between centers. Use
 matched input and output peaks for a color comparison of the lit dots.
 
 For the full block detail, pass `--regions native/tools/block-detail-parity-regions.json`
-to the importer's comparison with the same design size. It checks thirteen
-regions spanning the toolbar, metadata, meters, model row, and complete knobs.
+to the importer's comparison with the same design size. It checks the power button and other toolbar controls, metadata, meters,
+the model row, and complete knobs.
 The updated composite still fails the full-control comparison. The independent
 interior checks measure palette without pointer, ring, label, or placement
 differences.
+
+For a bypassed capture, pass `--detail-bypassed` to `tone3000-capture-main`.
+The harness clicks the block power button and checks that the callback
+changed the fixture state before recording the frame. Capture the initial
+state with `--detail`. Use the block power region for both frames.
 
 ## Ampeg Bass Drive factory rig
 

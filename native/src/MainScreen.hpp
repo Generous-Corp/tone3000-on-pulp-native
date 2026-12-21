@@ -670,6 +670,14 @@ private:
     canvas.restore();
   }
 
+  static void paintPowerButton(vellum::canvas::Canvas& canvas, float x, float y, bool enabled) {
+    if (!enabled) {
+      canvas.set_fill_color(vellum::canvas::Color::rgba(235 / 255.f, 235 / 255.f, 245 / 255.f, .18f));
+      canvas.fill_rounded_rect(x - 10, y - 10, 20, 20, 2);
+    }
+    canvas.draw_svg(enabled ? blockPowerIcon : blockPowerIconBypassed, x - 7, y - 7, 14, 14);
+  }
+
   void paintDetail(vellum::canvas::Canvas& canvas, float stretch) {
     using vellum::canvas::Color;
     label(canvas, "←", 114, 105, 17);
@@ -678,7 +686,7 @@ private:
     canvas.set_line_width(1);
     canvas.stroke_rounded_rect(112, 126 + stretch, 800, 320, 16);
     canvas.stroke_line(112, 171 + stretch, 912, 171 + stretch);
-    label(canvas, detail_->enabled ? "⏻" : "○", 132, 155 + stretch, 17);
+    paintPowerButton(canvas, 139, 149 + stretch, detail_->enabled);
     paintBlockTools(canvas, stretch);
     if (detail_->catalogToneId) {
       canvas.draw_svg(blockShareIcon, 790, 142 + stretch, 14, 14);
@@ -697,7 +705,7 @@ private:
       if (eqVisible_) {
         canvas.set_fill_color(Color::rgba(.16f, .16f, .17f, 1));
         canvas.fill_rounded_rect(532, 135 + stretch, 288, 28, 14);
-        label(canvas, detail_->eq.enabled ? "⏻" : "○", 550, 154 + stretch, 15);
+        paintPowerButton(canvas, 556, 149 + stretch, detail_->eq.enabled);
         label(canvas, detail_->eq.pre ? "PRE" : "POST", 580, 153 + stretch, 12);
         label(canvas, "Reset", 634, 153 + stretch, 12);
         label(canvas, eqCurveVisible_ ? "Faders" : "Curve", 720, 153 + stretch, 12);
@@ -1397,12 +1405,12 @@ private:
       const float scale = local_bounds().width / 20;
       canvas.save();
       canvas.scale(scale, scale);
-      canvas.set_stroke_color(is_on() ? Color::rgba(.94f, .94f, .96f, 1)
-                                      : Color::rgba(.40f, .40f, .44f, 1));
-      canvas.set_line_width(1.35f);
-      canvas.stroke_arc(10, 11, 5, -0.95f, 4.1f);
-      canvas.stroke_line(10, 4, 10, 10);
-      if (has_focus()) canvas.stroke_rounded_rect(1, 1, 18, 18, 4);
+      paintPowerButton(canvas, 10, 10, is_on());
+      if (has_focus()) {
+        canvas.set_stroke_color(Color::rgba(.94f, .94f, .96f, 1));
+        canvas.set_line_width(1.35f);
+        canvas.stroke_rounded_rect(1, 1, 18, 18, 4);
+      }
       canvas.restore();
     }
   };

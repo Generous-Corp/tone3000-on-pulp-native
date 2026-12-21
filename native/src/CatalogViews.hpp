@@ -49,8 +49,11 @@ public:
 
 class CatalogCard final : public vellum::view::TextButton {
 public:
-  CatalogCard(CatalogTone tone, std::function<void()> select)
-      : TextButton(tone.title), tone_(std::move(tone)), artwork_(tone_.artwork) {
+  enum class Kind { tone, model };
+
+  CatalogCard(CatalogTone tone, Kind kind, std::function<void()> select)
+      : TextButton(tone.title), tone_(std::move(tone)), kind_(kind),
+        artwork_(kind == Kind::tone ? tone_.artwork : std::string{}) {
     on_click = std::move(select);
     flex().flex_grow = 1;
     flex().flex_basis = 0;
@@ -65,34 +68,38 @@ public:
     const auto area = local_bounds();
     canvas.set_fill_color(Color::rgba(.09f, .09f, .10f, 1));
     canvas.fill_rounded_rect(0, 0, area.width, area.height, 12);
+    canvas.save();
+    canvas.clip_rect(0, 0, area.width, area.height);
+    if (kind_ == Kind::model) {
+      text(canvas, tone_.title, 16, area.height / 2 + 5, 15, area.width, 1.0f);
+      canvas.restore();
+      return;
+    }
     const float imageSize = area.height - 24;
     const float textX = imageSize + 28;
-    const bool isTone = tone_.id != 0;
-    if (isTone) {
-      canvas.set_fill_color(Color::rgba(.14f, .14f, .15f, 1));
-      canvas.fill_rounded_rect(12, 12, imageSize, imageSize, 8);
-      canvas.save();
-      canvas.clip_rect(12, 12, imageSize, imageSize);
-      artwork_.drawSquare(canvas, 12, 12, imageSize);
-      canvas.restore();
-      std::string type = tone_.gear;
-      for (const auto& gear : catalogGears) {
-        if (tone_.gear == gear.id) {
-          type = gear.label;
-          break;
-        }
+    canvas.set_fill_color(Color::rgba(.14f, .14f, .15f, 1));
+    canvas.fill_rounded_rect(12, 12, imageSize, imageSize, 8);
+    canvas.save();
+    canvas.clip_rect(12, 12, imageSize, imageSize);
+    artwork_.drawSquare(canvas, 12, 12, imageSize);
+    canvas.restore();
+    std::string type = tone_.gear;
+    for (const auto& gear : catalogGears) {
+      if (tone_.gear == gear.id) {
+        type = gear.label;
+        break;
       }
-      if (!tone_.format.empty()) {
-        if (!type.empty()) type += "   ";
-        type += tone_.format == "nam" ? "NAM" : "IR";
-      }
-      text(canvas, type, textX, 34, 13, area.width, .62f);
-      text(canvas, tone_.creator, textX, 86, 13, area.width, .62f);
-      text(canvas, "↓ " + std::to_string(tone_.downloads) + "   ·   " +
-           std::to_string(tone_.modelCount) + " models", textX, 113, 12, area.width, .62f);
     }
-    text(canvas, tone_.title, isTone ? textX : 16, isTone ? 60 : area.height / 2 + 5,
-         15, area.width, 1.0f);
+    if (!tone_.format.empty()) {
+      if (!type.empty()) type += "   ";
+      type += tone_.format == "nam" ? "NAM" : "IR";
+    }
+    text(canvas, type, textX, 34, 13, area.width, .62f);
+    text(canvas, tone_.title, textX, 60, 15, area.width, 1.0f);
+    text(canvas, tone_.creator, textX, 86, 13, area.width, .62f);
+    text(canvas, "↓ " + std::to_string(tone_.downloads) + "   ·   " +
+         std::to_string(tone_.modelCount) + " models", textX, 113, 12, area.width, .62f);
+    canvas.restore();
   }
 
 private:
@@ -108,6 +115,7 @@ private:
   }
 
   CatalogTone tone_;
+  Kind kind_;
   CatalogArtwork artwork_;
 };
 

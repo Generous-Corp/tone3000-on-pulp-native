@@ -1,3 +1,4 @@
+#include "src/CatalogViews.hpp"
 #include "src/MainScreen.hpp"
 
 #include <pulp/runtime/trace_session.hpp>
@@ -90,7 +91,26 @@ int checkModelNavigation() {
   if (t3k::catalogModelNeighbor(models, 101, 2, -1, adjoining) || adjoining != 1) return 1;
   adjoining = 0;
   if (t3k::catalogModelNeighbor(models, 999, 2, -1, adjoining) || adjoining != 0) return 1;
-  std::cout << "Catalog model neighbors, duplicate names, and page wraparound passed.\n";
+  t3k::CatalogCard modelCard({.title = "Crunch BAL3 CAB2", .id = 101, .format = "nam"},
+                             t3k::CatalogCard::Kind::model, [] {});
+  modelCard.set_bounds({0, 0, 300, 48});
+  auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(300, 136));
+  if (!surface) return 1;
+  surface->getCanvas()->clear(SK_ColorTRANSPARENT);
+  vellum::canvas::SkiaCanvas canvas(surface->getCanvas());
+  modelCard.paint_all(canvas);
+  SkPixmap image;
+  if (!surface->peekPixels(&image)) return 1;
+  bool titleVisible = false;
+  for (int y = 0; y < image.height(); ++y) {
+    for (int x = 0; x < image.width(); ++x) {
+      const auto color = image.getColor(x, y);
+      if (y >= 48 && color != SK_ColorTRANSPARENT) return 1;
+      if (y < 48 && SkColorGetR(color) > 200) titleVisible = true;
+    }
+  }
+  if (!titleVisible) return 1;
+  std::cout << "Catalog model neighbors, duplicate names, page wraparound, and model row clipping passed.\n";
   return 0;
 }
 
@@ -248,7 +268,8 @@ int main(int argc, char** argv) {
   const bool eq = eqCurve || (argc == 3 && std::string_view(argv[2]) == "--eq");
   const bool signedOutInfo = argc == 3 && std::string_view(argv[2]) == "--detail-info-signed-out";
   const bool catalogDetail = signedOutInfo || (argc == 3 && std::string_view(argv[2]) == "--detail-catalog");
-  const bool detail = eq || catalogDetail || (argc == 3 && std::string_view(argv[2]) == "--detail");
+  const bool bypassed = argc == 3 && std::string_view(argv[2]) == "--detail-bypassed";
+  const bool detail = eq || catalogDetail || bypassed || (argc == 3 && std::string_view(argv[2]) == "--detail");
   const bool account = argc == 3 && std::string_view(argv[2]) == "--account";
   const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
   const std::string_view mode = argc == 3 ? argv[2] : "";
@@ -265,7 +286,7 @@ int main(int argc, char** argv) {
   });
   const bool tuner = tunerFixture != std::end(tunerFixtures);
   if (argc != 2 && !detail && !resize && !account && !artwork && !tuner) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-catalog|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner] or --check-gallery or --check-presets\n"
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-catalog|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n";
     return 2;
   }
@@ -287,9 +308,14 @@ int main(int argc, char** argv) {
   root.addKnob("Output", 970).set_value(.5f);
   root.addPower("Gate enabled", 223).set_on(true);
   root.addPower("Tone EQ enabled", 534).set_on(true);
+  t3k::MainScreen::DetailState display{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3",
+                                       true, {}, false, false, "Amp Head"};
   if (detail) {
     const auto action = [] {};
-    root.addDetailActions(action, action, action, action, action, action, {}, action);
+    root.addDetailActions(action, [&] {
+      display.enabled = !display.enabled;
+      root.setDetail(display);
+    }, action, action, action, action, {}, action);
     root.addBlockInfoControls([&] {
       root.setBlockInfo("Sign in to TONE3000 to see tone details.", true);
     }, action);
@@ -297,8 +323,6 @@ int main(int argc, char** argv) {
     root.addKnob("", 147, true).set_value(.5f);
     root.addKnob("", 817, true).set_value(.85f);
     root.addKnob("", 877, true).set_value(.5f);
-    t3k::MainScreen::DetailState display{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3",
-                                         true, {}, false, false, "Amp Head"};
     display.catalogToneId = catalogDetail || eq ? 42 : 0;
     if (signedOutInfo) display.title = "'02 Vox AC30/6 Top Boost";
     if (eq) {
@@ -319,7 +343,7 @@ int main(int argc, char** argv) {
       }
       root.setBlockSpectrum(bins);
     }
-    root.setDetail(std::move(display));
+    root.setDetail(display);
     if (catalogDetail && !signedOutInfo) root.setBlockInfoCounts({5246, 320, 6});
     // The local-model reference seeds block input at -22 dBFS and output at -16 dBFS.
     root.setBlockMeterPeaks(std::pow(10.0f, -22.0f / 20.0f), std::pow(10.0f, -16.0f / 20.0f), 0);
@@ -346,7 +370,7 @@ int main(int argc, char** argv) {
     root.setBlocks({{"Studio 3 Live Room", cover}}, true);
   }
   root.layout_children();
-  if (eq || signedOutInfo) {
+  if (eq || signedOutInfo || bypassed) {
     const auto click = [&](float x) {
       auto* target = root.hit_test({x, 150});
       if (!target || target == &root) return false;
@@ -355,7 +379,9 @@ int main(int argc, char** argv) {
       target->on_mouse_up({box.width / 2, box.height / 2});
       return true;
     };
-    if (signedOutInfo) {
+    if (bypassed) {
+      if (!click(139) || display.enabled) return 1;
+    } else if (signedOutInfo) {
       if (!click(753) || !root.blockInfoOpen()) return 1;
     } else if (!click(707) || (eqCurve && !click(649))) {
       return 1;
