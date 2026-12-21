@@ -45,7 +45,10 @@ int checkGallery() {
 int checkPresetControls() {
   for (const float scale : {1.0f, 1.5f}) {
     int action = 0;
-    t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [&] { action = 5; });
+    t3k::MainScreen root([](std::size_t) {}, [&] {
+      root.showAccountMenu({{"Settings", [&] { action = 6; }},
+                            {"Sign in", [&] { action = 7; }}});
+    }, [](bool) {}, [&] { action = 5; });
     root.addPresetControls([&] { action = -1; }, [&] { action = 1; }, [&] {
       root.showPresetMenu({{"First preset", [&] { action = 2; }}}, [&] { action = 3; });
     }, [&] { action = 4; });
@@ -63,13 +66,16 @@ int checkPresetControls() {
     };
     if (!click(330, 32) || action != -1 || !click(502, 32) || action != 1 ||
         !click(416, 32) || !click(416, 114) || action != 2 ||
-        !click(539, 32) || action != 4 || !click(575, 32) || action != 5) {
-      std::cerr << "Preset header or popover hit test failed at " << scale
+        !click(539, 32) || action != 4 || !click(575, 32) || action != 5 ||
+        !click(956, 32) || !click(905, 116) || action != 7 ||
+        !click(956, 32) || !click(905, 84) || action != 6 ||
+        !click(956, 32) || !click(720, 42) || !click(539, 32) || action != 4) {
+      std::cerr << "Header menu hit test failed at " << scale
                 << "x (last action " << action << ").\n";
       return 1;
     }
   }
-  std::cout << "Preset header and row activation passed at 1x and 1.5x.\n";
+  std::cout << "Preset and account menus passed at 1x and 1.5x.\n";
   return 0;
 }
 

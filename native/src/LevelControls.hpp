@@ -202,7 +202,7 @@ public:
             openCatalog(CatalogPurpose::append);
           }
         },
-        [this] { showControls(true); },
+        [this] { showAccountMenu(); },
         [this](bool requested) { selectGpu(requested); },
         [this] { resetRig(); });
     main->flex().flex_grow = 1;
@@ -574,19 +574,7 @@ private:
     }, 100);
 
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      catalogSignIn_ = addButton(*pages, "Sign In", [this] {
-        if (catalogAuth_.accessToken.empty()) {
-          catalogAuth_.start();
-          refreshCatalogSignIn();
-          showCatalogSignIn(true);
-        } else {
-          catalogAuth_.accessToken.clear();
-          catalogAuth_.status = "Signed out";
-          catalogSearch_->set_text("");
-          requestCatalog({}, 1);
-          refreshCatalogSignIn();
-        }
-      }, 110);
+      catalogSignIn_ = addButton(*pages, "Sign In", [this] { toggleCatalogSignIn(); }, 110);
     }
     catalog->add_child(std::move(pages));
     catalog_ = catalog.get();
@@ -674,6 +662,32 @@ private:
     signIn_ = panel.get();
     signIn_->set_visible(false);
     add_child(std::move(panel));
+    refreshCatalogSignIn();
+  }
+
+  void showAccountMenu() {
+    MainScreen::MenuRows rows{{"Settings", [this] { showControls(true); }}};
+    if constexpr (!CatalogSignIn::clientId.empty()) {
+      if (catalogAuth_.update()) refreshCatalogSignIn();
+      rows.emplace_back(catalogAuth_.accessToken.empty() ? "Sign in" : "Sign out", [this] {
+        if (catalogAuth_.accessToken.empty()) openCatalog();
+        toggleCatalogSignIn();
+      });
+    }
+    main_->showAccountMenu(std::move(rows));
+  }
+
+  void toggleCatalogSignIn() {
+    if (catalogAuth_.accessToken.empty()) {
+      catalogAuth_.start();
+      refreshCatalogSignIn();
+      showCatalogSignIn(true);
+      return;
+    }
+    catalogAuth_.accessToken.clear();
+    catalogAuth_.status = "Signed out";
+    catalogSearch_->set_text("");
+    if (catalog_->visible()) requestCatalog({}, 1);
     refreshCatalogSignIn();
   }
 
@@ -1057,7 +1071,7 @@ private:
 
   void resetRig() {
     if (dialog_.open()) return;
-    main_->closePresetMenu();
+    main_->closeHeaderMenu();
     processor_.clearBlocks();
     for (const auto& control : controls)
       params_.set_normalized(params_.resolve(std::to_string(control.id)), control.initial);
