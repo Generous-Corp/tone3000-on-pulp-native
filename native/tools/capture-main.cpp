@@ -155,9 +155,9 @@ int checkBlockEqControls() {
         !click(555, 150) || settings.enabled || !click(649, 150) ||
         settings != t3k::BlockEqSettings{} || fader->value() != .5f ||
         !click(737, 150) || fader->visible()) return 1;
-    auto* graph = root.hit_test({299 * scale, 292 * scale});
+    auto* graph = root.hit_test({299 * scale, 309.5f * scale});
     if (!graph || graph == &root) return 1;
-    graph->on_mouse_down({186 * scale, 119.5f * scale});
+    graph->on_mouse_down({186 * scale, 137.5f * scale});
     graph->on_mouse_drag({250 * scale, 75 * scale});
     graph->on_mouse_up({250 * scale, 75 * scale});
     if (settings.bands[0].frequency <= 100 || settings.bands[0].gainDb <= 0 ||
@@ -338,7 +338,7 @@ int main(int argc, char** argv) {
       constexpr float plotLeft = 113;
       constexpr float plotTop = 172;
       const float x = 798 * std::log(220.f / 20) / std::log(1000.f);
-      const float y = 239 * (15.f + 2.5f) / 30;
+      const float y = 275 * (.5f + 2.5f / 15 * (.5f - 12.f / 273));
       auto* curve = root.hit_test({plotLeft + x, plotTop + y});
       if (!curve || curve == &root) return 1;
       curve->on_mouse_down({x, y});

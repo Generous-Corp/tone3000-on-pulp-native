@@ -229,13 +229,6 @@ public:
       eqCurveVisible_ = !eqCurveVisible_;
       updateDetailEqControls();
     });
-    eqType_ = &addAction("Switch selected EQ band between shelf and cut", [this] {
-      auto settings = detail_->eq;
-      auto& type = settings.bands[eqBand_].type;
-      if (eqBand_ == 0) type = type == BlockEqType::lowShelf ? BlockEqType::lowCut : BlockEqType::lowShelf;
-      if (eqBand_ == 5) type = type == BlockEqType::highShelf ? BlockEqType::highCut : BlockEqType::highShelf;
-      changeEq(settings);
-    });
     auto curve = std::make_unique<EqCurveInput>([this](float x, float y, bool select) {
       auto settings = detail_->eq;
       if (select) {
@@ -244,7 +237,7 @@ public:
         for (std::size_t i = 0; i < settings.bands.size(); ++i) {
           const auto& band = settings.bands[i];
           const auto dx = x - eqFrequencyPosition(band.frequency);
-          const auto dy = y - eqGainPosition(band.gainDb);
+          const auto dy = y - eqGainPosition(eqBandGain(band));
           const auto distance = dx * dx + dy * dy / 10;
           if (distance < best) {
             best = distance;
@@ -259,11 +252,18 @@ public:
       auto& band = settings.bands[eqBand_];
       band.frequency = std::clamp(std::round(eqFrequency(x)), 20.0f, 20000.0f);
       if (band.type != BlockEqType::lowCut && band.type != BlockEqType::highCut)
-        band.gainDb = std::clamp(std::round((15 - y * 30) * 10) / 10, -15.0f, 15.0f);
+        band.gainDb = std::clamp(std::round((.5f - y) / eqGainScale * 10) / 10, -15.0f, 15.0f);
       changeEq(settings);
     });
     eqCurveInput_ = curve.get();
     add_child(std::move(curve));
+    eqType_ = &addAction("Switch selected EQ band between shelf and cut", [this] {
+      auto settings = detail_->eq;
+      auto& type = settings.bands[eqBand_].type;
+      if (eqBand_ == 0) type = type == BlockEqType::lowShelf ? BlockEqType::lowCut : BlockEqType::lowShelf;
+      if (eqBand_ == 5) type = type == BlockEqType::highShelf ? BlockEqType::highCut : BlockEqType::highShelf;
+      changeEq(settings);
+    });
     auto q = std::make_unique<vellum::view::Fader>();
     q->set_orientation(vellum::view::Fader::Orientation::horizontal);
     q->set_access_label("Selected EQ band Q");
@@ -895,17 +895,21 @@ private:
     }
   }
 
-  static constexpr float eqPlotX = 113, eqPlotY = 172, eqPlotWidth = 798, eqPlotHeight = 239;
+  static constexpr float eqPlotX = 113, eqPlotY = 172, eqPlotWidth = 798, eqPlotHeight = 275;
+  static constexpr float eqGainScale = (.5f - 12.f / 273.f) / 15.f;
 
   static float eqFrequency(float position) { return 20 * std::pow(1000.0f, position); }
   static float eqFrequencyPosition(float hz) { return std::log(hz / 20) / std::log(1000.0f); }
-  static float eqGainPosition(float db) { return std::clamp((15 - db) / 30, 0.0f, 1.0f); }
+  static float eqGainPosition(float db) { return .5f - db * eqGainScale; }
+  static float eqBandGain(const BlockEqBand& band) {
+    return band.type == BlockEqType::lowCut || band.type == BlockEqType::highCut ? 0 : band.gainDb;
+  }
 
   void paintBlockSpectrum(vellum::canvas::Canvas& canvas, float stretch) const {
     if (!blockSpectrum_) return;
     using vellum::canvas::Color;
     const float top = eqPlotY + stretch;
-    const float floor = 446 + stretch;
+    const float floor = top + eqPlotHeight;
     std::array<vellum::canvas::Point2D, BlockSpectrum::Bins{}.size() + 2> points;
     points.front() = {eqPlotX, floor};
     points.back() = {eqPlotX + eqPlotWidth, floor};
@@ -929,17 +933,17 @@ private:
     constexpr std::array frequencies{50.f, 100.f, 200.f, 500.f, 1000.f, 2000.f, 5000.f, 10000.f};
     constexpr std::array frequencyLabels{"50", "100", "200", "500", "1k", "2k", "5k", "10k"};
     canvas.set_stroke_color(Color::rgba(.92f, .92f, .96f, .07f));
-    canvas.set_fill_color(Color::rgba(.92f, .92f, .96f, .40f));
+    canvas.set_fill_color(Color::rgba(.92f, .92f, .96f, .35f));
     canvas.set_text_align(vellum::canvas::TextAlign::left);
-    canvas.set_font("sans-serif", 10);
+    canvas.set_font("sans-serif", 9);
     for (std::size_t i = 0; i < frequencies.size(); ++i) {
       const float x = eqPlotX + eqFrequencyPosition(frequencies[i]) * eqPlotWidth;
       canvas.stroke_line(x, top, x, top + eqPlotHeight);
-      canvas.fill_text(frequencyLabels[i], std::round(x + 4), 442 + stretch);
+      canvas.fill_text(frequencyLabels[i], std::round(x + 4), top + eqPlotHeight * (257.f / 273.f));
     }
-    for (const float position : {.25f, .5f, .75f}) {
-      const float y = top + position * eqPlotHeight;
-      canvas.set_stroke_color(Color::rgba(.92f, .92f, .96f, position == .5f ? .18f : .05f));
+    for (const float db : {-7.5f, 0.f, 7.5f}) {
+      const float y = top + eqGainPosition(db) * eqPlotHeight;
+      canvas.set_stroke_color(Color::rgba(.92f, .92f, .96f, db == 0 ? .18f : .05f));
       canvas.stroke_line(eqPlotX, y, eqPlotX + eqPlotWidth, y);
     }
     const auto& settings = detail_->eq;
@@ -948,12 +952,15 @@ private:
     std::array<vellum::canvas::Point2D, curveSamples + 2> points;
     for (std::size_t i = 0; i < curveSamples; ++i) {
       const float position = static_cast<float>(i) / (curveSamples - 1);
-      points[i] = {eqPlotX + position * eqPlotWidth,
-                   top + eqGainPosition(response.magnitudeDb(eqFrequency(position), 48000)) * eqPlotHeight};
+      const float y = std::clamp(eqGainPosition(response.magnitudeDb(eqFrequency(position), 48000)),
+                                 -8.f / 273.f, 1.f + 8.f / 273.f);
+      points[i] = {eqPlotX + position * eqPlotWidth, top + y * eqPlotHeight};
     }
     const float zero = top + eqGainPosition(0) * eqPlotHeight;
     points[curveSamples] = {eqPlotX + eqPlotWidth, zero};
     points[curveSamples + 1] = {eqPlotX, zero};
+    canvas.save();
+    canvas.clip_rect(eqPlotX, top, eqPlotWidth, eqPlotHeight);
     canvas.set_fill_color(Color::rgba(142 / 255.f, 142 / 255.f, 147 / 255.f, .1f));
     canvas.fill_path(points.data(), points.size());
     canvas.set_stroke_color(Color::rgba(142 / 255.f, 142 / 255.f, 147 / 255.f, 1));
@@ -962,18 +969,34 @@ private:
     for (std::size_t i = 0; i < settings.bands.size(); ++i) {
       const auto& band = settings.bands[i];
       const float x = eqPlotX + eqFrequencyPosition(band.frequency) * eqPlotWidth;
-      const float y = top + eqGainPosition(band.gainDb) * eqPlotHeight;
-      canvas.set_fill_color(Color::rgba(.74f, .74f, .77f, 1));
-      canvas.fill_circle(x, y, 3.5f);
+      const float y = top + eqGainPosition(eqBandGain(band)) * eqPlotHeight;
+      canvas.set_line_width(1.5f);
       if (i == eqBand_) {
         canvas.set_stroke_color(Color::rgba(1, 1, 1, 1));
-        canvas.stroke_circle(x, y, 5.5f);
+        canvas.stroke_circle(x, y, 9);
       }
+      canvas.set_fill_color(i == eqBand_ ? Color::rgba(1, 1, 1, 1) : Color::rgba(.72f, .72f, .745f, 1));
+      canvas.fill_circle(x, y, 5.5f);
+      canvas.set_stroke_color(Color::rgba(0, 0, 0, 1));
+      canvas.stroke_circle(x, y, 5.5f);
     }
+    canvas.restore();
     const auto& band = settings.bands[eqBand_];
     const char* types[] = {"Low cut", "Low shelf", "Bell", "High shelf", "High cut"};
-    label(canvas, "Band " + std::to_string(eqBand_ + 1) + " · " +
-                      types[static_cast<std::size_t>(band.type)], eqPlotX + 16, top + 23, 11);
+    const std::string bandLabel = "Band " + std::to_string(eqBand_ + 1);
+    const std::string typeLabel = std::string(" · ") + types[static_cast<std::size_t>(band.type)];
+    const float labelX = eqPlotX + 16;
+    const float labelY = top + 26;
+    canvas.set_text_align(vellum::canvas::TextAlign::left);
+    canvas.set_font("Arial", 11);
+    const float typeX = labelX + std::round(canvas.measure_text(bandLabel));
+    canvas.set_fill_color(Color::rgba(0, 0, 0, .9f));
+    canvas.fill_text(bandLabel, labelX, labelY + 1);
+    canvas.fill_text(typeLabel, typeX, labelY + 1);
+    canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
+    canvas.fill_text(bandLabel, labelX, labelY);
+    canvas.set_fill_color(Color::rgba(.92f, .92f, .96f, .6f));
+    canvas.fill_text(typeLabel, typeX, labelY);
     char text[64];
     std::snprintf(text, sizeof(text), "%.0f Hz   %+.1f dB   Q %.2f", band.frequency, band.gainDb, band.q);
     label(canvas, text, 198, 431 + stretch, 11, "monospace");
