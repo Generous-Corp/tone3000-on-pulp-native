@@ -671,11 +671,34 @@ int main(int argc, char** argv) {
   }
   if (modelSelect) {
     const auto pickerBounds = root.modelPicker()->bounds();
-    auto* row = root.hit_test({250, pickerBounds.y + 66});
-    if (!row) return 1;
-    row->on_mouse_down({15, 15});
-    row->on_mouse_up({15, 15});
-    if (pickedModel != (modelSearch ? 4 : 1) || root.modelPickerOpen()) return 1;
+    if (modelSearch) {
+      using vellum::view::KeyCode;
+      auto* search = dynamic_cast<vellum::view::TextEditor*>(root.hit_test({218, pickerBounds.y + 25}));
+      if (!search) return 1;
+      for (int i = 0; i < 5; ++i)
+        if (!search->on_key_event({KeyCode::down})) return 1;
+      auto* last = dynamic_cast<vellum::view::TextButton*>(
+          root.hit_test({250, pickerBounds.y + pickerBounds.height - 12}));
+      if (!last || last->label() != "AC30-6 TB Nrm 7") return 1;
+      if (!search->on_key_event({KeyCode::up}) || !search->on_key_event({KeyCode::enter}) ||
+          pickedModel != 11 || root.modelPickerOpen()) return 1;
+      auto* trigger = root.hit_test({436, 413});
+      if (!trigger || !trigger->has_focus()) return 1;
+      trigger->on_mouse_down({20, 18});
+      trigger->on_mouse_up({20, 18});
+      root.layout_children_if_needed();
+      if (!root.modelPickerOpen()) return 1;
+      search = dynamic_cast<vellum::view::TextEditor*>(
+          root.hit_test({218, root.modelPicker()->bounds().y + 25}));
+      if (!search || !search->on_key_event({KeyCode::escape}) || root.modelPickerOpen() ||
+          pickedModel != 11 || !trigger->has_focus()) return 1;
+    } else {
+      auto* row = root.hit_test({250, pickerBounds.y + 66});
+      if (!row) return 1;
+      row->on_mouse_down({15, 15});
+      row->on_mouse_up({15, 15});
+      if (pickedModel != 1 || root.modelPickerOpen()) return 1;
+    }
   }
   SkPixmap image;
   if (!surface->peekPixels(&image)) return 1;

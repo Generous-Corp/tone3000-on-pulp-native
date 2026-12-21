@@ -28,14 +28,15 @@ public:
     set_background_color(vellum::canvas::Color::rgba(.22f, .22f, .23f, 1));
     set_border_radius(8);
 
-    auto search = std::make_unique<vellum::view::TextEditor>();
+    auto search = std::make_unique<SearchEditor>(*this);
     search->set_painter(std::make_shared<SearchPainter>());
     search->set_font_family("Arial");
     search->max_length = 256;
     search->set_access_label("Search captures");
     search->on_change = [this](const std::string&) { rebuild(); };
     search->on_return = [this](const std::string&) {
-      if (exactSelection_ > 0) select_(exactSelection_);
+      auto& row = rowAt(highlighted_);
+      if (row.on_click) row.on_click();
     };
     search->on_escape = std::move(dismiss);
     search_ = search.get();
@@ -105,11 +106,33 @@ public:
     }
     list_->set_bounds({0, searchHeight, area.width, area.height - searchHeight});
     list_->layout_children_if_needed();
+    if (revealOnLayout_) {
+      revealOnLayout_ = false;
+      revealHighlight();
+    }
   }
 
 private:
   static constexpr float rowHeight = 42;
   static constexpr float searchArea = 45;
+
+  class SearchEditor final : public vellum::view::TextEditor {
+  public:
+    explicit SearchEditor(ModelPicker& picker) : picker_(picker) {}
+
+    bool on_key_event(const vellum::view::KeyEvent& event) override {
+      using vellum::view::KeyCode;
+      if (event.is_down && event.modifiers == 0 &&
+          (event.key == KeyCode::up || event.key == KeyCode::down)) {
+        picker_.moveHighlight(event.key == KeyCode::down ? 1 : -1);
+        return true;
+      }
+      return TextEditor::on_key_event(event);
+    }
+
+  private:
+    ModelPicker& picker_;
+  };
 
   class SearchPainter final : public vellum::view::WidgetPainter {
   public:
@@ -163,9 +186,14 @@ private:
 
   class Row final : public vellum::view::TextButton {
   public:
-    Row(std::string title, bool selected, bool highlighted, std::function<void()> click)
-        : TextButton(std::move(title)), selected_(selected), highlighted_(highlighted) {
+    Row(std::string title, bool selected, std::function<void()> click)
+        : TextButton(std::move(title)), selected_(selected) {
       on_click = std::move(click);
+    }
+
+    void setHighlighted(bool highlighted) {
+      highlighted_ = highlighted;
+      request_repaint();
     }
 
     void paint(vellum::canvas::Canvas& canvas) override {
@@ -198,7 +226,7 @@ private:
 
   private:
     bool selected_;
-    bool highlighted_;
+    bool highlighted_ = false;
   };
 
   static std::string lower(std::string value) {
@@ -209,7 +237,7 @@ private:
   void rebuild() {
     auto& content = list_->content();
     while (content.child_count()) content.remove_child(content.child_at(0));
-    exactSelection_ = 0;
+    highlighted_ = 0;
     clear_->set_visible(search_->visible() && !search_->text().empty());
     auto query = lower(search_->text());
     const auto first = query.find_first_not_of(" \t\r\n");
@@ -218,16 +246,43 @@ private:
     for (const auto& option : options_) {
       if (!query.empty() && !lower(option.title).contains(query)) continue;
       const bool active = option.id == selected_;
-      const bool highlighted = query.empty() ? active : exactSelection_ == 0;
-      if (exactSelection_ == 0 || highlighted) exactSelection_ = option.id;
-      content.add_child(std::make_unique<Row>(option.title, active, highlighted, [this, id = option.id] {
+      if (query.empty() && active) highlighted_ = content.child_count();
+      content.add_child(std::make_unique<Row>(option.title, active, [this, id = option.id] {
         select_(id);
       }));
     }
-    if (!content.child_count())
-      content.add_child(std::make_unique<Row>(status_.empty() ? "No matches." : status_, false, false, nullptr));
+    if (content.child_count()) {
+      rowAt(highlighted_).setHighlighted(true);
+    } else {
+      content.add_child(std::make_unique<Row>(status_.empty() ? "No matches." : status_, false, nullptr));
+    }
     updateRows();
     if (parent()) parent()->invalidate_layout();
+  }
+
+  Row& rowAt(std::size_t index) {
+    return static_cast<Row&>(*list_->content().child_at(index));
+  }
+
+  void moveHighlight(int delta) {
+    const auto count = list_->content().child_count();
+    if (count < 2) return;
+    const auto next = static_cast<std::size_t>(
+        std::clamp(static_cast<int>(highlighted_) + delta, 0, static_cast<int>(count - 1)));
+    if (next == highlighted_) return;
+    rowAt(highlighted_).setHighlighted(false);
+    highlighted_ = next;
+    rowAt(highlighted_).setHighlighted(true);
+    revealHighlight();
+  }
+
+  void revealHighlight() {
+    const float offset = list_->scroll_y();
+    const float viewport = list_->local_bounds().height;
+    const float top = highlighted_ * rowHeight * scale_;
+    const float bottom = top + rowHeight * scale_;
+    const float next = std::min(top, std::max(offset, bottom - viewport));
+    if (next != offset) list_->set_scroll(0, next);
   }
 
   void updateRows() {
@@ -238,6 +293,7 @@ private:
       flex.flex_shrink = 0;
     }
     list_->setRows(content.child_count(), rowHeight * scale_);
+    revealOnLayout_ = true;
   }
 
   std::function<void(int)> select_;
@@ -248,7 +304,8 @@ private:
   ClearButton* clear_ = nullptr;
   float scale_ = 1;
   int selected_ = 0;
-  int exactSelection_ = 0;
+  std::size_t highlighted_ = 0;
+  bool revealOnLayout_ = false;
 };
 
 } // namespace t3k

@@ -129,11 +129,15 @@ public:
 
   bool modelPickerOpen() const { return modelPicker_ && modelPicker_->visible(); }
 
-  void closeModelPicker() {
+  void closeModelPicker(bool restoreFocus = false) {
     if (!modelPickerOpen()) return;
     modelPicker_->releaseSearchFocus();
     modelPicker_->set_visible(false);
     modelPickerDismiss_->set_visible(false);
+    if (restoreFocus && detailModel_ && detailModel_->visible()) {
+      detailModel_->set_focus(true);
+      detailModel_->claim_input_focus();
+    }
     request_repaint();
   }
 
@@ -144,14 +148,14 @@ public:
       remove_child(modelPickerDismiss_);
     }
     auto dismiss = std::make_unique<Action>("Close model picker");
-    dismiss->on_click = [this] { closeModelPicker(); };
+    dismiss->on_click = [this] { closeModelPicker(true); };
     dismiss->set_z_index(3);
     modelPickerDismiss_ = dismiss.get();
     add_child(std::move(dismiss));
     auto picker = std::make_unique<ModelPicker>([this, select = std::move(select)](int id) {
-      closeModelPicker();
+      closeModelPicker(true);
       select(id);
-    }, [this] { closeModelPicker(); });
+    }, [this] { closeModelPicker(true); });
     picker->set_z_index(4);
     modelPicker_ = picker.get();
     add_child(std::move(picker));
