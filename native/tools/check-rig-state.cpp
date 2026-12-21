@@ -100,6 +100,16 @@ void checkPreset(const std::filesystem::path& directory, const t3k::Processor& s
   presets.select(path);
   require(presets.step(-1) == first && presets.step(1) == last,
           "Previous and next did not follow filename order");
+  const auto externalDirectory = directory / "external";
+  const auto external = externalDirectory / "external.tonepreset";
+  std::filesystem::create_directory(externalDirectory);
+  std::filesystem::copy_file(path, external);
+  presets.select(external);
+  require(presets.selected() == external && presets.directory() == directory &&
+          presets.step(1) == first && presets.step(-1) == last,
+          "Opening an external preset changed the user preset folder");
+  std::filesystem::remove(external);
+  std::filesystem::remove(externalDirectory);
   presets.select(first);
   require(presets.step(-1) == last, "Previous did not wrap from the first preset");
   presets.select(last);

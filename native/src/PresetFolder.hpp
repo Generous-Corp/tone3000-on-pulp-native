@@ -18,7 +18,6 @@ public:
 
   void select(const std::filesystem::path& file) {
     current_ = file.lexically_normal();
-    directory_ = file.has_parent_path() ? file.parent_path() : std::filesystem::path(".");
     refresh();
   }
 
@@ -56,7 +55,7 @@ public:
   const auto& selected() const { return current_; }
 
 private:
-  std::filesystem::path directory_;
+  const std::filesystem::path directory_;
   std::filesystem::path current_;
   std::vector<std::filesystem::path> presets_;
 };
