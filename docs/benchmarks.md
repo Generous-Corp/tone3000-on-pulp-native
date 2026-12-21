@@ -154,3 +154,10 @@ component state was assembled locally from its parameter tree and chain
 snapshot. The port used the older locally rebuilt VST3 at source revision
 `9fe2344ac38fd1762035469250672fbb8b1ea9e4` with unrelated local documentation
 edits present. This run does not qualify the final packaged binary.
+
+For an offline local block, use the upstream `main-detail-local` capture rather
+than `main-detail-local-matched`, which carries a matched Catalog tone and
+renders extra metadata. The local fixture seeds the block meters at −22 dBFS
+input and −16 dBFS output. With those levels and the original blue–yellow–red
+ramp, both strips pass the region check. Six of the thirteen regions pass on
+the local-detail capture.

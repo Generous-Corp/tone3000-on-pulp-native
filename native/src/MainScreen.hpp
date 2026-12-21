@@ -635,9 +635,10 @@ private:
       const float position = static_cast<float>(i) / steps;
       const float blue = std::max(0.0f, 1.0f - 2 * position);
       const float red = std::min(1.0f, 2 * position);
-      const float green = 1.0f - std::abs(2 * position - 1.0f);
+      const float green = position <= .5f ? red : 2 * (1.0f - position);
+      const auto quantize = [](float channel) { return std::round(channel * 255) / 255; };
       const bool lit = clipIndicator && i == steps ? meter.clipped : i < meter.dots;
-      canvas.set_fill_color(Color::rgba(red, green, blue, lit ? 1.0f : .22f));
+      canvas.set_fill_color(Color::rgba(quantize(red), quantize(green), quantize(blue), lit ? 1.0f : .22f));
       canvas.fill_circle(x, top + pitch * (steps - i), radius);
     }
   }
