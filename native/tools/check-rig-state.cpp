@@ -394,7 +394,9 @@ int main(int argc, char** argv) {
         return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(file), {});
       };
       catalog.loadCatalogAsset(assetBytes(argv[2]), false, true);
-      catalog.loadCatalogAsset(assetBytes(argv[1]), true, true, {}, {"Example Amp", "Crunch"});
+      constexpr std::string_view artworkUrl = "https://assets.tone3000.com/images/example.png";
+      catalog.loadCatalogAsset(assetBytes(argv[1]), true, true, {},
+                               {"Example Amp", "Crunch", std::string(artworkUrl)});
       require(catalog.blockCount() == 3 && catalog.blockIsModel(0) &&
               !catalog.blockIsModel(1) && catalog.blockIsModel(2),
               "Catalog append did not preserve the existing model and chain order");
@@ -405,8 +407,16 @@ int main(int argc, char** argv) {
               "Catalog append did not round-trip the complete chain");
       auto& named = static_cast<t3k::Processor&>(*catalogRestore.processor());
       require(named.blockNames(0).tone == std::filesystem::path(argv[1]).stem().string() &&
-              named.blockNames(2).tone == "Example Amp" && named.blockNames(2).model == "Crunch",
-              "Local and catalog names did not survive restore");
+              named.blockNames(2).tone == "Example Amp" && named.blockNames(2).model == "Crunch" &&
+              named.blockNames(2).artwork == artworkUrl,
+              "Local and catalog metadata did not survive restore");
+      auto invalidArtwork = named.serialize_plugin_state();
+      const auto urlStart = std::search(invalidArtwork.begin(), invalidArtwork.end(),
+                                        artworkUrl.begin(), artworkUrl.end());
+      require(urlStart != invalidArtwork.end(), "The saved URL could not be found");
+      *urlStart = 'x';
+      require(!named.deserialize_plugin_state(invalidArtwork) && catalogRestore.save_state() == catalogState,
+              "An invalid artwork URL changed the active rig");
       auto invalidNames = named.serialize_plugin_state();
       invalidNames[4] = 0;
       require(!named.deserialize_plugin_state(invalidNames) && catalogRestore.save_state() == catalogState,

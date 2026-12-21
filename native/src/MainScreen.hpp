@@ -48,6 +48,7 @@ public:
     std::string title;
     std::string model;
     bool hasModelTiers = false;
+    std::shared_ptr<CatalogArtwork> artwork;
   };
 
   void addPresetControls(std::function<void()> previous, std::function<void()> next,
@@ -117,7 +118,7 @@ public:
     request_repaint();
   }
 
-  void setBlocks(std::vector<std::string> blocks, bool canAppend) {
+  void setBlocks(std::vector<ChainGallery::Tile> blocks, bool canAppend) {
     gallery_->setBlocks(std::move(blocks), canAppend);
   }
 
@@ -335,7 +336,15 @@ private:
 
     canvas.set_fill_color(Color::rgba(.086f, .086f, .093f, 1));
     canvas.fill_rounded_rect(189, 188 + stretch, 192, 192, 8);
-    paintBlockGlyph(canvas, stretch);
+    bool hasArtwork = false;
+    if (detail_->artwork) {
+      canvas.save();
+      canvas.translate(189, 188 + stretch);
+      canvas.clip_path_svg("M8 0H184Q192 0 192 8V184Q192 192 184 192H8Q0 192 0 184V8Q0 0 8 0Z");
+      hasArtwork = detail_->artwork->drawSquare(canvas, 0, 0, 192);
+      canvas.restore();
+    }
+    if (!hasArtwork) paintBlockGlyph(canvas, stretch);
     const auto title = detail_->title.empty() ? detail_->type + " block" : detail_->title;
     canvas.save();
     canvas.clip_rect(405, 188 + stretch, 429, 166);

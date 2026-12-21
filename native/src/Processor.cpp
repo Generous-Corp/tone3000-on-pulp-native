@@ -1,4 +1,5 @@
 #include "Processor.hpp"
+#include "ArtworkUrl.hpp"
 
 #include <pulp/audio/audio_file.hpp>
 
@@ -12,9 +13,10 @@ namespace t3k {
 namespace {
 
 constexpr std::array<uint8_t, 4> blockNamesTag{'T', '3', 'N', '1'};
+constexpr std::array<uint8_t, 4> blockArtworkTag{'T', '3', 'N', '2'};
 constexpr std::size_t blockNameLimit = 512;
 constexpr auto namesOverhead = blockNamesTag.size() + sizeof(uint32_t) +
-    Processor::maxBlocks * 2 * (sizeof(uint32_t) + blockNameLimit);
+    Processor::maxBlocks * (3 * sizeof(uint32_t) + 2 * blockNameLimit + artworkUrlLimit);
 constexpr std::array<uint8_t, 4> gpuStateTag{'T', '3', 'G', '1'};
 constexpr std::array<uint8_t, 4> stateTag{'T', '3', 'R', '1'};
 constexpr std::array<uint8_t, 4> oldChainTag{'T', '3', 'R', '2'};
@@ -280,7 +282,8 @@ void Processor::installBlock(BlockAsset asset, bool append,
 
   auto rig = std::make_unique<Rig>(*rig_);
   Block block{.asset = std::move(asset),
-              .names = {cleanBlockName(std::move(names.tone)), cleanBlockName(std::move(names.model))}};
+              .names = {cleanBlockName(std::move(names.tone)), cleanBlockName(std::move(names.model)),
+                        isArtworkUrl(names.artwork) ? std::move(names.artwork) : std::string{}}};
   auto destination = rig->blocks.end();
   if (replace) {
     destination = rig->blocks.begin() + replace->index;
@@ -557,14 +560,18 @@ std::vector<uint8_t> Processor::serialize_plugin_state() const {
   std::lock_guard lock(rigMutex_);
   std::vector<uint8_t> state;
   if (rig_->gpuRequested) state.insert(state.end(), gpuStateTag.begin(), gpuStateTag.end());
-  if (std::any_of(rig_->blocks.begin(), rig_->blocks.end(), [](const Block& block) {
+  const bool hasArtwork = std::any_of(rig_->blocks.begin(), rig_->blocks.end(),
+      [](const Block& block) { return !block.names.artwork.empty(); });
+  if (hasArtwork || std::any_of(rig_->blocks.begin(), rig_->blocks.end(), [](const Block& block) {
         return !block.names.tone.empty() || !block.names.model.empty();
       })) {
-    state.insert(state.end(), blockNamesTag.begin(), blockNamesTag.end());
+    const auto& tag = hasArtwork ? blockArtworkTag : blockNamesTag;
+    state.insert(state.end(), tag.begin(), tag.end());
     appendU32(state, static_cast<uint32_t>(rig_->blocks.size()));
     for (const auto& block : rig_->blocks) {
       appendBlockName(state, block.names.tone);
       appendBlockName(state, block.names.model);
+      if (hasArtwork) appendBlockName(state, block.names.artwork);
     }
   }
   if (rig_->simple) {
@@ -613,15 +620,27 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
       if (bytes.empty()) return false;
     }
     std::optional<std::vector<BlockNames>> savedNames;
-    if (bytes.size() >= blockNamesTag.size() &&
-        std::equal(blockNamesTag.begin(), blockNamesTag.end(), bytes.begin())) {
+    const bool hasArtwork = bytes.size() >= blockArtworkTag.size() &&
+        std::equal(blockArtworkTag.begin(), blockArtworkTag.end(), bytes.begin());
+    if (hasArtwork || (bytes.size() >= blockNamesTag.size() &&
+        std::equal(blockNamesTag.begin(), blockNamesTag.end(), bytes.begin()))) {
       bytes = bytes.subspan(blockNamesTag.size());
       const auto count = takeU32(bytes);
       if (count == 0 || count > maxBlocks || bytes.empty()) return false;
       savedNames.emplace();
       savedNames->reserve(count);
-      for (uint32_t i = 0; i < count; ++i)
-        savedNames->push_back({takeBlockName(bytes), takeBlockName(bytes)});
+      for (uint32_t i = 0; i < count; ++i) {
+        BlockNames names{takeBlockName(bytes), takeBlockName(bytes), {}};
+        if (hasArtwork) {
+          const auto value = takeAsset(bytes, artworkUrlLimit);
+          if (!value.empty()) {
+            const std::string_view url(reinterpret_cast<const char*>(value.data()), value.size());
+            if (!isArtworkUrl(url)) return false;
+            names.artwork = url;
+          }
+        }
+        savedNames->push_back(std::move(names));
+      }
       if (bytes.empty()) return false;
     }
     if (!bytes.empty()) {

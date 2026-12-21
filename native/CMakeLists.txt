@@ -71,7 +71,9 @@ else()
             SOURCES vendor/qrcodegen/qrcodegen.cpp)
         if(TARGET skia::skia)
             add_executable(tone3000-capture-main EXCLUDE_FROM_ALL tools/capture-main.cpp)
-            target_include_directories(tone3000-capture-main PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+            target_include_directories(tone3000-capture-main PRIVATE
+                "${CMAKE_CURRENT_BINARY_DIR}/generated"
+                "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
             target_link_libraries(tone3000-capture-main PRIVATE tone3000-controls skia::skia)
             target_compile_features(tone3000-capture-main PRIVATE cxx_std_23)
         endif()

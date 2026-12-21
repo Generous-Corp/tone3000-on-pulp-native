@@ -1,5 +1,7 @@
 #pragma once
 
+#include "CatalogArtwork.hpp"
+
 #include <vellum/view/buttons.hpp>
 #include <vellum/view/ui_components.hpp>
 
@@ -17,6 +19,12 @@ public:
   static constexpr float width = 827;
   static constexpr float height = 228;
 
+  struct Tile {
+    std::string title;
+    std::shared_ptr<CatalogArtwork> artwork;
+    bool operator==(const Tile&) const = default;
+  };
+
   explicit ChainGallery(std::function<void(std::size_t)> select) {
     set_direction(Direction::horizontal);
     auto track = std::make_unique<Track>(std::move(select));
@@ -25,7 +33,7 @@ public:
     setBlocks({}, true);
   }
 
-  void setBlocks(std::vector<std::string> blocks, bool canAppend) {
+  void setBlocks(std::vector<Tile> blocks, bool canAppend) {
     if (track_->setBlocks(std::move(blocks), canAppend)) invalidate_layout();
   }
 
@@ -106,7 +114,7 @@ private:
 
     float designWidth() const { return (slots_.size() - 1) * pitch + tile; }
 
-    bool setBlocks(std::vector<std::string> blocks, bool canAppend) {
+    bool setBlocks(std::vector<Tile> blocks, bool canAppend) {
       if (!slots_.empty() && blocks_ == blocks && canAppend_ == canAppend) return false;
       canAppend_ = canAppend;
       blocks_ = std::move(blocks);
@@ -125,7 +133,7 @@ private:
         add_child(std::move(slot));
       }
       for (std::size_t i = 0; i < slots_.size(); ++i)
-        slots_[i]->set_label(i < blocks_.size() ? blocks_[i] + " block " + std::to_string(i + 1) : "Add tone");
+        slots_[i]->set_label(i < blocks_.size() ? blocks_[i].title + " block " + std::to_string(i + 1) : "Add tone");
       request_repaint();
       return true;
     }
@@ -168,6 +176,14 @@ private:
       canvas.set_font("sans-serif", 14);
       for (std::size_t i = 0; i < slots_.size(); ++i) {
         const float x = pitch * i + tile / 2;
+        if (i < blocks_.size() && blocks_[i].artwork) {
+          canvas.save();
+          canvas.translate(pitch * i, 2);
+          canvas.clip_path_svg("M16 0H208Q224 0 224 16V208Q224 224 208 224H16Q0 224 0 208V16Q0 0 16 0Z");
+          const bool painted = blocks_[i].artwork->drawSquare(canvas, 0, 0, tile);
+          canvas.restore();
+          if (painted) continue;
+        }
         canvas.set_fill_color(body);
         canvas.fill_circle(x, center, radius);
         canvas.stroke_circle(x, center, radius);
@@ -175,7 +191,7 @@ private:
           canvas.save();
           canvas.clip_rect(x - tile / 2 + 12, center + 30, tile - 24, 24);
           canvas.set_fill_color(white);
-          canvas.fill_text(blocks_[i], x, center + 48);
+          canvas.fill_text(blocks_[i].title, x, center + 48);
           canvas.restore();
         } else {
           canvas.stroke_line(x - 9, center, x + 9, center);
@@ -187,7 +203,7 @@ private:
 
   private:
     std::function<void(std::size_t)> select_;
-    std::vector<std::string> blocks_;
+    std::vector<Tile> blocks_;
     std::vector<Slot*> slots_;
     bool canAppend_ = true;
     float scale_ = 1;

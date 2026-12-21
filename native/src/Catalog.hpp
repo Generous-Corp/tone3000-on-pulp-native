@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ArtworkUrl.hpp"
+
 #include <json.hpp>
 #include <pulp/runtime/background_job.hpp>
 #include <pulp/runtime/http.hpp>
@@ -234,7 +236,7 @@ inline CatalogResult parseCatalogTones(std::string_view body) {
     const auto images = item.find("images");
     if (images != item.end() && images->is_array() && !images->empty() && images->front().is_string()) {
       auto image = images->front().get<std::string>();
-      if (image.starts_with("https://assets.tone3000.com/") && isCatalogDownloadUrl(image))
+      if (isArtworkUrl(image))
         tone.artwork = std::move(image);
     }
     tone.downloads = count("downloads_count");

@@ -110,6 +110,7 @@ public:
   struct BlockNames {
     std::string tone;
     std::string model;
+    std::string artwork;
   };
   BlockNames blockNames(std::size_t index) const;
   struct CatalogReplaceTarget {

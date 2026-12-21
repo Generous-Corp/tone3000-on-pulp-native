@@ -10,13 +10,14 @@
 
 #include <fstream>
 #include <iostream>
+#include <thread>
 
 namespace {
 
 int checkGallery() {
   std::optional<std::size_t> selected;
   t3k::ChainGallery gallery([&](std::size_t index) { selected = index; });
-  gallery.setBlocks(std::vector<std::string>(15, "NAM"), true);
+  gallery.setBlocks(std::vector<t3k::ChainGallery::Tile>(15, {"NAM", {}}), true);
   for (const float scale : {1.0f, 1.5f}) {
     gallery.setDesignScale(scale);
     gallery.set_bounds({0, 0, t3k::ChainGallery::width * scale, t3k::ChainGallery::height * scale});
@@ -87,8 +88,10 @@ int main(int argc, char** argv) {
   const bool resize = argc == 3 && std::string_view(argv[2]) == "--resize";
   const bool detail = argc == 3 && std::string_view(argv[2]) == "--detail";
   const bool account = argc == 3 && std::string_view(argv[2]) == "--account";
-  if (argc != 2 && !detail && !resize && !account) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--resize|--account] or --check-gallery or --check-presets\n";
+  const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
+  if (argc != 2 && !detail && !resize && !account && !artwork) {
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--resize|--account] or --check-gallery or --check-presets\n"
+                 "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n";
     return 2;
   }
 
@@ -116,8 +119,21 @@ int main(int argc, char** argv) {
   root.setMeterPeaks(.105f, .208f, 0);
   if (account) {
     root.setPresetName("Crunch Rhythm", true);
-    root.setBlocks({"Green Russian Big Muff + BD-2"}, true);
+    root.setBlocks({{"Green Russian Big Muff + BD-2", {}}}, true);
     root.showAccountMenu({{"Settings", [] {}}, {"Login", [] {}}});
+  }
+  if (artwork) {
+    if (!t3k::isArtworkUrl(argv[3])) return 2;
+    auto cover = std::make_shared<t3k::CatalogArtwork>(argv[3]);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    bool loaded = false;
+    while (!(loaded = cover->update()) && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (!loaded) {
+      std::cerr << "The public cover did not load.\n";
+      return 1;
+    }
+    root.setBlocks({{"Studio 3 Live Room", cover}}, true);
   }
   root.layout_children();
 

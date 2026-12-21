@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Catalog.hpp"
+#include "CatalogArtwork.hpp"
 #include "EditorAssets.hpp"
 
 #include <vellum/view/buttons.hpp>
@@ -50,27 +50,14 @@ public:
 class CatalogCard final : public vellum::view::TextButton {
 public:
   CatalogCard(CatalogTone tone, std::function<void()> select)
-      : TextButton(tone.title), tone_(std::move(tone)) {
+      : TextButton(tone.title), tone_(std::move(tone)), artwork_(tone_.artwork) {
     on_click = std::move(select);
     flex().flex_grow = 1;
     flex().flex_basis = 0;
-    if (!tone_.artwork.empty()) {
-      pendingArtwork_ = std::make_shared<std::string>();
-      artworkJob_ = catalogJobs().submit({.name = "TONE3000 cover art"},
-          [result = pendingArtwork_, url = tone_.artwork](auto& job) {
-            auto response = catalogTransfer(job, url, {}, {}, 1024 * 1024, 4);
-            if (response.ok()) *result = std::move(response.body);
-          });
-    }
   }
 
-  ~CatalogCard() override { artworkJob_.cancel(); }
-
   void updateArtwork() {
-    if (!pendingArtwork_ || !artworkJob_.is_finished()) return;
-    artwork_ = std::move(*pendingArtwork_);
-    pendingArtwork_.reset();
-    if (!artwork_.empty()) request_repaint();
+    if (artwork_.update()) request_repaint();
   }
 
   void paint(vellum::canvas::Canvas& canvas) override {
@@ -84,13 +71,10 @@ public:
     if (isTone) {
       canvas.set_fill_color(Color::rgba(.14f, .14f, .15f, 1));
       canvas.fill_rounded_rect(12, 12, imageSize, imageSize, 8);
-      if (!artwork_.empty()) {
-        canvas.save();
-        canvas.clip_rect(12, 12, imageSize, imageSize);
-        canvas.draw_image_from_data(reinterpret_cast<const uint8_t*>(artwork_.data()),
-                                    artwork_.size(), 12, 12, imageSize, imageSize);
-        canvas.restore();
-      }
+      canvas.save();
+      canvas.clip_rect(12, 12, imageSize, imageSize);
+      artwork_.drawSquare(canvas, 12, 12, imageSize);
+      canvas.restore();
       std::string type = tone_.gear;
       for (const auto& gear : catalogGears) {
         if (tone_.gear == gear.id) {
@@ -124,9 +108,7 @@ private:
   }
 
   CatalogTone tone_;
-  pulp::runtime::BackgroundJobHandle artworkJob_;
-  std::shared_ptr<std::string> pendingArtwork_;
-  std::string artwork_;
+  CatalogArtwork artwork_;
 };
 
 }  // namespace t3k

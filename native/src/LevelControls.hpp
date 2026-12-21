@@ -22,6 +22,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <unordered_map>
 
 namespace t3k {
 
@@ -285,6 +286,8 @@ public:
 
   void editor_idle() {
     for (auto* card : catalogCards_) card->updateArtwork();
+    for (auto& [url, artwork] : chainArtwork_)
+      if (artwork->update()) main_->request_repaint();
     if (metering_) {
       const auto now = std::chrono::steady_clock::now();
       const float elapsed = std::chrono::duration<float>(now - lastMeterUpdate_).count();
@@ -320,7 +323,7 @@ public:
       try {
         processor_.loadCatalogAsset(std::move(download->bytes), catalogTone_->format == "nam",
                                     catalogAppend_, catalogReplace_,
-                                    {catalogTone_->title, catalogDownloadModelName_});
+                                    {catalogTone_->title, catalogDownloadModelName_, catalogTone_->artwork});
         const bool replaced = catalogReplace_.has_value();
         if (replaced) {
           selected_ = catalogReplace_->index;
@@ -955,13 +958,26 @@ private:
       updateMainGpuStatus(processor_.gpuStatus());
     const auto count = processor_.blockCount();
     selected_ = count ? std::min(selected_, count - 1) : 0;
-    std::vector<std::string> blocks;
+    std::vector<ChainGallery::Tile> blocks;
     blocks.reserve(count);
+    decltype(chainArtwork_) visibleArtwork;
     for (std::size_t index = 0; index < count; ++index) {
       auto names = processor_.blockNames(index);
-      blocks.emplace_back(names.tone.empty() ? (processor_.blockIsModel(index) ? "NAM" : "IR")
-                                             : std::move(names.tone));
+      std::shared_ptr<CatalogArtwork> artwork;
+      if (!names.artwork.empty()) {
+        auto [entry, added] = visibleArtwork.try_emplace(names.artwork);
+        if (added) {
+          const auto existing = chainArtwork_.find(names.artwork);
+          entry->second = existing == chainArtwork_.end()
+              ? std::make_shared<CatalogArtwork>(names.artwork) : existing->second;
+        }
+        artwork = entry->second;
+      }
+      blocks.push_back({names.tone.empty() ? (processor_.blockIsModel(index) ? "NAM" : "IR")
+                                          : std::move(names.tone), std::move(artwork)});
     }
+    chainArtwork_ = std::move(visibleArtwork);
+    const auto selectedArtwork = count ? blocks[selected_].artwork : nullptr;
     main_->setBlocks(std::move(blocks), count < Processor::maxBlocks);
     const bool hasPrevious = selected_ > 0;
     const bool hasNext = selected_ + 1 < count;
@@ -979,7 +995,7 @@ private:
       auto names = processor_.blockNames(selected_);
       main_->setDetail(MainScreen::DetailState{
           processor_.blockIsModel(selected_) ? "NAM" : "IR", selected_, count, settings->enabled,
-          std::move(names.tone), std::move(names.model), processor_.blockHasTiers(selected_)});
+          std::move(names.tone), std::move(names.model), processor_.blockHasTiers(selected_), selectedArtwork});
     } else {
       main_->setDetail({});
     }
@@ -1183,6 +1199,7 @@ private:
   vellum::view::View* about_ = nullptr;
   vellum::view::View* catalog_ = nullptr;
   std::vector<CatalogCard*> catalogCards_;
+  std::unordered_map<std::string, std::shared_ptr<CatalogArtwork>> chainArtwork_;
   FixedRowScroll* catalogScroll_ = nullptr;
   vellum::view::View* catalogTones_ = nullptr;
   vellum::view::Label* catalogStatus_ = nullptr;
