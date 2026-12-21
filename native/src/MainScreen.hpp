@@ -7,8 +7,10 @@
 #include "EditorAssets.hpp"
 #include "FixedRowScroll.hpp"
 #include "Tuner.hpp"
+#include "tone3000_tuner_font_data.hpp"
 
 #include <pulp/runtime/trace.hpp>
+#include <vellum/canvas/bundled_fonts.hpp>
 #include <vellum/view/buttons.hpp>
 #include <vellum/view/widgets.hpp>
 
@@ -645,22 +647,25 @@ private:
       constexpr const char* notes[] = {"C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"};
       canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
       canvas.set_text_align(vellum::canvas::TextAlign::center);
-      canvas.set_font_full("sans-serif", 112, 700, 0, 0);
+      canvas.set_font_full("Arial", 111, 700, 0, 0);
       const std::string name = notes[tunerReading_.note];
       const std::string letter = name.substr(0, 1);
       const float letterWidth = canvas.measure_text(letter);
-      canvas.fill_text(letter, 512, 306);
+      canvas.fill_text(letter, 512, 305);
       if (name.size() > 1) {
         canvas.set_text_align(vellum::canvas::TextAlign::left);
-        canvas.set_font_full("sans-serif", 39, 700, 0, 0);
-        canvas.fill_text(name.substr(1), 512 + letterWidth / 2, 255);
+        canvas.set_font_full("Arial", 39.2f, 700, 0, 0);
+        canvas.fill_text(name.substr(1), 512 + letterWidth / 2, 251.5f);
         canvas.set_text_align(vellum::canvas::TextAlign::center);
       }
       char text[48];
       std::snprintf(text, sizeof(text), "%.1f Hz %+d¢", tunerReading_.frequency, cents);
-      canvas.set_fill_color(Color::rgba(.56f, .56f, .59f, 1));
-      canvas.set_font("monospace", 13);
-      canvas.fill_text(text, 512, 331);
+      canvas.set_fill_color(Color::rgba(141 / 255.f, 141 / 255.f, 147 / 255.f, 1));
+      static const bool tunerFontRegistered = vellum::canvas::register_font(
+          tone3000_tuner_font::RobotoMono_Regular_ttf,
+          tone3000_tuner_font::RobotoMono_Regular_ttf_size, "TONE3000 Roboto Mono");
+      canvas.set_font(tunerFontRegistered ? "TONE3000 Roboto Mono" : "monospace", 13);
+      canvas.fill_text(text, 512, 330);
     }
     canvas.restore();
   }

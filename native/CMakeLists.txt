@@ -69,6 +69,9 @@ else()
             VIEW_HEADER src/LevelControls.hpp
             VIEW_TYPE t3k::LevelControls
             SOURCES vendor/qrcodegen/qrcodegen.cpp)
+        pulp_add_binary_data(tone3000_tuner_font
+            SOURCES assets/RobotoMono-Regular.ttf)
+        target_link_libraries(tone3000-controls INTERFACE tone3000_tuner_font)
         if(TARGET skia::skia)
             add_executable(tone3000-capture-main EXCLUDE_FROM_ALL tools/capture-main.cpp)
             target_include_directories(tone3000-capture-main PRIVATE
@@ -171,6 +174,9 @@ if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
     endforeach()
     configure_file(vendor/qrcodegen/LICENSE.txt "${_model_notices}/QRCodeGenerator.txt" COPYONLY)
     set(_notices licenses/nlohmann-json.txt licenses/audio-dsp-tools-resampling.txt licenses/lucide.txt)
+    if(NOT T3K_FORMAT_TEST_ONLY)
+        list(APPEND _notices licenses/RobotoMono.txt)
+    endif()
     file(GLOB _nam_notices "${_model_notices}/*.txt")
     list(APPEND _notices ${_nam_notices})
     set_source_files_properties(${_notices} PROPERTIES
