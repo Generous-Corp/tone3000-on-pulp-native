@@ -192,7 +192,7 @@ high cut after the cabinet. One paced 48 kHz VST3 run per build on M5 Ultra
 matched to −104.70 dBFS peak and −117.46 dBFS RMS. Both reported zero latency
 and used 128-frame callbacks, 850 ms settling, 64 silent preroll callbacks,
 and the same 96,000-frame input. The upstream state came from the same edited
-factory snapshot. This is an active-EQ correctness check. Eight factory rigs
+factory snapshot. This is an active-EQ correctness check. Six factory rigs
 still have unsupported routing or other parameter requirements.
 
 ## Offscreen AU editor host
@@ -221,10 +221,14 @@ Run the preflight against the upstream v0.0.14 factory preset directory.
 python3 tools/inspect_upstream_preset.py --preflight "$UPSTREAM"/resources/factory-presets/*.t3kpreset
 ```
 
-Ampeg Bass Drive passes. Marshall Bluesbreaker and Matchless Crunch
-are the next serial fixtures for output balance and alignment. Dumble
-Spread also requires spread controls. Mesa Pitch Shift needs the pitch
-stage. Bogner Fullstack, Dual Orange Merge, Stereo Crunch Verb, and
+Ampeg Bass Drive, Marshall Bluesbreaker and Matchless Crunch pass.
+Marshall and Matchless store off-center balance and enabled alignment
+but select a mono serial chain with spread disabled. Upstream leaves
+alignment idle and centers balance on this route. With the same
+48 kHz input and 128-frame VST3 callbacks, the converted presets matched
+the upstream renders to −105.48 dBFS and −97.64 dBFS peak respectively.
+The converter still rejects active stereo routing and spread. Dumble Spread requires
+spread controls. Mesa Pitch Shift needs the pitch stage. Bogner Fullstack, Dual Orange Merge, Stereo Crunch Verb, and
 Stereo Fuzz have additional chain lanes or routing flags that the serial
 processor cannot reproduce. Keep the preflight rejection for each
 unsupported setting until the corresponding DSP and state are verified

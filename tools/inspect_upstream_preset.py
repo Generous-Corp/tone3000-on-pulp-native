@@ -265,6 +265,9 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
         for param in group["children"]
     )
 
+    mono_serial = (not diagnostics and not spread_enabled and
+                   snapshots[0]["properties"].get("stereoEnabled") is False)
+
     def walk(current: dict[str, object]) -> None:
         if is_empty_insert(current):
             return
@@ -286,10 +289,14 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
             param_id = fields.get("id")
             value = fields.get("value")
             if isinstance(param_id, str) and param_id in DEFAULT_IMAGE_CONTROLS:
-                inactive_spread_offset = (param_id == "spreadOffset" and not spread_enabled and
-                                          type(value) in (int, float) and 0.0 <= value <= 1.0)
-                if not inactive_spread_offset and (type(value) not in (int, float) or
-                                                   value != DEFAULT_IMAGE_CONTROLS[param_id]):
+                numeric = type(value) in (int, float)
+                inactive_spread_offset = param_id == "spreadOffset" and not spread_enabled
+                inactive_alignment = mono_serial and param_id == "alignEnabled" and value in (0, 1)
+                inactive_offset = mono_serial and param_id in {"outputBalance", "alignOffset"}
+                inactive = inactive_alignment or (
+                    numeric and (inactive_spread_offset or inactive_offset) and 0.0 <= value <= 1.0
+                )
+                if not numeric or (not inactive and value != DEFAULT_IMAGE_CONTROLS[param_id]):
                     diagnostics.append(f"unsupported image setting: {param_id}")
             elif not isinstance(param_id, str) or param_id not in PRESET_CONTROLS:
                 diagnostics.append(f"unsupported parameter: {param_id}")
