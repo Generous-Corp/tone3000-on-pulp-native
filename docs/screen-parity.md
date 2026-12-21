@@ -30,13 +30,15 @@ The later Catalog fixes have local fixture evidence in
 4. Run a separate live service pass. Assert the result shape and interaction outcome
    even when results or artwork change. Verify authentication, selection, progress,
    cancellation, file delivery, loading, audible playback, and state restore.
-   The prior live download attempt reached model enumeration but received HTTP 403
-   from the file host. Download and playback from the live Catalog remain unverified. The port now
-   starts the first compatible model download from the tone card and keeps the
-   model list for the loaded block. The fixture checks cover parsing a model
-   response, displaying progress, blocking repeat clicks and clearing the
-   pending state. The separate rig fixture verifies loading and restoring local
-   model bytes. These tests leave live delivery and the full browser comparison open.
+   A prior port attempt reached model enumeration and received HTTP 403 from the
+   file host. A subsequent signed-in manual Native Preview test loaded
+   “MRSH JT100 I Crunch BAL3 CAB2” from “Marshall JTM-100 Black Flag 1967 -
+   Crunch.” The owner supplied a screenshot showing the loaded A2 block. The
+   exact preview revision, audible playback, state restore, and a matched
+   signed-in run of the official app remain unverified. Recorded replay
+   separately exercises delivery, real DSP, state restore, cancellation, and
+   denial.
+
 
 Catalog screens in both products are native controls backed by TONE3000 API
 responses. On desktop, sign-in and external links use the system browser.
@@ -73,7 +75,7 @@ Load local models and IRs. Open and close each detail, toggle bypass, and verify
 | Block detail - info view, signed out (`main-detail-info-signed-out`) | Different | Partial. Info, sign-in action and scrolling fixture | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-info-signed-out.png) |
 | Block EQ - slider view (`main-detail-eq-sliders`) | Different | Partial. EQ open, enable and control edits | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-eq-sliders.png) |
 | Block EQ - curve view (`main-detail-eq-curve`) | Different | Partial. Band drag, Q and filter type edits | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-eq-curve.png) |
-| Block detail - model picker open (`main-detail-model-select`) | Port capture missing | Partial. Model neighbors and page wrap in fixture | — |
+| Block detail - model picker open (`main-detail-model-select`) | Port capture missing. Catalog strip omits the model tally beside the folder glyph. | Partial. Model neighbors and page wrap in fixture. Upstream v0.0.14 opens the picker from the model name and draws the folder beside the current/total tally. | — |
 | Block detail - model picker searched (`main-detail-model-search`) | Port capture missing | Unverified | — |
 | Signal chain - stereo, independent lanes (`main-stereo`) | Port capture missing | Unverified | — |
 | Signal chain - stereo, branched (`main-stereo-branched`) | Port capture missing | Unverified | — |
