@@ -413,6 +413,67 @@ Across all timed runs, each build reproduced its own output sample for
 sample. Worst cross-build peak residuals were −105.48 dBFS for Marshall
 and −97.64 dBFS for Matchless.
 
+### Repeat with Pulp v1.302.0
+
+The port at commit `e6d576be1bbad1cc9b67fcb99f66b7b0c6d2bea4` and the
+[official upstream macOS package](https://github.com/tone-3000/tone3000-plugin/releases/tag/v0.0.14)
+ran in one Pulp v1.302.0 offline VST3 host on Apple M5 Ultra with macOS 27.3.
+The upstream package matched its published SHA-256. Each run restored a
+matched factory rig, used 96,000 input frames at 48 kHz with 128-frame
+callbacks, settled for 850 ms, and processed 8,192 silent preroll frames.
+Each result is the median of six runs per build across three ABBA rounds.
+The port was a local Release build with the Catalog OAuth client omitted.
+The editor was closed throughout.
+
+| Factory preset | Build | Callback median | Callback p95 | Process CPU | Resident memory | Instantiation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Marshall Bluesbreaker | Upstream | 20.29 µs | 87.35 µs | 23.55 ms | 133.94 MiB | 10.75 ms |
+| Marshall Bluesbreaker | Port | 16.65 µs | 20.37 µs | 14.18 ms | 30.33 MiB | 1.01 ms |
+| Matchless Crunch | Upstream | 40.90 µs | 55.71 µs | 32.17 ms | 51.66 MiB | 10.20 ms |
+| Matchless Crunch | Port | 36.71 µs | 51.81 µs | 30.33 ms | 24.17 MiB | 1.02 ms |
+
+Each build reproduced its own output sample for sample. The worst
+cross-build peak differences were −105.41 dBFS for Marshall and
+−99.50 dBFS for Matchless. These results measure the restored rigs in the
+offline host. They do not measure editor presentation or other presets.
+
+### Paced A1 repeat with Pulp v1.302.0
+
+The same source and SDK rendered the standard 16-channel A1 WaveNet in
+the direct headless processor. Both modes used 144,000 input frames at
+48 kHz and 128-frame callbacks. Each result summarizes two runs in
+CPU/GPU/GPU/CPU order.
+
+| Mode | Callback median | Callback p95 | Process CPU | Peak RSS | Added latency |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU | 203.92 µs | 363.52 µs | 257.12 ms | 17.44 MiB | 0 samples |
+| GPU | 154.67 µs | 346.71 µs | 433.39 ms | 38.72 MiB | 384 samples |
+
+Each GPU run delivered 1,123 blocks with zero fallback deliveries.
+The aligned peak residual was −109.23 dBFS. The faster callback came
+with higher process CPU and peak memory, plus 8 ms of added latency.
+
+With eight independent instances called in sequence on one simulated
+audio callback, GPU mode reduced the median per-run p95 callback from
+2.053 ms to 1.174 ms. The callback median was 1.076 ms on CPU and
+1.078 ms on GPU. Both CPU runs missed 17 synthetic deadlines. The GPU
+runs missed one and zero, and each delivered 8,984 GPU blocks with zero
+fallback deliveries. Process CPU increased from 1,463 to 2,449 ms and
+peak memory from 31.15 to 99.13 MiB. This headless scheduling result
+does not establish a DAW track count.
+
+The released SDK did not emit a Perfetto capture for the paced run.
+A separate diagnostic provider build of the same TONE3000 source
+recorded GPU admission and delivery events and CPU fallback priming
+spans. Across 1,125 completed CPU fallback priming spans, p95 was
+0.554 ms and the maximum was 1.141 ms. The traced run delivered no
+fallback audio. Its timings are separate from the table above.
+
+Local repeat evidence is under `build-sdk-1.302.0/current-benchmark`.
+The VST3 receipts, input digests and summaries are in `runs`. The
+paced runs are in `gpu-runs` and `gpu-eight`. The separate
+Perfetto diagnostic is in `gpu-runs`.
+
 ## macOS AUv3 validation
 
 On M5 Ultra, the port at revision
