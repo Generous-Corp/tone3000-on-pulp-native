@@ -214,6 +214,47 @@ without maintaining a live CPU shadow. This diagnostic measures a batch
 of compatible A1 captures. The released plugin does not yet use this
 grouped path for DAW bounces or A2 presets.
 
+### Real guitar DI batch with WAV decode and encode
+
+A follow-up used the NeuralAmpModelerPlugin example guitar DI, a 16-second,
+48 kHz mono 24-bit PCM WAV. We prepared 64 different 400,384-frame
+windows from that one recording and wrote each to a separate input WAV.
+Both modes opened and decoded every input, processed the Standard A1
+capture at 512 frames per block, and wrote 64 independent float32 WAVs
+using Pulp's audio-file APIs. The CPU path used 24 workers. The benchmark
+ran two trials per mode in CPU/GPU/GPU/CPU order.
+[Source fixture and repository license](https://github.com/sdatkinson/NeuralAmpModelerPlugin/tree/698c4e2f8ebb20da65229d3ebdcbd54efb4e6561)
+
+| Mode | Render wall time | Setup, WAV decode, render, and WAV write |
+| --- | ---: | ---: |
+| CPU, 24 workers | 1,582 ms | 1,888 ms |
+| Grouped GPU | 941 ms | 1,106 ms |
+
+The CPU WAVs matched byte for byte. Both GPU trials had a worst peak
+difference of −85.57 dBFS and an aggregate relative RMS difference of
+−95.45 dB. They failed the existing −95 dBFS peak criterion. At the worst
+sample, an independent double-precision WaveNet reference over a window
+with 8,192 samples of preceding context was closer to the CPU output.
+Over the subsequent 512 samples, peak deviations from that oracle were
+−101.08 dBFS for CPU and −85.98 dBFS for grouped GPU. This window
+identifies a numerical difference on the grouped path. It does not
+identify the GPU operation responsible.
+
+A separate run through the current independent-session port renderer used
+the first DI window duplicated into stereo at 128-frame host callbacks.
+After aligning the reported 384 samples, the GPU result differed from CPU
+by −86.42 dBFS peak. The GPU delivered 3,126 blocks with zero fallbacks.
+The current port therefore also missed the peak criterion on this input,
+independently of grouped dispatch.
+
+This trial measures offset windows of one guitar recording through the
+same A1 capture. It does not cover 64 unrelated performances, varied
+capture weights, or an exported DAW session. The two modes used the
+same input files. The original fixture SHA-256 is
+`0a9c16d66c095d730636c7a1a04273d23ef46b4372c3a1e5480898afb8c88c27`.
+The local source, per-input digests, and trial receipts are under
+`build-sdk-1.302.0/local-arm64-b21c1a6/offline-reamp/wav-batch`.
+
 ## IR workloads
 
 The current GPU switch applies to NAM inference. Cabinet and reverb
