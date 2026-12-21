@@ -4,6 +4,7 @@
 
 #include <pulp/state/properties_file.hpp>
 #include <vellum/view/buttons.hpp>
+#include <vellum/view/ui_components.hpp>
 #include <vellum/view/widgets.hpp>
 
 #include <algorithm>
@@ -24,25 +25,33 @@ public:
     set_access_role(AccessRole::dialog);
     set_access_label("Settings");
 
+    auto scroll = std::make_unique<vellum::view::ScrollView>();
+    scroll_ = scroll.get();
+    auto content = std::make_unique<Content>(*this);
+    content->flex().flex_grow = 1;
+    content_ = content.get();
+    scroll->add_child(std::move(content));
+    add_child(std::move(scroll));
+
     auto closeButton = std::make_unique<CloseButton>("Close settings");
     closeButton->on_click = std::move(close);
     close_ = closeButton.get();
-    add_child(std::move(closeButton));
+    content_->add_child(std::move(closeButton));
 
     auto gate = std::make_unique<GateSwitch>();
     gate->set_access_label("Show Gate");
     gate->on_toggle = [this](bool visible) { savePreference("showGate", visible); };
     gate_ = gate.get();
-    add_child(std::move(gate));
+    content_->add_child(std::move(gate));
 
     auto lite = std::make_unique<TierButton>("A2-Lite", "Sounds great and uses less CPU");
     lite->on_click = [this] { savePreference(fullNamTierPreference, false); };
     lite_ = lite.get();
-    add_child(std::move(lite));
+    content_->add_child(std::move(lite));
     auto full = std::make_unique<TierButton>("A2-Full", "Maximum accuracy model");
     full->on_click = [this] { savePreference(fullNamTierPreference, true); };
     full_ = full.get();
-    add_child(std::move(full));
+    content_->add_child(std::move(full));
 
     blockSize_ = &addSwitch("Per-Block NAM Size", blockSizeControlPreference);
     blockNormalize_ = &addSwitch("Per-Block Normalization", blockNormalizeControlPreference);
@@ -51,7 +60,7 @@ public:
       versionLink->set_access_label(versionLink->label() + ", version and licenses");
       versionLink->on_click = std::move(about);
       version_ = versionLink.get();
-      add_child(std::move(versionLink));
+      content_->add_child(std::move(versionLink));
     }
     refresh();
   }
@@ -78,6 +87,27 @@ public:
   bool owns_child_layout() const override { return true; }
 
   void layout_children() override {
+    const auto area = local_bounds();
+    scroll_->set_bounds(area);
+    scroll_->set_content_size({area.width, std::max(area.height, contentHeight)});
+    scroll_->layout_children_if_needed();
+  }
+
+private:
+  static constexpr float contentHeight = 575;
+
+  class Content final : public vellum::view::View {
+  public:
+    explicit Content(SettingsScreen& settings) : settings_(settings) {}
+    bool owns_child_layout() const override { return true; }
+    void layout_children() override { settings_.layoutContent(); }
+    void paint(vellum::canvas::Canvas& canvas) override { settings_.paintContent(canvas); }
+
+  private:
+    SettingsScreen& settings_;
+  };
+
+  void layoutContent() {
     const auto [left, width] = column();
     close_->set_bounds({left + width - 28, 28, 28, 28});
     gate_->set_bounds({left + width - 40, 76, 40, 24});
@@ -88,9 +118,9 @@ public:
     if (version_) version_->set_bounds({left, 527, width, 24});
   }
 
-  void paint(vellum::canvas::Canvas& canvas) override {
+  void paintContent(vellum::canvas::Canvas& canvas) {
     using vellum::canvas::Color;
-    const auto area = local_bounds();
+    const auto area = content_->local_bounds();
     const auto [left, width] = column();
     canvas.save();
     canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
@@ -123,7 +153,6 @@ public:
     canvas.restore();
   }
 
-private:
   void savePreference(std::string_view key, bool value) {
     pulp::state::PropertiesFile preferences;
     if (!preferencesPath_.empty()) preferences.load(preferencesPath_);
@@ -135,8 +164,9 @@ private:
   }
 
   std::pair<float, float> column() const {
-    const float width = std::max(0.f, std::min(480.f, local_bounds().width) - 48);
-    return {(local_bounds().width - width) / 2, width};
+    const auto area = content_->local_bounds();
+    const float width = std::max(0.f, std::min(480.f, area.width) - 48);
+    return {(area.width - width) / 2, width};
   }
 
   class CloseButton final : public vellum::view::TextButton {
@@ -228,12 +258,14 @@ private:
     control->set_access_label(label);
     control->on_toggle = [this, preference](bool on) { savePreference(preference, on); };
     auto* handle = control.get();
-    add_child(std::move(control));
+    content_->add_child(std::move(control));
     return *handle;
   }
 
   std::string preferencesPath_;
   std::function<void(bool)> applyGateVisibility_;
+  vellum::view::ScrollView* scroll_ = nullptr;
+  Content* content_ = nullptr;
   CloseButton* close_ = nullptr;
   GateSwitch* gate_ = nullptr;
   GateSwitch* blockSize_ = nullptr;

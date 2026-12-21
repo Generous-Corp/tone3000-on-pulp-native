@@ -72,6 +72,21 @@ int checkSettings(const std::string& path) {
   version->on_mouse_up({24, 12});
   if (!aboutOpened) return 1;
 
+  settings.set_bounds({0, 0, 1024, 400});
+  settings.layout_children_if_needed();
+  auto* scroll = dynamic_cast<vellum::view::ScrollView*>(gate->parent()->parent());
+  if (!scroll || settings.hit_test({320, 539})) return 1;
+  scroll->scroll_by(0, 300, false);
+  const float offset = scroll->scroll_y();
+  if (offset <= 139 || settings.hit_test({320, 539 - offset}) != version) return 1;
+  aboutOpened = false;
+  version->on_mouse_down({24, 12});
+  version->on_mouse_up({24, 12});
+  if (!aboutOpened) return 1;
+  settings.set_bounds({0, 0, 1024, 614});
+  settings.layout_children_if_needed();
+  if (scroll->scroll_y() != 0 || settings.hit_test({320, 539}) != version) return 1;
+
   auto* close = settings.hit_test({714, 42});
   if (!close || close == &settings) return 1;
   close->on_mouse_down({14, 14});
@@ -87,7 +102,7 @@ int checkSettings(const std::string& path) {
   unsaved->on_mouse_up({20, 12});
   if (!unsaved->is_on() || !showGate) return 1;
 
-  std::cout << "Settings gate and A2 default persisted; version, close and save failure passed.\n";
+  std::cout << "Settings gate and A2 default persisted; scrolling, version, close and save failure passed.\n";
   return 0;
 }
 

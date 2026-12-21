@@ -218,8 +218,14 @@ the test tolerance. Both differ from the normalization-off result.
 
 Regenerate the Settings capture with `tone3000-capture-main settings-plugin.png
 --settings`. The comparison report, block detail capture and interaction
-log are in `build-parity-latest/block-options-proof`. The standalone System
-Settings and native-host automation still need verification.
+log are in `build-parity-latest/block-options-proof`. The port now uses a
+Vellum scroll view for the Settings page, matching the upstream viewport
+behavior. A shortened offscreen viewport can scroll to and activate the
+version and licenses control. Expanding it restores the unscrolled layout,
+and the default-size capture is pixel-identical to the previous port capture.
+The notarized CLAP payload separately passed overflow → Settings → close
+in the offscreen host. The standalone System Settings and missing Settings
+sections remain open.
 
 | Upstream state | Visual comparison | Functional evidence | Pair |
 | --- | --- | --- | --- |
