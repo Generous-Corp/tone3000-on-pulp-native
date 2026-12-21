@@ -815,13 +815,23 @@ private:
       canvas.set_stroke_color(Color::rgba(1, 1, 0, 1));
       canvas.set_line_width(2);
       canvas.stroke_arc(35, 30, 22, 2.35f, 2.35f + value() * 4.71f);
-      const Color colors[] = {
-          secondary_ ? Color::rgba(80 / 255.0f, 80 / 255.0f, 80 / 255.0f, 1)
-                     : Color::rgba(.65f, .65f, .65f, 1),
-          secondary_ ? Color::rgba(0, 0, 0, 1) : Color::rgba(.12f, .12f, .13f, 1)};
+      const auto gray = [](int value) {
+        const float shade = value / 255.0f;
+        return Color::rgba(shade, shade, shade, 1);
+      };
+      canvas.set_fill_color(gray(29));
+      canvas.fill_circle(35, 30, 24 * .864f);
+      const int primary[][2] = {{168, 61}, {169, 36}, {151, 35}};
+      const int secondary[][2] = {{163, 163}, {169, 0}, {80, 0}};
+      const auto& shades = secondary_ ? secondary : primary;
+      const float radii[] = {24 * .849f, 24 * .8275f, 24 * .7905f};
       const float stops[] = {0, 1};
-      canvas.set_fill_gradient_linear(35, 10, 35, 50, colors, stops, 2);
-      canvas.fill_circle(35, 30, 20);
+      for (std::size_t i = 0; i < std::size(radii); ++i) {
+        const float radius = radii[i];
+        const Color colors[] = {gray(shades[i][0]), gray(shades[i][1])};
+        canvas.set_fill_gradient_linear(35, 30 - radius, 35, 30 + radius, colors, stops, 2);
+        canvas.fill_circle(35, 30, radius);
+      }
       canvas.clear_fill_gradient();
       const float angle = 2.35f + value() * 4.71f;
       canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
