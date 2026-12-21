@@ -124,9 +124,16 @@ threads during active input. The CPU run measured 142.67 ms on its
 callback thread. A second GPU run with the diagnostic trace flags set
 measured 392.74 ms on the callback thread and 2,708.18 ms elsewhere,
 but the diagnostic provider SDK was built with `PULP_TRACING=OFF`,
-so the runtime attachment could not produce a Perfetto file. Rebuild
-the diagnostic provider SDK with `PULP_TRACING=ON` for per-stage tracing.
-Keep the trace-off runs as the performance baseline.
+so the runtime attachment could not produce a Perfetto file. A subsequent
+local rebuild enabled `PULP_TRACING` alongside the experimental shared-I/O
+convolver and exact provider proof. Across 874 sampled terminal events,
+Perfetto recorded 0.035 ms p95 encoding, 0.140 ms p95 in the submit call,
+and 2.095 ms p95 from submission to observed completion. The trace reported
+no GPU-only elapsed time. The two lanes delivered 4,364 and 4,363 GPU blocks
+with two and three fallbacks, respectively. After aligning by 384 samples,
+the traced render matched the CPU reference to −117.59 dBFS peak over the
+overlap and −118.92 dBFS peak after the four-second input ended. The
+trace-off runs remain the performance baseline.
 
 [Studio 3 Live Room](https://www.tone3000.com/tones/studio-3-live-room-99227) is a real stereo room candidate with a documented 17 ms pre-delay. [Tone Charm’s spring-style reverb](https://www.tone3000.com/tones/delay-and-reverb-ambient-shoegaze-machine-by-tone-charm-audio-free-88860) is a fully wet effect candidate. The original WAV downloads require sign-in. Their duration and performance remain unmeasured here.
 
@@ -292,6 +299,10 @@ condition DSP and A2 feature examples, WaveNet 0.7.0, and SlimmableContainer
 with 4,123 GPU blocks, zero CPU fallbacks, and 384 samples of added latency.
 The latency-aligned GPU output differed from CPU by −109.99 dBFS peak on
 100 ms of stereo excitation followed by 10.9 seconds of silence.
+The Perfetto run for that same A1 fixture measured 0.174 ms p95 in the submit
+call and 1.396 ms p95 from submission to observed completion. Preparing the
+CPU fallback took 0.446 ms p95 per block, even though output always used GPU.
+The trace did not report GPU-only execution time.
 
 Keep catalog sampling separate from the factory matrix. The factory captures
 are a narrow band of A2 file sizes. For live coverage, select user-requested
