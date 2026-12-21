@@ -94,4 +94,10 @@ The current GPU switch applies to NAM inference. The cabinet and reverb convolut
 
 [Studio 3 Live Room](https://www.tone3000.com/tones/studio-3-live-room-99227) is a real stereo room candidate with a documented 17 ms pre-delay. [Tone Charm’s spring-style reverb](https://www.tone3000.com/tones/delay-and-reverb-ambient-shoegaze-machine-by-tone-charm-audio-free-88860) is a fully wet effect candidate. The original WAV downloads require sign-in. Their duration and performance remain unmeasured here.
 
+### CPU fallback cost
+
+A local tracing-enabled provider build on M5 Ultra measured `tone3000_nam_prime_cpu_fallback` around CPU inference and its buffer copies. The 16-channel A1 model ran paced for 750 callbacks at 48 kHz and 128 frames. At one instance the scope averaged 169.83 µs per callback versus 179.49 µs overall. At eight serial instances the scope averaged 143.73 µs per instance, or 1.150 ms per callback versus 1.195 ms overall. All 5,984 eligible eight-instance deliveries used the GPU with zero fallbacks. The CPU path still ran once per instance on every callback to keep recovery ready.
+
+These are elapsed times from one trace-enabled run at each count on the diagnostic SDK. They include trace overhead and possible scheduling delays. The run isolates time within the existing CPU fallback path. A paired trace-off GPU-only experiment is still needed to measure recoverable end-to-end cost and characterize the audible effect of missed blocks.
+
 See the [shared GPU audio implementation and benchmark plan](gpu-audio-plan.md).
