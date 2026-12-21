@@ -321,6 +321,14 @@ with the pinned upstream preset as the reference.
 
 ### Individual model and IR coverage
 
+Regenerate the local fixture library and its per-asset source manifest from
+the same upstream revision. The destination must be a new directory.
+
+```sh
+python3 tools/inspect_upstream_preset.py --extract-assets "$FIXTURE_DIR" \
+  "$UPSTREAM"/resources/factory-presets/*.t3kpreset
+```
+
 The active blocks in the pinned v0.0.14 factory presets contain 20 unique
 A2 SlimmableContainer files (294–301 kB) and nine unique WAV IRs, deduplicated
 by SHA-256. Each asset rendered in the offline host at 48 kHz. Each A2 file

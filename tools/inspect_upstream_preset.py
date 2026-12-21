@@ -435,14 +435,59 @@ def native_preset(body: dict) -> bytes:
     return bytes(encoded)
 
 
+def embedded_assets(node: dict):
+    """Yield only the active NAM and IR payloads in a preset tree."""
+    if node["type"] == "ChainBlock":
+        kind = node["properties"].get("type")
+        if kind in ("nam", "ir"):
+            model_id, payload = active_asset(node)
+            yield kind, model_id, payload
+    for child in node["children"]:
+        yield from embedded_assets(child)
+
+
+def extract_assets(paths: list[Path], destination: Path) -> None:
+    """Export a hash-deduplicated fixture library with its preset provenance."""
+    destination.mkdir()
+    assets: dict[str, dict] = {}
+    for path in paths:
+        receipt, _, body = read_preset(path)
+        if body is None:
+            raise ValueError(f"{path}: legacy framing has no supported extraction path")
+        for kind, model_id, payload in embedded_assets(body):
+            digest = hashlib.sha256(payload).hexdigest()
+            if digest not in assets:
+                suffix = "nam" if kind == "nam" else "wav"
+                name = f"{digest}.{suffix}"
+                (destination / name).write_bytes(payload)
+                assets[digest] = {
+                    "file": name, "sha256": digest, "bytes": len(payload),
+                    "kind": kind, "sources": [],
+                }
+            source = {"preset": path.name, "preset_sha256": receipt["sha256"], "model_id": model_id}
+            if source not in assets[digest]["sources"]:
+                assets[digest]["sources"].append(source)
+    (destination / "manifest.json").write_text(
+        json.dumps(list(assets.values()), indent=2) + "\n", encoding="utf-8")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("paths", nargs="+", type=Path)
-    parser.add_argument("--preflight", action="store_true")
-    parser.add_argument("--output", type=Path, help="write one supported preset as .tonepreset")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preflight", action="store_true")
+    mode.add_argument("--output", type=Path, help="write one supported preset as .tonepreset")
+    mode.add_argument("--extract-assets", type=Path,
+                      help="extract active NAM and IR fixtures into a new directory")
     args = parser.parse_args()
+    if args.extract_assets:
+        try:
+            extract_assets(args.paths, args.extract_assets)
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"{error}\n")
+        return 0
     if args.output:
-        if len(args.paths) != 1 or args.preflight or args.output.suffix != ".tonepreset":
+        if len(args.paths) != 1 or args.output.suffix != ".tonepreset":
             parser.error("--output requires one input and a .tonepreset destination")
         try:
             item, header, body = read_preset(args.paths[0])
