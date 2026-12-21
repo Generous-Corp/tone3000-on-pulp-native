@@ -1,6 +1,6 @@
 #pragma once
 
-#include <pulp/signal/biquad.hpp>
+#include <pulp/signal/frequency_response.hpp>
 
 #include <array>
 #include <cmath>
@@ -59,6 +59,14 @@ public:
   }
 
   bool active() const noexcept { return count_ != 0; }
+
+  float magnitudeDb(double frequency, double rate) const {
+    const double omega = pulp::signal::angular_frequency(frequency, rate);
+    double magnitude = 1.0;
+    for (std::size_t i = 0; i < count_; ++i)
+      magnitude *= pulp::signal::section_magnitude(filters_[0][i].coefficients(), omega);
+    return pulp::signal::magnitude_to_db(magnitude);
+  }
 
   float process(float sample, std::size_t channel = 0) noexcept {
     for (std::size_t i = 0; i < count_; ++i) sample = filters_[channel][i].process(sample);

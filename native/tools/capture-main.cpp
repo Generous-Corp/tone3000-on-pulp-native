@@ -124,9 +124,20 @@ int checkBlockEqControls() {
     if (settings.bands[0].gainDb != 6 || !click(599, 150) || !settings.pre ||
         !click(555, 150) || settings.enabled || !click(649, 150) ||
         settings != t3k::BlockEqSettings{} || fader->value() != .5f ||
-        !click(795, 150) || fader->visible()) return 1;
+        !click(737, 150) || fader->visible()) return 1;
+    auto* graph = root.hit_test({299 * scale, 292 * scale});
+    if (!graph || graph == &root) return 1;
+    graph->on_mouse_down({186 * scale, 119.5f * scale});
+    graph->on_mouse_drag({250 * scale, 75 * scale});
+    graph->on_mouse_up({250 * scale, 75 * scale});
+    if (settings.bands[0].frequency <= 100 || settings.bands[0].gainDb <= 0 ||
+        !click(150, 426) || settings.bands[0].type != t3k::BlockEqType::lowCut) return 1;
+    auto* q = dynamic_cast<vellum::view::Fader*>(root.hit_test({430 * scale, 425 * scale}));
+    if (!q) return 1;
+    q->set_current_value(.7);
+    if (settings.bands[0].q <= 1 || !click(795, 150) || q->visible()) return 1;
   }
-  std::cout << "EQ panel, gain, pre/post, power, and reset passed at 1x and 1.5x.\n";
+  std::cout << "EQ faders, curve drag, Q, cut type, pre/post, power, and reset passed at 1x and 1.5x.\n";
   return 0;
 }
 
@@ -138,7 +149,8 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-models") return checkModelNavigation();
   if (argc == 2 && std::string_view(argv[1]) == "--check-eq") return checkBlockEqControls();
   const bool resize = argc == 3 && std::string_view(argv[2]) == "--resize";
-  const bool eq = argc == 3 && std::string_view(argv[2]) == "--eq";
+  const bool eqCurve = argc == 3 && std::string_view(argv[2]) == "--eq-curve";
+  const bool eq = eqCurve || (argc == 3 && std::string_view(argv[2]) == "--eq");
   const bool detail = eq || (argc == 3 && std::string_view(argv[2]) == "--detail");
   const bool account = argc == 3 && std::string_view(argv[2]) == "--account";
   const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
@@ -173,7 +185,15 @@ int main(int argc, char** argv) {
     root.addKnob("", 146, true).set_value(.5f);
     root.addKnob("", 817, true).set_value(1.0f);
     root.addKnob("", 876, true).set_value(.5f);
-    root.setDetail(t3k::MainScreen::DetailState{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3", true, {}, false, false, "Amp Head"});
+    t3k::MainScreen::DetailState display{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3",
+                                         true, {}, false, false, "Amp Head"};
+    if (eqCurve) {
+      display.eq.bands[0] = {t3k::BlockEqType::lowCut, 80, 0, .71f};
+      display.eq.bands[1] = {t3k::BlockEqType::bell, 220, -2.5f, 1.2f};
+      display.eq.bands[2] = {t3k::BlockEqType::bell, 800, 3, 1};
+      display.eq.bands[5] = {t3k::BlockEqType::highCut, 9500, 0, .71f};
+    }
+    root.setDetail(std::move(display));
     // The local-model reference seeds block input at -22 dBFS and output at -16 dBFS.
     root.setBlockMeterPeaks(std::pow(10.0f, -22.0f / 20.0f), std::pow(10.0f, -16.0f / 20.0f), 0);
   }
@@ -200,11 +220,15 @@ int main(int argc, char** argv) {
   }
   root.layout_children();
   if (eq) {
-    auto* target = root.hit_test({795, 150});
-    if (!target || target == &root) return 1;
-    const auto box = target->local_bounds();
-    target->on_mouse_down({box.width / 2, box.height / 2});
-    target->on_mouse_up({box.width / 2, box.height / 2});
+    const auto click = [&](float x) {
+      auto* target = root.hit_test({x, 150});
+      if (!target || target == &root) return false;
+      const auto box = target->local_bounds();
+      target->on_mouse_down({box.width / 2, box.height / 2});
+      target->on_mouse_up({box.width / 2, box.height / 2});
+      return true;
+    };
+    if (!click(795) || (eqCurve && !click(737))) return 1;
   }
 
   const int rasterScale = resize ? 3 : 2;
