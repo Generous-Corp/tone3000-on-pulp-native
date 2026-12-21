@@ -119,6 +119,16 @@ public:
     showHeaderMenu(std::move(rows), 810, 190, true);
   }
 
+  void addLocalFileAction(std::function<void()> load) {
+    gallery_->onEmptySlotMenu([this, load = std::move(load)](vellum::view::Point point) {
+      const auto fit = fitWindow();
+      constexpr float width = 160;
+      const float x = std::clamp((point.x - fit.left) / fit.scale, 0.f, designWidth - width);
+      const float y = std::clamp(point.y / fit.scale, 0.f, designHeight + fit.stretch - 48);
+      showHeaderMenu({{"Load File", load}}, x, width, false, y);
+    });
+  }
+
   void closeHeaderMenu() {
     if (!headerMenu_) return;
     // Button callbacks can close the popover they belong to.
@@ -467,7 +477,7 @@ public:
         headerScroll_->setRows(rows.child_count(), rowHeight);
       }
       headerMenu_->flex().padding = headerMenuPadding_ * fit.scale;
-      position(*headerMenu_, fit, headerMenuLeft_, 60, headerMenuWidth_,
+      position(*headerMenu_, fit, headerMenuLeft_, headerMenuTop_, headerMenuWidth_,
                2 * headerMenuPadding_ + headerDesignRowHeight_ *
                    std::min<std::size_t>(11, rows.child_count()));
       headerMenu_->layout_children_if_needed();
@@ -1226,7 +1236,7 @@ private:
     bool settings_;
   };
 
-  void showHeaderMenu(MenuRows rows, float left, float width, bool account = false) {
+  void showHeaderMenu(MenuRows rows, float left, float width, bool account = false, float top = 60) {
     if (headerMenu_ && headerMenu_->visible()) {
       closeHeaderMenu();
       return;
@@ -1237,6 +1247,7 @@ private:
     }
     headerRowHeight_ = 0;
     headerMenuLeft_ = left;
+    headerMenuTop_ = top;
     headerMenuWidth_ = width;
     headerDesignRowHeight_ = account ? 38 : 32;
     headerMenuPadding_ = account ? 9 : 8;
@@ -1450,6 +1461,7 @@ private:
   FixedRowScroll* headerScroll_ = nullptr;
   float headerRowHeight_ = 0;
   float headerMenuLeft_ = 0;
+  float headerMenuTop_ = 60;
   float headerMenuWidth_ = 0;
   float headerDesignRowHeight_ = 32;
   float headerMenuPadding_ = 8;

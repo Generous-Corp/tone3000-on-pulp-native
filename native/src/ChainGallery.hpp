@@ -33,6 +33,13 @@ public:
     setBlocks({}, true);
   }
 
+  void onEmptySlotMenu(std::function<void(vellum::view::Point)> open) {
+    track_->openEmptyMenu = [this, open = std::move(open)](vellum::view::Point point) {
+      const auto area = bounds();
+      open({area.x + point.x - scroll_x(), area.y + point.y});
+    };
+  }
+
   void setBlocks(std::vector<Tile> blocks, bool canAppend) {
     if (track_->setBlocks(std::move(blocks), canAppend)) invalidate_layout();
   }
@@ -110,6 +117,7 @@ private:
     static constexpr float pitch = 248;
 
     explicit Track(std::function<void(std::size_t)> select) : select_(std::move(select)) {}
+    std::function<void(vellum::view::Point)> openEmptyMenu;
 
     float designWidth() const { return (slots_.size() - 1) * pitch + tile; }
 
@@ -128,6 +136,10 @@ private:
         const auto index = slots_.size();
         auto slot = std::make_unique<Slot>();
         slot->on_click = [this, index] { select_(index); };
+        slot->on_context_menu = [this, index](vellum::view::Point point) {
+          if (index >= blocks_.size() && canAppend_ && openEmptyMenu)
+            openEmptyMenu({index * pitch * scale_ + point.x, 2 * scale_ + point.y});
+        };
         slots_.push_back(slot.get());
         add_child(std::move(slot));
       }

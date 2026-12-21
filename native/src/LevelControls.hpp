@@ -5,6 +5,7 @@
 #include "CatalogViews.hpp"
 #include "MainScreen.hpp"
 #include "PresetFolder.hpp"
+#include "SettingsScreen.hpp"
 #include "SignInViews.hpp"
 #include "Processor.hpp"
 #include "UpstreamSource.hpp"
@@ -20,6 +21,7 @@
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/widgets.hpp>
 
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <unordered_map>
@@ -208,6 +210,7 @@ public:
         [this] { resetRig(); });
     main->flex().flex_grow = 1;
     main_ = main.get();
+    main_->addLocalFileAction([this] { chooseAsset("Load File", Asset::LocalTone, true); });
     main_->addTunerControls([this] { toggleTuner(); }, [this] { toggleTunerMute(); });
     main_->addPresetControls(
         [this] { stepPreset(-1); },
@@ -264,23 +267,36 @@ public:
       mainBlockKnobs_[i]->set_access_label(names[i]);
       bindBlockKnob(*mainBlockKnobs_[i], members[i]);
     }
-    auto bindFaceplate = [&](pulp::state::ParamID id, const char* name, float x, float diameter = 48) {
+    auto bindFaceplate = [&](pulp::state::ParamID id, const char* name, float x, float diameter = 48) -> vellum::view::Knob& {
       auto& knob = main_->addKnob(name, x, false, diameter);
       bindings_.push_back(vellum::view::bind_parameter(knob, params_, params_.resolve(std::to_string(id))));
+      return knob;
     };
     bindFaceplate(inputLevelId, "Input", 54);
-    bindFaceplate(gateThresholdId, "Gate", 185, 36);
+    mainGateKnob_ = &bindFaceplate(gateThresholdId, "Gate", 185, 36);
     bindFaceplate(toneBassId, "Bass", 345);
     bindFaceplate(toneMidId, "Middle", 417);
     bindFaceplate(toneTrebleId, "Treble", 489);
     bindFaceplate(outputLevelId, "Output", 970);
     auto& gatePower = main_->addPower("Gate enabled", 223);
+    mainGatePower_ = &gatePower;
     bindings_.push_back(vellum::view::bind_parameter(
         gatePower, params_, params_.resolve(std::to_string(gateEnabledId))));
     auto& eqPower = main_->addPower("Tone EQ enabled", 534);
     bindings_.push_back(vellum::view::bind_parameter(
         eqPower, params_, params_.resolve(std::to_string(toneEnabledId))));
     add_child(std::move(main));
+    const auto config = pulp::platform::special_dir(pulp::platform::SpecialDir::config);
+    const auto settingsPath = config.empty() ? std::string{} :
+        (config / "TONE3000 on Pulp" / "Editor Settings.json").string();
+    auto settings = std::make_unique<SettingsScreen>(settingsPath, [this] { showSettings(false); },
+        [this](bool show) {
+          showGate_ = show;
+          updateGateVisibility();
+        }, PULP_PLUGIN_VERSION, [this] { showAbout(true); });
+    settings_ = settings.get();
+    settings_->set_visible(false);
+    add_child(std::move(settings));
     addAboutView();
     addCatalogView();
     refreshBlock();
@@ -310,6 +326,7 @@ public:
   }
 
   void editor_idle() {
+    updateGateVisibility();
     finishCatalogModelStep();
     finishBlockInfo();
     if (tunerOpen_) main_->setTunerReading(processor_.tuner().read());
@@ -450,7 +467,7 @@ public:
   }
 
 private:
-  enum class Asset { Model, Impulse, Preset };
+  enum class Asset { Model, Impulse, Preset, LocalTone };
   enum class CatalogPurpose { browse, append, replace };
 
   class ActionButton final : public vellum::view::TextButton {
@@ -583,8 +600,23 @@ private:
     main_->setNotice(std::move(text));
   }
 
+  void updateGateVisibility() {
+    const bool show = showGate_ || processor_.state().get_value(gateEnabledId) >= .5f;
+    mainGateKnob_->set_visible(show);
+    mainGatePower_->set_visible(show);
+  }
+
+  void showSettings(bool show) {
+    if (show) settings_->refresh();
+    main_->set_visible(!show);
+    settings_->set_visible(show);
+    updateMetering();
+  }
+
   void showAbout(bool show) {
-    controls_->set_visible(!show);
+    if (show) aboutFromSettings_ = settings_->visible();
+    settings_->set_visible(!show && aboutFromSettings_);
+    controls_->set_visible(!show && !aboutFromSettings_);
     about_->set_visible(show);
   }
 
@@ -772,7 +804,7 @@ private:
   }
 
   void showAccountMenu() {
-    MainScreen::MenuRows rows{{"Settings", [this] { showControls(true); }}};
+    MainScreen::MenuRows rows{{"Settings", [this] { showSettings(true); }}};
     if constexpr (!CatalogSignIn::clientId.empty()) {
       if (catalogAuth_.update()) refreshCatalogSignIn();
       rows.emplace_back(catalogAuth_.accessToken.empty() ? "Login" : "Logout", [this] {
@@ -1175,6 +1207,7 @@ private:
     switch (asset) {
       case Asset::Model: request.filters = {{"NAM model", "nam"}}; break;
       case Asset::Impulse: request.filters = {{"Impulse response WAV", "wav"}}; break;
+      case Asset::LocalTone: request.filters = {{"NAM model or WAV impulse response", "nam;wav"}}; break;
       case Asset::Preset: request.filters = {{"TONE3000 native preset", "tonepreset"}}; break;
     }
     dialog_ = vellum::platform::FileDialog::open_async(dialogScope_, host ? host->native_handle() : nullptr,
@@ -1184,6 +1217,18 @@ private:
             switch (asset) {
               case Asset::Model: processor_.loadModel(files.front(), append); break;
               case Asset::Impulse: processor_.loadCabinet(files.front(), append); break;
+              case Asset::LocalTone: {
+                auto extension = std::filesystem::path(files.front()).extension().string();
+                std::transform(extension.begin(), extension.end(), extension.begin(),
+                               [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                if (extension == ".wav")
+                  processor_.loadCabinet(files.front(), append);
+                else if (extension == ".nam")
+                  processor_.loadModel(files.front(), append);
+                else
+                  throw std::runtime_error("Choose a NAM model or WAV impulse response");
+                break;
+              }
               case Asset::Preset: openPreset(files.front()); return;
             }
             if (append && processor_.blockCount() != 0)
@@ -1486,6 +1531,11 @@ private:
   std::optional<std::size_t> meteredBlock_, spectrumBlock_;
   std::chrono::steady_clock::time_point lastSpectrumUpdate_;
   bool catalogFromMain_ = false;
+  vellum::view::Knob* mainGateKnob_ = nullptr;
+  vellum::view::ToggleButton* mainGatePower_ = nullptr;
+  bool showGate_ = true;
+  SettingsScreen* settings_ = nullptr;
+  bool aboutFromSettings_ = false;
   vellum::view::View* controls_ = nullptr;
   vellum::view::View* about_ = nullptr;
   vellum::view::View* catalog_ = nullptr;

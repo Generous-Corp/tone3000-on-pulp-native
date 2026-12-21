@@ -1,5 +1,6 @@
 #include "src/CatalogViews.hpp"
 #include "src/MainScreen.hpp"
+#include "src/SettingsScreen.hpp"
 
 #include <pulp/runtime/trace_session.hpp>
 
@@ -14,6 +15,60 @@
 #include <thread>
 
 namespace {
+
+int checkSettings(const std::string& path) {
+  if (std::filesystem::exists(path)) {
+    std::cerr << "Use a new settings fixture path.\n";
+    return 1;
+  }
+  bool showGate = false;
+  bool closed = false;
+  bool aboutOpened = false;
+  auto applyGate = [&](bool visible) { showGate = visible; };
+  t3k::SettingsScreen settings(path, [&] { closed = true; }, applyGate,
+                               PULP_PLUGIN_VERSION, [&] { aboutOpened = true; });
+  settings.set_bounds({0, 0, 1024, 614});
+  settings.layout_children_if_needed();
+  auto* gate = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 88}));
+  if (!gate || !gate->is_on() || !showGate) return 1;
+  gate->on_mouse_down({20, 12});
+  gate->on_mouse_up({20, 12});
+  if (gate->is_on() || showGate) return 1;
+
+  t3k::SettingsScreen reopened(path, [] {}, applyGate);
+  reopened.set_bounds({0, 0, 1024, 614});
+  reopened.layout_children_if_needed();
+  auto* restored = dynamic_cast<vellum::view::Toggle*>(reopened.hit_test({708, 88}));
+  if (!restored || restored->is_on() || showGate) return 1;
+  restored->on_mouse_down({20, 12});
+  restored->on_mouse_up({20, 12});
+  settings.refresh();
+  if (!gate->is_on() || !showGate) return 1;
+
+  auto* version = settings.hit_test({320, 182});
+  if (!version || version == &settings) return 1;
+  version->on_mouse_down({24, 12});
+  version->on_mouse_up({24, 12});
+  if (!aboutOpened) return 1;
+
+  auto* close = settings.hit_test({714, 42});
+  if (!close || close == &settings) return 1;
+  close->on_mouse_down({14, 14});
+  close->on_mouse_up({14, 14});
+  if (!closed) return 1;
+
+  t3k::SettingsScreen unwritable(path + "/settings.json", [] {}, applyGate);
+  unwritable.set_bounds({0, 0, 1024, 614});
+  unwritable.layout_children_if_needed();
+  auto* unsaved = dynamic_cast<vellum::view::Toggle*>(unwritable.hit_test({708, 88}));
+  if (!unsaved || !unsaved->is_on()) return 1;
+  unsaved->on_mouse_down({20, 12});
+  unsaved->on_mouse_up({20, 12});
+  if (!unsaved->is_on() || !showGate) return 1;
+
+  std::cout << "Settings toggle persisted, reloaded and applied; version, close and save failure passed.\n";
+  return 0;
+}
 
 int checkGallery() {
   std::optional<std::size_t> selected;
@@ -40,7 +95,21 @@ int checkGallery() {
     slot->on_mouse_up({112 * scale, 112 * scale});
     if (selected != 0) return 1;
   }
-  std::cout << "Gallery hit tests passed for the first block and final insert slot at 1x and 1.5x.\n";
+  t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
+  bool loadRequested = false;
+  root.addLocalFileAction([&] { loadRequested = true; });
+  root.set_bounds({0, 0, t3k::MainScreen::designWidth, t3k::MainScreen::designHeight});
+  root.layout_children_if_needed();
+  auto* slot = root.hit_test({226, 267});
+  if (!slot || !slot->on_context_menu) return 1;
+  slot->on_context_menu({112, 112});
+  root.layout_children_if_needed();
+  auto* load = dynamic_cast<vellum::view::TextButton*>(root.hit_test({260, 292}));
+  if (!load || load->label() != "Load File") return 1;
+  load->on_mouse_down({34, 17});
+  load->on_mouse_up({34, 17});
+  if (!loadRequested) return 1;
+  std::cout << "Gallery hit tests and the insert slot's Load File action passed.\n";
   return 0;
 }
 
@@ -291,6 +360,7 @@ int checkBlockEqControls() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "--check-settings") return checkSettings(argv[2]);
   if (argc == 2 && std::string_view(argv[1]) == "--check-gallery") return checkGallery();
   if (argc == 2 && std::string_view(argv[1]) == "--check-presets") return checkPresetControls();
   if (argc == 2 && std::string_view(argv[1]) == "--check-models") return checkModelNavigation();
@@ -304,6 +374,7 @@ int main(int argc, char** argv) {
   const bool bypassed = argc == 3 && std::string_view(argv[2]) == "--detail-bypassed";
   const bool detail = eq || catalogDetail || bypassed || (argc == 3 && std::string_view(argv[2]) == "--detail");
   const bool account = argc == 3 && std::string_view(argv[2]) == "--account";
+  const bool settings = argc == 3 && std::string_view(argv[2]) == "--settings";
   const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
   const std::string_view mode = argc == 3 ? argv[2] : "";
   constexpr std::pair<std::string_view, t3k::TunerInput::Reading> tunerFixtures[] = {
@@ -318,8 +389,8 @@ int main(int argc, char** argv) {
     return fixture.first == mode;
   });
   const bool tuner = tunerFixture != std::end(tunerFixtures);
-  if (argc != 2 && !detail && !resize && !account && !artwork && !tuner) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-catalog|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner] or --check-gallery or --check-presets\n"
+  if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings) {
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-catalog|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner|--settings] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n";
     return 2;
   }
@@ -439,7 +510,12 @@ int main(int argc, char** argv) {
   auto* pixels = surface->getCanvas();
   pixels->scale(2, 2);
   vellum::canvas::SkiaCanvas canvas(pixels);
-  if (resize) {
+  if (settings) {
+    t3k::SettingsScreen screen({}, [] {}, [](bool) {}, PULP_PLUGIN_VERSION, [] {});
+    screen.set_bounds({0, 0, t3k::MainScreen::designWidth, t3k::MainScreen::designHeight});
+    screen.layout_children_if_needed();
+    screen.paint_all(canvas);
+  } else if (resize) {
     for (int frame = 0; frame < 120; ++frame) {
       PULP_TRACE_SCOPE_NAMED("render", "tone3000_offscreen_resize");
       const float scale = 1 + std::min(frame, 119 - frame) / 118.0f;
