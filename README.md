@@ -23,7 +23,7 @@ Open **Catalog** for the public Trending feed. Configure with `-DT3K_CATALOG_CLI
 
 The editor browses saved user presets from its per-user preset folder. The header arrows step through the list and wrap at either end. **New rig** clears the chain and restores the audio controls to their defaults while retaining the CPU/GPU choice.
 
-For an upstream preset with a supported serial NAM and IR chain, run `python3 tools/inspect_upstream_preset.py input.t3kpreset --output output.tonepreset`. The converter embeds the active assets and reports unsupported routing, effects, and parameters. Open the resulting file with **Open Preset**. Ampeg Bass Drive from upstream v0.0.14 converts and renders locally. The other eight factory presets still require routing or parameter support. Matched upstream audio validation is pending for the converted factory rig.
+For an upstream preset with a supported serial NAM and IR chain, run `python3 tools/inspect_upstream_preset.py input.t3kpreset --output output.tonepreset`. The converter embeds the active assets and reports unsupported routing, effects, and parameters. Open the resulting file with **Open Preset**. Ampeg Bass Drive from upstream v0.0.14 converts and renders locally. The other eight factory presets still require routing or parameter support. In matched local VST3 renders, the converted rig matched the v0.0.14 reference to −103.38 dBFS peak.
 
 ## Performance
 

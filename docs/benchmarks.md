@@ -135,3 +135,22 @@ For `main-detail-local-matched`, check the three darker block knob interiors at
 the fixture's current knob values. Check that each block meter contains all 12
 dots at x=147 and x=877, starting at y=195 with 14 pixels between centers. Use
 matched input and output peaks for a color comparison of the lit dots.
+
+For the full block detail, pass `--regions native/tools/block-detail-parity-regions.json`
+to the importer's comparison with the same design size. It checks thirteen
+regions spanning the toolbar, metadata, meters, model row, and complete knobs.
+The updated composite still fails the full-control comparison. The independent
+interior checks measure palette without pointer, ring, label, or placement
+differences.
+
+## Ampeg Bass Drive factory rig
+
+The converted three-block Ampeg Bass Drive rig matched the local upstream
+v0.0.14 VST3 to −103.38 dBFS peak over two ABBA rounds. Both ran in the same
+Pulp v1.301.2 offline host on M5 Ultra with paced 48 kHz / 128-frame callbacks,
+850 ms settling, 64 silent preroll callbacks, and 96,000 measured stereo frames.
+The source fixture was the pinned upstream factory preset. The upstream
+component state was assembled locally from its parameter tree and chain
+snapshot. The port used the older locally rebuilt VST3 at source revision
+`9fe2344ac38fd1762035469250672fbb8b1ea9e4` with unrelated local documentation
+edits present. This run does not qualify the final packaged binary.
