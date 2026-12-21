@@ -270,6 +270,37 @@ processor cannot reproduce. Keep the preflight rejection for each
 unsupported setting until the corresponding DSP and state are verified
 with the pinned upstream preset as the reference.
 
+### Individual model and IR coverage
+
+The active blocks in the pinned v0.0.14 factory presets contain 20 unique
+A2 SlimmableContainer files (294–301 kB) and nine unique WAV IRs, deduplicated
+by SHA-256. Each asset rendered in the offline host at 48 kHz. Each A2 file
+also rendered at both exposed size settings. The two sizes produced distinct
+audio for all 20 captures, and all 40 VST3 state restores produced
+byte-identical WAVs to the corresponding direct renders. The IRs include
+mono and stereo PCM and stereo float, 44.1 and 48 kHz, and durations from
+31 ms to 7.64 s. A second IR run loaded each WAV after a NAM block and
+rendered 100 ms of stereo excitation followed by 10.9 seconds of silence.
+All nine VST3 state restores produced byte-identical WAVs to the direct
+renders over that entire window. This compares the port's direct and
+hosted paths across the decay window.
+
+Eight unique local NAM Core and GPU NAM examples also rendered through the
+port on CPU. The set includes LSTM 0.5.4, WaveNet 0.5.x, WaveNet 0.6.0 with
+condition DSP and A2 feature examples, WaveNet 0.7.0, and SlimmableContainer
+0.7.0 up to 665,758 bytes. The 407,452-byte Standard A1 WaveNet rendered
+with 4,123 GPU blocks, zero CPU fallbacks, and 384 samples of added latency.
+The latency-aligned GPU output differed from CPU by −109.99 dBFS peak on
+100 ms of stereo excitation followed by 10.9 seconds of silence.
+
+Keep catalog sampling separate from the factory matrix. The factory captures
+are a narrow band of A2 file sizes. For live coverage, select user-requested
+downloads across currently trending tones and larger captures, then verify
+format and size from the file before assigning coverage. Use locally
+licensed A1 WaveNet fixtures of different sizes for the shared GPU NAM path.
+The [TONE3000 API terms](https://www.tone3000.com/api/terms) govern downloads
+and storage of catalog content.
+
 ### Factory preset performance
 
 The released upstream v0.0.14 VST3 and the port's Pulp v1.301.2 VST3
