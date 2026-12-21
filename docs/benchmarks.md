@@ -177,6 +177,14 @@ fixture of the same name. This opens Info through the editor hit target and
 renders the sign-in prompt. A full-frame comparison still includes artwork,
 statistics, routing controls and any other differences elsewhere in the frame.
 
+For the EQ curve, render `--eq-curve` and compare against the upstream
+`main-detail-eq-curve.png` at 1024×614. Pass
+`--regions native/tools/block-eq-curve-parity-regions.json` to the same
+comparison tool. The current capture fails the readout, graph, frequency
+labels, and zero line regions. Removing just the readout in an otherwise
+unchanged reference passed the whole-frame tolerance but failed the readout
+region and the overall comparison.
+
 ## Visual parity for knob interiors
 
 Compare the pinned upstream `main-empty` scenario and the offscreen standalone
