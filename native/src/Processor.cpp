@@ -15,9 +15,10 @@ namespace {
 constexpr std::array<uint8_t, 4> blockNamesTag{'T', '3', 'N', '1'};
 constexpr std::array<uint8_t, 4> blockArtworkTag{'T', '3', 'N', '2'};
 constexpr std::array<uint8_t, 4> blockCatalogTag{'T', '3', 'N', '3'};
+constexpr std::array<uint8_t, 4> blockGearTag{'T', '3', 'N', '4'};
 constexpr std::size_t blockNameLimit = 512;
 constexpr auto namesOverhead = blockNamesTag.size() + sizeof(uint32_t) +
-    Processor::maxBlocks * (7 * sizeof(uint32_t) + 2 * blockNameLimit + artworkUrlLimit);
+    Processor::maxBlocks * (8 * sizeof(uint32_t) + 3 * blockNameLimit + artworkUrlLimit);
 constexpr std::array<uint8_t, 4> gpuStateTag{'T', '3', 'G', '1'};
 constexpr std::array<uint8_t, 4> stateTag{'T', '3', 'R', '1'};
 constexpr std::array<uint8_t, 4> oldChainTag{'T', '3', 'R', '2'};
@@ -286,7 +287,8 @@ void Processor::installBlock(BlockAsset asset, bool append,
               .names = {cleanBlockName(std::move(names.tone)), cleanBlockName(std::move(names.model)),
                         isArtworkUrl(names.artwork) ? std::move(names.artwork) : std::string{},
                         std::max(0, names.toneId), std::max(0, names.modelId),
-                        std::clamp(names.modelPage, 1, 100000), names.hasOtherModels}};
+                        std::clamp(names.modelPage, 1, 100000), names.hasOtherModels,
+                        cleanBlockName(std::move(names.gear))}};
   auto destination = rig->blocks.end();
   if (replace) {
     destination = rig->blocks.begin() + replace->index;
@@ -582,21 +584,24 @@ std::vector<uint8_t> Processor::serialize_plugin_state() const {
       [](const Block& block) { return !block.names.artwork.empty(); });
   const bool hasCatalog = std::any_of(rig_->blocks.begin(), rig_->blocks.end(),
       [](const Block& block) { return block.names.toneId > 0; });
-  if (hasCatalog || hasArtwork || std::any_of(rig_->blocks.begin(), rig_->blocks.end(), [](const Block& block) {
+  const bool hasGear = std::any_of(rig_->blocks.begin(), rig_->blocks.end(),
+      [](const Block& block) { return !block.names.gear.empty(); });
+  if (hasGear || hasCatalog || hasArtwork || std::any_of(rig_->blocks.begin(), rig_->blocks.end(), [](const Block& block) {
         return !block.names.tone.empty() || !block.names.model.empty();
       })) {
-    const auto& tag = hasCatalog ? blockCatalogTag : hasArtwork ? blockArtworkTag : blockNamesTag;
+    const auto& tag = hasGear ? blockGearTag : hasCatalog ? blockCatalogTag : hasArtwork ? blockArtworkTag : blockNamesTag;
     state.insert(state.end(), tag.begin(), tag.end());
     appendU32(state, static_cast<uint32_t>(rig_->blocks.size()));
     for (const auto& block : rig_->blocks) {
       appendBlockName(state, block.names.tone);
       appendBlockName(state, block.names.model);
-      if (hasArtwork || hasCatalog) appendBlockName(state, block.names.artwork);
-      if (hasCatalog) {
+      if (hasArtwork || hasCatalog || hasGear) appendBlockName(state, block.names.artwork);
+      if (hasCatalog || hasGear) {
         appendU32(state, static_cast<uint32_t>(block.names.toneId));
         appendU32(state, static_cast<uint32_t>(block.names.modelId));
         appendU32(state, static_cast<uint32_t>(block.names.modelPage));
         appendU32(state, block.names.hasOtherModels);
+        if (hasGear) appendBlockName(state, block.names.gear);
       }
     }
   }
@@ -646,8 +651,10 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
       if (bytes.empty()) return false;
     }
     std::optional<std::vector<BlockNames>> savedNames;
-    const bool hasCatalog = bytes.size() >= blockCatalogTag.size() &&
-        std::equal(blockCatalogTag.begin(), blockCatalogTag.end(), bytes.begin());
+    const bool hasGear = bytes.size() >= blockGearTag.size() &&
+        std::equal(blockGearTag.begin(), blockGearTag.end(), bytes.begin());
+    const bool hasCatalog = hasGear || (bytes.size() >= blockCatalogTag.size() &&
+        std::equal(blockCatalogTag.begin(), blockCatalogTag.end(), bytes.begin()));
     const bool hasArtwork = hasCatalog || (bytes.size() >= blockArtworkTag.size() &&
         std::equal(blockArtworkTag.begin(), blockArtworkTag.end(), bytes.begin()));
     if (hasArtwork || (bytes.size() >= blockNamesTag.size() &&
@@ -678,6 +685,7 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
           names.modelId = static_cast<int>(modelId);
           names.modelPage = static_cast<int>(page);
           names.hasOtherModels = hasOthers != 0;
+          if (hasGear) names.gear = takeBlockName(bytes);
         }
         savedNames->push_back(std::move(names));
       }

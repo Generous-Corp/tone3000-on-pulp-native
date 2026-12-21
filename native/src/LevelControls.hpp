@@ -331,7 +331,8 @@ public:
         processor_.loadCatalogAsset(std::move(download->bytes), catalogTone_->format == "nam",
                                     catalogAppend_, catalogReplace_,
                                     {catalogTone_->title, catalogDownloadModelName_, catalogTone_->artwork,
-                                     catalogTone_->id, catalogDownloadModelId_, catalogPage_, catalogHasOtherModels_});
+                                     catalogTone_->id, catalogDownloadModelId_, catalogPage_, catalogHasOtherModels_,
+                                     catalogTone_->gear});
         const bool replaced = catalogReplace_.has_value();
         if (replaced) {
           selected_ = catalogReplace_->index;
@@ -905,7 +906,7 @@ private:
 
   CatalogTone selectedTone(const Processor::BlockNames& names) const {
     return {.title = names.tone, .id = names.toneId,
-            .format = processor_.blockIsModel(selected_) ? "nam" : "ir", .artwork = names.artwork};
+            .format = processor_.blockIsModel(selected_) ? "nam" : "ir", .gear = names.gear, .artwork = names.artwork};
   }
 
   bool canChangeCatalogModel() {
@@ -1152,10 +1153,13 @@ private:
     if (!settings) detailOpen_ = false;
     if (detailOpen_) {
       auto names = processor_.blockNames(selected_);
+      std::string gearLabel = names.gear;
+      for (const auto& gear : catalogGears)
+        if (gear.id == names.gear) gearLabel = gear.label;
       main_->setDetail(MainScreen::DetailState{
           processor_.blockIsModel(selected_) ? "NAM" : "IR", selected_, count, settings->enabled,
           std::move(names.tone), std::move(names.model), processor_.blockHasTiers(selected_), selectedArtwork,
-          names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_});
+          names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_, std::move(gearLabel)});
     } else {
       main_->setDetail({});
     }
