@@ -396,7 +396,7 @@ int main(int argc, char** argv) {
       catalog.loadCatalogAsset(assetBytes(argv[2]), false, true);
       constexpr std::string_view artworkUrl = "https://assets.tone3000.com/images/example.png";
       catalog.loadCatalogAsset(assetBytes(argv[1]), true, true, {},
-                               {"Example Amp", "Crunch", std::string(artworkUrl)});
+                               {"Example Amp", "Crunch", std::string(artworkUrl), 55, 108, 2, true});
       require(catalog.blockCount() == 3 && catalog.blockIsModel(0) &&
               !catalog.blockIsModel(1) && catalog.blockIsModel(2),
               "Catalog append did not preserve the existing model and chain order");
@@ -408,7 +408,9 @@ int main(int argc, char** argv) {
       auto& named = static_cast<t3k::Processor&>(*catalogRestore.processor());
       require(named.blockNames(0).tone == std::filesystem::path(argv[1]).stem().string() &&
               named.blockNames(2).tone == "Example Amp" && named.blockNames(2).model == "Crunch" &&
-              named.blockNames(2).artwork == artworkUrl,
+              named.blockNames(2).artwork == artworkUrl && named.blockNames(2).toneId == 55 &&
+              named.blockNames(2).modelId == 108 && named.blockNames(2).modelPage == 2 &&
+              named.blockNames(2).hasOtherModels,
               "Local and catalog metadata did not survive restore");
       auto invalidArtwork = named.serialize_plugin_state();
       const auto urlStart = std::search(invalidArtwork.begin(), invalidArtwork.end(),
@@ -421,6 +423,16 @@ int main(int argc, char** argv) {
       invalidNames[4] = 0;
       require(!named.deserialize_plugin_state(invalidNames) && catalogRestore.save_state() == catalogState,
               "Invalid metadata changed the active rig");
+
+      // Rigs saved with the artwork-only metadata version still round-trip.
+      pulp::format::HeadlessHost artworkHost(createTone3000);
+      auto& artworkRig = static_cast<t3k::Processor&>(*artworkHost.processor());
+      artworkRig.loadCatalogAsset(assetBytes(argv[1]), true, false, {},
+                                  {"Artwork Rig", "Model", std::string(artworkUrl)});
+      auto artworkState = artworkRig.serialize_plugin_state();
+      require(named.deserialize_plugin_state(artworkState) && named.serialize_plugin_state() == artworkState &&
+              named.blockNames(0).artwork == artworkUrl && named.blockNames(0).toneId == 0,
+              "The artwork-only rig did not round-trip");
 
       // Rebuild a pre-metadata simple rig with two actual assets.
       std::vector<std::uint8_t> legacy{'T', '3', 'R', '1'};

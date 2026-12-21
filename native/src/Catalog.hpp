@@ -18,7 +18,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -284,10 +286,37 @@ inline CatalogResult fetchCatalogModels(pulp::runtime::BackgroundJobContext& job
       continue;
     auto url = model["model_url"].get<std::string>();
     if (!isCatalogDownloadUrl(url)) continue;
-    result.tones.push_back({model["name"].get<std::string>(), std::move(url), 0, tone.format});
+    const auto id = model.contains("id") && model["id"].is_number_integer()
+        ? model["id"].get<std::int64_t>() : 0;
+    if (id < 0 || id > INT32_MAX) continue;
+    result.tones.push_back({model["name"].get<std::string>(), std::move(url), static_cast<int>(id), tone.format});
     if (result.tones.size() == 10) break;
   }
   return result;
+}
+
+struct CatalogModelStep {
+  CatalogTone model;
+  int page;
+};
+
+// Return the neighbor on the supplied page. A boundary moves to the wrapped
+// adjoining page, which the caller fetches before selecting its endpoint.
+inline std::optional<CatalogModelStep> catalogModelNeighbor(
+    const CatalogResult& current, int modelId, int page, int direction, int& adjoiningPage) {
+  const auto active = std::find_if(current.tones.begin(), current.tones.end(),
+      [modelId](const CatalogTone& model) { return model.id == modelId; });
+  if (active == current.tones.end()) return {};
+  if (direction > 0 && std::next(active) != current.tones.end()) return CatalogModelStep{*std::next(active), page};
+  if (direction < 0 && active != current.tones.begin()) return CatalogModelStep{*std::prev(active), page};
+  if (current.totalPages == 1) {
+    const auto& model = direction > 0 ? current.tones.front() : current.tones.back();
+    if (model.id == modelId) return {};
+    return CatalogModelStep{model, page};
+  }
+  adjoiningPage = direction > 0 ? (page == current.totalPages ? 1 : page + 1)
+                               : (page == 1 ? current.totalPages : page - 1);
+  return {};
 }
 
 inline pulp::runtime::BackgroundJobService& catalogJobs() {

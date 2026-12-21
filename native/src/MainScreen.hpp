@@ -49,6 +49,8 @@ public:
     std::string model;
     bool hasModelTiers = false;
     std::shared_ptr<CatalogArtwork> artwork;
+    bool canChooseModel = false;
+    bool canStepModel = false;
   };
 
   void addPresetControls(std::function<void()> previous, std::function<void()> next,
@@ -89,13 +91,15 @@ public:
 
   void addDetailActions(std::function<void()> back, std::function<void()> bypass,
                         std::function<void()> previous, std::function<void()> next,
-                        std::function<void()> replace, std::function<void()> remove) {
+                        std::function<void()> replace, std::function<void()> remove,
+                        std::function<void()> chooseModel = {}) {
     detailBack_ = &addAction("Back to signal chain", std::move(back));
     detailBypass_ = &addAction("Bypass block", std::move(bypass));
-    detailPrevious_ = &addAction("Previous block", std::move(previous));
-    detailNext_ = &addAction("Next block", std::move(next));
+    detailPrevious_ = &addAction("Previous model", std::move(previous));
+    detailNext_ = &addAction("Next model", std::move(next));
     detailReplace_ = &addAction("Replace block", std::move(replace));
     detailRemove_ = &addAction("Remove block", std::move(remove));
+    detailModel_ = &addAction("Browse models", std::move(chooseModel));
     setDetail({});
   }
 
@@ -104,15 +108,16 @@ public:
     detail_ = std::move(detail);
     const bool open = detail_.has_value();
     gallery_->set_visible(!open);
-    for (auto* action : {detailBack_, detailBypass_, detailPrevious_, detailNext_, detailReplace_, detailRemove_}) {
+    for (auto* action : {detailBack_, detailBypass_, detailPrevious_, detailNext_, detailReplace_, detailRemove_, detailModel_}) {
       if (action) action->set_visible(open);
     }
     for (const auto& knob : knobs_) {
       if (knob.detail) knob.view->set_visible(open);
     }
     if (detail_) {
-      detailPrevious_->set_enabled(detail_->index > 0);
-      detailNext_->set_enabled(detail_->index + 1 < detail_->count);
+      detailPrevious_->set_enabled(detail_->canStepModel);
+      detailNext_->set_enabled(detail_->canStepModel);
+      detailModel_->set_enabled(detail_->canChooseModel);
       detailBypass_->set_label(detail_->enabled ? "Bypass block" : "Enable block");
     }
     request_repaint();
@@ -193,6 +198,7 @@ public:
       position(*detailBypass_, fit, 122, 130 + stretch, 35, 38);
       position(*detailPrevious_, fit, 191, 395 + stretch, 42, 36);
       position(*detailNext_, fit, 640, 395 + stretch, 42, 36);
+      position(*detailModel_, fit, 234, 395 + stretch, 406, 36);
       position(*detailReplace_, fit, 824, 130 + stretch, 34, 38);
       position(*detailRemove_, fit, 870, 130 + stretch, 31, 38);
     }
@@ -361,8 +367,10 @@ private:
     label(canvas, "Out", 864, 383 + stretch, 13);
     canvas.set_fill_color(Color::rgba(.17f, .17f, .18f, 1));
     canvas.fill_rounded_rect(189, 395 + stretch, 586, 36, 8);
-    if (detail_->index > 0) label(canvas, "‹", 207, 418 + stretch, 20);
-    if (detail_->index + 1 < detail_->count) label(canvas, "›", 656, 418 + stretch, 20);
+    if (detail_->canStepModel) {
+      label(canvas, "‹", 207, 418 + stretch, 20);
+      label(canvas, "›", 656, 418 + stretch, 20);
+    }
     canvas.save();
     canvas.clip_rect(234, 395 + stretch, 402, 36);
     canvas.set_fill_color(Color::rgba(.91f, .91f, .93f, 1));
@@ -730,6 +738,7 @@ private:
   Action* detailNext_ = nullptr;
   Action* detailReplace_ = nullptr;
   Action* detailRemove_ = nullptr;
+  Action* detailModel_ = nullptr;
   std::optional<DetailState> detail_;
   Meter inputMeter_;
   Meter outputMeter_;

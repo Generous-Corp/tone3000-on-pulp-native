@@ -43,6 +43,24 @@ int checkGallery() {
   return 0;
 }
 
+int checkModelNavigation() {
+  t3k::CatalogResult models;
+  models.tones = {{.title = "Crunch", .id = 101}, {.title = "Crunch", .id = 102}};
+  int adjoining = 0;
+  const auto first = t3k::catalogModelNeighbor(models, 102, 1, 1, adjoining);
+  const auto last = t3k::catalogModelNeighbor(models, 101, 1, -1, adjoining);
+  if (!first || first->model.id != 101 || !last || last->model.id != 102 || adjoining != 0)
+    return 1;
+  models.totalPages = 3;
+  if (t3k::catalogModelNeighbor(models, 102, 3, 1, adjoining) || adjoining != 1) return 1;
+  if (t3k::catalogModelNeighbor(models, 101, 1, -1, adjoining) || adjoining != 3) return 1;
+  if (t3k::catalogModelNeighbor(models, 101, 2, -1, adjoining) || adjoining != 1) return 1;
+  adjoining = 0;
+  if (t3k::catalogModelNeighbor(models, 999, 2, -1, adjoining) || adjoining != 0) return 1;
+  std::cout << "Catalog model neighbors, duplicate names, and page wraparound passed.\n";
+  return 0;
+}
+
 int checkPresetControls() {
   for (const float scale : {1.0f, 1.5f}) {
     int action = 0;
@@ -85,6 +103,7 @@ int checkPresetControls() {
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-gallery") return checkGallery();
   if (argc == 2 && std::string_view(argv[1]) == "--check-presets") return checkPresetControls();
+  if (argc == 2 && std::string_view(argv[1]) == "--check-models") return checkModelNavigation();
   const bool resize = argc == 3 && std::string_view(argv[2]) == "--resize";
   const bool detail = argc == 3 && std::string_view(argv[2]) == "--detail";
   const bool account = argc == 3 && std::string_view(argv[2]) == "--account";

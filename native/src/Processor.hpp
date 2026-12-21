@@ -77,6 +77,16 @@ inline float toneBassDb(float value) { return (value * 10.0f - 5.0f) * 4.0f; }
 inline float toneMidDb(float value) { return (value * 10.0f - 5.0f) * 3.0f; }
 inline float toneTrebleDb(float value) { return (value * 10.0f - 5.0f) * 2.0f; }
 
+struct BlockNames {
+  std::string tone;
+  std::string model;
+  std::string artwork;
+  int toneId = 0;
+  int modelId = 0;
+  int modelPage = 1;
+  bool hasOtherModels = false;
+};
+
 class Processor final : public pulp::format::Processor {
 public:
   static constexpr std::size_t maxBlocks = 16;
@@ -107,11 +117,7 @@ public:
 
   void loadModel(const std::filesystem::path& file, bool append = false);
   void loadCabinet(const std::filesystem::path& file, bool append = false);
-  struct BlockNames {
-    std::string tone;
-    std::string model;
-    std::string artwork;
-  };
+  using BlockNames = t3k::BlockNames;
   BlockNames blockNames(std::size_t index) const;
   struct CatalogReplaceTarget {
     std::size_t index;

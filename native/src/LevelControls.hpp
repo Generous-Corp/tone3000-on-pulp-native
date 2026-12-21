@@ -223,8 +223,8 @@ public:
           }
           refreshBlock();
         },
-        [this] { if (selected_ > 0) --selected_; refreshBlock(); },
-        [this] { ++selected_; refreshBlock(); },
+        [this] { stepCatalogModel(-1); },
+        [this] { stepCatalogModel(1); },
         [this] { openCatalog(CatalogPurpose::replace); },
         [this] {
           try {
@@ -233,7 +233,7 @@ public:
           } catch (const std::exception& error) {
             showMainNotice(error.what());
           }
-        });
+        }, [this] { chooseCatalogModel(); });
     mainBlockKnobs_[0] = &main_->addKnob("", 146, true);
     mainBlockKnobs_[1] = &main_->addKnob("", 876, true);
     mainBlockKnobs_[2] = &main_->addKnob("", 817, true);
@@ -277,7 +277,7 @@ public:
         .viewport_policy = pulp::format::ViewportPolicy::Responsive,
     };
   }
-  ~LevelControls() override { stopMetering(); }
+  ~LevelControls() override { modelStepJob_.cancel(); stopMetering(); }
 
   void editor_opened() {
     refreshBlock();
@@ -285,6 +285,7 @@ public:
   }
 
   void editor_idle() {
+    finishCatalogModelStep();
     for (auto* card : catalogCards_) card->updateArtwork();
     for (auto& [url, artwork] : chainArtwork_)
       if (artwork->update()) main_->request_repaint();
@@ -323,7 +324,8 @@ public:
       try {
         processor_.loadCatalogAsset(std::move(download->bytes), catalogTone_->format == "nam",
                                     catalogAppend_, catalogReplace_,
-                                    {catalogTone_->title, catalogDownloadModelName_, catalogTone_->artwork});
+                                    {catalogTone_->title, catalogDownloadModelName_, catalogTone_->artwork,
+                                     catalogTone_->id, catalogDownloadModelId_, catalogPage_, catalogHasOtherModels_});
         const bool replaced = catalogReplace_.has_value();
         if (replaced) {
           selected_ = catalogReplace_->index;
@@ -349,6 +351,7 @@ public:
                            processor_.blockCount() != 0;
     vellum::view::View* gridRow = nullptr;
     const bool models = catalogTone_.has_value();
+    catalogHasOtherModels_ = models && (result->totalPages > 1 || result->tones.size() > 1);
     for (std::size_t index = 0; index < result->tones.size(); ++index) {
       if (index % 2 == 0 || models) {
         auto row = std::make_unique<vellum::view::View>();
@@ -362,7 +365,7 @@ public:
       auto& tone = result->tones[index];
       auto card = std::make_unique<CatalogCard>(tone, [this, tone, models] {
         if (models) {
-          downloadCatalogModel(tone.url, tone.title, catalogPurpose_ == CatalogPurpose::append);
+          downloadCatalogModel(tone.url, tone.title, catalogPurpose_ == CatalogPurpose::append, tone.id);
         } else if (tone.id > 0 && (tone.format == "nam" || tone.format == "ir") &&
                    !catalogAuth_.accessToken.empty()) {
           pendingCatalogTone_ = tone;
@@ -373,8 +376,8 @@ public:
       catalogCards_.push_back(card.get());
       gridRow->add_child(std::move(card));
       if (canAppend) {
-        addButton(*gridRow, "Append", [this, url = tone.url, name = tone.title] {
-          downloadCatalogModel(url, name, true);
+        addButton(*gridRow, "Append", [this, url = tone.url, name = tone.title, id = tone.id] {
+          downloadCatalogModel(url, name, true, id);
         }, 100);
       } else if (!models && index % 2 == 0 && index + 1 == result->tones.size()) {
         auto spacer = std::make_unique<vellum::view::View>();
@@ -498,7 +501,7 @@ private:
     heading->flex().flex_shrink = 0;
     catalogBack_ = addButton(*heading, "←", [this] {
       if (catalogAuth_.update()) refreshCatalogSignIn();
-      if (!catalogTone_) {
+      if (!catalogTone_ || catalogFromModelPicker_) {
         closeCatalog();
       } else {
         requestCatalog(catalogAuth_.accessToken.empty() ? std::string{} : catalogQuery_,
@@ -699,7 +702,8 @@ private:
     catalog_->set_visible(!show);
   }
 
-  void openCatalog(CatalogPurpose purpose = CatalogPurpose::browse) {
+  void openCatalog(CatalogPurpose purpose = CatalogPurpose::browse,
+                   std::optional<CatalogTone> tone = {}, int page = 1) {
     catalogReplace_ = purpose == CatalogPurpose::replace ? processor_.catalogReplaceTarget(selected_) : std::nullopt;
     if (purpose == CatalogPurpose::replace && !catalogReplace_) {
       showMainNotice("The selected block is no longer available");
@@ -707,6 +711,7 @@ private:
       return;
     }
     catalogPurpose_ = purpose;
+    catalogFromModelPicker_ = tone.has_value();
     if (catalogAuth_.update()) refreshCatalogSignIn();
     catalogFromMain_ = main_->visible();
     main_->set_visible(false);
@@ -714,7 +719,14 @@ private:
     controls_->set_visible(false);
     catalog_->set_visible(true);
     catalogSearch_->set_text("");
-    requestCatalog({}, 1);
+    if (tone) {
+      catalogTone_ = std::move(tone);
+      catalogResultsPage_ = 1;
+      catalogQuery_.clear();
+      requestCatalogPage(page);
+    } else {
+      requestCatalog({}, 1);
+    }
   }
 
   void searchCatalog() {
@@ -796,7 +808,7 @@ private:
     pendingCatalogTone_.reset();
   }
 
-  void downloadCatalogModel(std::string url, std::string name, bool append) {
+  void downloadCatalogModel(std::string url, std::string name, bool append, int modelId) {
     if (catalogAuth_.update()) refreshCatalogSignIn();
     if (catalogAuth_.accessToken.empty()) {
       catalogStatus_->set_text("Sign in to download tones");
@@ -805,6 +817,7 @@ private:
     cancelCatalogRequest();
     catalogAppend_ = append;
     catalogDownloadModelName_ = std::move(name);
+    catalogDownloadModelId_ = modelId;
     catalogStatus_->set_text("Downloading…");
     catalogDownload_ = std::make_shared<CatalogAsset>();
     catalogJob_ = catalogJobs().submit({.name = "TONE3000 model download"},
@@ -835,6 +848,97 @@ private:
     catalog_->set_visible(false);
     if (signIn_) signIn_->set_visible(false);
     showControls(!catalogFromMain_);
+  }
+
+  CatalogTone selectedTone(const Processor::BlockNames& names) const {
+    return {.title = names.tone, .id = names.toneId,
+            .format = processor_.blockIsModel(selected_) ? "nam" : "ir", .artwork = names.artwork};
+  }
+
+  bool canChangeCatalogModel() {
+    if (catalogAuth_.update()) refreshCatalogSignIn();
+    if (!catalogAuth_.accessToken.empty()) return true;
+    showMainNotice("Sign in to switch catalog models");
+    return false;
+  }
+
+  void chooseCatalogModel() {
+    const auto names = processor_.blockNames(selected_);
+    if (names.toneId > 0 && canChangeCatalogModel())
+      openCatalog(CatalogPurpose::replace, selectedTone(names), names.modelPage);
+  }
+
+  struct PendingModelStep {
+    Processor::CatalogReplaceTarget target;
+    Processor::BlockNames names;
+    CatalogAsset asset;
+    bool isModel;
+  };
+
+  void stepCatalogModel(int direction) {
+    if (modelStep_) return;
+    const auto names = processor_.blockNames(selected_);
+    const auto target = processor_.catalogReplaceTarget(selected_);
+    if (!target || names.toneId <= 0 || names.modelId <= 0 || !canChangeCatalogModel()) return;
+    auto tone = selectedTone(names);
+    modelStep_ = std::make_shared<PendingModelStep>(
+        PendingModelStep{*target, names, {}, tone.format == "nam"});
+    modelStepJob_ = catalogJobs().submit({.name = "TONE3000 switch model"},
+        [result = modelStep_, tone = std::move(tone), direction,
+         token = catalogAuth_.accessToken](auto& job) {
+      try {
+        const auto page = fetchCatalogModels(job, tone, result->names.modelPage, token);
+        if (!page.error.empty()) {
+          result->asset = {.error = page.error, .needsSignIn = page.needsSignIn};
+          return;
+        }
+        int adjoining = 0;
+        auto model = catalogModelNeighbor(page, result->names.modelId,
+                                          result->names.modelPage, direction, adjoining);
+        if (!model && adjoining > 0) {
+          const auto neighbor = fetchCatalogModels(job, tone, adjoining, token);
+          if (!neighbor.error.empty()) {
+            result->asset = {.error = neighbor.error, .needsSignIn = neighbor.needsSignIn};
+            return;
+          }
+          if (!neighbor.tones.empty()) {
+            const auto& endpoint = direction > 0 ? neighbor.tones.front() : neighbor.tones.back();
+            model = CatalogModelStep{endpoint, adjoining};
+          }
+        }
+        if (!model || model->model.id == result->names.modelId) {
+          result->asset.error = "Open the model list to choose another model";
+          return;
+        }
+        result->asset = downloadCatalogAsset(job, model->model.url, token);
+        result->names.model = std::move(model->model.title);
+        result->names.modelId = model->model.id;
+        result->names.modelPage = model->page;
+      } catch (const std::exception&) {
+        result->asset.error = "Could not switch the model";
+      }
+    });
+    refreshBlock();
+    showMainNotice("Downloading model…");
+  }
+
+  void finishCatalogModelStep() {
+    if (!modelStep_ || !modelStepJob_.is_finished()) return;
+    auto result = std::exchange(modelStep_, {});
+    if (result->asset.needsSignIn) expireCatalogSignIn();
+    if (!detailOpen_ || selected_ != result->target.index || !main_->visible()) {
+      refreshBlock();
+      return;
+    }
+    try {
+      if (!result->asset.error.empty()) throw std::runtime_error(result->asset.error);
+      processor_.loadCatalogAsset(std::move(result->asset.bytes), result->isModel,
+                                  false, result->target, std::move(result->names));
+      showMainNotice("Model loaded");
+    } catch (const std::exception& error) {
+      showMainNotice(error.what());
+    }
+    refreshBlock();
   }
 
   void refreshCatalogSignIn() {
@@ -995,7 +1099,8 @@ private:
       auto names = processor_.blockNames(selected_);
       main_->setDetail(MainScreen::DetailState{
           processor_.blockIsModel(selected_) ? "NAM" : "IR", selected_, count, settings->enabled,
-          std::move(names.tone), std::move(names.model), processor_.blockHasTiers(selected_), selectedArtwork});
+          std::move(names.tone), std::move(names.model), processor_.blockHasTiers(selected_), selectedArtwork,
+          names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_});
     } else {
       main_->setDetail({});
     }
@@ -1195,6 +1300,7 @@ private:
   std::chrono::steady_clock::time_point mainNoticeUntil_{};
   bool metering_ = false;
   bool catalogFromMain_ = false;
+  bool catalogFromModelPicker_ = false;
   vellum::view::View* controls_ = nullptr;
   vellum::view::View* about_ = nullptr;
   vellum::view::View* catalog_ = nullptr;
@@ -1225,6 +1331,10 @@ private:
   CatalogPurpose catalogPurpose_ = CatalogPurpose::browse;
   std::optional<Processor::CatalogReplaceTarget> catalogReplace_;
   bool catalogAppend_ = false;
+  bool catalogHasOtherModels_ = false;
+  int catalogDownloadModelId_ = 0;
+  std::shared_ptr<PendingModelStep> modelStep_;
+  pulp::runtime::BackgroundJobHandle modelStepJob_;
   std::string catalogDownloadModelName_;
   std::string catalogQuery_;
   int catalogPage_ = 1;
