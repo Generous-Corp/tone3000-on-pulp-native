@@ -109,3 +109,23 @@ The paced renderer also reports completion misses against the original sample cl
 For per-track parity add `--lane-output-prefix cpu` or `--lane-output-prefix gpu` to the corresponding multi-instance command. The original output is track one. Additional WAVs use the prefix and a one-based track suffix, and each receives the same fixture at a distinct deterministic gain. Check every CPU/GPU pair against its own reference. An eight-track run yielded a worst aligned peak residual of −103.05 dBFS with zero scheduled misses and zero CPU fallbacks. Pairing CPU track one with GPU track eight failed at −6.25 dBFS. These runs used the existing independent GPU sessions and checked the render interval available after alignment.
 
 See the [shared GPU audio implementation and benchmark plan](gpu-audio-plan.md).
+
+## Visual parity for knob interiors
+
+Compare the pinned upstream `main-empty` scenario and the offscreen standalone
+capture at the 1024×614 logical design size. Run the importer's
+`spike/parity/parity_diff.py` with `--ref-image`, `--cand-image`,
+`--design-w 1024 --design-h 614`, and one `--region X Y WIDTH HEIGHT` per control.
+
+| Control | Interior region |
+| --- | --- |
+| Input | 62 502 6 24 |
+| Gate | 193 511 6 16 |
+| Bass | 353 502 6 24 |
+| Middle | 425 502 6 24 |
+| Treble | 497 502 6 24 |
+| Output | 978 502 6 24 |
+
+These regions isolate the fill from the pointer and silhouette. The previous
+capture failed all six checks and the updated standalone passed all six. Keep
+the full-screen comparisons and interaction captures for the rest of each control.
