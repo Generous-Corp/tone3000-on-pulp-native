@@ -177,6 +177,10 @@ inline CatalogAsset downloadCatalogAsset(pulp::runtime::BackgroundJobContext& jo
       return {.bytes = {response.body.begin(), response.body.end()}};
     if (firstParty && response.status_code == 401)
       return {.error = "Sign in to download tones", .needsSignIn = true};
+    if (response.status_code == 403)
+      return {.error = "TONE3000 denied this file download (403)."};
+    if (response.status_code == 429)
+      return {.error = "TONE3000 is rate limiting downloads. Try again later."};
     if (response.status_code < 300 || response.status_code >= 400) break;
     auto location = response.headers.find("location");
     if (location == response.headers.end()) location = response.headers.find("Location");
