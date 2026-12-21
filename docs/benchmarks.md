@@ -273,6 +273,68 @@ same input files. The original fixture SHA-256 is
 The local source, per-input digests, and trial receipts are under
 `build-sdk-1.302.0/local-arm64-b21c1a6/offline-reamp/wav-batch`.
 
+### Capture size and input level controls
+
+We repeated the 64-stem run with two controls in CPU/GPU/GPU/CPU
+order. The small A1 used the original DI windows. The Standard A1
+used the same windows padded by 12 dB before either backend read them.
+Process wall time includes device setup, WAV decode, render, and export.
+Each row shows medians of two runs per mode. Both CPU runs for each
+control matched byte for byte. We checked every sample of all 64 mono
+WAVs in both GPU runs.
+
+| Capture and input | CPU wall time | Grouped GPU wall time | Worst peak residual |
+| --- | ---: | ---: | ---: |
+| Small A1, original DI | 265 ms | 480 ms | −138.34 dBFS |
+| Standard A1, DI padded by 12 dB | 1,880 ms | 1,140 ms | −87.46 dBFS |
+
+The small capture passed the −95 dBFS criterion and finished sooner on
+CPU. The Standard capture finished about 1.65× as fast on GPU and still
+missed the criterion. These controls use the offline prototype, with the
+24-worker CPU path and 512-frame blocks from the original DI experiment.
+The local logs and all-lane residuals are in the `gain-sweep` directory
+under the WAV batch receipt. [Pinned small and Standard A1 models](https://github.com/danielraffel/pulp-gpu-nam/tree/4a3b12aeab7f51cd961d38a4de2af68ad83d2a70/src/models)
+
+### Offline block size sweep
+
+We reran the unpadded Standard A1 DI batch at 128, 256 and 1,024 frames
+per block. Each backend processed the same 400,384 frames per stem.
+The order was CPU/GPU/GPU/CPU at each block size, with 24 CPU workers.
+Times are median process wall times including setup and WAV I/O.
+
+| Frames per block | CPU wall time | Grouped GPU wall time | Worst peak residual |
+| ---: | ---: | ---: | ---: |
+| 128 | 2.18 s | 2.10 s | −85.57 dBFS |
+| 256 | 2.11 s | 1.65 s | −85.57 dBFS |
+| 1,024 | 2.06 s | 1.09 s | −85.57 dBFS |
+
+Both CPU runs matched byte for byte at each block size. Every GPU run
+had the same worst residual magnitude on stem 1 across all 64 stems,
+matching the earlier 512-frame test. Larger blocks improve throughput
+for this offline experiment. The parity miss persists across all four
+block sizes, so the next numerical investigation can hold block size
+fixed. Logs and per-run residuals are in `block-sweep` under the WAV
+batch receipt.
+
+We also compared the first run for each backend across all four block
+sizes. Every stem was byte-identical across block sizes within its backend.
+Across the CPU/GPU pair, 79,479 of 25,624,576 samples (0.31%) exceeded the
+peak threshold, with at least one such sample on every stem. The worst
+sample was frame 146,526 (zero-based) on stem 1. These results rule out a
+block-size-dependent discrepancy for this fixture and show that the miss
+extends beyond the single largest residual. See `block-sweep/equivalence.json`
+in the local receipt.
+
+To check a repeat run from the offline probe, pass the CPU and GPU output
+directories to the all-stem checker. It compares every sample in each
+numbered WAV, validates the format and frame count, and exits with status 1
+if the worst peak residual exceeds −95 dBFS.
+
+```sh
+python3 native/tools/check-reamp-parity.py "$CPU_OUT" "$GPU_OUT" \
+  --tracks 64 --frames 400384
+```
+
 ## IR workloads
 
 The current GPU switch applies to NAM inference. Cabinet and reverb
