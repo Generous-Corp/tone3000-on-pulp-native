@@ -247,6 +247,24 @@ by −86.42 dBFS peak. The GPU delivered 3,126 blocks with zero fallbacks.
 The current port therefore also missed the peak criterion on this input,
 independently of grouped dispatch.
 
+A shader isolation pass on the same released SDK constructed a one-channel
+WaveNet whose output is exactly `tanh(input)` in real arithmetic. Against
+a double-precision reference over 32,768 inputs from −15 to +15, the
+WaveNet and dense GPU paths agreed and each had maximum absolute error
+`1.79e-7`. That bounds the isolated activation result. It does not bound
+error propagated through the full model.
+
+Diagnostic overrides of the grouped WaveNet shader then rendered the
+entire first DI stem. Zeroing the activation changed the output hash,
+verifying that the overrides reached the active shader. Explicit fused
+multiply-add and compensated summation trials produced byte-identical
+WAVs to the released shader on this backend. Splitting the convolution
+sum across two accumulators improved the peak residual to −88.63 dBFS.
+An explicit exponential activation with a small-input polynomial yielded
+−90.93 dBFS. Combining both yielded −91.38 dBFS. These trials still
+missed the −95 dBFS criterion, and no shader override was adopted.
+The diagnostic source, variants, and logs live alongside the batch receipt.
+
 This trial measures offset windows of one guitar recording through the
 same A1 capture. It does not cover 64 unrelated performances, varied
 capture weights, or an exported DAW session. The two modes used the
