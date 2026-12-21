@@ -286,10 +286,7 @@ public:
     bindings_.push_back(vellum::view::bind_parameter(
         eqPower, params_, params_.resolve(std::to_string(toneEnabledId))));
     add_child(std::move(main));
-    const auto config = pulp::platform::special_dir(pulp::platform::SpecialDir::config);
-    const auto settingsPath = config.empty() ? std::string{} :
-        (config / "TONE3000 on Pulp" / "Editor Settings.json").string();
-    auto settings = std::make_unique<SettingsScreen>(settingsPath, [this] { showSettings(false); },
+    auto settings = std::make_unique<SettingsScreen>(editorPreferencesPath(), [this] { showSettings(false); },
         [this](bool show) {
           showGate_ = show;
           updateGateVisibility();

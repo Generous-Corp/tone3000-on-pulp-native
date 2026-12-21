@@ -45,7 +45,20 @@ int checkSettings(const std::string& path) {
   settings.refresh();
   if (!gate->is_on() || !showGate) return 1;
 
-  auto* version = settings.hit_test({320, 182});
+  auto* full = dynamic_cast<vellum::view::TextButton*>(settings.hit_test({320, 301}));
+  if (!full || full->label() != "A2-Full") return 1;
+  full->on_mouse_down({24, 15});
+  full->on_mouse_up({24, 15});
+  pulp::state::PropertiesFile preferences;
+  if (!preferences.load(path) || !preferences.get_bool(t3k::fullNamTierPreference).value_or(false)) return 1;
+  reopened.refresh();
+  auto* lite = dynamic_cast<vellum::view::TextButton*>(reopened.hit_test({320, 247}));
+  if (!lite || lite->label() != "A2-Lite") return 1;
+  lite->on_mouse_down({24, 15});
+  lite->on_mouse_up({24, 15});
+  if (!preferences.load(path) || preferences.get_bool(t3k::fullNamTierPreference) != false) return 1;
+
+  auto* version = settings.hit_test({320, 383});
   if (!version || version == &settings) return 1;
   version->on_mouse_down({24, 12});
   version->on_mouse_up({24, 12});
@@ -66,7 +79,7 @@ int checkSettings(const std::string& path) {
   unsaved->on_mouse_up({20, 12});
   if (!unsaved->is_on() || !showGate) return 1;
 
-  std::cout << "Settings toggle persisted, reloaded and applied; version, close and save failure passed.\n";
+  std::cout << "Settings gate and A2 default persisted; version, close and save failure passed.\n";
   return 0;
 }
 

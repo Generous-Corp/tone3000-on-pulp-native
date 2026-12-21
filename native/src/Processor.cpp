@@ -1,4 +1,6 @@
 #include "Processor.hpp"
+
+#include <pulp/state/properties_file.hpp>
 #include "ArtworkUrl.hpp"
 
 #include <pulp/audio/audio_file.hpp>
@@ -277,7 +279,8 @@ std::optional<Processor::CatalogReplaceTarget> Processor::catalogReplaceTarget(s
 }
 
 void Processor::installBlock(BlockAsset asset, bool append,
-                             const std::optional<CatalogReplaceTarget>& replace, BlockNames names) {
+                             const std::optional<CatalogReplaceTarget>& replace, BlockNames names,
+                             float initialModelSize) {
   std::lock_guard lock(rigMutex_);
   if (replace) {
     const auto target = replace->identity.lock();
@@ -295,6 +298,7 @@ void Processor::installBlock(BlockAsset asset, bool append,
                         std::max(0, names.toneId), std::max(0, names.modelId),
                         std::clamp(names.modelPage, 1, 100000), names.hasOtherModels,
                         cleanBlockName(std::move(names.gear))}};
+  block.settings.modelSize = initialModelSize;
   auto destination = rig->blocks.end();
   if (replace) {
     destination = rig->blocks.begin() + replace->index;
@@ -331,7 +335,10 @@ void Processor::loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
     auto asset = std::make_shared<Asset<NamStage>>();
     asset->bytes = std::move(bytes);
     asset->stage.load(asset->bytes);
-    installBlock(std::move(asset), append, replace, std::move(names));
+    pulp::state::PropertiesFile preferences;
+    const bool full = asset->stage.hasTiers() && !preferencesPath_.empty() &&
+                      preferences.load(preferencesPath_) && preferences.get_bool(fullNamTierPreference).value_or(false);
+    installBlock(std::move(asset), append, replace, std::move(names), full ? 1.0f : 0.0f);
   } else {
     auto asset = std::make_shared<Asset<CabinetStage>>();
     asset->bytes = std::move(bytes);

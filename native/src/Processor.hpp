@@ -4,6 +4,7 @@
 #include "BlockSpectrum.hpp"
 #include "CabinetStage.hpp"
 #include "ChainRate.hpp"
+#include "EditorPreferences.hpp"
 #include "NoiseGate.hpp"
 #include "NamStage.hpp"
 #include "ToneStack.hpp"
@@ -94,6 +95,9 @@ struct BlockNames {
 
 class Processor final : public pulp::format::Processor {
 public:
+  explicit Processor(std::string preferencesPath = editorPreferencesPath())
+      : preferencesPath_(std::move(preferencesPath)) {}
+
   static constexpr std::size_t maxBlocks = 16;
   pulp::format::PluginDescriptor descriptor() const override {
     return {
@@ -450,7 +454,7 @@ private:
   void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
                  std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});
   void installBlock(BlockAsset asset, bool append, const std::optional<CatalogReplaceTarget>& replace,
-                    BlockNames names);
+                    BlockNames names, float initialModelSize = 0.0f);
   void publishRig(std::unique_ptr<Rig> rig);
   bool removeBlockLocked(std::size_t index);
   void updateTail();
@@ -471,6 +475,7 @@ private:
   int conversionLatency_ = 0;
   bool rigPrepared_ = false;
   bool convertRate_ = false;
+  std::string preferencesPath_;
   ChainRate chainRate_;
   std::array<float, 256> chainScratch_{}, rightScratch_{};
 

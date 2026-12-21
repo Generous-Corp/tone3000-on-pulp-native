@@ -1,5 +1,7 @@
 #pragma once
 
+#include "EditorPreferences.hpp"
+
 #include <pulp/state/properties_file.hpp>
 #include <vellum/view/buttons.hpp>
 #include <vellum/view/widgets.hpp>
@@ -29,22 +31,18 @@ public:
 
     auto gate = std::make_unique<GateSwitch>();
     gate->set_access_label("Show Gate");
-    gate->on_toggle = [this](bool visible) {
-      pulp::state::PropertiesFile preferences;
-      if (!preferencesPath_.empty()) preferences.load(preferencesPath_);
-      preferences.set_bool("showGate", visible);
-      if (preferencesPath_.empty() || !preferences.save(preferencesPath_)) {
-        refresh();
-        saveFailed_ = true;
-        request_repaint();
-        return;
-      }
-      saveFailed_ = false;
-      applyGateVisibility_(visible);
-      request_repaint();
-    };
+    gate->on_toggle = [this](bool visible) { savePreference("showGate", visible); };
     gate_ = gate.get();
     add_child(std::move(gate));
+
+    auto lite = std::make_unique<TierButton>("A2-Lite", "Sounds great and uses less CPU");
+    lite->on_click = [this] { savePreference(fullNamTierPreference, false); };
+    lite_ = lite.get();
+    add_child(std::move(lite));
+    auto full = std::make_unique<TierButton>("A2-Full", "Maximum accuracy model");
+    full->on_click = [this] { savePreference(fullNamTierPreference, true); };
+    full_ = full.get();
+    add_child(std::move(full));
     if (!version.empty() && about) {
       auto versionLink = std::make_unique<VersionButton>("TONE3000 v" + version);
       versionLink->set_access_label(versionLink->label() + ", version and licenses");
@@ -61,6 +59,9 @@ public:
     const bool visible = preferences.get_bool("showGate").value_or(true);
     gate_->set_on(visible, false);
     applyGateVisibility_(visible);
+    const bool full = preferences.get_bool(fullNamTierPreference).value_or(false);
+    lite_->setSelected(!full);
+    full_->setSelected(full);
     saveFailed_ = false;
     request_repaint();
   }
@@ -71,7 +72,9 @@ public:
     const auto [left, width] = column();
     close_->set_bounds({left + width - 28, 28, 28, 28});
     gate_->set_bounds({left + width - 40, 76, 40, 24});
-    if (version_) version_->set_bounds({left, 170, width, 24});
+    lite_->set_bounds({left, 232, width, 48});
+    full_->set_bounds({left, 286, width, 48});
+    if (version_) version_->set_bounds({left, 371, width, 24});
   }
 
   void paint(vellum::canvas::Canvas& canvas) override {
@@ -90,11 +93,28 @@ public:
     canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
     canvas.set_font("Arial", 14);
     canvas.fill_text("Reduces unwanted noise like hum and hiss while you're playing.", left, 121);
-    if (saveFailed_) canvas.fill_text("Could not save settings.", left, 151);
+    canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
+    canvas.set_font_full("Arial", 16, 600, 0, 0);
+    canvas.fill_text("NAM A2 Size", left, 175);
+    canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
+    canvas.set_font("Arial", 14);
+    canvas.fill_text("Default size for new NAM blocks. Existing blocks keep their", left, 202);
+    canvas.fill_text("own, so presets load as saved.", left, 221);
+    if (saveFailed_) canvas.fill_text("Could not save settings.", left, 355);
     canvas.restore();
   }
 
 private:
+  void savePreference(std::string_view key, bool value) {
+    pulp::state::PropertiesFile preferences;
+    if (!preferencesPath_.empty()) preferences.load(preferencesPath_);
+    preferences.set_bool(key, value);
+    const bool saved = !preferencesPath_.empty() && preferences.save(preferencesPath_);
+    refresh();
+    saveFailed_ = !saved;
+    request_repaint();
+  }
+
   std::pair<float, float> column() const {
     const float width = std::max(0.f, std::min(480.f, local_bounds().width) - 48);
     return {(local_bounds().width - width) / 2, width};
@@ -111,6 +131,41 @@ private:
       canvas.stroke_line(20, 8, 8, 20);
       if (has_focus()) canvas.stroke_rounded_rect(1, 1, 26, 26, 4);
     }
+  };
+
+  class TierButton final : public vellum::view::TextButton {
+  public:
+    TierButton(std::string label, std::string description)
+        : TextButton(std::move(label)), description_(std::move(description)) {
+      set_access_role(AccessRole::radio);
+    }
+
+    void setSelected(bool selected) {
+      selected_ = selected;
+      set_access_checked(selected ? "true" : "false");
+      request_repaint();
+    }
+
+    void paint(vellum::canvas::Canvas& canvas) override {
+      using vellum::canvas::Color;
+      canvas.save();
+      canvas.set_stroke_color(selected_ ? Color::rgba(1, 1, 1, 1) : Color::rgba(.45f, .45f, .48f, 1));
+      canvas.set_line_width(1.5f);
+      canvas.stroke_circle(9, 15, 8);
+      canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
+      if (selected_) canvas.fill_circle(9, 15, 4);
+      canvas.set_text_align(vellum::canvas::TextAlign::left);
+      canvas.set_font("Arial", 14);
+      canvas.fill_text(label(), 30, 20);
+      canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
+      canvas.fill_text(description_, 30, 40);
+      if (has_focus()) canvas.stroke_rounded_rect(1, 1, local_bounds().width - 2, 46, 4);
+      canvas.restore();
+    }
+
+  private:
+    std::string description_;
+    bool selected_ = false;
   };
 
   class VersionButton final : public vellum::view::TextButton {
@@ -153,6 +208,8 @@ private:
   std::function<void(bool)> applyGateVisibility_;
   CloseButton* close_ = nullptr;
   GateSwitch* gate_ = nullptr;
+  TierButton* lite_ = nullptr;
+  TierButton* full_ = nullptr;
   VersionButton* version_ = nullptr;
   bool saveFailed_ = false;
 };

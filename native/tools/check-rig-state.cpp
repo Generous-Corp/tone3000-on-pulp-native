@@ -1,5 +1,7 @@
 #include "src/PresetFolder.hpp"
 #include "src/Processor.hpp"
+
+#include <pulp/state/properties_file.hpp>
 #include <pulp/format/headless.hpp>
 
 #include <algorithm>
@@ -378,6 +380,50 @@ void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 4 && std::string_view(argv[1]) == "--verify-a2-default") {
+    try {
+      static const std::string path = argv[3];
+      require(!std::filesystem::exists(path), "Use a new settings fixture path");
+      auto factory = []() -> std::unique_ptr<pulp::format::Processor> {
+        return std::make_unique<t3k::Processor>(path);
+      };
+      pulp::format::HeadlessHost host(factory);
+      auto& processor = static_cast<t3k::Processor&>(*host.processor());
+      processor.loadModel(argv[2], true);
+      require(processor.blockHasTiers(0) && processor.blockSettings(0)->modelSize == 0.0f,
+              "Expected an A2-Lite block from the default settings");
+
+      pulp::state::PropertiesFile preferences;
+      preferences.set_bool(t3k::fullNamTierPreference, true);
+      require(preferences.save(path), "Could not save the A2-Full preference");
+      processor.loadModel(argv[2], true);
+      require(processor.blockSettings(0)->modelSize == 0.0f && processor.blockSettings(1)->modelSize == 1.0f,
+              "A2-Full must apply to new blocks while preserving existing blocks");
+      const auto saved = host.save_state();
+      const auto presetPath = path + ".tonepreset";
+      require(!std::filesystem::exists(presetPath), "Use a new preset fixture path");
+      processor.savePreset(presetPath);
+
+      preferences.set_bool(t3k::fullNamTierPreference, false);
+      require(preferences.save(path), "Could not save the A2-Lite preference");
+      pulp::format::HeadlessHost restored(factory);
+      require(restored.load_state(saved), "Could not restore both A2 tiers");
+      auto& reopened = static_cast<t3k::Processor&>(*restored.processor());
+      require(reopened.blockSettings(0)->modelSize == 0.0f && reopened.blockSettings(1)->modelSize == 1.0f,
+              "Restoring a rig must keep saved tiers");
+      reopened.loadModel(argv[2], true);
+      require(reopened.blockSettings(2)->modelSize == 0.0f, "New blocks must use the current A2-Lite default");
+      reopened.loadPreset(presetPath);
+      require(reopened.blockCount() == 2 && reopened.blockSettings(0)->modelSize == 0.0f &&
+                  reopened.blockSettings(1)->modelSize == 1.0f,
+              "Loading a preset must preserve both saved A2 tiers");
+      std::cout << "New A2 defaults preserve existing blocks, host state, and saved presets.\n";
+      return 0;
+    } catch (const std::exception& error) {
+      std::cerr << error.what() << '\n';
+      return 1;
+    }
+  }
   if (argc == 3 && std::string_view(argv[1]) == "--verify-preset") {
     try {
       pulp::format::HeadlessHost host(createTone3000);
