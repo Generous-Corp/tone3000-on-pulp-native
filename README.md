@@ -27,6 +27,8 @@ For an upstream preset with a supported serial NAM and IR chain, run `python3 to
 
 ## Performance
 
+The [benchmark notes](docs/benchmarks.md) include a current Vellum build comparison, the paced CPU/GPU workload, and reproduction commands.
+
 The upstream v0.0.14 VST3 and this port's CPU mode ran in the same offline Pulp v1.301.0 host on an Apple M5 Ultra. Each run used the same A2 Lite model, mono IR and stereo input at 48 kHz with 128-frame callbacks. Each result is the median of twelve runs per build after warmup. Process CPU and resident memory include the host and plugin threads.
 
 | Input IR | Build | Median callback | p95 callback | Process CPU | RSS |

@@ -1,0 +1,55 @@
+# TONE3000 benchmarks
+
+## Released upstream VST3 and the Vellum port
+
+The upstream v0.0.14 VST3 and the port at revision `7c8bd2c6f65f4d61c21dc8758e74a964ea37d9c5` ran in the same offline Pulp v1.301.0 host on Apple M5 Ultra. The port used AppleClang 21.0.0.21000503 in Release mode. Each fixture used the same A2 Lite NAM, mono IR, and five seconds of stereo input at 48 kHz with 128-frame callbacks. The editor was closed. Each result is the median of twelve runs per build in six upstream/port/port/upstream rounds. CPU and RSS include the host.
+
+| Fixture | Build | Callback median | Callback p95 | Process CPU | RSS | Plugin load |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 44.1 kHz, 80 ms cabinet | Upstream | 18.23 µs | 19.73 µs | 34.51 ms | 62.66 MiB | 13.09 ms |
+| 44.1 kHz, 80 ms cabinet | Port | 9.46 µs | 10.56 µs | 18.04 ms | 25.07 MiB | 1.17 ms |
+| 44.1 kHz, 1.17 s reverb | Upstream | 16.92 µs | 91.58 µs | 53.87 ms | 103.29 MiB | 14.22 ms |
+| 44.1 kHz, 1.17 s reverb | Port | 9.15 µs | 25.40 µs | 19.75 ms | 28.59 MiB | 1.24 ms |
+
+The peak audio differences were −115.47 dBFS and −101.19 dBFS respectively. Plugin load measures instantiation. First editor content and live resize require a separate host capture.
+
+For a repeat with your own fixtures, load the same A2 capture and IR in both builds. Use a raw upstream VST3 component state containing that rig for `UPSTREAM_STATE`. Set `UPSTREAM` and `PORT` to the plugin bundles and `HOST` to the built `tone3000-render-model` executable. Repeat these invocations in ABBA order under similar host load. Each invocation writes float32 audio, callback durations in nanoseconds, and process metrics. Restore settling and silent preroll occur before timing.
+
+```sh
+"$HOST" - "$INPUT" upstream.wav upstream.ns \
+  --vst3 "$UPSTREAM" --state "$UPSTREAM_STATE" --block 128 \
+  --settle-ms 500 --preroll 1024 --metrics upstream.json
+"$HOST" "$MODEL" "$INPUT" port.wav port.ns \
+  --vst3 "$PORT" --cabinet "$IR" --block 128 \
+  --settle-ms 500 --preroll 1024 --metrics port.json
+```
+
+## WaveNet A1 on CPU and GPU
+
+The port at revision `e657060f203f2473fb0053c99e60dd0f1b589f20` ran in the same Pulp host on the same machine. The fixture was the 16-channel [GPU NAM WaveNet A1 example](https://github.com/danielraffel/pulp-gpu-nam/blob/4a3b12aeab7f51cd961d38a4de2af68ad83d2a70/src/models/wavenet_a1_standard.nam), followed by the 1.17 s CPU reverb IR. Both modes ran paced at 48 kHz with 128-frame callbacks. Each row summarizes two runs in CPU/GPU/GPU/CPU order.
+
+| Mode | Callback median | Callback p95 | Process CPU | RSS | Reported latency |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU | 175.29 µs | 232.71 µs | 360.76 ms | 27.80 MiB | 0 samples |
+| GPU NAM | 197.42 µs | 251.08 µs | 919.62 ms | 50.83 MiB | 384 samples |
+
+The hosted renders differed by −110.69 dBFS peak after alignment. A separate direct processor run delivered 1,873 GPU blocks with zero CPU fallback blocks and a −110.54 dBFS peak residual after alignment. GPU mode adds 8 ms at 48 kHz and retains CPU processing for deadline fallback. This fixture ran more efficiently in CPU mode. Upstream v0.0.14 rejects A1 imports, so the upstream comparison above uses A2, which runs on CPU in the port.
+
+To reproduce the paced hosted comparison, select a compatible A1 model for `MODEL`. Use the same IR, input, and host settings in both runs.
+
+```sh
+"$HOST" "$MODEL" "$INPUT" cpu.wav cpu.ns --vst3 "$PORT" \
+  --cabinet "$IR" --pace on --block 128 --settle-ms 500 --preroll 64 \
+  --metrics cpu.json
+"$HOST" "$MODEL" "$INPUT" gpu.wav gpu.ns --vst3 "$PORT" \
+  --cabinet "$IR" --gpu on --pace on --block 128 --settle-ms 500 --preroll 64 \
+  --metrics gpu.json
+```
+
+For GPU-delivery counters, repeat both modes without `--vst3`, `--settle-ms`, and `--preroll`. Save the GPU run's stdout and pass the two direct renders and GPU log to `native/tools/check-gpu-parity.py`. Compare the direct runs with each other because the hosted runs include preroll.
+
+## IR workloads
+
+The current GPU switch applies to NAM inference. The cabinet and reverb convolution stays on CPU. In a separate experimental GPU-convolution harness, the 2.67 s stereo room fixture used about 1,262 ms process CPU and 189 MiB RSS on GPU, versus 97 ms and 32 MiB on CPU. The 8 s synthetic stereo control also favored CPU. These are diagnostic workloads with a separate provider build.
+
+[Studio 3 Live Room](https://www.tone3000.com/tones/studio-3-live-room-99227) is a real stereo room candidate with a documented 17 ms pre-delay. [Tone Charm’s spring-style reverb](https://www.tone3000.com/tones/delay-and-reverb-ambient-shoegaze-machine-by-tone-charm-audio-free-88860) is a fully wet effect candidate. The original WAV downloads require sign-in. Their duration and performance remain unmeasured here.
