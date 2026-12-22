@@ -1,11 +1,13 @@
 #pragma once
 
 #include "CatalogArtwork.hpp"
+#include "ChainLane.hpp"
 
 #include <vellum/view/buttons.hpp>
 #include <vellum/view/ui_components.hpp>
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <optional>
 #include <string>
@@ -22,6 +24,7 @@ public:
   struct Tile {
     std::string title;
     std::shared_ptr<CatalogArtwork> artwork;
+    ChainLane lane = ChainLane::left;
     bool operator==(const Tile&) const = default;
   };
 
@@ -40,8 +43,8 @@ public:
     };
   }
 
-  void setBlocks(std::vector<Tile> blocks, bool canAppend) {
-    if (track_->setBlocks(std::move(blocks), canAppend)) invalidate_layout();
+  void setBlocks(std::vector<Tile> blocks, bool canAppend, ChainRouting routing = {}) {
+    if (track_->setBlocks(std::move(blocks), canAppend, routing)) invalidate_layout();
   }
 
   void setDesignScale(float scale) {
@@ -65,8 +68,9 @@ public:
     track_->layout_children_if_needed();
     set_content_size({extent, area.height});
     if (!reveal_) return;
-    const float left = Track::pitch * *reveal_ * scale_;
-    const float right = left + Track::tile * scale_;
+    const auto slot = track_->slotBounds(*reveal_);
+    const float left = slot.x * scale_;
+    const float right = left + slot.width * scale_;
     const float current = scroll_x();
     const float next = std::clamp(current, right - area.width, left);
     scroll_by(next - current, 0, false);
@@ -119,15 +123,22 @@ private:
     explicit Track(std::function<void(std::size_t)> select) : select_(std::move(select)) {}
     std::function<void(vellum::view::Point)> openEmptyMenu;
 
-    float designWidth() const { return (slots_.size() - 1) * pitch + tile; }
+    float designWidth() const { return designWidth_; }
 
-    bool setBlocks(std::vector<Tile> blocks, bool canAppend) {
-      if (!slots_.empty() && blocks_ == blocks && canAppend_ == canAppend) return false;
+    vellum::view::Rect slotBounds(std::size_t index) const {
+      return positions_.empty() ? vellum::view::Rect{} : positions_[std::min(index, positions_.size() - 1)];
+    }
+
+    bool setBlocks(std::vector<Tile> blocks, bool canAppend, ChainRouting routing) {
+      if (!slots_.empty() && blocks_ == blocks && canAppend_ == canAppend && routing_ == routing) return false;
       canAppend_ = canAppend;
+      routing_ = routing;
       blocks_ = std::move(blocks);
       // Keep open insertion slots visible on an empty chain and one at the
       // end of a populated chain.
-      const auto count = std::max<std::size_t>(4, blocks_.size() + (canAppend ? 1 : 0));
+      const auto populated = blocks_.size() + (canAppend ? 1 : 0);
+      const auto count = routing_.branched ? populated : std::max<std::size_t>(4, populated);
+      updatePositions(count);
       while (slots_.size() > count) {
         remove_child(slots_.back());
         slots_.pop_back();
@@ -138,7 +149,8 @@ private:
         slot->on_click = [this, index] { select_(index); };
         slot->on_context_menu = [this, index](vellum::view::Point point) {
           if (index >= blocks_.size() && canAppend_ && openEmptyMenu)
-            openEmptyMenu({index * pitch * scale_ + point.x, 2 * scale_ + point.y});
+            openEmptyMenu({positions_[index].x * scale_ + point.x,
+                           positions_[index].y * scale_ + point.y});
         };
         slots_.push_back(slot.get());
         add_child(std::move(slot));
@@ -158,12 +170,18 @@ private:
     bool owns_child_layout() const override { return true; }
 
     void layout_children() override {
-      for (std::size_t i = 0; i < slots_.size(); ++i)
-        slots_[i]->set_bounds({pitch * i * scale_, 2 * scale_, tile * scale_, tile * scale_});
+      for (std::size_t i = 0; i < slots_.size(); ++i) {
+        const auto box = positions_[i];
+        slots_[i]->set_bounds({box.x * scale_, box.y * scale_, box.width * scale_, box.height * scale_});
+      }
     }
 
     void paint(vellum::canvas::Canvas& canvas) override {
       using vellum::canvas::Color;
+      if (routing_.branched) {
+        paintRouted(canvas);
+        return;
+      }
       constexpr float center = 114;
       constexpr float radius = 20;
       const auto body = Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1);
@@ -213,8 +231,103 @@ private:
     }
 
   private:
+    // Fit the reference's two stereo lanes into the current gallery area.
+    static constexpr float stereoScale = height / 344.0f;
+    static constexpr float stereoTile = 160 * stereoScale;
+    static constexpr float stereoGap = 24 * stereoScale;
+    static constexpr float stereoPitch = stereoTile + stereoGap;
+
+    void updatePositions(std::size_t count) {
+      positions_.resize(count);
+      if (!routing_.branched) {
+        designWidth_ = (count - 1) * pitch + tile;
+        for (std::size_t i = 0; i < count; ++i)
+          positions_[i] = {pitch * i, 2, tile, tile};
+        return;
+      }
+      std::array<std::size_t, 4> lengths{};
+      for (std::size_t i = 0; i < count; ++i) {
+        const auto lane = i < blocks_.size() ? blocks_[i].lane : ChainLane::left;
+        ++lengths[static_cast<std::size_t>(lane)];
+      }
+      const auto laneWidth = [&](ChainLane lane) {
+        return stereoPitch * std::max<std::size_t>(1, lengths[static_cast<std::size_t>(lane)]) - stereoGap;
+      };
+      const float branchLeft = laneWidth(ChainLane::head);
+      stereoStart_ = branchLeft + 2 * stereoGap;
+      stereoEnd_ = stereoStart_ + std::max(laneWidth(ChainLane::left), laneWidth(ChainLane::right));
+      const float tailStart = stereoEnd_ + 2 * stereoGap;
+      designWidth_ = routing_.merged ? tailStart + laneWidth(ChainLane::tail) : stereoEnd_;
+      const float middle = stereoPitch / 2;
+      const std::array x{stereoStart_, 0.0f, stereoStart_, tailStart};
+      const std::array y{0.0f, middle, stereoPitch, middle};
+      lengths.fill(0);
+      for (std::size_t i = 0; i < count; ++i) {
+        const auto lane = i < blocks_.size() ? blocks_[i].lane : ChainLane::left;
+        const auto row = static_cast<std::size_t>(lane);
+        positions_[i] = {x[row] + stereoPitch * lengths[row]++, y[row], stereoTile, stereoTile};
+      }
+    }
+
+    void paintRouted(vellum::canvas::Canvas& canvas) {
+      using vellum::canvas::Color;
+      const auto rail = Color::rgba(1, 1, 1, 1);
+      const auto tileColor = Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1);
+      const float mid = height / 2;
+      const float top = stereoTile / 2;
+      const float bottom = height - top;
+      const float split = stereoStart_ - stereoGap;
+      const float join = stereoEnd_ + stereoGap;
+      canvas.save();
+      canvas.scale(scale_, scale_);
+      canvas.set_line_width(2);
+      canvas.set_stroke_color(rail);
+      canvas.stroke_line(0, mid, split, mid);
+      canvas.stroke_line(split, top, split, bottom);
+      for (const float y : {top, bottom})
+        canvas.stroke_line(split, y, routing_.merged ? join : stereoEnd_, y);
+      if (routing_.merged) {
+        canvas.stroke_line(join, top, join, bottom);
+        canvas.stroke_line(join, mid, designWidth_, mid);
+      }
+      canvas.set_text_align(vellum::canvas::TextAlign::center);
+      canvas.set_font("sans-serif", 12);
+      for (std::size_t i = 0; i < positions_.size(); ++i) {
+        const auto box = positions_[i];
+        canvas.save();
+        canvas.translate(box.x, box.y);
+        canvas.set_fill_color(tileColor);
+        canvas.fill_rounded_rect(0, 0, stereoTile, stereoTile, 12);
+        const auto* block = i < blocks_.size() ? &blocks_[i] : nullptr;
+        if (block && block->artwork) {
+          canvas.save();
+          canvas.clip_rect(2, 2, stereoTile - 4, stereoTile - 4);
+          const bool painted = block->artwork->drawSquare(canvas, 0, 0, stereoTile);
+          canvas.restore();
+          if (painted) { canvas.restore(); continue; }
+        }
+        const float center = stereoTile / 2;
+        canvas.stroke_circle(center, center, 14);
+        if (block) {
+          canvas.clip_rect(6, center + 17, stereoTile - 12, 20);
+          canvas.set_fill_color(rail);
+          canvas.fill_text(block->title, center, center + 30);
+        } else {
+          canvas.stroke_line(center - 6, center, center + 6, center);
+          canvas.stroke_line(center, center - 6, center, center + 6);
+        }
+        canvas.restore();
+      }
+      canvas.restore();
+    }
+
     std::function<void(std::size_t)> select_;
     std::vector<Tile> blocks_;
+    std::vector<vellum::view::Rect> positions_;
+    ChainRouting routing_;
+    float designWidth_ = 0;
+    float stereoStart_ = 0;
+    float stereoEnd_ = 0;
     std::vector<Slot*> slots_;
     bool canAppend_ = true;
     float scale_ = 1;

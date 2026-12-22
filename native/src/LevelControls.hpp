@@ -1419,11 +1419,11 @@ private:
         artwork = entry->second;
       }
       blocks.push_back({names.tone.empty() ? (processor_.blockIsModel(index) ? "NAM" : "IR")
-                                          : std::move(names.tone), std::move(artwork)});
+                                          : std::move(names.tone), std::move(artwork), processor_.blockLane(index)});
     }
     chainArtwork_ = std::move(visibleArtwork);
     const auto selectedArtwork = count ? blocks[selected_].artwork : nullptr;
-    main_->setBlocks(std::move(blocks), count < Processor::maxBlocks);
+    main_->setBlocks(std::move(blocks), count < Processor::maxBlocks, processor_.chainRouting());
     const bool hasPrevious = selected_ > 0;
     const bool hasNext = selected_ + 1 < count;
     previous_->set_enabled(hasPrevious);

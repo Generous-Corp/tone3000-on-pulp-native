@@ -180,6 +180,27 @@ int checkGallery() {
     slot->on_mouse_up({112 * scale, 112 * scale});
     if (selected != 0) return 1;
   }
+  using Lane = t3k::ChainLane;
+  gallery.setBlocks({{"Head", {}, Lane::head}, {"Left", {}, Lane::left},
+                     {"Right", {}, Lane::right}, {"Tail", {}, Lane::tail}}, true, {true, true});
+  struct RoutedTile { float x, y; std::size_t index; };
+  constexpr RoutedTile routedTiles[] = {
+      {53, 114, 0}, {191, 53, 1}, {191, 175, 2}, {451, 114, 3}, {313, 53, 4},
+  };
+  for (const float scale : {1.0f, 1.5f}) {
+    gallery.setDesignScale(scale);
+    gallery.set_bounds({0, 0, t3k::ChainGallery::width * scale, t3k::ChainGallery::height * scale});
+    gallery.reveal(0);
+    gallery.layout_children_if_needed();
+    for (auto [x, y, index] : routedTiles) {
+      selected.reset();
+      auto* slot = dynamic_cast<vellum::view::TextButton*>(gallery.hit_test({x * scale, y * scale}));
+      if (!slot) return 1;
+      slot->on_mouse_down({53 * scale, 53 * scale});
+      slot->on_mouse_up({53 * scale, 53 * scale});
+      if (selected != index) return 1;
+    }
+  }
   t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
   bool loadRequested = false;
   root.addLocalFileAction([&] { loadRequested = true; });
@@ -194,7 +215,7 @@ int checkGallery() {
   load->on_mouse_down({34, 17});
   load->on_mouse_up({34, 17});
   if (!loadRequested) return 1;
-  std::cout << "Gallery hit tests and the insert slot's Load File action passed.\n";
+  std::cout << "Serial and routed gallery hit tests and the insert slot Load File action passed.\n";
   return 0;
 }
 
@@ -504,6 +525,7 @@ int main(int argc, char** argv) {
       (argc == 4 && std::string_view(argv[2]) == "--mono");
   const int stretch = monoStretched ? 160 : 0;
   const bool settings = argc == 3 && std::string_view(argv[2]) == "--settings";
+  const bool routed = argc == 3 && std::string_view(argv[2]) == "--routed";
   const bool catalogCards = argc == 3 && std::string_view(argv[2]) == "--catalog-cards";
   const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
   const std::string_view mode = argc == 3 ? argv[2] : "";
@@ -520,10 +542,10 @@ int main(int argc, char** argv) {
   });
   const bool tuner = tunerFixture != std::end(tunerFixtures);
   if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings &&
-      !mono && !catalogCards) {
+      !mono && !catalogCards && !routed) {
     std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--tuner|--settings] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"
-                 "       tone3000-capture-main <capture.png> --catalog-cards\n"
+                 "       tone3000-capture-main <capture.png> [--catalog-cards|--routed]\n"
                  "       tone3000-capture-main <capture.png> [--spread-on|--spread-deck] <reference fixture images>\n"
                  "       tone3000-capture-main <capture.png> --pitch-deck <reference fixture images>\n"
                  "       tone3000-capture-main <capture.png> [--mono|--mono-hot|--mono-hot-cleared|--mono-stretched|--account] <reference fixture images>\n";
@@ -677,6 +699,14 @@ int main(int argc, char** argv) {
     root.setMeterPeaks(monoHot ? 1.0f : .105f, monoHot ? .708f : .208f, 0);
   } else {
     root.setMeterPeaks(.105f, .208f, 0);
+  }
+  if (routed) {
+    using Lane = t3k::ChainLane;
+    root.setBlocks({{"ProCo RAT 2", {}, Lane::head}, {"Orange OR60", {}, Lane::left},
+                    {"Rockerverb", {}, Lane::right}, {"Cabinet", {}, Lane::tail},
+                    {"Space Echo", {}, Lane::tail}}, true, {true, true});
+    root.setSpreadAvailable(false, true);
+    root.setPresetName("Dual Orange Merge", true);
   }
   if (artwork) {
     if (!t3k::isArtworkUrl(argv[3])) return 2;

@@ -404,8 +404,8 @@ public:
     request_repaint();
   }
 
-  void setBlocks(std::vector<ChainGallery::Tile> blocks, bool canAppend) {
-    gallery_->setBlocks(std::move(blocks), canAppend);
+  void setBlocks(std::vector<ChainGallery::Tile> blocks, bool canAppend, ChainRouting routing = {}) {
+    gallery_->setBlocks(std::move(blocks), canAppend, routing);
   }
 
   vellum::view::Knob& addKnob(std::string name, float center, bool detail = false,

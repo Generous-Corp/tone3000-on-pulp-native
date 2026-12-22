@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ChainLane.hpp"
+
 #include "BlockEq.hpp"
 #include "BlockSpectrum.hpp"
 #include "CabinetStage.hpp"
@@ -173,6 +175,8 @@ public:
   void loadCabinet(const std::filesystem::path& file, bool append = false);
   using BlockNames = t3k::BlockNames;
   BlockNames blockNames(std::size_t index) const;
+  ChainLane blockLane(std::size_t index) const;
+  ChainRouting chainRouting() const;
   struct CatalogReplaceTarget {
     std::size_t index;
     std::weak_ptr<const void> identity;
@@ -628,7 +632,6 @@ private:
   using ModelAsset = std::shared_ptr<Asset<NamStage>>;
   using IrAsset = std::shared_ptr<Asset<CabinetStage>>;
   using BlockAsset = std::variant<ModelAsset, IrAsset>;
-  enum class ChainLane : uint8_t { left, head, right, tail };
   static constexpr uint32_t branchRoute = 1;
   static constexpr uint32_t branchFromRightRoute = 2;
   static constexpr uint32_t invertLeftRoute = 4;

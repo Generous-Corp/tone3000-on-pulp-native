@@ -315,6 +315,16 @@ Processor::BlockNames Processor::blockNames(std::size_t index) const {
   return index < rig_->blocks.size() ? rig_->blocks[index].names : BlockNames{};
 }
 
+ChainLane Processor::blockLane(std::size_t index) const {
+  std::lock_guard lock(rigMutex_);
+  return index < rig_->blocks.size() ? rig_->blocks[index].lane : ChainLane::left;
+}
+
+ChainRouting Processor::chainRouting() const {
+  std::lock_guard lock(rigMutex_);
+  return {rig_->route != 0, (rig_->route & mergeRoute) != 0};
+}
+
 std::optional<Processor::CatalogReplaceTarget> Processor::catalogReplaceTarget(std::size_t index) const {
   std::lock_guard lock(rigMutex_);
   if (index >= rig_->blocks.size()) return {};
