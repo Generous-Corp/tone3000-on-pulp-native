@@ -53,6 +53,13 @@ uses the pinned upstream testbed frame on the left and the signed port
 AU on the right. The port lacks Show Info Bar and places Show Pitch Shift
 below the model controls. Both items affect what is visible before scrolling.
 
+The later port added Show Info Bar and matched the visible Settings row
+order and spacing. Escape dismissal remains unverified. The offscreen AU
+probe opened Settings and recorded the synthetic Escape event, but the
+main header did not return. The installed Pulp editor's host-offered key
+route accepts Space only, so a hosted keyboard parity test must exercise
+the native key route and verify the resulting screen and focus.
+
 ## Branch-and-merge fixture
 
 The `main-stereo-branch-merge` pair uses the pinned upstream testbed's
