@@ -869,6 +869,18 @@ A deliberate headless deadline burst delivered 715 GPU blocks and 33 CPU
 fallbacks with the same −128.17 dBFS residual and 384-sample alignment.
 The released host did not emit a Perfetto trace when requested.
 
+With Pulp v1.305.1 and Vellum 0.2.8, an Apple Silicon VST3 repeat
+used the same guitar DI, Standard A1 model, and synthetic cabinet at
+48 kHz and 128 frames. Across two runs per mode in CPU/GPU/GPU/CPU order,
+CPU callback p95 was 279.7–280.6 µs and GPU callback p95 was 247.5–252.4 µs.
+CPU used 613–647 ms of process CPU and 28.3–28.6 MiB peak RSS.
+GPU used 1,613–1,645 ms of process CPU and 49.8–52.8 MiB peak RSS,
+adding 384 samples of host latency. Both GPU runs matched CPU to
+−112.55 dBFS peak after alignment. A separate direct repeat delivered
+3,126 GPU blocks with zero fallbacks and the same aligned residual.
+The hosted probe reports latency and output. The direct probe supplies
+delivery counts. Local receipts are in `build-sdk-1.305.1/paced-gpu`.
+
 ### Small host buffers with A1
 
 The v1.302.0 headless renderer repeated the 16-channel A1 workload at 48 kHz
