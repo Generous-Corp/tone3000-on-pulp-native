@@ -5,8 +5,8 @@ The port capture is from `d2b1884ea56f5de73a3a282d61a20a322e48235d`. The invento
 all 126 named upstream testbed states. All 126 upstream captures exist. The
 baseline run produced 10 equal-size pairs. The Settings and inline model
 picker runs added three pairs. The loaded mono chain, hot meters and stretched
-mono chain runs added three more. The signed-out account menu adds one more,
-leaving 109 states without matching port captures. All 17 pairs have pixel differences. Differences include renderer and fixture differences and
+mono chain runs added three more. The signed-out account menu and the branch-and-merge fixture add one pair each,
+leaving 108 states without matching port captures. All 18 pairs have pixel differences. Differences include renderer and fixture differences and
 require review by control. No row has enough evidence to sign off as 1:1.
 
 The pair paths below are relative to the checkout. The files are local build
@@ -143,7 +143,7 @@ Load local models and IRs. Open and close each detail, toggle bypass, and verify
 | Signal chain - stereo, branched (`main-stereo-branched`) | Port capture missing | Unverified | — |
 | Signal chain - stereo, merged (`main-stereo-merged`) | Port capture missing | Unverified | — |
 | Signal chain - stereo, merged into an amp (`main-stereo-merged-amp`) | Port capture missing | Unverified | — |
-| Signal chain - stereo, branched and merged (`main-stereo-branch-merge`) | Port capture missing | Unverified | — |
+| Signal chain - stereo, branched and merged (`main-stereo-branch-merge`) | Different. Loaded tile positions and rails align. | Partial. Offscreen tile and merge selection passed. | [A/B](../build-sdk-1.305.1/main-stereo-branch-merge-ab.png) |
 | Signal chain - stereo, routing menu (`main-stereo-routing-menu`) | Port capture missing | Unverified | — |
 | Tuner - no signal (`main-tuner-idle`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-tuner-idle.png) |
 | Tuner - in tune (`main-tuner-intune`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-tuner-intune.png) |
