@@ -550,16 +550,18 @@ private:
     const auto& [power, amount, step, tonality, windowControl, mix] = pitchControls_;
     const bool enabled = power.get() >= .5f;
     pitch_.setEnabled(enabled);
-    if (!pitch_.isRunning() && pitchLatency_.load(std::memory_order_relaxed) == 0) return;
+    const auto currentLatency = pitchLatency_.load(std::memory_order_relaxed);
+    // Hold the active window and latency while the delayed signal fades out.
+    if (!enabled && (pitch_.isRunning() || currentLatency == 0)) return;
     const auto window = PitchStage::windowFromIndex(static_cast<int>(std::lround(windowControl.get() * 3)));
-    if (pitch_.isRunning()) {
+    if (enabled) {
       const float semitones = PitchStage::decodeSemitones(amount.get());
       const float cutoff = tonality.get();
       pitch_.setParams({step.get() >= .5f ? std::round(semitones) : semitones,
                         cutoff < 1.f ? 1000.f * std::pow(20.f, cutoff) : 0.f, window, mix.get()});
     }
     const int latency = enabled ? PitchStage::latencySamples(window, pitchRate_) : 0;
-    if (pitchLatency_.load(std::memory_order_relaxed) != latency) {
+    if (currentLatency != latency) {
       pitchLatency_.store(latency, std::memory_order_relaxed);
       flag_latency_changed();
     }

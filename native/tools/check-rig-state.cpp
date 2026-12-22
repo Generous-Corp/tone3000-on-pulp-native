@@ -438,7 +438,14 @@ void checkAuState(const char* binary, const std::vector<uint8_t>& seed,
           "AU quantized a fractional pitch with Step disabled");
   set(t3k::pitchWindowId, 1);
   require(latency() == baseLatency + 1488, "AU did not update 60 ms pitch window latency");
-  set(t3k::pitchEnabledId, 0);
+  require(AudioUnitSetParameter(unit, t3k::pitchEnabledId, kAudioUnitScope_Global,
+                                0, 0, 0) == noErr, "AU rejected pitch bypass");
+  unsigned bypassBlocks = 0;
+  renderBlocks([&](auto& output, const auto& source) {
+    renderAu(output, source);
+    if (++bypassBlocks == 1)
+      require(latency() == baseLatency + 1488, "AU announced bypass latency during the pitch fade");
+  });
   require(latency() == baseLatency, "AU did not restore bypass latency");
   require(AudioUnitUninitialize(unit) == noErr, "Could not uninitialize the AU");
   std::cout << "AU pitch latency followed power and buffer changes (0, 768, 1488, 0 added samples).\n";
