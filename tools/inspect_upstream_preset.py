@@ -258,13 +258,16 @@ def is_empty_insert(node: dict[str, object]) -> bool:
             {key: value for key, value in props.items() if key != "id"} == defaults)
 
 BRANCH_LANES = {"ChainBlocks": 0, "HeadChainBlocks": 1, "RightChainBlocks": 2}
+MERGE_LANES = {**BRANCH_LANES, "TailChainBlocks": 3}
 
 
 def is_native_branch(snapshot: dict) -> bool:
     properties = snapshot["properties"]
     return (properties.get("stereoEnabled") is True and properties.get("branched") is True and
             properties.get("branchSide") in ("left", "right") and
-            not any(properties.get(key) for key in ("merged", "spreadPre", "branchAfterBlockId")))
+            (not properties.get("merged") or
+             (properties.get("merged") is True and properties.get("mergeSide") in ("left", "right"))) and
+            not any(properties.get(key) for key in ("spreadPre", "branchAfterBlockId")))
 
 
 def conversion_diagnostics(node: dict[str, object]) -> list[str]:
@@ -278,17 +281,19 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
     if len(snapshots) != 1:
         diagnostics.append("expected exactly one chain snapshot")
     native_branch = len(snapshots) == 1 and is_native_branch(snapshots[0])
+    native_merge = native_branch and snapshots[0]["properties"].get("merged") is True
     for snapshot in snapshots:
         properties = snapshot["properties"]
         for field in ("stereoEnabled", "branched", "merged", "spreadPre", "branchAfterBlockId"):
-            if properties.get(field) and not (native_branch and field in ("stereoEnabled", "branched")):
+            if (properties.get(field) and not (native_branch and field in ("stereoEnabled", "branched")) and
+                    not (native_merge and field == "merged")):
                 diagnostics.append(f"unsupported routing: {field}")
         lanes = snapshot["children"]
         if sum(lane["type"] == "ChainBlocks" for lane in lanes) != 1:
             diagnostics.append("expected exactly one primary chain lane")
-        supported_lanes = BRANCH_LANES if native_branch else {"ChainBlocks"}
-        if native_branch and any(sum(lane["type"] == name for lane in lanes) != 1 for name in BRANCH_LANES):
-            diagnostics.append("expected exactly one head and one lane per side")
+        supported_lanes = MERGE_LANES if native_merge else BRANCH_LANES if native_branch else {"ChainBlocks"}
+        if native_branch and any(sum(lane["type"] == name for lane in lanes) != 1 for name in supported_lanes):
+            diagnostics.append("expected exactly one of each configured lane")
         for lane in lanes:
             if lane["type"] not in supported_lanes and any(not is_empty_insert(block) for block in lane["children"]):
                 diagnostics.append(f"unsupported populated chain lane: {lane['type']}")
@@ -333,6 +338,7 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
                 branch_switch = (native_branch and param_id in {"alignEnabled", "chainInvertLeft",
                                                                  "chainInvertRight"} and
                                  numeric and value in (0, 1))
+                merge_alignment = native_merge and param_id == "alignOffset" and numeric and 0 <= value <= 1
                 inactive_spread_offset = param_id == "spreadOffset" and not spread_enabled
                 # Align runs on two-chain and merged routes only. A mono
                 # serial rig can use Spread while its saved Align deck is idle.
@@ -341,7 +347,8 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
                 inactive = inactive_alignment or (
                     numeric and (inactive_spread_offset or inactive_offset) and 0.0 <= value <= 1.0
                 )
-                if not numeric or (not native_spread and not native_balance and not branch_switch and not inactive and
+                if not numeric or (not native_spread and not native_balance and not branch_switch and
+                                   not merge_alignment and not inactive and
                                    value != DEFAULT_IMAGE_CONTROLS[param_id]):
                     diagnostics.append(f"unsupported image setting: {param_id}")
             elif isinstance(param_id, str) and param_id in PITCH_CONTROL_RANGES:
@@ -472,7 +479,8 @@ def native_preset(body: dict) -> bytes:
 
     snapshot = next(child for child in body["children"] if child["type"] == "ChainSnapshot")
     branch = is_native_branch(snapshot)
-    lanes = BRANCH_LANES if branch else {"ChainBlocks": 0}
+    merge = branch and snapshot["properties"].get("merged") is True
+    lanes = MERGE_LANES if merge else BRANCH_LANES if branch else {"ChainBlocks": 0}
     lane_blocks = [(lanes[lane["type"]], block) for lane in snapshot["children"]
                    if lane["type"] in lanes for block in lane["children"] if not is_empty_insert(block)]
     blocks = [block for _, block in lane_blocks]
@@ -511,7 +519,11 @@ def native_preset(body: dict) -> bytes:
         route = 1 | (2 if snapshot["properties"]["branchSide"] == "right" else 0)
         route |= (4 if values.get("chainInvertLeft") else 0) | (8 if values.get("chainInvertRight") else 0)
         route |= 16 if values.get("alignEnabled") else 0
+        if merge:
+            route |= 32 | (64 if snapshot["properties"]["mergeSide"] == "right" else 0)
         encoded.extend(struct.pack("<I", route))
+        if merge:
+            encoded.extend(struct.pack("<f", number(values.get("alignOffset", 0.5), 0, 1, "alignOffset")))
     for (lane, block), eq in zip(lane_blocks, block_eq):
         props = block["properties"]
         enabled = props.get("enabled", True)

@@ -135,6 +135,7 @@ void Processor::Rig::summarize() {
   simple = route == 0;
   compact = route == 0;
   normalizeNam = false;
+  tailHasNam = false;
   std::size_t payloadBytes = 0;
   if (blocks.size() > maxBlocks) throw std::runtime_error("The rig has too many blocks");
   for (auto& block : blocks) {
@@ -144,6 +145,7 @@ void Processor::Rig::summarize() {
     simple = simple && block.settings == BlockSettings{};
     payloadBytes += std::visit([](const auto& asset) { return asset->bytes->size(); }, block.asset);
     if (auto model = std::get_if<ModelAsset>(&block.asset)) {
+      tailHasNam |= block.lane == ChainLane::tail && block.settings.enabled;
       auto settings = block.settings;
       settings.modelSize = 0.0f;
       settings.normalizeModel = false;
@@ -160,8 +162,9 @@ void Processor::Rig::summarize() {
 
   // Only IRs after the last NAM can open the mono chain into stereo.
   // Record the first stereo IR in playback order.
-  if (route) return;
+  if (route && !(route & mergeRoute)) return;
   for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
+    if (route && it->lane != ChainLane::tail) continue;
     if (!it->settings.enabled) continue;
     const auto ir = std::get_if<IrAsset>(&it->asset);
     if (!ir) break;
@@ -199,14 +202,14 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
 }
 
 void Processor::updateTail() {
-  std::array<int, 3> laneTails{};
+  std::array<int, 4> laneTails{};
   if (ChainRate::processingRate(rigRate_) == ChainRate::baseRate)
     for (const auto& block : rig_->blocks) {
       if (!block.settings.enabled) continue;
       if (const auto ir = std::get_if<IrAsset>(&block.asset))
         laneTails[static_cast<std::size_t>(block.lane)] += (*ir)->stage.tailSamples();
     }
-  const auto chainTail = laneTails[1] + std::max(laneTails[0], laneTails[2]);
+  const auto chainTail = laneTails[1] + std::max(laneTails[0], laneTails[2]) + laneTails[3];
   const int samples = static_cast<int>(std::ceil(chainTail * rigRate_ / ChainRate::baseRate));
   if (tailSamples_.exchange(samples, std::memory_order_relaxed) != samples)
     flag_tail_changed();
@@ -468,7 +471,7 @@ std::optional<Processor::HistoryKey> Processor::continuousEditKey(
 }
 
 Processor::ChainSnapshot Processor::captureChain() const {
-  ChainSnapshot snapshot{.route = rig_->route};
+  ChainSnapshot snapshot{.route = rig_->route, .mergeOffset = rig_->mergeOffset};
   snapshot.blocks.reserve(rig_->blocks.size());
   for (const auto& block : rig_->blocks) {
     const auto bytes = std::visit([](const auto& asset) { return asset->bytes; }, block.asset);
@@ -516,6 +519,7 @@ bool Processor::stepHistory(bool redo) {
   auto next = std::make_unique<Rig>();
   next->gpuRequested = rig_->gpuRequested;
   next->route = source.back().route;
+  next->mergeOffset = source.back().mergeOffset;
   next->blocks.reserve(source.back().blocks.size());
   for (const auto& saved : source.back().blocks) {
     const auto unchanged = std::find_if(rig_->blocks.begin(), rig_->blocks.end(), [&](const Block& block) {
@@ -626,10 +630,10 @@ bool Processor::setBlockSettings(std::size_t index, BlockSettings settings) {
 }
 
 void Processor::renderSerial(const Rig& rig, std::span<float> primary, std::span<float> secondary,
-                             float targetDb, bool meterAudio, std::optional<ChainLane> lane) {
+                             float targetDb, bool meterAudio, std::optional<ChainLane> lane,
+                             bool stereoOpened) {
   const auto frames = primary.size();
   const bool stereo = !secondary.empty();
-  bool stereoOpened = false;
   std::size_t padding = 0;
   const auto spectrumSelection = blockSpectrum_.selection();
   for (std::size_t index = 0; index < rig.blocks.size(); ++index) {
@@ -709,7 +713,7 @@ void Processor::renderSerial(const Rig& rig, std::span<float> primary, std::span
     } else {
       const auto& ir = std::get<IrAsset>(block.asset);
       if (!ir->stage.active()) continue;
-      const bool opensStereo = stereo && ir.get() == rig.stereoStartIr;
+      const bool opensStereo = stereo && !stereoOpened && ir.get() == rig.stereoStartIr;
       const float wetMix = mix < 0.0f ? ir->stage.defaultMix() : mix;
       for (std::size_t i = padding; i < frames; ++i) {
         const float fade = smoothStartup(ir->startupWet, 0.0f, 1.0f, i, restoreWetFrames);
@@ -779,7 +783,7 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
   constexpr auto payloadOverhead = presetTag.size() + stateTag.size() + 2 * sizeof(uint32_t);
   constexpr auto currentOverhead = payloadOverhead + controls.size() * sizeof(uint32_t);
   constexpr auto oldOverhead = payloadOverhead + 2 * sizeof(uint32_t);
-  const auto bytes = readAsset(file, rigLimit + currentOverhead + sizeof(uint32_t) +
+  const auto bytes = readAsset(file, rigLimit + currentOverhead + 2 * sizeof(uint32_t) +
       maxBlocks * (blockOverhead + 1) + gpuStateTag.size() + namesOverhead);
   const bool old = bytes.size() >= oldOverhead &&
       std::equal(oldPresetTag.begin(), oldPresetTag.end(), bytes.begin());
@@ -874,6 +878,7 @@ std::vector<uint8_t> Processor::serialize_plugin_state() const {
   state.insert(state.end(), tag.begin(), tag.end());
   appendU32(state, static_cast<uint32_t>(rig_->blocks.size()));
   if (rig_->route) appendU32(state, rig_->route);
+  if (rig_->route & mergeRoute) appendU32(state, std::bit_cast<uint32_t>(rig_->mergeOffset));
   for (const auto& block : rig_->blocks) {
     state.push_back(static_cast<uint8_t>(block.asset.index()));
     if (rig_->route) state.push_back(static_cast<uint8_t>(block.lane));
@@ -971,7 +976,7 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
       if (bytes.empty()) return false;
     }
     if (!bytes.empty()) {
-      if (bytes.size() < stateTag.size() || bytes.size() > rigLimit + 12 + maxBlocks * (blockOverhead + 1))
+      if (bytes.size() < stateTag.size() || bytes.size() > rigLimit + 16 + maxBlocks * (blockOverhead + 1))
         return false;
       const bool simple = std::equal(stateTag.begin(), stateTag.end(), bytes.begin());
       const bool old = std::equal(oldChainTag.begin(), oldChainTag.end(), bytes.begin());
@@ -992,8 +997,14 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
         if (routed) {
           rig->route = takeU32(bytes);
           constexpr auto allowed = branchRoute | branchFromRightRoute | invertLeftRoute |
-              invertRightRoute | centeredAlignRoute;
+              invertRightRoute | alignRoute | mergeRoute | mergeFromRightRoute;
           if (!(rig->route & branchRoute) || (rig->route & ~allowed)) return false;
+          if (rig->route & mergeRoute) {
+            rig->mergeOffset = std::bit_cast<float>(takeU32(bytes));
+            if (!(rig->mergeOffset >= 0 && rig->mergeOffset <= 1)) return false;
+          } else if (rig->route & mergeFromRightRoute) {
+            return false;
+          }
         }
         for (uint32_t i = 0; i < count; ++i) {
           if (bytes.empty()) return false;
@@ -1002,7 +1013,8 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
           if (kind > 1) return false;
           auto lane = ChainLane::left;
           if (routed) {
-            if (bytes.empty() || bytes.front() > static_cast<uint8_t>(ChainLane::right)) return false;
+            const auto maxLane = rig->route & mergeRoute ? ChainLane::tail : ChainLane::right;
+            if (bytes.empty() || bytes.front() > static_cast<uint8_t>(maxLane)) return false;
             lane = static_cast<ChainLane>(bytes.front());
             bytes = bytes.subspan(1);
           }

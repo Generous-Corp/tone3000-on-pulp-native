@@ -601,10 +601,8 @@ Run the preflight against the upstream v0.0.14 factory preset directory.
 python3 tools/inspect_upstream_preset.py --preflight "$UPSTREAM"/resources/factory-presets/*.t3kpreset
 ```
 
-The current preflight converts 8 of 9 factory presets: Ampeg Bass Drive,
-Bogner Fullstack, Dumble Spread, Marshall Bluesbreaker, Matchless Crunch,
-Mesa Pitch Shift, Stereo Crunch Verb, and Stereo Fuzz. Stereo Crunch Verb
-still exceeds the matched audio tolerance.
+The current preflight converts all nine factory presets. Stereo Crunch Verb
+and Dual Orange Merge still exceed the matched audio tolerance.
 Marshall and Matchless store off-center balance and enabled alignment
 but select a mono serial chain with spread disabled. Upstream leaves
 alignment idle and centers balance on this route. With the same
@@ -613,9 +611,10 @@ the upstream renders to −105.48 dBFS and −97.64 dBFS peak respectively.
 The converter supports pitch shifting before a mono serial chain and Spread
 after it. Branched presets run the shared head once, process each side
 independently, then apply polarity and Balance. The native state preserves
-lane membership across saves. Branched playback uses CPU audio until the
-two lanes can maintain equal GPU delay. The editor still shows a single
-block list. Dual Orange Merge remains rejected pending the merge stage.
+lane membership across saves. Merged presets align and balance the two
+branches at the chain rate, then run the tail on the merged bus. Branched
+playback uses CPU audio until the two lanes can maintain equal GPU delay.
+The editor still shows a single block list.
 
 Two ABBA rounds of Stereo Fuzz matched upstream to −99.31 dBFS at
 48 kHz and 128 frames. Callback p95 was 61.38 µs upstream and 51.14 µs
@@ -625,6 +624,17 @@ residual, and increasing the original preset's preroll to 32,768 frames
 left a −79.47 dBFS residual. Both factory presets reproduced their own
 render after a fresh VST3 instance restored state. Local receipts are in
 `build-sdk-1.305.1/branched-rigs`.
+
+Dual Orange Merge converted all five blocks and reproduced its output
+byte for byte after VST3 state restore. Against upstream at 48 kHz and
+128 frames, two ABBA rounds measured −80.74 dBFS peak residual.
+Callback p95 was 151.90 µs upstream and 98.19 µs in the port, with
+callback medians of 71.77 µs and 85.56 µs. Disabling Align changed the
+peak residual to −80.95 dBFS. With Align off and only one NAM stage
+active at a time, the shared head, left, and right cases measured
+−75.31, −86.20, and −87.11 dBFS. This reproduces the discrepancy
+with the IR tail bypassed. Local receipts are in
+`build-sdk-1.305.1/merged-rig`.
 
 Dumble Spread uses a mono serial chain. In the official v0.0.14 VST3,
 the factory rig rendered identically with Align enabled or disabled after

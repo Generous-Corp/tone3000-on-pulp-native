@@ -7,6 +7,7 @@
 #include "EditorPreferences.hpp"
 #include "NoiseGate.hpp"
 #include "NamStage.hpp"
+#include "MergeStage.hpp"
 #include "PitchStage.hpp"
 #include "SpreadStage.hpp"
 #include "ToneStack.hpp"
@@ -241,6 +242,8 @@ public:
     outputGain_ = outputTarget_ = gain(outputLevel_.get());
     gate_.prepare(context.sample_rate);
     convertRate_ = ChainRate::needsConversion(context.sample_rate);
+    merge_.prepare(ChainRate::processingRate(context.sample_rate));
+    mergePrepared_ = false;
     prepareRig(context.sample_rate, context.max_buffer_size,
                chainRate_.prepare(context.sample_rate, context.max_buffer_size));
     const float k = std::tan(std::numbers::pi_v<float> * (5.0f / static_cast<float>(context.sample_rate)));
@@ -308,11 +311,13 @@ public:
     if (read.rig->restoreGeneration != lastRestoreGeneration_) {
       lastRestoreGeneration_ = read.rig->restoreGeneration;
       restoreFadeRemaining_ = read.rig->gpuRequested && !read.rig->route ? 0 : restoreFadeSamples_;
+      mergePrepared_ = false;
     }
     auto* nam = read.rig->nam ? &read.rig->nam->stage : nullptr;
     auto* cabinet = read.rig->cabinet ? &read.rig->cabinet->stage : nullptr;
     const bool branched = read.rig->route != 0;
-    const bool stereoIr = !branched && read.rig->stereoStartIr && read.rig->stereoStartIr->stage.stereo() &&
+    const bool merged = (read.rig->route & mergeRoute) != 0;
+    const bool stereoIr = read.rig->stereoStartIr && read.rig->stereoStartIr->stage.stereo() &&
                           output.num_channels() > 1;
     const auto& [spreadEnabled, spreadOffset, wobbleDepth, wobbleEnabled,
                  crossover, crossoverEnabled, diffuseEnabled] = spreadControls_;
@@ -324,14 +329,28 @@ public:
                         crossoverEnabled.get() >= .5f, diffuseEnabled.get() >= .5f);
     else
       spread_.stop();
-    const float balance = spreadEnabledNow || branched ? outputBalance_.get() : .5f;
+    const float balance = spreadEnabledNow || (branched && !merged) ? outputBalance_.get() : .5f;
     if (balance != appliedBalance_) {
       appliedBalance_ = balance;
       for (std::size_t channel = 0; channel < imageBalance_.size(); ++channel)
         imageBalance_[channel].set_target(balanceGain(balance, channel));
     }
     const bool balanceActive = balance != .5f || imageBalance_[0].is_smoothing();
-    const bool stereoImage = stereoOutput && (branched || stereoIr || spread_.running() || balanceActive);
+    const bool mergeStereo = merged && stereoOutput && !read.rig->tailHasNam;
+    const bool stereoImage = stereoOutput && ((branched && !merged) || mergeStereo || stereoIr ||
+                                               spread_.running() || (!merged && balanceActive));
+    float mergeLeft = 1, mergeRight = 1;
+    if (merged) {
+      const auto mergeBalance = outputBalance_.get();
+      mergeLeft = balanceGain(mergeBalance, 0) * ((read.rig->route & invertLeftRoute) ? -1.f : 1.f);
+      mergeRight = balanceGain(mergeBalance, 1) * ((read.rig->route & invertRightRoute) ? -1.f : 1.f);
+      if (!mergePrepared_) {
+        merge_.reset(read.rig->mergeOffset, (read.rig->route & alignRoute) != 0, mergeLeft, mergeRight);
+        mergePrepared_ = true;
+      }
+    } else {
+      mergePrepared_ = false;
+    }
     const float inputGain = gain(inputLevel_.get());
     const bool gateEnabled = gateEnabled_.get() >= 0.5f;
     if (gateEnabled) {
@@ -377,7 +396,7 @@ public:
       return gateEnabled ? gate_.processMono(driven) : driven;
     };
     auto writeOutput = [&](std::size_t sample, float wet, float wetRight) {
-      if (branched) {
+      if (branched && !merged) {
         if (read.rig->route & invertLeftRoute) wet = -wet;
         if (read.rig->route & invertRightRoute) wetRight = -wetRight;
         if (balanceActive) {
@@ -389,7 +408,7 @@ public:
         const auto image = spread_.process(wet, stereoIr ? wetRight : wet);
         wet = image.first;
         wetRight = image.second;
-      } else if (!stereoIr) {
+      } else if (!stereoIr && !mergeStereo) {
         wetRight = wet;
       }
       if (!branched && stereoOutput && balanceActive) {
@@ -434,6 +453,12 @@ public:
             std::copy(leftLane.begin(), leftLane.end(), rightLane.begin());
             renderSerial(*read.rig, leftLane, {}, target, meterAudio, ChainLane::left);
             renderSerial(*read.rig, rightLane, {}, target, meterAudio, ChainLane::right);
+            if (merged) {
+              merge_.process(leftLane, rightLane, mergeLeft, mergeRight, mergeStereo);
+              renderSerial(*read.rig, leftLane,
+                           mergeStereo || stereoIr ? rightLane : std::span<float>{},
+                           target, meterAudio, ChainLane::tail, mergeStereo);
+            }
           } else {
             renderSerial(*read.rig, leftLane, stereoIr ? rightLane : std::span<float>{}, target, meterAudio);
           }
@@ -596,12 +621,14 @@ private:
   using ModelAsset = std::shared_ptr<Asset<NamStage>>;
   using IrAsset = std::shared_ptr<Asset<CabinetStage>>;
   using BlockAsset = std::variant<ModelAsset, IrAsset>;
-  enum class ChainLane : uint8_t { left, head, right };
+  enum class ChainLane : uint8_t { left, head, right, tail };
   static constexpr uint32_t branchRoute = 1;
   static constexpr uint32_t branchFromRightRoute = 2;
   static constexpr uint32_t invertLeftRoute = 4;
   static constexpr uint32_t invertRightRoute = 8;
-  static constexpr uint32_t centeredAlignRoute = 16;
+  static constexpr uint32_t alignRoute = 16;
+  static constexpr uint32_t mergeRoute = 32;
+  static constexpr uint32_t mergeFromRightRoute = 64;
   struct Block {
     BlockAsset asset;
     BlockSettings settings{};
@@ -623,6 +650,8 @@ private:
     bool normalizeNam = false;
     bool gpuRequested = false;
     uint32_t route = 0;
+    float mergeOffset = .5f;
+    bool tailHasNam = false;
     uint64_t restoreGeneration = 0;
 
     void summarize();
@@ -657,6 +686,7 @@ private:
   struct ChainSnapshot {
     std::vector<SavedBlock> blocks;
     uint32_t route = 0;
+    float mergeOffset = .5f;
   };
   enum class RigChange { transient, edit, restore, preset, history };
 
@@ -674,7 +704,8 @@ private:
   void updateTail();
   void updateLatency();
   void renderSerial(const Rig& rig, std::span<float> primary, std::span<float> secondary,
-                    float targetDb, bool meterAudio, std::optional<ChainLane> lane = {});
+                    float targetDb, bool meterAudio, std::optional<ChainLane> lane = {},
+                    bool stereoOpened = false);
 
   // Control operations publish whole rigs. Retire the previous owners on the
   // control side, after every callback that could have loaded them has left.
@@ -706,6 +737,8 @@ private:
   pulp::state::ParamReader targetLoudness_;
   pulp::state::ParamReader toneBass_, toneMid_, toneTreble_, toneEnabled_;
   SpreadStage spread_;
+  MergeStage merge_;
+  bool mergePrepared_ = false;
   std::array<pulp::state::ParamReader, spreadControlCount> spreadControls_;
   pulp::state::ParamReader outputBalance_;
   std::array<pulp::signal::SmoothedValue<float>, 2> imageBalance_;
