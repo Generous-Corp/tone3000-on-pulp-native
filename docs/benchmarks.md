@@ -1148,6 +1148,26 @@ adding 384 samples of host latency. Both GPU runs matched CPU to
 The hosted probe reports latency and output. The direct probe supplies
 delivery counts. Local receipts are in `build-sdk-1.305.1/paced-gpu`.
 
+The notarized tester from `6050f4ca1d914638990e53d230eace556ddf9b6d`
+repeated the Standard A1, guitar DI, and cabinet test with its packaged
+VST3. The two sequential pairs ran at different times on the same host,
+with CPU first in the first pair and GPU first in the second.
+
+| Pair | Mode | Callback median | Callback p95 | Render process CPU | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | CPU | 415.58 µs | 632.38 µs | 1,299.32 ms | 28.19 MiB |
+| 1 | GPU | 254.71 µs | 626.61 µs | 1,760.38 ms | 51.61 MiB |
+| 2 | CPU | 185.79 µs | 343.11 µs | 655.60 ms | 28.61 MiB |
+| 2 | GPU | 179.90 µs | 456.76 µs | 1,341.03 ms | 51.63 MiB |
+
+All four runs met their scheduled deadlines. The host reported 0 samples
+in CPU mode and 384 in GPU mode. The worst aligned peak residual across
+the pairs was −112.55 dBFS. The direction of the p95 difference changed
+between pairs. GPU used more process CPU and resident memory in both pairs.
+These hosted runs measured output and latency. GPU delivery counts came
+from the separate direct test above. The signed VST3 receipts are in
+`build-sdk-1.305.1/exact-6050f4c/signed-gpu`.
+
 Removing the cabinet reproduces the earlier raw-output failure on v1.305.1.
 The direct run delivered 3,126 GPU blocks with zero CPU fallbacks, but the
 384-sample-aligned residual peaked at −86.42 dBFS at 3.053 seconds.
