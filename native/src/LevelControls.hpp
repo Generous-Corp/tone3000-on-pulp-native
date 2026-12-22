@@ -303,17 +303,24 @@ public:
       params_.set_normalized(params_.resolve(std::to_string(spreadEnabledId)), 1.f);
       main_->setSpreadEnabled(true);
     });
-    const auto bindSpread = [this](auto& view, pulp::state::ParamID id) {
+    const auto bindControl = [this](auto& view, pulp::state::ParamID id) {
       bindings_.push_back(vellum::view::bind_parameter(view, params_, params_.resolve(std::to_string(id))));
     };
-    bindSpread(*spread.offset, spreadOffsetId);
-    bindSpread(*spread.power, spreadEnabledId);
-    bindSpread(*spread.wobble, spreadWobbleId);
-    bindSpread(*spread.wobblePower, spreadWobbleEnabledId);
-    bindSpread(*spread.crossover, spreadCrossoverId);
-    bindSpread(*spread.crossoverPower, spreadCrossoverEnabledId);
-    bindSpread(*spread.diffusePower, spreadDiffuseEnabledId);
-    bindSpread(*spread.balance, outputBalanceId);
+    bindControl(*spread.offset, spreadOffsetId);
+    bindControl(*spread.power, spreadEnabledId);
+    bindControl(*spread.wobble, spreadWobbleId);
+    bindControl(*spread.wobblePower, spreadWobbleEnabledId);
+    bindControl(*spread.crossover, spreadCrossoverId);
+    bindControl(*spread.crossoverPower, spreadCrossoverEnabledId);
+    bindControl(*spread.diffusePower, spreadDiffuseEnabledId);
+    bindControl(*spread.balance, outputBalanceId);
+    const auto pitch = main_->addPitchControls();
+    bindControl(*pitch.semitones, pitchSemitonesId);
+    bindControl(*pitch.power, pitchEnabledId);
+    bindControl(*pitch.step, pitchStepId);
+    bindControl(*pitch.tonality, pitchTonalityId);
+    bindControl(*pitch.buffer, pitchWindowId);
+    bindControl(*pitch.mix, pitchMixId);
     main_->setSpreadAvailable(processor_.supportsStereoOutput());
     main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
     add_child(std::move(main));
@@ -323,6 +330,7 @@ public:
           updateGateVisibility();
         }, PULP_PLUGIN_VERSION, [this] { showAbout(true); });
     settings_ = settings.get();
+    updatePitchVisibility();
     settings_->set_visible(false);
     add_child(std::move(settings));
     addAboutView();
@@ -356,6 +364,7 @@ public:
 
   void editor_idle() {
     updateGateVisibility();
+    updatePitchVisibility();
     main_->setSpreadAvailable(processor_.supportsStereoOutput());
     main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
     finishCatalogModelStep();
@@ -640,6 +649,12 @@ private:
     const bool show = showGate_ || processor_.state().get_value(gateEnabledId) >= .5f;
     mainGateKnob_->set_visible(show);
     mainGatePower_->set_visible(show);
+  }
+
+  void updatePitchVisibility() {
+    const bool enabled = processor_.state().get_value(pitchEnabledId) >= .5f;
+    main_->setPitchFaceplate(settings_->showsPitch() || enabled, enabled,
+                            processor_.state().get_value(pitchStepId) >= .5f, mainGateKnob_->visible());
   }
 
   void showSettings(bool show) {

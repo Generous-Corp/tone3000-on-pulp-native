@@ -392,7 +392,7 @@ void checkAuState(const char* binary, const std::vector<uint8_t>& seed,
 
   AudioTimeStamp timestamp{};
   timestamp.mFlags = kAudioTimeStampSampleTimeValid;
-  const auto rendered = renderBlocks([&](auto& output, const auto& source) {
+  const auto renderAu = [&](auto& output, const auto& source) {
     input.block = &source;
     struct StereoBuffers {
       UInt32 count = 2;
@@ -403,10 +403,32 @@ void checkAuState(const char* binary, const std::vector<uint8_t>& seed,
     require(AudioUnitRender(unit, nullptr, &timestamp, 0, 128,
                             reinterpret_cast<AudioBufferList*>(&buffers)) == noErr, "AU render failed");
     timestamp.mSampleTime += 128;
-  }, tailFrames);
-  require(AudioUnitUninitialize(unit) == noErr, "Could not uninitialize the AU");
+  };
+  const auto rendered = renderBlocks(renderAu, tailFrames);
   require(rendered == expected, "Reopened AU rendered different samples");
   std::cout << "A fresh AU restored its saved ClassInfo and rendered identical samples.\n";
+
+  const auto latency = [&] {
+    Float64 seconds = 0;
+    UInt32 size = sizeof(seconds);
+    require(AudioUnitGetProperty(unit, kAudioUnitProperty_Latency, kAudioUnitScope_Global,
+                                 0, &seconds, &size) == noErr, "Could not read AU latency");
+    return std::lround(seconds * stream.mSampleRate);
+  };
+  const auto set = [&](AudioUnitParameterID param, float value) {
+    require(AudioUnitSetParameter(unit, param, kAudioUnitScope_Global, 0, value, 0) == noErr,
+            "AU rejected a pitch control");
+    renderBlocks(renderAu);
+  };
+  const auto baseLatency = latency();
+  set(t3k::pitchEnabledId, 1);
+  require(latency() == baseLatency + 768, "AU did not report 30 ms pitch window latency");
+  set(t3k::pitchWindowId, 1);
+  require(latency() == baseLatency + 1488, "AU did not update 60 ms pitch window latency");
+  set(t3k::pitchEnabledId, 0);
+  require(latency() == baseLatency, "AU did not restore bypass latency");
+  require(AudioUnitUninitialize(unit) == noErr, "Could not uninitialize the AU");
+  std::cout << "AU pitch latency followed power and buffer changes (0, 768, 1488, 0 added samples).\n";
 }
 #endif
 

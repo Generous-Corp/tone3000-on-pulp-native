@@ -441,12 +441,6 @@ public:
   SpreadControls addSpreadControls(std::function<void()> enable) {
     spreadAdvert_ = &addAction("Enable Spread", std::move(enable));
     spreadDismiss_ = &addAction("Close Spread controls", [this] { setSpreadDeck(false); });
-    const auto addDeckKnob = [this](const char* name) {
-      auto knob = std::make_unique<FaceplateKnob>(name, 36, true);
-      auto* view = knob.get();
-      add_child(std::move(knob));
-      return view;
-    };
     const auto addDeckPower = [this](const char* name) {
       auto power = std::make_unique<FaceplatePower>();
       power->set_label(name);
@@ -465,6 +459,66 @@ public:
     spreadViews_.balance->set_access_label("Output Balance");
     updateSpreadVisibility();
     return spreadViews_;
+  }
+
+  struct PitchControls {
+    vellum::view::Knob* semitones;
+    vellum::view::ToggleButton* power;
+    vellum::view::ToggleButton* step;
+    vellum::view::Knob* tonality;
+    vellum::view::Knob* buffer;
+    vellum::view::Knob* mix;
+  };
+
+  PitchControls addPitchControls() {
+    pitchDismiss_ = &addAction("Close Pitch controls", [this] { setPitchDeck(false); });
+    auto backdrop = std::make_unique<PitchDeckBackground>();
+    pitchPanel_ = backdrop.get();
+    add_child(std::move(backdrop));
+    auto step = std::make_unique<PitchStepButton>();
+    step->set_label("Step");
+    pitchViews_ = {&addKnob("Pitch", 253, false, 36, true), &addPower("Pitch enabled", 291),
+                   step.get(), addDeckKnob("Tonality"), addDeckKnob("Buffer"), addDeckKnob("Mix")};
+    add_child(std::move(step));
+    pitchViews_.semitones->set_default_value(.5f);
+    pitchViews_.semitones->set_format([](float value) {
+      return std::to_string(std::lround((value - .5f) * 48)) + " st";
+    });
+    pitchViews_.tonality->set_default_value(1.f);
+    pitchViews_.tonality->set_format([](float value) {
+      return value >= 1.f ? std::string("Off") : std::to_string(std::lround(1000 * std::pow(20.f, value))) + " Hz";
+    });
+    pitchViews_.buffer->set_range(0, 3, 1);
+    pitchViews_.buffer->set_default_value(1.f / 3.f);
+    pitchViews_.buffer->set_format([](float value) {
+      constexpr int ms[] = {20, 30, 40, 60};
+      return std::to_string(ms[std::lround(value * 3)]) + " ms";
+    });
+    pitchViews_.mix->set_default_value(1.f);
+    pitchViews_.semitones->on_context_menu = pitchViews_.power->on_context_menu =
+        [this](vellum::view::Point) { setPitchDeck(!pitchDeckOpen_); };
+    pitchViews_.semitones->set_visible(false);
+    pitchViews_.power->set_visible(false);
+    setPitchDeck(false);
+    return pitchViews_;
+  }
+
+  void setPitchFaceplate(bool visible, bool enabled, bool stepped, bool gateVisible) {
+    if (!pitchDismiss_) return;
+    if (pitchVisible_ != visible || pitchWithGate_ != gateVisible) invalidate_layout();
+    pitchVisible_ = visible;
+    pitchWithGate_ = gateVisible;
+    pitchViews_.semitones->set_visible(visible);
+    pitchViews_.power->set_visible(visible);
+    if (!visible && pitchDeckOpen_) setPitchDeck(false);
+    if (pitchPowered_ != enabled) {
+      pitchPowered_ = enabled;
+      pitchViews_.semitones->set_opacity(enabled ? 1.f : .4f);
+    }
+    if (pitchStepped_ != stepped) {
+      pitchStepped_ = stepped;
+      pitchViews_.semitones->set_range(-24, 24, stepped ? 1 : 0);
+    }
   }
 
   void setSpreadEnabled(bool enabled) {
@@ -577,20 +631,30 @@ public:
         position(*knob.view, fit, center - paintWidth / 2, paintTop + fit.stretch / 2,
                  paintWidth, 46);
       } else {
-        position(*knob.view, fit, knob.center - 35, 483 + fit.stretch, 70, 85);
+        position(*knob.view, fit, effectKnobX(knob.center) - 35, 483 + fit.stretch, 70, 85);
       }
     }
     for (const auto& power : powerButtons_)
-      position(*power.view, fit, power.center - 10, 512 + fit.stretch, 20, 20);
+      position(*power.view, fit, effectPowerX(power.center) - 10, 512 + fit.stretch, 20, 20);
     if (spreadAdvert_) {
       const float stretch = fit.stretch;
-      position(*spreadAdvert_, fit, 633, 509 + stretch, 148, 25);
+      position(*spreadAdvert_, fit, effectKnobX(707) - 74, 509 + stretch, 148, 25);
       position(*spreadDismiss_, fit, 0, 0, designWidth, 398 + stretch);
       position(*spreadViews_.wobble, fit, 706, 395 + stretch, 70, 85);
       position(*spreadViews_.crossover, fit, 806, 395 + stretch, 70, 85);
       position(*spreadViews_.wobblePower, fit, 765, 421 + stretch, 20, 20);
       position(*spreadViews_.crossoverPower, fit, 865, 421 + stretch, 20, 20);
       position(*spreadViews_.diffusePower, fit, 931, 421 + stretch, 20, 20);
+    }
+    if (pitchDismiss_) {
+      const float x = effectKnobX(253);
+      const float stretch = fit.stretch;
+      position(*pitchDismiss_, fit, 0, 0, designWidth, 410 + stretch);
+      position(*pitchPanel_, fit, x - 18, 410 + stretch, 334, 85);
+      position(*pitchViews_.step, fit, x + 12, 442 + stretch, 39, 20);
+      position(*pitchViews_.tonality, fit, x + 68, 407 + stretch, 70, 85);
+      position(*pitchViews_.buffer, fit, x + 150, 407 + stretch, 70, 85);
+      position(*pitchViews_.mix, fit, x + 232, 407 + stretch, 70, 85);
     }
     if (detail_) {
       const float stretch = fit.stretch / 2;
@@ -742,8 +806,51 @@ public:
   }
 
 private:
+  vellum::view::Knob* addDeckKnob(const char* name) {
+    auto knob = std::make_unique<FaceplateKnob>(name, 36, true);
+    auto* view = knob.get();
+    add_child(std::move(knob));
+    return view;
+  }
+
+  float effectKnobX(float base) const {
+    if (!pitchVisible_) return base;
+    if (!pitchWithGate_) return base == 253 ? 185 : base;
+    switch (static_cast<int>(base)) {
+      case 185: return 163;
+      case 345: return 391;
+      case 417: return 463;
+      case 489: return 535;
+      case 707: return 730;
+      default: return base;
+    }
+  }
+
+  float effectPowerX(float base) const {
+    if (!pitchVisible_) return base;
+    if (!pitchWithGate_) return base == 291 ? 223 : base;
+    switch (static_cast<int>(base)) {
+      case 223: return 201;
+      case 534: return 579;
+      case 751: return 774;
+      default: return base;
+    }
+  }
+
+  void setPitchDeck(bool open) {
+    if (open && spreadDeckOpen_) setSpreadDeck(false);
+    pitchDeckOpen_ = open;
+    pitchDismiss_->set_visible(open);
+    pitchPanel_->set_visible(open);
+    pitchViews_.step->set_visible(open);
+    for (auto* knob : {pitchViews_.tonality, pitchViews_.buffer, pitchViews_.mix})
+      knob->set_visible(open);
+    request_repaint();
+  }
+
   void setSpreadDeck(bool open) {
     if (open && !spreadAvailable_) return;
+    if (open && pitchDeckOpen_) setPitchDeck(false);
     spreadDeckOpen_ = open;
     updateSpreadVisibility();
   }
@@ -764,30 +871,36 @@ private:
   void paintSpread(vellum::canvas::Canvas& canvas, float stretch) {
     using vellum::canvas::Color;
     if (!spreadEnabled_) {
+      const float x = effectKnobX(707);
       const float alpha = spreadAvailable_ ? 1.f : .4f;
       canvas.set_stroke_color(Color::rgba(1, 1, 1, alpha));
       canvas.set_line_width(1);
-      canvas.stroke_rounded_rect(633.5f, 509.5f + stretch, 147, 24, 12);
+      canvas.stroke_rounded_rect(x - 73.5f, 509.5f + stretch, 147, 24, 12);
       canvas.set_fill_color(Color::rgba(1, 1, 1, alpha));
       canvas.set_text_align(vellum::canvas::TextAlign::center);
       canvas.set_font("sans-serif", 12);
-      canvas.fill_text("SPREAD", 707, 526 + stretch);
+      canvas.fill_text("SPREAD", x, 526 + stretch);
       constexpr auto arrows = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10"><path d="M20 2 2 5l18 3zM80 2l18 3-18 3z" fill="none" stroke="#fff" stroke-width="1.15"/></svg>)svg";
       canvas.save();
       canvas.set_opacity(alpha);
-      canvas.draw_svg(arrows, 657, 517 + stretch, 100, 10);
+      canvas.draw_svg(arrows, x - 50, 517 + stretch, 100, 10);
       canvas.restore();
     }
     if (!spreadDeckOpen_) return;
-    canvas.set_fill_color(Color::rgba(.086f, .086f, .094f, 1));
-    canvas.fill_rounded_rect(628, 398 + stretch, 371, 85, 14);
-    canvas.set_stroke_color(Color::rgba(.24f, .24f, .25f, 1));
-    canvas.set_line_width(1);
-    canvas.stroke_rounded_rect(628.5f, 398.5f + stretch, 370, 84, 13);
+    paintDeckBackground(canvas, 628, 398 + stretch, 371);
     canvas.set_fill_color(Color::rgba(.59f, .59f, .62f, 1));
     canvas.set_text_align(vellum::canvas::TextAlign::center);
     canvas.set_font("sans-serif", 14);
     canvas.fill_text("Diffuse", 941, 470 + stretch);
+  }
+
+  static void paintDeckBackground(vellum::canvas::Canvas& canvas, float x, float y, float width) {
+    using vellum::canvas::Color;
+    canvas.set_fill_color(Color::rgba(.086f, .086f, .094f, 1));
+    canvas.fill_rounded_rect(x, y, width, 85, 14);
+    canvas.set_stroke_color(Color::rgba(.24f, .24f, .25f, 1));
+    canvas.set_line_width(1);
+    canvas.stroke_rounded_rect(x + .5f, y + .5f, width - 1, 84, 13);
   }
 
   void setFooter(std::string text) {
@@ -1756,6 +1869,44 @@ private:
     }
   };
 
+  class PitchStepButton final : public vellum::view::ToggleButton {
+  public:
+    void paint(vellum::canvas::Canvas& canvas) override {
+      using vellum::canvas::Color;
+      const auto bounds = local_bounds();
+      const auto yellow = Color::rgba(1, 1, 0, 1);
+      if (is_on()) {
+        canvas.set_fill_color(yellow);
+        canvas.fill_rounded_rect(0, 0, bounds.width, bounds.height, 2);
+      } else {
+        canvas.set_stroke_color(Color::rgba(.5f, .5f, .52f, 1));
+        canvas.set_line_width(1);
+        canvas.stroke_rounded_rect(.5f, .5f, bounds.width - 1, bounds.height - 1, 2);
+      }
+      canvas.set_fill_color(is_on() ? Color::rgba(0, 0, 0, 1) : Color::rgba(.92f, .92f, .94f, 1));
+      canvas.set_font("sans-serif", bounds.height * .6f);
+      canvas.set_text_align(vellum::canvas::TextAlign::center);
+      canvas.fill_text("STEP", bounds.width / 2, bounds.height * .70f);
+      if (has_focus()) {
+        canvas.set_stroke_color(Color::rgba(.94f, .94f, .96f, 1));
+        canvas.set_line_width(1);
+        canvas.stroke_rounded_rect(.5f, .5f, bounds.width - 1, bounds.height - 1, 2);
+      }
+    }
+  };
+
+  class PitchDeckBackground final : public vellum::view::View {
+  public:
+    bool wants_mouse_input() const override { return true; }
+    void paint(vellum::canvas::Canvas& canvas) override {
+      const float scale = local_bounds().width / 334;
+      canvas.save();
+      canvas.scale(scale, scale);
+      paintDeckBackground(canvas, 0, 0, 334);
+      canvas.restore();
+    }
+  };
+
   struct PositionedPower {
     FaceplatePower* view;
     float center;
@@ -1776,6 +1927,14 @@ private:
   bool spreadEnabled_ = false;
   bool spreadAvailable_ = true;
   bool spreadDeckOpen_ = false;
+  Action* pitchDismiss_ = nullptr;
+  vellum::view::View* pitchPanel_ = nullptr;
+  PitchControls pitchViews_{};
+  bool pitchVisible_ = false;
+  bool pitchWithGate_ = false;
+  bool pitchPowered_ = true;
+  bool pitchStepped_ = false;
+  bool pitchDeckOpen_ = false;
   Action* tunerButton_ = nullptr;
   Action* undo_ = nullptr;
   Action* redo_ = nullptr;

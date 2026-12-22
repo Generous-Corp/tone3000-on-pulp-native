@@ -55,6 +55,7 @@ public:
 
     blockSize_ = &addSwitch("Per-Block NAM Size", blockSizeControlPreference);
     blockNormalize_ = &addSwitch("Per-Block Normalization", blockNormalizeControlPreference);
+    pitch_ = &addSwitch("Show Pitch Shift", pitchControlPreference);
     if (!version.empty() && about) {
       auto versionLink = std::make_unique<VersionButton>("TONE3000 v" + version);
       versionLink->set_access_label(versionLink->label() + ", version and licenses");
@@ -76,6 +77,7 @@ public:
     full_->setSelected(fullDefault_);
     blockSize_->set_on(preferences.get_bool(blockSizeControlPreference).value_or(false), false);
     blockNormalize_->set_on(preferences.get_bool(blockNormalizeControlPreference).value_or(false), false);
+    pitch_->set_on(preferences.get_bool(pitchControlPreference).value_or(false), false);
     saveFailed_ = false;
     request_repaint();
   }
@@ -83,6 +85,7 @@ public:
   bool fullDefault() const { return fullDefault_; }
   bool showsBlockSize() const { return blockSize_->is_on(); }
   bool showsBlockNormalize() const { return blockNormalize_->is_on(); }
+  bool showsPitch() const { return pitch_->is_on(); }
 
   bool owns_child_layout() const override { return true; }
 
@@ -94,7 +97,7 @@ public:
   }
 
 private:
-  static constexpr float contentHeight = 575;
+  static constexpr float contentHeight = 612;
 
   class Content final : public vellum::view::View {
   public:
@@ -115,7 +118,8 @@ private:
     full_->set_bounds({left, 286, width, 48});
     blockSize_->set_bounds({left + width - 40, 349, 40, 24});
     blockNormalize_->set_bounds({left + width - 40, 424, 40, 24});
-    if (version_) version_->set_bounds({left, 527, width, 24});
+    pitch_->set_bounds({left + width - 40, 484, 40, 24});
+    if (version_) version_->set_bounds({left, 576, width, 24});
   }
 
   void paintContent(vellum::canvas::Canvas& canvas) {
@@ -145,11 +149,13 @@ private:
     canvas.set_font_full("Arial", 16, 600, 0, 0);
     canvas.fill_text("Per-Block NAM Size", left, 366);
     canvas.fill_text("Per-Block Normalization", left, 441);
+    canvas.fill_text("Show Pitch Shift", left, 501);
     canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
     canvas.set_font("Arial", 14);
     canvas.fill_text("Show the LITE/FULL switch on A2 NAM blocks.", left, 392);
     canvas.fill_text("Show the normalization control on each NAM block.", left, 467);
-    if (saveFailed_) canvas.fill_text("Could not save settings.", left, 505);
+    canvas.fill_text("Show Pitch on the faceplate when the effect is off.", left, 527);
+    if (saveFailed_) canvas.fill_text("Could not save settings.", left, 553);
     canvas.restore();
   }
 
@@ -270,6 +276,7 @@ private:
   GateSwitch* gate_ = nullptr;
   GateSwitch* blockSize_ = nullptr;
   GateSwitch* blockNormalize_ = nullptr;
+  GateSwitch* pitch_ = nullptr;
   bool fullDefault_ = false;
   TierButton* lite_ = nullptr;
   TierButton* full_ = nullptr;

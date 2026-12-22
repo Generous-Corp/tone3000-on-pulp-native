@@ -10,6 +10,7 @@ namespace t3k {
 inline constexpr std::string_view fullNamTierPreference = "fullNamTier";
 inline constexpr std::string_view blockSizeControlPreference = "showBlockSizeControl";
 inline constexpr std::string_view blockNormalizeControlPreference = "showBlockNormalizeControl";
+inline constexpr std::string_view pitchControlPreference = "showPitchControl";
 
 inline std::string editorPreferencesPath() {
   const auto config = pulp::platform::special_dir(pulp::platform::SpecialDir::config);

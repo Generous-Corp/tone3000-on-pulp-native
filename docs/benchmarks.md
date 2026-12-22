@@ -652,8 +652,11 @@ instance loaded the saved state and reproduced the render byte for byte.
 Callback p95 was 58.30 µs upstream and 35.56 µs in the port, render CPU
 was 32.05 and 20.11 ms, and post-render RSS was 68.15 and 27.08 MiB.
 These receipts cover the factory settings, including a −2 semitone shift.
-The Vellum pitch controls and the other window and tonality settings still
-need qualification. Local receipts are in `build-sdk-1.305.1/pitch-stage`.
+Vellum exposes Pitch, Step, Tonality, Buffer, and Mix. A native AU check
+reported 768 samples with the 30 ms buffer, 1,488 with the 60 ms buffer, and
+zero when bypassed at 48 kHz. The other buffer and Tonality settings still
+need matched audio qualification. Local receipts are in
+`build-sdk-1.305.1/pitch-stage` and `build-sdk-1.305.1/pitch-editor`.
 
 The official upstream VST3 now has reference WAVs for all nine v0.0.14
 presets. For each reference, the host state preserves the preset's

@@ -67,7 +67,14 @@ int checkSettings(const std::string& path) {
   reopened.refresh();
   if (!reopened.showsBlockSize() || !reopened.showsBlockNormalize()) return 1;
 
-  auto* version = settings.hit_test({320, 539});
+  auto* pitch = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 496}));
+  if (!pitch || pitch->is_on()) return 1;
+  pitch->on_mouse_down({20, 12});
+  pitch->on_mouse_up({20, 12});
+  reopened.refresh();
+  if (!reopened.showsPitch()) return 1;
+
+  auto* version = settings.hit_test({320, 588});
   if (!version || version == &settings) return 1;
   version->on_mouse_down({24, 12});
   version->on_mouse_up({24, 12});
@@ -76,17 +83,17 @@ int checkSettings(const std::string& path) {
   settings.set_bounds({0, 0, 1024, 400});
   settings.layout_children_if_needed();
   auto* scroll = dynamic_cast<vellum::view::ScrollView*>(gate->parent()->parent());
-  if (!scroll || settings.hit_test({320, 539})) return 1;
+  if (!scroll || settings.hit_test({320, 588})) return 1;
   scroll->scroll_by(0, 300, false);
   const float offset = scroll->scroll_y();
-  if (offset <= 139 || settings.hit_test({320, 539 - offset}) != version) return 1;
+  if (offset <= 188 || settings.hit_test({320, 588 - offset}) != version) return 1;
   aboutOpened = false;
   version->on_mouse_down({24, 12});
   version->on_mouse_up({24, 12});
   if (!aboutOpened) return 1;
   settings.set_bounds({0, 0, 1024, 614});
   settings.layout_children_if_needed();
-  if (scroll->scroll_y() != 0 || settings.hit_test({320, 539}) != version) return 1;
+  if (scroll->scroll_y() != 0 || settings.hit_test({320, 588}) != version) return 1;
 
   auto* close = settings.hit_test({714, 42});
   if (!close || close == &settings) return 1;
@@ -492,7 +499,8 @@ int main(int argc, char** argv) {
   const bool account = argc == 4 && std::string_view(argv[2]) == "--account";
   const bool spreadDeck = argc == 4 && std::string_view(argv[2]) == "--spread-deck";
   const bool spreadOn = spreadDeck || (argc == 4 && std::string_view(argv[2]) == "--spread-on");
-  const bool mono = account || monoStretched || monoHot || spreadOn ||
+  const bool pitchDeck = argc == 4 && std::string_view(argv[2]) == "--pitch-deck";
+  const bool mono = account || monoStretched || monoHot || spreadOn || pitchDeck ||
       (argc == 4 && std::string_view(argv[2]) == "--mono");
   const int stretch = monoStretched ? 160 : 0;
   const bool settings = argc == 3 && std::string_view(argv[2]) == "--settings";
@@ -517,6 +525,7 @@ int main(int argc, char** argv) {
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"
                  "       tone3000-capture-main <capture.png> --catalog-cards\n"
                  "       tone3000-capture-main <capture.png> [--spread-on|--spread-deck] <reference fixture images>\n"
+                 "       tone3000-capture-main <capture.png> --pitch-deck <reference fixture images>\n"
                  "       tone3000-capture-main <capture.png> [--mono|--mono-hot|--mono-hot-cleared|--mono-stretched|--account] <reference fixture images>\n";
     return 2;
   }
@@ -552,6 +561,16 @@ int main(int argc, char** argv) {
   spread.wobblePower->set_on(true);
   spread.crossoverPower->set_on(true);
   spread.diffusePower->set_on(true);
+  const auto pitch = root.addPitchControls();
+  if (pitchDeck) {
+    root.setPitchFaceplate(true, true, true, true);
+    pitch.semitones->set_value(.5f);
+    pitch.power->set_on(true);
+    pitch.step->set_on(true);
+    pitch.tonality->set_value(1.f);
+    pitch.buffer->set_value(1.f / 3.f);
+    pitch.mix->set_value(1.f);
+  }
   t3k::MainScreen::DetailState display{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3",
                                        true, {}, false, false, "Amp Head"};
   bool shareClicked = false;
@@ -774,6 +793,14 @@ int main(int argc, char** argv) {
       spread.offset->on_context_menu({35, 30});
       if (!spread.wobble->visible() || root.hit_test({741, 431}) != spread.wobble) return 1;
     }
+  }
+  if (pitchDeck) {
+    if (root.hit_test({253, 519}) != pitch.semitones || pitch.buffer->visible()) return 1;
+    pitch.semitones->on_context_menu({35, 36});
+    if (root.hit_test({438, 443}) != pitch.buffer) return 1;
+    pitch.buffer->set_current_value(1);
+    if (pitch.buffer->get_value_string() != "60 ms") return 1;
+    pitch.buffer->set_value(1.f / 3.f);
   }
   if (account || settings) {
     if (!clickAccountPoint({960, 32}, {31, 20})) return 1;

@@ -311,7 +311,7 @@ Open each menu or deck with its actual trigger. Verify selection, dismissal, key
 | Toast - Preset Saved (`chrome-toast-saved`) | Port capture missing | Unverified | — |
 | Spread enabled (mono) (`chrome-spread-on`) | Different | Partial. Faceplate enable, Offset, power, Balance, and independent output meters. An offscreen AU drag changed the Balance parameter. | [A/B](../build-sdk-1.305.1/spread-balance/chrome-spread-on-ab.png) |
 | Gate advanced deck (`chrome-gate-deck`) | Port capture missing | Unverified | — |
-| Pitch advanced deck (`chrome-pitch-deck`) | Port capture missing | Unverified | — |
+| Pitch advanced deck (`chrome-pitch-deck`) | Different | Partial. Offscreen hit testing verified the Pitch anchor, deck, and Buffer control. Settings persisted Show Pitch Shift, and the AU latency property followed power and buffer changes in the native host. | [A/B](../build-sdk-1.305.1/pitch-editor/chrome-pitch-deck-ab.png) |
 | Spread advanced deck (`chrome-spread-deck`) | Different | Partial. Hosted right-click opened the deck and Wobble changed the parameter. The AU restored its state with zero parameter differences or audio render errors. Pre-chain placement remains pending. | [A/B](../build-sdk-1.305.1/spread-balance/chrome-spread-deck-ab.png) |
 | Align advanced deck (advert state) (`chrome-align-deck`) | Port capture missing | Unverified | — |
 | Auto-balance listening (`chrome-auto-balance`) | Port capture missing | Unverified | — |
