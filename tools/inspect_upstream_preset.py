@@ -338,6 +338,9 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
                 branch_switch = (native_branch and param_id in {"alignEnabled", "chainInvertLeft",
                                                                  "chainInvertRight"} and
                                  numeric and value in (0, 1))
+                native_pan = (native_branch and numeric and 0 <= value <= 1 and
+                              (param_id in {"chainPanLeft", "chainPanRight"} or
+                               (param_id == "chainPanLinked" and value in (0, 1))))
                 merge_alignment = native_merge and param_id == "alignOffset" and numeric and 0 <= value <= 1
                 inactive_spread_offset = param_id == "spreadOffset" and not spread_enabled
                 # Align runs on two-chain and merged routes only. A mono
@@ -348,7 +351,7 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
                     numeric and (inactive_spread_offset or inactive_offset) and 0.0 <= value <= 1.0
                 )
                 if not numeric or (not native_spread and not native_balance and not branch_switch and
-                                   not merge_alignment and not inactive and
+                                   not native_pan and not merge_alignment and not inactive and
                                    value != DEFAULT_IMAGE_CONTROLS[param_id]):
                     diagnostics.append(f"unsupported image setting: {param_id}")
             elif isinstance(param_id, str) and param_id in PITCH_CONTROL_RANGES:
@@ -521,9 +524,15 @@ def native_preset(body: dict) -> bytes:
         route |= 16 if values.get("alignEnabled") else 0
         if merge:
             route |= 32 | (64 if snapshot["properties"]["mergeSide"] == "right" else 0)
+        pan = [values.get(key, DEFAULT_IMAGE_CONTROLS[key])
+               for key in ("chainPanLeft", "chainPanRight", "chainPanLinked")]
+        if pan != [0.0, 1.0, 1.0]:
+            route |= 128
         encoded.extend(struct.pack("<I", route))
         if merge:
             encoded.extend(struct.pack("<f", number(values.get("alignOffset", 0.5), 0, 1, "alignOffset")))
+        if route & 128:
+            encoded.extend(struct.pack("<ffI", pan[0], pan[1], int(pan[2])))
     for (lane, block), eq in zip(lane_blocks, block_eq):
         props = block["properties"]
         enabled = props.get("enabled", True)

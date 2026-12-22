@@ -313,6 +313,17 @@ public:
     auto& eqPower = main_->addPower("Tone EQ enabled", 534);
     bindings_.push_back(vellum::view::bind_parameter(
         eqPower, params_, params_.resolve(std::to_string(toneEnabledId))));
+    main_->addLanePanControls([this](std::size_t channel, float value) {
+      auto pan = processor_.lanePan();
+      pan.position[channel] = value;
+      if (pan.linked) pan.position[1 - channel] = 1 - value;
+      processor_.setLanePan(pan);
+    }, [this](bool linked) {
+      auto pan = processor_.lanePan();
+      pan.linked = linked;
+      if (linked) pan.position[1] = 1 - pan.position[0];
+      processor_.setLanePan(pan);
+    });
     main_->addLaneSoloControls([this](std::size_t channel, bool solo) {
       processor_.setLaneSolo(channel, solo);
     });
@@ -403,6 +414,7 @@ public:
     const bool showLaneRail = processor_.hasBranchedRouting() && !detailOpen_ && !tunerOpen_;
     main_->setLanePolarity(showLaneRail, processor_.lanePolarity());
     main_->setLaneSolo(showLaneRail, processor_.laneSolo());
+    main_->setLanePan(showLaneRail, processor_.supportsStereoOutput(), processor_.lanePan());
     const bool branched = processor_.hasBranchedRouting();
     main_->setSpreadAvailable(processor_.supportsStereoOutput() && !branched, branched);
     main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);

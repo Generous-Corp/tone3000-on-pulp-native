@@ -477,6 +477,39 @@ public:
     }
   }
 
+  void addLanePanControls(std::function<void(std::size_t, float)> change,
+                          std::function<void(bool)> link) {
+    constexpr const char* names[]{"Pan L", "Pan R"};
+    for (std::size_t channel = 0; channel < lanePanKnobs_.size(); ++channel) {
+      auto knob = std::make_unique<FaceplateKnob>(names[channel], 36, true, true);
+      knob->set_default_value(static_cast<float>(channel));
+      knob->set_visible(false);
+      knob->on_change = [change, channel](float position) { change(channel, position); };
+      lanePanKnobs_[channel] = knob.get();
+      add_child(std::move(knob));
+    }
+    auto button = std::make_unique<LaneToggleButton>("↔");
+    button->set_label("Link lane pan");
+    button->set_visible(false);
+    button->on_toggle = std::move(link);
+    lanePanLink_ = button.get();
+    add_child(std::move(button));
+  }
+
+  void setLanePan(bool visible, bool enabled, const LanePan& pan) {
+    if (!lanePanLink_) return;
+    lanePanLink_->set_visible(visible);
+    lanePanLink_->set_enabled(enabled);
+    lanePanLink_->set_on(pan.linked);
+    for (std::size_t channel = 0; channel < lanePanKnobs_.size(); ++channel) {
+      auto* knob = lanePanKnobs_[channel];
+      knob->set_visible(visible);
+      knob->set_enabled(enabled);
+      knob->set_opacity(enabled ? 1.f : .4f);
+      knob->set_value(pan.position[channel]);
+    }
+  }
+
   void addLaneSoloControls(std::function<void(std::size_t, bool)> change) {
     constexpr const char* labels[]{"Solo left lane", "Solo right lane"};
     for (std::size_t channel = 0; channel < laneSolo_.size(); ++channel) {
@@ -701,7 +734,11 @@ public:
       const float y = 194 + 196 * channel + fit.stretch / 2;
       if (auto* button = lanePolarity_[channel]) position(*button, fit, 109, y, 21, 20);
       if (auto* button = laneSolo_[channel]) position(*button, fit, 90, y, 19, 20);
+      if (auto* knob = lanePanKnobs_[channel])
+        position(*knob, fit, 75, 118 + 196 * channel + fit.stretch / 2, 70, 75);
     }
+    if (lanePanLink_)
+      position(*lanePanLink_, fit, 89, 254 + fit.stretch / 2, 42, 26);
     for (const auto& knob : knobs_) {
       if (knob.detail) {
         // The secondary face is 36 px across and shares the trim rail's centerline.
@@ -2044,6 +2081,8 @@ private:
   std::vector<PositionedPower> powerButtons_;
   std::array<vellum::view::ToggleButton*, 2> lanePolarity_{};
   std::array<vellum::view::ToggleButton*, 2> laneSolo_{};
+  std::array<vellum::view::Knob*, 2> lanePanKnobs_{};
+  vellum::view::ToggleButton* lanePanLink_ = nullptr;
   Action* alignAdvert_ = nullptr;
   vellum::view::Knob* alignOffset_ = nullptr;
   vellum::view::ToggleButton* alignPower_ = nullptr;

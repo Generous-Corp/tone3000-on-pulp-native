@@ -195,6 +195,8 @@ public:
   bool setMergeAlignment(MergeAlignment alignment);
   std::array<bool, 2> lanePolarity() const;
   bool setLanePolarity(std::size_t channel, bool inverted);
+  LanePan lanePan() const;
+  bool setLanePan(LanePan pan);
   void setLaneSolo(std::size_t channel, bool solo) noexcept {
     if (channel < laneSolo_.size() && hasBranchedRouting()) laneSolo_[channel].store(solo);
   }
@@ -268,6 +270,7 @@ public:
       gain.set_ramp_time(.02f, context.sample_rate);
       gain.set_immediate(1.0f);
     }
+    lanePan_.prepare(context.sample_rate);
     merge_.prepare(ChainRate::processingRate(context.sample_rate));
     mergePrepared_ = false;
     prepareRig(context.sample_rate, context.max_buffer_size,
@@ -369,11 +372,13 @@ public:
     const float hearLeft = solo[1] && !solo[0] ? 0.f : 1.f;
     const float hearRight = solo[0] && !solo[1] ? 0.f : 1.f;
     if (branched && !merged) {
+      lanePan_.setTarget(read.rig->pan.position);
       if (laneAudibility_[0].target() != hearLeft) laneAudibility_[0].set_target(hearLeft);
       if (laneAudibility_[1].target() != hearRight) laneAudibility_[1].set_target(hearRight);
     }
     float mergeLeft = 1, mergeRight = 1;
     if (merged) {
+      merge_.setPan(read.rig->pan.position);
       const auto mergeBalance = outputBalance_.get();
       mergeLeft = balanceGain(mergeBalance, 0) * ((read.rig->route & invertLeftRoute) ? -1.f : 1.f);
       mergeRight = balanceGain(mergeBalance, 1) * ((read.rig->route & invertRightRoute) ? -1.f : 1.f);
@@ -445,7 +450,8 @@ public:
           wet *= imageBalance_[0].next();
           wetRight *= imageBalance_[1].next();
         }
-        if (!stereoOutput) wet = (wet + wetRight) * .5f;
+        if (stereoOutput) lanePan_.process(wet, wetRight);
+        else wet = (wet + wetRight) * .5f;
       } else if (stereoImage && spread_.running()) {
         const auto image = spread_.process(wet, stereoIr ? wetRight : wet);
         wet = image.first;
@@ -672,6 +678,7 @@ private:
   static constexpr uint32_t alignRoute = 16;
   static constexpr uint32_t mergeRoute = 32;
   static constexpr uint32_t mergeFromRightRoute = 64;
+  static constexpr uint32_t storedPanRoute = 128;
   struct Block {
     BlockAsset asset;
     BlockSettings settings{};
@@ -694,6 +701,7 @@ private:
     bool gpuRequested = false;
     uint32_t route = 0;
     float mergeOffset = .5f;
+    LanePan pan;
     bool tailHasNam = false;
     uint64_t restoreGeneration = 0;
 
@@ -730,6 +738,7 @@ private:
     std::vector<SavedBlock> blocks;
     uint32_t route = 0;
     float mergeOffset = .5f;
+    LanePan pan;
   };
   enum class RigChange { transient, edit, restore, preset, history };
 
@@ -781,6 +790,7 @@ private:
   pulp::state::ParamReader toneBass_, toneMid_, toneTreble_, toneEnabled_;
   SpreadStage spread_;
   MergeStage merge_;
+  LanePanStage lanePan_;
   bool mergePrepared_ = false;
   std::array<pulp::state::ParamReader, spreadControlCount> spreadControls_;
   pulp::state::ParamReader outputBalance_;

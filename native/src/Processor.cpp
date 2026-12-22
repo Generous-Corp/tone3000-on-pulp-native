@@ -534,6 +534,24 @@ bool Processor::setLanePolarity(std::size_t channel, bool inverted) {
   return true;
 }
 
+LanePan Processor::lanePan() const {
+  std::lock_guard lock(rigMutex_);
+  return rig_->pan;
+}
+
+bool Processor::setLanePan(LanePan pan) {
+  std::lock_guard lock(rigMutex_);
+  if (!rig_->route || pan == rig_->pan ||
+      !std::ranges::all_of(pan.position, [](float value) { return value >= 0 && value <= 1; }))
+    return false;
+  auto rig = std::make_unique<Rig>(*rig_);
+  const auto key = pan.linked == rig->pan.linked ? std::optional{HistoryKey{maxBlocks, 1}} : std::nullopt;
+  rig->pan = pan;
+  publishRig(std::move(rig), RigChange::edit, key);
+  flag_state_dirty();
+  return true;
+}
+
 std::optional<Processor::HistoryKey> Processor::continuousEditKey(
     std::size_t index, const BlockSettings& before, const BlockSettings& after) {
   constexpr float BlockSettings::* controls[] = {
@@ -552,7 +570,7 @@ std::optional<Processor::HistoryKey> Processor::continuousEditKey(
 }
 
 Processor::ChainSnapshot Processor::captureChain() const {
-  ChainSnapshot snapshot{.route = rig_->route, .mergeOffset = rig_->mergeOffset};
+  ChainSnapshot snapshot{.route = rig_->route, .mergeOffset = rig_->mergeOffset, .pan = rig_->pan};
   snapshot.blocks.reserve(rig_->blocks.size());
   for (const auto& block : rig_->blocks) {
     const auto bytes = std::visit([](const auto& asset) { return asset->bytes; }, block.asset);
@@ -601,6 +619,7 @@ bool Processor::stepHistory(bool redo) {
   next->gpuRequested = rig_->gpuRequested;
   next->route = source.back().route;
   next->mergeOffset = source.back().mergeOffset;
+  next->pan = source.back().pan;
   next->blocks.reserve(source.back().blocks.size());
   for (const auto& saved : source.back().blocks) {
     const auto unchanged = std::find_if(rig_->blocks.begin(), rig_->blocks.end(), [&](const Block& block) {
@@ -958,8 +977,13 @@ std::vector<uint8_t> Processor::serialize_plugin_state() const {
       hasEq ? eqChainTag : monoIr ? irRoutingChainTag : bypass ? bypassChainTag : chainTag;
   state.insert(state.end(), tag.begin(), tag.end());
   appendU32(state, static_cast<uint32_t>(rig_->blocks.size()));
-  if (rig_->route) appendU32(state, rig_->route);
+  const bool storePan = rig_->route && rig_->pan != LanePan{};
+  if (rig_->route) appendU32(state, rig_->route | (storePan ? storedPanRoute : 0));
   if (rig_->route & mergeRoute) appendU32(state, std::bit_cast<uint32_t>(rig_->mergeOffset));
+  if (storePan) {
+    for (float position : rig_->pan.position) appendU32(state, std::bit_cast<uint32_t>(position));
+    appendU32(state, rig_->pan.linked ? 1u : 0u);
+  }
   for (const auto& block : rig_->blocks) {
     state.push_back(static_cast<uint8_t>(block.asset.index()));
     if (rig_->route) state.push_back(static_cast<uint8_t>(block.lane));
@@ -1057,7 +1081,7 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
       if (bytes.empty()) return false;
     }
     if (!bytes.empty()) {
-      if (bytes.size() < stateTag.size() || bytes.size() > rigLimit + 16 + maxBlocks * (blockOverhead + 1))
+      if (bytes.size() < stateTag.size() || bytes.size() > rigLimit + 28 + maxBlocks * (blockOverhead + 1))
         return false;
       const bool simple = std::equal(stateTag.begin(), stateTag.end(), bytes.begin());
       const bool old = std::equal(oldChainTag.begin(), oldChainTag.end(), bytes.begin());
@@ -1078,13 +1102,23 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
         if (routed) {
           rig->route = takeU32(bytes);
           constexpr auto allowed = branchRoute | branchFromRightRoute | invertLeftRoute |
-              invertRightRoute | alignRoute | mergeRoute | mergeFromRightRoute;
+              invertRightRoute | alignRoute | mergeRoute | mergeFromRightRoute | storedPanRoute;
           if (!(rig->route & branchRoute) || (rig->route & ~allowed)) return false;
           if (rig->route & mergeRoute) {
             rig->mergeOffset = std::bit_cast<float>(takeU32(bytes));
             if (!(rig->mergeOffset >= 0 && rig->mergeOffset <= 1)) return false;
           } else if (rig->route & mergeFromRightRoute) {
             return false;
+          }
+          if (rig->route & storedPanRoute) {
+            rig->route &= ~storedPanRoute;
+            for (auto& position : rig->pan.position) {
+              position = std::bit_cast<float>(takeU32(bytes));
+              if (!(position >= 0 && position <= 1)) return false;
+            }
+            const auto linked = takeU32(bytes);
+            if (linked > 1) return false;
+            rig->pan.linked = linked != 0;
           }
         }
         for (uint32_t i = 0; i < count; ++i) {

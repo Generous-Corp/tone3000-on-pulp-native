@@ -684,6 +684,18 @@ int main(int argc, char** argv) {
       }), "Preset rendered nonfinite samples");
       if (processor.hasBranchedRouting() && processor.blockCount() > 1) {
         const auto original = processor.serialize_plugin_state();
+        const auto initialPan = processor.lanePan();
+        const t3k::LanePan editedPan{{.2f, .7f}, false};
+        require(processor.setLanePan(editedPan) && processor.lanePan() == editedPan,
+                "Could not edit lane pan");
+        const auto panned = processor.serialize_plugin_state();
+        require(processor.undoChain() && processor.lanePan() == initialPan &&
+                    processor.serialize_plugin_state() == original,
+                "Undo did not restore the original pan");
+        pulp::format::HeadlessHost panHost(createTone3000);
+        auto& panProcessor = static_cast<t3k::Processor&>(*panHost.processor());
+        require(panProcessor.deserialize_plugin_state(panned) && panProcessor.lanePan() == editedPan,
+                "State restore lost the lane pan");
         if (processor.chainRouting().merged) {
           const auto count = processor.blockCount();
           pulp::format::HeadlessHost unedited(createTone3000);
@@ -705,42 +717,45 @@ int main(int argc, char** argv) {
           require(processor.undoChain() && processor.serialize_plugin_state() == original,
                   "Undo did not restore the shared tail");
         } else {
-          pulp::format::HeadlessHost invertedHost(createTone3000);
-          require(invertedHost.load_state(seed), "Could not load polarity reference");
-          auto& inverted = static_cast<t3k::Processor&>(*invertedHost.processor());
-          const bool invertLeft = !inverted.lanePolarity()[0];
-          require(inverted.setLanePolarity(0, invertLeft), "Could not switch lane polarity");
-          const auto flipped = inverted.serialize_plugin_state();
-          require(inverted.undoChain() && inverted.serialize_plugin_state() == original &&
-                      inverted.redoChain() && inverted.serialize_plugin_state() == flipped,
-                  "Undo or redo did not preserve lane polarity");
-          require(inverted.deserialize_plugin_state(flipped) && inverted.lanePolarity()[0] == invertLeft,
-                  "Restoring the rig did not preserve lane polarity");
-          invertedHost.prepare(48000, 128, 2, 2);
-          const auto changed = render(invertedHost, tailFrames);
-          for (std::size_t i = 0; i < samples.size(); ++i) {
-            const auto expected = (i / renderBlockFrames) % 2 == 0 ? -samples[i] : samples[i];
-            require(std::abs(changed[i] - expected) < 1e-5f, "The polarity switch changed the wrong channel");
-          }
+          if (processor.lanePan().position == t3k::LanePan{}.position) {
+            pulp::format::HeadlessHost invertedHost(createTone3000);
+            require(invertedHost.load_state(seed), "Could not load polarity reference");
+            auto& inverted = static_cast<t3k::Processor&>(*invertedHost.processor());
+            const bool invertLeft = !inverted.lanePolarity()[0];
+            require(inverted.setLanePolarity(0, invertLeft), "Could not switch lane polarity");
+            const auto flipped = inverted.serialize_plugin_state();
+            require(inverted.undoChain() && inverted.serialize_plugin_state() == original &&
+                        inverted.redoChain() && inverted.serialize_plugin_state() == flipped,
+                    "Undo or redo did not preserve lane polarity");
+            require(inverted.deserialize_plugin_state(flipped) && inverted.lanePolarity()[0] == invertLeft,
+                    "Restoring the rig did not preserve lane polarity");
+            invertedHost.prepare(48000, 128, 2, 2);
+            const auto changed = render(invertedHost, tailFrames);
+            for (std::size_t i = 0; i < samples.size(); ++i) {
+              const auto expected = (i / renderBlockFrames) % 2 == 0 ? -samples[i] : samples[i];
+              require(std::abs(changed[i] - expected) < 1e-5f, "The polarity switch changed the wrong channel");
+            }
 
-          pulp::format::HeadlessHost soloHost(createTone3000);
-          require(soloHost.load_state(seed), "Could not load Solo reference");
-          auto& solo = static_cast<t3k::Processor&>(*soloHost.processor());
-          solo.setLaneSolo(1, true);
-          require(solo.serialize_plugin_state() == original, "Solo changed the saved rig");
-          soloHost.prepare(48000, 128, 2, 2);
-          const auto monitored = render(soloHost);
-          const auto inputSamples = renderInputBlocks * renderBlockFrames * 2;
-          float mutedPeak = 0;
-          for (std::size_t i = 0; i < inputSamples; ++i) {
-            if ((i / renderBlockFrames) % 2 == 1)
-              require(monitored[i] == samples[i], "Solo changed the audible lane");
-            else if (i >= inputSamples * 3 / 4)
-              mutedPeak = std::max(mutedPeak, std::abs(monitored[i]));
+            pulp::format::HeadlessHost soloHost(createTone3000);
+            require(soloHost.load_state(seed), "Could not load Solo reference");
+            auto& solo = static_cast<t3k::Processor&>(*soloHost.processor());
+            solo.setLaneSolo(1, true);
+            require(solo.serialize_plugin_state() == original, "Solo changed the saved rig");
+            soloHost.prepare(48000, 128, 2, 2);
+            const auto monitored = render(soloHost);
+            const auto inputSamples = renderInputBlocks * renderBlockFrames * 2;
+            float mutedPeak = 0;
+            for (std::size_t i = 0; i < inputSamples; ++i) {
+              if ((i / renderBlockFrames) % 2 == 1)
+                require(monitored[i] == samples[i], "Solo changed the audible lane");
+              else if (i >= inputSamples * 3 / 4)
+                mutedPeak = std::max(mutedPeak, std::abs(monitored[i]));
+            }
+            require(mutedPeak < .01f, "Solo did not attenuate the other lane");
+            solo.loadPreset(argv[2]);
+            require(solo.laneSolo() == std::array{false, false}, "Preset load retained the previous Solo");
+
           }
-          require(mutedPeak < .01f, "Solo did not attenuate the other lane");
-          solo.loadPreset(argv[2]);
-          require(solo.laneSolo() == std::array{false, false}, "Preset load retained the previous Solo");
 
           const auto count = processor.blockCount();
           for (std::size_t anchor = 0; anchor < count; ++anchor) {
