@@ -404,6 +404,8 @@ public:
     request_repaint();
   }
 
+  void onRemoveMerge(std::function<void()> remove) { gallery_->onRemoveMerge(std::move(remove)); }
+
   void setBlocks(std::vector<ChainGallery::Tile> blocks, bool canAppend, ChainRouting routing = {}) {
     gallery_->setBlocks(std::move(blocks), canAppend, routing);
   }

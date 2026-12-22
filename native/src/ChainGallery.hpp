@@ -37,6 +37,8 @@ public:
     setBlocks({}, true);
   }
 
+  void onRemoveMerge(std::function<void()> remove) { track_->removeMerge = std::move(remove); }
+
   void onEmptySlotMenu(std::function<void(vellum::view::Point)> open) {
     track_->openEmptyMenu = [this, open = std::move(open)](vellum::view::Point point) {
       const auto area = bounds();
@@ -123,8 +125,16 @@ private:
     static constexpr float tile = 224;
     static constexpr float pitch = 248;
 
-    explicit Track(std::function<void(std::size_t)> select) : select_(std::move(select)) {}
+    explicit Track(std::function<void(std::size_t)> select) : select_(std::move(select)) {
+      auto junction = std::make_unique<Slot>();
+      junction->set_label("Remove merge");
+      junction->set_visible(false);
+      junction->on_click = [this] { if (removeMerge) removeMerge(); };
+      mergeJunction_ = junction.get();
+      add_child(std::move(junction));
+    }
     std::function<void(vellum::view::Point)> openEmptyMenu;
+    std::function<void()> removeMerge;
 
     float designWidth() const { return designWidth_; }
     float designHeight() const { return routing_.branched ? stereoHeight : height; }
@@ -137,6 +147,7 @@ private:
       if (!slots_.empty() && blocks_ == blocks && canAppend_ == canAppend && routing_ == routing) return false;
       canAppend_ = canAppend;
       routing_ = routing;
+      mergeJunction_->set_visible(routing_.merged);
       blocks_ = std::move(blocks);
       // Keep open insertion slots visible on an empty chain and one at the
       // end of a populated chain.
@@ -178,6 +189,9 @@ private:
         const auto box = positions_[i];
         slots_[i]->set_bounds({box.x * scale_, box.y * scale_, box.width * scale_, box.height * scale_});
       }
+      if (routing_.merged)
+        mergeJunction_->set_bounds({stereoEnd_ * scale_, (stereoHeight / 2 - stereoGap) * scale_,
+                                    2 * stereoGap * scale_, 2 * stereoGap * scale_});
     }
 
     void paint(vellum::canvas::Canvas& canvas) override {
@@ -291,6 +305,8 @@ private:
       if (routing_.merged) {
         canvas.stroke_line(join, top, join, bottom);
         canvas.stroke_line(join, mid, designWidth_, mid);
+        canvas.set_fill_color(rail);
+        canvas.fill_circle(join, mid, 6);
       }
       canvas.set_text_align(vellum::canvas::TextAlign::center);
       canvas.set_font("sans-serif", 12);
@@ -331,6 +347,7 @@ private:
     float stereoStart_ = 0;
     float stereoEnd_ = 0;
     std::vector<Slot*> slots_;
+    Slot* mergeJunction_ = nullptr;
     bool canAppend_ = true;
     float scale_ = 1;
   };

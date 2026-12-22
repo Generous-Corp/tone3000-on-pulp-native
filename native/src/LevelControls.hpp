@@ -210,6 +210,13 @@ public:
         [this] { resetRig(); });
     main->flex().flex_grow = 1;
     main_ = main.get();
+    main_->onRemoveMerge([this] {
+      try {
+        if (processor_.removeMerge()) refreshBlock();
+      } catch (const std::exception& error) {
+        showMainNotice(error.what());
+      }
+    });
     main_->addLocalFileAction([this] { chooseAsset("Load File", Asset::LocalTone, true); });
     main_->addTunerControls([this] { toggleTuner(); }, [this] { toggleTunerMute(); });
     main_->addPresetControls(

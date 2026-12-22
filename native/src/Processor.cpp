@@ -465,6 +465,20 @@ bool Processor::moveBlock(std::size_t from, std::size_t to) {
   return true;
 }
 
+bool Processor::removeMerge() {
+  std::lock_guard lock(rigMutex_);
+  if (!(rig_->route & mergeRoute)) return false;
+  auto rig = std::make_unique<Rig>(*rig_);
+  const auto home = (rig->route & mergeFromRightRoute) ? ChainLane::right : ChainLane::left;
+  const auto tail = std::stable_partition(rig->blocks.begin(), rig->blocks.end(),
+      [](const Block& block) { return block.lane != ChainLane::tail; });
+  for (auto it = tail; it != rig->blocks.end(); ++it) it->lane = home;
+  rig->route &= ~(mergeRoute | mergeFromRightRoute);
+  publishRig(std::move(rig), RigChange::edit);
+  flag_state_dirty();
+  return true;
+}
+
 std::optional<Processor::HistoryKey> Processor::continuousEditKey(
     std::size_t index, const BlockSettings& before, const BlockSettings& after) {
   constexpr float BlockSettings::* controls[] = {

@@ -684,6 +684,16 @@ int main(int argc, char** argv) {
       }), "Preset rendered nonfinite samples");
       if (processor.hasBranchedRouting() && processor.blockCount() > 1) {
         const auto original = processor.serialize_plugin_state();
+        if (processor.chainRouting().merged) {
+          const auto count = processor.blockCount();
+          require(processor.removeMerge() && !processor.chainRouting().merged &&
+                      processor.chainRouting().branched && processor.blockCount() == count,
+                  "Removing the merge changed the block count or removed the branch");
+          for (std::size_t i = 0; i < count; ++i)
+            require(processor.blockLane(i) != t3k::ChainLane::tail, "A block remained on the removed tail");
+          require(processor.undoChain() && processor.serialize_plugin_state() == original,
+                  "Undo did not restore the shared tail");
+        }
         require(processor.moveBlock(0, processor.blockCount() - 1),
                 "Could not move a routed block");
         const auto moved = processor.serialize_plugin_state();

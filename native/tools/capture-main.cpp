@@ -181,6 +181,8 @@ int checkGallery() {
     if (selected != 0) return 1;
   }
   using Lane = t3k::ChainLane;
+  bool mergeClicked = false;
+  gallery.onRemoveMerge([&] { mergeClicked = true; });
   gallery.setBlocks({{"Head", {}, Lane::head}, {"Left", {}, Lane::left},
                      {"Right", {}, Lane::right}, {"Tail", {}, Lane::tail}}, true, {true, true});
   struct RoutedTile { float x, y; std::size_t index; };
@@ -200,6 +202,12 @@ int checkGallery() {
       slot->on_mouse_up({80 * scale, 80 * scale});
       if (selected != index) return 1;
     }
+    mergeClicked = false;
+    auto* junction = dynamic_cast<vellum::view::TextButton*>(gallery.hit_test({392 * scale, 172 * scale}));
+    if (!junction || junction->label() != "Remove merge") return 1;
+    junction->on_mouse_down({24 * scale, 24 * scale});
+    junction->on_mouse_up({24 * scale, 24 * scale});
+    if (!mergeClicked) return 1;
   }
   t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
   bool loadRequested = false;
