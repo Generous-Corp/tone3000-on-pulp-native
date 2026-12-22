@@ -962,14 +962,15 @@ Vellum editor SDK. Local receipts are in
 
 ### Windows and Linux SDK qualification
 
-The four Pulp v1.302.0 archives for Windows x64, Windows ARM64, Linux x64,
+The four Pulp v1.304.0 archives for Windows x64, Windows ARM64, Linux x64,
 and Linux AArch64 matched the release checksums. Every archive declares
-`PULP_SDK_HAS_VELLUM_BRIDGE=OFF` and lacks a packaged Vellum CMake config
-or targets file. This is an archive inspection. Full editor builds, host
-discovery, interaction, audio parity, and installers on those platforms
-remain open. The released Vellum v0.2.8 SDK is macOS arm64. The Vellum
-release work tracks Linux x64 and Windows x64 first.
-[Pulp v1.302.0 assets](https://github.com/Generous-Corp/pulp/releases/tag/v1.302.0) · [Vellum release matrix](https://github.com/Generous-Corp/vellum/issues/1228)
+`PULP_SDK_HAS_VELLUM_BRIDGE=OFF` and lacks both the Vellum CMake package
+and the `Vellum::MirrorView_core` target required by the editor. The released
+Vellum v0.2.8 SDK provides only macOS arm64. A platform with a shipped
+Vellum editor SDK still needs native host discovery, editor interaction,
+matched audio, and installer qualification. The Vellum release work tracks
+Linux x64 and Windows x64 first.
+[Pulp v1.304.0 assets](https://github.com/Generous-Corp/pulp/releases/tag/v1.304.0) · [Vellum release matrix](https://github.com/Generous-Corp/vellum/issues/1228)
 
 ## macOS AUv3 validation
 
