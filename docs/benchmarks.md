@@ -825,10 +825,15 @@ above. The local build used no Catalog client.
 | Marshall Bluesbreaker | Port | 17.25 µs | 29.90 µs | 15.24 ms | 35.45 MiB | 1.21 ms |
 | Matchless Crunch | Upstream | 40.75 µs | 53.13 µs | 32.24 ms | 53.73 MiB | 13.09 ms |
 | Matchless Crunch | Port | 38.31 µs | 54.86 µs | 31.35 ms | 26.14 MiB | 1.19 ms |
+| Ampeg Bass Drive | Upstream | 88.25 µs | 122.85 µs | 69.35 ms | 67.70 MiB | 12.49 ms |
+| Ampeg Bass Drive | Port | 71.08 µs | 106.82 µs | 56.81 ms | 26.53 MiB | 1.29 ms |
+| Bogner Fullstack | Upstream | 50.28 µs | 70.69 µs | 39.96 ms | 64.00 MiB | 13.08 ms |
+| Bogner Fullstack | Port | 40.27 µs | 53.20 µs | 31.77 ms | 26.98 MiB | 1.23 ms |
 
 Each build reproduced its own WAV byte for byte on each rig. Cross-build
 peak residuals were −106.62 dBFS for Marshall and −99.50 dBFS for
-Matchless. Local input hashes and per-run output are in
+Matchless, −103.60 dBFS for Ampeg, and −102.87 dBFS for Bogner.
+Local input hashes and per-run output are in
 `build-sdk-1.305.1/upstream-abba`.
 
 ### Paced A1 repeat with Pulp v1.302.0
