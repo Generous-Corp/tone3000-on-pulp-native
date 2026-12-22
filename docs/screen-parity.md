@@ -4,8 +4,9 @@ Upstream is [TONE3000 v0.0.14](https://github.com/tone-3000/tone3000-plugin/tree
 The port capture is from `d2b1884ea56f5de73a3a282d61a20a322e48235d`. The inventory below uses
 all 126 named upstream testbed states. All 126 upstream captures exist. The
 baseline run produced 10 equal-size pairs. The Settings and inline model
-picker runs added three pairs, leaving 113 states without matching port
-captures. All 13 pairs have pixel differences. Differences include renderer and fixture differences and
+picker runs added three pairs. The loaded mono chain, hot meters and stretched
+mono chain runs added three more, leaving 110 states without matching port
+captures. All 16 pairs have pixel differences. Differences include renderer and fixture differences and
 require review by control. No row has enough evidence to sign off as 1:1.
 
 The pair paths below are relative to the checkout. The files are local build
@@ -63,13 +64,13 @@ Load local models and IRs. Open and close each detail, toggle bypass, and verify
 
 | Upstream state | Visual comparison | Functional evidence | Pair |
 | --- | --- | --- | --- |
-| Signal chain - mono (`main-mono`) | Port capture missing | Unverified | — |
-| Signal chain - hot meters (clip latched) (`main-meters-hot`) | Port capture missing | Unverified | — |
+| Signal chain - mono (`main-mono`) | Different | Partial. All three seeded tiles dispatch the expected block selection. | [A/B](../build-sdk-1.304.0/mono-fixtures/pairs/main-mono.png) |
+| Signal chain - hot meters (clip latched) (`main-meters-hot`) | Different | Partial. Seeded clipping state and tile hit tests. | [A/B](../build-sdk-1.304.0/mono-fixtures/pairs/main-meters-hot.png) |
 | Signal chain - empty (`main-empty`) | Different | Partial. Insert hit test and live Trending entry | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-empty.png) |
 | Block detail card (`main-detail`) | Port capture missing | Unverified | — |
 | Block detail card, local file (`main-detail-local`) | Different | Partial. Bypass click and changed power state | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-local.png) |
 | Block detail card, local file matched to its TONE3000 tone (`main-detail-local-matched`) | Port capture missing | Unverified | — |
-| Signal chain - mono, stretched column (`main-mono-stretched`) | Port capture missing | Unverified | — |
+| Signal chain - mono, stretched column (`main-mono-stretched`) | Different | Partial. 160-pixel vertical stretch and three tile hit tests. | [A/B](../build-sdk-1.304.0/mono-fixtures/pairs/main-mono-stretched.png) |
 | Block detail card, stretched column (`main-detail-stretched`) | Port capture missing | Unverified | — |
 | Block detail - info view (`main-detail-info`) | Port capture missing | Unverified | — |
 | Block detail - info view, signed out (`main-detail-info-signed-out`) | Different | Partial. Info, sign-in action and scrolling fixture | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-info-signed-out.png) |
@@ -88,6 +89,16 @@ Load local models and IRs. Open and close each detail, toggle bypass, and verify
 | Tuner - flat (`main-tuner-flat`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-tuner-flat.png) |
 | Tuner - sharp (`main-tuner-sharp`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-tuner-sharp.png) |
 | Tuner - accidental (`main-tuner-accidental`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-tuner-accidental.png) |
+
+
+For the loaded mono scenarios, pass the pinned reference's fixture image
+directory to `tone3000-capture-main` with `--mono`, `--mono-hot`, or
+`--mono-stretched`. The capture reads those images from disk and uses
+the same tile layout and hit targets as the editor. The three equal-size
+pairs show the active preset name in white and the remaining differences
+in gallery artwork rendering, meters, undo and redo, stereo routing, and
+the Spread control. The fixture exercises tile selection callbacks.
+Live DSP, host resizing and a matched account session need separate runs.
 
 
 ## Loading, transfers and sign-in

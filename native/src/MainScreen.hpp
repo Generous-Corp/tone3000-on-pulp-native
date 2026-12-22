@@ -108,7 +108,8 @@ public:
   }
 
   void setPresetName(std::string name, bool hasPresets) {
-    presetName_ = name.empty() ? "Presets" : std::move(name);
+    hasActivePreset_ = !name.empty();
+    presetName_ = hasActivePreset_ ? std::move(name) : "Presets";
     hasPresets_ = hasPresets;
     presetPrevious_->set_enabled(hasPresets);
     presetNext_->set_enabled(hasPresets);
@@ -629,7 +630,8 @@ private:
     canvas.clip_rect(344, 14, 144, 36);
     canvas.set_text_align(vellum::canvas::TextAlign::center);
     canvas.set_font("sans-serif", 14);
-    canvas.set_fill_color(Color::rgba(.62f, .62f, .65f, 1));
+    canvas.set_fill_color(hasActivePreset_ ? Color::rgba(1, 1, 1, 1)
+                                          : Color::rgba(141 / 255.f, 141 / 255.f, 147 / 255.f, 1));
     {
       PULP_TRACE_SCOPE_NAMED("render", "tone3000_draw_preset_name");
       canvas.fill_text(presetName_, 416, 37);
@@ -1613,6 +1615,7 @@ private:
   float headerDesignRowHeight_ = 32;
   float headerMenuPadding_ = 8;
   std::string presetName_ = "Presets";
+  bool hasActivePreset_ = false;
   bool hasPresets_ = false;
   Action* detailBack_ = nullptr;
   Action* detailBypass_ = nullptr;

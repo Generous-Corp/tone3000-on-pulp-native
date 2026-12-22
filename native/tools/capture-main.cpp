@@ -12,6 +12,7 @@
 
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <thread>
 
 namespace {
@@ -474,6 +475,10 @@ int main(int argc, char** argv) {
   const bool bypassed = argc == 3 && std::string_view(argv[2]) == "--detail-bypassed";
   const bool blockOptions = argc == 3 && std::string_view(argv[2]) == "--detail-block-options";
   const bool detail = eq || catalogDetail || bypassed || blockOptions || (argc == 3 && std::string_view(argv[2]) == "--detail");
+  const bool monoStretched = argc == 4 && std::string_view(argv[2]) == "--mono-stretched";
+  const bool monoHot = argc == 4 && std::string_view(argv[2]) == "--mono-hot";
+  const bool mono = monoStretched || monoHot || (argc == 4 && std::string_view(argv[2]) == "--mono");
+  const int stretch = monoStretched ? 160 : 0;
   const bool account = argc == 3 && std::string_view(argv[2]) == "--account";
   const bool settings = argc == 3 && std::string_view(argv[2]) == "--settings";
   const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
@@ -490,14 +495,16 @@ int main(int argc, char** argv) {
     return fixture.first == mode;
   });
   const bool tuner = tunerFixture != std::end(tunerFixtures);
-  if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings) {
+  if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings && !mono) {
     std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner|--settings] or --check-gallery or --check-presets\n"
-                 "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n";
+                 "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"
+                 "       tone3000-capture-main <capture.png> [--mono|--mono-hot|--mono-stretched] <reference fixture images>\n";
     return 2;
   }
 
   pulp::runtime::ScopedTracingAttachment tracing;
-  t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
+  std::optional<std::size_t> selectedBlock;
+  t3k::MainScreen root([&](std::size_t index) { selectedBlock = index; }, [] {}, [](bool) {}, [] {});
   root.addPresetControls([] {}, [] {}, [] {}, [] {});
   root.addTunerControls([] {}, [] {});
   if (tuner) {
@@ -590,8 +597,34 @@ int main(int argc, char** argv) {
     root.setBlockMeterPeaks(std::pow(10.0f, -22.0f / 20.0f), std::pow(10.0f, -16.0f / 20.0f), 0);
   }
   root.set_bounds({0, 0, t3k::MainScreen::designWidth, t3k::MainScreen::designHeight});
-  // The upstream main-empty fixture has live-looking meter levels.
-  root.setMeterPeaks(.105f, .208f, 0);
+  // Seed the reference's loaded mono chain through the same tile API used by the editor.
+  if (mono) {
+    std::vector<t3k::ChainGallery::Tile> tiles;
+    constexpr std::pair<const char*, const char*> fixture[] = {
+      {"Green Russian Big Muff + BD-2", "pedal-muff.jpg"},
+      {"'02 Vox AC30/6 Top Boost", "amp-vox.jpg"},
+      {"UK Greenback - Marshall 1960TV 4x12 M201", "cab-412.jpg"},
+    };
+    for (const auto& [title, filename] : fixture) {
+      const auto path = std::filesystem::path(argv[3]) / filename;
+      std::ifstream file(path, std::ios::binary | std::ios::ate);
+      const auto size = file.tellg();
+      if (size <= 0 || size > 1024 * 1024) {
+        std::cerr << "Missing or oversized fixture artwork " << path << '\n';
+        return 1;
+      }
+      std::vector<char> bytes(static_cast<std::size_t>(size));
+      file.seekg(0);
+      if (!file.read(bytes.data(), size)) return 1;
+      tiles.push_back({title, std::make_shared<t3k::CatalogArtwork>(std::span<const char>(bytes))});
+    }
+    root.set_bounds({0, 0, t3k::MainScreen::designWidth, static_cast<float>(t3k::MainScreen::designHeight + stretch)});
+    root.setBlocks(std::move(tiles), true);
+    root.setPresetName("Crunch Rhythm", true);
+    root.setMeterPeaks(monoHot ? 1.0f : .105f, monoHot ? .708f : .208f, 0);
+  } else {
+    root.setMeterPeaks(.105f, .208f, 0);
+  }
   if (account) {
     root.setPresetName("Crunch Rhythm", true);
     root.setBlocks({{"Green Russian Big Muff + BD-2", {}}}, true);
@@ -611,6 +644,16 @@ int main(int argc, char** argv) {
     root.setBlocks({{"Studio 3 Live Room", cover}}, true);
   }
   root.layout_children();
+  if (mono) {
+    for (std::size_t i = 0; i < 3; ++i) {
+      auto* tile = root.hit_test({226.0f + 248.0f * i, 267.0f + stretch / 2.0f});
+      if (!tile || tile == &root) return 1;
+      const auto area = tile->local_bounds();
+      tile->on_mouse_down({area.width / 2, area.height / 2});
+      tile->on_mouse_up({area.width / 2, area.height / 2});
+      if (selectedBlock != i) return 1;
+    }
+  }
   if (eq || signedOutInfo || bypassed || shareNotice) {
     const auto click = [&](float x) {
       auto* target = root.hit_test({x, 150});
@@ -664,7 +707,7 @@ int main(int argc, char** argv) {
 
   const int rasterScale = resize ? 3 : 2;
   auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(
-      rasterScale * t3k::MainScreen::designWidth, rasterScale * t3k::MainScreen::designHeight));
+      rasterScale * t3k::MainScreen::designWidth, rasterScale * (t3k::MainScreen::designHeight + stretch)));
   if (!surface) return 1;
   auto* pixels = surface->getCanvas();
   pixels->scale(2, 2);

@@ -5,6 +5,8 @@
 #include <pulp/runtime/crypto.hpp>
 #include <vellum/canvas/canvas.hpp>
 
+#include <span>
+
 namespace t3k {
 
 class CatalogArtwork {
@@ -19,6 +21,12 @@ public:
           pending->key = pulp::runtime::sha256_hex(response.body);
           pending->bytes = std::move(response.body);
         });
+  }
+
+  explicit CatalogArtwork(std::span<const char> bytes) {
+    if (bytes.empty() || bytes.size() > 1024 * 1024) return;
+    image_.bytes.assign(bytes.data(), bytes.size());
+    image_.key = pulp::runtime::sha256_hex(image_.bytes);
   }
 
   ~CatalogArtwork() { job_.cancel(); }
