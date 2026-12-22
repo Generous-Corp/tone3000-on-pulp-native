@@ -992,6 +992,17 @@ sampled frames. The upstream VST3 ran audio but the probe could not
 open its editor. Local receipts are in
 `build-sdk-1.302.0/current-benchmark/hosted-editor`.
 
+The Pulp v1.305.1 AUv2 port and upstream v0.0.14 also completed the
+same offscreen account-click, resize, and reopen script on M5 Ultra.
+Both accepted all 21 resize requests, reopened twice, and reported zero
+audio render errors. The port opened Settings and its capture expanded
+to 2560 × 1720. The upstream capture stayed on the main editor at
+2048 × 1228, so the script did not establish matched Settings interaction
+or matched resize workload. In this single run, first content was
+55.86 ms in the port and 98.18 ms upstream. Peak RSS with frame readback
+was 383.89 MiB in the port and 140.55 MiB upstream. The run and captures
+are in `build-sdk-1.305.1/native-editor`.
+
 ### Notarized arm64 preview fixed-size AUv2 check
 
 The official v0.0.14 AU and the signed payload of local port revision
