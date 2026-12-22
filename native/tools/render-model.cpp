@@ -85,7 +85,8 @@ int main(int argc, char** argv) {
                  " [--cabinet <file.wav>] [--block <frames>]"
                  " [--append-model <file.nam> | --append-ir <file.wav>]..."
                  " [--block-settings <index,input,output,mix[,size,normalize]>]"
-                 " [--vst3 <bundle> [--state <component-state-file>] [--settle-ms <ms>] [--preroll <blocks>]]"
+                 " [--vst3 <bundle> [--state <component-state-file> | --default-state on]"
+                 " [--settle-ms <ms>] [--preroll <blocks>]]"
                  " [--metrics <file.json>] [--save-state <file>] [--gpu on] [--pace on]"
                  " [--deadline-burst on] [--instances <1..64>] [--lane-output-prefix <path>]\n";
     return 2;
@@ -100,6 +101,7 @@ int main(int argc, char** argv) {
     unsigned prerollBlocks = 0;
     bool pace = false;
     bool deadlineBurst = false;
+    bool defaultState = false;
     const char* timingPath = nullptr;
     const char* metricsPath = nullptr;
     int option = 4;
@@ -147,6 +149,10 @@ int main(int argc, char** argv) {
         vst3Path = argv[option + 1];
       } else if (name == "--state") {
         statePath = argv[option + 1];
+      } else if (name == "--default-state") {
+        if (std::string_view(argv[option + 1]) != "on")
+          throw std::runtime_error("Expected --default-state on");
+        defaultState = true;
       } else if (name == "--save-state") {
         saveStatePath = argv[option + 1];
       } else if (name == "--metrics") {
@@ -180,6 +186,9 @@ int main(int argc, char** argv) {
 
     if (gpuRequested && !statePath.empty())
       throw std::runtime_error("--state already supplies the saved GPU preference");
+    if (defaultState && (vst3Path.empty() || !statePath.empty() || gpuRequested ||
+                         !cabinetPath.empty() || !appendedBlocks.empty() || !blockSettings.empty()))
+      throw std::runtime_error("--default-state requires --vst3 and no state or rig overrides");
     if (modelPath.extension() == ".tonepreset" &&
         (gpuRequested || !statePath.empty() || !cabinetPath.empty() ||
          !appendedBlocks.empty() || !blockSettings.empty()))
@@ -213,14 +222,14 @@ int main(int argc, char** argv) {
     std::unique_ptr<pulp::host::PluginSlot> plugin;
     if (!vst3Path.empty()) {
       std::vector<uint8_t> state;
-      if (statePath.empty()) {
-        pulp::format::HeadlessHost seed(createModelProcessor);
-        loadPresetInput(seed);
-        state = seed.save_state();
-      } else {
+      if (!statePath.empty()) {
         std::ifstream file(statePath, std::ios::binary);
         if (!file) throw std::runtime_error("Could not open VST3 component state");
         state.assign(std::istreambuf_iterator<char>(file), {});
+      } else if (!defaultState) {
+        pulp::format::HeadlessHost seed(createModelProcessor);
+        loadPresetInput(seed);
+        state = seed.save_state();
       }
       pulp::host::PluginInfo info;
       info.path = std::filesystem::absolute(vst3Path).string();
@@ -231,7 +240,8 @@ int main(int argc, char** argv) {
       pluginLoad = Clock::now() - stageStart;
       if (!plugin) throw std::runtime_error("Could not load VST3 bundle");
       stageStart = Clock::now();
-      if (!plugin->restore_state(state)) throw std::runtime_error("VST3 rejected the component state");
+      if (!defaultState && !plugin->restore_state(state))
+        throw std::runtime_error("VST3 rejected the component state");
       stateRestoreCall = Clock::now() - stageStart;
       pulp::host::PluginHostSettings settings;
       settings.process_mode = paced ? pulp::format::ProcessMode::Realtime
