@@ -73,7 +73,11 @@ live Trending results in the offscreen native host. The first NAM card
 opened the in-editor sign-in screen. Both runs restored state and
 reported zero audio render errors. These checks cover the signed-out
 entry path. Live browser approval, NAM download, and IR append remain
-open for this build.
+open for this build. The next signed tester also loaded Cabinet IR cards
+when the Cabinet chip was clicked and returned to the unfiltered results
+when clicked again. It hid pagination while signed out. The native host
+recorded zero render errors. The local frames and script are under
+`build-sdk-1.305.1/catalog-tester-e55b6c36/catalog-filter`.
 
 Catalog screens in both products are native controls backed by TONE3000 API
 responses. On desktop, sign-in and external links use the system browser.
