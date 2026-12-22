@@ -967,6 +967,23 @@ direction in the earlier run above, and the Bogner repeat was close.
 Local input hashes and per-run receipts are in the `abba-*` subdirectories
 of `build-sdk-1.305.1/catalog-title-verification`.
 
+### Factory stereo tone-stack isolation
+
+The released v0.0.14 VST3 and local port rendered the same 96,000 stereo
+frames at 48 kHz in one CPU ABBA round per row. The bypass rows used
+matched state copies with only the global tone EQ switched off.
+
+| Factory preset | Original preset residual | Global tone EQ bypassed |
+| --- | ---: | ---: |
+| Stereo Crunch Verb | −79.24 dBFS | −107.32 dBFS |
+| Dual Orange Merge | −80.74 dBFS | −122.30 dBFS |
+
+For Dual Orange with only the head NAM enabled, the residual was
+−75.31 dBFS. Disabling the gate alone left it at −75.09 dBFS.
+Disabling global tone EQ produced identical audio samples. These runs
+isolate the remaining factory differences to the global tone stack.
+The unmodified presets still exceed the −95 dBFS acceptance threshold.
+
 ### Paced A1 repeat with Pulp v1.302.0
 
 The same source and SDK rendered the standard 16-channel A1 WaveNet in
