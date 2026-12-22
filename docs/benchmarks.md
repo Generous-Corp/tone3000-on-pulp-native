@@ -960,6 +960,14 @@ host and editor checks and a signed universal package still need an Intel
 Vellum editor SDK. Local receipts are in
 `build-sdk-1.302.0/intel-qualification`.
 
+A repeat on Pulp v1.304.0 used the checksum-verified Intel SDK and
+`T3K_PROCESSOR_ONLY=ON`. The x86_64 rig checks passed on Rosetta 2.
+With the same guitar DI, A2 amp, and stereo reverb in both renderers,
+400,384 stereo frames at 48 kHz and 128-frame callbacks matched
+to −104.13 dBFS peak across native arm64 and translated x86_64.
+The Intel editor configure still fails at `Vellum::MirrorView_core`.
+The repeat receipts are under `build-sdk-1.304.0/intel`.
+
 ### Windows and Linux SDK qualification
 
 The four Pulp v1.304.0 archives for Windows x64, Windows ARM64, Linux x64,
