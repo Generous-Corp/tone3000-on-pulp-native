@@ -1018,6 +1018,12 @@ The single-resize run retained two observed Metal layers at final close.
 Live-resize bracketing and intermediate sizes are therefore unnecessary to
 reproduce retention. See `build-sdk-1.305.1/native-editor/resize-controls`.
 
+The same single resize on the main editor, without opening Settings,
+retained 661.59 MB after the second close. The Vellum v0.2.8 source already
+includes the teardown that clears the Metal layer's contents and shrinks
+its drawable size. Reproduce against that host path before changing the
+TONE3000 Settings layout. [Vellum drawable teardown](https://github.com/Generous-Corp/vellum/commit/1dbfa5fcf)
+
 A fixed-size control on the same machine kept both editors on the main
 view at 1024 × 614, with frame readback disabled. In one upstream/port/port/
 upstream round, first content was 114–116 ms upstream and 41–50 ms in the
