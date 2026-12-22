@@ -119,7 +119,7 @@ std::string localBlockName(const std::filesystem::path& path) {
 
 template<typename Asset>
 std::span<const uint8_t> bytesOf(const Asset* asset) {
-  return asset ? std::span<const uint8_t>(asset->bytes) : std::span<const uint8_t>{};
+  return asset ? std::span<const uint8_t>(*asset->bytes) : std::span<const uint8_t>{};
 }
 
 }  // namespace
@@ -138,7 +138,7 @@ void Processor::Rig::summarize() {
     block.inputGain = gain(block.settings.input);
     block.outputGain = gain(block.settings.output);
     simple = simple && block.settings == BlockSettings{};
-    payloadBytes += std::visit([](const auto& asset) { return asset->bytes.size(); }, block.asset);
+    payloadBytes += std::visit([](const auto& asset) { return asset->bytes->size(); }, block.asset);
     if (auto model = std::get_if<ModelAsset>(&block.asset)) {
       auto settings = block.settings;
       settings.modelSize = 0.0f;
@@ -164,8 +164,25 @@ void Processor::Rig::summarize() {
   }
 }
 
-void Processor::publishRig(std::unique_ptr<Rig> rig, bool restored) {
+void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::optional<HistoryKey> key) {
   rig->summarize();
+  if (change == RigChange::edit || change == RigChange::preset) {
+    const auto now = std::chrono::steady_clock::now();
+    const bool coalescing = key && key == lastHistoryKey_ && !undo_.empty() && redo_.empty() &&
+                            now - lastHistoryEdit_ <= std::chrono::milliseconds(1500);
+    if (!coalescing) retainHistory(undo_, captureChain());
+    redo_.clear();
+    lastHistoryKey_ = key;
+    lastHistoryEdit_ = now;
+  } else if (change == RigChange::restore) {
+    undo_.clear();
+    redo_.clear();
+    lastHistoryKey_.reset();
+  } else if (change == RigChange::history) {
+    lastHistoryKey_.reset();
+  }
+  const bool restored = change == RigChange::restore || change == RigChange::preset ||
+                        change == RigChange::history;
   rig->restoreGeneration = rig_->restoreGeneration + restored;
   retired_.push_back(std::move(rig_));
   rig_ = std::move(rig);
@@ -236,7 +253,7 @@ void Processor::setGpuRequested(bool requested) {
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
       auto next = std::make_shared<Asset<NamStage>>();
       next->bytes = (*model)->bytes;
-      next->stage.load(next->bytes);
+      next->stage.load(*next->bytes);
       block.asset = std::move(next);
       if (rigPrepared_) prepareBlock(block, requested);
     }
@@ -259,7 +276,7 @@ void Processor::prepareBlock(Block& block, bool gpuRequested) const {
   }
   if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
     const auto gpuModel = gpuRequested && rigRate_ == ChainRate::baseRate
-        ? std::span<const uint8_t>((*model)->bytes) : std::span<const uint8_t>{};
+        ? std::span<const uint8_t>(*(*model)->bytes) : std::span<const uint8_t>{};
     (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel);
   } else {
     const auto& ir = std::get<IrAsset>(block.asset);
@@ -341,7 +358,7 @@ void Processor::installBlock(BlockAsset asset, bool append,
   } else {
     rig->blocks.push_back(std::move(block));
   }
-  publishRig(std::move(rig));
+  publishRig(std::move(rig), RigChange::edit);
   flag_state_dirty();
 }
 
@@ -349,16 +366,16 @@ void Processor::loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
                           std::optional<CatalogReplaceTarget> replace, BlockNames names) {
   if (isModel) {
     auto asset = std::make_shared<Asset<NamStage>>();
-    asset->bytes = std::move(bytes);
-    asset->stage.load(asset->bytes);
+    asset->bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+    asset->stage.load(*asset->bytes);
     pulp::state::PropertiesFile preferences;
     const bool full = asset->stage.hasTiers() && !preferencesPath_.empty() &&
                       preferences.load(preferencesPath_) && preferences.get_bool(fullNamTierPreference).value_or(false);
     installBlock(std::move(asset), append, replace, std::move(names), full ? 1.0f : 0.0f);
   } else {
     auto asset = std::make_shared<Asset<CabinetStage>>();
-    asset->bytes = std::move(bytes);
-    asset->stage.load(asset->bytes);
+    asset->bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+    asset->stage.load(*asset->bytes);
     installBlock(std::move(asset), append, replace, std::move(names));
   }
 }
@@ -383,7 +400,7 @@ void Processor::clearBlocks() {
   if (rig_->blocks.empty()) return;
   auto empty = std::make_unique<Rig>();
   empty->gpuRequested = rig_->gpuRequested;
-  publishRig(std::move(empty));
+  publishRig(std::move(empty), RigChange::edit);
   flag_state_dirty();
 }
 
@@ -401,7 +418,7 @@ bool Processor::removeBlockLocked(std::size_t index) {
   if (index >= rig_->blocks.size()) return false;
   auto rig = std::make_unique<Rig>(*rig_);
   rig->blocks.erase(rig->blocks.begin() + index);
-  publishRig(std::move(rig));
+  publishRig(std::move(rig), RigChange::edit);
   flag_state_dirty();
   return true;
 }
@@ -415,7 +432,101 @@ bool Processor::moveBlock(std::size_t from, std::size_t to) {
     std::rotate(first + from, first + from + 1, first + to + 1);
   else
     std::rotate(first + to, first + from, first + from + 1);
-  publishRig(std::move(rig));
+  publishRig(std::move(rig), RigChange::edit);
+  flag_state_dirty();
+  return true;
+}
+
+std::optional<Processor::HistoryKey> Processor::continuousEditKey(
+    std::size_t index, const BlockSettings& before, const BlockSettings& after) {
+  constexpr float BlockSettings::* controls[] = {
+      &BlockSettings::input, &BlockSettings::output, &BlockSettings::mix};
+  for (std::size_t i = 0; i < std::size(controls); ++i) {
+    auto edited = before;
+    edited.*controls[i] = after.*controls[i];
+    if (edited == after) return HistoryKey{index, i};
+  }
+  for (std::size_t i = 0; i < before.eq.bands.size(); ++i) {
+    auto edited = before;
+    edited.eq.bands[i] = after.eq.bands[i];
+    if (edited == after) return HistoryKey{index, std::size(controls) + i};
+  }
+  return {};
+}
+
+Processor::ChainSnapshot Processor::captureChain() const {
+  ChainSnapshot snapshot;
+  snapshot.reserve(rig_->blocks.size());
+  for (const auto& block : rig_->blocks) {
+    const auto bytes = std::visit([](const auto& asset) { return asset->bytes; }, block.asset);
+    snapshot.push_back({bytes, block.settings, block.names, std::holds_alternative<ModelAsset>(block.asset)});
+  }
+  return snapshot;
+}
+
+void Processor::retainHistory(std::vector<ChainSnapshot>& history, ChainSnapshot snapshot) {
+  constexpr std::size_t maxEntries = 64;
+  history.push_back(std::move(snapshot));
+  // Asset bytes are shared across entries. Bound unique retained audio data as well as count.
+  std::vector<const std::vector<uint8_t>*> seen;
+  std::size_t total = 0;
+  std::size_t count = 0;
+  for (auto it = history.rbegin(); it != history.rend() && count < maxEntries; ++it) {
+    for (const auto& block : *it) {
+      const auto* bytes = block.bytes.get();
+      if (std::find(seen.begin(), seen.end(), bytes) == seen.end()) {
+        seen.push_back(bytes);
+        total += bytes->size();
+      }
+    }
+    if (total > rigLimit * 2) break;
+    ++count;
+  }
+  history.erase(history.begin(), history.end() - count);
+}
+
+std::pair<bool, bool> Processor::historyAvailability() const {
+  std::lock_guard lock(rigMutex_);
+  return {!undo_.empty(), !redo_.empty()};
+}
+
+bool Processor::undoChain() { return stepHistory(false); }
+bool Processor::redoChain() { return stepHistory(true); }
+
+bool Processor::stepHistory(bool redo) {
+  std::lock_guard lock(rigMutex_);
+  auto& source = redo ? redo_ : undo_;
+  auto& destination = redo ? undo_ : redo_;
+  if (source.empty()) return false;
+
+  auto next = std::make_unique<Rig>();
+  next->gpuRequested = rig_->gpuRequested;
+  next->blocks.reserve(source.back().size());
+  for (const auto& saved : source.back()) {
+    const auto unchanged = std::find_if(rig_->blocks.begin(), rig_->blocks.end(), [&](const Block& block) {
+      return block.settings == saved.settings &&
+             std::visit([&](const auto& asset) { return asset->bytes == saved.bytes; }, block.asset);
+    });
+    if (unchanged != rig_->blocks.end()) {
+      next->blocks.push_back(*unchanged);
+      next->blocks.back().names = saved.names;
+      continue;
+    }
+    const auto load = [&]<typename Stage>() -> BlockAsset {
+      auto asset = std::make_shared<Asset<Stage>>();
+      asset->bytes = saved.bytes;
+      asset->stage.load(*asset->bytes);
+      if (!next->gpuRequested) asset->startupFrames = 0;
+      return asset;
+    };
+    Block block{saved.model ? load.template operator()<NamStage>() : load.template operator()<CabinetStage>(),
+                saved.settings, saved.names};
+    if (rigPrepared_) prepareBlock(block, next->gpuRequested);
+    next->blocks.push_back(std::move(block));
+  }
+  retainHistory(destination, captureChain());
+  publishRig(std::move(next), RigChange::history);
+  source.pop_back();
   flag_state_dirty();
   return true;
 }
@@ -476,7 +587,7 @@ bool Processor::setBlockSettings(std::size_t index, BlockSettings settings) {
     block.asset = std::visit([](const auto& asset) -> BlockAsset {
       auto next = std::make_shared<typename std::decay_t<decltype(asset)>::element_type>();
       next->bytes = asset->bytes;
-      next->stage.load(next->bytes);
+      next->stage.load(*next->bytes);
       return next;
     }, current.asset);
     if (rigPrepared_) prepareBlock(block, rig->gpuRequested);
@@ -487,7 +598,13 @@ bool Processor::setBlockSettings(std::size_t index, BlockSettings settings) {
     else if (!block.eqHistory || current.settings.eq.pre != settings.eq.pre)
       block.eqHistory = std::make_shared<BlockEq::History>();
   }
-  publishRig(std::move(rig));
+  auto before = current.settings;
+  if (before.mix < 0.0f) {
+    const auto ir = std::get_if<IrAsset>(&current.asset);
+    const float defaultMix = ir ? (*ir)->stage.defaultMix() : 1.0f;
+    if (settings.mix == defaultMix) before.mix = defaultMix;
+  }
+  publishRig(std::move(rig), RigChange::edit, continuousEditKey(index, before, settings));
   flag_state_dirty();
   return true;
 }
@@ -658,7 +775,7 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
       throw std::runtime_error("Invalid control value in rig preset");
     values[i] = value;
   }
-  if (!deserialize_plugin_state(remaining))
+  if (!restoreRigState(remaining, RigChange::preset))
     throw std::runtime_error("Could not restore the rig preset");
   flag_state_dirty();
   return values;
@@ -736,19 +853,23 @@ std::vector<uint8_t> Processor::serialize_plugin_state() const {
         appendU32(state, std::bit_cast<uint32_t>(band.q));
       }
     }
-    std::visit([&](const auto& asset) { appendAsset(state, asset->bytes); }, block.asset);
+    std::visit([&](const auto& asset) { appendAsset(state, *asset->bytes); }, block.asset);
   }
   return state;
 }
 
 bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
+  return restoreRigState(bytes, RigChange::restore);
+}
+
+bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change) {
   try {
     auto rig = std::make_unique<Rig>();
     const auto add = [&]<typename Stage>(std::span<const uint8_t> data, BlockSettings settings = {}) {
       if (data.empty()) return;
       auto asset = std::make_shared<Asset<Stage>>();
-      asset->bytes.assign(data.begin(), data.end());
-      asset->stage.load(asset->bytes);
+      asset->bytes = std::make_shared<const std::vector<uint8_t>>(data.begin(), data.end());
+      asset->stage.load(*asset->bytes);
       if (!rig->gpuRequested) asset->startupFrames = 0;
       rig->blocks.push_back(Block{std::move(asset), settings});
     };
@@ -880,7 +1001,7 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
     std::lock_guard lock(rigMutex_);
     if (rigPrepared_)
       for (auto& block : rig->blocks) prepareBlock(block, rig->gpuRequested);
-    publishRig(std::move(rig), true);
+    publishRig(std::move(rig), change);
     return true;
   } catch (const std::exception& error) {
     pulp::runtime::log_warn("Could not restore TONE3000 rig: {}", error.what());

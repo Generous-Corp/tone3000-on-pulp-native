@@ -117,6 +117,22 @@ public:
     request_repaint();
   }
 
+  void addHistoryControls(std::function<void()> undo, std::function<void()> redo) {
+    undo_ = &addAction("Undo chain edit", std::move(undo));
+    redo_ = &addAction("Redo chain edit", std::move(redo));
+    undo_->set_enabled(false);
+    redo_->set_enabled(false);
+  }
+
+  void setHistoryAvailability(bool canUndo, bool canRedo) {
+    if (!undo_ || (canUndo_ == canUndo && canRedo_ == canRedo)) return;
+    canUndo_ = canUndo;
+    canRedo_ = canRedo;
+    undo_->set_enabled(canUndo);
+    redo_->set_enabled(canRedo);
+    request_repaint();
+  }
+
   using MenuRows = std::vector<std::pair<std::string, std::function<void()>>>;
 
   void showPresetMenu(MenuRows rows, std::function<void()> openFile) {
@@ -561,6 +577,10 @@ public:
       position(*tunerClose_, fit, 975, 78, 30, 32);
     }
     position(*resetRig_, fit, 561, 18, 28, 28);
+    if (undo_) {
+      position(*undo_, fit, 817, 18, 28, 28);
+      position(*redo_, fit, 861, 18, 28, 28);
+    }
     position(*account_, fit, 929, 12, 71, 40);
     position(*cpu_, fit, 897, coreHeight + fit.stretch + 5, 50, 26);
     position(*gpu_, fit, 947, coreHeight + fit.stretch + 5, 50, 26);
@@ -594,6 +614,10 @@ public:
     paintAccountButton(canvas);
     separator(canvas, 63);
     if (tunerButton_) paintTunerButton(canvas);
+    if (undo_) {
+      paintHistoryArrow(canvas, 831, 1.0f, canUndo_);
+      paintHistoryArrow(canvas, 875, -1.0f, canRedo_);
+    }
     if (tunerVisible_) {
       paintTuner(canvas, fit.stretch / 2);
     } else if (detail_) {
@@ -686,6 +710,19 @@ private:
     canvas.set_font("sans-serif", 12);
     canvas.fill_text("CPU", 922, top + 22);
     canvas.fill_text("GPU", 972, top + 22);
+  }
+
+  static void paintHistoryArrow(vellum::canvas::Canvas& canvas, float x, float direction, bool enabled) {
+    const auto alpha = enabled ? 1.0f : .45f;
+    canvas.set_stroke_color(vellum::canvas::Color::rgba(1, 1, 1, alpha));
+    canvas.set_line_width(1.5f);
+    const auto point = [=](float dx, float y) -> vellum::canvas::Point2D { return {x + dx * direction, y}; };
+    const vellum::canvas::Point2D arrow[] = {point(-2, 26), point(-6, 30), point(-2, 34)};
+    const vellum::canvas::Point2D tail[] = {
+        point(-6, 30), point(1, 30), point(4, 31), point(6, 33),
+        point(6, 35), point(4, 37), point(2, 38), point(-1, 38)};
+    canvas.stroke_path(arrow, 3);
+    canvas.stroke_path(tail, 8);
   }
 
   void paintTunerButton(vellum::canvas::Canvas& canvas) const {
@@ -1590,6 +1627,10 @@ private:
   std::vector<PositionedKnob> knobs_;
   std::vector<PositionedPower> powerButtons_;
   Action* tunerButton_ = nullptr;
+  Action* undo_ = nullptr;
+  Action* redo_ = nullptr;
+  bool canUndo_ = false;
+  bool canRedo_ = false;
   Action* tunerClose_ = nullptr;
   Action* tunerMute_ = nullptr;
   TunerInput::Reading tunerReading_;

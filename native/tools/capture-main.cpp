@@ -505,6 +505,8 @@ int main(int argc, char** argv) {
 
   pulp::runtime::ScopedTracingAttachment tracing;
   std::optional<std::size_t> selectedBlock;
+  bool undoClicked = false;
+  bool redoClicked = false;
   t3k::MainScreen root([&](std::size_t index) { selectedBlock = index; }, [] {}, [](bool) {}, [] {});
   root.addPresetControls([] {}, [] {}, [] {}, [] {});
   root.addTunerControls([] {}, [] {});
@@ -622,6 +624,8 @@ int main(int argc, char** argv) {
     root.set_bounds({0, 0, t3k::MainScreen::designWidth, static_cast<float>(t3k::MainScreen::designHeight + stretch)});
     root.setBlocks(std::move(tiles), true);
     root.setPresetName("Crunch Rhythm", true);
+    root.addHistoryControls([&] { undoClicked = true; }, [&] { redoClicked = true; });
+    root.setHistoryAvailability(true, false);
     root.setMeterPeaks(monoHot ? 1.0f : .105f, monoHot ? .708f : .208f, 0);
   } else {
     root.setMeterPeaks(.105f, .208f, 0);
@@ -654,6 +658,19 @@ int main(int argc, char** argv) {
       tile->on_mouse_up({area.width / 2, area.height / 2});
       if (selectedBlock != i) return 1;
     }
+    auto clickHistory = [&](vellum::view::Point point) {
+      auto* target = root.hit_test(point);
+      if (!target || target == &root) return;
+      target->on_mouse_down({14, 14});
+      target->on_mouse_up({14, 14});
+    };
+    clickHistory({831, 32});
+    clickHistory({875, 32});
+    if (!undoClicked || redoClicked) return 1;
+    root.setHistoryAvailability(false, true);
+    clickHistory({875, 32});
+    if (!redoClicked) return 1;
+    root.setHistoryAvailability(true, false);
   }
   if (monoHotCleared) {
     const vellum::view::Point clipPosition{55, 99};

@@ -99,8 +99,11 @@ to click the lit input indicator and assert it is hidden and no longer
 hit-testable. Compared with `--mono-hot`, the cleared capture changes
 only the 12 by 12 pixel LED region at 2×. The three equal-size
 pairs show the active preset name in white and the remaining differences
-in gallery artwork rendering, meters, undo and redo, stereo routing, and
-the Spread control. The fixture exercises tile selection callbacks.
+in gallery artwork rendering, meters, stereo routing, and the Spread
+control. The undo and redo header actions now expose chain history, and
+the offscreen harness checks that only the available action can run.
+The rig test checks reorder, coalesced gain edits, asset removal, redo
+invalidation, and history reset on project restore. The fixture exercises tile selection callbacks.
 Live DSP, host resizing and a matched account session need separate runs.
 
 

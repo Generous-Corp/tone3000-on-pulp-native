@@ -10,6 +10,7 @@
 #include "ToneStack.hpp"
 #include "Tuner.hpp"
 
+#include <chrono>
 #include <pulp/format/processor.hpp>
 #include <algorithm>
 #include <atomic>
@@ -141,6 +142,9 @@ public:
   bool removeLastBlock();
   bool removeBlock(std::size_t index);
   bool moveBlock(std::size_t from, std::size_t to);
+  std::pair<bool, bool> historyAvailability() const;
+  bool undoChain();
+  bool redoChain();
   std::size_t blockCount() const;
   std::optional<BlockSettings> blockSettings(std::size_t index) const;
   bool blockIsModel(std::size_t index) const;
@@ -423,9 +427,11 @@ private:
   static constexpr std::size_t restoreGainFrames = ChainRate::baseRate * 0.05;
   static constexpr std::size_t restoreWetFrames = ChainRate::baseRate * 0.025;
 
+  using AssetBytes = std::shared_ptr<const std::vector<uint8_t>>;
+
   template<typename Stage>
   struct Asset {
-    std::vector<uint8_t> bytes;
+    AssetBytes bytes;
     Stage stage;
     std::size_t startupFrames = restoreGainFrames;
     float startupOutputGain = 1.0f;
@@ -479,7 +485,25 @@ private:
                  std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});
   void installBlock(BlockAsset asset, bool append, const std::optional<CatalogReplaceTarget>& replace,
                     BlockNames names, float initialModelSize = 0.0f);
-  void publishRig(std::unique_ptr<Rig> rig, bool restored = false);
+  struct SavedBlock {
+    AssetBytes bytes;
+    BlockSettings settings;
+    BlockNames names;
+    bool model;
+  };
+  using ChainSnapshot = std::vector<SavedBlock>;
+  enum class RigChange { transient, edit, restore, preset, history };
+
+  using HistoryKey = std::pair<std::size_t, std::size_t>;
+
+  void publishRig(std::unique_ptr<Rig> rig, RigChange change = RigChange::transient,
+                  std::optional<HistoryKey> key = {});
+  static std::optional<HistoryKey> continuousEditKey(std::size_t index, const BlockSettings& before,
+                                                     const BlockSettings& after);
+  bool restoreRigState(std::span<const uint8_t> bytes, RigChange change);
+  ChainSnapshot captureChain() const;
+  static void retainHistory(std::vector<ChainSnapshot>& history, ChainSnapshot snapshot);
+  bool stepHistory(bool redo);
   bool removeBlockLocked(std::size_t index);
   void updateTail();
   void updateLatency();
@@ -488,6 +512,10 @@ private:
   // Control operations publish whole rigs. Retire the previous owners on the
   // control side, after every callback that could have loaded them has left.
   mutable std::mutex rigMutex_;
+  std::vector<ChainSnapshot> undo_;
+  std::vector<ChainSnapshot> redo_;
+  std::optional<HistoryKey> lastHistoryKey_;
+  std::chrono::steady_clock::time_point lastHistoryEdit_{};
   std::unique_ptr<Rig> rig_ = std::make_unique<Rig>();
   std::vector<std::unique_ptr<Rig>> retired_;
   std::atomic<Rig*> published_{rig_.get()};

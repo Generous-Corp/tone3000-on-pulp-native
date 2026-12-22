@@ -218,6 +218,7 @@ public:
         [this] { showPresetMenu(); },
         [this] { savePreset(); });
     refreshPresetBar();
+    main_->addHistoryControls([this] { stepChainHistory(false); }, [this] { stepChainHistory(true); });
     main_->addDetailActions(
         [this] { detailOpen_ = false; refreshBlock(); },
         [this] {
@@ -1338,7 +1339,23 @@ private:
     }
   }
 
+  void stepChainHistory(bool redo) {
+    try {
+      if (!(redo ? processor_.redoChain() : processor_.undoChain())) return;
+      detailOpen_ = false;
+      refreshBlock();
+    } catch (const std::exception& error) {
+      showMainNotice(error.what());
+    }
+  }
+
+  void refreshHistory() {
+    const auto [canUndo, canRedo] = processor_.historyAvailability();
+    main_->setHistoryAvailability(canUndo, canRedo);
+  }
+
   void refreshBlock() {
+    refreshHistory();
     updateMainGpuStatus(processor_.gpuStatus());
     const auto count = processor_.blockCount();
     selected_ = count ? std::min(selected_, count - 1) : 0;
@@ -1443,7 +1460,7 @@ private:
 
   void updateSelectedSettings(BlockSettings settings) {
     try {
-      processor_.setBlockSettings(selected_, settings);
+      if (processor_.setBlockSettings(selected_, settings)) refreshHistory();
     } catch (const std::exception& error) {
       status_->set_text(error.what());
       if (detailOpen_) showMainNotice(error.what());

@@ -68,6 +68,43 @@ std::vector<float> render(pulp::format::HeadlessHost& host) {
   return renderBlocks([&](auto& out, const auto& in) { host.process(out, in); });
 }
 
+void checkChainHistory(const std::filesystem::path& model, const std::filesystem::path& cabinet) {
+  pulp::format::HeadlessHost host(createTone3000);
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  host.prepare(48000, 128, 2, 2);
+  require(!processor.undoChain() && !processor.redoChain(), "Empty chain exposed a history action");
+  processor.loadModel(model);
+  processor.loadCabinet(cabinet);
+  const auto ordered = processor.serialize_plugin_state();
+  require(processor.moveBlock(1, 0), "Could not reorder the history fixture");
+  const auto reordered = processor.serialize_plugin_state();
+  require(ordered != reordered, "Reordering did not change the history fixture");
+  require(processor.undoChain() && processor.serialize_plugin_state() == ordered,
+          "Undo did not restore the previous order");
+  require(processor.redoChain() && processor.serialize_plugin_state() == reordered,
+          "Redo did not restore the edited order");
+
+  auto settings = *processor.blockSettings(0);
+  settings.output = 0.35f;
+  require(processor.setBlockSettings(0, settings), "Could not start the cabinet gain gesture");
+  settings.output = 0.25f;
+  require(processor.setBlockSettings(0, settings), "Could not edit cabinet gain");
+  const auto edited = processor.serialize_plugin_state();
+  require(processor.undoChain() && processor.serialize_plugin_state() == reordered,
+          "Undo did not restore the cabinet gain");
+  require(processor.redoChain() && processor.serialize_plugin_state() == edited,
+          "Redo did not restore the cabinet gain");
+  processor.clearBlocks();
+  require(processor.blockCount() == 0 && processor.undoChain() &&
+              processor.serialize_plugin_state() == edited,
+          "Undo did not restore the cleared chain");
+  require(processor.removeBlock(0) && !processor.redoChain(), "A new edit left a stale redo entry");
+
+  require(processor.deserialize_plugin_state(ordered) && !processor.undoChain() && !processor.redoChain(),
+          "A host restore did not reset chain history");
+  std::cout << "Chain history restored block order, settings and removed assets, and reset on host restore.\n";
+}
+
 void checkRestoreFade() {
   pulp::format::HeadlessHost clean(createTone3000), restored(createTone3000);
   clean.state().set_value(t3k::gateEnabledId, 0.0f);
@@ -788,6 +825,7 @@ int main(int argc, char** argv) {
               "Closing the tuner did not restore output");
       std::cout << "Tuner resolved in-tune, flat, sharp and accidental input, muted output, and restored it on close.\n";
     }
+    checkChainHistory(argv[1], argv[2]);
     checkRestoreFade();
     const auto state = reference.save_state();
     pulp::format::HeadlessHost restoredReference(createTone3000);
