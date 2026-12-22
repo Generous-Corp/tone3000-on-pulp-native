@@ -34,6 +34,15 @@ The block options, gallery, preset and account menus, model navigation,
 EQ, and Settings interaction checks passed on that build. The latest
 pairs and action logs are under `build-sdk-1.305.1/editor-actions`.
 
+The native offscreen Pulp editor host also opened the Pulp v1.305.1
+AUv2 and VST3 bundles and clicked through the account menu to Settings
+while audio rendered. The Settings captures were byte-identical across
+formats. Both captures grew from 2048 × 1228 to 2560 × 1720 at 2× backing
+scale. Each editor reopened twice, and both host state checks passed
+with zero audio render errors. This run did not use a Catalog client or
+a third-party DAW. Logs, action script and captures are under
+`build-sdk-1.305.1/native-editor`.
+
 ## How to verify a state
 
 1. Use the upstream scenario as the reference. Pin the revision, logical size, scale,
