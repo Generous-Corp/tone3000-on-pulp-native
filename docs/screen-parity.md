@@ -28,6 +28,12 @@ gear now uses a rounded six-lobe outline. Reference ink coverage increased
 from 46.2% to 96.7%, clearing the 90% coverage floor. The region's combined
 similarity score remains below the default threshold.
 
+The Pulp v1.305.1 and Vellum 0.2.8 offscreen repeat rebuilt all 17
+paired captures. All 17 had matching dimensions and visual differences.
+The block options, gallery, preset and account menus, model navigation,
+EQ, and Settings interaction checks passed on that build. The latest
+pairs and action logs are under `build-sdk-1.305.1/editor-actions`.
+
 ## How to verify a state
 
 1. Use the upstream scenario as the reference. Pin the revision, logical size, scale,
@@ -76,31 +82,31 @@ Load local models and IRs. Open and close each detail, toggle bypass, and verify
 
 | Upstream state | Visual comparison | Functional evidence | Pair |
 | --- | --- | --- | --- |
-| Signal chain - mono (`main-mono`) | Different | Partial. All three seeded tiles dispatch the expected block selection. | [A/B](../build-sdk-1.304.0/mono-fixtures/pairs/main-mono.png) |
-| Signal chain - hot meters (clip latched) (`main-meters-hot`) | Different | Partial. Seeded clipping state, tile hit tests, and clip-clear click with a before/after capture. | [A/B](../build-sdk-1.304.0/mono-fixtures/pairs/main-meters-hot.png) |
-| Signal chain - empty (`main-empty`) | Different | Partial. Insert hit test and live Trending entry | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-empty.png) |
+| Signal chain - mono (`main-mono`) | Different | Partial. All three seeded tiles dispatch the expected block selection. | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-mono.png) |
+| Signal chain - hot meters (clip latched) (`main-meters-hot`) | Different | Partial. Seeded clipping state, tile hit tests, and clip-clear click with a before/after capture. | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-meters-hot.png) |
+| Signal chain - empty (`main-empty`) | Different | Partial. Insert hit test and live Trending entry | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-empty.png) |
 | Block detail card (`main-detail`) | Port capture missing | Unverified | — |
-| Block detail card, local file (`main-detail-local`) | Different | Partial. Bypass click and changed power state | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-local.png) |
+| Block detail card, local file (`main-detail-local`) | Different | Partial. Bypass click and changed power state | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-detail-local.png) |
 | Block detail card, local file matched to its TONE3000 tone (`main-detail-local-matched`) | Port capture missing | Unverified | — |
-| Signal chain - mono, stretched column (`main-mono-stretched`) | Different | Partial. 160-pixel vertical stretch and three tile hit tests. | [A/B](../build-sdk-1.304.0/mono-fixtures/pairs/main-mono-stretched.png) |
+| Signal chain - mono, stretched column (`main-mono-stretched`) | Different | Partial. 160-pixel vertical stretch and three tile hit tests. | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-mono-stretched.png) |
 | Block detail card, stretched column (`main-detail-stretched`) | Port capture missing | Unverified | — |
 | Block detail - info view (`main-detail-info`) | Port capture missing | Unverified | — |
-| Block detail - info view, signed out (`main-detail-info-signed-out`) | Different | Partial. Info, sign-in action and scrolling fixture | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-info-signed-out.png) |
-| Block EQ - slider view (`main-detail-eq-sliders`) | Different | Partial. EQ open, enable and control edits | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-eq-sliders.png) |
-| Block EQ - curve view (`main-detail-eq-curve`) | Different | Partial. Band drag, Q and filter type edits | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-eq-curve.png) |
-| Block detail - model picker open (`main-detail-model-select`) | Different. Inline list matches the upstream placement and shows the current model. | Partial. Fixture opens from model name and selects a row. Model neighbor, page wrap and tally restore checks pass. | [A/B](../build-parity-latest/inline-model-picker/main-detail-model-select-ab.png) |
-| Block detail - model picker searched (`main-detail-model-search`) | Different. The same query displays the same first five results. | Partial. Fixture types the query, moves the highlight through the scroll boundary, and checks Enter selection, Escape dismissal and focus return. Live sign-in and DAW selection remain open. | [A/B](../build-parity-latest/inline-model-picker/main-detail-model-search-ab.png) |
+| Block detail - info view, signed out (`main-detail-info-signed-out`) | Different | Partial. Info, sign-in action and scrolling fixture | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-detail-info-signed-out.png) |
+| Block EQ - slider view (`main-detail-eq-sliders`) | Different | Partial. EQ open, enable and control edits | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-detail-eq-sliders.png) |
+| Block EQ - curve view (`main-detail-eq-curve`) | Different | Partial. Band drag, Q and filter type edits | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-detail-eq-curve.png) |
+| Block detail - model picker open (`main-detail-model-select`) | Different. Inline list matches the upstream placement and shows the current model. | Partial. Fixture opens from model name and selects a row. Model neighbor, page wrap and tally restore checks pass. | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-detail-model-select.png) |
+| Block detail - model picker searched (`main-detail-model-search`) | Different. The same query displays the same first five results. | Partial. Fixture types the query, moves the highlight through the scroll boundary, and checks Enter selection, Escape dismissal and focus return. Live sign-in and DAW selection remain open. | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-detail-model-search.png) |
 | Signal chain - stereo, independent lanes (`main-stereo`) | Port capture missing | Unverified | — |
 | Signal chain - stereo, branched (`main-stereo-branched`) | Port capture missing | Unverified | — |
 | Signal chain - stereo, merged (`main-stereo-merged`) | Port capture missing | Unverified | — |
 | Signal chain - stereo, merged into an amp (`main-stereo-merged-amp`) | Port capture missing | Unverified | — |
 | Signal chain - stereo, branched and merged (`main-stereo-branch-merge`) | Port capture missing | Unverified | — |
 | Signal chain - stereo, routing menu (`main-stereo-routing-menu`) | Port capture missing | Unverified | — |
-| Tuner - no signal (`main-tuner-idle`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-tuner-idle.png) |
-| Tuner - in tune (`main-tuner-intune`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-tuner-intune.png) |
-| Tuner - flat (`main-tuner-flat`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-tuner-flat.png) |
-| Tuner - sharp (`main-tuner-sharp`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-tuner-sharp.png) |
-| Tuner - accidental (`main-tuner-accidental`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-tuner-accidental.png) |
+| Tuner - no signal (`main-tuner-idle`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-tuner-idle.png) |
+| Tuner - in tune (`main-tuner-intune`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-tuner-intune.png) |
+| Tuner - flat (`main-tuner-flat`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-tuner-flat.png) |
+| Tuner - sharp (`main-tuner-sharp`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-tuner-sharp.png) |
+| Tuner - accidental (`main-tuner-accidental`) | Different | Partial. Port renderer fixture and local tuner audio checks | [A/B](../build-sdk-1.305.1/editor-actions/pairs/main-tuner-accidental.png) |
 
 
 For the loaded mono scenarios, pass the pinned reference's fixture image
@@ -258,7 +264,7 @@ sections remain open.
 
 | Upstream state | Visual comparison | Functional evidence | Pair |
 | --- | --- | --- | --- |
-| Plugin Settings (in a DAW) (`settings-plugin`) | Different | Partial. Gate, A2 and per-block display preferences, version action and close | [A/B](../build-parity-latest/block-options-proof/pairs/settings-plugin.png) |
+| Plugin Settings (in a DAW) (`settings-plugin`) | Different | Partial. Gate, A2 and per-block display preferences, version action and close | [A/B](../build-sdk-1.305.1/editor-actions/pairs/settings-plugin.png) |
 | Plugin Settings - Advanced (`settings-advanced`) | Port capture missing | Unverified | — |
 | MIDI Mapping - empty (`settings-midi-empty`) | Port capture missing | Unverified | — |
 | MIDI Mapping - mappings + learn armed (`settings-midi-learning`) | Port capture missing | Unverified | — |
@@ -278,7 +284,7 @@ Open each menu or deck with its actual trigger. Verify selection, dismissal, key
 
 | Upstream state | Visual comparison | Functional evidence | Pair |
 | --- | --- | --- | --- |
-| Account menu - signed out (`chrome-account-signed-out`) | Different | Partial. Offscreen click opens the menu over the three-tile rig. Settings dispatch passes in the same harness. Login and hosted routing need verification. | [A/B](../build-sdk-1.304.0/account-interaction/pairs/chrome-account-signed-out.png) |
+| Account menu - signed out (`chrome-account-signed-out`) | Different | Partial. Offscreen click opens the menu over the three-tile rig. Settings dispatch passes in the same harness. Login and hosted routing need verification. | [A/B](../build-sdk-1.305.1/editor-actions/pairs/chrome-account-signed-out.png) |
 | Account menu - signed in (`chrome-account-signed-in`) | Port capture missing | Unverified | — |
 | Preset save popover (`chrome-preset-save`) | Port capture missing | Unverified | — |
 | Preset browser (`chrome-preset-browse`) | Port capture missing | Unverified | — |
