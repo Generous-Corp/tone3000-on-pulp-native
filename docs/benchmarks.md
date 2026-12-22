@@ -365,8 +365,10 @@ tone3000-check-rig-state "$A2_AMP_NAM" "$BLACK_LAGOON_WAV" \
 Set `A2_AMP_NAM` to `test/files/a2-amp-test.nam` from the upstream
 v0.0.14 reference checkout. CLAP reported the expected IR tail length. CLAP, VST3,
 and AUv2 matched the restored internal reference sample for sample over
-8,192 input frames at 48 kHz. This host check covers loading, state restore
-and early output. The convolution benchmark below covers the tail drain.
+8,192 input frames and 366,848 silent-input frames at 48 kHz. The silent
+interval covers the reported IR tail rounded up to a 128-frame block.
+A short cabinet control also matched across all three formats, including
+5,504 silent-input frames.
 
 The [Black Lagoon reservoir IR](https://www.tone3000.com/tones/74633)
 provides a real long-tail example. The upstream v0.0.14 Stereo Crunch Verb

@@ -43,17 +43,27 @@ void require(bool ok, const char* description) {
   if (!ok) throw std::runtime_error(description);
 }
 
+constexpr unsigned renderBlockFrames = 128;
+constexpr unsigned renderInputBlocks = 64;
+
 template <typename Process>
-std::vector<float> renderBlocks(Process process) {
+std::vector<float> renderBlocks(Process process, unsigned tailFrames = 0) {
   pulp::audio::Buffer<float> input(2, 128);
   pulp::audio::Buffer<float> output(2, 128);
   const auto inView = std::as_const(input).view();
   auto outView = output.view();
   std::vector<float> samples;
-  for (int block = 0; block < 64; ++block) {
-    for (int i = 0; i < 128; ++i) {
-      input.channel(0)[i] = 0.07f * std::sin(static_cast<float>(block * 128 + i) * 0.025f);
-      input.channel(1)[i] = 0.08f * std::sin(static_cast<float>(block * 128 + i) * 0.067f);
+  const unsigned tailBlocks = tailFrames / renderBlockFrames + (tailFrames % renderBlockFrames != 0);
+  for (unsigned block = 0; block < renderInputBlocks + tailBlocks; ++block) {
+    if (block < renderInputBlocks) {
+      for (unsigned i = 0; i < renderBlockFrames; ++i) {
+        const auto frame = static_cast<float>(block * renderBlockFrames + i);
+        input.channel(0)[i] = 0.07f * std::sin(frame * 0.025f);
+        input.channel(1)[i] = 0.08f * std::sin(frame * 0.067f);
+      }
+    } else if (block == renderInputBlocks) {
+      std::ranges::fill(input.channel(0), 0.0f);
+      std::ranges::fill(input.channel(1), 0.0f);
     }
     process(outView, inView);
     for (std::size_t i = 0; i < output.num_channels(); ++i) {
@@ -64,8 +74,8 @@ std::vector<float> renderBlocks(Process process) {
   return samples;
 }
 
-std::vector<float> render(pulp::format::HeadlessHost& host) {
-  return renderBlocks([&](auto& out, const auto& in) { host.process(out, in); });
+std::vector<float> render(pulp::format::HeadlessHost& host, unsigned tailFrames = 0) {
+  return renderBlocks([&](auto& out, const auto& in) { host.process(out, in); }, tailFrames);
 }
 
 void checkChainHistory(const std::filesystem::path& model, const std::filesystem::path& cabinet) {
@@ -252,7 +262,7 @@ void checkClapState(const char* binary, const std::vector<uint8_t>& seed,
     require(std::abs(restored.state().get_value(t3k::inputLevelId) - 0.375f) < 1e-5f, "CLAP changed the input level");
     require(std::abs(restored.state().get_value(t3k::outputLevelId) - 0.625f) < 1e-5f, "CLAP changed the output level");
     restored.prepare(48000, 128, 2, 2);
-    require(render(restored) == expected, "State saved by CLAP rendered different samples");
+    require(render(restored, expectedTail) == expected, "State saved by CLAP rendered different samples");
   };
   require(load(seed), "CLAP rejected the embedded rig");
   const auto* tail = static_cast<const clap_plugin_tail_t*>(
@@ -280,7 +290,7 @@ void checkClapState(const char* binary, const std::vector<uint8_t>& seed,
         .steady_time = -1, .frames_count = 128, .audio_inputs = &inputAudio, .audio_outputs = &outputAudio,
         .audio_inputs_count = 1, .audio_outputs_count = 1, .in_events = &inputEvents, .out_events = &outputEvents};
     processed &= plugin->process(plugin.get(), &process) != CLAP_PROCESS_ERROR;
-  });
+  }, expectedTail);
   plugin->stop_processing(plugin.get());
   plugin->deactivate(plugin.get());
   require(processed && rendered == expected, "Hosted CLAP rendered different samples");
@@ -289,7 +299,7 @@ void checkClapState(const char* binary, const std::vector<uint8_t>& seed,
 
 #if defined(T3K_CHECK_AUV2)
 void checkAuState(const char* binary, const std::vector<uint8_t>& seed,
-                  const std::vector<float>& expected) {
+                  const std::vector<float>& expected, unsigned tailFrames) {
   const auto closeModule = [](void* handle) { dlclose(handle); };
   const std::unique_ptr<void, decltype(closeModule)> module(dlopen(binary, RTLD_LOCAL | RTLD_NOW), closeModule);
   if (!module) throw std::runtime_error(dlerror());
@@ -393,7 +403,7 @@ void checkAuState(const char* binary, const std::vector<uint8_t>& seed,
     require(AudioUnitRender(unit, nullptr, &timestamp, 0, 128,
                             reinterpret_cast<AudioBufferList*>(&buffers)) == noErr, "AU render failed");
     timestamp.mSampleTime += 128;
-  });
+  }, tailFrames);
   require(AudioUnitUninitialize(unit) == noErr, "Could not uninitialize the AU");
   require(rendered == expected, "Reopened AU rendered different samples");
   std::cout << "A fresh AU restored its saved ClassInfo and rendered identical samples.\n";
@@ -401,7 +411,7 @@ void checkAuState(const char* binary, const std::vector<uint8_t>& seed,
 #endif
 
 void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
-                    const std::vector<float>& expected) {
+                    const std::vector<float>& expected, unsigned tailFrames) {
   pulp::host::PluginInfo info;
   info.name = "TONE3000 Native Preview";
   info.path = bundle;
@@ -425,7 +435,7 @@ void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
   const pulp::host::ParameterEventQueue parameters;
   const auto rendered = renderBlocks([&](auto& out, const auto& in) {
     reopened->process(out, in, midiIn, midiOut, parameters, 128);
-  });
+  }, tailFrames);
   reopened->release();
   require(rendered == expected, "Reopened VST3 rendered different samples");
   std::cout << "A fresh VST3 instance restored its saved rig and rendered identical samples.\n";
@@ -890,11 +900,22 @@ int main(int argc, char** argv) {
       std::cout << "Loaded rig rendered at " << rate << " Hz with " << latency << " samples of latency.\n";
     }
 #if defined(T3K_CHECK_PLUGIN_FORMATS)
-    if (argc >= 4) checkClapState(argv[3], state, before, expected, processor.descriptor().tail_samples);
-    if (argc >= 5) checkVst3State(argv[4], state, expected);
+    if (argc >= 4) {
+      pulp::format::HeadlessHost tailReference(createTone3000);
+      require(tailReference.load_state(state), "Could not restore the reference rig for tail comparison");
+      tailReference.prepare(48000, 128, 2, 2);
+      const auto tailFrames = tailReference.processor()->descriptor().tail_samples;
+      const auto withTail = render(tailReference, tailFrames);
+      require(std::equal(expected.begin(), expected.end(), withTail.begin()),
+              "Tail comparison changed the input interval");
+      checkClapState(argv[3], state, before, withTail, tailFrames);
+      if (argc >= 5) checkVst3State(argv[4], state, withTail, tailFrames);
 #if defined(T3K_CHECK_AUV2)
-    if (argc == 6) checkAuState(argv[5], state, expected);
+      if (argc == 6) checkAuState(argv[5], state, withTail, tailFrames);
 #endif
+      std::cout << "Hosted comparison included " << withTail.size() / 2 - expected.size() / 2
+                << " silent-input frames after the initial signal.\n";
+    }
 #endif
     {
       auto& edited = static_cast<t3k::Processor&>(*restored.processor());
