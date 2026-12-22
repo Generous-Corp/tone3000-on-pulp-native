@@ -284,7 +284,7 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
     pitch_enabled = [param.get("value") for param in params if param.get("id") == "pitchEnabled"]
     pitch_bypassed = len(pitch_enabled) == 1 and type(pitch_enabled[0]) in (int, float) and pitch_enabled[0] == 0
 
-    mono_serial = (not diagnostics and not spread_enabled and
+    mono_serial = (not diagnostics and
                    snapshots[0]["properties"].get("stereoEnabled") is False)
 
     def walk(current: dict[str, object]) -> None:
@@ -310,8 +310,12 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
             if isinstance(param_id, str) and param_id in DEFAULT_IMAGE_CONTROLS:
                 numeric = type(value) in (int, float)
                 inactive_spread_offset = param_id == "spreadOffset" and not spread_enabled
+                # Align runs on two-chain and merged routes only. A mono
+                # serial rig can use Spread while its saved Align deck is idle.
                 inactive_alignment = mono_serial and param_id == "alignEnabled" and value in (0, 1)
-                inactive_offset = mono_serial and param_id in {"outputBalance", "alignOffset"}
+                inactive_offset = mono_serial and (
+                    param_id == "alignOffset" or (param_id == "outputBalance" and not spread_enabled)
+                )
                 inactive = inactive_alignment or (
                     numeric and (inactive_spread_offset or inactive_offset) and 0.0 <= value <= 1.0
                 )

@@ -621,6 +621,16 @@ two stereo presets require branched or merged lanes. Mesa Pitch Shift
 requires the pitch stage. The preflight reports each setting independently
 and does not silently discard it.
 
+Dumble Spread uses a mono serial chain. In the official v0.0.14 VST3,
+the factory rig rendered identically with Align enabled or disabled after
+turning Spread Wobble off in both states. The preflight therefore reports
+the missing Spread stage without treating the saved Align values as active
+effects on that route. Two runs of the unchanged, wobble-enabled factory
+state differed by −11.38 dBFS peak. Use the wobble-disabled fixture for
+sample-level comparison and characterize the live modulation separately.
+This control used the 96,000-frame stereo fixture at 48 kHz, 128-frame
+callbacks, 850 ms settle time, and 8,192 silent preroll frames.
+
 The official upstream VST3 now has reference WAVs for all nine v0.0.14
 presets. For each reference, the host state preserves the preset's
 parameter and chain trees and selects stereo input. The generated Marshall
