@@ -193,6 +193,8 @@ public:
   struct MergeAlignment { bool enabled; float offset; };
   std::optional<MergeAlignment> mergeAlignment() const;
   bool setMergeAlignment(MergeAlignment alignment);
+  std::array<bool, 2> lanePolarity() const;
+  bool setLanePolarity(std::size_t channel, bool inverted);
   std::pair<bool, bool> historyAvailability() const;
   bool undoChain();
   bool redoChain();

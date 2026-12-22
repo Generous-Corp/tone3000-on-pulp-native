@@ -705,6 +705,24 @@ int main(int argc, char** argv) {
           require(processor.undoChain() && processor.serialize_plugin_state() == original,
                   "Undo did not restore the shared tail");
         } else {
+          pulp::format::HeadlessHost invertedHost(createTone3000);
+          require(invertedHost.load_state(seed), "Could not load polarity reference");
+          auto& inverted = static_cast<t3k::Processor&>(*invertedHost.processor());
+          const bool invertLeft = !inverted.lanePolarity()[0];
+          require(inverted.setLanePolarity(0, invertLeft), "Could not switch lane polarity");
+          const auto flipped = inverted.serialize_plugin_state();
+          require(inverted.undoChain() && inverted.serialize_plugin_state() == original &&
+                      inverted.redoChain() && inverted.serialize_plugin_state() == flipped,
+                  "Undo or redo did not preserve lane polarity");
+          require(inverted.deserialize_plugin_state(flipped) && inverted.lanePolarity()[0] == invertLeft,
+                  "Restoring the rig did not preserve lane polarity");
+          invertedHost.prepare(48000, 128, 2, 2);
+          const auto changed = render(invertedHost, tailFrames);
+          for (std::size_t i = 0; i < samples.size(); ++i) {
+            const auto expected = (i / renderBlockFrames) % 2 == 0 ? -samples[i] : samples[i];
+            require(std::abs(changed[i] - expected) < 1e-5f, "The polarity switch changed the wrong channel");
+          }
+
           const auto count = processor.blockCount();
           for (std::size_t anchor = 0; anchor < count; ++anchor) {
             const auto lane = processor.blockLane(anchor);

@@ -249,7 +249,18 @@ int checkGallery() {
   align->on_mouse_down({74, 24});
   align->on_mouse_up({74, 24});
   if (!alignRequested) return 1;
-  std::cout << "Gallery hit tests, Load File and Align actions passed.\n";
+  std::optional<std::size_t> invertedLane;
+  root.addLanePolarityControls([&](std::size_t channel, bool inverted) {
+    if (inverted) invertedLane = channel;
+  });
+  root.setLanePolarity(true, {false, false});
+  root.layout_children();
+  auto* polarity = dynamic_cast<vellum::view::ToggleButton*>(root.hit_test({119, 400}));
+  if (!polarity || polarity->label() != "Invert right lane polarity") return 1;
+  polarity->on_mouse_down({10, 10});
+  polarity->on_mouse_up({10, 10});
+  if (invertedLane != 1) return 1;
+  std::cout << "Gallery hit tests, Load File, Align and polarity actions passed.\n";
   return 0;
 }
 

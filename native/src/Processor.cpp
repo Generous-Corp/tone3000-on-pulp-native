@@ -514,6 +514,24 @@ bool Processor::setMergeAlignment(MergeAlignment alignment) {
   return true;
 }
 
+std::array<bool, 2> Processor::lanePolarity() const {
+  std::lock_guard lock(rigMutex_);
+  return {(rig_->route & invertLeftRoute) != 0, (rig_->route & invertRightRoute) != 0};
+}
+
+bool Processor::setLanePolarity(std::size_t channel, bool inverted) {
+  std::lock_guard lock(rigMutex_);
+  constexpr std::array flags{invertLeftRoute, invertRightRoute};
+  if (!rig_->route || channel >= flags.size()) return false;
+  const auto flag = flags[channel];
+  if (((rig_->route & flag) != 0) == inverted) return false;
+  auto rig = std::make_unique<Rig>(*rig_);
+  rig->route = (rig->route & ~flag) | (inverted ? flag : 0u);
+  publishRig(std::move(rig), RigChange::edit);
+  flag_state_dirty();
+  return true;
+}
+
 std::optional<Processor::HistoryKey> Processor::continuousEditKey(
     std::size_t index, const BlockSettings& before, const BlockSettings& after) {
   constexpr float BlockSettings::* controls[] = {
