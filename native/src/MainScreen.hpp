@@ -402,8 +402,9 @@ public:
     gallery_->setBlocks(std::move(blocks), canAppend);
   }
 
-  vellum::view::Knob& addKnob(std::string name, float center, bool detail = false, float diameter = 48) {
-    auto knob = std::make_unique<FaceplateKnob>(std::move(name), diameter, detail || diameter < 48);
+  vellum::view::Knob& addKnob(std::string name, float center, bool detail = false,
+                             float diameter = 48, bool bipolar = false) {
+    auto knob = std::make_unique<FaceplateKnob>(std::move(name), diameter, detail || diameter < 48, bipolar);
     auto* result = knob.get();
     knobs_.push_back({result, center, detail});
     knob->set_visible(!detail || detail_.has_value());
@@ -418,6 +419,55 @@ public:
     powerButtons_.push_back({result, center});
     add_child(std::move(power));
     return *result;
+  }
+
+  struct SpreadControls {
+    vellum::view::Knob* offset;
+    vellum::view::Knob* wobble;
+    vellum::view::Knob* crossover;
+    vellum::view::ToggleButton* power;
+    vellum::view::ToggleButton* wobblePower;
+    vellum::view::ToggleButton* crossoverPower;
+    vellum::view::ToggleButton* diffusePower;
+  };
+
+  SpreadControls addSpreadControls(std::function<void()> enable) {
+    spreadAdvert_ = &addAction("Enable Spread", std::move(enable));
+    spreadDismiss_ = &addAction("Close Spread controls", [this] { setSpreadDeck(false); });
+    const auto addDeckKnob = [this](const char* name) {
+      auto knob = std::make_unique<FaceplateKnob>(name, 36, true);
+      auto* view = knob.get();
+      add_child(std::move(knob));
+      return view;
+    };
+    const auto addDeckPower = [this](const char* name) {
+      auto power = std::make_unique<FaceplatePower>();
+      power->set_label(name);
+      auto* view = power.get();
+      add_child(std::move(power));
+      return view;
+    };
+    spreadViews_ = {&addKnob("Offset", 707, false, 48, true), addDeckKnob("Wobble"),
+                    addDeckKnob("Crossover"), &addPower("Spread enabled", 751),
+                    addDeckPower("Spread wobble enabled"), addDeckPower("Spread crossover enabled"),
+                    addDeckPower("Spread diffusion enabled")};
+    spreadAdvert_->on_context_menu = spreadViews_.offset->on_context_menu =
+        [this](vellum::view::Point) { setSpreadDeck(!spreadDeckOpen_); };
+    spreadViews_.power->on_context_menu = spreadAdvert_->on_context_menu;
+    updateSpreadVisibility();
+    return spreadViews_;
+  }
+
+  void setSpreadEnabled(bool enabled) {
+    if (!spreadAdvert_ || spreadEnabled_ == enabled) return;
+    const bool transferFocus = enabled ? spreadAdvert_->has_focus() : spreadViews_.power->has_focus();
+    spreadEnabled_ = enabled;
+    updateSpreadVisibility();
+    if (transferFocus) {
+      auto* focus = enabled ? static_cast<vellum::view::View*>(spreadViews_.power) : spreadAdvert_;
+      focus->set_focus(true);
+      focus->claim_input_focus();
+    }
   }
 
   void setMeterPeaks(float input, float output, float seconds) {
@@ -497,6 +547,16 @@ public:
     }
     for (const auto& power : powerButtons_)
       position(*power.view, fit, power.center - 10, 512 + fit.stretch, 20, 20);
+    if (spreadAdvert_) {
+      const float stretch = fit.stretch;
+      position(*spreadAdvert_, fit, 633, 509 + stretch, 148, 25);
+      position(*spreadDismiss_, fit, 0, 0, designWidth, 398 + stretch);
+      position(*spreadViews_.wobble, fit, 706, 395 + stretch, 70, 85);
+      position(*spreadViews_.crossover, fit, 806, 395 + stretch, 70, 85);
+      position(*spreadViews_.wobblePower, fit, 765, 421 + stretch, 20, 20);
+      position(*spreadViews_.crossoverPower, fit, 865, 421 + stretch, 20, 20);
+      position(*spreadViews_.diffusePower, fit, 931, 421 + stretch, 20, 20);
+    }
     if (detail_) {
       const float stretch = fit.stretch / 2;
       position(*detailBack_, fit, 106, 82, 29, 32);
@@ -634,6 +694,7 @@ public:
     canvas.set_fill_color(Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1));
     canvas.fill_rect(0, plateTop, designWidth, 108);
     separator(canvas, plateTop);
+    if (spreadAdvert_) paintSpread(canvas, fit.stretch);
     separator(canvas, coreHeight + fit.stretch);
     paintAudioFooter(canvas, coreHeight + fit.stretch);
     paintNotice(canvas, plateTop - 24);
@@ -641,6 +702,48 @@ public:
   }
 
 private:
+  void setSpreadDeck(bool open) {
+    spreadDeckOpen_ = open;
+    updateSpreadVisibility();
+  }
+
+  void updateSpreadVisibility() {
+    spreadAdvert_->set_visible(!spreadEnabled_);
+    spreadViews_.offset->set_visible(spreadEnabled_);
+    spreadViews_.power->set_visible(spreadEnabled_);
+    for (auto* view : {spreadViews_.wobble, spreadViews_.crossover})
+      view->set_visible(spreadDeckOpen_);
+    for (auto* view : {spreadViews_.wobblePower, spreadViews_.crossoverPower, spreadViews_.diffusePower})
+      view->set_visible(spreadDeckOpen_);
+    spreadDismiss_->set_visible(spreadDeckOpen_);
+    request_repaint();
+  }
+
+  void paintSpread(vellum::canvas::Canvas& canvas, float stretch) {
+    using vellum::canvas::Color;
+    if (!spreadEnabled_) {
+      canvas.set_stroke_color(Color::rgba(1, 1, 1, 1));
+      canvas.set_line_width(1);
+      canvas.stroke_rounded_rect(633.5f, 509.5f + stretch, 147, 24, 12);
+      canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
+      canvas.set_text_align(vellum::canvas::TextAlign::center);
+      canvas.set_font("sans-serif", 12);
+      canvas.fill_text("SPREAD", 707, 526 + stretch);
+      constexpr auto arrows = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10"><path d="M20 2 2 5l18 3zM80 2l18 3-18 3z" fill="none" stroke="#fff" stroke-width="1.15"/></svg>)svg";
+      canvas.draw_svg(arrows, 657, 517 + stretch, 100, 10);
+    }
+    if (!spreadDeckOpen_) return;
+    canvas.set_fill_color(Color::rgba(.086f, .086f, .094f, 1));
+    canvas.fill_rounded_rect(628, 398 + stretch, 371, 85, 14);
+    canvas.set_stroke_color(Color::rgba(.24f, .24f, .25f, 1));
+    canvas.set_line_width(1);
+    canvas.stroke_rounded_rect(628.5f, 398.5f + stretch, 370, 84, 13);
+    canvas.set_fill_color(Color::rgba(.59f, .59f, .62f, 1));
+    canvas.set_text_align(vellum::canvas::TextAlign::center);
+    canvas.set_font("sans-serif", 14);
+    canvas.fill_text("Diffuse", 941, 470 + stretch);
+  }
+
   void setFooter(std::string text) {
     gpuText_ = std::move(text);
     const auto fit = fitWindow();
@@ -1476,8 +1579,8 @@ private:
 
   class FaceplateKnob final : public vellum::view::Knob {
   public:
-    FaceplateKnob(std::string name, float diameter, bool secondary)
-        : name_(std::move(name)), diameter_(diameter), secondary_(secondary) { set_label(name_); }
+    FaceplateKnob(std::string name, float diameter, bool secondary, bool bipolar = false)
+        : name_(std::move(name)), diameter_(diameter), secondary_(secondary), bipolar_(bipolar) { set_label(name_); }
 
     void paint(vellum::canvas::Canvas& canvas) override {
       using vellum::canvas::Color;
@@ -1499,10 +1602,11 @@ private:
       canvas.fill_circle(35, 30, 24 * .984f);
       constexpr float start = 2.35619449f, sweep = 4.71238898f;
       const float angle = start + value() * sweep;
-      if (angle - start > .00436f) {
+      const float origin = bipolar_ ? start + sweep * .5f : start;
+      if (std::abs(angle - origin) > .00436f) {
         canvas.set_stroke_color(Color::rgba(1, 1, 0, 1));
         canvas.set_line_width(24 * .1012f);
-        canvas.stroke_arc(35, 30, 24 * .9156f, start, angle);
+        canvas.stroke_arc(35, 30, 24 * .9156f, std::min(origin, angle), std::max(origin, angle));
       }
       canvas.set_fill_color(gray(29));
       canvas.fill_circle(35, 30, 24 * .864f);
@@ -1541,6 +1645,7 @@ private:
     std::string name_;
     float diameter_;
     bool secondary_;
+    bool bipolar_;
   };
 
   class EqCurveInput final : public vellum::view::View {
@@ -1617,6 +1722,11 @@ private:
   ChainGallery* gallery_ = nullptr;
   std::vector<PositionedKnob> knobs_;
   std::vector<PositionedPower> powerButtons_;
+  Action* spreadAdvert_ = nullptr;
+  Action* spreadDismiss_ = nullptr;
+  SpreadControls spreadViews_{};
+  bool spreadEnabled_ = false;
+  bool spreadDeckOpen_ = false;
   Action* tunerButton_ = nullptr;
   Action* undo_ = nullptr;
   Action* redo_ = nullptr;

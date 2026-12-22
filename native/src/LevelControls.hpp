@@ -299,6 +299,21 @@ public:
     auto& eqPower = main_->addPower("Tone EQ enabled", 534);
     bindings_.push_back(vellum::view::bind_parameter(
         eqPower, params_, params_.resolve(std::to_string(toneEnabledId))));
+    const auto spread = main_->addSpreadControls([this] {
+      params_.set_normalized(params_.resolve(std::to_string(spreadEnabledId)), 1.f);
+      main_->setSpreadEnabled(true);
+    });
+    const auto bindSpread = [this](auto& view, pulp::state::ParamID id) {
+      bindings_.push_back(vellum::view::bind_parameter(view, params_, params_.resolve(std::to_string(id))));
+    };
+    bindSpread(*spread.offset, spreadOffsetId);
+    bindSpread(*spread.power, spreadEnabledId);
+    bindSpread(*spread.wobble, spreadWobbleId);
+    bindSpread(*spread.wobblePower, spreadWobbleEnabledId);
+    bindSpread(*spread.crossover, spreadCrossoverId);
+    bindSpread(*spread.crossoverPower, spreadCrossoverEnabledId);
+    bindSpread(*spread.diffusePower, spreadDiffuseEnabledId);
+    main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
     add_child(std::move(main));
     auto settings = std::make_unique<SettingsScreen>(editorPreferencesPath(), [this] { showSettings(false); },
         [this](bool show) {
@@ -339,6 +354,7 @@ public:
 
   void editor_idle() {
     updateGateVisibility();
+    main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
     finishCatalogModelStep();
     finishModelPicker();
     finishBlockInfo();

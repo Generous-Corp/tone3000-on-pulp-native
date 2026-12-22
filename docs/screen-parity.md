@@ -309,10 +309,10 @@ Open each menu or deck with its actual trigger. Verify selection, dismissal, key
 | Preset save popover (`chrome-preset-save`) | Port capture missing | Unverified | — |
 | Preset browser (`chrome-preset-browse`) | Port capture missing | Unverified | — |
 | Toast - Preset Saved (`chrome-toast-saved`) | Port capture missing | Unverified | — |
-| Spread enabled (mono) (`chrome-spread-on`) | Port capture missing | Unverified | — |
+| Spread enabled (mono) (`chrome-spread-on`) | Different | Partial. Faceplate enable, Offset, and power. Hosted enable and disable updated the actual parameter. Stereo output meters and Balance are pending. | [A/B](../build-sdk-1.305.1/spread-editor/chrome-spread-on-ab.png) |
 | Gate advanced deck (`chrome-gate-deck`) | Port capture missing | Unverified | — |
 | Pitch advanced deck (`chrome-pitch-deck`) | Port capture missing | Unverified | — |
-| Spread advanced deck (`chrome-spread-deck`) | Port capture missing | Unverified | — |
+| Spread advanced deck (`chrome-spread-deck`) | Different | Partial. Hosted right-click opened the deck and Wobble changed the parameter. The AU restored its state with zero parameter differences or audio render errors. Pre-chain placement remains pending. | [A/B](../build-sdk-1.305.1/spread-editor/chrome-spread-deck-ab.png) |
 | Align advanced deck (advert state) (`chrome-align-deck`) | Port capture missing | Unverified | — |
 | Auto-balance listening (`chrome-auto-balance`) | Port capture missing | Unverified | — |
 | Input mode menu (`chrome-input-mode`) | Port capture missing | Unverified | — |

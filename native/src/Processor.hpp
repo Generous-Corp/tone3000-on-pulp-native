@@ -37,6 +37,13 @@ inline constexpr pulp::state::ParamID toneBassId = 3875328266u;
 inline constexpr pulp::state::ParamID toneMidId = 3501274088u;
 inline constexpr pulp::state::ParamID toneTrebleId = 606831207u;
 inline constexpr pulp::state::ParamID toneEnabledId = 3963902915u;
+inline constexpr pulp::state::ParamID spreadEnabledId = 2093167243u;
+inline constexpr pulp::state::ParamID spreadOffsetId = 1808038041u;
+inline constexpr pulp::state::ParamID spreadWobbleId = 1919790731u;
+inline constexpr pulp::state::ParamID spreadWobbleEnabledId = 2316169968u;
+inline constexpr pulp::state::ParamID spreadCrossoverId = 828380740u;
+inline constexpr pulp::state::ParamID spreadCrossoverEnabledId = 1765218981u;
+inline constexpr pulp::state::ParamID spreadDiffuseEnabledId = 2284269741u;
 
 struct Control {
   pulp::state::ParamID id;
@@ -58,13 +65,13 @@ inline constexpr std::array controls{
     Control{toneMidId, "toneMid", 0.5f},
     Control{toneTrebleId, "toneTreble", 0.5f},
     Control{toneEnabledId, "toneEqEnabled", 1.0f, 1.0f},
-    Control{2093167243u, "spreadEnabled", 0.0f, 1.0f},
-    Control{1808038041u, "spreadOffset", .8125f},
-    Control{1919790731u, "spreadWobble", .25f},
-    Control{2316169968u, "spreadWobbleEnabled", 1.0f, 1.0f},
-    Control{828380740u, "spreadCrossover", .5f},
-    Control{1765218981u, "spreadCrossoverEnabled", 1.0f, 1.0f},
-    Control{2284269741u, "spreadDiffuseEnabled", 1.0f, 1.0f},
+    Control{spreadEnabledId, "spreadEnabled", 0.0f, 1.0f},
+    Control{spreadOffsetId, "spreadOffset", .8125f},
+    Control{spreadWobbleId, "spreadWobble", .25f},
+    Control{spreadWobbleEnabledId, "spreadWobbleEnabled", 1.0f, 1.0f},
+    Control{spreadCrossoverId, "spreadCrossover", .5f},
+    Control{spreadCrossoverEnabledId, "spreadCrossoverEnabled", 1.0f, 1.0f},
+    Control{spreadDiffuseEnabledId, "spreadDiffuseEnabled", 1.0f, 1.0f},
 };
 inline constexpr std::size_t toneControlCount = 12;
 

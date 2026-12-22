@@ -490,7 +490,10 @@ int main(int argc, char** argv) {
   const bool monoHotCleared = argc == 4 && std::string_view(argv[2]) == "--mono-hot-cleared";
   const bool monoHot = monoHotCleared || (argc == 4 && std::string_view(argv[2]) == "--mono-hot");
   const bool account = argc == 4 && std::string_view(argv[2]) == "--account";
-  const bool mono = account || monoStretched || monoHot || (argc == 4 && std::string_view(argv[2]) == "--mono");
+  const bool spreadDeck = argc == 4 && std::string_view(argv[2]) == "--spread-deck";
+  const bool spreadOn = spreadDeck || (argc == 4 && std::string_view(argv[2]) == "--spread-on");
+  const bool mono = account || monoStretched || monoHot || spreadOn ||
+      (argc == 4 && std::string_view(argv[2]) == "--mono");
   const int stretch = monoStretched ? 160 : 0;
   const bool settings = argc == 3 && std::string_view(argv[2]) == "--settings";
   const bool catalogCards = argc == 3 && std::string_view(argv[2]) == "--catalog-cards";
@@ -513,6 +516,7 @@ int main(int argc, char** argv) {
     std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--tuner|--settings] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"
                  "       tone3000-capture-main <capture.png> --catalog-cards\n"
+                 "       tone3000-capture-main <capture.png> [--spread-on|--spread-deck] <reference fixture images>\n"
                  "       tone3000-capture-main <capture.png> [--mono|--mono-hot|--mono-hot-cleared|--mono-stretched|--account] <reference fixture images>\n";
     return 2;
   }
@@ -540,6 +544,14 @@ int main(int argc, char** argv) {
   root.addKnob("Output", 970).set_value(.5f);
   root.addPower("Gate enabled", 223).set_on(true);
   root.addPower("Tone EQ enabled", 534).set_on(true);
+  const auto spread = root.addSpreadControls([&] { root.setSpreadEnabled(true); });
+  spread.offset->set_value(.55f);
+  spread.wobble->set_value(.25f);
+  spread.crossover->set_value(.5f);
+  spread.power->set_on(true);
+  spread.wobblePower->set_on(true);
+  spread.crossoverPower->set_on(true);
+  spread.diffusePower->set_on(true);
   t3k::MainScreen::DetailState display{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3",
                                        true, {}, false, false, "Amp Head"};
   bool shareClicked = false;
@@ -752,6 +764,14 @@ int main(int argc, char** argv) {
     root.layout_children_if_needed();
     return true;
   };
+  if (spreadOn) {
+    if (!clickAccountPoint({707, 521}, {74, 12}) ||
+        !spread.offset->visible() || !spread.power->visible()) return 1;
+    if (spreadDeck) {
+      spread.offset->on_context_menu({35, 30});
+      if (!spread.wobble->visible() || root.hit_test({741, 431}) != spread.wobble) return 1;
+    }
+  }
   if (account || settings) {
     if (!clickAccountPoint({960, 32}, {31, 20})) return 1;
     auto* row = dynamic_cast<vellum::view::TextButton*>(root.hit_test({855, 87}));

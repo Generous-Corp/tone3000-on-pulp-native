@@ -634,7 +634,8 @@ a fresh VST3 instance. Callback p95 was 26.10 µs upstream and 18.35 µs in
 the port, render CPU was 18.55 and 12.56 ms, and post-render RSS was
 61.79 and 25.13 MiB. An earlier single-round run had a slower port p95.
 The unmodified factory preset also loaded and rendered finite samples with
-Wobble on. Pre-chain Spread and the Vellum Spread controls remain pending.
+Wobble on. The Vellum faceplate and deck expose the post-chain settings.
+Pre-chain Spread remains pending.
 
 The official upstream VST3 now has reference WAVs for all nine v0.0.14
 presets. For each reference, the host state preserves the preset's
