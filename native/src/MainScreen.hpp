@@ -414,7 +414,8 @@ public:
 
   vellum::view::Knob& addKnob(std::string name, float center, bool detail = false,
                              float diameter = 48, bool bipolar = false) {
-    auto knob = std::make_unique<FaceplateKnob>(std::move(name), diameter, detail || diameter < 48, bipolar);
+    auto knob = std::make_unique<FaceplateKnob>(name, diameter, detail || diameter < 48, bipolar);
+    bindFaceplateHint(*knob, std::move(name));
     auto* result = knob.get();
     knobs_.push_back({result, center, detail});
     knob->set_visible(!detail || detail_.has_value());
@@ -425,6 +426,7 @@ public:
   vellum::view::ToggleButton& addPower(const char* name, float center) {
     auto power = std::make_unique<FaceplatePower>();
     power->set_label(name);
+    bindFaceplateHint(*power, name);
     auto* result = power.get();
     powerButtons_.push_back({result, center});
     add_child(std::move(power));
@@ -717,7 +719,14 @@ public:
   void setGpuPreference(bool requested, std::string text) {
     if (gpuRequested_ == requested && gpuText_ == text) return;
     gpuRequested_ = requested;
-    setFooter(std::move(text));
+    gpuText_ = std::move(text);
+    repaintFooter();
+  }
+
+  void setInfoBarVisible(bool visible) {
+    if (showInfoBar_ == visible) return;
+    showInfoBar_ = visible;
+    repaintFooter();
   }
 
   void setNotice(std::string text) {
@@ -1049,8 +1058,19 @@ private:
     canvas.stroke_rounded_rect(x + .5f, y + .5f, width - 1, 84, 13);
   }
 
-  void setFooter(std::string text) {
-    gpuText_ = std::move(text);
+  void bindFaceplateHint(vellum::view::View& view, std::string label) {
+    if (label.empty()) return;
+    view.on_hover_enter = [this, label = std::move(label)] {
+      faceplateHint_ = label;
+      if (showInfoBar_) repaintFooter();
+    };
+    view.on_hover_leave = [this] {
+      faceplateHint_.clear();
+      if (showInfoBar_) repaintFooter();
+    };
+  }
+
+  void repaintFooter() {
     const auto fit = fitWindow();
     request_repaint({fit.left, (coreHeight + fit.stretch) * fit.scale,
                      designWidth * fit.scale, hintHeight * fit.scale});
@@ -1107,6 +1127,11 @@ private:
     canvas.set_text_align(vellum::canvas::TextAlign::right);
     canvas.set_font("sans-serif", 12);
     canvas.fill_text(gpuText_, 880, top + 23);
+    if (showInfoBar_ && !faceplateHint_.empty()) {
+      canvas.clip_rect(24, top + 1, 300, hintHeight - 1);
+      canvas.set_text_align(vellum::canvas::TextAlign::left);
+      canvas.fill_text(faceplateHint_, 24, top + 23);
+    }
     canvas.restore();
 
     canvas.set_fill_color(Color::rgba(.10f, .10f, .11f, 1));
@@ -2197,6 +2222,8 @@ private:
   bool stereoMeters_ = false;
   std::string notice_;
   std::string gpuText_ = "CPU audio";
+  std::string faceplateHint_;
+  bool showInfoBar_ = true;
   bool gpuRequested_ = false;
 };
 

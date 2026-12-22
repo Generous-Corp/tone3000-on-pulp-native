@@ -379,7 +379,8 @@ public:
         [this](bool show) {
           showGate_ = show;
           updateGateVisibility();
-        }, PULP_PLUGIN_VERSION, [this] { showAbout(true); });
+        }, PULP_PLUGIN_VERSION, [this] { showAbout(true); },
+        [this](bool show) { main_->setInfoBarVisible(show); });
     settings_ = settings.get();
     updatePitchVisibility();
     settings_->set_visible(false);

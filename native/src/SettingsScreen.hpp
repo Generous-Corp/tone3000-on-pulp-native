@@ -19,8 +19,9 @@ class SettingsScreen final : public vellum::view::View {
 public:
   SettingsScreen(std::string preferencesPath, std::function<void()> close,
                  std::function<void(bool)> applyGateVisibility, std::string version = {},
-                 std::function<void()> about = {})
-      : preferencesPath_(std::move(preferencesPath)), applyGateVisibility_(std::move(applyGateVisibility)) {
+                 std::function<void()> about = {}, std::function<void(bool)> applyInfoBar = {})
+      : preferencesPath_(std::move(preferencesPath)), applyGateVisibility_(std::move(applyGateVisibility)),
+        applyInfoBar_(std::move(applyInfoBar)) {
     flex().flex_grow = 1;
     set_access_role(AccessRole::dialog);
     set_access_label("Settings");
@@ -38,6 +39,7 @@ public:
     close_ = closeButton.get();
     content_->add_child(std::move(closeButton));
 
+    infoBar_ = &addSwitch("Show Info Bar", "showInfoBar");
     auto gate = std::make_unique<GateSwitch>();
     gate->set_access_label("Show Gate");
     gate->on_toggle = [this](bool visible) { savePreference("showGate", visible); };
@@ -72,6 +74,9 @@ public:
     const bool visible = preferences.get_bool("showGate").value_or(true);
     gate_->set_on(visible, false);
     applyGateVisibility_(visible);
+    const bool showInfoBar = preferences.get_bool("showInfoBar").value_or(true);
+    infoBar_->set_on(showInfoBar, false);
+    if (applyInfoBar_) applyInfoBar_(showInfoBar);
     fullDefault_ = preferences.get_bool(fullNamTierPreference).value_or(false);
     lite_->setSelected(!fullDefault_);
     full_->setSelected(fullDefault_);
@@ -97,7 +102,8 @@ public:
   }
 
 private:
-  static constexpr float contentHeight = 612;
+  static constexpr float infoBarHeight = 84;
+  static constexpr float contentHeight = 612 + infoBarHeight;
 
   class Content final : public vellum::view::View {
   public:
@@ -113,13 +119,14 @@ private:
   void layoutContent() {
     const auto [left, width] = column();
     close_->set_bounds({left + width - 28, 28, 28, 28});
-    gate_->set_bounds({left + width - 40, 76, 40, 24});
-    pitch_->set_bounds({left + width - 40, 157, 40, 24});
-    lite_->set_bounds({left, 312, width, 48});
-    full_->set_bounds({left, 366, width, 48});
-    blockSize_->set_bounds({left + width - 40, 429, 40, 24});
-    blockNormalize_->set_bounds({left + width - 40, 504, 40, 24});
-    if (version_) version_->set_bounds({left, 576, width, 24});
+    infoBar_->set_bounds({left + width - 40, 76, 40, 24});
+    gate_->set_bounds({left + width - 40, 76 + infoBarHeight, 40, 24});
+    pitch_->set_bounds({left + width - 40, 157 + infoBarHeight, 40, 24});
+    lite_->set_bounds({left, 312 + infoBarHeight, width, 48});
+    full_->set_bounds({left, 366 + infoBarHeight, width, 48});
+    blockSize_->set_bounds({left + width - 40, 429 + infoBarHeight, 40, 24});
+    blockNormalize_->set_bounds({left + width - 40, 504 + infoBarHeight, 40, 24});
+    if (version_) version_->set_bounds({left, 576 + infoBarHeight, width, 24});
   }
 
   void paintContent(vellum::canvas::Canvas& canvas) {
@@ -133,6 +140,13 @@ private:
     canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
     canvas.set_font_full("Arial", 22, 600, 0, 0);
     canvas.fill_text("Settings", left, 49);
+    canvas.set_font_full("Arial", 16, 600, 0, 0);
+    canvas.fill_text("Show Info Bar", left, 94);
+    canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
+    canvas.set_font("Arial", 14);
+    canvas.fill_text("Shows help text on hover for the faceplate controls.", left, 121);
+    canvas.translate(0, infoBarHeight);
+    canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
     canvas.set_font_full("Arial", 16, 600, 0, 0);
     canvas.fill_text("Show Gate", left, 94);
     canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
@@ -270,9 +284,11 @@ private:
 
   std::string preferencesPath_;
   std::function<void(bool)> applyGateVisibility_;
+  std::function<void(bool)> applyInfoBar_;
   vellum::view::ScrollView* scroll_ = nullptr;
   Content* content_ = nullptr;
   CloseButton* close_ = nullptr;
+  GateSwitch* infoBar_ = nullptr;
   GateSwitch* gate_ = nullptr;
   GateSwitch* blockSize_ = nullptr;
   GateSwitch* blockNormalize_ = nullptr;
