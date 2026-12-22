@@ -43,6 +43,16 @@ with zero audio render errors. This run did not use a Catalog client or
 a third-party DAW. Logs, action script and captures are under
 `build-sdk-1.305.1/native-editor`.
 
+The signed AUv2 and VST3 from `f6cfc1edd6d39c73aaa24be3dc02e34325752528`
+produced byte-identical Settings captures at 1024 × 614 and 1280 × 860
+logical pixels with 2× backing scale. The released upstream AU probe's
+account and Settings clicks left the main screen visible, so that run
+cannot qualify either upstream screen. The
+[local Settings comparison](../build-sdk-1.305.1/exact-f6cfc1e/signed-settings-au/settings-fixture-ab.png)
+uses the pinned upstream testbed frame on the left and the signed port
+AU on the right. The port lacks Show Info Bar and places Show Pitch Shift
+below the model controls. Both items affect what is visible before scrolling.
+
 ## Branch-and-merge fixture
 
 The `main-stereo-branch-merge` pair uses the pinned upstream testbed's
