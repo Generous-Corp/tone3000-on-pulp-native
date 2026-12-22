@@ -979,5 +979,18 @@ the SSH background session could list the extension through PluginKit but
 Core Audio could not discover it. A one-shot validator job in the Aqua
 launchd domain resolved discovery without opening the editor or changing
 system-wide plug-in registration. This covers native AUv3 discovery and
-validator rendering. DAW editor interaction, loaded-rig restore on this
-build, distribution signing, and iPad runtime validation remain open.
+validator rendering.
+
+A separate AVAudioEngine test instantiated the same component out of
+process on the M5 laptop. It restored a Standard A1 NAM and a synthetic
+three-tap cabinet, then read back identical embedded rig bytes and all
+original parameter values. AU added one host bypass parameter. Two fresh
+CPU instances rendered identical samples after restore. The GPU instance
+reported 384 samples of latency and matched the aligned CPU render to
+−121.05 dBFS peak over a 48,000-frame test signal following 8,192 frames
+of silent preroll. The empty instance produced different audio. No new
+TONE3000 or AU hosting service crash report appeared. The host does not
+expose per-block GPU delivery counts.
+
+DAW editor interaction, distribution signing, and iPad runtime validation
+remain open.
