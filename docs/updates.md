@@ -24,6 +24,33 @@ catalog sign-in and rig state. Verify that the installed plugin bundles have
 no Sparkle framework or update preferences. Publish the matching package for
 users updating AU, VST3, and CLAP.
 
+## Publishing from a local build host
+
+Use the managed GitHub App through `ghapp` for releases built and
+qualified on local infrastructure. Spectr 1.0.14 used this path to
+publish a notarized installer and signed appcast. [Published Spectr release](https://github.com/danielraffel/spectr/releases/tag/v1.0.14)
+
+1. Record the landed source revision, SDK, package architecture and
+   exact asset digests. Validate the notarized package, the signed
+   standalone update archive, and the appcast from the build host.
+2. Prepare the release notes and draft request. Set `tag_name`,
+   `target_commitish` to the full landed revision, `draft` to true,
+   and `prerelease` for preview-channel builds. Keep the notes scoped
+   to the architectures covered by the verified assets.
+3. Create the draft using `ghapp api --method POST repos/OWNER/REPO/releases
+   --input draft.json`. On a retry, read the existing draft and verify its
+   tag and target revision before using it.
+4. Upload the exact files via `ghapp release upload TAG FILE... --repo
+   OWNER/REPO`. Compare each reported asset digest and byte length to
+   its local receipt before publishing.
+5. Publish with the release API by patching the draft's release ID and
+   setting `draft` to false. Preserve preview status and the stable
+   channel's latest release. Fetch the public metadata and feed through
+   their delivery URLs and repeat the digest and appcast checks.
+
+A standalone update replaces the app. Plugin users install the matching
+combined package manually. The preview feed stays on its channel URL.
+
 For Windows, evaluate WinSparkle with the signed standalone installer once
 native Windows builds ship. For Linux, use the package manager for repository
 installations and document manual upgrades for portable distributions until
