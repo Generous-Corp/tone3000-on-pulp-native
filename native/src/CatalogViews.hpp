@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CatalogArtwork.hpp"
+#include "CatalogGearGlyphs.hpp"
 #include "EditorAssets.hpp"
 
 #include <vellum/view/buttons.hpp>
@@ -27,6 +28,19 @@ public:
 class CatalogGearChip final : public vellum::view::ToggleButton {
 public:
   explicit CatalogGearChip(const CatalogGear& gear) {
+    constexpr std::pair<std::string_view, const char*> glyphs[] = {
+        {"amp-cab", catalogFullRigGlyph}, {"amp", catalogAmpGlyph},
+        {"cab", catalogSpeakerCabGlyph}, {"pedal", catalogPedalGlyph},
+        {"outboard", catalogOutboardGlyph}, {"space", catalogSpaceGlyph},
+        {"experimental", catalogExperimentalGlyph},
+    };
+    const auto glyph = std::ranges::find_if(glyphs, [&](const auto& item) { return item.first == gear.id; });
+    if (glyph != std::end(glyphs)) {
+      activeGlyph_ = glyph->second;
+      idleGlyph_ = activeGlyph_;
+      for (std::size_t pos = 0; (pos = idleGlyph_.find("#ffffff", pos)) != std::string::npos; pos += 7)
+        idleGlyph_.replace(pos, 7, "#8d8d93");
+    }
     set_label(gear.label);
     flex().preferred_width = gear.chipWidth;
   }
@@ -42,11 +56,20 @@ public:
     canvas.set_line_width(1);
     canvas.stroke_rounded_rect(.5f, .5f, bounds.width - 1, bounds.height - 1, radius);
     canvas.set_font("sans-serif", 14);
-    canvas.set_text_align(vellum::canvas::TextAlign::center);
-    canvas.set_fill_color(Color::rgba(.89f, .89f, .91f, 1));
-    canvas.fill_text(label(), bounds.width / 2, bounds.height / 2 + 5);
+    constexpr float glyphSize = 20;
+    constexpr float gap = 6;
+    const float left = (bounds.width - glyphSize - gap - canvas.measure_text(label())) / 2;
+    canvas.draw_svg(is_on() ? activeGlyph_ : idleGlyph_, left, (bounds.height - glyphSize) / 2,
+                    glyphSize, glyphSize);
+    canvas.set_text_align(vellum::canvas::TextAlign::left);
+    canvas.set_fill_color(is_on() ? Color::rgba(1, 1, 1, 1)
+                                 : Color::rgba(141 / 255.f, 141 / 255.f, 147 / 255.f, 1));
+    canvas.fill_text(label(), left + glyphSize + gap, bounds.height / 2 + 5);
   }
 
+private:
+  std::string activeGlyph_;
+  std::string idleGlyph_;
 };
 
 class CatalogCard final : public vellum::view::TextButton {
