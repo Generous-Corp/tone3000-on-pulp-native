@@ -607,8 +607,7 @@ Matchless. Bogner Fullstack uses a bypassed pitch stage and empty
 insertion slots with a default stereo flag. The converter accepts both
 as inactive settings. The packaged port measured −87.28 dBFS with
 8,192 frames of silent preroll and −101.98 dBFS with 16,384 or 32,768
-frames. Startup parity is still open. The five other WAVs remain
-upstream references for future parity tests. Per-preset state and render digests are in
+frames. The five other WAVs remain upstream references for future parity tests. Per-preset state and render digests are in
 `build-sdk-1.302.0/local-arm64-release-candidate-59a3735/upstream-factory-reference`.
 
 To generate a reference for a factory preset, use the original VST3 and
@@ -621,6 +620,39 @@ python3 tools/inspect_upstream_preset.py "$PRESET" --upstream-vst3-state upstrea
   --vst3 "$UPSTREAM" --state upstream.state --block 128 \
   --settle-ms 850 --preroll 64 --metrics upstream.json
 ```
+
+### CPU preset startup
+
+A local editor-free VST3 built with Pulp 1.302.0 and CPU restore fades
+was compared with the official v0.0.14 VST3 and the packaged port before
+the fade change. The host and input were the same for each render. On
+Apple M5 Ultra, each run processed 96,000 stereo frames at 48 kHz with
+128-frame blocks, 850 ms of restore settling, and zero silent preroll.
+
+| Factory preset | Previous port peak residual | CPU restore-fade build peak residual |
+| --- | ---: | ---: |
+| Ampeg Bass Drive | −14.38 dBFS | −103.60 dBFS |
+| Bogner Fullstack | −10.55 dBFS | −102.87 dBFS |
+| Marshall Bluesbreaker | −16.25 dBFS | −104.54 dBFS |
+| Matchless Crunch | −7.90 dBFS | −95.07 dBFS |
+
+Measure from the first callback. The settling delay lets the original
+finish asynchronous asset loading without advancing audio. The commands
+above generate the upstream state and render. Set `--preroll 0` for that
+render, convert the same preset, and render in the port with the same
+input and block size.
+
+```sh
+python3 tools/inspect_upstream_preset.py "$PRESET" --output port.tonepreset
+"$HOST" port.tonepreset "$INPUT" port.wav port.ns \
+  --vst3 "$PORT" --block 128 --settle-ms 850 --preroll 0 --metrics port.json
+```
+
+Compare the maximum absolute difference across both channels of the two
+float WAVs as `20 * log10(peak_difference)`. The four supported fixtures
+met the −95 dBFS peak threshold in this build. This comparison covers
+CPU audio after host state restore. Packaged editor, GPU, and unsupported
+preset routes require their own measurements.
 
 ### Individual model and IR coverage
 
