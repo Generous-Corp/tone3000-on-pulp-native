@@ -1003,6 +1003,16 @@ or matched resize workload. In this single run, first content was
 was 383.89 MiB in the port and 140.55 MiB upstream. The run and captures
 are in `build-sdk-1.305.1/native-editor`.
 
+A fixed-size control on the same machine kept both editors on the main
+view at 1024 × 614, with frame readback disabled. In one upstream/port/port/
+upstream round, first content was 114–116 ms upstream and 41–50 ms in the
+port. Peak RSS was 103.5–103.7 MiB upstream and 97.3–98.2 MiB in the port.
+Reopens ranged from 41–83 ms upstream and 17–177 ms in the port.
+All four runs passed host state checks and rendered without errors.
+This small sample measures first content in the offscreen AU host and
+includes a slower port reopen. Receipts are under
+`build-sdk-1.305.1/native-editor/fixed-abba`.
+
 ### Notarized arm64 preview fixed-size AUv2 check
 
 The official v0.0.14 AU and the signed payload of local port revision
