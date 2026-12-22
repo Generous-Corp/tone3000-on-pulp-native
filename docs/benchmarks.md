@@ -27,6 +27,50 @@ Label any prepublication test by its commit and package digest.
 Publish the fixture identities, commands, and measurements together. Include
 regressions and unsupported comparisons in the release entry.
 
+## 2026-12-22 Apple Silicon AUv2 startup
+
+This prepublication test compares the released upstream v0.0.14 AU with the signed
+port installer built from `f6cfc1edd6d39c73aaa24be3dc02e34325752528` using Pulp
+v1.305.1 and Vellum 0.2.8. Both ran natively on an M5 Ultra with macOS 27.3.
+The Pulp editor probe ran each AU in a fresh process with its default empty rig,
+48 kHz audio, 128-frame callbacks, and a 1024 × 614 editor at 2× backing scale.
+Each column reports four runs across two upstream/port/port/upstream rounds.
+
+| Metric | Upstream median (range) | Port median (range) |
+| --- | ---: | ---: |
+| Plugin instantiation | 14.69 ms (12.69–41.75) | 7.86 ms (7.44–8.06) |
+| Editor first content | 150.48 ms (74.57–185.51) | 42.63 ms (39.91–46.16) |
+| Peak host RSS | 103.50 MiB (102.56–104.23) | 100.01 MiB (98.70–105.13) |
+
+Both builds restored state and had zero render errors and zero over-budget
+audio blocks. The first-content measurement uses the offscreen host's Metal
+observation. Native window presentation, live resize, and loaded rigs require
+separate measurements.
+
+- Upstream installer SHA-256 `803cbf97d9aca03a72e710a9a0836678328a4d048c5acd7d04585ccf1ea22cf0`
+- Port installer SHA-256 `10a5227da1a096a2d5a091805e2d6c3342786328743710ae6ea880d93b1a6870`
+- Probe executable SHA-256 `935dedbc0dc74cf7a885567efa14cbb1aea3bf1f3e71f830834ab16bd03cf24e`
+
+Extract each installer and set `UPSTREAM_AU` and `PORT_AU` to the resulting
+component paths. Set `PROBE` to the built `pulp-editor-ab-probe` executable.
+Run the following from a scratch directory and keep the eight JSON receipts.
+
+```sh
+cat > actions.txt <<'EOF'
+label idle_main
+idle 350
+label reopen
+reopen 2 250
+EOF
+i=0
+for bundle in "$UPSTREAM_AU" "$PORT_AU" "$PORT_AU" "$UPSTREAM_AU" \
+              "$UPSTREAM_AU" "$PORT_AU" "$PORT_AU" "$UPSTREAM_AU"; do
+  i=$((i + 1))
+  "$PROBE" --format au --plugin "$bundle" --scale 2 --script actions.txt \
+    --out "run-$i.json" --block 128 --rate 48000 || exit 1
+done
+```
+
 ## Released upstream VST3 and the Vellum port
 
 The upstream v0.0.14 VST3 and the port at revision `7c8bd2c6f65f4d61c21dc8758e74a964ea37d9c5` ran in the same offline Pulp v1.301.0 host on Apple M5 Ultra. The port used AppleClang 21.0.0.21000503 in Release mode. Each fixture used the same A2 Lite NAM, mono IR, and five seconds of stereo input at 48 kHz with 128-frame callbacks. The editor was closed. Each result is the median of twelve runs per build in six upstream/port/port/upstream rounds. CPU and RSS include the host.
