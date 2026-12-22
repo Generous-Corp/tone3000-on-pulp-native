@@ -712,9 +712,20 @@ int main(int argc, char** argv) {
               "Block EQ changed the fully dry signal");
       const auto verifyBlend = [](const auto& mixed, const auto& dry, const auto& wet) {
         require(mixed.size() == dry.size() && mixed.size() == wet.size(), "EQ render lengths differ");
+        float referencePeak = 1.0f;
         for (std::size_t i = 0; i < mixed.size(); ++i)
-          require(std::abs(mixed[i] - (0.75f * dry[i] + 0.25f * wet[i])) < 2e-6f,
-                  "Partial mix did not preserve the dry tap before PRE EQ");
+          referencePeak = std::max({referencePeak, std::abs(dry[i]), std::abs(wet[i])});
+        // Resampler rounding depends on the signal entering its filter history.
+        const float tolerance = 2e-6f * referencePeak;
+        for (std::size_t i = 0; i < mixed.size(); ++i) {
+          const float reference = 0.75f * dry[i] + 0.25f * wet[i];
+          const float error = std::abs(mixed[i] - reference);
+          if (!(error < tolerance)) {
+            std::cerr << "Mix mismatch at sample " << i << ": got " << mixed[i]
+                      << ", expected " << reference << ", error " << error << '\n';
+            require(false, "Partial mix did not preserve the dry tap before PRE EQ");
+          }
+        }
       };
       settings.mix = 0.25f;
       require(eqProcessor.setBlockSettings(0, settings), "Could not set partial NAM mix");
