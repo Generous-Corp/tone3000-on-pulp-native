@@ -447,6 +447,8 @@ void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
 int main(int argc, char** argv) {
   if (argc == 4 && std::string_view(argv[1]) == "--replay-catalog-download") {
     try {
+      std::vector<uint8_t> downloadedNamState;
+      std::vector<uint8_t> localNamState;
       for (const bool nam : {true, false}) {
         const auto* file = argv[nam ? 2 : 3];
         const std::string format = nam ? "nam" : "ir";
@@ -491,24 +493,38 @@ int main(int argc, char** argv) {
         pulp::format::HeadlessHost catalog(createTone3000), local(createTone3000);
         auto& catalogProcessor = static_cast<t3k::Processor&>(*catalog.processor());
         auto& localProcessor = static_cast<t3k::Processor&>(*local.processor());
+        if (!nam) {
+          require(catalog.load_state(downloadedNamState), "Could not seed the previously downloaded NAM");
+          require(local.load_state(localNamState), "Could not seed the matching local NAM");
+        }
         catalogProcessor.loadCatalogAsset(std::move(downloaded.asset.bytes), nam, true, {},
                                           {"Replay tone", downloaded.model.title, {}, 7, downloaded.model.id, 1, true});
         if (nam) localProcessor.loadModel(file);
-        else localProcessor.loadCabinet(file);
+        else localProcessor.loadCabinet(file, true);
+        require(catalogProcessor.blockCount() == (nam ? 1 : 2) && catalogProcessor.blockIsModel(0) &&
+                    (nam || !catalogProcessor.blockIsModel(1)),
+                "Catalog replay produced the wrong chain order");
         catalog.prepare(48000, 128, 2, 2);
         local.prepare(48000, 128, 2, 2);
         const auto expected = render(local);
         require(render(catalog) == expected, "The downloaded model did not render like the local file");
 
         auto restoredState = catalog.save_state();
+        if (nam) {
+          downloadedNamState = restoredState;
+          localNamState = local.save_state();
+        }
         pulp::format::HeadlessHost restored(createTone3000);
         require(restored.load_state(restoredState), "Could not restore the downloaded rig");
         restored.prepare(48000, 128, 2, 2);
         pulp::format::HeadlessHost restoredLocal(createTone3000);
         require(restoredLocal.load_state(local.save_state()), "Could not restore the local rig");
         restoredLocal.prepare(48000, 128, 2, 2);
-        require(render(restored) == render(restoredLocal), "The restored download did not match the restored local render");
-        const auto names = static_cast<t3k::Processor&>(*restored.processor()).blockNames(0);
+        const auto tailFrames = restored.processor()->descriptor().tail_samples;
+        require(render(restored, tailFrames) == render(restoredLocal, tailFrames),
+                "The restored download did not match the restored local render");
+        const auto& restoredProcessor = static_cast<t3k::Processor&>(*restored.processor());
+        const auto names = restoredProcessor.blockNames(nam ? 0 : 1);
         require(names.toneId == 7 && names.modelId == 41, "Catalog provenance was lost on restore");
 
         const auto denied = replay(false, 403);
@@ -517,7 +533,8 @@ int main(int argc, char** argv) {
         const auto stopped = replay(true, 200);
         require(stopped.asset.bytes.empty() && !stopped.asset.error.empty() && requests == 2,
                 "An in-flight cancellation must discard even a successful response");
-        std::cout << format << ": first model downloaded, rendered and restored; denial and cancellation passed.\n";
+        std::cout << format << (nam ? ": downloaded NAM" : ": appended IR after downloaded NAM")
+                  << ", rendered and restored; denial and cancellation passed.\n";
       }
       return 0;
     } catch (const std::exception& error) {
