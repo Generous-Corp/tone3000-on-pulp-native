@@ -37,7 +37,8 @@ constexpr std::array<uint8_t, 4> gatePresetTag{'T', '3', 'P', '2'};
 constexpr std::array<uint8_t, 4> loudnessPresetTag{'T', '3', 'P', '3'};
 constexpr std::array<uint8_t, 4> tonePresetTag{'T', '3', 'P', '4'};
 constexpr std::array<uint8_t, 4> spreadPresetTag{'T', '3', 'P', '5'};
-constexpr std::array<uint8_t, 4> presetTag{'T', '3', 'P', '6'};
+constexpr std::array<uint8_t, 4> imagePresetTag{'T', '3', 'P', '6'};
+constexpr std::array<uint8_t, 4> presetTag{'T', '3', 'P', '7'};
 constexpr std::size_t loudnessControlCount = 8;
 constexpr std::size_t modelLimit = 64 * 1024 * 1024;
 // Ten seconds of stereo float64 at the maximum accepted IR rate, plus headers.
@@ -737,10 +738,12 @@ void Processor::savePreset(const std::filesystem::path& file) const {
     if (values[i] != controls[i].initial) {
       if (i < toneControlCount) count = toneControlCount;
       else if (i < toneControlCount + spreadControlCount) count = toneControlCount + spreadControlCount;
+      else if (i < imageControlCount) count = imageControlCount;
       else count = controls.size();
     }
   }
   const auto& tag = count == controls.size() ? presetTag :
+      count == imageControlCount ? imagePresetTag :
       count == toneControlCount + spreadControlCount ? spreadPresetTag :
       count == toneControlCount ? tonePresetTag : loudnessPresetTag;
   std::vector<uint8_t> header(tag.begin(), tag.end());
@@ -773,7 +776,9 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
   constexpr auto spreadControls = toneControlCount + spreadControlCount;
   const bool spread = bytes.size() >= payloadOverhead + spreadControls * sizeof(uint32_t) &&
       std::equal(spreadPresetTag.begin(), spreadPresetTag.end(), bytes.begin());
-  if (!old && !gate && !loudness && !tone && !spread &&
+  const bool image = bytes.size() >= payloadOverhead + imageControlCount * sizeof(uint32_t) &&
+      std::equal(imagePresetTag.begin(), imagePresetTag.end(), bytes.begin());
+  if (!old && !gate && !loudness && !tone && !spread && !image &&
       (bytes.size() < currentOverhead || !std::equal(presetTag.begin(), presetTag.end(), bytes.begin())))
     throw std::runtime_error("Invalid native rig preset");
   std::size_t storedControls = controls.size();
@@ -782,6 +787,7 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
   if (loudness) storedControls = loudnessControlCount;
   if (tone) storedControls = toneControlCount;
   if (spread) storedControls = spreadControls;
+  if (image) storedControls = imageControlCount;
   auto remaining = std::span<const uint8_t>(bytes).subspan(presetTag.size());
   PresetValues values{};
   for (std::size_t i = 0; i < controls.size(); ++i) {

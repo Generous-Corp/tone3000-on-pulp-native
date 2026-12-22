@@ -35,7 +35,7 @@ endif()
 set(_plugin_version "${T3K_BUILD_VERSION}")
 
 if(T3K_PROCESSOR_ONLY)
-    add_library(Tone3000Native_Core STATIC src/Processor.cpp)
+    add_library(Tone3000Native_Core STATIC src/Processor.cpp src/PitchStage.cpp)
     add_library(Tone3000Native::Processor ALIAS Tone3000Native_Core)
     target_include_directories(Tone3000Native_Core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(Tone3000Native_Core PUBLIC
@@ -119,7 +119,7 @@ else()
         VERSION "${_plugin_version}"
         CATEGORY Effect
         PROCESSOR_FACTORY createTone3000
-        SOURCES src/Processor.cpp)
+        SOURCES src/Processor.cpp src/PitchStage.cpp)
     if(TARGET Tone3000Native_Standalone AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         if(T3K_SPARKLE_FEED_URL)
             include("${Pulp_DIR}/PulpSparkle.cmake")

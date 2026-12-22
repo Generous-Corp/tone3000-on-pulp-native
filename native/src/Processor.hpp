@@ -7,6 +7,7 @@
 #include "EditorPreferences.hpp"
 #include "NoiseGate.hpp"
 #include "NamStage.hpp"
+#include "PitchStage.hpp"
 #include "SpreadStage.hpp"
 #include "ToneStack.hpp"
 #include "Tuner.hpp"
@@ -45,6 +46,12 @@ inline constexpr pulp::state::ParamID spreadCrossoverId = 828380740u;
 inline constexpr pulp::state::ParamID spreadCrossoverEnabledId = 1765218981u;
 inline constexpr pulp::state::ParamID spreadDiffuseEnabledId = 2284269741u;
 inline constexpr pulp::state::ParamID outputBalanceId = 2254188278u;
+inline constexpr pulp::state::ParamID pitchEnabledId = 1682732260u;
+inline constexpr pulp::state::ParamID pitchSemitonesId = 3362729510u;
+inline constexpr pulp::state::ParamID pitchStepId = 3727215423u;
+inline constexpr pulp::state::ParamID pitchTonalityId = 3851596490u;
+inline constexpr pulp::state::ParamID pitchWindowId = 1722843577u;
+inline constexpr pulp::state::ParamID pitchMixId = 2054950105u;
 
 struct Control {
   pulp::state::ParamID id;
@@ -74,9 +81,16 @@ inline constexpr std::array controls{
     Control{spreadCrossoverEnabledId, "spreadCrossoverEnabled", 1.0f, 1.0f},
     Control{spreadDiffuseEnabledId, "spreadDiffuseEnabled", 1.0f, 1.0f},
     Control{outputBalanceId, "outputBalance", .5f},
+    Control{pitchEnabledId, "pitchEnabled", 0.f, 1.f},
+    Control{pitchSemitonesId, "pitchSemitones", .5f},
+    Control{pitchStepId, "pitchStep", 1.f, 1.f},
+    Control{pitchTonalityId, "pitchTonality", 1.f},
+    Control{pitchWindowId, "pitchWindow", 1.f / 3.f, 1.f / 3.f},
+    Control{pitchMixId, "pitchMix", 1.f},
 };
 inline constexpr std::size_t toneControlCount = 12;
 inline constexpr std::size_t spreadControlCount = 7;
+inline constexpr std::size_t imageControlCount = toneControlCount + spreadControlCount + 1;
 
 using PresetValues = std::array<float, controls.size()>;
 
@@ -138,11 +152,14 @@ public:
   void define_parameters(pulp::state::StateStore& store) override {
     for (const auto& control : controls) {
       store.add_parameter({.id = control.id, .name = control.name,
-                           .range = {0.0f, 1.0f, control.initial, control.step}});
+                           .range = {0.0f, 1.0f, control.initial, control.step},
+                           .automatable = control.id != pitchWindowId});
     }
   }
 
-  int latency_samples() const override { return latency_.load(std::memory_order_relaxed); }
+  int latency_samples() const override {
+    return latency_.load(std::memory_order_relaxed) + pitchLatency_.load(std::memory_order_relaxed);
+  }
 
   bool wants_sample_accurate_parameters() const override { return false; }
 
@@ -201,6 +218,12 @@ public:
     for (std::size_t i = 0; i < spreadControls_.size(); ++i)
       spreadControls_[i] = state().param_reader(controls[toneControlCount + i].id);
     outputBalance_ = state().param_reader(outputBalanceId);
+    for (std::size_t i = 0; i < pitchControls_.size(); ++i)
+      pitchControls_[i] = state().param_reader(controls[imageControlCount + i].id);
+    pitchRate_ = context.sample_rate;
+    pitchScratch_.resize(std::max(1, context.max_buffer_size));
+    pitch_.prepare(pitchRate_);
+    updatePitch();
     stereoOutput_.store(context.output_channels > 1, std::memory_order_relaxed);
     appliedBalance_ = context.output_channels > 1 && spreadControls_[0].get() >= .5f
         ? outputBalance_.get() : .5f;
@@ -437,14 +460,28 @@ public:
       if (meterCabinet) publishBlockPeaks(cabinetIndex, cabinetPeaks);
     };
 
-    if (convertRate_) {
-      chainRate_.process(output.num_samples(), gateInput,
-          [&](const float* source, float* wet, float* wetRight, std::size_t frames) {
-            renderChain(frames, [&](std::size_t i) { return source[i]; },
-                        [&](std::size_t i, float l, float r) { wet[i] = l; wetRight[i] = r; });
-          }, writeOutput);
+    updatePitch();
+    const auto renderHostRate = [&](std::size_t frames, auto source, auto sink) {
+      if (convertRate_) {
+        chainRate_.process(frames, source,
+            [&](const float* input, float* wet, float* wetRight, std::size_t chainFrames) {
+              renderChain(chainFrames, [&](std::size_t i) { return input[i]; },
+                          [&](std::size_t i, float l, float r) { wet[i] = l; wetRight[i] = r; });
+            }, sink);
+      } else {
+        renderChain(frames, source, sink);
+      }
+    };
+    if (!pitch_.isRunning()) {
+      renderHostRate(output.num_samples(), gateInput, writeOutput);
     } else {
-      renderChain(output.num_samples(), gateInput, writeOutput);
+      for (std::size_t offset = 0; offset < output.num_samples(); offset += pitchScratch_.size()) {
+        const auto frames = std::min(pitchScratch_.size(), output.num_samples() - offset);
+        for (std::size_t i = 0; i < frames; ++i) pitchScratch_[i] = gateInput(offset + i);
+        pitch_.process(std::span<float>(pitchScratch_).first(frames));
+        renderHostRate(frames, [&](std::size_t i) { return pitchScratch_[i]; },
+                       [&](std::size_t i, float l, float r) { writeOutput(offset + i, l, r); });
+      }
     }
     if (toneActive && !stereoImage) toneStack_.syncMono();
     if (meterAudio) {
@@ -457,6 +494,25 @@ public:
   }
 
 private:
+  void updatePitch() noexcept {
+    const auto& [power, amount, step, tonality, windowControl, mix] = pitchControls_;
+    const bool enabled = power.get() >= .5f;
+    pitch_.setEnabled(enabled);
+    if (!pitch_.isRunning() && pitchLatency_.load(std::memory_order_relaxed) == 0) return;
+    const auto window = PitchStage::windowFromIndex(static_cast<int>(std::lround(windowControl.get() * 3)));
+    if (pitch_.isRunning()) {
+      const float semitones = (amount.get() - .5f) * 48.f;
+      const float cutoff = tonality.get();
+      pitch_.setParams({step.get() >= .5f ? std::round(semitones) : semitones,
+                        cutoff < 1.f ? 1000.f * std::pow(20.f, cutoff) : 0.f, window, mix.get()});
+    }
+    const int latency = enabled ? PitchStage::latencySamples(window, pitchRate_) : 0;
+    if (pitchLatency_.load(std::memory_order_relaxed) != latency) {
+      pitchLatency_.store(latency, std::memory_order_relaxed);
+      flag_latency_changed();
+    }
+  }
+
   static float balanceGain(float balance, std::size_t channel) {
     const float trimDb = (balance - .5f) * (channel == 0 ? -24.f : 24.f);
     return std::pow(10.f, trimDb / 20.f);
@@ -618,6 +674,11 @@ private:
   pulp::state::ParamReader outputBalance_;
   std::array<pulp::signal::SmoothedValue<float>, 2> imageBalance_;
   float appliedBalance_ = .5f;
+  PitchStage pitch_;
+  std::vector<float> pitchScratch_;
+  std::array<pulp::state::ParamReader, controls.size() - imageControlCount> pitchControls_;
+  std::atomic<int> pitchLatency_{0};
+  double pitchRate_ = 48000;
   NoiseGate gate_;
   ToneStack toneStack_;
   float lastGateRelease_ = -1.0f;

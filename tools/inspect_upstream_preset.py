@@ -67,12 +67,12 @@ SPREAD_CONTROLS = (
 SPREAD_SWITCHES = {"spreadEnabled", "spreadWobbleEnabled", "spreadCrossoverEnabled",
                    "spreadDiffuseEnabled"}
 PITCH_CONTROL_RANGES = {
-    "pitchEnabled": (0.0, 0.0),
-    "pitchSemitones": (-24.0, 24.0),
-    "pitchStep": (0.0, 1.0),
-    "pitchTonality": (1000.0, 20000.0),
-    "pitchWindow": (0.0, 3.0),
-    "pitchMix": (0.0, 1.0),
+    "pitchEnabled": (0.0, 1.0, 0.0),
+    "pitchSemitones": (-24.0, 24.0, 0.0),
+    "pitchStep": (0.0, 1.0, 1.0),
+    "pitchTonality": (1000.0, 20000.0, 20000.0),
+    "pitchWindow": (0.0, 3.0, 1.0),
+    "pitchMix": (0.0, 1.0, 1.0),
 }
 
 
@@ -287,8 +287,6 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
     ]
     spread_enabled = any(param.get("id") == "spreadEnabled" and param.get("value") != 0
                          for param in params)
-    pitch_enabled = [param.get("value") for param in params if param.get("id") == "pitchEnabled"]
-    pitch_bypassed = len(pitch_enabled) == 1 and type(pitch_enabled[0]) in (int, float) and pitch_enabled[0] == 0
 
     mono_serial = (not diagnostics and
                    snapshots[0]["properties"].get("stereoEnabled") is False)
@@ -330,9 +328,9 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
                                    value != DEFAULT_IMAGE_CONTROLS[param_id]):
                     diagnostics.append(f"unsupported image setting: {param_id}")
             elif isinstance(param_id, str) and param_id in PITCH_CONTROL_RANGES:
-                low, high = PITCH_CONTROL_RANGES[param_id]
-                if (not pitch_bypassed or type(value) not in (int, float) or not low <= value <= high or
-                        (param_id in {"pitchStep", "pitchWindow"} and int(value) != value)):
+                low, high, _ = PITCH_CONTROL_RANGES[param_id]
+                if (type(value) not in (int, float) or not low <= value <= high or
+                        (param_id in {"pitchEnabled", "pitchStep", "pitchWindow"} and int(value) != value)):
                     diagnostics.append(f"unsupported pitch setting: {param_id}")
             elif not isinstance(param_id, str) or param_id not in PRESET_CONTROLS:
                 diagnostics.append(f"unsupported parameter: {param_id}")
@@ -470,6 +468,15 @@ def native_preset(body: dict) -> bytes:
     balance = number(values.get("outputBalance", 0.5), 0, 1, "outputBalance")
     if balance != 0.5:
         header = b"T3P6" + struct.pack("<20f", *controls, *spread, balance)
+    pitch = []
+    edited_pitch = False
+    for key, (low, high, default) in PITCH_CONTROL_RANGES.items():
+        value = number(values.get(key, default), low, high, key)
+        edited_pitch |= value != default
+        pitch.append(math.log(value / low) / math.log(high / low)
+                     if key == "pitchTonality" else (value - low) / (high - low))
+    if edited_pitch:
+        header = b"T3P7" + struct.pack("<26f", *controls, *spread, balance, *pitch)
     if not blocks:
         return header + struct.pack("<4sII", b"T3R1", 0, 0)
     bypass = any(block["properties"].get("enabled", True) is False for block in blocks)

@@ -601,23 +601,23 @@ Run the preflight against the upstream v0.0.14 factory preset directory.
 python3 tools/inspect_upstream_preset.py --preflight "$UPSTREAM"/resources/factory-presets/*.t3kpreset
 ```
 
-The current preflight converts 5 of 9 factory presets: Ampeg Bass Drive,
-Bogner Fullstack, Dumble Spread, Marshall Bluesbreaker, and Matchless Crunch.
+The current preflight converts 6 of 9 factory presets: Ampeg Bass Drive,
+Bogner Fullstack, Dumble Spread, Marshall Bluesbreaker, Matchless Crunch,
+and Mesa Pitch Shift.
 Marshall and Matchless store off-center balance and enabled alignment
 but select a mono serial chain with spread disabled. Upstream leaves
 alignment idle and centers balance on this route. With the same
 48 kHz input and 128-frame VST3 callbacks, the converted presets matched
 the upstream renders to −105.48 dBFS and −97.64 dBFS peak respectively.
-The converter supports Spread after a mono serial chain. Mesa Pitch Shift
-needs the pitch stage. Dual Orange Merge, Stereo Crunch Verb, and
+The converter supports pitch shifting before a mono serial chain and Spread
+after it. Dual Orange Merge, Stereo Crunch Verb, and
 Stereo Fuzz have additional chain lanes or routing flags that the serial
 processor cannot reproduce. Keep the preflight rejection for each
 unsupported setting until the corresponding DSP and state are verified
 with the pinned upstream preset as the reference.
 
 The three stereo rigs need branched or merged lanes and stereo image controls.
-Mesa Pitch Shift requires the pitch stage. The preflight reports each
-unsupported setting independently.
+The preflight reports each unsupported setting independently.
 
 Dumble Spread uses a mono serial chain. In the official v0.0.14 VST3,
 the factory rig rendered identically with Align enabled or disabled after
@@ -644,6 +644,17 @@ byte for byte. The converter retains a saved balance even on a rig where
 Spread is off. The processor centers the output while the mono route
 is active.
 
+Mesa Pitch Shift uses the original product's onset and drift-splice algorithm
+with Pulp DSP and the port's mono input path. In two VST3 ABBA rounds at 48 kHz
+and 128 frames on M5 Ultra, the peak residual was −105.12 dBFS. The factory
+30 ms window reported 768 samples of latency in both VST3s. A fresh port
+instance loaded the saved state and reproduced the render byte for byte.
+Callback p95 was 58.30 µs upstream and 35.56 µs in the port, render CPU
+was 32.05 and 20.11 ms, and post-render RSS was 68.15 and 27.08 MiB.
+These receipts cover the factory settings, including a −2 semitone shift.
+The Vellum pitch controls and the other window and tonality settings still
+need qualification. Local receipts are in `build-sdk-1.305.1/pitch-stage`.
+
 The official upstream VST3 now has reference WAVs for all nine v0.0.14
 presets. For each reference, the host state preserves the preset's
 parameter and chain trees and selects stereo input. The generated Marshall
@@ -656,7 +667,7 @@ Matchless. Bogner Fullstack uses a bypassed pitch stage and empty
 insertion slots with a default stereo flag. The converter accepts both
 as inactive settings. The packaged port measured −87.28 dBFS with
 8,192 frames of silent preroll and −101.98 dBFS with 16,384 or 32,768
-frames. The five other WAVs remain upstream references for future parity tests. Per-preset state and render digests are in
+frames. The other WAVs from that run remain upstream references. Per-preset state and render digests are in
 `build-sdk-1.302.0/local-arm64-release-candidate-59a3735/upstream-factory-reference`.
 
 To generate a reference for a factory preset, use the original VST3 and
