@@ -79,6 +79,13 @@ when clicked again. It hid pagination while signed out. The native host
 recorded zero render errors. The local frames and script are under
 `build-sdk-1.305.1/catalog-tester-e55b6c36/catalog-filter`.
 
+The newer notarized feature tester repeated that signed-out sequence
+in the native offscreen AU host after the Spread and Pitch changes.
+Trending loaded live results, the Cabinet chip changed the result list,
+clearing it restored Trending, and selecting a tone opened device sign-in.
+The host restored all 27 parameters with zero render errors. The receipts
+are under `build-sdk-1.305.1/feature-tester-4f844939/catalog-au`.
+
 Catalog screens in both products are native controls backed by TONE3000 API
 responses. On desktop, sign-in and external links use the system browser.
 Upstream iOS uses the system-provided authentication sheet for sign-in.

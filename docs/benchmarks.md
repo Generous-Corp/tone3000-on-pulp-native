@@ -677,6 +677,17 @@ AU parameter interface. Both builds repeat their own renders exactly.
 The fractional discrepancy remains open. Exact input hashes and renders
 are in `build-sdk-1.305.1/pitch-matrix`.
 
+The notarized Apple Silicon Catalog tester at
+`4f84493988bb650943475c13b7ac7a03c0f0c9eb` repeated the Mesa factory comparison.
+The extracted VST3 matched upstream at −105.12 dBFS peak. In two ABBA rounds,
+callback p95 was 54.83 µs upstream and 31.20 µs in the port, render CPU
+was 30.76 and 19.23 ms, and RSS was 66.86 and 25.29 MiB. The installer is
+77,341,893 bytes with SHA-256
+`1b5606b7004c7c38a75303b5b17ddd299499679a27d5152e353f7310ef3b463b`.
+The extracted AU, VST3, and CLAP passed the hosted Black Lagoon tail
+comparison, and the AU passed dynamic pitch-latency validation.
+Local receipts are in `build-sdk-1.305.1/feature-tester-4f844939`.
+
 The official upstream VST3 now has reference WAVs for all nine v0.0.14
 presets. For each reference, the host state preserves the preset's
 parameter and chain trees and selects stereo input. The generated Marshall
