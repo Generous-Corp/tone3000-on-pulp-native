@@ -809,6 +809,23 @@ The packaged VST3 also completed a separate paced A1 GPU run with 384
 samples of reported latency. The release host emitted no Perfetto file,
 so that run provides no per-block GPU delivery or fallback evidence.
 
+### Repeat a CPU factory comparison for a new release
+
+Run the driver once per matched rig using the upstream VST3 component state
+and the corresponding converted port preset. Supply the exact VST3 bundles
+from the releases under test and a fresh output directory.
+
+```sh
+python3 native/tools/compare-vst3-releases.py \
+  "$HOST" "$UPSTREAM_VST3" "$PORT_VST3" "$UPSTREAM_STATE" "$PORT_PRESET" \
+  "$INPUT_WAV" "$OUTPUT_DIR"
+```
+
+It runs two CPU ABBA rounds by default, records input and executable hashes
+alongside per-run logs, and writes the median metrics and worst audio residual
+to `summary.json`. It exits 1 if a build's renders differ between repeats
+or any upstream/port pair exceeds the −95 dBFS peak threshold.
+
 ### CPU factory comparison with Pulp v1.305.1
 
 The local Apple Silicon port built with Pulp v1.305.1 and Vellum 0.2.8
