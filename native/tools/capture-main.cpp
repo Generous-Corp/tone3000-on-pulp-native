@@ -237,7 +237,19 @@ int checkGallery() {
   load->on_mouse_down({34, 17});
   load->on_mouse_up({34, 17});
   if (!loadRequested) return 1;
-  std::cout << "Serial and routed gallery hit tests and the insert slot Load File action passed.\n";
+  bool alignRequested = false;
+  root.addAlignControls([&](bool enabled) {
+    alignRequested = enabled;
+    root.setAlignState(true, enabled, .5f);
+  }, [](float) {});
+  root.setAlignState(true, false, .5f);
+  root.layout_children();
+  auto* align = dynamic_cast<vellum::view::TextButton*>(root.hit_test({719, 522}));
+  if (!align || align->label() != "Enable Align") return 1;
+  align->on_mouse_down({74, 24});
+  align->on_mouse_up({74, 24});
+  if (!alignRequested) return 1;
+  std::cout << "Gallery hit tests, Load File and Align actions passed.\n";
   return 0;
 }
 

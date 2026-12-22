@@ -313,6 +313,18 @@ public:
     auto& eqPower = main_->addPower("Tone EQ enabled", 534);
     bindings_.push_back(vellum::view::bind_parameter(
         eqPower, params_, params_.resolve(std::to_string(toneEnabledId))));
+    main_->addAlignControls([this](bool enabled) {
+      if (auto align = processor_.mergeAlignment()) {
+        align->enabled = enabled;
+        processor_.setMergeAlignment(*align);
+        refreshAlign();
+      }
+    }, [this](float offset) {
+      if (auto align = processor_.mergeAlignment()) {
+        align->offset = offset;
+        processor_.setMergeAlignment(*align);
+      }
+    });
     const auto spread = main_->addSpreadControls([this] {
       params_.set_normalized(params_.resolve(std::to_string(spreadEnabledId)), 1.f);
       main_->setSpreadEnabled(true);
@@ -380,6 +392,7 @@ public:
   void editor_idle() {
     updateGateVisibility();
     updatePitchVisibility();
+    refreshAlign();
     const bool branched = processor_.hasBranchedRouting();
     main_->setSpreadAvailable(processor_.supportsStereoOutput() && !branched, branched);
     main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
@@ -1412,8 +1425,14 @@ private:
     main_->setHistoryAvailability(canUndo, canRedo);
   }
 
+  void refreshAlign() {
+    const auto align = processor_.mergeAlignment();
+    main_->setAlignState(align.has_value(), align && align->enabled, align ? align->offset : .5f);
+  }
+
   void refreshBlock() {
     refreshHistory();
+    refreshAlign();
     updateMainGpuStatus(processor_.gpuStatus());
     const auto count = processor_.blockCount();
     selected_ = count ? std::min(selected_, count - 1) : 0;

@@ -465,6 +465,31 @@ public:
     return spreadViews_;
   }
 
+  void addAlignControls(std::function<void(bool)> power, std::function<void(float)> offset) {
+    alignAdvert_ = &addAction("Enable Align", [power] { power(true); });
+    alignPower_ = &addPower("Align enabled", 763);
+    alignPower_->on_toggle = std::move(power);
+    alignOffset_ = &addKnob("Align", 719, false, 48, true);
+    alignOffset_->on_change = std::move(offset);
+    alignOffset_->set_default_value(.5f);
+    alignOffset_->set_format([](float value) {
+      return std::to_string(std::lround((2 * value - 1) * 24)) + " ms";
+    });
+    setAlignState(false, false, .5f);
+  }
+
+  void setAlignState(bool available, bool enabled, float offset) {
+    if (!alignAdvert_) return;
+    if (alignAvailable_ != available || alignEnabled_ != enabled) request_repaint();
+    alignAvailable_ = available;
+    alignEnabled_ = enabled;
+    alignAdvert_->set_visible(available && !enabled);
+    alignPower_->set_visible(available && enabled);
+    alignOffset_->set_visible(available && enabled);
+    alignPower_->set_on(enabled);
+    alignOffset_->set_value(offset);
+  }
+
   struct PitchControls {
     vellum::view::Knob* semitones;
     vellum::view::ToggleButton* power;
@@ -644,6 +669,8 @@ public:
     }
     for (const auto& power : powerButtons_)
       position(*power.view, fit, effectPowerX(power.center) - 10, 512 + fit.stretch, 20, 20);
+    if (alignAdvert_)
+      position(*alignAdvert_, fit, effectKnobX(719) - 74, 498 + fit.stretch, 148, 48);
     if (spreadAdvert_) {
       const float stretch = fit.stretch;
       position(*spreadAdvert_, fit, effectKnobX(707) - 74, 509 + stretch, 148, 25);
@@ -807,6 +834,7 @@ public:
     canvas.fill_rect(0, plateTop, designWidth, 108);
     separator(canvas, plateTop);
     if (spreadAdvert_) paintSpread(canvas, fit.stretch);
+    if (alignAvailable_ && !alignEnabled_) paintAlign(canvas, fit.stretch);
     separator(canvas, coreHeight + fit.stretch);
     paintAudioFooter(canvas, coreHeight + fit.stretch);
     paintNotice(canvas, plateTop - 24);
@@ -874,6 +902,20 @@ private:
       view->set_visible(spreadDeckOpen_);
     spreadDismiss_->set_visible(spreadDeckOpen_);
     request_repaint();
+  }
+
+  void paintAlign(vellum::canvas::Canvas& canvas, float stretch) {
+    const float x = effectKnobX(719);
+    const float y = 522 + stretch;
+    canvas.set_stroke_color(vellum::canvas::Color::rgba(1, 1, 1, 1));
+    canvas.set_line_width(1);
+    canvas.stroke_rounded_rect(x - 73.5f, y - 23.5f, 147, 47, 23.5f);
+    canvas.set_fill_color(vellum::canvas::Color::rgba(1, 1, 1, 1));
+    canvas.set_text_align(vellum::canvas::TextAlign::center);
+    canvas.set_font("sans-serif", 12);
+    canvas.fill_text("ALIGN", x, y + 4);
+    constexpr auto arrows = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10"><path d="M7 3l14 2-14 2zM93 3l-14 2 14 2z" fill="none" stroke="#fff" stroke-width="1"/></svg>)svg";
+    canvas.draw_svg(arrows, x - 50, y - 5, 100, 10);
   }
 
   void paintSpread(vellum::canvas::Canvas& canvas, float stretch) {
@@ -1930,6 +1972,11 @@ private:
   ChainGallery* gallery_ = nullptr;
   std::vector<PositionedKnob> knobs_;
   std::vector<PositionedPower> powerButtons_;
+  Action* alignAdvert_ = nullptr;
+  vellum::view::Knob* alignOffset_ = nullptr;
+  vellum::view::ToggleButton* alignPower_ = nullptr;
+  bool alignAvailable_ = false;
+  bool alignEnabled_ = false;
   Action* spreadAdvert_ = nullptr;
   Action* spreadDismiss_ = nullptr;
   SpreadControls spreadViews_{};

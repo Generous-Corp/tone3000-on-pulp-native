@@ -190,6 +190,9 @@ public:
   bool moveBlock(std::size_t from, std::size_t to);
   bool createMerge(std::size_t after);
   bool removeMerge();
+  struct MergeAlignment { bool enabled; float offset; };
+  std::optional<MergeAlignment> mergeAlignment() const;
+  bool setMergeAlignment(MergeAlignment alignment);
   std::pair<bool, bool> historyAvailability() const;
   bool undoChain();
   bool redoChain();
@@ -358,6 +361,8 @@ public:
       if (!mergePrepared_) {
         merge_.reset(read.rig->mergeOffset, (read.rig->route & alignRoute) != 0, mergeLeft, mergeRight);
         mergePrepared_ = true;
+      } else {
+        merge_.setAlignment(read.rig->mergeOffset, (read.rig->route & alignRoute) != 0);
       }
     } else {
       mergePrepared_ = false;

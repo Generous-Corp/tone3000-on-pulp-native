@@ -494,6 +494,26 @@ bool Processor::removeMerge() {
   return true;
 }
 
+std::optional<Processor::MergeAlignment> Processor::mergeAlignment() const {
+  std::lock_guard lock(rigMutex_);
+  if (!(rig_->route & mergeRoute)) return {};
+  return MergeAlignment{(rig_->route & alignRoute) != 0, rig_->mergeOffset};
+}
+
+bool Processor::setMergeAlignment(MergeAlignment alignment) {
+  std::lock_guard lock(rigMutex_);
+  if (!(rig_->route & mergeRoute) || !(alignment.offset >= 0 && alignment.offset <= 1)) return false;
+  const bool enabled = (rig_->route & alignRoute) != 0;
+  if (enabled == alignment.enabled && rig_->mergeOffset == alignment.offset) return false;
+  auto rig = std::make_unique<Rig>(*rig_);
+  rig->route = (rig->route & ~alignRoute) | (alignment.enabled ? alignRoute : 0u);
+  rig->mergeOffset = alignment.offset;
+  publishRig(std::move(rig), RigChange::edit,
+             enabled == alignment.enabled ? std::optional{HistoryKey{maxBlocks, 0}} : std::nullopt);
+  flag_state_dirty();
+  return true;
+}
+
 std::optional<Processor::HistoryKey> Processor::continuousEditKey(
     std::size_t index, const BlockSettings& before, const BlockSettings& after) {
   constexpr float BlockSettings::* controls[] = {

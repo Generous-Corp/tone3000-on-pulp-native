@@ -686,6 +686,17 @@ int main(int argc, char** argv) {
         const auto original = processor.serialize_plugin_state();
         if (processor.chainRouting().merged) {
           const auto count = processor.blockCount();
+          pulp::format::HeadlessHost unedited(createTone3000);
+          require(unedited.load_state(seed), "Could not load Align reference");
+          unedited.prepare(48000, 128, 2, 2);
+          require(render(unedited, tailFrames) == samples, "Align reference differed before the edit");
+          require(processor.setMergeAlignment({true, .75f}), "Could not adjust Align in the running rig");
+          const auto adjusted = render(host);
+          require(adjusted != render(unedited) && std::ranges::all_of(adjusted,
+                      [](float value) { return std::isfinite(value); }),
+                  "Align edit did not change the running signal");
+          require(processor.undoChain() && processor.serialize_plugin_state() == original,
+                  "Undo did not restore the original Align setting");
           require(processor.removeMerge() && !processor.chainRouting().merged &&
                       processor.chainRouting().branched && processor.blockCount() == count,
                   "Removing the merge changed the block count or removed the branch");
