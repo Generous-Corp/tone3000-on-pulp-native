@@ -7,6 +7,10 @@ import struct
 from pathlib import Path
 
 
+MAX_RESIDUAL_DBFS = -95
+MAX_RESIDUAL = 10 ** (MAX_RESIDUAL_DBFS / 20)
+
+
 def samples(path):
     wav = path.read_bytes()
     if len(wav) < 44 or wav[:4] != b"RIFF" or wav[8:16] != b"WAVEfmt ":
@@ -19,7 +23,7 @@ def samples(path):
     return tuple(value for (value,) in struct.iter_unpack("<f", wav[44:]))
 
 
-def aligned_peak_residual(cpu_wave, gpu_wave, latency):
+def aligned_residual(cpu_wave, gpu_wave, latency):
     cpu, gpu = samples(cpu_wave), samples(gpu_wave)
     if len(cpu) != len(gpu) or len(cpu) <= latency * 2:
         raise ValueError("expected equal render lengths with a nonempty aligned interval")
@@ -27,8 +31,15 @@ def aligned_peak_residual(cpu_wave, gpu_wave, latency):
         raise ValueError("render contains nonfinite samples")
     if not any(cpu[:len(cpu) - latency * 2]):
         raise ValueError("CPU reference is silent")
-    peak = max(abs(a - b) for a, b in zip(cpu, gpu[latency * 2:]))
-    return 20 * math.log10(peak) if peak else -math.inf
+    peak = 0.0
+    peak_sample = 0
+    outside_tolerance = 0
+    for sample, (reference, candidate) in enumerate(zip(cpu, gpu[latency * 2:])):
+        error = abs(reference - candidate)
+        outside_tolerance += error > MAX_RESIDUAL
+        if error > peak:
+            peak, peak_sample = error, sample
+    return (20 * math.log10(peak) if peak else -math.inf), peak_sample, outside_tolerance
 
 
 def main():
@@ -72,16 +83,20 @@ def main():
             raise ValueError("expected CPU deadline fallback")
         if not args.require_fallback and fallback != 0:
             raise ValueError("expected zero CPU deadline fallbacks")
-        residuals = [aligned_peak_residual(cpu, gpu, latency) for cpu, gpu in pairs]
-        worst_lane = max(range(len(residuals)), key=residuals.__getitem__)
-        residual = residuals[worst_lane]
+        residuals = [aligned_residual(cpu, gpu, latency) for cpu, gpu in pairs]
+        worst_lane = max(range(len(residuals)), key=lambda lane: residuals[lane][0])
+        residual, peak_sample, outside_tolerance = residuals[worst_lane]
     except (OSError, UnicodeError, ValueError) as error:
         parser.exit(2, f"{error}\n")
     print(f"{delivered} GPU blocks, {fallback} CPU fallbacks, "
           f"{latency} samples latency, {residual:.2f} dBFS peak residual")
     if args.lanes:
         print(f"Checked {len(pairs)} lanes. Worst aligned residual on lane {worst_lane + 1}.")
-    return 0 if residual <= -95 else 1
+    if outside_tolerance:
+        frame, channel = divmod(peak_sample, 2)
+        print(f"Peak at CPU frame {frame} ({frame / 48000:.6f} s), channel {channel + 1}. "
+              f"{outside_tolerance} samples on the worst lane exceed {MAX_RESIDUAL_DBFS} dBFS.")
+    return int(outside_tolerance != 0)
 
 
 if __name__ == "__main__":
