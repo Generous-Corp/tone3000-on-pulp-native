@@ -729,6 +729,14 @@ public:
     repaintFooter();
   }
 
+  void setCpuLoad(float percent) {
+    char text[24];
+    std::snprintf(text, sizeof(text), "CPU %.1f%%", percent);
+    if (cpuText_ == text) return;
+    cpuText_ = text;
+    if (showInfoBar_) repaintFooter();
+  }
+
   void setInfoBarVisible(bool visible) {
     if (showInfoBar_ == visible) return;
     showInfoBar_ = visible;
@@ -1133,7 +1141,11 @@ private:
     canvas.set_fill_color(Color::rgba(.59f, .59f, .62f, 1));
     canvas.set_text_align(vellum::canvas::TextAlign::right);
     canvas.set_font("sans-serif", 12);
-    canvas.fill_text(gpuText_, 880, top + 23);
+    if (showInfoBar_) canvas.fill_text(cpuText_, 880, top + 23);
+    canvas.save();
+    canvas.clip_rect(330, top + 1, showInfoBar_ ? 460 : 550, hintHeight - 1);
+    canvas.fill_text(gpuText_, showInfoBar_ ? 790 : 880, top + 23);
+    canvas.restore();
     if (showInfoBar_ && !faceplateHint_.empty()) {
       canvas.clip_rect(24, top + 1, 300, hintHeight - 1);
       canvas.set_text_align(vellum::canvas::TextAlign::left);
@@ -2231,6 +2243,7 @@ private:
   std::string notice_;
   std::string gpuText_ = "CPU audio";
   std::string faceplateHint_;
+  std::string cpuText_ = "CPU 0.0%";
   bool showInfoBar_ = true;
   bool gpuRequested_ = false;
 };

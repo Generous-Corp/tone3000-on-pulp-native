@@ -1093,6 +1093,8 @@ int main(int argc, char** argv) {
       monitored.setMetering(true);
       monitored.setBlockMetering(0, true);
       require(render(observed) == expected, "Metering changed rendered audio");
+      const float callbackLoad = monitored.takeCallbackLoadPercent();
+      require(std::isfinite(callbackLoad) && callbackLoad > 0, "Open meter did not measure callback load");
       const auto live = monitored.takeBlockMeterPeaks(0);
       const auto unsubscribed = monitored.takeBlockMeterPeaks(1);
       require(live.input > 0 && live.output > 0 && unsubscribed.input == 0 &&
@@ -1102,6 +1104,9 @@ int main(int argc, char** argv) {
       const auto stopped = monitored.takeBlockMeterPeaks(0);
       require(stopped.input == 0 && stopped.output == 0, "Closed block meter kept publishing");
       monitored.setMetering(false);
+      monitored.takeCallbackLoadPercent();
+      render(observed);
+      require(monitored.takeCallbackLoadPercent() == 0, "Closed meter kept measuring callback load");
       std::cout << "Selected block reported peaks without changing audio and stopped when closed.\n";
     }
     if (const char* presetDir = std::getenv("T3K_TEST_PRESET_DIR"))

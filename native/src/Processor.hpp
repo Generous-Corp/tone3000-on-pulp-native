@@ -310,6 +310,10 @@ public:
     return branchedRouting_.load(std::memory_order_relaxed);
   }
 
+  float takeCallbackLoadPercent() noexcept {
+    return callbackLoadPercent_.exchange(0, std::memory_order_relaxed);
+  }
+
   MainMeterPeaks takeMeterPeaks() noexcept {
     return {inputMeterPeak_.exchange(0.0f, std::memory_order_relaxed),
             outputMeterPeaks_[0].exchange(0.0f, std::memory_order_relaxed),
@@ -338,6 +342,8 @@ public:
                const pulp::audio::BufferView<const float>& input,
                pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
                const pulp::format::ProcessContext&) override {
+    const bool meterAudio = meterReaders_.load(std::memory_order_relaxed) != 0;
+    const auto start = meterAudio ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     RigRead read(*this);
     if (read.rig->restoreGeneration != lastRestoreGeneration_) {
       lastRestoreGeneration_ = read.rig->restoreGeneration;
@@ -420,7 +426,6 @@ public:
     const auto* left = input.num_channels() > 0 ? input.channel_ptr(0) : nullptr;
     const auto* right = input.num_channels() > 1 ? input.channel_ptr(1) : nullptr;
     tuner_.capture(left, right, input.num_samples());
-    const bool meterAudio = meterReaders_.load(std::memory_order_relaxed) != 0;
     if (meterAudio && left) {
       float peak = 0;
       if (right) {
@@ -587,6 +592,11 @@ public:
         accumulatePeak(outputMeterPeaks_[channel],
             peakOf(output.channel_ptr(channel), output.num_samples()));
       outputMetersStereo_.store(stereoImage, std::memory_order_relaxed);
+      if (output.num_samples() > 0) {
+        const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        callbackLoadPercent_.store(static_cast<float>(100.0 * seconds * pitchRate_ / output.num_samples()),
+                                   std::memory_order_relaxed);
+      }
     }
   }
 
@@ -626,6 +636,7 @@ private:
   TunerInput tuner_;
   BlockSpectrum blockSpectrum_;
   std::atomic<unsigned> meterReaders_{0};
+  std::atomic<float> callbackLoadPercent_{0};
   std::atomic<float> inputMeterPeak_{0};
   std::array<std::atomic<float>, 2> outputMeterPeaks_{};
   std::atomic<bool> stereoOutput_{true}, outputMetersStereo_{false};

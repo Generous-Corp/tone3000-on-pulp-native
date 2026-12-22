@@ -144,7 +144,7 @@ private:
     canvas.fill_text("Show Info Bar", left, 94);
     canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
     canvas.set_font("Arial", 14);
-    canvas.fill_text("Shows help text on hover for the faceplate controls.", left, 121);
+    canvas.fill_text("Shows faceplate hints on hover and the CPU meter.", left, 121);
     canvas.translate(0, infoBarHeight);
     canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
     canvas.set_font_full("Arial", 16, 600, 0, 0);

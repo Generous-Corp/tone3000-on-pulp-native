@@ -442,6 +442,7 @@ public:
       const float elapsed = std::chrono::duration<float>(now - lastMeterUpdate_).count();
       if (now >= nextGpuRefresh_) {
         updateMainGpuStatus(processor_.gpuStatus());
+        main_->setCpuLoad(processor_.takeCallbackLoadPercent());
         nextGpuRefresh_ = now + std::chrono::milliseconds(250);
       }
       if (elapsed >= 1.0f / 60.0f) {
