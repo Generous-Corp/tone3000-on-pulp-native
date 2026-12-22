@@ -321,7 +321,8 @@ public:
     bindControl(*pitch.tonality, pitchTonalityId);
     bindControl(*pitch.buffer, pitchWindowId);
     bindControl(*pitch.mix, pitchMixId);
-    main_->setSpreadAvailable(processor_.supportsStereoOutput());
+    main_->setSpreadAvailable(processor_.supportsStereoOutput() && !processor_.hasBranchedRouting(),
+                              processor_.hasBranchedRouting());
     main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
     add_child(std::move(main));
     auto settings = std::make_unique<SettingsScreen>(editorPreferencesPath(), [this] { showSettings(false); },
@@ -365,7 +366,8 @@ public:
   void editor_idle() {
     updateGateVisibility();
     updatePitchVisibility();
-    main_->setSpreadAvailable(processor_.supportsStereoOutput());
+    const bool branched = processor_.hasBranchedRouting();
+    main_->setSpreadAvailable(processor_.supportsStereoOutput() && !branched, branched);
     main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
     finishCatalogModelStep();
     finishModelPicker();

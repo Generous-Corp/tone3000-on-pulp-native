@@ -601,23 +601,30 @@ Run the preflight against the upstream v0.0.14 factory preset directory.
 python3 tools/inspect_upstream_preset.py --preflight "$UPSTREAM"/resources/factory-presets/*.t3kpreset
 ```
 
-The current preflight converts 6 of 9 factory presets: Ampeg Bass Drive,
+The current preflight converts 8 of 9 factory presets: Ampeg Bass Drive,
 Bogner Fullstack, Dumble Spread, Marshall Bluesbreaker, Matchless Crunch,
-and Mesa Pitch Shift.
+Mesa Pitch Shift, Stereo Crunch Verb, and Stereo Fuzz. Stereo Crunch Verb
+still exceeds the matched audio tolerance.
 Marshall and Matchless store off-center balance and enabled alignment
 but select a mono serial chain with spread disabled. Upstream leaves
 alignment idle and centers balance on this route. With the same
 48 kHz input and 128-frame VST3 callbacks, the converted presets matched
 the upstream renders to −105.48 dBFS and −97.64 dBFS peak respectively.
 The converter supports pitch shifting before a mono serial chain and Spread
-after it. Dual Orange Merge, Stereo Crunch Verb, and
-Stereo Fuzz have additional chain lanes or routing flags that the serial
-processor cannot reproduce. Keep the preflight rejection for each
-unsupported setting until the corresponding DSP and state are verified
-with the pinned upstream preset as the reference.
+after it. Branched presets run the shared head once, process each side
+independently, then apply polarity and Balance. The native state preserves
+lane membership across saves. Branched playback uses CPU audio until the
+two lanes can maintain equal GPU delay. The editor still shows a single
+block list. Dual Orange Merge remains rejected pending the merge stage.
 
-The three stereo rigs need branched or merged lanes and stereo image controls.
-The preflight reports each unsupported setting independently.
+Two ABBA rounds of Stereo Fuzz matched upstream to −99.31 dBFS at
+48 kHz and 128 frames. Callback p95 was 61.38 µs upstream and 51.14 µs
+in the port. Stereo Crunch Verb rendered and restored, but one ABBA round
+measured −79.24 dBFS. Bypassing both IRs still left a −74.77 dBFS
+residual, and increasing the original preset's preroll to 32,768 frames
+left a −79.47 dBFS residual. Both factory presets reproduced their own
+render after a fresh VST3 instance restored state. Local receipts are in
+`build-sdk-1.305.1/branched-rigs`.
 
 Dumble Spread uses a mono serial chain. In the official v0.0.14 VST3,
 the factory rig rendered identically with Align enabled or disabled after

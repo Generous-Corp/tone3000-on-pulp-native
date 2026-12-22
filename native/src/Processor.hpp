@@ -272,6 +272,9 @@ public:
   bool supportsStereoOutput() const noexcept {
     return stereoOutput_.load(std::memory_order_relaxed);
   }
+  bool hasBranchedRouting() const noexcept {
+    return branchedRouting_.load(std::memory_order_relaxed);
+  }
 
   MainMeterPeaks takeMeterPeaks() noexcept {
     return {inputMeterPeak_.exchange(0.0f, std::memory_order_relaxed),
@@ -304,30 +307,31 @@ public:
     RigRead read(*this);
     if (read.rig->restoreGeneration != lastRestoreGeneration_) {
       lastRestoreGeneration_ = read.rig->restoreGeneration;
-      restoreFadeRemaining_ = read.rig->gpuRequested ? 0 : restoreFadeSamples_;
+      restoreFadeRemaining_ = read.rig->gpuRequested && !read.rig->route ? 0 : restoreFadeSamples_;
     }
     auto* nam = read.rig->nam ? &read.rig->nam->stage : nullptr;
     auto* cabinet = read.rig->cabinet ? &read.rig->cabinet->stage : nullptr;
-    const bool stereoIr = read.rig->stereoStartIr && read.rig->stereoStartIr->stage.stereo() &&
+    const bool branched = read.rig->route != 0;
+    const bool stereoIr = !branched && read.rig->stereoStartIr && read.rig->stereoStartIr->stage.stereo() &&
                           output.num_channels() > 1;
     const auto& [spreadEnabled, spreadOffset, wobbleDepth, wobbleEnabled,
                  crossover, crossoverEnabled, diffuseEnabled] = spreadControls_;
     const bool stereoOutput = output.num_channels() > 1;
-    const bool spreadEnabledNow = stereoOutput && spreadEnabled.get() >= .5f;
-    if (stereoOutput)
+    const bool spreadEnabledNow = !branched && stereoOutput && spreadEnabled.get() >= .5f;
+    if (stereoOutput && !branched)
       spread_.setTarget(spreadEnabledNow, spreadOffset.get(),
                         wobbleEnabled.get() >= .5f ? wobbleDepth.get() : 0.f, crossover.get(),
                         crossoverEnabled.get() >= .5f, diffuseEnabled.get() >= .5f);
     else
       spread_.stop();
-    const float balance = spreadEnabledNow ? outputBalance_.get() : .5f;
+    const float balance = spreadEnabledNow || branched ? outputBalance_.get() : .5f;
     if (balance != appliedBalance_) {
       appliedBalance_ = balance;
       for (std::size_t channel = 0; channel < imageBalance_.size(); ++channel)
         imageBalance_[channel].set_target(balanceGain(balance, channel));
     }
     const bool balanceActive = balance != .5f || imageBalance_[0].is_smoothing();
-    const bool stereoImage = stereoOutput && (stereoIr || spread_.running() || balanceActive);
+    const bool stereoImage = stereoOutput && (branched || stereoIr || spread_.running() || balanceActive);
     const float inputGain = gain(inputLevel_.get());
     const bool gateEnabled = gateEnabled_.get() >= 0.5f;
     if (gateEnabled) {
@@ -373,14 +377,22 @@ public:
       return gateEnabled ? gate_.processMono(driven) : driven;
     };
     auto writeOutput = [&](std::size_t sample, float wet, float wetRight) {
-      if (stereoImage && spread_.running()) {
+      if (branched) {
+        if (read.rig->route & invertLeftRoute) wet = -wet;
+        if (read.rig->route & invertRightRoute) wetRight = -wetRight;
+        if (balanceActive) {
+          wet *= imageBalance_[0].next();
+          wetRight *= imageBalance_[1].next();
+        }
+        if (!stereoOutput) wet = (wet + wetRight) * .5f;
+      } else if (stereoImage && spread_.running()) {
         const auto image = spread_.process(wet, stereoIr ? wetRight : wet);
         wet = image.first;
         wetRight = image.second;
       } else if (!stereoIr) {
         wetRight = wet;
       }
-      if (stereoOutput && balanceActive) {
+      if (!branched && stereoOutput && balanceActive) {
         wet *= imageBalance_[0].next();
         wetRight *= imageBalance_[1].next();
       }
@@ -414,9 +426,19 @@ public:
         for (std::size_t offset = 0; offset < frames; offset += chainScratch_.size()) {
           const auto count = std::min(chainScratch_.size(), frames - offset);
           for (std::size_t i = 0; i < count; ++i) chainScratch_[i] = source(offset + i);
-          renderSerial(*read.rig, count, stereoIr, targetLoudnessDb(targetLoudness_.get()), meterAudio);
+          auto leftLane = std::span<float>(chainScratch_).first(count);
+          auto rightLane = std::span<float>(rightScratch_).first(count);
+          const auto target = targetLoudnessDb(targetLoudness_.get());
+          if (branched) {
+            renderSerial(*read.rig, leftLane, {}, target, meterAudio, ChainLane::head);
+            std::copy(leftLane.begin(), leftLane.end(), rightLane.begin());
+            renderSerial(*read.rig, leftLane, {}, target, meterAudio, ChainLane::left);
+            renderSerial(*read.rig, rightLane, {}, target, meterAudio, ChainLane::right);
+          } else {
+            renderSerial(*read.rig, leftLane, stereoIr ? rightLane : std::span<float>{}, target, meterAudio);
+          }
           for (std::size_t i = 0; i < count; ++i)
-            sink(offset + i, chainScratch_[i], stereoIr ? rightScratch_[i] : chainScratch_[i]);
+            sink(offset + i, leftLane[i], branched || stereoIr ? rightLane[i] : leftLane[i]);
         }
         return;
       }
@@ -530,6 +552,7 @@ private:
   std::atomic<float> inputMeterPeak_{0};
   std::array<std::atomic<float>, 2> outputMeterPeaks_{};
   std::atomic<bool> stereoOutput_{true}, outputMetersStereo_{false};
+  std::atomic<bool> branchedRouting_{false};
 
   struct BlockMeter {
     std::atomic<unsigned> readers{0};
@@ -573,6 +596,12 @@ private:
   using ModelAsset = std::shared_ptr<Asset<NamStage>>;
   using IrAsset = std::shared_ptr<Asset<CabinetStage>>;
   using BlockAsset = std::variant<ModelAsset, IrAsset>;
+  enum class ChainLane : uint8_t { left, head, right };
+  static constexpr uint32_t branchRoute = 1;
+  static constexpr uint32_t branchFromRightRoute = 2;
+  static constexpr uint32_t invertLeftRoute = 4;
+  static constexpr uint32_t invertRightRoute = 8;
+  static constexpr uint32_t centeredAlignRoute = 16;
   struct Block {
     BlockAsset asset;
     BlockSettings settings{};
@@ -581,6 +610,7 @@ private:
     float outputGain = 1.0f;
     std::shared_ptr<const BlockEq> eq;
     std::shared_ptr<BlockEq::History> eqHistory;
+    ChainLane lane = ChainLane::left;
   };
 
   struct Rig {
@@ -592,6 +622,7 @@ private:
     bool compact = true;
     bool normalizeNam = false;
     bool gpuRequested = false;
+    uint32_t route = 0;
     uint64_t restoreGeneration = 0;
 
     void summarize();
@@ -621,8 +652,12 @@ private:
     BlockSettings settings;
     BlockNames names;
     bool model;
+    ChainLane lane;
   };
-  using ChainSnapshot = std::vector<SavedBlock>;
+  struct ChainSnapshot {
+    std::vector<SavedBlock> blocks;
+    uint32_t route = 0;
+  };
   enum class RigChange { transient, edit, restore, preset, history };
 
   using HistoryKey = std::pair<std::size_t, std::size_t>;
@@ -638,7 +673,8 @@ private:
   bool removeBlockLocked(std::size_t index);
   void updateTail();
   void updateLatency();
-  void renderSerial(const Rig& rig, std::size_t frames, bool stereo, float targetDb, bool meterAudio);
+  void renderSerial(const Rig& rig, std::span<float> primary, std::span<float> secondary,
+                    float targetDb, bool meterAudio, std::optional<ChainLane> lane = {});
 
   // Control operations publish whole rigs. Retire the previous owners on the
   // control side, after every callback that could have loaded them has left.

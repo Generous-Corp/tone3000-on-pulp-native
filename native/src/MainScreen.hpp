@@ -533,9 +533,10 @@ public:
     }
   }
 
-  void setSpreadAvailable(bool available) {
-    if (!spreadAdvert_ || spreadAvailable_ == available) return;
+  void setSpreadAvailable(bool available, bool branched) {
+    if (!spreadAdvert_ || (spreadAvailable_ == available && branchedImage_ == branched)) return;
     spreadAvailable_ = available;
+    branchedImage_ = branched;
     if (!available) spreadDeckOpen_ = false;
     for (auto* view : {static_cast<vellum::view::View*>(spreadAdvert_),
                        static_cast<vellum::view::View*>(spreadViews_.offset),
@@ -856,10 +857,10 @@ private:
   }
 
   void updateSpreadVisibility() {
-    spreadAdvert_->set_visible(!spreadEnabled_);
-    spreadViews_.offset->set_visible(spreadEnabled_);
-    spreadViews_.power->set_visible(spreadEnabled_);
-    spreadViews_.balance->set_visible(spreadEnabled_ && spreadAvailable_);
+    spreadAdvert_->set_visible(!branchedImage_ && !spreadEnabled_);
+    spreadViews_.offset->set_visible(!branchedImage_ && spreadEnabled_);
+    spreadViews_.power->set_visible(!branchedImage_ && spreadEnabled_);
+    spreadViews_.balance->set_visible(branchedImage_ || (spreadEnabled_ && spreadAvailable_));
     for (auto* view : {spreadViews_.wobble, spreadViews_.crossover})
       view->set_visible(spreadDeckOpen_);
     for (auto* view : {spreadViews_.wobblePower, spreadViews_.crossoverPower, spreadViews_.diffusePower})
@@ -869,6 +870,7 @@ private:
   }
 
   void paintSpread(vellum::canvas::Canvas& canvas, float stretch) {
+    if (branchedImage_) return;
     using vellum::canvas::Color;
     if (!spreadEnabled_) {
       const float x = effectKnobX(707);
@@ -1926,6 +1928,7 @@ private:
   SpreadControls spreadViews_{};
   bool spreadEnabled_ = false;
   bool spreadAvailable_ = true;
+  bool branchedImage_ = false;
   bool spreadDeckOpen_ = false;
   Action* pitchDismiss_ = nullptr;
   vellum::view::View* pitchPanel_ = nullptr;

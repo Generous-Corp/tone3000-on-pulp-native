@@ -257,6 +257,15 @@ def is_empty_insert(node: dict[str, object]) -> bool:
             isinstance(props.get("id"), str) and
             {key: value for key, value in props.items() if key != "id"} == defaults)
 
+BRANCH_LANES = {"ChainBlocks": 0, "HeadChainBlocks": 1, "RightChainBlocks": 2}
+
+
+def is_native_branch(snapshot: dict) -> bool:
+    properties = snapshot["properties"]
+    return (properties.get("stereoEnabled") is True and properties.get("branched") is True and
+            properties.get("branchSide") in ("left", "right") and
+            not any(properties.get(key) for key in ("merged", "spreadPre", "branchAfterBlockId")))
+
 
 def conversion_diagnostics(node: dict[str, object]) -> list[str]:
     """Return explicit blockers for the currently supported native contract."""
@@ -268,16 +277,20 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
     snapshots = [child for child in node["children"] if child["type"] == "ChainSnapshot"]
     if len(snapshots) != 1:
         diagnostics.append("expected exactly one chain snapshot")
+    native_branch = len(snapshots) == 1 and is_native_branch(snapshots[0])
     for snapshot in snapshots:
         properties = snapshot["properties"]
         for field in ("stereoEnabled", "branched", "merged", "spreadPre", "branchAfterBlockId"):
-            if properties.get(field):
+            if properties.get(field) and not (native_branch and field in ("stereoEnabled", "branched")):
                 diagnostics.append(f"unsupported routing: {field}")
         lanes = snapshot["children"]
         if sum(lane["type"] == "ChainBlocks" for lane in lanes) != 1:
             diagnostics.append("expected exactly one primary chain lane")
+        supported_lanes = BRANCH_LANES if native_branch else {"ChainBlocks"}
+        if native_branch and any(sum(lane["type"] == name for lane in lanes) != 1 for name in BRANCH_LANES):
+            diagnostics.append("expected exactly one head and one lane per side")
         for lane in lanes:
-            if lane["type"] != "ChainBlocks" and any(not is_empty_insert(block) for block in lane["children"]):
+            if lane["type"] not in supported_lanes and any(not is_empty_insert(block) for block in lane["children"]):
                 diagnostics.append(f"unsupported populated chain lane: {lane['type']}")
 
     params = [
@@ -313,9 +326,13 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
             value = fields.get("value")
             if isinstance(param_id, str) and param_id in DEFAULT_IMAGE_CONTROLS:
                 numeric = type(value) in (int, float)
-                native_spread = (mono_serial and param_id in SPREAD_CONTROLS and numeric and
+                native_spread = ((mono_serial or native_branch) and param_id in SPREAD_CONTROLS and numeric and
                                  0 <= value <= 1 and (param_id not in SPREAD_SWITCHES or value in (0, 1)))
-                native_balance = mono_serial and param_id == "outputBalance" and numeric and 0 <= value <= 1
+                native_balance = ((mono_serial or native_branch) and param_id == "outputBalance" and
+                                  numeric and 0 <= value <= 1)
+                branch_switch = (native_branch and param_id in {"alignEnabled", "chainInvertLeft",
+                                                                 "chainInvertRight"} and
+                                 numeric and value in (0, 1))
                 inactive_spread_offset = param_id == "spreadOffset" and not spread_enabled
                 # Align runs on two-chain and merged routes only. A mono
                 # serial rig can use Spread while its saved Align deck is idle.
@@ -324,7 +341,7 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
                 inactive = inactive_alignment or (
                     numeric and (inactive_spread_offset or inactive_offset) and 0.0 <= value <= 1.0
                 )
-                if not numeric or (not native_spread and not native_balance and not inactive and
+                if not numeric or (not native_spread and not native_balance and not branch_switch and not inactive and
                                    value != DEFAULT_IMAGE_CONTROLS[param_id]):
                     diagnostics.append(f"unsupported image setting: {param_id}")
             elif isinstance(param_id, str) and param_id in PITCH_CONTROL_RANGES:
@@ -454,8 +471,11 @@ def native_preset(body: dict) -> bytes:
                         if key == "gateRelease" else (value - low) / (high - low))
 
     snapshot = next(child for child in body["children"] if child["type"] == "ChainSnapshot")
-    lane = next(child for child in snapshot["children"] if child["type"] == "ChainBlocks")
-    blocks = [block for block in lane["children"] if not is_empty_insert(block)]
+    branch = is_native_branch(snapshot)
+    lanes = BRANCH_LANES if branch else {"ChainBlocks": 0}
+    lane_blocks = [(lanes[lane["type"]], block) for lane in snapshot["children"]
+                   if lane["type"] in lanes for block in lane["children"] if not is_empty_insert(block)]
+    blocks = [block for _, block in lane_blocks]
     if len(blocks) > 16:
         raise ValueError("the rig exceeds the native block limit")
     header = (b"T3P3" + struct.pack("<8f", *controls[:8])
@@ -477,17 +497,22 @@ def native_preset(body: dict) -> bytes:
                      if key == "pitchTonality" else (value - low) / (high - low))
     if edited_pitch:
         header = b"T3P7" + struct.pack("<26f", *controls, *spread, balance, *pitch)
-    if not blocks:
+    if not blocks and not branch:
         return header + struct.pack("<4sII", b"T3R1", 0, 0)
     bypass = any(block["properties"].get("enabled", True) is False for block in blocks)
     mono_ir = any(block["properties"].get("type") == "ir" and
                   block["properties"].get("irStereo", True) is False for block in blocks)
     default_eq = encode_block_eq({"children": []})
     block_eq = [encode_block_eq(block) for block in blocks]
-    has_eq = any(eq != default_eq for eq in block_eq)
-    tag = b"T3R7" if has_eq else b"T3R6" if mono_ir else b"T3R5" if bypass else b"T3R4"
+    has_eq = branch or any(eq != default_eq for eq in block_eq)
+    tag = b"T3R8" if branch else b"T3R7" if has_eq else b"T3R6" if mono_ir else b"T3R5" if bypass else b"T3R4"
     encoded = bytearray(header + struct.pack("<4sI", tag, len(blocks)))
-    for block, eq in zip(blocks, block_eq):
+    if branch:
+        route = 1 | (2 if snapshot["properties"]["branchSide"] == "right" else 0)
+        route |= (4 if values.get("chainInvertLeft") else 0) | (8 if values.get("chainInvertRight") else 0)
+        route |= 16 if values.get("alignEnabled") else 0
+        encoded.extend(struct.pack("<I", route))
+    for (lane, block), eq in zip(lane_blocks, block_eq):
         props = block["properties"]
         enabled = props.get("enabled", True)
         if block["type"] != "ChainBlock" or type(enabled) is not bool:
@@ -503,8 +528,11 @@ def native_preset(body: dict) -> bytes:
         if type(normalize) is not bool:
             raise ValueError("invalid normalize flag")
         _, asset = active_asset(block)
+        encoded.append(int(not is_model))
+        if branch:
+            encoded.append(lane)
         encoded.extend(struct.pack(
-            "<B4fI", int(not is_model),
+            "<4fI",
             number(props.get("inputGain", 0.5), 0.0, 1.0, "inputGain"),
             number(props.get("outputGain", 0.5), 0.0, 1.0, "outputGain"),
             number(props.get("mix", 1.0), 0.0, 1.0, "mix"),
