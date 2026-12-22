@@ -654,9 +654,28 @@ was 32.05 and 20.11 ms, and post-render RSS was 68.15 and 27.08 MiB.
 These receipts cover the factory settings, including a −2 semitone shift.
 Vellum exposes Pitch, Step, Tonality, Buffer, and Mix. A native AU check
 reported 768 samples with the 30 ms buffer, 1,488 with the 60 ms buffer, and
-zero when bypassed at 48 kHz. The other buffer and Tonality settings still
-need matched audio qualification. Local receipts are in
+zero when bypassed at 48 kHz. Local receipts are in
 `build-sdk-1.305.1/pitch-stage` and `build-sdk-1.305.1/pitch-editor`.
+
+The same Mesa factory rig was rendered with one changed setting at a time
+at 48 kHz and 128 frames. Each case used one ABBA round and the same input,
+settling, and preroll as the factory comparison.
+
+| Pitch variant | Peak residual |
+| --- | ---: |
+| 20 ms Buffer | −105.37 dBFS |
+| 40 ms Buffer | −105.17 dBFS |
+| 60 ms Buffer | −105.74 dBFS |
+| 2,600 Hz Tonality | −102.65 dBFS |
+| +24 semitones, 20 ms Buffer | −109.40 dBFS |
+| +3.5 semitones, Step off | −65.14 dBFS |
+
+The fractional case still exceeds the −95 dBFS tolerance. After restore
+and save, the upstream VST3 stored the requested 3.5 semitones as
+3.4999992847442627. The port preserves 3.5 exactly, verified through the
+AU parameter interface. Both builds repeat their own renders exactly.
+The fractional discrepancy remains open. Exact input hashes and renders
+are in `build-sdk-1.305.1/pitch-matrix`.
 
 The official upstream VST3 now has reference WAVs for all nine v0.0.14
 presets. For each reference, the host state preserves the preset's

@@ -82,11 +82,11 @@ inline constexpr std::array controls{
     Control{spreadDiffuseEnabledId, "spreadDiffuseEnabled", 1.0f, 1.0f},
     Control{outputBalanceId, "outputBalance", .5f},
     Control{pitchEnabledId, "pitchEnabled", 0.f, 1.f},
-    Control{pitchSemitonesId, "pitchSemitones", .5f},
+    Control{pitchSemitonesId, "pitchSemitones", .5f, 0.f},
     Control{pitchStepId, "pitchStep", 1.f, 1.f},
-    Control{pitchTonalityId, "pitchTonality", 1.f},
+    Control{pitchTonalityId, "pitchTonality", 1.f, 0.f},
     Control{pitchWindowId, "pitchWindow", 1.f / 3.f, 1.f / 3.f},
-    Control{pitchMixId, "pitchMix", 1.f},
+    Control{pitchMixId, "pitchMix", 1.f, 0.f},
 };
 inline constexpr std::size_t toneControlCount = 12;
 inline constexpr std::size_t spreadControlCount = 7;
@@ -501,7 +501,7 @@ private:
     if (!pitch_.isRunning() && pitchLatency_.load(std::memory_order_relaxed) == 0) return;
     const auto window = PitchStage::windowFromIndex(static_cast<int>(std::lround(windowControl.get() * 3)));
     if (pitch_.isRunning()) {
-      const float semitones = (amount.get() - .5f) * 48.f;
+      const float semitones = PitchStage::decodeSemitones(amount.get());
       const float cutoff = tonality.get();
       pitch_.setParams({step.get() >= .5f ? std::round(semitones) : semitones,
                         cutoff < 1.f ? 1000.f * std::pow(20.f, cutoff) : 0.f, window, mix.get()});

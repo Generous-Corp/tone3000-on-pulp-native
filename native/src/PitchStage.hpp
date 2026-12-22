@@ -38,6 +38,12 @@ public:
   static int latencySamples(Window window, double rate) {
     return (minDelaySamples(rate) + windowSamples(window, rate)) / 2;
   }
+  static constexpr float decodeSemitones(float normalized) {
+    // Round the scaled value before shifting the origin. The ratio feeds
+    // splice positions, where even sub-cent changes can pick a different tap.
+    const float scaled = static_cast<float>(static_cast<double>(normalized) * 48.0);
+    return scaled - 24.0f;
+  }
 
 private:
   struct Impl;

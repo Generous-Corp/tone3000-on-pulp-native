@@ -423,6 +423,14 @@ void checkAuState(const char* binary, const std::vector<uint8_t>& seed,
   const auto baseLatency = latency();
   set(t3k::pitchEnabledId, 1);
   require(latency() == baseLatency + 768, "AU did not report 30 ms pitch window latency");
+  set(t3k::pitchStepId, 0);
+  constexpr float fractionalPitch = 27.5f / 48.f;
+  set(t3k::pitchSemitonesId, fractionalPitch);
+  AudioUnitParameterValue restoredPitch = 0;
+  require(AudioUnitGetParameter(unit, t3k::pitchSemitonesId, kAudioUnitScope_Global, 0,
+                                &restoredPitch) == noErr && restoredPitch == fractionalPitch &&
+              t3k::PitchStage::decodeSemitones(restoredPitch) == 3.5f,
+          "AU quantized a fractional pitch with Step disabled");
   set(t3k::pitchWindowId, 1);
   require(latency() == baseLatency + 1488, "AU did not update 60 ms pitch window latency");
   set(t3k::pitchEnabledId, 0);
