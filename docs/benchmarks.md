@@ -1168,6 +1168,19 @@ These hosted runs measured output and latency. GPU delivery counts came
 from the separate direct test above. The signed VST3 receipts are in
 `build-sdk-1.305.1/exact-6050f4c/signed-gpu`.
 
+On the same fixture, a direct DSP repeat delivered 3,126 GPU blocks with
+zero fallbacks. A deliberate deadline burst delivered 3,060 GPU blocks
+and 66 CPU fallbacks at the same 384-sample alignment. Both runs measured
+−112.55 dBFS peak residual against CPU. The probe used the same DSP
+source as the signed tester. Receipts are under
+`build-sdk-1.305.1/exact-6050f4c/gpu-delivery-probe`.
+
+A fresh host process restored the signed VST3's saved GPU preference
+from component state. Both instances reported 384 samples of latency,
+met every scheduled audio deadline, and wrote byte-identical output WAVs.
+The state file and render logs are under
+`build-sdk-1.305.1/exact-6050f4c/gpu-project-restore`.
+
 Removing the cabinet reproduces the earlier raw-output failure on v1.305.1.
 The direct run delivered 3,126 GPU blocks with zero CPU fallbacks, but the
 384-sample-aligned residual peaked at −86.42 dBFS at 3.053 seconds.
