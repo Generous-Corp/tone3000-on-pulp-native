@@ -982,7 +982,15 @@ For Dual Orange with only the head NAM enabled, the residual was
 −75.31 dBFS. Disabling the gate alone left it at −75.09 dBFS.
 Disabling global tone EQ produced identical audio samples. These runs
 isolate the remaining factory differences to the global tone stack.
-The unmodified presets still exceed the −95 dBFS acceptance threshold.
+After preserving the knob's single-precision position and using
+single-precision tone-stack sections, the unchanged Stereo Crunch Verb
+and Dual Orange Merge presets passed at −97.35 and −100.83 dBFS,
+respectively. All eight deterministic factory presets passed −95 dBFS
+and both builds reproduced each WAV in the ABBA repeat. Dumble Spread
+also passed at −97.41 dBFS with Wobble disabled in both states. With
+Wobble enabled, both builds rendered but independently modulated the
+signal. The isolated Dual Orange head diagnostic remained slightly
+above the threshold at −94.51 dBFS.
 
 ### Paced A1 repeat with Pulp v1.302.0
 

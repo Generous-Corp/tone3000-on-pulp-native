@@ -113,9 +113,14 @@ inline float gateReleaseMs(float value) { return 5.0f * std::pow(100.0f, value);
 inline float gateHoldMs(float value) { return 200.0f * value; }
 inline float gateRangeDb(float value) { return 20.0f + 60.0f * value; }
 inline float targetLoudnessDb(float value) { return -60.0f + 60.0f * value; }
-inline float toneBassDb(float value) { return (value * 10.0f - 5.0f) * 4.0f; }
-inline float toneMidDb(float value) { return (value * 10.0f - 5.0f) * 3.0f; }
-inline float toneTrebleDb(float value) { return (value * 10.0f - 5.0f) * 2.0f; }
+inline float toneControlOffset(float value) {
+  // Round the stored normalized value to the knob scale before centering it.
+  const float knob = static_cast<float>(static_cast<double>(value) * 10.0);
+  return knob - 5.0f;
+}
+inline float toneBassDb(float value) { return toneControlOffset(value) * 4.0f; }
+inline float toneMidDb(float value) { return toneControlOffset(value) * 3.0f; }
+inline float toneTrebleDb(float value) { return toneControlOffset(value) * 2.0f; }
 
 struct BlockNames {
   std::string tone;
