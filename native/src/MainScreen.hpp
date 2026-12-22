@@ -940,8 +940,14 @@ private:
     }
     canvas.restore();
 
-    label(canvas, "In", 141, 383 + stretch, 13);
     const float rail = normalizeRailWidth();
+    canvas.set_fill_color(Color::rgba(141 / 255.f, 141 / 255.f, 147 / 255.f, 1));
+    canvas.set_text_align(vellum::canvas::TextAlign::center);
+    canvas.set_font("sans-serif", 14);
+    canvas.fill_text("In", 147, 383 + stretch);
+    canvas.fill_text("Mix", 817 - rail, 383 + stretch);
+    canvas.fill_text("Out", 876, 383 + stretch);
+    canvas.set_text_align(vellum::canvas::TextAlign::left);
     if (rail > 0) {
       if (!detail_->normalized) {
         canvas.set_fill_color(Color::rgba(235 / 255.f, 235 / 255.f, 245 / 255.f, .18f));
@@ -952,8 +958,6 @@ private:
       canvas.stroke_line(835, 411.25f + stretch, 843, 411.25f + stretch);
       canvas.stroke_line(835, 414.75f + stretch, 843, 414.75f + stretch);
     }
-    label(canvas, "Mix", 805 - rail, 383 + stretch, 13);
-    label(canvas, "Out", 864, 383 + stretch, 13);
     canvas.set_fill_color(Color::rgba(.17f, .17f, .18f, 1));
     canvas.fill_rounded_rect(189, 395 + stretch, 586 - rail, 36, 8);
     canvas.draw_svg(detail_->canStepModel ? blockPreviousIcon : blockPreviousIconDisabled,
