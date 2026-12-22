@@ -195,7 +195,7 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
   retired_.push_back(std::move(rig_));
   rig_ = std::move(rig);
   published_.store(rig_.get());
-  if (!rig_->route || change == RigChange::restore)
+  if (!rig_->route || change == RigChange::restore || change == RigChange::preset)
     for (auto& solo : laneSolo_) solo.store(false);
   branchedRouting_.store(rig_->route != 0, std::memory_order_relaxed);
   updateTail();

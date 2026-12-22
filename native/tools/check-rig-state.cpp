@@ -739,6 +739,8 @@ int main(int argc, char** argv) {
               mutedPeak = std::max(mutedPeak, std::abs(monitored[i]));
           }
           require(mutedPeak < .01f, "Solo did not attenuate the other lane");
+          solo.loadPreset(argv[2]);
+          require(solo.laneSolo() == std::array{false, false}, "Preset load retained the previous Solo");
 
           const auto count = processor.blockCount();
           for (std::size_t anchor = 0; anchor < count; ++anchor) {
