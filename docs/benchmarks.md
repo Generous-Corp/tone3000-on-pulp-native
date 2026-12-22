@@ -809,6 +809,29 @@ The VST3 receipts, input digests and summaries are in `runs`. The
 paced runs are in `gpu-runs` and `gpu-eight`. The separate
 Perfetto diagnostic is in `gpu-runs`.
 
+### Paced guitar DI with Pulp 1.304.0
+
+A local Apple Silicon Vellum VST3 build ran the Standard A1 capture at
+48 kHz and 128-frame callbacks on M5 Ultra. The first 400,384 frames of
+the guitar DI above were duplicated to stereo, then processed through
+a synthetic three-tap 48 kHz test cabinet. These are single trials. The
+host used 500 ms settling and 64 silent preroll callbacks in each mode.
+
+| Mode | Callback median | Callback p95 | Render process CPU | Peak RSS | Added latency |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU | 165.27 µs | 505.46 µs | 676.08 ms | 29.08 MiB | 0 samples |
+| GPU | 166.94 µs | 431.42 µs | 1,259.78 ms | 50.64 MiB | 384 samples |
+
+The cabinet-equipped render passed at −112.55 dBFS peak after 384-sample
+alignment. The matching direct run reported 3,126 GPU deliveries and
+zero CPU fallbacks. With the cabinet removed, the direct GPU run again
+delivered 3,126 blocks with zero fallbacks, but the raw model output
+missed the −95 dBFS threshold at −86.42 dBFS. The shorter synthetic
+input also passed with the test cabinet at −128.17 dBFS in both hosts.
+A deliberate headless deadline burst delivered 715 GPU blocks and 33 CPU
+fallbacks with the same −128.17 dBFS residual and 384-sample alignment.
+The released host did not emit a Perfetto trace when requested.
+
 ### Small host buffers with A1
 
 The v1.302.0 headless renderer repeated the 16-channel A1 workload at 48 kHz
