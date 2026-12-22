@@ -440,10 +440,10 @@ bool Processor::removeBlockLocked(std::size_t index) {
 
 bool Processor::moveBlock(std::size_t from, std::size_t to) {
   std::lock_guard lock(rigMutex_);
-  if (from >= rig_->blocks.size() || to >= rig_->blocks.size() || from == to ||
-      rig_->blocks[from].lane != rig_->blocks[to].lane) return false;
+  if (from >= rig_->blocks.size() || to >= rig_->blocks.size() || from == to) return false;
   auto rig = std::make_unique<Rig>(*rig_);
   const auto first = rig->blocks.begin();
+  first[from].lane = first[to].lane;
   if (from < to)
     std::rotate(first + from, first + from + 1, first + to + 1);
   else

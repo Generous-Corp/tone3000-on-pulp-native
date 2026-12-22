@@ -653,6 +653,27 @@ int main(int argc, char** argv) {
       require(std::all_of(samples.begin(), samples.end(), [](float value) {
         return std::isfinite(value);
       }), "Preset rendered nonfinite samples");
+      if (processor.hasBranchedRouting() && processor.blockCount() > 1) {
+        const auto original = processor.serialize_plugin_state();
+        require(processor.moveBlock(0, processor.blockCount() - 1),
+                "Could not move a routed block");
+        const auto moved = processor.serialize_plugin_state();
+        require(moved != original, "Routed move did not change the rig");
+        require(processor.undoChain() && processor.serialize_plugin_state() == original,
+                "Undo did not restore the routed rig");
+        require(processor.redoChain() && processor.serialize_plugin_state() == moved,
+                "Redo did not restore the moved rig");
+        pulp::format::HeadlessHost restored(createTone3000);
+        auto& restoredProcessor = static_cast<t3k::Processor&>(*restored.processor());
+        require(restoredProcessor.deserialize_plugin_state(moved) &&
+                    restoredProcessor.serialize_plugin_state() == moved,
+                "Save and restore did not preserve the routed move");
+        restored.prepare(48000, 128, 2, 2);
+        const auto movedSamples = render(restored);
+        require(movedSamples != samples && std::all_of(movedSamples.begin(), movedSamples.end(),
+                    [](float value) { return std::isfinite(value); }),
+                "The routed move did not produce valid changed audio");
+      }
       std::cout << "Loaded " << processor.blockCount() << " blocks and rendered "
                 << samples.size() / 2 << " stereo frames\n";
       return 0;
