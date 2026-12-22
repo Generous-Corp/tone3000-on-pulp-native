@@ -458,6 +458,15 @@ fails the readout, graph, and frequency label regions. Removing just the readout
 unchanged reference passed the whole-frame tolerance but failed the readout
 region and the overall comparison.
 
+For the main editor, `tone3000-capture-main <capture.png> --resize` emits
+120 `tone3000_offscreen_resize` slices with `PULP_TRACE_PATH` set and a
+trace-enabled SDK. On M5 Ultra, the diagnostic Pulp 1.300.4 build measured
+34.33 ms for the first paint, 3.98 ms p95 across all paints, and a
+4.24 ms maximum after the first paint. The released Pulp 1.304.0 SDK used
+for the local tester lacks the tracing target. These are offscreen raster
+paint durations. Native presentation, audio-loaded resizing, and an
+upstream timing comparison require separate measurements.
+
 The `--resize-eq-curve` capture mode profiles 120 offscreen raster paints of
 this fixture during proportional resize. In two interleaved runs per variant,
 the curve paint took 1.04–1.07 ms median with the existing renderer and
