@@ -22,6 +22,12 @@ row, verifies that the menu closes and the row dispatches the Settings action,
 then renders the Settings view. The harness uses fixture callbacks. Hosted
 navigation and live sign-in still need their own checks.
 
+For the account menu, run the Pulp region comparison at `--size 1024x614`
+with `--regions native/tools/account-menu-parity-regions.json`. The Settings
+gear now uses a rounded six-lobe outline. Reference ink coverage increased
+from 46.2% to 96.7%, clearing the 90% coverage floor. The region's combined
+similarity score remains below the default threshold.
+
 ## How to verify a state
 
 1. Use the upstream scenario as the reference. Pin the revision, logical size, scale,

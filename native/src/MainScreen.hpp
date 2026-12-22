@@ -1393,13 +1393,15 @@ private:
       canvas.set_stroke_color(white);
       canvas.set_line_width(1.5f);
       if (settings_) {
-        canvas.stroke_circle(20, 19, 2.2f);
-        for (int tooth = 0; tooth < 6; ++tooth) {
-          const float angle = tooth * 1.04719755f;
-          canvas.stroke_line(20 + 5 * std::cos(angle), 19 + 5 * std::sin(angle),
-                             20 + 7 * std::cos(angle), 19 + 7 * std::sin(angle));
+        canvas.stroke_circle(20, 18, 2.2f);
+        constexpr int samples = 72;
+        std::array<vellum::canvas::Point2D, samples + 1> outline;
+        for (int i = 0; i <= samples; ++i) {
+          const float angle = static_cast<float>(i) * 6.2831853f / samples;
+          const float radius = 6.4f - 1.2f * std::cos(6 * angle);
+          outline[i] = {20 + radius * std::cos(angle), 18 + radius * std::sin(angle)};
         }
-        canvas.stroke_circle(20, 19, 5.2f);
+        canvas.stroke_path(outline.data(), outline.size());
       } else {
         const bool logout = label() == "Logout";
         const float tip = logout ? 13 : 22;
