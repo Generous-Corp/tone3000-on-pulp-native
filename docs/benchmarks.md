@@ -990,6 +990,23 @@ residual was −106.62 dBFS. This is the VST3 extracted from the tester
 built from `e55b6c3665fce9c27d2e2d56180f6974655afedd`; local receipts
 are in `build-sdk-1.305.1/catalog-tester-e55b6c36/marshall-abba`.
 
+The notarized Apple Silicon tester from
+`6050f4ca1d914638990e53d230eace556ddf9b6d` repeated Marshall Bluesbreaker
+with the same input, component state, and two-round protocol. These
+results use the packaged VST3 with the editor closed.
+
+| Build | Callback median | Callback p95 | Render CPU | RSS | Instantiation |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Upstream v0.0.14 | 20.51 µs | 88.74 µs | 23.77 ms | 130.97 MiB | 11.83 ms |
+| Signed port tester | 17.19 µs | 19.99 µs | 14.57 ms | 31.24 MiB | 1.07 ms |
+
+Each build repeated its output byte for byte. The largest cross-build
+residual was −106.62 dBFS, with zero samples outside tolerance. The port
+installer SHA-256 is
+`0c1e9195fbb0a1a054b6b1f074171dca14b1ea6e5caaccf51827e93c03404fc8`.
+The input, binary hashes, and per-run receipts are under
+`build-sdk-1.305.1/exact-6050f4c/marshall-abba`.
+
 ### Clean Catalog title build
 
 The local Apple Silicon build from
