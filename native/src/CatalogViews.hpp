@@ -78,11 +78,18 @@ public:
   enum class Kind { tone, model };
 
   CatalogCard(CatalogTone tone, Kind kind, std::function<void()> select)
-      : TextButton(tone.title), tone_(std::move(tone)), kind_(kind),
+      : TextButton(tone.title), tone_(std::move(tone)), kind_(kind), title_(tone_.title),
         artwork_(kind == Kind::tone ? tone_.artwork : std::string{}) {
     on_click = std::move(select);
     flex().flex_grow = 1;
     flex().flex_basis = 0;
+    title_.set_font_family("sans-serif");
+    title_.set_font_size(14);
+    title_.set_font_weight(700);
+    title_.set_line_height(18.2f);
+    title_.set_multi_line(true);
+    title_.set_line_clamp(2);
+    title_.set_text_color(vellum::canvas::Color::rgba(1, 1, 1, 1));
   }
 
   void setPicking(std::optional<int> active) {
@@ -135,15 +142,25 @@ public:
       if (tone_.hasA2Models)
         canvas.draw_svg(blockA2Icon, badgeX + badgeWidth + 8, 20, 18, 18);
     }
-    text(canvas, tone_.title, textX, 60, 15, area.width, 1.0f);
-    text(canvas, tone_.creator, textX, 86, 13, area.width, .62f);
+    const float titleWidth = std::max(0.0f, area.width - textX - 12);
+    const float titleHeight = title_.measured_height(titleWidth);
+    constexpr float titleTop = 42;
+    title_.set_bounds({0, 0, titleWidth, titleHeight});
+    canvas.save();
+    canvas.translate(textX, titleTop);
+    canvas.clip_rect(0, 0, titleWidth, titleHeight);
+    title_.paint(canvas);
+    canvas.restore();
+    const float creatorBaseline = titleTop + titleHeight + 16;
+    text(canvas, tone_.creator, textX, creatorBaseline, 13, area.width, .62f);
     canvas.set_font("sans-serif", 13);
     const std::string downloads = std::to_string(tone_.downloads);
     const float modelsX = textX + 20 + canvas.measure_text(downloads) + 16;
-    canvas.draw_svg(blockDownloadIcon, textX, 101, 14, 14);
-    canvas.draw_svg(blockFolderIcon, modelsX, 101, 14, 14);
-    text(canvas, downloads, textX + 20, 113, 13, area.width, .62f);
-    text(canvas, std::to_string(tone_.modelCount), modelsX + 20, 113, 13, area.width, .62f);
+    const float statsBaseline = creatorBaseline + 22;
+    canvas.draw_svg(blockDownloadIcon, textX, statsBaseline - 12, 14, 14);
+    canvas.draw_svg(blockFolderIcon, modelsX, statsBaseline - 12, 14, 14);
+    text(canvas, downloads, textX + 20, statsBaseline, 13, area.width, .62f);
+    text(canvas, std::to_string(tone_.modelCount), modelsX + 20, statsBaseline, 13, area.width, .62f);
     paintPicking(canvas, area);
     canvas.restore();
   }
@@ -173,6 +190,7 @@ private:
   CatalogTone tone_;
   Kind kind_;
   bool picking_ = false;
+  vellum::view::Label title_;
   CatalogArtwork artwork_;
 };
 

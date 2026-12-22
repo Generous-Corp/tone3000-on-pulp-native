@@ -493,6 +493,7 @@ int main(int argc, char** argv) {
   const bool mono = account || monoStretched || monoHot || (argc == 4 && std::string_view(argv[2]) == "--mono");
   const int stretch = monoStretched ? 160 : 0;
   const bool settings = argc == 3 && std::string_view(argv[2]) == "--settings";
+  const bool catalogCards = argc == 3 && std::string_view(argv[2]) == "--catalog-cards";
   const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
   const std::string_view mode = argc == 3 ? argv[2] : "";
   constexpr std::pair<std::string_view, t3k::TunerInput::Reading> tunerFixtures[] = {
@@ -507,9 +508,11 @@ int main(int argc, char** argv) {
     return fixture.first == mode;
   });
   const bool tuner = tunerFixture != std::end(tunerFixtures);
-  if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings && !mono) {
+  if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings &&
+      !mono && !catalogCards) {
     std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--tuner|--settings] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"
+                 "       tone3000-capture-main <capture.png> --catalog-cards\n"
                  "       tone3000-capture-main <capture.png> [--mono|--mono-hot|--mono-hot-cleared|--mono-stretched|--account] <reference fixture images>\n";
     return 2;
   }
@@ -764,7 +767,26 @@ int main(int argc, char** argv) {
   auto* pixels = surface->getCanvas();
   pixels->scale(2, 2);
   vellum::canvas::SkiaCanvas canvas(pixels);
-  if (settings) {
+  if (catalogCards) {
+    pixels->clear(SK_ColorBLACK);
+    const auto paintCard = [&](float x, const char* title) {
+      t3k::CatalogTone tone;
+      tone.title = title;
+      tone.creator = "Fixture creator";
+      tone.gear = "amp";
+      tone.format = "nam";
+      tone.downloads = 1240;
+      tone.modelCount = 12;
+      t3k::CatalogCard card(std::move(tone), t3k::CatalogCard::Kind::tone, [] {});
+      card.set_bounds({0, 0, 428, 136});
+      canvas.save();
+      canvas.translate(x, 24);
+      card.paint_all(canvas);
+      canvas.restore();
+    };
+    paintCard(24, "British Combo");
+    paintCard(464, "Édition spéciale British Valve Combo with a bright channel and additional cabinet options");
+  } else if (settings) {
     t3k::SettingsScreen screen({}, [] {}, [](bool) {}, PULP_PLUGIN_VERSION, [] {});
     screen.set_bounds({0, 0, t3k::MainScreen::designWidth, t3k::MainScreen::designHeight});
     screen.layout_children_if_needed();
