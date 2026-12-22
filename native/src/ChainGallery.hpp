@@ -37,6 +37,8 @@ public:
     setBlocks({}, true);
   }
 
+  void onCreateMerge(std::function<void(std::size_t)> create) { track_->createMerge = std::move(create); }
+
   void onRemoveMerge(std::function<void()> remove) { track_->removeMerge = std::move(remove); }
 
   void onEmptySlotMenu(std::function<void(vellum::view::Point)> open) {
@@ -135,6 +137,7 @@ private:
     }
     std::function<void(vellum::view::Point)> openEmptyMenu;
     std::function<void()> removeMerge;
+    std::function<void(std::size_t)> createMerge;
 
     float designWidth() const { return designWidth_; }
     float designHeight() const { return routing_.branched ? stereoHeight : height; }
@@ -157,6 +160,8 @@ private:
       while (slots_.size() > count) {
         remove_child(slots_.back());
         slots_.pop_back();
+        remove_child(mergeActions_.back());
+        mergeActions_.pop_back();
       }
       while (slots_.size() < count) {
         const auto index = slots_.size();
@@ -169,9 +174,19 @@ private:
         };
         slots_.push_back(slot.get());
         add_child(std::move(slot));
+        auto merge = std::make_unique<Slot>();
+        merge->on_click = [this, index] { if (createMerge) createMerge(index); };
+        mergeActions_.push_back(merge.get());
+        add_child(std::move(merge));
       }
-      for (std::size_t i = 0; i < slots_.size(); ++i)
-        slots_[i]->set_label(i < blocks_.size() ? blocks_[i].title + " block " + std::to_string(i + 1) : "Add tone");
+      for (std::size_t i = 0; i < slots_.size(); ++i) {
+        const auto label = i < blocks_.size() ? blocks_[i].title + " block " + std::to_string(i + 1) : "Add tone";
+        slots_[i]->set_label(label);
+        const bool canMerge = routing_.branched && !routing_.merged && i < blocks_.size() &&
+            (blocks_[i].lane == ChainLane::left || blocks_[i].lane == ChainLane::right);
+        mergeActions_[i]->set_visible(canMerge);
+        if (canMerge) mergeActions_[i]->set_label("Merge after " + label);
+      }
       request_repaint();
       return true;
     }
@@ -188,6 +203,9 @@ private:
       for (std::size_t i = 0; i < slots_.size(); ++i) {
         const auto box = positions_[i];
         slots_[i]->set_bounds({box.x * scale_, box.y * scale_, box.width * scale_, box.height * scale_});
+        if (mergeActions_[i]->visible())
+          mergeActions_[i]->set_bounds({(box.x + box.width) * scale_, box.y * scale_,
+                                        stereoGap * scale_, box.height * scale_});
       }
       if (routing_.merged)
         mergeJunction_->set_bounds({stereoEnd_ * scale_, (stereoHeight / 2 - stereoGap) * scale_,
@@ -273,7 +291,7 @@ private:
       stereoStart_ = branchLeft + 2 * stereoGap;
       stereoEnd_ = stereoStart_ + std::max(laneWidth(ChainLane::left), laneWidth(ChainLane::right));
       const float tailStart = stereoEnd_ + 2 * stereoGap;
-      designWidth_ = routing_.merged ? tailStart + laneWidth(ChainLane::tail) : stereoEnd_;
+      designWidth_ = routing_.merged ? tailStart + laneWidth(ChainLane::tail) : stereoEnd_ + stereoGap;
       const float middle = stereoPitch / 2;
       const std::array x{stereoStart_, 0.0f, stereoStart_, tailStart};
       const std::array y{0.0f, middle, stereoPitch, middle};
@@ -336,6 +354,12 @@ private:
         }
         canvas.restore();
       }
+      for (std::size_t i = 0; i < positions_.size(); ++i) {
+        if (!mergeActions_[i]->visible()) continue;
+        const auto box = positions_[i];
+        canvas.set_fill_color(rail);
+        canvas.fill_circle(box.x + box.width + stereoGap / 2, box.y + box.height / 2, 4);
+      }
       canvas.restore();
     }
 
@@ -347,6 +371,7 @@ private:
     float stereoStart_ = 0;
     float stereoEnd_ = 0;
     std::vector<Slot*> slots_;
+    std::vector<Slot*> mergeActions_;
     Slot* mergeJunction_ = nullptr;
     bool canAppend_ = true;
     float scale_ = 1;

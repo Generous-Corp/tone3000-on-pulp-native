@@ -465,6 +465,21 @@ bool Processor::moveBlock(std::size_t from, std::size_t to) {
   return true;
 }
 
+bool Processor::createMerge(std::size_t after) {
+  std::lock_guard lock(rigMutex_);
+  if (!rig_->route || (rig_->route & mergeRoute) || after >= rig_->blocks.size()) return false;
+  const auto home = rig_->blocks[after].lane;
+  if (home != ChainLane::left && home != ChainLane::right) return false;
+  auto rig = std::make_unique<Rig>(*rig_);
+  for (auto it = rig->blocks.begin() + after + 1; it != rig->blocks.end(); ++it)
+    if (it->lane == home) it->lane = ChainLane::tail;
+  rig->route |= mergeRoute;
+  if (home == ChainLane::right) rig->route |= mergeFromRightRoute;
+  publishRig(std::move(rig), RigChange::edit);
+  flag_state_dirty();
+  return true;
+}
+
 bool Processor::removeMerge() {
   std::lock_guard lock(rigMutex_);
   if (!(rig_->route & mergeRoute)) return false;

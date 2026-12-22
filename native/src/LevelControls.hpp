@@ -210,6 +210,13 @@ public:
         [this] { resetRig(); });
     main->flex().flex_grow = 1;
     main_ = main.get();
+    main_->onCreateMerge([this](std::size_t index) {
+      try {
+        if (processor_.createMerge(index)) refreshBlock();
+      } catch (const std::exception& error) {
+        showMainNotice(error.what());
+      }
+    });
     main_->onRemoveMerge([this] {
       try {
         if (processor_.removeMerge()) refreshBlock();

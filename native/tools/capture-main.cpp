@@ -209,6 +209,20 @@ int checkGallery() {
     junction->on_mouse_up({24 * scale, 24 * scale});
     if (!mergeClicked) return 1;
   }
+  selected.reset();
+  gallery.onCreateMerge([&](std::size_t index) { selected = index; });
+  gallery.setBlocks({{"Head", {}, Lane::head}, {"Left", {}, Lane::left}, {"Right", {}, Lane::right}},
+                    true, {true, false});
+  gallery.setDesignScale(1);
+  gallery.set_bounds({0, 0, t3k::ChainGallery::width, gallery.designHeight()});
+  gallery.reveal(0);
+  gallery.layout_children_if_needed();
+  auto* merge = dynamic_cast<vellum::view::TextButton*>(gallery.hit_test({380, 264}));
+  if (!merge || merge->label() != "Merge after Right block 3") return 1;
+  merge->on_mouse_down({12, 80});
+  merge->on_mouse_up({12, 80});
+  if (selected != 2) return 1;
+
   t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
   bool loadRequested = false;
   root.addLocalFileAction([&] { loadRequested = true; });

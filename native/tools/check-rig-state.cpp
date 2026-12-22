@@ -693,6 +693,24 @@ int main(int argc, char** argv) {
             require(processor.blockLane(i) != t3k::ChainLane::tail, "A block remained on the removed tail");
           require(processor.undoChain() && processor.serialize_plugin_state() == original,
                   "Undo did not restore the shared tail");
+        } else {
+          const auto count = processor.blockCount();
+          for (std::size_t anchor = 0; anchor < count; ++anchor) {
+            const auto lane = processor.blockLane(anchor);
+            if (lane != t3k::ChainLane::left && lane != t3k::ChainLane::right) continue;
+            std::vector<t3k::ChainLane> expected;
+            for (std::size_t i = 0; i < count; ++i) {
+              const auto before = processor.blockLane(i);
+              expected.push_back(i > anchor && before == lane ? t3k::ChainLane::tail : before);
+            }
+            require(processor.createMerge(anchor) && processor.chainRouting().merged,
+                    "Could not create a merge on the selected lane");
+            for (std::size_t i = 0; i < count; ++i)
+              require(processor.blockLane(i) == expected[i], "Merge moved a block to the wrong lane");
+            require(processor.undoChain() && processor.serialize_plugin_state() == original,
+                    "Undo did not remove the new merge");
+            break;
+          }
         }
         require(processor.moveBlock(0, processor.blockCount() - 1),
                 "Could not move a routed block");

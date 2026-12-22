@@ -188,6 +188,7 @@ public:
   bool removeLastBlock();
   bool removeBlock(std::size_t index);
   bool moveBlock(std::size_t from, std::size_t to);
+  bool createMerge(std::size_t after);
   bool removeMerge();
   std::pair<bool, bool> historyAvailability() const;
   bool undoChain();
