@@ -723,6 +723,23 @@ int main(int argc, char** argv) {
             require(std::abs(changed[i] - expected) < 1e-5f, "The polarity switch changed the wrong channel");
           }
 
+          pulp::format::HeadlessHost soloHost(createTone3000);
+          require(soloHost.load_state(seed), "Could not load Solo reference");
+          auto& solo = static_cast<t3k::Processor&>(*soloHost.processor());
+          solo.setLaneSolo(1, true);
+          require(solo.serialize_plugin_state() == original, "Solo changed the saved rig");
+          soloHost.prepare(48000, 128, 2, 2);
+          const auto monitored = render(soloHost);
+          const auto inputSamples = renderInputBlocks * renderBlockFrames * 2;
+          float mutedPeak = 0;
+          for (std::size_t i = 0; i < inputSamples; ++i) {
+            if ((i / renderBlockFrames) % 2 == 1)
+              require(monitored[i] == samples[i], "Solo changed the audible lane");
+            else if (i >= inputSamples * 3 / 4)
+              mutedPeak = std::max(mutedPeak, std::abs(monitored[i]));
+          }
+          require(mutedPeak < .01f, "Solo did not attenuate the other lane");
+
           const auto count = processor.blockCount();
           for (std::size_t anchor = 0; anchor < count; ++anchor) {
             const auto lane = processor.blockLane(anchor);

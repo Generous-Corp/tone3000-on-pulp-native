@@ -260,7 +260,18 @@ int checkGallery() {
   polarity->on_mouse_down({10, 10});
   polarity->on_mouse_up({10, 10});
   if (invertedLane != 1) return 1;
-  std::cout << "Gallery hit tests, Load File, Align and polarity actions passed.\n";
+  std::optional<std::size_t> soloLane;
+  root.addLaneSoloControls([&](std::size_t channel, bool solo) {
+    if (solo) soloLane = channel;
+  });
+  root.setLaneSolo(true, {});
+  root.layout_children();
+  auto* solo = dynamic_cast<vellum::view::ToggleButton*>(root.hit_test({99, 204}));
+  if (!solo || solo->label() != "Solo left lane") return 1;
+  solo->on_mouse_down({9, 10});
+  solo->on_mouse_up({9, 10});
+  if (soloLane != 0) return 1;
+  std::cout << "Gallery hit tests, Load File, Align, polarity and Solo actions passed.\n";
   return 0;
 }
 

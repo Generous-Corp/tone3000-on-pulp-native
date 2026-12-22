@@ -313,6 +313,9 @@ public:
     auto& eqPower = main_->addPower("Tone EQ enabled", 534);
     bindings_.push_back(vellum::view::bind_parameter(
         eqPower, params_, params_.resolve(std::to_string(toneEnabledId))));
+    main_->addLaneSoloControls([this](std::size_t channel, bool solo) {
+      processor_.setLaneSolo(channel, solo);
+    });
     main_->addLanePolarityControls([this](std::size_t channel, bool inverted) {
       processor_.setLanePolarity(channel, inverted);
       refreshHistory();
@@ -397,8 +400,9 @@ public:
     updateGateVisibility();
     updatePitchVisibility();
     refreshAlign();
-    main_->setLanePolarity(processor_.hasBranchedRouting() && !detailOpen_ && !tunerOpen_,
-                           processor_.lanePolarity());
+    const bool showLaneRail = processor_.hasBranchedRouting() && !detailOpen_ && !tunerOpen_;
+    main_->setLanePolarity(showLaneRail, processor_.lanePolarity());
+    main_->setLaneSolo(showLaneRail, processor_.laneSolo());
     const bool branched = processor_.hasBranchedRouting();
     main_->setSpreadAvailable(processor_.supportsStereoOutput() && !branched, branched);
     main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);

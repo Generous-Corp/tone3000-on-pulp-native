@@ -195,6 +195,12 @@ public:
   bool setMergeAlignment(MergeAlignment alignment);
   std::array<bool, 2> lanePolarity() const;
   bool setLanePolarity(std::size_t channel, bool inverted);
+  void setLaneSolo(std::size_t channel, bool solo) noexcept {
+    if (channel < laneSolo_.size() && hasBranchedRouting()) laneSolo_[channel].store(solo);
+  }
+  std::array<bool, 2> laneSolo() const noexcept {
+    return {laneSolo_[0].load(), laneSolo_[1].load()};
+  }
   std::pair<bool, bool> historyAvailability() const;
   bool undoChain();
   bool redoChain();
@@ -258,6 +264,10 @@ public:
     outputGain_ = outputTarget_ = gain(outputLevel_.get());
     gate_.prepare(context.sample_rate);
     convertRate_ = ChainRate::needsConversion(context.sample_rate);
+    for (auto& gain : laneAudibility_) {
+      gain.set_ramp_time(.02f, context.sample_rate);
+      gain.set_immediate(1.0f);
+    }
     merge_.prepare(ChainRate::processingRate(context.sample_rate));
     mergePrepared_ = false;
     prepareRig(context.sample_rate, context.max_buffer_size,
@@ -355,11 +365,20 @@ public:
     const bool mergeStereo = merged && stereoOutput && !read.rig->tailHasNam;
     const bool stereoImage = stereoOutput && ((branched && !merged) || mergeStereo || stereoIr ||
                                                spread_.running() || (!merged && balanceActive));
+    const auto solo = laneSolo();
+    const float hearLeft = solo[1] && !solo[0] ? 0.f : 1.f;
+    const float hearRight = solo[0] && !solo[1] ? 0.f : 1.f;
+    if (branched && !merged) {
+      if (laneAudibility_[0].target() != hearLeft) laneAudibility_[0].set_target(hearLeft);
+      if (laneAudibility_[1].target() != hearRight) laneAudibility_[1].set_target(hearRight);
+    }
     float mergeLeft = 1, mergeRight = 1;
     if (merged) {
       const auto mergeBalance = outputBalance_.get();
       mergeLeft = balanceGain(mergeBalance, 0) * ((read.rig->route & invertLeftRoute) ? -1.f : 1.f);
       mergeRight = balanceGain(mergeBalance, 1) * ((read.rig->route & invertRightRoute) ? -1.f : 1.f);
+      mergeLeft *= hearLeft;
+      mergeRight *= hearRight;
       if (!mergePrepared_) {
         merge_.reset(read.rig->mergeOffset, (read.rig->route & alignRoute) != 0, mergeLeft, mergeRight);
         mergePrepared_ = true;
@@ -417,6 +436,11 @@ public:
       if (branched && !merged) {
         if (read.rig->route & invertLeftRoute) wet = -wet;
         if (read.rig->route & invertRightRoute) wetRight = -wetRight;
+        if (hearLeft != 1 || hearRight != 1 || laneAudibility_[0].is_smoothing() ||
+            laneAudibility_[1].is_smoothing()) {
+          wet *= laneAudibility_[0].next();
+          wetRight *= laneAudibility_[1].next();
+        }
         if (balanceActive) {
           wet *= imageBalance_[0].next();
           wetRight *= imageBalance_[1].next();
@@ -765,6 +789,8 @@ private:
   PitchStage pitch_;
   std::vector<float> pitchScratch_;
   std::array<pulp::state::ParamReader, controls.size() - imageControlCount> pitchControls_;
+  std::array<std::atomic<bool>, 2> laneSolo_{};
+  std::array<pulp::signal::SmoothedValue<float>, 2> laneAudibility_;
   std::atomic<int> pitchLatency_{0};
   double pitchRate_ = 48000;
   NoiseGate gate_;

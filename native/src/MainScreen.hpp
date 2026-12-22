@@ -468,12 +468,33 @@ public:
   void addLanePolarityControls(std::function<void(std::size_t, bool)> change) {
     constexpr const char* labels[]{"Invert left lane polarity", "Invert right lane polarity"};
     for (std::size_t channel = 0; channel < lanePolarity_.size(); ++channel) {
-      auto button = std::make_unique<LanePolarityButton>();
+      auto button = std::make_unique<LaneToggleButton>("Ø");
       button->set_label(labels[channel]);
       button->set_visible(false);
       button->on_toggle = [change, channel](bool inverted) { change(channel, inverted); };
       lanePolarity_[channel] = button.get();
       add_child(std::move(button));
+    }
+  }
+
+  void addLaneSoloControls(std::function<void(std::size_t, bool)> change) {
+    constexpr const char* labels[]{"Solo left lane", "Solo right lane"};
+    for (std::size_t channel = 0; channel < laneSolo_.size(); ++channel) {
+      auto button = std::make_unique<LaneToggleButton>("S");
+      button->set_label(labels[channel]);
+      button->set_visible(false);
+      button->on_toggle = [change, channel](bool solo) { change(channel, solo); };
+      laneSolo_[channel] = button.get();
+      add_child(std::move(button));
+    }
+  }
+
+  void setLaneSolo(bool visible, std::array<bool, 2> solo) {
+    for (std::size_t channel = 0; channel < laneSolo_.size(); ++channel) {
+      if (auto* button = laneSolo_[channel]) {
+        button->set_visible(visible);
+        button->set_on(solo[channel]);
+      }
     }
   }
 
@@ -676,9 +697,11 @@ public:
     const float panRailWidth = galleryHeight == ChainGallery::stereoHeight ? 57.0f : 0.0f;
     position(*gallery_, fit, 114 + panRailWidth, galleryTop, ChainGallery::width - panRailWidth, galleryHeight);
     gallery_->layout_children_if_needed();
-    for (std::size_t channel = 0; channel < lanePolarity_.size(); ++channel)
-      if (auto* button = lanePolarity_[channel])
-        position(*button, fit, 109, 194 + 196 * channel + fit.stretch / 2, 21, 20);
+    for (std::size_t channel = 0; channel < lanePolarity_.size(); ++channel) {
+      const float y = 194 + 196 * channel + fit.stretch / 2;
+      if (auto* button = lanePolarity_[channel]) position(*button, fit, 109, y, 21, 20);
+      if (auto* button = laneSolo_[channel]) position(*button, fit, 90, y, 19, 20);
+    }
     for (const auto& knob : knobs_) {
       if (knob.detail) {
         // The secondary face is 36 px across and shares the trim rail's centerline.
@@ -1927,8 +1950,10 @@ private:
     }
   };
 
-  class LanePolarityButton final : public vellum::view::ToggleButton {
+  class LaneToggleButton final : public vellum::view::ToggleButton {
   public:
+    explicit LaneToggleButton(const char* glyph) : glyph_(glyph) {}
+
     void paint(vellum::canvas::Canvas& canvas) override {
       using vellum::canvas::Color;
       const auto area = local_bounds();
@@ -1937,13 +1962,15 @@ private:
       canvas.set_fill_color(is_on() ? Color::rgba(1, .92f, 0, 1) : Color::rgba(.62f, .62f, .65f, 1));
       canvas.set_font("sans-serif", 12 * area.height / 20);
       canvas.set_text_align(vellum::canvas::TextAlign::center);
-      canvas.fill_text("Ø", area.width / 2, area.height * .7f);
+      canvas.fill_text(glyph_, area.width / 2, area.height * .7f);
       if (has_focus()) {
         canvas.set_stroke_color(Color::rgba(1, 1, 1, 1));
         canvas.set_line_width(1);
         canvas.stroke_rounded_rect(.5f, .5f, area.width - 1, area.height - 1, 2);
       }
     }
+  private:
+    const char* glyph_;
   };
 
   class FaceplatePower final : public vellum::view::ToggleButton {
@@ -2016,6 +2043,7 @@ private:
   std::vector<PositionedKnob> knobs_;
   std::vector<PositionedPower> powerButtons_;
   std::array<vellum::view::ToggleButton*, 2> lanePolarity_{};
+  std::array<vellum::view::ToggleButton*, 2> laneSolo_{};
   Action* alignAdvert_ = nullptr;
   vellum::view::Knob* alignOffset_ = nullptr;
   vellum::view::ToggleButton* alignPower_ = nullptr;
