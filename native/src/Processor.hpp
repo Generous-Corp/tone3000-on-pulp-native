@@ -7,6 +7,7 @@
 #include "EditorPreferences.hpp"
 #include "NoiseGate.hpp"
 #include "NamStage.hpp"
+#include "SpreadStage.hpp"
 #include "ToneStack.hpp"
 #include "Tuner.hpp"
 
@@ -57,7 +58,15 @@ inline constexpr std::array controls{
     Control{toneMidId, "toneMid", 0.5f},
     Control{toneTrebleId, "toneTreble", 0.5f},
     Control{toneEnabledId, "toneEqEnabled", 1.0f, 1.0f},
+    Control{2093167243u, "spreadEnabled", 0.0f, 1.0f},
+    Control{1808038041u, "spreadOffset", .8125f},
+    Control{1919790731u, "spreadWobble", .25f},
+    Control{2316169968u, "spreadWobbleEnabled", 1.0f, 1.0f},
+    Control{828380740u, "spreadCrossover", .5f},
+    Control{1765218981u, "spreadCrossoverEnabled", 1.0f, 1.0f},
+    Control{2284269741u, "spreadDiffuseEnabled", 1.0f, 1.0f},
 };
+inline constexpr std::size_t toneControlCount = 12;
 
 using PresetValues = std::array<float, controls.size()>;
 
@@ -179,6 +188,9 @@ public:
     toneMid_ = state().param_reader(toneMidId);
     toneTreble_ = state().param_reader(toneTrebleId);
     toneEnabled_ = state().param_reader(toneEnabledId);
+    for (std::size_t i = 0; i < spreadControls_.size(); ++i)
+      spreadControls_[i] = state().param_reader(controls[toneControlCount + i].id);
+    spread_.prepare(context.sample_rate);
     toneStack_.prepare(context.sample_rate);
     tuner_.prepare(context.sample_rate);
     lastGateRelease_ = -1.0f;
@@ -244,6 +256,16 @@ public:
     auto* cabinet = read.rig->cabinet ? &read.rig->cabinet->stage : nullptr;
     const bool stereoIr = read.rig->stereoStartIr && read.rig->stereoStartIr->stage.stereo() &&
                           output.num_channels() > 1;
+    const auto& [spreadEnabled, spreadOffset, wobbleDepth, wobbleEnabled,
+                 crossover, crossoverEnabled, diffuseEnabled] = spreadControls_;
+    const bool stereoOutput = output.num_channels() > 1;
+    if (stereoOutput)
+      spread_.setTarget(spreadEnabled.get() >= .5f, spreadOffset.get(),
+                        wobbleEnabled.get() >= .5f ? wobbleDepth.get() : 0.f, crossover.get(),
+                        crossoverEnabled.get() >= .5f, diffuseEnabled.get() >= .5f);
+    else
+      spread_.stop();
+    const bool stereoImage = stereoOutput && (stereoIr || spread_.running());
     const float inputGain = gain(inputLevel_.get());
     const bool gateEnabled = gateEnabled_.get() >= 0.5f;
     if (gateEnabled) {
@@ -289,6 +311,13 @@ public:
       return gateEnabled ? gate_.processMono(driven) : driven;
     };
     auto writeOutput = [&](std::size_t sample, float wet, float wetRight) {
+      if (stereoImage && spread_.running()) {
+        const auto image = spread_.process(wet, stereoIr ? wetRight : wet);
+        wet = image.first;
+        wetRight = image.second;
+      } else if (!stereoIr) {
+        wetRight = wet;
+      }
       if (remaining_ > 0)
         outputGain_ = --remaining_ == 0 ? outputTarget_ : outputGain_ + outputStep_;
       auto highpass = [&](float sampleValue, std::size_t channel) {
@@ -304,7 +333,7 @@ public:
         return (toneActive ? toneStack_.process(filtered, channel) : filtered) * outputGain_;
       };
       const float leftOutput = postChain(wet, 0);
-      if (stereoIr) {
+      if (stereoImage) {
         output.channel_ptr(0)[sample] = leftOutput;
         output.channel_ptr(1)[sample] = postChain(wetRight, 1);
         return;
@@ -374,10 +403,10 @@ public:
     } else {
       renderChain(output.num_samples(), gateInput, writeOutput);
     }
-    if (toneActive && !stereoIr) toneStack_.syncMono();
+    if (toneActive && !stereoImage) toneStack_.syncMono();
     if (meterAudio) {
       float peak = 0;
-      const auto channels = std::min<std::size_t>(output.num_channels(), stereoIr ? 2 : 1);
+      const auto channels = std::min<std::size_t>(output.num_channels(), stereoImage ? 2 : 1);
       for (std::size_t channel = 0; channel < channels; ++channel) {
         const float* samples = output.channel_ptr(channel);
         for (std::size_t i = 0; i < output.num_samples(); ++i)
@@ -538,6 +567,8 @@ private:
   pulp::state::ParamReader gateThreshold_, gateEnabled_, gateRelease_, gateHold_, gateRange_;
   pulp::state::ParamReader targetLoudness_;
   pulp::state::ParamReader toneBass_, toneMid_, toneTreble_, toneEnabled_;
+  SpreadStage spread_;
+  std::array<pulp::state::ParamReader, controls.size() - toneControlCount> spreadControls_;
   NoiseGate gate_;
   ToneStack toneStack_;
   float lastGateRelease_ = -1.0f;

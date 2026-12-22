@@ -601,35 +601,40 @@ Run the preflight against the upstream v0.0.14 factory preset directory.
 python3 tools/inspect_upstream_preset.py --preflight "$UPSTREAM"/resources/factory-presets/*.t3kpreset
 ```
 
-The current preflight converts 4 of 9 factory presets: Ampeg Bass Drive,
-Bogner Fullstack, Marshall Bluesbreaker, and Matchless Crunch.
+The current preflight converts 5 of 9 factory presets: Ampeg Bass Drive,
+Bogner Fullstack, Dumble Spread, Marshall Bluesbreaker, and Matchless Crunch.
 Marshall and Matchless store off-center balance and enabled alignment
 but select a mono serial chain with spread disabled. Upstream leaves
 alignment idle and centers balance on this route. With the same
 48 kHz input and 128-frame VST3 callbacks, the converted presets matched
 the upstream renders to −105.48 dBFS and −97.64 dBFS peak respectively.
-The converter still rejects active stereo routing and spread. Dumble Spread requires
-spread controls. Mesa Pitch Shift needs the pitch stage. Dual Orange Merge, Stereo Crunch Verb, and
+The converter supports Spread after a mono serial chain. Mesa Pitch Shift
+needs the pitch stage. Dual Orange Merge, Stereo Crunch Verb, and
 Stereo Fuzz have additional chain lanes or routing flags that the serial
 processor cannot reproduce. Keep the preflight rejection for each
 unsupported setting until the corresponding DSP and state are verified
 with the pinned upstream preset as the reference.
 
-The current rejection matrix has three groups. Dumble Spread and the two
-stereo serial presets require the image stage. Dual Orange Merge and the
-two stereo presets require branched or merged lanes. Mesa Pitch Shift
-requires the pitch stage. The preflight reports each setting independently
-and does not silently discard it.
+The three stereo rigs need branched or merged lanes and stereo image controls.
+Mesa Pitch Shift requires the pitch stage. The preflight reports each
+unsupported setting independently.
 
 Dumble Spread uses a mono serial chain. In the official v0.0.14 VST3,
 the factory rig rendered identically with Align enabled or disabled after
-turning Spread Wobble off in both states. The preflight therefore reports
-the missing Spread stage without treating the saved Align values as active
-effects on that route. Two runs of the unchanged, wobble-enabled factory
+turning Spread Wobble off in both states. The converter retains the Spread
+settings and ignores the inactive Align settings on that route. Two runs
+of the unchanged, wobble-enabled factory
 state differed by −11.38 dBFS peak. Use the wobble-disabled fixture for
 sample-level comparison and characterize the live modulation separately.
 This control used the 96,000-frame stereo fixture at 48 kHz, 128-frame
 callbacks, 850 ms settle time, and 8,192 silent preroll frames.
+In two ABBA rounds on M5 Ultra, the port matched the wobble-disabled
+reference within −97.41 dBFS and restored the same audio byte for byte in
+a fresh VST3 instance. Callback p95 was 26.10 µs upstream and 18.35 µs in
+the port, render CPU was 18.55 and 12.56 ms, and post-render RSS was
+61.79 and 25.13 MiB. An earlier single-round run had a slower port p95.
+The unmodified factory preset also loaded and rendered finite samples with
+Wobble on. Pre-chain Spread and the Vellum Spread controls remain pending.
 
 The official upstream VST3 now has reference WAVs for all nine v0.0.14
 presets. For each reference, the host state preserves the preset's

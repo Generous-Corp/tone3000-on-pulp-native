@@ -60,6 +60,12 @@ DEFAULT_IMAGE_CONTROLS = {
     "chainInvertLeft": 0.0,
     "chainInvertRight": 0.0,
 }
+SPREAD_CONTROLS = (
+    "spreadEnabled", "spreadOffset", "spreadWobble", "spreadWobbleEnabled",
+    "spreadCrossover", "spreadCrossoverEnabled", "spreadDiffuseEnabled",
+)
+SPREAD_SWITCHES = {"spreadEnabled", "spreadWobbleEnabled", "spreadCrossoverEnabled",
+                   "spreadDiffuseEnabled"}
 PITCH_CONTROL_RANGES = {
     "pitchEnabled": (0.0, 0.0),
     "pitchSemitones": (-24.0, 24.0),
@@ -309,6 +315,8 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
             value = fields.get("value")
             if isinstance(param_id, str) and param_id in DEFAULT_IMAGE_CONTROLS:
                 numeric = type(value) in (int, float)
+                native_spread = (mono_serial and param_id in SPREAD_CONTROLS and numeric and
+                                 0 <= value <= 1 and (param_id not in SPREAD_SWITCHES or value in (0, 1)))
                 inactive_spread_offset = param_id == "spreadOffset" and not spread_enabled
                 # Align runs on two-chain and merged routes only. A mono
                 # serial rig can use Spread while its saved Align deck is idle.
@@ -319,7 +327,7 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
                 inactive = inactive_alignment or (
                     numeric and (inactive_spread_offset or inactive_offset) and 0.0 <= value <= 1.0
                 )
-                if not numeric or (not inactive and value != DEFAULT_IMAGE_CONTROLS[param_id]):
+                if not numeric or (not native_spread and not inactive and value != DEFAULT_IMAGE_CONTROLS[param_id]):
                     diagnostics.append(f"unsupported image setting: {param_id}")
             elif isinstance(param_id, str) and param_id in PITCH_CONTROL_RANGES:
                 low, high = PITCH_CONTROL_RANGES[param_id]
@@ -455,6 +463,10 @@ def native_preset(body: dict) -> bytes:
     header = (b"T3P3" + struct.pack("<8f", *controls[:8])
               if controls[8:] == [0.5, 0.5, 0.5, 1.0]
               else b"T3P4" + struct.pack("<12f", *controls))
+    spread = [number(values.get(key, DEFAULT_IMAGE_CONTROLS[key]), 0, 1, key)
+              for key in SPREAD_CONTROLS]
+    if any(value != DEFAULT_IMAGE_CONTROLS[key] for key, value in zip(SPREAD_CONTROLS, spread)):
+        header = b"T3P5" + struct.pack("<19f", *controls, *spread)
     if not blocks:
         return header + struct.pack("<4sII", b"T3R1", 0, 0)
     bypass = any(block["properties"].get("enabled", True) is False for block in blocks)

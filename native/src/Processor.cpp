@@ -35,7 +35,8 @@ constexpr uint32_t monoIrFlag = 4;
 constexpr std::array<uint8_t, 4> oldPresetTag{'T', '3', 'P', '1'};
 constexpr std::array<uint8_t, 4> gatePresetTag{'T', '3', 'P', '2'};
 constexpr std::array<uint8_t, 4> loudnessPresetTag{'T', '3', 'P', '3'};
-constexpr std::array<uint8_t, 4> presetTag{'T', '3', 'P', '4'};
+constexpr std::array<uint8_t, 4> tonePresetTag{'T', '3', 'P', '4'};
+constexpr std::array<uint8_t, 4> presetTag{'T', '3', 'P', '5'};
 constexpr std::size_t loudnessControlCount = 8;
 constexpr std::size_t modelLimit = 64 * 1024 * 1024;
 // Ten seconds of stereo float64 at the maximum accepted IR rate, plus headers.
@@ -730,12 +731,14 @@ void Processor::savePreset(const std::filesystem::path& file) const {
   PresetValues values{};
   for (std::size_t i = 0; i < controls.size(); ++i)
     values[i] = state().get_value(controls[i].id);
-  bool saveTone = false;
-  for (std::size_t i = loudnessControlCount; i < controls.size(); ++i)
-    saveTone |= values[i] != controls[i].initial;
-  const auto& tag = saveTone ? presetTag : loudnessPresetTag;
+  std::size_t count = loudnessControlCount;
+  for (std::size_t i = loudnessControlCount; i < controls.size(); ++i) {
+    if (values[i] != controls[i].initial)
+      count = i < toneControlCount ? toneControlCount : controls.size();
+  }
+  const auto& tag = count == controls.size() ? presetTag :
+      count == toneControlCount ? tonePresetTag : loudnessPresetTag;
   std::vector<uint8_t> header(tag.begin(), tag.end());
-  const auto count = saveTone ? controls.size() : loudnessControlCount;
   for (std::size_t i = 0; i < count; ++i)
     appendU32(header, std::bit_cast<uint32_t>(values[i]));
   const auto rig = serialize_plugin_state();
@@ -760,13 +763,16 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
       std::equal(gatePresetTag.begin(), gatePresetTag.end(), bytes.begin());
   const bool loudness = bytes.size() >= payloadOverhead + loudnessControlCount * sizeof(uint32_t) &&
       std::equal(loudnessPresetTag.begin(), loudnessPresetTag.end(), bytes.begin());
-  if (!old && !gate && !loudness &&
+  const bool tone = bytes.size() >= payloadOverhead + toneControlCount * sizeof(uint32_t) &&
+      std::equal(tonePresetTag.begin(), tonePresetTag.end(), bytes.begin());
+  if (!old && !gate && !loudness && !tone &&
       (bytes.size() < currentOverhead || !std::equal(presetTag.begin(), presetTag.end(), bytes.begin())))
     throw std::runtime_error("Invalid native rig preset");
   std::size_t storedControls = controls.size();
   if (old) storedControls = 2;
   if (gate) storedControls = gateControlCount;
   if (loudness) storedControls = loudnessControlCount;
+  if (tone) storedControls = toneControlCount;
   auto remaining = std::span<const uint8_t>(bytes).subspan(presetTag.size());
   PresetValues values{};
   for (std::size_t i = 0; i < controls.size(); ++i) {
