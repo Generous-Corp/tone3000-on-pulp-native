@@ -547,7 +547,7 @@ int main(int argc, char** argv) {
       (argc == 4 && std::string_view(argv[2]) == "--mono");
   const int stretch = monoStretched ? 160 : 0;
   const bool settings = argc == 3 && std::string_view(argv[2]) == "--settings";
-  const bool routed = argc == 3 && std::string_view(argv[2]) == "--routed";
+  const bool routed = (argc == 3 || argc == 4) && std::string_view(argv[2]) == "--routed";
   const bool catalogCards = argc == 3 && std::string_view(argv[2]) == "--catalog-cards";
   const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
   const std::string_view mode = argc == 3 ? argv[2] : "";
@@ -567,7 +567,8 @@ int main(int argc, char** argv) {
       !mono && !catalogCards && !routed) {
     std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--tuner|--settings] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"
-                 "       tone3000-capture-main <capture.png> [--catalog-cards|--routed]\n"
+                 "       tone3000-capture-main <capture.png> --catalog-cards\n"
+                 "       tone3000-capture-main <capture.png> --routed [<reference fixture images>]\n"
                  "       tone3000-capture-main <capture.png> [--spread-on|--spread-deck] <reference fixture images>\n"
                  "       tone3000-capture-main <capture.png> --pitch-deck <reference fixture images>\n"
                  "       tone3000-capture-main <capture.png> [--mono|--mono-hot|--mono-hot-cleared|--mono-stretched|--account] <reference fixture images>\n";
@@ -692,6 +693,19 @@ int main(int argc, char** argv) {
     root.setBlockMeterPeaks(std::pow(10.0f, -22.0f / 20.0f), std::pow(10.0f, -16.0f / 20.0f), 0);
   }
   root.set_bounds({0, 0, t3k::MainScreen::designWidth, t3k::MainScreen::designHeight});
+  const auto fixtureArtwork = [&](const char* filename) -> std::shared_ptr<t3k::CatalogArtwork> {
+    const auto path = std::filesystem::path(argv[3]) / filename;
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const auto size = file.tellg();
+    if (size <= 0 || size > 1024 * 1024) {
+      std::cerr << "Missing or oversized fixture artwork " << path << '\n';
+      return {};
+    }
+    std::vector<char> bytes(static_cast<std::size_t>(size));
+    file.seekg(0);
+    if (!file.read(bytes.data(), size)) return {};
+    return std::make_shared<t3k::CatalogArtwork>(std::span<const char>(bytes));
+  };
   // Seed the reference's loaded mono chain through the same tile API used by the editor.
   if (mono) {
     std::vector<t3k::ChainGallery::Tile> tiles;
@@ -701,17 +715,9 @@ int main(int argc, char** argv) {
       {"UK Greenback - Marshall 1960TV 4x12 M201", "cab-412.jpg"},
     };
     for (const auto& [title, filename] : fixture) {
-      const auto path = std::filesystem::path(argv[3]) / filename;
-      std::ifstream file(path, std::ios::binary | std::ios::ate);
-      const auto size = file.tellg();
-      if (size <= 0 || size > 1024 * 1024) {
-        std::cerr << "Missing or oversized fixture artwork " << path << '\n';
-        return 1;
-      }
-      std::vector<char> bytes(static_cast<std::size_t>(size));
-      file.seekg(0);
-      if (!file.read(bytes.data(), size)) return 1;
-      tiles.push_back({title, std::make_shared<t3k::CatalogArtwork>(std::span<const char>(bytes))});
+      auto cover = fixtureArtwork(filename);
+      if (!cover) return 1;
+      tiles.push_back({title, std::move(cover)});
     }
     root.set_bounds({0, 0, t3k::MainScreen::designWidth, static_cast<float>(t3k::MainScreen::designHeight + stretch)});
     root.setBlocks(std::move(tiles), true);
@@ -724,11 +730,30 @@ int main(int argc, char** argv) {
   }
   if (routed) {
     using Lane = t3k::ChainLane;
-    root.setBlocks({{"ProCo RAT 2", {}, Lane::head}, {"Orange OR60", {}, Lane::left},
-                    {"Rockerverb", {}, Lane::right}, {"Cabinet", {}, Lane::tail},
-                    {"Space Echo", {}, Lane::tail}}, true, {true, true});
+    if (argc == 4) {
+      std::vector<t3k::ChainGallery::Tile> tiles;
+      struct ReferenceTile { const char* title; const char* file; Lane lane; };
+      constexpr ReferenceTile fixture[] = {
+          {"'02 Vox AC30/6 Top Boost", "amp-vox.jpg", Lane::head},
+          {"UK Greenback - Marshall 1960TV 4x12 M201", "cab-412.jpg", Lane::left},
+          {"Roland JC-40", "amp-jc40.jpg", Lane::right},
+          {"AMS Neve 88R LB", "outboard-neve.jpg", Lane::tail},
+      };
+      for (const auto& [title, file, lane] : fixture) {
+        auto cover = fixtureArtwork(file);
+        if (!cover) return 1;
+        tiles.push_back({title, std::move(cover), lane});
+      }
+      root.setBlocks(std::move(tiles), true, {true, true});
+      root.addHistoryControls([] {}, [] {});
+      root.setHistoryAvailability(true, false);
+    } else {
+      root.setBlocks({{"ProCo RAT 2", {}, Lane::head}, {"Orange OR60", {}, Lane::left},
+                      {"Rockerverb", {}, Lane::right}, {"Cabinet", {}, Lane::tail},
+                      {"Space Echo", {}, Lane::tail}}, true, {true, true});
+      root.setPresetName("Dual Orange Merge", true);
+    }
     root.setSpreadAvailable(false, true);
-    root.setPresetName("Dual Orange Merge", true);
   }
   if (artwork) {
     if (!t3k::isArtworkUrl(argv[3])) return 2;

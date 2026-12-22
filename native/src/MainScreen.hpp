@@ -627,7 +627,8 @@ public:
     gallery_->setDesignScale(fit.scale);
     const float galleryHeight = gallery_->designHeight();
     const float galleryTop = 153 + (ChainGallery::height - galleryHeight + fit.stretch) / 2;
-    position(*gallery_, fit, 114, galleryTop, ChainGallery::width, galleryHeight);
+    const float panRailWidth = galleryHeight == ChainGallery::stereoHeight ? 57.0f : 0.0f;
+    position(*gallery_, fit, 114 + panRailWidth, galleryTop, ChainGallery::width - panRailWidth, galleryHeight);
     gallery_->layout_children_if_needed();
     for (const auto& knob : knobs_) {
       if (knob.detail) {
@@ -790,7 +791,7 @@ public:
       paintTuner(canvas, fit.stretch / 2);
     } else if (detail_) {
       paintDetail(canvas, fit.stretch / 2);
-    } else {
+    } else if (gallery_->designHeight() == ChainGallery::height) {
       label(canvas, "SIGNAL CHAIN", 114, 104, 16, "monospace");
     }
 

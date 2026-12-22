@@ -333,11 +333,11 @@ private:
         canvas.save();
         canvas.translate(box.x, box.y);
         canvas.set_fill_color(tileColor);
-        canvas.fill_rounded_rect(0, 0, stereoTile, stereoTile, 12);
+        canvas.fill_rounded_rect(0, 0, stereoTile, stereoTile, 16);
         const auto* block = i < blocks_.size() ? &blocks_[i] : nullptr;
         if (block && block->artwork) {
           canvas.save();
-          canvas.clip_rect(2, 2, stereoTile - 4, stereoTile - 4);
+          canvas.clip_path_svg("M16 0H144Q160 0 160 16V144Q160 160 144 160H16Q0 160 0 144V16Q0 0 16 0Z");
           const bool painted = block->artwork->drawSquare(canvas, 0, 0, stereoTile);
           canvas.restore();
           if (painted) { canvas.restore(); continue; }
@@ -349,6 +349,14 @@ private:
           canvas.set_fill_color(rail);
           canvas.fill_text(block->title, center, center + 30);
         } else {
+          constexpr float dash[] = {6, 6};
+          canvas.set_stroke_color(Color::rgba(102 / 255.f, 102 / 255.f, 106 / 255.f, 1));
+          canvas.set_line_dash(dash, 2, 0);
+          canvas.stroke_rounded_rect(1, 1, stereoTile - 2, stereoTile - 2, 16);
+          canvas.set_line_dash(nullptr, 0, 0);
+          canvas.set_stroke_color(rail);
+          canvas.stroke_line(0, center, center - 14, center);
+          canvas.stroke_line(center + 14, center, stereoTile, center);
           canvas.stroke_line(center - 6, center, center + 6, center);
           canvas.stroke_line(center, center - 6, center, center + 6);
         }

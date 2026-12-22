@@ -43,6 +43,22 @@ with zero audio render errors. This run did not use a Catalog client or
 a third-party DAW. Logs, action script and captures are under
 `build-sdk-1.305.1/native-editor`.
 
+## Branch-and-merge fixture
+
+The `main-stereo-branch-merge` pair uses the pinned upstream testbed's
+Vox, Marshall, Roland, and Neve artwork, in the same lanes. The port capture
+uses the gallery's normal tile layout and clips. Reproduce the candidate with
+`tone3000-capture-main <capture.png> --routed <reference fixture images>`.
+The local side-by-side image is
+[upstream and Vellum](../build-sdk-1.305.1/main-stereo-branch-merge-ab.png).
+
+The images are both 2048 × 1228. The loaded tile rectangles and routing
+rail endpoints align. 535,002 of 2,514,944 pixels differ across the full
+screen. The port still lacks the stereo mode selector, per-lane pan and
+solo rail, input selector, and Align controls shown in this reference.
+Offscreen tests cover tile and merge selection. This capture does not
+exercise those unported controls or native host interaction.
+
 ## How to verify a state
 
 1. Use the upstream scenario as the reference. Pin the revision, logical size, scale,
