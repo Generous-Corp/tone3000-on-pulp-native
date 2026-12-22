@@ -353,6 +353,21 @@ fixtures was −129.89 dBFS. The cabinet shortened the audio callback but
 increased total process CPU and memory. Neither long IR gave an overall
 GPU gain in this harness.
 
+The current macOS build also passed a separate hosted restore check with
+an A2 amp and the 7.64 s Black Lagoon WAV. Use the matching WAV identified
+below and run:
+
+```sh
+tone3000-check-rig-state "$A2_AMP_NAM" "$BLACK_LAGOON_WAV" \
+  "$CLAP_EXECUTABLE" "$VST3_BUNDLE" "$AU_EXECUTABLE"
+```
+
+Set `A2_AMP_NAM` to `test/files/a2-amp-test.nam` from the upstream
+v0.0.14 reference checkout. CLAP reported the expected IR tail length. CLAP, VST3,
+and AUv2 matched the restored internal reference sample for sample over
+8,192 input frames at 48 kHz. This host check covers loading, state restore
+and early output. The convolution benchmark below covers the tail drain.
+
 The [Black Lagoon reservoir IR](https://www.tone3000.com/tones/74633)
 provides a real long-tail example. The upstream v0.0.14 Stereo Crunch Verb
 preset embeds tone 74633, model 653271 as a 7.64 s stereo 44.1 kHz WAV
