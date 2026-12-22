@@ -1003,6 +1003,14 @@ or matched resize workload. In this single run, first content was
 was 383.89 MiB in the port and 140.55 MiB upstream. The run and captures
 are in `build-sdk-1.305.1/native-editor`.
 
+Repeating the port resize with snapshots and frame checks disabled reduced
+peak RSS from 383.89 to 105.53 MiB. The host still measured 797.94 MB
+physical footprint after the second reopen closed, versus 265–275 MB
+after the second close in the fixed-size controls. One observed Metal
+layer remained after final close in the resize run and zero in both
+fixed-size controls. This isolates part of the peak RSS to readback
+and leaves resize-related resource retention to investigate.
+
 A fixed-size control on the same machine kept both editors on the main
 view at 1024 × 614, with frame readback disabled. In one upstream/port/port/
 upstream round, first content was 114–116 ms upstream and 41–50 ms in the
