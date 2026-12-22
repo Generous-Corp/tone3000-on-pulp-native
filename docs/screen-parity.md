@@ -65,7 +65,7 @@ Load local models and IRs. Open and close each detail, toggle bypass, and verify
 | Upstream state | Visual comparison | Functional evidence | Pair |
 | --- | --- | --- | --- |
 | Signal chain - mono (`main-mono`) | Different | Partial. All three seeded tiles dispatch the expected block selection. | [A/B](../build-sdk-1.304.0/mono-fixtures/pairs/main-mono.png) |
-| Signal chain - hot meters (clip latched) (`main-meters-hot`) | Different | Partial. Seeded clipping state and tile hit tests. | [A/B](../build-sdk-1.304.0/mono-fixtures/pairs/main-meters-hot.png) |
+| Signal chain - hot meters (clip latched) (`main-meters-hot`) | Different | Partial. Seeded clipping state, tile hit tests, and clip-clear click with a before/after capture. | [A/B](../build-sdk-1.304.0/mono-fixtures/pairs/main-meters-hot.png) |
 | Signal chain - empty (`main-empty`) | Different | Partial. Insert hit test and live Trending entry | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-empty.png) |
 | Block detail card (`main-detail`) | Port capture missing | Unverified | — |
 | Block detail card, local file (`main-detail-local`) | Different | Partial. Bypass click and changed power state | [A/B](../build-parity-latest/screen-parity-d2b1884/pairs/main-detail-local.png) |
@@ -94,7 +94,10 @@ Load local models and IRs. Open and close each detail, toggle bypass, and verify
 For the loaded mono scenarios, pass the pinned reference's fixture image
 directory to `tone3000-capture-main` with `--mono`, `--mono-hot`, or
 `--mono-stretched`. The capture reads those images from disk and uses
-the same tile layout and hit targets as the editor. The three equal-size
+the same tile layout and hit targets as the editor. Use `--mono-hot-cleared`
+to click the lit input indicator and assert it is hidden and no longer
+hit-testable. Compared with `--mono-hot`, the cleared capture changes
+only the 12 by 12 pixel LED region at 2×. The three equal-size
 pairs show the active preset name in white and the remaining differences
 in gallery artwork rendering, meters, undo and redo, stereo routing, and
 the Spread control. The fixture exercises tile selection callbacks.

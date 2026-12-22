@@ -476,7 +476,8 @@ int main(int argc, char** argv) {
   const bool blockOptions = argc == 3 && std::string_view(argv[2]) == "--detail-block-options";
   const bool detail = eq || catalogDetail || bypassed || blockOptions || (argc == 3 && std::string_view(argv[2]) == "--detail");
   const bool monoStretched = argc == 4 && std::string_view(argv[2]) == "--mono-stretched";
-  const bool monoHot = argc == 4 && std::string_view(argv[2]) == "--mono-hot";
+  const bool monoHotCleared = argc == 4 && std::string_view(argv[2]) == "--mono-hot-cleared";
+  const bool monoHot = monoHotCleared || (argc == 4 && std::string_view(argv[2]) == "--mono-hot");
   const bool mono = monoStretched || monoHot || (argc == 4 && std::string_view(argv[2]) == "--mono");
   const int stretch = monoStretched ? 160 : 0;
   const bool account = argc == 3 && std::string_view(argv[2]) == "--account";
@@ -498,7 +499,7 @@ int main(int argc, char** argv) {
   if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings && !mono) {
     std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner|--settings] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"
-                 "       tone3000-capture-main <capture.png> [--mono|--mono-hot|--mono-stretched] <reference fixture images>\n";
+                 "       tone3000-capture-main <capture.png> [--mono|--mono-hot|--mono-hot-cleared|--mono-stretched] <reference fixture images>\n";
     return 2;
   }
 
@@ -653,6 +654,15 @@ int main(int argc, char** argv) {
       tile->on_mouse_up({area.width / 2, area.height / 2});
       if (selectedBlock != i) return 1;
     }
+  }
+  if (monoHotCleared) {
+    const vellum::view::Point clipPosition{55, 99};
+    auto* clip = root.hit_test(clipPosition);
+    if (!clip || clip == &root) return 1;
+    clip->on_mouse_down({8, 8});
+    clip->on_mouse_up({8, 8});
+    root.layout_children_if_needed();
+    if (clip->visible() || root.hit_test(clipPosition) == clip) return 1;
   }
   if (eq || signedOutInfo || bypassed || shareNotice) {
     const auto click = [&](float x) {
