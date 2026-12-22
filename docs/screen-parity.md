@@ -68,6 +68,13 @@ a third-party DAW. Logs, action script and captures are under
    denial.
 
 
+The notarized Pulp v1.305.1 Catalog-enabled tester's AU bundle opened
+live Trending results in the offscreen native host. The first NAM card
+opened the in-editor sign-in screen. Both runs restored state and
+reported zero audio render errors. These checks cover the signed-out
+entry path. Live browser approval, NAM download, and IR append remain
+open for this build.
+
 Catalog screens in both products are native controls backed by TONE3000 API
 responses. On desktop, sign-in and external links use the system browser.
 Upstream iOS uses the system-provided authentication sheet for sign-in.
