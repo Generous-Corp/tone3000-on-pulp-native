@@ -217,10 +217,14 @@ int checkModelNavigation() {
     {"id":2,"title":"IR","url":"https://www.tone3000.com/tones/ir-2",
      "format":"ir","models_count":4,"a2_models_count":0},
     {"id":3,"title":"Older NAM","url":"https://www.tone3000.com/tones/nam-3",
-     "format":"nam","models_count":2}
+     "format":"nam","models_count":2},
+    {"id":4,"title":"A2 NAM","url":"https://www.tone3000.com/tones/nam-4",
+     "format":"nam","models_count":5,"a2_models_count":3}
   ]})json");
-  if (catalog.tones.size() != 3 || catalog.tones[0].modelCount != 0 ||
-      catalog.tones[1].modelCount != 4 || catalog.tones[2].modelCount != 2) {
+  if (catalog.tones.size() != 4 || catalog.tones[0].modelCount != 0 ||
+      catalog.tones[1].modelCount != 4 || catalog.tones[2].modelCount != 2 ||
+      catalog.tones[3].modelCount != 3 || catalog.tones[0].hasA2Models ||
+      catalog.tones[1].hasA2Models || catalog.tones[2].hasA2Models || !catalog.tones[3].hasA2Models) {
     std::cerr << "Catalog model counts do not match the picker format.\n";
     return 1;
   }

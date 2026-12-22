@@ -56,6 +56,7 @@ struct CatalogTone {
   int downloads = 0;
   int modelCount = 0;
   int modelPosition = 0;
+  bool hasA2Models = false;
 };
 
 struct CatalogResult {
@@ -284,6 +285,7 @@ inline CatalogResult parseCatalogTones(std::string_view body) {
     tone.downloads = count("downloads_count");
     // The model picker requests A2 for NAM, so the card should count the same set.
     const auto a2Models = item.find("a2_models_count");
+    tone.hasA2Models = tone.format == "nam" && count("a2_models_count") > 0;
     tone.modelCount = count(tone.format == "nam" && a2Models != item.end() &&
                                     a2Models->is_number_integer()
                                 ? "a2_models_count" : "models_count");

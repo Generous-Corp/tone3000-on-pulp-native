@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BlockIcons.hpp"
 #include "CatalogArtwork.hpp"
 #include "CatalogGearGlyphs.hpp"
 #include "EditorAssets.hpp"
@@ -124,15 +125,25 @@ public:
         break;
       }
     }
-    if (!tone_.format.empty()) {
-      if (!type.empty()) type += "   ";
-      type += tone_.format == "nam" ? "NAM" : "IR";
-    }
+    canvas.set_font("sans-serif", 13);
+    const float badgeX = textX + (type.empty() ? 0 : canvas.measure_text(type) + 8);
     text(canvas, type, textX, 34, 13, area.width, .62f);
+    if (tone_.format == "nam" || tone_.format == "ir") {
+      const bool nam = tone_.format == "nam";
+      const float badgeWidth = nam ? 34 : 27;
+      paintBlockBadge(canvas, nam ? "NAM" : "IR", badgeX, 20, badgeWidth);
+      if (tone_.hasA2Models)
+        canvas.draw_svg(blockA2Icon, badgeX + badgeWidth + 8, 20, 18, 18);
+    }
     text(canvas, tone_.title, textX, 60, 15, area.width, 1.0f);
     text(canvas, tone_.creator, textX, 86, 13, area.width, .62f);
-    text(canvas, "↓ " + std::to_string(tone_.downloads) + "   ·   " +
-         std::to_string(tone_.modelCount) + " models", textX, 113, 12, area.width, .62f);
+    canvas.set_font("sans-serif", 13);
+    const std::string downloads = std::to_string(tone_.downloads);
+    const float modelsX = textX + 20 + canvas.measure_text(downloads) + 16;
+    canvas.draw_svg(blockDownloadIcon, textX, 101, 14, 14);
+    canvas.draw_svg(blockFolderIcon, modelsX, 101, 14, 14);
+    text(canvas, downloads, textX + 20, 113, 13, area.width, .62f);
+    text(canvas, std::to_string(tone_.modelCount), modelsX + 20, 113, 13, area.width, .62f);
     paintPicking(canvas, area);
     canvas.restore();
   }
