@@ -1011,6 +1011,13 @@ layer remained after final close in the resize run and zero in both
 fixed-size controls. This isolates part of the peak RSS to readback
 and leaves resize-related resource retention to investigate.
 
+A single resize to 1280 × 860 retained 657.59 MB after the second close,
+compared with 266.61 MB when opening the same Settings page and skipping
+resize. Both controls disabled readback and used the same reopen sequence.
+The single-resize run retained two observed Metal layers at final close.
+Live-resize bracketing and intermediate sizes are therefore unnecessary to
+reproduce retention. See `build-sdk-1.305.1/native-editor/resize-controls`.
+
 A fixed-size control on the same machine kept both editors on the main
 view at 1024 × 614, with frame readback disabled. In one upstream/port/port/
 upstream round, first content was 114–116 ms upstream and 41–50 ms in the
