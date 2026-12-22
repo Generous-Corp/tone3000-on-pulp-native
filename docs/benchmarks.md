@@ -1060,6 +1060,22 @@ Wobble enabled, both builds rendered but independently modulated the
 signal. The isolated Dual Orange head diagnostic remained slightly
 above the threshold at −94.51 dBFS.
 
+### Restoring state from the published native preview
+
+The [published preview.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.1-preview.3)
+saved a VST3 state containing the 16-channel WaveNet A1 test model and GPU
+selection. The signed Apple Silicon candidate from
+`6050f4ca1d914638990e53d230eace556ddf9b6d` loaded that component state.
+Both bundles ran in the same paced host at 48 kHz and 128 frames with
+850 ms of settle time and 8,192 frames of silent preroll. Both reported
+384 samples of latency and zero scheduled deadline misses.
+
+With the tone controls flat, the renders matched sample for sample.
+With the bass control at 0.75 normalized, the peak residual was
+−90.74 dBFS and 3,468 samples exceeded the comparison tolerance.
+The candidate uses the single-precision tone stack described above.
+These results cover one saved model and the flat and boosted EQ settings.
+
 ### Hosted factory preset restore
 
 Pass a converted preset and the three local plugin artifacts to exercise
