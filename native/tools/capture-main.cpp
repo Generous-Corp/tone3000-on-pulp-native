@@ -478,9 +478,9 @@ int main(int argc, char** argv) {
   const bool monoStretched = argc == 4 && std::string_view(argv[2]) == "--mono-stretched";
   const bool monoHotCleared = argc == 4 && std::string_view(argv[2]) == "--mono-hot-cleared";
   const bool monoHot = monoHotCleared || (argc == 4 && std::string_view(argv[2]) == "--mono-hot");
-  const bool mono = monoStretched || monoHot || (argc == 4 && std::string_view(argv[2]) == "--mono");
+  const bool account = argc == 4 && std::string_view(argv[2]) == "--account";
+  const bool mono = account || monoStretched || monoHot || (argc == 4 && std::string_view(argv[2]) == "--mono");
   const int stretch = monoStretched ? 160 : 0;
-  const bool account = argc == 3 && std::string_view(argv[2]) == "--account";
   const bool settings = argc == 3 && std::string_view(argv[2]) == "--settings";
   const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
   const std::string_view mode = argc == 3 ? argv[2] : "";
@@ -497,9 +497,9 @@ int main(int argc, char** argv) {
   });
   const bool tuner = tunerFixture != std::end(tunerFixtures);
   if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings && !mono) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--account|--tuner|--settings] or --check-gallery or --check-presets\n"
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--tuner|--settings] or --check-gallery or --check-presets\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"
-                 "       tone3000-capture-main <capture.png> [--mono|--mono-hot|--mono-hot-cleared|--mono-stretched] <reference fixture images>\n";
+                 "       tone3000-capture-main <capture.png> [--mono|--mono-hot|--mono-hot-cleared|--mono-stretched|--account] <reference fixture images>\n";
     return 2;
   }
 
@@ -507,7 +507,10 @@ int main(int argc, char** argv) {
   std::optional<std::size_t> selectedBlock;
   bool undoClicked = false;
   bool redoClicked = false;
-  t3k::MainScreen root([&](std::size_t index) { selectedBlock = index; }, [] {}, [](bool) {}, [] {});
+  bool settingsRequested = false;
+  t3k::MainScreen root([&](std::size_t index) { selectedBlock = index; }, [&] {
+    root.showAccountMenu({{"Settings", [&] { settingsRequested = true; }}, {"Login", [] {}}});
+  }, [](bool) {}, [] {});
   root.addPresetControls([] {}, [] {}, [] {}, [] {});
   root.addTunerControls([] {}, [] {});
   if (tuner) {
@@ -630,11 +633,6 @@ int main(int argc, char** argv) {
   } else {
     root.setMeterPeaks(.105f, .208f, 0);
   }
-  if (account) {
-    root.setPresetName("Crunch Rhythm", true);
-    root.setBlocks({{"Green Russian Big Muff + BD-2", {}}}, true);
-    root.showAccountMenu({{"Settings", [] {}}, {"Login", [] {}}});
-  }
   if (artwork) {
     if (!t3k::isArtworkUrl(argv[3])) return 2;
     auto cover = std::make_shared<t3k::CatalogArtwork>(argv[3]);
@@ -730,6 +728,22 @@ int main(int argc, char** argv) {
       auto* row = dynamic_cast<vellum::view::TextButton*>(root.hit_test({250, y}));
       if (!row || row->label() != "AC30-6 TB Nrm 2") return 1;
     }
+  }
+
+  const auto clickAccountPoint = [&](vellum::view::Point point, vellum::view::Point local) {
+    auto* target = root.hit_test(point);
+    if (!target || target == &root) return false;
+    target->on_mouse_down(local);
+    target->on_mouse_up(local);
+    root.layout_children_if_needed();
+    return true;
+  };
+  if (account || settings) {
+    if (!clickAccountPoint({960, 32}, {31, 20})) return 1;
+    auto* row = dynamic_cast<vellum::view::TextButton*>(root.hit_test({855, 87}));
+    if (!row || row->label() != "Settings" || settingsRequested) return 1;
+    if (settings && (!clickAccountPoint({855, 87}, {36, 18}) || !settingsRequested ||
+                     root.hit_test({855, 87}) == row)) return 1;
   }
 
   const int rasterScale = resize ? 3 : 2;

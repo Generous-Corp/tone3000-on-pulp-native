@@ -5,8 +5,8 @@ The port capture is from `d2b1884ea56f5de73a3a282d61a20a322e48235d`. The invento
 all 126 named upstream testbed states. All 126 upstream captures exist. The
 baseline run produced 10 equal-size pairs. The Settings and inline model
 picker runs added three pairs. The loaded mono chain, hot meters and stretched
-mono chain runs added three more, leaving 110 states without matching port
-captures. All 16 pairs have pixel differences. Differences include renderer and fixture differences and
+mono chain runs added three more. The signed-out account menu adds one more,
+leaving 109 states without matching port captures. All 17 pairs have pixel differences. Differences include renderer and fixture differences and
 require review by control. No row has enough evidence to sign off as 1:1.
 
 The pair paths below are relative to the checkout. The files are local build
@@ -15,6 +15,12 @@ The raw counts are in `report.json` and the port fixture checks are in
 `interaction.log`, both under `build-parity-latest/screen-parity-d2b1884`.
 The later Catalog fixes have local fixture evidence in
 `catalog-change-interactions.log` and `catalog-fixture-rig.log` in the same directory.
+
+The account fixture uses `--account <reference fixture images>` to open the menu
+through the header button. The `--settings` capture also clicks the Settings
+row, verifies that the menu closes and the row dispatches the Settings action,
+then renders the Settings view. The harness uses fixture callbacks. Hosted
+navigation and live sign-in still need their own checks.
 
 ## How to verify a state
 
@@ -266,7 +272,7 @@ Open each menu or deck with its actual trigger. Verify selection, dismissal, key
 
 | Upstream state | Visual comparison | Functional evidence | Pair |
 | --- | --- | --- | --- |
-| Account menu - signed out (`chrome-account-signed-out`) | Port capture missing | Unverified | — |
+| Account menu - signed out (`chrome-account-signed-out`) | Different | Partial. Offscreen click opens the menu over the three-tile rig. Settings dispatch passes in the same harness. Login and hosted routing need verification. | [A/B](../build-sdk-1.304.0/account-interaction/pairs/chrome-account-signed-out.png) |
 | Account menu - signed in (`chrome-account-signed-in`) | Port capture missing | Unverified | — |
 | Preset save popover (`chrome-preset-save`) | Port capture missing | Unverified | — |
 | Preset browser (`chrome-preset-browse`) | Port capture missing | Unverified | — |
