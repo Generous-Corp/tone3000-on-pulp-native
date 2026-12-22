@@ -887,7 +887,11 @@ The direct run delivered 3,126 GPU blocks with zero CPU fallbacks, but the
 5,022 interleaved samples exceeded the −95 dBFS threshold across the
 render, including after the first second. The result rules out treating
 the failure as a startup-only discrepancy or crediting the cabinet-equipped
-pass as raw NAM equivalence.
+pass as raw NAM equivalence. In a dry control using `--block-settings 0,0.5,0.5,0`,
+the same GPU run still delivered 3,126 blocks with zero fallbacks. After
+the 384-sample alignment, dry CPU and GPU output matched sample for sample
+over their overlap. The discrepancy therefore depends on the wet path.
+The dry control verifies the delay and bypass path for this fixture.
 
 ### Small host buffers with A1
 
