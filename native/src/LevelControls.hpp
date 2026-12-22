@@ -457,17 +457,20 @@ public:
     catalogScroll_->setRows((result->tones.size() + 1) / 2, 136);
     if (!result->error.empty()) {
       catalogStatus_->set_text(result->error);
-    } else if (catalogQuery_.empty()) {
-      catalogStatus_->set_text(result->tones.empty() ? "No tones match. Try fewer filters." : "");
+    } else if (result->tones.empty()) {
+      catalogStatus_->set_text("No tones match. Try fewer filters.");
     } else {
-      catalogStatus_->set_text(result->tones.empty() ? "No matching tones" :
-          "Results · Page " + std::to_string(catalogPage_) + " of " + std::to_string(result->totalPages));
+      catalogStatus_->set_text(result->totalPages > 1
+          ? "Results · Page " + std::to_string(catalogPage_) + " of " + std::to_string(result->totalPages)
+          : "");
     }
     catalogStatus_->set_visible(!catalogStatus_->text().empty());
-    catalogPrevious_->set_enabled(!catalogQuery_.empty() && catalogPage_ > 1 &&
-                                  !catalogAuth_.accessToken.empty());
-    catalogNext_->set_enabled(!catalogQuery_.empty() && catalogPage_ < result->totalPages &&
-                              result->error.empty());
+    const bool paginate = !catalogAuth_.accessToken.empty() &&
+                          result->error.empty() && result->totalPages > 1;
+    catalogPrevious_->set_visible(paginate);
+    catalogNext_->set_visible(paginate);
+    catalogPrevious_->set_enabled(paginate && catalogPage_ > 1);
+    catalogNext_->set_enabled(paginate && catalogPage_ < result->totalPages);
   }
 
   void editor_closing() {
@@ -715,7 +718,7 @@ private:
     catalogPrevious_ = addButton(*pages, "Previous", [this] {
       requestCatalogPage(catalogPage_ - 1);
     }, 100);
-    addButton(*pages, "Trending", [this] {
+    catalogBrowse_ = addButton(*pages, "Trending", [this] {
       catalogSearch_->set_text("");
       requestCatalog({}, 1);
     }, 100);
@@ -895,7 +898,9 @@ private:
   }
 
   void refreshCatalogFilters() {
-    catalogSearchRow_->set_visible(!catalogAuth_.accessToken.empty());
+    const bool authenticated = !catalogAuth_.accessToken.empty();
+    catalogSearchRow_->set_visible(authenticated);
+    catalogBrowse_->set_label(authenticated ? "Browse" : "Trending");
     for (std::size_t i = 0; i < std::size(catalogGears); ++i) {
       catalogGearChips_[i]->set_on(catalogGear_ == catalogGears[i].id);
     }
@@ -908,9 +913,12 @@ private:
     clearCatalogCards();
     catalogStatus_->set_visible(true);
     catalogPage_ = page;
+    catalogPrevious_->set_visible(false);
+    catalogNext_->set_visible(false);
     catalogPrevious_->set_enabled(false);
     catalogNext_->set_enabled(false);
-    catalogStatus_->set_text(catalogQuery_.empty() ? "Loading trending tones…" : "Searching TONE3000…");
+    catalogStatus_->set_text(catalogAuth_.accessToken.empty()
+        ? "Loading trending tones…" : "Searching TONE3000…");
     catalogResult_ = std::make_shared<CatalogResult>();
     catalogJob_ = catalogJobs().submit({.name = "TONE3000 catalog"},
         [result = catalogResult_, token = catalogAuth_.accessToken, query = catalogQuery_,
@@ -1628,6 +1636,7 @@ private:
   std::vector<CatalogGearChip*> catalogGearChips_;
   std::string_view catalogGear_;
   vellum::view::TextEditor* catalogSearch_ = nullptr;
+  ActionButton* catalogBrowse_ = nullptr;
   ActionButton* catalogPrevious_ = nullptr;
   ActionButton* catalogNext_ = nullptr;
   ActionButton* catalogBack_ = nullptr;

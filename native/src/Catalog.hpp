@@ -221,14 +221,15 @@ CatalogModelDownload downloadFirstCatalogModel(CatalogResult models, Download do
   return {std::move(model), std::move(asset), hasOtherModels};
 }
 
-inline std::string catalogRoute(std::string_view query, int page, std::string_view gear = {}) {
-  if (query.empty()) {
+inline std::string catalogRoute(bool authenticated, std::string_view query, int page,
+                                std::string_view gear = {}) {
+  if (!authenticated) {
     auto path = std::string("/api/v1/tones/trending");
     if (!gear.empty()) path += "?gear=" + pulp::runtime::percent_encode(gear);
     return path;
   }
-  auto path = "/api/v1/tones/search?page_size=10&page=" + std::to_string(page) +
-              "&query=" + pulp::runtime::percent_encode(query);
+  auto path = "/api/v1/tones/search?page_size=10&page=" + std::to_string(page);
+  if (!query.empty()) path += "&query=" + pulp::runtime::percent_encode(query);
   if (!gear.empty()) path += "&gears=" + pulp::runtime::percent_encode(gear);
   return path;
 }
@@ -298,7 +299,7 @@ inline CatalogResult parseCatalogTones(std::string_view body) {
 inline CatalogResult fetchCatalogTones(pulp::runtime::BackgroundJobContext& job,
                                        std::string_view query, int page, std::string_view accessToken,
                                        std::string_view gear = {}) {
-  const auto response = catalogRequest(job, catalogRoute(query, page, gear), {}, accessToken);
+  const auto response = catalogRequest(job, catalogRoute(!accessToken.empty(), query, page, gear), {}, accessToken);
   if (!response.ok()) {
     if (!job.is_cancelled())
       pulp::runtime::log_warn("TONE3000 catalog request failed (HTTP {}): {}",

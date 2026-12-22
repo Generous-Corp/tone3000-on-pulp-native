@@ -211,6 +211,13 @@ int checkModelNavigation() {
     return 1;
   }
 
+  if (t3k::catalogRoute(false, {}, 1, "cab") != "/api/v1/tones/trending?gear=cab" ||
+      t3k::catalogRoute(true, {}, 2, "cab") != "/api/v1/tones/search?page_size=10&page=2&gears=cab" ||
+      t3k::catalogRoute(true, "amp head", 3) != "/api/v1/tones/search?page_size=10&page=3&query=amp%20head") {
+    std::cerr << "Catalog browse and search request paths did not preserve pagination.\n";
+    return 1;
+  }
+
   const auto catalog = t3k::parseCatalogTones(R"json({"data":[
     {"id":1,"title":"NAM","url":"https://www.tone3000.com/tones/nam-1",
      "format":"nam","models_count":9,"a2_models_count":0},
