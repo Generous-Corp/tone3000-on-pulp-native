@@ -694,6 +694,17 @@ All nine VST3 state restores produced byte-identical WAVs to the direct
 renders over that entire window. This compares the port's direct and
 hosted paths across the decay window.
 
+On the Pulp v1.304.0 macOS build, all 29 assets also passed
+`tone3000-check-rig-state` across AUv2, VST3, and CLAP. This run paired
+each extracted model with `test/files/cab-ir-test.wav` and each extracted
+IR with `test/files/a2-amp-test.nam`, both from the pinned upstream
+checkout. Check the extracted asset hashes against the manifest before
+running. Pass the pair followed by the CLAP executable, VST3 bundle,
+and AU executable. The tester compares the initial signal and the
+reported tail after host state restore. This run exercises individual
+assets in two-block rigs. Factory routing and complete preset parity
+have separate coverage.
+
 Eight unique local NAM Core and GPU NAM examples also rendered through the
 port on CPU. The set includes LSTM 0.5.4, WaveNet 0.5.x, WaveNet 0.6.0 with
 condition DSP and A2 feature examples, WaveNet 0.7.0, and SlimmableContainer
