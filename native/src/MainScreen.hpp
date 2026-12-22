@@ -40,9 +40,15 @@ public:
         cpu_(&addAction("Use CPU audio", [selectGpu] { selectGpu(false); })),
         gpu_(&addAction("Use GPU audio", [selectGpu] { selectGpu(true); })),
         inputClip_(&addAction("Clear input clipping", [this] { clearClip(inputMeter_, *inputClip_, inputMeterX); })),
-        outputClip_(&addAction("Clear output clipping", [this] { clearClip(outputMeter_, *outputClip_, outputMeterX); })) {
+        outputClip_(&addAction("Clear output clipping", [this] {
+          clearClip(outputMeter_, *outputClip_, stereoMeters_ ? outputMeterLeftX : outputMeterX);
+        })),
+        outputRightClip_(&addAction("Clear right output clipping", [this] {
+          clearClip(outputRightMeter_, *outputRightClip_, outputMeterRightX);
+        })) {
     inputClip_->set_visible(false);
     outputClip_->set_visible(false);
+    outputRightClip_->set_visible(false);
     auto gallery = std::make_unique<ChainGallery>(std::move(select));
     gallery_ = gallery.get();
     add_child(std::move(gallery));
@@ -425,6 +431,7 @@ public:
     vellum::view::Knob* offset;
     vellum::view::Knob* wobble;
     vellum::view::Knob* crossover;
+    vellum::view::Knob* balance;
     vellum::view::ToggleButton* power;
     vellum::view::ToggleButton* wobblePower;
     vellum::view::ToggleButton* crossoverPower;
@@ -448,12 +455,14 @@ public:
       return view;
     };
     spreadViews_ = {&addKnob("Offset", 707, false, 48, true), addDeckKnob("Wobble"),
-                    addDeckKnob("Crossover"), &addPower("Spread enabled", 751),
+                    addDeckKnob("Crossover"), &addKnob("Bal", 918, false, 36, true),
+                    &addPower("Spread enabled", 751),
                     addDeckPower("Spread wobble enabled"), addDeckPower("Spread crossover enabled"),
                     addDeckPower("Spread diffusion enabled")};
     spreadAdvert_->on_context_menu = spreadViews_.offset->on_context_menu =
         [this](vellum::view::Point) { setSpreadDeck(!spreadDeckOpen_); };
     spreadViews_.power->on_context_menu = spreadAdvert_->on_context_menu;
+    spreadViews_.balance->set_access_label("Output Balance");
     updateSpreadVisibility();
     return spreadViews_;
   }
@@ -470,7 +479,32 @@ public:
     }
   }
 
+  void setSpreadAvailable(bool available) {
+    if (!spreadAdvert_ || spreadAvailable_ == available) return;
+    spreadAvailable_ = available;
+    if (!available) spreadDeckOpen_ = false;
+    for (auto* view : {static_cast<vellum::view::View*>(spreadAdvert_),
+                       static_cast<vellum::view::View*>(spreadViews_.offset),
+                       static_cast<vellum::view::View*>(spreadViews_.power)}) {
+      view->set_enabled(available);
+      view->set_opacity(available ? 1.f : .4f);
+    }
+    updateSpreadVisibility();
+  }
+
   void setMeterPeaks(float input, float output, float seconds) {
+    setMeterPeaks(input, output, 0, false, seconds);
+  }
+
+  void setMeterPeaks(float input, float left, float right, bool stereo, float seconds) {
+    if (stereoMeters_ != stereo) {
+      stereoMeters_ = stereo;
+      outputRightMeter_ = {};
+      outputRightClip_->set_visible(false);
+      outputClip_->set_access_label(stereo ? "Clear left output clipping" : "Clear output clipping");
+      invalidate_layout();
+      request_repaint();
+    }
     const auto update = [this, seconds](Meter& meter, View& clip, float x, float peak) {
       const float db = peak > .001f ? 20.0f * std::log10(peak) : -61.0f;
       meter.db = std::max(db, meter.db - 42.0f * seconds);
@@ -487,7 +521,8 @@ public:
       }
     };
     update(inputMeter_, *inputClip_, inputMeterX, input);
-    update(outputMeter_, *outputClip_, outputMeterX, output);
+    update(outputMeter_, *outputClip_, stereo ? outputMeterLeftX : outputMeterX, left);
+    if (stereo) update(outputRightMeter_, *outputRightClip_, outputMeterRightX, right);
   }
 
   void setBlockMeterPeaks(float input, float output, float seconds) {
@@ -645,7 +680,9 @@ public:
     position(*cpu_, fit, 897, coreHeight + fit.stretch + 5, 50, 26);
     position(*gpu_, fit, 947, coreHeight + fit.stretch + 5, 50, 26);
     position(*inputClip_, fit, 47, 91 + fit.stretch / 2, 16, 16);
-    position(*outputClip_, fit, 961, 91 + fit.stretch / 2, 16, 16);
+    position(*outputClip_, fit, stereoMeters_ ? outputMeterLeftX - 5 : outputMeterX - 8,
+             91 + fit.stretch / 2, stereoMeters_ ? 10 : 16, 16);
+    position(*outputRightClip_, fit, outputMeterRightX - 5, 91 + fit.stretch / 2, 10, 16);
   }
 
   void paint(vellum::canvas::Canvas& canvas) override {
@@ -688,7 +725,10 @@ public:
 
     if (!tunerVisible_) {
       drawMeter(canvas, inputMeter_, inputMeterX, 42, meterTop + fit.stretch / 2);
-      drawMeter(canvas, outputMeter_, outputMeterX, 996, meterTop + fit.stretch / 2);
+      const float meterY = meterTop + fit.stretch / 2;
+      drawMeter(canvas, outputMeter_, stereoMeters_ ? outputMeterLeftX : outputMeterX, 996, meterY);
+      if (stereoMeters_)
+        drawMeterDots(canvas, outputRightMeter_, outputMeterRightX, meterY, meterSteps, meterPitch, 3, true);
     }
     const float plateTop = 470 + fit.stretch;
     canvas.set_fill_color(Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1));
@@ -703,6 +743,7 @@ public:
 
 private:
   void setSpreadDeck(bool open) {
+    if (open && !spreadAvailable_) return;
     spreadDeckOpen_ = open;
     updateSpreadVisibility();
   }
@@ -711,6 +752,7 @@ private:
     spreadAdvert_->set_visible(!spreadEnabled_);
     spreadViews_.offset->set_visible(spreadEnabled_);
     spreadViews_.power->set_visible(spreadEnabled_);
+    spreadViews_.balance->set_visible(spreadEnabled_ && spreadAvailable_);
     for (auto* view : {spreadViews_.wobble, spreadViews_.crossover})
       view->set_visible(spreadDeckOpen_);
     for (auto* view : {spreadViews_.wobblePower, spreadViews_.crossoverPower, spreadViews_.diffusePower})
@@ -722,15 +764,19 @@ private:
   void paintSpread(vellum::canvas::Canvas& canvas, float stretch) {
     using vellum::canvas::Color;
     if (!spreadEnabled_) {
-      canvas.set_stroke_color(Color::rgba(1, 1, 1, 1));
+      const float alpha = spreadAvailable_ ? 1.f : .4f;
+      canvas.set_stroke_color(Color::rgba(1, 1, 1, alpha));
       canvas.set_line_width(1);
       canvas.stroke_rounded_rect(633.5f, 509.5f + stretch, 147, 24, 12);
-      canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
+      canvas.set_fill_color(Color::rgba(1, 1, 1, alpha));
       canvas.set_text_align(vellum::canvas::TextAlign::center);
       canvas.set_font("sans-serif", 12);
       canvas.fill_text("SPREAD", 707, 526 + stretch);
       constexpr auto arrows = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10"><path d="M20 2 2 5l18 3zM80 2l18 3-18 3z" fill="none" stroke="#fff" stroke-width="1.15"/></svg>)svg";
+      canvas.save();
+      canvas.set_opacity(alpha);
       canvas.draw_svg(arrows, 657, 517 + stretch, 100, 10);
+      canvas.restore();
     }
     if (!spreadDeckOpen_) return;
     canvas.set_fill_color(Color::rgba(.086f, .086f, .094f, 1));
@@ -1371,6 +1417,8 @@ private:
   static constexpr float meterPitch = 16;
   static constexpr float inputMeterX = 55;
   static constexpr float outputMeterX = 969;
+  static constexpr float outputMeterLeftX = 963.5f;
+  static constexpr float outputMeterRightX = 974.5f;
 
   void repaintMeterDots(float x, int first, int last) {
     const auto fit = fitWindow();
@@ -1726,6 +1774,7 @@ private:
   Action* spreadDismiss_ = nullptr;
   SpreadControls spreadViews_{};
   bool spreadEnabled_ = false;
+  bool spreadAvailable_ = true;
   bool spreadDeckOpen_ = false;
   Action* tunerButton_ = nullptr;
   Action* undo_ = nullptr;
@@ -1743,6 +1792,7 @@ private:
   Action* gpu_;
   Action* inputClip_;
   Action* outputClip_;
+  Action* outputRightClip_;
   Action* presetPrevious_ = nullptr;
   Action* presetNext_ = nullptr;
   Action* presetBrowse_ = nullptr;
@@ -1803,6 +1853,8 @@ private:
   Meter blockInputMeter_;
   Meter blockOutputMeter_;
   Meter outputMeter_;
+  Meter outputRightMeter_;
+  bool stereoMeters_ = false;
   std::string notice_;
   std::string gpuText_ = "CPU audio";
   bool gpuRequested_ = false;

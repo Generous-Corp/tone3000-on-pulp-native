@@ -317,17 +317,17 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
                 numeric = type(value) in (int, float)
                 native_spread = (mono_serial and param_id in SPREAD_CONTROLS and numeric and
                                  0 <= value <= 1 and (param_id not in SPREAD_SWITCHES or value in (0, 1)))
+                native_balance = mono_serial and param_id == "outputBalance" and numeric and 0 <= value <= 1
                 inactive_spread_offset = param_id == "spreadOffset" and not spread_enabled
                 # Align runs on two-chain and merged routes only. A mono
                 # serial rig can use Spread while its saved Align deck is idle.
                 inactive_alignment = mono_serial and param_id == "alignEnabled" and value in (0, 1)
-                inactive_offset = mono_serial and (
-                    param_id == "alignOffset" or (param_id == "outputBalance" and not spread_enabled)
-                )
+                inactive_offset = mono_serial and param_id == "alignOffset"
                 inactive = inactive_alignment or (
                     numeric and (inactive_spread_offset or inactive_offset) and 0.0 <= value <= 1.0
                 )
-                if not numeric or (not native_spread and not inactive and value != DEFAULT_IMAGE_CONTROLS[param_id]):
+                if not numeric or (not native_spread and not native_balance and not inactive and
+                                   value != DEFAULT_IMAGE_CONTROLS[param_id]):
                     diagnostics.append(f"unsupported image setting: {param_id}")
             elif isinstance(param_id, str) and param_id in PITCH_CONTROL_RANGES:
                 low, high = PITCH_CONTROL_RANGES[param_id]
@@ -467,6 +467,9 @@ def native_preset(body: dict) -> bytes:
               for key in SPREAD_CONTROLS]
     if any(value != DEFAULT_IMAGE_CONTROLS[key] for key, value in zip(SPREAD_CONTROLS, spread)):
         header = b"T3P5" + struct.pack("<19f", *controls, *spread)
+    balance = number(values.get("outputBalance", 0.5), 0, 1, "outputBalance")
+    if balance != 0.5:
+        header = b"T3P6" + struct.pack("<20f", *controls, *spread, balance)
     if not blocks:
         return header + struct.pack("<4sII", b"T3R1", 0, 0)
     bypass = any(block["properties"].get("enabled", True) is False for block in blocks)

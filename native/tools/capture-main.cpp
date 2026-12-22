@@ -766,7 +766,10 @@ int main(int argc, char** argv) {
   };
   if (spreadOn) {
     if (!clickAccountPoint({707, 521}, {74, 12}) ||
-        !spread.offset->visible() || !spread.power->visible()) return 1;
+        !spread.offset->visible() || !spread.power->visible() ||
+        root.hit_test({918, 519}) != spread.balance) return 1;
+    root.setMeterPeaks(.105f, .208f, .18f, true, 0);
+    root.layout_children_if_needed();
     if (spreadDeck) {
       spread.offset->on_context_menu({35, 30});
       if (!spread.wobble->visible() || root.hit_test({741, 431}) != spread.wobble) return 1;

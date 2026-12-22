@@ -313,6 +313,8 @@ public:
     bindSpread(*spread.crossover, spreadCrossoverId);
     bindSpread(*spread.crossoverPower, spreadCrossoverEnabledId);
     bindSpread(*spread.diffusePower, spreadDiffuseEnabledId);
+    bindSpread(*spread.balance, outputBalanceId);
+    main_->setSpreadAvailable(processor_.supportsStereoOutput());
     main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
     add_child(std::move(main));
     auto settings = std::make_unique<SettingsScreen>(editorPreferencesPath(), [this] { showSettings(false); },
@@ -354,6 +356,7 @@ public:
 
   void editor_idle() {
     updateGateVisibility();
+    main_->setSpreadAvailable(processor_.supportsStereoOutput());
     main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
     finishCatalogModelStep();
     finishModelPicker();
@@ -377,7 +380,7 @@ public:
       if (elapsed >= 1.0f / 60.0f) {
         lastMeterUpdate_ = now;
         const auto peaks = processor_.takeMeterPeaks();
-        main_->setMeterPeaks(peaks.input, peaks.output, elapsed);
+        main_->setMeterPeaks(peaks.input, peaks.left, peaks.right, peaks.stereo, elapsed);
         if (meteredBlock_) {
           const auto peaks = processor_.takeBlockMeterPeaks(*meteredBlock_);
           main_->setBlockMeterPeaks(peaks.input, peaks.output, elapsed);

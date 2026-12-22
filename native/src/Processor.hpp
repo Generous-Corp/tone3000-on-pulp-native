@@ -44,6 +44,7 @@ inline constexpr pulp::state::ParamID spreadWobbleEnabledId = 2316169968u;
 inline constexpr pulp::state::ParamID spreadCrossoverId = 828380740u;
 inline constexpr pulp::state::ParamID spreadCrossoverEnabledId = 1765218981u;
 inline constexpr pulp::state::ParamID spreadDiffuseEnabledId = 2284269741u;
+inline constexpr pulp::state::ParamID outputBalanceId = 2254188278u;
 
 struct Control {
   pulp::state::ParamID id;
@@ -72,8 +73,10 @@ inline constexpr std::array controls{
     Control{spreadCrossoverId, "spreadCrossover", .5f},
     Control{spreadCrossoverEnabledId, "spreadCrossoverEnabled", 1.0f, 1.0f},
     Control{spreadDiffuseEnabledId, "spreadDiffuseEnabled", 1.0f, 1.0f},
+    Control{outputBalanceId, "outputBalance", .5f},
 };
 inline constexpr std::size_t toneControlCount = 12;
+inline constexpr std::size_t spreadControlCount = 7;
 
 using PresetValues = std::array<float, controls.size()>;
 
@@ -197,6 +200,14 @@ public:
     toneEnabled_ = state().param_reader(toneEnabledId);
     for (std::size_t i = 0; i < spreadControls_.size(); ++i)
       spreadControls_[i] = state().param_reader(controls[toneControlCount + i].id);
+    outputBalance_ = state().param_reader(outputBalanceId);
+    stereoOutput_.store(context.output_channels > 1, std::memory_order_relaxed);
+    appliedBalance_ = context.output_channels > 1 && spreadControls_[0].get() >= .5f
+        ? outputBalance_.get() : .5f;
+    for (std::size_t channel = 0; channel < imageBalance_.size(); ++channel) {
+      imageBalance_[channel].set_ramp_time(.02f, static_cast<float>(context.sample_rate));
+      imageBalance_[channel].set_immediate(balanceGain(appliedBalance_, channel));
+    }
     spread_.prepare(context.sample_rate);
     toneStack_.prepare(context.sample_rate);
     tuner_.prepare(context.sample_rate);
@@ -228,9 +239,22 @@ public:
     }
   }
 
-  MeterPeaks takeMeterPeaks() noexcept {
+  struct MainMeterPeaks {
+    float input;
+    float left;
+    float right;
+    bool stereo;
+  };
+
+  bool supportsStereoOutput() const noexcept {
+    return stereoOutput_.load(std::memory_order_relaxed);
+  }
+
+  MainMeterPeaks takeMeterPeaks() noexcept {
     return {inputMeterPeak_.exchange(0.0f, std::memory_order_relaxed),
-            outputMeterPeak_.exchange(0.0f, std::memory_order_relaxed)};
+            outputMeterPeaks_[0].exchange(0.0f, std::memory_order_relaxed),
+            outputMeterPeaks_[1].exchange(0.0f, std::memory_order_relaxed),
+            outputMetersStereo_.load(std::memory_order_relaxed)};
   }
 
   TunerInput& tuner() noexcept { return tuner_; }
@@ -266,13 +290,21 @@ public:
     const auto& [spreadEnabled, spreadOffset, wobbleDepth, wobbleEnabled,
                  crossover, crossoverEnabled, diffuseEnabled] = spreadControls_;
     const bool stereoOutput = output.num_channels() > 1;
+    const bool spreadEnabledNow = stereoOutput && spreadEnabled.get() >= .5f;
     if (stereoOutput)
-      spread_.setTarget(spreadEnabled.get() >= .5f, spreadOffset.get(),
+      spread_.setTarget(spreadEnabledNow, spreadOffset.get(),
                         wobbleEnabled.get() >= .5f ? wobbleDepth.get() : 0.f, crossover.get(),
                         crossoverEnabled.get() >= .5f, diffuseEnabled.get() >= .5f);
     else
       spread_.stop();
-    const bool stereoImage = stereoOutput && (stereoIr || spread_.running());
+    const float balance = spreadEnabledNow ? outputBalance_.get() : .5f;
+    if (balance != appliedBalance_) {
+      appliedBalance_ = balance;
+      for (std::size_t channel = 0; channel < imageBalance_.size(); ++channel)
+        imageBalance_[channel].set_target(balanceGain(balance, channel));
+    }
+    const bool balanceActive = balance != .5f || imageBalance_[0].is_smoothing();
+    const bool stereoImage = stereoOutput && (stereoIr || spread_.running() || balanceActive);
     const float inputGain = gain(inputLevel_.get());
     const bool gateEnabled = gateEnabled_.get() >= 0.5f;
     if (gateEnabled) {
@@ -324,6 +356,10 @@ public:
         wetRight = image.second;
       } else if (!stereoIr) {
         wetRight = wet;
+      }
+      if (stereoOutput && balanceActive) {
+        wet *= imageBalance_[0].next();
+        wetRight *= imageBalance_[1].next();
       }
       if (remaining_ > 0)
         outputGain_ = --remaining_ == 0 ? outputTarget_ : outputGain_ + outputStep_;
@@ -412,18 +448,20 @@ public:
     }
     if (toneActive && !stereoImage) toneStack_.syncMono();
     if (meterAudio) {
-      float peak = 0;
       const auto channels = std::min<std::size_t>(output.num_channels(), stereoImage ? 2 : 1);
-      for (std::size_t channel = 0; channel < channels; ++channel) {
-        const float* samples = output.channel_ptr(channel);
-        for (std::size_t i = 0; i < output.num_samples(); ++i)
-          peak = std::max(peak, std::abs(samples[i]));
-      }
-      accumulatePeak(outputMeterPeak_, peak);
+      for (std::size_t channel = 0; channel < channels; ++channel)
+        accumulatePeak(outputMeterPeaks_[channel],
+            peakOf(output.channel_ptr(channel), output.num_samples()));
+      outputMetersStereo_.store(stereoImage, std::memory_order_relaxed);
     }
   }
 
 private:
+  static float balanceGain(float balance, std::size_t channel) {
+    const float trimDb = (balance - .5f) * (channel == 0 ? -24.f : 24.f);
+    return std::pow(10.f, trimDb / 20.f);
+  }
+
   static void accumulatePeak(std::atomic<float>& meter, float peak) noexcept {
     float previous = meter.load(std::memory_order_relaxed);
     while (peak > previous && !meter.compare_exchange_weak(
@@ -434,7 +472,8 @@ private:
   BlockSpectrum blockSpectrum_;
   std::atomic<unsigned> meterReaders_{0};
   std::atomic<float> inputMeterPeak_{0};
-  std::atomic<float> outputMeterPeak_{0};
+  std::array<std::atomic<float>, 2> outputMeterPeaks_{};
+  std::atomic<bool> stereoOutput_{true}, outputMetersStereo_{false};
 
   struct BlockMeter {
     std::atomic<unsigned> readers{0};
@@ -575,7 +614,10 @@ private:
   pulp::state::ParamReader targetLoudness_;
   pulp::state::ParamReader toneBass_, toneMid_, toneTreble_, toneEnabled_;
   SpreadStage spread_;
-  std::array<pulp::state::ParamReader, controls.size() - toneControlCount> spreadControls_;
+  std::array<pulp::state::ParamReader, spreadControlCount> spreadControls_;
+  pulp::state::ParamReader outputBalance_;
+  std::array<pulp::signal::SmoothedValue<float>, 2> imageBalance_;
+  float appliedBalance_ = .5f;
   NoiseGate gate_;
   ToneStack toneStack_;
   float lastGateRelease_ = -1.0f;

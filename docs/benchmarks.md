@@ -637,6 +637,13 @@ The unmodified factory preset also loaded and rendered finite samples with
 Wobble on. The Vellum faceplate and deck expose the post-chain settings.
 Pre-chain Spread remains pending.
 
+With Balance set to 75% and Wobble disabled, the same two-round VST3
+comparison reached −98.01 dBFS peak residual. A fresh port instance
+restored the saved component state and reproduced the balanced render
+byte for byte. The converter retains a saved balance even on a rig where
+Spread is off. The processor centers the output while the mono route
+is active.
+
 The official upstream VST3 now has reference WAVs for all nine v0.0.14
 presets. For each reference, the host state preserves the preset's
 parameter and chain trees and selects stereo input. The generated Marshall
