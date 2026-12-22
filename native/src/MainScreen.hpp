@@ -413,9 +413,9 @@ public:
   }
 
   vellum::view::Knob& addKnob(std::string name, float center, bool detail = false,
-                             float diameter = 48, bool bipolar = false) {
+                             float diameter = 48, bool bipolar = false, std::string hint = {}) {
     auto knob = std::make_unique<FaceplateKnob>(name, diameter, detail || diameter < 48, bipolar);
-    bindFaceplateHint(*knob, std::move(name));
+    bindFaceplateHint(*knob, hint.empty() ? std::move(name) : std::move(hint));
     auto* result = knob.get();
     knobs_.push_back({result, center, detail});
     knob->set_visible(!detail || detail_.has_value());
@@ -450,6 +450,7 @@ public:
     const auto addDeckPower = [this](const char* name) {
       auto power = std::make_unique<FaceplatePower>();
       power->set_label(name);
+      bindFaceplateHint(*power, name);
       auto* view = power.get();
       add_child(std::move(power));
       return view;
@@ -472,6 +473,7 @@ public:
     for (std::size_t channel = 0; channel < lanePolarity_.size(); ++channel) {
       auto button = std::make_unique<LaneToggleButton>("Ø");
       button->set_label(labels[channel]);
+      bindFaceplateHint(*button, labels[channel]);
       button->set_visible(false);
       button->on_toggle = [change, channel](bool inverted) { change(channel, inverted); };
       lanePolarity_[channel] = button.get();
@@ -484,6 +486,7 @@ public:
     constexpr const char* names[]{"Pan L", "Pan R"};
     for (std::size_t channel = 0; channel < lanePanKnobs_.size(); ++channel) {
       auto knob = std::make_unique<FaceplateKnob>(names[channel], 36, true, true);
+      bindFaceplateHint(*knob, names[channel]);
       knob->set_default_value(static_cast<float>(channel));
       knob->set_visible(false);
       knob->on_change = [change, channel](float position) { change(channel, position); };
@@ -492,6 +495,7 @@ public:
     }
     auto button = std::make_unique<LaneToggleButton>("↔");
     button->set_label("Link lane pan");
+    bindFaceplateHint(*button, "Link lane pan");
     button->set_visible(false);
     button->on_toggle = std::move(link);
     lanePanLink_ = button.get();
@@ -524,6 +528,7 @@ public:
     for (std::size_t channel = 0; channel < laneSolo_.size(); ++channel) {
       auto button = std::make_unique<LaneToggleButton>("S");
       button->set_label(labels[channel]);
+      bindFaceplateHint(*button, labels[channel]);
       button->set_visible(false);
       button->on_toggle = [change, channel](bool solo) { change(channel, solo); };
       laneSolo_[channel] = button.get();
@@ -590,6 +595,7 @@ public:
     add_child(std::move(backdrop));
     auto step = std::make_unique<PitchStepButton>();
     step->set_label("Step");
+    bindFaceplateHint(*step, "Step pitch changes");
     pitchViews_ = {&addKnob("Pitch", 253, false, 36, true), &addPower("Pitch enabled", 291),
                    step.get(), addDeckKnob("Tonality"), addDeckKnob("Buffer"), addDeckKnob("Mix")};
     add_child(std::move(step));
@@ -948,6 +954,7 @@ public:
 private:
   vellum::view::Knob* addDeckKnob(const char* name) {
     auto knob = std::make_unique<FaceplateKnob>(name, 36, true);
+    bindFaceplateHint(*knob, name);
     auto* view = knob.get();
     add_child(std::move(knob));
     return view;
@@ -1903,6 +1910,7 @@ private:
 
   Action& addAction(const char* title, std::function<void()> callback) {
     auto action = std::make_unique<Action>(title);
+    bindFaceplateHint(*action, title);
     action->on_click = std::move(callback);
     auto* result = action.get();
     add_child(std::move(action));

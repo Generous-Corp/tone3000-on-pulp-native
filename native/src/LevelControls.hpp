@@ -285,9 +285,9 @@ public:
         updateSelectedSettings(*settings);
       }
     });
-    mainBlockKnobs_[0] = &main_->addKnob("", 147, true);
-    mainBlockKnobs_[1] = &main_->addKnob("", 877, true);
-    mainBlockKnobs_[2] = &main_->addKnob("", 817, true);
+    mainBlockKnobs_[0] = &main_->addKnob("", 147, true, 48, false, "Block input");
+    mainBlockKnobs_[1] = &main_->addKnob("", 877, true, 48, false, "Block output");
+    mainBlockKnobs_[2] = &main_->addKnob("", 817, true, 48, false, "Block mix");
     constexpr float BlockSettings::* members[] = {
         &BlockSettings::input, &BlockSettings::output, &BlockSettings::mix};
     constexpr const char* names[] = {"Block input", "Block output", "Block mix"};
