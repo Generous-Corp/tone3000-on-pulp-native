@@ -46,28 +46,28 @@ int checkSettings(const std::string& path) {
   settings.refresh();
   if (!gate->is_on() || !showGate) return 1;
 
-  auto* full = dynamic_cast<vellum::view::TextButton*>(settings.hit_test({320, 301}));
+  auto* full = dynamic_cast<vellum::view::TextButton*>(settings.hit_test({320, 381}));
   if (!full || full->label() != "A2-Full") return 1;
   full->on_mouse_down({24, 15});
   full->on_mouse_up({24, 15});
   pulp::state::PropertiesFile preferences;
   if (!preferences.load(path) || !preferences.get_bool(t3k::fullNamTierPreference).value_or(false)) return 1;
   reopened.refresh();
-  auto* lite = dynamic_cast<vellum::view::TextButton*>(reopened.hit_test({320, 247}));
+  auto* lite = dynamic_cast<vellum::view::TextButton*>(reopened.hit_test({320, 327}));
   if (!lite || lite->label() != "A2-Lite") return 1;
   lite->on_mouse_down({24, 15});
   lite->on_mouse_up({24, 15});
   if (!preferences.load(path) || preferences.get_bool(t3k::fullNamTierPreference) != false) return 1;
 
-  auto* blockSize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 361}));
-  auto* blockNormalize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 436}));
+  auto* blockSize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 441}));
+  auto* blockNormalize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 516}));
   if (!blockSize || !blockNormalize) return 1;
   blockSize->on_mouse_down({20, 12});
   blockNormalize->on_mouse_down({20, 12});
   reopened.refresh();
   if (!reopened.showsBlockSize() || !reopened.showsBlockNormalize()) return 1;
 
-  auto* pitch = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 496}));
+  auto* pitch = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 169}));
   if (!pitch || pitch->is_on()) return 1;
   pitch->on_mouse_down({20, 12});
   pitch->on_mouse_up({20, 12});

@@ -43,6 +43,7 @@ public:
     gate->on_toggle = [this](bool visible) { savePreference("showGate", visible); };
     gate_ = gate.get();
     content_->add_child(std::move(gate));
+    pitch_ = &addSwitch("Show Pitch Shift", pitchControlPreference);
 
     auto lite = std::make_unique<TierButton>("A2-Lite", "Sounds great and uses less CPU");
     lite->on_click = [this] { savePreference(fullNamTierPreference, false); };
@@ -55,7 +56,6 @@ public:
 
     blockSize_ = &addSwitch("Per-Block NAM Size", blockSizeControlPreference);
     blockNormalize_ = &addSwitch("Per-Block Normalization", blockNormalizeControlPreference);
-    pitch_ = &addSwitch("Show Pitch Shift", pitchControlPreference);
     if (!version.empty() && about) {
       auto versionLink = std::make_unique<VersionButton>("TONE3000 v" + version);
       versionLink->set_access_label(versionLink->label() + ", version and licenses");
@@ -114,11 +114,11 @@ private:
     const auto [left, width] = column();
     close_->set_bounds({left + width - 28, 28, 28, 28});
     gate_->set_bounds({left + width - 40, 76, 40, 24});
-    lite_->set_bounds({left, 232, width, 48});
-    full_->set_bounds({left, 286, width, 48});
-    blockSize_->set_bounds({left + width - 40, 349, 40, 24});
-    blockNormalize_->set_bounds({left + width - 40, 424, 40, 24});
-    pitch_->set_bounds({left + width - 40, 484, 40, 24});
+    pitch_->set_bounds({left + width - 40, 157, 40, 24});
+    lite_->set_bounds({left, 312, width, 48});
+    full_->set_bounds({left, 366, width, 48});
+    blockSize_->set_bounds({left + width - 40, 429, 40, 24});
+    blockNormalize_->set_bounds({left + width - 40, 504, 40, 24});
     if (version_) version_->set_bounds({left, 576, width, 24});
   }
 
@@ -140,22 +140,22 @@ private:
     canvas.fill_text("Reduces unwanted noise like hum and hiss while you're playing.", left, 121);
     canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
     canvas.set_font_full("Arial", 16, 600, 0, 0);
-    canvas.fill_text("NAM A2 Size", left, 175);
+    canvas.fill_text("Show Pitch Shift", left, 175);
+    canvas.fill_text("NAM A2 Size", left, 255);
     canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
     canvas.set_font("Arial", 14);
-    canvas.fill_text("Default size for new NAM blocks. Existing blocks keep their", left, 202);
-    canvas.fill_text("own, so presets load as saved.", left, 221);
+    canvas.fill_text("Show Pitch on the faceplate when the effect is off.", left, 202);
+    canvas.fill_text("Default size for new NAM blocks. Existing blocks keep their", left, 282);
+    canvas.fill_text("own, so presets load as saved.", left, 301);
     canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
     canvas.set_font_full("Arial", 16, 600, 0, 0);
-    canvas.fill_text("Per-Block NAM Size", left, 366);
-    canvas.fill_text("Per-Block Normalization", left, 441);
-    canvas.fill_text("Show Pitch Shift", left, 501);
+    canvas.fill_text("Per-Block NAM Size", left, 446);
+    canvas.fill_text("Per-Block Normalization", left, 521);
     canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
     canvas.set_font("Arial", 14);
-    canvas.fill_text("Show the LITE/FULL switch on A2 NAM blocks.", left, 392);
-    canvas.fill_text("Show the normalization control on each NAM block.", left, 467);
-    canvas.fill_text("Show Pitch on the faceplate when the effect is off.", left, 527);
-    if (saveFailed_) canvas.fill_text("Could not save settings.", left, 553);
+    canvas.fill_text("Show the LITE/FULL switch on A2 NAM blocks.", left, 472);
+    canvas.fill_text("Show the normalization control on each NAM block.", left, 547);
+    if (saveFailed_) canvas.fill_text("Could not save settings.", left, 571);
     canvas.restore();
   }
 
