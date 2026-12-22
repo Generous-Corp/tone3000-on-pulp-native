@@ -68,6 +68,23 @@ std::vector<float> render(pulp::format::HeadlessHost& host) {
   return renderBlocks([&](auto& out, const auto& in) { host.process(out, in); });
 }
 
+void checkRestoreFade() {
+  pulp::format::HeadlessHost clean(createTone3000), restored(createTone3000);
+  clean.state().set_value(t3k::gateEnabledId, 0.0f);
+  clean.state().set_value(t3k::toneEnabledId, 0.0f);
+  require(restored.load_state(clean.save_state()), "Could not restore the empty rig for the fade check");
+  clean.prepare(48000, 128, 2, 2);
+  restored.prepare(48000, 128, 2, 2);
+  const auto playing = render(clean);
+  const auto fading = render(restored);
+  for (std::size_t i = 0; i < playing.size(); ++i) {
+    const auto frame = (i / 256) * 128 + i % 128;
+    const float gain = std::min(1.0f, static_cast<float>(frame + 1) / 1200.0f);
+    require(std::abs(fading[i] - playing[i] * gain) < 1e-6f,
+            "Restored audio did not follow the 25 ms startup fade");
+  }
+}
+
 void checkPreset(const std::filesystem::path& directory, const t3k::Processor& source,
                  const std::vector<float>& expected) {
   const auto path = directory / "rig.tonepreset";
@@ -440,7 +457,10 @@ int main(int argc, char** argv) {
         pulp::format::HeadlessHost restored(createTone3000);
         require(restored.load_state(restoredState), "Could not restore the downloaded rig");
         restored.prepare(48000, 128, 2, 2);
-        require(render(restored) == expected, "The restored download did not match the local render");
+        pulp::format::HeadlessHost restoredLocal(createTone3000);
+        require(restoredLocal.load_state(local.save_state()), "Could not restore the local rig");
+        restoredLocal.prepare(48000, 128, 2, 2);
+        require(render(restored) == render(restoredLocal), "The restored download did not match the restored local render");
         const auto names = static_cast<t3k::Processor&>(*restored.processor()).blockNames(0);
         require(names.toneId == 7 && names.modelId == 41, "Catalog provenance was lost on restore");
 
@@ -768,12 +788,16 @@ int main(int argc, char** argv) {
               "Closing the tuner did not restore output");
       std::cout << "Tuner resolved in-tune, flat, sharp and accidental input, muted output, and restored it on close.\n";
     }
-    const auto expected = render(reference);
+    checkRestoreFade();
+    const auto state = reference.save_state();
+    pulp::format::HeadlessHost restoredReference(createTone3000);
+    require(restoredReference.load_state(state), "Could not restore the reference rig");
+    restoredReference.prepare(48000, 128, 2, 2);
+    const auto expected = render(restoredReference);
     if (reorder) {
       require(expected != original, "Reordering did not change the rendered signal");
       std::cout << "Moving a block preserved its settings and changed the audible signal order.\n";
     }
-    const auto state = reference.save_state();
     {
       pulp::format::HeadlessHost observed(createTone3000);
       require(observed.load_state(state), "Could not restore rig for block meter test");

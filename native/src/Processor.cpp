@@ -164,8 +164,9 @@ void Processor::Rig::summarize() {
   }
 }
 
-void Processor::publishRig(std::unique_ptr<Rig> rig) {
+void Processor::publishRig(std::unique_ptr<Rig> rig, bool restored) {
   rig->summarize();
+  rig->restoreGeneration = rig_->restoreGeneration + restored;
   retired_.push_back(std::move(rig_));
   rig_ = std::move(rig);
   published_.store(rig_.get());
@@ -261,7 +262,8 @@ void Processor::prepareBlock(Block& block, bool gpuRequested) const {
         ? std::span<const uint8_t>((*model)->bytes) : std::span<const uint8_t>{};
     (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel);
   } else {
-    std::get<IrAsset>(block.asset)->stage.prepare(rate, block.settings.stereoIr);
+    const auto& ir = std::get<IrAsset>(block.asset);
+    ir->stage.prepare(rate, block.settings.stereoIr);
   }
 }
 
@@ -499,6 +501,22 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
     if (!block.settings.enabled) continue;
     const bool metered = meterAudio && blockMeterRequested(index);
     const auto firstSample = padding;
+    auto& startupFrames = std::visit([](const auto& asset) -> std::size_t& {
+      return asset->startupFrames;
+    }, block.asset);
+    // A live edit inherits the asset's audio-thread history. GPU playback retains
+    // its existing delay alignment and never mixes in an undelayed restore tap.
+    if (rig.gpuRequested) startupFrames = restoreGainFrames;
+    const auto smoothStartup = [&](float& value, float start, float target,
+                                   std::size_t frame, std::size_t length) {
+      if (startupFrames + frame - firstSample + 1 >= length) return target;
+      return value += (target - start) / static_cast<float>(length);
+    };
+    const auto startupGain = [&](float target, std::size_t frame) {
+      const auto played = startupFrames + frame - firstSample + 1;
+      if (played >= restoreGainFrames) return target;
+      return std::lerp(1.0f, target, static_cast<float>(played) / restoreGainFrames);
+    };
     float inPeak = 0;
     if (metered) {
       inPeak = peakOf(chainScratch_.data() + firstSample, frames - firstSample);
@@ -513,8 +531,8 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
     auto* preEq = block.settings.eq.pre ? eq : nullptr;
     auto* postEq = block.settings.eq.pre ? nullptr : eq;
     float filteredInputPeak = 0;
-    const auto drive = [&](float dry, std::size_t channel) {
-      const float input = dry * block.inputGain;
+    const auto drive = [&](float dry, std::size_t channel, std::size_t frame) {
+      const float input = dry * startupGain(block.inputGain, frame);
       if (!preEq) return input;
       const float filtered = preEq->process(input, channel);
       if (metered) filteredInputPeak = std::max(filteredInputPeak, std::abs(filtered));
@@ -527,7 +545,6 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
       auto& nam = (*model)->stage;
       if (!nam.active()) continue;
       const float wetMix = mix < 0.0f ? 1.0f : mix;
-      const float dryMix = 1.0f - wetMix;
       const float normalization = block.settings.normalizeModel ? nam.normalizationGain(targetDb) : 1.0f;
       const auto upstreamPadding = padding;
       // A delayed GPU stage has no output history during startup. Wait for
@@ -536,13 +553,21 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
       for (std::size_t offset = upstreamPadding; offset < frames; offset += nam.chunkSize()) {
         const auto count = std::min(nam.chunkSize(), frames - offset);
         for (std::size_t i = 0; i < count; ++i)
-          nam.input()[i] = drive(chainScratch_[offset + i], 0);
+          nam.input()[i] = drive(chainScratch_[offset + i], 0, offset + i);
         const auto* samples = nam.process(count);
         for (std::size_t i = 0; i < count; ++i) {
           auto& dry = chainScratch_[offset + i];
-          const float wet = static_cast<float>(samples[i]) * normalization;
+          const auto frame = offset + i;
+          const float normalGain = smoothStartup((*model)->startupNormalization, 1.0f,
+                                                 normalization, frame, restoreGainFrames);
+          const float wet = static_cast<float>(samples[i]) * normalGain;
           const float filtered = offset + i < padding ? wet : filterWet(wet, 0);
-          dry = (nam.delayDry(dry) * dryMix + filtered * wetMix) * block.outputGain;
+          const float fade = smoothStartup((*model)->startupWet, 0.0f, 1.0f, frame, restoreWetFrames);
+          const float blend = wetMix * fade;
+          const float gain = smoothStartup((*model)->startupOutputGain, 1.0f,
+                                           block.outputGain, frame, restoreGainFrames);
+          const float outGain = fade == 1.0f ? gain : 1.0f + (gain - 1.0f) * fade;
+          dry = (nam.delayDry(dry) * (1.0f - blend) + filtered * blend) * outGain;
         }
       }
     } else {
@@ -550,19 +575,24 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
       if (!ir->stage.active()) continue;
       const bool opensStereo = stereo && ir.get() == rig.stereoStartIr;
       const float wetMix = mix < 0.0f ? ir->stage.defaultMix() : mix;
-      const float dryMix = 1.0f - wetMix;
       for (std::size_t i = padding; i < frames; ++i) {
+        const float fade = smoothStartup(ir->startupWet, 0.0f, 1.0f, i, restoreWetFrames);
+        const float blend = wetMix * fade;
+        const float gain = smoothStartup(ir->startupOutputGain, 1.0f,
+                                         block.outputGain, i, restoreGainFrames);
+        const float outGain = fade == 1.0f ? gain : 1.0f + (gain - 1.0f) * fade;
         const float dry = chainScratch_[i];
-        const float wet = filterWet(ir->stage.processWet(drive(dry, 0)), 0);
-        chainScratch_[i] = (dry * dryMix + wet * wetMix) * block.outputGain;
+        const float wet = filterWet(ir->stage.processWet(drive(dry, 0, i)), 0);
+        chainScratch_[i] = (dry * (1.0f - blend) + wet * blend) * outGain;
         if (opensStereo || stereoOpened) {
           const float rightDry = opensStereo ? dry : rightScratch_[i];
-          const float rightWet = filterWet(ir->stage.processWet(drive(rightDry, 1), 1), 1);
-          rightScratch_[i] = (rightDry * dryMix + rightWet * wetMix) * block.outputGain;
+          const float rightWet = filterWet(ir->stage.processWet(drive(rightDry, 1, i), 1), 1);
+          rightScratch_[i] = (rightDry * (1.0f - blend) + rightWet * blend) * outGain;
         }
       }
       stereoOpened = stereoOpened || opensStereo;
     }
+    startupFrames = std::min(restoreGainFrames, startupFrames + frames - firstSample);
     if (BlockSpectrum::selected(spectrumSelection, index)) {
       for (std::size_t i = padding; i < frames; ++i)
         blockSpectrum_.capture(spectrumSelection, chainScratch_[i],
@@ -719,6 +749,7 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
       auto asset = std::make_shared<Asset<Stage>>();
       asset->bytes.assign(data.begin(), data.end());
       asset->stage.load(asset->bytes);
+      if (!rig->gpuRequested) asset->startupFrames = 0;
       rig->blocks.push_back(Block{std::move(asset), settings});
     };
     if (bytes.size() >= gpuStateTag.size() &&
@@ -849,7 +880,7 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
     std::lock_guard lock(rigMutex_);
     if (rigPrepared_)
       for (auto& block : rig->blocks) prepareBlock(block, rig->gpuRequested);
-    publishRig(std::move(rig));
+    publishRig(std::move(rig), true);
     return true;
   } catch (const std::exception& error) {
     pulp::runtime::log_warn("Could not restore TONE3000 rig: {}", error.what());

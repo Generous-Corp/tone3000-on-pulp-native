@@ -180,6 +180,7 @@ public:
     lastGateRelease_ = -1.0f;
     rampSamples_ = std::max(1, static_cast<int>(context.sample_rate * 0.02));
     remaining_ = 0;
+    restoreFadeSamples_ = std::max(1, static_cast<int>(context.sample_rate * 0.025));
     outputGain_ = outputTarget_ = gain(outputLevel_.get());
     gate_.prepare(context.sample_rate);
     convertRate_ = ChainRate::needsConversion(context.sample_rate);
@@ -231,6 +232,10 @@ public:
                pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
                const pulp::format::ProcessContext&) override {
     RigRead read(*this);
+    if (read.rig->restoreGeneration != lastRestoreGeneration_) {
+      lastRestoreGeneration_ = read.rig->restoreGeneration;
+      restoreFadeRemaining_ = read.rig->gpuRequested ? 0 : restoreFadeSamples_;
+    }
     auto* nam = read.rig->nam ? &read.rig->nam->stage : nullptr;
     auto* cabinet = read.rig->cabinet ? &read.rig->cabinet->stage : nullptr;
     const bool stereoIr = read.rig->stereoStartIr && read.rig->stereoStartIr->stage.stereo() &&
@@ -287,8 +292,11 @@ public:
         dcDelay_[channel] = -dcB0_ * sampleValue - dcA1_ * filtered;
         return filtered;
       };
+      float restoreGain = 1.0f;
+      if (restoreFadeRemaining_ > 0)
+        restoreGain -= static_cast<float>(--restoreFadeRemaining_) / restoreFadeSamples_;
       auto postChain = [&](float value, std::size_t channel) {
-        const float filtered = highpass(value, channel);
+        const float filtered = highpass(value, channel) * restoreGain;
         return (toneActive ? toneStack_.process(filtered, channel) : filtered) * outputGain_;
       };
       const float leftOutput = postChain(wet, 0);
@@ -411,10 +419,18 @@ private:
     return peak;
   }
 
+  // Count samples at the chain rate, independently of host callback boundaries.
+  static constexpr std::size_t restoreGainFrames = ChainRate::baseRate * 0.05;
+  static constexpr std::size_t restoreWetFrames = ChainRate::baseRate * 0.025;
+
   template<typename Stage>
   struct Asset {
     std::vector<uint8_t> bytes;
     Stage stage;
+    std::size_t startupFrames = restoreGainFrames;
+    float startupOutputGain = 1.0f;
+    float startupNormalization = 1.0f;
+    float startupWet = 0.0f;
   };
 
   using ModelAsset = std::shared_ptr<Asset<NamStage>>;
@@ -439,6 +455,7 @@ private:
     bool compact = true;
     bool normalizeNam = false;
     bool gpuRequested = false;
+    uint64_t restoreGeneration = 0;
 
     void summarize();
   };
@@ -462,7 +479,7 @@ private:
                  std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});
   void installBlock(BlockAsset asset, bool append, const std::optional<CatalogReplaceTarget>& replace,
                     BlockNames names, float initialModelSize = 0.0f);
-  void publishRig(std::unique_ptr<Rig> rig);
+  void publishRig(std::unique_ptr<Rig> rig, bool restored = false);
   bool removeBlockLocked(std::size_t index);
   void updateTail();
   void updateLatency();
@@ -501,6 +518,9 @@ private:
   float dcB0_ = 1.0f;
   float dcA1_ = 0.0f;
   std::array<float, 2> dcDelay_{};
+  uint64_t lastRestoreGeneration_ = 0;
+  int restoreFadeSamples_ = 1;
+  int restoreFadeRemaining_ = 0;
   int rampSamples_ = 1;
   int remaining_ = 0;
   float outputGain_ = 1.0f;
