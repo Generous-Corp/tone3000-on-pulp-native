@@ -965,3 +965,19 @@ the proposed preset capability guard. A diagnostic build with the guard
 registered in PluginKit on a separate M5 laptop, but Core Audio did not
 discover it in that run, so the guard remains unverified in this port.
 [Pulp AUv3 preset fix](https://github.com/Generous-Corp/pulp/pull/13961)
+
+
+The fix is included in released Pulp 1.304.0. An ad hoc signed arm64 build
+from `d224254280fc1dd8b747c2709000292f4ad25fdd` passed both default and
+out-of-process `auval -v aufx TnP3 Gnrs` on a separate M5 MacBook Pro
+running macOS 27.3. The validator opened the expected component in both
+modes and rendered the supported mono and stereo configurations. No new
+TONE3000 or AU hosting service crash report appeared during that run.
+
+Run the validator from the logged-in Aqua session. On the same laptop,
+the SSH background session could list the extension through PluginKit but
+Core Audio could not discover it. A one-shot validator job in the Aqua
+launchd domain resolved discovery without opening the editor or changing
+system-wide plug-in registration. This covers native AUv3 discovery and
+validator rendering. DAW editor interaction, loaded-rig restore on this
+build, distribution signing, and iPad runtime validation remain open.
