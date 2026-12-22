@@ -1024,6 +1024,16 @@ includes the teardown that clears the Metal layer's contents and shrinks
 its drawable size. Reproduce against that host path before changing the
 TONE3000 Settings layout. [Vellum drawable teardown](https://github.com/Generous-Corp/vellum/commit/1dbfa5fcf)
 
+A control AU built with the same SDKs used PulpGain and one Vellum
+background view at 1024 × 614. It ran the offscreen fixed and single-resize
+scripts without TONE3000 code or frame readback. Physical footprint after
+the first close was 30.33 MB fixed and 339.02 MB after resize. After the
+second close it was 45.41 and 80.30 MB. The resize run retained two
+observed layers at final close versus one in the fixed run. The simple
+editor reproduces the first-close spike, with substantial reclamation
+before the second close. The local control source and receipts are in
+`build-sdk-1.305.1/resize-minimal`.
+
 A fixed-size control on the same machine kept both editors on the main
 view at 1024 × 614, with frame readback disabled. In one upstream/port/port/
 upstream round, first content was 114–116 ms upstream and 41–50 ms in the
