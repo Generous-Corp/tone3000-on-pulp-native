@@ -653,16 +653,31 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
-  if (argc >= 3 && std::string_view(argv[1]) == "--verify-preset") {
+  const bool verifyAppend = argc == 4 && std::string_view(argv[1]) == "--verify-preset-append";
+  const bool verifyHosted = argc > 3 && !verifyAppend;
+  if ((argc >= 3 && std::string_view(argv[1]) == "--verify-preset") || verifyAppend) {
     try {
       pulp::format::HeadlessHost host(createTone3000);
       auto& processor = static_cast<t3k::Processor&>(*host.processor());
       const auto values = processor.loadPreset(argv[2]);
       for (std::size_t i = 0; i < values.size(); ++i)
         host.state().set_value(t3k::controls[i].id, values[i]);
+      if (verifyAppend) {
+        const auto count = processor.blockCount();
+        const auto before = processor.serialize_plugin_state();
+        const auto expectedLane = processor.chainRouting().merged ? t3k::ChainLane::tail : t3k::ChainLane::left;
+        processor.loadCabinet(argv[3], true);
+        require(processor.blockCount() == count + 1 && processor.blockLane(count) == expectedLane,
+                "The appended cabinet landed in the wrong lane");
+        const auto after = processor.serialize_plugin_state();
+        require(processor.undoChain() && processor.serialize_plugin_state() == before,
+                "Undo did not remove the appended cabinet");
+        require(processor.redoChain() && processor.serialize_plugin_state() == after,
+                "Redo did not restore the appended cabinet");
+      }
       const auto seed = host.save_state();
       host.prepare(48000, 128, 2, 2);
-      const auto tailFrames = argc > 3 ? host.processor()->descriptor().tail_samples : 0;
+      const auto tailFrames = verifyHosted ? host.processor()->descriptor().tail_samples : 0;
       const auto samples = render(host, tailFrames);
       require(std::all_of(samples.begin(), samples.end(), [](float value) {
         return std::isfinite(value);
@@ -688,7 +703,7 @@ int main(int argc, char** argv) {
                     [](float value) { return std::isfinite(value); }),
                 "The routed move did not produce valid changed audio");
       }
-      if (argc > 3) {
+      if (verifyHosted) {
 #if defined(T3K_CHECK_PLUGIN_FORMATS) && defined(T3K_CHECK_AUV2)
         require(argc == 6, "Pass the CLAP executable, VST3 bundle and AU executable");
         pulp::format::HeadlessHost reference(createTone3000);

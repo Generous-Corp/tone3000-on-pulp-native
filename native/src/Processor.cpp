@@ -375,6 +375,8 @@ void Processor::installBlock(BlockAsset asset, bool append,
       block.settings.enabled = previous.enabled;
     }
   }
+  if (append && destination == rig->blocks.end())
+    block.lane = ChainRouting{rig->route != 0, (rig->route & mergeRoute) != 0}.appendLane();
   if (rigPrepared_) prepareBlock(block, rig->gpuRequested && !rig->route);
   if (destination != rig->blocks.end()) {
     *destination = std::move(block);

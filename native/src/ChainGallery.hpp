@@ -20,6 +20,7 @@ class ChainGallery final : public vellum::view::ScrollView {
 public:
   static constexpr float width = 827;
   static constexpr float height = 228;
+  static constexpr float stereoHeight = 344;
 
   struct Tile {
     std::string title;
@@ -46,6 +47,8 @@ public:
   void setBlocks(std::vector<Tile> blocks, bool canAppend, ChainRouting routing = {}) {
     if (track_->setBlocks(std::move(blocks), canAppend, routing)) invalidate_layout();
   }
+
+  float designHeight() const { return track_->designHeight(); }
 
   void setDesignScale(float scale) {
     if (scale_ == scale) return;
@@ -124,6 +127,7 @@ private:
     std::function<void(vellum::view::Point)> openEmptyMenu;
 
     float designWidth() const { return designWidth_; }
+    float designHeight() const { return routing_.branched ? stereoHeight : height; }
 
     vellum::view::Rect slotBounds(std::size_t index) const {
       return positions_.empty() ? vellum::view::Rect{} : positions_[std::min(index, positions_.size() - 1)];
@@ -231,10 +235,8 @@ private:
     }
 
   private:
-    // Fit the reference's two stereo lanes into the current gallery area.
-    static constexpr float stereoScale = height / 344.0f;
-    static constexpr float stereoTile = 160 * stereoScale;
-    static constexpr float stereoGap = 24 * stereoScale;
+    static constexpr float stereoTile = 160;
+    static constexpr float stereoGap = 24;
     static constexpr float stereoPitch = stereoTile + stereoGap;
 
     void updatePositions(std::size_t count) {
@@ -247,7 +249,7 @@ private:
       }
       std::array<std::size_t, 4> lengths{};
       for (std::size_t i = 0; i < count; ++i) {
-        const auto lane = i < blocks_.size() ? blocks_[i].lane : ChainLane::left;
+        const auto lane = i < blocks_.size() ? blocks_[i].lane : routing_.appendLane();
         ++lengths[static_cast<std::size_t>(lane)];
       }
       const auto laneWidth = [&](ChainLane lane) {
@@ -263,7 +265,7 @@ private:
       const std::array y{0.0f, middle, stereoPitch, middle};
       lengths.fill(0);
       for (std::size_t i = 0; i < count; ++i) {
-        const auto lane = i < blocks_.size() ? blocks_[i].lane : ChainLane::left;
+        const auto lane = i < blocks_.size() ? blocks_[i].lane : routing_.appendLane();
         const auto row = static_cast<std::size_t>(lane);
         positions_[i] = {x[row] + stereoPitch * lengths[row]++, y[row], stereoTile, stereoTile};
       }
@@ -273,9 +275,9 @@ private:
       using vellum::canvas::Color;
       const auto rail = Color::rgba(1, 1, 1, 1);
       const auto tileColor = Color::rgba(28 / 255.f, 28 / 255.f, 30 / 255.f, 1);
-      const float mid = height / 2;
+      const float mid = stereoHeight / 2;
       const float top = stereoTile / 2;
-      const float bottom = height - top;
+      const float bottom = stereoHeight - top;
       const float split = stereoStart_ - stereoGap;
       const float join = stereoEnd_ + stereoGap;
       canvas.save();

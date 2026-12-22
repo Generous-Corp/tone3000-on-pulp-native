@@ -621,7 +621,9 @@ public:
     PULP_TRACE_SCOPE_NAMED("render", "tone3000_main_layout");
     const auto fit = fitWindow();
     gallery_->setDesignScale(fit.scale);
-    position(*gallery_, fit, 114, 153 + fit.stretch / 2, ChainGallery::width, ChainGallery::height);
+    const float galleryHeight = gallery_->designHeight();
+    const float galleryTop = 153 + (ChainGallery::height - galleryHeight + fit.stretch) / 2;
+    position(*gallery_, fit, 114, galleryTop, ChainGallery::width, galleryHeight);
     gallery_->layout_children_if_needed();
     for (const auto& knob : knobs_) {
       if (knob.detail) {

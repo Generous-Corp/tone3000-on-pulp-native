@@ -185,19 +185,19 @@ int checkGallery() {
                      {"Right", {}, Lane::right}, {"Tail", {}, Lane::tail}}, true, {true, true});
   struct RoutedTile { float x, y; std::size_t index; };
   constexpr RoutedTile routedTiles[] = {
-      {53, 114, 0}, {191, 53, 1}, {191, 175, 2}, {451, 114, 3}, {313, 53, 4},
+      {80, 172, 0}, {288, 80, 1}, {288, 264, 2}, {496, 172, 3}, {680, 172, 4},
   };
   for (const float scale : {1.0f, 1.5f}) {
     gallery.setDesignScale(scale);
-    gallery.set_bounds({0, 0, t3k::ChainGallery::width * scale, t3k::ChainGallery::height * scale});
+    gallery.set_bounds({0, 0, t3k::ChainGallery::width * scale, gallery.designHeight() * scale});
     gallery.reveal(0);
     gallery.layout_children_if_needed();
     for (auto [x, y, index] : routedTiles) {
       selected.reset();
       auto* slot = dynamic_cast<vellum::view::TextButton*>(gallery.hit_test({x * scale, y * scale}));
       if (!slot) return 1;
-      slot->on_mouse_down({53 * scale, 53 * scale});
-      slot->on_mouse_up({53 * scale, 53 * scale});
+      slot->on_mouse_down({80 * scale, 80 * scale});
+      slot->on_mouse_up({80 * scale, 80 * scale});
       if (selected != index) return 1;
     }
   }
