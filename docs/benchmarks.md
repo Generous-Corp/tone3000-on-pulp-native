@@ -862,6 +862,27 @@ residual was −106.62 dBFS. This is the VST3 extracted from the tester
 built from `e55b6c3665fce9c27d2e2d56180f6974655afedd`; local receipts
 are in `build-sdk-1.305.1/catalog-tester-e55b6c36/marshall-abba`.
 
+### Clean Catalog title build
+
+The local Apple Silicon build from
+`b747a93924b9d2a52f62d08c4ac13da6175117fd` repeated all four rigs against
+the official v0.0.14 VST3. This used the same M5 Ultra, Pulp 1.305.1,
+Vellum 0.2.8, input, CPU settings, and two ABBA rounds. The editor was
+closed and the port was built without a Catalog client ID.
+
+| Factory preset | Callback p95, upstream → port | Render CPU, upstream → port | RSS, upstream → port | Peak audio residual |
+| --- | ---: | ---: | ---: | ---: |
+| Marshall Bluesbreaker | 96.83 → 23.71 µs | 26.30 → 15.40 ms | 135.40 → 35.99 MiB | −106.62 dBFS |
+| Matchless Crunch | 46.32 → 42.63 µs | 31.76 → 29.11 ms | 51.98 → 26.09 MiB | −99.50 dBFS |
+| Ampeg Bass Drive | 116.57 → 87.14 µs | 72.27 → 54.64 ms | 68.07 → 26.60 MiB | −103.60 dBFS |
+| Bogner Fullstack | 61.09 → 59.64 µs | 41.71 → 34.20 ms | 62.96 → 26.73 MiB | −102.87 dBFS |
+
+Every render repeated byte for byte within its build and all four rigs
+passed the −95 dBFS threshold. Matchless p95 moved in the opposite
+direction in the earlier run above, and the Bogner repeat was close.
+Local input hashes and per-run receipts are in the `abba-*` subdirectories
+of `build-sdk-1.305.1/catalog-title-verification`.
+
 ### Paced A1 repeat with Pulp v1.302.0
 
 The same source and SDK rendered the standard 16-channel A1 WaveNet in
