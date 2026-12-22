@@ -799,6 +799,14 @@ int main(int argc, char** argv) {
       root.setPresetName("Dual Orange Merge", true);
     }
     root.setSpreadAvailable(false, true);
+    root.addLanePolarityControls([](std::size_t, bool) {});
+    root.setLanePolarity(true, {});
+    root.addLaneSoloControls([](std::size_t, bool) {});
+    root.setLaneSolo(true, {});
+    root.addLanePanControls([](std::size_t, float) {}, [](bool) {}, [] {});
+    root.setLanePan(true, true, {});
+    root.addAlignControls([](bool) {}, [](float) {});
+    root.setAlignState(true, false, .5f);
   }
   if (artwork) {
     if (!t3k::isArtworkUrl(argv[3])) return 2;

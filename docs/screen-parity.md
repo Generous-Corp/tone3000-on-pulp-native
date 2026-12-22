@@ -56,8 +56,13 @@ The images are both 2048 × 1228. The loaded tile rectangles and routing
 rail endpoints align. 535,002 of 2,514,944 pixels differ across the full
 screen. The port still lacks the stereo mode selector, per-lane pan and
 solo rail, input selector, and Align controls shown in this reference.
-Offscreen tests cover tile and merge selection. This capture does not
-exercise those unported controls or native host interaction.
+This baseline predates the lane and Align controls. The updated routed
+fixture captures pan, link, swap, Solo, polarity, and the basic Align
+control. In the [updated local pair](../build-sdk-1.305.1/main-stereo-routing-controls-ab.png),
+540,721 of 2,514,944 pixels differ. The
+gallery action probe exercises lane swap, Solo, polarity, and Align.
+The stereo mode and input selectors still need coverage, and native
+host interaction requires a separate pass.
 
 ## How to verify a state
 
