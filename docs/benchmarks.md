@@ -809,6 +809,28 @@ The packaged VST3 also completed a separate paced A1 GPU run with 384
 samples of reported latency. The release host emitted no Perfetto file,
 so that run provides no per-block GPU delivery or fallback evidence.
 
+### CPU factory comparison with Pulp v1.305.1
+
+The local Apple Silicon port built with Pulp v1.305.1 and Vellum 0.2.8
+ran against the released upstream v0.0.14 VST3 on M5 Ultra. Both ran in
+the same offline host with 96,000 stereo input frames at 48 kHz,
+128-frame callbacks, 850 ms settle time, 8,192 preroll frames, and the
+editor closed. Results are medians of four runs per build in two ABBA
+rounds. Use the verified factory presets and component states described
+above. The local build used no Catalog client.
+
+| Factory preset | Build | Callback median | Callback p95 | Render CPU | RSS | Instantiation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Marshall Bluesbreaker | Upstream | 20.94 µs | 92.70 µs | 25.35 ms | 137.31 MiB | 13.22 ms |
+| Marshall Bluesbreaker | Port | 17.25 µs | 29.90 µs | 15.24 ms | 35.45 MiB | 1.21 ms |
+| Matchless Crunch | Upstream | 40.75 µs | 53.13 µs | 32.24 ms | 53.73 MiB | 13.09 ms |
+| Matchless Crunch | Port | 38.31 µs | 54.86 µs | 31.35 ms | 26.14 MiB | 1.19 ms |
+
+Each build reproduced its own WAV byte for byte on each rig. Cross-build
+peak residuals were −106.62 dBFS for Marshall and −99.50 dBFS for
+Matchless. Local input hashes and per-run output are in
+`build-sdk-1.305.1/upstream-abba`.
+
 ### Paced A1 repeat with Pulp v1.302.0
 
 The same source and SDK rendered the standard 16-channel A1 WaveNet in
