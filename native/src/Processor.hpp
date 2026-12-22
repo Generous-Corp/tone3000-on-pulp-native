@@ -197,6 +197,8 @@ public:
   bool setLanePolarity(std::size_t channel, bool inverted);
   LanePan lanePan() const;
   bool setLanePan(LanePan pan);
+  bool lanePanAvailable() const;
+  bool swapStereoLanes();
   void setLaneSolo(std::size_t channel, bool solo) noexcept {
     if (channel < laneSolo_.size() && hasBranchedRouting()) laneSolo_[channel].store(solo);
   }
@@ -740,7 +742,7 @@ private:
     float mergeOffset = .5f;
     LanePan pan;
   };
-  enum class RigChange { transient, edit, restore, preset, history };
+  enum class RigChange { transient, edit, routing, restore, preset, history };
 
   using HistoryKey = std::pair<std::size_t, std::size_t>;
 

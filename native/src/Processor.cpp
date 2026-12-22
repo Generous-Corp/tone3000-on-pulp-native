@@ -174,7 +174,7 @@ void Processor::Rig::summarize() {
 
 void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::optional<HistoryKey> key) {
   rig->summarize();
-  if (change == RigChange::edit || change == RigChange::preset) {
+  if (change == RigChange::edit || change == RigChange::routing || change == RigChange::preset) {
     const auto now = std::chrono::steady_clock::now();
     const bool coalescing = key && key == lastHistoryKey_ && !undo_.empty() && redo_.empty() &&
                             now - lastHistoryEdit_ <= std::chrono::milliseconds(1500);
@@ -190,7 +190,7 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
     lastHistoryKey_.reset();
   }
   const bool restored = change == RigChange::restore || change == RigChange::preset ||
-                        change == RigChange::history;
+                        change == RigChange::history || change == RigChange::routing;
   rig->restoreGeneration = rig_->restoreGeneration + restored;
   retired_.push_back(std::move(rig_));
   rig_ = std::move(rig);
@@ -545,9 +545,38 @@ bool Processor::setLanePan(LanePan pan) {
       !std::ranges::all_of(pan.position, [](float value) { return value >= 0 && value <= 1; }))
     return false;
   auto rig = std::make_unique<Rig>(*rig_);
-  const auto key = pan.linked == rig->pan.linked ? std::optional{HistoryKey{maxBlocks, 1}} : std::nullopt;
+  std::optional<HistoryKey> key;
+  if (pan.linked == rig->pan.linked) {
+    const bool leftChanged = pan.position[0] != rig->pan.position[0];
+    const bool rightChanged = pan.position[1] != rig->pan.position[1];
+    if (pan.linked) key = HistoryKey{maxBlocks, 1};
+    else if (leftChanged != rightChanged) key = HistoryKey{maxBlocks, leftChanged ? 2u : 3u};
+  }
   rig->pan = pan;
   publishRig(std::move(rig), RigChange::edit, key);
+  flag_state_dirty();
+  return true;
+}
+
+bool Processor::lanePanAvailable() const {
+  std::lock_guard lock(rigMutex_);
+  return rig_->route && !rig_->tailHasNam && supportsStereoOutput();
+}
+
+bool Processor::swapStereoLanes() {
+  std::lock_guard lock(rigMutex_);
+  if (!rig_->route) return false;
+  auto rig = std::make_unique<Rig>(*rig_);
+  for (auto& block : rig->blocks) {
+    if (block.lane == ChainLane::left) block.lane = ChainLane::right;
+    else if (block.lane == ChainLane::right) block.lane = ChainLane::left;
+  }
+  const bool invertLeft = (rig->route & invertLeftRoute) != 0;
+  const bool invertRight = (rig->route & invertRightRoute) != 0;
+  if (invertLeft != invertRight) rig->route ^= invertLeftRoute | invertRightRoute;
+  rig->route ^= branchFromRightRoute;
+  if (rig->route & mergeRoute) rig->route ^= mergeFromRightRoute;
+  publishRig(std::move(rig), RigChange::routing);
   flag_state_dirty();
   return true;
 }

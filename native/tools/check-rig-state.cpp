@@ -696,6 +696,30 @@ int main(int argc, char** argv) {
         auto& panProcessor = static_cast<t3k::Processor&>(*panHost.processor());
         require(panProcessor.deserialize_plugin_state(panned) && panProcessor.lanePan() == editedPan,
                 "State restore lost the lane pan");
+        const t3k::LanePan movedLeft{{.25f, .7f}, false}, movedRight{{.25f, .75f}, false};
+        require(panProcessor.setLanePan(movedLeft) && panProcessor.setLanePan(movedRight) &&
+                    panProcessor.undoChain() && panProcessor.lanePan() == movedLeft &&
+                    panProcessor.undoChain() && panProcessor.lanePan() == editedPan,
+                "Independent pan edits did not get separate undo steps");
+        std::vector<t3k::ChainLane> originalLanes;
+        for (std::size_t i = 0; i < panProcessor.blockCount(); ++i)
+          originalLanes.push_back(panProcessor.blockLane(i));
+        require(panProcessor.setLanePolarity(0, true) || panProcessor.lanePolarity()[0],
+                "Could not set left lane polarity");
+        require(panProcessor.setLanePolarity(1, false) || !panProcessor.lanePolarity()[1],
+                "Could not clear right lane polarity");
+        const auto beforeSwap = panProcessor.serialize_plugin_state();
+        require(panProcessor.swapStereoLanes() && panProcessor.lanePan() == editedPan &&
+                    panProcessor.lanePolarity() == std::array{false, true},
+                "Swap did not exchange polarity while retaining pan");
+        for (std::size_t i = 0; i < originalLanes.size(); ++i) {
+          using Lane = t3k::ChainLane;
+          const auto lane = originalLanes[i];
+          const auto expected = lane == Lane::left ? Lane::right : lane == Lane::right ? Lane::left : lane;
+          require(panProcessor.blockLane(i) == expected, "Swap changed the wrong lane");
+        }
+        require(panProcessor.undoChain() && panProcessor.serialize_plugin_state() == beforeSwap,
+                "Undo did not restore the original lanes");
         if (processor.chainRouting().merged) {
           const auto count = processor.blockCount();
           pulp::format::HeadlessHost unedited(createTone3000);

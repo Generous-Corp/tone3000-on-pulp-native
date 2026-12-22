@@ -478,7 +478,7 @@ public:
   }
 
   void addLanePanControls(std::function<void(std::size_t, float)> change,
-                          std::function<void(bool)> link) {
+                          std::function<void(bool)> link, std::function<void()> swap) {
     constexpr const char* names[]{"Pan L", "Pan R"};
     for (std::size_t channel = 0; channel < lanePanKnobs_.size(); ++channel) {
       auto knob = std::make_unique<FaceplateKnob>(names[channel], 36, true, true);
@@ -494,12 +494,19 @@ public:
     button->on_toggle = std::move(link);
     lanePanLink_ = button.get();
     add_child(std::move(button));
+    laneSwap_ = &addAction("Swap left and right lanes", std::move(swap));
+    laneSwap_->set_visible(false);
   }
 
   void setLanePan(bool visible, bool enabled, const LanePan& pan) {
     if (!lanePanLink_) return;
-    lanePanLink_->set_visible(visible);
-    lanePanLink_->set_enabled(enabled);
+    lanePanLink_->set_visible(visible && enabled);
+    laneSwap_->set_visible(visible && enabled);
+    const bool monoSum = visible && !enabled;
+    if (monoLaneSum_ != monoSum) {
+      monoLaneSum_ = monoSum;
+      request_repaint();
+    }
     lanePanLink_->set_on(pan.linked);
     for (std::size_t channel = 0; channel < lanePanKnobs_.size(); ++channel) {
       auto* knob = lanePanKnobs_[channel];
@@ -737,8 +744,10 @@ public:
       if (auto* knob = lanePanKnobs_[channel])
         position(*knob, fit, 75, 118 + 196 * channel + fit.stretch / 2, 70, 75);
     }
-    if (lanePanLink_)
-      position(*lanePanLink_, fit, 89, 254 + fit.stretch / 2, 42, 26);
+    if (lanePanLink_) {
+      position(*lanePanLink_, fit, 84, 254 + fit.stretch / 2, 26, 26);
+      position(*laneSwap_, fit, 110, 254 + fit.stretch / 2, 26, 26);
+    }
     for (const auto& knob : knobs_) {
       if (knob.detail) {
         // The secondary face is 36 px across and shares the trim rail's centerline.
@@ -919,6 +928,8 @@ public:
     separator(canvas, plateTop);
     if (spreadAdvert_) paintSpread(canvas, fit.stretch);
     if (alignAvailable_ && !alignEnabled_) paintAlign(canvas, fit.stretch);
+    if (laneSwap_ && laneSwap_->visible()) label(canvas, "⇅", 118, 272 + fit.stretch / 2, 16, "sans-serif");
+    if (monoLaneSum_) label(canvas, "MONO", 90, 272 + fit.stretch / 2, 12, "sans-serif");
     separator(canvas, coreHeight + fit.stretch);
     paintAudioFooter(canvas, coreHeight + fit.stretch);
     paintNotice(canvas, plateTop - 24);
@@ -2083,6 +2094,8 @@ private:
   std::array<vellum::view::ToggleButton*, 2> laneSolo_{};
   std::array<vellum::view::Knob*, 2> lanePanKnobs_{};
   vellum::view::ToggleButton* lanePanLink_ = nullptr;
+  Action* laneSwap_ = nullptr;
+  bool monoLaneSum_ = false;
   Action* alignAdvert_ = nullptr;
   vellum::view::Knob* alignOffset_ = nullptr;
   vellum::view::ToggleButton* alignPower_ = nullptr;

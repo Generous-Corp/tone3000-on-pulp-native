@@ -323,6 +323,12 @@ public:
       pan.linked = linked;
       if (linked) pan.position[1] = 1 - pan.position[0];
       processor_.setLanePan(pan);
+    }, [this] {
+      try {
+        if (processor_.swapStereoLanes()) refreshBlock();
+      } catch (const std::exception& error) {
+        showMainNotice(error.what());
+      }
     });
     main_->addLaneSoloControls([this](std::size_t channel, bool solo) {
       processor_.setLaneSolo(channel, solo);
@@ -414,7 +420,7 @@ public:
     const bool showLaneRail = processor_.hasBranchedRouting() && !detailOpen_ && !tunerOpen_;
     main_->setLanePolarity(showLaneRail, processor_.lanePolarity());
     main_->setLaneSolo(showLaneRail, processor_.laneSolo());
-    main_->setLanePan(showLaneRail, processor_.supportsStereoOutput(), processor_.lanePan());
+    main_->setLanePan(showLaneRail, processor_.lanePanAvailable(), processor_.lanePan());
     const bool branched = processor_.hasBranchedRouting();
     main_->setSpreadAvailable(processor_.supportsStereoOutput() && !branched, branched);
     main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);

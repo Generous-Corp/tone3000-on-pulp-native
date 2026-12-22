@@ -271,7 +271,18 @@ int checkGallery() {
   solo->on_mouse_down({9, 10});
   solo->on_mouse_up({9, 10});
   if (soloLane != 0) return 1;
-  std::cout << "Gallery hit tests, Load File, Align, polarity and Solo actions passed.\n";
+  bool swapped = false;
+  root.addLanePanControls([](std::size_t, float) {}, [](bool) {}, [&] { swapped = true; });
+  root.setLanePan(true, true, {});
+  root.layout_children();
+  auto* swap = dynamic_cast<vellum::view::TextButton*>(root.hit_test({123, 267}));
+  if (!swap || swap->label() != "Swap left and right lanes") return 1;
+  swap->on_mouse_down({13, 13});
+  swap->on_mouse_up({13, 13});
+  if (!swapped) return 1;
+  root.setLanePan(true, false, {});
+  if (swap->visible()) return 1;
+  std::cout << "Gallery hit tests, Load File, Align, polarity, Solo and lane swap actions passed.\n";
   return 0;
 }
 
