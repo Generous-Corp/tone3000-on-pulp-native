@@ -991,21 +991,28 @@ built from `e55b6c3665fce9c27d2e2d56180f6974655afedd`; local receipts
 are in `build-sdk-1.305.1/catalog-tester-e55b6c36/marshall-abba`.
 
 The notarized Apple Silicon tester from
-`6050f4ca1d914638990e53d230eace556ddf9b6d` repeated Marshall Bluesbreaker
-with the same input, component state, and two-round protocol. These
-results use the packaged VST3 with the editor closed.
+`6050f4ca1d914638990e53d230eace556ddf9b6d` repeated all four factory rigs
+with the same stereo input and two-round protocol. Each row uses the
+packaged VST3 with the editor closed.
 
-| Build | Callback median | Callback p95 | Render CPU | RSS | Instantiation |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Upstream v0.0.14 | 20.51 µs | 88.74 µs | 23.77 ms | 130.97 MiB | 11.83 ms |
-| Signed port tester | 17.19 µs | 19.99 µs | 14.57 ms | 31.24 MiB | 1.07 ms |
+| Factory preset | Build | Callback median | Callback p95 | Render CPU | RSS | Instantiation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Marshall Bluesbreaker | Upstream v0.0.14 | 20.51 µs | 88.74 µs | 23.77 ms | 130.97 MiB | 11.83 ms |
+| Marshall Bluesbreaker | Signed port tester | 17.19 µs | 19.99 µs | 14.57 ms | 31.24 MiB | 1.07 ms |
+| Matchless Crunch | Upstream v0.0.14 | 40.52 µs | 43.51 µs | 30.75 ms | 50.31 MiB | 12.10 ms |
+| Matchless Crunch | Signed port tester | 37.38 µs | 40.49 µs | 28.42 ms | 24.25 MiB | 1.07 ms |
+| Ampeg Bass Drive | Upstream v0.0.14 | 83.49 µs | 92.31 µs | 63.91 ms | 66.27 MiB | 11.63 ms |
+| Ampeg Bass Drive | Signed port tester | 69.75 µs | 76.76 µs | 53.17 ms | 24.89 MiB | 1.09 ms |
+| Bogner Fullstack | Upstream v0.0.14 | 49.40 µs | 52.83 µs | 37.61 ms | 63.49 MiB | 11.99 ms |
+| Bogner Fullstack | Signed port tester | 40.44 µs | 43.84 µs | 30.76 ms | 24.67 MiB | 1.03 ms |
 
-Each build repeated its output byte for byte. The largest cross-build
-residual was −106.62 dBFS, with zero samples outside tolerance. The port
-installer SHA-256 is
+Each build repeated its output byte for byte for every rig. Peak residuals
+were −106.62 dBFS for Marshall, −99.50 dBFS for Matchless, −103.60 dBFS for
+Ampeg, and −102.87 dBFS for Bogner, with zero samples outside tolerance.
+The port installer SHA-256 is
 `0c1e9195fbb0a1a054b6b1f074171dca14b1ea6e5caaccf51827e93c03404fc8`.
-The input, binary hashes, and per-run receipts are under
-`build-sdk-1.305.1/exact-6050f4c/marshall-abba`.
+The per-rig receipts under `build-sdk-1.305.1/exact-6050f4c` include the
+input and binary hashes, timings, and output WAVs.
 
 ### Clean Catalog title build
 
