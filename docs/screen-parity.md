@@ -81,6 +81,17 @@ gallery action probe exercises lane swap, Solo, polarity, and Align.
 The stereo mode and input selectors still need coverage, and native
 host interaction requires a separate pass.
 
+## Hosted model and state restore
+
+The notarized Apple Silicon package built from
+`6050f4ca1d914638990e53d230eace556ddf9b6d` passed 24 hosted checks. Eight
+checksum-matched NAM fixtures covered LSTM, WaveNet A1 and A2, slimmable
+models, and conditioned WaveNet. Each rig used the same 2.665 s stereo
+reverb WAV at 44.1 kHz (`5318f54e0aa436e226837249877e6f8d5ae765f4caaa5a6c3a09ff5030ac3f10`).
+AUv2, VST3, and CLAP each rendered identical samples after restoring state
+into a fresh instance. The checks used `tone3000-check-rig-state` against
+the signed bundles extracted from the package and loaded the assets from disk.
+
 ## How to verify a state
 
 1. Use the upstream scenario as the reference. Pin the revision, logical size, scale,
