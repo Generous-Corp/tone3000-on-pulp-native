@@ -881,6 +881,14 @@ adding 384 samples of host latency. Both GPU runs matched CPU to
 The hosted probe reports latency and output. The direct probe supplies
 delivery counts. Local receipts are in `build-sdk-1.305.1/paced-gpu`.
 
+Removing the cabinet reproduces the earlier raw-output failure on v1.305.1.
+The direct run delivered 3,126 GPU blocks with zero CPU fallbacks, but the
+384-sample-aligned residual peaked at −86.42 dBFS at 3.053 seconds.
+5,022 interleaved samples exceeded the −95 dBFS threshold across the
+render, including after the first second. The result rules out treating
+the failure as a startup-only discrepancy or crediting the cabinet-equipped
+pass as raw NAM equivalence.
+
 ### Small host buffers with A1
 
 The v1.302.0 headless renderer repeated the 16-channel A1 workload at 48 kHz
