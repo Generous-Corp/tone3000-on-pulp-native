@@ -102,8 +102,16 @@ public:
   }
 
 private:
-  static constexpr float infoBarHeight = 84;
-  static constexpr float contentHeight = 612 + infoBarHeight;
+  static constexpr float infoTop = 76;
+  static constexpr float gateTop = 193;
+  static constexpr float pitchTop = 289;
+  static constexpr float modelHeading = 419;
+  static constexpr float liteTop = 483;
+  static constexpr float fullTop = 542;
+  static constexpr float blockSizeTop = 615;
+  static constexpr float normalizationTop = 690;
+  static constexpr float versionTop = 764;
+  static constexpr float contentHeight = 800;
 
   class Content final : public vellum::view::View {
   public:
@@ -119,14 +127,14 @@ private:
   void layoutContent() {
     const auto [left, width] = column();
     close_->set_bounds({left + width - 28, 28, 28, 28});
-    infoBar_->set_bounds({left + width - 40, 76, 40, 24});
-    gate_->set_bounds({left + width - 40, 76 + infoBarHeight, 40, 24});
-    pitch_->set_bounds({left + width - 40, 157 + infoBarHeight, 40, 24});
-    lite_->set_bounds({left, 312 + infoBarHeight, width, 48});
-    full_->set_bounds({left, 366 + infoBarHeight, width, 48});
-    blockSize_->set_bounds({left + width - 40, 429 + infoBarHeight, 40, 24});
-    blockNormalize_->set_bounds({left + width - 40, 504 + infoBarHeight, 40, 24});
-    if (version_) version_->set_bounds({left, 576 + infoBarHeight, width, 24});
+    infoBar_->set_bounds({left + width - 40, infoTop, 40, 24});
+    gate_->set_bounds({left + width - 40, gateTop, 40, 24});
+    pitch_->set_bounds({left + width - 40, pitchTop, 40, 24});
+    lite_->set_bounds({left, liteTop, width, 48});
+    full_->set_bounds({left, fullTop, width, 48});
+    blockSize_->set_bounds({left + width - 40, blockSizeTop, 40, 24});
+    blockNormalize_->set_bounds({left + width - 40, normalizationTop, 40, 24});
+    if (version_) version_->set_bounds({left, versionTop, width, 24});
   }
 
   void paintContent(vellum::canvas::Canvas& canvas) {
@@ -141,35 +149,34 @@ private:
     canvas.set_font_full("Arial", 22, 600, 0, 0);
     canvas.fill_text("Settings", left, 49);
     canvas.set_font_full("Arial", 16, 600, 0, 0);
-    canvas.fill_text("Show Info Bar", left, 94);
+    canvas.fill_text("Show Info Bar", left, infoTop + 18);
     canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
     canvas.set_font("Arial", 14);
-    canvas.fill_text("Shows faceplate hints on hover and the CPU meter.", left, 121);
-    canvas.translate(0, infoBarHeight);
+    canvas.fill_text("Shows faceplate hints on hover and the CPU meter.", left, infoTop + 45);
     canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
     canvas.set_font_full("Arial", 16, 600, 0, 0);
-    canvas.fill_text("Show Gate", left, 94);
+    canvas.fill_text("Show Gate", left, gateTop + 18);
     canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
     canvas.set_font("Arial", 14);
-    canvas.fill_text("Reduces unwanted noise like hum and hiss while you're playing.", left, 121);
+    canvas.fill_text("Reduces unwanted noise like hum and hiss while you're playing.", left, gateTop + 45);
     canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
     canvas.set_font_full("Arial", 16, 600, 0, 0);
-    canvas.fill_text("Show Pitch Shift", left, 175);
-    canvas.fill_text("NAM A2 Size", left, 255);
+    canvas.fill_text("Show Pitch Shift", left, pitchTop + 18);
+    canvas.fill_text("NAM A2 Size", left, modelHeading);
     canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
     canvas.set_font("Arial", 14);
-    canvas.fill_text("Show Pitch on the faceplate when the effect is off.", left, 202);
-    canvas.fill_text("Default size for new NAM blocks. Existing blocks keep their", left, 282);
-    canvas.fill_text("own, so presets load as saved.", left, 301);
+    canvas.fill_text("Show Pitch on the faceplate when the effect is off.", left, pitchTop + 45);
+    canvas.fill_text("Default size for new NAM blocks. Existing blocks keep their", left, modelHeading + 28);
+    canvas.fill_text("own, so presets load as saved.", left, modelHeading + 48);
     canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
     canvas.set_font_full("Arial", 16, 600, 0, 0);
-    canvas.fill_text("Per-Block NAM Size", left, 446);
-    canvas.fill_text("Per-Block Normalization", left, 521);
+    canvas.fill_text("Per-Block NAM Size", left, blockSizeTop + 18);
+    canvas.fill_text("Per-Block Normalization", left, normalizationTop + 18);
     canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
     canvas.set_font("Arial", 14);
-    canvas.fill_text("Show the LITE/FULL switch on A2 NAM blocks.", left, 472);
-    canvas.fill_text("Show the normalization control on each NAM block.", left, 547);
-    if (saveFailed_) canvas.fill_text("Could not save settings.", left, 571);
+    canvas.fill_text("Show the LITE/FULL switch on A2 NAM blocks.", left, blockSizeTop + 45);
+    canvas.fill_text("Show the normalization control on each NAM block.", left, normalizationTop + 45);
+    if (saveFailed_) canvas.fill_text("Could not save settings.", left, versionTop - 5);
     canvas.restore();
   }
 

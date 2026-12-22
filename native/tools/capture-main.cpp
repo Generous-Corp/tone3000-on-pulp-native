@@ -38,7 +38,7 @@ int checkSettings(const std::string& path) {
   infoBar->on_mouse_up({20, 12});
   settings.refresh();
   if (infoBar->is_on() || showInfoBar) return 1;
-  auto* gate = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 172}));
+  auto* gate = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 205}));
   if (!gate || !gate->is_on() || !showGate) return 1;
   gate->on_mouse_down({20, 12});
   gate->on_mouse_up({20, 12});
@@ -47,35 +47,27 @@ int checkSettings(const std::string& path) {
   t3k::SettingsScreen reopened(path, [] {}, applyGate);
   reopened.set_bounds({0, 0, 1024, 614});
   reopened.layout_children_if_needed();
-  auto* restored = dynamic_cast<vellum::view::Toggle*>(reopened.hit_test({708, 172}));
+  auto* restored = dynamic_cast<vellum::view::Toggle*>(reopened.hit_test({708, 205}));
   if (!restored || restored->is_on() || showGate) return 1;
   restored->on_mouse_down({20, 12});
   restored->on_mouse_up({20, 12});
   settings.refresh();
   if (!gate->is_on() || !showGate) return 1;
 
-  auto* full = dynamic_cast<vellum::view::TextButton*>(settings.hit_test({320, 465}));
+  auto* full = dynamic_cast<vellum::view::TextButton*>(settings.hit_test({320, 557}));
   if (!full || full->label() != "A2-Full") return 1;
   full->on_mouse_down({24, 15});
   full->on_mouse_up({24, 15});
   pulp::state::PropertiesFile preferences;
   if (!preferences.load(path) || !preferences.get_bool(t3k::fullNamTierPreference).value_or(false)) return 1;
   reopened.refresh();
-  auto* lite = dynamic_cast<vellum::view::TextButton*>(reopened.hit_test({320, 411}));
+  auto* lite = dynamic_cast<vellum::view::TextButton*>(reopened.hit_test({320, 498}));
   if (!lite || lite->label() != "A2-Lite") return 1;
   lite->on_mouse_down({24, 15});
   lite->on_mouse_up({24, 15});
   if (!preferences.load(path) || preferences.get_bool(t3k::fullNamTierPreference) != false) return 1;
 
-  auto* blockSize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 525}));
-  auto* blockNormalize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 600}));
-  if (!blockSize || !blockNormalize) return 1;
-  blockSize->on_mouse_down({20, 12});
-  blockNormalize->on_mouse_down({20, 12});
-  reopened.refresh();
-  if (!reopened.showsBlockSize() || !reopened.showsBlockNormalize()) return 1;
-
-  auto* pitch = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 253}));
+  auto* pitch = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 301}));
   if (!pitch || pitch->is_on()) return 1;
   pitch->on_mouse_down({20, 12});
   pitch->on_mouse_up({20, 12});
@@ -83,29 +75,37 @@ int checkSettings(const std::string& path) {
   if (!reopened.showsPitch()) return 1;
 
   auto* scroll = dynamic_cast<vellum::view::ScrollView*>(gate->parent()->parent());
-  if (!scroll || settings.hit_test({320, 672})) return 1;
-  scroll->scroll_by(0, 100, false);
+  if (!scroll || settings.hit_test({320, 776})) return 1;
+  scroll->scroll_by(0, 240, false);
   const float firstOffset = scroll->scroll_y();
-  auto* version = settings.hit_test({320, 672 - firstOffset});
-  if (firstOffset <= 58 || !version || version == &settings) return 1;
+  auto* version = settings.hit_test({320, 776 - firstOffset});
+  if (firstOffset <= 162 || !version || version == &settings) return 1;
   version->on_mouse_down({24, 12});
   version->on_mouse_up({24, 12});
   if (!aboutOpened) return 1;
+
+  auto* blockSize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 627 - firstOffset}));
+  auto* blockNormalize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 702 - firstOffset}));
+  if (!blockSize || !blockNormalize) return 1;
+  blockSize->on_mouse_down({20, 12});
+  blockNormalize->on_mouse_down({20, 12});
+  reopened.refresh();
+  if (!reopened.showsBlockSize() || !reopened.showsBlockNormalize()) return 1;
 
   settings.set_bounds({0, 0, 1024, 400});
   settings.layout_children_if_needed();
   scroll->scroll_by(0, 300, false);
   const float offset = scroll->scroll_y();
-  if (offset <= 272 || settings.hit_test({320, 672 - offset}) != version) return 1;
+  if (offset <= 376 || settings.hit_test({320, 776 - offset}) != version) return 1;
   aboutOpened = false;
   version->on_mouse_down({24, 12});
   version->on_mouse_up({24, 12});
   if (!aboutOpened) return 1;
   settings.set_bounds({0, 0, 1024, 614});
   settings.layout_children_if_needed();
-  if (scroll->scroll_y() > 82) return 1;
+  if (scroll->scroll_y() > 186) return 1;
   scroll->scroll_by(0, -300, false);
-  if (scroll->scroll_y() != 0 || settings.hit_test({320, 672})) return 1;
+  if (scroll->scroll_y() != 0 || settings.hit_test({320, 776})) return 1;
 
   auto* close = settings.hit_test({714, 42});
   if (!close || close == &settings) return 1;
@@ -116,7 +116,7 @@ int checkSettings(const std::string& path) {
   t3k::SettingsScreen unwritable(path + "/settings.json", [] {}, applyGate);
   unwritable.set_bounds({0, 0, 1024, 614});
   unwritable.layout_children_if_needed();
-  auto* unsaved = dynamic_cast<vellum::view::Toggle*>(unwritable.hit_test({708, 172}));
+  auto* unsaved = dynamic_cast<vellum::view::Toggle*>(unwritable.hit_test({708, 205}));
   if (!unsaved || !unsaved->is_on()) return 1;
   unsaved->on_mouse_down({20, 12});
   unsaved->on_mouse_up({20, 12});
