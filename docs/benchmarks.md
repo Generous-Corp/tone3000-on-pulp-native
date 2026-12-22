@@ -992,6 +992,22 @@ Wobble enabled, both builds rendered but independently modulated the
 signal. The isolated Dual Orange head diagnostic remained slightly
 above the threshold at −94.51 dBFS.
 
+### Hosted factory preset restore
+
+Pass a converted preset and the three local plugin artifacts to exercise
+complete state and the reported tail across the macOS formats.
+
+```sh
+tone3000-check-rig-state --verify-preset "$PRESET" "$CLAP_BINARY" "$VST3_BUNDLE" "$AU_BINARY"
+```
+
+AUv2, VST3, and CLAP rendered sample-identical output to the direct port
+for the eight deterministic factory presets and Dumble Spread with
+Wobble disabled. Each comparison drove 8,192 frames of stereo input at
+48 kHz and included the reported tail, up to 375,040 total frames for
+Stereo Crunch Verb. AU also reported the expected 0, 768, 1,488, and 0
+samples of added pitch latency during the control changes.
+
 ### Paced A1 repeat with Pulp v1.302.0
 
 The same source and SDK rendered the standard 16-channel A1 WaveNet in

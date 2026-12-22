@@ -255,12 +255,15 @@ void checkClapState(const char* binary, const std::vector<uint8_t>& seed,
     return bytes;
   };
 
+  pulp::format::HeadlessHost reference(createTone3000);
+  require(reference.load_state(seed), "Could not read the CLAP test seed");
   auto verify = [&](const std::vector<uint8_t>& bytes) {
     pulp::format::HeadlessHost restored(createTone3000);
     require(restored.load_state(bytes), "Could not restore the state saved by CLAP");
     require(restored.processor()->serialize_plugin_state() == assets, "CLAP changed the embedded assets");
-    require(std::abs(restored.state().get_value(t3k::inputLevelId) - 0.375f) < 1e-5f, "CLAP changed the input level");
-    require(std::abs(restored.state().get_value(t3k::outputLevelId) - 0.625f) < 1e-5f, "CLAP changed the output level");
+    for (const auto& control : t3k::controls)
+      require(restored.state().get_value(control.id) == reference.state().get_value(control.id),
+              "CLAP changed a saved parameter");
     restored.prepare(48000, 128, 2, 2);
     require(render(restored, expectedTail) == expected, "State saved by CLAP rendered different samples");
   };
@@ -420,12 +423,14 @@ void checkAuState(const char* binary, const std::vector<uint8_t>& seed,
             "AU rejected a pitch control");
     renderBlocks(renderAu);
   };
+  set(t3k::pitchEnabledId, 0);
   const auto baseLatency = latency();
-  set(t3k::pitchEnabledId, 1);
-  require(latency() == baseLatency + 768, "AU did not report 30 ms pitch window latency");
+  set(t3k::pitchWindowId, 1.f / 3.f);
   set(t3k::pitchStepId, 0);
   constexpr float fractionalPitch = 27.5f / 48.f;
   set(t3k::pitchSemitonesId, fractionalPitch);
+  set(t3k::pitchEnabledId, 1);
+  require(latency() == baseLatency + 768, "AU did not report 30 ms pitch window latency");
   AudioUnitParameterValue restoredPitch = 0;
   require(AudioUnitGetParameter(unit, t3k::pitchSemitonesId, kAudioUnitScope_Global, 0,
                                 &restoredPitch) == noErr && restoredPitch == fractionalPitch &&
@@ -641,15 +646,17 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
-  if (argc == 3 && std::string_view(argv[1]) == "--verify-preset") {
+  if (argc >= 3 && std::string_view(argv[1]) == "--verify-preset") {
     try {
       pulp::format::HeadlessHost host(createTone3000);
       auto& processor = static_cast<t3k::Processor&>(*host.processor());
       const auto values = processor.loadPreset(argv[2]);
       for (std::size_t i = 0; i < values.size(); ++i)
         host.state().set_value(t3k::controls[i].id, values[i]);
+      const auto seed = host.save_state();
       host.prepare(48000, 128, 2, 2);
-      const auto samples = render(host);
+      const auto tailFrames = argc > 3 ? host.processor()->descriptor().tail_samples : 0;
+      const auto samples = render(host, tailFrames);
       require(std::all_of(samples.begin(), samples.end(), [](float value) {
         return std::isfinite(value);
       }), "Preset rendered nonfinite samples");
@@ -669,10 +676,26 @@ int main(int argc, char** argv) {
                     restoredProcessor.serialize_plugin_state() == moved,
                 "Save and restore did not preserve the routed move");
         restored.prepare(48000, 128, 2, 2);
-        const auto movedSamples = render(restored);
+        const auto movedSamples = render(restored, tailFrames);
         require(movedSamples != samples && std::all_of(movedSamples.begin(), movedSamples.end(),
                     [](float value) { return std::isfinite(value); }),
                 "The routed move did not produce valid changed audio");
+      }
+      if (argc > 3) {
+#if defined(T3K_CHECK_PLUGIN_FORMATS) && defined(T3K_CHECK_AUV2)
+        require(argc == 6, "Pass the CLAP executable, VST3 bundle and AU executable");
+        pulp::format::HeadlessHost reference(createTone3000);
+        require(reference.load_state(seed), "Could not reload the factory preset");
+        const auto processorState = reference.processor()->serialize_plugin_state();
+        reference.prepare(48000, 128, 2, 2);
+        const auto expected = render(reference, tailFrames);
+        require(expected == samples, "Direct preset restore rendered different samples");
+        checkClapState(argv[3], seed, processorState, expected, tailFrames);
+        checkVst3State(argv[4], seed, expected, tailFrames);
+        checkAuState(argv[5], seed, expected, tailFrames);
+#else
+        throw std::runtime_error("Hosted preset comparison requires the macOS format checker");
+#endif
       }
       std::cout << "Loaded " << processor.blockCount() << " blocks and rendered "
                 << samples.size() / 2 << " stereo frames\n";
