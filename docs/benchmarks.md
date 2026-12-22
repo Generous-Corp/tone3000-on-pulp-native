@@ -853,6 +853,15 @@ Matchless, −103.60 dBFS for Ampeg, and −102.87 dBFS for Bogner.
 Local input hashes and per-run output are in
 `build-sdk-1.305.1/upstream-abba`.
 
+The notarized Catalog-enabled tester repeated Marshall Bluesbreaker against
+upstream under the same two-round protocol. Callback p95 was 93.66 µs
+upstream and 37.41 µs in the packaged port. Render CPU measured 25.87
+and 15.80 ms, and resident memory measured 145.30 and 35.82 MiB.
+Both bundles repeated their own audio byte for byte and cross-build peak
+residual was −106.62 dBFS. This is the VST3 extracted from the tester
+built from `e55b6c3665fce9c27d2e2d56180f6974655afedd`; local receipts
+are in `build-sdk-1.305.1/catalog-tester-e55b6c36/marshall-abba`.
+
 ### Paced A1 repeat with Pulp v1.302.0
 
 The same source and SDK rendered the standard 16-channel A1 WaveNet in
