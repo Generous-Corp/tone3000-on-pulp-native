@@ -28,7 +28,7 @@ else()
     set(_bundle_id "com.generouscorp.tone3000.preview")
 endif()
 set(_vendor "Generous Corp")
-set(T3K_BUILD_VERSION "0.0.1" CACHE STRING "Numeric app and plugin bundle version")
+set(T3K_BUILD_VERSION "0.0.2" CACHE STRING "Numeric app and plugin bundle version")
 if(NOT T3K_BUILD_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+$")
     message(FATAL_ERROR "T3K_BUILD_VERSION must have three numeric components")
 endif()
@@ -92,6 +92,9 @@ else()
         endif()
 
         set(_formats VST3 CLAP Standalone)
+        if(PULP_HAS_AAX)
+            list(APPEND _formats AAX)
+        endif()
         option(T3K_MACOS_AUV3 "Build a macOS AUv3 preview instead of the AUv2 component" OFF)
         set(_component_code TnPv)
         if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
@@ -113,6 +116,8 @@ else()
         FORMATS ${_formats}
         PLUGIN_CODE ${_component_code}
         MANUFACTURER_CODE Gnrs
+        AAX_PRODUCT_CODE T3KP
+        AAX_NATIVE_CODE T3KN
         PLUGIN_NAME "${_plugin_name}"
         BUNDLE_ID "${_bundle_id}"
         MANUFACTURER "${_vendor}"
