@@ -1,15 +1,18 @@
-# AAX copy protection
+# AAX signing and copy protection
 
-Pulp AAX builds do not require PACE Fusion copy protection. A product can build,
-Apple-sign, package, and distribute an AAX bundle with the Avid SDK alone.
+The external Avid SDK is required to build AAX. PACE Fusion copy protection is
+optional. An Apple-signed AAX bundle without a PACE signature can be inspected
+and packaged, but Pro Tools load compatibility requires a separate host test.
 
-At first-run setup, the release workflow should detect whether Fusion tooling,
-wrap configuration, customer authorization, and the expected iLok/keychain state
-are available. If they are present, offer the optional PACE wrapping step. If
-they are absent, report that copy protection is not configured and continue with
-the ordinary Apple-signed AAX release. Missing Fusion setup must never block a
-product that has chosen to distribute an unprotected AAX.
+Use a Developer ID Application identity to sign any embedded dylibs first and
+the AAX bundle second. Run `codesign --verify --deep --strict` on the bundle.
+For a PACE-signed build, use the authorized PACE workflow and preserve its
+signature when staging. For an Apple-only test candidate, the Pulp combined
+installer supports the explicit `--allow-unverified-aax-wrap` option when
+using a Pulp revision with that packaging support.
 
-If copy protection is later desired, configure the PACE Fusion customer account,
-wrap configuration, and keychain/iLok authorization on the build machine, then
-wrap the already-built AAX bundle before the installer packaging step.
+Sign the resulting installer with Developer ID Installer. Wait for Apple
+notarization to return Accepted, staple the ticket, and validate with
+`xcrun stapler validate` and `spctl -a -vv --type install`. Generate the
+checksum after stapling. Verify the packaged AAX in Pro Tools before claiming
+host compatibility.

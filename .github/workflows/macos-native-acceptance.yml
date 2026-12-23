@@ -45,6 +45,8 @@ jobs:
           echo 'ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1  '"$GITHUB_WORKSPACE/inputs/model.nam" | shasum -a 256 -c
           echo '85931647992bb5035d9c29e5da1b4f410402b801b171923bc015bb4a0cde9da6  '"$GITHUB_WORKSPACE/inputs/cabinet.wav" | shasum -a 256 -c
       - name: Build local plugin formats
+        env:
+          T3K_CATALOG_CLIENT_ID: ${{ vars.T3K_CATALOG_CLIENT_ID }}
         shell: bash
         run: |
           set -euo pipefail

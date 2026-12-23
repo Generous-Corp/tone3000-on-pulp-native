@@ -26,6 +26,17 @@ users updating AU, VST3, and CLAP.
 
 ## Publishing from a local build host
 
+GitHub Actions reads the public OAuth client ID from the repository variable
+`T3K_CATALOG_CLIENT_ID`. For a fresh local build, export the same variable or
+pass it explicitly to CMake. Keep the TONE3000 secret key out of release builds.
+
+Configure the distribution build with `-DT3K_REQUIRE_CATALOG_SIGN_IN=ON` and
+`-DT3K_CATALOG_CLIENT_ID=<registered public client ID>`. All native editor
+targets use this shared setting. Before publishing, open each shipped plugin
+format in its host and verify that a signed-out user can start sign-in, complete
+it, and load a catalog tone. Check AU in Logic even if the standalone app is
+already signed in.
+
 Use the managed GitHub App through `ghapp` for releases built and
 qualified on local infrastructure. Spectr 1.0.14 used this path to
 publish a notarized installer and signed appcast. [Published Spectr release](https://github.com/danielraffel/spectr/releases/tag/v1.0.14)
