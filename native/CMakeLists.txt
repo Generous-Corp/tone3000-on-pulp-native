@@ -29,7 +29,7 @@ else()
     set(_bundle_id "com.generouscorp.tone3000.preview")
 endif()
 set(_vendor "Generous Corp")
-set(T3K_BUILD_VERSION "0.0.1" CACHE STRING "Numeric app and plugin bundle version")
+set(T3K_BUILD_VERSION "0.0.3" CACHE STRING "Numeric app and plugin bundle version")
 if(NOT T3K_BUILD_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+$")
     message(FATAL_ERROR "T3K_BUILD_VERSION must have three numeric components")
 endif()
@@ -82,9 +82,13 @@ else()
             target_compile_features(tone3000-capture-main PRIVATE cxx_std_23)
             target_compile_definitions(tone3000-capture-main PRIVATE PULP_PLUGIN_VERSION="${_plugin_version}")
         endif()
-        set(T3K_CATALOG_CLIENT_ID "" CACHE STRING "Public TONE3000 OAuth client identifier")
+        set(T3K_CATALOG_CLIENT_ID "$ENV{T3K_CATALOG_CLIENT_ID}" CACHE STRING "Public TONE3000 OAuth client identifier")
         if(NOT T3K_CATALOG_CLIENT_ID MATCHES "^[A-Za-z0-9._~-]*$")
             message(FATAL_ERROR "T3K_CATALOG_CLIENT_ID contains unsupported characters")
+        endif()
+        option(T3K_REQUIRE_CATALOG_SIGN_IN "Require catalog sign-in for a distribution build" OFF)
+        if(T3K_REQUIRE_CATALOG_SIGN_IN AND T3K_CATALOG_CLIENT_ID STREQUAL "")
+            message(FATAL_ERROR "Catalog sign-in is required for this build. Set T3K_CATALOG_CLIENT_ID to the registered public OAuth client ID.")
         endif()
         target_compile_definitions(tone3000-controls INTERFACE
             T3K_CATALOG_CLIENT_ID="${T3K_CATALOG_CLIENT_ID}")
@@ -93,6 +97,9 @@ else()
         endif()
 
         set(_formats VST3 CLAP Standalone)
+        if(T3K_AAX_PREVIEW AND NOT PULP_HAS_AAX)
+            message(FATAL_ERROR "AAX was requested but is unavailable. Use an AAX-capable Pulp SDK, enable PULP_ENABLE_AAX, and set PULP_AAX_SDK_DIR to the external Avid SDK.")
+        endif()
         if(T3K_AAX_PREVIEW)
             list(APPEND _formats AAX)
         endif()
@@ -117,6 +124,8 @@ else()
         FORMATS ${_formats}
         PLUGIN_CODE ${_component_code}
         MANUFACTURER_CODE Gnrs
+        AAX_PRODUCT_CODE T3KP
+        AAX_NATIVE_CODE T3KN
         PLUGIN_NAME "${_plugin_name}"
         BUNDLE_ID "${_bundle_id}"
         MANUFACTURER "${_vendor}"

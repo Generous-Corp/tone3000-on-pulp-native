@@ -13,6 +13,33 @@ cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH
 
 The default macOS build produces Standalone, AUv2, VST3, and CLAP. The preview starts on CPU. The **CPU/GPU** control in the editor footer selects the processing preference. With a compatible A1 WaveNet capture at 48 kHz, the footer reports GPU deliveries, CPU fallbacks, and added latency. Each active GPU NAM stage adds 384 samples at 48 kHz. A2 NAM, cabinets, and reverb IRs use CPU. The footer reports why the current rig stays on CPU when GPU is selected.
 
+### Build and install with AAX
+
+For AAX, use the [Pulp v1.305.2 macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/tag/v1.305.2).
+Set `PULP_SDK` to that SDK and `AAX_SDK_DIR` to your separately obtained Avid
+AAX SDK. Use a fresh build directory to keep these settings separate from an
+earlier build.
+
+```sh
+cmake -S native -B build-aax-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$PULP_SDK" -DPULP_ENABLE_AAX=ON -DT3K_AAX_PREVIEW=ON \
+  -DPULP_AAX_SDK_DIR="$AAX_SDK_DIR" -DT3K_REQUIRE_CATALOG_SIGN_IN=ON \
+  -DT3K_CATALOG_CLIENT_ID="$T3K_CATALOG_CLIENT_ID"
+"$PULP_SOURCE/tools/ci/governed-build.sh" cmake --build build-aax-release \
+  --target Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP \
+  Tone3000Native_AAX Tone3000Native_Standalone
+```
+
+Set `T3K_CATALOG_CLIENT_ID` to the registered public OAuth client ID before
+configuring a distribution build. For a local build with public Trending only,
+omit both catalog options.
+
+For a fresh install, quit your DAWs and remove any installed bundles named
+**TONE3000 Native Preview** from Applications and the AU, VST3, CLAP, and AAX
+plugin folders. System-wide locations can require administrator approval.
+Run the signed and notarized combined installer, then reopen the DAW and rescan
+if needed. See [AAX signing and host verification](docs/aax-copy-protection.md).
+
 The v1.302.0 Intel SDK builds the processor, and the x86_64 test runner passed under Rosetta 2. The macOS universal package needs an x86_64 Vellum SDK with the native editor bridge. The released Pulp SDKs for Windows x64 and ARM64 and Linux x64 and AArch64 also lack that bridge. Full editor delivery on those platforms needs a released Vellum editor SDK and native build, host, and package qualification. [Linux and Windows SDK release work](https://github.com/Generous-Corp/vellum/issues/1228)
 
 Select a signal-chain tile to open its block controls. The power button bypasses the selected block and preserves its settings and assets. For a Catalog block, click the model name to search its captures or use the arrows to switch models.
