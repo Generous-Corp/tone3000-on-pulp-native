@@ -26,7 +26,7 @@ users updating AU, VST3, and CLAP.
 
 ## Publishing from a local build host
 
-GitHub Actions reads the public OAuth client ID from the repository variable
+GitHub Actions reads the public OAuth client ID from the repository secret
 `T3K_CATALOG_CLIENT_ID`. For a fresh local build, export the same variable or
 pass it explicitly to CMake. Keep the TONE3000 secret key out of release builds.
 
