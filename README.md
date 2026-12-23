@@ -25,7 +25,7 @@ For an upstream preset with a supported serial NAM and IR chain, run `python3 to
 
 ## Performance
 
-The upstream v0.0.14 VST3 and this port's CPU mode ran in the same offline Pulp v1.301.0 host on an Apple M5 Ultra. Each run used the same A2 Lite model, mono IR and stereo input at 48 kHz with 128-frame callbacks. Each result is the median of twelve runs per build after warmup. Process CPU and resident memory include the host and plugin threads.
+A local VST3 build from upstream v0.0.14 source and this port's CPU mode ran in the same offline Pulp v1.301.0 host on an Apple M5 Ultra. Each run used the same A2 Lite model, mono IR and stereo input at 48 kHz with 128-frame callbacks. Each result is the median of twelve runs per build after warmup. Process CPU and resident memory include the host and plugin threads.
 
 | Input IR | Build | Median callback | p95 callback | Process CPU | RSS |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -35,6 +35,19 @@ The upstream v0.0.14 VST3 and this port's CPU mode ran in the same offline Pulp 
 | 44.1 kHz, 1.17 s reverb | Port | 8.42 µs | 24.98 µs | 18.14 ms | 27.10 MiB |
 
 The peak sample difference between the two builds was −115.47 dBFS for the cabinet and −101.19 dBFS for the reverb. The preview supports serial NAM and IR chains. Live authenticated catalog verification, upstream routing, and preset compatibility are still in development.
+
+The released v0.0.14 VST3 and installed preview 2 also ran in the same offline host, using a serial NAM and 48 kHz cabinet preset with the gate off. The host rendered five seconds of stereo audio at 48 kHz using 128-frame callbacks. Each build ran twelve times in fresh processes, alternating in ABBA order after a 500 ms settle and 1,024 silent preroll blocks. The paired audio difference peaked at −113.72 dBFS.
+
+| Measured median | Released upstream | Preview 2 (CPU) |
+| --- | ---: | ---: |
+| Median callback | 15.23 µs | 8.25 µs |
+| p95 callback | 17.10 µs | 9.38 µs |
+| Process CPU during render | 29.33 ms | 15.98 ms |
+| Resident memory after render | 62.81 MiB | 26.14 MiB |
+| Bundle load | 11.89 ms | 4.07 ms |
+| Synchronous state-restore call | 5.90 ms | 2.80 ms |
+
+Bundle load and synchronous restore timings exclude asynchronous loading and editor startup. These results apply to the tested input. A separate input through the same serial fixture missed the −95 dBFS parity criterion at −93.54 dBFS in the gate-off state.
 
 A separate paced WaveNet test compared the port's CPU and GPU modes at 48 kHz in 127-frame callbacks. GPU mode delivered 1,873 blocks with zero fallback and added 384 samples (8 ms). This fixture used more process CPU (697.27 vs. 313.64 ms) and resident memory (42.34 vs. 19.50 MiB) in GPU mode. The GPU path keeps a CPU model advancing so it can supply latency-aligned output if a GPU deadline is missed.
 
