@@ -397,7 +397,11 @@ public:
         .min_width = MainScreen::designWidth,
         .min_height = MainScreen::designHeight,
         .max_width = 2 * MainScreen::designWidth,
-        .max_height = 2 * (MainScreen::designHeight + MainScreen::coreHeight),
+        .max_height = 2 * MainScreen::designHeight,
+        .aspect_ratio = static_cast<double>(MainScreen::designWidth) /
+                        static_cast<double>(MainScreen::designHeight),
+        .design_width = MainScreen::designWidth,
+        .design_height = MainScreen::designHeight,
         .viewport_policy = pulp::format::ViewportPolicy::Responsive,
     };
   }
@@ -1560,6 +1564,7 @@ private:
     knob->set_label(label);
     knob->flex().preferred_width = 90;
     knob->flex().preferred_height = 110;
+    knob->set_render_style(vellum::view::WidgetRenderStyle::silver);
     bindBlockKnob(*knob, member);
     blockKnobs_[index] = knob.get();
     row.add_child(std::move(knob));

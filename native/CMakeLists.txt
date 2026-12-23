@@ -120,6 +120,15 @@ else()
         CATEGORY Effect
         PROCESSOR_FACTORY createTone3000
         SOURCES src/Processor.cpp src/PitchStage.cpp)
+    if(APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/tone3000.png")
+        foreach(_icon_target IN ITEMS Tone3000Native_Standalone Tone3000Native_AU
+                                     Tone3000Native_VST3 Tone3000Native_CLAP)
+            if(TARGET ${_icon_target})
+                pulp_app_icon(${_icon_target} SOURCE
+                    "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/tone3000.png")
+            endif()
+        endforeach()
+    endif()
     if(TARGET Tone3000Native_Standalone AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         if(T3K_SPARKLE_FEED_URL)
             include("${Pulp_DIR}/PulpSparkle.cmake")
