@@ -1,0 +1,16 @@
+{
+  "block power": [128, 137, 22, 22],
+  "block EQ button": [776, 135, 39, 29],
+  "replace button": [828, 135, 27, 28],
+  "remove button": [872, 135, 27, 28],
+  "block type and badges": [401, 288, 180, 25],
+  "input meter": [143, 191, 8, 162],
+  "output meter": [873, 191, 8, 162],
+  "previous model": [196, 401, 31, 24],
+  "model title": [235, 401, 407, 24],
+  "next model": [649, 401, 29, 24],
+  "model browser and count": [681, 398, 83, 31],
+  "input knob and ring": [126, 393, 40, 39],
+  "mix knob and ring": [797, 393, 40, 39],
+  "output knob and ring": [856, 393, 40, 39]
+}

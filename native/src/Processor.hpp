@@ -1,15 +1,27 @@
 #pragma once
 
+#include "ChainLane.hpp"
+
+#include "BlockEq.hpp"
+#include "BlockSpectrum.hpp"
 #include "CabinetStage.hpp"
 #include "ChainRate.hpp"
+#include "EditorPreferences.hpp"
 #include "NoiseGate.hpp"
 #include "NamStage.hpp"
+#include "MergeStage.hpp"
+#include "PitchStage.hpp"
+#include "SpreadStage.hpp"
 #include "ToneStack.hpp"
+#include "Tuner.hpp"
 
+#include <chrono>
 #include <pulp/format/processor.hpp>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string_view>
@@ -29,6 +41,20 @@ inline constexpr pulp::state::ParamID toneBassId = 3875328266u;
 inline constexpr pulp::state::ParamID toneMidId = 3501274088u;
 inline constexpr pulp::state::ParamID toneTrebleId = 606831207u;
 inline constexpr pulp::state::ParamID toneEnabledId = 3963902915u;
+inline constexpr pulp::state::ParamID spreadEnabledId = 2093167243u;
+inline constexpr pulp::state::ParamID spreadOffsetId = 1808038041u;
+inline constexpr pulp::state::ParamID spreadWobbleId = 1919790731u;
+inline constexpr pulp::state::ParamID spreadWobbleEnabledId = 2316169968u;
+inline constexpr pulp::state::ParamID spreadCrossoverId = 828380740u;
+inline constexpr pulp::state::ParamID spreadCrossoverEnabledId = 1765218981u;
+inline constexpr pulp::state::ParamID spreadDiffuseEnabledId = 2284269741u;
+inline constexpr pulp::state::ParamID outputBalanceId = 2254188278u;
+inline constexpr pulp::state::ParamID pitchEnabledId = 1682732260u;
+inline constexpr pulp::state::ParamID pitchSemitonesId = 3362729510u;
+inline constexpr pulp::state::ParamID pitchStepId = 3727215423u;
+inline constexpr pulp::state::ParamID pitchTonalityId = 3851596490u;
+inline constexpr pulp::state::ParamID pitchWindowId = 1722843577u;
+inline constexpr pulp::state::ParamID pitchMixId = 2054950105u;
 
 struct Control {
   pulp::state::ParamID id;
@@ -50,7 +76,24 @@ inline constexpr std::array controls{
     Control{toneMidId, "toneMid", 0.5f},
     Control{toneTrebleId, "toneTreble", 0.5f},
     Control{toneEnabledId, "toneEqEnabled", 1.0f, 1.0f},
+    Control{spreadEnabledId, "spreadEnabled", 0.0f, 1.0f},
+    Control{spreadOffsetId, "spreadOffset", .8125f},
+    Control{spreadWobbleId, "spreadWobble", .25f},
+    Control{spreadWobbleEnabledId, "spreadWobbleEnabled", 1.0f, 1.0f},
+    Control{spreadCrossoverId, "spreadCrossover", .5f},
+    Control{spreadCrossoverEnabledId, "spreadCrossoverEnabled", 1.0f, 1.0f},
+    Control{spreadDiffuseEnabledId, "spreadDiffuseEnabled", 1.0f, 1.0f},
+    Control{outputBalanceId, "outputBalance", .5f},
+    Control{pitchEnabledId, "pitchEnabled", 0.f, 1.f},
+    Control{pitchSemitonesId, "pitchSemitones", .5f, 0.f},
+    Control{pitchStepId, "pitchStep", 1.f, 1.f},
+    Control{pitchTonalityId, "pitchTonality", 1.f, 0.f},
+    Control{pitchWindowId, "pitchWindow", 1.f / 3.f, 1.f / 3.f},
+    Control{pitchMixId, "pitchMix", 1.f, 0.f},
 };
+inline constexpr std::size_t toneControlCount = 12;
+inline constexpr std::size_t spreadControlCount = 7;
+inline constexpr std::size_t imageControlCount = toneControlCount + spreadControlCount + 1;
 
 using PresetValues = std::array<float, controls.size()>;
 
@@ -62,6 +105,7 @@ struct BlockSettings {
   bool normalizeModel = false;
   bool enabled = true;
   bool stereoIr = true;
+  BlockEqSettings eq;
   bool operator==(const BlockSettings&) const = default;
 };
 
@@ -71,12 +115,34 @@ inline float gateReleaseMs(float value) { return 5.0f * std::pow(100.0f, value);
 inline float gateHoldMs(float value) { return 200.0f * value; }
 inline float gateRangeDb(float value) { return 20.0f + 60.0f * value; }
 inline float targetLoudnessDb(float value) { return -60.0f + 60.0f * value; }
-inline float toneBassDb(float value) { return (value * 10.0f - 5.0f) * 4.0f; }
-inline float toneMidDb(float value) { return (value * 10.0f - 5.0f) * 3.0f; }
-inline float toneTrebleDb(float value) { return (value * 10.0f - 5.0f) * 2.0f; }
+inline float toneControlOffset(float value) {
+  // Round the stored normalized value to the knob scale before centering it.
+  const float knob = static_cast<float>(static_cast<double>(value) * 10.0);
+  return knob - 5.0f;
+}
+inline float toneBassDb(float value) { return toneControlOffset(value) * 4.0f; }
+inline float toneMidDb(float value) { return toneControlOffset(value) * 3.0f; }
+inline float toneTrebleDb(float value) { return toneControlOffset(value) * 2.0f; }
+
+struct BlockNames {
+  std::string tone;
+  std::string model;
+  std::string artwork;
+  int toneId = 0;
+  int modelId = 0;
+  int modelPage = 1;
+  bool hasOtherModels = false;
+  std::string gear;
+  int modelPosition = 0;
+  int modelCount = 0;
+};
 
 class Processor final : public pulp::format::Processor {
 public:
+  explicit Processor(std::string preferencesPath = editorPreferencesPath())
+      : preferencesPath_(std::move(preferencesPath)) {}
+
+  static constexpr std::size_t maxBlocks = 16;
   pulp::format::PluginDescriptor descriptor() const override {
     return {
         .name = PULP_PLUGIN_NAME,
@@ -94,19 +160,54 @@ public:
   void define_parameters(pulp::state::StateStore& store) override {
     for (const auto& control : controls) {
       store.add_parameter({.id = control.id, .name = control.name,
-                           .range = {0.0f, 1.0f, control.initial, control.step}});
+                           .range = {0.0f, 1.0f, control.initial, control.step},
+                           .automatable = control.id != pitchWindowId});
     }
   }
 
-  int latency_samples() const override { return latency_.load(std::memory_order_relaxed); }
+  int latency_samples() const override {
+    return latency_.load(std::memory_order_relaxed) + pitchLatency_.load(std::memory_order_relaxed);
+  }
 
   bool wants_sample_accurate_parameters() const override { return false; }
 
   void loadModel(const std::filesystem::path& file, bool append = false);
   void loadCabinet(const std::filesystem::path& file, bool append = false);
-  void loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append);
+  using BlockNames = t3k::BlockNames;
+  BlockNames blockNames(std::size_t index) const;
+  ChainLane blockLane(std::size_t index) const;
+  ChainRouting chainRouting() const;
+  struct CatalogReplaceTarget {
+    std::size_t index;
+    std::weak_ptr<const void> identity;
+  };
+  std::optional<CatalogReplaceTarget> catalogReplaceTarget(std::size_t index) const;
+  void loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
+                        std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});
+  void clearBlocks();
   bool removeLastBlock();
+  bool removeBlock(std::size_t index);
   bool moveBlock(std::size_t from, std::size_t to);
+  bool createMerge(std::size_t after);
+  bool removeMerge();
+  struct MergeAlignment { bool enabled; float offset; };
+  std::optional<MergeAlignment> mergeAlignment() const;
+  bool setMergeAlignment(MergeAlignment alignment);
+  std::array<bool, 2> lanePolarity() const;
+  bool setLanePolarity(std::size_t channel, bool inverted);
+  LanePan lanePan() const;
+  bool setLanePan(LanePan pan);
+  bool lanePanAvailable() const;
+  bool swapStereoLanes();
+  void setLaneSolo(std::size_t channel, bool solo) noexcept {
+    if (channel < laneSolo_.size() && hasBranchedRouting()) laneSolo_[channel].store(solo);
+  }
+  std::array<bool, 2> laneSolo() const noexcept {
+    return {laneSolo_[0].load(), laneSolo_[1].load()};
+  }
+  std::pair<bool, bool> historyAvailability() const;
+  bool undoChain();
+  bool redoChain();
   std::size_t blockCount() const;
   std::optional<BlockSettings> blockSettings(std::size_t index) const;
   bool blockIsModel(std::size_t index) const;
@@ -141,13 +242,39 @@ public:
     toneMid_ = state().param_reader(toneMidId);
     toneTreble_ = state().param_reader(toneTrebleId);
     toneEnabled_ = state().param_reader(toneEnabledId);
+    for (std::size_t i = 0; i < spreadControls_.size(); ++i)
+      spreadControls_[i] = state().param_reader(controls[toneControlCount + i].id);
+    outputBalance_ = state().param_reader(outputBalanceId);
+    for (std::size_t i = 0; i < pitchControls_.size(); ++i)
+      pitchControls_[i] = state().param_reader(controls[imageControlCount + i].id);
+    pitchRate_ = context.sample_rate;
+    pitchScratch_.resize(std::max(1, context.max_buffer_size));
+    pitch_.prepare(pitchRate_);
+    updatePitch();
+    stereoOutput_.store(context.output_channels > 1, std::memory_order_relaxed);
+    appliedBalance_ = context.output_channels > 1 && spreadControls_[0].get() >= .5f
+        ? outputBalance_.get() : .5f;
+    for (std::size_t channel = 0; channel < imageBalance_.size(); ++channel) {
+      imageBalance_[channel].set_ramp_time(.02f, static_cast<float>(context.sample_rate));
+      imageBalance_[channel].set_immediate(balanceGain(appliedBalance_, channel));
+    }
+    spread_.prepare(context.sample_rate);
     toneStack_.prepare(context.sample_rate);
+    tuner_.prepare(context.sample_rate);
     lastGateRelease_ = -1.0f;
     rampSamples_ = std::max(1, static_cast<int>(context.sample_rate * 0.02));
     remaining_ = 0;
+    restoreFadeSamples_ = std::max(1, static_cast<int>(context.sample_rate * 0.025));
     outputGain_ = outputTarget_ = gain(outputLevel_.get());
     gate_.prepare(context.sample_rate);
     convertRate_ = ChainRate::needsConversion(context.sample_rate);
+    for (auto& gain : laneAudibility_) {
+      gain.set_ramp_time(.02f, context.sample_rate);
+      gain.set_immediate(1.0f);
+    }
+    lanePan_.prepare(context.sample_rate);
+    merge_.prepare(ChainRate::processingRate(context.sample_rate));
+    mergePrepared_ = false;
     prepareRig(context.sample_rate, context.max_buffer_size,
                chainRate_.prepare(context.sample_rate, context.max_buffer_size));
     const float k = std::tan(std::numbers::pi_v<float> * (5.0f / static_cast<float>(context.sample_rate)));
@@ -156,15 +283,124 @@ public:
     dcDelay_.fill(0.0f);
   }
 
+  struct MeterPeaks {
+    float input;
+    float output;
+  };
+
+  void setMetering(bool enabled) noexcept {
+    if (enabled) {
+      meterReaders_.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      meterReaders_.fetch_sub(1, std::memory_order_relaxed);
+    }
+  }
+
+  struct MainMeterPeaks {
+    float input;
+    float left;
+    float right;
+    bool stereo;
+  };
+
+  bool supportsStereoOutput() const noexcept {
+    return stereoOutput_.load(std::memory_order_relaxed);
+  }
+  bool hasBranchedRouting() const noexcept {
+    return branchedRouting_.load(std::memory_order_relaxed);
+  }
+
+  float takeCallbackLoadPercent() noexcept {
+    return callbackLoadPercent_.exchange(0, std::memory_order_relaxed);
+  }
+
+  MainMeterPeaks takeMeterPeaks() noexcept {
+    return {inputMeterPeak_.exchange(0.0f, std::memory_order_relaxed),
+            outputMeterPeaks_[0].exchange(0.0f, std::memory_order_relaxed),
+            outputMeterPeaks_[1].exchange(0.0f, std::memory_order_relaxed),
+            outputMetersStereo_.load(std::memory_order_relaxed)};
+  }
+
+  TunerInput& tuner() noexcept { return tuner_; }
+  BlockSpectrum& blockSpectrum() noexcept { return blockSpectrum_; }
+
+  void setBlockMetering(std::size_t index, bool enabled) noexcept {
+    if (index >= blockMeters_.size()) return;
+    auto& readers = blockMeters_[index].readers;
+    if (enabled) readers.fetch_add(1, std::memory_order_relaxed);
+    else readers.fetch_sub(1, std::memory_order_relaxed);
+  }
+
+  MeterPeaks takeBlockMeterPeaks(std::size_t index) noexcept {
+    if (index >= blockMeters_.size()) return {};
+    auto& meter = blockMeters_[index];
+    return {meter.input.exchange(0, std::memory_order_relaxed),
+            meter.output.exchange(0, std::memory_order_relaxed)};
+  }
+
   void process(pulp::audio::BufferView<float>& output,
                const pulp::audio::BufferView<const float>& input,
                pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
                const pulp::format::ProcessContext&) override {
+    const bool meterAudio = meterReaders_.load(std::memory_order_relaxed) != 0;
+    const auto start = meterAudio ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     RigRead read(*this);
+    if (read.rig->restoreGeneration != lastRestoreGeneration_) {
+      lastRestoreGeneration_ = read.rig->restoreGeneration;
+      restoreFadeRemaining_ = read.rig->gpuRequested && !read.rig->route ? 0 : restoreFadeSamples_;
+      mergePrepared_ = false;
+    }
     auto* nam = read.rig->nam ? &read.rig->nam->stage : nullptr;
     auto* cabinet = read.rig->cabinet ? &read.rig->cabinet->stage : nullptr;
+    const bool branched = read.rig->route != 0;
+    const bool merged = (read.rig->route & mergeRoute) != 0;
     const bool stereoIr = read.rig->stereoStartIr && read.rig->stereoStartIr->stage.stereo() &&
                           output.num_channels() > 1;
+    const auto& [spreadEnabled, spreadOffset, wobbleDepth, wobbleEnabled,
+                 crossover, crossoverEnabled, diffuseEnabled] = spreadControls_;
+    const bool stereoOutput = output.num_channels() > 1;
+    const bool spreadEnabledNow = !branched && stereoOutput && spreadEnabled.get() >= .5f;
+    if (stereoOutput && !branched)
+      spread_.setTarget(spreadEnabledNow, spreadOffset.get(),
+                        wobbleEnabled.get() >= .5f ? wobbleDepth.get() : 0.f, crossover.get(),
+                        crossoverEnabled.get() >= .5f, diffuseEnabled.get() >= .5f);
+    else
+      spread_.stop();
+    const float balance = spreadEnabledNow || (branched && !merged) ? outputBalance_.get() : .5f;
+    if (balance != appliedBalance_) {
+      appliedBalance_ = balance;
+      for (std::size_t channel = 0; channel < imageBalance_.size(); ++channel)
+        imageBalance_[channel].set_target(balanceGain(balance, channel));
+    }
+    const bool balanceActive = balance != .5f || imageBalance_[0].is_smoothing();
+    const bool mergeStereo = merged && stereoOutput && !read.rig->tailHasNam;
+    const bool stereoImage = stereoOutput && ((branched && !merged) || mergeStereo || stereoIr ||
+                                               spread_.running() || (!merged && balanceActive));
+    const auto solo = laneSolo();
+    const float hearLeft = solo[1] && !solo[0] ? 0.f : 1.f;
+    const float hearRight = solo[0] && !solo[1] ? 0.f : 1.f;
+    if (branched && !merged) {
+      lanePan_.setTarget(read.rig->pan.position);
+      if (laneAudibility_[0].target() != hearLeft) laneAudibility_[0].set_target(hearLeft);
+      if (laneAudibility_[1].target() != hearRight) laneAudibility_[1].set_target(hearRight);
+    }
+    float mergeLeft = 1, mergeRight = 1;
+    if (merged) {
+      merge_.setPan(read.rig->pan.position);
+      const auto mergeBalance = outputBalance_.get();
+      mergeLeft = balanceGain(mergeBalance, 0) * ((read.rig->route & invertLeftRoute) ? -1.f : 1.f);
+      mergeRight = balanceGain(mergeBalance, 1) * ((read.rig->route & invertRightRoute) ? -1.f : 1.f);
+      mergeLeft *= hearLeft;
+      mergeRight *= hearRight;
+      if (!mergePrepared_) {
+        merge_.reset(read.rig->mergeOffset, (read.rig->route & alignRoute) != 0, mergeLeft, mergeRight);
+        mergePrepared_ = true;
+      } else {
+        merge_.setAlignment(read.rig->mergeOffset, (read.rig->route & alignRoute) != 0);
+      }
+    } else {
+      mergePrepared_ = false;
+    }
     const float inputGain = gain(inputLevel_.get());
     const bool gateEnabled = gateEnabled_.get() >= 0.5f;
     if (gateEnabled) {
@@ -180,7 +416,7 @@ public:
     gateWasEnabled_ = gateEnabled;
     const bool toneActive = toneStack_.configure(toneEnabled_.get() >= 0.5f,
         {toneBassDb(toneBass_.get()), toneMidDb(toneMid_.get()), toneTrebleDb(toneTreble_.get())});
-    const float nextTarget = gain(outputLevel_.get());
+    const float nextTarget = tuner_.muted() ? 0.0f : gain(outputLevel_.get());
     if (nextTarget != outputTarget_) {
       outputTarget_ = nextTarget;
       remaining_ = rampSamples_;
@@ -189,6 +425,18 @@ public:
 
     const auto* left = input.num_channels() > 0 ? input.channel_ptr(0) : nullptr;
     const auto* right = input.num_channels() > 1 ? input.channel_ptr(1) : nullptr;
+    tuner_.capture(left, right, input.num_samples());
+    if (meterAudio && left) {
+      float peak = 0;
+      if (right) {
+        for (std::size_t i = 0; i < input.num_samples(); ++i)
+          peak = std::max(peak, std::abs(left[i] * 0.5f + right[i] * 0.5f));
+      } else {
+        for (std::size_t i = 0; i < input.num_samples(); ++i)
+          peak = std::max(peak, std::abs(left[i]));
+      }
+      accumulatePeak(inputMeterPeak_, peak * inputGain);
+    }
     auto gateInput = [&](std::size_t sample) {
       // The default rig has one mono chain fed by the stereo fold-down.
       float mono = left ? left[sample] : 0.0f;
@@ -197,6 +445,31 @@ public:
       return gateEnabled ? gate_.processMono(driven) : driven;
     };
     auto writeOutput = [&](std::size_t sample, float wet, float wetRight) {
+      if (branched && !merged) {
+        if (read.rig->route & invertLeftRoute) wet = -wet;
+        if (read.rig->route & invertRightRoute) wetRight = -wetRight;
+        if (hearLeft != 1 || hearRight != 1 || laneAudibility_[0].is_smoothing() ||
+            laneAudibility_[1].is_smoothing()) {
+          wet *= laneAudibility_[0].next();
+          wetRight *= laneAudibility_[1].next();
+        }
+        if (balanceActive) {
+          wet *= imageBalance_[0].next();
+          wetRight *= imageBalance_[1].next();
+        }
+        if (stereoOutput) lanePan_.process(wet, wetRight);
+        else wet = (wet + wetRight) * .5f;
+      } else if (stereoImage && spread_.running()) {
+        const auto image = spread_.process(wet, stereoIr ? wetRight : wet);
+        wet = image.first;
+        wetRight = image.second;
+      } else if (!stereoIr && !mergeStereo) {
+        wetRight = wet;
+      }
+      if (!branched && stereoOutput && balanceActive) {
+        wet *= imageBalance_[0].next();
+        wetRight *= imageBalance_[1].next();
+      }
       if (remaining_ > 0)
         outputGain_ = --remaining_ == 0 ? outputTarget_ : outputGain_ + outputStep_;
       auto highpass = [&](float sampleValue, std::size_t channel) {
@@ -204,12 +477,15 @@ public:
         dcDelay_[channel] = -dcB0_ * sampleValue - dcA1_ * filtered;
         return filtered;
       };
+      float restoreGain = 1.0f;
+      if (restoreFadeRemaining_ > 0)
+        restoreGain -= static_cast<float>(--restoreFadeRemaining_) / restoreFadeSamples_;
       auto postChain = [&](float value, std::size_t channel) {
-        const float filtered = highpass(value, channel);
+        const float filtered = highpass(value, channel) * restoreGain;
         return (toneActive ? toneStack_.process(filtered, channel) : filtered) * outputGain_;
       };
       const float leftOutput = postChain(wet, 0);
-      if (stereoIr) {
+      if (stereoImage) {
         output.channel_ptr(0)[sample] = leftOutput;
         output.channel_ptr(1)[sample] = postChain(wetRight, 1);
         return;
@@ -220,62 +496,211 @@ public:
     };
 
     auto renderChain = [&](std::size_t frames, auto source, auto sink) {
-      if (!read.rig->simple) {
+      if (!read.rig->compact) {
         for (std::size_t offset = 0; offset < frames; offset += chainScratch_.size()) {
           const auto count = std::min(chainScratch_.size(), frames - offset);
           for (std::size_t i = 0; i < count; ++i) chainScratch_[i] = source(offset + i);
-          renderSerial(*read.rig, count, stereoIr, targetLoudnessDb(targetLoudness_.get()));
+          auto leftLane = std::span<float>(chainScratch_).first(count);
+          auto rightLane = std::span<float>(rightScratch_).first(count);
+          const auto target = targetLoudnessDb(targetLoudness_.get());
+          if (branched) {
+            renderSerial(*read.rig, leftLane, {}, target, meterAudio, ChainLane::head);
+            std::copy(leftLane.begin(), leftLane.end(), rightLane.begin());
+            renderSerial(*read.rig, leftLane, {}, target, meterAudio, ChainLane::left);
+            renderSerial(*read.rig, rightLane, {}, target, meterAudio, ChainLane::right);
+            if (merged) {
+              merge_.process(leftLane, rightLane, mergeLeft, mergeRight, mergeStereo);
+              renderSerial(*read.rig, leftLane,
+                           mergeStereo || stereoIr ? rightLane : std::span<float>{},
+                           target, meterAudio, ChainLane::tail, mergeStereo);
+            }
+          } else {
+            renderSerial(*read.rig, leftLane, stereoIr ? rightLane : std::span<float>{}, target, meterAudio);
+          }
           for (std::size_t i = 0; i < count; ++i)
-            sink(offset + i, chainScratch_[i], stereoIr ? rightScratch_[i] : chainScratch_[i]);
+            sink(offset + i, leftLane[i], branched || stereoIr ? rightLane[i] : leftLane[i]);
         }
         return;
       }
-      auto applyIr = [&](std::size_t frame, float value) {
+      const std::size_t cabinetIndex = nam ? 1 : 0;
+      const bool meterNam = meterAudio && nam && blockMeterRequested(0);
+      const bool meterCabinet = meterAudio && cabinet && blockMeterRequested(cabinetIndex);
+      MeterPeaks namPeaks{}, cabinetPeaks{};
+      const auto spectrumSelection = blockSpectrum_.selection();
+      const bool spectrumNam = nam && BlockSpectrum::selected(spectrumSelection, 0);
+      const bool spectrumCabinet = cabinet && BlockSpectrum::selected(spectrumSelection, cabinetIndex);
+      const auto applyIr = [&](std::size_t frame, float value) {
         const float wet = cabinet ? cabinet->process(value) : value;
         const float wetRight = stereoIr ? cabinet->process(value, 1) : wet;
+        if (meterCabinet) {
+          cabinetPeaks.input = std::max(cabinetPeaks.input, std::abs(value));
+          cabinetPeaks.output = std::max({cabinetPeaks.output, std::abs(wet), std::abs(wetRight)});
+        }
+        if (spectrumCabinet) blockSpectrum_.capture(spectrumSelection, wet, wetRight);
         sink(frame, wet, wetRight);
       };
       if (!nam || !nam->active()) {
         for (std::size_t i = 0; i < frames; ++i) applyIr(i, source(i));
-        return;
+      } else {
+        const float normalization = read.rig->normalizeNam
+            ? nam->normalizationGain(targetLoudnessDb(targetLoudness_.get())) : 1.0f;
+        for (std::size_t offset = 0; offset < frames; offset += nam->chunkSize()) {
+          const auto count = std::min(nam->chunkSize(), frames - offset);
+          auto* modelInput = nam->input();
+          for (std::size_t i = 0; i < count; ++i) modelInput[i] = source(offset + i);
+          if (meterNam) namPeaks.input = std::max(namPeaks.input, peakOf(modelInput, count));
+          const auto* modelOutput = nam->process(count);
+          if (meterNam) namPeaks.output = std::max(namPeaks.output, peakOf(modelOutput, count));
+          for (std::size_t i = 0; i < count; ++i) {
+            const auto wet = static_cast<float>(modelOutput[i]) * normalization;
+            if (spectrumNam) blockSpectrum_.capture(spectrumSelection, wet, wet);
+            applyIr(offset + i, wet);
+          }
+        }
       }
-      for (std::size_t offset = 0; offset < frames; offset += nam->chunkSize()) {
-        const auto count = std::min(nam->chunkSize(), frames - offset);
-        auto* modelInput = nam->input();
-        for (std::size_t i = 0; i < count; ++i) modelInput[i] = source(offset + i);
-        const auto* modelOutput = nam->process(count);
-        for (std::size_t i = 0; i < count; ++i)
-          applyIr(offset + i, static_cast<float>(modelOutput[i]));
-      }
+      if (meterNam) publishBlockPeaks(0, namPeaks);
+      if (meterCabinet) publishBlockPeaks(cabinetIndex, cabinetPeaks);
     };
 
-    if (convertRate_) {
-      chainRate_.process(output.num_samples(), gateInput,
-          [&](const float* source, float* wet, float* wetRight, std::size_t frames) {
-            renderChain(frames, [&](std::size_t i) { return source[i]; },
-                        [&](std::size_t i, float l, float r) { wet[i] = l; wetRight[i] = r; });
-          }, writeOutput);
+    updatePitch();
+    const auto renderHostRate = [&](std::size_t frames, auto source, auto sink) {
+      if (convertRate_) {
+        chainRate_.process(frames, source,
+            [&](const float* input, float* wet, float* wetRight, std::size_t chainFrames) {
+              renderChain(chainFrames, [&](std::size_t i) { return input[i]; },
+                          [&](std::size_t i, float l, float r) { wet[i] = l; wetRight[i] = r; });
+            }, sink);
+      } else {
+        renderChain(frames, source, sink);
+      }
+    };
+    if (!pitch_.isRunning()) {
+      renderHostRate(output.num_samples(), gateInput, writeOutput);
     } else {
-      renderChain(output.num_samples(), gateInput, writeOutput);
+      for (std::size_t offset = 0; offset < output.num_samples(); offset += pitchScratch_.size()) {
+        const auto frames = std::min(pitchScratch_.size(), output.num_samples() - offset);
+        for (std::size_t i = 0; i < frames; ++i) pitchScratch_[i] = gateInput(offset + i);
+        pitch_.process(std::span<float>(pitchScratch_).first(frames));
+        renderHostRate(frames, [&](std::size_t i) { return pitchScratch_[i]; },
+                       [&](std::size_t i, float l, float r) { writeOutput(offset + i, l, r); });
+      }
     }
-    if (toneActive && !stereoIr) toneStack_.syncMono();
+    if (toneActive && !stereoImage) toneStack_.syncMono();
+    if (meterAudio) {
+      const auto channels = std::min<std::size_t>(output.num_channels(), stereoImage ? 2 : 1);
+      for (std::size_t channel = 0; channel < channels; ++channel)
+        accumulatePeak(outputMeterPeaks_[channel],
+            peakOf(output.channel_ptr(channel), output.num_samples()));
+      outputMetersStereo_.store(stereoImage, std::memory_order_relaxed);
+      if (output.num_samples() > 0) {
+        const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        callbackLoadPercent_.store(static_cast<float>(100.0 * seconds * pitchRate_ / output.num_samples()),
+                                   std::memory_order_relaxed);
+      }
+    }
   }
 
 private:
+  void updatePitch() noexcept {
+    const auto& [power, amount, step, tonality, windowControl, mix] = pitchControls_;
+    const bool enabled = power.get() >= .5f;
+    pitch_.setEnabled(enabled);
+    const auto currentLatency = pitchLatency_.load(std::memory_order_relaxed);
+    // Hold the active window and latency while the delayed signal fades out.
+    if (!enabled && (pitch_.isRunning() || currentLatency == 0)) return;
+    const auto window = PitchStage::windowFromIndex(static_cast<int>(std::lround(windowControl.get() * 3)));
+    if (enabled) {
+      const float semitones = PitchStage::decodeSemitones(amount.get());
+      const float cutoff = tonality.get();
+      pitch_.setParams({step.get() >= .5f ? std::round(semitones) : semitones,
+                        cutoff < 1.f ? 1000.f * std::pow(20.f, cutoff) : 0.f, window, mix.get()});
+    }
+    const int latency = enabled ? PitchStage::latencySamples(window, pitchRate_) : 0;
+    if (currentLatency != latency) {
+      pitchLatency_.store(latency, std::memory_order_relaxed);
+      flag_latency_changed();
+    }
+  }
+
+  static float balanceGain(float balance, std::size_t channel) {
+    const float trimDb = (balance - .5f) * (channel == 0 ? -24.f : 24.f);
+    return std::pow(10.f, trimDb / 20.f);
+  }
+
+  static void accumulatePeak(std::atomic<float>& meter, float peak) noexcept {
+    float previous = meter.load(std::memory_order_relaxed);
+    while (peak > previous && !meter.compare_exchange_weak(
+        previous, peak, std::memory_order_relaxed)) {}
+  }
+
+  TunerInput tuner_;
+  BlockSpectrum blockSpectrum_;
+  std::atomic<unsigned> meterReaders_{0};
+  std::atomic<float> callbackLoadPercent_{0};
+  std::atomic<float> inputMeterPeak_{0};
+  std::array<std::atomic<float>, 2> outputMeterPeaks_{};
+  std::atomic<bool> stereoOutput_{true}, outputMetersStereo_{false};
+  std::atomic<bool> branchedRouting_{false};
+
+  struct BlockMeter {
+    std::atomic<unsigned> readers{0};
+    std::atomic<float> input{0};
+    std::atomic<float> output{0};
+  };
+  std::array<BlockMeter, maxBlocks> blockMeters_;
+
+  bool blockMeterRequested(std::size_t index) const noexcept {
+    return blockMeters_[index].readers.load(std::memory_order_relaxed) != 0;
+  }
+  void publishBlockPeaks(std::size_t index, MeterPeaks peaks) noexcept {
+    accumulatePeak(blockMeters_[index].input, peaks.input);
+    accumulatePeak(blockMeters_[index].output, peaks.output);
+  }
+
+  template<typename Sample>
+  static float peakOf(const Sample* data, std::size_t count) noexcept {
+    float peak = 0;
+    for (std::size_t i = 0; i < count; ++i)
+      peak = std::max(peak, std::abs(static_cast<float>(data[i])));
+    return peak;
+  }
+
+  // Count samples at the chain rate, independently of host callback boundaries.
+  static constexpr std::size_t restoreGainFrames = ChainRate::baseRate * 0.05;
+  static constexpr std::size_t restoreWetFrames = ChainRate::baseRate * 0.025;
+
+  using AssetBytes = std::shared_ptr<const std::vector<uint8_t>>;
+
   template<typename Stage>
   struct Asset {
-    std::vector<uint8_t> bytes;
+    AssetBytes bytes;
     Stage stage;
+    std::size_t startupFrames = restoreGainFrames;
+    float startupOutputGain = 1.0f;
+    float startupNormalization = 1.0f;
+    float startupWet = 0.0f;
   };
 
   using ModelAsset = std::shared_ptr<Asset<NamStage>>;
   using IrAsset = std::shared_ptr<Asset<CabinetStage>>;
   using BlockAsset = std::variant<ModelAsset, IrAsset>;
+  static constexpr uint32_t branchRoute = 1;
+  static constexpr uint32_t branchFromRightRoute = 2;
+  static constexpr uint32_t invertLeftRoute = 4;
+  static constexpr uint32_t invertRightRoute = 8;
+  static constexpr uint32_t alignRoute = 16;
+  static constexpr uint32_t mergeRoute = 32;
+  static constexpr uint32_t mergeFromRightRoute = 64;
+  static constexpr uint32_t storedPanRoute = 128;
   struct Block {
     BlockAsset asset;
     BlockSettings settings{};
+    BlockNames names;
     float inputGain = 1.0f;
     float outputGain = 1.0f;
+    std::shared_ptr<const BlockEq> eq;
+    std::shared_ptr<BlockEq::History> eqHistory;
+    ChainLane lane = ChainLane::left;
   };
 
   struct Rig {
@@ -284,7 +709,14 @@ private:
     Asset<CabinetStage>* cabinet = nullptr;
     Asset<CabinetStage>* stereoStartIr = nullptr;
     bool simple = true;
+    bool compact = true;
+    bool normalizeNam = false;
     bool gpuRequested = false;
+    uint32_t route = 0;
+    float mergeOffset = .5f;
+    LanePan pan;
+    bool tailHasNam = false;
+    uint64_t restoreGeneration = 0;
 
     void summarize();
   };
@@ -304,16 +736,49 @@ private:
 
   void prepareRig(double rate, int frames, int conversionLatency);
   void prepareBlock(Block& block, bool gpuRequested) const;
-  void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append);
-  void installBlock(BlockAsset asset, bool append);
-  void publishRig(std::unique_ptr<Rig> rig);
+  void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
+                 std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});
+  void installBlock(BlockAsset asset, bool append, const std::optional<CatalogReplaceTarget>& replace,
+                    BlockNames names, float initialModelSize = 0.0f);
+  struct SavedBlock {
+    AssetBytes bytes;
+    BlockSettings settings;
+    BlockNames names;
+    bool model;
+    ChainLane lane;
+  };
+  struct ChainSnapshot {
+    std::vector<SavedBlock> blocks;
+    uint32_t route = 0;
+    float mergeOffset = .5f;
+    LanePan pan;
+  };
+  enum class RigChange { transient, edit, routing, restore, preset, history };
+
+  using HistoryKey = std::pair<std::size_t, std::size_t>;
+
+  void publishRig(std::unique_ptr<Rig> rig, RigChange change = RigChange::transient,
+                  std::optional<HistoryKey> key = {});
+  static std::optional<HistoryKey> continuousEditKey(std::size_t index, const BlockSettings& before,
+                                                     const BlockSettings& after);
+  bool restoreRigState(std::span<const uint8_t> bytes, RigChange change);
+  ChainSnapshot captureChain() const;
+  static void retainHistory(std::vector<ChainSnapshot>& history, ChainSnapshot snapshot);
+  bool stepHistory(bool redo);
+  bool removeBlockLocked(std::size_t index);
   void updateTail();
   void updateLatency();
-  void renderSerial(const Rig& rig, std::size_t frames, bool stereo, float targetDb);
+  void renderSerial(const Rig& rig, std::span<float> primary, std::span<float> secondary,
+                    float targetDb, bool meterAudio, std::optional<ChainLane> lane = {},
+                    bool stereoOpened = false);
 
   // Control operations publish whole rigs. Retire the previous owners on the
   // control side, after every callback that could have loaded them has left.
   mutable std::mutex rigMutex_;
+  std::vector<ChainSnapshot> undo_;
+  std::vector<ChainSnapshot> redo_;
+  std::optional<HistoryKey> lastHistoryKey_;
+  std::chrono::steady_clock::time_point lastHistoryEdit_{};
   std::unique_ptr<Rig> rig_ = std::make_unique<Rig>();
   std::vector<std::unique_ptr<Rig>> retired_;
   std::atomic<Rig*> published_{rig_.get()};
@@ -325,6 +790,7 @@ private:
   int conversionLatency_ = 0;
   bool rigPrepared_ = false;
   bool convertRate_ = false;
+  std::string preferencesPath_;
   ChainRate chainRate_;
   std::array<float, 256> chainScratch_{}, rightScratch_{};
 
@@ -335,6 +801,21 @@ private:
   pulp::state::ParamReader gateThreshold_, gateEnabled_, gateRelease_, gateHold_, gateRange_;
   pulp::state::ParamReader targetLoudness_;
   pulp::state::ParamReader toneBass_, toneMid_, toneTreble_, toneEnabled_;
+  SpreadStage spread_;
+  MergeStage merge_;
+  LanePanStage lanePan_;
+  bool mergePrepared_ = false;
+  std::array<pulp::state::ParamReader, spreadControlCount> spreadControls_;
+  pulp::state::ParamReader outputBalance_;
+  std::array<pulp::signal::SmoothedValue<float>, 2> imageBalance_;
+  float appliedBalance_ = .5f;
+  PitchStage pitch_;
+  std::vector<float> pitchScratch_;
+  std::array<pulp::state::ParamReader, controls.size() - imageControlCount> pitchControls_;
+  std::array<std::atomic<bool>, 2> laneSolo_{};
+  std::array<pulp::signal::SmoothedValue<float>, 2> laneAudibility_;
+  std::atomic<int> pitchLatency_{0};
+  double pitchRate_ = 48000;
   NoiseGate gate_;
   ToneStack toneStack_;
   float lastGateRelease_ = -1.0f;
@@ -343,6 +824,9 @@ private:
   float dcB0_ = 1.0f;
   float dcA1_ = 0.0f;
   std::array<float, 2> dcDelay_{};
+  uint64_t lastRestoreGeneration_ = 0;
+  int restoreFadeSamples_ = 1;
+  int restoreFadeRemaining_ = 0;
   int rampSamples_ = 1;
   int remaining_ = 0;
   float outputGain_ = 1.0f;

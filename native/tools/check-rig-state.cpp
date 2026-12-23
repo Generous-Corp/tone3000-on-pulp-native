@@ -1,17 +1,26 @@
+#include "src/Catalog.hpp"
+#include "src/PresetFolder.hpp"
 #include "src/Processor.hpp"
+
+#include <pulp/state/properties_file.hpp>
 #include <pulp/format/headless.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string_view>
 
 #if defined(T3K_CHECK_PLUGIN_FORMATS)
 #include <clap/clap.h>
 #include <pulp/host/plugin_slot.hpp>
+#if defined(T3K_CHECK_AUV2)
+#include <AudioToolbox/AudioToolbox.h>
+#endif
 #if defined(_WIN32)
 #include <filesystem>
 #include <system_error>
@@ -34,17 +43,27 @@ void require(bool ok, const char* description) {
   if (!ok) throw std::runtime_error(description);
 }
 
+constexpr unsigned renderBlockFrames = 128;
+constexpr unsigned renderInputBlocks = 64;
+
 template <typename Process>
-std::vector<float> renderBlocks(Process process) {
+std::vector<float> renderBlocks(Process process, unsigned tailFrames = 0) {
   pulp::audio::Buffer<float> input(2, 128);
   pulp::audio::Buffer<float> output(2, 128);
   const auto inView = std::as_const(input).view();
   auto outView = output.view();
   std::vector<float> samples;
-  for (int block = 0; block < 64; ++block) {
-    for (int i = 0; i < 128; ++i) {
-      input.channel(0)[i] = 0.07f * std::sin(static_cast<float>(block * 128 + i) * 0.025f);
-      input.channel(1)[i] = 0.08f * std::sin(static_cast<float>(block * 128 + i) * 0.067f);
+  const unsigned tailBlocks = tailFrames / renderBlockFrames + (tailFrames % renderBlockFrames != 0);
+  for (unsigned block = 0; block < renderInputBlocks + tailBlocks; ++block) {
+    if (block < renderInputBlocks) {
+      for (unsigned i = 0; i < renderBlockFrames; ++i) {
+        const auto frame = static_cast<float>(block * renderBlockFrames + i);
+        input.channel(0)[i] = 0.07f * std::sin(frame * 0.025f);
+        input.channel(1)[i] = 0.08f * std::sin(frame * 0.067f);
+      }
+    } else if (block == renderInputBlocks) {
+      std::ranges::fill(input.channel(0), 0.0f);
+      std::ranges::fill(input.channel(1), 0.0f);
     }
     process(outView, inView);
     for (std::size_t i = 0; i < output.num_channels(); ++i) {
@@ -55,8 +74,62 @@ std::vector<float> renderBlocks(Process process) {
   return samples;
 }
 
-std::vector<float> render(pulp::format::HeadlessHost& host) {
-  return renderBlocks([&](auto& out, const auto& in) { host.process(out, in); });
+std::vector<float> render(pulp::format::HeadlessHost& host, unsigned tailFrames = 0) {
+  return renderBlocks([&](auto& out, const auto& in) { host.process(out, in); }, tailFrames);
+}
+
+void checkChainHistory(const std::filesystem::path& model, const std::filesystem::path& cabinet) {
+  pulp::format::HeadlessHost host(createTone3000);
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  host.prepare(48000, 128, 2, 2);
+  require(!processor.undoChain() && !processor.redoChain(), "Empty chain exposed a history action");
+  processor.loadModel(model);
+  processor.loadCabinet(cabinet);
+  const auto ordered = processor.serialize_plugin_state();
+  require(processor.moveBlock(1, 0), "Could not reorder the history fixture");
+  const auto reordered = processor.serialize_plugin_state();
+  require(ordered != reordered, "Reordering did not change the history fixture");
+  require(processor.undoChain() && processor.serialize_plugin_state() == ordered,
+          "Undo did not restore the previous order");
+  require(processor.redoChain() && processor.serialize_plugin_state() == reordered,
+          "Redo did not restore the edited order");
+
+  auto settings = *processor.blockSettings(0);
+  settings.output = 0.35f;
+  require(processor.setBlockSettings(0, settings), "Could not start the cabinet gain gesture");
+  settings.output = 0.25f;
+  require(processor.setBlockSettings(0, settings), "Could not edit cabinet gain");
+  const auto edited = processor.serialize_plugin_state();
+  require(processor.undoChain() && processor.serialize_plugin_state() == reordered,
+          "Undo did not restore the cabinet gain");
+  require(processor.redoChain() && processor.serialize_plugin_state() == edited,
+          "Redo did not restore the cabinet gain");
+  processor.clearBlocks();
+  require(processor.blockCount() == 0 && processor.undoChain() &&
+              processor.serialize_plugin_state() == edited,
+          "Undo did not restore the cleared chain");
+  require(processor.removeBlock(0) && !processor.redoChain(), "A new edit left a stale redo entry");
+
+  require(processor.deserialize_plugin_state(ordered) && !processor.undoChain() && !processor.redoChain(),
+          "A host restore did not reset chain history");
+  std::cout << "Chain history restored block order, settings and removed assets, and reset on host restore.\n";
+}
+
+void checkRestoreFade() {
+  pulp::format::HeadlessHost clean(createTone3000), restored(createTone3000);
+  clean.state().set_value(t3k::gateEnabledId, 0.0f);
+  clean.state().set_value(t3k::toneEnabledId, 0.0f);
+  require(restored.load_state(clean.save_state()), "Could not restore the empty rig for the fade check");
+  clean.prepare(48000, 128, 2, 2);
+  restored.prepare(48000, 128, 2, 2);
+  const auto playing = render(clean);
+  const auto fading = render(restored);
+  for (std::size_t i = 0; i < playing.size(); ++i) {
+    const auto frame = (i / 256) * 128 + i % 128;
+    const float gain = std::min(1.0f, static_cast<float>(frame + 1) / 1200.0f);
+    require(std::abs(fading[i] - playing[i] * gain) < 1e-6f,
+            "Restored audio did not follow the 25 ms startup fade");
+  }
 }
 
 void checkPreset(const std::filesystem::path& directory, const t3k::Processor& source,
@@ -84,6 +157,36 @@ void checkPreset(const std::filesystem::path& directory, const t3k::Processor& s
   }
   require(rejected && processor.serialize_plugin_state() == before, "Truncated preset changed the active rig");
   source.savePreset(path);
+  const auto first = directory / "a-first.tonepreset";
+  const auto last = directory / "z-last.tonepreset";
+  std::filesystem::copy_file(path, first);
+  std::filesystem::copy_file(path, last);
+  t3k::PresetFolder presets(directory);
+  require(presets.selected().empty() && presets.step(1) == first && presets.step(-1) == last,
+          "A newly opened preset browser did not discover existing files");
+  presets.select(path);
+  require(presets.step(-1) == first && presets.step(1) == last,
+          "Previous and next did not follow filename order");
+  const auto externalDirectory = directory / "external";
+  const auto external = externalDirectory / "external.tonepreset";
+  std::filesystem::create_directory(externalDirectory);
+  std::filesystem::copy_file(path, external);
+  presets.select(external);
+  require(presets.selected() == external && presets.directory() == directory &&
+          presets.step(1) == first && presets.step(-1) == last,
+          "Opening an external preset changed the user preset folder");
+  std::filesystem::remove(external);
+  std::filesystem::remove(externalDirectory);
+  presets.select(first);
+  require(presets.step(-1) == last, "Previous did not wrap from the first preset");
+  presets.select(last);
+  require(presets.step(1) == first, "Next did not wrap from the last preset");
+  std::filesystem::remove(last);
+  presets.refresh();
+  require(presets.step(1) == first && presets.step(-1) == path,
+          "Navigation after removing the active preset did not start at a list endpoint");
+  std::filesystem::remove(first);
+  std::cout << "Preset order, wraparound, and rescan passed.\n";
   std::cout << "Preset retained all controls and rendered identical samples. Truncation was rejected.\n";
   if (const char* oldPath = std::getenv("T3K_TEST_OLD_PRESET")) {
     const auto oldValues = processor.loadPreset(oldPath);
@@ -152,14 +255,17 @@ void checkClapState(const char* binary, const std::vector<uint8_t>& seed,
     return bytes;
   };
 
+  pulp::format::HeadlessHost reference(createTone3000);
+  require(reference.load_state(seed), "Could not read the CLAP test seed");
   auto verify = [&](const std::vector<uint8_t>& bytes) {
     pulp::format::HeadlessHost restored(createTone3000);
     require(restored.load_state(bytes), "Could not restore the state saved by CLAP");
     require(restored.processor()->serialize_plugin_state() == assets, "CLAP changed the embedded assets");
-    require(std::abs(restored.state().get_value(t3k::inputLevelId) - 0.375f) < 1e-5f, "CLAP changed the input level");
-    require(std::abs(restored.state().get_value(t3k::outputLevelId) - 0.625f) < 1e-5f, "CLAP changed the output level");
+    for (const auto& control : t3k::controls)
+      require(restored.state().get_value(control.id) == reference.state().get_value(control.id),
+              "CLAP changed a saved parameter");
     restored.prepare(48000, 128, 2, 2);
-    require(render(restored) == expected, "State saved by CLAP rendered different samples");
+    require(render(restored, expectedTail) == expected, "State saved by CLAP rendered different samples");
   };
   require(load(seed), "CLAP rejected the embedded rig");
   const auto* tail = static_cast<const clap_plugin_tail_t*>(
@@ -187,15 +293,167 @@ void checkClapState(const char* binary, const std::vector<uint8_t>& seed,
         .steady_time = -1, .frames_count = 128, .audio_inputs = &inputAudio, .audio_outputs = &outputAudio,
         .audio_inputs_count = 1, .audio_outputs_count = 1, .in_events = &inputEvents, .out_events = &outputEvents};
     processed &= plugin->process(plugin.get(), &process) != CLAP_PROCESS_ERROR;
-  });
+  }, expectedTail);
   plugin->stop_processing(plugin.get());
   plugin->deactivate(plugin.get());
   require(processed && rendered == expected, "Hosted CLAP rendered different samples");
   std::cout << "Hosted CLAP rendered identical samples, preserved state, and rejected truncation.\n";
 }
 
+#if defined(T3K_CHECK_AUV2)
+void checkAuState(const char* binary, const std::vector<uint8_t>& seed,
+                  const std::vector<float>& expected, unsigned tailFrames) {
+  const auto closeModule = [](void* handle) { dlclose(handle); };
+  const std::unique_ptr<void, decltype(closeModule)> module(dlopen(binary, RTLD_LOCAL | RTLD_NOW), closeModule);
+  if (!module) throw std::runtime_error(dlerror());
+  const auto factory = reinterpret_cast<AudioComponentFactoryFunction>(
+      dlsym(module.get(), "Tone3000NativeAUFactory"));
+  require(factory != nullptr, "Could not find the AU factory");
+  const AudioComponentDescription description{kAudioUnitType_Effect, 'TnPv', 'Gnrs', 0, 0};
+  const auto component = AudioComponentRegister(&description, CFSTR("TONE3000 local state check"), 1, factory);
+  require(component != nullptr, "Could not register the local AU");
+
+  const auto dispose = [](AudioUnit unit) { AudioComponentInstanceDispose(unit); };
+  const auto makeUnit = [&] {
+    AudioUnit unit = nullptr;
+    require(AudioComponentInstanceNew(component, &unit) == noErr && unit != nullptr,
+            "Could not instantiate the local AU");
+    return std::unique_ptr<std::remove_pointer_t<AudioUnit>, decltype(dispose)>(unit, dispose);
+  };
+  const auto restore = [](AudioUnit unit, CFPropertyListRef state) {
+    return AudioUnitSetProperty(unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0,
+                                &state, sizeof(state)) == noErr;
+  };
+  auto original = makeUnit();
+  CFPropertyListRef templateState = nullptr;
+  UInt32 templateSize = sizeof(templateState);
+  require(AudioUnitGetProperty(original.get(), kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global,
+                               0, &templateState, &templateSize) == noErr && templateState &&
+              CFGetTypeID(templateState) == CFDictionaryGetTypeID(), "AU could not supply ClassInfo");
+  CFMutableDictionaryRef seedPlist = CFDictionaryCreateMutableCopy(
+      nullptr, 0, static_cast<CFDictionaryRef>(templateState));
+  CFRelease(templateState);
+  require(seedPlist != nullptr, "Could not copy AU ClassInfo");
+  CFDataRef data = CFDataCreate(nullptr, seed.data(), static_cast<CFIndex>(seed.size()));
+  require(data != nullptr, "Could not create AU state payload");
+  CFDictionaryRemoveValue(seedPlist, CFSTR("pulp-state-v2"));
+  CFDictionarySetValue(seedPlist, CFSTR("pulp-state"), data);
+  CFRelease(data);
+  const bool restored = restore(original.get(), seedPlist);
+  CFRelease(seedPlist);
+  require(restored, "AU rejected active rig state");
+
+  CFPropertyListRef saved = nullptr;
+  UInt32 savedSize = sizeof(saved);
+  require(AudioUnitGetProperty(original.get(), kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global,
+                               0, &saved, &savedSize) == noErr && saved, "AU could not save ClassInfo");
+  auto reopened = makeUnit();
+  const bool reopenedOk = restore(reopened.get(), saved);
+  CFRelease(saved);
+  require(reopenedOk, "A fresh AU rejected saved ClassInfo");
+  const auto unit = reopened.get();
+
+  AudioStreamBasicDescription stream{};
+  stream.mSampleRate = 48000;
+  stream.mFormatID = kAudioFormatLinearPCM;
+  stream.mFormatFlags = static_cast<UInt32>(kAudioFormatFlagsNativeFloatPacked) | kAudioFormatFlagIsNonInterleaved;
+  stream.mBytesPerPacket = stream.mBytesPerFrame = sizeof(float);
+  stream.mFramesPerPacket = 1;
+  stream.mChannelsPerFrame = 2;
+  stream.mBitsPerChannel = 32;
+  for (const auto scope : {kAudioUnitScope_Input, kAudioUnitScope_Output}) {
+    require(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, scope, 0,
+                                 &stream, sizeof(stream)) == noErr, "AU rejected the test stream");
+  }
+
+  struct Input {
+    const pulp::audio::BufferView<const float>* block = nullptr;
+  } input;
+  AURenderCallbackStruct callback{
+      [](void* context, AudioUnitRenderActionFlags*, const AudioTimeStamp*, UInt32, UInt32 frames,
+         AudioBufferList* buffers) -> OSStatus {
+        const auto* block = static_cast<Input*>(context)->block;
+        if (!block || buffers->mNumberBuffers != 2 || frames != block->num_samples())
+          return kAudioUnitErr_InvalidPropertyValue;
+        for (UInt32 channel = 0; channel < 2; ++channel) {
+          auto& buffer = buffers->mBuffers[channel];
+          const auto* source = block->channel_ptr(channel);
+          if (buffer.mData) {
+            if (buffer.mDataByteSize < frames * sizeof(float)) return kAudioUnitErr_InvalidPropertyValue;
+            std::memcpy(buffer.mData, source, frames * sizeof(float));
+          } else {
+            buffer.mData = const_cast<float*>(source);
+          }
+          buffer.mDataByteSize = frames * sizeof(float);
+          buffer.mNumberChannels = 1;
+        }
+        return noErr;
+      }, &input};
+  require(AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input,
+                               0, &callback, sizeof(callback)) == noErr, "Could not connect the AU input");
+  require(AudioUnitInitialize(unit) == noErr, "Could not initialize the reopened AU");
+
+  AudioTimeStamp timestamp{};
+  timestamp.mFlags = kAudioTimeStampSampleTimeValid;
+  const auto renderAu = [&](auto& output, const auto& source) {
+    input.block = &source;
+    struct StereoBuffers {
+      UInt32 count = 2;
+      AudioBuffer buffers[2]{};
+    } buffers;
+    for (UInt32 channel = 0; channel < 2; ++channel)
+      buffers.buffers[channel] = {1, 128 * sizeof(float), output.channel_ptr(channel)};
+    require(AudioUnitRender(unit, nullptr, &timestamp, 0, 128,
+                            reinterpret_cast<AudioBufferList*>(&buffers)) == noErr, "AU render failed");
+    timestamp.mSampleTime += 128;
+  };
+  const auto rendered = renderBlocks(renderAu, tailFrames);
+  require(rendered == expected, "Reopened AU rendered different samples");
+  std::cout << "A fresh AU restored its saved ClassInfo and rendered identical samples.\n";
+
+  const auto latency = [&] {
+    Float64 seconds = 0;
+    UInt32 size = sizeof(seconds);
+    require(AudioUnitGetProperty(unit, kAudioUnitProperty_Latency, kAudioUnitScope_Global,
+                                 0, &seconds, &size) == noErr, "Could not read AU latency");
+    return std::lround(seconds * stream.mSampleRate);
+  };
+  const auto set = [&](AudioUnitParameterID param, float value) {
+    require(AudioUnitSetParameter(unit, param, kAudioUnitScope_Global, 0, value, 0) == noErr,
+            "AU rejected a pitch control");
+    renderBlocks(renderAu);
+  };
+  set(t3k::pitchEnabledId, 0);
+  const auto baseLatency = latency();
+  set(t3k::pitchWindowId, 1.f / 3.f);
+  set(t3k::pitchStepId, 0);
+  constexpr float fractionalPitch = 27.5f / 48.f;
+  set(t3k::pitchSemitonesId, fractionalPitch);
+  set(t3k::pitchEnabledId, 1);
+  require(latency() == baseLatency + 768, "AU did not report 30 ms pitch window latency");
+  AudioUnitParameterValue restoredPitch = 0;
+  require(AudioUnitGetParameter(unit, t3k::pitchSemitonesId, kAudioUnitScope_Global, 0,
+                                &restoredPitch) == noErr && restoredPitch == fractionalPitch &&
+              t3k::PitchStage::decodeSemitones(restoredPitch) == 3.5f,
+          "AU quantized a fractional pitch with Step disabled");
+  set(t3k::pitchWindowId, 1);
+  require(latency() == baseLatency + 1488, "AU did not update 60 ms pitch window latency");
+  require(AudioUnitSetParameter(unit, t3k::pitchEnabledId, kAudioUnitScope_Global,
+                                0, 0, 0) == noErr, "AU rejected pitch bypass");
+  unsigned bypassBlocks = 0;
+  renderBlocks([&](auto& output, const auto& source) {
+    renderAu(output, source);
+    if (++bypassBlocks == 1)
+      require(latency() == baseLatency + 1488, "AU announced bypass latency during the pitch fade");
+  });
+  require(latency() == baseLatency, "AU did not restore bypass latency");
+  require(AudioUnitUninitialize(unit) == noErr, "Could not uninitialize the AU");
+  std::cout << "AU pitch latency followed power and buffer changes (0, 768, 1488, 0 added samples).\n";
+}
+#endif
+
 void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
-                    const std::vector<float>& expected) {
+                    const std::vector<float>& expected, unsigned tailFrames) {
   pulp::host::PluginInfo info;
   info.name = "TONE3000 Native Preview";
   info.path = bundle;
@@ -219,7 +477,7 @@ void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
   const pulp::host::ParameterEventQueue parameters;
   const auto rendered = renderBlocks([&](auto& out, const auto& in) {
     reopened->process(out, in, midiIn, midiOut, parameters, 128);
-  });
+  }, tailFrames);
   reopened->release();
   require(rendered == expected, "Reopened VST3 rendered different samples");
   std::cout << "A fresh VST3 instance restored its saved rig and rendered identical samples.\n";
@@ -229,18 +487,353 @@ void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc == 3 && std::string_view(argv[1]) == "--verify-preset") {
+  if (argc == 4 && std::string_view(argv[1]) == "--replay-catalog-download") {
+    try {
+      std::vector<uint8_t> downloadedNamState;
+      std::vector<uint8_t> localNamState;
+      for (const bool nam : {true, false}) {
+        const auto* file = argv[nam ? 2 : 3];
+        const std::string format = nam ? "nam" : "ir";
+        std::ifstream input(file, std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(input)), {});
+        require(!bytes.empty(), "Replay asset is empty");
+        constexpr auto modelResponse = R"json({"data":[
+          {"id":41,"name":"First model","model_url":"https://www.tone3000.com/api/v1/models/first"},
+          {"id":42,"name":"Second model","model_url":"https://files.tone3000.com/models/second"}
+        ],"total_pages":1})json";
+        constexpr std::string_view token = "fixture-token";
+        int requests = 0;
+        bool cancelled = false;
+        auto replay = [&](bool cancelAfterResponse, int assetStatus) {
+          requests = 0;
+          cancelled = false;
+          return t3k::downloadFirstCatalogModel(t3k::parseCatalogModels(modelResponse, format),
+              [&](const std::string& path) {
+                return t3k::downloadCatalogAsset(path, token,
+                    [&](const std::string& endpoint, std::string_view authorization) -> pulp::runtime::HttpResponse {
+                      ++requests;
+                      if (requests == 1) {
+                        require(endpoint == "https://www.tone3000.com/api/v1/models/first" && authorization == token,
+                                "Expected the first compatible model on the authenticated file host");
+                        return {.status_code = 302, .headers = {{"location", "https://files.tone3000.com/download"}}};
+                      }
+                      require(requests == 2 && endpoint == "https://files.tone3000.com/download" && authorization.empty(),
+                              "The file host must receive no bearer token");
+                      cancelled = cancelAfterResponse;
+                      return {.status_code = assetStatus, .body = assetStatus == 200 ? bytes : std::string{}};
+                    }, [&] { return cancelled; });
+              });
+        };
+
+        auto downloaded = replay(false, 200);
+        require(downloaded.asset.error.empty() && downloaded.model.id == 41 &&
+                    downloaded.hasOtherModels && requests == 2,
+                "Could not resolve and download the replay model");
+        require(downloaded.asset.bytes == std::vector<uint8_t>(bytes.begin(), bytes.end()),
+                "The downloaded bytes differ from the fixture");
+
+        pulp::format::HeadlessHost catalog(createTone3000), local(createTone3000);
+        auto& catalogProcessor = static_cast<t3k::Processor&>(*catalog.processor());
+        auto& localProcessor = static_cast<t3k::Processor&>(*local.processor());
+        if (!nam) {
+          require(catalog.load_state(downloadedNamState), "Could not seed the previously downloaded NAM");
+          require(local.load_state(localNamState), "Could not seed the matching local NAM");
+        }
+        catalogProcessor.loadCatalogAsset(std::move(downloaded.asset.bytes), nam, true, {},
+                                          {"Replay tone", downloaded.model.title, {}, 7, downloaded.model.id, 1, true});
+        if (nam) localProcessor.loadModel(file);
+        else localProcessor.loadCabinet(file, true);
+        require(catalogProcessor.blockCount() == (nam ? 1 : 2) && catalogProcessor.blockIsModel(0) &&
+                    (nam || !catalogProcessor.blockIsModel(1)),
+                "Catalog replay produced the wrong chain order");
+        catalog.prepare(48000, 128, 2, 2);
+        local.prepare(48000, 128, 2, 2);
+        const auto expected = render(local);
+        require(render(catalog) == expected, "The downloaded model did not render like the local file");
+
+        auto restoredState = catalog.save_state();
+        if (nam) {
+          downloadedNamState = restoredState;
+          localNamState = local.save_state();
+        }
+        pulp::format::HeadlessHost restored(createTone3000);
+        require(restored.load_state(restoredState), "Could not restore the downloaded rig");
+        restored.prepare(48000, 128, 2, 2);
+        pulp::format::HeadlessHost restoredLocal(createTone3000);
+        require(restoredLocal.load_state(local.save_state()), "Could not restore the local rig");
+        restoredLocal.prepare(48000, 128, 2, 2);
+        const auto tailFrames = restored.processor()->descriptor().tail_samples;
+        require(render(restored, tailFrames) == render(restoredLocal, tailFrames),
+                "The restored download did not match the restored local render");
+        const auto& restoredProcessor = static_cast<t3k::Processor&>(*restored.processor());
+        const auto names = restoredProcessor.blockNames(nam ? 0 : 1);
+        require(names.toneId == 7 && names.modelId == 41, "Catalog provenance was lost on restore");
+
+        const auto denied = replay(false, 403);
+        require(denied.asset.bytes.empty() && denied.asset.error.find("403") != std::string::npos,
+                "A denied download must report the server status without returning an asset");
+        const auto stopped = replay(true, 200);
+        require(stopped.asset.bytes.empty() && !stopped.asset.error.empty() && requests == 2,
+                "An in-flight cancellation must discard even a successful response");
+        std::cout << format << (nam ? ": downloaded NAM" : ": appended IR after downloaded NAM")
+                  << ", rendered and restored; denial and cancellation passed.\n";
+      }
+      return 0;
+    } catch (const std::exception& error) {
+      std::cerr << error.what() << '\n';
+      return 1;
+    }
+  }
+  if (argc == 4 && std::string_view(argv[1]) == "--verify-a2-default") {
+    try {
+      static const std::string path = argv[3];
+      require(!std::filesystem::exists(path), "Use a new settings fixture path");
+      auto factory = []() -> std::unique_ptr<pulp::format::Processor> {
+        return std::make_unique<t3k::Processor>(path);
+      };
+      pulp::format::HeadlessHost host(factory);
+      auto& processor = static_cast<t3k::Processor&>(*host.processor());
+      processor.loadModel(argv[2], true);
+      require(processor.blockHasTiers(0) && processor.blockSettings(0)->modelSize == 0.0f,
+              "Expected an A2-Lite block from the default settings");
+
+      require(processor.blockSettings(0)->normalizeModel, "New NAM blocks should normalize by default");
+      const auto renderWith = [&](bool normalized, bool forceSerial) {
+        pulp::format::HeadlessHost fixture(factory);
+        auto& model = static_cast<t3k::Processor&>(*fixture.processor());
+        model.loadModel(argv[2]);
+        auto settings = *model.blockSettings(0);
+        settings.normalizeModel = normalized;
+        if (forceSerial) settings.mix = 1.0f;
+        require(model.setBlockSettings(0, settings), "Could not set the normalization fixture");
+        fixture.prepare(48000, 128, 2, 2);
+        return render(fixture);
+      };
+      const auto normalized = renderWith(true, false);
+      const auto serial = renderWith(true, true);
+      const auto raw = renderWith(false, false);
+      require(normalized.size() == serial.size() &&
+                  std::equal(normalized.begin(), normalized.end(), serial.begin(),
+                             [](float a, float b) { return std::abs(a - b) < 1e-6f; }),
+              "Compact and serial normalization must render the same signal");
+      require(raw != normalized, "The normalization fixture must exercise model loudness metadata");
+      auto first = *processor.blockSettings(0);
+      first.normalizeModel = false;
+      require(processor.setBlockSettings(0, first), "Could not turn off block normalization");
+      pulp::state::PropertiesFile preferences;
+      preferences.set_bool(t3k::fullNamTierPreference, true);
+      require(preferences.save(path), "Could not save the A2-Full preference");
+      processor.loadModel(argv[2], true);
+      require(processor.blockSettings(0)->modelSize == 0.0f && processor.blockSettings(1)->modelSize == 1.0f,
+              "A2-Full must apply to new blocks while preserving existing blocks");
+      const auto saved = host.save_state();
+      const auto presetPath = path + ".tonepreset";
+      require(!std::filesystem::exists(presetPath), "Use a new preset fixture path");
+      processor.savePreset(presetPath);
+
+      preferences.set_bool(t3k::fullNamTierPreference, false);
+      require(preferences.save(path), "Could not save the A2-Lite preference");
+      pulp::format::HeadlessHost restored(factory);
+      require(restored.load_state(saved), "Could not restore both A2 tiers");
+      auto& reopened = static_cast<t3k::Processor&>(*restored.processor());
+      require(reopened.blockSettings(0)->modelSize == 0.0f && reopened.blockSettings(1)->modelSize == 1.0f &&
+                  !reopened.blockSettings(0)->normalizeModel && reopened.blockSettings(1)->normalizeModel,
+              "Restoring a rig must keep saved tiers and normalization");
+      reopened.loadModel(argv[2], true);
+      require(reopened.blockSettings(2)->modelSize == 0.0f, "New blocks must use the current A2-Lite default");
+      reopened.loadPreset(presetPath);
+      require(reopened.blockCount() == 2 && reopened.blockSettings(0)->modelSize == 0.0f &&
+                  reopened.blockSettings(1)->modelSize == 1.0f,
+              "Loading a preset must preserve both saved A2 tiers");
+      std::cout << "A2 defaults and normalization preserve existing blocks, host state, and saved presets.\n"
+                << "Compact and serial normalization match and differ from disabled normalization.\n";
+      return 0;
+    } catch (const std::exception& error) {
+      std::cerr << error.what() << '\n';
+      return 1;
+    }
+  }
+  const bool verifyAppend = argc == 4 && std::string_view(argv[1]) == "--verify-preset-append";
+  const bool verifyHosted = argc > 3 && !verifyAppend;
+  if ((argc >= 3 && std::string_view(argv[1]) == "--verify-preset") || verifyAppend) {
     try {
       pulp::format::HeadlessHost host(createTone3000);
       auto& processor = static_cast<t3k::Processor&>(*host.processor());
       const auto values = processor.loadPreset(argv[2]);
       for (std::size_t i = 0; i < values.size(); ++i)
         host.state().set_value(t3k::controls[i].id, values[i]);
+      if (verifyAppend) {
+        const auto count = processor.blockCount();
+        const auto before = processor.serialize_plugin_state();
+        const auto expectedLane = processor.chainRouting().merged ? t3k::ChainLane::tail : t3k::ChainLane::left;
+        processor.loadCabinet(argv[3], true);
+        require(processor.blockCount() == count + 1 && processor.blockLane(count) == expectedLane,
+                "The appended cabinet landed in the wrong lane");
+        const auto after = processor.serialize_plugin_state();
+        require(processor.undoChain() && processor.serialize_plugin_state() == before,
+                "Undo did not remove the appended cabinet");
+        require(processor.redoChain() && processor.serialize_plugin_state() == after,
+                "Redo did not restore the appended cabinet");
+      }
+      const auto seed = host.save_state();
       host.prepare(48000, 128, 2, 2);
-      const auto samples = render(host);
+      const auto tailFrames = verifyHosted ? host.processor()->descriptor().tail_samples : 0;
+      const auto samples = render(host, tailFrames);
       require(std::all_of(samples.begin(), samples.end(), [](float value) {
         return std::isfinite(value);
       }), "Preset rendered nonfinite samples");
+      if (processor.hasBranchedRouting() && processor.blockCount() > 1) {
+        const auto original = processor.serialize_plugin_state();
+        const auto initialPan = processor.lanePan();
+        const t3k::LanePan editedPan{{.2f, .7f}, false};
+        require(processor.setLanePan(editedPan) && processor.lanePan() == editedPan,
+                "Could not edit lane pan");
+        const auto panned = processor.serialize_plugin_state();
+        require(processor.undoChain() && processor.lanePan() == initialPan &&
+                    processor.serialize_plugin_state() == original,
+                "Undo did not restore the original pan");
+        pulp::format::HeadlessHost panHost(createTone3000);
+        auto& panProcessor = static_cast<t3k::Processor&>(*panHost.processor());
+        require(panProcessor.deserialize_plugin_state(panned) && panProcessor.lanePan() == editedPan,
+                "State restore lost the lane pan");
+        const t3k::LanePan movedLeft{{.25f, .7f}, false}, movedRight{{.25f, .75f}, false};
+        require(panProcessor.setLanePan(movedLeft) && panProcessor.setLanePan(movedRight) &&
+                    panProcessor.undoChain() && panProcessor.lanePan() == movedLeft &&
+                    panProcessor.undoChain() && panProcessor.lanePan() == editedPan,
+                "Independent pan edits did not get separate undo steps");
+        std::vector<t3k::ChainLane> originalLanes;
+        for (std::size_t i = 0; i < panProcessor.blockCount(); ++i)
+          originalLanes.push_back(panProcessor.blockLane(i));
+        require(panProcessor.setLanePolarity(0, true) || panProcessor.lanePolarity()[0],
+                "Could not set left lane polarity");
+        require(panProcessor.setLanePolarity(1, false) || !panProcessor.lanePolarity()[1],
+                "Could not clear right lane polarity");
+        const auto beforeSwap = panProcessor.serialize_plugin_state();
+        require(panProcessor.swapStereoLanes() && panProcessor.lanePan() == editedPan &&
+                    panProcessor.lanePolarity() == std::array{false, true},
+                "Swap did not exchange polarity while retaining pan");
+        for (std::size_t i = 0; i < originalLanes.size(); ++i) {
+          using Lane = t3k::ChainLane;
+          const auto lane = originalLanes[i];
+          const auto expected = lane == Lane::left ? Lane::right : lane == Lane::right ? Lane::left : lane;
+          require(panProcessor.blockLane(i) == expected, "Swap changed the wrong lane");
+        }
+        require(panProcessor.undoChain() && panProcessor.serialize_plugin_state() == beforeSwap,
+                "Undo did not restore the original lanes");
+        if (processor.chainRouting().merged) {
+          const auto count = processor.blockCount();
+          pulp::format::HeadlessHost unedited(createTone3000);
+          require(unedited.load_state(seed), "Could not load Align reference");
+          unedited.prepare(48000, 128, 2, 2);
+          require(render(unedited, tailFrames) == samples, "Align reference differed before the edit");
+          require(processor.setMergeAlignment({true, .75f}), "Could not adjust Align in the running rig");
+          const auto adjusted = render(host);
+          require(adjusted != render(unedited) && std::ranges::all_of(adjusted,
+                      [](float value) { return std::isfinite(value); }),
+                  "Align edit did not change the running signal");
+          require(processor.undoChain() && processor.serialize_plugin_state() == original,
+                  "Undo did not restore the original Align setting");
+          require(processor.removeMerge() && !processor.chainRouting().merged &&
+                      processor.chainRouting().branched && processor.blockCount() == count,
+                  "Removing the merge changed the block count or removed the branch");
+          for (std::size_t i = 0; i < count; ++i)
+            require(processor.blockLane(i) != t3k::ChainLane::tail, "A block remained on the removed tail");
+          require(processor.undoChain() && processor.serialize_plugin_state() == original,
+                  "Undo did not restore the shared tail");
+        } else {
+          if (processor.lanePan().position == t3k::LanePan{}.position) {
+            pulp::format::HeadlessHost invertedHost(createTone3000);
+            require(invertedHost.load_state(seed), "Could not load polarity reference");
+            auto& inverted = static_cast<t3k::Processor&>(*invertedHost.processor());
+            const bool invertLeft = !inverted.lanePolarity()[0];
+            require(inverted.setLanePolarity(0, invertLeft), "Could not switch lane polarity");
+            const auto flipped = inverted.serialize_plugin_state();
+            require(inverted.undoChain() && inverted.serialize_plugin_state() == original &&
+                        inverted.redoChain() && inverted.serialize_plugin_state() == flipped,
+                    "Undo or redo did not preserve lane polarity");
+            require(inverted.deserialize_plugin_state(flipped) && inverted.lanePolarity()[0] == invertLeft,
+                    "Restoring the rig did not preserve lane polarity");
+            invertedHost.prepare(48000, 128, 2, 2);
+            const auto changed = render(invertedHost, tailFrames);
+            for (std::size_t i = 0; i < samples.size(); ++i) {
+              const auto expected = (i / renderBlockFrames) % 2 == 0 ? -samples[i] : samples[i];
+              require(std::abs(changed[i] - expected) < 1e-5f, "The polarity switch changed the wrong channel");
+            }
+
+            pulp::format::HeadlessHost soloHost(createTone3000);
+            require(soloHost.load_state(seed), "Could not load Solo reference");
+            auto& solo = static_cast<t3k::Processor&>(*soloHost.processor());
+            solo.setLaneSolo(1, true);
+            require(solo.serialize_plugin_state() == original, "Solo changed the saved rig");
+            soloHost.prepare(48000, 128, 2, 2);
+            const auto monitored = render(soloHost);
+            const auto inputSamples = renderInputBlocks * renderBlockFrames * 2;
+            float mutedPeak = 0;
+            for (std::size_t i = 0; i < inputSamples; ++i) {
+              if ((i / renderBlockFrames) % 2 == 1)
+                require(monitored[i] == samples[i], "Solo changed the audible lane");
+              else if (i >= inputSamples * 3 / 4)
+                mutedPeak = std::max(mutedPeak, std::abs(monitored[i]));
+            }
+            require(mutedPeak < .01f, "Solo did not attenuate the other lane");
+            solo.loadPreset(argv[2]);
+            require(solo.laneSolo() == std::array{false, false}, "Preset load retained the previous Solo");
+
+          }
+
+          const auto count = processor.blockCount();
+          for (std::size_t anchor = 0; anchor < count; ++anchor) {
+            const auto lane = processor.blockLane(anchor);
+            if (lane != t3k::ChainLane::left && lane != t3k::ChainLane::right) continue;
+            std::vector<t3k::ChainLane> expected;
+            for (std::size_t i = 0; i < count; ++i) {
+              const auto before = processor.blockLane(i);
+              expected.push_back(i > anchor && before == lane ? t3k::ChainLane::tail : before);
+            }
+            require(processor.createMerge(anchor) && processor.chainRouting().merged,
+                    "Could not create a merge on the selected lane");
+            for (std::size_t i = 0; i < count; ++i)
+              require(processor.blockLane(i) == expected[i], "Merge moved a block to the wrong lane");
+            require(processor.undoChain() && processor.serialize_plugin_state() == original,
+                    "Undo did not remove the new merge");
+            break;
+          }
+        }
+        require(processor.moveBlock(0, processor.blockCount() - 1),
+                "Could not move a routed block");
+        const auto moved = processor.serialize_plugin_state();
+        require(moved != original, "Routed move did not change the rig");
+        require(processor.undoChain() && processor.serialize_plugin_state() == original,
+                "Undo did not restore the routed rig");
+        require(processor.redoChain() && processor.serialize_plugin_state() == moved,
+                "Redo did not restore the moved rig");
+        pulp::format::HeadlessHost restored(createTone3000);
+        auto& restoredProcessor = static_cast<t3k::Processor&>(*restored.processor());
+        require(restoredProcessor.deserialize_plugin_state(moved) &&
+                    restoredProcessor.serialize_plugin_state() == moved,
+                "Save and restore did not preserve the routed move");
+        restored.prepare(48000, 128, 2, 2);
+        const auto movedSamples = render(restored, tailFrames);
+        require(movedSamples != samples && std::all_of(movedSamples.begin(), movedSamples.end(),
+                    [](float value) { return std::isfinite(value); }),
+                "The routed move did not produce valid changed audio");
+      }
+      if (verifyHosted) {
+#if defined(T3K_CHECK_PLUGIN_FORMATS) && defined(T3K_CHECK_AUV2)
+        require(argc == 6, "Pass the CLAP executable, VST3 bundle and AU executable");
+        pulp::format::HeadlessHost reference(createTone3000);
+        require(reference.load_state(seed), "Could not reload the factory preset");
+        const auto processorState = reference.processor()->serialize_plugin_state();
+        reference.prepare(48000, 128, 2, 2);
+        const auto expected = render(reference, tailFrames);
+        require(expected == samples, "Direct preset restore rendered different samples");
+        checkClapState(argv[3], seed, processorState, expected, tailFrames);
+        checkVst3State(argv[4], seed, expected, tailFrames);
+        checkAuState(argv[5], seed, expected, tailFrames);
+#else
+        throw std::runtime_error("Hosted preset comparison requires the macOS format checker");
+#endif
+      }
       std::cout << "Loaded " << processor.blockCount() << " blocks and rendered "
                 << samples.size() / 2 << " stereo frames\n";
       return 0;
@@ -252,16 +845,139 @@ int main(int argc, char** argv) {
   if (argc != 3
 #if defined(T3K_CHECK_PLUGIN_FORMATS)
       && argc != 4 && argc != 5
+#if defined(T3K_CHECK_AUV2)
+      && argc != 6
+#endif
 #endif
   ) {
     std::cerr << "Usage: " << argv[0] << " <file.nam> <cabinet.wav>"
 #if defined(T3K_CHECK_PLUGIN_FORMATS)
-              << " [CLAP bundle executable [VST3 bundle]]"
+              << " [CLAP bundle executable [VST3 bundle"
+#if defined(T3K_CHECK_AUV2)
+              << " [AU bundle executable]"
+#endif
+              << "]]"
 #endif
               << "\n       " << argv[0] << " --verify-preset <file.tonepreset>\n";
     return 2;
   }
   try {
+    {
+      pulp::format::HeadlessHost eqHost(createTone3000);
+      auto& eqProcessor = static_cast<t3k::Processor&>(*eqHost.processor());
+      eqProcessor.loadModel(argv[1]);
+      auto settings = *eqProcessor.blockSettings(0);
+      settings.mix = 1.0f;
+      require(eqProcessor.setBlockSettings(0, settings), "Could not set the EQ test mix");
+      const auto flatState = eqHost.save_state();
+      const auto renderState = [](const auto& state) {
+        pulp::format::HeadlessHost host(createTone3000);
+        require(host.load_state(state), "Could not load EQ test state");
+        host.prepare(48000, 128, 2, 2);
+        return render(host);
+      };
+      const auto flat = renderState(flatState);
+      {
+        pulp::format::HeadlessHost spectrumHost(createTone3000);
+        require(spectrumHost.load_state(flatState), "Could not restore the spectrum fixture");
+        auto& spectrumProcessor = static_cast<t3k::Processor&>(*spectrumHost.processor());
+        auto& spectrum = spectrumProcessor.blockSpectrum();
+        spectrumHost.prepare(48000, 128, 2, 2);
+        require(spectrum.open(0) && !spectrum.open(1), "Spectrum allowed two simultaneous readers");
+        require(render(spectrumHost) == flat, "Spectrum tap changed audio");
+        const auto bins = spectrum.read(1.0 / 30);
+        require(*std::max_element(bins.begin(), bins.end()) > -60, "Spectrum did not receive block audio");
+        render(spectrumHost);
+        spectrum.close();
+        require(spectrum.open(1), "Could not switch the spectrum to a different block");
+        const auto resetBins = spectrum.read(1.0 / 30);
+        require(*std::max_element(resetBins.begin(), resetBins.end()) <= -99,
+                "Spectrum retained queued audio from the previous block");
+        spectrum.close();
+        std::cout << "Block spectrum captured audio, preserved samples, and rejected stale packets.\n";
+      }
+      settings.eq.bands[2].gainDb = 12.0f;
+      {
+        t3k::BlockEq::History live;
+        live.retune(t3k::BlockEq(settings.eq, 48000));
+        for (int sample = 0; sample < 24; ++sample) {
+          live.process(.5f, 0);
+          live.process(-.25f, 1);
+        }
+        auto edited = settings.eq;
+        edited.bands[1].gainDb = 3.0f;
+        edited.bands[2].gainDb = 11.9f;
+        const t3k::BlockEq updated(edited, 48000);
+        live.retune(updated);
+        t3k::BlockEq::History reset;
+        reset.retune(updated);
+        const auto leftTail = live.process(0, 0);
+        const auto rightTail = live.process(0, 1);
+        require(std::abs(leftTail) > .001f && std::abs(rightTail + leftTail * .5f) < 1e-6f &&
+                    reset.process(0, 0) == 0 && reset.process(0, 1) == 0,
+                "A live EQ edit discarded or exchanged the two channels' filter history");
+      }
+      require(eqProcessor.setBlockSettings(0, settings), "Could not set the EQ band");
+      const auto postState = eqHost.save_state();
+      const auto post = renderState(postState);
+      require(post != flat && std::all_of(post.begin(), post.end(), [](float x) { return std::isfinite(x); }),
+              "Post EQ did not shape the wet signal");
+      pulp::format::HeadlessHost reopen(createTone3000);
+      require(reopen.load_state(postState) && reopen.save_state() == postState,
+              "EQ settings did not round-trip");
+      settings.eq.pre = true;
+      require(eqProcessor.setBlockSettings(0, settings), "Could not enable pre EQ");
+      const auto pre = renderState(eqHost.save_state());
+      require(pre != post, "Pre EQ did not change the order of processing");
+      settings.eq.enabled = false;
+      require(eqProcessor.setBlockSettings(0, settings) && renderState(eqHost.save_state()) == flat,
+              "Bypassed EQ changed audio");
+      settings.mix = 0.0f;
+      require(eqProcessor.setBlockSettings(0, settings), "Could not set the EQ test dry mix");
+      const auto dry = renderState(eqHost.save_state());
+      settings.eq.enabled = true;
+      require(eqProcessor.setBlockSettings(0, settings) && renderState(eqHost.save_state()) == dry,
+              "Block EQ changed the fully dry signal");
+      const auto verifyBlend = [](const auto& mixed, const auto& dry, const auto& wet) {
+        require(mixed.size() == dry.size() && mixed.size() == wet.size(), "EQ render lengths differ");
+        float referencePeak = 1.0f;
+        for (std::size_t i = 0; i < mixed.size(); ++i)
+          referencePeak = std::max({referencePeak, std::abs(dry[i]), std::abs(wet[i])});
+        // Resampler rounding depends on the signal entering its filter history.
+        const float tolerance = 2e-6f * referencePeak;
+        for (std::size_t i = 0; i < mixed.size(); ++i) {
+          const float reference = 0.75f * dry[i] + 0.25f * wet[i];
+          const float error = std::abs(mixed[i] - reference);
+          if (!(error < tolerance)) {
+            std::cerr << "Mix mismatch at sample " << i << ": got " << mixed[i]
+                      << ", expected " << reference << ", error " << error << '\n';
+            require(false, "Partial mix did not preserve the dry tap before PRE EQ");
+          }
+        }
+      };
+      settings.mix = 0.25f;
+      require(eqProcessor.setBlockSettings(0, settings), "Could not set partial NAM mix");
+      verifyBlend(renderState(eqHost.save_state()), dry, pre);
+
+      pulp::format::HeadlessHost irHost(createTone3000);
+      auto& irProcessor = static_cast<t3k::Processor&>(*irHost.processor());
+      irProcessor.loadCabinet(argv[2]);
+      auto irSettings = *irProcessor.blockSettings(0);
+      irSettings.eq = settings.eq;
+      irSettings.mix = 1.0f;
+      require(irProcessor.setBlockSettings(0, irSettings), "Could not set the wet IR reference");
+      const auto wetIr = renderState(irHost.save_state());
+      irSettings.mix = 0.0f;
+      require(irProcessor.setBlockSettings(0, irSettings), "Could not set the dry IR reference");
+      const auto dryIr = renderState(irHost.save_state());
+      irSettings.mix = 0.25f;
+      require(irProcessor.setBlockSettings(0, irSettings), "Could not set partial IR mix");
+      verifyBlend(renderState(irHost.save_state()), dryIr, wetIr);
+
+      settings.eq.bands[2].q = 0.0f;
+      require(!eqProcessor.setBlockSettings(0, settings), "Accepted an invalid EQ band");
+      std::cout << "Block EQ passed pre/post processing, partial NAM and IR mix, bypass and state restore.\n";
+    }
     pulp::format::HeadlessHost reference(createTone3000);
     auto& processor = static_cast<t3k::Processor&>(*reference.processor());
     processor.loadModel(argv[1]);
@@ -273,6 +989,18 @@ int main(int argc, char** argv) {
               "Could not set model trims, mix, tier, and normalization");
       require(processor.setBlockSettings(processor.blockCount() - 1, {0.5625f, 0.4375f, 0.4f}),
               "Could not set IR trims and mix");
+    }
+    if (std::getenv("T3K_TEST_BLOCK_EQ")) {
+      auto modelSettings = *processor.blockSettings(0);
+      modelSettings.eq.pre = true;
+      modelSettings.eq.bands[2].gainDb = 6;
+      require(processor.setBlockSettings(0, modelSettings), "Could not set hosted NAM EQ");
+      const auto cabinetIndex = processor.blockCount() - 1;
+      auto cabinetSettings = *processor.blockSettings(cabinetIndex);
+      cabinetSettings.eq.bands.back().type = t3k::BlockEqType::highCut;
+      cabinetSettings.eq.bands.back().frequency = 3800;
+      require(processor.setBlockSettings(cabinetIndex, cabinetSettings), "Could not set hosted IR EQ");
+      std::cout << "Using active pre-NAM and post-IR EQ for the host round-trip.\n";
     }
     reference.state().set_value(t3k::inputLevelId, 0.375f);
     reference.state().set_value(t3k::outputLevelId, 0.625f);
@@ -304,12 +1032,83 @@ int main(int argc, char** argv) {
       baseline.prepare(48000, 128, 2, 2);
       original = render(baseline);
     }
-    const auto expected = render(reference);
+    {
+      pulp::format::HeadlessHost tunerHost(createTone3000);
+      auto& tunerProcessor = static_cast<t3k::Processor&>(*tunerHost.processor());
+      tunerHost.prepare(48000, 128, 2, 2);
+      auto& tuner = tunerProcessor.tuner();
+      require(tuner.open(), "Could not open tuner");
+      require(!tuner.open(), "A second reader acquired the same tuner input");
+      pulp::audio::Buffer<float> tone(2, 128), out(2, 128);
+      const auto in = std::as_const(tone).view();
+      auto output = out.view();
+      const t3k::TunerInput::Reading expectedPitches[] = {
+          {110.0, 0, 9}, {193.4133, -23, 7}, {335.0046, 28, 4}, {371.9184, 9, 6},
+      };
+      for (const auto& expectedPitch : expectedPitches) {
+        t3k::TunerInput::Reading reading;
+        for (int block = 0; block < 60; ++block) {
+          for (int i = 0; i < 128; ++i) {
+            const auto sample = static_cast<float>(
+                .2 * std::sin(2 * std::numbers::pi * expectedPitch.frequency * (block * 128 + i) / 48000));
+            tone.channel(0)[i] = sample;
+            tone.channel(1)[i] = sample;
+          }
+          tunerHost.process(output, in);
+          reading = tuner.read();
+        }
+        require(reading.note == expectedPitch.note &&
+                    std::abs(reading.frequency - expectedPitch.frequency) < .5 &&
+                    std::abs(reading.cents - expectedPitch.cents) < 4,
+                "Tuner did not resolve the expected note and cents");
+      }
+      tuner.setMuted(true);
+      for (int block = 0; block < 12; ++block) tunerHost.process(output, in);
+      require(std::all_of(out.channel(0).begin(), out.channel(0).end(),
+                          [](float sample) { return sample == 0; }),
+              "Tuner mute did not silence the output");
+      tuner.close();
+      for (int block = 0; block < 12; ++block) tunerHost.process(output, in);
+      require(std::any_of(out.channel(0).begin(), out.channel(0).end(),
+                          [](float sample) { return std::abs(sample) > .01f; }),
+              "Closing the tuner did not restore output");
+      std::cout << "Tuner resolved in-tune, flat, sharp and accidental input, muted output, and restored it on close.\n";
+    }
+    checkChainHistory(argv[1], argv[2]);
+    checkRestoreFade();
+    const auto state = reference.save_state();
+    pulp::format::HeadlessHost restoredReference(createTone3000);
+    require(restoredReference.load_state(state), "Could not restore the reference rig");
+    restoredReference.prepare(48000, 128, 2, 2);
+    const auto expected = render(restoredReference);
     if (reorder) {
       require(expected != original, "Reordering did not change the rendered signal");
       std::cout << "Moving a block preserved its settings and changed the audible signal order.\n";
     }
-    const auto state = reference.save_state();
+    {
+      pulp::format::HeadlessHost observed(createTone3000);
+      require(observed.load_state(state), "Could not restore rig for block meter test");
+      auto& monitored = static_cast<t3k::Processor&>(*observed.processor());
+      observed.prepare(48000, 128, 2, 2);
+      monitored.setMetering(true);
+      monitored.setBlockMetering(0, true);
+      require(render(observed) == expected, "Metering changed rendered audio");
+      const float callbackLoad = monitored.takeCallbackLoadPercent();
+      require(std::isfinite(callbackLoad) && callbackLoad > 0, "Open meter did not measure callback load");
+      const auto live = monitored.takeBlockMeterPeaks(0);
+      const auto unsubscribed = monitored.takeBlockMeterPeaks(1);
+      require(live.input > 0 && live.output > 0 && unsubscribed.input == 0 &&
+              unsubscribed.output == 0, "Only the selected block should report live peaks");
+      monitored.setBlockMetering(0, false);
+      render(observed);
+      const auto stopped = monitored.takeBlockMeterPeaks(0);
+      require(stopped.input == 0 && stopped.output == 0, "Closed block meter kept publishing");
+      monitored.setMetering(false);
+      monitored.takeCallbackLoadPercent();
+      render(observed);
+      require(monitored.takeCallbackLoadPercent() == 0, "Closed meter kept measuring callback load");
+      std::cout << "Selected block reported peaks without changing audio and stopped when closed.\n";
+    }
     if (const char* presetDir = std::getenv("T3K_TEST_PRESET_DIR"))
       checkPreset(presetDir, processor, expected);
 
@@ -345,9 +1144,126 @@ int main(int argc, char** argv) {
       std::cout << "Loaded rig rendered at " << rate << " Hz with " << latency << " samples of latency.\n";
     }
 #if defined(T3K_CHECK_PLUGIN_FORMATS)
-    if (argc >= 4) checkClapState(argv[3], state, before, expected, processor.descriptor().tail_samples);
-    if (argc == 5) checkVst3State(argv[4], state, expected);
+    if (argc >= 4) {
+      pulp::format::HeadlessHost tailReference(createTone3000);
+      require(tailReference.load_state(state), "Could not restore the reference rig for tail comparison");
+      tailReference.prepare(48000, 128, 2, 2);
+      const auto tailFrames = tailReference.processor()->descriptor().tail_samples;
+      const auto withTail = render(tailReference, tailFrames);
+      require(std::equal(expected.begin(), expected.end(), withTail.begin()),
+              "Tail comparison changed the input interval");
+      checkClapState(argv[3], state, before, withTail, tailFrames);
+      if (argc >= 5) checkVst3State(argv[4], state, withTail, tailFrames);
+#if defined(T3K_CHECK_AUV2)
+      if (argc == 6) checkAuState(argv[5], state, withTail, tailFrames);
 #endif
+      std::cout << "Hosted comparison included " << withTail.size() / 2 - expected.size() / 2
+                << " silent-input frames after the initial signal.\n";
+    }
+#endif
+    {
+      auto& edited = static_cast<t3k::Processor&>(*restored.processor());
+      const auto count = edited.blockCount();
+      require(!edited.removeBlock(count), "Out-of-range deletion succeeded");
+      require(restored.save_state() == state, "Out-of-range deletion changed the rig");
+      const auto nextType = edited.blockIsModel(1);
+      const auto nextSettings = edited.blockSettings(1);
+      require(edited.removeBlock(0) && edited.blockCount() == count - 1,
+              "Could not delete the first selected block");
+      require(edited.blockIsModel(0) == nextType && edited.blockSettings(0) == nextSettings,
+              "Selected-block deletion changed the next block");
+    }
+    {
+      pulp::format::HeadlessHost catalogHost(createTone3000);
+      auto& catalog = static_cast<t3k::Processor&>(*catalogHost.processor());
+      catalog.loadModel(argv[1]);
+      const auto trims = t3k::BlockSettings{.input = .625f, .output = .375f, .mix = .75f};
+      require(catalog.setBlockSettings(0, trims), "Could not set the existing block trims");
+      const auto assetBytes = [](const char* path) {
+        std::ifstream file(path, std::ios::binary);
+        return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(file), {});
+      };
+      catalog.loadCatalogAsset(assetBytes(argv[2]), false, true);
+      constexpr std::string_view artworkUrl = "https://assets.tone3000.com/images/example.png";
+      catalog.loadCatalogAsset(assetBytes(argv[1]), true, true, {},
+                               {"Example Amp", "Crunch", std::string(artworkUrl), 55, 108, 2, true, "amp", 12, 18});
+      require(catalog.blockCount() == 3 && catalog.blockIsModel(0) &&
+              !catalog.blockIsModel(1) && catalog.blockIsModel(2),
+              "Catalog append did not preserve the existing model and chain order");
+      require(catalog.blockSettings(0) == trims, "Catalog append changed existing block trims");
+      const auto catalogState = catalogHost.save_state();
+      pulp::format::HeadlessHost catalogRestore(createTone3000);
+      require(catalogRestore.load_state(catalogState) && catalogRestore.save_state() == catalogState,
+              "Catalog append did not round-trip the complete chain");
+      auto& named = static_cast<t3k::Processor&>(*catalogRestore.processor());
+      require(named.blockNames(0).tone == std::filesystem::path(argv[1]).stem().string() &&
+              named.blockNames(2).tone == "Example Amp" && named.blockNames(2).model == "Crunch" &&
+              named.blockNames(2).artwork == artworkUrl && named.blockNames(2).toneId == 55 &&
+              named.blockNames(2).modelId == 108 && named.blockNames(2).modelPage == 2 &&
+              named.blockNames(2).hasOtherModels && named.blockNames(2).gear == "amp" &&
+              named.blockNames(2).modelPosition == 12 && named.blockNames(2).modelCount == 18,
+              "Local and catalog metadata did not survive restore");
+      auto invalidArtwork = named.serialize_plugin_state();
+      const auto urlStart = std::search(invalidArtwork.begin(), invalidArtwork.end(),
+                                        artworkUrl.begin(), artworkUrl.end());
+      require(urlStart != invalidArtwork.end(), "The saved URL could not be found");
+      *urlStart = 'x';
+      require(!named.deserialize_plugin_state(invalidArtwork) && catalogRestore.save_state() == catalogState,
+              "An invalid artwork URL changed the active rig");
+      auto invalidNames = named.serialize_plugin_state();
+      invalidNames[4] = 0;
+      require(!named.deserialize_plugin_state(invalidNames) && catalogRestore.save_state() == catalogState,
+              "Invalid metadata changed the active rig");
+
+      // Rigs saved with the artwork-only metadata version still round-trip.
+      pulp::format::HeadlessHost artworkHost(createTone3000);
+      auto& artworkRig = static_cast<t3k::Processor&>(*artworkHost.processor());
+      artworkRig.loadCatalogAsset(assetBytes(argv[1]), true, false, {},
+                                  {"Artwork Rig", "Model", std::string(artworkUrl)});
+      auto artworkState = artworkRig.serialize_plugin_state();
+      require(named.deserialize_plugin_state(artworkState) && named.serialize_plugin_state() == artworkState &&
+              named.blockNames(0).artwork == artworkUrl && named.blockNames(0).toneId == 0,
+              "The artwork-only rig did not round-trip");
+
+      // Rebuild a pre-metadata simple rig with two actual assets.
+      std::vector<std::uint8_t> legacy{'T', '3', 'R', '1'};
+      for (const auto* path : {argv[1], argv[2]}) {
+        const auto bytes = assetBytes(path);
+        for (unsigned shift = 0; shift < 32; shift += 8)
+          legacy.push_back(static_cast<std::uint8_t>(bytes.size() >> shift));
+        legacy.insert(legacy.end(), bytes.begin(), bytes.end());
+      }
+      require(named.deserialize_plugin_state(legacy) && named.blockCount() == 2 &&
+              named.blockNames(0).tone.empty() && named.serialize_plugin_state() == legacy,
+              "Legacy simple rig state did not round-trip");
+
+      // Replace the second NAM, leaving the earlier NAM and interleaved IR
+      // alone. The two NAMs use the same fixture bytes but have distinct slots.
+      const auto selected = catalog.catalogReplaceTarget(2);
+      require(selected.has_value(), "Could not target the selected catalog block");
+      const auto selectedTrims = t3k::BlockSettings{.input = .45f, .output = .55f, .mix = .25f};
+      require(catalog.setBlockSettings(2, selectedTrims), "Could not set selected block trims");
+      catalog.loadCatalogAsset(assetBytes(argv[2]), false, false, selected);
+      require(catalog.blockCount() == 3 && catalog.blockIsModel(0) &&
+              !catalog.blockIsModel(1) && !catalog.blockIsModel(2),
+              "Replacing the selected NAM modified an unrelated slot");
+      require(catalog.blockSettings(0) == trims, "Replacement changed the earlier model trims");
+      const auto replaced = catalog.blockSettings(2);
+      require(replaced && replaced->input == selectedTrims.input && replaced->output == selectedTrims.output,
+              "Cross-format replacement dropped the selected block trims");
+
+      const auto targetBeforeMove = catalog.catalogReplaceTarget(2);
+      require(catalog.moveBlock(2, 1), "Could not move the block during a pending replacement");
+      const auto beforeStaleLoad = catalogHost.save_state();
+      bool rejectedStaleTarget = false;
+      try {
+        catalog.loadCatalogAsset(assetBytes(argv[1]), true, false, targetBeforeMove);
+      } catch (const std::runtime_error&) {
+        rejectedStaleTarget = true;
+      }
+      require(rejectedStaleTarget && catalogHost.save_state() == beforeStaleLoad,
+              "A stale replacement target modified the chain");
+    }
     if (reorder)
       require(processor.moveBlock(processor.blockCount() - 1, 0),
               "Could not restore the original order for the removal check");
@@ -357,6 +1273,13 @@ int main(int argc, char** argv) {
     if (std::getenv("T3K_TEST_APPEND_NAM"))
       require(processor.removeLastBlock(), "Could not remove the appended model");
     require(!processor.removeLastBlock(), "An empty chain reported a removed block");
+    processor.setGpuRequested(true);
+    processor.loadCabinet(argv[2]);
+    require(processor.blockCount() == 1, "Could not load a block for the new rig check");
+    processor.clearBlocks();
+    require(processor.blockCount() == 0 && processor.descriptor().tail_samples == 0 &&
+            processor.gpuStatus().requested, "New rig retained a block or lost the GPU preference");
+    std::cout << "New rig cleared the chain and preserved the GPU preference.\n";
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

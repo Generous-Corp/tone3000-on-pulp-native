@@ -1,0 +1,1037 @@
+#include "src/CatalogViews.hpp"
+#include "src/MainScreen.hpp"
+#include "src/SettingsScreen.hpp"
+
+#include <pulp/runtime/trace_session.hpp>
+
+#include <vellum/canvas/skia_canvas.hpp>
+#include <include/core/SkCanvas.h>
+#include <include/core/SkData.h>
+#include <include/core/SkSurface.h>
+#include <include/encode/SkPngEncoder.h>
+
+#include <fstream>
+#include <iostream>
+#include <optional>
+#include <thread>
+
+namespace {
+
+int checkSettings(const std::string& path) {
+  if (std::filesystem::exists(path)) {
+    std::cerr << "Use a new settings fixture path.\n";
+    return 1;
+  }
+  bool showGate = false;
+  bool closed = false;
+  bool aboutOpened = false;
+  bool showInfoBar = false;
+  auto applyGate = [&](bool visible) { showGate = visible; };
+  t3k::SettingsScreen settings(path, [&] { closed = true; }, applyGate,
+                               PULP_PLUGIN_VERSION, [&] { aboutOpened = true; },
+                               [&](bool show) { showInfoBar = show; });
+  settings.set_bounds({0, 0, 1024, 614});
+  settings.layout_children_if_needed();
+  auto* infoBar = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 88}));
+  if (!infoBar || !infoBar->is_on() || !showInfoBar) return 1;
+  infoBar->on_mouse_down({20, 12});
+  infoBar->on_mouse_up({20, 12});
+  settings.refresh();
+  if (infoBar->is_on() || showInfoBar) return 1;
+  auto* gate = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 205}));
+  if (!gate || !gate->is_on() || !showGate) return 1;
+  gate->on_mouse_down({20, 12});
+  gate->on_mouse_up({20, 12});
+  if (gate->is_on() || showGate) return 1;
+
+  t3k::SettingsScreen reopened(path, [] {}, applyGate);
+  reopened.set_bounds({0, 0, 1024, 614});
+  reopened.layout_children_if_needed();
+  auto* restored = dynamic_cast<vellum::view::Toggle*>(reopened.hit_test({708, 205}));
+  if (!restored || restored->is_on() || showGate) return 1;
+  restored->on_mouse_down({20, 12});
+  restored->on_mouse_up({20, 12});
+  settings.refresh();
+  if (!gate->is_on() || !showGate) return 1;
+
+  auto* full = dynamic_cast<vellum::view::TextButton*>(settings.hit_test({320, 557}));
+  if (!full || full->label() != "A2-Full") return 1;
+  full->on_mouse_down({24, 15});
+  full->on_mouse_up({24, 15});
+  pulp::state::PropertiesFile preferences;
+  if (!preferences.load(path) || !preferences.get_bool(t3k::fullNamTierPreference).value_or(false)) return 1;
+  reopened.refresh();
+  auto* lite = dynamic_cast<vellum::view::TextButton*>(reopened.hit_test({320, 498}));
+  if (!lite || lite->label() != "A2-Lite") return 1;
+  lite->on_mouse_down({24, 15});
+  lite->on_mouse_up({24, 15});
+  if (!preferences.load(path) || preferences.get_bool(t3k::fullNamTierPreference) != false) return 1;
+
+  auto* pitch = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 301}));
+  if (!pitch || pitch->is_on()) return 1;
+  pitch->on_mouse_down({20, 12});
+  pitch->on_mouse_up({20, 12});
+  reopened.refresh();
+  if (!reopened.showsPitch()) return 1;
+
+  auto* scroll = dynamic_cast<vellum::view::ScrollView*>(gate->parent()->parent());
+  if (!scroll || settings.hit_test({320, 776})) return 1;
+  scroll->scroll_by(0, 240, false);
+  const float firstOffset = scroll->scroll_y();
+  auto* version = settings.hit_test({320, 776 - firstOffset});
+  if (firstOffset <= 162 || !version || version == &settings) return 1;
+  version->on_mouse_down({24, 12});
+  version->on_mouse_up({24, 12});
+  if (!aboutOpened) return 1;
+
+  auto* blockSize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 627 - firstOffset}));
+  auto* blockNormalize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 702 - firstOffset}));
+  if (!blockSize || !blockNormalize) return 1;
+  blockSize->on_mouse_down({20, 12});
+  blockNormalize->on_mouse_down({20, 12});
+  reopened.refresh();
+  if (!reopened.showsBlockSize() || !reopened.showsBlockNormalize()) return 1;
+
+  settings.set_bounds({0, 0, 1024, 400});
+  settings.layout_children_if_needed();
+  scroll->scroll_by(0, 300, false);
+  const float offset = scroll->scroll_y();
+  if (offset <= 376 || settings.hit_test({320, 776 - offset}) != version) return 1;
+  aboutOpened = false;
+  version->on_mouse_down({24, 12});
+  version->on_mouse_up({24, 12});
+  if (!aboutOpened) return 1;
+  settings.set_bounds({0, 0, 1024, 614});
+  settings.layout_children_if_needed();
+  if (scroll->scroll_y() > 186) return 1;
+  scroll->scroll_by(0, -300, false);
+  if (scroll->scroll_y() != 0 || settings.hit_test({320, 776})) return 1;
+
+  auto* close = settings.hit_test({714, 42});
+  if (!close || close == &settings) return 1;
+  close->on_mouse_down({14, 14});
+  close->on_mouse_up({14, 14});
+  if (!closed) return 1;
+
+  t3k::SettingsScreen unwritable(path + "/settings.json", [] {}, applyGate);
+  unwritable.set_bounds({0, 0, 1024, 614});
+  unwritable.layout_children_if_needed();
+  auto* unsaved = dynamic_cast<vellum::view::Toggle*>(unwritable.hit_test({708, 205}));
+  if (!unsaved || !unsaved->is_on()) return 1;
+  unsaved->on_mouse_down({20, 12});
+  unsaved->on_mouse_up({20, 12});
+  if (!unsaved->is_on() || !showGate) return 1;
+
+  std::cout << "Settings gate and A2 default persisted; scrolling, version, close and save failure passed.\n";
+  return 0;
+}
+
+int checkBlockOptions() {
+  t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
+  const auto action = [] {};
+  root.addDetailActions(action, action, action, action, action, action);
+  root.addBlockEqControls([](const auto&) {});
+  t3k::MainScreen::DetailState detail{
+      .type = "NAM", .index = 0, .count = 1, .enabled = true,
+      .hasModelTiers = true, .normalized = true};
+  root.addBlockOptions([&](bool full) {
+    detail.fullTier = full;
+    root.setDetail(detail);
+  }, [&] {
+    detail.normalized = !detail.normalized;
+    root.setDetail(detail);
+  });
+  root.set_bounds({0, 0, 1024, 614});
+  const auto click = [&](float x, float y, std::string_view label) {
+    root.layout_children_if_needed();
+    auto* button = dynamic_cast<vellum::view::TextButton*>(root.hit_test({x, y}));
+    if (!button || button->label() != label) return false;
+    button->on_mouse_down({4, 4});
+    button->on_mouse_up({4, 4});
+    return true;
+  };
+  root.setDetail(detail);
+  if (click(206, 149, "Use A2-Full for this block") || click(839, 413, "Normalize block output"))
+    return 1;
+  detail.showTierControls = true;
+  detail.showNormalize = true;
+  root.setDetail(detail);
+  if (!click(206, 149, "Use A2-Full for this block") || !detail.fullTier ||
+      !click(839, 413, "Normalize block output") || detail.normalized ||
+      !click(174, 149, "Use A2-Lite for this block") || detail.fullTier)
+    return 1;
+  detail.enabled = false;
+  root.setDetail(detail);
+  if (click(839, 413, "Normalize block output")) return 1;
+  std::cout << "Block options reveal A2 and normalization actions and respect bypass.\n";
+  return 0;
+}
+
+int checkGallery() {
+  std::optional<std::size_t> selected;
+  t3k::ChainGallery gallery([&](std::size_t index) { selected = index; });
+  gallery.setBlocks(std::vector<t3k::ChainGallery::Tile>(15, {"NAM", {}}), true);
+  for (const float scale : {1.0f, 1.5f}) {
+    gallery.setDesignScale(scale);
+    gallery.set_bounds({0, 0, t3k::ChainGallery::width * scale, t3k::ChainGallery::height * scale});
+    gallery.reveal(15);
+    gallery.layout_children_if_needed();
+    auto* slot = dynamic_cast<vellum::view::TextButton*>(gallery.hit_test(
+        {(t3k::ChainGallery::width - 112) * scale, 114 * scale}));
+    if (!slot || slot->label() != "Add tone") return 1;
+    slot->on_mouse_down({112 * scale, 112 * scale});
+    slot->on_mouse_up({112 * scale, 112 * scale});
+    if (selected != 15) return 1;
+
+    selected.reset();
+    gallery.reveal(0);
+    gallery.layout_children_if_needed();
+    slot = dynamic_cast<vellum::view::TextButton*>(gallery.hit_test({112 * scale, 114 * scale}));
+    if (!slot || slot->label() != "NAM block 1") return 1;
+    slot->on_mouse_down({112 * scale, 112 * scale});
+    slot->on_mouse_up({112 * scale, 112 * scale});
+    if (selected != 0) return 1;
+  }
+  using Lane = t3k::ChainLane;
+  bool mergeClicked = false;
+  gallery.onRemoveMerge([&] { mergeClicked = true; });
+  gallery.setBlocks({{"Head", {}, Lane::head}, {"Left", {}, Lane::left},
+                     {"Right", {}, Lane::right}, {"Tail", {}, Lane::tail}}, true, {true, true});
+  struct RoutedTile { float x, y; std::size_t index; };
+  constexpr RoutedTile routedTiles[] = {
+      {80, 172, 0}, {288, 80, 1}, {288, 264, 2}, {496, 172, 3}, {680, 172, 4},
+  };
+  for (const float scale : {1.0f, 1.5f}) {
+    gallery.setDesignScale(scale);
+    gallery.set_bounds({0, 0, t3k::ChainGallery::width * scale, gallery.designHeight() * scale});
+    gallery.reveal(0);
+    gallery.layout_children_if_needed();
+    for (auto [x, y, index] : routedTiles) {
+      selected.reset();
+      auto* slot = dynamic_cast<vellum::view::TextButton*>(gallery.hit_test({x * scale, y * scale}));
+      if (!slot) return 1;
+      slot->on_mouse_down({80 * scale, 80 * scale});
+      slot->on_mouse_up({80 * scale, 80 * scale});
+      if (selected != index) return 1;
+    }
+    mergeClicked = false;
+    auto* junction = dynamic_cast<vellum::view::TextButton*>(gallery.hit_test({392 * scale, 172 * scale}));
+    if (!junction || junction->label() != "Remove merge") return 1;
+    junction->on_mouse_down({24 * scale, 24 * scale});
+    junction->on_mouse_up({24 * scale, 24 * scale});
+    if (!mergeClicked) return 1;
+  }
+  selected.reset();
+  gallery.onCreateMerge([&](std::size_t index) { selected = index; });
+  gallery.setBlocks({{"Head", {}, Lane::head}, {"Left", {}, Lane::left}, {"Right", {}, Lane::right}},
+                    true, {true, false});
+  gallery.setDesignScale(1);
+  gallery.set_bounds({0, 0, t3k::ChainGallery::width, gallery.designHeight()});
+  gallery.reveal(0);
+  gallery.layout_children_if_needed();
+  auto* merge = dynamic_cast<vellum::view::TextButton*>(gallery.hit_test({380, 264}));
+  if (!merge || merge->label() != "Merge after Right block 3") return 1;
+  merge->on_mouse_down({12, 80});
+  merge->on_mouse_up({12, 80});
+  if (selected != 2) return 1;
+
+  t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
+  bool loadRequested = false;
+  root.addLocalFileAction([&] { loadRequested = true; });
+  root.set_bounds({0, 0, t3k::MainScreen::designWidth, t3k::MainScreen::designHeight});
+  root.layout_children_if_needed();
+  auto* slot = root.hit_test({226, 267});
+  if (!slot || !slot->on_context_menu) return 1;
+  slot->on_context_menu({112, 112});
+  root.layout_children_if_needed();
+  auto* load = dynamic_cast<vellum::view::TextButton*>(root.hit_test({260, 292}));
+  if (!load || load->label() != "Load File") return 1;
+  load->on_mouse_down({34, 17});
+  load->on_mouse_up({34, 17});
+  if (!loadRequested) return 1;
+  bool alignRequested = false;
+  root.addAlignControls([&](bool enabled) {
+    alignRequested = enabled;
+    root.setAlignState(true, enabled, .5f);
+  }, [](float) {});
+  root.setAlignState(true, false, .5f);
+  root.layout_children();
+  auto* align = dynamic_cast<vellum::view::TextButton*>(root.hit_test({719, 522}));
+  if (!align || align->label() != "Enable Align") return 1;
+  align->on_mouse_down({74, 24});
+  align->on_mouse_up({74, 24});
+  if (!alignRequested) return 1;
+  std::optional<std::size_t> invertedLane;
+  root.addLanePolarityControls([&](std::size_t channel, bool inverted) {
+    if (inverted) invertedLane = channel;
+  });
+  root.setLanePolarity(true, {false, false});
+  root.layout_children();
+  auto* polarity = dynamic_cast<vellum::view::ToggleButton*>(root.hit_test({119, 400}));
+  if (!polarity || polarity->label() != "Invert right lane polarity") return 1;
+  polarity->on_mouse_down({10, 10});
+  polarity->on_mouse_up({10, 10});
+  if (invertedLane != 1) return 1;
+  std::optional<std::size_t> soloLane;
+  root.addLaneSoloControls([&](std::size_t channel, bool solo) {
+    if (solo) soloLane = channel;
+  });
+  root.setLaneSolo(true, {});
+  root.layout_children();
+  auto* solo = dynamic_cast<vellum::view::ToggleButton*>(root.hit_test({99, 204}));
+  if (!solo || solo->label() != "Solo left lane") return 1;
+  solo->on_mouse_down({9, 10});
+  solo->on_mouse_up({9, 10});
+  if (soloLane != 0) return 1;
+  bool swapped = false;
+  root.addLanePanControls([](std::size_t, float) {}, [](bool) {}, [&] { swapped = true; });
+  root.setLanePan(true, true, {});
+  root.layout_children();
+  auto* swap = dynamic_cast<vellum::view::TextButton*>(root.hit_test({123, 267}));
+  if (!swap || swap->label() != "Swap left and right lanes") return 1;
+  swap->on_mouse_down({13, 13});
+  swap->on_mouse_up({13, 13});
+  if (!swapped) return 1;
+  root.setLanePan(true, false, {});
+  if (swap->visible()) return 1;
+  std::cout << "Gallery hit tests, Load File, Align, polarity, Solo and lane swap actions passed.\n";
+  return 0;
+}
+
+int checkModelNavigation() {
+  if (t3k::isCatalogAuthenticatedDownloadUrl("https://files.tone3000.com/model.nam") ||
+      !t3k::isCatalogAuthenticatedDownloadUrl("https://www.tone3000.com/api/v1/models/42") ||
+      t3k::isCatalogAuthenticatedDownloadUrl("https://files.tone3000.com.example.org/model.nam") ||
+      t3k::isCatalogAuthenticatedDownloadUrl("https://files.tone3000.com@example.org/model.nam") ||
+      t3k::isCatalogAuthenticatedDownloadUrl("http://files.tone3000.com/model.nam")) {
+    std::cerr << "Catalog model downloads must authenticate only to the documented HTTPS hosts.\n";
+    return 1;
+  }
+  constexpr auto infoJson = R"json({"id":42,"url":"https://www.tone3000.com/tones/amp-42","description":"Amp capture","format":"nam","downloads_count":5246,"favorites_count":320,"models_count":7,"a2_models_count":6,"user":{"username":"maker"}})json";
+  const auto info = t3k::parseCatalogToneInfo(infoJson, 42);
+  if (!info.error.empty() || info.description != "Amp capture" || info.creator != "maker" ||
+      info.counts != std::array{5246, 320, 6} || info.url != "https://www.tone3000.com/tones/amp-42" ||
+      !t3k::parseCatalogToneInfo(R"json({"id":42,"url":"https://example.org/tones/amp-42"})json", 42).url.empty() ||
+      t3k::parseCatalogToneInfo(infoJson, 43).error.empty() ||
+      t3k::parseCatalogToneInfo("[]", 42).error.empty()) {
+    std::cerr << "Catalog tone detail parsing or identity validation failed.\n";
+    return 1;
+  }
+
+  if (t3k::catalogRoute(false, {}, 1, "cab") != "/api/v1/tones/trending?gear=cab" ||
+      t3k::catalogRoute(true, {}, 2, "cab") != "/api/v1/tones/search?page_size=10&page=2&gears=cab" ||
+      t3k::catalogRoute(true, "amp head", 3) != "/api/v1/tones/search?page_size=10&page=3&query=amp%20head") {
+    std::cerr << "Catalog browse and search request paths did not preserve pagination.\n";
+    return 1;
+  }
+
+  const auto catalog = t3k::parseCatalogTones(R"json({"data":[
+    {"id":1,"title":"NAM","url":"https://www.tone3000.com/tones/nam-1",
+     "format":"nam","models_count":9,"a2_models_count":0},
+    {"id":2,"title":"IR","url":"https://www.tone3000.com/tones/ir-2",
+     "format":"ir","models_count":4,"a2_models_count":0},
+    {"id":3,"title":"Older NAM","url":"https://www.tone3000.com/tones/nam-3",
+     "format":"nam","models_count":2},
+    {"id":4,"title":"A2 NAM","url":"https://www.tone3000.com/tones/nam-4",
+     "format":"nam","models_count":5,"a2_models_count":3}
+  ]})json");
+  if (catalog.tones.size() != 4 || catalog.tones[0].modelCount != 0 ||
+      catalog.tones[1].modelCount != 4 || catalog.tones[2].modelCount != 2 ||
+      catalog.tones[3].modelCount != 3 || catalog.tones[0].hasA2Models ||
+      catalog.tones[1].hasA2Models || catalog.tones[2].hasA2Models || !catalog.tones[3].hasA2Models) {
+    std::cerr << "Catalog model counts do not match the picker format.\n";
+    return 1;
+  }
+
+  t3k::CatalogResult models;
+  models.tones = {{.title = "Crunch", .id = 101}, {.title = "Crunch", .id = 102}};
+  int adjoining = 0;
+  const auto first = t3k::catalogModelNeighbor(models, 102, 1, 1, adjoining);
+  const auto last = t3k::catalogModelNeighbor(models, 101, 1, -1, adjoining);
+  if (!first || first->model.id != 101 || !last || last->model.id != 102 || adjoining != 0)
+    return 1;
+  models.totalPages = 3;
+  if (t3k::catalogModelNeighbor(models, 102, 3, 1, adjoining) || adjoining != 1) return 1;
+  if (t3k::catalogModelNeighbor(models, 101, 1, -1, adjoining) || adjoining != 3) return 1;
+  if (t3k::catalogModelNeighbor(models, 101, 2, -1, adjoining) || adjoining != 1) return 1;
+  adjoining = 0;
+  if (t3k::catalogModelNeighbor(models, 999, 2, -1, adjoining) || adjoining != 0) return 1;
+  const auto replay = t3k::parseCatalogModels(R"json({"data":[
+    {"id":99,"name":"Invalid URL","model_url":"http://example.org/no.nam"},
+    {"id":101,"name":"Crunch BAL3 CAB2","model_url":"https://files.tone3000.com/first.nam"},
+    {"id":102,"name":"Drive","model_url":"https://files.tone3000.com/second.nam"}],
+    "total_pages":2})json", "nam", 2);
+  if (!replay.error.empty() || replay.tones.size() != 2 || replay.totalPages != 2 ||
+      replay.tones.front().id != 101 || replay.tones.front().format != "nam" ||
+      replay.tones.front().modelPosition != 12 || replay.tones.front().modelCount != 13) return 1;
+
+  std::vector<int> requestedPages;
+  const auto pickerModels = t3k::collectCatalogModelPages([&](int page) {
+    requestedPages.push_back(page);
+    return t3k::parseCatalogModels(page == 1
+        ? R"json({"data":[{"id":201,"name":"First","model_url":"https://files.tone3000.com/first.nam"}],"total_pages":2})json"
+        : R"json({"data":[{"id":202,"name":"Later","model_url":"https://files.tone3000.com/later.nam"}],"total_pages":2})json",
+        "nam", page, t3k::catalogModelPickerLimit);
+  });
+  if (requestedPages != std::vector<int>{1, 2} || pickerModels.tones.size() != 2 ||
+      pickerModels.tones.back().id != 202 ||
+      pickerModels.tones.back().modelPosition != t3k::catalogModelPickerLimit + 1 ||
+      pickerModels.tones.front().modelCount != t3k::catalogModelPickerLimit + 1) return 1;
+  const auto failedPicker = t3k::collectCatalogModelPages([&](int page) {
+    if (page == 1) return pickerModels;
+    return t3k::CatalogResult{.error = "Sign in to browse models", .needsSignIn = true};
+  });
+  if (!failedPicker.needsSignIn || failedPicker.error.empty() || !failedPicker.tones.empty()) return 1;
+
+  int selections = 0;
+  t3k::CatalogCard modelCard(replay.tones.front(), t3k::CatalogCard::Kind::model, [&] {
+    ++selections;
+  });
+  modelCard.set_bounds({0, 0, 300, 48});
+  auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(300, 136));
+  if (!surface) return 1;
+  surface->getCanvas()->clear(SK_ColorTRANSPARENT);
+  vellum::canvas::SkiaCanvas canvas(surface->getCanvas());
+  modelCard.paint_all(canvas);
+  SkPixmap image;
+  if (!surface->peekPixels(&image)) return 1;
+  bool titleVisible = false;
+  for (int y = 0; y < image.height(); ++y) {
+    for (int x = 0; x < image.width(); ++x) {
+      const auto color = image.getColor(x, y);
+      if (y >= 48 && color != SK_ColorTRANSPARENT) return 1;
+      if (y < 48 && SkColorGetR(color) > 200) titleVisible = true;
+    }
+  }
+  if (!titleVisible) return 1;
+  modelCard.on_mouse_down({150, 24});
+  modelCard.on_mouse_up({150, 24});
+  if (selections != 1) return 1;
+  modelCard.setPicking(replay.tones.front().id);
+  modelCard.on_mouse_down({150, 24});
+  modelCard.on_mouse_up({150, 24});
+  if (modelCard.effectively_enabled() || selections != 1) {
+    std::cerr << "A pending model card must reject clicks.\n";
+    return 1;
+  }
+  surface->getCanvas()->clear(SK_ColorTRANSPARENT);
+  modelCard.paint_all(canvas);
+  if (!surface->peekPixels(&image) || SkColorGetR(image.getColor(150, 24)) < 220) {
+    std::cerr << "A pending model card must paint the center progress dot.\n";
+    return 1;
+  }
+  modelCard.setPicking({});
+  modelCard.on_mouse_down({150, 24});
+  modelCard.on_mouse_up({150, 24});
+  if (selections != 2) {
+    std::cerr << "Clearing the pending state must restore model card clicks.\n";
+    return 1;
+  }
+  std::cout << "Catalog replay, model navigation, row clipping, and picking state passed.\n";
+  return 0;
+}
+
+int checkPresetControls() {
+  for (const float scale : {1.0f, 1.5f}) {
+    int action = 0;
+    t3k::MainScreen root([](std::size_t) {}, [&] {
+      root.showAccountMenu({{"Settings", [&] { action = 6; }},
+                            {"Login", [&] { action = 7; }}});
+    }, [](bool) {}, [&] { action = 5; });
+    root.addPresetControls([&] { action = -1; }, [&] { action = 1; }, [&] {
+      root.showPresetMenu({{"First preset", [&] { action = 2; }}}, [&] { action = 3; });
+    }, [&] { action = 4; });
+    root.setPresetName("First preset", true);
+    root.set_bounds({0, 0, t3k::MainScreen::designWidth * scale,
+                     t3k::MainScreen::designHeight * scale});
+    const auto click = [&](float x, float y) {
+      root.layout_children();
+      auto* target = root.hit_test({x * scale, y * scale});
+      if (!target || target == &root) return false;
+      const auto bounds = target->local_bounds();
+      target->on_mouse_down({bounds.width / 2, bounds.height / 2});
+      target->on_mouse_up({bounds.width / 2, bounds.height / 2});
+      return true;
+    };
+    if (!click(330, 32) || action != -1 || !click(502, 32) || action != 1 ||
+        !click(416, 32) || !click(416, 114) || action != 2 ||
+        !click(539, 32) || action != 4 || !click(575, 32) || action != 5 ||
+        !click(956, 32) || !click(905, 116) || action != 7 ||
+        !click(956, 32) || !click(905, 84) || action != 6 ||
+        !click(956, 32) || !click(720, 42) || !click(539, 32) || action != 4) {
+      std::cerr << "Header menu hit test failed at " << scale
+                << "x (last action " << action << ").\n";
+      return 1;
+    }
+  }
+  std::cout << "Preset and account menus passed at 1x and 1.5x.\n";
+  return 0;
+}
+
+int checkBlockEqControls() {
+  for (const float scale : {1.0f, 1.5f}) {
+    t3k::BlockEqSettings settings;
+    t3k::MainScreen root([](std::size_t) {}, [] {}, [](bool) {}, [] {});
+    const auto action = [] {};
+    int shares = 0;
+    root.addDetailActions(action, action, action, action, action, action, {}, [&] { ++shares; });
+    root.addBlockEqControls([&](const auto& value) { settings = value; });
+    int infoLogins = 0;
+    root.addBlockInfoControls([&] {
+      root.setBlockInfo("Sign in to TONE3000 to see tone details.", true);
+    }, [&] { ++infoLogins; });
+    root.set_bounds({0, 0, t3k::MainScreen::designWidth * scale,
+                     t3k::MainScreen::designHeight * scale});
+    root.setDetail(t3k::MainScreen::DetailState{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3"});
+    root.layout_children();
+    const auto click = [&](float x, float y) {
+      auto* target = root.hit_test({x * scale, y * scale});
+      if (!target || target == &root) return false;
+      const auto box = target->local_bounds();
+      target->on_mouse_down({box.width / 2, box.height / 2});
+      target->on_mouse_up({box.width / 2, box.height / 2});
+      return true;
+    };
+    if (!click(795, 150)) return 1;
+    auto* fader = dynamic_cast<vellum::view::Fader*>(root.hit_test({193 * scale, 300 * scale}));
+    if (!fader) return 1;
+    fader->set_current_value(.7);
+    if (settings.bands[0].gainDb != 6 || !click(599, 150) || !settings.pre ||
+        !click(555, 150) || settings.enabled || !click(649, 150) ||
+        settings != t3k::BlockEqSettings{} || fader->value() != .5f ||
+        !click(737, 150) || fader->visible()) return 1;
+    auto* graph = root.hit_test({299 * scale, 309.5f * scale});
+    if (!graph || graph == &root) return 1;
+    graph->on_mouse_down({186 * scale, 137.5f * scale});
+    graph->on_mouse_drag({250 * scale, 75 * scale});
+    graph->on_mouse_up({250 * scale, 75 * scale});
+    if (settings.bands[0].frequency <= 100 || settings.bands[0].gainDb <= 0) return 1;
+    graph->on_mouse_down({250 * scale, 75 * scale});
+    graph->on_mouse_drag({313 * scale, 238 * scale});
+    graph->on_mouse_up({313 * scale, 238 * scale});
+    if (root.hit_test({426 * scale, 410 * scale}) != graph ||
+        root.hit_test({435 * scale, 410 * scale}) != graph) return 1;
+    auto* q = dynamic_cast<vellum::view::Fader*>(root.hit_test({404 * scale, 150 * scale}));
+    if (!q) return 1;
+    q->set_current_value(.7);
+    if (settings.bands[0].q <= 1 || !click(177, 150) ||
+        settings.bands[0].type != t3k::BlockEqType::lowCut ||
+        !click(795, 150) || q->visible() || shares != 0) return 1;
+
+    root.setDetail(t3k::MainScreen::DetailState{
+        .type = "NAM", .index = 0, .count = 1, .enabled = true,
+        .title = "AC30 Brl 3", .model = "AC30 Brl 3", .catalogToneId = 42});
+    root.layout_children_if_needed();
+    if (!click(795, 150) || shares != 1 || root.blockEqOpen() ||
+        !click(707, 150) || !root.blockEqOpen() ||
+        !click(753, 150) || !root.blockInfoOpen() || root.blockEqOpen() ||
+        !click(604, 430) || infoLogins != 1 ||
+        !click(707, 150) || !root.blockEqOpen() || root.blockInfoOpen()) return 1;
+
+    if (!click(753, 150) || !root.blockInfoOpen()) return 1;
+    std::string longDescription;
+    for (int i = 0; i < 30; ++i)
+      longDescription += "An amp capture with a long description that wraps in the Info panel. ";
+    root.setBlockInfoDescription(std::move(longDescription), "Capture author");
+    root.layout_children_if_needed();
+    auto* target = root.hit_test({400 * scale, 380 * scale});
+    vellum::view::ScrollView* scroller = nullptr;
+    for (auto* view = target; view && !scroller; view = view->parent())
+      scroller = dynamic_cast<vellum::view::ScrollView*>(view);
+    if (!scroller) return 1;
+    const float collapsedHeight = scroller->content_size().height;
+    if (!click(332, 430)) return 1;
+    root.layout_children_if_needed();
+    if (scroller->content_size().height <= collapsedHeight + 100 * scale) return 1;
+    scroller->scroll_by(0, 40 * scale, false);
+    if (scroller->scroll_y() <= 0 || !click(332, 430)) return 1;
+    root.layout_children_if_needed();
+    if (scroller->content_size().height != collapsedHeight || scroller->scroll_y() != 0) return 1;
+
+    t3k::BlockEqSettings activeEq;
+    activeEq.bands[0].type = t3k::BlockEqType::lowCut;
+    const auto buttonColor = [&](bool enabled) {
+      activeEq.enabled = enabled;
+      root.setDetail(t3k::MainScreen::DetailState{
+          .type = "NAM", .index = 1, .count = 2, .enabled = true,
+          .title = "AC30 Brl 3", .model = "AC30 Brl 3", .eq = activeEq});
+      auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(
+          static_cast<int>(t3k::MainScreen::designWidth * scale),
+          static_cast<int>(t3k::MainScreen::designHeight * scale)));
+      if (!surface) return SK_ColorTRANSPARENT;
+      vellum::canvas::SkiaCanvas canvas(surface->getCanvas());
+      root.layout_children_if_needed();
+      root.paint_all(canvas);
+      SkPixmap image;
+      if (!surface->peekPixels(&image)) return SK_ColorTRANSPARENT;
+      return image.getColor(static_cast<int>(786 * scale), static_cast<int>(149 * scale));
+    };
+    if (buttonColor(true) != SK_ColorYELLOW || buttonColor(false) != SK_ColorBLACK) return 1;
+  }
+  std::cout << "EQ controls, active/bypassed paint, Catalog header hit targets, and Info scrolling passed at 1x and 1.5x.\n";
+  return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--check-block-options") return checkBlockOptions();
+  if (argc == 3 && std::string_view(argv[1]) == "--check-settings") return checkSettings(argv[2]);
+  if (argc == 2 && std::string_view(argv[1]) == "--check-gallery") return checkGallery();
+  if (argc == 2 && std::string_view(argv[1]) == "--check-presets") return checkPresetControls();
+  if (argc == 2 && std::string_view(argv[1]) == "--check-models") return checkModelNavigation();
+  if (argc == 2 && std::string_view(argv[1]) == "--check-eq") return checkBlockEqControls();
+  const bool resizeEqCurve = argc == 3 && std::string_view(argv[2]) == "--resize-eq-curve";
+  const bool resize = resizeEqCurve || (argc == 3 && std::string_view(argv[2]) == "--resize");
+  const bool eqCurve = resizeEqCurve || (argc == 3 && std::string_view(argv[2]) == "--eq-curve");
+  const bool eq = eqCurve || (argc == 3 && std::string_view(argv[2]) == "--eq");
+  const bool signedOutInfo = argc == 3 && std::string_view(argv[2]) == "--detail-info-signed-out";
+  const bool shareNotice = argc == 3 && std::string_view(argv[2]) == "--detail-share";
+  const bool modelSearch = argc == 3 && std::string_view(argv[2]) == "--detail-model-search";
+  const bool modelSelect = modelSearch || (argc == 3 && std::string_view(argv[2]) == "--detail-model-select");
+  const bool catalogDetail = modelSelect || shareNotice || signedOutInfo || (argc == 3 && std::string_view(argv[2]) == "--detail-catalog");
+  const bool bypassed = argc == 3 && std::string_view(argv[2]) == "--detail-bypassed";
+  const bool blockOptions = argc == 3 && std::string_view(argv[2]) == "--detail-block-options";
+  const bool detail = eq || catalogDetail || bypassed || blockOptions || (argc == 3 && std::string_view(argv[2]) == "--detail");
+  const bool monoStretched = argc == 4 && std::string_view(argv[2]) == "--mono-stretched";
+  const bool monoHotCleared = argc == 4 && std::string_view(argv[2]) == "--mono-hot-cleared";
+  const bool monoHot = monoHotCleared || (argc == 4 && std::string_view(argv[2]) == "--mono-hot");
+  const bool account = argc == 4 && std::string_view(argv[2]) == "--account";
+  const bool spreadDeck = argc == 4 && std::string_view(argv[2]) == "--spread-deck";
+  const bool spreadOn = spreadDeck || (argc == 4 && std::string_view(argv[2]) == "--spread-on");
+  const bool pitchDeck = argc == 4 && std::string_view(argv[2]) == "--pitch-deck";
+  const bool mono = account || monoStretched || monoHot || spreadOn || pitchDeck ||
+      (argc == 4 && std::string_view(argv[2]) == "--mono");
+  const int stretch = monoStretched ? 160 : 0;
+  const bool settings = argc == 3 && std::string_view(argv[2]) == "--settings";
+  const bool routed = (argc == 3 || argc == 4) && std::string_view(argv[2]) == "--routed";
+  const bool catalogCards = argc == 3 && std::string_view(argv[2]) == "--catalog-cards";
+  const bool artwork = argc == 4 && std::string_view(argv[2]) == "--artwork";
+  const std::string_view mode = argc == 3 ? argv[2] : "";
+  constexpr std::pair<std::string_view, t3k::TunerInput::Reading> tunerFixtures[] = {
+      {"--tuner", {110.0, 0, 9}},
+      {"--tuner-idle", {}},
+      {"--tuner-intune", {110.0, 0, 9}},
+      {"--tuner-flat", {193.4, -23, 7}},
+      {"--tuner-sharp", {335.0, 27, 4}},
+      {"--tuner-accidental", {371.9, 9, 6}},
+  };
+  const auto tunerFixture = std::ranges::find_if(tunerFixtures, [mode](const auto& fixture) {
+    return fixture.first == mode;
+  });
+  const bool tuner = tunerFixture != std::end(tunerFixtures);
+  if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings &&
+      !mono && !catalogCards && !routed) {
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--tuner|--settings] or --check-gallery or --check-presets\n"
+                 "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"
+                 "       tone3000-capture-main <capture.png> --catalog-cards\n"
+                 "       tone3000-capture-main <capture.png> --routed [<reference fixture images>]\n"
+                 "       tone3000-capture-main <capture.png> [--spread-on|--spread-deck] <reference fixture images>\n"
+                 "       tone3000-capture-main <capture.png> --pitch-deck <reference fixture images>\n"
+                 "       tone3000-capture-main <capture.png> [--mono|--mono-hot|--mono-hot-cleared|--mono-stretched|--account] <reference fixture images>\n";
+    return 2;
+  }
+
+  pulp::runtime::ScopedTracingAttachment tracing;
+  std::optional<std::size_t> selectedBlock;
+  bool undoClicked = false;
+  bool redoClicked = false;
+  bool settingsRequested = false;
+  t3k::MainScreen root([&](std::size_t index) { selectedBlock = index; }, [&] {
+    root.showAccountMenu({{"Settings", [&] { settingsRequested = true; }}, {"Login", [] {}}});
+  }, [](bool) {}, [] {});
+  root.addPresetControls([] {}, [] {}, [] {}, [] {});
+  root.addTunerControls([] {}, [] {});
+  if (tuner) {
+    root.setPresetName("Crunch Rhythm", true);
+    root.setTuner(true, false);
+    root.setTunerReading(tunerFixture->second);
+  }
+  root.addKnob("Input", 54).set_value(.5f);
+  root.addKnob("Gate", 185, false, 36).set_value(.2f);
+  root.addKnob("Bass", 345).set_value(.5f);
+  root.addKnob("Middle", 417).set_value(.5f);
+  root.addKnob("Treble", 489).set_value(.5f);
+  root.addKnob("Output", 970).set_value(.5f);
+  root.addPower("Gate enabled", 223).set_on(true);
+  root.addPower("Tone EQ enabled", 534).set_on(true);
+  const auto spread = root.addSpreadControls([&] { root.setSpreadEnabled(true); });
+  spread.offset->set_value(.55f);
+  spread.wobble->set_value(.25f);
+  spread.crossover->set_value(.5f);
+  spread.power->set_on(true);
+  spread.wobblePower->set_on(true);
+  spread.crossoverPower->set_on(true);
+  spread.diffusePower->set_on(true);
+  const auto pitch = root.addPitchControls();
+  if (pitchDeck) {
+    root.setPitchFaceplate(true, true, true, true);
+    pitch.semitones->set_value(.5f);
+    pitch.power->set_on(true);
+    pitch.step->set_on(true);
+    pitch.tonality->set_value(1.f);
+    pitch.buffer->set_value(1.f / 3.f);
+    pitch.mix->set_value(1.f);
+  }
+  t3k::MainScreen::DetailState display{"NAM", 0, 1, true, "AC30 Brl 3", "AC30 Brl 3",
+                                       true, {}, false, false, "Amp Head"};
+  bool shareClicked = false;
+  int pickedModel = 0;
+  if (detail) {
+    const auto action = [] {};
+    root.addDetailActions(action, [&] {
+      display.enabled = !display.enabled;
+      root.setDetail(display);
+    }, action, action, action, action, [&] {
+      auto& picker = root.openModelPicker([&](int id) { pickedModel = id; });
+      if (modelSearch) {
+        picker.setOptions({{1, "AC30-6 TB Brl 3"}, {2, "AC30-6 TB Brl 2"},
+                           {3, "AC30-6 TB Brl 4"}, {4, "AC30-6 TB Nrm 2"},
+                           {5, "AC30-6 TB Nrm 3"}, {6, "AC30-6 TB Nrm 4"},
+                           {7, "AC30-6 TB Brl 5"}, {8, "AC30-6 TB Brl 6"},
+                           {9, "AC30-6 TB Brl 7"}, {10, "AC30-6 TB Nrm 5"},
+                           {11, "AC30-6 TB Nrm 6"}, {12, "AC30-6 TB Nrm 7"}}, 1);
+      } else {
+        picker.setOptions({{1, "AC30-6 TB Brl 3"}, {2, "AC30-6 TB Brl 2"},
+                           {3, "AC30-6 TB Brl 4"}, {4, "AC30-6 TB Nrm 2"},
+                           {5, "AC30-6 TB Nrm 3"}, {6, "AC30-6 TB Nrm 4"}}, 1);
+      }
+    }, [&] {
+      shareClicked = true;
+      root.setNotice("Link Copied");
+    });
+    root.addBlockInfoControls([&] {
+      root.setBlockInfo("Sign in to TONE3000 to see tone details.", true);
+    }, action);
+    root.addBlockEqControls([](const auto&) {});
+    if (blockOptions) {
+      root.addBlockOptions([](bool) {}, action);
+      display.showTierControls = true;
+      display.fullTier = true;
+      display.showNormalize = true;
+      display.normalized = true;
+    }
+    root.addKnob("", 147, true).set_value(.5f);
+    root.addKnob("", 817, true).set_value(.85f);
+    root.addKnob("", 877, true).set_value(.5f);
+    display.catalogToneId = catalogDetail || eq ? 42 : 0;
+    if (modelSelect) {
+      display.title = "'02 Vox AC30/6 Top Boost";
+      display.model = "AC30-6 TB Brl 3";
+      display.canStepModel = true;
+    }
+    if (signedOutInfo) display.title = "'02 Vox AC30/6 Top Boost";
+    if (eq) {
+      display.eq.bands[0] = {t3k::BlockEqType::lowCut, 80, 0, .71f};
+      display.eq.bands[1] = {t3k::BlockEqType::bell, 220, -2.5f, 1.2f};
+      display.eq.bands[2] = {t3k::BlockEqType::bell, 800, 3, .9f};
+      display.eq.bands[3] = {t3k::BlockEqType::bell, 2200, 1.5f, 1.4f};
+      display.eq.bands[4] = {t3k::BlockEqType::bell, 4500, -1, 2};
+      display.eq.bands[5] = {t3k::BlockEqType::highCut, 9500, 0, .71f};
+
+      // Recreate the reference testbed spectrum for the seeded EQ scenarios.
+      t3k::BlockSpectrum::Bins bins{};
+      for (std::size_t i = 0; i < bins.size(); ++i) {
+        const double x = static_cast<double>(i) / (bins.size() - 1);
+        const double offset = x - .28;
+        const double level = -18 - 220 * offset * offset + 4 * std::sin(i * 1.7) * std::exp(-x * 1.5);
+        bins[i] = static_cast<float>(std::clamp(level, -100.0, -8.0));
+      }
+      root.setBlockSpectrum(bins);
+    }
+    if (catalogDetail && !signedOutInfo) {
+      display.canChooseModel = true;
+      display.modelPosition = modelSelect ? 1 : 2;
+      display.modelCount = modelSearch ? 12 : 6;
+    }
+    root.setDetail(display);
+    if (catalogDetail && !signedOutInfo) root.setBlockInfoCounts({5246, 320, 6});
+    // The local-model reference seeds block input at -22 dBFS and output at -16 dBFS.
+    root.setBlockMeterPeaks(std::pow(10.0f, -22.0f / 20.0f), std::pow(10.0f, -16.0f / 20.0f), 0);
+  }
+  root.set_bounds({0, 0, t3k::MainScreen::designWidth, t3k::MainScreen::designHeight});
+  const auto fixtureArtwork = [&](const char* filename) -> std::shared_ptr<t3k::CatalogArtwork> {
+    const auto path = std::filesystem::path(argv[3]) / filename;
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const auto size = file.tellg();
+    if (size <= 0 || size > 1024 * 1024) {
+      std::cerr << "Missing or oversized fixture artwork " << path << '\n';
+      return {};
+    }
+    std::vector<char> bytes(static_cast<std::size_t>(size));
+    file.seekg(0);
+    if (!file.read(bytes.data(), size)) return {};
+    return std::make_shared<t3k::CatalogArtwork>(std::span<const char>(bytes));
+  };
+  // Seed the reference's loaded mono chain through the same tile API used by the editor.
+  if (mono) {
+    std::vector<t3k::ChainGallery::Tile> tiles;
+    constexpr std::pair<const char*, const char*> fixture[] = {
+      {"Green Russian Big Muff + BD-2", "pedal-muff.jpg"},
+      {"'02 Vox AC30/6 Top Boost", "amp-vox.jpg"},
+      {"UK Greenback - Marshall 1960TV 4x12 M201", "cab-412.jpg"},
+    };
+    for (const auto& [title, filename] : fixture) {
+      auto cover = fixtureArtwork(filename);
+      if (!cover) return 1;
+      tiles.push_back({title, std::move(cover)});
+    }
+    root.set_bounds({0, 0, t3k::MainScreen::designWidth, static_cast<float>(t3k::MainScreen::designHeight + stretch)});
+    root.setBlocks(std::move(tiles), true);
+    root.setPresetName("Crunch Rhythm", true);
+    root.addHistoryControls([&] { undoClicked = true; }, [&] { redoClicked = true; });
+    root.setHistoryAvailability(true, false);
+    root.setMeterPeaks(monoHot ? 1.0f : .105f, monoHot ? .708f : .208f, 0);
+  } else {
+    root.setMeterPeaks(.105f, .208f, 0);
+  }
+  if (routed) {
+    using Lane = t3k::ChainLane;
+    if (argc == 4) {
+      std::vector<t3k::ChainGallery::Tile> tiles;
+      struct ReferenceTile { const char* title; const char* file; Lane lane; };
+      constexpr ReferenceTile fixture[] = {
+          {"'02 Vox AC30/6 Top Boost", "amp-vox.jpg", Lane::head},
+          {"UK Greenback - Marshall 1960TV 4x12 M201", "cab-412.jpg", Lane::left},
+          {"Roland JC-40", "amp-jc40.jpg", Lane::right},
+          {"AMS Neve 88R LB", "outboard-neve.jpg", Lane::tail},
+      };
+      for (const auto& [title, file, lane] : fixture) {
+        auto cover = fixtureArtwork(file);
+        if (!cover) return 1;
+        tiles.push_back({title, std::move(cover), lane});
+      }
+      root.setBlocks(std::move(tiles), true, {true, true});
+      root.addHistoryControls([] {}, [] {});
+      root.setHistoryAvailability(true, false);
+    } else {
+      root.setBlocks({{"ProCo RAT 2", {}, Lane::head}, {"Orange OR60", {}, Lane::left},
+                      {"Rockerverb", {}, Lane::right}, {"Cabinet", {}, Lane::tail},
+                      {"Space Echo", {}, Lane::tail}}, true, {true, true});
+      root.setPresetName("Dual Orange Merge", true);
+    }
+    root.setSpreadAvailable(false, true);
+    root.addLanePolarityControls([](std::size_t, bool) {});
+    root.setLanePolarity(true, {});
+    root.addLaneSoloControls([](std::size_t, bool) {});
+    root.setLaneSolo(true, {});
+    root.addLanePanControls([](std::size_t, float) {}, [](bool) {}, [] {});
+    root.setLanePan(true, true, {});
+    root.addAlignControls([](bool) {}, [](float) {});
+    root.setAlignState(true, false, .5f);
+  }
+  if (artwork) {
+    if (!t3k::isArtworkUrl(argv[3])) return 2;
+    auto cover = std::make_shared<t3k::CatalogArtwork>(argv[3]);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    bool loaded = false;
+    while (!(loaded = cover->update()) && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (!loaded) {
+      std::cerr << "The public cover did not load.\n";
+      return 1;
+    }
+    root.setBlocks({{"Studio 3 Live Room", cover}}, true);
+  }
+  root.layout_children();
+  if (mono) {
+    for (std::size_t i = 0; i < 3; ++i) {
+      auto* tile = root.hit_test({226.0f + 248.0f * i, 267.0f + stretch / 2.0f});
+      if (!tile || tile == &root) return 1;
+      const auto area = tile->local_bounds();
+      tile->on_mouse_down({area.width / 2, area.height / 2});
+      tile->on_mouse_up({area.width / 2, area.height / 2});
+      if (selectedBlock != i) return 1;
+    }
+    auto clickHistory = [&](vellum::view::Point point) {
+      auto* target = root.hit_test(point);
+      if (!target || target == &root) return;
+      target->on_mouse_down({14, 14});
+      target->on_mouse_up({14, 14});
+    };
+    clickHistory({831, 32});
+    clickHistory({875, 32});
+    if (!undoClicked || redoClicked) return 1;
+    root.setHistoryAvailability(false, true);
+    clickHistory({875, 32});
+    if (!redoClicked) return 1;
+    root.setHistoryAvailability(true, false);
+  }
+  if (monoHotCleared) {
+    const vellum::view::Point clipPosition{55, 99};
+    auto* clip = root.hit_test(clipPosition);
+    if (!clip || clip == &root) return 1;
+    clip->on_mouse_down({8, 8});
+    clip->on_mouse_up({8, 8});
+    root.layout_children_if_needed();
+    if (clip->visible() || root.hit_test(clipPosition) == clip) return 1;
+  }
+  if (eq || signedOutInfo || bypassed || shareNotice) {
+    const auto click = [&](float x) {
+      auto* target = root.hit_test({x, 150});
+      if (!target || target == &root) return false;
+      const auto box = target->local_bounds();
+      target->on_mouse_down({box.width / 2, box.height / 2});
+      target->on_mouse_up({box.width / 2, box.height / 2});
+      return true;
+    };
+    if (bypassed) {
+      if (!click(139) || display.enabled) return 1;
+    } else if (shareNotice) {
+      if (!click(797) || !shareClicked) return 1;
+    } else if (signedOutInfo) {
+      if (!click(753) || !root.blockInfoOpen()) return 1;
+    } else if (!click(707) || (eqCurve && !click(649))) {
+      return 1;
+    }
+    if (eqCurve) {
+      // Select the second band shown in the upstream curve capture.
+      constexpr float plotLeft = 113;
+      constexpr float plotTop = 172;
+      const float x = 798 * std::log(220.f / 20) / std::log(1000.f);
+      const float y = 275 * (.5f + 2.5f / 15 * (.5f - 12.f / 273));
+      auto* curve = root.hit_test({plotLeft + x, plotTop + y});
+      if (!curve || curve == &root) return 1;
+      curve->on_mouse_down({x, y});
+      curve->on_mouse_up({x, y});
+    }
+  }
+
+  if (modelSelect) {
+    auto* trigger = root.hit_test({436, 413});
+    if (!trigger || trigger == &root) return 1;
+    trigger->on_mouse_down({20, 18});
+    trigger->on_mouse_up({20, 18});
+    if (!root.modelPickerOpen()) return 1;
+    root.layout_children_if_needed();
+    auto* search = dynamic_cast<vellum::view::TextEditor*>(root.hit_test({218, 166}));
+    if (!search) return 1;
+    if (modelSearch) {
+      search->on_text_input({"nrm"});
+      root.layout_children_if_needed();
+      if (search->text() != "nrm") return 1;
+      const auto pickerBounds = root.modelPicker()->bounds();
+      const float y = pickerBounds.y + 66;
+      auto* row = dynamic_cast<vellum::view::TextButton*>(root.hit_test({250, y}));
+      if (!row || row->label() != "AC30-6 TB Nrm 2") return 1;
+    }
+  }
+
+  const auto clickAccountPoint = [&](vellum::view::Point point, vellum::view::Point local) {
+    auto* target = root.hit_test(point);
+    if (!target || target == &root) return false;
+    target->on_mouse_down(local);
+    target->on_mouse_up(local);
+    root.layout_children_if_needed();
+    return true;
+  };
+  if (spreadOn) {
+    if (!clickAccountPoint({707, 521}, {74, 12}) ||
+        !spread.offset->visible() || !spread.power->visible() ||
+        root.hit_test({918, 519}) != spread.balance) return 1;
+    root.setMeterPeaks(.105f, .208f, .18f, true, 0);
+    root.layout_children_if_needed();
+    if (spreadDeck) {
+      spread.offset->on_context_menu({35, 30});
+      if (!spread.wobble->visible() || root.hit_test({741, 431}) != spread.wobble) return 1;
+    }
+  }
+  if (pitchDeck) {
+    if (root.hit_test({253, 519}) != pitch.semitones || pitch.buffer->visible()) return 1;
+    pitch.semitones->on_context_menu({35, 36});
+    if (root.hit_test({438, 443}) != pitch.buffer) return 1;
+    pitch.buffer->set_current_value(1);
+    if (pitch.buffer->get_value_string() != "60 ms") return 1;
+    pitch.buffer->set_value(1.f / 3.f);
+  }
+  if (account || settings) {
+    if (!clickAccountPoint({960, 32}, {31, 20})) return 1;
+    auto* row = dynamic_cast<vellum::view::TextButton*>(root.hit_test({855, 87}));
+    if (!row || row->label() != "Settings" || settingsRequested) return 1;
+    if (settings && (!clickAccountPoint({855, 87}, {36, 18}) || !settingsRequested ||
+                     root.hit_test({855, 87}) == row)) return 1;
+  }
+
+  const int rasterScale = resize ? 3 : 2;
+  auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(
+      rasterScale * t3k::MainScreen::designWidth, rasterScale * (t3k::MainScreen::designHeight + stretch)));
+  if (!surface) return 1;
+  auto* pixels = surface->getCanvas();
+  pixels->scale(2, 2);
+  vellum::canvas::SkiaCanvas canvas(pixels);
+  if (catalogCards) {
+    pixels->clear(SK_ColorBLACK);
+    const auto paintCard = [&](float x, const char* title) {
+      t3k::CatalogTone tone;
+      tone.title = title;
+      tone.creator = "Fixture creator";
+      tone.gear = "amp";
+      tone.format = "nam";
+      tone.downloads = 1240;
+      tone.modelCount = 12;
+      t3k::CatalogCard card(std::move(tone), t3k::CatalogCard::Kind::tone, [] {});
+      card.set_bounds({0, 0, 428, 136});
+      canvas.save();
+      canvas.translate(x, 24);
+      card.paint_all(canvas);
+      canvas.restore();
+    };
+    paintCard(24, "British Combo");
+    paintCard(464, "Édition spéciale British Valve Combo with a bright channel and additional cabinet options");
+  } else if (settings) {
+    t3k::SettingsScreen screen({}, [] {}, [](bool) {}, PULP_PLUGIN_VERSION, [] {});
+    screen.set_bounds({0, 0, t3k::MainScreen::designWidth, t3k::MainScreen::designHeight});
+    screen.layout_children_if_needed();
+    screen.paint_all(canvas);
+  } else if (resize) {
+    for (int frame = 0; frame < 120; ++frame) {
+      PULP_TRACE_SCOPE_NAMED("render", "tone3000_offscreen_resize");
+      const float scale = 1 + std::min(frame, 119 - frame) / 118.0f;
+      root.set_bounds({0, 0, scale * t3k::MainScreen::designWidth,
+                       scale * t3k::MainScreen::designHeight});
+      root.layout_children_if_needed();
+      pixels->clear(SK_ColorBLACK);
+      root.paint_all(canvas);
+    }
+  } else {
+    root.paint_all(canvas);
+  }
+  if (modelSelect) {
+    const auto pickerBounds = root.modelPicker()->bounds();
+    if (modelSearch) {
+      using vellum::view::KeyCode;
+      auto* search = dynamic_cast<vellum::view::TextEditor*>(root.hit_test({218, pickerBounds.y + 25}));
+      if (!search) return 1;
+      for (int i = 0; i < 5; ++i)
+        if (!search->on_key_event({KeyCode::down})) return 1;
+      auto* last = dynamic_cast<vellum::view::TextButton*>(
+          root.hit_test({250, pickerBounds.y + pickerBounds.height - 12}));
+      if (!last || last->label() != "AC30-6 TB Nrm 7") return 1;
+      if (!search->on_key_event({KeyCode::up}) || !search->on_key_event({KeyCode::enter}) ||
+          pickedModel != 11 || root.modelPickerOpen()) return 1;
+      auto* trigger = root.hit_test({436, 413});
+      if (!trigger || !trigger->has_focus()) return 1;
+      trigger->on_mouse_down({20, 18});
+      trigger->on_mouse_up({20, 18});
+      root.layout_children_if_needed();
+      if (!root.modelPickerOpen()) return 1;
+      search = dynamic_cast<vellum::view::TextEditor*>(
+          root.hit_test({218, root.modelPicker()->bounds().y + 25}));
+      if (!search || !search->on_key_event({KeyCode::escape}) || root.modelPickerOpen() ||
+          pickedModel != 11 || !trigger->has_focus()) return 1;
+    } else {
+      auto* row = root.hit_test({250, pickerBounds.y + 66});
+      if (!row) return 1;
+      row->on_mouse_down({15, 15});
+      row->on_mouse_up({15, 15});
+      if (pickedModel != 1 || root.modelPickerOpen()) return 1;
+    }
+  }
+  SkPixmap image;
+  if (!surface->peekPixels(&image)) return 1;
+  const auto png = SkPngEncoder::Encode(image, {});
+  if (!png) return 1;
+  std::ofstream output(argv[1], std::ios::binary);
+  output.write(static_cast<const char*>(png->data()), static_cast<std::streamsize>(png->size()));
+  return output ? 0 : 1;
+}

@@ -85,20 +85,23 @@ int main(int argc, char** argv) {
                  " [--cabinet <file.wav>] [--block <frames>]"
                  " [--append-model <file.nam> | --append-ir <file.wav>]..."
                  " [--block-settings <index,input,output,mix[,size,normalize]>]"
-                 " [--vst3 <bundle> [--state <component-state-file>] [--settle-ms <ms>] [--preroll <blocks>]]"
+                 " [--vst3 <bundle> [--state <component-state-file> | --default-state on]"
+                 " [--settle-ms <ms>] [--preroll <blocks>]]"
                  " [--metrics <file.json>] [--save-state <file>] [--gpu on] [--pace on]"
-                 " [--deadline-burst on]\n";
+                 " [--deadline-burst on] [--instances <1..64>] [--lane-output-prefix <path>]\n";
     return 2;
   }
 
   try {
     modelPath = argv[1];
-    std::filesystem::path vst3Path, statePath, saveStatePath;
+    std::filesystem::path vst3Path, statePath, saveStatePath, laneOutputPrefix;
     std::size_t block = 128;
+    unsigned instanceCount = 1;
     unsigned settleMs = 0;
     unsigned prerollBlocks = 0;
     bool pace = false;
     bool deadlineBurst = false;
+    bool defaultState = false;
     const char* timingPath = nullptr;
     const char* metricsPath = nullptr;
     int option = 4;
@@ -146,10 +149,21 @@ int main(int argc, char** argv) {
         vst3Path = argv[option + 1];
       } else if (name == "--state") {
         statePath = argv[option + 1];
+      } else if (name == "--default-state") {
+        if (std::string_view(argv[option + 1]) != "on")
+          throw std::runtime_error("Expected --default-state on");
+        defaultState = true;
       } else if (name == "--save-state") {
         saveStatePath = argv[option + 1];
       } else if (name == "--metrics") {
         metricsPath = argv[option + 1];
+      } else if (name == "--lane-output-prefix") {
+        laneOutputPrefix = argv[option + 1];
+      } else if (name == "--instances") {
+        const std::string_view number(argv[option + 1]);
+        const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), instanceCount);
+        if (error != std::errc{} || end != number.data() + number.size() || instanceCount < 1 || instanceCount > 64)
+          throw std::runtime_error("Instances must be between 1 and 64");
       } else if (name == "--settle-ms" || name == "--preroll") {
         auto& value = name == "--settle-ms" ? settleMs : prerollBlocks;
         const std::string_view number(argv[option + 1]);
@@ -172,12 +186,19 @@ int main(int argc, char** argv) {
 
     if (gpuRequested && !statePath.empty())
       throw std::runtime_error("--state already supplies the saved GPU preference");
+    if (defaultState && (vst3Path.empty() || !statePath.empty() || gpuRequested ||
+                         !cabinetPath.empty() || !appendedBlocks.empty() || !blockSettings.empty()))
+      throw std::runtime_error("--default-state requires --vst3 and no state or rig overrides");
     if (modelPath.extension() == ".tonepreset" &&
         (gpuRequested || !statePath.empty() || !cabinetPath.empty() ||
          !appendedBlocks.empty() || !blockSettings.empty()))
       throw std::runtime_error("A preset already supplies the rig, controls and GPU preference");
     if ((!statePath.empty() || settleMs != 0 || prerollBlocks != 0) && vst3Path.empty())
       throw std::runtime_error("--state, --settle-ms, and --preroll require --vst3");
+    if (instanceCount > 1 && (!vst3Path.empty() || !saveStatePath.empty() || deadlineBurst || !timingPath))
+      throw std::runtime_error("Multiple instances require headless rendering and a timing output");
+    if (!laneOutputPrefix.empty() && instanceCount == 1)
+      throw std::runtime_error("--lane-output-prefix requires multiple instances");
     constexpr std::size_t burstStart = 128;
     constexpr std::size_t burstEnd = burstStart + 32;
     if (deadlineBurst && ((!gpuRequested && statePath.empty()) ||
@@ -201,14 +222,14 @@ int main(int argc, char** argv) {
     std::unique_ptr<pulp::host::PluginSlot> plugin;
     if (!vst3Path.empty()) {
       std::vector<uint8_t> state;
-      if (statePath.empty()) {
-        pulp::format::HeadlessHost seed(createModelProcessor);
-        loadPresetInput(seed);
-        state = seed.save_state();
-      } else {
+      if (!statePath.empty()) {
         std::ifstream file(statePath, std::ios::binary);
         if (!file) throw std::runtime_error("Could not open VST3 component state");
         state.assign(std::istreambuf_iterator<char>(file), {});
+      } else if (!defaultState) {
+        pulp::format::HeadlessHost seed(createModelProcessor);
+        loadPresetInput(seed);
+        state = seed.save_state();
       }
       pulp::host::PluginInfo info;
       info.path = std::filesystem::absolute(vst3Path).string();
@@ -219,7 +240,8 @@ int main(int argc, char** argv) {
       pluginLoad = Clock::now() - stageStart;
       if (!plugin) throw std::runtime_error("Could not load VST3 bundle");
       stageStart = Clock::now();
-      if (!plugin->restore_state(state)) throw std::runtime_error("VST3 rejected the component state");
+      if (!defaultState && !plugin->restore_state(state))
+        throw std::runtime_error("VST3 rejected the component state");
       stateRestoreCall = Clock::now() - stageStart;
       pulp::host::PluginHostSettings settings;
       settings.process_mode = paced ? pulp::format::ProcessMode::Realtime
@@ -239,15 +261,34 @@ int main(int argc, char** argv) {
       host->prepare(input->sample_rate, static_cast<int>(block), 2, 2);
       if (!saveStatePath.empty()) saveState(host->save_state());
     }
+    std::vector<std::unique_ptr<pulp::format::HeadlessHost>> extraHosts;
+    for (unsigned index = 1; index < instanceCount; ++index) {
+      auto extra = std::make_unique<pulp::format::HeadlessHost>(createModelProcessor);
+      loadPresetInput(*extra);
+      extra->prepare(input->sample_rate, static_cast<int>(block), 2, 2);
+      extraHosts.push_back(std::move(extra));
+    }
+    pulp::audio::Buffer<float> instanceScratch(2, block);
     pulp::audio::AudioFileData output{{
         std::vector<float>(input->num_frames()), std::vector<float>(input->num_frames())}, input->sample_rate};
+    std::vector<pulp::audio::AudioFileData> laneInputs, laneOutputs;
+    if (!laneOutputPrefix.empty()) {
+      laneInputs.reserve(extraHosts.size());
+      laneOutputs.reserve(extraHosts.size());
+      for (std::size_t index = 0; index < extraHosts.size(); ++index) {
+        auto& lane = laneInputs.emplace_back(*input);
+        const float gain = 1.0f - static_cast<float>(index + 1) / (2.0f * instanceCount);
+        for (auto& channel : lane.channels)
+          for (auto& sample : channel) sample *= gain;
+        laneOutputs.push_back(output);
+      }
+    }
     std::vector<Clock::duration> timings;
     pulp::midi::MidiBuffer midiIn, midiOut;
     const pulp::host::ParameterEventQueue parameters;
-    const auto waitForFrame = [&](std::size_t frame, Clock::time_point origin) {
-      if (!paced) return;
+    const auto frameTime = [&](std::size_t frame, Clock::time_point origin) {
       const auto elapsed = std::chrono::duration<double>(static_cast<double>(frame) / input->sample_rate);
-      std::this_thread::sleep_until(origin + std::chrono::duration_cast<Clock::duration>(elapsed));
+      return origin + std::chrono::duration_cast<Clock::duration>(elapsed);
     };
     if (prerollBlocks != 0) {
       pulp::audio::Buffer<float> silence(2, block), scratch(2, block);
@@ -255,7 +296,7 @@ int main(int argc, char** argv) {
       auto outView = scratch.view();
       const auto prerollStart = Clock::now();
       for (unsigned i = 0; i < prerollBlocks; ++i) {
-        waitForFrame(i * block, prerollStart);
+        if (paced) std::this_thread::sleep_until(frameTime(i * block, prerollStart));
         plugin->process(outView, inView, midiIn, midiOut, parameters, static_cast<int>(block));
       }
     }
@@ -264,12 +305,15 @@ int main(int argc, char** argv) {
     const ProcessSample before = metricsPath ? sampleProcess() : ProcessSample{};
 #endif
     const auto renderStart = Clock::now();
+    std::size_t callbackOverruns = 0, scheduledDeadlineMisses = 0;
+    Clock::duration maxCallbackStartDelay{}, maxCompletionLateness{};
     for (std::size_t frame = 0; frame < input->num_frames(); frame += block) {
       const auto callback = frame / block;
       // Pack 32 callbacks together after the GPU has reached steady state.
       // Return to the original clock immediately afterward.
-      if (!deadlineBurst || callback <= burstStart || callback >= burstEnd)
-        waitForFrame(frame, renderStart);
+      const auto scheduledStart = frameTime(frame, renderStart);
+      if (paced && (!deadlineBurst || callback <= burstStart || callback >= burstEnd))
+        std::this_thread::sleep_until(scheduledStart);
       const auto frames = std::min<std::size_t>(block, input->num_frames() - frame);
       const float* in[] = {input->channels[0].data() + frame, input->channels[1].data() + frame};
       float* out[] = {output.channels[0].data() + frame, output.channels[1].data() + frame};
@@ -280,12 +324,40 @@ int main(int argc, char** argv) {
           plugin->process(outputView, inputView, midiIn, midiOut, parameters, static_cast<int>(frames));
         } else {
           host->process(outputView, inputView);
+          if (!extraHosts.empty()) {
+            float* scratch[] = {instanceScratch.channel(0).data(), instanceScratch.channel(1).data()};
+            pulp::audio::BufferView<float> scratchView(scratch, 2, frames);
+            if (laneOutputs.empty()) {
+              for (auto& extra : extraHosts) extra->process(scratchView, inputView);
+            } else {
+              for (std::size_t index = 0; index < extraHosts.size(); ++index) {
+                const auto& laneIn = laneInputs[index].channels;
+                auto& laneOut = laneOutputs[index].channels;
+                const float* laneRead[] = {laneIn[0].data() + frame, laneIn[1].data() + frame};
+                float* laneWrite[] = {laneOut[0].data() + frame, laneOut[1].data() + frame};
+                const pulp::audio::BufferView<const float> laneInputView(laneRead, 2, frames);
+                pulp::audio::BufferView<float> laneOutputView(laneWrite, 2, frames);
+                extraHosts[index]->process(laneOutputView, laneInputView);
+              }
+            }
+          }
         }
       };
-      if (timingPath) {
+      if (timingPath || paced) {
         const auto start = Clock::now();
         render();
-        timings.push_back(Clock::now() - start);
+        const auto finish = Clock::now();
+        const auto duration = finish - start;
+        if (timingPath) timings.push_back(duration);
+        if (paced) {
+          const auto deadline = frameTime(frame + frames, renderStart);
+          scheduledDeadlineMisses += finish > deadline;
+          maxCallbackStartDelay = std::max(maxCallbackStartDelay, start - scheduledStart);
+          maxCompletionLateness = std::max(maxCompletionLateness, finish - deadline);
+        }
+        if (instanceCount > 1 && duration > std::chrono::duration<double>(
+                static_cast<double>(frames) / input->sample_rate))
+          ++callbackOverruns;
       } else {
         render();
       }
@@ -311,6 +383,14 @@ int main(int argc, char** argv) {
       if (!file) throw std::runtime_error("Could not write process metrics");
     }
 #endif
+    if (paced) {
+      const auto ns = [](Clock::duration elapsed) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+      };
+      std::cout << "scheduled_deadline_misses=" << scheduledDeadlineMisses
+                << " max_callback_start_delay_ns=" << ns(maxCallbackStartDelay)
+                << " max_completion_lateness_ns=" << ns(maxCompletionLateness) << '\n';
+    }
     if (gpuRequested && host) {
       const auto status = static_cast<t3k::Processor*>(host->processor())->gpuStatus();
       std::cout << "gpu_blocks=" << status.gpuBlocks << " fallback_blocks=" << status.fallbackBlocks
@@ -323,6 +403,23 @@ int main(int argc, char** argv) {
         std::cout << "GPU NAM stages=" << status.gpuStages << " CPU NAM stages=" << status.cpuStages
                   << ": " << status.problem << '\n';
     }
+    if (instanceCount > 1) {
+      std::size_t gpuInstances = 0;
+      uint64_t delivered = 0;
+      uint64_t fallback = 0;
+      const auto collect = [&](auto& instance) {
+        const auto gpu = static_cast<t3k::Processor*>(instance.processor())->gpuStatus();
+        gpuInstances += gpu.gpuStages > 0;
+        delivered += gpu.gpuBlocks;
+        fallback += gpu.fallbackBlocks;
+      };
+      collect(*host);
+      for (auto& extra : extraHosts) collect(*extra);
+      std::cout << "instances=" << instanceCount << " gpu_instances=" << gpuInstances
+                << " total_gpu_blocks=" << delivered << " total_fallback_blocks=" << fallback
+                << " callback_overruns=" << callbackOverruns << '\n';
+      for (auto& extra : extraHosts) extra->release();
+    }
     if (plugin) {
       plugin->release();
       plugin.reset();
@@ -334,6 +431,11 @@ int main(int argc, char** argv) {
       throw std::runtime_error("Could not save the GPU trace");
     if (!pulp::audio::write_wav_file(argv[3], output, pulp::audio::WavBitDepth::Float32))
       throw std::runtime_error("Could not write the render");
+    for (std::size_t index = 0; index < laneOutputs.size(); ++index) {
+      const auto path = laneOutputPrefix.string() + "-" + std::to_string(index + 2) + ".wav";
+      if (!pulp::audio::write_wav_file(path, laneOutputs[index], pulp::audio::WavBitDepth::Float32))
+        throw std::runtime_error("Could not write lane render: " + path);
+    }
     if (timingPath) {
       std::ofstream file(timingPath);
       for (const auto elapsed : timings)

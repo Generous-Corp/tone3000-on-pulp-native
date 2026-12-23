@@ -2,11 +2,18 @@
 
 #include "Catalog.hpp"
 #include "CatalogSignIn.hpp"
+#include "CatalogViews.hpp"
+#include "MainScreen.hpp"
+#include "PresetFolder.hpp"
+#include "SettingsScreen.hpp"
+#include "SignInViews.hpp"
 #include "Processor.hpp"
 #include "UpstreamSource.hpp"
 
 #include <pulp/platform/open_url.hpp>
+#include <pulp/platform/special_dir.hpp>
 #include <pulp/vellum/editor_env.hpp>
+#include <vellum/platform/clipboard.hpp>
 #include <vellum/platform/file_dialog.hpp>
 #include <vellum/view/buttons.hpp>
 #include <vellum/view/parameter_binding.hpp>
@@ -14,14 +21,19 @@
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/widgets.hpp>
 
+#include <cctype>
+#include <chrono>
 #include <cstdio>
+#include <unordered_map>
 
 namespace t3k {
 
 class LevelControls final : public vellum::view::View {
 public:
   LevelControls(pulp::vellum::EditorEnv& env, pulp::format::Processor& processor)
-      : processor_(static_cast<Processor&>(processor)), params_(env.params) {
+      : processor_(static_cast<Processor&>(processor)),
+        presetFolder_(userPresetDirectory()), params_(env.params) {
+    PULP_TRACE_SCOPE_NAMED("lifecycle", "tone3000_editor_construct");
     flex().direction = vellum::view::FlexDirection::column;
     auto controls = std::make_unique<vellum::view::View>();
     controls->flex().direction = vellum::view::FlexDirection::column;
@@ -158,6 +170,7 @@ public:
     addButton(*presets, "Open Preset", [this] { chooseAsset("Open Preset", Asset::Preset); }, 100);
     addButton(*presets, "Save Preset", [this] { savePreset(); }, 100);
     addButton(*presets, "Catalog", [this] { openCatalog(); }, 85);
+    addButton(*presets, "Main", [this] { showControls(false); }, 70);
     addButton(*presets, "About", [this] { showAbout(true); }, 70);
     controls->add_child(std::move(presets));
 
@@ -169,15 +182,7 @@ public:
     gpu->set_label("GPU NAM");
     gpu->flex().preferred_width = 150;
     gpu->flex().preferred_height = 34;
-    gpu->on_toggle = [this](bool requested) {
-      try {
-        processor_.setGpuRequested(requested);
-        showGpuStatus();
-      } catch (const std::exception& error) {
-        status_->set_text(error.what());
-      }
-      gpu_->set_on(processor_.gpuStatus().requested);
-    };
+    gpu->on_toggle = [this](bool requested) { selectGpu(requested); };
     gpu_ = gpu.get();
     performance->add_child(std::move(gpu));
     addButton(*performance, "Audio Stats", [this] { showGpuStatus(); }, 120);
@@ -188,104 +193,385 @@ public:
     status->flex().preferred_height = 30;
     status_ = status.get();
     controls->add_child(std::move(status));
+    controls_->set_visible(false);
     add_child(std::move(controls));
+    auto main = std::make_unique<MainScreen>(
+        [this](std::size_t slot) {
+          if (slot < processor_.blockCount()) {
+            selected_ = slot;
+            detailOpen_ = true;
+            refreshBlock();
+          } else {
+            openCatalog(CatalogPurpose::append);
+          }
+        },
+        [this] { showAccountMenu(); },
+        [this](bool requested) { selectGpu(requested); },
+        [this] { resetRig(); });
+    main->flex().flex_grow = 1;
+    main_ = main.get();
+    main_->onCreateMerge([this](std::size_t index) {
+      try {
+        if (processor_.createMerge(index)) refreshBlock();
+      } catch (const std::exception& error) {
+        showMainNotice(error.what());
+      }
+    });
+    main_->onRemoveMerge([this] {
+      try {
+        if (processor_.removeMerge()) refreshBlock();
+      } catch (const std::exception& error) {
+        showMainNotice(error.what());
+      }
+    });
+    main_->addLocalFileAction([this] { chooseAsset("Load File", Asset::LocalTone, true); });
+    main_->addTunerControls([this] { toggleTuner(); }, [this] { toggleTunerMute(); });
+    main_->addPresetControls(
+        [this] { stepPreset(-1); },
+        [this] { stepPreset(1); },
+        [this] { showPresetMenu(); },
+        [this] { savePreset(); });
+    refreshPresetBar();
+    main_->addHistoryControls([this] { stepChainHistory(false); }, [this] { stepChainHistory(true); });
+    main_->addDetailActions(
+        [this] { detailOpen_ = false; refreshBlock(); },
+        [this] {
+          if (auto settings = processor_.blockSettings(selected_)) {
+            settings->enabled = !settings->enabled;
+            updateSelectedSettings(*settings);
+          }
+          refreshBlock();
+        },
+        [this] { stepCatalogModel(-1); },
+        [this] { stepCatalogModel(1); },
+        [this] { openCatalog(CatalogPurpose::replace); },
+        [this] {
+          try {
+            processor_.removeBlock(selected_);
+            refreshBlock();
+          } catch (const std::exception& error) {
+            showMainNotice(error.what());
+          }
+        }, [this] { chooseCatalogModel(); }, [this] {
+          const auto toneId = processor_.blockNames(selected_).toneId;
+          if (toneId <= 0) return;
+          // The numeric path is the site's canonical URL for restored presets.
+          const auto link = toneId == shareToneId_ && !shareToneUrl_.empty()
+              ? shareToneUrl_ : std::string(catalogOrigin) + "/tones/" + std::to_string(toneId);
+          const bool copied = vellum::platform::Clipboard::set_text(link);
+          showMainNotice(copied ? "Link Copied" : "Could not copy link");
+        });
+    main_->addBlockOptions([this](bool full) {
+      if (auto settings = processor_.blockSettings(selected_); settings && processor_.blockHasTiers(selected_)) {
+        settings->modelSize = full ? 1.0f : 0.0f;
+        updateSelectedSettings(*settings);
+        refreshBlock();
+      }
+    }, [this] {
+      if (auto settings = processor_.blockSettings(selected_); settings && processor_.blockIsModel(selected_)) {
+        settings->normalizeModel = !settings->normalizeModel;
+        updateSelectedSettings(*settings);
+        refreshBlock();
+      }
+    });
+    main_->addBlockInfoControls([this] { requestBlockInfo(); }, [this] {
+      if (!catalogAuth_.accessToken.empty()) return;
+      openCatalog();
+      toggleCatalogSignIn();
+    });
+    main_->addBlockEqControls([this](const BlockEqSettings& eq) {
+      if (auto settings = processor_.blockSettings(selected_)) {
+        settings->eq = eq;
+        updateSelectedSettings(*settings);
+      }
+    });
+    mainBlockKnobs_[0] = &main_->addKnob("", 147, true, 48, false, "Block input");
+    mainBlockKnobs_[1] = &main_->addKnob("", 877, true, 48, false, "Block output");
+    mainBlockKnobs_[2] = &main_->addKnob("", 817, true, 48, false, "Block mix");
+    constexpr float BlockSettings::* members[] = {
+        &BlockSettings::input, &BlockSettings::output, &BlockSettings::mix};
+    constexpr const char* names[] = {"Block input", "Block output", "Block mix"};
+    for (std::size_t i = 0; i < mainBlockKnobs_.size(); ++i) {
+      mainBlockKnobs_[i]->set_access_label(names[i]);
+      bindBlockKnob(*mainBlockKnobs_[i], members[i]);
+    }
+    auto bindFaceplate = [&](pulp::state::ParamID id, const char* name, float x, float diameter = 48) -> vellum::view::Knob& {
+      auto& knob = main_->addKnob(name, x, false, diameter);
+      bindings_.push_back(vellum::view::bind_parameter(knob, params_, params_.resolve(std::to_string(id))));
+      return knob;
+    };
+    bindFaceplate(inputLevelId, "Input", 54);
+    mainGateKnob_ = &bindFaceplate(gateThresholdId, "Gate", 185, 36);
+    bindFaceplate(toneBassId, "Bass", 345);
+    bindFaceplate(toneMidId, "Middle", 417);
+    bindFaceplate(toneTrebleId, "Treble", 489);
+    bindFaceplate(outputLevelId, "Output", 970);
+    auto& gatePower = main_->addPower("Gate enabled", 223);
+    mainGatePower_ = &gatePower;
+    bindings_.push_back(vellum::view::bind_parameter(
+        gatePower, params_, params_.resolve(std::to_string(gateEnabledId))));
+    auto& eqPower = main_->addPower("Tone EQ enabled", 534);
+    bindings_.push_back(vellum::view::bind_parameter(
+        eqPower, params_, params_.resolve(std::to_string(toneEnabledId))));
+    main_->addLanePanControls([this](std::size_t channel, float value) {
+      auto pan = processor_.lanePan();
+      pan.position[channel] = value;
+      if (pan.linked) pan.position[1 - channel] = 1 - value;
+      processor_.setLanePan(pan);
+    }, [this](bool linked) {
+      auto pan = processor_.lanePan();
+      pan.linked = linked;
+      if (linked) pan.position[1] = 1 - pan.position[0];
+      processor_.setLanePan(pan);
+    }, [this] {
+      try {
+        if (processor_.swapStereoLanes()) refreshBlock();
+      } catch (const std::exception& error) {
+        showMainNotice(error.what());
+      }
+    });
+    main_->addLaneSoloControls([this](std::size_t channel, bool solo) {
+      processor_.setLaneSolo(channel, solo);
+    });
+    main_->addLanePolarityControls([this](std::size_t channel, bool inverted) {
+      processor_.setLanePolarity(channel, inverted);
+      refreshHistory();
+    });
+    main_->addAlignControls([this](bool enabled) {
+      if (auto align = processor_.mergeAlignment()) {
+        align->enabled = enabled;
+        processor_.setMergeAlignment(*align);
+        refreshAlign();
+      }
+    }, [this](float offset) {
+      if (auto align = processor_.mergeAlignment()) {
+        align->offset = offset;
+        processor_.setMergeAlignment(*align);
+      }
+    });
+    const auto spread = main_->addSpreadControls([this] {
+      params_.set_normalized(params_.resolve(std::to_string(spreadEnabledId)), 1.f);
+      main_->setSpreadEnabled(true);
+    });
+    const auto bindControl = [this](auto& view, pulp::state::ParamID id) {
+      bindings_.push_back(vellum::view::bind_parameter(view, params_, params_.resolve(std::to_string(id))));
+    };
+    bindControl(*spread.offset, spreadOffsetId);
+    bindControl(*spread.power, spreadEnabledId);
+    bindControl(*spread.wobble, spreadWobbleId);
+    bindControl(*spread.wobblePower, spreadWobbleEnabledId);
+    bindControl(*spread.crossover, spreadCrossoverId);
+    bindControl(*spread.crossoverPower, spreadCrossoverEnabledId);
+    bindControl(*spread.diffusePower, spreadDiffuseEnabledId);
+    bindControl(*spread.balance, outputBalanceId);
+    const auto pitch = main_->addPitchControls();
+    bindControl(*pitch.semitones, pitchSemitonesId);
+    bindControl(*pitch.power, pitchEnabledId);
+    bindControl(*pitch.step, pitchStepId);
+    bindControl(*pitch.tonality, pitchTonalityId);
+    bindControl(*pitch.buffer, pitchWindowId);
+    bindControl(*pitch.mix, pitchMixId);
+    main_->setSpreadAvailable(processor_.supportsStereoOutput() && !processor_.hasBranchedRouting(),
+                              processor_.hasBranchedRouting());
+    main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
+    add_child(std::move(main));
+    auto settings = std::make_unique<SettingsScreen>(editorPreferencesPath(), [this] { showSettings(false); },
+        [this](bool show) {
+          showGate_ = show;
+          updateGateVisibility();
+        }, PULP_PLUGIN_VERSION, [this] { showAbout(true); },
+        [this](bool show) { main_->setInfoBarVisible(show); });
+    settings_ = settings.get();
+    updatePitchVisibility();
+    settings_->set_visible(false);
+    add_child(std::move(settings));
     addAboutView();
     addCatalogView();
     refreshBlock();
   }
 
-  pulp::format::EditorSize preferred_editor_size() const { return {390, 730}; }
-  void editor_opened() { refreshBlock(); }
+  pulp::format::ViewSize editor_view_size() const {
+    return {
+        .preferred_width = MainScreen::designWidth,
+        .preferred_height = MainScreen::designHeight,
+        .min_width = MainScreen::designWidth,
+        .min_height = MainScreen::designHeight,
+        .max_width = 2 * MainScreen::designWidth,
+        .max_height = 2 * (MainScreen::designHeight + MainScreen::coreHeight),
+        .viewport_policy = pulp::format::ViewportPolicy::Responsive,
+    };
+  }
+  ~LevelControls() override {
+    blockInfoJob_.cancel();
+    modelStepJob_.cancel();
+    modelPickerJob_.cancel();
+    closeTuner();
+    stopMetering();
+  }
+
+  void editor_opened() {
+    refreshBlock();
+    updateMetering();
+  }
 
   void editor_idle() {
-    if (catalog_->visible() && catalogAuth_.update()) refreshCatalogSignIn();
+    updateGateVisibility();
+    updatePitchVisibility();
+    refreshAlign();
+    const bool showLaneRail = processor_.hasBranchedRouting() && !detailOpen_ && !tunerOpen_;
+    main_->setLanePolarity(showLaneRail, processor_.lanePolarity());
+    main_->setLaneSolo(showLaneRail, processor_.laneSolo());
+    main_->setLanePan(showLaneRail, processor_.lanePanAvailable(), processor_.lanePan());
+    const bool branched = processor_.hasBranchedRouting();
+    main_->setSpreadAvailable(processor_.supportsStereoOutput() && !branched, branched);
+    main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
+    finishCatalogModelStep();
+    finishModelPicker();
+    finishBlockInfo();
+    if (tunerOpen_) main_->setTunerReading(processor_.tuner().read());
+    updateBlockSpectrum();
+    for (auto* card : catalogCards_) card->updateArtwork();
+    for (auto& [url, artwork] : chainArtwork_)
+      if (artwork->update()) main_->request_repaint();
+    const auto now = std::chrono::steady_clock::now();
+    if (mainNoticeUntil_ != std::chrono::steady_clock::time_point{} && now >= mainNoticeUntil_) {
+      mainNoticeUntil_ = {};
+      main_->setNotice({});
+    }
+    if (metering_) {
+      const float elapsed = std::chrono::duration<float>(now - lastMeterUpdate_).count();
+      if (now >= nextGpuRefresh_) {
+        updateMainGpuStatus(processor_.gpuStatus());
+        main_->setCpuLoad(processor_.takeCallbackLoadPercent());
+        nextGpuRefresh_ = now + std::chrono::milliseconds(250);
+      }
+      if (elapsed >= 1.0f / 60.0f) {
+        lastMeterUpdate_ = now;
+        const auto peaks = processor_.takeMeterPeaks();
+        main_->setMeterPeaks(peaks.input, peaks.left, peaks.right, peaks.stereo, elapsed);
+        if (meteredBlock_) {
+          const auto peaks = processor_.takeBlockMeterPeaks(*meteredBlock_);
+          main_->setBlockMeterPeaks(peaks.input, peaks.output, elapsed);
+        }
+      }
+    }
+    if ((catalog_->visible() || (signIn_ && signIn_->visible())) && catalogAuth_.update()) {
+      refreshCatalogSignIn();
+      if (signIn_ && signIn_->visible() && !catalogAuth_.accessToken.empty()) {
+        showCatalogSignIn(false);
+        requestCatalog(catalogQuery_, 1);
+      }
+    }
     if (pendingCatalogTone_) {
-      catalogResultsPage_ = catalogPage_;
-      catalogTone_ = std::exchange(pendingCatalogTone_, {});
-      requestCatalogPage(1);
+      const auto tone = std::exchange(pendingCatalogTone_, {});
+      downloadCatalogModel(*tone);
     }
     if (catalogDownload_ && catalogJob_.is_finished()) {
       auto download = std::exchange(catalogDownload_, {});
-      if (download->needsSignIn) expireCatalogSignIn();
-      if (!download->error.empty()) {
-        catalogStatus_->set_text(download->error);
+      setCatalogPicking({});
+      if (download->asset.needsSignIn) expireCatalogSignIn();
+      if (!download->asset.error.empty()) {
+        catalogStatus_->set_visible(true);
+        catalogStatus_->set_text(download->asset.error);
         return;
       }
       try {
-        processor_.loadCatalogAsset(std::move(download->bytes), catalogTone_->format == "nam",
-                                    catalogAppend_);
-        if (catalogAppend_) selected_ = processor_.blockCount();
+        const auto& tone = download->tone;
+        processor_.loadCatalogAsset(std::move(download->asset.bytes), tone.format == "nam",
+                                    download->append, catalogReplace_,
+                                    {tone.title, download->model.title, tone.artwork, tone.id,
+                                     download->model.id, 1, download->hasOtherModels, tone.gear,
+                                     download->model.modelPosition, download->model.modelCount > 0
+                                         ? download->model.modelCount : tone.modelCount});
+        shareToneId_ = tone.id;
+        shareToneUrl_ = tone.url;
+        const bool replaced = catalogReplace_.has_value();
+        if (replaced) {
+          selected_ = catalogReplace_->index;
+          detailOpen_ = true;
+        } else if (download->append) {
+          selected_ = processor_.blockCount() - 1;
+          if (catalogPurpose_ == CatalogPurpose::append) detailOpen_ = true;
+        }
         closeCatalog();
         refreshBlock();
-        status_->set_text(catalogAppend_ ? "Catalog asset appended" : "Catalog asset loaded");
-      } catch (const std::exception&) {
-        catalogStatus_->set_text("Could not load the downloaded asset");
+        status_->set_text(replaced ? "Catalog asset replaced" :
+                          download->append ? "Catalog asset appended" : "Catalog asset loaded");
+      } catch (const std::exception& error) {
+        catalogStatus_->set_visible(true);
+        catalogStatus_->set_text(error.what());
       }
       return;
     }
     if (!catalogResult_ || !catalogJob_.is_finished()) return;
     auto result = std::exchange(catalogResult_, {});
     if (result->needsSignIn) expireCatalogSignIn();
-    const bool canAppend = catalogTone_ && processor_.blockCount() != 0;
-    for (auto& tone : result->tones) {
-      auto item = std::make_unique<vellum::view::View>();
-      item->flex().direction = vellum::view::FlexDirection::row;
-      item->flex().justify_content = vellum::view::FlexJustify::space_between;
-      item->flex().preferred_width = 366;
-      item->flex().preferred_height = 44;
-      auto* row = addButton(*item, "", [this, tone, isModel = catalogTone_.has_value()] {
-        if (isModel) {
-          downloadCatalogModel(tone.url, false);
-        } else if (tone.id > 0 && (tone.format == "nam" || tone.format == "ir") &&
-                   !catalogAuth_.accessToken.empty()) {
-          pendingCatalogTone_ = tone;
-        } else {
-          pulp::platform::open_url(tone.url);
-        }
-      }, canAppend ? 278 : 366);
-      row->flex().preferred_height = 44;
-      row->flex().justify_content = vellum::view::FlexJustify::center;
-      row->flex().align_items = vellum::view::FlexAlign::center;
-      row->set_access_label(tone.title);
-      auto label = std::make_unique<vellum::view::Label>(std::move(tone.title));
-      label->set_text_align(vellum::view::LabelAlign::center);
-      label->set_multi_line(true);
-      label->set_line_clamp(2);
-      label->set_access_hidden("true");
-      label->flex().preferred_width = canAppend ? 254 : 342;
-      row->add_child(std::move(label));
-      if (canAppend) {
-        auto* append = addButton(*item, "Append", [this, url = tone.url] {
-          downloadCatalogModel(url, true);
-        }, 80);
-        append->flex().preferred_height = 44;
+    vellum::view::View* gridRow = nullptr;
+    for (std::size_t index = 0; index < result->tones.size(); ++index) {
+      if (index % 2 == 0) {
+        auto row = std::make_unique<vellum::view::View>();
+        row->flex().direction = vellum::view::FlexDirection::row;
+        row->flex().gap = 16;
+        row->flex().preferred_height = 136;
+        row->flex().flex_shrink = 0;
+        gridRow = row.get();
+        catalogTones_->add_child(std::move(row));
       }
-      catalogTones_->add_child(std::move(item));
+      auto& tone = result->tones[index];
+      auto card = std::make_unique<CatalogCard>(tone, CatalogCard::Kind::tone, [this, tone] {
+        if (tone.id > 0 && (tone.format == "nam" || tone.format == "ir")) {
+          if (catalogAuth_.accessToken.empty()) {
+            if constexpr (!CatalogSignIn::clientId.empty()) {
+              toggleCatalogSignIn();
+            } else {
+              catalogStatus_->set_visible(true);
+              catalogStatus_->set_text("Sign-in is unavailable in this build");
+            }
+          } else {
+            pendingCatalogTone_ = tone;
+          }
+        }
+      });
+      catalogCards_.push_back(card.get());
+      gridRow->add_child(std::move(card));
+      if (index % 2 == 0 && index + 1 == result->tones.size()) {
+        auto spacer = std::make_unique<vellum::view::View>();
+        spacer->flex().flex_grow = 1;
+        spacer->flex().flex_basis = 0;
+        gridRow->add_child(std::move(spacer));
+      }
     }
+    catalogScroll_->setRows((result->tones.size() + 1) / 2, 136);
     if (!result->error.empty()) {
       catalogStatus_->set_text(result->error);
-    } else if (catalogTone_) {
-      catalogStatus_->set_text(result->tones.empty() ? "No compatible models" :
-          "Models · Page " + std::to_string(catalogPage_) + " of " + std::to_string(result->totalPages));
-    } else if (catalogQuery_.empty()) {
-      catalogStatus_->set_text(result->tones.empty() ? "No trending tones" : "Trending on TONE3000");
+    } else if (result->tones.empty()) {
+      catalogStatus_->set_text("No tones match. Try fewer filters.");
     } else {
-      catalogStatus_->set_text(result->tones.empty() ? "No matching tones" :
-          "Results · Page " + std::to_string(catalogPage_) + " of " + std::to_string(result->totalPages));
+      catalogStatus_->set_text(result->totalPages > 1
+          ? "Results · Page " + std::to_string(catalogPage_) + " of " + std::to_string(result->totalPages)
+          : "");
     }
-    catalogPrevious_->set_enabled((catalogTone_ || !catalogQuery_.empty()) && catalogPage_ > 1 &&
-                                  !catalogAuth_.accessToken.empty());
-    catalogNext_->set_enabled((catalogTone_ || !catalogQuery_.empty()) && catalogPage_ < result->totalPages &&
-                              result->error.empty());
+    catalogStatus_->set_visible(!catalogStatus_->text().empty());
+    const bool paginate = !catalogAuth_.accessToken.empty() &&
+                          result->error.empty() && result->totalPages > 1;
+    catalogPrevious_->set_visible(paginate);
+    catalogNext_->set_visible(paginate);
+    catalogPrevious_->set_enabled(paginate && catalogPage_ > 1);
+    catalogNext_->set_enabled(paginate && catalogPage_ < result->totalPages);
   }
 
   void editor_closing() {
     dialog_.cancel();
-    if (catalog_->visible()) closeCatalog();
+    modelPickerJob_.cancel();
+    modelPickerRequest_.reset();
+    main_->closeModelPicker();
+    if (catalog_->visible() || (signIn_ && signIn_->visible())) closeCatalog();
+    stopMetering();
   }
 
 private:
-  enum class Asset { Model, Impulse, Preset };
+  enum class Asset { Model, Impulse, Preset, LocalTone };
+  enum class CatalogPurpose { browse, append, replace };
 
   class ActionButton final : public vellum::view::TextButton {
   public:
@@ -310,113 +596,366 @@ private:
     return handle;
   }
 
+  void updateMetering() {
+    if (!main_->visible()) {
+      stopMetering();
+    } else if (!metering_) {
+      lastMeterUpdate_ = std::chrono::steady_clock::now();
+      processor_.takeMeterPeaks();
+      processor_.setMetering(true);
+      metering_ = true;
+    }
+    updateBlockMetering();
+  }
+
+  void updateBlockMetering() {
+    const auto target = metering_ && detailOpen_ ? std::optional{selected_} : std::nullopt;
+    if (target == meteredBlock_) return;
+    if (meteredBlock_) processor_.setBlockMetering(*meteredBlock_, false);
+    meteredBlock_ = target;
+    if (meteredBlock_) {
+      processor_.takeBlockMeterPeaks(*meteredBlock_);
+      processor_.setBlockMetering(*meteredBlock_, true);
+    }
+    main_->resetBlockMeters();
+  }
+
+  void updateBlockSpectrum() {
+    const auto target = metering_ && main_->blockEqOpen() ? meteredBlock_ : std::nullopt;
+    auto& spectrum = processor_.blockSpectrum();
+    if (target != spectrumBlock_) {
+      if (spectrumBlock_) spectrum.close();
+      spectrumBlock_.reset();
+      main_->setBlockSpectrum(std::nullopt);
+      if (target && spectrum.open(*target)) spectrumBlock_ = target;
+    }
+    if (!spectrumBlock_) return;
+    const auto now = std::chrono::steady_clock::now();
+    const auto elapsed = std::chrono::duration<double>(now - lastSpectrumUpdate_).count();
+    if (elapsed < 1.0 / 30.0) return;
+    lastSpectrumUpdate_ = now;
+    main_->setBlockSpectrum(spectrum.read(elapsed));
+  }
+
+  void stopMetering() {
+    if (spectrumBlock_) {
+      processor_.blockSpectrum().close();
+      spectrumBlock_.reset();
+      main_->setBlockSpectrum(std::nullopt);
+    }
+    closeTuner();
+    if (!metering_) return;
+    processor_.setMetering(false);
+    metering_ = false;
+    updateBlockMetering();
+  }
+
+  void toggleTuner() {
+    if (tunerOpen_) {
+      closeTuner();
+      return;
+    }
+    if (!processor_.tuner().open()) {
+      showMainNotice("The tuner is already in use");
+      return;
+    }
+    tunerOpen_ = true;
+    detailOpen_ = false;
+    refreshBlock();
+    processor_.tuner().setMuted(tunerMuted_);
+    main_->setTuner(true, tunerMuted_);
+  }
+
+  void toggleTunerMute() {
+    if (!tunerOpen_) return;
+    tunerMuted_ = !tunerMuted_;
+    processor_.tuner().setMuted(tunerMuted_);
+    main_->setTuner(true, tunerMuted_);
+  }
+
+  void closeTuner() {
+    if (!tunerOpen_) return;
+    processor_.tuner().close();
+    tunerOpen_ = false;
+    main_->setTuner(false, false);
+  }
+
+  void showControls(bool show) {
+    main_->set_visible(!show);
+    controls_->set_visible(show);
+    updateMetering();
+  }
+
+  void selectGpu(bool requested) {
+    try {
+      processor_.setGpuRequested(requested);
+      mainNoticeUntil_ = {};
+      main_->setNotice({});
+      showGpuStatus();
+    } catch (const std::exception& error) {
+      gpu_->set_on(processor_.gpuStatus().requested);
+      status_->set_text(error.what());
+      showMainNotice(error.what());
+    }
+  }
+
+  void showMainNotice(std::string text) {
+    mainNoticeUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    main_->setNotice(std::move(text));
+  }
+
+  void updateGateVisibility() {
+    const bool show = showGate_ || processor_.state().get_value(gateEnabledId) >= .5f;
+    mainGateKnob_->set_visible(show);
+    mainGatePower_->set_visible(show);
+  }
+
+  void updatePitchVisibility() {
+    const bool enabled = processor_.state().get_value(pitchEnabledId) >= .5f;
+    main_->setPitchFaceplate(settings_->showsPitch() || enabled, enabled,
+                            processor_.state().get_value(pitchStepId) >= .5f, mainGateKnob_->visible());
+  }
+
+  void showSettings(bool show) {
+    if (show) settings_->refresh();
+    main_->set_visible(!show);
+    settings_->set_visible(show);
+    if (!show) refreshBlock();
+    updateMetering();
+  }
+
   void showAbout(bool show) {
-    controls_->set_visible(!show);
+    if (show) aboutFromSettings_ = settings_->visible();
+    settings_->set_visible(!show && aboutFromSettings_);
+    controls_->set_visible(!show && !aboutFromSettings_);
     about_->set_visible(show);
   }
 
   void addCatalogView() {
     auto catalog = std::make_unique<vellum::view::View>();
     catalog->flex().direction = vellum::view::FlexDirection::column;
-    catalog->flex().align_items = vellum::view::FlexAlign::center;
+    catalog->set_background_color(vellum::canvas::Color::rgba(0, 0, 0, 1));
+    catalog->flex().padding_left = 32;
+    catalog->flex().padding_right = 32;
+    catalog->flex().gap = 10;
     catalog->flex().flex_grow = 1;
+    catalog->add_child(std::make_unique<CatalogHeader>());
+    auto heading = std::make_unique<vellum::view::View>();
+    heading->flex().direction = vellum::view::FlexDirection::row;
+    heading->flex().align_items = vellum::view::FlexAlign::center;
+    heading->flex().gap = 10;
+    heading->flex().preferred_height = 36;
+    heading->flex().flex_shrink = 0;
+    catalogBack_ = addButton(*heading, "←", [this] {
+      closeCatalog();
+    }, 28);
+    catalogBack_->set_access_label("Back");
+    auto title = std::make_unique<vellum::view::Label>("SELECT TONE");
+    title->set_font_family("monospace");
+    title->set_font_size(16);
+    heading->add_child(std::move(title));
+    catalog->add_child(std::move(heading));
 
     auto search = std::make_unique<vellum::view::View>();
     search->flex().direction = vellum::view::FlexDirection::row;
     search->flex().justify_content = vellum::view::FlexJustify::space_between;
-    search->flex().preferred_width = 366;
+    search->flex().flex_shrink = 0;
     search->flex().preferred_height = 38;
     auto input = std::make_unique<vellum::view::TextEditor>();
-    input->placeholder = "Search tones";
+    input->placeholder = "Search…";
     input->max_length = 256;
     input->set_access_label("Search tones");
-    input->flex().preferred_width = 270;
+    input->flex().flex_grow = 1;
     input->on_return = [this](const std::string&) { searchCatalog(); };
     catalogSearch_ = input.get();
     search->add_child(std::move(input));
     addButton(*search, "Search", [this] { searchCatalog(); }, 88);
+    catalogSearchRow_ = search.get();
     catalog->add_child(std::move(search));
+
+    auto filters = std::make_unique<vellum::view::View>();
+    filters->flex().direction = vellum::view::FlexDirection::row;
+    filters->flex().gap = 10;
+    filters->flex().preferred_height = 38;
+    filters->flex().flex_shrink = 0;
+    for (const auto& gear : catalogGears) {
+      auto chip = std::make_unique<CatalogGearChip>(gear);
+      chip->on_toggle = [this, id = gear.id](bool on) {
+        catalogGear_ = on ? id : std::string_view{};
+        refreshCatalogFilters();
+        requestCatalog(catalogQuery_, 1);
+      };
+      catalogGearChips_.push_back(chip.get());
+      filters->add_child(std::move(chip));
+    }
+    catalog->add_child(std::move(filters));
 
     auto status = std::make_unique<vellum::view::Label>();
     status->set_text_align(vellum::view::LabelAlign::center);
-    status->flex().preferred_width = 366;
     status->flex().preferred_height = 42;
+    status->flex().flex_shrink = 0;
     catalogStatus_ = status.get();
     catalog->add_child(std::move(status));
 
-    auto rows = std::make_unique<vellum::view::View>();
-    rows->flex().direction = vellum::view::FlexDirection::column;
-    rows->flex().flex_grow = 1;
-    catalogTones_ = rows.get();
-    catalog->add_child(std::move(rows));
+    auto scroll = std::make_unique<FixedRowScroll>();
+    scroll->flex().flex_grow = 1;
+    catalogTones_ = &scroll->content();
+    catalogScroll_ = scroll.get();
+    catalog->add_child(std::move(scroll));
 
     auto pages = std::make_unique<vellum::view::View>();
     pages->flex().direction = vellum::view::FlexDirection::row;
     pages->flex().justify_content = vellum::view::FlexJustify::space_around;
-    pages->flex().preferred_width = 366;
+    pages->flex().flex_shrink = 0;
     pages->flex().preferred_height = 36;
     catalogPrevious_ = addButton(*pages, "Previous", [this] {
       requestCatalogPage(catalogPage_ - 1);
     }, 100);
-    addButton(*pages, "Trending", [this] {
+    catalogBrowse_ = addButton(*pages, "Trending", [this] {
       catalogSearch_->set_text("");
       requestCatalog({}, 1);
     }, 100);
     catalogNext_ = addButton(*pages, "Next", [this] {
       requestCatalogPage(catalogPage_ + 1);
     }, 100);
-    catalog->add_child(std::move(pages));
 
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      auto authStatus = std::make_unique<vellum::view::Label>();
-      authStatus->set_text_align(vellum::view::LabelAlign::center);
-      authStatus->flex().preferred_width = 366;
-      authStatus->flex().preferred_height = 26;
-      catalogAuthStatus_ = authStatus.get();
-      catalog->add_child(std::move(authStatus));
-
-      auto actions = std::make_unique<vellum::view::View>();
-      actions->flex().direction = vellum::view::FlexDirection::row;
-      actions->flex().justify_content = vellum::view::FlexJustify::space_around;
-      actions->flex().preferred_width = 366;
-      actions->flex().preferred_height = 38;
-      catalogSignIn_ = addButton(*actions, "Sign In", [this] {
-        if (catalogAuth_.accessToken.empty()) {
-          catalogAuth_.start();
-        } else {
-          catalogAuth_.accessToken.clear();
-          catalogAuth_.status = "Signed out";
-          catalogSearch_->set_text("");
-          requestCatalog({}, 1);
-        }
-        refreshCatalogSignIn();
-      });
-      catalogVerify_ = addButton(*actions, "Open TONE3000", [this] {
-        if (!catalogAuth_.verificationUrl.empty())
-          pulp::platform::open_url(catalogAuth_.verificationUrl);
-      });
-      catalog->add_child(std::move(actions));
-      refreshCatalogSignIn();
+      catalogSignIn_ = addButton(*pages, "Sign In", [this] { toggleCatalogSignIn(); }, 110);
     }
-    catalogBack_ = addButton(*catalog, "Back", [this] {
-      if (catalogAuth_.update()) refreshCatalogSignIn();
-      if (!catalogTone_) {
-        closeCatalog();
-      } else if (catalogAuth_.accessToken.empty()) {
-        catalogSearch_->set_text("");
-        requestCatalog({}, 1);
-      } else {
-        requestCatalog(catalogQuery_, catalogResultsPage_);
-      }
-    });
-    catalogBack_->flex().preferred_height = 42;
+    catalog->add_child(std::move(pages));
     catalog_ = catalog.get();
+    refreshCatalogFilters();
     catalog_->set_visible(false);
     add_child(std::move(catalog));
+    if constexpr (!CatalogSignIn::clientId.empty()) addCatalogSignInView();
   }
 
-  void openCatalog() {
+  void addCatalogSignInView() {
+    using namespace vellum::view;
+    auto panel = std::make_unique<View>();
+    panel->set_background_color(vellum::canvas::Color::rgba(0, 0, 0, 1));
+    panel->flex().flex_grow = 1;
+    panel->flex().gap = 16;
+    panel->flex().padding_left = 32;
+    panel->flex().padding_right = 32;
+    panel->add_child(std::make_unique<CatalogHeader>());
+
+    auto back = addButton(*panel, "← Back to tones", [this] {
+      catalogAuth_.cancel();
+      catalogAuth_.status.clear();
+      refreshCatalogSignIn();
+      showCatalogSignIn(false);
+    }, 130);
+    back->flex().align_self = FlexAlign::start;
+    back->flex().preferred_height = 34;
+
+    auto content = std::make_unique<View>();
+    content->flex().align_items = FlexAlign::center;
+    content->flex().gap = 16;
+    auto heading = std::make_unique<Label>("Sign in to TONE3000");
+    heading->set_font_size(24);
+    content->add_child(std::move(heading));
+
+    auto status = std::make_unique<Label>();
+    status->set_text_align(LabelAlign::center);
+    status->flex().preferred_width = 480;
+    status->flex().preferred_height = 24;
+    catalogAuthStatus_ = status.get();
+    content->add_child(std::move(status));
+
+    auto cards = std::make_unique<View>();
+    cards->flex().direction = FlexDirection::row;
+    cards->flex().align_items = FlexAlign::center;
+    cards->flex().gap = 20;
+    cards->flex().preferred_height = 160;
+    auto qr = std::make_unique<SignInQr>();
+    signInQr_ = qr.get();
+    cards->add_child(std::move(qr));
+
+    auto actions = std::make_unique<View>();
+    actions->flex().gap = 8;
+    actions->flex().preferred_width = 236;
+    auto code = std::make_unique<TextEditor>();
+    code->read_only = true;
+    code->set_font_size(22);
+    code->set_font_family("monospace");
+    code->set_access_label("Device code");
+    code->flex().preferred_height = 46;
+    signInCode_ = code.get();
+    actions->add_child(std::move(code));
+    addButton(*actions, "Copy Code", [this] {
+      if (catalogAuth_.code.empty()) return;
+      const bool copied = vellum::platform::Clipboard::set_text(catalogAuth_.code);
+      catalogAuthStatus_->set_text(copied ? "Code copied" : "Could not copy code");
+    }, 236)->flex().preferred_height = 32;
+    addButton(*actions, "Open TONE3000", [this] {
+      if (!catalogAuth_.verificationCompleteUrl.empty())
+        pulp::platform::open_url(catalogAuth_.verificationCompleteUrl);
+    }, 236)->flex().preferred_height = 32;
+    addButton(*actions, "Copy Link", [this] {
+      if (catalogAuth_.verificationCompleteUrl.empty()) return;
+      const bool copied = vellum::platform::Clipboard::set_text(catalogAuth_.verificationCompleteUrl);
+      catalogAuthStatus_->set_text(copied ? "Link copied" : "Could not copy link");
+    }, 236)->flex().preferred_height = 32;
+
+    cards->add_child(std::move(actions));
+    signInCards_ = cards.get();
+    content->add_child(std::move(cards));
+    signInRetry_ = addButton(*content, "Get a new code", [this] {
+      catalogAuth_.start();
+      refreshCatalogSignIn();
+    }, 180);
+    signInRetry_->flex().preferred_height = 34;
+    panel->add_child(std::move(content));
+    signIn_ = panel.get();
+    signIn_->set_visible(false);
+    add_child(std::move(panel));
+    refreshCatalogSignIn();
+  }
+
+  void showAccountMenu() {
+    MainScreen::MenuRows rows{{"Settings", [this] { showSettings(true); }}};
+    if constexpr (!CatalogSignIn::clientId.empty()) {
+      if (catalogAuth_.update()) refreshCatalogSignIn();
+      rows.emplace_back(catalogAuth_.accessToken.empty() ? "Login" : "Logout", [this] {
+        if (catalogAuth_.accessToken.empty()) openCatalog();
+        toggleCatalogSignIn();
+      });
+    }
+    main_->showAccountMenu(std::move(rows));
+  }
+
+  void toggleCatalogSignIn() {
+    if (catalogAuth_.accessToken.empty()) {
+      catalogAuth_.start();
+      refreshCatalogSignIn();
+      showCatalogSignIn(true);
+      return;
+    }
+    catalogAuth_.accessToken.clear();
+    catalogAuth_.status = "Signed out";
+    catalogSearch_->set_text("");
+    if (catalog_->visible()) requestCatalog({}, 1);
+    refreshCatalogSignIn();
+  }
+
+  void showCatalogSignIn(bool show) {
+    signIn_->set_visible(show);
+    catalog_->set_visible(!show);
+  }
+
+  void openCatalog(CatalogPurpose purpose = CatalogPurpose::browse) {
+    catalogReplace_ = purpose == CatalogPurpose::replace ? processor_.catalogReplaceTarget(selected_) : std::nullopt;
+    if (purpose == CatalogPurpose::replace && !catalogReplace_) {
+      showMainNotice("The selected block is no longer available");
+      refreshBlock();
+      return;
+    }
+    catalogPurpose_ = purpose;
     if (catalogAuth_.update()) refreshCatalogSignIn();
+    catalogFromMain_ = main_->visible();
+    main_->set_visible(false);
+    updateMetering();
     controls_->set_visible(false);
     catalog_->set_visible(true);
     catalogSearch_->set_text("");
@@ -442,36 +981,43 @@ private:
     if (catalogAuth_.update()) refreshCatalogSignIn();
     cancelCatalogRequest();
     if (!query.empty() && catalogAuth_.accessToken.empty()) {
+      catalogStatus_->set_visible(true);
       catalogStatus_->set_text(CatalogSignIn::clientId.empty() ?
           "Sign-in is unavailable in this build" : "Sign in to search TONE3000");
       return;
     }
-    catalogTone_.reset();
     catalogQuery_ = std::move(query);
     requestCatalogPage(page);
+  }
+
+  void refreshCatalogFilters() {
+    const bool authenticated = !catalogAuth_.accessToken.empty();
+    catalogSearchRow_->set_visible(authenticated);
+    catalogBrowse_->set_label(authenticated ? "Browse" : "Trending");
+    for (std::size_t i = 0; i < std::size(catalogGears); ++i) {
+      catalogGearChips_[i]->set_on(catalogGear_ == catalogGears[i].id);
+    }
   }
 
   void requestCatalogPage(int page) {
     if (catalogAuth_.update()) refreshCatalogSignIn();
     cancelCatalogRequest();
-    if (catalogTone_ && catalogAuth_.accessToken.empty()) {
-      catalogStatus_->set_text("Sign in to browse models");
-      return;
-    }
-    while (catalogTones_->child_count() > 0)
-      catalogTones_->remove_child(catalogTones_->child_at(0));
+    refreshCatalogFilters();
+    clearCatalogCards();
+    catalogStatus_->set_visible(true);
     catalogPage_ = page;
-    catalogBack_->set_label(catalogTone_ ? "Back to Tones" : "Back");
+    catalogPrevious_->set_visible(false);
+    catalogNext_->set_visible(false);
     catalogPrevious_->set_enabled(false);
     catalogNext_->set_enabled(false);
-    catalogStatus_->set_text(catalogTone_ ? "Loading models…" :
-        catalogQuery_.empty() ? "Loading trending tones…" : "Searching TONE3000…");
+    catalogStatus_->set_text(catalogAuth_.accessToken.empty()
+        ? "Loading trending tones…" : "Searching TONE3000…");
     catalogResult_ = std::make_shared<CatalogResult>();
     catalogJob_ = catalogJobs().submit({.name = "TONE3000 catalog"},
-        [result = catalogResult_, token = catalogAuth_.accessToken, query = catalogQuery_, tone = catalogTone_, page](auto& job) {
+        [result = catalogResult_, token = catalogAuth_.accessToken, query = catalogQuery_,
+         gear = catalogGear_, page](auto& job) {
       try {
-        *result = tone ? fetchCatalogModels(job, *tone, page, token) :
-                         fetchCatalogTones(job, query, page, token);
+        *result = fetchCatalogTones(job, query, page, token, gear);
       } catch (const std::exception&) {
         result->error = "Could not load tones";
       }
@@ -487,46 +1033,293 @@ private:
   void cancelCatalogRequest() {
     catalogJob_.cancel();
     catalogResult_.reset();
+    if (catalogDownload_) setCatalogPicking({});
     catalogDownload_.reset();
     pendingCatalogTone_.reset();
   }
 
-  void downloadCatalogModel(std::string url, bool append) {
+  struct CatalogDownload {
+    CatalogTone tone;
+    CatalogTone model;
+    CatalogAsset asset;
+    bool hasOtherModels = false;
+    bool append = false;
+  };
+
+  void setCatalogPicking(std::optional<int> id) {
+    for (auto* card : catalogCards_) card->setPicking(id);
+  }
+
+  void downloadCatalogModel(const CatalogTone& tone) {
+    if (catalogDownload_) return;
     if (catalogAuth_.update()) refreshCatalogSignIn();
     if (catalogAuth_.accessToken.empty()) {
+      catalogStatus_->set_visible(true);
       catalogStatus_->set_text("Sign in to download tones");
       return;
     }
     cancelCatalogRequest();
-    catalogAppend_ = append;
-    catalogStatus_->set_text("Downloading…");
-    catalogDownload_ = std::make_shared<CatalogAsset>();
+    auto download = std::make_shared<CatalogDownload>();
+    download->tone = tone;
+    download->append = catalogPurpose_ == CatalogPurpose::append;
+    catalogStatus_->set_visible(false);
+    setCatalogPicking(tone.id);
+    catalogDownload_ = download;
     catalogJob_ = catalogJobs().submit({.name = "TONE3000 model download"},
-        [result = catalogDownload_, url = std::move(url), token = catalogAuth_.accessToken](auto& job) {
+        [download, token = catalogAuth_.accessToken](auto& job) {
       try {
-        *result = downloadCatalogAsset(job, url, token);
+        auto fetchAsset = [&](const std::string& url) {
+          return downloadCatalogAsset(job, url, token);
+        };
+        auto result = downloadFirstCatalogModel(fetchCatalogModels(job, download->tone, 1, token), fetchAsset);
+        download->hasOtherModels = result.hasOtherModels;
+        download->model = std::move(result.model);
+        download->asset = std::move(result.asset);
       } catch (const std::exception&) {
-        result->error = "Could not download the model";
+        download->asset.error = "Could not download the model";
       }
     });
   }
 
+  void clearCatalogCards() {
+    catalogCards_.clear();
+    while (catalogTones_->child_count() > 0)
+      catalogTones_->remove_child(catalogTones_->child_at(0));
+    catalogScroll_->setRows(0, 0);
+  }
+
   void closeCatalog() {
     cancelCatalogRequest();
-    catalogTone_.reset();
+    catalogReplace_.reset();
     catalogAuth_.cancel();
     catalogAuth_.status.clear();
     refreshCatalogSignIn();
+    clearCatalogCards();
     catalog_->set_visible(false);
-    controls_->set_visible(true);
+    if (signIn_) signIn_->set_visible(false);
+    showControls(!catalogFromMain_);
+    if (main_->blockInfoOpen()) requestBlockInfo();
+  }
+
+  void requestBlockInfo() {
+    blockInfoJob_.cancel();
+    pendingBlockInfo_.reset();
+    blockInfoToneId_ = processor_.blockNames(selected_).toneId;
+    if (blockInfoToneId_ <= 0) return;
+    if (catalogAuth_.update()) refreshCatalogSignIn();
+    if (catalogAuth_.accessToken.empty()) {
+      main_->setBlockInfo("Sign in to TONE3000 to see tone details.", true);
+      return;
+    }
+    main_->setBlockInfo("Loading tone details…");
+    pendingBlockInfo_ = std::make_shared<CatalogToneInfo>();
+    blockInfoJob_ = catalogJobs().submit({.name = "TONE3000 tone details"},
+        [result = pendingBlockInfo_, id = blockInfoToneId_,
+         token = catalogAuth_.accessToken](auto& job) {
+      try {
+        *result = fetchCatalogToneInfo(job, id, token);
+      } catch (const std::exception&) {
+        result->error = "Failed to load tone details.";
+      }
+    });
+  }
+
+  void finishBlockInfo() {
+    if (!pendingBlockInfo_ || !blockInfoJob_.is_finished()) return;
+    auto result = std::exchange(pendingBlockInfo_, {});
+    if (!main_->blockInfoOpen() || processor_.blockNames(selected_).toneId != blockInfoToneId_) return;
+    if (result->needsSignIn) {
+      expireCatalogSignIn();
+      main_->setBlockInfo("Sign in to TONE3000 to see tone details.", true);
+    } else if (!result->error.empty()) {
+      main_->setBlockInfo(std::move(result->error));
+    } else {
+      main_->setBlockInfoDescription(std::move(result->description), std::move(result->creator));
+      main_->setBlockInfoCounts(result->counts);
+      shareToneId_ = blockInfoToneId_;
+      shareToneUrl_ = std::move(result->url);
+    }
+  }
+
+  CatalogTone selectedTone(const Processor::BlockNames& names) const {
+    return {.title = names.tone,
+            .url = names.toneId == shareToneId_ ? shareToneUrl_ : std::string{},
+            .id = names.toneId,
+            .format = processor_.blockIsModel(selected_) ? "nam" : "ir",
+            .gear = names.gear, .artwork = names.artwork, .modelCount = names.modelCount};
+  }
+
+  bool canChangeCatalogModel() {
+    if (catalogAuth_.update()) refreshCatalogSignIn();
+    if (!catalogAuth_.accessToken.empty()) return true;
+    showMainNotice("Sign in to switch catalog models");
+    return false;
+  }
+
+  struct PendingModelPicker {
+    Processor::CatalogReplaceTarget target;
+    Processor::BlockNames names;
+    CatalogResult result;
+  };
+
+  void chooseCatalogModel() {
+    if (modelStep_) return;
+    const auto names = processor_.blockNames(selected_);
+    const auto target = processor_.catalogReplaceTarget(selected_);
+    if (!target || names.toneId <= 0 || !canChangeCatalogModel()) return;
+    modelPickerJob_.cancel();
+    auto pending = std::make_shared<PendingModelPicker>(PendingModelPicker{*target, names, {}});
+    modelPickerRequest_ = pending;
+    main_->openModelPicker([this, pending](int id) { pickCatalogModel(*pending, id); });
+    modelPickerJob_ = catalogJobs().submit({.name = "TONE3000 list block captures"},
+        [pending, tone = selectedTone(names), token = catalogAuth_.accessToken](auto& job) {
+      try {
+        pending->result = collectCatalogModelPages([&](int page) {
+          if (job.is_cancelled()) return CatalogResult{.error = "Could not load models"};
+          return fetchCatalogModels(job, tone, page, token, catalogModelPickerLimit);
+        });
+      } catch (const std::exception&) {
+        pending->result.error = "Could not load models";
+      }
+    });
+  }
+
+  void finishModelPicker() {
+    if (!modelPickerRequest_) return;
+    auto* picker = main_->modelPicker();
+    if (!picker || !main_->visible()) {
+      modelPickerJob_.cancel();
+      modelPickerRequest_.reset();
+      main_->closeModelPicker();
+      return;
+    }
+    if (!modelPickerJob_.is_finished()) return;
+    auto pending = std::exchange(modelPickerRequest_, {});
+    const auto& result = pending->result;
+    if (result.needsSignIn) expireCatalogSignIn();
+    if (!result.error.empty()) {
+      picker->setStatus(result.error);
+      return;
+    }
+    std::vector<ModelPicker::Option> options;
+    options.reserve(result.tones.size());
+    for (const auto& model : result.tones)
+      if (model.id > 0) options.push_back({model.id, model.title});
+    picker->setOptions(std::move(options), pending->names.modelId);
+  }
+
+  struct PendingModelStep {
+    Processor::CatalogReplaceTarget target;
+    Processor::BlockNames names;
+    CatalogAsset asset;
+    bool isModel;
+  };
+
+  void pickCatalogModel(const PendingModelPicker& picker, int id) {
+    if (modelStep_ || id == picker.names.modelId || selected_ != picker.target.index ||
+        !canChangeCatalogModel()) return;
+    const auto option = std::ranges::find(picker.result.tones, id, &CatalogTone::id);
+    if (option == picker.result.tones.end()) return;
+    auto result = std::make_shared<PendingModelStep>(
+        PendingModelStep{picker.target, picker.names, {}, processor_.blockIsModel(selected_)});
+    result->names.model = option->title;
+    result->names.modelId = option->id;
+    result->names.modelPosition = option->modelPosition;
+    result->names.modelPage = (std::max(1, option->modelPosition) - 1) / catalogModelsPerPage + 1;
+    result->names.hasOtherModels = picker.result.tones.size() > 1 || picker.result.totalPages > 1;
+    if (option->modelCount > 0) result->names.modelCount = option->modelCount;
+    modelStep_ = result;
+    modelStepJob_ = catalogJobs().submit({.name = "TONE3000 select block capture"},
+        [result, url = option->url, token = catalogAuth_.accessToken](auto& job) {
+      try {
+        result->asset = downloadCatalogAsset(job, url, token);
+      } catch (const std::exception&) {
+        result->asset.error = "Could not switch the model";
+      }
+    });
+    refreshBlock();
+    showMainNotice("Downloading model…");
+  }
+
+  void stepCatalogModel(int direction) {
+    if (modelStep_) return;
+    const auto names = processor_.blockNames(selected_);
+    const auto target = processor_.catalogReplaceTarget(selected_);
+    if (!target || names.toneId <= 0 || names.modelId <= 0 || !canChangeCatalogModel()) return;
+    auto tone = selectedTone(names);
+    modelStep_ = std::make_shared<PendingModelStep>(
+        PendingModelStep{*target, names, {}, tone.format == "nam"});
+    modelStepJob_ = catalogJobs().submit({.name = "TONE3000 switch model"},
+        [result = modelStep_, tone = std::move(tone), direction,
+         token = catalogAuth_.accessToken](auto& job) {
+      try {
+        const auto page = fetchCatalogModels(job, tone, result->names.modelPage, token);
+        if (!page.error.empty()) {
+          result->asset = {.error = page.error, .needsSignIn = page.needsSignIn};
+          return;
+        }
+        int adjoining = 0;
+        auto model = catalogModelNeighbor(page, result->names.modelId,
+                                          result->names.modelPage, direction, adjoining);
+        if (!model && adjoining > 0) {
+          const auto neighbor = fetchCatalogModels(job, tone, adjoining, token);
+          if (!neighbor.error.empty()) {
+            result->asset = {.error = neighbor.error, .needsSignIn = neighbor.needsSignIn};
+            return;
+          }
+          if (!neighbor.tones.empty()) {
+            const auto& endpoint = direction > 0 ? neighbor.tones.front() : neighbor.tones.back();
+            model = CatalogModelStep{endpoint, adjoining};
+          }
+        }
+        if (!model || model->model.id == result->names.modelId) {
+          result->asset.error = "Open the model list to choose another model";
+          return;
+        }
+        result->asset = downloadCatalogAsset(job, model->model.url, token);
+        result->names.model = std::move(model->model.title);
+        result->names.modelId = model->model.id;
+        result->names.modelPage = model->page;
+        result->names.modelPosition = model->model.modelPosition;
+        if (model->model.modelCount > 0) result->names.modelCount = model->model.modelCount;
+      } catch (const std::exception&) {
+        result->asset.error = "Could not switch the model";
+      }
+    });
+    refreshBlock();
+    showMainNotice("Downloading model…");
+  }
+
+  void finishCatalogModelStep() {
+    if (!modelStep_ || !modelStepJob_.is_finished()) return;
+    auto result = std::exchange(modelStep_, {});
+    if (result->asset.needsSignIn) expireCatalogSignIn();
+    if (!detailOpen_ || selected_ != result->target.index || !main_->visible()) {
+      refreshBlock();
+      return;
+    }
+    try {
+      if (!result->asset.error.empty()) throw std::runtime_error(result->asset.error);
+      processor_.loadCatalogAsset(std::move(result->asset.bytes), result->isModel,
+                                  false, result->target, std::move(result->names));
+      showMainNotice("Model loaded");
+    } catch (const std::exception& error) {
+      showMainNotice(error.what());
+    }
+    refreshBlock();
   }
 
   void refreshCatalogSignIn() {
+    refreshCatalogFilters();
     if (!catalogAuthStatus_) return;
     catalogSignIn_->set_label(catalogAuth_.accessToken.empty() ? "Sign In" : "Sign Out");
-    catalogVerify_->set_visible(!catalogAuth_.verificationUrl.empty());
-    catalogAuthStatus_->set_text(catalogAuth_.code.empty() ? catalogAuth_.status :
-                                 catalogAuth_.status + ": " + catalogAuth_.code);
+    catalogAuthStatus_->set_text(catalogAuth_.status);
+    if (signInCode_->text() != catalogAuth_.code)
+      signInCode_->set_text(catalogAuth_.code);
+    signInQr_->setUrl(catalogAuth_.verificationCompleteUrl);
+    signInCards_->set_visible(!catalogAuth_.code.empty());
+    signInRetry_->set_visible(catalogAuth_.accessToken.empty() && catalogAuth_.code.empty() &&
+                              !catalogAuth_.requesting());
   }
 
   void addAboutView() {
@@ -571,9 +1364,12 @@ private:
     auto* host = plugin_view_host();
     vellum::platform::FileDialog::OpenRequest request;
     request.title = title;
+    if (asset == Asset::Preset)
+      request.default_path = presetFolder_.directory().string();
     switch (asset) {
       case Asset::Model: request.filters = {{"NAM model", "nam"}}; break;
       case Asset::Impulse: request.filters = {{"Impulse response WAV", "wav"}}; break;
+      case Asset::LocalTone: request.filters = {{"NAM model or WAV impulse response", "nam;wav"}}; break;
       case Asset::Preset: request.filters = {{"TONE3000 native preset", "tonepreset"}}; break;
     }
     dialog_ = vellum::platform::FileDialog::open_async(dialogScope_, host ? host->native_handle() : nullptr,
@@ -583,37 +1379,53 @@ private:
             switch (asset) {
               case Asset::Model: processor_.loadModel(files.front(), append); break;
               case Asset::Impulse: processor_.loadCabinet(files.front(), append); break;
-              case Asset::Preset: {
-                const auto values = processor_.loadPreset(files.front());
-                for (std::size_t i = 0; i < controls.size(); ++i)
-                  params_.set_normalized(params_.resolve(std::to_string(controls[i].id)), values[i]);
+              case Asset::LocalTone: {
+                auto extension = std::filesystem::path(files.front()).extension().string();
+                std::transform(extension.begin(), extension.end(), extension.begin(),
+                               [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                if (extension == ".wav")
+                  processor_.loadCabinet(files.front(), append);
+                else if (extension == ".nam")
+                  processor_.loadModel(files.front(), append);
+                else
+                  throw std::runtime_error("Choose a NAM model or WAV impulse response");
                 break;
               }
+              case Asset::Preset: openPreset(files.front()); return;
             }
             if (append && processor_.blockCount() != 0)
               selected_ = processor_.blockCount() - 1;
-            if (asset == Asset::Preset) selected_ = 0;
             refreshBlock();
             status_->set_text(std::filesystem::path(files.front()).filename().string() + " loaded");
           } catch (const std::exception& error) {
             status_->set_text(error.what());
+            if (main_->visible()) showMainNotice(error.what());
           }
         });
   }
 
+  static std::string describeGpuStatus(const Processor::GpuStatus& status) {
+    if (!status.requested) return "CPU audio";
+    if (status.gpuStages == 0) return "CPU audio · " + std::string(status.problem);
+    const char* backend = status.gpuBlocks == 0 ? "GPU ready" : "GPU audio";
+    if (status.recovery != pulp::gpu_audio::GpuAudioRecoveryReason::None)
+      backend = "CPU fallback";
+    auto text = std::string(backend) + " · GPU blocks " + std::to_string(status.gpuBlocks) +
+                " · Fallback " + std::to_string(status.fallbackBlocks);
+    if (status.cpuStages > 0) text += " · CPU NAM " + std::to_string(status.cpuStages);
+    text += " · +" + std::to_string(status.latencySamples) + " samples";
+    return text;
+  }
+
+  void updateMainGpuStatus(const Processor::GpuStatus& status) {
+    gpu_->set_on(status.requested);
+    main_->setGpuPreference(status.requested, describeGpuStatus(status));
+  }
+
   void showGpuStatus() {
     const auto status = processor_.gpuStatus();
-    if (!status.requested) {
-      status_->set_text("CPU audio");
-    } else if (status.latencySamples == 0) {
-      status_->set_text("CPU audio · " + std::string(status.problem));
-    } else {
-      auto text = "GPU " + std::to_string(status.gpuBlocks) + " · Fallback " +
-                  std::to_string(status.fallbackBlocks);
-      if (status.cpuStages > 0) text += " · CPU NAM " + std::to_string(status.cpuStages);
-      text += " · +" + std::to_string(status.latencySamples) + " samples";
-      status_->set_text(text);
-    }
+    updateMainGpuStatus(status);
+    status_->set_text(describeGpuStatus(status));
   }
 
   void moveSelected(std::size_t destination) {
@@ -628,10 +1440,53 @@ private:
     }
   }
 
+  void stepChainHistory(bool redo) {
+    try {
+      if (!(redo ? processor_.redoChain() : processor_.undoChain())) return;
+      detailOpen_ = false;
+      refreshBlock();
+    } catch (const std::exception& error) {
+      showMainNotice(error.what());
+    }
+  }
+
+  void refreshHistory() {
+    const auto [canUndo, canRedo] = processor_.historyAvailability();
+    main_->setHistoryAvailability(canUndo, canRedo);
+  }
+
+  void refreshAlign() {
+    const auto align = processor_.mergeAlignment();
+    main_->setAlignState(align.has_value(), align && align->enabled, align ? align->offset : .5f);
+  }
+
   void refreshBlock() {
-    gpu_->set_on(processor_.gpuStatus().requested);
+    refreshHistory();
+    refreshAlign();
+    updateMainGpuStatus(processor_.gpuStatus());
     const auto count = processor_.blockCount();
     selected_ = count ? std::min(selected_, count - 1) : 0;
+    std::vector<ChainGallery::Tile> blocks;
+    blocks.reserve(count);
+    decltype(chainArtwork_) visibleArtwork;
+    for (std::size_t index = 0; index < count; ++index) {
+      auto names = processor_.blockNames(index);
+      std::shared_ptr<CatalogArtwork> artwork;
+      if (!names.artwork.empty()) {
+        auto [entry, added] = visibleArtwork.try_emplace(names.artwork);
+        if (added) {
+          const auto existing = chainArtwork_.find(names.artwork);
+          entry->second = existing == chainArtwork_.end()
+              ? std::make_shared<CatalogArtwork>(names.artwork) : existing->second;
+        }
+        artwork = entry->second;
+      }
+      blocks.push_back({names.tone.empty() ? (processor_.blockIsModel(index) ? "NAM" : "IR")
+                                          : std::move(names.tone), std::move(artwork), processor_.blockLane(index)});
+    }
+    chainArtwork_ = std::move(visibleArtwork);
+    const auto selectedArtwork = count ? blocks[selected_].artwork : nullptr;
+    main_->setBlocks(std::move(blocks), count < Processor::maxBlocks, processor_.chainRouting());
     const bool hasPrevious = selected_ > 0;
     const bool hasNext = selected_ + 1 < count;
     previous_->set_enabled(hasPrevious);
@@ -643,11 +1498,28 @@ private:
                                       + std::to_string(selected_ + 1) + " of " + std::to_string(count)
                                 : "No blocks");
     const auto settings = processor_.blockSettings(selected_);
+    if (!settings) detailOpen_ = false;
+    if (detailOpen_) {
+      auto names = processor_.blockNames(selected_);
+      std::string gearLabel = names.gear;
+      for (const auto& gear : catalogGears)
+        if (gear.id == names.gear) gearLabel = gear.label;
+      main_->setDetail(MainScreen::DetailState{
+          processor_.blockIsModel(selected_) ? "NAM" : "IR", selected_, count, settings->enabled,
+          std::move(names.tone), std::move(names.model), processor_.blockHasTiers(selected_), selectedArtwork,
+          names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_, std::move(gearLabel), settings->eq, names.toneId,
+          settings->modelSize > 0.0f, settings_->fullDefault(), settings_->showsBlockSize(),
+          settings_->showsBlockNormalize() && processor_.blockIsModel(selected_), settings->normalizeModel,
+          names.modelPosition, names.modelCount});
+    } else {
+      main_->setDetail({});
+    }
     for (auto* knob : blockKnobs_) knob->set_visible(settings.has_value());
     enabled_->set_visible(settings.has_value());
     tier_->set_visible(processor_.blockHasTiers(selected_));
     normalize_->set_visible(processor_.blockIsModel(selected_));
     stereoIr_->set_visible(processor_.blockHasStereoIr(selected_));
+    updateBlockMetering();
     if (!settings) return;
     enabled_->set_on(settings->enabled);
     tier_->set_on(settings->modelSize > 0.0f);
@@ -656,6 +1528,9 @@ private:
     blockKnobs_[0]->set_value(settings->input);
     blockKnobs_[1]->set_value(settings->output);
     blockKnobs_[2]->set_value(settings->mix);
+    mainBlockKnobs_[0]->set_value(settings->input);
+    mainBlockKnobs_[1]->set_value(settings->output);
+    mainBlockKnobs_[2]->set_value(settings->mix);
   }
 
   void addBlockToggle(vellum::view::View& row, const char* label, vellum::view::ToggleButton*& handle,
@@ -685,7 +1560,22 @@ private:
     knob->set_label(label);
     knob->flex().preferred_width = 90;
     knob->flex().preferred_height = 110;
-    knob->set_format([member](float normalized) {
+    bindBlockKnob(*knob, member);
+    blockKnobs_[index] = knob.get();
+    row.add_child(std::move(knob));
+  }
+
+  void updateSelectedSettings(BlockSettings settings) {
+    try {
+      if (processor_.setBlockSettings(selected_, settings)) refreshHistory();
+    } catch (const std::exception& error) {
+      status_->set_text(error.what());
+      if (detailOpen_) showMainNotice(error.what());
+    }
+  }
+
+  void bindBlockKnob(vellum::view::Knob& knob, float BlockSettings::* member) {
+    knob.set_format([member](float normalized) {
       char text[32];
       if (member == &BlockSettings::mix)
         std::snprintf(text, sizeof(text), "%.0f%%", 100.0f * normalized);
@@ -693,14 +1583,79 @@ private:
         std::snprintf(text, sizeof(text), "%+.1f dB", levelDb(normalized));
       return std::string(text);
     });
-    knob->on_change = [this, member](float value) {
+    knob.on_change = [this, member](float value) {
       auto settings = processor_.blockSettings(selected_);
       if (!settings) return;
       (*settings).*member = value;
-      processor_.setBlockSettings(selected_, *settings);
+      updateSelectedSettings(*settings);
     };
-    blockKnobs_[index] = knob.get();
-    row.add_child(std::move(knob));
+  }
+
+  static std::filesystem::path userPresetDirectory() {
+    const auto base = pulp::platform::special_dir(pulp::platform::SpecialDir::app_data);
+    if (base.empty()) return {};
+    return base / "TONE3000 on Pulp" / "Presets";
+  }
+
+  void refreshPresetBar() {
+    main_->setPresetName(PresetFolder::name(presetFolder_.selected()), !presetFolder_.files().empty());
+  }
+
+  void resetRig() {
+    if (dialog_.open()) return;
+    main_->closeHeaderMenu();
+    closeTuner();
+    processor_.clearBlocks();
+    for (const auto& control : controls)
+      params_.set_normalized(params_.resolve(std::to_string(control.id)), control.initial);
+    selected_ = 0;
+    detailOpen_ = false;
+    presetFolder_.clearSelection();
+    refreshPresetBar();
+    refreshBlock();
+    status_->set_text("New rig");
+  }
+
+  void openPreset(const std::filesystem::path& file) {
+    const auto values = processor_.loadPreset(file);
+    closeTuner();
+    for (std::size_t i = 0; i < controls.size(); ++i)
+      params_.set_normalized(params_.resolve(std::to_string(controls[i].id)), values[i]);
+    selected_ = 0;
+    detailOpen_ = false;
+    presetFolder_.select(file);
+    refreshPresetBar();
+    refreshBlock();
+    status_->set_text(PresetFolder::name(file) + " loaded");
+  }
+
+  void stepPreset(int direction) {
+    if (dialog_.open()) return;
+    presetFolder_.refresh();
+    refreshPresetBar();
+    if (const auto file = presetFolder_.step(direction)) {
+      try {
+        openPreset(*file);
+      } catch (const std::exception& error) {
+        showMainNotice(error.what());
+      }
+    }
+  }
+
+  void showPresetMenu() {
+    presetFolder_.refresh();
+    refreshPresetBar();
+    std::vector<std::pair<std::string, std::function<void()>>> rows;
+    for (const auto& file : presetFolder_.files()) {
+      rows.emplace_back(PresetFolder::name(file), [this, file] {
+        try {
+          openPreset(file);
+        } catch (const std::exception& error) {
+          showMainNotice(error.what());
+        }
+      });
+    }
+    main_->showPresetMenu(std::move(rows), [this] { chooseAsset("Open Preset", Asset::Preset); });
   }
 
   void savePreset() {
@@ -708,14 +1663,22 @@ private:
     auto* host = plugin_view_host();
     vellum::platform::FileDialog::SaveRequest request;
     request.title = "Save Preset";
-    request.default_name = "TONE3000.tonepreset";
+    request.default_name = presetFolder_.selected().empty() ? "TONE3000.tonepreset"
+                                                             : presetFolder_.selected().filename().string();
+    if (const auto& directory = presetFolder_.directory(); !directory.empty()) {
+      std::error_code error;
+      std::filesystem::create_directories(directory, error);
+      if (!error) request.default_path = directory.string();
+    }
     request.filters = {{"TONE3000 native preset", "tonepreset"}};
     dialog_ = vellum::platform::FileDialog::save_async(dialogScope_, host ? host->native_handle() : nullptr,
         std::move(request), [this](std::optional<std::string> file) {
           if (!file) return;
           try {
             processor_.savePreset(*file);
-            status_->set_text(std::filesystem::path(*file).filename().string() + " saved");
+            presetFolder_.select(*file);
+            refreshPresetBar();
+            status_->set_text(PresetFolder::name(*file) + " saved");
           } catch (const std::exception& error) {
             status_->set_text(error.what());
           }
@@ -740,27 +1703,64 @@ private:
   }
 
   Processor& processor_;
+  PresetFolder presetFolder_;
   pulp::vellum::ParamPortModel& params_;
+  MainScreen* main_ = nullptr;
+  std::array<vellum::view::Knob*, 3> mainBlockKnobs_{};
+  bool detailOpen_ = false;
+  std::chrono::steady_clock::time_point lastMeterUpdate_;
+  std::chrono::steady_clock::time_point nextGpuRefresh_{};
+  std::chrono::steady_clock::time_point mainNoticeUntil_{};
+  bool metering_ = false;
+  bool tunerOpen_ = false;
+  bool tunerMuted_ = false;
+  std::optional<std::size_t> meteredBlock_, spectrumBlock_;
+  std::chrono::steady_clock::time_point lastSpectrumUpdate_;
+  bool catalogFromMain_ = false;
+  vellum::view::Knob* mainGateKnob_ = nullptr;
+  vellum::view::ToggleButton* mainGatePower_ = nullptr;
+  bool showGate_ = true;
+  SettingsScreen* settings_ = nullptr;
+  bool aboutFromSettings_ = false;
   vellum::view::View* controls_ = nullptr;
   vellum::view::View* about_ = nullptr;
   vellum::view::View* catalog_ = nullptr;
+  std::vector<CatalogCard*> catalogCards_;
+  std::unordered_map<std::string, std::shared_ptr<CatalogArtwork>> chainArtwork_;
+  FixedRowScroll* catalogScroll_ = nullptr;
   vellum::view::View* catalogTones_ = nullptr;
   vellum::view::Label* catalogStatus_ = nullptr;
   vellum::view::Label* catalogAuthStatus_ = nullptr;
+  vellum::view::View* catalogSearchRow_ = nullptr;
+  std::vector<CatalogGearChip*> catalogGearChips_;
+  std::string_view catalogGear_;
   vellum::view::TextEditor* catalogSearch_ = nullptr;
+  ActionButton* catalogBrowse_ = nullptr;
   ActionButton* catalogPrevious_ = nullptr;
   ActionButton* catalogNext_ = nullptr;
   ActionButton* catalogBack_ = nullptr;
   ActionButton* catalogSignIn_ = nullptr;
-  ActionButton* catalogVerify_ = nullptr;
+  vellum::view::View* signIn_ = nullptr;
+  vellum::view::View* signInCards_ = nullptr;
+  vellum::view::TextEditor* signInCode_ = nullptr;
+  SignInQr* signInQr_ = nullptr;
+  ActionButton* signInRetry_ = nullptr;
   CatalogSignIn catalogAuth_;
-  std::optional<CatalogTone> catalogTone_;
   std::optional<CatalogTone> pendingCatalogTone_;
-  std::shared_ptr<CatalogAsset> catalogDownload_;
-  bool catalogAppend_ = false;
+  std::shared_ptr<CatalogDownload> catalogDownload_;
+  CatalogPurpose catalogPurpose_ = CatalogPurpose::browse;
+  std::optional<Processor::CatalogReplaceTarget> catalogReplace_;
+  std::shared_ptr<PendingModelPicker> modelPickerRequest_;
+  pulp::runtime::BackgroundJobHandle modelPickerJob_;
+  std::shared_ptr<PendingModelStep> modelStep_;
+  pulp::runtime::BackgroundJobHandle modelStepJob_;
+  std::shared_ptr<CatalogToneInfo> pendingBlockInfo_;
+  pulp::runtime::BackgroundJobHandle blockInfoJob_;
+  int blockInfoToneId_ = 0;
+  int shareToneId_ = 0;
+  std::string shareToneUrl_;
   std::string catalogQuery_;
   int catalogPage_ = 1;
-  int catalogResultsPage_ = 1;
   std::shared_ptr<CatalogResult> catalogResult_;
   pulp::runtime::BackgroundJobHandle catalogJob_;
   vellum::view::Label* status_ = nullptr;

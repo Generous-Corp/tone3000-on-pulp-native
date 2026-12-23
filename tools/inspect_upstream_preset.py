@@ -60,6 +60,20 @@ DEFAULT_IMAGE_CONTROLS = {
     "chainInvertLeft": 0.0,
     "chainInvertRight": 0.0,
 }
+SPREAD_CONTROLS = (
+    "spreadEnabled", "spreadOffset", "spreadWobble", "spreadWobbleEnabled",
+    "spreadCrossover", "spreadCrossoverEnabled", "spreadDiffuseEnabled",
+)
+SPREAD_SWITCHES = {"spreadEnabled", "spreadWobbleEnabled", "spreadCrossoverEnabled",
+                   "spreadDiffuseEnabled"}
+PITCH_CONTROL_RANGES = {
+    "pitchEnabled": (0.0, 1.0, 0.0),
+    "pitchSemitones": (-24.0, 24.0, 0.0),
+    "pitchStep": (0.0, 1.0, 1.0),
+    "pitchTonality": (1000.0, 20000.0, 20000.0),
+    "pitchWindow": (0.0, 3.0, 1.0),
+    "pitchMix": (0.0, 1.0, 1.0),
+}
 
 
 def read_compressed_int(data: bytes, offset: int = 0) -> tuple[int, int]:
@@ -87,7 +101,7 @@ def read_string(data: bytes, offset: int = 0) -> tuple[str, int]:
 
 
 def read_variant(data: bytes, offset: int = 0, depth: int = 0) -> tuple[object, int]:
-    """Read scalar JUCE-compatible variant values with strict bounds."""
+    """Read scalar preset values with strict bounds."""
     size, cursor = read_compressed_int(data, offset)
     if size <= 0 or cursor >= len(data):
         raise ValueError("invalid variant payload length")
@@ -129,8 +143,7 @@ def read_variant(data: bytes, offset: int = 0, depth: int = 0) -> tuple[object, 
     raise ValueError(f"unsupported or malformed variant marker {marker}")
 
 
-def read_node(data: bytes, offset: int = 0, depth: int = 0) -> tuple[dict[str, object], int]:
-    """Read a bounded serialized property node."""
+def read_node_header(data: bytes, offset: int, depth: int) -> tuple[str, dict, int, int]:
     if depth > 32:
         raise ValueError("node nesting is too deep")
     node_type, cursor = read_string(data, offset)
@@ -148,6 +161,12 @@ def read_node(data: bytes, offset: int = 0, depth: int = 0) -> tuple[dict[str, o
     child_count, cursor = read_compressed_int(data, cursor)
     if child_count < 0 or child_count > 4096:
         raise ValueError("invalid node child count")
+    return node_type, properties, child_count, cursor
+
+
+def read_node(data: bytes, offset: int = 0, depth: int = 0) -> tuple[dict[str, object], int]:
+    """Read a bounded serialized property node."""
+    node_type, properties, child_count, cursor = read_node_header(data, offset, depth)
     children = []
     for _ in range(child_count):
         child, cursor = read_node(data, cursor, depth + 1)
@@ -191,24 +210,64 @@ def active_asset(block: dict[str, object]) -> tuple[int, bytes]:
     return model_id, payload
 
 
-def is_default_eq(node: dict) -> bool:
-    properties = node["properties"]
-    if (set(properties) - {"enabled", "pre"} or
-            type(properties.get("enabled", True)) is not bool or
-            properties.get("pre", False) is not False):
-        return False
-    bands = node["children"]
-    if len(bands) > len(DEFAULT_EQ_BANDS):
-        return False
-    for band, (kind, frequency, q) in zip(bands, DEFAULT_EQ_BANDS):
-        settings = band["properties"]
-        # Upstream stores a float Q promoted to a double.
-        stored_q = struct.unpack("<f", struct.pack("<f", q))[0]
-        if (band["type"] != "Band" or band["children"] or settings != {
-                "type": kind, "freqHz": frequency, "gainDb": 0.0, "q": stored_q,
-        }):
-            return False
-    return True
+EQ_TYPES = ("lowcut", "lowshelf", "bell", "highshelf", "highcut")
+
+
+def encode_block_eq(block: dict) -> bytes:
+    """Encode the block's six native EQ bands, preserving bypass and placement."""
+    nodes = [child for child in block["children"] if child["type"] == "Eq"]
+    if len(nodes) > 1:
+        raise ValueError("duplicate EQ settings")
+    props = nodes[0]["properties"] if nodes else {}
+    children = nodes[0]["children"] if nodes else []
+    enabled, pre = props.get("enabled", True), props.get("pre", False)
+    if set(props) - {"enabled", "pre"} or type(enabled) is not bool or type(pre) is not bool:
+        raise ValueError("invalid EQ bypass or placement")
+    if len(children) > len(DEFAULT_EQ_BANDS):
+        raise ValueError("too many EQ bands")
+    data = bytearray(struct.pack("<I", int(enabled) | (int(pre) << 1)))
+    for index, (kind, hz, q) in enumerate(DEFAULT_EQ_BANDS):
+        gain = 0.0
+        if index < len(children):
+            child = children[index]
+            values = child["properties"]
+            if child["type"] != "Band" or child["children"] or set(values) != {"type", "freqHz", "gainDb", "q"}:
+                raise ValueError(f"invalid EQ band {index + 1}")
+            kind = values["type"]
+            allowed = EQ_TYPES[:2] if index == 0 else EQ_TYPES[-2:] if index == 5 else ("bell",)
+            if kind not in allowed:
+                raise ValueError(f"unsupported EQ band type at band {index + 1}")
+            hz = number(values["freqHz"], 20, 20000, "EQ frequency")
+            gain = number(values["gainDb"], -15, 15, "EQ gain")
+            q = number(values["q"], .1, 10, "EQ Q")
+        data.extend(struct.pack("<I3f", EQ_TYPES.index(kind), hz, gain, q))
+    return bytes(data)
+
+
+def is_empty_insert(node: dict[str, object]) -> bool:
+    """Recognize an unconfigured insertion slot generated by the editor."""
+    props = node["properties"]
+    defaults = {
+        "type": "insert", "enabled": True, "normalize": True,
+        "slimSize": 0.0, "inputGain": 0.5, "outputGain": 0.5, "mix": 1.0,
+    }
+    if props.get("irStereo") is True:
+        defaults["irStereo"] = True
+    return (node["type"] == "ChainBlock" and not node["children"] and
+            isinstance(props.get("id"), str) and
+            {key: value for key, value in props.items() if key != "id"} == defaults)
+
+BRANCH_LANES = {"ChainBlocks": 0, "HeadChainBlocks": 1, "RightChainBlocks": 2}
+MERGE_LANES = {**BRANCH_LANES, "TailChainBlocks": 3}
+
+
+def is_native_branch(snapshot: dict) -> bool:
+    properties = snapshot["properties"]
+    return (properties.get("stereoEnabled") is True and properties.get("branched") is True and
+            properties.get("branchSide") in ("left", "right") and
+            (not properties.get("merged") or
+             (properties.get("merged") is True and properties.get("mergeSide") in ("left", "right"))) and
+            not any(properties.get(key) for key in ("spreadPre", "branchAfterBlockId")))
 
 
 def conversion_diagnostics(node: dict[str, object]) -> list[str]:
@@ -221,19 +280,38 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
     snapshots = [child for child in node["children"] if child["type"] == "ChainSnapshot"]
     if len(snapshots) != 1:
         diagnostics.append("expected exactly one chain snapshot")
+    native_branch = len(snapshots) == 1 and is_native_branch(snapshots[0])
+    native_merge = native_branch and snapshots[0]["properties"].get("merged") is True
     for snapshot in snapshots:
         properties = snapshot["properties"]
         for field in ("stereoEnabled", "branched", "merged", "spreadPre", "branchAfterBlockId"):
-            if properties.get(field):
+            if (properties.get(field) and not (native_branch and field in ("stereoEnabled", "branched")) and
+                    not (native_merge and field == "merged")):
                 diagnostics.append(f"unsupported routing: {field}")
         lanes = snapshot["children"]
         if sum(lane["type"] == "ChainBlocks" for lane in lanes) != 1:
             diagnostics.append("expected exactly one primary chain lane")
+        supported_lanes = MERGE_LANES if native_merge else BRANCH_LANES if native_branch else {"ChainBlocks"}
+        if native_branch and any(sum(lane["type"] == name for lane in lanes) != 1 for name in supported_lanes):
+            diagnostics.append("expected exactly one of each configured lane")
         for lane in lanes:
-            if lane["type"] != "ChainBlocks" and lane["children"]:
+            if lane["type"] not in supported_lanes and any(not is_empty_insert(block) for block in lane["children"]):
                 diagnostics.append(f"unsupported populated chain lane: {lane['type']}")
 
+    params = [
+        param["properties"]
+        for group in node["children"] if group["type"] == "Params"
+        for param in group["children"]
+    ]
+    spread_enabled = any(param.get("id") == "spreadEnabled" and param.get("value") != 0
+                         for param in params)
+
+    mono_serial = (not diagnostics and
+                   snapshots[0]["properties"].get("stereoEnabled") is False)
+
     def walk(current: dict[str, object]) -> None:
+        if is_empty_insert(current):
+            return
         if current["type"] == "ChainBlock":
             block_type = current["properties"].get("type")
             if not isinstance(block_type, str) or block_type not in supported_blocks:
@@ -243,16 +321,44 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
                     active_asset(current)
                 except ValueError as error:
                     diagnostics.append(f"{block_type} block asset: {error}")
-                eq_nodes = [child for child in current["children"] if child["type"] == "Eq"]
-                if len(eq_nodes) > 1 or any(not is_default_eq(eq) for eq in eq_nodes):
-                    diagnostics.append(f"unsupported {block_type} block EQ settings")
+                try:
+                    encode_block_eq(current)
+                except ValueError as error:
+                    diagnostics.append(f"{block_type} block EQ: {error}")
         if current["type"] == "Param":
             fields = current["properties"]
             param_id = fields.get("id")
             value = fields.get("value")
             if isinstance(param_id, str) and param_id in DEFAULT_IMAGE_CONTROLS:
-                if type(value) not in (int, float) or value != DEFAULT_IMAGE_CONTROLS[param_id]:
+                numeric = type(value) in (int, float)
+                native_spread = ((mono_serial or native_branch) and param_id in SPREAD_CONTROLS and numeric and
+                                 0 <= value <= 1 and (param_id not in SPREAD_SWITCHES or value in (0, 1)))
+                native_balance = ((mono_serial or native_branch) and param_id == "outputBalance" and
+                                  numeric and 0 <= value <= 1)
+                branch_switch = (native_branch and param_id in {"alignEnabled", "chainInvertLeft",
+                                                                 "chainInvertRight"} and
+                                 numeric and value in (0, 1))
+                native_pan = (native_branch and numeric and 0 <= value <= 1 and
+                              (param_id in {"chainPanLeft", "chainPanRight"} or
+                               (param_id == "chainPanLinked" and value in (0, 1))))
+                merge_alignment = native_merge and param_id == "alignOffset" and numeric and 0 <= value <= 1
+                inactive_spread_offset = param_id == "spreadOffset" and not spread_enabled
+                # Align runs on two-chain and merged routes only. A mono
+                # serial rig can use Spread while its saved Align deck is idle.
+                inactive_alignment = mono_serial and param_id == "alignEnabled" and value in (0, 1)
+                inactive_offset = mono_serial and param_id == "alignOffset"
+                inactive = inactive_alignment or (
+                    numeric and (inactive_spread_offset or inactive_offset) and 0.0 <= value <= 1.0
+                )
+                if not numeric or (not native_spread and not native_balance and not branch_switch and
+                                   not native_pan and not merge_alignment and not inactive and
+                                   value != DEFAULT_IMAGE_CONTROLS[param_id]):
                     diagnostics.append(f"unsupported image setting: {param_id}")
+            elif isinstance(param_id, str) and param_id in PITCH_CONTROL_RANGES:
+                low, high, _ = PITCH_CONTROL_RANGES[param_id]
+                if (type(value) not in (int, float) or not low <= value <= high or
+                        (param_id in {"pitchEnabled", "pitchStep", "pitchWindow"} and int(value) != value)):
+                    diagnostics.append(f"unsupported pitch setting: {param_id}")
             elif not isinstance(param_id, str) or param_id not in PRESET_CONTROLS:
                 diagnostics.append(f"unsupported parameter: {param_id}")
         for child in current["children"]:
@@ -262,11 +368,19 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
     return diagnostics
 
 
-def read_preset(path: Path) -> tuple[dict, dict | None, dict | None]:
+def read_preset_bytes(path: Path) -> bytes:
     with path.open("rb") as stream:
         data = stream.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
         raise ValueError(f"file exceeds {MAX_FILE_BYTES} byte limit")
+    return data
+
+
+def read_preset(path: Path) -> tuple[dict, dict | None, dict | None]:
+    return parse_preset(read_preset_bytes(path), path)
+
+
+def parse_preset(data: bytes, path: Path) -> tuple[dict, dict | None, dict | None]:
     if len(data) < 4:
         raise ValueError("file is shorter than its framing tag")
     tag = data[:4].decode("ascii", "replace")
@@ -308,6 +422,29 @@ def inspect(path: Path) -> dict[str, object]:
     return read_preset(path)[0]
 
 
+def upstream_vst3_state(data: bytes, body_offset: int) -> bytes:
+    """Wrap the preset's original parameter and chain trees for upstream rendering."""
+    body_type, props, count, cursor = read_node_header(data, body_offset, 0)
+    version = props.get("schemaVersion")
+    if body_type != "T3KPreset" or type(version) is not int or version != 1:
+        raise ValueError("reference export requires a schema 1 preset")
+    parts = {}
+    for _ in range(count):
+        name, contents = read_string(data, cursor)
+        _, end = read_node(data, cursor, 1)
+        if name in parts or name not in {"ChainSnapshot", "Params"}:
+            raise ValueError("reference export requires one chain and one parameter tree")
+        parts[name] = data[cursor:end] if name == "ChainSnapshot" else b"PARAMETERS\0" + data[contents:end]
+        cursor = end
+    if parts.keys() != {"ChainSnapshot", "Params"} or cursor != len(data):
+        raise ValueError("reference export requires one chain and one parameter tree")
+    # Schema 1, stereo input, and two children. Keep original child bytes intact.
+    prefix = (b"T3KBTONE3000State\0\x01\x02"
+              b"schemaVersion\0\x01\x05\x01\x01\x00\x00\x00"
+              b"inputMode\0\x01\x08\x05Stereo\0\x01\x02")
+    return prefix + parts["Params"] + parts["ChainSnapshot"]
+
+
 def number(value: object, low: float, high: float, field: str) -> float:
     if type(value) not in (int, float) or not low <= value <= high:
         raise ValueError(f"invalid {field}: expected a number in [{low}, {high}]")
@@ -331,7 +468,8 @@ def native_preset(body: dict) -> bytes:
         fields = param["properties"]
         key = fields.get("id")
         if (param["type"] != "Param" or param["children"] or not isinstance(key, str) or
-                key in values or (key not in PRESET_CONTROLS and key not in DEFAULT_IMAGE_CONTROLS)):
+                key in values or (key not in PRESET_CONTROLS and key not in DEFAULT_IMAGE_CONTROLS and
+                                  key not in PITCH_CONTROL_RANGES)):
             raise ValueError("invalid or duplicate parameter")
         values[key] = fields.get("value")
     controls = []
@@ -343,21 +481,59 @@ def native_preset(body: dict) -> bytes:
                         if key == "gateRelease" else (value - low) / (high - low))
 
     snapshot = next(child for child in body["children"] if child["type"] == "ChainSnapshot")
-    lane = next(child for child in snapshot["children"] if child["type"] == "ChainBlocks")
-    blocks = lane["children"]
+    branch = is_native_branch(snapshot)
+    merge = branch and snapshot["properties"].get("merged") is True
+    lanes = MERGE_LANES if merge else BRANCH_LANES if branch else {"ChainBlocks": 0}
+    lane_blocks = [(lanes[lane["type"]], block) for lane in snapshot["children"]
+                   if lane["type"] in lanes for block in lane["children"] if not is_empty_insert(block)]
+    blocks = [block for _, block in lane_blocks]
     if len(blocks) > 16:
         raise ValueError("the rig exceeds the native block limit")
     header = (b"T3P3" + struct.pack("<8f", *controls[:8])
               if controls[8:] == [0.5, 0.5, 0.5, 1.0]
               else b"T3P4" + struct.pack("<12f", *controls))
-    if not blocks:
+    spread = [number(values.get(key, DEFAULT_IMAGE_CONTROLS[key]), 0, 1, key)
+              for key in SPREAD_CONTROLS]
+    if any(value != DEFAULT_IMAGE_CONTROLS[key] for key, value in zip(SPREAD_CONTROLS, spread)):
+        header = b"T3P5" + struct.pack("<19f", *controls, *spread)
+    balance = number(values.get("outputBalance", 0.5), 0, 1, "outputBalance")
+    if balance != 0.5:
+        header = b"T3P6" + struct.pack("<20f", *controls, *spread, balance)
+    pitch = []
+    edited_pitch = False
+    for key, (low, high, default) in PITCH_CONTROL_RANGES.items():
+        value = number(values.get(key, default), low, high, key)
+        edited_pitch |= value != default
+        pitch.append(math.log(value / low) / math.log(high / low)
+                     if key == "pitchTonality" else (value - low) / (high - low))
+    if edited_pitch:
+        header = b"T3P7" + struct.pack("<26f", *controls, *spread, balance, *pitch)
+    if not blocks and not branch:
         return header + struct.pack("<4sII", b"T3R1", 0, 0)
     bypass = any(block["properties"].get("enabled", True) is False for block in blocks)
     mono_ir = any(block["properties"].get("type") == "ir" and
                   block["properties"].get("irStereo", True) is False for block in blocks)
-    tag = b"T3R6" if mono_ir else b"T3R5" if bypass else b"T3R4"
+    default_eq = encode_block_eq({"children": []})
+    block_eq = [encode_block_eq(block) for block in blocks]
+    has_eq = branch or any(eq != default_eq for eq in block_eq)
+    tag = b"T3R8" if branch else b"T3R7" if has_eq else b"T3R6" if mono_ir else b"T3R5" if bypass else b"T3R4"
     encoded = bytearray(header + struct.pack("<4sI", tag, len(blocks)))
-    for block in blocks:
+    if branch:
+        route = 1 | (2 if snapshot["properties"]["branchSide"] == "right" else 0)
+        route |= (4 if values.get("chainInvertLeft") else 0) | (8 if values.get("chainInvertRight") else 0)
+        route |= 16 if values.get("alignEnabled") else 0
+        if merge:
+            route |= 32 | (64 if snapshot["properties"]["mergeSide"] == "right" else 0)
+        pan = [values.get(key, DEFAULT_IMAGE_CONTROLS[key])
+               for key in ("chainPanLeft", "chainPanRight", "chainPanLinked")]
+        if pan != [0.0, 1.0, 1.0]:
+            route |= 128
+        encoded.extend(struct.pack("<I", route))
+        if merge:
+            encoded.extend(struct.pack("<f", number(values.get("alignOffset", 0.5), 0, 1, "alignOffset")))
+        if route & 128:
+            encoded.extend(struct.pack("<ffI", pan[0], pan[1], int(pan[2])))
+    for (lane, block), eq in zip(lane_blocks, block_eq):
         props = block["properties"]
         enabled = props.get("enabled", True)
         if block["type"] != "ChainBlock" or type(enabled) is not bool:
@@ -373,31 +549,104 @@ def native_preset(body: dict) -> bytes:
         if type(normalize) is not bool:
             raise ValueError("invalid normalize flag")
         _, asset = active_asset(block)
+        encoded.append(int(not is_model))
+        if branch:
+            encoded.append(lane)
         encoded.extend(struct.pack(
-            "<B4fII", int(not is_model),
+            "<4fI",
             number(props.get("inputGain", 0.5), 0.0, 1.0, "inputGain"),
             number(props.get("outputGain", 0.5), 0.0, 1.0, "outputGain"),
             number(props.get("mix", 1.0), 0.0, 1.0, "mix"),
-            model_size, int(normalize) | (0 if enabled else 2) | (0 if stereo_ir else 4), len(asset),
+            model_size, int(normalize) | (0 if enabled else 2) | (0 if stereo_ir else 4),
         ))
+        if has_eq:
+            encoded.extend(eq)
+        encoded.extend(struct.pack("<I", len(asset)))
         encoded.extend(asset)
     return bytes(encoded)
+
+
+def embedded_assets(node: dict):
+    """Yield only the active NAM and IR payloads in a preset tree."""
+    if node["type"] == "ChainBlock":
+        kind = node["properties"].get("type")
+        if kind in ("nam", "ir"):
+            model_id, payload = active_asset(node)
+            yield kind, model_id, payload
+    for child in node["children"]:
+        yield from embedded_assets(child)
+
+
+def extract_assets(paths: list[Path], destination: Path) -> None:
+    """Export a hash-deduplicated fixture library with its preset provenance."""
+    destination.mkdir()
+    created: list[Path] = []
+    try:
+        write_asset_library(paths, destination, created)
+    except BaseException:
+        for path in created:
+            path.unlink(missing_ok=True)
+        destination.rmdir()
+        raise
+
+
+def write_asset_library(paths: list[Path], destination: Path, created: list[Path]) -> None:
+    def write(name: str, contents: bytes) -> None:
+        path = destination / name
+        with path.open("xb") as stream:
+            created.append(path)
+            stream.write(contents)
+
+    assets: dict[str, dict] = {}
+    for path in paths:
+        receipt, _, body = read_preset(path)
+        if body is None:
+            raise ValueError(f"{path}: legacy framing has no supported extraction path")
+        for kind, model_id, payload in embedded_assets(body):
+            digest = hashlib.sha256(payload).hexdigest()
+            if digest not in assets:
+                suffix = "nam" if kind == "nam" else "wav"
+                name = f"{digest}.{suffix}"
+                write(name, payload)
+                assets[digest] = {
+                    "file": name, "sha256": digest, "bytes": len(payload),
+                    "kind": kind, "sources": [],
+                }
+            source = {"preset": path.name, "preset_sha256": receipt["sha256"], "model_id": model_id}
+            if source not in assets[digest]["sources"]:
+                assets[digest]["sources"].append(source)
+    write("manifest.json", (json.dumps(list(assets.values()), indent=2) + "\n").encode("utf-8"))
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("paths", nargs="+", type=Path)
-    parser.add_argument("--preflight", action="store_true")
-    parser.add_argument("--output", type=Path, help="write one supported preset as .tonepreset")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preflight", action="store_true")
+    mode.add_argument("--output", type=Path, help="write one supported preset as .tonepreset")
+    mode.add_argument("--upstream-vst3-state", type=Path,
+                      help="write one stereo reference state for the upstream VST3")
+    mode.add_argument("--extract-assets", type=Path,
+                      help="extract active NAM and IR fixtures into a new directory")
     args = parser.parse_args()
-    if args.output:
-        if len(args.paths) != 1 or args.preflight or args.output.suffix != ".tonepreset":
-            parser.error("--output requires one input and a .tonepreset destination")
+    if args.extract_assets:
         try:
-            item, header, body = read_preset(args.paths[0])
+            extract_assets(args.paths, args.extract_assets)
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"{error}\n")
+        return 0
+    destination = args.output or args.upstream_vst3_state
+    if destination:
+        suffix = ".tonepreset" if args.output else ".state"
+        if len(args.paths) != 1 or destination.suffix != suffix:
+            parser.error(f"output requires one input and a {suffix} destination")
+        try:
+            path = args.paths[0]
+            data = read_preset_bytes(path)
+            item, header, body = parse_preset(data, path)
             if body is None:
                 raise ValueError("legacy framing has no supported conversion path")
-            output = native_preset(body)
+            output = native_preset(body) if args.output else upstream_vst3_state(data, item["body_offset"])
             identity = header["properties"]
             receipt = {
                 "source_sha256": item["sha256"],
@@ -406,7 +655,7 @@ def main() -> int:
                 "name": identity.get("name"),
             }
             receipt_text = json.dumps(receipt)
-            with args.output.open("xb") as stream:
+            with destination.open("xb") as stream:
                 stream.write(output)
             print(receipt_text)
         except (OSError, TypeError, ValueError) as error:

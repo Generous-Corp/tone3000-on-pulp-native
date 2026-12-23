@@ -1,0 +1,6 @@
+{
+  "flat bars": [30, 172, 395, 192],
+  "sharp bars": [599, 172, 395, 192],
+  "note and accidental": [435, 205, 153, 108],
+  "frequency and cents": [450, 315, 124, 21]
+}

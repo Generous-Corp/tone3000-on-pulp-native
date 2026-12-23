@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <pulp/gpu_audio/gpu_audio_transport.hpp>
 #include <pulp/gpu_audio/gpu_wavenet_realtime_node.hpp>
+#include <pulp/runtime/trace.hpp>
 #include <pulp/runtime/trace_session.hpp>
 
 #include <array>
@@ -138,6 +139,7 @@ private:
 
   void prime_fallback(const pulp::audio::BufferView<const float>& input,
                       uint32_t frames) noexcept override {
+    PULP_TRACE_SCOPE_NAMED("gpu", "tone3000_nam_prime_cpu_fallback");
     auto& slot = fallback_[fallbackPosition_];
     due_ = slot;
     std::copy_n(input.channel_ptr(0), frames, cpuInput_.data());

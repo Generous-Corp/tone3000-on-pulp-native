@@ -28,6 +28,7 @@ public:
     deviceCode_.clear();
     code.clear();
     verificationUrl.clear();
+    verificationCompleteUrl.clear();
   }
 
   bool update() {
@@ -68,17 +69,18 @@ public:
       auto deviceCode = text("device_code");
       auto userCode = text("user_code");
       auto url = text("verification_uri");
-      const auto parsed = pulp::runtime::Url::parse(url);
       if (!response->ok() || deviceCode.empty() || deviceCode.size() > 4096 ||
-          userCode.empty() || userCode.size() > 40 || !parsed || parsed->scheme != "https" ||
-          (parsed->host != "www.tone3000.com" && parsed->host != "tone3000.com") ||
-          !parsed->user.empty() || !parsed->password.empty() || parsed->effective_port() != 443) {
+          userCode.empty() || userCode.size() > 40 ||
+          userCode.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-") !=
+              std::string::npos || !isVerificationUrl(url)) {
         status = "Could not start TONE3000 sign-in";
         return true;
       }
       deviceCode_ = std::move(deviceCode);
       code = std::move(userCode);
       verificationUrl = std::move(url);
+      auto complete = text("verification_uri_complete");
+      verificationCompleteUrl = isVerificationUrl(complete) ? std::move(complete) : verificationUrl;
       pollInterval_ = seconds("interval", 5);
       nextPoll_ = now + pollInterval_;
       codeExpires_ = now + seconds("expires_in", 600);
@@ -106,13 +108,24 @@ public:
     return true;
   }
 
+  bool requesting() const { return response_ && deviceCode_.empty(); }
+
   std::string status;
   std::string code;
   std::string verificationUrl;
+  std::string verificationCompleteUrl;
   std::string accessToken;
 
 private:
   using Clock = std::chrono::steady_clock;
+
+  static bool isVerificationUrl(std::string_view url) {
+    if (url.empty() || url.size() > 512) return false;
+    const auto parsed = pulp::runtime::Url::parse(url);
+    return parsed && parsed->scheme == "https" &&
+           (parsed->host == "www.tone3000.com" || parsed->host == "tone3000.com") &&
+           parsed->user.empty() && parsed->password.empty() && parsed->effective_port() == 443;
+  }
 
   void submit(std::string_view route, std::string form) {
     response_ = std::make_shared<pulp::runtime::HttpResponse>();

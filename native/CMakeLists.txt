@@ -1,7 +1,12 @@
 cmake_minimum_required(VERSION 3.24)
 project(Tone3000Native LANGUAGES C CXX)
 
-find_package(Pulp 1.300.3 CONFIG REQUIRED)
+set(T3K_SPARKLE_FEED_URL "" CACHE STRING "Appcast URL for standalone app updates")
+if(T3K_SPARKLE_FEED_URL AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    find_package(Pulp 1.301.0 CONFIG REQUIRED)
+else()
+    find_package(Pulp 1.300.3 CONFIG REQUIRED)
+endif()
 include(cmake/Nam.cmake)
 set(T3K_RESAMPLER_INCLUDE_DIR "${T3K_NAM_SOURCE_ROOT}/AudioDSPTools/dsp/ResamplingContainer")
 if(NOT EXISTS "${T3K_RESAMPLER_INCLUDE_DIR}/ResamplingContainer.h")
@@ -23,10 +28,14 @@ else()
     set(_bundle_id "com.generouscorp.tone3000.preview")
 endif()
 set(_vendor "Generous Corp")
-set(_plugin_version "0.0.1")
+set(T3K_BUILD_VERSION "0.0.1" CACHE STRING "Numeric app and plugin bundle version")
+if(NOT T3K_BUILD_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+$")
+    message(FATAL_ERROR "T3K_BUILD_VERSION must have three numeric components")
+endif()
+set(_plugin_version "${T3K_BUILD_VERSION}")
 
 if(T3K_PROCESSOR_ONLY)
-    add_library(Tone3000Native_Core STATIC src/Processor.cpp)
+    add_library(Tone3000Native_Core STATIC src/Processor.cpp src/PitchStage.cpp)
     add_library(Tone3000Native::Processor ALIAS Tone3000Native_Core)
     target_include_directories(Tone3000Native_Core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(Tone3000Native_Core PUBLIC
@@ -52,9 +61,26 @@ else()
         endforeach()
         configure_file(src/UpstreamSource.hpp.in generated/UpstreamSource.hpp @ONLY)
 
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS assets/t3k.svg)
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/assets/t3k.svg" T3K_EDITOR_LOGO)
+        configure_file(src/EditorAssets.hpp.in generated/EditorAssets.hpp @ONLY)
+
         pulp_add_vellum_editor_package(tone3000-controls
             VIEW_HEADER src/LevelControls.hpp
-            VIEW_TYPE t3k::LevelControls)
+            VIEW_TYPE t3k::LevelControls
+            SOURCES vendor/qrcodegen/qrcodegen.cpp)
+        pulp_add_binary_data(tone3000_tuner_font
+            SOURCES assets/RobotoMono-Regular.ttf)
+        target_link_libraries(tone3000-controls INTERFACE tone3000_tuner_font)
+        if(TARGET skia::skia)
+            add_executable(tone3000-capture-main EXCLUDE_FROM_ALL tools/capture-main.cpp)
+            target_include_directories(tone3000-capture-main PRIVATE
+                "${CMAKE_CURRENT_BINARY_DIR}/generated"
+                "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
+            target_link_libraries(tone3000-capture-main PRIVATE tone3000-controls skia::skia)
+            target_compile_features(tone3000-capture-main PRIVATE cxx_std_23)
+            target_compile_definitions(tone3000-capture-main PRIVATE PULP_PLUGIN_VERSION="${_plugin_version}")
+        endif()
         set(T3K_CATALOG_CLIENT_ID "" CACHE STRING "Public TONE3000 OAuth client identifier")
         if(NOT T3K_CATALOG_CLIENT_ID MATCHES "^[A-Za-z0-9._~-]*$")
             message(FATAL_ERROR "T3K_CATALOG_CLIENT_ID contains unsupported characters")
@@ -93,7 +119,30 @@ else()
         VERSION "${_plugin_version}"
         CATEGORY Effect
         PROCESSOR_FACTORY createTone3000
-        SOURCES src/Processor.cpp)
+        SOURCES src/Processor.cpp src/PitchStage.cpp)
+    if(TARGET Tone3000Native_Standalone AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        if(T3K_SPARKLE_FEED_URL)
+            include("${Pulp_DIR}/PulpSparkle.cmake")
+            set(_sparkle_version "2.11.0")
+            set(_sparkle_sha256 "34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e")
+            pulp_add_sparkle(Tone3000Native_Standalone
+                VERSION "${_sparkle_version}"
+                SHA256 "${_sparkle_sha256}"
+                FEED_URL "${T3K_SPARKLE_FEED_URL}"
+                PUBLIC_ED_KEY "UUpHihx0UWfVMbSlw2+aGsi7aysz3ZclwYyRSxpvTUU="
+                RELEASES_URL "https://github.com/Generous-Corp/tone3000-on-pulp-native/releases"
+                INSTALLER app
+                AUTOMATIC_INSTALL OFF)
+            pulp_resolve_sparkle_distribution(_sparkle_distribution
+                VERSION "${_sparkle_version}" SHA256 "${_sparkle_sha256}")
+            configure_file("${_sparkle_distribution}/LICENSE"
+                "${CMAKE_CURRENT_BINARY_DIR}/Sparkle-LICENSE.txt" COPYONLY)
+            set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/Sparkle-LICENSE.txt"
+                PROPERTIES HEADER_FILE_ONLY TRUE MACOSX_PACKAGE_LOCATION Resources)
+            target_sources(Tone3000Native_Standalone PRIVATE
+                "${CMAKE_CURRENT_BINARY_DIR}/Sparkle-LICENSE.txt")
+        endif()
+    endif()
     if(NOT T3K_FORMAT_TEST_ONLY)
         target_include_directories(Tone3000Native_Core PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated")
     endif()
@@ -124,7 +173,11 @@ if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
         configure_file("${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/eigen/${_notice}"
                        "${_model_notices}/Eigen-${_notice}.txt" COPYONLY)
     endforeach()
-    set(_notices licenses/nlohmann-json.txt licenses/audio-dsp-tools-resampling.txt)
+    configure_file(vendor/qrcodegen/LICENSE.txt "${_model_notices}/QRCodeGenerator.txt" COPYONLY)
+    set(_notices licenses/nlohmann-json.txt licenses/audio-dsp-tools-resampling.txt licenses/lucide.txt)
+    if(NOT T3K_FORMAT_TEST_ONLY)
+        list(APPEND _notices licenses/RobotoMono.txt)
+    endif()
     file(GLOB _nam_notices "${_model_notices}/*.txt")
     list(APPEND _notices ${_nam_notices})
     set_source_files_properties(${_notices} PROPERTIES
@@ -143,7 +196,13 @@ target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pu
 
 add_executable(tone3000-check-rig-state EXCLUDE_FROM_ALL tools/check-rig-state.cpp)
 target_link_libraries(tone3000-check-rig-state PRIVATE Tone3000Native::Processor)
+target_include_directories(tone3000-check-rig-state PRIVATE
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
 if(APPLE OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(tone3000-check-rig-state PRIVATE T3K_CHECK_PLUGIN_FORMATS)
     target_link_libraries(tone3000-check-rig-state PRIVATE Pulp::host Pulp::clap ${CMAKE_DL_LIBS})
+    if(APPLE AND NOT IOS)
+        target_compile_definitions(tone3000-check-rig-state PRIVATE T3K_CHECK_AUV2)
+        target_link_libraries(tone3000-check-rig-state PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
+    endif()
 endif()

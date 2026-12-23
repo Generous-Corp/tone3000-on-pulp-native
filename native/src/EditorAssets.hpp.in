@@ -1,0 +1,7 @@
+#pragma once
+
+#include <string>
+
+namespace t3k {
+inline const std::string editorLogo = R"T3KSVG(@T3K_EDITOR_LOGO@)T3KSVG";
+}

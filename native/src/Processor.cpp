@@ -1,5 +1,8 @@
 #include "Processor.hpp"
 
+#include <pulp/state/properties_file.hpp>
+#include "ArtworkUrl.hpp"
+
 #include <pulp/audio/audio_file.hpp>
 
 #include <algorithm>
@@ -11,6 +14,14 @@
 namespace t3k {
 namespace {
 
+constexpr std::array<uint8_t, 4> blockNamesTag{'T', '3', 'N', '1'};
+constexpr std::array<uint8_t, 4> blockArtworkTag{'T', '3', 'N', '2'};
+constexpr std::array<uint8_t, 4> blockCatalogTag{'T', '3', 'N', '3'};
+constexpr std::array<uint8_t, 4> blockGearTag{'T', '3', 'N', '4'};
+constexpr std::array<uint8_t, 4> blockModelTallyTag{'T', '3', 'N', '5'};
+constexpr std::size_t blockNameLimit = 512;
+constexpr auto namesOverhead = blockNamesTag.size() + sizeof(uint32_t) +
+    Processor::maxBlocks * (8 * sizeof(uint32_t) + 3 * blockNameLimit + artworkUrlLimit);
 constexpr std::array<uint8_t, 4> gpuStateTag{'T', '3', 'G', '1'};
 constexpr std::array<uint8_t, 4> stateTag{'T', '3', 'R', '1'};
 constexpr std::array<uint8_t, 4> oldChainTag{'T', '3', 'R', '2'};
@@ -24,19 +35,23 @@ constexpr uint32_t monoIrFlag = 4;
 constexpr std::array<uint8_t, 4> oldPresetTag{'T', '3', 'P', '1'};
 constexpr std::array<uint8_t, 4> gatePresetTag{'T', '3', 'P', '2'};
 constexpr std::array<uint8_t, 4> loudnessPresetTag{'T', '3', 'P', '3'};
-constexpr std::array<uint8_t, 4> presetTag{'T', '3', 'P', '4'};
+constexpr std::array<uint8_t, 4> tonePresetTag{'T', '3', 'P', '4'};
+constexpr std::array<uint8_t, 4> spreadPresetTag{'T', '3', 'P', '5'};
+constexpr std::array<uint8_t, 4> imagePresetTag{'T', '3', 'P', '6'};
+constexpr std::array<uint8_t, 4> presetTag{'T', '3', 'P', '7'};
 constexpr std::size_t loudnessControlCount = 8;
 constexpr std::size_t modelLimit = 64 * 1024 * 1024;
 // Ten seconds of stereo float64 at the maximum accepted IR rate, plus headers.
 constexpr std::size_t cabinetLimit = 64 * 1024 * 1024;
 constexpr std::size_t rigLimit = modelLimit + cabinetLimit;
-constexpr std::size_t maxBlocks = 16;
-constexpr std::size_t blockOverhead = 1 + 6 * sizeof(uint32_t);
+constexpr std::size_t blockOverhead = 1 + (7 + 6 * 4) * sizeof(uint32_t);
+constexpr std::array<uint8_t, 4> eqChainTag{'T', '3', 'R', '7'};
+constexpr std::array<uint8_t, 4> routedChainTag{'T', '3', 'R', '8'};
 
 bool validBlockSettings(const BlockSettings& settings) {
   const auto normalized = [](float value) { return value >= 0.0f && value <= 1.0f; };
   return normalized(settings.input) && normalized(settings.output) && normalized(settings.modelSize) &&
-      (settings.mix == -1.0f || normalized(settings.mix));
+      (settings.mix == -1.0f || normalized(settings.mix)) && settings.eq.valid();
 }
 
 std::vector<uint8_t> readAsset(const std::filesystem::path& file, std::size_t limit) {
@@ -78,9 +93,37 @@ std::span<const uint8_t> takeAsset(std::span<const uint8_t>& state, std::size_t 
   return payload;
 }
 
+std::string cleanBlockName(std::string name) {
+  if (name.size() > blockNameLimit) {
+    auto length = blockNameLimit;
+    while (length > 0 && (static_cast<unsigned char>(name[length]) & 0xc0) == 0x80)
+      --length;
+    name.resize(length);
+  }
+  for (auto& ch : name) {
+    if (static_cast<unsigned char>(ch) < 32 || ch == 127) ch = ' ';
+  }
+  return name;
+}
+
+std::string takeBlockName(std::span<const uint8_t>& bytes) {
+  const auto value = takeAsset(bytes, blockNameLimit);
+  if (value.empty()) return {};
+  return cleanBlockName(std::string(reinterpret_cast<const char*>(value.data()), value.size()));
+}
+
+void appendBlockName(std::vector<uint8_t>& bytes, const std::string& name) {
+  appendAsset(bytes, {reinterpret_cast<const uint8_t*>(name.data()), name.size()});
+}
+
+std::string localBlockName(const std::filesystem::path& path) {
+  const auto utf8 = path.stem().u8string();
+  return {reinterpret_cast<const char*>(utf8.data()), utf8.size()};
+}
+
 template<typename Asset>
 std::span<const uint8_t> bytesOf(const Asset* asset) {
-  return asset ? std::span<const uint8_t>(asset->bytes) : std::span<const uint8_t>{};
+  return asset ? std::span<const uint8_t>(*asset->bytes) : std::span<const uint8_t>{};
 }
 
 }  // namespace
@@ -89,7 +132,10 @@ void Processor::Rig::summarize() {
   nam = nullptr;
   cabinet = nullptr;
   stereoStartIr = nullptr;
-  simple = true;
+  simple = route == 0;
+  compact = route == 0;
+  normalizeNam = false;
+  tailHasNam = false;
   std::size_t payloadBytes = 0;
   if (blocks.size() > maxBlocks) throw std::runtime_error("The rig has too many blocks");
   for (auto& block : blocks) {
@@ -97,20 +143,28 @@ void Processor::Rig::summarize() {
     block.inputGain = gain(block.settings.input);
     block.outputGain = gain(block.settings.output);
     simple = simple && block.settings == BlockSettings{};
-    payloadBytes += std::visit([](const auto& asset) { return asset->bytes.size(); }, block.asset);
+    payloadBytes += std::visit([](const auto& asset) { return asset->bytes->size(); }, block.asset);
     if (auto model = std::get_if<ModelAsset>(&block.asset)) {
-      simple = simple && !nam && !cabinet;
+      tailHasNam |= block.lane == ChainLane::tail && block.settings.enabled;
+      auto settings = block.settings;
+      settings.modelSize = 0.0f;
+      settings.normalizeModel = false;
+      compact = compact && !nam && !cabinet && settings == BlockSettings{};
       nam = model->get();
+      normalizeNam = block.settings.normalizeModel;
     } else {
-      simple = simple && !cabinet;
+      compact = compact && !cabinet && block.settings == BlockSettings{};
       cabinet = std::get<IrAsset>(block.asset).get();
     }
   }
+  simple = simple && compact;
   if (payloadBytes > rigLimit) throw std::runtime_error("The rig exceeds the embedded asset size limit");
 
   // Only IRs after the last NAM can open the mono chain into stereo.
   // Record the first stereo IR in playback order.
+  if (route && !(route & mergeRoute)) return;
   for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
+    if (route && it->lane != ChainLane::tail) continue;
     if (!it->settings.enabled) continue;
     const auto ir = std::get_if<IrAsset>(&it->asset);
     if (!ir) break;
@@ -118,23 +172,46 @@ void Processor::Rig::summarize() {
   }
 }
 
-void Processor::publishRig(std::unique_ptr<Rig> rig) {
+void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::optional<HistoryKey> key) {
   rig->summarize();
+  if (change == RigChange::edit || change == RigChange::routing || change == RigChange::preset) {
+    const auto now = std::chrono::steady_clock::now();
+    const bool coalescing = key && key == lastHistoryKey_ && !undo_.empty() && redo_.empty() &&
+                            now - lastHistoryEdit_ <= std::chrono::milliseconds(1500);
+    if (!coalescing) retainHistory(undo_, captureChain());
+    redo_.clear();
+    lastHistoryKey_ = key;
+    lastHistoryEdit_ = now;
+  } else if (change == RigChange::restore) {
+    undo_.clear();
+    redo_.clear();
+    lastHistoryKey_.reset();
+  } else if (change == RigChange::history) {
+    lastHistoryKey_.reset();
+  }
+  const bool restored = change == RigChange::restore || change == RigChange::preset ||
+                        change == RigChange::history || change == RigChange::routing;
+  rig->restoreGeneration = rig_->restoreGeneration + restored;
   retired_.push_back(std::move(rig_));
   rig_ = std::move(rig);
   published_.store(rig_.get());
+  if (!rig_->route || change == RigChange::restore || change == RigChange::preset)
+    for (auto& solo : laneSolo_) solo.store(false);
+  branchedRouting_.store(rig_->route != 0, std::memory_order_relaxed);
   updateTail();
   updateLatency();
   if (readers_.load() == 0) retired_.clear();
 }
 
 void Processor::updateTail() {
-  int chainTail = 0;
+  std::array<int, 4> laneTails{};
   if (ChainRate::processingRate(rigRate_) == ChainRate::baseRate)
     for (const auto& block : rig_->blocks) {
       if (!block.settings.enabled) continue;
-      if (const auto ir = std::get_if<IrAsset>(&block.asset)) chainTail += (*ir)->stage.tailSamples();
+      if (const auto ir = std::get_if<IrAsset>(&block.asset))
+        laneTails[static_cast<std::size_t>(block.lane)] += (*ir)->stage.tailSamples();
     }
+  const auto chainTail = laneTails[1] + std::max(laneTails[0], laneTails[2]) + laneTails[3];
   const int samples = static_cast<int>(std::ceil(chainTail * rigRate_ / ChainRate::baseRate));
   if (tailSamples_.exchange(samples, std::memory_order_relaxed) != samples)
     flag_tail_changed();
@@ -171,7 +248,8 @@ Processor::GpuStatus Processor::gpuStatus() const {
     }
   }
   if (status.requested && status.latencySamples == 0) {
-    if (status.cpuStages == 0) status.problem = "No active NAM model";
+    if (rig_->route) status.problem = "Branched rigs use CPU audio";
+    else if (status.cpuStages == 0) status.problem = "No active NAM model";
     else if (!rigPrepared_) status.problem = "Audio processing has not started";
     else if (rigRate_ != ChainRate::baseRate) status.problem = "GPU audio requires a 48 kHz host";
     else if (status.problem.empty()) status.problem = "GPU audio could not start";
@@ -184,14 +262,16 @@ void Processor::setGpuRequested(bool requested) {
   if (rig_->gpuRequested == requested) return;
   auto replacement = std::make_unique<Rig>(*rig_);
   replacement->gpuRequested = requested;
-  for (auto& block : replacement->blocks) {
-    if (!block.settings.enabled) continue;
-    if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
-      auto next = std::make_shared<Asset<NamStage>>();
-      next->bytes = (*model)->bytes;
-      next->stage.load(next->bytes);
-      block.asset = std::move(next);
-      if (rigPrepared_) prepareBlock(block, requested);
+  if (!replacement->route) {
+    for (auto& block : replacement->blocks) {
+      if (!block.settings.enabled) continue;
+      if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
+        auto next = std::make_shared<Asset<NamStage>>();
+        next->bytes = (*model)->bytes;
+        next->stage.load(*next->bytes);
+        block.asset = std::move(next);
+        if (rigPrepared_) prepareBlock(block, requested);
+      }
     }
   }
   publishRig(std::move(replacement));
@@ -201,12 +281,22 @@ void Processor::setGpuRequested(bool requested) {
 void Processor::prepareBlock(Block& block, bool gpuRequested) const {
   if (!block.settings.enabled) return;
   const auto rate = ChainRate::processingRate(rigRate_);
+  block.eq.reset();
+  block.eqHistory.reset();
+  if (block.settings.eq != BlockEqSettings{}) {
+    auto eq = std::make_shared<BlockEq>(block.settings.eq, rate);
+    if (eq->active()) {
+      block.eq = std::move(eq);
+      block.eqHistory = std::make_shared<BlockEq::History>();
+    }
+  }
   if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
     const auto gpuModel = gpuRequested && rigRate_ == ChainRate::baseRate
-        ? std::span<const uint8_t>((*model)->bytes) : std::span<const uint8_t>{};
+        ? std::span<const uint8_t>(*(*model)->bytes) : std::span<const uint8_t>{};
     (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel);
   } else {
-    std::get<IrAsset>(block.asset)->stage.prepare(rate, block.settings.stereoIr);
+    const auto& ir = std::get<IrAsset>(block.asset);
+    ir->stage.prepare(rate, block.settings.stereoIr);
   }
 }
 
@@ -215,66 +305,149 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   rigRate_ = rate;
   rigFrames_ = frames;
   conversionLatency_ = conversionLatency;
-  for (auto& block : rig_->blocks) prepareBlock(block, rig_->gpuRequested);
+  for (auto& block : rig_->blocks) prepareBlock(block, rig_->gpuRequested && !rig_->route);
   rigPrepared_ = true;
   updateTail();
   updateLatency();
   if (readers_.load() == 0) retired_.clear();
 }
 
-void Processor::installBlock(BlockAsset asset, bool append) {
+Processor::BlockNames Processor::blockNames(std::size_t index) const {
   std::lock_guard lock(rigMutex_);
+  return index < rig_->blocks.size() ? rig_->blocks[index].names : BlockNames{};
+}
+
+ChainLane Processor::blockLane(std::size_t index) const {
+  std::lock_guard lock(rigMutex_);
+  return index < rig_->blocks.size() ? rig_->blocks[index].lane : ChainLane::left;
+}
+
+ChainRouting Processor::chainRouting() const {
+  std::lock_guard lock(rigMutex_);
+  return {rig_->route != 0, (rig_->route & mergeRoute) != 0};
+}
+
+std::optional<Processor::CatalogReplaceTarget> Processor::catalogReplaceTarget(std::size_t index) const {
+  std::lock_guard lock(rigMutex_);
+  if (index >= rig_->blocks.size()) return {};
+  return CatalogReplaceTarget{index, std::visit([](const auto& asset) -> std::weak_ptr<const void> {
+    return asset;
+  }, rig_->blocks[index].asset)};
+}
+
+void Processor::installBlock(BlockAsset asset, bool append,
+                             const std::optional<CatalogReplaceTarget>& replace, BlockNames names,
+                             float initialModelSize) {
+  std::lock_guard lock(rigMutex_);
+  if (replace) {
+    const auto target = replace->identity.lock();
+    if (!target || replace->index >= rig_->blocks.size() ||
+        !std::visit([&](const auto& current) { return current.get() == target.get(); },
+                    rig_->blocks[replace->index].asset)) {
+      throw std::runtime_error("The selected block changed during the download");
+    }
+  }
+
   auto rig = std::make_unique<Rig>(*rig_);
-  Block block{std::move(asset)};
-  const auto same = std::find_if(rig->blocks.begin(), rig->blocks.end(),
-      [&](const Block& item) { return item.asset.index() == block.asset.index(); });
-  if (!append && same != rig->blocks.end()) block.settings = same->settings;
-  if (rigPrepared_) prepareBlock(block, rig->gpuRequested);
-  if (!append && same != rig->blocks.end()) {
-    *same = std::move(block);
+  Block block{.asset = std::move(asset),
+              .names = {cleanBlockName(std::move(names.tone)), cleanBlockName(std::move(names.model)),
+                        isArtworkUrl(names.artwork) ? std::move(names.artwork) : std::string{},
+                        std::max(0, names.toneId), std::max(0, names.modelId),
+                        std::clamp(names.modelPage, 1, 100000), names.hasOtherModels,
+                        cleanBlockName(std::move(names.gear)), std::max(0, names.modelPosition),
+                        std::max(0, names.modelCount)}};
+  block.settings.modelSize = initialModelSize;
+  block.settings.normalizeModel = std::holds_alternative<ModelAsset>(block.asset);
+  auto destination = rig->blocks.end();
+  if (replace) {
+    destination = rig->blocks.begin() + replace->index;
+  } else if (!append) {
+    destination = std::find_if(rig->blocks.begin(), rig->blocks.end(),
+        [&](const Block& item) { return item.asset.index() == block.asset.index(); });
+  }
+  if (destination != rig->blocks.end()) {
+    block.lane = destination->lane;
+    const auto& previous = destination->settings;
+    if (destination->asset.index() == block.asset.index()) {
+      block.settings = previous;
+    } else {
+      // Tier, normalization, stereo routing and default mix are asset-specific.
+      block.settings.input = previous.input;
+      block.settings.output = previous.output;
+      block.settings.enabled = previous.enabled;
+    }
+  }
+  if (append && destination == rig->blocks.end())
+    block.lane = ChainRouting{rig->route != 0, (rig->route & mergeRoute) != 0}.appendLane();
+  if (rigPrepared_) prepareBlock(block, rig->gpuRequested && !rig->route);
+  if (destination != rig->blocks.end()) {
+    *destination = std::move(block);
   } else if (!append && std::holds_alternative<ModelAsset>(block.asset)) {
     rig->blocks.insert(rig->blocks.begin(), std::move(block));
   } else {
     rig->blocks.push_back(std::move(block));
   }
-  publishRig(std::move(rig));
+  publishRig(std::move(rig), RigChange::edit);
   flag_state_dirty();
 }
 
-void Processor::loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append) {
+void Processor::loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
+                          std::optional<CatalogReplaceTarget> replace, BlockNames names) {
   if (isModel) {
     auto asset = std::make_shared<Asset<NamStage>>();
-    asset->bytes = std::move(bytes);
-    asset->stage.load(asset->bytes);
-    installBlock(std::move(asset), append);
+    asset->bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+    asset->stage.load(*asset->bytes);
+    pulp::state::PropertiesFile preferences;
+    const bool full = asset->stage.hasTiers() && !preferencesPath_.empty() &&
+                      preferences.load(preferencesPath_) && preferences.get_bool(fullNamTierPreference).value_or(false);
+    installBlock(std::move(asset), append, replace, std::move(names), full ? 1.0f : 0.0f);
   } else {
     auto asset = std::make_shared<Asset<CabinetStage>>();
-    asset->bytes = std::move(bytes);
-    asset->stage.load(asset->bytes);
-    installBlock(std::move(asset), append);
+    asset->bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+    asset->stage.load(*asset->bytes);
+    installBlock(std::move(asset), append, replace, std::move(names));
   }
 }
 
 void Processor::loadModel(const std::filesystem::path& file, bool append) {
-  loadAsset(readAsset(file, modelLimit), true, append);
+  loadAsset(readAsset(file, modelLimit), true, append, {}, {localBlockName(file), {}});
 }
 
 void Processor::loadCabinet(const std::filesystem::path& file, bool append) {
-  loadAsset(readAsset(file, cabinetLimit), false, append);
+  loadAsset(readAsset(file, cabinetLimit), false, append, {}, {localBlockName(file), {}});
 }
 
-void Processor::loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append) {
+void Processor::loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
+                                 std::optional<CatalogReplaceTarget> replace, BlockNames names) {
   if (bytes.empty() || bytes.size() > (isModel ? modelLimit : cabinetLimit))
     throw std::runtime_error("Invalid catalog asset size");
-  loadAsset(std::move(bytes), isModel, append);
+  loadAsset(std::move(bytes), isModel, append, std::move(replace), std::move(names));
+}
+
+void Processor::clearBlocks() {
+  std::lock_guard lock(rigMutex_);
+  if (rig_->blocks.empty()) return;
+  auto empty = std::make_unique<Rig>();
+  empty->gpuRequested = rig_->gpuRequested;
+  publishRig(std::move(empty), RigChange::edit);
+  flag_state_dirty();
 }
 
 bool Processor::removeLastBlock() {
   std::lock_guard lock(rigMutex_);
-  if (rig_->blocks.empty()) return false;
+  return !rig_->blocks.empty() && removeBlockLocked(rig_->blocks.size() - 1);
+}
+
+bool Processor::removeBlock(std::size_t index) {
+  std::lock_guard lock(rigMutex_);
+  return removeBlockLocked(index);
+}
+
+bool Processor::removeBlockLocked(std::size_t index) {
+  if (index >= rig_->blocks.size()) return false;
   auto rig = std::make_unique<Rig>(*rig_);
-  rig->blocks.pop_back();
-  publishRig(std::move(rig));
+  rig->blocks.erase(rig->blocks.begin() + index);
+  publishRig(std::move(rig), RigChange::edit);
   flag_state_dirty();
   return true;
 }
@@ -284,11 +457,225 @@ bool Processor::moveBlock(std::size_t from, std::size_t to) {
   if (from >= rig_->blocks.size() || to >= rig_->blocks.size() || from == to) return false;
   auto rig = std::make_unique<Rig>(*rig_);
   const auto first = rig->blocks.begin();
+  first[from].lane = first[to].lane;
   if (from < to)
     std::rotate(first + from, first + from + 1, first + to + 1);
   else
     std::rotate(first + to, first + from, first + from + 1);
-  publishRig(std::move(rig));
+  publishRig(std::move(rig), RigChange::edit);
+  flag_state_dirty();
+  return true;
+}
+
+bool Processor::createMerge(std::size_t after) {
+  std::lock_guard lock(rigMutex_);
+  if (!rig_->route || (rig_->route & mergeRoute) || after >= rig_->blocks.size()) return false;
+  const auto home = rig_->blocks[after].lane;
+  if (home != ChainLane::left && home != ChainLane::right) return false;
+  auto rig = std::make_unique<Rig>(*rig_);
+  for (auto it = rig->blocks.begin() + after + 1; it != rig->blocks.end(); ++it)
+    if (it->lane == home) it->lane = ChainLane::tail;
+  rig->route |= mergeRoute;
+  if (home == ChainLane::right) rig->route |= mergeFromRightRoute;
+  publishRig(std::move(rig), RigChange::edit);
+  flag_state_dirty();
+  return true;
+}
+
+bool Processor::removeMerge() {
+  std::lock_guard lock(rigMutex_);
+  if (!(rig_->route & mergeRoute)) return false;
+  auto rig = std::make_unique<Rig>(*rig_);
+  const auto home = (rig->route & mergeFromRightRoute) ? ChainLane::right : ChainLane::left;
+  const auto tail = std::stable_partition(rig->blocks.begin(), rig->blocks.end(),
+      [](const Block& block) { return block.lane != ChainLane::tail; });
+  for (auto it = tail; it != rig->blocks.end(); ++it) it->lane = home;
+  rig->route &= ~(mergeRoute | mergeFromRightRoute);
+  publishRig(std::move(rig), RigChange::edit);
+  flag_state_dirty();
+  return true;
+}
+
+std::optional<Processor::MergeAlignment> Processor::mergeAlignment() const {
+  std::lock_guard lock(rigMutex_);
+  if (!(rig_->route & mergeRoute)) return {};
+  return MergeAlignment{(rig_->route & alignRoute) != 0, rig_->mergeOffset};
+}
+
+bool Processor::setMergeAlignment(MergeAlignment alignment) {
+  std::lock_guard lock(rigMutex_);
+  if (!(rig_->route & mergeRoute) || !(alignment.offset >= 0 && alignment.offset <= 1)) return false;
+  const bool enabled = (rig_->route & alignRoute) != 0;
+  if (enabled == alignment.enabled && rig_->mergeOffset == alignment.offset) return false;
+  auto rig = std::make_unique<Rig>(*rig_);
+  rig->route = (rig->route & ~alignRoute) | (alignment.enabled ? alignRoute : 0u);
+  rig->mergeOffset = alignment.offset;
+  publishRig(std::move(rig), RigChange::edit,
+             enabled == alignment.enabled ? std::optional{HistoryKey{maxBlocks, 0}} : std::nullopt);
+  flag_state_dirty();
+  return true;
+}
+
+std::array<bool, 2> Processor::lanePolarity() const {
+  std::lock_guard lock(rigMutex_);
+  return {(rig_->route & invertLeftRoute) != 0, (rig_->route & invertRightRoute) != 0};
+}
+
+bool Processor::setLanePolarity(std::size_t channel, bool inverted) {
+  std::lock_guard lock(rigMutex_);
+  constexpr std::array flags{invertLeftRoute, invertRightRoute};
+  if (!rig_->route || channel >= flags.size()) return false;
+  const auto flag = flags[channel];
+  if (((rig_->route & flag) != 0) == inverted) return false;
+  auto rig = std::make_unique<Rig>(*rig_);
+  rig->route = (rig->route & ~flag) | (inverted ? flag : 0u);
+  publishRig(std::move(rig), RigChange::edit);
+  flag_state_dirty();
+  return true;
+}
+
+LanePan Processor::lanePan() const {
+  std::lock_guard lock(rigMutex_);
+  return rig_->pan;
+}
+
+bool Processor::setLanePan(LanePan pan) {
+  std::lock_guard lock(rigMutex_);
+  if (!rig_->route || pan == rig_->pan ||
+      !std::ranges::all_of(pan.position, [](float value) { return value >= 0 && value <= 1; }))
+    return false;
+  auto rig = std::make_unique<Rig>(*rig_);
+  std::optional<HistoryKey> key;
+  if (pan.linked == rig->pan.linked) {
+    const bool leftChanged = pan.position[0] != rig->pan.position[0];
+    const bool rightChanged = pan.position[1] != rig->pan.position[1];
+    if (pan.linked) key = HistoryKey{maxBlocks, 1};
+    else if (leftChanged != rightChanged) key = HistoryKey{maxBlocks, leftChanged ? 2u : 3u};
+  }
+  rig->pan = pan;
+  publishRig(std::move(rig), RigChange::edit, key);
+  flag_state_dirty();
+  return true;
+}
+
+bool Processor::lanePanAvailable() const {
+  std::lock_guard lock(rigMutex_);
+  return rig_->route && !rig_->tailHasNam && supportsStereoOutput();
+}
+
+bool Processor::swapStereoLanes() {
+  std::lock_guard lock(rigMutex_);
+  if (!rig_->route) return false;
+  auto rig = std::make_unique<Rig>(*rig_);
+  for (auto& block : rig->blocks) {
+    if (block.lane == ChainLane::left) block.lane = ChainLane::right;
+    else if (block.lane == ChainLane::right) block.lane = ChainLane::left;
+  }
+  const bool invertLeft = (rig->route & invertLeftRoute) != 0;
+  const bool invertRight = (rig->route & invertRightRoute) != 0;
+  if (invertLeft != invertRight) rig->route ^= invertLeftRoute | invertRightRoute;
+  rig->route ^= branchFromRightRoute;
+  if (rig->route & mergeRoute) rig->route ^= mergeFromRightRoute;
+  publishRig(std::move(rig), RigChange::routing);
+  flag_state_dirty();
+  return true;
+}
+
+std::optional<Processor::HistoryKey> Processor::continuousEditKey(
+    std::size_t index, const BlockSettings& before, const BlockSettings& after) {
+  constexpr float BlockSettings::* controls[] = {
+      &BlockSettings::input, &BlockSettings::output, &BlockSettings::mix};
+  for (std::size_t i = 0; i < std::size(controls); ++i) {
+    auto edited = before;
+    edited.*controls[i] = after.*controls[i];
+    if (edited == after) return HistoryKey{index, i};
+  }
+  for (std::size_t i = 0; i < before.eq.bands.size(); ++i) {
+    auto edited = before;
+    edited.eq.bands[i] = after.eq.bands[i];
+    if (edited == after) return HistoryKey{index, std::size(controls) + i};
+  }
+  return {};
+}
+
+Processor::ChainSnapshot Processor::captureChain() const {
+  ChainSnapshot snapshot{.route = rig_->route, .mergeOffset = rig_->mergeOffset, .pan = rig_->pan};
+  snapshot.blocks.reserve(rig_->blocks.size());
+  for (const auto& block : rig_->blocks) {
+    const auto bytes = std::visit([](const auto& asset) { return asset->bytes; }, block.asset);
+    snapshot.blocks.push_back({bytes, block.settings, block.names,
+                               std::holds_alternative<ModelAsset>(block.asset), block.lane});
+  }
+  return snapshot;
+}
+
+void Processor::retainHistory(std::vector<ChainSnapshot>& history, ChainSnapshot snapshot) {
+  constexpr std::size_t maxEntries = 64;
+  history.push_back(std::move(snapshot));
+  // Asset bytes are shared across entries. Bound unique retained audio data as well as count.
+  std::vector<const std::vector<uint8_t>*> seen;
+  std::size_t total = 0;
+  std::size_t count = 0;
+  for (auto it = history.rbegin(); it != history.rend() && count < maxEntries; ++it) {
+    for (const auto& block : it->blocks) {
+      const auto* bytes = block.bytes.get();
+      if (std::find(seen.begin(), seen.end(), bytes) == seen.end()) {
+        seen.push_back(bytes);
+        total += bytes->size();
+      }
+    }
+    if (total > rigLimit * 2) break;
+    ++count;
+  }
+  history.erase(history.begin(), history.end() - count);
+}
+
+std::pair<bool, bool> Processor::historyAvailability() const {
+  std::lock_guard lock(rigMutex_);
+  return {!undo_.empty(), !redo_.empty()};
+}
+
+bool Processor::undoChain() { return stepHistory(false); }
+bool Processor::redoChain() { return stepHistory(true); }
+
+bool Processor::stepHistory(bool redo) {
+  std::lock_guard lock(rigMutex_);
+  auto& source = redo ? redo_ : undo_;
+  auto& destination = redo ? undo_ : redo_;
+  if (source.empty()) return false;
+
+  auto next = std::make_unique<Rig>();
+  next->gpuRequested = rig_->gpuRequested;
+  next->route = source.back().route;
+  next->mergeOffset = source.back().mergeOffset;
+  next->pan = source.back().pan;
+  next->blocks.reserve(source.back().blocks.size());
+  for (const auto& saved : source.back().blocks) {
+    const auto unchanged = std::find_if(rig_->blocks.begin(), rig_->blocks.end(), [&](const Block& block) {
+      return next->route == rig_->route && block.settings == saved.settings && block.lane == saved.lane &&
+             std::visit([&](const auto& asset) { return asset->bytes == saved.bytes; }, block.asset);
+    });
+    if (unchanged != rig_->blocks.end()) {
+      next->blocks.push_back(*unchanged);
+      next->blocks.back().names = saved.names;
+      continue;
+    }
+    const auto load = [&]<typename Stage>() -> BlockAsset {
+      auto asset = std::make_shared<Asset<Stage>>();
+      asset->bytes = saved.bytes;
+      asset->stage.load(*asset->bytes);
+      if (!next->gpuRequested || next->route) asset->startupFrames = 0;
+      return asset;
+    };
+    Block block{saved.model ? load.template operator()<NamStage>() : load.template operator()<CabinetStage>(),
+                saved.settings, saved.names};
+    block.lane = saved.lane;
+    if (rigPrepared_) prepareBlock(block, next->gpuRequested && !next->route);
+    next->blocks.push_back(std::move(block));
+  }
+  retainHistory(destination, captureChain());
+  publishRig(std::move(next), RigChange::history);
+  source.pop_back();
   flag_state_dirty();
   return true;
 }
@@ -349,27 +736,84 @@ bool Processor::setBlockSettings(std::size_t index, BlockSettings settings) {
     block.asset = std::visit([](const auto& asset) -> BlockAsset {
       auto next = std::make_shared<typename std::decay_t<decltype(asset)>::element_type>();
       next->bytes = asset->bytes;
-      next->stage.load(next->bytes);
+      next->stage.load(*next->bytes);
       return next;
     }, current.asset);
-    if (rigPrepared_) prepareBlock(block, rig->gpuRequested);
+    if (rigPrepared_) prepareBlock(block, rig->gpuRequested && !rig->route);
+  } else if (rigPrepared_ && settings.enabled && current.settings.eq != settings.eq) {
+    auto eq = std::make_shared<BlockEq>(settings.eq, ChainRate::processingRate(rigRate_));
+    block.eq = eq->active() ? std::move(eq) : nullptr;
+    if (!block.eq) block.eqHistory.reset();
+    else if (!block.eqHistory || current.settings.eq.pre != settings.eq.pre)
+      block.eqHistory = std::make_shared<BlockEq::History>();
   }
-  publishRig(std::move(rig));
+  auto before = current.settings;
+  if (before.mix < 0.0f) {
+    const auto ir = std::get_if<IrAsset>(&current.asset);
+    const float defaultMix = ir ? (*ir)->stage.defaultMix() : 1.0f;
+    if (settings.mix == defaultMix) before.mix = defaultMix;
+  }
+  publishRig(std::move(rig), RigChange::edit, continuousEditKey(index, before, settings));
   flag_state_dirty();
   return true;
 }
 
-void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, float targetDb) {
-  bool stereoOpened = false;
+void Processor::renderSerial(const Rig& rig, std::span<float> primary, std::span<float> secondary,
+                             float targetDb, bool meterAudio, std::optional<ChainLane> lane,
+                             bool stereoOpened) {
+  const auto frames = primary.size();
+  const bool stereo = !secondary.empty();
   std::size_t padding = 0;
-  for (const auto& block : rig.blocks) {
-    if (!block.settings.enabled) continue;
+  const auto spectrumSelection = blockSpectrum_.selection();
+  for (std::size_t index = 0; index < rig.blocks.size(); ++index) {
+    const auto& block = rig.blocks[index];
+    if (!block.settings.enabled || (lane && block.lane != *lane)) continue;
+    const bool metered = meterAudio && blockMeterRequested(index);
+    const auto firstSample = padding;
+    auto& startupFrames = std::visit([](const auto& asset) -> std::size_t& {
+      return asset->startupFrames;
+    }, block.asset);
+    // A live edit inherits the asset's audio-thread history. GPU playback retains
+    // its existing delay alignment and never mixes in an undelayed restore tap.
+    if (rig.gpuRequested && !rig.route) startupFrames = restoreGainFrames;
+    const auto smoothStartup = [&](float& value, float start, float target,
+                                   std::size_t frame, std::size_t length) {
+      if (startupFrames + frame - firstSample + 1 >= length) return target;
+      return value += (target - start) / static_cast<float>(length);
+    };
+    const auto startupGain = [&](float target, std::size_t frame) {
+      const auto played = startupFrames + frame - firstSample + 1;
+      if (played >= restoreGainFrames) return target;
+      return std::lerp(1.0f, target, static_cast<float>(played) / restoreGainFrames);
+    };
+    float inPeak = 0;
+    if (metered) {
+      inPeak = peakOf(primary.data() + firstSample, frames - firstSample);
+      if (stereoOpened)
+        inPeak = std::max(inPeak, peakOf(secondary.data() + firstSample, frames - firstSample));
+    }
     const float mix = block.settings.mix;
+    // The dry tap precedes input gain and both EQ positions.
+    auto* eq = block.eqHistory.get();
+    // Only the audio reader mutates filter history. A rig edit publishes coefficients.
+    if (eq) eq->retune(*block.eq);
+    auto* preEq = block.settings.eq.pre ? eq : nullptr;
+    auto* postEq = block.settings.eq.pre ? nullptr : eq;
+    float filteredInputPeak = 0;
+    const auto drive = [&](float dry, std::size_t channel, std::size_t frame) {
+      const float input = dry * startupGain(block.inputGain, frame);
+      if (!preEq) return input;
+      const float filtered = preEq->process(input, channel);
+      if (metered) filteredInputPeak = std::max(filteredInputPeak, std::abs(filtered));
+      return filtered;
+    };
+    const auto filterWet = [&](float wet, std::size_t channel) {
+      return postEq ? postEq->process(wet, channel) : wet;
+    };
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
       auto& nam = (*model)->stage;
       if (!nam.active()) continue;
       const float wetMix = mix < 0.0f ? 1.0f : mix;
-      const float dryMix = 1.0f - wetMix;
       const float normalization = block.settings.normalizeModel ? nam.normalizationGain(targetDb) : 1.0f;
       const auto upstreamPadding = padding;
       // A delayed GPU stage has no output history during startup. Wait for
@@ -378,46 +822,80 @@ void Processor::renderSerial(const Rig& rig, std::size_t frames, bool stereo, fl
       for (std::size_t offset = upstreamPadding; offset < frames; offset += nam.chunkSize()) {
         const auto count = std::min(nam.chunkSize(), frames - offset);
         for (std::size_t i = 0; i < count; ++i)
-          nam.input()[i] = chainScratch_[offset + i] * block.inputGain;
+          nam.input()[i] = drive(primary[offset + i], 0, offset + i);
         const auto* samples = nam.process(count);
         for (std::size_t i = 0; i < count; ++i) {
-          auto& dry = chainScratch_[offset + i];
-          dry = (nam.delayDry(dry) * dryMix + (static_cast<float>(samples[i]) * normalization) * wetMix) * block.outputGain;
+          auto& dry = primary[offset + i];
+          const auto frame = offset + i;
+          const float normalGain = smoothStartup((*model)->startupNormalization, 1.0f,
+                                                 normalization, frame, restoreGainFrames);
+          const float wet = static_cast<float>(samples[i]) * normalGain;
+          const float filtered = offset + i < padding ? wet : filterWet(wet, 0);
+          const float fade = smoothStartup((*model)->startupWet, 0.0f, 1.0f, frame, restoreWetFrames);
+          const float blend = wetMix * fade;
+          const float gain = smoothStartup((*model)->startupOutputGain, 1.0f,
+                                           block.outputGain, frame, restoreGainFrames);
+          const float outGain = fade == 1.0f ? gain : 1.0f + (gain - 1.0f) * fade;
+          dry = (nam.delayDry(dry) * (1.0f - blend) + filtered * blend) * outGain;
         }
       }
     } else {
       const auto& ir = std::get<IrAsset>(block.asset);
       if (!ir->stage.active()) continue;
-      const bool opensStereo = stereo && ir.get() == rig.stereoStartIr;
+      const bool opensStereo = stereo && !stereoOpened && ir.get() == rig.stereoStartIr;
       const float wetMix = mix < 0.0f ? ir->stage.defaultMix() : mix;
-      const float dryMix = 1.0f - wetMix;
       for (std::size_t i = padding; i < frames; ++i) {
-        const float dry = chainScratch_[i];
-        const float driven = dry * block.inputGain;
-        chainScratch_[i] = (dry * dryMix + ir->stage.processWet(driven) * wetMix) * block.outputGain;
+        const float fade = smoothStartup(ir->startupWet, 0.0f, 1.0f, i, restoreWetFrames);
+        const float blend = wetMix * fade;
+        const float gain = smoothStartup(ir->startupOutputGain, 1.0f,
+                                         block.outputGain, i, restoreGainFrames);
+        const float outGain = fade == 1.0f ? gain : 1.0f + (gain - 1.0f) * fade;
+        const float dry = primary[i];
+        const float wet = filterWet(ir->stage.processWet(drive(dry, 0, i)), 0);
+        primary[i] = (dry * (1.0f - blend) + wet * blend) * outGain;
         if (opensStereo || stereoOpened) {
-          const float rightDry = opensStereo ? dry : rightScratch_[i];
-          const float rightWet = ir->stage.processWet(rightDry * block.inputGain, 1);
-          rightScratch_[i] = (rightDry * dryMix + rightWet * wetMix) * block.outputGain;
+          const float rightDry = opensStereo ? dry : secondary[i];
+          const float rightWet = filterWet(ir->stage.processWet(drive(rightDry, 1, i), 1), 1);
+          secondary[i] = (rightDry * (1.0f - blend) + rightWet * blend) * outGain;
         }
       }
       stereoOpened = stereoOpened || opensStereo;
     }
+    startupFrames = std::min(restoreGainFrames, startupFrames + frames - firstSample);
+    if (BlockSpectrum::selected(spectrumSelection, index)) {
+      for (std::size_t i = padding; i < frames; ++i)
+        blockSpectrum_.capture(spectrumSelection, primary[i],
+                               stereoOpened ? secondary[i] : primary[i]);
+    }
+    if (metered) {
+      float outPeak = peakOf(primary.data() + padding, frames - padding);
+      if (stereoOpened)
+        outPeak = std::max(outPeak, peakOf(secondary.data() + padding, frames - padding));
+      publishBlockPeaks(index, {preEq ? filteredInputPeak : inPeak * block.inputGain, outPeak});
+    }
   }
-  std::fill_n(chainScratch_.begin(), padding, 0.0f);
-  if (stereo) std::fill_n(rightScratch_.begin(), padding, 0.0f);
+  std::fill_n(primary.begin(), padding, 0.0f);
+  if (stereo) std::fill_n(secondary.begin(), padding, 0.0f);
 }
 
 void Processor::savePreset(const std::filesystem::path& file) const {
   PresetValues values{};
   for (std::size_t i = 0; i < controls.size(); ++i)
     values[i] = state().get_value(controls[i].id);
-  bool saveTone = false;
-  for (std::size_t i = loudnessControlCount; i < controls.size(); ++i)
-    saveTone |= values[i] != controls[i].initial;
-  const auto& tag = saveTone ? presetTag : loudnessPresetTag;
+  std::size_t count = loudnessControlCount;
+  for (std::size_t i = loudnessControlCount; i < controls.size(); ++i) {
+    if (values[i] != controls[i].initial) {
+      if (i < toneControlCount) count = toneControlCount;
+      else if (i < toneControlCount + spreadControlCount) count = toneControlCount + spreadControlCount;
+      else if (i < imageControlCount) count = imageControlCount;
+      else count = controls.size();
+    }
+  }
+  const auto& tag = count == controls.size() ? presetTag :
+      count == imageControlCount ? imagePresetTag :
+      count == toneControlCount + spreadControlCount ? spreadPresetTag :
+      count == toneControlCount ? tonePresetTag : loudnessPresetTag;
   std::vector<uint8_t> header(tag.begin(), tag.end());
-  const auto count = saveTone ? controls.size() : loudnessControlCount;
   for (std::size_t i = 0; i < count; ++i)
     appendU32(header, std::bit_cast<uint32_t>(values[i]));
   const auto rig = serialize_plugin_state();
@@ -434,7 +912,8 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
   constexpr auto payloadOverhead = presetTag.size() + stateTag.size() + 2 * sizeof(uint32_t);
   constexpr auto currentOverhead = payloadOverhead + controls.size() * sizeof(uint32_t);
   constexpr auto oldOverhead = payloadOverhead + 2 * sizeof(uint32_t);
-  const auto bytes = readAsset(file, rigLimit + currentOverhead + maxBlocks * blockOverhead + gpuStateTag.size());
+  const auto bytes = readAsset(file, rigLimit + currentOverhead + 2 * sizeof(uint32_t) +
+      maxBlocks * (blockOverhead + 1) + gpuStateTag.size() + namesOverhead);
   const bool old = bytes.size() >= oldOverhead &&
       std::equal(oldPresetTag.begin(), oldPresetTag.end(), bytes.begin());
   constexpr auto gateControlCount = 7;
@@ -442,13 +921,23 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
       std::equal(gatePresetTag.begin(), gatePresetTag.end(), bytes.begin());
   const bool loudness = bytes.size() >= payloadOverhead + loudnessControlCount * sizeof(uint32_t) &&
       std::equal(loudnessPresetTag.begin(), loudnessPresetTag.end(), bytes.begin());
-  if (!old && !gate && !loudness &&
+  const bool tone = bytes.size() >= payloadOverhead + toneControlCount * sizeof(uint32_t) &&
+      std::equal(tonePresetTag.begin(), tonePresetTag.end(), bytes.begin());
+  constexpr auto spreadControls = toneControlCount + spreadControlCount;
+  const bool spread = bytes.size() >= payloadOverhead + spreadControls * sizeof(uint32_t) &&
+      std::equal(spreadPresetTag.begin(), spreadPresetTag.end(), bytes.begin());
+  const bool image = bytes.size() >= payloadOverhead + imageControlCount * sizeof(uint32_t) &&
+      std::equal(imagePresetTag.begin(), imagePresetTag.end(), bytes.begin());
+  if (!old && !gate && !loudness && !tone && !spread && !image &&
       (bytes.size() < currentOverhead || !std::equal(presetTag.begin(), presetTag.end(), bytes.begin())))
     throw std::runtime_error("Invalid native rig preset");
   std::size_t storedControls = controls.size();
   if (old) storedControls = 2;
   if (gate) storedControls = gateControlCount;
   if (loudness) storedControls = loudnessControlCount;
+  if (tone) storedControls = toneControlCount;
+  if (spread) storedControls = spreadControls;
+  if (image) storedControls = imageControlCount;
   auto remaining = std::span<const uint8_t>(bytes).subspan(presetTag.size());
   PresetValues values{};
   for (std::size_t i = 0; i < controls.size(); ++i) {
@@ -457,7 +946,7 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
       throw std::runtime_error("Invalid control value in rig preset");
     values[i] = value;
   }
-  if (!deserialize_plugin_state(remaining))
+  if (!restoreRigState(remaining, RigChange::preset))
     throw std::runtime_error("Could not restore the rig preset");
   flag_state_dirty();
   return values;
@@ -467,6 +956,37 @@ std::vector<uint8_t> Processor::serialize_plugin_state() const {
   std::lock_guard lock(rigMutex_);
   std::vector<uint8_t> state;
   if (rig_->gpuRequested) state.insert(state.end(), gpuStateTag.begin(), gpuStateTag.end());
+  const bool hasArtwork = std::any_of(rig_->blocks.begin(), rig_->blocks.end(),
+      [](const Block& block) { return !block.names.artwork.empty(); });
+  const bool hasCatalog = std::any_of(rig_->blocks.begin(), rig_->blocks.end(),
+      [](const Block& block) { return block.names.toneId > 0; });
+  const bool hasTally = std::any_of(rig_->blocks.begin(), rig_->blocks.end(),
+      [](const Block& block) { return block.names.modelPosition > 0 || block.names.modelCount > 0; });
+  const bool hasGear = hasTally || std::any_of(rig_->blocks.begin(), rig_->blocks.end(),
+      [](const Block& block) { return !block.names.gear.empty(); });
+  if (hasGear || hasCatalog || hasArtwork || std::any_of(rig_->blocks.begin(), rig_->blocks.end(), [](const Block& block) {
+        return !block.names.tone.empty() || !block.names.model.empty();
+      })) {
+    const auto& tag = hasTally ? blockModelTallyTag : hasGear ? blockGearTag : hasCatalog ? blockCatalogTag : hasArtwork ? blockArtworkTag : blockNamesTag;
+    state.insert(state.end(), tag.begin(), tag.end());
+    appendU32(state, static_cast<uint32_t>(rig_->blocks.size()));
+    for (const auto& block : rig_->blocks) {
+      appendBlockName(state, block.names.tone);
+      appendBlockName(state, block.names.model);
+      if (hasArtwork || hasCatalog || hasGear) appendBlockName(state, block.names.artwork);
+      if (hasCatalog || hasGear) {
+        appendU32(state, static_cast<uint32_t>(block.names.toneId));
+        appendU32(state, static_cast<uint32_t>(block.names.modelId));
+        appendU32(state, static_cast<uint32_t>(block.names.modelPage));
+        appendU32(state, block.names.hasOtherModels);
+        if (hasGear) appendBlockName(state, block.names.gear);
+        if (hasTally) {
+          appendU32(state, static_cast<uint32_t>(block.names.modelPosition));
+          appendU32(state, static_cast<uint32_t>(block.names.modelCount));
+        }
+      }
+    }
+  }
   if (rig_->simple) {
     state.insert(state.end(), stateTag.begin(), stateTag.end());
     appendAsset(state, bytesOf(rig_->nam));
@@ -479,11 +999,23 @@ std::vector<uint8_t> Processor::serialize_plugin_state() const {
   const bool bypass = std::any_of(rig_->blocks.begin(), rig_->blocks.end(), [](const Block& block) {
     return !block.settings.enabled;
   });
-  const auto& tag = monoIr ? irRoutingChainTag : bypass ? bypassChainTag : chainTag;
+  const bool hasEq = rig_->route || std::any_of(rig_->blocks.begin(), rig_->blocks.end(), [](const Block& block) {
+    return block.settings.eq != BlockEqSettings{};
+  });
+  const auto& tag = rig_->route ? routedChainTag :
+      hasEq ? eqChainTag : monoIr ? irRoutingChainTag : bypass ? bypassChainTag : chainTag;
   state.insert(state.end(), tag.begin(), tag.end());
   appendU32(state, static_cast<uint32_t>(rig_->blocks.size()));
+  const bool storePan = rig_->route && rig_->pan != LanePan{};
+  if (rig_->route) appendU32(state, rig_->route | (storePan ? storedPanRoute : 0));
+  if (rig_->route & mergeRoute) appendU32(state, std::bit_cast<uint32_t>(rig_->mergeOffset));
+  if (storePan) {
+    for (float position : rig_->pan.position) appendU32(state, std::bit_cast<uint32_t>(position));
+    appendU32(state, rig_->pan.linked ? 1u : 0u);
+  }
   for (const auto& block : rig_->blocks) {
     state.push_back(static_cast<uint8_t>(block.asset.index()));
+    if (rig_->route) state.push_back(static_cast<uint8_t>(block.lane));
     appendU32(state, std::bit_cast<uint32_t>(block.settings.input));
     appendU32(state, std::bit_cast<uint32_t>(block.settings.output));
     appendU32(state, std::bit_cast<uint32_t>(block.settings.mix));
@@ -491,19 +1023,34 @@ std::vector<uint8_t> Processor::serialize_plugin_state() const {
     appendU32(state, (block.settings.normalizeModel ? normalizeModelFlag : 0u) |
                      (block.settings.enabled ? 0u : bypassBlockFlag) |
                      (block.settings.stereoIr ? 0u : monoIrFlag));
-    std::visit([&](const auto& asset) { appendAsset(state, asset->bytes); }, block.asset);
+    if (hasEq) {
+      const auto& eq = block.settings.eq;
+      appendU32(state, (eq.enabled ? 1u : 0u) | (eq.pre ? 2u : 0u));
+      for (const auto& band : eq.bands) {
+        appendU32(state, static_cast<uint32_t>(band.type));
+        appendU32(state, std::bit_cast<uint32_t>(band.frequency));
+        appendU32(state, std::bit_cast<uint32_t>(band.gainDb));
+        appendU32(state, std::bit_cast<uint32_t>(band.q));
+      }
+    }
+    std::visit([&](const auto& asset) { appendAsset(state, *asset->bytes); }, block.asset);
   }
   return state;
 }
 
 bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
+  return restoreRigState(bytes, RigChange::restore);
+}
+
+bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change) {
   try {
     auto rig = std::make_unique<Rig>();
     const auto add = [&]<typename Stage>(std::span<const uint8_t> data, BlockSettings settings = {}) {
       if (data.empty()) return;
       auto asset = std::make_shared<Asset<Stage>>();
-      asset->bytes.assign(data.begin(), data.end());
-      asset->stage.load(asset->bytes);
+      asset->bytes = std::make_shared<const std::vector<uint8_t>>(data.begin(), data.end());
+      asset->stage.load(*asset->bytes);
+      if (!rig->gpuRequested || rig->route) asset->startupFrames = 0;
       rig->blocks.push_back(Block{std::move(asset), settings});
     };
     if (bytes.size() >= gpuStateTag.size() &&
@@ -512,14 +1059,66 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
       bytes = bytes.subspan(gpuStateTag.size());
       if (bytes.empty()) return false;
     }
+    std::optional<std::vector<BlockNames>> savedNames;
+    const bool hasTally = bytes.size() >= blockModelTallyTag.size() &&
+        std::equal(blockModelTallyTag.begin(), blockModelTallyTag.end(), bytes.begin());
+    const bool hasGear = hasTally || (bytes.size() >= blockGearTag.size() &&
+        std::equal(blockGearTag.begin(), blockGearTag.end(), bytes.begin()));
+    const bool hasCatalog = hasGear || (bytes.size() >= blockCatalogTag.size() &&
+        std::equal(blockCatalogTag.begin(), blockCatalogTag.end(), bytes.begin()));
+    const bool hasArtwork = hasCatalog || (bytes.size() >= blockArtworkTag.size() &&
+        std::equal(blockArtworkTag.begin(), blockArtworkTag.end(), bytes.begin()));
+    if (hasArtwork || (bytes.size() >= blockNamesTag.size() &&
+        std::equal(blockNamesTag.begin(), blockNamesTag.end(), bytes.begin()))) {
+      bytes = bytes.subspan(blockNamesTag.size());
+      const auto count = takeU32(bytes);
+      if (count == 0 || count > maxBlocks || bytes.empty()) return false;
+      savedNames.emplace();
+      savedNames->reserve(count);
+      for (uint32_t i = 0; i < count; ++i) {
+        BlockNames names{takeBlockName(bytes), takeBlockName(bytes), {}};
+        if (hasArtwork) {
+          const auto value = takeAsset(bytes, artworkUrlLimit);
+          if (!value.empty()) {
+            const std::string_view url(reinterpret_cast<const char*>(value.data()), value.size());
+            if (!isArtworkUrl(url)) return false;
+            names.artwork = url;
+          }
+        }
+        if (hasCatalog) {
+          const auto toneId = takeU32(bytes);
+          const auto modelId = takeU32(bytes);
+          const auto page = takeU32(bytes);
+          const auto hasOthers = takeU32(bytes);
+          if (toneId > INT32_MAX || modelId > INT32_MAX || page == 0 || page > 100000 || hasOthers > 1)
+            return false;
+          names.toneId = static_cast<int>(toneId);
+          names.modelId = static_cast<int>(modelId);
+          names.modelPage = static_cast<int>(page);
+          names.hasOtherModels = hasOthers != 0;
+          if (hasGear) names.gear = takeBlockName(bytes);
+          if (hasTally) {
+            const auto position = takeU32(bytes);
+            const auto total = takeU32(bytes);
+            if (position > INT32_MAX || total > INT32_MAX) return false;
+            names.modelPosition = static_cast<int>(position);
+            names.modelCount = static_cast<int>(total);
+          }
+        }
+        savedNames->push_back(std::move(names));
+      }
+      if (bytes.empty()) return false;
+    }
     if (!bytes.empty()) {
-      if (bytes.size() < stateTag.size() || bytes.size() > rigLimit + 8 + maxBlocks * blockOverhead)
+      if (bytes.size() < stateTag.size() || bytes.size() > rigLimit + 28 + maxBlocks * (blockOverhead + 1))
         return false;
       const bool simple = std::equal(stateTag.begin(), stateTag.end(), bytes.begin());
       const bool old = std::equal(oldChainTag.begin(), oldChainTag.end(), bytes.begin());
       const bool trim = std::equal(trimChainTag.begin(), trimChainTag.end(), bytes.begin());
       const bool bypass = std::equal(bypassChainTag.begin(), bypassChainTag.end(), bytes.begin());
-      const bool irRouting = std::equal(irRoutingChainTag.begin(), irRoutingChainTag.end(), bytes.begin());
+      const bool routed = std::equal(routedChainTag.begin(), routedChainTag.end(), bytes.begin());
+      const bool hasEq = routed || std::equal(eqChainTag.begin(), eqChainTag.end(), bytes.begin());
+      const bool irRouting = hasEq || std::equal(irRoutingChainTag.begin(), irRoutingChainTag.end(), bytes.begin());
       if (!simple && !old && !trim && !bypass && !irRouting &&
           !std::equal(chainTag.begin(), chainTag.end(), bytes.begin())) return false;
       bytes = bytes.subspan(stateTag.size());
@@ -529,11 +1128,40 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
       } else {
         const auto count = takeU32(bytes);
         if (count > maxBlocks) return false;
+        if (routed) {
+          rig->route = takeU32(bytes);
+          constexpr auto allowed = branchRoute | branchFromRightRoute | invertLeftRoute |
+              invertRightRoute | alignRoute | mergeRoute | mergeFromRightRoute | storedPanRoute;
+          if (!(rig->route & branchRoute) || (rig->route & ~allowed)) return false;
+          if (rig->route & mergeRoute) {
+            rig->mergeOffset = std::bit_cast<float>(takeU32(bytes));
+            if (!(rig->mergeOffset >= 0 && rig->mergeOffset <= 1)) return false;
+          } else if (rig->route & mergeFromRightRoute) {
+            return false;
+          }
+          if (rig->route & storedPanRoute) {
+            rig->route &= ~storedPanRoute;
+            for (auto& position : rig->pan.position) {
+              position = std::bit_cast<float>(takeU32(bytes));
+              if (!(position >= 0 && position <= 1)) return false;
+            }
+            const auto linked = takeU32(bytes);
+            if (linked > 1) return false;
+            rig->pan.linked = linked != 0;
+          }
+        }
         for (uint32_t i = 0; i < count; ++i) {
           if (bytes.empty()) return false;
           const auto kind = bytes.front();
           bytes = bytes.subspan(1);
           if (kind > 1) return false;
+          auto lane = ChainLane::left;
+          if (routed) {
+            const auto maxLane = rig->route & mergeRoute ? ChainLane::tail : ChainLane::right;
+            if (bytes.empty() || bytes.front() > static_cast<uint8_t>(maxLane)) return false;
+            lane = static_cast<ChainLane>(bytes.front());
+            bytes = bytes.subspan(1);
+          }
           BlockSettings settings;
           if (!old) {
             settings = {std::bit_cast<float>(takeU32(bytes)), std::bit_cast<float>(takeU32(bytes)),
@@ -551,20 +1179,40 @@ bool Processor::deserialize_plugin_state(std::span<const uint8_t> bytes) {
                   (kind == 0 && !settings.stereoIr))
                 return false;
             }
+            if (hasEq) {
+              const auto flags = takeU32(bytes);
+              if (flags > 3) return false;
+              settings.eq.enabled = (flags & 1u) != 0;
+              settings.eq.pre = (flags & 2u) != 0;
+              for (auto& band : settings.eq.bands) {
+                const auto type = takeU32(bytes);
+                if (type > static_cast<uint32_t>(BlockEqType::highCut)) return false;
+                band = {static_cast<BlockEqType>(type),
+                        std::bit_cast<float>(takeU32(bytes)),
+                        std::bit_cast<float>(takeU32(bytes)),
+                        std::bit_cast<float>(takeU32(bytes))};
+              }
+            }
             if (!validBlockSettings(settings)) return false;
           }
           const auto data = takeAsset(bytes, kind == 0 ? modelLimit : cabinetLimit);
           if (data.empty()) return false;
           if (kind == 0) add.template operator()<NamStage>(data, settings);
           else add.template operator()<CabinetStage>(data, settings);
+          rig->blocks.back().lane = lane;
         }
       }
       if (!bytes.empty()) return false;
     }
+    if (savedNames) {
+      if (savedNames->size() != rig->blocks.size()) return false;
+      for (std::size_t i = 0; i < savedNames->size(); ++i)
+        rig->blocks[i].names = std::move((*savedNames)[i]);
+    }
     std::lock_guard lock(rigMutex_);
     if (rigPrepared_)
-      for (auto& block : rig->blocks) prepareBlock(block, rig->gpuRequested);
-    publishRig(std::move(rig));
+      for (auto& block : rig->blocks) prepareBlock(block, rig->gpuRequested && !rig->route);
+    publishRig(std::move(rig), change);
     return true;
   } catch (const std::exception& error) {
     pulp::runtime::log_warn("Could not restore TONE3000 rig: {}", error.what());
