@@ -2,7 +2,11 @@ cmake_minimum_required(VERSION 3.24)
 project(Tone3000Native LANGUAGES C CXX)
 
 set(T3K_SPARKLE_FEED_URL "" CACHE STRING "Appcast URL for standalone app updates")
-if(T3K_SPARKLE_FEED_URL AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # The iOS processor-only lane consumes a locally installed Pulp source
+    # build. Its development version is independent of the desktop SDK pin.
+    find_package(Pulp CONFIG REQUIRED)
+elseif(T3K_SPARKLE_FEED_URL AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     find_package(Pulp 1.301.0 CONFIG REQUIRED)
 else()
     find_package(Pulp 1.300.3 CONFIG REQUIRED)
@@ -228,7 +232,7 @@ add_executable(tone3000-check-rig-state EXCLUDE_FROM_ALL tools/check-rig-state.c
 target_link_libraries(tone3000-check-rig-state PRIVATE Tone3000Native::Processor)
 target_include_directories(tone3000-check-rig-state PRIVATE
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
-if(APPLE OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if((APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS") OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(tone3000-check-rig-state PRIVATE T3K_CHECK_PLUGIN_FORMATS)
     target_link_libraries(tone3000-check-rig-state PRIVATE Pulp::host Pulp::clap ${CMAKE_DL_LIBS})
     if(APPLE AND NOT IOS)
