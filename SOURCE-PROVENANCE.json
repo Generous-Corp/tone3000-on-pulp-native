@@ -1,7 +1,7 @@
 [
   {
     "repository": "https://github.com/Generous-Corp/tone3000-on-pulp",
-    "commit": "c2e76c7027c6c82b717fe7e32aaa14185d3551e6",
+    "commit": "f2d6f5570b9215fa15623d1c2b6bc678aecf5d38",
     "destination": ".",
     "paths": [
       "native/CMakeLists.txt",

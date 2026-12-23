@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <span>
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -26,8 +27,10 @@ public:
   static constexpr int latency = (lead + 1) * quantum;
   using Delivery = pulp::gpu_audio::GpuAudioTransport::DeliverySnapshot;
 
-  static std::unique_ptr<GpuNam> create(std::span<const uint8_t> bytes, nam::DSP& cpu) {
+  static std::unique_ptr<GpuNam> create(std::span<const uint8_t> bytes, nam::DSP& cpu,
+                                        std::string_view& problem) {
     using namespace pulp::gpu_audio;
+    problem = "NAM model is incompatible with GPU audio";
     const auto json = nlohmann::json::parse(bytes.begin(), bytes.end());
     if (json.value("architecture", "") != "WaveNet" ||
         !json.value("version", "").starts_with("0.5.")) return {};
@@ -80,10 +83,26 @@ public:
     auto gpu = std::unique_ptr<GpuNam>(new GpuNam(setup, cpu));
     if (pulp::runtime::Tracing::active())
       (void)gpu->configure_trace({.enabled = true, .capture_admissions = true});
-    if (!gpu->prepare() ||
-        !gpu->transport_.prepare(gpu.get(), {.ring_blocks = capacity, .run_worker_thread = true,
-                                            .wake_on_write = true}))
+    if (!gpu->prepare()) {
+      switch (gpu->gpu_unavailable_reason()) {
+        case GpuAudioUnavailableReason::NoAdapter: problem = "No compatible GPU adapter"; break;
+        case GpuAudioUnavailableReason::NoDeviceLayer: problem = "GPU backend is unavailable"; break;
+        case GpuAudioUnavailableReason::DeviceInitFailed:
+          problem = "GPU audio provider could not initialize"; break;
+        case GpuAudioUnavailableReason::SoftwareAdapterOnly:
+        case GpuAudioUnavailableReason::ForcedSoftware: problem = "Only a software GPU adapter is available"; break;
+        case GpuAudioUnavailableReason::DisabledByEnv:
+        case GpuAudioUnavailableReason::ForcedUnavailable: problem = "GPU audio is disabled by configuration"; break;
+        default: problem = "GPU model preparation failed"; break;
+      }
       return {};
+    }
+    if (!gpu->transport_.prepare(gpu.get(), {.ring_blocks = capacity, .run_worker_thread = true,
+                                            .wake_on_write = true})) {
+      problem = "GPU audio transport preparation failed";
+      return {};
+    }
+    problem = {};
     return gpu;
   }
 

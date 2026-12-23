@@ -21,6 +21,13 @@ CONTROLS = {
     "gateRange": (20.0, 80.0, 80.0),
     "targetLoudness": (-60.0, 0.0, -18.0),
 }
+TONE_CONTROLS = {
+    "toneBass": (0.0, 10.0, 5.0),
+    "toneMid": (0.0, 10.0, 5.0),
+    "toneTreble": (0.0, 10.0, 5.0),
+    "toneEqEnabled": (0.0, 1.0, 1.0),
+}
+PRESET_CONTROLS = CONTROLS | TONE_CONTROLS
 DEFAULT_EQ_BANDS = (
     ("lowshelf", 100.0, 0.71),
     ("bell", 250.0, 1.0),
@@ -29,6 +36,30 @@ DEFAULT_EQ_BANDS = (
     ("bell", 3500.0, 1.4),
     ("highshelf", 8000.0, 0.71),
 )
+# The serial route has no stereo image stage. Accept its unchanged upstream
+# defaults while retaining diagnostics for edited settings.
+DEFAULT_IMAGE_CONTROLS = {
+    "outputBalance": 0.5,
+    "spreadEnabled": 0.0,
+    "spreadOffset": 0.8125,
+    "spreadWobble": 0.25,
+    "spreadWobbleEnabled": 1.0,
+    "spreadCrossover": 0.5,
+    "spreadCrossoverEnabled": 1.0,
+    "spreadDiffuseEnabled": 1.0,
+    "alignEnabled": 0.0,
+    "alignOffset": 0.5,
+    "alignWobble": 0.25,
+    "alignWobbleEnabled": 0.0,
+    "alignCrossover": 0.5,
+    "alignCrossoverEnabled": 0.0,
+    "alignDiffuseEnabled": 0.0,
+    "chainPanLeft": 0.0,
+    "chainPanRight": 1.0,
+    "chainPanLinked": 1.0,
+    "chainInvertLeft": 0.0,
+    "chainInvertRight": 0.0,
+}
 
 
 def read_compressed_int(data: bytes, offset: int = 0) -> tuple[int, int]:
@@ -216,8 +247,13 @@ def conversion_diagnostics(node: dict[str, object]) -> list[str]:
                 if len(eq_nodes) > 1 or any(not is_default_eq(eq) for eq in eq_nodes):
                     diagnostics.append(f"unsupported {block_type} block EQ settings")
         if current["type"] == "Param":
-            param_id = current["properties"].get("id")
-            if not isinstance(param_id, str) or param_id not in CONTROLS:
+            fields = current["properties"]
+            param_id = fields.get("id")
+            value = fields.get("value")
+            if isinstance(param_id, str) and param_id in DEFAULT_IMAGE_CONTROLS:
+                if type(value) not in (int, float) or value != DEFAULT_IMAGE_CONTROLS[param_id]:
+                    diagnostics.append(f"unsupported image setting: {param_id}")
+            elif not isinstance(param_id, str) or param_id not in PRESET_CONTROLS:
                 diagnostics.append(f"unsupported parameter: {param_id}")
         for child in current["children"]:
             walk(child)
@@ -279,7 +315,7 @@ def number(value: object, low: float, high: float, field: str) -> float:
 
 
 def native_preset(body: dict) -> bytes:
-    """Encode supported serial rigs in the native T3P3 preset format."""
+    """Encode supported serial rigs and tone controls in the native preset format."""
     diagnostics = conversion_diagnostics(body)
     if diagnostics:
         raise ValueError("; ".join(diagnostics))
@@ -294,14 +330,15 @@ def native_preset(body: dict) -> bytes:
     for param in params[0]["children"] if params else []:
         fields = param["properties"]
         key = fields.get("id")
-        if param["type"] != "Param" or not isinstance(key, str) or key not in CONTROLS or key in values:
+        if (param["type"] != "Param" or param["children"] or not isinstance(key, str) or
+                key in values or (key not in PRESET_CONTROLS and key not in DEFAULT_IMAGE_CONTROLS)):
             raise ValueError("invalid or duplicate parameter")
         values[key] = fields.get("value")
     controls = []
-    for key, (low, high, default) in CONTROLS.items():
+    for key, (low, high, default) in PRESET_CONTROLS.items():
         value = number(values.get(key, default), low, high, key)
-        if key == "gateEnabled" and value not in {0, 1}:
-            raise ValueError("gateEnabled must be 0 or 1")
+        if key in {"gateEnabled", "toneEqEnabled"} and value not in {0, 1}:
+            raise ValueError(f"{key} must be 0 or 1")
         controls.append(math.log(value / low) / math.log(high / low)
                         if key == "gateRelease" else (value - low) / (high - low))
 
@@ -310,7 +347,9 @@ def native_preset(body: dict) -> bytes:
     blocks = lane["children"]
     if len(blocks) > 16:
         raise ValueError("the rig exceeds the native block limit")
-    header = b"T3P3" + struct.pack("<8f", *controls)
+    header = (b"T3P3" + struct.pack("<8f", *controls[:8])
+              if controls[8:] == [0.5, 0.5, 0.5, 1.0]
+              else b"T3P4" + struct.pack("<12f", *controls))
     if not blocks:
         return header + struct.pack("<4sII", b"T3R1", 0, 0)
     bypass = any(block["properties"].get("enabled", True) is False for block in blocks)

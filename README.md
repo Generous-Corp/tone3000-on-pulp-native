@@ -11,9 +11,13 @@ cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH
 "$PULP_SOURCE/tools/ci/governed-build.sh" cmake --build build
 ```
 
-The default macOS build produces Standalone, AUv2, VST3, and CLAP. The preview starts on CPU. Enable **GPU audio** for an eligible WaveNet model in a 48 kHz session. **Audio Stats** shows delivered blocks, CPU fallback, and added latency. Each active GPU NAM stage adds 384 samples at 48 kHz. Unsupported models and hosts continue on CPU.
+The default macOS build produces Standalone, AUv2, VST3, and CLAP. The preview starts on CPU. Enable **GPU NAM** for an eligible WaveNet model in a 48 kHz session. **Audio Stats** shows delivered blocks, CPU fallback, and added latency. Each active GPU NAM stage adds 384 samples at 48 kHz. Unsupported models and hosts continue on CPU. Cabinet and reverb IRs run on CPU.
 
 Select a NAM or IR with **Previous** and **Next**. **Move Earlier** and **Move Later** change its position in the serial chain and preserve its settings. The resulting order is saved in native presets and host sessions. **Active** bypasses the selected block while keeping its settings and assets. **Stereo IR** selects stereo playback or the left impulse response for both channels.
+
+## Catalog
+
+Open **Catalog** for the public Trending feed. Configure with `-DT3K_CATALOG_CLIENT_ID=<public client ID>` to enable device sign-in, search, and direct NAM and cabinet downloads. Use **Append** to add an asset to the end of the current rig. Loaded assets are embedded in saved sessions and native presets. The account token stays in editor memory.
 
 ## Presets
 
@@ -30,7 +34,7 @@ A local VST3 build from upstream v0.0.14 source and this port's CPU mode ran in 
 | 44.1 kHz, 1.17 s reverb | Upstream | 15.62 µs | 82.02 µs | 49.47 ms | 101.35 MiB |
 | 44.1 kHz, 1.17 s reverb | Port | 8.42 µs | 24.98 µs | 18.14 ms | 27.10 MiB |
 
-The peak sample difference between the two builds was −115.47 dBFS for the cabinet and −101.19 dBFS for the reverb. The preview supports serial NAM and IR chains. Upstream catalog, routing, and preset compatibility are still in development.
+The peak sample difference between the two builds was −115.47 dBFS for the cabinet and −101.19 dBFS for the reverb. The preview supports serial NAM and IR chains. Live authenticated catalog verification, upstream routing, and preset compatibility are still in development.
 
 The released v0.0.14 VST3 and installed preview 2 also ran in the same offline host, using a serial NAM and 48 kHz cabinet preset with the gate off. The host rendered five seconds of stereo audio at 48 kHz using 128-frame callbacks. Each build ran twelve times in fresh processes, alternating in ABBA order after a 500 ms settle and 1,024 silent preroll blocks. The paired audio difference peaked at −113.72 dBFS.
 

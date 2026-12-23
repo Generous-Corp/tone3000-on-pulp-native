@@ -1,0 +1,243 @@
+#pragma once
+
+#include <json.hpp>
+#include <pulp/runtime/background_job.hpp>
+#include <pulp/runtime/http.hpp>
+#include <pulp/runtime/log.hpp>
+#include <pulp/runtime/url.hpp>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include <curl/curl.h>
+#endif
+#endif
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace t3k {
+
+struct CatalogTone {
+  std::string title;
+  std::string url;
+  int id = 0;
+  std::string format;
+};
+
+struct CatalogResult {
+  std::vector<CatalogTone> tones;
+  std::string error;
+  int totalPages = 1;
+  bool needsSignIn = false;
+};
+
+inline constexpr std::string_view catalogOrigin = "https://www.tone3000.com";
+
+inline pulp::runtime::HttpResponse catalogTransfer(pulp::runtime::BackgroundJobContext& job,
+                                                   const std::string& endpoint, const std::string& form,
+                                                    std::string_view accessToken,
+                                                    std::size_t maxResponseBytes, int timeout) {
+  std::string body;
+#if defined(__APPLE__) && TARGET_OS_OSX
+  // Use the system TLS trust store for the catalog on macOS.
+  const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> request(curl_easy_init(), curl_easy_cleanup);
+  if (!request) return {.error = "Could not initialize HTTPS"};
+  struct Transfer {
+    std::string& body;
+    pulp::runtime::BackgroundJobContext& job;
+    std::size_t limit;
+  } transfer{body, job, maxResponseBytes};
+  curl_easy_setopt(request.get(), CURLOPT_URL, endpoint.c_str());
+  if (!form.empty())
+    curl_easy_setopt(request.get(), CURLOPT_POSTFIELDS, form.c_str());
+  const std::string authorization = "Authorization: Bearer " + std::string(accessToken);
+  const std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
+      accessToken.empty() ? nullptr : curl_slist_append(nullptr, authorization.c_str()), curl_slist_free_all);
+  if (!accessToken.empty() && !headers) return {.error = "Could not initialize HTTPS headers"};
+  curl_easy_setopt(request.get(), CURLOPT_HTTPHEADER, headers.get());
+  curl_easy_setopt(request.get(), CURLOPT_TIMEOUT, static_cast<long>(timeout));
+  curl_easy_setopt(request.get(), CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(request.get(), CURLOPT_NOPROGRESS, 0L);
+  curl_easy_setopt(request.get(), CURLOPT_XFERINFODATA, &job);
+  curl_easy_setopt(request.get(), CURLOPT_XFERINFOFUNCTION,
+      +[](void* context, curl_off_t, curl_off_t, curl_off_t, curl_off_t) -> int {
+        return static_cast<pulp::runtime::BackgroundJobContext*>(context)->is_cancelled() ? 1 : 0;
+      });
+  curl_easy_setopt(request.get(), CURLOPT_WRITEDATA, &transfer);
+  curl_easy_setopt(request.get(), CURLOPT_WRITEFUNCTION,
+      +[](char* bytes, std::size_t size, std::size_t count, void* context) -> std::size_t {
+        auto& state = *static_cast<Transfer*>(context);
+        const auto length = size * count;
+        if (state.job.is_cancelled() || length > state.limit - state.body.size()) return 0;
+        try {
+          state.body.append(bytes, length);
+          return length;
+        } catch (...) {
+          return 0;
+        }
+      });
+  const auto status = curl_easy_perform(request.get());
+  long httpStatus = 0;
+  curl_easy_getinfo(request.get(), CURLINFO_RESPONSE_CODE, &httpStatus);
+  pulp::runtime::HttpResponse response{.status_code = static_cast<int>(httpStatus), .body = std::move(body),
+                                       .error = status == CURLE_OK ? "" : curl_easy_strerror(status)};
+  char* redirect = nullptr;
+  if (curl_easy_getinfo(request.get(), CURLINFO_REDIRECT_URL, &redirect) == CURLE_OK && redirect)
+    response.headers.emplace("location", redirect);
+  return response;
+#else
+  pulp::runtime::HttpHeaders headers;
+  if (!accessToken.empty()) headers.emplace("Authorization", "Bearer " + std::string(accessToken));
+  auto response = pulp::runtime::http_request({
+      .url = endpoint,
+      .method = form.empty() ? "GET" : "POST",
+      .body = form,
+      .content_type = "application/x-www-form-urlencoded",
+      .headers = std::move(headers),
+      .timeout_seconds = timeout,
+      .on_chunk = [&](std::string_view chunk) {
+        if (job.is_cancelled() || chunk.size() > maxResponseBytes - body.size()) return false;
+        body.append(chunk);
+        return true;
+      },
+  });
+  response.body = std::move(body);
+  return response;
+#endif
+}
+
+inline pulp::runtime::HttpResponse catalogRequest(pulp::runtime::BackgroundJobContext& job,
+                                                  std::string_view route, std::string form = {},
+                                                  std::string_view accessToken = {}) {
+  return catalogTransfer(job, std::string(catalogOrigin) + std::string(route), form, accessToken,
+                         512 * 1024, 5);
+}
+
+struct CatalogAsset {
+  std::vector<uint8_t> bytes;
+  std::string error;
+  bool needsSignIn = false;
+};
+
+inline bool isCatalogDownloadUrl(std::string_view url) {
+  if (!url.starts_with("https://") || url.find_first_of("\\\t\r\n ") != url.npos) return false;
+  url.remove_prefix(8);
+  const auto slash = url.find('/');
+  return slash != url.npos && slash > 0 &&
+         url.substr(0, slash).find_first_not_of(
+             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") == url.npos;
+}
+
+inline CatalogAsset downloadCatalogAsset(pulp::runtime::BackgroundJobContext& job,
+                                         std::string url, std::string_view token) {
+  for (int hop = 0; hop < 5 && !job.is_cancelled() && isCatalogDownloadUrl(url); ++hop) {
+    const bool firstParty = url.starts_with(std::string(catalogOrigin) + "/") ||
+                            url.starts_with("https://tone3000.com/");
+    auto response = catalogTransfer(job, url, {}, firstParty ? token : std::string_view{},
+                                    64 * 1024 * 1024, 30);
+    if (response.ok() && !response.body.empty())
+      return {.bytes = {response.body.begin(), response.body.end()}};
+    if (firstParty && response.status_code == 401)
+      return {.error = "Sign in to download tones", .needsSignIn = true};
+    if (response.status_code < 300 || response.status_code >= 400) break;
+    auto location = response.headers.find("location");
+    if (location == response.headers.end()) location = response.headers.find("Location");
+    if (location == response.headers.end()) break;
+    if (location->second.starts_with("/") && !location->second.starts_with("//"))
+      url = url.substr(0, url.find('/', 8)) + location->second;
+    else
+      url = location->second;
+  }
+  return {.error = "Could not download the model"};
+}
+
+inline std::string catalogRoute(std::string_view query, int page) {
+  if (query.empty()) return "/api/v1/tones/trending";
+  return "/api/v1/tones/search?page_size=10&page=" + std::to_string(page) +
+         "&query=" + pulp::runtime::percent_encode(query);
+}
+
+inline CatalogResult parseCatalogTones(std::string_view body) {
+  constexpr std::string_view tonePrefix = "https://www.tone3000.com/tones/";
+  const auto document = nlohmann::json::parse(body, nullptr, false);
+  if (!document.is_object() || !document.contains("data") || !document["data"].is_array())
+    return {{}, "Could not read the catalog response"};
+
+  CatalogResult result;
+  if (document.contains("total_pages") && document["total_pages"].is_number_integer())
+    result.totalPages = static_cast<int>(std::clamp(document["total_pages"].get<std::int64_t>(),
+                                                   std::int64_t{1}, std::int64_t{100000}));
+  for (const auto& item : document["data"]) {
+    if (!item.is_object() || !item.contains("title") || !item["title"].is_string() ||
+        !item.contains("url") || !item["url"].is_string())
+      continue;
+    auto title = item["title"].get<std::string>();
+    auto url = item["url"].get<std::string>();
+    if (title.empty() || !url.starts_with(tonePrefix)) continue;
+    const auto slug = std::string_view(url).substr(tonePrefix.size());
+    if (slug.empty() || slug.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != slug.npos)
+      continue;
+    const int id = item.contains("id") && item["id"].is_number_integer() ? item["id"].get<int>() : 0;
+    auto format = item.contains("format") && item["format"].is_string()
+        ? item["format"].get<std::string>() : std::string{};
+    result.tones.push_back({std::move(title), std::move(url), id, std::move(format)});
+    if (result.tones.size() == 10) break;
+  }
+  return result;
+}
+
+inline CatalogResult fetchCatalogTones(pulp::runtime::BackgroundJobContext& job,
+                                       std::string_view query, int page, std::string_view accessToken) {
+  const auto response = catalogRequest(job, catalogRoute(query, page), {}, accessToken);
+  if (!response.ok()) {
+    if (!job.is_cancelled())
+      pulp::runtime::log_warn("TONE3000 catalog request failed (HTTP {}): {}",
+                              response.status_code, response.error);
+    if (response.status_code == 401)
+      return {.error = "Sign in to search TONE3000", .needsSignIn = true};
+    return {{}, query.empty() ? "Could not load trending tones" : "Could not search TONE3000"};
+  }
+  return parseCatalogTones(response.body);
+}
+
+inline CatalogResult fetchCatalogModels(pulp::runtime::BackgroundJobContext& job,
+                                        const CatalogTone& tone, int page, std::string_view token) {
+  auto route = "/api/v1/models?tone_id=" + std::to_string(tone.id) +
+               "&page=" + std::to_string(page) + "&page_size=10";
+  if (tone.format == "nam") route += "&architecture=2";
+  const auto response = catalogRequest(job, route, {}, token);
+  if (response.status_code == 401)
+    return {.error = "Sign in to browse models", .needsSignIn = true};
+  if (!response.ok()) return {.error = "Could not load models"};
+  const auto document = nlohmann::json::parse(response.body, nullptr, false);
+  if (!document.is_object() || !document.contains("data") || !document["data"].is_array())
+    return {.error = "Could not read the model list"};
+  CatalogResult result;
+  if (document.contains("total_pages") && document["total_pages"].is_number_integer())
+    result.totalPages = static_cast<int>(std::clamp(document["total_pages"].get<std::int64_t>(),
+                                                   std::int64_t{1}, std::int64_t{100000}));
+  for (const auto& model : document["data"]) {
+    if (!model.is_object() || !model.contains("name") || !model["name"].is_string() ||
+        !model.contains("model_url") || !model["model_url"].is_string())
+      continue;
+    auto url = model["model_url"].get<std::string>();
+    if (!isCatalogDownloadUrl(url)) continue;
+    result.tones.push_back({model["name"].get<std::string>(), std::move(url), 0, tone.format});
+    if (result.tones.size() == 10) break;
+  }
+  return result;
+}
+
+inline pulp::runtime::BackgroundJobService& catalogJobs() {
+  static pulp::runtime::BackgroundJobService service;
+  return service;
+}
+
+}  // namespace t3k
