@@ -1,0 +1,58 @@
+name: TONE3000 Native macOS Acceptance
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tone3000-native-macos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  acceptance:
+    name: TONE3000 native macOS acceptance
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, ARM64, tone3000-native-gate]
+    timeout-minutes: 120
+    steps:
+      - name: Check out TONE3000
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: project
+          persist-credentials: false
+      - name: Check out the governed Pulp build wrapper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Generous-Corp/pulp
+          ref: 1487d1267a81a45ff4fc7db1db696f97362166e6
+          path: pulp-infra
+          persist-credentials: false
+      - name: Verify released SDK and fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/inputs" "$GITHUB_WORKSPACE/sdk"
+          curl -fsSL --retry 2 https://github.com/Generous-Corp/pulp/releases/download/v1.302.0/pulp-sdk-darwin-arm64.tar.gz -o "$GITHUB_WORKSPACE/inputs/sdk.tar.gz"
+          echo 'bf483b39272903b562ee5218500e22972ae8028373487a32ac54e13419f8cee1  '"$GITHUB_WORKSPACE/inputs/sdk.tar.gz" | shasum -a 256 -c
+          tar -xzf "$GITHUB_WORKSPACE/inputs/sdk.tar.gz" -C "$GITHUB_WORKSPACE/sdk" --strip-components 1
+          source=https://raw.githubusercontent.com/danielraffel/pulp-gpu-nam/4a3b12aeab7f51cd961d38a4de2af68ad83d2a70/src/models
+          curl -fsSL --retry 2 "$source/wavenet_a1_standard.nam" -o "$GITHUB_WORKSPACE/inputs/model.nam"
+          curl -fsSL --retry 2 "$source/cabinet.wav" -o "$GITHUB_WORKSPACE/inputs/cabinet.wav"
+          echo 'ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1  '"$GITHUB_WORKSPACE/inputs/model.nam" | shasum -a 256 -c
+          echo '85931647992bb5035d9c29e5da1b4f410402b801b171923bc015bb4a0cde9da6  '"$GITHUB_WORKSPACE/inputs/cabinet.wav" | shasum -a 256 -c
+      - name: Build local plugin formats
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S "$GITHUB_WORKSPACE/project/native" -B "$GITHUB_WORKSPACE/project/build-acceptance" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/sdk"
+          "$GITHUB_WORKSPACE/pulp-infra/tools/ci/governed-build.sh" cmake --build "$GITHUB_WORKSPACE/project/build-acceptance" --target Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP tone3000-check-rig-state
+      - name: Check hosted audio and state restore
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$GITHUB_WORKSPACE/project/build-acceptance"
+          "$build/tone3000-check-rig-state" "$GITHUB_WORKSPACE/inputs/model.nam" "$GITHUB_WORKSPACE/inputs/cabinet.wav" "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" "$build/VST3/TONE3000 Native Preview.vst3"
