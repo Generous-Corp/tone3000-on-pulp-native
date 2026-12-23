@@ -1,0 +1,15 @@
+[project]
+name = "tone3000-on-pulp-native"
+type = "cmake"
+platforms = ["macos"]
+
+[ship]
+base_branch = "main"
+
+[validation]
+pr_gates = false
+
+[auto_merge]
+fleet_review_required = true
+reviewer_signers = ["pulp-review", "infra-review2"]
+reviewer_stamp_sessions = ["fleet-pass-reviewer-*"]
