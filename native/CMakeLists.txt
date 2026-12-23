@@ -17,6 +17,7 @@ endif()
 
 option(T3K_PROCESSOR_ONLY "Build the offline processor tools without the editor or plugin formats" OFF)
 option(T3K_FORMAT_TEST_ONLY "Build editor-free CLAP and VST3 modules for hosted verification" OFF)
+option(T3K_AAX_PREVIEW "Build the optional TONE3000 Native Preview AAX plug-in" OFF)
 if(T3K_PROCESSOR_ONLY AND T3K_FORMAT_TEST_ONLY)
     message(FATAL_ERROR "Choose either offline processor tools or hosted format verification")
 endif()
@@ -96,10 +97,10 @@ else()
         endif()
 
         set(_formats VST3 CLAP Standalone)
-        if(PULP_ENABLE_AAX AND NOT PULP_HAS_AAX)
-            message(FATAL_ERROR "AAX was requested but is unavailable. Use an AAX-capable Pulp SDK and set PULP_AAX_SDK_DIR to the external Avid SDK.")
+        if(T3K_AAX_PREVIEW AND NOT PULP_HAS_AAX)
+            message(FATAL_ERROR "AAX was requested but is unavailable. Use an AAX-capable Pulp SDK, enable PULP_ENABLE_AAX, and set PULP_AAX_SDK_DIR to the external Avid SDK.")
         endif()
-        if(PULP_HAS_AAX)
+        if(T3K_AAX_PREVIEW)
             list(APPEND _formats AAX)
         endif()
         option(T3K_MACOS_AUV3 "Build a macOS AUv3 preview instead of the AUv2 component" OFF)
@@ -130,8 +131,16 @@ else()
         MANUFACTURER "${_vendor}"
         VERSION "${_plugin_version}"
         CATEGORY Effect
+        AAX_PRODUCT_CODE T3KP
+        AAX_NATIVE_CODE T3KN
         PROCESSOR_FACTORY createTone3000
         SOURCES src/Processor.cpp src/PitchStage.cpp)
+    if(T3K_AAX_PREVIEW AND TARGET Tone3000Native_AAX)
+        add_custom_command(TARGET Tone3000Native_AAX POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "$<TARGET_BUNDLE_CONTENT_DIR:Tone3000Native_AAX>/Factory Presets"
+            COMMENT "Staging AAX factory preset directory")
+    endif()
     if(APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/tone3000.png")
         foreach(_icon_target IN ITEMS Tone3000Native_Standalone Tone3000Native_AU
                                      Tone3000Native_VST3 Tone3000Native_CLAP)

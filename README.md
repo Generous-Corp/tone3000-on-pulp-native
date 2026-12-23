@@ -22,7 +22,7 @@ earlier build.
 
 ```sh
 cmake -S native -B build-aax-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_PREFIX_PATH="$PULP_SDK" -DPULP_ENABLE_AAX=ON \
+  -DCMAKE_PREFIX_PATH="$PULP_SDK" -DPULP_ENABLE_AAX=ON -DT3K_AAX_PREVIEW=ON \
   -DPULP_AAX_SDK_DIR="$AAX_SDK_DIR" -DT3K_REQUIRE_CATALOG_SIGN_IN=ON \
   -DT3K_CATALOG_CLIENT_ID="$T3K_CATALOG_CLIENT_ID"
 "$PULP_SOURCE/tools/ci/governed-build.sh" cmake --build build-aax-release \
