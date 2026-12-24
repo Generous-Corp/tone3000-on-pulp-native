@@ -8,7 +8,7 @@ Vellum SDK, and Vellum iOS support first ships in v0.2.12.
 | Requirement | Status | Evidence |
 | --- | --- | --- |
 | Vellum SDK for the AUv3 editor | missing | `native/CMakeLists.txt` enters the Vellum editor package only outside `T3K_PROCESSOR_ONLY`; the Pulp iOS guidance requires an iOS Vellum slice before `pulp_add_ios_auv3(... UI ...)` can build. |
-| Pulp SDK route for an iOS processor | blocked | Pulp publishes no iOS SDK archive, and a source build of its default targets for the arm64 simulator stops at Pulp f49403cb68: the standalone host's macOS sources and several desktop tools are configured for iOS, so `cmake --install` has nothing complete to install. `native/CMakeLists.txt` already accepts a source-built Pulp on iOS (unversioned `find_package`), so the commands below apply once that install works. |
+| Pulp SDK route for an iOS processor | builds | Pulp publishes no iOS SDK archive, so this uses a Pulp source build. It needs Pulp's iOS source-install fix, which is not on Pulp main yet; with it, the commands below compile and link the processor for the arm64 simulator and for device. Nothing has run on either. |
 | Sign-in and token storage | missing | `native/src/CatalogSignIn.hpp` and `native/src/Catalog.hpp` implement the desktop catalog flow, while no iOS host or keychain/token-storage source exists in this checkout. |
 | Local file import | missing | `native/src/LevelControls.hpp` owns the editor file chooser and is excluded from the processor-only iOS target; there is no iOS document picker or security-scoped URL bridge here. |
 | Audio route and interruption handling | unknown | Pulp supplies the generic iOS session contract in `pulp/core/format/include/pulp/format/ios_audio_session.h`, but this checkout has no iOS host app or AUv3 lifecycle code that configures `AVAudioSession` or verifies route/interruption recovery. |
@@ -18,8 +18,7 @@ Vellum SDK, and Vellum iOS support first ships in v0.2.12.
 
 ## Processor-only commands
 
-These commands have not completed yet: the Pulp build step fails as described
-above. `PULP_SOURCE` is a Pulp checkout and `WORK` an empty directory. Repeat
+`PULP_SOURCE` is a Pulp checkout and `WORK` an empty directory. Repeat
 with `iphoneos` in place of `iphonesimulator` for a device build.
 
 ```sh

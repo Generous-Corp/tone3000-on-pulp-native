@@ -225,8 +225,11 @@ if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
     endif()
 endif()
 
-add_executable(tone3000-render-model EXCLUDE_FROM_ALL tools/render-model.cpp)
-target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pulp::host)
+# Pulp ships no plugin host on iOS.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    add_executable(tone3000-render-model EXCLUDE_FROM_ALL tools/render-model.cpp)
+    target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pulp::host)
+endif()
 
 add_executable(tone3000-check-rig-state EXCLUDE_FROM_ALL tools/check-rig-state.cpp)
 target_link_libraries(tone3000-check-rig-state PRIVATE Tone3000Native::Processor)
