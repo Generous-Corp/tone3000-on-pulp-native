@@ -8,7 +8,7 @@ Vellum SDK, and Vellum iOS support first ships in v0.2.12.
 | Requirement | Status | Evidence |
 | --- | --- | --- |
 | Vellum SDK for the AUv3 editor | missing | `native/CMakeLists.txt` enters the Vellum editor package only outside `T3K_PROCESSOR_ONLY`; the Pulp iOS guidance requires an iOS Vellum slice before `pulp_add_ios_auv3(... UI ...)` can build. |
-| Pulp SDK route for an iOS processor | works | Configure Pulp from source, install its package, then configure this checkout with `-DPulp_DIR=<prefix>/lib/cmake/Pulp -DT3K_PROCESSOR_ONLY=ON`; `native/CMakeLists.txt` uses an unversioned `find_package(Pulp CONFIG REQUIRED)` on iOS so the source-build version is accepted. |
+| Pulp SDK route for an iOS processor | blocked | Pulp publishes no iOS SDK archive, and a source build of its default targets for the arm64 simulator stops at Pulp f49403cb68: the standalone host's macOS sources and several desktop tools are configured for iOS, so `cmake --install` has nothing complete to install. `native/CMakeLists.txt` already accepts a source-built Pulp on iOS (unversioned `find_package`), so the commands below apply once that install works. |
 | Sign-in and token storage | missing | `native/src/CatalogSignIn.hpp` and `native/src/Catalog.hpp` implement the desktop catalog flow, while no iOS host or keychain/token-storage source exists in this checkout. |
 | Local file import | missing | `native/src/LevelControls.hpp` owns the editor file chooser and is excluded from the processor-only iOS target; there is no iOS document picker or security-scoped URL bridge here. |
 | Audio route and interruption handling | unknown | Pulp supplies the generic iOS session contract in `pulp/core/format/include/pulp/format/ios_audio_session.h`, but this checkout has no iOS host app or AUv3 lifecycle code that configures `AVAudioSession` or verifies route/interruption recovery. |
@@ -18,40 +18,22 @@ Vellum SDK, and Vellum iOS support first ships in v0.2.12.
 
 ## Processor-only commands
 
-Build Pulp from source and install it to a per-build prefix first. Then run the
-following commands from this checkout. They configure and compile the same
-processor-only target for the arm64 simulator and for iphoneos.
+These commands have not completed yet: the Pulp build step fails as described
+above. `PULP_SOURCE` is a Pulp checkout and `WORK` an empty directory. Repeat
+with `iphoneos` in place of `iphonesimulator` for a device build.
 
 ```sh
-cmake -S /Volumes/Atelier/Code/pulp -B /Volumes/Atelier/Code/pulp-build-ios-sim \
-  -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator \
-  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.4 \
-  -DPULP_ENABLE_GPU=OFF -DPULP_BUILD_TESTS=OFF \
-  -DCMAKE_INSTALL_PREFIX=/Volumes/Atelier/Code/pulp-sdk-ios-sim
-~/bin/leased-build -- cmake --build /Volumes/Atelier/Code/pulp-build-ios-sim --config Debug
-~/bin/leased-build -- cmake --install /Volumes/Atelier/Code/pulp-build-ios-sim
+ios=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS
+  -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=16.4)
 
-cmake -S native -B build-ios-sim -G Xcode \
-  -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator \
-  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.4 \
-  -DPulp_DIR=/Volumes/Atelier/Code/pulp-sdk-ios-sim/lib/cmake/Pulp \
-  -DT3K_PROCESSOR_ONLY=ON
-~/bin/leased-build -- cmake --build build-ios-sim --config Debug \
-  --target tone3000-check-rig-state
+cmake -S "$PULP_SOURCE" -B "$WORK/pulp" "${ios[@]}" -DPULP_ENABLE_GPU=OFF \
+  -DPULP_BUILD_TESTS=OFF -DPULP_BUILD_EXAMPLES=OFF \
+  -DCMAKE_INSTALL_PREFIX="$WORK/sdk"
+cmake --build "$WORK/pulp"
+cmake --install "$WORK/pulp"
 
-cmake -S /Volumes/Atelier/Code/pulp -B /Volumes/Atelier/Code/pulp-build-ios \
-  -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
-  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.4 \
-  -DPULP_ENABLE_GPU=OFF -DPULP_BUILD_TESTS=OFF \
-  -DCMAKE_INSTALL_PREFIX=/Volumes/Atelier/Code/pulp-sdk-ios
-~/bin/leased-build -- cmake --build /Volumes/Atelier/Code/pulp-build-ios --config Debug
-~/bin/leased-build -- cmake --install /Volumes/Atelier/Code/pulp-build-ios
-
-cmake -S native -B build-ios -G Xcode \
-  -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
-  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.4 \
-  -DPulp_DIR=/Volumes/Atelier/Code/pulp-sdk-ios/lib/cmake/Pulp \
-  -DT3K_PROCESSOR_ONLY=ON
-~/bin/leased-build -- cmake --build build-ios --config Debug \
-  --target tone3000-check-rig-state
+cmake -S native -B "$WORK/tone3000" "${ios[@]}" \
+  -DPulp_DIR="$WORK/sdk/lib/cmake/Pulp" -DT3K_PROCESSOR_ONLY=ON
+cmake --build "$WORK/tone3000" --target tone3000-check-rig-state
 ```
