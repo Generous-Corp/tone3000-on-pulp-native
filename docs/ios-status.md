@@ -8,7 +8,7 @@ Vellum SDK, and Vellum iOS support first ships in v0.2.12.
 | Requirement | Status | Evidence |
 | --- | --- | --- |
 | Vellum SDK for the AUv3 editor | missing | `native/CMakeLists.txt` enters the Vellum editor package only outside `T3K_PROCESSOR_ONLY`; the Pulp iOS guidance requires an iOS Vellum slice before `pulp_add_ios_auv3(... UI ...)` can build. |
-| Pulp SDK route for an iOS processor | builds | Pulp publishes no iOS SDK archive, so this uses a Pulp source build. It needs Pulp's iOS source-install fix, which is not on Pulp main yet; with it, the commands below compile and link the processor for the arm64 simulator and for device. Nothing has run on either. |
+| Pulp SDK route for an iOS processor | builds | Pulp publishes no iOS SDK archive, so this uses a Pulp source build. It needs Pulp main at or after https://github.com/Generous-Corp/pulp/pull/14036. With that, the commands below compile and link the processor for the arm64 simulator and for device. Nothing has run on either. |
 | Sign-in and token storage | missing | `native/src/CatalogSignIn.hpp` and `native/src/Catalog.hpp` implement the desktop catalog flow, while no iOS host or keychain/token-storage source exists in this checkout. |
 | Local file import | missing | `native/src/LevelControls.hpp` owns the editor file chooser and is excluded from the processor-only iOS target; there is no iOS document picker or security-scoped URL bridge here. |
 | Audio route and interruption handling | unknown | Pulp supplies the generic iOS session contract in `pulp/core/format/include/pulp/format/ios_audio_session.h`, but this checkout has no iOS host app or AUv3 lifecycle code that configures `AVAudioSession` or verifies route/interruption recovery. |

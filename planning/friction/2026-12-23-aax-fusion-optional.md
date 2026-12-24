@@ -1,5 +1,11 @@
 # AAX Fusion setup incorrectly treated as a release blocker
 
+**Correction for the v0.0.4 workflow.** Retail Pro Tools requires PACE signing
+even when Fusion copy protection is disabled. The earlier Apple-only packages
+established macOS installer verification. Their AAX host acceptance was open.
+Use the authorized PACE signer and verify both signatures on the final payload.
+
+
 **Status:** FIXED
 **Filed:** 2026-12-23 by Codex on M5
 **Owner:** agent
