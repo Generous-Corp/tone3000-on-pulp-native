@@ -1,0 +1,118 @@
+name: TONE3000 desktop engine
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    name: ${{ matrix.platform }} x64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux
+            os: ubuntu-24.04
+            archive: pulp-sdk-linux-x64.tar.gz
+            checksum: 86788d9725f86ac533b00bbe4675149b04288112d5516e16c3336d219b60bd93
+          - platform: Windows
+            os: windows-2025
+            archive: pulp-sdk-windows-x64.tar.gz
+            checksum: a72e8a3e7e99d84a9737a50477e7f880c1f8c45d4194974e0eab6c2d1c4cbcfd
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      PULP_RELEASE: https://github.com/Generous-Corp/pulp/releases/download/v1.305.5
+    steps:
+      - name: Check out TONE3000
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install Pulp SDK dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig1-dev libgtk-3-dev libjack-jackd2-dev libwebkit2gtk-4.1-dev
+
+      - name: Verify and extract the Pulp SDK
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          CHECKSUM: ${{ matrix.checksum }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 "$PULP_RELEASE/$ARCHIVE" -o "$ARCHIVE"
+          printf '%s  %s\n' "$CHECKSUM" "$ARCHIVE" | sha256sum --check
+          tar -xzf "$ARCHIVE"
+
+      - name: Verify the NAM and IR fixtures
+        run: |
+          mkdir -p fixtures
+          cd fixtures
+          source_url=https://raw.githubusercontent.com/danielraffel/pulp-gpu-nam/4a3b12aeab7f51cd961d38a4de2af68ad83d2a70/src/models
+          curl -fsSL --retry 3 "$source_url/wavenet_a1_standard.nam" -o model.nam
+          curl -fsSL --retry 3 "$source_url/cabinet.wav" -o cabinet.wav
+          sha256sum --check <<'CHECKSUMS'
+          ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1  model.nam
+          85931647992bb5035d9c29e5da1b4f410402b801b171923bc015bb4a0cde9da6  cabinet.wav
+          CHECKSUMS
+
+      - name: Build the processor and editor-free formats
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # CMake picks the Visual Studio that the runner image ships.
+            generator=(-A x64)
+          else
+            generator=(-G Ninja -DCMAKE_BUILD_TYPE=Release)
+          fi
+          sdk="$RUNNER_TEMP/pulp-sdk"
+          cmake -S native -B build-processor "${generator[@]}" \
+            -DCMAKE_PREFIX_PATH="$sdk" -DT3K_PROCESSOR_ONLY=ON
+          cmake --build build-processor --config Release --parallel 2 --target tone3000-render-model
+          cmake -S native -B build-formats "${generator[@]}" \
+            -DCMAKE_PREFIX_PATH="$sdk" -DT3K_FORMAT_TEST_ONLY=ON
+          cmake --build build-formats --config Release --parallel 2 --target \
+            Tone3000Native_VST3 Tone3000Native_CLAP tone3000-check-rig-state
+
+      - name: Check state restore and render audio
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            sdk_lib=$(cygpath -u "$RUNNER_TEMP/pulp-sdk/lib")
+            export PATH="$sdk_lib:$PATH"
+            renderer=build-processor/Release/tone3000-render-model.exe
+            check=build-formats/Release/tone3000-check-rig-state.exe
+          else
+            renderer=build-processor/tone3000-render-model
+            check=build-formats/tone3000-check-rig-state
+          fi
+          clap=$(find build-formats -type f -name 'TONE3000 Format Test.clap')
+          test -f "$clap"
+          "$check" fixtures/model.nam fixtures/cabinet.wav "$PWD/$clap" \
+            'build-formats/VST3/TONE3000 Format Test.vst3'
+
+          python ci/prepare-render-input.py fixtures/input.wav
+          mkdir -p reference candidate
+          python -c 'from pathlib import Path; Path("reference/1.wav").write_bytes(bytes.fromhex(Path("ci/reference-arm64.hex").read_text()))'
+          "$renderer" fixtures/model.nam fixtures/input.wav candidate/1.wav \
+            --cabinet fixtures/cabinet.wav --block 128
+          python native/tools/check-reamp-parity.py reference candidate \
+            --tracks 1 --frames 4096 --channels 2 --report-only > comparison.json
+          python - <<'PY'
+          import json
+          import os
+
+          with open("comparison.json", encoding="utf-8") as report:
+              peak = json.load(report)["peak_residual_dbfs"]
+          residual = "−∞ dBFS (identical samples)" if peak is None else f"{peak:.2f} dBFS"
+          print(f"Peak difference from macOS arm64: {residual}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(f"Peak difference from macOS arm64: **{residual}**\n")
+          PY

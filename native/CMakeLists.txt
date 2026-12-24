@@ -180,6 +180,10 @@ endif()
 
 target_compile_features(Tone3000Native_Core PUBLIC cxx_std_23)
 target_include_directories(Tone3000Native_Core SYSTEM PUBLIC "${T3K_RESAMPLER_INCLUDE_DIR}")
+if(WIN32)
+    # WDL includes windows.h through ChainRate.hpp.
+    target_compile_definitions(Tone3000Native_Core PUBLIC NOMINMAX)
+endif()
 # The bundled resampler's WDL headers require signed plain char. On Linux
 # AArch64, GCC and Clang default to unsigned char.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
