@@ -64,3 +64,7 @@ The next coherent provider implementation is `Impl::A2Plan` plus `DawnSharedIoA2
 ## CI milestone
 
 At exact head `d142796`, the TONE3000 PR reported macOS acceptance, Linux x64, Windows x64, and analysis checks green. Astra exact-head review and ready-for-review admission remained pending. This ledger update creates a new PR head, so the checks must be rerun and reread.
+
+## Harness hardening
+
+The matrix renderer now emits per-instance GPU stage/block/fallback telemetry, and PR 18 validates every instance in four-lane cells. Exact-head CI and Astra review must rerun after this code change.
