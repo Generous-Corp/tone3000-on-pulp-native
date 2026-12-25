@@ -56,3 +56,7 @@ The status ledger is committed on PR 18, so its own commit changes that PR head.
 ## Latest CI observation
 
 PR 18 at the last remote read had Linux x64 and all analysis checks green. Windows x64 was in progress and macOS acceptance was queued. The six-cell runtime matrix remained unexecuted.
+
+## A2 provider seam audit
+
+The next coherent provider implementation is `Impl::A2Plan` plus `DawnSharedIoA2Program`, with five provider-owned bindings, persistent per-stream history, slot bind groups, a new submit kind, reset/release, device-loss, fallback, and lifecycle tests. The current branch has no safe partial implementation of that seam. A placeholder would falsely advertise A2 support and is rejected.
