@@ -79,3 +79,10 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 - Pulp PR 14187 exact head `220251fb5cc88f8cb881f28943f4ec79f6ae29e1` remains draft. Focused A2 test evidence is 6 cases and 81 assertions. Full Dawn/real-GPU execution and exact-head Astra review remain open.
 - Pulp v1.311.0 SDK archive `d8b9218af2ea7eaf3527c0627b6f3d3a2388f91383941a4dfcdd43dca3b68db4` remains held because the provider dylib scan still finds forbidden development markers. No release build or publication uses it.
 - Live Logic, REAPER, Pro Tools receipts, corrected SDK, clean five-format package, signing, notarization, stapling, Gatekeeper verification, and public v0.0.4 publication remain open.
+
+
+## Execution loop update — 2026-12-25T20:15Z
+
+- PR 19 review found a provenance gap where `codesign_identity` was null. Repair pushed at `1bab28218a45541c13beb327b86ce83a2aca7542`. New CI is running and the PR remains draft.
+- PR 20 exact head `322b454605c64f401085ca4c28f1c73c1b812689` is green, and its validator correctly rejects the existing candidate because forbidden development markers remain and stapler validation fails.
+- No local source repair remains for Pulp issue 14167. Pulp and Vellum fixes are merged. A fresh Pulp SDK must be built against Vellum SDK v0.2.12 and rescanned.
