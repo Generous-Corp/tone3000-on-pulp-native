@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Catalog.hpp"
+#include "CatalogRefreshPolicy.hpp"
 
 #include <pulp/runtime/url.hpp>
 
@@ -75,7 +76,8 @@ public:
       return true;
     }
     if (!response_) {
-      if (accessToken.empty() && !refreshToken.empty() && !refreshing_) {
+      if (refreshPolicy_.canRefresh(now, accessToken.empty(), !refreshToken.empty(),
+                                    deviceCode_.empty(), !refreshing_)) {
         refreshing_ = true;
         submit("/api/v1/oauth/token", "grant_type=refresh_token&refresh_token=" +
                pulp::runtime::form_encode(refreshToken) + "&client_id=" + std::string(clientId));
@@ -153,7 +155,10 @@ public:
     const auto error = text("error");
     if (refreshing_) {
       if (error == "invalid_grant") signOut();
-      else cancel();
+      else {
+        cancel();
+        refreshPolicy_.defer(now);
+      }
       status = "Could not restore TONE3000 sign-in";
       return true;
     }
@@ -213,6 +218,7 @@ private:
   pulp::runtime::BackgroundJobHandle job_;
   std::string deviceCode_;
   std::chrono::seconds pollInterval_{5};
+  CatalogRefreshPolicy refreshPolicy_;
   Clock::time_point nextPoll_;
   Clock::time_point codeExpires_;
   Clock::time_point tokenExpires_;
