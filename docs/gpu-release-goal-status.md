@@ -68,3 +68,5 @@ At exact head `d142796`, the TONE3000 PR reported macOS acceptance, Linux x64, W
 ## Harness hardening
 
 The matrix renderer now emits per-instance GPU stage/block/fallback telemetry, and PR 18 validates every instance in four-lane cells. Exact-head CI and Astra review must rerun after this code change.
+
+The harness now also validates per-instance telemetry indices and finite nonnegative timing samples before accepting a matrix receipt.
