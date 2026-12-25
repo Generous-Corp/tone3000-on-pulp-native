@@ -100,3 +100,10 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 
 - PR 19 exact head `1bab28218a45541c13beb327b86ce83a2aca7542` has Linux, Windows, and analysis checks green. macOS acceptance run `51841450042` has remained queued since 20:10:25Z with no runner start, so this is an infrastructure queue delay.
 - The PR remains draft until the queued macOS check and standing exact-head review complete.
+
+
+## Execution loop update — 2026-12-25T21:18Z
+
+- Reconnected to the M5s host. Its release planning scratch records the Vellum v0.2.13 release plan, including staged workflow, Linux/Windows producer runs, release rehearsal, tag, and publication gates. GitHub still lists v0.2.12 as the latest Vellum release, so v0.2.13 is not available to Pulp yet.
+- M5s did not expose a new TONE3000 live-host receipt or corrected SDK artifact during this recovery pass. Existing M5s `tone3000-m5s-aax-pilot` remains an older v0.0.3 pilot and is not evidence for v0.0.4.
+- Astra review of Pulp PR 14187 found one actionable lifecycle gap. CPU fallback has no reset seam matching the Dawn provider. A repair agent is working on the reset contract and proving test.
