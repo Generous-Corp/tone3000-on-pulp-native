@@ -86,3 +86,11 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 - PR 19 review found a provenance gap where `codesign_identity` was null. Repair pushed at `1bab28218a45541c13beb327b86ce83a2aca7542`. New CI is running and the PR remains draft.
 - PR 20 exact head `322b454605c64f401085ca4c28f1c73c1b812689` is green, and its validator correctly rejects the existing candidate because forbidden development markers remain and stapler validation fails.
 - No local source repair remains for Pulp issue 14167. Pulp and Vellum fixes are merged. A fresh Pulp SDK must be built against Vellum SDK v0.2.12 and rescanned.
+
+
+## Execution loop update — 2026-12-25T20:18Z
+
+- Fresh SDK investigation used clean Pulp `origin/main` at `f58fb1c04be8baa367700b0e005fa31a8dd33b5d`. `pulp.lock` pins Vellum v0.2.12 with archive SHA-256 `3f872f077284de30f1003883d1fef3e91e3372d61d90386b5a5b52e09b200c15`.
+- The staged Vellum v0.2.12 provider dylib SHA-256 is `4ed7720b670713a4fb4e3a3b98ddec3a84cd6a47f53c3b008a72ae3dda5e2cd0` and still contains `register_platform_services_exec_api`, `execAsync`, `PULP_SKP_CAPTURE_DIR`, `PULP_TEST_POINTER_DRAG`, `PULP_PARTIAL_REPAINT`, and `PULP_PARTIAL_RENDERING_DEBUG`.
+- Vellum fix commits are present locally at merge `ee4237c85` with version bump `11c620702`, but no v0.2.13 release exists yet. The external dependency is a Vellum v0.2.13 release or governed equivalent artifact.
+- Pulp PR 14187 remains draft and its exact-head review verdict is pending.
