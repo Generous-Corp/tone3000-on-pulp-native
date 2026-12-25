@@ -21,7 +21,7 @@ This file is the working status ledger for the release goal. Each phase stays ac
 | A2 provider contract | In progress | Pulp PR 14187 at `c2717a51db4e5e288807ba700693c4e8e4c9a441`. `NeuralA2` contract kind and validation tests landed. Implement provider-owned A2 program, history, bind groups, submit, reset, fallback, and device-loss lifecycle. |
 | A2 correctness proof | Diagnostic only | CPU reference, shader-plan invariants, and WGSL source checks are registered. No Dawn/Metal execution or independent oracle claim. |
 | Eligibility UX | Passed locally | 8-case eligibility test passed. Exact binary SHA-256 `2cde8c50a95329a90e47b5c3bc72995554d140c7ddff414cc6e20d6c7ef9f06a`. |
-| Host matrix harness | In progress | TONE3000 PR 18 at `3ab6b32`. Pinned A1 fixture, format checks, fail-closed telemetry, A/A, residual, lane, aggregate, and stale-output gates are implemented. Runtime matrix is still unexecuted. |
+| Host matrix harness | In progress | TONE3000 PR 18 last verified at `d4e1314`; reread the remote head each cycle. Pinned A1 fixture, format checks, fail-closed telemetry, A/A, residual, lane, aggregate, and stale-output gates are implemented. Runtime matrix is still unexecuted. |
 | 44.1/48/96 kHz | Code ready, runtime pending | Host-rate code supports all three rates. Direct DAW receipts remain required. |
 | Vellum editor | External owner | M5s handoff and corrected Vellum SDK are required. |
 | SDK shipping health | Blocked externally | Pulp issues 14167 and 14168 remain open. Do not use v1.309.0 for release. |
@@ -32,7 +32,7 @@ This file is the working status ledger for the release goal. Each phase stays ac
 ## Open PRs
 
 - Pulp PR 14187 remains draft. Current head `c2717a51db4e5e288807ba700693c4e8e4c9a441`. CI and exact-head adversarial review remain required.
-- TONE3000 PR 18 remains draft. Current head `3ab6b32`. CI and exact-head adversarial review remain required.
+- TONE3000 PR 18 remains draft. Last verified head `d4e1314`; reread the remote head each cycle. CI and exact-head adversarial review remain required.
 
 ## External blockers
 
@@ -49,3 +49,6 @@ This file is the working status ledger for the release goal. Each phase stays ac
 - One/four-instance matrix receipts at 32/64/128 frames with fixture hashes, A/A controls, lane residuals at or below -95 dBFS, zero unexpected fallbacks, zero deadline misses, and timing telemetry.
 - Logic, REAPER, and Pro Tools verification against the exact shipped bytes.
 - Public release URL and checksum.
+
+
+The status ledger is committed on PR 18, so its own commit changes that PR head. Never infer the current PR head from this file. Read the remote PR before each cycle and record the previous verified head here.
