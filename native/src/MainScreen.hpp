@@ -38,7 +38,7 @@ public:
       : resetRig_(&addAction("New rig", std::move(resetRig))),
         account_(&addAction("Account menu", std::move(account))),
         cpu_(&addAction("Use CPU audio", [selectGpu] { selectGpu(false); })),
-        gpu_(&addAction("Use GPU audio", [selectGpu] { selectGpu(true); })),
+        gpu_(&addAction("GPU audio: compatible NAM A1 WaveNet models at 48 kHz", [selectGpu] { selectGpu(true); })),
         inputClip_(&addAction("Clear input clipping", [this] { clearClip(inputMeter_, *inputClip_, inputMeterX); })),
         outputClip_(&addAction("Clear output clipping", [this] {
           clearClip(outputMeter_, *outputClip_, stereoMeters_ ? outputMeterLeftX : outputMeterX);
@@ -722,7 +722,8 @@ public:
     if (detail_) request_repaint();
   }
 
-  void setGpuPreference(bool requested, std::string text) {
+  void setGpuPreference(bool requested, std::string text, bool available = true) {
+    gpu_->set_enabled(available || requested);
     if (gpuRequested_ == requested && gpuText_ == text) return;
     gpuRequested_ = requested;
     gpuText_ = std::move(text);

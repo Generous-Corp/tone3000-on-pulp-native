@@ -44,7 +44,7 @@ public:
     output_.resize(input_.size());
     if (!gpuModel.empty()) {
       if (hasTiers()) {
-        gpuProblem_ = "NAM model is incompatible with GPU audio";
+        gpuProblem_ = "GPU needs a compatible NAM A1 WaveNet model";
       } else {
         try {
           gpu_ = GpuNam::create(gpuModel, *model_, gpuProblem_);

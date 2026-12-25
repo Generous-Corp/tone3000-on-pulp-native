@@ -4,6 +4,7 @@
 #include <json.hpp>
 #include <algorithm>
 #include <pulp/gpu_audio/gpu_audio_transport.hpp>
+#include <pulp/gpu_audio/gpu_model_eligibility.hpp>
 #include <pulp/gpu_audio/gpu_wavenet_realtime_node.hpp>
 #include <pulp/runtime/trace.hpp>
 #include <pulp/runtime/trace_session.hpp>
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <span>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -31,7 +33,7 @@ public:
   static std::unique_ptr<GpuNam> create(std::span<const uint8_t> bytes, nam::DSP& cpu,
                                         std::string_view& problem) {
     using namespace pulp::gpu_audio;
-    problem = "NAM model is incompatible with GPU audio";
+    problem = "GPU needs a compatible NAM A1 WaveNet model";
     const auto json = nlohmann::json::parse(bytes.begin(), bytes.end());
     if (json.value("architecture", "") != "WaveNet" ||
         !json.value("version", "").starts_with("0.5.")) return {};
@@ -69,6 +71,12 @@ public:
         .block_size = quantum, .sample_rate = 48000, .stream_instances = 1,
         .head_scale = weights.back(), .layers = layers, .weight_count = weights.size(),
     };
+    const auto eligibility = evaluate_gpu_wavenet_eligibility(
+        setup.session.descriptor, latency, true);
+    if (!eligibility.accepted()) {
+      problem = gpu_model_eligibility_reason_name(eligibility.reason);
+      return {};
+    }
     if (!validate_gpu_wavenet_descriptor(setup.session.descriptor).accepted()) return {};
     setup.session.weights = weights;
     setup.session.slots = capacity;

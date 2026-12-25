@@ -215,6 +215,7 @@ public:
   bool blockHasStereoIr(std::size_t index) const;
   struct GpuStatus {
     bool requested = false;
+    bool available = true;
     int latencySamples = 0;
     std::size_t cpuStages = 0, gpuStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;

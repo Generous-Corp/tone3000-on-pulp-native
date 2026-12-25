@@ -249,11 +249,12 @@ Processor::GpuStatus Processor::gpuStatus() const {
   }
   if (status.requested && status.latencySamples == 0) {
     if (rig_->route) status.problem = "Branched rigs use CPU audio";
-    else if (status.cpuStages == 0) status.problem = "No active NAM model";
+    else if (status.cpuStages == 0) status.problem = "Load a compatible NAM A1 WaveNet model for GPU audio";
     else if (!rigPrepared_) status.problem = "Audio processing has not started";
     else if (rigRate_ != ChainRate::baseRate) status.problem = "GPU audio requires a 48 kHz host";
     else if (status.problem.empty()) status.problem = "GPU audio could not start";
   }
+  status.available = !status.requested || status.gpuStages > 0;
   return status;
 }
 
