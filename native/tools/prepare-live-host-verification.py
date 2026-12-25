@@ -5,7 +5,7 @@ This tool only inventories installed hosts and records the test matrix. It does
 not launch a DAW, load a plug-in, or claim that any host test passed.
 """
 from __future__ import annotations
-import argparse, json, plistlib, subprocess
+import argparse, hashlib, json, plistlib, subprocess, wave
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -33,10 +33,27 @@ def bundle_version(app: Path) -> dict:
 
 
 def sha256(path: Path) -> str | None:
-    if not path.is_file():
+    if not path.exists():
         return None
-    result = subprocess.run(["shasum", "-a", "256", str(path)], capture_output=True, text=True, check=True)
-    return result.stdout.split()[0]
+    digest = hashlib.sha256()
+    if path.is_file():
+        digest.update(path.read_bytes())
+    else:
+        files = sorted(item for item in path.rglob("*") if item.is_file())
+        for item in files:
+            digest.update(item.relative_to(path).as_posix().encode())
+            digest.update(b"\0")
+            digest.update(item.read_bytes())
+    return digest.hexdigest()
+
+
+def validate_fixture(path: Path) -> dict:
+    if not path.is_file():
+        return {"present": False}
+    with wave.open(str(path), "rb") as audio:
+        channels, rate, frames = audio.getnchannels(), audio.getframerate(), audio.getnframes()
+    return {"present": True, "channels": channels, "sample_rate_hz": rate, "frames": frames,
+            "valid_pinned_stereo_48k": channels == 2 and rate == 48000 and frames > 0}
 
 
 def main() -> int:
@@ -44,18 +61,30 @@ def main() -> int:
     parser.add_argument("--plugin", type=Path, required=True, help="exact shipped plug-in bundle")
     parser.add_argument("--fixture", type=Path, required=True, help="pinned stereo WAV fixture")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--source-commit", default=None)
+    parser.add_argument("--pulp-version", default=None)
+    parser.add_argument("--vellum-version", default=None)
+    parser.add_argument("--logic-path", type=Path, default=HOSTS["logic"])
+    parser.add_argument("--reaper-path", type=Path, default=HOSTS["reaper"])
+    parser.add_argument("--pro-tools-path", type=Path, default=HOSTS["pro_tools"])
     args = parser.parse_args()
     manifest = {
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "status": "prepared_only",
         "claims": {"live_host_verification": False, "realtime_a2": False},
-        "hosts": {name: bundle_version(path) for name, path in HOSTS.items()},
+        "hosts": {"logic": bundle_version(args.logic_path), "reaper": bundle_version(args.reaper_path),
+                  "pro_tools": bundle_version(args.pro_tools_path)},
         "plugin": {"path": str(args.plugin), "exists": args.plugin.exists(), "sha256": sha256(args.plugin)},
-        "fixture": {"path": str(args.fixture), "exists": args.fixture.exists(), "sha256": sha256(args.fixture)},
+        "fixture": {"path": str(args.fixture), "sha256": sha256(args.fixture), **validate_fixture(args.fixture)},
+        "provenance": {"source_commit": args.source_commit, "pulp_version": args.pulp_version,
+                        "vellum_version": args.vellum_version, "codesign_identity": None},
         "matrix": {
             "sample_rates_hz": list(RATES),
             "instances": [1, 4],
-            "formats": ["AU", "VST3", "AAX"],
+            "host_formats": [{"host": "logic", "format": "AU", "rates_hz": list(RATES)},
+                             {"host": "reaper", "format": "VST3", "rates_hz": list(RATES)},
+                             {"host": "pro_tools", "format": "AAX", "rates_hz": list(RATES)}],
+            "block_sizes": [32, 64, 128],
             "required_receipts": [
                 "host_version_and_build", "plugin_bundle_sha256", "sample_rate", "block_size",
                 "instance_count", "catalog_auth_persisted", "GPU_or_CPU_path", "rendered_output_sha256",
