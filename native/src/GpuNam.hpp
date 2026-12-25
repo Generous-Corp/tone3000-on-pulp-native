@@ -4,8 +4,8 @@
 #include <json.hpp>
 #include <algorithm>
 #include <pulp/gpu_audio/gpu_audio_transport.hpp>
-#include <pulp/gpu_audio/gpu_model_eligibility.hpp>
 #include <pulp/gpu_audio/gpu_wavenet_realtime_node.hpp>
+#include "GpuEligibility.hpp"
 #include <pulp/runtime/trace.hpp>
 #include <pulp/runtime/trace_session.hpp>
 
@@ -71,12 +71,6 @@ public:
         .block_size = quantum, .sample_rate = 48000, .stream_instances = 1,
         .head_scale = weights.back(), .layers = layers, .weight_count = weights.size(),
     };
-    const auto eligibility = evaluate_gpu_wavenet_eligibility(
-        setup.session.descriptor, latency, true);
-    if (!eligibility.accepted()) {
-      problem = gpu_model_eligibility_reason_name(eligibility.reason);
-      return {};
-    }
     if (!validate_gpu_wavenet_descriptor(setup.session.descriptor).accepted()) return {};
     setup.session.weights = weights;
     setup.session.slots = capacity;

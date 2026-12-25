@@ -217,7 +217,7 @@ public:
     bool requested = false;
     bool available = true;
     int latencySamples = 0;
-    std::size_t cpuStages = 0, gpuStages = 0;
+    std::size_t cpuStages = 0, gpuStages = 0, gpuEligibleStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
     pulp::gpu_audio::GpuAudioRecoveryReason recovery{};
     std::string_view problem;

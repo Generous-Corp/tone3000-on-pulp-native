@@ -233,7 +233,12 @@ Processor::GpuStatus Processor::gpuStatus() const {
   for (const auto& block : rig_->blocks) {
     if (!block.settings.enabled) continue;
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
-      if (status.problem.empty()) status.problem = (*model)->stage.gpuProblem();
+      if (status.problem.empty()) {
+        status.problem = (*model)->stage.gpuProblem();
+        if (status.problem.empty() && (*model)->stage.gpuEligibility() != GpuEligibility::Eligible)
+          status.problem = gpuEligibilityText((*model)->stage.gpuEligibility());
+      }
+      if ((*model)->stage.gpuEligibility() == GpuEligibility::Eligible) ++status.gpuEligibleStages;
       const auto stageLatency = (*model)->stage.latencySamples();
       if (stageLatency > 0) ++status.gpuStages;
       else ++status.cpuStages;
@@ -254,7 +259,7 @@ Processor::GpuStatus Processor::gpuStatus() const {
     else if (rigRate_ != ChainRate::baseRate) status.problem = "GPU audio requires a 48 kHz host";
     else if (status.problem.empty()) status.problem = "GPU audio could not start";
   }
-  status.available = !status.requested || status.gpuStages > 0;
+  status.available = !rig_->route && status.gpuEligibleStages > 0 && status.problem.empty();
   return status;
 }
 

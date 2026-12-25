@@ -723,7 +723,7 @@ public:
   }
 
   void setGpuPreference(bool requested, std::string text, bool available = true) {
-    gpu_->set_enabled(available || requested);
+    gpu_->set_enabled(available || !requested);
     if (gpuRequested_ == requested && gpuText_ == text) return;
     gpuRequested_ = requested;
     gpuText_ = std::move(text);
