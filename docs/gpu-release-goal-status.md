@@ -107,3 +107,10 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 - Reconnected to the M5s host. Its release planning scratch records the Vellum v0.2.13 release plan, including staged workflow, Linux/Windows producer runs, release rehearsal, tag, and publication gates. GitHub still lists v0.2.12 as the latest Vellum release, so v0.2.13 is not available to Pulp yet.
 - M5s did not expose a new TONE3000 live-host receipt or corrected SDK artifact during this recovery pass. Existing M5s `tone3000-m5s-aax-pilot` remains an older v0.0.3 pilot and is not evidence for v0.0.4.
 - Astra review of Pulp PR 14187 found one actionable lifecycle gap. CPU fallback has no reset seam matching the Dawn provider. A repair agent is working on the reset contract and proving test.
+
+
+## Execution loop update — 2026-12-25T21:22Z
+
+- Vellum v0.2.13 tag now exists at `8200f01579f39ba10d3f8e868c72268ead3e219e`, pointing to main `b3a316e926cab262e3c41890e8393b795f0bad4d`. GitHub has not published a v0.2.13 release or SDK assets yet.
+- Vellum PR 1597 (version bump) is merged with green release checks. The remaining upstream publication workflow is external to TONE3000.
+- The corrected Pulp SDK can proceed once the v0.2.13 archive is published and its provider dylib passes the forbidden-marker scan.
