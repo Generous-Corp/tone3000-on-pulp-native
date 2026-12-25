@@ -60,3 +60,7 @@ PR 18 at the last remote read had Linux x64 and all analysis checks green. Windo
 ## A2 provider seam audit
 
 The next coherent provider implementation is `Impl::A2Plan` plus `DawnSharedIoA2Program`, with five provider-owned bindings, persistent per-stream history, slot bind groups, a new submit kind, reset/release, device-loss, fallback, and lifecycle tests. The current branch has no safe partial implementation of that seam. A placeholder would falsely advertise A2 support and is rejected.
+
+## CI milestone
+
+At exact head `d142796`, the TONE3000 PR reported macOS acceptance, Linux x64, Windows x64, and analysis checks green. Astra exact-head review and ready-for-review admission remained pending. This ledger update creates a new PR head, so the checks must be rerun and reread.
