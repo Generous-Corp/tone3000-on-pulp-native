@@ -142,6 +142,13 @@ public:
   explicit Processor(std::string preferencesPath = editorPreferencesPath())
       : preferencesPath_(std::move(preferencesPath)) {}
 
+  // Headless parity reference. Delay the CPU stream before the return converter.
+  static std::unique_ptr<Processor> makeDelayReference(std::size_t chainFrames) {
+    auto processor = std::make_unique<Processor>();
+    processor->referenceDelay_.resize(chainFrames);
+    return processor;
+  }
+
   static constexpr std::size_t maxBlocks = 16;
   pulp::format::PluginDescriptor descriptor() const override {
     return {
@@ -231,6 +238,8 @@ public:
   bool deserialize_plugin_state(std::span<const uint8_t> bytes) override;
 
   void prepare(const pulp::format::PrepareContext& context) override {
+    std::fill(referenceDelay_.begin(), referenceDelay_.end(), std::array<float, 2>{});
+    referenceDelayPosition_ = 0;
     inputLevel_ = state().param_reader(inputLevelId);
     outputLevel_ = state().param_reader(outputLevelId);
     gateThreshold_ = state().param_reader(gateThresholdId);
@@ -565,14 +574,26 @@ public:
 
     updatePitch();
     const auto renderHostRate = [&](std::size_t frames, auto source, auto sink) {
+      const auto render = [&](std::size_t count, auto chainSource, auto chainSink) {
+        if (referenceDelay_.empty()) {
+          renderChain(count, chainSource, chainSink);
+        } else {
+          renderChain(count, chainSource, [&](std::size_t i, float left, float right) {
+            const auto due = referenceDelay_[referenceDelayPosition_];
+            referenceDelay_[referenceDelayPosition_] = {left, right};
+            if (++referenceDelayPosition_ == referenceDelay_.size()) referenceDelayPosition_ = 0;
+            chainSink(i, due[0], due[1]);
+          });
+        }
+      };
       if (convertRate_) {
         chainRate_.process(frames, source,
             [&](const float* input, float* wet, float* wetRight, std::size_t chainFrames) {
-              renderChain(chainFrames, [&](std::size_t i) { return input[i]; },
-                          [&](std::size_t i, float l, float r) { wet[i] = l; wetRight[i] = r; });
+              render(chainFrames, [&](std::size_t i) { return input[i]; },
+                     [&](std::size_t i, float l, float r) { wet[i] = l; wetRight[i] = r; });
             }, sink);
       } else {
-        renderChain(frames, source, sink);
+        render(frames, source, sink);
       }
     };
     if (!pitch_.isRunning()) {
@@ -768,6 +789,7 @@ private:
   bool stepHistory(bool redo);
   bool removeBlockLocked(std::size_t index);
   void updateTail();
+  int gpuHostLatency() const;
   void updateLatency();
   void renderSerial(const Rig& rig, std::span<float> primary, std::span<float> secondary,
                     float targetDb, bool meterAudio, std::optional<ChainLane> lane = {},
@@ -793,6 +815,8 @@ private:
   bool convertRate_ = false;
   std::string preferencesPath_;
   ChainRate chainRate_;
+  std::vector<std::array<float, 2>> referenceDelay_;
+  std::size_t referenceDelayPosition_ = 0;
   std::array<float, 256> chainScratch_{}, rightScratch_{};
 
   static float gain(float value) { return std::pow(10.0f, levelDb(value) * 0.05f); }
