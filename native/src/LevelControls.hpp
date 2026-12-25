@@ -34,6 +34,7 @@ public:
       : processor_(static_cast<Processor&>(processor)),
         presetFolder_(userPresetDirectory()), params_(env.params) {
     PULP_TRACE_SCOPE_NAMED("lifecycle", "tone3000_editor_construct");
+    catalogAuth_.restore();
     flex().direction = vellum::view::FlexDirection::column;
     auto controls = std::make_unique<vellum::view::View>();
     controls->flex().direction = vellum::view::FlexDirection::column;
@@ -459,7 +460,7 @@ public:
         }
       }
     }
-    if ((catalog_->visible() || (signIn_ && signIn_->visible())) && catalogAuth_.update()) {
+    if (catalogAuth_.update()) {
       refreshCatalogSignIn();
       if (signIn_ && signIn_->visible() && !catalogAuth_.accessToken.empty()) {
         showCatalogSignIn(false);
@@ -936,7 +937,7 @@ private:
       showCatalogSignIn(true);
       return;
     }
-    catalogAuth_.accessToken.clear();
+    catalogAuth_.signOut();
     catalogAuth_.status = "Signed out";
     catalogSearch_->set_text("");
     if (catalog_->visible()) requestCatalog({}, 1);
@@ -1409,7 +1410,7 @@ private:
   }
 
   static std::string describeGpuStatus(const Processor::GpuStatus& status) {
-    if (!status.requested) return "CPU audio";
+    if (!status.requested) return status.problem.empty() ? "CPU audio" : "CPU audio · " + std::string(status.problem);
     if (status.gpuStages == 0) return "CPU audio · " + std::string(status.problem);
     const char* backend = status.gpuBlocks == 0 ? "GPU ready" : "GPU audio";
     if (status.recovery != pulp::gpu_audio::GpuAudioRecoveryReason::None)
@@ -1423,7 +1424,8 @@ private:
 
   void updateMainGpuStatus(const Processor::GpuStatus& status) {
     gpu_->set_on(status.requested);
-    main_->setGpuPreference(status.requested, describeGpuStatus(status));
+    gpu_->set_enabled(status.available || status.requested);
+    main_->setGpuPreference(status.requested && status.gpuStages > 0, describeGpuStatus(status), status.available);
   }
 
   void showGpuStatus() {

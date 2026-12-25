@@ -18,6 +18,7 @@ namespace t3k {
 class NamStage {
 public:
   void load(std::span<const uint8_t> bytes) {
+    gpuEligibility_ = inspectGpuEligibility(bytes);
     auto model = nam::get_dsp(nlohmann::json::parse(bytes.begin(), bytes.end()));
     if (!model || model->NumInputChannels() != 1 || model->NumOutputChannels() != 1)
       throw std::runtime_error("Expected a mono NAM model");
@@ -43,8 +44,10 @@ public:
     input_.resize(static_cast<std::size_t>(std::clamp(maxFrames, 1, 256)));
     output_.resize(input_.size());
     if (!gpuModel.empty()) {
-      if (hasTiers()) {
-        gpuProblem_ = "NAM model is incompatible with GPU audio";
+      if (gpuEligibility_ != GpuEligibility::Eligible) {
+        gpuProblem_ = gpuEligibilityText(gpuEligibility_);
+      } else if (hasTiers()) {
+        gpuProblem_ = "GPU audio does not support slimmable NAM models";
       } else {
         try {
           gpu_ = GpuNam::create(gpuModel, *model_, gpuProblem_);
@@ -71,6 +74,7 @@ public:
   int latencySamples() const noexcept { return gpu_ ? GpuNam::latency : 0; }
   std::size_t startupPadding() const noexcept { return startupPadding_; }
   std::string_view gpuProblem() const noexcept { return gpuProblem_; }
+  GpuEligibility gpuEligibility() const noexcept { return gpuEligibility_; }
   auto gpuTransportStatus() const noexcept {
     return gpu_ ? gpu_->transportStatus() : pulp::gpu_audio::GpuAudioStatus{};
   }
@@ -99,6 +103,7 @@ private:
   std::string_view gpuProblem_;
   std::size_t startupPadding_ = 0;
   bool active_ = false;
+  GpuEligibility gpuEligibility_ = GpuEligibility::Empty;
 };
 
 }  // namespace t3k
