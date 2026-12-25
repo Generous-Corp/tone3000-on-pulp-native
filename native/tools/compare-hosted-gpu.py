@@ -88,7 +88,9 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial):
         (Path(f"{stem}-lane-{lane}.wav")).unlink(missing_ok=True)
     command = [str(host), str(model), str(input_path), str(stem.with_suffix(".wav")),
                str(stem.with_suffix(".ns")), "--block", str(block), "--pace", "on",
-               "--instances", str(instances), "--lane-output-prefix", str(stem) + "-lane"]
+               "--instances", str(instances)]
+    if instances > 1:
+        command += ["--lane-output-prefix", str(stem) + "-lane"]
     if mode == "gpu":
         command += ["--gpu", "on"]
     with stem.with_suffix(".log").open("w") as log:
@@ -119,8 +121,8 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial):
         "aggregate_gpu_instances": int(aggregate.group(2)) if aggregate else None,
         "aggregate_gpu_blocks": int(aggregate.group(3)) if aggregate else None,
         "aggregate_fallback_blocks": int(aggregate.group(4)) if aggregate else None,
-        "gpu_blocks": log_value(log_text, r"total_gpu_blocks=(\d+)"),
-        "fallback_blocks": log_value(log_text, r"total_fallback_blocks=(\d+)"),
+        "gpu_blocks": log_value(log_text, r"gpu_blocks=(\d+)"),
+        "fallback_blocks": log_value(log_text, r"fallback_blocks=(\d+)"),
         "log": str(stem.with_suffix(".log")),
         "lane_prefix": str(stem) + "-lane",
     }
@@ -137,13 +139,13 @@ def main():
     args = parser.parse_args()
     if set(args.instances) != {1, 4} or set(args.blocks) != {32, 64, 128}:
         parser.error("the release matrix requires instances 1 and 4 with blocks 32, 64 and 128")
+    args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / "summary.json").unlink(missing_ok=True)
     for path in (args.host, args.model, args.input):
         if not path.is_file():
             parser.error(f"missing input: {path}")
     validate_a1_model(args.model)
     validate_stereo_48k_input(args.input)
-    args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "summary.json").unlink(missing_ok=True)
     summary = {"settings": {"instances": [1, 4], "blocks": [32, 64, 128],
                              "alternation": ["cpu", "gpu", "gpu", "cpu"]},
                "inputs": {str(path): sha256(path) for path in (args.host, args.model, args.input)},
