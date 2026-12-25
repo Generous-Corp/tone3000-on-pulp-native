@@ -1,3 +1,20 @@
+#include "src/CatalogRefreshPolicy.hpp"
+
+// Exercise the same scheduling predicate used by the live editor.
+static_assert([] {
+  using namespace std::chrono_literals;
+  t3k::CatalogRefreshPolicy policy;
+  const auto now = t3k::CatalogRefreshPolicy::Clock::time_point{};
+  if (!policy.canRefresh(now, true, true, true, true)) return false;
+  if (policy.canRefresh(now, true, true, false, true)) return false;
+  if (policy.canRefresh(now, true, true, true, false)) return false;
+  if (policy.canRefresh(now, false, true, true, true)) return false;
+  if (policy.canRefresh(now, true, false, true, true)) return false;
+  policy.defer(now);
+  return !policy.canRefresh(now + 29s, true, true, true, true) &&
+         policy.canRefresh(now + 30s, true, true, true, true) &&
+         !policy.canRefresh(now + 30s, true, true, false, true);
+}());
 #include "src/Catalog.hpp"
 #include "src/PresetFolder.hpp"
 #include "src/Processor.hpp"
