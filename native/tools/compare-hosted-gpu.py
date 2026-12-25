@@ -96,6 +96,12 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial):
     if not timings:
         raise SystemExit(f"renderer produced empty timing telemetry: {timing_path}")
     log_text = stem.with_suffix(".log").read_text()
+    aggregate = re.search(
+        r"^instances=(\d+) gpu_instances=(\d+) total_gpu_blocks=(\d+) "
+        r"total_fallback_blocks=(\d+) callback_overruns=(\d+)$",
+        log_text,
+        re.MULTILINE,
+    )
     return {
         "mode": mode,
         "trial": trial,
@@ -105,6 +111,10 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial):
         "callback_max_us": max(timings),
         "deadline_misses": log_value(log_text, r"scheduled_deadline_misses=(\d+)"),
         "callback_overruns": log_value(log_text, r"callback_overruns=(\d+)"),
+        "aggregate_instances": int(aggregate.group(1)) if aggregate else None,
+        "aggregate_gpu_instances": int(aggregate.group(2)) if aggregate else None,
+        "aggregate_gpu_blocks": int(aggregate.group(3)) if aggregate else None,
+        "aggregate_fallback_blocks": int(aggregate.group(4)) if aggregate else None,
         "gpu_blocks": log_value(log_text, r"total_gpu_blocks=(\d+)"),
         "fallback_blocks": log_value(log_text, r"total_fallback_blocks=(\d+)"),
         "log": str(stem.with_suffix(".log")),
@@ -129,6 +139,7 @@ def main():
     validate_a1_model(args.model)
     validate_stereo_48k_input(args.input)
     args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / "summary.json").unlink(missing_ok=True)
     summary = {"settings": {"instances": [1, 4], "blocks": [32, 64, 128],
                              "alternation": ["cpu", "gpu", "gpu", "cpu"]},
                "inputs": {str(path): sha256(path) for path in (args.host, args.model, args.input)},
@@ -162,6 +173,12 @@ def main():
                     raise SystemExit(f"required telemetry missing at {instances} instances, {block} frames")
                 if run["mode"] == "gpu" and any(run[key] is None for key in ("gpu_blocks", "fallback_blocks")):
                     raise SystemExit(f"GPU telemetry missing at {instances} instances, {block} frames")
+                if run["mode"] == "gpu" and instances > 1:
+                    if (run["aggregate_instances"] != instances or
+                            run["aggregate_gpu_instances"] != instances or
+                            run["aggregate_gpu_blocks"] <= 0 or
+                            run["aggregate_fallback_blocks"] != 0):
+                        raise SystemExit(f"aggregate GPU telemetry failed at {instances} instances, {block} frames")
                 if run["callback_p95_us"] <= 0 or run["callback_max_us"] <= 0:
                     raise SystemExit(f"timing telemetry missing at {instances} instances, {block} frames")
                 if run["deadline_misses"] or run["callback_overruns"]:
