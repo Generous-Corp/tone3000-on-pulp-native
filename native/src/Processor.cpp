@@ -1,4 +1,5 @@
 #include "Processor.hpp"
+#include <pulp/gpu_audio/gpu_audio_availability.hpp>
 
 #include <pulp/state/properties_file.hpp>
 #include "ArtworkUrl.hpp"
@@ -252,14 +253,17 @@ Processor::GpuStatus Processor::gpuStatus() const {
         status.recovery = transport.recovery_reason;
     }
   }
-  if (status.requested && status.latencySamples == 0) {
+  if (status.latencySamples == 0) {
     if (rig_->route) status.problem = "Branched rigs use CPU audio";
     else if (status.cpuStages == 0) status.problem = "Load a compatible NAM A1 WaveNet model for GPU audio";
     else if (!rigPrepared_) status.problem = "Audio processing has not started";
     else if (rigRate_ != ChainRate::baseRate) status.problem = "GPU audio requires a 48 kHz host";
-    else if (status.problem.empty()) status.problem = "GPU audio could not start";
+    else if (pulp::gpu_audio::forced_unavailable_reason() != pulp::gpu_audio::GpuAudioUnavailableReason::None)
+      status.problem = "GPU audio is disabled by configuration";
+    else if (status.requested && status.problem.empty()) status.problem = "GPU audio could not start";
   }
-  status.available = !rig_->route && status.gpuEligibleStages > 0 && status.problem.empty();
+  status.available = !rig_->route && rigPrepared_ && rigRate_ == ChainRate::baseRate &&
+      status.gpuEligibleStages > 0 && status.problem.empty();
   return status;
 }
 

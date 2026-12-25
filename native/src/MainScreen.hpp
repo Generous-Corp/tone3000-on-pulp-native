@@ -723,8 +723,9 @@ public:
   }
 
   void setGpuPreference(bool requested, std::string text, bool available = true) {
-    gpu_->set_enabled(available || !requested);
-    if (gpuRequested_ == requested && gpuText_ == text) return;
+    gpu_->set_enabled(available);
+    if (gpuRequested_ == requested && gpuText_ == text && gpuAvailable_ == available) return;
+    gpuAvailable_ = available;
     gpuRequested_ = requested;
     gpuText_ = std::move(text);
     repaintFooter();
@@ -1162,6 +1163,7 @@ private:
     canvas.set_text_align(vellum::canvas::TextAlign::center);
     canvas.set_font("sans-serif", 12);
     canvas.fill_text("CPU", 922, top + 22);
+    if (!gpuAvailable_) canvas.set_fill_color(Color::rgba(.45f, .45f, .48f, 1));
     canvas.fill_text("GPU", 972, top + 22);
   }
 
@@ -2247,6 +2249,7 @@ private:
   std::string cpuText_ = "CPU 0.0%";
   bool showInfoBar_ = true;
   bool gpuRequested_ = false;
+  bool gpuAvailable_ = true;
 };
 
 }  // namespace t3k

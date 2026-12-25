@@ -1409,7 +1409,7 @@ private:
   }
 
   static std::string describeGpuStatus(const Processor::GpuStatus& status) {
-    if (!status.requested) return "CPU audio";
+    if (!status.requested) return status.problem.empty() ? "CPU audio" : "CPU audio · " + std::string(status.problem);
     if (status.gpuStages == 0) return "CPU audio · " + std::string(status.problem);
     const char* backend = status.gpuBlocks == 0 ? "GPU ready" : "GPU audio";
     if (status.recovery != pulp::gpu_audio::GpuAudioRecoveryReason::None)
@@ -1423,8 +1423,8 @@ private:
 
   void updateMainGpuStatus(const Processor::GpuStatus& status) {
     gpu_->set_on(status.requested);
-    gpu_->set_enabled(status.available || !status.requested);
-    main_->setGpuPreference(status.requested, describeGpuStatus(status), status.available);
+    gpu_->set_enabled(status.available || status.requested);
+    main_->setGpuPreference(status.requested && status.gpuStages > 0, describeGpuStatus(status), status.available);
   }
 
   void showGpuStatus() {
