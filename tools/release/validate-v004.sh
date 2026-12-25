@@ -25,11 +25,10 @@ require_payload_format() {
 
 pkgutil --expand-full "$PKG" "$TMP/expanded" >/dev/null || { echo "FAIL: pkgutil could not expand package" >&2; exit 1; }
 mkdir "$TMP/payload"
-while IFS= read -r -d '' archive; do
-  ditto -x -k "$archive" "$TMP/payload" 2>/dev/null || tar -xf "$archive" -C "$TMP/payload" 2>/dev/null || true
-done < <(find "$TMP/expanded" -type f \( -name Payload -o -name '*.tar' -o -name '*.tar.gz' \) -print0)
-# pkgutil may already expose a directory when the archive is named Payload.
-find "$TMP/expanded" -type f -name Payload -exec sh -c 'tar -xf "$1" -C "$2" 2>/dev/null || ditto -x -k "$1" "$2" 2>/dev/null || true' _ {} "$TMP/payload" \;
+# pkgutil --expand-full materializes each component payload as a directory.
+while IFS= read -r -d '' payload_dir; do
+  cp -R "$payload_dir"/. "$TMP/payload"/
+done < <(find "$TMP/expanded" -type d -name Payload -print0)
 
 require_payload_format "AUv2" '*/Contents/MacOS/*'
 require_payload_format "AUv3" '*/PlugIns/*.appex/Contents/MacOS/*'
