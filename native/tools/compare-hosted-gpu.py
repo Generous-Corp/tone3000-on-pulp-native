@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Reproducible CPU/A1-GPU host matrix for the native TONE3000 renderer.
+
+Each cell runs CPU, GPU, GPU, CPU in fresh processes. The two same-mode runs
+are the A/A control. The middle pair supplies the CPU/GPU residual comparison.
+The renderer's paced log and nanosecond timing file provide deadline and p95
+callback measurements without adding timing work to the audio process.
+"""
+
+import argparse
+import hashlib
+import json
+import math
+import re
+import runpy
+import subprocess
+from pathlib import Path
+
+PARITY = runpy.run_path(str(Path(__file__).with_name("check-gpu-parity.py")))
+aligned_residual = PARITY["aligned_residual"]
+samples = PARITY["samples"]
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def percentile(values, fraction):
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    position = (len(ordered) - 1) * fraction
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower)
+
+
+def log_value(log, pattern, default=0):
+    match = re.search(pattern, log, re.MULTILINE)
+    return int(match.group(1)) if match else default
+
+
+def run_case(host, model, input_path, directory, instances, block, mode, trial):
+    stem = directory / f"{instances}inst-{block}frames-{mode}-{trial}"
+    command = [str(host), str(model), str(input_path), str(stem.with_suffix(".wav")),
+               str(stem.with_suffix(".ns")), "--block", str(block), "--pace", "on",
+               "--instances", str(instances), "--lane-output-prefix", str(stem) + "-lane"]
+    if mode == "gpu":
+        command += ["--gpu", "on"]
+    with stem.with_suffix(".log").open("w") as log:
+        subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300)
+    timings = [int(value) / 1000 for value in stem.with_suffix(".ns").read_text().split()]
+    log_text = stem.with_suffix(".log").read_text()
+    return {
+        "mode": mode,
+        "trial": trial,
+        "wav": str(stem.with_suffix(".wav")),
+        "sha256": sha256(stem.with_suffix(".wav")),
+        "callback_p95_us": percentile(timings, .95),
+        "callback_max_us": max(timings),
+        "deadline_misses": log_value(log_text, r"scheduled_deadline_misses=(\d+)"),
+        "callback_overruns": log_value(log_text, r"callback_overruns=(\d+)"),
+        "gpu_blocks": log_value(log_text, r"total_gpu_blocks=(\d+)"),
+        "fallback_blocks": log_value(log_text, r"total_fallback_blocks=(\d+)"),
+        "log": str(stem.with_suffix(".log")),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("host", type=Path)
+    parser.add_argument("model", type=Path)
+    parser.add_argument("input", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--instances", nargs="+", type=int, default=[1, 4])
+    parser.add_argument("--blocks", nargs="+", type=int, default=[32, 64, 128])
+    args = parser.parse_args()
+    if set(args.instances) != {1, 4} or set(args.blocks) != {32, 64, 128}:
+        parser.error("the release matrix requires instances 1 and 4 with blocks 32, 64 and 128")
+    for path in (args.host, args.model, args.input):
+        if not path.is_file():
+            parser.error(f"missing input: {path}")
+    args.output.mkdir(parents=True, exist_ok=True)
+    summary = {"settings": {"instances": [1, 4], "blocks": [32, 64, 128],
+                             "alternation": ["cpu", "gpu", "gpu", "cpu"]},
+               "inputs": {str(path): sha256(path) for path in (args.host, args.model, args.input)},
+               "cells": []}
+    for instances in (1, 4):
+        for block in (32, 64, 128):
+            runs = [run_case(args.host, args.model, args.input, args.output,
+                             instances, block, mode, trial)
+                    for trial, mode in enumerate(("cpu", "gpu", "gpu", "cpu"), 1)]
+            cpu = runs[0]
+            gpu = runs[1]
+            peak, rms, peak_sample, outside, compared_frames = aligned_residual(
+                Path(cpu["wav"]), Path(gpu["wav"]), 384, 0, samples(Path(cpu["wav"]))[0])
+            summary["cells"].append({
+                "instances": instances, "block_frames": block, "runs": runs,
+                "cpu_a_a": cpu["sha256"] == runs[3]["sha256"],
+                "gpu_a_a": gpu["sha256"] == runs[2]["sha256"],
+                "peak_residual_dbfs": 20 * math.log10(peak) if peak else None,
+                "rms_residual_dbfs": 20 * math.log10(rms) if rms else None,
+                "residual_samples_above_-95_dbfs": outside,
+                "residual_compared_frames": compared_frames,
+            })
+    destination = args.output / "summary.json"
+    destination.write_text(json.dumps(summary, indent=2) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
