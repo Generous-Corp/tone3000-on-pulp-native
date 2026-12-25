@@ -184,7 +184,8 @@ def main():
                     lane_peak, _, _, _, _ = aligned_residual(
                         cpu_lane, gpu_lane, 384, 0, samples(cpu_lane)[0]
                     )
-                    if 20 * math.log10(lane_peak) > -95.0:
+                    lane_db = 20 * math.log10(lane_peak) if lane_peak else -math.inf
+                    if lane_db > -95.0:
                         raise SystemExit(f"lane residual gate failed at lane {lane}, {block} frames")
     destination = args.output / "summary.json"
     destination.write_text(json.dumps(summary, indent=2) + "\n")
