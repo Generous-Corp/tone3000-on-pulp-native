@@ -85,3 +85,8 @@ Pulp PR 14187 now contains the provider-owned A2 lifecycle at remote head `3de6e
 
 - Draft PR 20 adds `tools/release/validate-v004.sh` at `571159f2d566103088e0d166fbc8566bedfd9487`. It fails closed on five-format inventory, AppleDouble, build-info provenance, forbidden SDK markers, codesign, stapler, and Gatekeeper checks. It was exercised against the rejected candidate and correctly failed.
 - Pulp v1.311.0 is published and its darwin-arm64 SDK archive SHA-256 is `d8b9218af2ea7eaf3527c0627b6f3d3a2388f91383941a4dfcdd43dca3b68db4`; its provider dylib still contains forbidden macOS markers, so it remains release-blocked by issue 14167.
+
+## Receipt and validator repairs
+
+- PR 19 receipt tooling was repaired at `7c03379`. It now hashes bundle trees, maps Logic→AU, REAPER→VST3, Pro Tools→AAX, validates stereo 48 kHz WAV fixtures, records block sizes, supports host path overrides, and includes source/SDK/Vellum provenance fields. It remains prepared-only.
+- PR 20 validator is at `322b454605c64f401085ca4c28f1c73c1b812689`. It now extracts component payloads correctly, checks Standalone/AUv2/VST3/CLAP/AAX, and fails closed on forbidden markers and stapler failures. The rejected candidate still fails as expected.
