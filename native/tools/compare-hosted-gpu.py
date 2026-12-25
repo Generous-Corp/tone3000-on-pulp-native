@@ -158,9 +158,10 @@ def main():
             if summary["cells"][-1]["peak_residual_dbfs"] > -95.0:
                 raise SystemExit(f"residual gate failed at {instances} instances, {block} frames")
             for run in runs:
-                if any(run[key] is None for key in
-                       ("deadline_misses", "callback_overruns", "gpu_blocks", "fallback_blocks")):
+                if any(run[key] is None for key in ("deadline_misses", "callback_overruns")):
                     raise SystemExit(f"required telemetry missing at {instances} instances, {block} frames")
+                if run["mode"] == "gpu" and any(run[key] is None for key in ("gpu_blocks", "fallback_blocks")):
+                    raise SystemExit(f"GPU telemetry missing at {instances} instances, {block} frames")
                 if run["callback_p95_us"] <= 0 or run["callback_max_us"] <= 0:
                     raise SystemExit(f"timing telemetry missing at {instances} instances, {block} frames")
                 if run["deadline_misses"] or run["callback_overruns"]:
