@@ -487,6 +487,47 @@ void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "--verify-gpu-host-rates") {
+    try {
+      const auto state = [&] {
+        pulp::format::HeadlessHost source(createTone3000);
+        auto& sourceProcessor = static_cast<t3k::Processor&>(*source.processor());
+        sourceProcessor.loadModel(argv[2]);
+        sourceProcessor.loadModel(argv[2], true);
+        sourceProcessor.loadModel(argv[2], true);
+        sourceProcessor.setGpuRequested(true);
+        source.prepare(48000, 128, 2, 2);
+        return source.save_state();
+      }();
+      pulp::format::HeadlessHost restored(createTone3000);
+      auto& processor = static_cast<t3k::Processor&>(*restored.processor());
+      require(restored.load_state(state), "Could not restore GPU-requested state");
+
+      for (const auto [rate, maxFrames, gpuLatency] : {
+               std::array{48000, 128, 1152}, std::array{44100, 127, 1058},
+               std::array{88200, 128, 0}, std::array{96000, 511, 2304},
+               std::array{48000, 64, 1152}}) {
+        pulp::format::HeadlessHost empty(createTone3000);
+        empty.prepare(rate, maxFrames, 2, 2);
+        restored.prepare(rate, maxFrames, 2, 2);
+        const auto status = processor.gpuStatus();
+        if (gpuLatency != 0 && status.gpuStages != 3)
+          throw std::runtime_error(std::to_string(rate) + " Hz: " + std::string(status.problem));
+        require(status.requested && status.latencySamples == gpuLatency &&
+                status.gpuStages == (gpuLatency == 0 ? 0u : 3u),
+                "Unexpected GPU request, prepared backend count or host latency");
+        require(processor.latency_samples() == empty.processor()->latency_samples() + gpuLatency,
+                "Processor PDC disagrees with aggregate GPU delay");
+        std::cout << rate << " Hz: GPU request retained, " << status.gpuStages
+                  << " prepared GPU stages, PDC " << processor.latency_samples() << '\n';
+      }
+      return 0;
+    } catch (const std::exception& error) {
+      std::cerr << error.what() << '\n';
+      return 1;
+    }
+  }
+
   if (argc == 4 && std::string_view(argv[1]) == "--replay-catalog-download") {
     try {
       std::vector<uint8_t> downloadedNamState;

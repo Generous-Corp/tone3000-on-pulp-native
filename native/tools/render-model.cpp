@@ -49,11 +49,12 @@ ProcessSample sampleProcess() {
 
 std::filesystem::path modelPath, cabinetPath;
 bool gpuRequested = false;
+unsigned referenceChainDelay = 0;
 std::vector<std::pair<bool, std::filesystem::path>> appendedBlocks;
 std::vector<std::pair<std::size_t, t3k::BlockSettings>> blockSettings;
 
 std::unique_ptr<pulp::format::Processor> createModelProcessor() {
-  auto processor = std::make_unique<t3k::Processor>();
+  auto processor = t3k::Processor::makeDelayReference(referenceChainDelay);
   if (modelPath.extension() == ".tonepreset") return processor;
   processor->setGpuRequested(gpuRequested);
   processor->loadModel(modelPath);
@@ -88,7 +89,7 @@ int main(int argc, char** argv) {
                  " [--vst3 <bundle> [--state <component-state-file> | --default-state on]"
                  " [--settle-ms <ms>] [--preroll <blocks>]]"
                  " [--metrics <file.json>] [--save-state <file>] [--gpu on] [--pace on]"
-                 " [--deadline-burst on] [--instances <1..64>] [--lane-output-prefix <path>]\n";
+                 " [--reference-chain-delay <frames>] [--deadline-burst on] [--instances <1..64>] [--lane-output-prefix <path>]\n";
     return 2;
   }
 
@@ -164,6 +165,12 @@ int main(int argc, char** argv) {
         const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), instanceCount);
         if (error != std::errc{} || end != number.data() + number.size() || instanceCount < 1 || instanceCount > 64)
           throw std::runtime_error("Instances must be between 1 and 64");
+      } else if (name == "--reference-chain-delay") {
+        const std::string_view number(argv[option + 1]);
+        const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), referenceChainDelay);
+        if (error != std::errc{} || end != number.data() + number.size() ||
+            referenceChainDelay == 0 || referenceChainDelay > 6144)
+          throw std::runtime_error("Reference chain delay must be between 1 and 6144 frames");
       } else if (name == "--settle-ms" || name == "--preroll") {
         auto& value = name == "--settle-ms" ? settleMs : prerollBlocks;
         const std::string_view number(argv[option + 1]);
@@ -184,6 +191,9 @@ int main(int argc, char** argv) {
         (input->sample_rate != t3k::ChainRate::baseRate && !t3k::ChainRate::needsConversion(input->sample_rate)))
       throw std::runtime_error("Expected nonempty stereo PCM at a supported host rate");
 
+    if (referenceChainDelay &&
+        (gpuRequested || !vst3Path.empty() || modelPath.extension() == ".tonepreset"))
+      throw std::runtime_error("Reference chain delay requires a headless CPU model render");
     if (gpuRequested && !statePath.empty())
       throw std::runtime_error("--state already supplies the saved GPU preference");
     if (defaultState && (vst3Path.empty() || !statePath.empty() || gpuRequested ||
@@ -391,17 +401,24 @@ int main(int argc, char** argv) {
                 << " max_callback_start_delay_ns=" << ns(maxCallbackStartDelay)
                 << " max_completion_lateness_ns=" << ns(maxCompletionLateness) << '\n';
     }
-    if (gpuRequested && host) {
-      const auto status = static_cast<t3k::Processor*>(host->processor())->gpuStatus();
-      std::cout << "gpu_blocks=" << status.gpuBlocks << " fallback_blocks=" << status.fallbackBlocks
-                << " completed_blocks=" << status.completedBlocks
-                << " recovery_reason=" << static_cast<int>(status.recovery)
-                << " added_latency_samples=" << status.latencySamples << '\n';
-      if (status.latencySamples == 0 && !status.problem.empty())
-        std::cout << "GPU unavailable: " << status.problem << '\n';
-      if (status.gpuStages > 0 && status.cpuStages > 0)
-        std::cout << "GPU NAM stages=" << status.gpuStages << " CPU NAM stages=" << status.cpuStages
-                  << ": " << status.problem << '\n';
+    if (host) {
+      const auto* processor = static_cast<t3k::Processor*>(host->processor());
+      const auto status = processor->gpuStatus();
+      std::cout << "host_rate=" << input->sample_rate
+                << " total_latency_samples=" << processor->latency_samples()
+                << " gpu_stages=" << status.gpuStages
+                << " reference_chain_delay=" << referenceChainDelay << '\n';
+      if (status.requested) {
+        std::cout << "gpu_blocks=" << status.gpuBlocks << " fallback_blocks=" << status.fallbackBlocks
+                  << " completed_blocks=" << status.completedBlocks
+                  << " recovery_reason=" << static_cast<int>(status.recovery)
+                  << " added_latency_samples=" << status.latencySamples << '\n';
+        if (status.latencySamples == 0 && !status.problem.empty())
+          std::cout << "GPU unavailable: " << status.problem << '\n';
+        if (status.gpuStages > 0 && status.cpuStages > 0)
+          std::cout << "GPU NAM stages=" << status.gpuStages << " CPU NAM stages=" << status.cpuStages
+                    << ": " << status.problem << '\n';
+      }
     }
     if (instanceCount > 1) {
       std::size_t gpuInstances = 0;

@@ -14,6 +14,10 @@
 namespace t3k {
 namespace {
 
+bool supportsGpuHostRate(double rate) noexcept {
+  return rate == 44100.0 || rate == ChainRate::baseRate || rate == 96000.0;
+}
+
 constexpr std::array<uint8_t, 4> blockNamesTag{'T', '3', 'N', '1'};
 constexpr std::array<uint8_t, 4> blockArtworkTag{'T', '3', 'N', '2'};
 constexpr std::array<uint8_t, 4> blockCatalogTag{'T', '3', 'N', '3'};
@@ -217,19 +221,25 @@ void Processor::updateTail() {
     flag_tail_changed();
 }
 
-void Processor::updateLatency() {
-  int samples = conversionLatency_;
+int Processor::gpuHostLatency() const {
+  int chainSamples = 0;
   for (const auto& block : rig_->blocks) {
     if (!block.settings.enabled) continue;
     if (const auto model = std::get_if<ModelAsset>(&block.asset))
-      samples += (*model)->stage.latencySamples();
+      chainSamples += (*model)->stage.latencySamples();
   }
+  // The serial stages share one conversion boundary. Round their sum once.
+  return static_cast<int>(std::lround(chainSamples * rigRate_ / ChainRate::baseRate));
+}
+
+void Processor::updateLatency() {
+  const int samples = conversionLatency_ + gpuHostLatency();
   if (latency_.exchange(samples, std::memory_order_relaxed) != samples) flag_latency_changed();
 }
 
 Processor::GpuStatus Processor::gpuStatus() const {
   std::lock_guard lock(rigMutex_);
-  GpuStatus status{.requested = rig_->gpuRequested};
+  GpuStatus status{.requested = rig_->gpuRequested, .latencySamples = gpuHostLatency()};
   for (const auto& block : rig_->blocks) {
     if (!block.settings.enabled) continue;
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
@@ -237,7 +247,6 @@ Processor::GpuStatus Processor::gpuStatus() const {
       const auto stageLatency = (*model)->stage.latencySamples();
       if (stageLatency > 0) ++status.gpuStages;
       else ++status.cpuStages;
-      status.latencySamples += stageLatency;
       const auto delivery = (*model)->stage.gpuDelivery();
       status.gpuBlocks += delivery.gpu_blocks;
       status.fallbackBlocks += delivery.cpu_fallback_blocks;
@@ -251,7 +260,7 @@ Processor::GpuStatus Processor::gpuStatus() const {
     if (rig_->route) status.problem = "Branched rigs use CPU audio";
     else if (status.cpuStages == 0) status.problem = "No active NAM model";
     else if (!rigPrepared_) status.problem = "Audio processing has not started";
-    else if (rigRate_ != ChainRate::baseRate) status.problem = "GPU audio requires a 48 kHz host";
+    else if (!supportsGpuHostRate(rigRate_)) status.problem = "GPU audio supports 44.1, 48 and 96 kHz hosts";
     else if (status.problem.empty()) status.problem = "GPU audio could not start";
   }
   return status;
@@ -262,7 +271,7 @@ void Processor::setGpuRequested(bool requested) {
   if (rig_->gpuRequested == requested) return;
   auto replacement = std::make_unique<Rig>(*rig_);
   replacement->gpuRequested = requested;
-  if (!replacement->route) {
+  if (rigPrepared_ && !replacement->route && supportsGpuHostRate(rigRate_)) {
     for (auto& block : replacement->blocks) {
       if (!block.settings.enabled) continue;
       if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
@@ -270,7 +279,7 @@ void Processor::setGpuRequested(bool requested) {
         next->bytes = (*model)->bytes;
         next->stage.load(*next->bytes);
         block.asset = std::move(next);
-        if (rigPrepared_) prepareBlock(block, requested);
+        prepareBlock(block, requested);
       }
     }
   }
@@ -291,7 +300,7 @@ void Processor::prepareBlock(Block& block, bool gpuRequested) const {
     }
   }
   if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
-    const auto gpuModel = gpuRequested && rigRate_ == ChainRate::baseRate
+    const auto gpuModel = gpuRequested && supportsGpuHostRate(rigRate_)
         ? std::span<const uint8_t>(*(*model)->bytes) : std::span<const uint8_t>{};
     (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel);
   } else {
