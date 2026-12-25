@@ -74,3 +74,9 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 ## A2 provider milestone
 
 Pulp PR 14187 now contains the provider-owned A2 lifecycle at remote head `3de6ea56ca445e01b2314e38cd2d12f64a28d26d`. The focused GPU-audio private test built and passed 6 A2 cases with 81 assertions. The provider owns A2 weights, parameters, persistent history, per-slot bind groups, submit kind, reset/release lifecycle, sequence checks, and CPU fallback path. Allocation failures are fail-closed. Dawn TU compilation and real GPU execution remain unverified on this host because Skia/authenticated Dawn are unavailable.
+
+## Parallel release work
+
+- Host verification preparation is in draft PR 19 at `565fc92d2138f1ed278f4917efd788e8ed18ba69`. It inventories Logic Pro 13.0.1, REAPER 7.86, and Pro Tools 26.4.1 and writes `live_host_verification=false`, `realtime_a2=false`. It does not claim live plugin verification.
+- Pulp PR 14200 and Vellum PR 1633 have merged, closing the Linux SDK marker issue and landing the Vellum development-hook fix. Pulp issue 14167 remains open.
+- Pulp SDK v1.310.0 is published and downloaded with SHA-256 `2b2a6a2736352b437e6ba497c8cb02293e112028486798ec37b5af17d890d627`, but its bundled Vellum provider still contains forbidden marker strings. It is not release-cleared until issue 14167 is resolved and a fresh scan is clean.
