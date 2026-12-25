@@ -14,11 +14,13 @@ import math
 import re
 import runpy
 import subprocess
+import wave
 from pathlib import Path
 
 PARITY = runpy.run_path(str(Path(__file__).with_name("check-gpu-parity.py")))
 aligned_residual = PARITY["aligned_residual"]
 samples = PARITY["samples"]
+EXPECTED_A1_SHA256 = "ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1"
 
 
 def sha256(path):
@@ -58,6 +60,24 @@ def validate_a1_model(path):
         )
     if sample_rate != 48000.0:
         raise SystemExit(f"matrix requires a 48 kHz model, got {sample_rate} Hz")
+    digest = sha256(path)
+    if digest != EXPECTED_A1_SHA256:
+        raise SystemExit(f"matrix requires the pinned A1 fixture {EXPECTED_A1_SHA256}, got {digest}")
+
+
+def validate_stereo_48k_input(path):
+    try:
+        with wave.open(str(path), "rb") as audio:
+            channels = audio.getnchannels()
+            rate = audio.getframerate()
+            frames = audio.getnframes()
+    except (OSError, wave.Error) as error:
+        raise SystemExit(f"input is not a readable WAV: {path} ({error})")
+    if channels != 2 or rate != 48000 or frames == 0:
+        raise SystemExit(
+            f"matrix requires non-empty stereo 48 kHz WAV input, got "
+            f"channels={channels} rate={rate} frames={frames}"
+        )
 
 
 def run_case(host, model, input_path, directory, instances, block, mode, trial):
@@ -69,7 +89,12 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial):
         command += ["--gpu", "on"]
     with stem.with_suffix(".log").open("w") as log:
         subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300)
-    timings = [int(value) / 1000 for value in stem.with_suffix(".ns").read_text().split()]
+    timing_path = stem.with_suffix(".ns")
+    if not timing_path.is_file():
+        raise SystemExit(f"renderer did not produce timing telemetry: {timing_path}")
+    timings = [int(value) / 1000 for value in timing_path.read_text().split()]
+    if not timings:
+        raise SystemExit(f"renderer produced empty timing telemetry: {timing_path}")
     log_text = stem.with_suffix(".log").read_text()
     return {
         "mode": mode,
@@ -101,6 +126,7 @@ def main():
         if not path.is_file():
             parser.error(f"missing input: {path}")
     validate_a1_model(args.model)
+    validate_stereo_48k_input(args.input)
     args.output.mkdir(parents=True, exist_ok=True)
     summary = {"settings": {"instances": [1, 4], "blocks": [32, 64, 128],
                              "alternation": ["cpu", "gpu", "gpu", "cpu"]},
@@ -124,6 +150,19 @@ def main():
                 "residual_samples_above_-95_dbfs": outside,
                 "residual_compared_frames": compared_frames,
             })
+            if not summary["cells"][-1]["cpu_a_a"]:
+                raise SystemExit(f"CPU A/A mismatch at {instances} instances, {block} frames")
+            if not summary["cells"][-1]["gpu_a_a"]:
+                raise SystemExit(f"GPU A/A mismatch at {instances} instances, {block} frames")
+            if summary["cells"][-1]["peak_residual_dbfs"] > -95.0:
+                raise SystemExit(f"residual gate failed at {instances} instances, {block} frames")
+            for run in runs:
+                if run["callback_p95_us"] <= 0 or run["callback_max_us"] <= 0:
+                    raise SystemExit(f"timing telemetry missing at {instances} instances, {block} frames")
+                if run["deadline_misses"] or run["callback_overruns"]:
+                    raise SystemExit(f"callback deadline gate failed at {instances} instances, {block} frames")
+            if gpu["gpu_blocks"] <= 0 or gpu["fallback_blocks"]:
+                raise SystemExit(f"GPU delivery gate failed at {instances} instances, {block} frames")
     destination = args.output / "summary.json"
     destination.write_text(json.dumps(summary, indent=2) + "\n")
     return 0
