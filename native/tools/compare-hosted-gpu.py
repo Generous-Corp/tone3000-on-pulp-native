@@ -41,7 +41,7 @@ def percentile(values, fraction):
     return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower)
 
 
-def log_value(log, pattern, default=0):
+def log_value(log, pattern, default=None):
     match = re.search(pattern, log, re.MULTILINE)
     return int(match.group(1)) if match else default
 
@@ -108,6 +108,7 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial):
         "gpu_blocks": log_value(log_text, r"total_gpu_blocks=(\d+)"),
         "fallback_blocks": log_value(log_text, r"total_fallback_blocks=(\d+)"),
         "log": str(stem.with_suffix(".log")),
+        "lane_prefix": str(stem) + "-lane",
     }
 
 
@@ -157,12 +158,33 @@ def main():
             if summary["cells"][-1]["peak_residual_dbfs"] > -95.0:
                 raise SystemExit(f"residual gate failed at {instances} instances, {block} frames")
             for run in runs:
+                if any(run[key] is None for key in
+                       ("deadline_misses", "callback_overruns", "gpu_blocks", "fallback_blocks")):
+                    raise SystemExit(f"required telemetry missing at {instances} instances, {block} frames")
                 if run["callback_p95_us"] <= 0 or run["callback_max_us"] <= 0:
                     raise SystemExit(f"timing telemetry missing at {instances} instances, {block} frames")
                 if run["deadline_misses"] or run["callback_overruns"]:
                     raise SystemExit(f"callback deadline gate failed at {instances} instances, {block} frames")
             if gpu["gpu_blocks"] <= 0 or gpu["fallback_blocks"]:
                 raise SystemExit(f"GPU delivery gate failed at {instances} instances, {block} frames")
+            if instances > 1:
+                for lane in range(2, instances + 1):
+                    cpu_lane = Path(f"{cpu['lane_prefix']}-{lane}.wav")
+                    cpu_repeat_lane = Path(f"{runs[3]['lane_prefix']}-{lane}.wav")
+                    gpu_lane = Path(f"{gpu['lane_prefix']}-{lane}.wav")
+                    gpu_repeat_lane = Path(f"{runs[2]['lane_prefix']}-{lane}.wav")
+                    for path in (cpu_lane, cpu_repeat_lane, gpu_lane, gpu_repeat_lane):
+                        if not path.is_file():
+                            raise SystemExit(f"missing lane output: {path}")
+                    if sha256(cpu_lane) != sha256(cpu_repeat_lane):
+                        raise SystemExit(f"CPU lane A/A mismatch at lane {lane}, {block} frames")
+                    if sha256(gpu_lane) != sha256(gpu_repeat_lane):
+                        raise SystemExit(f"GPU lane A/A mismatch at lane {lane}, {block} frames")
+                    lane_peak, _, _, _, _ = aligned_residual(
+                        cpu_lane, gpu_lane, 384, 0, samples(cpu_lane)[0]
+                    )
+                    if 20 * math.log10(lane_peak) > -95.0:
+                        raise SystemExit(f"lane residual gate failed at lane {lane}, {block} frames")
     destination = args.output / "summary.json"
     destination.write_text(json.dumps(summary, indent=2) + "\n")
     return 0
