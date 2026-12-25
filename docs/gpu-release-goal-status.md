@@ -114,3 +114,10 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 - Vellum v0.2.13 tag now exists at `8200f01579f39ba10d3f8e868c72268ead3e219e`, pointing to main `b3a316e926cab262e3c41890e8393b795f0bad4d`. GitHub has not published a v0.2.13 release or SDK assets yet.
 - Vellum PR 1597 (version bump) is merged with green release checks. The remaining upstream publication workflow is external to TONE3000.
 - The corrected Pulp SDK can proceed once the v0.2.13 archive is published and its provider dylib passes the forbidden-marker scan.
+
+
+## Execution loop update — 2026-12-25T21:27Z
+
+- Pulp PR 14187 advanced to exact head `3ec155fa0b033bcda0e62180816981c73fb81ac5`. The CPU fallback lifecycle claim is now explicitly bounded to prepare/release, matching implementation. Its focused governed build hit the known Vellum v0.2.12 GPU runtime archive hash mismatch.
+- New PR 14187 CI is running. Review verdict is in progress and the PR remains draft.
+- Vellum v0.2.13 tag proof `51843448711` remains in progress. The Intel SDK build passed its reproducibility stage, and the ARM64 job is executing native and sterile-consumer tests.
