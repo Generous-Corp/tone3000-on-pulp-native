@@ -94,3 +94,9 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 - The staged Vellum v0.2.12 provider dylib SHA-256 is `4ed7720b670713a4fb4e3a3b98ddec3a84cd6a47f53c3b008a72ae3dda5e2cd0` and still contains `register_platform_services_exec_api`, `execAsync`, `PULP_SKP_CAPTURE_DIR`, `PULP_TEST_POINTER_DRAG`, `PULP_PARTIAL_REPAINT`, and `PULP_PARTIAL_RENDERING_DEBUG`.
 - Vellum fix commits are present locally at merge `ee4237c85` with version bump `11c620702`, but no v0.2.13 release exists yet. The external dependency is a Vellum v0.2.13 release or governed equivalent artifact.
 - Pulp PR 14187 remains draft and its exact-head review verdict is pending.
+
+
+## Execution loop update — 2026-12-25T20:20Z
+
+- PR 19 exact head `1bab28218a45541c13beb327b86ce83a2aca7542` has Linux, Windows, and analysis checks green. macOS acceptance run `51841450042` has remained queued since 20:10:25Z with no runner start, so this is an infrastructure queue delay.
+- The PR remains draft until the queued macOS check and standing exact-head review complete.
