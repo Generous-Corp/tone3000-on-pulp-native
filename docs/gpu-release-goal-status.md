@@ -70,3 +70,12 @@ At exact head `d142796`, the TONE3000 PR reported macOS acceptance, Linux x64, W
 The matrix renderer now emits per-instance GPU stage/block/fallback telemetry, and PR 18 validates every instance in four-lane cells. Exact-head CI and Astra review must rerun after this code change.
 
 The harness now also validates per-instance telemetry indices and finite nonnegative timing samples before accepting a matrix receipt.
+
+## Execution loop update — 2026-12-25
+
+- TONE3000 PR 18 is merged at `980f473` (merge commit), with source head `efbb6e891cc95e3ad812fb3f12237e619159b38e`; matrix harness code is landed. Runtime six-cell receipts remain unexecuted.
+- TONE3000 PR 19 exact head `7c03379da094c57f6b08764fce1b619b2f4cab59` is draft. Linux and analysis checks are green, Windows is in progress, and macOS acceptance is queued. The repair includes deterministic bundle hashing, host/format mapping, stereo 48 kHz fixture validation, host overrides, and provenance fields.
+- TONE3000 PR 20 exact head `322b454605c64f401085ca4c28f1c73c1b812689` remains draft. Its validator syntax and rejected-candidate proof pass. The Windows check is being retried after an external GitHub raw fixture HTTP 503.
+- Pulp PR 14187 exact head `220251fb5cc88f8cb881f28943f4ec79f6ae29e1` remains draft. Focused A2 test evidence is 6 cases and 81 assertions. Full Dawn/real-GPU execution and exact-head Astra review remain open.
+- Pulp v1.311.0 SDK archive `d8b9218af2ea7eaf3527c0627b6f3d3a2388f91383941a4dfcdd43dca3b68db4` remains held because the provider dylib scan still finds forbidden development markers. No release build or publication uses it.
+- Live Logic, REAPER, Pro Tools receipts, corrected SDK, clean five-format package, signing, notarization, stapling, Gatekeeper verification, and public v0.0.4 publication remain open.
