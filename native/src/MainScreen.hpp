@@ -38,7 +38,7 @@ public:
       : resetRig_(&addAction("New rig", std::move(resetRig))),
         account_(&addAction("Account menu", std::move(account))),
         cpu_(&addAction("Use CPU audio", [selectGpu] { selectGpu(false); })),
-        gpu_(&addAction("Use GPU audio", [selectGpu] { selectGpu(true); })),
+        gpu_(&addAction("GPU audio: compatible NAM A1 WaveNet models at 48 kHz", [selectGpu] { selectGpu(true); })),
         inputClip_(&addAction("Clear input clipping", [this] { clearClip(inputMeter_, *inputClip_, inputMeterX); })),
         outputClip_(&addAction("Clear output clipping", [this] {
           clearClip(outputMeter_, *outputClip_, stereoMeters_ ? outputMeterLeftX : outputMeterX);
@@ -722,8 +722,10 @@ public:
     if (detail_) request_repaint();
   }
 
-  void setGpuPreference(bool requested, std::string text) {
-    if (gpuRequested_ == requested && gpuText_ == text) return;
+  void setGpuPreference(bool requested, std::string text, bool available = true) {
+    gpu_->set_enabled(available);
+    if (gpuRequested_ == requested && gpuText_ == text && gpuAvailable_ == available) return;
+    gpuAvailable_ = available;
     gpuRequested_ = requested;
     gpuText_ = std::move(text);
     repaintFooter();
@@ -1161,6 +1163,7 @@ private:
     canvas.set_text_align(vellum::canvas::TextAlign::center);
     canvas.set_font("sans-serif", 12);
     canvas.fill_text("CPU", 922, top + 22);
+    if (!gpuAvailable_) canvas.set_fill_color(Color::rgba(.45f, .45f, .48f, 1));
     canvas.fill_text("GPU", 972, top + 22);
   }
 
@@ -2246,6 +2249,7 @@ private:
   std::string cpuText_ = "CPU 0.0%";
   bool showInfoBar_ = true;
   bool gpuRequested_ = false;
+  bool gpuAvailable_ = true;
 };
 
 }  // namespace t3k

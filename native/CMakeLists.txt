@@ -244,6 +244,11 @@ if(NOT ANDROID AND NOT IOS)
     target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pulp::host)
 endif()
 
+add_executable(tone3000-test-gpu-eligibility EXCLUDE_FROM_ALL tools/test-gpu-eligibility.cpp)
+target_link_libraries(tone3000-test-gpu-eligibility PRIVATE Pulp::gpu-audio)
+target_include_directories(tone3000-test-gpu-eligibility PRIVATE
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
+
 add_executable(tone3000-check-rig-state EXCLUDE_FROM_ALL tools/check-rig-state.cpp)
 target_link_libraries(tone3000-check-rig-state PRIVATE Tone3000Native::Processor)
 if(ANDROID)
