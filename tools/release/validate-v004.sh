@@ -31,7 +31,7 @@ while IFS= read -r -d '' payload_dir; do
 done < <(find "$TMP/expanded" -type d -name Payload -print0)
 
 require_payload_format "AUv2" '*/Contents/MacOS/*'
-require_payload_format "AUv3" '*/PlugIns/*.appex/Contents/MacOS/*'
+require_payload_format "Standalone" '*/Applications/*.app/Contents/MacOS/*'
 require_payload_format "VST3" '*.vst3/Contents/MacOS/*'
 require_payload_format "CLAP" '*.clap/Contents/MacOS/*'
 require_payload_format "AAX" '*.aaxplugin/Contents/MacOS/*'
