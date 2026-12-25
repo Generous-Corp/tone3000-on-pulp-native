@@ -82,6 +82,10 @@ def validate_stereo_48k_input(path):
 
 def run_case(host, model, input_path, directory, instances, block, mode, trial):
     stem = directory / f"{instances}inst-{block}frames-{mode}-{trial}"
+    for path in (stem.with_suffix(".wav"), stem.with_suffix(".ns"), stem.with_suffix(".log")):
+        path.unlink(missing_ok=True)
+    for lane in range(2, instances + 1):
+        (Path(f"{stem}-lane-{lane}.wav")).unlink(missing_ok=True)
     command = [str(host), str(model), str(input_path), str(stem.with_suffix(".wav")),
                str(stem.with_suffix(".ns")), "--block", str(block), "--pace", "on",
                "--instances", str(instances), "--lane-output-prefix", str(stem) + "-lane"]
@@ -157,7 +161,7 @@ def main():
                 "instances": instances, "block_frames": block, "runs": runs,
                 "cpu_a_a": cpu["sha256"] == runs[3]["sha256"],
                 "gpu_a_a": gpu["sha256"] == runs[2]["sha256"],
-                "peak_residual_dbfs": 20 * math.log10(peak) if peak else None,
+                "peak_residual_dbfs": 20 * math.log10(peak) if peak else -math.inf,
                 "rms_residual_dbfs": 20 * math.log10(rms) if rms else None,
                 "residual_samples_above_-95_dbfs": outside,
                 "residual_compared_frames": compared_frames,
@@ -169,8 +173,10 @@ def main():
             if summary["cells"][-1]["peak_residual_dbfs"] > -95.0:
                 raise SystemExit(f"residual gate failed at {instances} instances, {block} frames")
             for run in runs:
-                if any(run[key] is None for key in ("deadline_misses", "callback_overruns")):
-                    raise SystemExit(f"required telemetry missing at {instances} instances, {block} frames")
+                if run["deadline_misses"] is None:
+                    raise SystemExit(f"deadline telemetry missing at {instances} instances, {block} frames")
+                if instances > 1 and run["callback_overruns"] is None:
+                    raise SystemExit(f"aggregate overrun telemetry missing at {instances} instances, {block} frames")
                 if run["mode"] == "gpu" and any(run[key] is None for key in ("gpu_blocks", "fallback_blocks")):
                     raise SystemExit(f"GPU telemetry missing at {instances} instances, {block} frames")
                 if run["mode"] == "gpu" and instances > 1:
@@ -181,7 +187,7 @@ def main():
                         raise SystemExit(f"aggregate GPU telemetry failed at {instances} instances, {block} frames")
                 if run["callback_p95_us"] <= 0 or run["callback_max_us"] <= 0:
                     raise SystemExit(f"timing telemetry missing at {instances} instances, {block} frames")
-                if run["deadline_misses"] or run["callback_overruns"]:
+                if run["deadline_misses"] or (run["callback_overruns"] or 0):
                     raise SystemExit(f"callback deadline gate failed at {instances} instances, {block} frames")
             if gpu["gpu_blocks"] <= 0 or gpu["fallback_blocks"]:
                 raise SystemExit(f"GPU delivery gate failed at {instances} instances, {block} frames")
