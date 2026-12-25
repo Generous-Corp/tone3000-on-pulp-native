@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <chrono>
 #include <string>
+#if defined(__APPLE__)
+#include <Security/Security.h>
+#endif
 
 namespace t3k {
 
@@ -16,6 +19,33 @@ public:
 
   ~CatalogSignIn() { cancel(); }
 
+  void restore() {
+#if defined(__APPLE__)
+    UInt32 length = 0;
+    void* data = nullptr;
+    if (SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+                                       sizeof(account_) - 1, account_, &length, &data, nullptr) == errSecSuccess) {
+      std::string token(static_cast<const char*>(data), length);
+      SecKeychainItemFreeContent(nullptr, data);
+      if (validToken(token)) refreshToken = std::move(token);
+    }
+#endif
+  }
+
+  void signOut() {
+    cancel();
+    accessToken.clear();
+    refreshToken.clear();
+#if defined(__APPLE__)
+    SecKeychainItemRef item = nullptr;
+    if (SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+        sizeof(account_) - 1, account_, nullptr, nullptr, &item) == errSecSuccess) {
+      SecKeychainItemDelete(item);
+      CFRelease(item);
+    }
+#endif
+  }
+
   void start() {
     cancel();
     status = "Requesting a sign-in code…";
@@ -23,6 +53,7 @@ public:
   }
 
   void cancel() {
+    refreshing_ = false;
     job_.cancel();
     response_.reset();
     deviceCode_.clear();
@@ -44,6 +75,11 @@ public:
       return true;
     }
     if (!response_) {
+      if (accessToken.empty() && !refreshToken.empty() && !refreshing_) {
+        refreshing_ = true;
+        submit("/api/v1/oauth/token", "grant_type=refresh_token&refresh_token=" +
+               pulp::runtime::form_encode(refreshToken) + "&client_id=" + std::string(clientId));
+      }
       if (!deviceCode_.empty() && now >= nextPoll_) {
         submit("/api/v1/oauth/token",
                "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=" +
@@ -65,7 +101,7 @@ public:
                                              std::int64_t{86400}));
     };
 
-    if (deviceCode_.empty()) {
+    if (deviceCode_.empty() && !refreshing_) {
       auto deviceCode = text("device_code");
       auto userCode = text("user_code");
       auto url = text("verification_uri");
@@ -92,17 +128,41 @@ public:
         token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") ==
             std::string::npos) {
       accessToken = std::move(token);
+      auto persistedRefreshToken = text("refresh_token");
+      if (validToken(persistedRefreshToken)) refreshToken = std::move(persistedRefreshToken);
       tokenExpires_ = now + seconds("expires_in", 3600);
+      refreshing_ = false;
+#if defined(__APPLE__)
+      if (!refreshToken.empty()) {
+        SecKeychainItemRef item = nullptr;
+        auto result = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+            sizeof(account_) - 1, account_, nullptr, nullptr, &item);
+        if (result == errSecSuccess) {
+          SecKeychainItemModifyAttributesAndData(item, nullptr, refreshToken.size(), refreshToken.data());
+          CFRelease(item);
+        } else if (result == errSecItemNotFound) {
+          SecKeychainAddGenericPassword(nullptr, sizeof(service_) - 1, service_,
+              sizeof(account_) - 1, account_, refreshToken.size(), refreshToken.data(), nullptr);
+        }
+      }
+#endif
       cancel();
       status = "Signed in to TONE3000";
       return true;
     }
     const auto error = text("error");
+    if (refreshing_) {
+      if (error == "invalid_grant") signOut();
+      else cancel();
+      status = "Could not restore TONE3000 sign-in";
+      return true;
+    }
     if (error == "slow_down" || !response->error.empty()) pollInterval_ += std::chrono::seconds(5);
     if (error == "authorization_pending" || error == "slow_down" || !response->error.empty()) {
       nextPoll_ = now + pollInterval_;
       return false;
     }
+    refreshing_ = false;
     cancel();
     status = error == "access_denied" ? "Sign-in declined" : "Could not sign in to TONE3000";
     return true;
@@ -115,8 +175,18 @@ public:
   std::string verificationUrl;
   std::string verificationCompleteUrl;
   std::string accessToken;
+  std::string refreshToken;
+  bool refreshing_ = false;
 
 private:
+  static constexpr char service_[] = "com.generouscorp.tone3000.oauth";
+  static constexpr char account_[] = "catalog";
+  static bool validToken(const std::string& token) {
+    return !token.empty() && token.size() <= 8192 &&
+           token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") ==
+           std::string::npos;
+  }
+
   using Clock = std::chrono::steady_clock;
 
   static bool isVerificationUrl(std::string_view url) {

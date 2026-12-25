@@ -34,6 +34,7 @@ public:
       : processor_(static_cast<Processor&>(processor)),
         presetFolder_(userPresetDirectory()), params_(env.params) {
     PULP_TRACE_SCOPE_NAMED("lifecycle", "tone3000_editor_construct");
+    catalogAuth_.restore();
     flex().direction = vellum::view::FlexDirection::column;
     auto controls = std::make_unique<vellum::view::View>();
     controls->flex().direction = vellum::view::FlexDirection::column;
@@ -459,7 +460,7 @@ public:
         }
       }
     }
-    if ((catalog_->visible() || (signIn_ && signIn_->visible())) && catalogAuth_.update()) {
+    if (catalogAuth_.update()) {
       refreshCatalogSignIn();
       if (signIn_ && signIn_->visible() && !catalogAuth_.accessToken.empty()) {
         showCatalogSignIn(false);
@@ -936,7 +937,7 @@ private:
       showCatalogSignIn(true);
       return;
     }
-    catalogAuth_.accessToken.clear();
+    catalogAuth_.signOut();
     catalogAuth_.status = "Signed out";
     catalogSearch_->set_text("");
     if (catalog_->visible()) requestCatalog({}, 1);
