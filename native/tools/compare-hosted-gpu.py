@@ -99,7 +99,7 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial):
     if not timing_path.is_file():
         raise SystemExit(f"renderer did not produce timing telemetry: {timing_path}")
     timings = [int(value) / 1000 for value in timing_path.read_text().split()]
-    if not timings:
+    if len(timings) < 2 or not all(math.isfinite(value) and value >= 0 for value in timings):
         raise SystemExit(f"renderer produced empty timing telemetry: {timing_path}")
     log_text = stem.with_suffix(".log").read_text()
     aggregate = re.search(
@@ -194,6 +194,7 @@ def main():
                             run["aggregate_fallback_blocks"] != 0):
                         raise SystemExit(f"aggregate GPU telemetry failed at {instances} instances, {block} frames")
                     if (len(run["instance_gpu"]) != instances or
+                            [index for index, _, _, _ in run["instance_gpu"]] != list(range(instances)) or
                             any(stages == 0 or blocks == 0 or fallback != 0
                                 for _, stages, blocks, fallback in run["instance_gpu"])):
                         raise SystemExit(f"per-instance GPU telemetry failed at {instances} instances, {block} frames")
