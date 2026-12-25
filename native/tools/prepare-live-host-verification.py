@@ -47,6 +47,24 @@ def sha256(path: Path) -> str | None:
     return digest.hexdigest()
 
 
+def codesign_identity(path: Path) -> str | None:
+    if not path.exists():
+        return None
+    try:
+        result = subprocess.run(
+            ["codesign", "-dvv", str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    for line in (result.stderr + "\n" + result.stdout).splitlines():
+        if line.startswith("Authority="):
+            return line.split("=", 1)[1]
+    return None
+
+
 def validate_fixture(path: Path) -> dict:
     if not path.is_file():
         return {"present": False}
@@ -77,7 +95,8 @@ def main() -> int:
         "plugin": {"path": str(args.plugin), "exists": args.plugin.exists(), "sha256": sha256(args.plugin)},
         "fixture": {"path": str(args.fixture), "sha256": sha256(args.fixture), **validate_fixture(args.fixture)},
         "provenance": {"source_commit": args.source_commit, "pulp_version": args.pulp_version,
-                        "vellum_version": args.vellum_version, "codesign_identity": None},
+                        "vellum_version": args.vellum_version,
+                        "codesign_identity": codesign_identity(args.plugin)},
         "matrix": {
             "sample_rates_hz": list(RATES),
             "instances": [1, 4],
