@@ -424,11 +424,16 @@ int main(int argc, char** argv) {
       std::size_t gpuInstances = 0;
       uint64_t delivered = 0;
       uint64_t fallback = 0;
+      std::size_t instanceIndex = 0;
       const auto collect = [&](auto& instance) {
         const auto gpu = static_cast<t3k::Processor*>(instance.processor())->gpuStatus();
         gpuInstances += gpu.gpuStages > 0;
         delivered += gpu.gpuBlocks;
         fallback += gpu.fallbackBlocks;
+        std::cout << "instance_gpu index=" << instanceIndex++
+                  << " stages=" << gpu.gpuStages
+                  << " blocks=" << gpu.gpuBlocks
+                  << " fallback=" << gpu.fallbackBlocks << '\n';
       };
       collect(*host);
       for (auto& extra : extraHosts) collect(*extra);

@@ -108,6 +108,11 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial):
         log_text,
         re.MULTILINE,
     )
+    instance_gpu = [tuple(map(int, row)) for row in re.findall(
+        r"^instance_gpu index=(\d+) stages=(\d+) blocks=(\d+) fallback=(\d+)$",
+        log_text,
+        re.MULTILINE,
+    )]
     return {
         "mode": mode,
         "trial": trial,
@@ -121,6 +126,7 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial):
         "aggregate_gpu_instances": int(aggregate.group(2)) if aggregate else None,
         "aggregate_gpu_blocks": int(aggregate.group(3)) if aggregate else None,
         "aggregate_fallback_blocks": int(aggregate.group(4)) if aggregate else None,
+        "instance_gpu": instance_gpu,
         "gpu_blocks": log_value(log_text, r"gpu_blocks=(\d+)"),
         "fallback_blocks": log_value(log_text, r"fallback_blocks=(\d+)"),
         "log": str(stem.with_suffix(".log")),
@@ -187,6 +193,10 @@ def main():
                             run["aggregate_gpu_blocks"] <= 0 or
                             run["aggregate_fallback_blocks"] != 0):
                         raise SystemExit(f"aggregate GPU telemetry failed at {instances} instances, {block} frames")
+                    if (len(run["instance_gpu"]) != instances or
+                            any(stages == 0 or blocks == 0 or fallback != 0
+                                for _, stages, blocks, fallback in run["instance_gpu"])):
+                        raise SystemExit(f"per-instance GPU telemetry failed at {instances} instances, {block} frames")
                 if run["callback_p95_us"] <= 0 or run["callback_max_us"] <= 0:
                     raise SystemExit(f"timing telemetry missing at {instances} instances, {block} frames")
                 if run["deadline_misses"] or (run["callback_overruns"] or 0):
