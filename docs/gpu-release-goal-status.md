@@ -70,3 +70,7 @@ At exact head `d142796`, the TONE3000 PR reported macOS acceptance, Linux x64, W
 The matrix renderer now emits per-instance GPU stage/block/fallback telemetry, and PR 18 validates every instance in four-lane cells. Exact-head CI and Astra review must rerun after this code change.
 
 The harness now also validates per-instance telemetry indices and finite nonnegative timing samples before accepting a matrix receipt.
+
+## A2 provider milestone
+
+Pulp PR 14187 now contains the provider-owned A2 lifecycle at remote head `3de6ea56ca445e01b2314e38cd2d12f64a28d26d`. The focused GPU-audio private test built and passed 6 A2 cases with 81 assertions. The provider owns A2 weights, parameters, persistent history, per-slot bind groups, submit kind, reset/release lifecycle, sequence checks, and CPU fallback path. Allocation failures are fail-closed. Dawn TU compilation and real GPU execution remain unverified on this host because Skia/authenticated Dawn are unavailable.
