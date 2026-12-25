@@ -80,3 +80,8 @@ Pulp PR 14187 now contains the provider-owned A2 lifecycle at remote head `3de6e
 - Host verification preparation is in draft PR 19 at `565fc92d2138f1ed278f4917efd788e8ed18ba69`. It inventories Logic Pro 13.0.1, REAPER 7.86, and Pro Tools 26.4.1 and writes `live_host_verification=false`, `realtime_a2=false`. It does not claim live plugin verification.
 - Pulp PR 14200 and Vellum PR 1633 have merged, closing the Linux SDK marker issue and landing the Vellum development-hook fix. Pulp issue 14167 remains open.
 - Pulp SDK v1.310.0 is published and downloaded with SHA-256 `2b2a6a2736352b437e6ba497c8cb02293e112028486798ec37b5af17d890d627`, but its bundled Vellum provider still contains forbidden marker strings. It is not release-cleared until issue 14167 is resolved and a fresh scan is clean.
+
+## Release validation parallel work
+
+- Draft PR 20 adds `tools/release/validate-v004.sh` at `571159f2d566103088e0d166fbc8566bedfd9487`. It fails closed on five-format inventory, AppleDouble, build-info provenance, forbidden SDK markers, codesign, stapler, and Gatekeeper checks. It was exercised against the rejected candidate and correctly failed.
+- Pulp v1.311.0 is published and its darwin-arm64 SDK archive SHA-256 is `d8b9218af2ea7eaf3527c0627b6f3d3a2388f91383941a4dfcdd43dca3b68db4`; its provider dylib still contains forbidden macOS markers, so it remains release-blocked by issue 14167.
