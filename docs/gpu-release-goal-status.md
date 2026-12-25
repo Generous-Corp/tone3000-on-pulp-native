@@ -52,3 +52,7 @@ This file is the working status ledger for the release goal. Each phase stays ac
 
 
 The status ledger is committed on PR 18, so its own commit changes that PR head. Never infer the current PR head from this file. Read the remote PR before each cycle and record the previous verified head here.
+
+## Latest CI observation
+
+PR 18 at the last remote read had Linux x64 and all analysis checks green. Windows x64 was in progress and macOS acceptance was queued. The six-cell runtime matrix remained unexecuted.
