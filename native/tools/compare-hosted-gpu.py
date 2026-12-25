@@ -44,6 +44,22 @@ def log_value(log, pattern, default=0):
     return int(match.group(1)) if match else default
 
 
+def validate_a1_model(path):
+    try:
+        descriptor = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise SystemExit(f"model is not readable JSON: {path} ({error})")
+    architecture = descriptor.get("architecture")
+    version = descriptor.get("version", "")
+    sample_rate = descriptor.get("sample_rate", 48000.0)
+    if architecture != "WaveNet" or not version.startswith("0.5."):
+        raise SystemExit(
+            f"matrix requires a compatible A1 WaveNet model, got {architecture} {version}"
+        )
+    if sample_rate != 48000.0:
+        raise SystemExit(f"matrix requires a 48 kHz model, got {sample_rate} Hz")
+
+
 def run_case(host, model, input_path, directory, instances, block, mode, trial):
     stem = directory / f"{instances}inst-{block}frames-{mode}-{trial}"
     command = [str(host), str(model), str(input_path), str(stem.with_suffix(".wav")),
@@ -84,6 +100,7 @@ def main():
     for path in (args.host, args.model, args.input):
         if not path.is_file():
             parser.error(f"missing input: {path}")
+    validate_a1_model(args.model)
     args.output.mkdir(parents=True, exist_ok=True)
     summary = {"settings": {"instances": [1, 4], "blocks": [32, 64, 128],
                              "alternation": ["cpu", "gpu", "gpu", "cpu"]},
