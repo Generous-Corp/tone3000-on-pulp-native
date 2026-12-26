@@ -254,10 +254,9 @@ Processor::GpuStatus Processor::gpuStatus() const {
           status.problem = gpuEligibilityText((*model)->stage.gpuEligibility());
       }
       if ((*model)->stage.gpuEligibility() == GpuEligibility::Eligible) ++status.gpuEligibleStages;
-      if ((*model)->stage.latencySamples() > 0) {
+      if ((*model)->stage.latencySamples() > 0)
         status.addGpuStage((*model)->stage.gpuTransportStatus());
-        status.shadowWorkerObserved |= (*model)->stage.gpuShadowWorkerObserved();
-      } else ++status.cpuStages;
+      else ++status.cpuStages;
       const auto delivery = (*model)->stage.gpuDelivery();
       status.gpuBlocks += delivery.gpu_blocks;
       status.fallbackBlocks += delivery.cpu_fallback_blocks;
