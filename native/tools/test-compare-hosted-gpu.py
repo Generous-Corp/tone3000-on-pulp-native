@@ -1,10 +1,12 @@
 """Synthetic telemetry regressions. These are not runtime qualification receipts."""
+import hashlib
 import json
 import runpy
 import struct
 import sys
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,31 +14,36 @@ matrix = runpy.run_path(str(Path(__file__).with_name("compare-hosted-gpu.py")))[
 
 
 class MatrixTest(unittest.TestCase):
-    def exercise(self, change=lambda path, log: log, duplicate_lanes=False, frames=512):
+    def exercise(self, change=lambda path, log: log, duplicate_lanes=False,
+                 frames=500, corrupt_lane=None, elapsed_ns=12000, fewer=0):
         def render(cmd, stdout, **kwargs):
             wav, timing = Path(cmd[3]), Path(cmd[4])
             gpu = int("--gpu" in cmd)
             count = int(cmd[cmd.index("--instances") + 1])
-            samples = bytearray(frames * 8)
+            block = int(cmd[cmd.index("--block") + 1])
             for lane in range(1, count + 1):
                 lane_value = 0.125 if duplicate_lanes else 0.125 * lane
-                struct.pack_into("<ff", samples, gpu * 384 * 8, lane_value, lane_value)
+                samples = bytearray(frames * 8)
+                aligned_last = frames - 384 - 1
+                sample_frame = aligned_last + (384 if gpu else 0)
+                right = lane_value + 0.25 if gpu and (count, lane) == corrupt_lane else lane_value
+                struct.pack_into("<ff", samples, sample_frame * 8, lane_value, right)
                 out = wav if lane == 1 else Path(f"{wav.with_suffix('')}-lane-{lane}.wav")
                 out.write_bytes(struct.pack("<4sI8sIHHIIHH4sI", b"RIFF", len(samples) + 36,
                                             b"WAVEfmt ", 16, 3, 2, 48000, 384000, 8, 32,
                                             b"data", len(samples)) + samples)
-            block = int(cmd[cmd.index("--block") + 1])
-            timing.write_text("12000\n" * ((frames + block - 1) // block))
+            timing.write_text(f"{elapsed_ns}\n" * ((frames + block - 1) // block))
             log = ("scheduled_deadline_misses=0 max_callback_start_delay_ns=1 max_completion_lateness_ns=0\n"
                    f"host_rate=48000 total_latency_samples={384 * gpu} gpu_stages={gpu} reference_chain_delay=0\n")
             log += "callback_overruns=0\n"
+            blocks = gpu * (frames // 128 - 2 - fewer)
             if gpu:
-                log += "gpu_blocks=1 fallback_blocks=0 completed_blocks=1 recovery_reason=0 added_latency_samples=384\n"
+                log += f"gpu_blocks={blocks} fallback_blocks=0 completed_blocks={blocks} recovery_reason=0 added_latency_samples=384\n"
             if count > 1:
                 for i in range(count):
-                    log += f"instance_gpu index={i} stages={gpu} blocks={gpu} fallback=0\n"
-                log += (f"instances={count} gpu_instances={count * gpu} total_gpu_blocks={count * gpu} "
-                        "total_fallback_blocks=0 callback_overruns=0\n")
+                    log += f"instance_gpu index={i} stages={gpu} blocks={blocks} fallback=0\n"
+                log += (f"instances={count} gpu_instances={count * gpu} total_gpu_blocks={count * blocks} "
+                    "total_fallback_blocks=0 callback_overruns=0\n")
             stdout.write(change(wav.name, log))
 
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=render), \
@@ -47,9 +54,64 @@ class MatrixTest(unittest.TestCase):
             return json.loads((Path(tmp) / "summary.json").read_text(), parse_constant=self.fail)
 
     def test_exact_residual_is_strict_json(self):
-        cells = self.exercise()["cells"]
+        summary = self.exercise()
+        cells = summary["cells"]
         self.assertEqual(len(cells), 6)
         self.assertTrue(all(cell["peak_residual_dbfs"] is None for cell in cells))
+        self.assertTrue(all(run["max_callback_start_delay_ns"] == 1 and
+                            run["max_completion_lateness_ns"] == 0
+                            for cell in cells for run in cell["runs"]))
+
+    def test_callback_overruns_are_exact_and_required_for_single_instances(self):
+        changes = {
+            "nonzero": lambda log: log.replace("callback_overruns=0", "callback_overruns=1"),
+            "missing": lambda log: log.replace("callback_overruns=0\n", ""),
+            "malformed": lambda log: log.replace("callback_overruns=0", "callback_overruns=bad"),
+            "duplicate": lambda log: log + next(line for line in log.splitlines()
+                                                   if "callback_overruns=" in line) + "\n",
+        }
+        for target in ("1inst-32frames-cpu-1.wav", "1inst-32frames-gpu-2.wav",
+                       "1inst-32frames-gpu-3.wav", "1inst-32frames-cpu-4.wav"):
+            for name, change in changes.items():
+                with self.subTest(target=target, report=name), self.assertRaises(SystemExit):
+                    self.exercise(lambda path, log, target=target, change=change:
+                                  change(log) if path == target else log)
+
+    def test_long_non_round_input_checks_last_aligned_sample_in_every_lane(self):
+        frames = 48011
+        summary = self.exercise(frames=frames)
+        self.assertTrue(all(cell["residual_compared_frames"] == frames - 384
+                            for cell in summary["cells"]))
+        self.assertTrue(all(len(cell.get("extra_lanes", [])) == 3
+                            for cell in summary["cells"] if cell["instances"] == 4))
+        for instances, lane in ((1, 1), (4, 1), (4, 2), (4, 3), (4, 4)):
+            location = (f"residual gate failed at {instances} instances, 32 frames" if lane == 1 else
+                        f"lane residual gate failed at lane {lane}, 32 frames")
+            with self.subTest(instances=instances, lane=lane), self.assertRaisesRegex(SystemExit, location):
+                self.exercise(frames=frames, corrupt_lane=(instances, lane))
+
+    def test_malformed_duplicate_timing_lines_fail(self):
+        for line in ("scheduled_deadline_misses=1", "scheduled_deadline_misses =1",
+                     "  scheduled_deadline_misses=1", "callback_overruns =1", " callback_overruns=1"):
+            with self.subTest(line=line), self.assertRaisesRegex(SystemExit, "report"):
+                self.exercise(lambda path, log: log + line + "\n" if path == "1inst-32frames-gpu-3.wav" else log)
+
+    def test_input_pin_is_checked_before_rendering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "input.wav"
+            with wave.open(str(source), "wb") as audio:
+                audio.setparams((2, 2, 48000, 0, "NONE", ""))
+                audio.writeframes(bytes(2000))
+            pin = hashlib.sha256(source.read_bytes()).hexdigest()
+            validator = matrix.__globals__["validate_stereo_48k_input"]
+            with patch.dict(matrix.__globals__, EXPECTED_INPUT_SHA256=pin, validate_a1_model=lambda _: None):
+                self.assertEqual(validator(source), 500)
+                data = source.read_bytes()
+                source.write_bytes(data[:-1] + b"\x01")
+                with patch.object(sys, "argv", ["matrix", __file__, __file__, str(source), tmp]), \
+                        patch("subprocess.run") as render, self.assertRaisesRegex(SystemExit, "pinned stereo"):
+                    matrix()
+                render.assert_not_called()
 
     def test_repeat_delivery_and_latency(self):
         for old, new in (("fallback_blocks=0", "fallback_blocks=1"), ("gpu_blocks=1", "gpu_blocks=0"),
@@ -74,6 +136,17 @@ class MatrixTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "callback deadline gate failed"):
             self.exercise(lambda path, log: log.replace("callback_overruns=0", "callback_overruns=1")
                           if path == "1inst-32frames-cpu-1.wav" else log)
+
+    def test_consistently_missing_gpu_delivery_cannot_pass(self):
+        with self.assertRaisesRegex(SystemExit, "GPU delivery gate failed"):
+            self.exercise(frames=640, fewer=1)
+
+    def test_over_budget_timing_cannot_be_hidden_by_clean_counters(self):
+        with self.assertRaisesRegex(SystemExit, "duration exceeds"):
+            self.exercise(elapsed_ns=670000)
+        # Twenty samples remain in the last 32-frame block.
+        with self.assertRaisesRegex(SystemExit, "duration exceeds"):
+            self.exercise(elapsed_ns=450000)
 
     def test_worker_completion_may_be_ahead_of_delivery(self):
         summary = self.exercise(

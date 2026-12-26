@@ -8,7 +8,7 @@ residual. Callback p95 and deadline misses come from the renderer's timing file
 and paced stdout. WAV SHA-256 values make repeatability explicit.
 
 The required cells are one and four independent instances at 32, 64 and 128
-frames. The input must be a compatible A1 `.nam` fixture and a stereo WAV at
+frames. The input must be the pinned A1 `.nam` fixture and the pinned stereo WAV at
 48 kHz because the existing parity checker aligns the GPU's 384-sample latency.
 
 ```sh
@@ -23,15 +23,30 @@ python3 -m json.tool "$OUT/summary.json" >/dev/null
 
 The summary records the host, model and input hashes, per-run WAV hashes, p95
 callback time in microseconds, callback overruns, scheduled deadline misses,
-GPU delivery and fallback counts, A/A results, and CPU/GPU peak and RMS
-residuals. Each GPU trial must report delivery without fallback and 384 frames
-of latency. Each CPU trial must report zero GPU stages and zero latency.
+maximum callback wake delay, maximum completion lateness, GPU delivery and
+fallback counts, A/A results, and CPU/GPU peak and RMS residuals. Every run
+must emit one standalone `callback_overruns` report with a zero value.
+For four instances the aggregate must agree.
+Missing, duplicate, malformed, and nonzero reports fail the matrix, including
+single-instance CPU and GPU repeats. Each GPU trial must report delivery
+without fallback and 384 frames of latency. Each CPU trial must report zero GPU
+stages and zero latency.
 The summary uses JSON `null` for a zero residual in dBFS. Four-instance
 cells include hashes and residuals for lanes 2–4 under `extra_lanes`.
 The generated run directory is disposable evidence and is not committed.
 
 Run `python3 -B native/tools/test-compare-hosted-gpu.py` for synthetic
-parser regressions. These tests do not execute the renderer.
+parser regressions. They include a 48,011-frame non-round WAV and mutate the
+last aligned right-channel sample in the single instance and each of the four lanes. These tests do not execute the
+renderer.
+
+Each trial needs `ceil(input_frames / block_frames)` callback timings.
+No callback may exceed its actual buffer duration, including the partial
+last block. At 48 kHz the p95 budget for 32, 64 and 128 frames is 2/3,
+4/3 and 8/3 milliseconds respectively. Each A1 stage submits a complete
+128-frame quantum at a time. Two submissions prime the transport, so
+each GPU lane must deliver `floor(input_frames / 128) - 2` blocks.
+Worker completion can run ahead of delivery.
 
 The known A1 fixture is the pinned `wavenet_a1_standard.nam` from the
 `pulp-gpu-nam` repository at commit `4a3b12aeab7f51cd961d38a4de2af68ad83d2a70`.
@@ -45,10 +60,14 @@ curl -L --fail --silent --show-error \
   https://raw.githubusercontent.com/danielraffel/pulp-gpu-nam/4a3b12aeab7f51cd961d38a4de2af68ad83d2a70/src/models/wavenet_a1_standard.nam
 ```
 
-The harness was committed without executing the matrix because this checkout
-does not contain the A1 model or input fixture, and governed build capacity was
-not established during this session. The remaining runtime gates are a real
-M5 host with governed capacity, a compatible A1 fixture, confirmation that the
-GPU backend initializes, and direct observation of all six cells with zero
-unexpected fallbacks or deadline misses. Renderer/grouping behavior and
-publication remain outside this harness.
+The stereo input is the 970,106-frame WAV with SHA-256
+`dc83b0f90c0ee5032cd4147c20532296ec4e2d7a742dcf1ff57ce32134a52f80`.
+From an authorized local copy of DAWbench DSP 2026, use the 44.1 kHz
+`Silky Road-Guitar-1-44.1K-24Bit.wav` with SHA-256
+`72169a0552d0a9cfc6d97644330306c8619c3586748fca5b6c657cf01d102972`.
+FFmpeg 8.0 with libavformat 62.3.100 reproduced the pinned digest with
+`ffmpeg -nostdin -n -i "$SOURCE_WAV" -ar 48000 -ac 2 "$INPUT"`.
+Keep the audio out of Git. The harness checks both inputs before rendering.
+
+Runtime qualification still requires all six cells on a governed host.
+A synthetic receipt cannot qualify the release or grouped GPU execution.

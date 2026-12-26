@@ -19,6 +19,7 @@ from pathlib import Path
 
 PARITY = runpy.run_path(str(Path(__file__).with_name("check-gpu-parity.py")))
 aligned_residual = PARITY["aligned_residual"]
+EXPECTED_INPUT_SHA256 = "dc83b0f90c0ee5032cd4147c20532296ec4e2d7a742dcf1ff57ce32134a52f80"
 EXPECTED_A1_SHA256 = "ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1"
 
 
@@ -72,7 +73,20 @@ def validate_stereo_48k_input(path):
             f"matrix requires non-empty stereo 48 kHz WAV input, got "
             f"channels={channels} rate={rate} frames={frames}"
         )
+    digest = sha256(path)
+    if digest != EXPECTED_INPUT_SHA256:
+        raise SystemExit(f"matrix requires the pinned stereo fixture {EXPECTED_INPUT_SHA256}, got {digest}")
     return frames
+
+
+def timing_report(text, key, pattern, stem):
+    # Count candidate rows before parsing. A malformed duplicate must not
+    # disappear just because a different row matched the complete format.
+    candidates = [row for row in text.splitlines() if re.match(rf"^\s*{key}\b", row)]
+    match = re.fullmatch(pattern, candidates[0]) if len(candidates) == 1 else None
+    if not match:
+        raise SystemExit(f"expected exactly one valid {key} report: {stem}")
+    return tuple(map(int, match.groups()))
 
 
 def run_case(host, model, input_path, directory, instances, block, mode, trial, frames):
@@ -96,6 +110,9 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
     timings = [int(value) / 1000 for value in timing_path.read_text().split()]
     if len(timings) != (frames + block - 1) // block or not all(math.isfinite(t) and t >= 0 for t in timings):
         raise SystemExit(f"invalid callback timings or count: {timing_path}")
+    if any(t * 48000 > min(block, frames - i * block) * 1_000_000
+           for i, t in enumerate(timings)):
+        raise SystemExit(f"callback duration exceeds its frame budget: {stem}")
     log_text = stem.with_suffix(".log").read_text()
     try:
         rate, latency, stages, reference = PARITY["render_metadata"](log_text)
@@ -104,21 +121,24 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
     expected_stages = int(mode == "gpu")
     if (rate, latency, stages, reference) != (48000, 384 * expected_stages, expected_stages, 0):
         raise SystemExit(f"unexpected rate, latency or stage count: {stem}")
-    misses = re.findall(r"^scheduled_deadline_misses=(\d+)\b", log_text, re.MULTILINE)
-    if len(misses) != 1:
-        raise SystemExit(f"expected one deadline report: {stem}")
+    misses, max_callback_start_delay_ns, max_completion_lateness_ns = timing_report(
+        log_text, "scheduled_deadline_misses",
+        r"scheduled_deadline_misses=([0-9]+) max_callback_start_delay_ns=([0-9]+) "
+        r"max_completion_lateness_ns=([0-9]+)", stem)
     delivery = re.findall(
         r"^gpu_blocks=(\d+) fallback_blocks=(\d+) completed_blocks=(\d+) "
         r"recovery_reason=\d+ added_latency_samples=(\d+)$", log_text, re.MULTILINE)
     if len(delivery) != expected_stages:
         raise SystemExit(f"unexpected GPU delivery report count: {stem}")
     delivered, fallback, completed, added = map(int, delivery[0]) if delivery else (0, 0, 0, 0)
-    if expected_stages and (not delivered or completed < delivered or fallback or added != latency):
+    # GpuNam submits each complete 128-frame quantum. The transport primes
+    # two quanta before the first delivery. The third quantum of latency
+    # belongs to the sample adapter, not to another transport submission.
+    due = max(0, frames // 128 - 2)
+    if expected_stages and (not due or delivered != due or completed < delivered or fallback or added != latency):
         raise SystemExit(f"GPU delivery gate failed: {stem}")
-    overruns = re.findall(r"^callback_overruns=(\d+)$", log_text, re.MULTILINE)
-    if len(overruns) != 1:
-        raise SystemExit(f"expected one callback overrun report: {stem}")
-    callback_overruns = int(overruns[0])
+    callback_overruns, = timing_report(
+        log_text, "callback_overruns", r"callback_overruns=([0-9]+)", stem)
     aggregates = re.findall(
         r"^instances=(\d+) gpu_instances=(\d+) total_gpu_blocks=(\d+) "
         r"total_fallback_blocks=(\d+) callback_overruns=(\d+)$",
@@ -155,7 +175,9 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
         "callback_p95_us": percentile(timings, .95),
         "callback_max_us": max(timings),
         "host_rate": rate, "total_latency_samples": latency,
-        "deadline_misses": int(misses[0]),
+        "deadline_misses": misses,
+        "max_callback_start_delay_ns": max_callback_start_delay_ns,
+        "max_completion_lateness_ns": max_completion_lateness_ns,
         "callback_overruns": callback_overruns,
         "aggregate_instances": aggregate[0],
         "aggregate_gpu_instances": aggregate[1],
@@ -163,6 +185,7 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
         "aggregate_fallback_blocks": aggregate[3],
         "instance_gpu": instance_gpu,
         "gpu_blocks": delivered,
+        "completed_blocks": completed,
         "fallback_blocks": fallback,
         "log": str(stem.with_suffix(".log")),
         "lane_prefix": str(stem) + "-lane",
@@ -199,7 +222,7 @@ def main():
             cpu = runs[0]
             gpu = runs[1]
             peak, rms, peak_sample, outside, compared_frames = aligned_residual(
-                Path(cpu["wav"]), Path(gpu["wav"]), 384, 0, 48000, expected_frames=frames)
+                Path(cpu["wav"]), Path(gpu["wav"]), 384, 0, expected_rate=48000, expected_frames=frames)
             summary["cells"].append({
                 "instances": instances, "block_frames": block, "runs": runs,
                 "cpu_a_a": cpu["sha256"] == runs[3]["sha256"],
@@ -218,7 +241,8 @@ def main():
             for run in runs:
                 if run["callback_p95_us"] <= 0 or run["callback_max_us"] <= 0:
                     raise SystemExit(f"timing telemetry missing at {instances} instances, {block} frames")
-                if run["deadline_misses"] or (run["callback_overruns"] or 0):
+                if (run["deadline_misses"] or run["callback_overruns"] or run["max_completion_lateness_ns"]
+                        or run["callback_p95_us"] > block * 1_000_000 / 48000):
                     raise SystemExit(f"callback deadline gate failed at {instances} instances, {block} frames")
             if instances > 1:
                 cpu_lane_hashes = [cpu["sha256"]]
@@ -242,7 +266,7 @@ def main():
                     cpu_lane_hashes.append(cpu_lane_hash)
                     gpu_lane_hashes.append(gpu_lane_hash)
                     lane_peak, _, _, lane_outside, lane_frames = aligned_residual(
-                        cpu_lane, gpu_lane, 384, 0, 48000, expected_frames=frames)
+                        cpu_lane, gpu_lane, 384, 0, expected_rate=48000, expected_frames=frames)
                     if lane_outside or lane_frames != compared_frames:
                         raise SystemExit(f"lane residual gate failed at lane {lane}, {block} frames")
                     summary["cells"][-1].setdefault("extra_lanes", []).append({
