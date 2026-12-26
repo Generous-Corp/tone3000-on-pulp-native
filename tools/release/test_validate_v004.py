@@ -233,6 +233,17 @@ class InstallerChecks(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Distribution metadata"):
                     self.check()
 
+    def test_every_productbuild_metadata_record_is_required(self):
+        original = self.distribution.read_bytes()
+        for count in (1, 5):
+            with self.subTest(removed=count):
+                document = ET.fromstring(original)
+                for ref in document.findall("pkg-ref[bundle-version]")[:count]:
+                    document.remove(ref)
+                ET.ElementTree(document).write(self.distribution)
+                with self.assertRaisesRegex(ValueError, "Distribution metadata"):
+                    self.check()
+
     def test_productbuild_metadata_must_match_the_bundle_and_version_exactly(self):
         original = self.distribution.read_bytes()
         for change in ("version attribute", "bundle attribute", "version text", "bundle text",

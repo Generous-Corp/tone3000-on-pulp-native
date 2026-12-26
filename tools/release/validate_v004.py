@@ -163,6 +163,7 @@ def check_distribution(root):
                 "outer Distribution component target or version mismatch")
         seen.add(receipt)
     require(seen == set(packages), "outer Distribution component set mismatch")
+    require(metadata == set(packages), "outer Distribution metadata set mismatch")
     return {filename: (receipt, path) for receipt, filename, path in components.values()}
 
 
