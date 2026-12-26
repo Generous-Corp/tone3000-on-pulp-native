@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import os
 import plistlib
 import re
@@ -14,6 +15,7 @@ import tempfile
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 NAME = "TONE3000 Native Preview"
 BUNDLE_ID = "com.generouscorp.tone3000.preview"
@@ -29,6 +31,7 @@ BUNDLES = {
     Path(f"Library/Audio/Plug-Ins/CLAP/{NAME}.clap"): "CLAP",
     Path(f"Library/Application Support/Avid/Audio/Plug-Ins/{NAME}.aaxplugin"): "AAX",
 }
+PACKAGE_TYPES = {"Standalone": "APPL", "AU": "BNDL", "VST3": "BNDL", "CLAP": "BNDL", "AAX": "TDMw"}
 # Byte checks for Pulp tracing-off, reload-ship, bridge-exec-off and dev-env-off.
 # Keep the separate Pulp scanner for demangled symbols and linked dependencies.
 FORBIDDEN = re.compile(
@@ -48,6 +51,17 @@ PACE_BINARY = PACE_BUNDLE / "Contents/MacOS/__Pace_Eden"
 PACE_ENTRIES = {PACE_BUNDLE, PACE_BINARY, PACE_LINK.parents[1], PACE_LINK.parent, PACE_LINK,
                 PACE_SIGNATURE.parent, PACE_SIGNATURE}
 PACE_NAMES = {entry.name.casefold() for entry in PACE_ENTRIES}
+IDENTITY_QUALIFIERS = tuple(
+    key + separator
+    for key in ("CFBundleIdentifier", "CFBundleVersion", "CFBundleShortVersionString",
+                "CFBundleExecutable", "CFBundlePackageType")
+    for separator in ("-", "~")
+)
+INFO_PLIST_MAX_BYTES = 64 * 1024
+INFO_PLIST_MAX_DEPTH = 32
+INFO_PLIST_MAX_DICT_ENTRIES = 256
+INFO_PLIST_MAX_ARRAY_LENGTH = 256
+INFO_PLIST_MAX_NODES = 8192
 
 
 def run(*command):
@@ -171,9 +185,86 @@ def check_build_info(record, fmt, args, sdk_hash, vellum_hash):
             f"{fmt}: dirty or mismatched SDK/Vellum provenance")
 
 
+class PlistDictionary(dict):
+    def __setitem__(self, key, value):
+        require(isinstance(key, str) and key not in self,
+                "invalid or duplicate Info.plist key")
+        require(len(self) < INFO_PLIST_MAX_DICT_ENTRIES,
+                "Info.plist dictionary has too many entries")
+        super().__setitem__(key, value)
+
+
+def check_plist_limits(root):
+    pending = [(root, 0)]
+    nodes = 0
+    while pending:
+        value, depth = pending.pop()
+        nodes += 1
+        require(nodes <= INFO_PLIST_MAX_NODES, "Info.plist has too many values")
+        require(depth <= INFO_PLIST_MAX_DEPTH, "Info.plist nesting is too deep")
+        if isinstance(value, dict):
+            require(len(value) <= INFO_PLIST_MAX_DICT_ENTRIES,
+                    "Info.plist dictionary has too many entries")
+            pending.extend((child, depth + 1) for child in value.values())
+        elif isinstance(value, list):
+            require(len(value) <= INFO_PLIST_MAX_ARRAY_LENGTH,
+                    "Info.plist array is too long")
+            pending.extend((child, depth + 1) for child in value)
+        elif isinstance(value, float):
+            require(math.isfinite(value), "Info.plist contains a non-finite real")
+
+
+def same_plist(left, right):
+    # Ordinary container equality treats True, 1 and 1.0 as interchangeable.
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(same_plist(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(same_plist(a, b) for a, b in zip(left, right))
+    if isinstance(left, float):
+        return math.isfinite(left) and math.isfinite(right) and left == right
+    return left == right
+
+
+def read_info_plist(path):
+    # A case-sensitive expansion must not leave conflicting files on a default Mac volume.
+    names = [name for name in os.listdir(path.parent) if name.casefold() == "info.plist"]
+    require(names == ["Info.plist"] and not path.is_symlink() and path.is_file(),
+            f"expected a regular Info.plist at {path}")
+    with path.open("rb") as source:
+        data = source.read(INFO_PLIST_MAX_BYTES + 1)
+    require(len(data) <= INFO_PLIST_MAX_BYTES,
+            f"Info.plist exceeds {INFO_PLIST_MAX_BYTES} bytes at {path}")
+    try:
+        # Convert the same bounded bytes first so native parsing has its timeout
+        # before plistlib allocates the object graph. The original is still parsed
+        # below to preserve duplicate-key rejection and byte-sensitive agreement.
+        converted = subprocess.run(["/usr/bin/plutil", "-convert", "binary1", "-o", "-", "-"],
+                                   input=data, capture_output=True, check=True, timeout=5)
+        converted_data = converted.stdout
+        require(isinstance(converted_data, bytes) and len(converted_data) <= INFO_PLIST_MAX_BYTES,
+                f"native Info.plist exceeds {INFO_PLIST_MAX_BYTES} bytes")
+        info = plistlib.loads(data, dict_type=PlistDictionary)
+        native = plistlib.loads(converted_data, fmt=plistlib.FMT_BINARY,
+                                dict_type=PlistDictionary)
+        check_plist_limits(info)
+        check_plist_limits(native)
+        require(same_plist(info, native), "plistlib and plutil disagree")
+    except (subprocess.SubprocessError, plistlib.InvalidFileException, ExpatError,
+            ValueError, TypeError, LookupError, OverflowError, EOFError, RecursionError) as error:
+        raise ValueError(f"invalid Info.plist at {path}: {error}") from error
+    require(isinstance(info, dict), f"expected an Info.plist dictionary at {path}")
+    # A platform or device override can disagree with the unqualified identity.
+    require(not any(key.startswith(IDENTITY_QUALIFIERS) for key in info),
+            f"unexpected qualified Info.plist identity at {path}")
+    return info
+
+
 def check_bundle_identity(bundle, fmt):
     contents = bundle / "Contents"
-    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    info = read_info_plist(contents / "Info.plist")
+    require(info.get("CFBundlePackageType") == PACKAGE_TYPES[fmt], f"{fmt}: missing or wrong package type")
     binary = contents / "MacOS" / NAME
     require(info["CFBundleIdentifier"] == bundle_identifier(fmt)
             and info["CFBundleVersion"] == info["CFBundleShortVersionString"] == VERSION
@@ -330,8 +421,9 @@ def check_pace_metadata(bundle, install_path, metadata, paths):
              and not path.is_dir()}
     require(files == {plist, binary, envelope, link, bundle / PACE_SIGNATURE}
             and all(path.stat().st_size > 0 for path in files), "unexpected or missing PACE bundle entries")
-    info = plistlib.loads(plist.read_bytes())
-    require(info["CFBundleIdentifier"] == PACE_ID and info["CFBundlePackageType"] == "BNDL"
+    info = read_info_plist(plist)
+    require(info.get("CFBundlePackageType") == "BNDL", "PACE: missing or wrong package type")
+    require(info["CFBundleIdentifier"] == PACE_ID
             and info["CFBundleExecutable"] == binary.name and binary.is_file() and os.access(binary, os.X_OK)
             and metadata is not None and metadata == {
                 "path": str(install_path / PACE_BUNDLE), "id": PACE_ID,
