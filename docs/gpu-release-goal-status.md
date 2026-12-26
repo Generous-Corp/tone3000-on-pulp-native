@@ -5,6 +5,10 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
+## Persistent execution-loop update — 18:08 UTC
+
+The calibration evidence is now fully identified on the shared M3/M5 root. Bundle `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/a2-cpu-1122/calibration-1445/calibration-bd84cba77c04.bundle` is 18,775 bytes and hashes to `476b44a1e6e7728c3f8b3fc3bedda63e7ef0822dfac5627180ff4bd88d228a95`. The isolated post-service identity mutation failed as expected with six of 36 failures, receipt SHA-256 `a9e545a1a8c4883ba01df966ce22fee0b62444fba892310b6f86a14a9c26bc03`; restored seeds 11, 37 and 823 passed with hashes `fc1de0e58e69e2fa92fd1ad40a5945145f627999df85c120644f7070db55a464`, `0c2411991cb608ac11801629703d55c15f2fbed3a262149614f2b0fa9082410f` and `922c4caf4c0e480578d685077cab95d2dc3a5b483a65ec3e6e97541dac992174`. Native Dawn ran 13 scenarios with zero skips, receipt SHA-256 `d1f1c920d2a00a52d50bbc45813bc9cbcf56b3e05a4103994b262e12ae24b884`; CTest ran 4/4, receipt SHA-256 `ff93ea5b2040488e0383da97806d7b28dec8549d8e03c5a83e56be81ae5b323a`. Fresh Astra review is still pending.
+
 ## Persistent execution-loop update — 18:07 UTC
 
 The calibration lane repaired Astra’s third gap at M3 commit `bd84cba77c0496d429a855039f66c30253f24563` with tree `b4fbf1bb475a2a9b25c4c6621176b68fc635b8ea`. Removing only the post-service identity check produced 6/36 failures with red receipt SHA-256 `a9e545a1a8c4883ba01df966ce22fee0b62444fba892310b6f86a14a9c26bc03`, while the restored implementation passed 49,754 assertions across 10 tests for each seed 11, 37 and 823. The restored seed logs hash to `fc1de0e58e69e2fa92fd1ad40a5945145f627999df85c120644f7070db55a464`, `0c2411991cb608ac11801629703d55c15f2fbed3a262149614f2b0fa9082410f` and `922c4caf4c0e480578d685077cab95d2dc3a5b483a65ec3e6e97541dac992174`. Fresh Astra and conformance checks are running.
