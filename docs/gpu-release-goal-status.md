@@ -7,6 +7,37 @@ CI and the standing review before using any source for a build.
 
 ## Persistent execution-loop update
 
+At the 2026-12-26 09:56 UTC recovery pass, v0.0.4 is still not public. The
+standing steward had refused TONE PR 30 solely because open PR 32 carried
+unapproved commits. PR 32 was closed at 09:56:19 UTC with its existing
+supersession comment, so PR 30 can be admitted against its exact approved head
+`6682d9434025cc1e14b658bf58dd37dcaddd1904`. PR 30 remains open and unmerged.
+
+The prior PR 42 head `b9796d065e27cddff7fdc53659dd08e0a18d2a0f` remains draft and
+unarmed. Its post-CI Astra review closed both earlier findings. A private
+successor adds a hardware-only opt-out regression and passed 119/119
+eligibility cases, 62 A1 deliveries, zero fallback, PDC 384 to 0, matched
+16,384-sample CPU history and distinct bypass checks. The private proof log
+`proof-0951.log` hashes to
+`cb1cc308775ced46309f33090a34bdd84432f5f49a50bc2bec371e04391f4656`; the
+governed acceptance log `proof-0953.log` hashes to
+`1e258d281e1737cd63885b96e06e241ce7dd31e5b98105444017be276752000d`; the
+binary index hashes to
+`6090864879c7f7d74410884908c996d8607a4c7df854b7c06247828abb09ae2a`; and
+the wired UI log hashes to
+`a2c11989324969bb7c804e877453320b76715264d1f4c1a4943c311b2d763367`. These
+are private, offscreen or governed acceptance evidence. They do not establish
+release, live-host verification or A2 realtime support. Fresh exact-head Astra
+review and the authorized single push remain in progress.
+
+Pulp PR 14187 is still draft and unarmed at exact head
+`cda16503bc6cd23ae632490067fbc7072dc4c128`. Its Linux, macOS and Vellum-host
+checks were still running at the last scan. No merged A2 provider, corrected
+SDK, clean five-format package, signing, notarization, live Logic/REAPER/Pro
+Tools receipt or public v0.0.4 exists. The previously described M1 light-host
+gate has no recoverable local worktree, process or durable receipt and is not
+counted as evidence.
+
 At the 2026-12-26 09:24 UTC recovery pass, v0.0.4 is still not public. TONE
 PR 38 merged at `06845602e6c0625dbe639f9bf96343d4ee32dd1b` after exact-head
 Astra approval. The generic SDK hold-list rule is now on main, while the held
