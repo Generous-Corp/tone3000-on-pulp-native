@@ -159,20 +159,53 @@ def check_output(parser, output, inputs):
     return protected, input_keys, fingerprints
 
 
-def publish_new(source, destination_parent, destination_name):
-    """Move a complete file or subtree to a new name below a pinned directory."""
+def publish_new(source_dir, destination_parent, destination_name):
+    """Move one complete entry between pinned directories under the same name."""
     libc = ctypes.CDLL(None, use_errno=True)
     if sys.platform == "darwin" and hasattr(libc, "renameatx_np"):
-        # sys/fcntl.h and sys/stdio.h: AT_FDCWD, RENAME_EXCL | RENAME_NOFOLLOW_ANY.
-        rename, source_dir, flags = libc.renameatx_np, -2, 0x04 | 0x10
+        # sys/fcntl.h and sys/stdio.h: RENAME_EXCL | RENAME_NOFOLLOW_ANY.
+        rename, flags = libc.renameatx_np, 0x04 | 0x10
     elif sys.platform == "linux" and hasattr(libc, "renameat2"):
         # Linux has RENAME_NOREPLACE but no rename-time NOFOLLOW_ANY.
-        rename, source_dir, flags = libc.renameat2, -100, 1
+        rename, flags = libc.renameat2, 1
     else:
         raise OSError("exclusive rename unavailable")
-    if rename(source_dir, os.fsencode(source), destination_parent, os.fsencode(destination_name), flags):
+    name = os.fsencode(destination_name)
+    if rename(source_dir, name, destination_parent, name, flags):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), str(destination_name))
+
+
+@contextmanager
+def private_stage():
+    """Remove only our own entries, never traverse a replacement directory."""
+    with ExitStack() as stack:
+        scratch = tempfile.mkdtemp(dir=STAGING_ROOT)
+        root = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, root)
+        identity = os.fstat(root)
+        entries = []
+
+        def still_ours(directory, name, expected):
+            try:
+                current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            return os.path.samestat(current, expected)
+
+        try:
+            yield root, entries, stack
+        finally:
+            # After a successful rename the first entry is gone. Deeper
+            # descriptors then refer to published files, which we leave alone.
+            if all(still_ours(*entry) for entry in entries):
+                for directory, name, expected in reversed(entries):
+                    if not still_ours(directory, name, expected):
+                        break
+                    remove = os.rmdir if stat.S_ISDIR(expected.st_mode) else os.unlink
+                    remove(name, dir_fd=directory)
+            if still_ours(None, scratch, identity):
+                os.rmdir(scratch)
 
 
 def pin_output_parent(output, protected, input_keys, fingerprints, stack):
@@ -267,36 +300,38 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
         # replaced at any time, including between the final checks and publish.
         verify_chain()
         verify_inputs()
-        with tempfile.TemporaryDirectory(dir=STAGING_ROOT) as scratch:
-            staged = Path(scratch)
+        with private_stage() as (scratch, entries, stage_stack):
+            staged = scratch
             anchor = os.fstat(parent)
             prefix = (anchor.st_dev, anchor.st_ino)
             for part in path.parent.relative_to(destination.parent).parts:
-                staged /= part
-                os.mkdir(staged, mode=0o700)
+                os.mkdir(part, mode=0o700, dir_fd=staged)
+                child = os.open(part, flags, dir_fd=staged)
+                stage_stack.callback(os.close, child)
                 prefix = (*prefix, unicodedata.normalize("NFD", part).casefold())
-                entry = staged.lstat()
+                entry = os.fstat(child)
+                entries.append((staged, part, entry))
+                staged = child
                 created_parents[entry.st_dev, entry.st_ino] = prefix
-            fd = os.open(staged / path.name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                         0o600)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as target:
-                    yield target
-                os.lseek(fd, 0, os.SEEK_SET)
-                if os.read(fd, len(expected_bytes) + 1) != expected_bytes:
-                    raise ValueError("staged output differs from the serialized manifest")
-                verify_chain()
-                verify_inputs()
-                # Re-hashing the bundle can take longer than the rename.
-                # Recheck the caller's binding after each fingerprint pass.
-                verify_chain()
-                publish_new(Path(scratch) / destination.name, parent, destination.name)
-                verify_chain()
-                verify_inputs(allow_created_parent=True)
-                relative = path.relative_to(destination.parent).parts
-                verify_output(relative, fd, expected_bytes)
-            finally:
-                os.close(fd)
+            fd = os.open(path.name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=staged)
+            stage_stack.callback(os.close, fd)
+            entries.append((staged, path.name, os.fstat(fd)))
+            with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as target:
+                yield target
+            os.lseek(fd, 0, os.SEEK_SET)
+            if os.read(fd, len(expected_bytes) + 1) != expected_bytes:
+                raise ValueError("staged output differs from the serialized manifest")
+            verify_chain()
+            verify_inputs()
+            # Re-hashing the bundle can take longer than the rename.
+            # Recheck the caller's binding after each fingerprint pass.
+            verify_chain(entries)
+            publish_new(scratch, parent, destination.name)
+            verify_chain()
+            verify_inputs(allow_created_parent=True)
+            relative = path.relative_to(destination.parent).parts
+            verify_output(relative, fd, expected_bytes)
 
     return create
 

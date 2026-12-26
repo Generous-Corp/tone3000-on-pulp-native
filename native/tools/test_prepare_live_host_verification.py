@@ -11,6 +11,7 @@ import json
 import os
 import plistlib
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -267,7 +268,7 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
 
         with mock.patch.object(MODULE, "sha256", side_effect=digest), \
                 mock.patch.object(MODULE, "codesign_identity", side_effect=mutate), \
-                mock.patch.object(MODULE.tempfile, "TemporaryDirectory",
+                mock.patch.object(MODULE.tempfile, "mkdtemp",
                                   side_effect=AssertionError("private staging started")), \
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.invoke(output)
@@ -282,7 +283,7 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
             return "Test authority"
 
         with mock.patch.object(MODULE, "codesign_identity", side_effect=mutate), \
-                mock.patch.object(MODULE.tempfile, "TemporaryDirectory",
+                mock.patch.object(MODULE.tempfile, "mkdtemp",
                                   side_effect=AssertionError("private staging started")), \
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.invoke(output)
@@ -585,7 +586,7 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
 
         def collide(source, destination_parent, destination_name):
             destination = self.root / destination_name
-            if source.is_dir():
+            if stat.S_ISDIR(os.stat(destination_name, dir_fd=source).st_mode):
                 destination.mkdir()
             else:
                 destination.write_text("preserve me")
@@ -634,6 +635,34 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.invoke(output)
         self.assertEqual(output.read_text(), "preserve me")
+
+    def test_cleanup_never_removes_a_replacement_staging_directory(self):
+        publish = MODULE.publish_new
+        for fail in (False, True):
+            with self.subTest(post_publish_error=fail):
+                stage = self.root.resolve() / f"stage-{fail}"
+                stage.mkdir()
+                replacement = self.root / f"other-{fail}"
+                replacement.mkdir()
+                (replacement / "keep.txt").write_text("unrelated data")
+                output = self.root / f"receipt-{fail}.json"
+
+                def swap(*args):
+                    publish(*args)
+                    scratch, = stage.iterdir()
+                    replacement.replace(scratch)
+                    if fail:
+                        raise ValueError("injected post-publication failure")
+
+                with mock.patch.object(MODULE, "STAGING_ROOT", stage), \
+                        mock.patch.object(MODULE, "publish_new", side_effect=swap):
+                    if fail:
+                        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                            self.invoke(output)
+                    else:
+                        self.invoke(output)
+                self.assertTrue(output.is_file())
+                self.assertEqual([p.read_text() for p in stage.glob("*/keep.txt")], ["unrelated data"])
 
     def test_fixture_change_after_publish_is_detected(self):
         output = self.root / "receipt.json"
@@ -710,8 +739,11 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         self.assertEqual(output.read_bytes(), (self.root / "original").read_bytes())
 
     def test_cross_volume_publish_leaves_leaf_and_missing_subtree_untouched(self):
+        stage = self.root.resolve() / "staging"
+        stage.mkdir()
         for leaf in ("receipt.json", "new/sub/receipt.json"):
-            with self.subTest(leaf=leaf), contextlib.redirect_stderr(io.StringIO()) as error, \
+            with self.subTest(leaf=leaf), mock.patch.object(MODULE, "STAGING_ROOT", stage), \
+                    contextlib.redirect_stderr(io.StringIO()) as error, \
                     mock.patch.object(MODULE, "publish_new",
                                       side_effect=OSError(errno.EXDEV, os.strerror(errno.EXDEV))) as move, \
                     self.assertRaises(SystemExit) as rejected:
@@ -721,7 +753,7 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
             self.assertEqual(rejected.exception.code, 2)
             self.assertIn(os.strerror(errno.EXDEV), error.getvalue())
             self.assertFalse(os.path.lexists(self.root / Path(leaf).parts[0]))
-            self.assertFalse(os.path.lexists(move.call_args.args[0]))
+            self.assertEqual(list(stage.iterdir()), [])
 
     def test_output_cannot_change_inputs(self):
         hardlink = self.root / "hard"
