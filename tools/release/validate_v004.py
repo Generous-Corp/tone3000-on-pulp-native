@@ -242,8 +242,13 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
         receipt, expected_bundle = components[component.name]
         require(component.is_dir() and not component.is_symlink(),
                 f"{component.name}: invalid component directory")
+        require({item.name for item in component.iterdir()} == {"Bom", "PackageInfo", "Payload"}
+                and all(item.is_file() and not item.is_symlink()
+                        for item in (component / "Bom", component / "PackageInfo")),
+                f"{component.name}: unexpected component files")
         payload = component / "Payload"
         package = ET.parse(component / "PackageInfo").getroot()
+        require(package.find(".//scripts") is None, f"{component.name}: unexpected install scripts")
         require(package.tag == "pkg-info" and package.get("identifier") == receipt
                 and package.get("install-location") == "/" and package.get("version") == VERSION,
                 f"{component.name}: unexpected component identity, install location or version")
@@ -263,8 +268,12 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
                 require(relative == expected_bundle, f"wrong component for {relative}")
                 require(path.is_dir() and relative not in found, f"duplicate or invalid {relative}")
                 found[relative] = path
-            elif path.is_file():
-                require(any(parent in BUNDLES for parent in relative.parents), f"extra file: {relative}")
+            elif expected_bundle not in relative.parents:
+                # Only the directories needed to reach this component's own bundle may sit outside it.
+                require(path.is_dir() and relative in expected_bundle.parents,
+                        f"extra path or wrong component: {relative}")
+            elif not path.is_dir():
+                require(path.is_file(), f"unsupported payload member: {relative}")
                 marker = FORBIDDEN.search(path.read_bytes())
                 if marker:
                     raise ValueError(f"forbidden marker {marker[0].decode()} in {relative}")

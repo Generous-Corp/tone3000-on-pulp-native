@@ -139,6 +139,9 @@ class InstallerChecks(unittest.TestCase):
     @unittest.skipUnless(all(shutil.which(tool) for tool in ("pkgbuild", "productbuild", "pkgutil")),
                          "requires macOS installer tools")
     def test_native_productbuild_manifest_with_synthetic_payloads(self):
+        self.build_native_product()
+
+    def build_native_product(self):
         # Exercise Apple's actual metadata and URL encoding. No signing or installation.
         document = ET.parse(self.distribution)
         root = document.getroot()
@@ -238,6 +241,49 @@ class InstallerChecks(unittest.TestCase):
                     self.record(fmt).write_text(json.dumps(record))
                 with self.assertRaisesRegex(ValueError, "Vellum provider"):
                     self.check()
+
+    def test_unauthorized_payload_directories_are_rejected(self):
+        payload = self.root / "expanded" / f"{gate.NAME}.au.pkg" / "Payload"
+        for relative in ("extra", "Library/Audio/unexpected", "Library/Audio/Plug-Ins/VST3",
+                         "Library/Audio/Plug-Ins/Components/Stale.component"):
+            with self.subTest(relative=relative):
+                path = payload / relative
+                path.mkdir()
+                try:
+                    with self.assertRaisesRegex(ValueError, "extra path"):
+                        self.check()
+                finally:
+                    path.rmdir()
+        (self.bundles["AU"] / "Contents/Resources/Empty").mkdir()
+        self.check()
+
+    def test_install_scripts_cannot_change_the_verified_payload(self):
+        component = self.root / "expanded" / f"{gate.NAME}.au.pkg"
+        scripts = component / "Scripts"
+        scripts.mkdir()
+        with self.assertRaisesRegex(ValueError, "component files"):
+            self.check()
+        scripts.rmdir()
+        info = ET.parse(component / "PackageInfo")
+        ET.SubElement(ET.SubElement(info.getroot(), "scripts"), "postinstall", file="./after")
+        info.write(component / "PackageInfo")
+        with self.assertRaisesRegex(ValueError, "install scripts"):
+            self.check()
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("pkgbuild", "productbuild", "pkgutil", "lsbom", "xattr")),
+                         "requires macOS installer tools")
+    def test_native_unrelated_empty_directory_survives_packaging_and_is_rejected(self):
+        payload = self.root / "expanded" / f"{gate.NAME}.au.pkg" / "Payload"
+        (payload / "unrelated").mkdir()
+        if "com.apple.provenance" in gate.run("xattr", "-r", payload):
+            self.skipTest("run with /usr/bin/python3 over clean SSH to isolate unrelated directories")
+        self.build_native_product()
+        expanded = self.root / "productbuild"
+        component = expanded / f"{gate.NAME}.au.pkg"
+        self.assertTrue((component / "Payload/unrelated").is_dir())
+        self.assertIn("./unrelated", gate.run("lsbom", "-s", component / "Bom").splitlines())
+        with patch.object(gate, "check_bundle"), self.assertRaisesRegex(ValueError, "extra path"):
+            gate.check_payloads(expanded, self.args, None, None, None)
 
     def test_duplicate_bundle(self):
         expanded = self.root / "expanded"
