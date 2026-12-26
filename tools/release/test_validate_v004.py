@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import os
 import plistlib
 import shutil
 import struct
@@ -118,11 +119,17 @@ class InstallerChecks(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, cmd)
             if cmd[0] == "lsbom":
                 payload = cmd[-1].parent / "Payload"
+                if cmd[1:3] == ("-p", "fml"):
+                    rows = [f".\t{payload.lstat().st_mode:o}\t"]
+                    for path in payload.rglob("*"):
+                        target = os.readlink(path) if path.is_symlink() else ""
+                        rows.append(f"./{path.relative_to(payload)}\t{path.lstat().st_mode:o}\t{target}")
+                    return "\n".join(rows)
                 return cmd[-1].read_text() or "\n".join(str(p.relative_to(payload)) for p in payload.rglob("*"))
             if cmd[:2] == ("pkgutil", "--check-signature"):
                 return "    1. Developer ID Installer: Example (AAAAAAAAAA)\n"
             if cmd[:2] == ("pkgutil", "--expand-full"):
-                shutil.copytree(self.root / "expanded", cmd[-1])
+                shutil.copytree(self.root / "expanded", cmd[-1], symlinks=True)
             return ""
         with patch.object(gate, "run", side_effect=fake_run) as calls, patch("builtins.print"):
             gate.validate(self.args)
@@ -133,7 +140,8 @@ class InstallerChecks(unittest.TestCase):
         self.assertEqual(5, sum(c[0] == "codesign" and "--strict" in c and "--deep" in c for c in calls))
         self.assertEqual(5, sum(c[0] == "codesign" and c[-1].name == PROVIDER and "--strict" in c
                                 and any(str(arg).startswith("-R=") for arg in c) for c in calls))
-        self.assertEqual(5, sum(c[0] == "lsbom" for c in calls))
+        self.assertEqual(5, sum(c[:2] == ("lsbom", "-s") for c in calls))
+        self.assertEqual(5, sum(c[:3] == ("lsbom", "-p", "fml") for c in calls))
         self.assertIn(("xcrun", "stapler", "validate", self.args.package.resolve()), calls)
         self.assertIn(("spctl", "--assess", "--type", "install", self.args.package.resolve()), calls)
         self.assertTrue(any(c[0] == gate.WRAPTOOL and c[-1].suffix == ".aaxplugin" for c in calls))
@@ -170,6 +178,253 @@ class InstallerChecks(unittest.TestCase):
         subprocess.run(["pkgutil", "--expand-full", archive, expanded], check=True)
         self.assertEqual(5, len(ET.parse(expanded / "Distribution").findall("pkg-ref[bundle-version]")))
         self.assertEqual(5, len(gate.check_distribution(expanded)))
+
+    def add_pace_signature(self, fmt="AAX"):
+        bundle = self.bundles[fmt]
+        inner = bundle / "Contents/__Pace_Eden.bundle"
+        path = inner / "Contents/Resources/Signatures/codesign.dsig"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"signed fixture")
+        resources = inner / "Contents/_CodeSignature/CodeResources"
+        resources.parent.mkdir()
+        resources.write_bytes(b"synthetic envelope")
+        binary = inner / "Contents/MacOS/__Pace_Eden"
+        binary.parent.mkdir()
+        binary.write_bytes(b"synthetic fixture")
+        binary.chmod(0o755)
+        plist = dict(CFBundleIdentifier="com.paceap.eden.dsig.bundle", CFBundlePackageType="BNDL",
+                     CFBundleVersion="6.0.1.6847", CFBundleShortVersionString="6.0.1 GM (b6847, f802503d)",
+                     CFBundleExecutable="__Pace_Eden")
+        (inner / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
+        link = bundle / "Contents/Resources/__Pace_Eden/Signatures/codesign.dsig"
+        link.parent.mkdir(parents=True)
+        link.symlink_to("../../../__Pace_Eden.bundle/Contents/Resources/Signatures/codesign.dsig")
+        doc = ET.parse(self.distribution)
+        parent = next(node for node in doc.findall("pkg-ref/bundle-version")
+                      if node[0].get("path").endswith(bundle.name))
+        ET.SubElement(parent, "bundle", path=parent[0].get("path") + "/Contents/__Pace_Eden.bundle",
+                      id=plist["CFBundleIdentifier"], CFBundleVersion=plist["CFBundleVersion"],
+                      CFBundleShortVersionString=plist["CFBundleShortVersionString"])
+        doc.write(self.distribution)
+        package_path = self.root / "expanded" / f"{gate.NAME}.{fmt.lower()}.pkg" / "PackageInfo"
+        package = ET.parse(package_path)
+        item = parent[1]
+        package.getroot().insert(2, ET.Element("bundle", dict(item.attrib, path="./" + item.get("path"))))
+        package.write(package_path)
+        return link, path
+
+    def test_pace_link_and_nested_signature_are_checked_only_in_aax(self):
+        self.add_pace_signature()
+        calls = self.check()
+        inner = [c for c in calls if c[0] == "codesign" and c[-1].name == "__Pace_Eden.bundle"]
+        self.assertEqual(1, len(inner))
+        self.assertIn("--strict", inner[0])
+        self.assertTrue(any("AAAAAAAAAA" in str(arg) for arg in inner[0]))
+        self.assertTrue(any(c[0] == gate.WRAPTOOL and c[-1].suffix == ".aaxplugin" for c in calls))
+        self.add_pace_signature("AU")
+        with self.assertRaisesRegex(ValueError, "Distribution metadata|unexpected link"):
+            self.check()
+
+    def test_no_undeclared_pace_members_in_any_format(self):
+        for fmt, bundle in self.bundles.items():
+            for directory, name in (("Contents/__Pace_Eden.bundle", "Info.plist"),
+                                    ("Contents/Resources/__PACE_EDEN", "signature"),
+                                    ("Contents/Resources/Unrelated", "codesign.dsig"),
+                                    ("Contents/Resources/Other", "SIGNATURES")):
+                root = bundle / directory
+                root.mkdir()
+                (root / name).write_bytes(b"undeclared")
+                try:
+                    with self.subTest(fmt=fmt, directory=directory), self.assertRaisesRegex(ValueError, "PACE"):
+                        self.check()
+                finally:
+                    shutil.rmtree(root)
+        link, target = self.add_pace_signature()
+        for directory in (link.parent, target.parent, target.parent.parent):
+            with self.subTest(directory=directory):
+                extra = directory / "extra.bin"
+                extra.write_bytes(b"unexpected")
+                with self.assertRaisesRegex(ValueError, "PACE"):
+                    self.check()
+                extra.unlink()
+        for name in ("__Pace_Eden.bundle", "__pace_eden", "CodeSign.dsig", "Signatures"):
+            with self.subTest(name=name):
+                extra = self.bundles["AAX"] / "Contents/MacOS" / name
+                extra.write_bytes(b"unrelated")
+                with self.assertRaisesRegex(ValueError, "PACE"):
+                    self.check()
+                extra.unlink()
+
+    def test_au_cannot_declare_a_pace_signatures_file(self):
+        (self.bundles["AU"] / "Contents/Resources/SIGNATURES").write_bytes(b"undeclared")
+        with self.assertRaisesRegex(ValueError, "PACE"):
+            self.check()
+
+    def test_no_alternate_link_or_pace_target(self):
+        link, path = self.add_pace_signature()
+        target = os.readlink(link)
+        for replacement in ("../other", str(path), "./" + target, target.replace("codesign", "other")):
+            with self.subTest(replacement=replacement):
+                link.unlink()
+                link.symlink_to(replacement)
+                with self.assertRaisesRegex(ValueError, "unexpected link"):
+                    self.check()
+        link.unlink()
+        link.symlink_to(target)
+        extra = link.with_name("other.dsig")
+        extra.symlink_to(target)
+        with self.assertRaisesRegex(ValueError, "unexpected link"):
+            self.check()
+        extra.unlink()
+        path.write_bytes(b"PULP_PARTIAL_REPAINT")
+        with self.assertRaisesRegex(ValueError, "forbidden marker"):
+            self.check()
+        path.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "PACE signature"):
+            self.check()
+        path.unlink()
+        path.symlink_to("../../Info.plist")
+        with self.assertRaisesRegex(ValueError, "unexpected link|PACE signature"):
+            self.check()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "PACE signature|unexpected empty directory"):
+            self.check()
+
+    def test_pace_link_rejects_hardlinked_or_indirect_signature(self):
+        link, path = self.add_pace_signature()
+        self.assertEqual(os.readlink(link), gate.check_pace_link(link, self.bundles["AAX"], "AAX"))
+        alias = self.root / "other.dsig"
+        os.link(path, alias)
+        with self.assertRaisesRegex(ValueError, "PACE signature"):
+            gate.check_pace_link(link, self.bundles["AAX"], "AAX")
+        alias.unlink()
+        outside = self.root / "relocated"
+        path.parent.rename(outside)
+        path.parent.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "unexpected link"):
+            self.check()
+
+    def test_pace_metadata_and_signed_bundle_must_match(self):
+        link, path = self.add_pace_signature()
+        original = self.distribution.read_bytes()
+        for field in ("path", "id", "CFBundleVersion", "CFBundleShortVersionString", "extra", "absent"):
+            with self.subTest(field=field):
+                doc = ET.fromstring(original)
+                version = next(node for node in doc.findall("pkg-ref/bundle-version") if len(node) == 2)
+                if field == "absent":
+                    version.remove(version[1])
+                else:
+                    version[1].set(field, "unexpected")
+                ET.ElementTree(doc).write(self.distribution)
+                with self.assertRaisesRegex(ValueError, "PACE|PackageInfo|Distribution metadata"):
+                    self.check()
+        self.distribution.write_bytes(original)
+        link.unlink()
+        link.write_bytes(path.read_bytes())
+        with self.assertRaisesRegex(ValueError, "PACE"):
+            self.check()
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("pkgbuild", "productbuild", "pkgutil", "lsbom", "xattr")),
+                         "requires macOS installer tools")
+    def test_native_pace_link_and_nested_metadata_survive_packaging(self):
+        link, path = self.add_pace_signature()
+        if "com.apple.provenance" in gate.run("xattr", "-r", self.root / "expanded"):
+            self.skipTest("run with /usr/bin/python3 over clean SSH to isolate the PACE link")
+        self.build_native_product()
+        expanded = self.root / "productbuild"
+        component = expanded / f"{gate.NAME}.aax.pkg"
+        payload = component / "Payload"
+        members = gate.run("lsbom", "-s", component / "Bom").splitlines()
+        aax = next(rel for rel, fmt in gate.BUNDLES.items() if fmt == "AAX")
+        for entry in (link, path):
+            relative = aax / entry.relative_to(self.bundles["AAX"])
+            self.assertIn("./" + str(relative), members)
+            self.assertEqual(entry.is_symlink(), (payload / relative).is_symlink())
+        with patch.object(gate, "check_bundle") as check, patch("builtins.print"):
+            gate.check_payloads(expanded, self.args, "", "", None)
+            self.assertEqual(5, check.call_count)
+
+    def test_pace_package_info_must_match_distribution_and_plist(self):
+        self.add_pace_signature()
+        package = self.root / "expanded" / f"{gate.NAME}.aax.pkg" / "PackageInfo"
+        original = package.read_bytes()
+        for field in ("path", "id", "CFBundleVersion", "CFBundleShortVersionString", "absent", "duplicate"):
+            with self.subTest(field=field):
+                doc = ET.fromstring(original)
+                inner = doc.findall("bundle")[1]
+                if field == "absent":
+                    doc.remove(inner)
+                elif field == "duplicate":
+                    doc.append(inner)
+                else:
+                    inner.set(field, "unexpected")
+                ET.ElementTree(doc).write(package)
+                with self.assertRaisesRegex(ValueError, "PackageInfo"):
+                    self.check()
+
+    def test_pace_case_variants_do_not_match_literal_bundle_entries(self):
+        _, target = self.add_pace_signature()
+        inner = self.bundles["AAX"] / "Contents/__Pace_Eden.bundle"
+        for entry in (inner, target, inner / "Contents/Info.plist", inner / "Contents/MacOS/__Pace_Eden"):
+            with self.subTest(entry=entry):
+                renamed = entry.with_name(entry.name.upper())
+                entry.rename(renamed)
+                try:
+                    with self.assertRaisesRegex(ValueError, "PACE"):
+                        self.check()
+                finally:
+                    renamed.rename(entry)
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("mkbom", "lsbom")), "requires macOS BOM tools")
+    def test_native_bom_must_match_link_type_and_exact_destination(self):
+        link, target = self.add_pace_signature()
+        component = self.root / "expanded" / f"{gate.NAME}.aax.pkg"
+        for directory in (self.root / "expanded").glob("*.pkg"):
+            subprocess.run(["mkbom", directory / "Payload", directory / "Bom"], check=True)
+
+        def inspect():
+            with patch.object(gate, "check_bundle"), patch("builtins.print"):
+                gate.check_payloads(self.root / "expanded", self.args, "", "", None)
+
+        inspect()
+        original_mode = target.stat().st_mode
+        target.chmod(original_mode ^ 0o100)
+        with self.assertRaisesRegex(ValueError, "BOM"):
+            inspect()
+        target.chmod(original_mode)
+        original_link, original_data = os.readlink(link), target.read_bytes()
+        for member, change in ((link, "../../../Info.plist"), (link, None), (target, "../../Info.plist")):
+            with self.subTest(member=member, change=change):
+                member.unlink()
+                if change is None:
+                    member.write_bytes(original_data)
+                else:
+                    member.symlink_to(change)
+                subprocess.run(["mkbom", component / "Payload", component / "Bom"], check=True)
+                member.unlink()
+                if member == link:
+                    member.symlink_to(original_link)
+                else:
+                    member.write_bytes(original_data)
+                with self.assertRaisesRegex(ValueError, "BOM"):
+                    inspect()
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("mkbom", "lsbom")), "requires macOS BOM tools")
+    def test_pace_hardlinked_files_are_rejected(self):
+        self.add_pace_signature()
+        for directory in (self.root / "expanded").glob("*.pkg"):
+            subprocess.run(["mkbom", directory / "Payload", directory / "Bom"], check=True)
+        root = self.bundles["AAX"] / "Contents/__Pace_Eden.bundle/Contents"
+        for path in (root / "Info.plist", root / "MacOS/__Pace_Eden"):
+            with self.subTest(path=path):
+                alias = self.root / "alias"
+                os.link(path, alias)
+                try:
+                    with patch.object(gate, "check_bundle"), patch("builtins.print"):
+                        with self.assertRaisesRegex(ValueError, "hardlink"):
+                            gate.check_payloads(self.root / "expanded", self.args, "", "", None)
+                finally:
+                    alias.unlink()
 
     def test_missing_au(self):
         shutil.rmtree(self.bundles["AU"])
