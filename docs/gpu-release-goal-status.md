@@ -155,14 +155,14 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 ## Execution loop recovery — 2026-12-26T00:57Z
 
 - Astra's exact-head review found that PR 24 still accepted duplicated four-instance lane outputs. The matrix parser now requires all primary and extra CPU lane hashes to be distinct and all primary and extra GPU lane hashes to be distinct. A synthetic duplicate-lane regression was added.
-- TONE3000 PR 24 was pushed at exact head `073e3f3b8d5e1d3c19546a28f89e8c8177db87bd` after `python3 -B native/tools/test-compare-hosted-gpu.py` passed 5/5 and `git diff --check` passed. This remains synthetic harness evidence only, with no live GPU or DAW claim. The PR remains draft and unarmed pending CI and exact-head review.
+- TONE3000 PR 24 was pushed at exact head `073e3f3601f2e4a809574d3c4a1b093d99c1e7d9` after `python3 -B native/tools/test-compare-hosted-gpu.py` passed 5/5 and `git diff --check` passed. This remains synthetic harness evidence only, with no live GPU or DAW claim. The PR remains draft and unarmed pending CI and exact-head review.
 - Astra continues to hold PR 20 because its validator does not independently enforce the approved SDK archive SHA-256 and Vellum version/digest in build provenance. PR 21 has no actionable documentation finding.
 - The corrected Pulp SDK configure was started in `/Users/danielraffel/Code/pulp-tone3000-sdk-lock/build-v0213-sdk` against the public Vellum v0.2.13 lock. Build output remains unverified until configure, build, install, provenance stamping, and forbidden-marker scans complete.
 
 ## Execution loop recovery — 2026-12-26T01:03Z
 
-- PR 20 validator repair was pushed at exact head `5c5df6caf1fdd49c4de3db71cae86652ca8b1dc5`. It now requires `pulp_sdk.archive_sha256`, `pulp_sdk.vellum_version`, and `pulp_sdk.vellum_archive_sha256` to match explicit validator inputs for every format. The synthetic suite passes 15/15 and `git diff --check` is clean. Astra exact-head review is pending.
-- PR 24 lane-identity repair is pushed at exact head `073e3f3b8d5e1d3c19546a28f89e8c8177db87bd`. It remains draft and unarmed pending CI and fresh exact-head Astra review.
+- PR 20 validator repair was pushed at exact head `1ca22476aa28b922bdd39c3c667ab5688db72a03`. It now requires `pulp_sdk.archive_sha256`, `pulp_sdk.vellum_version`, and `pulp_sdk.vellum_archive_sha256` to match explicit validator inputs for every format. The synthetic suite passes 15/15 and `git diff --check` is clean. Astra exact-head review is pending.
+- PR 24 lane-identity repair is pushed at exact head `073e3f3601f2e4a809574d3c4a1b093d99c1e7d9`. It remains draft and unarmed pending CI and fresh exact-head Astra review.
 - The corrected Pulp/Vellum configure succeeded in `build-v0213-sdk-correct` after selecting the verified Skia cache generation with `libdawn_combined.a` SHA-256 `dd3b0b925d35c05198e8a0b322cc8cd665c003b50a4072058d69796b67fdf060`. The governed Release build is running with 1,508 targets. Toolchain differences are warnings from the host manifest and do not yet constitute a release artifact.
 
 ## Execution loop recovery — 2026-12-26T01:05Z
@@ -175,3 +175,13 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 - PR 21 checklist repair advanced to exact head `42c6964`. The checklist now computes SHA-256 directly from the Pulp SDK and Vellum archive files before signing, passes archive paths to the validator, and runs the final validator after notarization and stapling so ticket, Gatekeeper, PACE, and strict-codesign checks apply to the final bytes. `git diff --check` passed before push. The PR remains draft and unarmed pending CI and exact-head review.
 - The corrected Pulp SDK governed build is still active in `build-v0213-sdk-correct`, at approximately target 946/1508. Warnings are compiler diagnostics only. No SDK artifact is admitted until build exit, install, provenance stamp, full forbidden-marker scan, and archive hash are recorded.
 - M5s recovery verified Logic 13.0.1, REAPER 7.86.0, and Pro Tools 26.4.1 are installed, but only an old rejected v0.0.3-era candidate is available. A prepared-only host manifest exists and is explicitly not a live receipt. No corrected v0.0.4 package or live host receipt has been found.
+
+## Execution loop recovery — 2026-12-26T01:15Z
+
+- The corrected Vellum v0.2.13 Pulp build completed successfully in `build-v0213-sdk-correct` at 1,508/1,508 with governed-build exit 0. It installed to `/Users/danielraffel/Code/pulp-sdk-v0213-corrected-diagnostic` for evidence only.
+- Installed SDK provenance is `source-install`, `distribution_eligible=false`, source SHA `fd38d5e0cc9c08c0d4eba7002eba9f2d1130338b`, and build profile `release`. The source is not an official Pulp release tag, so this SDK cannot satisfy the TONE3000 validator's required `pulp_sdk.provenance_kind=release` and is held from package builds/publication.
+- Vellum provenance is verified v0.2.13 with archive SHA-256 `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98` and manifest SHA-256 `79860fa1d7b0374f761690a20fd4faad02076189cec6d501306adaafa72dc788`.
+- The governed Pulp release-artifact scanner found `js.runtime-import-literal (__pulpRuntimeImport__)` in `libvellum-skia-dawn-provider-d7578929598a.dylib` under the current configure, which has `PULP_ENABLE_JS=ON` and `PULP_UI_FROM_VELLUM_IN_TREE=ON`. This is diagnostic evidence of a non-shippable UI-mode build, not a clean SDK scan. A fresh official release-profile configure with `PULP_UI_FROM_VELLUM_IN_TREE=OFF` and release provenance is required.
+- PR 20 validator exact head is `1ca22476aa28b922bdd39c3c667ab5688db72a03`. It independently hashes both archive files, rejects omitted or byte-mutated archives, and passes 18/18 synthetic cases on Python 3.14.6 and 3.9.6. It remains draft and unarmed pending Astra exact-head review.
+- The prior PR 24 short/full SHA was corrected to the verified remote head `073e3f3601f2e4a809574d3c4a1b093d99c1e7d9`.
+- M5s recovery is complete. The supplied surface is closed, installed TONE bundles are v0.0.1, no AAX or live DAW process is present, and no v0.0.4 package or live Logic/REAPER/Pro Tools receipt exists. Prepared-only manifest SHA-256 remains `f06e4a1c0de4afd8eec1f4027570ef0b81b80eb2fd295d9395f42cfc73ea581f`.
