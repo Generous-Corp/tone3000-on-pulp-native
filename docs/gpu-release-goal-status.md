@@ -1,7 +1,7 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 13:03 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 13:22 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
@@ -47,6 +47,7 @@ The 12:03 UTC local synthetic release recheck on source head `6b6bfa02c6ed0a5b55
 The 11:32 UTC release-validator rerun recorded 68 passed, 2 skipped (70 total) and exit code 0. Its transcript is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/release-validator-1132.log`, SHA-256 `72db47ecde7364e08f57d73e30aececff9c7c2519e0dc9b3e099643ebd53f592`. The run exercised synthetic fixtures and negative controls, including held-SDK rejection. It did not build, sign, notarize, install or publish a release package, and it does not change the held SDK or live-host gates.
 
 A separate M5 host inventory at `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/host-readiness-m5-1127.md`, 1,054 bytes, SHA-256 `d899cd44225121722555f43f6823546c508a34ce583a5314b2212cc6319d03d9`, found signed Logic Pro 13.0.1, REAPER 7.86.0_f6d0464u and Pro Tools 26.4.1.179/26.4.1d179 on BlackBook-Pro-5.local. This is inventory-only readiness evidence and does not establish plugin load, audio execution or any live-host release receipt.
+The 13:19 UTC read-only M5 host inventory is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/host-inventory-1319.md`, 985 bytes, SHA-256 `f99480f45e8d76b873ca486d5c4120ff56df0cf9bdb6f5f63420e340e4fd5403`. Daniels-M5-Studio has Logic 13.0.1 and REAPER 7.86 but no Pro Tools application and no TONE3000 component, VST3, CLAP or AAX payloads. BlackBook-Pro-5.local has Pro Tools 26.4.1.179, Logic 13.0.1 and REAPER 7.86 but no installed TONE3000 formats. This is read-only readiness evidence, not live-host verification.
 
 The M5 ownership scan at 11:43 UTC found workspace `55E23091-2959-4880-9955-13FD91499808` active, but the current Claude cwd is `/Volumes/Atelier/Code/agent-scratch/drain-lead-2`; Codex TONE sessions last updated 2026-12-25 21:03 UTC. No live TONE-specific M5 agent or log activity is visible. Host and signing inventories remain readiness-only, with no live Logic, REAPER or Pro Tools receipts.
 
