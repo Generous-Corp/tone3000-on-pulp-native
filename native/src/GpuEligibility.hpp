@@ -146,7 +146,7 @@ inline GpuEligibility validate(const Json& root, double modelSize, A2Model* sele
   constexpr auto invalid = GpuEligibility::UnsupportedShape;
   if (!(modelSize >= 0 && modelSize <= 1) || root.at("architecture") != "SlimmableContainer" ||
       root.at("version") != "0.7.0" || !validMetadata(root) ||
-      (root.contains("weights") && (!root.at("weights").is_array() || !root.at("weights").empty())))
+      !root.at("weights").is_array() || !root.at("weights").empty())
     return invalid;
   if (root.at("sample_rate") != A2Model::sampleRate) return GpuEligibility::UnsupportedRate;
   const auto& config = root.at("config");
@@ -196,7 +196,7 @@ inline GpuEligibility validate(const Json& root, double modelSize, A2Model* sele
 } // namespace a2_detail
 
 inline std::optional<A2Model> importA2Model(std::span<const uint8_t> bytes, double modelSize) {
-  if (bytes.empty()) return std::nullopt;
+  if (bytes.empty() || std::find(bytes.begin(), bytes.end(), 0) != bytes.end()) return std::nullopt;
   try {
     A2Model selected{};
     if (a2_detail::validate(nlohmann::json::parse(bytes.begin(), bytes.end()), modelSize, &selected) ==
@@ -230,6 +230,11 @@ struct GpuWaveNetModel {
 inline GpuWaveNetModel describeGpuModel(std::span<const uint8_t> bytes) {
   GpuWaveNetModel model;
   if (bytes.empty()) return model;
+  // The vendored lexer interprets a raw NUL as end of input.
+  if (std::find(bytes.begin(), bytes.end(), 0) != bytes.end()) {
+    model.eligibility = GpuEligibility::UnsupportedShape;
+    return model;
+  }
   try {
     const auto json = nlohmann::json::parse(bytes.begin(), bytes.end());
     const auto architecture = json.value("architecture", "");

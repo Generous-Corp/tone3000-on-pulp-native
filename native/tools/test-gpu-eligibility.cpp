@@ -88,7 +88,6 @@ void testPair(const Json& root, std::string_view text, double boundary) {
 void testSelection(const Json& root) {
   testPair(root, root.dump(), 0.375);
   auto extended = root;
-  extended.erase("weights");
   auto& entries = extended["config"]["submodels"];
   entries[1]["max_value"] = 0.75;
   auto last = entries[0];
@@ -210,7 +209,10 @@ void testRejections(const Json& root) {
     check(!t3k::importA2Model(bytes(text), 0) &&
           t3k::inspectGpuEligibility(bytes(text)) == GpuEligibility::UnsupportedShape, token);
   }
-  for (const auto& path : {"/version", "/sample_rate", "/config/submodels/0/max_value",
+  const auto trailing = root.dump() + std::string("\0garbage", 8);
+  check(t3k::inspectGpuEligibility(bytes(trailing)) == GpuEligibility::UnsupportedShape &&
+        !t3k::importA2Model(bytes(trailing), 0) && !t3k::importA2Model(bytes(trailing), 1), "raw NUL before trailing bytes");
+  for (const auto& path : {"/weights", "/version", "/sample_rate", "/config/submodels/0/max_value",
                            "/config/submodels/1/model/version", "/config/submodels/1/model/sample_rate",
                            "/config/submodels/0/model/config/head_scale", "/config/submodels/1/model/weights"}) {
     auto bad = root;
