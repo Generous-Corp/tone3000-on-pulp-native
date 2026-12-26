@@ -26,12 +26,13 @@ def samples(path):
     return rate, tuple(value for (value,) in struct.iter_unpack("<f", wav[44:]))
 
 
-def aligned_residual(cpu_wave, gpu_wave, shift, skip, expected_rate):
+def aligned_residual(cpu_wave, gpu_wave, shift, skip, expected_rate, expected_frames=None):
     cpu_rate, cpu = samples(cpu_wave)
     gpu_rate, gpu = samples(gpu_wave)
     if cpu_rate != gpu_rate or cpu_rate != expected_rate:
         raise ValueError("render rates differ from the expected host rate")
-    if len(cpu) != len(gpu) or len(cpu) <= (skip + shift) * 2:
+    if ((expected_frames is not None and len(cpu) != expected_frames * 2)
+            or len(cpu) != len(gpu) or len(cpu) <= (skip + shift) * 2):
         raise ValueError("expected equal render lengths with a nonempty aligned interval")
     if not all(map(math.isfinite, cpu)) or not all(map(math.isfinite, gpu)):
         raise ValueError("render contains nonfinite samples")

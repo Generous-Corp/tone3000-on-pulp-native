@@ -365,7 +365,7 @@ int main(int argc, char** argv) {
           maxCallbackStartDelay = std::max(maxCallbackStartDelay, start - scheduledStart);
           maxCompletionLateness = std::max(maxCompletionLateness, finish - deadline);
         }
-        if (instanceCount > 1 && duration > std::chrono::duration<double>(
+        if (duration > std::chrono::duration<double>(
                 static_cast<double>(frames) / input->sample_rate))
           ++callbackOverruns;
       } else {
@@ -401,6 +401,7 @@ int main(int argc, char** argv) {
                 << " max_callback_start_delay_ns=" << ns(maxCallbackStartDelay)
                 << " max_completion_lateness_ns=" << ns(maxCompletionLateness) << '\n';
     }
+    std::cout << "callback_overruns=" << callbackOverruns << '\n';
     if (host) {
       const auto* processor = static_cast<t3k::Processor*>(host->processor());
       const auto status = processor->gpuStatus();
