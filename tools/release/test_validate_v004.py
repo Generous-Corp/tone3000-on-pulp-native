@@ -43,6 +43,8 @@ class ReleaseGuidance(unittest.TestCase):
         paragraphs = (docs / "README.md").read_text().split("\n\n")
         listed = paragraphs[paragraphs.index("**Held Pulp SDK versions**") + 1]
         self.assertEqual(set(listed.split(", ")), gate.HELD_SDK_VERSIONS)
+        checklist = (docs.parents[1] / "docs/release-v0.0.4-checklist.md").read_text()
+        self.assertIn("](../tools/release/README.md)", checklist)
 
     def test_sdk_comparison_names_the_member_inside_the_ci_zip(self):
         docs = Path(__file__).resolve().parent
