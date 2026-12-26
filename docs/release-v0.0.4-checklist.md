@@ -23,9 +23,19 @@ and point `PULP_SDK` to the extracted prefix of the verified SDK.
 set -euo pipefail
 : "${T3K_CATALOG_CLIENT_ID:?Set the registered catalog client ID}"
 : "${PULP_SOURCE:?Set the clean Pulp source checkout}"
+: "${SOURCE_SHA:?Set the exact TONE3000 release source SHA}"
+: "${PULP_SOURCE_SHA:?Set the exact Pulp source SHA}"
 test -d "$PULP_SOURCE" && test -x "$PULP_SOURCE/tools/ci/governed-build.sh"
+test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+test -z "$(git status --porcelain --untracked-files=no)"
+test "$(git -C "$PULP_SOURCE" rev-parse HEAD)" = "$PULP_SOURCE_SHA"
+test -z "$(git -C "$PULP_SOURCE" status --porcelain --untracked-files=no)"
 test ! -e build-v0.0.4
 test -f "$PULP_SDK/lib/cmake/Pulp/PulpConfig.cmake"
+test -f "$PULP_SDK/sdk-provenance.json"
+test "$(jq -r .kind "$PULP_SDK/sdk-provenance.json")" = release
+test "$(jq -r .distribution_eligible "$PULP_SDK/sdk-provenance.json")" = true
+test "$(jq -r .source_git_sha "$PULP_SDK/sdk-provenance.json")" = "$PULP_SOURCE_SHA"
 cmake -S native -B build-v0.0.4 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_PREFIX_PATH="$PULP_SDK" \
   -DPulp_DIR:PATH="$PULP_SDK/lib/cmake/Pulp" -DT3K_BUILD_VERSION=0.0.4 \
