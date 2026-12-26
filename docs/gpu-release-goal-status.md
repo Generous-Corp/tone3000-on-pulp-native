@@ -121,3 +121,13 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 - Pulp PR 14187 advanced to exact head `3ec155fa0b033bcda0e62180816981c73fb81ac5`. The CPU fallback lifecycle claim is now explicitly bounded to prepare/release, matching implementation. Its focused governed build hit the known Vellum v0.2.12 GPU runtime archive hash mismatch.
 - New PR 14187 CI is running. Review verdict is in progress and the PR remains draft.
 - Vellum v0.2.13 tag proof `51843448711` remains in progress. The Intel SDK build passed its reproducibility stage, and the ARM64 job is executing native and sterile-consumer tests.
+
+## Execution loop recovery — 2026-12-26T00:31Z
+
+- Recovered after the host/session restart. The canonical ledger is in the `docs/release-status-cycle` worktree. The primary TONE3000 checkout remains on the v0.0.3 catalog branch with pre-existing uncommitted product changes; no release artifact is being built from that dirty checkout.
+- Vellum v0.2.13 is now publicly released at https://github.com/Generous-Corp/vellum/releases/tag/v0.2.13, published `2026-12-25T22:43:04Z`. The release includes the darwin-arm64 SDK, universal SDK, GPU runtime archives, `SHA256SUMS`, and installed-validation receipts. This replaces the previous stale "release absent" observation.
+- Pulp issue 14167 remains open. A clean Pulp SDK built against Vellum v0.2.13 has not yet been proven, so the held v1.311.0 archive remains disallowed for release use.
+- Pulp PR 14187 remains draft at exact head `3ec155fa0b033bcda0e62180816981c73fb81ac5`, behind current `origin/main` `e023194c72c9c391e503a8e08214162d52c958b4`. An isolated repair worktree merged current `origin/main` without rebase and is running `tools/scripts/gates.sh --bootstrap origin/main`; no push or admission claim has been made.
+- TONE3000 PR 21 checklist repair was pushed as exact head `9c9f909cb0b96fff723f9d5d078816457b70afda`. The recipe now enables the AAX preview target, pins SDK/version inputs, separates 48 kHz matrix from DAW-rate evidence, and preserves PACE ordering. Static checks passed. Astra exact-head review is still required.
+- The prior candidate package remains rejected. Path `/Users/danielraffel/Code/tone3000-on-pulp-native/build-v0.0.3-check/eval-candidate/TONE3000-0.0.4.pkg`, size `97271515` bytes, SHA-256 `eeb9feb7402ff0c58599d315669caa4e4e481f38fe28f2f818e8b7e5de78331c`. The current validator reported forbidden development markers and stapler failure. It is not a v0.0.4 release artifact.
+- M5s coordination was re-established through the supplied surface message. The remote session is active but currently focused on broader Pulp/Vellum drain work. No corrected TONE3000 package or live Logic/REAPER/Pro Tools receipt has been observed yet.
