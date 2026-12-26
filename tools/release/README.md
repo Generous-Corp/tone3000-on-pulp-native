@@ -1,5 +1,8 @@
 # Release validation
 
+This intermediate validator rejects PACE v1 nested metadata and compatibility
+links. It cannot qualify a v0.0.4 shipment until that support lands.
+
 Run on macOS after signing, notarizing and stapling the combined installer.
 Supply the approved source and Pulp commits as full lowercase hashes, the SDK
 and Vellum versions without a leading `v`, and the expected Apple Developer

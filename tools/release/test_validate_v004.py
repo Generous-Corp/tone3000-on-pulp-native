@@ -75,7 +75,9 @@ class InstallerChecks(unittest.TestCase):
             (contents / "MacOS").mkdir(parents=True)
             (contents / "Resources").mkdir()
             (component / "PackageInfo").write_text(
-                f'<pkg-info identifier="{receipt}" version="0.0.4" install-location="/"/>')
+                f'<pkg-info identifier="{receipt}" version="0.0.4" install-location="/">'
+                f'<bundle path="./{path}" id="{bundle_id}" CFBundleVersion="0.0.4" '
+                'CFBundleShortVersionString="0.0.4"/></pkg-info>')
             (component / "Bom").touch()
             binary = contents / "MacOS" / gate.NAME
             binary.write_bytes(b"\0binary")
@@ -402,6 +404,24 @@ class InstallerChecks(unittest.TestCase):
                 ET.ElementTree(document).write(self.distribution)
                 with self.assertRaisesRegex(ValueError, "Distribution"):
                     self.check()
+
+    def test_package_info_declares_each_exact_bundle_once(self):
+        for path in self.root.glob("expanded/*.pkg/PackageInfo"):
+            original = path.read_bytes()
+            for key in ("id", "path", "CFBundleVersion", "CFBundleShortVersionString", "missing", "duplicate"):
+                with self.subTest(component=path.parent.name, key=key):
+                    package = ET.fromstring(original)
+                    item = package.find("bundle")
+                    if key == "missing":
+                        package.remove(item)
+                    elif key == "duplicate":
+                        package.append(item)
+                    else:
+                        item.set(key, "other")
+                    ET.ElementTree(package).write(path)
+                    with self.assertRaisesRegex(ValueError, "PackageInfo"):
+                        self.check()
+            path.write_bytes(original)
 
     def test_package_receipt_must_match_choice(self):
         path = self.root / "expanded/TONE3000 Native Preview.au.pkg/PackageInfo"

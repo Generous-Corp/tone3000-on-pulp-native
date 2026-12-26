@@ -252,6 +252,11 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
         require(package.tag == "pkg-info" and package.get("identifier") == receipt
                 and package.get("install-location") == "/" and package.get("version") == VERSION,
                 f"{component.name}: unexpected component identity, install location or version")
+        declarations = package.findall("bundle")
+        expected = {"path": "./" + str(expected_bundle), "id": bundle_identifier(BUNDLES[expected_bundle]),
+                    "CFBundleVersion": VERSION, "CFBundleShortVersionString": VERSION}
+        require(len(declarations) == 1 and declarations[0].attrib == expected and not len(declarations[0])
+                and not (declarations[0].text or "").strip(), f"{component.name}: PackageInfo bundle mismatch")
         # Expansion silently consumes AppleDouble metadata. Inspect every component's BOM.
         members = run("lsbom", "-s", component / "Bom").splitlines()
         require(members and not any(re.search(r"(^|/)\._", path) for path in members),
