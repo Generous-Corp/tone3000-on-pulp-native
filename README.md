@@ -39,6 +39,12 @@ Set `T3K_CATALOG_CLIENT_ID` to the registered public OAuth client ID before
 configuring a distribution build. For a local build with public Trending only,
 omit both catalog options.
 
+### Install a published macOS release
+
+Use the signed and notarized installer from the
+[release assets](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases).
+The local development build above produces no distribution installer.
+
 For a fresh install, quit your DAWs and remove any installed bundles named
 **TONE3000 Native Preview** from Applications and the AU, VST3, CLAP, and AAX
 plugin folders. System-wide locations can require administrator approval.

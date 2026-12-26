@@ -1,7 +1,7 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 03:39 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 03:52 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
@@ -18,6 +18,26 @@ CI and the standing review before using any source for a build.
 | Packaging | [Validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/20) is in draft. [Checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/21) requires review repairs. [Host preparation merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/91e67e77bcd6e47d29ac6bbaa8d28c5a624f5676). | Repair holds, admit reviewed changes, rebuild clean Standalone, AUv2, VST3, CLAP and AAX, verify all component bills of materials and bind executable and archive hashes. |
 | Signing and live tests | No eligible signed package was verified in this snapshot. Prepared manifests are inventories only. | Verify PACE on AAX, strict Developer ID signatures, notarization acceptance, stapling and Gatekeeper. Match the installed bytes to the final payload and loaded modules in all three hosts. |
 | Publication | No eligible release has passed the final review. | Obtain independent release review of the final source, package and receipts. Publish only those verified bytes and verify the public URL, SHA-256, source commit, SDK, Pulp and Vellum versions. |
+
+## Recovery and next actions
+
+- The A2 import test passed 111 synthetic cases and ten checks each on 24 local
+  Lite/Full pairs. They included 20 unique factory models from nine presets.
+  Binary SHA-256 `34dd823ce3ee4a5885d9e0df2eda9b6ef99ddc8042134cc7c0de56952ed0b2af`,
+  local test receipt SHA-256 `a3ff48fa23974bb2c06f771f1103cf4fba3da86b4cf47101c48a23e2fb7d8f96`.
+  This checks selection and imported weights only. Test the public provider
+  separately after the slot identity repairs and staged contract review.
+- The [matrix telemetry revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/51890362740/job/160430117178)
+  passed macOS CI. Extended local checks reproduced a peak error of −90.70 dBFS
+  in the one-instance 32-frame case. The two CPU repeats matched each other,
+  as did the GPU repeats. Investigate numerical error and deadline misses
+  independently. This result fails the −95 dBFS requirement.
+- The local host-inventory follow-up adds CLAP and standalone coverage and
+  rejects misleading version metadata and malformed WAVs. It passed 20 tests
+  under both Python installations. It has no live playback evidence.
+  The installer validator still needs a verified exception for the exact AAX
+  PACE signature link and its nested signature bundle. All other unexpected
+  payload links must remain rejected.
 
 ## Diagnostic runs and remaining work
 
@@ -62,7 +82,8 @@ zero at 88.2 kHz. Transcript SHA-256
 
 ### Reproduce the pinned stereo input
 
-From an authorized local DAWbench DSP 2026 44.1 kHz library, use
+Run the block from the root of an authorized local DAWbench DSP 2026
+44.1 kHz library containing
 `Audio/Silky Road-Guitar-1-44.1K-24Bit.wav` (5,347,784 bytes, SHA-256
 `72169a0552d0a9cfc6d97644330306c8619c3586748fca5b6c657cf01d102972`).
 With FFmpeg 8.0 and libavformat 62.3.100 this produced the same 970,106
@@ -70,8 +91,20 @@ stereo frames and exact WAV hash above. The release gate requires the
 matching output digest. Keep source audio and renders out of Git.
 
 ```sh
-ffmpeg -nostdin -n -i "$DAWBENCH_AUDIO/Silky Road-Guitar-1-44.1K-24Bit.wav" -ar 48000 -ac 2 "$INPUT"
-shasum -a 256 "$INPUT"
+set -eu
+DAWBENCH_AUDIO="$PWD/Audio"
+WORK=$(mktemp -d)
+INPUT="$WORK/matrix-input.wav"
+SOURCE_WAV="$DAWBENCH_AUDIO/Silky Road-Guitar-1-44.1K-24Bit.wav"
+printf '%s  %s\n' 72169a0552d0a9cfc6d97644330306c8619c3586748fca5b6c657cf01d102972 "$SOURCE_WAV" | shasum -a 256 -c -
+ffmpeg -nostdin -n -i "$SOURCE_WAV" -ar 48000 -ac 2 -c:a pcm_s16le "$INPUT"
+printf '%s  %s\n' dc83b0f90c0ee5032cd4147c20532296ec4e2d7a742dcf1ff57ce32134a52f80 "$INPUT" | shasum -a 256 -c -
+python3 - "$INPUT" <<'PYTHON'
+import sys, wave
+with wave.open(sys.argv[1], "rb") as wav:
+    if wav.getparams()[:4] != (2, 2, 48000, 970106):
+        raise SystemExit("Unexpected matrix input")
+PYTHON
 ```
 
 ## How to resume
