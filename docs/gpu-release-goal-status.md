@@ -55,6 +55,9 @@ only Logic AU, REAPER VST3 and Pro Tools AAX, while this ledger requires
 Standalone and REAPER CLAP too. A narrow repair is in progress. No live-host
 receipt exists. The ledger branch validator rerun passed 68 tests with 2 skips
 and hashes to `cf3f4cd2db80e8297b9fec6a02f50d99ee12c8d0bafadd6068b877b77b8bbe74`.
+This exact ledger is carried by draft TONE PR 44 at head
+`3e1e655669824f0174793ec3a8f011b552d2b420`; its Astra receipt hashes to
+`7d4869a76b8b4b818f549df962808561e002b478c3ccbf45192f8d2cdf816d1d`.
 
 No merged A2 provider, corrected
 SDK, clean five-format package, signing, notarization, live Logic/REAPER/Pro
