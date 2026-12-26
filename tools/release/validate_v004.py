@@ -8,13 +8,15 @@ import math
 import os
 import plistlib
 import re
+import shutil
+import stat
 import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unicodedata
-from urllib.parse import unquote
+from urllib.parse import quote
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from xml.parsers.expat import ExpatError
@@ -24,11 +26,11 @@ BUNDLE_ID = "com.generouscorp.tone3000.preview"
 VERSION = "0.0.4"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 RELEASE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
-# The 1.313.0 release and 1.314.0 CI SDK both contain development reload hooks.
+# The 1.313.0 and 1.314.0 releases both contain development reload hooks.
 HELD_SDK_VERSIONS = {"1.309.0", "1.310.0", "1.311.0", "1.312.0", "1.313.0", "1.314.0"}
 HELD_SDK_ARCHIVE_SHA256 = frozenset({
     "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532",  # 1.313.0 macOS arm64
-    "e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9",  # 1.314.0 macOS arm64 CI tarball
+    "e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9",  # 1.314.0 macOS arm64
 })
 BUNDLES = {
     Path(f"Applications/{NAME}.app"): "Standalone",
@@ -99,7 +101,7 @@ def verified_archive_sha256(name, path, approved, snapshot=None):
     actual = digest.hexdigest()
     require(actual == approved,
             f"{name} archive SHA-256 mismatch for {path}: expected {approved}, got {actual}")
-    print(f"PASS: {name} archive SHA-256 {actual}  {path}")
+    print(f"PASS: {name} archive SHA-256 {actual}  {path}", file=sys.stderr)
     return actual
 
 
@@ -205,7 +207,7 @@ def check_sdk_libraries(snapshot):
                 and not any(block.strip(b"\0") for block in iter(lambda: stream.read(65536), b"")),
                 "incomplete Pulp SDK archive or trailing data")
     require(not required, f"missing Pulp SDK libraries: {sorted(required)}")
-    print(f"PASS: checked {scanned} Pulp SDK library files for forbidden byte markers")
+    print(f"PASS: checked {scanned} Pulp SDK library files for forbidden byte markers", file=sys.stderr)
 
 
 def archive_provider(snapshot):
@@ -371,27 +373,58 @@ def installer_components():
     return components
 
 
+class DistributionTree(ET.TreeBuilder):
+    # Installer comments are inert. Reject directives ElementTree normally drops.
+    def doctype(self, *args):
+        raise ValueError("unexpected Distribution document type")
+
+    def pi(self, *args):
+        raise ValueError("unexpected Distribution processing instruction")
+
+    def start_ns(self, *args):
+        raise ValueError("unexpected Distribution namespace")
+
+
 def check_distribution(root):
     distribution = root / "Distribution"
     require(distribution.is_file() and not distribution.is_symlink(), "missing outer Distribution manifest")
-    document = ET.parse(distribution).getroot()
-    require(document.tag == "installer-gui-script"
-            and document.findtext("title") == f"TONE3000 {VERSION}",
-            "unexpected outer Distribution title or root")
+    document = ET.parse(distribution, parser=ET.XMLParser(target=DistributionTree())).getroot()
+    require(document.tag == "installer-gui-script" and document.attrib == {"minSpecVersion": "2"}
+            and not (document.text or "").strip()
+            and all(node.tag in {"title", "organization", "options", "choices-outline", "choice", "pkg-ref"}
+                    and not (node.tail or "").strip() for node in document),
+            "unexpected outer Distribution root or directive")
+    # Pulp's combined arm64 product has no JavaScript layer, custom resources
+    # or conditional selections. Validate every node and attribute it emits.
+    for tag, text, attributes in (
+            ("title", f"TONE3000 {VERSION}", {}),
+            ("organization", "com.pulp", {}),
+            ("options", "", {"customize": "always", "require-scripts": "false",
+                             "hostArchitectures": "arm64"})):
+        entries = document.findall(tag)
+        require(len(entries) == 1 and not len(entries[0]) and entries[0].attrib == attributes
+                and (entries[0].text or "") == text, f"unexpected outer Distribution {tag}")
     components = installer_components()
     outlines = document.findall("choices-outline")
-    require(len(outlines) == 1 and all(line.tag == "line" and not len(line) for line in outlines[0])
+    require(len(outlines) == 1 and not outlines[0].attrib and not "".join(outlines[0].itertext()).strip()
+            and all(line.tag == "line" and not len(line) and set(line.attrib) == {"choice"}
+                    for line in outlines[0])
             and sorted(line.get("choice", "") for line in outlines[0]) == sorted(components),
             "outer Distribution choices outline mismatch")
     choices = document.findall("choice")
     require(sorted(choice.get("id", "") for choice in choices) == sorted(components),
             "outer Distribution choice set mismatch")
+    descriptions = {"AU": "Logic, GarageBand", "VST3": "Most DAWs", "CLAP": "REAPER, Bitwig",
+                    "AAX": "Pro Tools", "Standalone": NAME}
     for choice in choices:
-        receipt, _, _ = components[choice.get("id")]
-        require(choice.get("selected", "true") == choice.get("start_selected", "true") == "true"
+        key = choice.get("id")
+        receipt, _, path = components[key]
+        fmt = BUNDLES[path]
+        require(choice.attrib == {"id": key, "title": NAME if fmt == "Standalone" else fmt,
+                                  "description": descriptions[fmt]}
                 and len(choice) == 1 and choice[0].tag == "pkg-ref"
                 and choice[0].attrib == {"id": receipt} and not len(choice[0])
-                and not (choice[0].text or "").strip(), "outer Distribution choice reference mismatch")
+                and not "".join(choice.itertext()).strip(), "outer Distribution choice reference mismatch")
 
     packages = {receipt: (filename, path) for receipt, filename, path in components.values()}
     declarations = document.findall("pkg-ref")
@@ -415,11 +448,17 @@ def check_distribution(root):
                     and ref[0][0].attrib == expected,
                     "outer Distribution metadata reference mismatch")
             # productbuild lists the nested PACE bundle after its parent AAX.
-            metadata[receipt] = ref[0][1].attrib if len(ref[0]) == 2 else None
+            pace = ref[0][1].attrib if len(ref[0]) == 2 else None
+            if pace is not None:
+                require(set(pace) == set(expected) and pace["id"] == PACE_ID
+                        and pace["path"] == str(bundle / PACE_BUNDLE)
+                        and all(value.strip() for value in pace.values()), "Distribution metadata for PACE mismatch")
+            metadata[receipt] = pace
             continue
         require(receipt not in seen and not len(ref) and ref.get("version") == VERSION
-                and ref.get("active", "true") == "true"
-                and target.startswith("#") and unquote(target[1:]) == filename,
+                and set(ref.attrib) == {"id", "version", "installKBytes", "updateKBytes"}
+                and re.fullmatch(r"[1-9][0-9]*", ref.get("installKBytes")) and ref.get("updateKBytes") == "0"
+                and ref.text == "#" + quote(filename),
                 "outer Distribution component target or version mismatch")
         seen.add(receipt)
     require(seen == set(packages), "outer Distribution component set mismatch")
@@ -578,7 +617,7 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
     require(not missing, f"missing formats: {missing}")
     for path, fmt in BUNDLES.items():
         check_bundle(found[path], fmt, args, sdk_hash, vellum_hash, provider)
-        print(f"PASS: {fmt} payload, provenance and signature")
+        print(f"PASS: {fmt} payload, provenance and signature", file=sys.stderr)
 
 
 def verify_archives(args, sdk_snapshot=None):
@@ -602,20 +641,60 @@ def verify_archives(args, sdk_snapshot=None):
     return sdk_hash, vellum_hash, provider
 
 
+def package_identity(info):
+    require(stat.S_ISREG(info.st_mode) and info.st_size > 0, "expected a nonempty regular package")
+    return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns
+
+
+def package_sha256(package):
+    digest = hashlib.sha256()
+    with package.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def snapshot_package(package, snapshot, expected):
+    require(HEX64.fullmatch(expected), "expected lowercase package SHA-256")
+    original = package_identity(package.lstat())
+    # Refuse a symlink or a special file even if the path changes after lstat.
+    with os.fdopen(os.open(package, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+        require(package_identity(os.fstat(source.fileno())) == original, "package changed before copy")
+        with snapshot.open("xb") as output:
+            shutil.copyfileobj(source, output, length=1024 * 1024)
+        require(package_identity(os.fstat(source.fileno())) == original, "package changed during copy")
+    snapshot.chmod(0o400)
+    actual = package_sha256(snapshot)
+    require(actual == expected and snapshot.stat().st_size == original[2],
+            f"package SHA-256 mismatch: expected {expected}, got {actual}")
+    return original, actual
+
+
 def validate(args):
     require(re.fullmatch("[A-Z0-9]{10}", args.team), "invalid Developer ID team")
     sdk_hash, vellum_hash, (name, image) = verify_archives(args)
     provider = name, provider_digest(image)
-    pkg = args.package.resolve(strict=True)
-    signature = run("pkgutil", "--check-signature", pkg)
-    require(re.search(rf"(?m)^\s*1\. Developer ID Installer: [^\n]+ \({args.team}\)$", signature),
-            "unexpected installer signing identity")
-    run("xcrun", "stapler", "validate", pkg)
-    run("spctl", "--assess", "--type", "install", pkg)
+    # Apple tools reopen their path. Give them one private copy of the pinned
+    # post-staple bytes and issue a receipt only after all checks succeed.
     with tempfile.TemporaryDirectory(prefix="tone3000-v004-") as directory:
-        root = Path(directory) / "expanded"
+        pkg = Path(directory) / "installer.pkg"
+        original, digest = snapshot_package(args.package, pkg, args.package_sha256)
+        snapshot = package_identity(pkg.lstat())
+        signature = run("pkgutil", "--check-signature", pkg)
+        require(re.search(rf"(?m)^\s*1\. Developer ID Installer: [^\n]+ \({args.team}\)$", signature),
+                "unexpected installer signing identity")
+        run("xcrun", "stapler", "validate", pkg)
+        run("spctl", "--assess", "--type", "install", pkg)
+        root = pkg.parent / "expanded"
         run("pkgutil", "--expand-full", pkg, root)
         check_payloads(root, args, sdk_hash, vellum_hash, provider)
+        require(package_identity(pkg.lstat()) == snapshot and package_sha256(pkg) == digest,
+                "package snapshot changed during validation")
+        require(package_identity(args.package.lstat()) == original, "package changed during validation")
+    return {"schema": "tone3000.installer-validation.v1", "version": VERSION, "source": args.source,
+            "package_size": snapshot[2], "package_sha256": digest, "pulp": args.pulp, "sdk": args.sdk,
+            "sdk_archive_sha256": sdk_hash, "vellum_version": args.vellum_version,
+            "vellum_archive_sha256": vellum_hash, "team": args.team}
 
 
 def add_provenance_arguments(parser):
@@ -631,14 +710,19 @@ def add_provenance_arguments(parser):
     parser.add_argument("--pulp", required=True, help="expected Pulp commit")
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("package", type=Path)
+    parser.add_argument("--package-sha256", required=True, help="pinned post-staple installer SHA-256")
     add_provenance_arguments(parser)
     parser.add_argument("--team", required=True, help="expected Apple Developer ID team")
     try:
-        validate(parser.parse_args())
+        receipt = validate(parser.parse_args(argv))
     except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException,
             ET.ParseError, tarfile.TarError, EOFError, subprocess.CalledProcessError) as error:
         sys.exit(f"FAIL: {error}")
-    print("PASS: v0.0.4 installer validation")
+    print(json.dumps(receipt, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

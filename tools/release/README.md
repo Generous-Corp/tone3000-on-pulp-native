@@ -9,9 +9,11 @@ Never derive them from the inputs under test.
 
 1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0
 
-The 1.313.0 release and the
+The 1.313.0 release and
+[1.314.0 release](https://github.com/Generous-Corp/pulp/releases/tag/v1.314.0)
+contain development reload markers. The 1.314.0 macOS arm64 SDK matches the
 [1.314.0 CI archive](https://github.com/Generous-Corp/pulp/actions/runs/51940361530/artifacts/17909894270)
-contain development reload markers. The [validator](validate_v004.py)
+byte for byte. The [validator](validate_v004.py)
 also rejects the inspected archives by digest under any version.
 
 The [1.312.0 lock](https://github.com/Generous-Corp/pulp/blob/dd72be54ebc01cf663e7e800e398f0de9c929684/pulp.lock#L2-L11)
@@ -19,13 +21,20 @@ still uses Vellum 0.2.12. Require Vellum 0.2.13 or newer and verify the provider
 passes the [shipping scan](https://github.com/Generous-Corp/pulp/issues/14167).
 
 ```sh
-tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
+tools/release/validate-v004.sh "$PKG" --package-sha256 "$STAPLED_PACKAGE_SHA256" --source "$SOURCE_SHA" \
   --sdk "$PULP_SDK_VERSION" --sdk-archive "$PULP_SDK_ARCHIVE" \
   --sdk-archive-sha256 "$APPROVED_PULP_SDK_ARCHIVE_SHA256" \
   --vellum-version "$VELLUM_VERSION" --vellum-archive "$VELLUM_SDK_ARCHIVE" \
   --vellum-archive-sha256 "$APPROVED_VELLUM_ARCHIVE_SHA256" \
   --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
 ```
+
+Pin `STAPLED_PACKAGE_SHA256` after stapling. The validator hashes a private
+read-only copy and uses it for all installer checks. On success stdout carries
+one JSON receipt with the checked package SHA-256, byte count and provenance.
+Retain it. Revalidate the upload input and downloaded private draft with the
+approved digest before publication, as described in the
+[release checklist](../../docs/release-v0.0.4-checklist.md#publication-gate).
 
 The validator checks both archive hashes against their pins and every build record.
 It scans the hashed Pulp tarball for forbidden byte markers in all `.a`, `.dylib`,
@@ -49,7 +58,9 @@ device overrides. Product and nested provider metadata plists are limited to
 64 KiB, 32 levels of nesting, 256 entries per dictionary, 256 items per array
 and 8192 values. Non-finite real values are rejected.
 
-Use one Distribution and five components containing only BOM, PackageInfo and
+Use the script-free arm64 Distribution emitted by Pulp’s combined installer.
+Only its title, organization, options, flat outline, five choices, and exact
+component and bundle references are accepted. Use five components containing only BOM, PackageInfo and
 Payload. Each component upgrades its fixed bundle path. No scripts, relocation,
 custom distribution resources or unrelated paths are allowed. Only the AAX
 `Contents/Factory Presets` directory may be empty.

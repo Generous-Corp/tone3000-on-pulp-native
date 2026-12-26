@@ -64,6 +64,7 @@ class Checklist(unittest.TestCase):
         }
         # Run the actual Bash gate with a sentinel validator, never the signing tools.
         arguments = (
+            ("--package-sha256", "STAPLED_PACKAGE_SHA256"),
             ("--source", "SOURCE_SHA"), ("--sdk", "PULP_SDK_VERSION"),
             ("--sdk-archive-sha256", "APPROVED_PULP_SDK_ARCHIVE_SHA256"),
             ("--sdk-archive", "PULP_SDK_ARCHIVE"), ("--vellum-version", "VELLUM_VERSION"),
