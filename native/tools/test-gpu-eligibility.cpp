@@ -127,6 +127,45 @@ void testSelection(const Json& root) {
   check(only && only->kind == A2Model::Kind::Full && only->index == 0, "single tier with NAM defaults");
 }
 
+void testRateAndRestoreConsistency(const Json& root) {
+  const auto original = root.dump();
+  const auto originalBytes = bytes(original);
+  const auto originalDescription = t3k::describeGpuModel(originalBytes);
+  check(originalDescription.eligibility == GpuEligibility::A2 &&
+            originalDescription.layers.empty() && originalDescription.weights.empty(),
+        "A2 remains CPU-only without a GPU descriptor");
+  const auto originalModel = t3k::importA2Model(originalBytes, 0.5);
+  check(originalModel && originalModel->kind == A2Model::Kind::Full &&
+            originalModel->sampleRate == 48000 && originalModel->blockSize == 128,
+        "A2 CPU import retains its 48 kHz model contract");
+
+  for (const auto rate : {44100, 48000, 96000}) {
+    auto candidate = root;
+    candidate["sample_rate"] = rate;
+    const auto serialized = candidate.dump();
+    const auto description = t3k::describeGpuModel(bytes(serialized));
+    const auto expected = rate == 48000 ? GpuEligibility::A2 : GpuEligibility::UnsupportedRate;
+    check(description.eligibility == expected && description.layers.empty() &&
+              description.weights.empty(),
+          "A2 rate classification is stable at 44.1/48/96 kHz");
+    check((rate == 48000) == static_cast<bool>(t3k::importA2Model(bytes(serialized), 0.5)),
+          "A2 import follows the rate eligibility classification");
+  }
+
+  // A save/load-style JSON round trip must not change the selected tier or
+  // offsets. This checks model-state restoration without exercising a host.
+  auto restored = Json::parse(original);
+  const auto restoredText = restored.dump();
+  const auto restoredModel = t3k::importA2Model(bytes(restoredText), 0.5);
+  check(restoredModel && originalModel && restoredModel->kind == originalModel->kind &&
+            restoredModel->index == originalModel->index &&
+            restoredModel->layerOffsets == originalModel->layerOffsets &&
+            restoredModel->headOffset == originalModel->headOffset &&
+            restoredModel->scaleOffset == originalModel->scaleOffset &&
+            restoredModel->weights == originalModel->weights,
+        "A2 eligibility and selected model survive a serialized restore");
+}
+
 void testRejections(const Json& root) {
   const auto reject = [](const Json& bad, std::string_view name,
                          GpuEligibility expected = GpuEligibility::UnsupportedShape) {
@@ -281,6 +320,7 @@ int main(int argc, char** argv) {
   eligibility("invalid", GpuEligibility::UnsupportedShape, "invalid JSON");
   const auto root = container();
   testSelection(root);
+  testRateAndRestoreConsistency(root);
   testRejections(root);
   std::cout << "GPU eligibility: " << cases - failures << '/' << cases << " cases passed\n";
   return failures ? 1 : 0;
