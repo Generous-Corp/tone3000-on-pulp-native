@@ -1,17 +1,19 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 11:03 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 11:15 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
 ## Persistent execution-loop update
 
-At the 2026-12-26 11:03 UTC recovery pass, the live GitHub scan confirmed that TONE PR 30 is steward-merged at merge commit `b1a025aaad2f40db65669e5c2bcfbeaa97eaa5bb`, carrying exact reviewed head `6682d9434025cc1e14b658bf58dd37dcaddd1904`. TONE PR 42 is steward-merged at `ccfd02edc02f2e553fc6ba2491bad2e0713bef0d`, carrying exact head `c72a392bb4ba0eaa452c9c3ab96049b984fd395b`. TONE PR 43 is steward-merged at `4fd27e8b99f5d00369ea64e840257650ac57f162`, carrying exact source head `01dfdd93f87a8d3e6fa265c6ca0190b0202ef566`. Its five-format receipt SHA-256 is `d36159951533b07c6599e044dd69eda7dc1d0dcd8c63db278559e47dbdf4914e`; its five-format index SHA-256 is `de3c88b6cacff9be6287869e2a2a22636372ab6d5db87014bb0ac6f155cf41dc`. TONE PR 45 is ready for standing review at exact head `bdefe8fd2979d010c381101e8f61a26df6861528`, with all seven checks green. TONE PR 44 remains draft at exact head `9cc3ed5d9bce22a817e1644ddb5f20d804f96aef` while its Windows rerun completes.
+At 11:15 UTC on 26 December, the live GitHub scan confirmed that TONE PR 43 had merged source `01dfdd93f87a8d3e6fa265c6ca0190b0202ef566` as `4fd27e8b99f5d00369ea64e840257650ac57f162`. PR 42 merged eligibility and status changes from `c72a392bb4ba0eaa452c9c3ab96049b984fd395b` as `ccfd02edc02f2e553fc6ba2491bad2e0713bef0d`. PR 45 is open for standing review at `bdefe8fd2979d010c381101e8f61a26df6861528`, with all seven checks green. PR 46 is ready for standing review at `2ddd159aa70728033c2dacea4dd07762f9762a7a`, with all seven checks green. PR 44 remains draft at `554aae4a8817c8cadca2bd315dcf739249899c21` while its Windows and macOS checks complete. PR 43's five-format receipt SHA-256 is `d36159951533b07c6599e044dd69eda7dc1d0dcd8c63db278559e47dbdf4914e`; its five-format index SHA-256 is `de3c88b6cacff9be6287869e2a2a22636372ab6d5db87014bb0ac6f155cf41dc`.
 
-Pulp PR 14187 remains draft at `cda16503bc6cd23ae632490067fbc7072dc4c128`, behind main, with review-verdict failure and the Editor-host slice still in progress. Pulp PR 14294 remains draft at `2625746fb0041163b137dd0a3627eb754957ebf8`, behind main, with review-verdict failure and the Editor-host slice still in progress. A local repair commit `6080c9f015` adds release-profile watcher binding tests but is unpushed pending exact-head review. Its governed build is blocked before compile by the external Dawn lock mismatch expected `dd3b0b925d35c05198e8a0b322cc8cd665c003b50a4072058d69796b67fdf060` versus actual `9012e32207a540c5eaa8f60afb3377381a3d5de66d3fa57e5ae029ec57b494bc`. These are held source/SDK lanes, not publication permission.
+Pulp PR 14187 is draft and behind at `cda16503bc6cd23ae632490067fbc7072dc4c128`, with a failing review-verdict check. Pulp PR 14294 is draft and blocked at `8f5bf5d1098948c32dd3016046f7f404fa8824d8`, with a failing review-verdict check and Editor-host, Vellum SDK and other CI slices still in progress. A local repair commit `6080c9f015` adds release-profile watcher binding tests but is unpushed pending exact-head review. Its governed build is blocked before compile by the external Dawn lock mismatch expected `dd3b0b925d35c05198e8a0b322cc8cd665c003b50a4072058d69796b67fdf060` versus actual `9012e32207a540c5eaa8f60afb3377381a3d5de66d3fa57e5ae029ec57b494bc`. These are held source and SDK lanes, not publication permission.
 
-The recovered ledger worktree passed 49 host-rate tests, 52 live-host-preparation tests and 67 combined native-tools tests. Those are synthetic/tooling checks. Separate five-format installed-bundle inventories on M5 used held Pulp 1.309.0 bytes and found development markers in every Vellum provider. The exact inventory is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-0312/serial-controls-0831/installed-baseline-1056.json`, 10,447 bytes, SHA-256 `ea002d701d989e8af47351e03ba80c6ec2e3733b7cdd341e614d1ad94ea0ce32`. The prepared manifests explicitly report `live_host_verification: false` and `realtime_a2: false`, so neither synthetic tests nor held-bundle inventories are release receipts.
+Synthetic manifest tests use placeholder identities. Separately, merged PR 43 inventoried five held Pulp 1.313.0 bundles from `e3e5515911d248cd495c6777af37df67ce1953dd`. All five were `prepared_only` with `live_host_verification` and `realtime_a2` false. No live verification is implied. The post-merge receipt SHA-256 is `d36159951533b07c6599e044dd69eda7dc1d0dcd8c63db278559e47dbdf4914e`; the inventory index SHA-256 is `de3c88b6cacff9be6287869e2a2a22636372ab6d5db87014bb0ac6f155cf41dc`.
+
+The 11:16 UTC ledger-repair rerun passed 67 native-tools tests with zero skips. Its transcript is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/ledger-repair-tests-1116.log`, 20,939 bytes, SHA-256 `081e2ce6c8ebd827061a3827be48776b6e80e2e8b4198022e09060b014b008b4`. This is synthetic receipt-handling evidence. The M5s host-readiness preflight at `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/host-readiness-1111.md`, 849 bytes, SHA-256 `51f7b9d90226fe28b786418424ff563b0b3af929b4b7332053ee180c90dc5c8a`, found signed Logic 13.0.1 and REAPER 7.86 installed and Pro Tools absent. Its scope is inventory only, with no plugin load or audio verification, so it is an external readiness observation rather than a live-host receipt. The 52-test host-preparation rerun is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/host-prep-rerun-1112.log`, SHA-256 `5b1d17a527884451fa3b560b4b8ddf8804a4ec720c15699b4baad1adacbaeb13`, and explicitly keeps `prepared_only`, `live_host_verification: false` and `realtime_a2: false`.
 
 At the 2026-12-26 10:00 UTC recovery pass, the recovered M5s editor-contract lane was
 reviewed at exact head 8883640b6d27bbd4ecf4a8bb90fa0a7a6ac44b7d. Astra found one
@@ -166,16 +168,9 @@ No distribution signing, installation or live verification used these bytes.
 The local plist repair at `52b5751d0b08a6618f2967f97b3debad72e24696`
 passed 65 macOS tests with no skips. The transcript hashes to
 `d9a09dca63a0a44933851d54e4a8383c5e6076d91fafcc87936d301bc87e3d80`. This
-is synthetic receipt-handling evidence. The five installed M5 bundles were
-separately inventoried against held Pulp 1.309.0 bytes. Their exact paths,
-inodes, bundle hashes and the six-marker Vellum-provider findings are in
-`/Users/danielraffel/Library/Logs/tone3000-release/recovered-0312/serial-controls-0831/installed-baseline-1056.json`,
-10,447 bytes, SHA-256
-`ea002d701d989e8af47351e03ba80c6ec2e3733b7cdd341e614d1ad94ea0ce32`.
-Those inventories explicitly set both live verification and A2 realtime claims
-to false and are not host receipts. [Prepared receipt handling](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/36)
-is under review. Follow the [five-format checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/main/docs/release-v0.0.4-checklist.md#live-host-receipts)
-for sign-in, persistence, logout, editor, DSP, identity and all three rates.
+is synthetic receipt-handling evidence. Follow the [five-format checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/main/docs/release-v0.0.4-checklist.md#live-host-receipts)
+for sign-in, persistence, logout, editor, DSP, identity and all three rates. No
+prepared manifest substitutes for a live Logic, REAPER or Pro Tools receipt.
 
 ### Private A1 rate and independent matrix results
 
