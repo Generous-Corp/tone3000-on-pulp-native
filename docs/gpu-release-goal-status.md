@@ -43,17 +43,16 @@ review and the authorized single push remain in progress.
 
 Pulp PR 14187 is still draft and unarmed at exact head
 `cda16503bc6cd23ae632490067fbc7072dc4c128`. Its Linux, macOS and Vellum-host
-checks were still running at the last scan. The M5s Codex fallback is now draft TONE PR 43 at exact head
-`c68ce36325a665c9dd26e9e00b829ac3e630897e`. Astra found no actionable code
-defect after the fallback repair. The final documentation wording repair is in
-that head. Astra receipt SHA-256 is
-`b5ca9eec71177ebde19f7d3b33065ea10558726d4d07bfef99b3d53b5a6103ca`; the
-49-host-test, 68-validator-test and 2-checklist-test transcript SHA-256 is
-`1fe1e2a0bb42f12a67e4cdfca8ef660558859a4a8a9d819a953de4c8d1efc6bf`. A
-follow-up inspection found the receipt-preparation helper still enumerates
-only Logic AU, REAPER VST3 and Pro Tools AAX, while this ledger requires
-Standalone and REAPER CLAP too. A narrow repair is in progress. No live-host
-receipt exists. The ledger branch validator rerun passed 68 tests with 2 skips
+checks were still running at the last scan. The M5s Codex fallback is now draft TONE PR 43 at exact repair head
+`01dfdd93f87a8d3e6fa265c6ca0190b0202ef566`. Astra found no actionable issue
+on the five-format repair. Its clean SSH run passed 137 tests with no skips.
+The repair Astra receipt SHA-256 is
+`1bc377464342ff3f45aaf291d237708d1fa8f2329e28493ae6feca27e310656`; the
+repair receipt index SHA-256 is
+`e626ccedbf77589c93dfa6f122c702219cd07622fb2712ecc4294d30f2e6c213`. The
+helper now enumerates Standalone, AUv2, VST3, CLAP and AAX in prepared-only
+mode. Live editor reopen and complete host identity fields remain required.
+No live-host receipt exists. The ledger branch validator rerun passed 68 tests with 2 skips
 and hashes to `cf3f4cd2db80e8297b9fec6a02f50d99ee12c8d0bafadd6068b877b77b8bbe74`.
 This exact ledger is carried by draft TONE PR 44 at head
 `3e1e655669824f0174793ec3a8f011b552d2b420`; its Astra receipt hashes to
