@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
@@ -475,6 +476,24 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
                     self.invoke(self.root / output, self.root / host)
                 self.assertFalse((self.root / Path(output).parts[0]).exists())
 
+    def test_output_cannot_occupy_missing_input_ancestor(self):
+        self.fixture = self.root / "inputs/fixture.wav"
+        host = self.root / "new/Hósts/Logic.app"
+        for leaf in ("inputs", "INPUTS", "new", "new/Ho\u0301sts"):
+            with self.subTest(leaf=leaf), contextlib.redirect_stderr(io.StringIO()) as error, \
+                    self.assertRaises(SystemExit):
+                self.invoke(self.root / leaf, logic=host)
+            self.assertFalse(os.path.lexists(self.root / Path(leaf).parts[0]))
+            self.assertIn("--output must not change an input", error.getvalue())
+
+    def test_unavailable_inputs_below_regular_file_allow_independent_output(self):
+        regular = self.fixture
+        self.fixture = regular / "missing.wav"
+        result = self.invoke(self.root / "receipt.json", logic=regular / "Logic.app")
+        self.assertFalse(result["hosts"]["logic"]["present"])
+        self.assertFalse(result["fixture"]["present"])
+        self.assertEqual(self.fixture_sha256, MODULE.sha256(regular))
+
     @unittest.skipUnless(sys.platform == "darwin", "macOS volume aliases")
     def test_missing_host_below_same_directory_with_different_paths(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as folder:
@@ -548,8 +567,9 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
             publish(source, destination_parent, destination_name)
 
         with mock.patch.object(MODULE, "publish_new", side_effect=redirect), \
-                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
             self.invoke(receipts / "new/sub/receipt.json")
+        self.assertIn("check the plug-in bundle", error.getvalue())
         self.assertEqual(json.loads((moved / "new/sub/receipt.json").read_text())["status"],
                          "prepared_only")
 
@@ -582,6 +602,35 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.invoke(output)
         self.assertTrue(output.exists())
+
+    def test_identical_bytes_in_a_replacement_inode_do_not_pass_readback(self):
+        output = self.root / "receipt.json"
+        publish = MODULE.publish_new
+
+        def replace(*args):
+            publish(*args)
+            contents = output.read_bytes()
+            output.rename(self.root / "original")
+            output.write_bytes(contents)
+
+        with mock.patch.object(MODULE, "publish_new", side_effect=replace), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertEqual(output.read_bytes(), (self.root / "original").read_bytes())
+
+    def test_cross_volume_publish_leaves_leaf_and_missing_subtree_untouched(self):
+        for leaf in ("receipt.json", "new/sub/receipt.json"):
+            with self.subTest(leaf=leaf), contextlib.redirect_stderr(io.StringIO()) as error, \
+                    mock.patch.object(MODULE, "publish_new",
+                                      side_effect=OSError(errno.EXDEV, os.strerror(errno.EXDEV))) as move, \
+                    self.assertRaises(SystemExit) as rejected:
+                self.invoke(self.root / leaf)
+            move.assert_called_once()
+            self.assertEqual(move.call_args.args[2], Path(leaf).parts[0])
+            self.assertEqual(rejected.exception.code, 2)
+            self.assertIn(os.strerror(errno.EXDEV), error.getvalue())
+            self.assertFalse(os.path.lexists(self.root / Path(leaf).parts[0]))
+            self.assertFalse(os.path.lexists(move.call_args.args[0]))
 
     def test_output_cannot_change_inputs(self):
         hardlink = self.root / "hard"

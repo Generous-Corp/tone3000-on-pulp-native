@@ -110,7 +110,7 @@ def path_key(path):
         try:
             identity = path.stat()
             return (identity.st_dev, identity.st_ino, *reversed(missing))
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             missing.append(unicodedata.normalize("NFD", path.name).casefold())
             path = path.parent
 
@@ -145,7 +145,8 @@ def check_output(parser, output, inputs):
         parser.error(f"cannot inventory {option} {root}: {error}")
     protected = {key for _, key in input_keys}
     destination = path_key(output)
-    if any(destination[:len(root)] == root for root in protected):
+    if any(destination[:len(root)] == root or root[:len(destination)] == destination
+           for root in protected):
         parser.error("--output must not change an input")
     if any(path_key(p) in protected for p in (STAGING_ROOT, *STAGING_ROOT.parents)):
         parser.error("cannot stage a receipt inside an input")
@@ -222,7 +223,7 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
             if current != initial:
                 raise ValueError("input fingerprint changed during inventory or publication")
 
-    def read_output(relative_parts):
+    def verify_output(relative_parts, staged_fd, expected_bytes):
         directory = parent
         opened = []
         try:
@@ -236,23 +237,16 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
                 entry = os.fstat(directory)
                 if (entry.st_dev, entry.st_ino) != expected_parents[index]:
                     raise ValueError("published output directory changed")
-            fd = os.open(relative_parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
-            try:
-                entry = os.fstat(fd)
-                if not stat.S_ISREG(entry.st_mode):
-                    raise ValueError("published output is not a regular file")
-                data = bytearray()
-                while True:
-                    chunk = os.read(fd, 1024 * 1024)
-                    if not chunk:
-                        break
-                    data.extend(chunk)
-                current = os.stat(relative_parts[-1], dir_fd=directory, follow_symlinks=False)
-                if not os.path.samestat(entry, current) or current.st_nlink != 1:
-                    raise ValueError("output file changed during inventory")
-                return bytes(data)
-            finally:
-                os.close(fd)
+            # The staged descriptor survives the rename. Never open a replacement
+            # leaf, which could even be a FIFO. Bound readback to one extra byte.
+            entry = os.fstat(staged_fd)
+            if not stat.S_ISREG(entry.st_mode) or entry.st_size != len(expected_bytes) or \
+                    os.pread(staged_fd, len(expected_bytes) + 1, 0) != expected_bytes:
+                raise ValueError("published output differs from the serialized manifest")
+            current = os.stat(relative_parts[-1], dir_fd=directory, follow_symlinks=False)
+            if (not os.path.samestat(entry, current) or current.st_nlink != 1
+                    or current.st_size != len(expected_bytes)):
+                raise ValueError("output file changed during inventory")
         finally:
             for fd in reversed(opened):
                 os.close(fd)
@@ -287,8 +281,7 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
                 verify_chain()
                 verify_inputs(allow_created_parent=True)
                 relative = path.relative_to(destination.parent).parts
-                if read_output(relative) != expected_bytes:
-                    raise ValueError("published output differs from the serialized manifest")
+                verify_output(relative, fd, expected_bytes)
             finally:
                 os.close(fd)
 
@@ -330,7 +323,8 @@ def main() -> int:
                 target.write(text)
                 target.write("\n")
         except (OSError, ValueError) as error:
-            parser.error(f"cannot create --output file: {error}")
+            parser.error(f"cannot create --output file: {error}. If the output directory moved, "
+                         "check the plug-in bundle for a misplaced receipt before use.")
     print(text)
     return 0
 
