@@ -67,7 +67,12 @@ RESPONSES = {
          (-1.121354, -8.690332, 14.223441, -4.403905, -0.264571, -0.068732))),
 }
 DECAY_MS = (5, 25, 50, 100, 250)
-DECAY_LIMITS = (0.33, 0.11, 0.03, 0.0035, 0.00015)
+DECAY_LIMITS = (0.31, 0.11, 0.03, 0.0035, 0.00015)
+DECAY_LIMITS_BY_RATE = {
+    44100: DECAY_LIMITS,
+    48000: DECAY_LIMITS,
+    96000: (0.33, 0.11, 0.03, 0.0035, 0.00015),
+}
 TAIL_QUIET_LIMIT = {44100: 0.0000096, 48000: 0.000001, 96000: 0.0000018}
 PRE_RESPONSE_LIMIT = {44100: 0.0004, 48000: 0.0004, 96000: 0.0008}
 
@@ -189,7 +194,7 @@ def response_bands(lane, start, peak, rate, label):
     # absolute limits catch isolated spikes, the norms catch missing decay.
     edges = [peak + 1] + [peak + round(rate * ms / 1000) for ms in DECAY_MS]
     norms, sums = [], []
-    for left, right, limit in [(start, peak, 0.35), *zip(edges, edges[1:], DECAY_LIMITS)]:
+    for left, right, limit in [(start, peak, 0.35), *zip(edges, edges[1:], DECAY_LIMITS_BY_RATE[rate])]:
         band = lane[left:right]
         if max(map(abs, band)) > limit:
             raise ValueError(f"{label}: response exceeds envelope in [{left}, {right})")
@@ -231,8 +236,8 @@ def event(path, rate, mode, stats):
             for band, (actual, expected) in enumerate(zip(norms, expected_norms)):
                 if not math.isclose(actual, expected, rel_tol=0.01, abs_tol=0.00002):
                     raise ValueError(f"{label}: response norm mismatch in band {band}: {actual} vs {expected}")
-            # The old 96 kHz startup floor alone integrates to -0.063
-            # in the 5-25 ms band. Allow for it only on the repaired input.
+            # The corrected 96 kHz first response has a larger signed-sum
+            # tolerance from the measured startup floor. Keep other rates tight.
             tolerance = 0.1 if rate == 96000 and index == 0 else 0.005
             for band, (actual, expected) in enumerate(zip(sums, expected_sums)):
                 if abs(actual - expected) > tolerance:

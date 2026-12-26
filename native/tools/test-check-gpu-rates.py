@@ -234,6 +234,15 @@ class RateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "impulse 1"):
             rates["compare"](self.cpu, self.gpu, 96000, *reports(96000))
 
+    def test_decay_ceiling_is_scoped_to_corrected_96k(self):
+        lane = [0.0] * 30000
+        lane[101] = 0.32
+        with self.assertRaisesRegex(ValueError, "response exceeds envelope"):
+            rates["response_bands"](lane, 0, 100, 48000, "48k")
+        norms, sums, _ = rates["response_bands"](lane, 0, 100, 96000, "96k")
+        self.assertEqual(len(norms), 6)
+        self.assertEqual(len(sums), 6)
+
     def test_common_mode_spikes_and_missing_decay(self):
         for change in [dict(mid_tail=i) for i in (3000, 18000, 50000, 60000)] + [dict(no_decay=True)]:
             wav(self.cpu, **change)
