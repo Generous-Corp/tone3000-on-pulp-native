@@ -1,9 +1,155 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 14:31 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 19:16 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
+
+## Persistent execution-loop update — 19:16 UTC
+
+PR51 exact head `52e32376e93d8eabf1ace0af15284b730eb7f88e` remains open, draft and unarmed. CodeQL, Linux x64, Windows x64 and all three Analyze checks are successful. Native macOS acceptance remains queued as job `160754643215` in run `51992778992` with labels `self-hosted`, `macOS`, `ARM64`, `tone3000-native-gate`, no runner assigned and no start time. A bounded Shipyard read reports `blocked_on=draft` and the next action is to mark the PR ready only after author-side checks are complete.
+
+The first full-scope Astra review of exact head `52e32376e93d8eabf1ace0af15284b730eb7f88e` returned HOLD for three documentation repairs. Its 1,566-byte receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/astra-pr51-full-1909/review.md`, SHA-256 `c35ceb7e1d395e3565e7d3edf3ef93f9c0a6a4c6ab7050de05683cc6ead16455`. The review identified missing current-head receipt attribution, missing exact queued-macOS/draft wording and abbreviated historical source heads. Those repairs are being applied locally. This review is documentation-only and does not qualify an SDK, A2 realtime support, package, live host, signing, notarization or publication.
+
+The repaired exact head `f3b3902668af87a53592eae1f21b612a8d8373b9` received Astra APPROVE with no actionable findings. Its 1,397-byte receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/astra-pr51-f3b3902/review.md`, SHA-256 `7787a5040eaf166b3db3807eec2827cab6cfb5b110de8d827c98a16301317995`. This approval is documentation-only and does not qualify an SDK, A2 realtime support, package, live host, signing, notarization or publication.
+
+## Persistent execution-loop update — 18:46 UTC
+
+After the timestamp repair, the release validator suite was rerun at exact PR51 worktree head `0457b31d953ccc4ae4f01e9b2f89544603d3a184` (historical). It again ran 112 tests with 110 passed and 2 skipped. The exact receipt checker parsed 66 ledger receipt rows and verified 66/66 files with zero missing files and zero digest mismatches. These remain validator and evidence-ledger checks only.
+
+| Evidence | Local receipt | Bytes | SHA-256 |
+|---|---|---:|---|
+| Release validator rerun | `pr51-release-tests-0457b31.log` | 19,995 | `0fb4e257a405a5a2087c618a1990d6394af036c53ac2db79f18e26f29b655250` |
+| Ledger receipt checker rerun | `pr51-receipt-check-0457b31.log` | 124 | `2df960b8bce13529531b360ab5022a725f25283a859fe5b8c62e3210d8ad6f42` |
+
+A fresh Astra exact-head review of commit `6d7529dd1bb799413b1f043f66503e944c3e19ea` (historical) found no actionable defects. The review was documentation-only and did not independently rerun the local receipts. Its 6,778-byte receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/astra-pr51-6d7529d.log`, SHA-256 `817591037ce3cf5aa2ba4cbba530896246ce8cc6150a641a2fe38bd770d5b2a9`.
+
+## Persistent execution-loop update — 18:41 UTC
+
+PR51 recovery head `f6c8280a76670fe2ae4e74f9dde3970a6e59b7ad` (historical) merges the current `origin/main` at `28850bb8d352bd4d24656a0f60b093285b314fc9` after preserving the remote PR head `ad7c515cdefb6fe1091e0b189908e505c7dc4087`. The release test suite ran 112 tests with 110 passed and 2 skipped. This is validator and evidence-ledger coverage only. It does not qualify a corrected SDK, A2 realtime support, a package, a live host, signing, notarization or publication.
+
+The exact receipt checker parsed 64 ledger receipt rows and verified 64/64 files under the recovered log root with zero missing files and zero digest mismatches.
+
+| Evidence | Local receipt | Bytes | SHA-256 |
+|---|---|---:|---|
+| Release validator suite | `pr51-release-tests-f6c8280.log` | 19,985 | `1016245a269d515b3f680f705be00631bb72d22aecb588180d88d557e5440c60` |
+| Ledger receipt checker | `pr51-receipt-check-f6c8280.log` | 124 | `eea55bfe7117a1c97f52d8d47b0a9a3a248704422edb612abe02e3669ede7677` |
+
+## Recovery checkpoint, 2026-12-26 at 18:11 UTC
+
+**Release held.** Pulp v1.314.0 for darwin-arm64 still contains `watcher_loop`, `PULP_RELOAD_DEV_WATCHER_ACTIVE` and `PULP_RELOAD_LOGIC_PATH` in `libpulp-format-core.a`. The inspected GPU archive exposed no A2 provider symbols. The Vellum v0.2.13 archive passed the recorded marker scan. This checkpoint establishes no A2 realtime support, release matrix, live host receipts, five-format installer, signing, notarization or publication. The following entries describe historical source and diagnostic tests. Receipt paths are relative to `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/`.
+
+| Evidence | Local receipt | Bytes | SHA-256 |
+|---|---|---:|---|
+| Held Pulp SDK | `pulp-sdk-v1.314-audit/pulp-sdk-darwin-arm64.tar.gz` | 197,085,994 | `e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9` |
+| Vellum archive | `vellum-sdk-0.2.13-darwin-arm64.tar.gz` | 75,520,545 | `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98` |
+| Archive marker scan | `sdk-vellum-recheck-1553.log` | 601 | `5198753d9b9219d3e26df5b876399a4f77514b1706f697b3589b344573d7c6fb` |
+| SDK preflight | `sdk-marker-1111/sdk-1405/official-release-preflight.log` | 3,865 | `3fcb879885948f9a74f1ab67cb8859487709ac96246974e017c4c7bd7f20fe72` |
+| Bundle objects, Pulp inventory and TONE merge trees | `pr51-git-evidence-d6c289ca73-1809.log` | 2,803 | `3b0e28dcf3dac5d2d0e202c5e2307576ecadaba6157426fa32d1240f471fd35c` |
+
+### Calibration and provider conformance
+
+Second-round tests initially failed 17 assertions across four cases. The restored suite passed 49,718 assertions in 10 cases for each seed 11, 37 and 823. The review of commit `b366407a445ef8ed59dfc0652b63bf785da145f7` found one remaining coverage gap for identity loss during a zero-terminal service call.
+
+The next bundle contains commit `bd84cba77c0496d429a855039f66c30253f24563` and tree `b4fbf1bb475a2a9b25c4c6621176b68fc635b8ea`. Its only change from the preceding commit adds the regression test. Removing the post-service identity check made six of 36 assertions fail in one test. With the implementation restored, each seed passed 49,754 assertions in 10 cases. The Apple M3 Ultra native Dawn **affine** conformance test passed 13 scenarios with zero skips. The four identity and conformance CTests passed. These logs do not bind a TONE3000 binary to that bundle.
+
+The subsequent review confirmed the new test and identified four open findings on that commit. Prepared operations can allocate strings. Cancellation, expiration or discard can hide identity loss from overlapping work. Failed teardown can hide identity loss. Stale admission refusals inflate the stale observation count. The review also recommends checking the authentication flags directly.
+
+| Evidence | Local receipt | Bytes | SHA-256 |
+|---|---|---:|---|
+| Earlier failures | `a2-cpu-1122/calibration-1445/astra2-red2.log` | 4,955 | `9fa23e322b05d64e9b22f3028f3fea4a04d60cdda3e584d4a6ae311fc4142c34` |
+| Earlier seed 11 | `a2-cpu-1122/calibration-1445/astra2-green2-11.log` | 182 | `23aaf687fbcb85cacc66d635b0d38e0676ec8e6a3683abf6136a92d5b3a5f035` |
+| Earlier seed 37 | `a2-cpu-1122/calibration-1445/astra2-green2-37.log` | 182 | `213234efb1d434c9462b62f6655c6e312382d2c49ff62fecfd33055787229b4b` |
+| Earlier seed 823 | `a2-cpu-1122/calibration-1445/astra2-green2-823.log` | 183 | `3a30d6ac7e2b09e738873c35077186bfb64c8aa46dbac46941ba0a9dfd41280d` |
+| Initial coverage gap | `a2-cpu-1122/astra-cal-b3664.md` | 2,259 | `da04524ec96e5b38de267f69e9c0e890f91e7a8a105abd3fb9de2ecbd857ad40` |
+| Calibration source bundle | `a2-cpu-1122/calibration-1445/calibration-bd84cba77c04.bundle` | 18,775 | `476b44a1e6e7728c3f8b3fc3bedda63e7ef0822dfac5627180ff4bd88d228a95` |
+| Mutation | `a2-cpu-1122/calibration-1445/astra3-service-loss/mutation.patch` | 733 | `87541f6ea47567044296880cf7ee70b0553d11cee066cbc841ffa17ea320b19a` |
+| Expected failure | `a2-cpu-1122/calibration-1445/astra3-service-loss/red-isolated.log` | 6,710 | `a9e545a1a8c4883ba01df966ce22fee0b62444fba892310b6f86a14a9c26bc03` |
+| Restored seed 11 | `a2-cpu-1122/calibration-1445/astra3-service-loss/green-11.log` | 182 | `fc1de0e58e69e2fa92fd1ad40a5945145f627999df85c120644f7070db55a464` |
+| Restored seed 37 | `a2-cpu-1122/calibration-1445/astra3-service-loss/green-37.log` | 182 | `0c2411991cb608ac11801629703d55c15f2fbed3a262149614f2b0fa9082410f` |
+| Restored seed 823 | `a2-cpu-1122/calibration-1445/astra3-service-loss/green-823.log` | 183 | `922c4caf4c0e480578d685077cab95d2dc3a5b483a65ec3e6e97541dac992174` |
+| Dawn conformance | `a2-cpu-1122/calibration-1445/bd84cba77c04/native.json` | 3,762 | `d1f1c920d2a00a52d50bbc45813bc9cbcf56b3e05a4103994b262e12ae24b884` |
+| CTest | `a2-cpu-1122/calibration-1445/bd84cba77c04/ctest.log` | 8,838 | `ff93ea5b2040488e0383da97806d7b28dec8549d8e03c5a83e56be81ae5b323a` |
+| Four review findings | `a2-cpu-1122/astra-cal-bd84c.md` | 6,696 | `20ea1a0550849ac97f58464b5df12e820874a9eb05ad8ae1ac1ecc6519a6047b` |
+
+### Pulp inventory, scanner and reload guard
+
+[Pulp PR 14301](https://github.com/Generous-Corp/pulp/pull/14301) changed 65 files against stacked base `5dba434eb22c6397e3243e25af561723eeaa7f22`. Its tip commit `ed380902a55f9f98b7d8ad8524c37d53186553e6` alone changed only the Three.js inventory fragment. It recorded `data: none` with empty sources. The gate exited 0 with five unchecked items while temporary include shims were present. After removal, the configured scanner exited 2 on unresolved Skia includes. The machine receipt records a local push hold. The remote-tracking reflog records a push at 17:02:49 UTC. GPT-6.3 Astra found no issue in the inventory-only diff. The broader GPT-6 Astra review returned **HOLD** on the same head. Keep the inventory separate from the scanner fix and regenerate after the prerequisite lands.
+
+The review of [Pulp PR 14294](https://github.com/Generous-Corp/pulp/pull/14294) commit `8f5bf5d1098948c32dd3016046f7f404fa8824d8` covered only the reload-profile consumer registration. It provides no validation of the earlier watcher implementation or an official SDK.
+
+| Evidence | Local receipt | Bytes | SHA-256 |
+|---|---|---:|---|
+| Gate with shims | `pr14301-gates-ed380902.log` | 57,469 | `afdab1505446cc64c76b7fe0ecb9af794c9bbb0450d72d583e92b25171b3bb09` |
+| Clean recheck and exclusions | `pr14301-ed380902-receipt.json` | 2,543 | `b1525974ac9ceeee3fe58afc89efcbbcb9dbd66e079f9fc47db907fade5276f3` |
+| Inventory-only review | `pr14301-astra-ed380902.log` | 102,814 | `4302de33f35e9898579566f5cebe195450281f72ece6193cc8724b8ad9f03614` |
+| Full review HOLD | `astra-pr14301-ed380.log` | 515,371 | `6b38d96c5eec60d28e818c25bc3df50cb4b080b743fd34b09027a092ba39818d` |
+| Registration-only review | `astra-pr14294-8f5bf5d1.log` | 10,758 | `82d1bbc52a4bb20934b3d8faed69b1e2e4da826b973bce88eca46d5a85808881` |
+
+The first scanner transcript records 120 passing tests and 744 declarations in sync, with the base as its recorded HEAD. It does not prove the exact tree of candidate `924a86c782ae6dd97b95b5a43595388ac4b089e7`. The next candidate `83391818628041dcda81a054dc13dc34718e8305` passed 124 tests, but Astra found stale provider and layout masking. A separate 32-test compiled subset transcript omits its source commit.
+
+At `238108c0e3f6d36b30b952d32a285adeec0e5449`, 129 tests, 17 provider cases, 12 closure cases and 44 include spellings passed their scoped checks. The include test used a synthetic cache with real SDK headers. A favorable initial review was superseded by a **HOLD** for stale runtime and environment cache selection, builder generation loss and local symlink escapes.
+
+Commit `0ea1cba57e677e215bc2b742fef2e30c2438ace2` adds four tests and records effective include roots and the archive in CMake. The suite transcript reports 133 passing tests without a source ID. The independent configure-only fixture reads committed FindSkia and scanner files, uses the real Skia archive and header, and retains a stale runtime cache. It reproduced 10 failures in 17 cases on the prior head and passed all 17 on the repair, including source and generated symlink cases. This isolated check does not exercise the entire Pulp configure or satisfy the full review gate.
+
+| Evidence | Local receipt | Bytes | SHA-256 |
+|---|---|---:|---|
+| First working tree | `skia-closure-candidate-focused.log` | 489 | `329fa3b1c88a7b06a0763d1b86bf6424b2b5c7b9d5b5c78b2dd195ac6afe2ade` |
+| First commit review | `skia-closure-astra-924a86c.log` | 77,566 | `66f825080dd6e90eb467b6cb7bcb3bbd5be3a4a1af95de499d645f2304371080` |
+| 124 tests | `skia-independent-full-8339181862-174057.log` | 532 | `6220b21e293580e8287122f0c57d7e109a34fb831d1920a8a69c4df293e1b3b9` |
+| Compiled subset | `skia-closure-compiled-tests-v6.log` | 6,555 | `2fef6c47038e925be49779cfe163bf0f23803af53e9ad7eb380740d643921106` |
+| First HOLD | `skia-fresh-astra-8339181862.md` | 3,896 | `0f017ed93311f2f8e2a1ff30c6b06d28ce80200167ec5de9cb1568638655477e` |
+| First HOLD transcript | `skia-fresh-astra-8339181862.run` | 258,571 | `4942edc2e32ee5ef2c038e10adf954f38116245c529570240d58de93368194c6` |
+| 129 tests | `skia-independent-full-238108c0e3-175117.log` | 537 | `a10607f3748c5e15e9b06f11fa97b5dd0aecb4b373011afb80af43f7c7932ad4` |
+| Provider cases | `skia-provider-238108c0e3-175052.log` | 1,258 | `074843a98e99e1026eed99f9c4a7586b264a30953fa028cc285c16f12d3c85ea` |
+| Closure cases | `skia-independent-238108c0e3-175125.log` | 1,321 | `c50271e9bee97cc39c62cbe5f665cd1318f42257e87651a208e646743720bb54` |
+| Include spellings | `skia-real-includes-238108c0e3-175133.log` | 699 | `3dd197ed983c47ec4ac8d2afd6312d1fd7b5e4835f8431580d4eba3616214c3c` |
+| Initial favorable review | `astra-skia-review-238108.log` | 272,343 | `da5a21bae13fd45380682b589d1144fa116fa5e63053e0ee40859718512285e2` |
+| Superseding HOLD | `skia-fresh-astra-238108c0e3.md` | 5,376 | `f9ddd414c46dd49c673e936eb73e29a9f10f052733dc7c2b1d8a351dfd0064dd` |
+| 133 tests | `skia-closure-tests-v9.log` | 234 | `0ebdf2b45d422453e40f915d9856fe741163da9a2ef78624a928b3268d87979f` |
+| Configure fixture | `skia-proof-reconfigure-1807.py` | 5,410 | `5c33001fb86174837c9b543089dd2d6d5a1195eb3209a8c71d5db6feedb2d0e2` |
+| Prior head, 7/17 | `skia-red-238108c0e3-1808.log` | 3,403 | `1c7cdf01cf9b9b50e5977d18fe07b8c48b78151211d4b899ea9d900beff81f29` |
+| Repair, 17/17 | `skia-real-0ea1cba57e-1808.log` | 3,130 | `9989cc0443f55622cd30df382eef0ece0d67feb387a6d3531ea5cdd8b533e523` |
+
+### TONE3000 worker and ledger
+
+[TONE3000 PR 27](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/27) went through several revisions. The second repair `1d6d4f787367ab894ff78278d9918d397cbafe26` received advisory approval and a [standing HOLD](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/27#issuecomment-8098550380). Its build hash below identifies the transcript. During the third repair, `1c1611d3b968485d3b6bfb502f66f5f59d811006` was followed by `7887eeedded1e1583d17ac8b85f47795ee19a789`. A diagnostic A1 opt-out run delivered 62 blocks with zero fallback and latency dropping from 384 to zero frames. That run omits the source ID. The review file for the later revision identified inconsistent class definitions across translation units.
+
+The final reviewed head was `71f06d171e7a4dd436f20f84d22f5820ab3b1217`. The focused run reports 119/119 eligibility cases, a separate 26-test suite and A1 opt-out with 62 deliveries and zero fallback. Removing the required teardown order failed the worker lifetime check. Restoring it passed. The diagnostic header comparison covers four public GPU headers from Pulp v1.302.0 and v1.305.5 source tags and the installed v1.309.0 SDK. Source inspection at Pulp v1.302.0, v1.309.0 and `6b0f9bdacec5cb1eee6a6a2a9ff9511b2d8c0266` found admission capture on the WaveNet node. The neural node calls `bridge->set_trace(nullptr, &telemetry)`. TONE retains its CPU shadow trace. Equivalent admission tracing remains unproven.
+
+After the 17:36 UTC admission read reported no verdict, the [standing reviewer approved](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/27#issuecomment-8099221324) at 17:39:31. A workflow recognized that approval but failed with HTTP 403 attempting a retry. Seven separate CI checks succeeded, including the Linux rerun. The ruleset lists `review-verdict` as the required context. Shipyard then reported the head ready, and the steward merged it at 17:48:08 UTC as `579ad7e6a2fca5bfb6a36af662904c527d3350c9`. The reviewed and merged trees match, including all four changed files.
+
+| Evidence | Local receipt | Bytes | SHA-256 |
+|---|---|---:|---|
+| Second repair build log | `pr27-r2-build-4.log` | 411 | `1b178a04ce30735b355f925e71b416ae0f60ad5fb87318608f543a4a7a4fc8aa` |
+| Rig checks | `pr27-r2-focused-final2.log` | 804 | `1e5b69e4b0e72aa678d44c55dc5ffb4eb40c406016c8eb158628e13c5ed031fa` |
+| Second advisory review | `astra-pr27-r2-1d6d4f7.log` | 63,186 | `b5aa599a258e4961d374245f895fa6517354c2ab03707b34cac6098740c03e3d` |
+| Third repair A1 diagnostic | `pr27-r3-worker-seam-gpu-1719.log` | 178 | `dc5d97ea688ab068b12656400a13854ec19e372119ac76931f3f4f3cfef915ce` |
+| Class-definition review | `pr27-r3-astra-7887eee.review` | 954 | `dc89f2084ebf5961ad149335eb3a3f5109458d4af77558701dc3c0b0c835da5d` |
+| Final worker build log | `pr27-r4-governed-172642.log` | 561 | `2c3fa63a836016115e3a91a86e317ee54ad71ee16d6a45720553bca72b859382` |
+| Focused checks | `pr27-r4-focused-172711.log` | 3,026 | `be4df9fed554eff2ef7078358ece5b6c97f1ce358c5a905e1cb4a6ca1a1238c8` |
+| Reordered teardown | `pr27-reordered-71f06d171e.log` | 15,653 | `68c94d907f42ca96c66f72ced77423d1c5073d41091e11bdd9de0457838e8341` |
+| Restored teardown | `pr27-restored-71f06d171e.log` | 1,551 | `cbc5c99b7999aba4871fdb2f4a11271ed11e543e00af30760216306c6f661909` |
+| GPT-6.3 Astra advisory approval | `pr27-astra-71f06d171e.md` | 449 | `0025d5c3d773a0778344cb2c38c84a1779c1003a80821288d6ed9a49130961fa` |
+| Astra transcript | `pr27-astra-71f06d171e.run` | 293,407 | `486b919645ccaf9195857deca165053f9c53c328375c5f451beda02eb1b521a2` |
+| Header comparison | `pr27-header-compat-71f06d171e.log` | 770 | `d693f634eede10d252adba241607ede24957b53ffe5496b2bb944bbf4d744bf3` |
+| Trace investigation | `pr27-trace-71f06d171e-174748.log` | 4,280 | `159440a9a4016419be3f9ef5f7e2c974f4966f3d0258cd13aa9276a82b825244` |
+| Initial admission read | `pr27-postpush-71f06d171e-173508.json` | 1,488 | `cd59941b2514a2ca3c68761cfc56518727e5c2d747892bf59f87328fe5fe516e` |
+| Standing approval | `pr27-standing-approval-71f06d171e-174330.log` | 3,965 | `d0d5c15d4aa2d389bc503df7e5580d7eaf1e7cc30d2e50e785f6083b03a12fef` |
+| Workflow retry error | `pr27-verdict-diagnosis-71f06d171e-174352.log` | 466 | `740ce601753876ff85fa875762418caebad57590e6fc3db27ae73c439f9982d5` |
+| Portability rerun | `pr27-portability-rerun-71f06d171e-174520.json` | 452 | `757c4a31973a21e3e09d362e8169aaea4585c35ab2aa57f421354c0105279c24` |
+| Rules and seven check results | `pr51-provenance-rules-ae0c4943d4-1805.log` | 1,404 | `8765dccfe1cbd3fd92ad88fc23c97f267f4d6523563deaa46c47364c6e6f50fb` |
+| Ready observation | `pr27-followup-71f06d171e-174802.json` | 1,505 | `ef78febd11e7f2bc33f64e00f9c11527d1ce0d271cc806968130c5691d950dd7` |
+| Steward merge | `pr27-postci-71f06d171e-175057.log` | 1,290 | `9c3a0f471acbad57dc12ce9397b1b19ae2b3279ab30f2d7826aa6e46fef95180` |
+
+[TONE3000 PR 50](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/50) corrected the 16:40 validator digest in `67975f1b15c33f4378614a0d148caa6f8d3fe92e`. GPT-6.3 Astra gave the documentation repair `cabfbfba154e50d58be51e1eb96a98b552235f90` advisory approval. Its first validation transcript records 25 focused tests, 102 release checks with two skips, 52 preparation tests and 26 hosted-helper tests. A separate clean SSH run passed all 102 release checks with zero skips. These are validator tests, with no live release or host claim.
+
+| Evidence | Local receipt | Bytes | SHA-256 |
+|---|---|---:|---|
+| 16:40 validator rerun | `release-validation-rerun-1640.log` | 3,333 | `0a4acec25e1d82d6f96b5fb46bc0bbff751962530faf6ecdf6b170b89d6b22b7` |
+| Ledger advisory approval | `ledger-pr50-astra-cabfbfba15.md` | 874 | `b5ab49497b46ed52b668642dbacc8eda53ab1bb030084046cefc3635910af1fc` |
+| Initial validation | `pr50-validators-cabfbfba15-175500.log` | 31,279 | `560c30698b6176e3ff44915cbbdfce760c0b81cdbaddea49c09b5a0a5fed738f` |
+| Clean SSH rerun | `pr50-native-ssh-full-cabfbfba15-175652.log` | 13,388 | `881cf586cb2a02a32d223cd6841dc923865a47f5741efcc66a63f3df2e9eeeb4` |
 
 ## Persistent execution-loop update
 
