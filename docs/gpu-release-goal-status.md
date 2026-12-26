@@ -704,3 +704,19 @@ PYTHON
 2. Repair review holds and red checks first. Run focused tests on each repaired commit, request adversarial review and use the independent review and admission process. Verify the merge commit.
 3. Pursue independent provider, matrix, rate and packaging work during bounded external waits. Recheck the SDK and editor handoff before the next build.
 4. Update the evidence on each meaningful change. Keep diagnostic runs, live-host observations and signed release receipts distinct.
+
+## Merged-main validator fallback 2026-12-26 15:45 UTC
+
+A fresh isolated worktree at source commit `4d5bd413721d26eb1e480b7d63ad154455e25587`
+reran the merged-main release validators and matrix helper tests. The combined
+transcript is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/merged-main-validation-1545.log`,
+12,778 bytes, SHA-256
+`f51b117a510762ea32e97775ed9990cbeea7f508e16d563d0ae7db59c8315eb2`.
+`tools/release/test_validate_v004.py` ran 94 tests with 92 passed and 2
+skipped, `tools/release/test_v004_checklist.py` ran 2/2, and
+`tools/release/test_verify_v004_publication.py` ran 6/6. The live-host
+preparation helper ran 52/52 and explicitly reported `status=prepared_only`,
+`live_host_verification=false`, and `realtime_a2=false`. The hosted-GPU
+comparison helper ran 26/26. These are source and validator proofs only. They
+do not qualify the held SDK, create signed artifacts, verify a live host, or
+permit publication.
