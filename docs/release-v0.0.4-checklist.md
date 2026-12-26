@@ -22,6 +22,8 @@ and point `PULP_SDK` to the extracted prefix of the verified SDK.
 ```sh
 set -euo pipefail
 : "${T3K_CATALOG_CLIENT_ID:?Set the registered catalog client ID}"
+: "${PULP_SOURCE:?Set the clean Pulp source checkout}"
+test -d "$PULP_SOURCE" && test -x "$PULP_SOURCE/tools/ci/governed-build.sh"
 test ! -e build-v0.0.4
 test -f "$PULP_SDK/lib/cmake/Pulp/PulpConfig.cmake"
 cmake -S native -B build-v0.0.4 -G Ninja -DCMAKE_BUILD_TYPE=Release \
