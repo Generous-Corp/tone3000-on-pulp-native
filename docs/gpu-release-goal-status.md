@@ -310,3 +310,7 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 
 - Astra exact-head review confirmed the A2 test commit `9b76caea5efa8f3b3ca627c29d83acec04131274` is structurally sound and has no actionable finding. The exact governed binary hash `742a3fd1db0ba9861036bc4af08db765b9eabd461d0b1ea90f89b20d02d899f2` belongs to that prior build output and is no longer present in the current worktree after later isolated edits. It remains historical evidence tied to the commit and receipt logs, not a current-file identity claim. The current uncommitted binary hash is `bc5387...` and is not release evidence.
 - The A2 lane is extending coverage for a healthy second session while one fails, explicit fault-callback consumption before drain, and observable sample position across wrap seeds. No A2 realtime, eligibility, live-host, or shipping-SDK claim is made.
+
+## Execution loop recovery — 2026-12-26T02:04Z
+
+- Exact-head review of the 02:01 A2 entry confirms commit `9b76caea5efa8f3b3ca627c29d83acec04131274` has tree `7b7b064c4d5ad23bc93b0c0aa130696f5e5bdc`, and the preserved `native-final.log` and `native-ctest.log` hashes match the recorded 2,012-assertion receipts. The binary digest `742a3fd1db0ba9861036bc4af08db765b9eabd461d0b1ea90f89b20d02d899f2` is historical build output and is not present in the current worktree. The current uncommitted binary is a different hash and is not evidence for the committed test head. No current binary identity is claimed until the exact file is preserved or rebuilt from the exact commit.
