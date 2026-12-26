@@ -322,7 +322,9 @@ int main(int argc, char** argv) {
         plugin->process(outView, inView, midiIn, midiOut, parameters, static_cast<int>(block));
       }
     }
-    if (timingPath) timings.reserve((input->num_frames() + block - 1) / block);
+    const auto callbackCount = (input->num_frames() + block - 1) / block;
+    if (timingPath) timings.reserve(callbackCount);
+    if (!deadlineTelemetryPath.empty()) deadlineTimings.reserve(callbackCount);
 #if defined(__APPLE__)
     const ProcessSample before = metricsPath ? sampleProcess() : ProcessSample{};
 #endif

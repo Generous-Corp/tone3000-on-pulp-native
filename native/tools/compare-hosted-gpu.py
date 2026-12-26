@@ -38,6 +38,11 @@ def executable_identity(path):
     return (stat.st_dev, stat.st_ino, stat.st_size, sha256(resolved))
 
 
+def frame_time_ns(frame):
+    # Match frameTime's duration_cast from double seconds to steady_clock nanoseconds.
+    return int(frame / 48000.0 * 1_000_000_000)
+
+
 def percentile(values, fraction):
     ordered = sorted(values)
     if len(ordered) == 1:
@@ -129,20 +134,22 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
             not re.fullmatch(r"[0-9]+", value) for value in values):
         raise SystemExit(f"invalid callback timings or count: {timing_path}")
     durations = [int(value) for value in values]
-    budgets = [min(block, frames - i * block) * 1_000_000_000 for i in range(len(durations))]
-    if any(t * 48000 > budget for t, budget in zip(durations, budgets)):
-        raise SystemExit(f"callback duration exceeds its frame budget: {stem}")
-    timings = [t / 1000 for t in durations]
     deadline_values = deadline_path.read_text().splitlines() if deadline_path.is_file() else []
-    deadline_pattern = r"(-?[0-9]+) (-?[0-9]+) ([0-9]+) (-?[0-9]+)"
+    deadline_pattern = r"([0-9]+) ([0-9]+) ([0-9]+) (-?[0-9]+)"
     deadline_matches = [re.fullmatch(deadline_pattern, value, re.ASCII) for value in deadline_values]
     if len(deadline_matches) != len(durations) or not all(deadline_matches):
         raise SystemExit(f"invalid callback deadline telemetry or count: {deadline_path}")
     deadlines = [tuple(map(int, match.groups())) for match in deadline_matches]
     for index, (reported_duration, start_delay, budget, slack) in enumerate(deadlines):
-        if (reported_duration != durations[index] or budget <= 0 or
+        start = index * block
+        end = min(start + block, frames)
+        if durations[index] * 48000 > (end - start) * 1_000_000_000:
+            raise SystemExit(f"callback duration exceeds its frame budget: {stem}")
+        expected_budget = frame_time_ns(end) - frame_time_ns(start)
+        if (reported_duration != durations[index] or budget != expected_budget or
                 slack != budget - start_delay - reported_duration):
             raise SystemExit(f"callback deadline telemetry disagrees at {stem} callback {index}")
+    timings = [t / 1000 for t in durations]
     log_text = stem.with_suffix(".log").read_text()
     (rate, latency, stages, reference), = reports(
         log_text, "host_rate",
@@ -154,6 +161,8 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
         log_text, "scheduled_deadline_misses",
         r"scheduled_deadline_misses=([0-9]+) max_callback_start_delay_ns=([0-9]+) "
         r"max_completion_lateness_ns=([0-9]+)", stem)
+    if max_callback_start_delay_ns != max(row[1] for row in deadlines):
+        raise SystemExit(f"maximum callback start delay disagrees with deadline telemetry: {stem}")
     if not misses:
         for index, (_, start_delay, _, slack) in enumerate(deadlines):
             if start_delay > slack:
@@ -239,86 +248,90 @@ def main():
         snapshot_input = private / "input.wav"
         snapshot_model.write_bytes(args.model.read_bytes())
         snapshot_input.write_bytes(args.input.read_bytes())
-        validate_a1_model(snapshot_model)
-        frames = validate_stereo_48k_input(snapshot_input)
-        bound_host_identity = executable_identity(host)
-        summary = {"settings": {"instances": [1, 4], "blocks": [32, 64, 128],
-                                 "alternation": ["cpu", "gpu", "gpu", "cpu"]},
-                   "renderer": {"sha256": bound_host_identity[3]},
-                   "inputs": {"model_sha256": EXPECTED_A1_SHA256,
-                              "audio_sha256": EXPECTED_INPUT_SHA256},
-                   "cells": []}
-        for instances in (1, 4):
-            for block in (32, 64, 128):
-                runs = [run_case(host, snapshot_model, snapshot_input, args.output,
-                                 instances, block, mode, trial, frames, bound_host_identity)
-                        for trial, mode in enumerate(("cpu", "gpu", "gpu", "cpu"), 1)]
-                cpu = runs[0]
-                gpu = runs[1]
-                peak, rms, peak_sample, outside, compared_frames = aligned_residual(
-                    Path(cpu["wav"]), Path(gpu["wav"]), 384, 0,
-                    expected_rate=48000, expected_frames=frames)
-                summary["cells"].append({
-                    "instances": instances, "block_frames": block, "runs": runs,
-                    "cpu_a_a": cpu["sha256"] == runs[3]["sha256"],
-                    "gpu_a_a": gpu["sha256"] == runs[2]["sha256"],
-                    "peak_residual_dbfs": 20 * math.log10(peak) if peak else None,
-                    "rms_residual_dbfs": 20 * math.log10(rms) if rms else None,
-                    "residual_samples_above_-95_dbfs": outside,
-                    "residual_compared_frames": compared_frames,
-                })
-                if not summary["cells"][-1]["cpu_a_a"]:
-                    raise SystemExit(f"CPU A/A mismatch at {instances} instances, {block} frames")
-                if not summary["cells"][-1]["gpu_a_a"]:
-                    raise SystemExit(f"GPU A/A mismatch at {instances} instances, {block} frames")
-                if outside or compared_frames != frames - 384:
-                    raise SystemExit(f"residual gate failed at {instances} instances, {block} frames")
-                for run in runs:
-                    if run["callback_p95_us"] <= 0 or run["callback_max_us"] <= 0:
-                        raise SystemExit(f"timing telemetry missing at {instances} instances, {block} frames")
-                    if (run["deadline_misses"] or run["callback_overruns"] or run["max_completion_lateness_ns"]
-                            or run["callback_p95_us"] > block * 1_000_000 / 48000):
-                        raise SystemExit(f"callback deadline gate failed at {instances} instances, {block} frames")
-                if instances > 1:
-                    cpu_lane_hashes = [cpu["sha256"]]
-                    gpu_lane_hashes = [gpu["sha256"]]
-                    for lane in range(2, instances + 1):
-                        cpu_lane = Path(f"{cpu['lane_prefix']}-{lane}.wav")
-                        cpu_repeat_lane = Path(f"{runs[3]['lane_prefix']}-{lane}.wav")
-                        gpu_lane = Path(f"{gpu['lane_prefix']}-{lane}.wav")
-                        gpu_repeat_lane = Path(f"{runs[2]['lane_prefix']}-{lane}.wav")
-                        for path in (cpu_lane, cpu_repeat_lane, gpu_lane, gpu_repeat_lane):
-                            if not path.is_file():
-                                raise SystemExit(f"missing lane output: {path}")
-                        cpu_lane_hash = sha256(cpu_lane)
-                        cpu_repeat_lane_hash = sha256(cpu_repeat_lane)
-                        gpu_lane_hash = sha256(gpu_lane)
-                        gpu_repeat_lane_hash = sha256(gpu_repeat_lane)
-                        if cpu_lane_hash != cpu_repeat_lane_hash:
-                            raise SystemExit(f"CPU lane A/A mismatch at lane {lane}, {block} frames")
-                        if gpu_lane_hash != gpu_repeat_lane_hash:
-                            raise SystemExit(f"GPU lane A/A mismatch at lane {lane}, {block} frames")
-                        cpu_lane_hashes.append(cpu_lane_hash)
-                        gpu_lane_hashes.append(gpu_lane_hash)
-                        lane_peak, _, _, lane_outside, lane_frames = aligned_residual(
-                            cpu_lane, gpu_lane, 384, 0, expected_rate=48000, expected_frames=frames)
-                        if lane_outside or lane_frames != compared_frames:
-                            raise SystemExit(f"lane residual gate failed at lane {lane}, {block} frames")
-                        summary["cells"][-1].setdefault("extra_lanes", []).append({
-                            "lane": lane, "cpu_sha256": sha256(cpu_lane), "gpu_sha256": sha256(gpu_lane),
-                            "peak_residual_dbfs": 20 * math.log10(lane_peak) if lane_peak else None,
-                        })
-                    if len(set(cpu_lane_hashes)) != instances:
-                        raise SystemExit(f"CPU lane identity gate failed at {instances} instances, {block} frames")
-                    if len(set(gpu_lane_hashes)) != instances:
-                        raise SystemExit(f"GPU lane identity gate failed at {instances} instances, {block} frames")
-        cells = {(cell["instances"], cell["block_frames"]) for cell in summary["cells"]}
-        if len(summary["cells"]) != 6 or len(cells) != 6 or any(
-                len(run["runs"]) != 4 or len({(item["mode"], item["trial"]) for item in run["runs"]}) != 4
-                for run in summary["cells"]):
-            raise SystemExit("matrix contains stale or duplicate cases")
-        destination = args.output / "summary.json"
-        destination.write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
+        return run_matrix(host, snapshot_model, snapshot_input, args.output)
+
+
+def run_matrix(host, snapshot_model, snapshot_input, output):
+    validate_a1_model(snapshot_model)
+    frames = validate_stereo_48k_input(snapshot_input)
+    bound_host_identity = executable_identity(host)
+    summary = {"settings": {"instances": [1, 4], "blocks": [32, 64, 128],
+                             "alternation": ["cpu", "gpu", "gpu", "cpu"]},
+               "renderer": {"sha256": bound_host_identity[3]},
+               "inputs": {"model_sha256": EXPECTED_A1_SHA256,
+                          "audio_sha256": EXPECTED_INPUT_SHA256},
+               "cells": []}
+    for instances in (1, 4):
+        for block in (32, 64, 128):
+            runs = [run_case(host, snapshot_model, snapshot_input, output,
+                             instances, block, mode, trial, frames, bound_host_identity)
+                    for trial, mode in enumerate(("cpu", "gpu", "gpu", "cpu"), 1)]
+            cpu = runs[0]
+            gpu = runs[1]
+            peak, rms, peak_sample, outside, compared_frames = aligned_residual(
+                Path(cpu["wav"]), Path(gpu["wav"]), 384, 0,
+                expected_rate=48000, expected_frames=frames)
+            summary["cells"].append({
+                "instances": instances, "block_frames": block, "runs": runs,
+                "cpu_a_a": cpu["sha256"] == runs[3]["sha256"],
+                "gpu_a_a": gpu["sha256"] == runs[2]["sha256"],
+                "peak_residual_dbfs": 20 * math.log10(peak) if peak else None,
+                "rms_residual_dbfs": 20 * math.log10(rms) if rms else None,
+                "residual_samples_above_-95_dbfs": outside,
+                "residual_compared_frames": compared_frames,
+            })
+            if not summary["cells"][-1]["cpu_a_a"]:
+                raise SystemExit(f"CPU A/A mismatch at {instances} instances, {block} frames")
+            if not summary["cells"][-1]["gpu_a_a"]:
+                raise SystemExit(f"GPU A/A mismatch at {instances} instances, {block} frames")
+            if outside or compared_frames != frames - 384:
+                raise SystemExit(f"residual gate failed at {instances} instances, {block} frames")
+            for run in runs:
+                if run["callback_p95_us"] <= 0 or run["callback_max_us"] <= 0:
+                    raise SystemExit(f"timing telemetry missing at {instances} instances, {block} frames")
+                if (run["deadline_misses"] or run["callback_overruns"] or run["max_completion_lateness_ns"]
+                        or run["callback_p95_us"] > block * 1_000_000 / 48000):
+                    raise SystemExit(f"callback deadline gate failed at {instances} instances, {block} frames")
+            if instances > 1:
+                cpu_lane_hashes = [cpu["sha256"]]
+                gpu_lane_hashes = [gpu["sha256"]]
+                for lane in range(2, instances + 1):
+                    cpu_lane = Path(f"{cpu['lane_prefix']}-{lane}.wav")
+                    cpu_repeat_lane = Path(f"{runs[3]['lane_prefix']}-{lane}.wav")
+                    gpu_lane = Path(f"{gpu['lane_prefix']}-{lane}.wav")
+                    gpu_repeat_lane = Path(f"{runs[2]['lane_prefix']}-{lane}.wav")
+                    for path in (cpu_lane, cpu_repeat_lane, gpu_lane, gpu_repeat_lane):
+                        if not path.is_file():
+                            raise SystemExit(f"missing lane output: {path}")
+                    cpu_lane_hash = sha256(cpu_lane)
+                    cpu_repeat_lane_hash = sha256(cpu_repeat_lane)
+                    gpu_lane_hash = sha256(gpu_lane)
+                    gpu_repeat_lane_hash = sha256(gpu_repeat_lane)
+                    if cpu_lane_hash != cpu_repeat_lane_hash:
+                        raise SystemExit(f"CPU lane A/A mismatch at lane {lane}, {block} frames")
+                    if gpu_lane_hash != gpu_repeat_lane_hash:
+                        raise SystemExit(f"GPU lane A/A mismatch at lane {lane}, {block} frames")
+                    cpu_lane_hashes.append(cpu_lane_hash)
+                    gpu_lane_hashes.append(gpu_lane_hash)
+                    lane_peak, _, _, lane_outside, lane_frames = aligned_residual(
+                        cpu_lane, gpu_lane, 384, 0, expected_rate=48000, expected_frames=frames)
+                    if lane_outside or lane_frames != compared_frames:
+                        raise SystemExit(f"lane residual gate failed at lane {lane}, {block} frames")
+                    summary["cells"][-1].setdefault("extra_lanes", []).append({
+                        "lane": lane, "cpu_sha256": sha256(cpu_lane), "gpu_sha256": sha256(gpu_lane),
+                        "peak_residual_dbfs": 20 * math.log10(lane_peak) if lane_peak else None,
+                    })
+                if len(set(cpu_lane_hashes)) != instances:
+                    raise SystemExit(f"CPU lane identity gate failed at {instances} instances, {block} frames")
+                if len(set(gpu_lane_hashes)) != instances:
+                    raise SystemExit(f"GPU lane identity gate failed at {instances} instances, {block} frames")
+    cells = {(cell["instances"], cell["block_frames"]) for cell in summary["cells"]}
+    if len(summary["cells"]) != 6 or len(cells) != 6 or any(
+            len(run["runs"]) != 4 or len({(item["mode"], item["trial"]) for item in run["runs"]}) != 4
+            for run in summary["cells"]):
+        raise SystemExit("matrix contains stale or duplicate cases")
+    destination = output / "summary.json"
+    destination.write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
     return 0
 
 
