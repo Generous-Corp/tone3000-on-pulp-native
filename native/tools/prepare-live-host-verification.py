@@ -25,6 +25,7 @@ import wave
 from contextlib import ExitStack, contextmanager
 from xml.parsers.expat import ExpatError
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 from tone3000_bundle_hash import read_regular_file, sha256
@@ -104,13 +105,17 @@ def validate_fixture(path: Path, expected_sha256: str = PINNED_FIXTURE_SHA256) -
 
 def path_key(path):
     """Anchor missing names to an existing inode, even across macOS volume aliases."""
-    path = path.resolve()
+    # Resolve only existing components via stat. A lexical collapse of a
+    # missing 'new/..' could hide a change in input availability at publish.
+    path = Path.cwd() / path
     missing = []
     while True:
         try:
             identity = path.stat()
             return (identity.st_dev, identity.st_ino, *reversed(missing))
         except (FileNotFoundError, NotADirectoryError):
+            if path.name in ("", "..") or path.is_symlink():
+                raise ValueError(f"ambiguous missing path component: {path}")
             missing.append(unicodedata.normalize("NFD", path.name).casefold())
             path = path.parent
 
@@ -138,7 +143,8 @@ def check_output(parser, output, inputs):
             if option == "--fixture" and root.is_symlink():
                 parser.error("--fixture must not be a symlink")
             input_keys.append((root, path_key(root)))
-        for option, digest in (("--plugin", sha256), ("--fixture", fixture_fingerprint)):
+        plugin_digest = partial(sha256, bundle_key=dict(input_keys)[inputs["--plugin"]])
+        for option, digest in (("--plugin", plugin_digest), ("--fixture", fixture_fingerprint)):
             root = inputs[option]
             fingerprints[option] = (root, digest, digest(root))
     except (OSError, ValueError, RuntimeError) as error:
@@ -315,14 +321,14 @@ def main() -> int:
             parser.error(f"invalid --output path: {error}")
         try:
             text = json.dumps(inventory(args, fmt, fingerprints), indent=2)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RuntimeError) as error:
             parser.error(f"cannot inventory inputs: {error}")
         expected_bytes = (text + "\n").encode("utf-8")
         try:
             with create_output(expected_bytes) as target:
                 target.write(text)
                 target.write("\n")
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RuntimeError) as error:
             parser.error(f"cannot create --output file: {error}. If the output directory moved, "
                          "check the plug-in bundle for a misplaced receipt before use.")
     print(text)

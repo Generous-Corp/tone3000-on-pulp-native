@@ -251,7 +251,7 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         calls = 0
         real_sha256 = MODULE.sha256
 
-        def digest(path):
+        def digest(path, **kwargs):
             nonlocal calls
             if path == self.plugin:
                 calls += 1
@@ -259,7 +259,7 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
                     return "a" * 64
                 if calls == 2:
                     return "b" * 64
-            return real_sha256(path)
+            return real_sha256(path, **kwargs)
 
         def mutate(*args):
             binary.write_bytes(b"changed plugin bytes")
@@ -493,6 +493,51 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         self.assertFalse(result["hosts"]["logic"]["present"])
         self.assertFalse(result["fixture"]["present"])
         self.assertEqual(self.fixture_sha256, MODULE.sha256(regular))
+
+    def test_missing_traversal_does_not_change_host_availability(self):
+        (self.root / "Logic.app").mkdir()
+        host = self.root / "new/../Logic.app"
+        for leaf in ("new/receipt.json", "new"):
+            with self.subTest(leaf=leaf), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                self.invoke(self.root / leaf, logic=host)
+            self.assertFalse(os.path.lexists(self.root / "new"))
+
+    def test_missing_target_of_host_link_is_rejected_before_staging(self):
+        host = self.root / "alias"
+        host.symlink_to(self.root / "new/Logic.app", target_is_directory=True)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(self.root / "new/receipt.json", logic=host)
+        self.assertFalse(os.path.lexists(self.root / "new"))
+
+    def test_plugin_file_substitution_before_identity_capture_is_rejected(self):
+        original = MODULE.check_output
+        output = self.root / "receipt.json"
+
+        def swap(*args):
+            self.plugin.rename(self.root / "original")
+            self.plugin.write_bytes(b"plain file")
+            return original(*args)
+
+        with mock.patch.object(MODULE, "check_output", side_effect=swap), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertFalse(output.exists())
+
+    def test_post_publish_resolution_failure_reports_misplaced_receipt_risk(self):
+        output = self.root / "receipt.json"
+        real_key = MODULE.path_key
+
+        def fail_after_publish(path):
+            if output.exists():
+                raise RuntimeError("Symlink loop")
+            return real_key(path)
+
+        with mock.patch.object(MODULE, "path_key", side_effect=fail_after_publish), \
+                contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertIn("check the plug-in bundle", error.getvalue())
+        self.assertTrue(output.is_file())
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS volume aliases")
     def test_missing_host_below_same_directory_with_different_paths(self):
