@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -90,6 +91,7 @@ class InstallerChecks(unittest.TestCase):
             (binary.parent / PROVIDER).write_bytes(provider_bytes(signature=b"new signature bytes"))
             (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
                 CFBundleIdentifier=bundle_id, CFBundleVersion="0.0.4",
+                CFBundlePackageType={"Standalone": "APPL", "AAX": "TDMw"}.get(fmt, "BNDL"),
                 CFBundleShortVersionString="0.0.4", CFBundleExecutable=gate.NAME)))
             self.record(fmt).write_text(json.dumps({
                 "schema": "pulp.build-info.v1", "build": {"type": "Release"},
@@ -786,6 +788,59 @@ class InstallerChecks(unittest.TestCase):
             info.write_bytes(plistlib.dumps(fields, fmt=plistlib.FMT_BINARY))
             self.check()
 
+    def test_info_plist_rejects_keys_colliding_only_in_native_xml(self):
+        info = self.bundles["AU"] / "Contents/Info.plist"
+        keys = b"<key>A\rB</key><true/><key>A&#13;B</key><false/>"
+        info.write_bytes(info.read_bytes().replace(b"<dict>", b"<dict>" + keys, 1))
+        with self.assertRaisesRegex(ValueError, "Info.plist"):
+            gate.read_info_plist(info)
+
+    def test_pace_short_version_must_match_native_xml(self):
+        self.add_pace_signature()
+        info = self.bundles["AAX"] / gate.PACE_BUNDLE / "Contents/Info.plist"
+        version = plistlib.loads(info.read_bytes())["CFBundleShortVersionString"].encode()
+        package = self.root / "expanded" / f"{gate.NAME}.aax.pkg" / "PackageInfo"
+        for manifest in (self.distribution, package):
+            manifest.write_bytes(manifest.read_bytes().replace(version, b"A&#10;B"))
+        original = info.read_bytes()
+        info.write_bytes(original.replace(version, b"A\nB"))
+        self.check()
+        info.write_bytes(original.replace(version, b"A\rB"))
+        with self.assertRaisesRegex(ValueError, "Info.plist"):
+            self.check()
+
+    def test_info_plist_comparison_preserves_nested_scalar_types(self):
+        info = self.bundles["CLAP"] / "Contents/Info.plist"
+        for value, other in ((True, 1), (0, False), (1, 1.0)):
+            with self.subTest(value=value, other=other):
+                info.write_bytes(plistlib.dumps({"items": [{"flag": value}]}))
+                self.assertIs(type(gate.read_info_plist(info)["items"][0]["flag"]), type(value))
+                native = plistlib.dumps({"items": [{"flag": other}]}, fmt=plistlib.FMT_BINARY)
+                with patch.object(subprocess, "run", return_value=SimpleNamespace(stdout=native)):
+                    with self.assertRaisesRegex(ValueError, "plistlib and plutil disagree"):
+                        gate.read_info_plist(info)
+
+    def test_package_type_required_for_each_product_and_pace(self):
+        self.add_pace_signature()
+        bundles = dict(self.bundles, PACE=self.bundles["AAX"] / gate.PACE_BUNDLE)
+        for fmt, bundle in bundles.items():
+            check = self.check if fmt == "PACE" else partial(gate.check_bundle_identity, bundle, fmt)
+            info = bundle / "Contents/Info.plist"
+            original = info.read_bytes()
+            fields = plistlib.loads(original)
+            expected = fields.pop("CFBundlePackageType")
+            for encoding in (plistlib.FMT_XML, plistlib.FMT_BINARY):
+                for value in (expected, None, "ZZZZ", 42, "APPL" if expected == "BNDL" else "BNDL"):
+                    with self.subTest(fmt=fmt, encoding=encoding, value=value):
+                        data = fields if value is None else dict(fields, CFBundlePackageType=value)
+                        info.write_bytes(plistlib.dumps(data, fmt=encoding))
+                        if value == expected:
+                            check()
+                        else:
+                            with self.assertRaisesRegex(ValueError, "package type"):
+                                check()
+            info.write_bytes(original)
+
     def test_info_plist_rejects_qualified_product_and_pace_identities(self):
         self.add_pace_signature()
         for contents in (self.bundles["AU"] / "Contents",
@@ -824,11 +879,11 @@ class InstallerChecks(unittest.TestCase):
     def test_info_plist_requires_native_validation_of_the_same_bytes(self):
         info = self.bundles["Standalone"] / "Contents/Info.plist"
         original = info.read_bytes()
-        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("plutil", 5)) as lint:
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("plutil", 5)) as convert:
             with self.assertRaisesRegex(ValueError, "Info.plist"):
                 gate.read_info_plist(info)
-        self.assertEqual(lint.call_args.args[0], ["/usr/bin/plutil", "-lint", "-"])
-        self.assertEqual(lint.call_args.kwargs["input"], original)
+        convert.assert_called_once_with(["/usr/bin/plutil", "-convert", "binary1", "-o", "-", "-"],
+                                        input=original, capture_output=True, check=True, timeout=5)
 
     def test_info_plist_requires_a_literal_regular_file_in_each_bundle(self):
         for fmt, bundle in self.bundles.items():

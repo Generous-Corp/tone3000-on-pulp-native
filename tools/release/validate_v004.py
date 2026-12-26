@@ -30,6 +30,7 @@ BUNDLES = {
     Path(f"Library/Audio/Plug-Ins/CLAP/{NAME}.clap"): "CLAP",
     Path(f"Library/Application Support/Avid/Audio/Plug-Ins/{NAME}.aaxplugin"): "AAX",
 }
+PACKAGE_TYPES = {"Standalone": "APPL", "AU": "BNDL", "VST3": "BNDL", "CLAP": "BNDL", "AAX": "TDMw"}
 # Byte checks for Pulp tracing-off, reload-ship, bridge-exec-off and dev-env-off.
 # Keep the separate Pulp scanner for demangled symbols and linked dependencies.
 FORBIDDEN = re.compile(
@@ -184,20 +185,33 @@ class PlistDictionary(dict):
         super().__setitem__(key, value)
 
 
+def same_plist(left, right):
+    # Ordinary container equality treats True, 1 and 1.0 as interchangeable.
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(same_plist(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(same_plist(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def read_info_plist(path):
     # A case-sensitive expansion must not leave conflicting files on a default Mac volume.
     names = [name for name in os.listdir(path.parent) if name.casefold() == "info.plist"]
     require(names == ["Info.plist"] and not path.is_symlink() and path.is_file(),
             f"expected a regular Info.plist at {path}")
     data = path.read_bytes()
-    # plutil rejects XML that plistlib silently truncates or ignores. Neither
-    # default parser rejects duplicate keys. Check the same bytes with both.
+    # Parse the original for duplicates before native conversion can collapse keys.
+    # XML line endings can also decode differently in plistlib and macOS.
     try:
-        subprocess.run(["/usr/bin/plutil", "-lint", "-"], input=data,
-                       capture_output=True, check=True, timeout=5)
         info = plistlib.loads(data, dict_type=PlistDictionary)
+        converted = subprocess.run(["/usr/bin/plutil", "-convert", "binary1", "-o", "-", "-"],
+                                   input=data, capture_output=True, check=True, timeout=5)
+        native = plistlib.loads(converted.stdout, fmt=plistlib.FMT_BINARY, dict_type=PlistDictionary)
+        require(same_plist(info, native), "plistlib and plutil disagree")
     except (subprocess.SubprocessError, plistlib.InvalidFileException, ExpatError,
-            ValueError, TypeError, LookupError, OverflowError, EOFError) as error:
+            ValueError, TypeError, LookupError, OverflowError, EOFError, RecursionError) as error:
         raise ValueError(f"invalid Info.plist at {path}: {error}") from error
     require(isinstance(info, dict), f"expected an Info.plist dictionary at {path}")
     # A platform or device override can disagree with the unqualified identity.
@@ -209,6 +223,7 @@ def read_info_plist(path):
 def check_bundle_identity(bundle, fmt):
     contents = bundle / "Contents"
     info = read_info_plist(contents / "Info.plist")
+    require(info.get("CFBundlePackageType") == PACKAGE_TYPES[fmt], f"{fmt}: missing or wrong package type")
     binary = contents / "MacOS" / NAME
     require(info["CFBundleIdentifier"] == bundle_identifier(fmt)
             and info["CFBundleVersion"] == info["CFBundleShortVersionString"] == VERSION
@@ -366,7 +381,8 @@ def check_pace_metadata(bundle, install_path, metadata, paths):
     require(files == {plist, binary, envelope, link, bundle / PACE_SIGNATURE}
             and all(path.stat().st_size > 0 for path in files), "unexpected or missing PACE bundle entries")
     info = read_info_plist(plist)
-    require(info["CFBundleIdentifier"] == PACE_ID and info["CFBundlePackageType"] == "BNDL"
+    require(info.get("CFBundlePackageType") == "BNDL", "PACE: missing or wrong package type")
+    require(info["CFBundleIdentifier"] == PACE_ID
             and info["CFBundleExecutable"] == binary.name and binary.is_file() and os.access(binary, os.X_OK)
             and metadata is not None and metadata == {
                 "path": str(install_path / PACE_BUNDLE), "id": PACE_ID,
