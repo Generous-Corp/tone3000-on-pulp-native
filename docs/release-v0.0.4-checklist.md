@@ -16,6 +16,12 @@ is missing, incomplete or tied to a different candidate.**
 - [ ] Verify the corrected official SDK release, Pulp tag and commit, Vellum
   version, both approved archive digests, AAX SDK identity and the clean
   forbidden-marker scans of the SDK, provider and products.
+  Pulp 1.313.0 and 1.314.0 are held. The macOS arm64 SDK inside
+  [CI artifact 17909894270](https://github.com/Generous-Corp/pulp/actions/runs/51940361530/artifacts/17909894270)
+  has SHA-256 `e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9`.
+  Its format-core archive carries three development reload markers. Require a
+  corrected official release and verify the exact downloaded archive independently.
+  Local rebuilds and CI artifacts provide diagnostic evidence only.
 - [ ] Require separate proof of which SDK configuration, imported libraries,
   headers and provider the build actually used. A matching SDK archive hash
   alone cannot establish this. Reject any unverified dependency or path.
