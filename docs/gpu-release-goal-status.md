@@ -7,6 +7,12 @@ CI and the standing review before using any source for a build.
 
 ## Persistent execution-loop update
 
+At the 2026-12-26 09:59 UTC recovery pass, TONE PR 30 steward-merged at
+`b1a025aaad2f40db65669e5c2bcfbeaa97eaa5bb`, carrying exact reviewed head
+`6682d9434025cc1e14b658bf58dd37dcaddd1904`. It is now part of the public
+mainline. The release remains on hold for the corrected SDK and downstream
+package, signing, host and publication gates.
+
 At the 2026-12-26 09:56 UTC recovery pass, v0.0.4 is still not public. The
 standing steward had refused TONE PR 30 solely because open PR 32 carried
 unapproved commits. PR 32 was closed at 09:56:19 UTC with its existing
