@@ -43,7 +43,19 @@ review and the authorized single push remain in progress.
 
 Pulp PR 14187 is still draft and unarmed at exact head
 `cda16503bc6cd23ae632490067fbc7072dc4c128`. Its Linux, macOS and Vellum-host
-checks were still running at the last scan. No merged A2 provider, corrected
+checks were still running at the last scan. The M5s Codex fallback is now draft TONE PR 43 at exact head
+`c68ce36325a665c9dd26e9e00b829ac3e630897e`. Astra found no actionable code
+defect after the fallback repair. The final documentation wording repair is in
+that head. Astra receipt SHA-256 is
+`b5ca9eec71177ebde19f7d3b33065ea10558726d4d07bfef99b3d53b5a6103ca`; the
+49-host-test, 68-validator-test and 2-checklist-test transcript SHA-256 is
+`1fe1e2a0bb42f12a67e4cdfca8ef660558859a4a8a9d819a953de4c8d1efc6bf`. A
+follow-up inspection found the receipt-preparation helper still enumerates
+only Logic AU, REAPER VST3 and Pro Tools AAX, while this ledger requires
+Standalone and REAPER CLAP too. A narrow repair is in progress. No live-host
+receipt exists.
+
+No merged A2 provider, corrected
 SDK, clean five-format package, signing, notarization, live Logic/REAPER/Pro
 Tools receipt or public v0.0.4 exists. The previously described M1 light-host
 gate has no recoverable local worktree, process or durable receipt and is not
