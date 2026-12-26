@@ -33,4 +33,6 @@ and Vellum version before building. Retain the accepted notarization receipt,
 AAX Validator result and live host receipts separately.
 
 Run `python3 -B tools/release/test_validate_v004.py` for synthetic regression
-tests. These mock macOS tools and do not qualify a package for release.
+tests. On macOS one test builds and expands an unsigned installer to check
+Apple's generated manifest. Signature, ticket, and host checks are outside
+the scope of these tests.

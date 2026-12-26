@@ -65,12 +65,15 @@ def verified_archive_sha256(name, path, approved):
     return actual
 
 
+def bundle_identifier(fmt):
+    return BUNDLE_ID if fmt == "Standalone" else f"{BUNDLE_ID}.{fmt.lower()}"
+
+
 def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash):
     contents = bundle / "Contents"
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     binary = contents / "MacOS" / NAME
-    suffix = "" if fmt == "Standalone" else "." + fmt.lower()
-    require(info["CFBundleIdentifier"] == BUNDLE_ID + suffix
+    require(info["CFBundleIdentifier"] == bundle_identifier(fmt)
             and info["CFBundleVersion"] == info["CFBundleShortVersionString"] == VERSION
             and info["CFBundleExecutable"] == NAME and binary.is_file()
             and os.access(binary, os.X_OK) and binary.stat().st_size > 0,
@@ -145,10 +148,12 @@ def check_distribution(root):
         target = (ref.text or "").strip()
         # productbuild emits a second metadata-only reference for each bundle.
         if not target:
-            require(receipt not in metadata and ref.attrib == {"id": receipt} and len(ref) == 1
-                    and ref[0].tag == "bundle-version" and not (ref[0].tail or "").strip()
-                    and len(ref[0]) == 1 and ref[0][0].tag == "bundle"
-                    and ref[0][0].get("path") == str(bundle),
+            expected = {"path": str(bundle), "id": bundle_identifier(BUNDLES[bundle]),
+                        "CFBundleVersion": VERSION, "CFBundleShortVersionString": VERSION}
+            require(receipt not in metadata and ref.attrib == {"id": receipt}
+                    and not "".join(ref.itertext()).strip() and len(ref) == 1
+                    and ref[0].tag == "bundle-version" and not ref[0].attrib and len(ref[0]) == 1
+                    and ref[0][0].tag == "bundle" and not len(ref[0][0]) and ref[0][0].attrib == expected,
                     "outer Distribution metadata reference mismatch")
             metadata.add(receipt)
             continue

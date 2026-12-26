@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import validate_v004 as gate
 
@@ -50,7 +50,9 @@ class InstallerChecks(unittest.TestCase):
             ref = ET.SubElement(document, "pkg-ref", id=receipt, version="0.0.4")
             ref.text = "#" + quote(component_name)
             metadata = ET.SubElement(document, "pkg-ref", id=receipt)
-            ET.SubElement(ET.SubElement(metadata, "bundle-version"), "bundle", path=str(path))
+            bundle_id = gate.BUNDLE_ID if fmt == "Standalone" else f"{gate.BUNDLE_ID}.{fmt.lower()}"
+            ET.SubElement(ET.SubElement(metadata, "bundle-version"), "bundle", path=str(path),
+                          id=bundle_id, CFBundleVersion="0.0.4", CFBundleShortVersionString="0.0.4")
             component = self.root / "expanded" / component_name
             bundle = component / "Payload" / path
             self.bundles[fmt] = bundle
@@ -63,9 +65,8 @@ class InstallerChecks(unittest.TestCase):
             binary = contents / "MacOS" / gate.NAME
             binary.write_bytes(b"\0binary")
             binary.chmod(0o755)
-            suffix = "" if fmt == "Standalone" else "." + fmt.lower()
             (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
-                CFBundleIdentifier=gate.BUNDLE_ID + suffix, CFBundleVersion="0.0.4",
+                CFBundleIdentifier=bundle_id, CFBundleVersion="0.0.4",
                 CFBundleShortVersionString="0.0.4", CFBundleExecutable=gate.NAME)))
             self.record(fmt).write_text(json.dumps({
                 "schema": "pulp.build-info.v1", "build": {"type": "Release"},
@@ -106,6 +107,32 @@ class InstallerChecks(unittest.TestCase):
         self.assertIn(("xcrun", "stapler", "validate", self.args.package.resolve()), calls)
         self.assertIn(("spctl", "--assess", "--type", "install", self.args.package.resolve()), calls)
         self.assertTrue(any(c[0] == gate.WRAPTOOL and c[-1].suffix == ".aaxplugin" for c in calls))
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("pkgbuild", "productbuild", "pkgutil")),
+                         "requires macOS installer tools")
+    def test_native_productbuild_manifest_with_synthetic_payloads(self):
+        # Exercise Apple's actual metadata and URL encoding. No signing or installation.
+        document = ET.parse(self.distribution)
+        root = document.getroot()
+        root.set("minSpecVersion", "2")
+        for ref in root.findall("pkg-ref"):
+            if "version" not in ref.attrib:
+                root.remove(ref)  # productbuild must generate these from the bundle plists.
+                continue
+            ref.text = unquote(ref.text[1:])
+            payload = self.root / "expanded" / ref.text / "Payload"
+            subprocess.run(["pkgbuild", "--root", payload, "--identifier", ref.get("id"),
+                            "--version", "0.0.4", "--install-location", "/", self.root / ref.text],
+                           check=True, stdout=subprocess.DEVNULL)
+        source = self.root / "distribution.xml"
+        archive = self.root / "synthetic.pkg"
+        expanded = self.root / "productbuild"
+        document.write(source, encoding="utf-8", xml_declaration=True)
+        subprocess.run(["productbuild", "--distribution", source, "--package-path", self.root, archive],
+                       check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["pkgutil", "--expand-full", archive, expanded], check=True)
+        self.assertEqual(5, len(ET.parse(expanded / "Distribution").findall("pkg-ref[bundle-version]")))
+        self.assertEqual(5, len(gate.check_distribution(expanded)))
 
     def test_missing_au(self):
         shutil.rmtree(self.bundles["AU"])
@@ -202,6 +229,30 @@ class InstallerChecks(unittest.TestCase):
                     metadata.find("bundle-version/bundle").set("path", "Applications/Other.app")
                 else:
                     metadata.find("bundle-version").tail = "#other/extra.pkg"
+                ET.ElementTree(document).write(self.distribution)
+                with self.assertRaisesRegex(ValueError, "Distribution metadata"):
+                    self.check()
+
+    def test_productbuild_metadata_must_match_the_bundle_and_version_exactly(self):
+        original = self.distribution.read_bytes()
+        for change in ("version attribute", "bundle attribute", "version text", "bundle text",
+                       "nested element", "id", "CFBundleVersion", "CFBundleShortVersionString"):
+            with self.subTest(change=change):
+                document = ET.fromstring(original)
+                version = document.find("pkg-ref/bundle-version")
+                bundle = version.find("bundle")
+                if change == "version attribute":
+                    version.set("unexpected", "true")
+                elif change == "bundle attribute":
+                    bundle.set("unexpected", "true")
+                elif change == "version text":
+                    version.text = "#other.pkg"
+                elif change == "bundle text":
+                    bundle.text = "#other.pkg"
+                elif change == "nested element":
+                    ET.SubElement(bundle, "other")
+                else:
+                    bundle.set(change, "stale")
                 ET.ElementTree(document).write(self.distribution)
                 with self.assertRaisesRegex(ValueError, "Distribution metadata"):
                     self.check()
