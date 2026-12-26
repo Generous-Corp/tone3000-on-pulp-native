@@ -820,6 +820,57 @@ class InstallerChecks(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "plistlib and plutil disagree"):
                         gate.read_info_plist(info)
 
+    def test_info_plist_rejects_non_finite_reals_in_xml_and_binary(self):
+        info = self.bundles["CLAP"] / "Contents/Info.plist"
+        for encoding in (plistlib.FMT_XML, plistlib.FMT_BINARY):
+            for value in (float("nan"), float("inf"), float("-inf")):
+                with self.subTest(encoding=encoding, value=value):
+                    data = plistlib.dumps({"value": value}, fmt=encoding)
+                    info.write_bytes(data)
+                    native = plistlib.dumps({"value": value}, fmt=plistlib.FMT_BINARY)
+                    with patch.object(subprocess, "run", return_value=SimpleNamespace(stdout=native)):
+                        with self.assertRaisesRegex(ValueError, "non-finite real"):
+                            gate.read_info_plist(info)
+
+    def test_info_plist_rejects_oversize_input_before_native_conversion(self):
+        info = self.bundles["CLAP"] / "Contents/Info.plist"
+        info.write_bytes(b"x" * (gate.INFO_PLIST_MAX_BYTES + 1))
+        with patch.object(subprocess, "run") as convert:
+            with self.assertRaisesRegex(ValueError, "exceeds"):
+                gate.read_info_plist(info)
+        convert.assert_not_called()
+
+    def test_info_plist_rejects_bounded_structure_in_xml_and_binary(self):
+        info = self.bundles["CLAP"] / "Contents/Info.plist"
+        cases = (
+            ("dictionary", {str(i): i for i in range(gate.INFO_PLIST_MAX_DICT_ENTRIES + 1)},
+             "dictionary has too many entries"),
+            ("array", {"items": list(range(gate.INFO_PLIST_MAX_ARRAY_LENGTH + 1))},
+             "array is too long"),
+        )
+        for encoding in (plistlib.FMT_XML, plistlib.FMT_BINARY):
+            for name, value, message in cases:
+                with self.subTest(encoding=encoding, case=name):
+                    data = plistlib.dumps(value, fmt=encoding)
+                    info.write_bytes(data)
+                    native = plistlib.dumps(value, fmt=plistlib.FMT_BINARY)
+                    with patch.object(subprocess, "run", return_value=SimpleNamespace(stdout=native)):
+                        with self.assertRaisesRegex(ValueError, f"(?:{message}|invalid Info\\.plist)"):
+                            gate.read_info_plist(info)
+
+        nested = value = {}
+        for _ in range(gate.INFO_PLIST_MAX_DEPTH + 1):
+            nested["child"] = {}
+            nested = nested["child"]
+        for encoding in (plistlib.FMT_XML, plistlib.FMT_BINARY):
+            with self.subTest(encoding=encoding, case="depth"):
+                data = plistlib.dumps(value, fmt=encoding)
+                info.write_bytes(data)
+                native = plistlib.dumps(value, fmt=plistlib.FMT_BINARY)
+                with patch.object(subprocess, "run", return_value=SimpleNamespace(stdout=native)):
+                    with self.assertRaisesRegex(ValueError, "nesting is too deep"):
+                        gate.read_info_plist(info)
+
     def test_package_type_required_for_each_product_and_pace(self):
         self.add_pace_signature()
         bundles = dict(self.bundles, PACE=self.bundles["AAX"] / gate.PACE_BUNDLE)

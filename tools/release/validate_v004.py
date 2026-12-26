@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import os
 import plistlib
 import re
@@ -56,6 +57,11 @@ IDENTITY_QUALIFIERS = tuple(
                 "CFBundleExecutable", "CFBundlePackageType")
     for separator in ("-", "~")
 )
+INFO_PLIST_MAX_BYTES = 64 * 1024
+INFO_PLIST_MAX_DEPTH = 32
+INFO_PLIST_MAX_DICT_ENTRIES = 256
+INFO_PLIST_MAX_ARRAY_LENGTH = 256
+INFO_PLIST_MAX_NODES = 8192
 
 
 def run(*command):
@@ -181,8 +187,31 @@ def check_build_info(record, fmt, args, sdk_hash, vellum_hash):
 
 class PlistDictionary(dict):
     def __setitem__(self, key, value):
-        require(isinstance(key, str) and key not in self, "invalid or duplicate Info.plist key")
+        require(isinstance(key, str) and key not in self,
+                "invalid or duplicate Info.plist key")
+        require(len(self) < INFO_PLIST_MAX_DICT_ENTRIES,
+                "Info.plist dictionary has too many entries")
         super().__setitem__(key, value)
+
+
+def check_plist_limits(root):
+    pending = [(root, 0)]
+    nodes = 0
+    while pending:
+        value, depth = pending.pop()
+        nodes += 1
+        require(nodes <= INFO_PLIST_MAX_NODES, "Info.plist has too many values")
+        require(depth <= INFO_PLIST_MAX_DEPTH, "Info.plist nesting is too deep")
+        if isinstance(value, dict):
+            require(len(value) <= INFO_PLIST_MAX_DICT_ENTRIES,
+                    "Info.plist dictionary has too many entries")
+            pending.extend((child, depth + 1) for child in value.values())
+        elif isinstance(value, list):
+            require(len(value) <= INFO_PLIST_MAX_ARRAY_LENGTH,
+                    "Info.plist array is too long")
+            pending.extend((child, depth + 1) for child in value)
+        elif isinstance(value, float):
+            require(math.isfinite(value), "Info.plist contains a non-finite real")
 
 
 def same_plist(left, right):
@@ -193,6 +222,8 @@ def same_plist(left, right):
         return left.keys() == right.keys() and all(same_plist(left[k], right[k]) for k in left)
     if isinstance(left, list):
         return len(left) == len(right) and all(same_plist(a, b) for a, b in zip(left, right))
+    if isinstance(left, float):
+        return math.isfinite(left) and math.isfinite(right) and left == right
     return left == right
 
 
@@ -201,14 +232,24 @@ def read_info_plist(path):
     names = [name for name in os.listdir(path.parent) if name.casefold() == "info.plist"]
     require(names == ["Info.plist"] and not path.is_symlink() and path.is_file(),
             f"expected a regular Info.plist at {path}")
-    data = path.read_bytes()
-    # Parse the original for duplicates before native conversion can collapse keys.
-    # XML line endings can also decode differently in plistlib and macOS.
+    with path.open("rb") as source:
+        data = source.read(INFO_PLIST_MAX_BYTES + 1)
+    require(len(data) <= INFO_PLIST_MAX_BYTES,
+            f"Info.plist exceeds {INFO_PLIST_MAX_BYTES} bytes at {path}")
     try:
-        info = plistlib.loads(data, dict_type=PlistDictionary)
+        # Convert the same bounded bytes first so native parsing has its timeout
+        # before plistlib allocates the object graph. The original is still parsed
+        # below to preserve duplicate-key rejection and byte-sensitive agreement.
         converted = subprocess.run(["/usr/bin/plutil", "-convert", "binary1", "-o", "-", "-"],
                                    input=data, capture_output=True, check=True, timeout=5)
-        native = plistlib.loads(converted.stdout, fmt=plistlib.FMT_BINARY, dict_type=PlistDictionary)
+        converted_data = converted.stdout
+        require(isinstance(converted_data, bytes) and len(converted_data) <= INFO_PLIST_MAX_BYTES,
+                f"native Info.plist exceeds {INFO_PLIST_MAX_BYTES} bytes")
+        info = plistlib.loads(data, dict_type=PlistDictionary)
+        native = plistlib.loads(converted_data, fmt=plistlib.FMT_BINARY,
+                                dict_type=PlistDictionary)
+        check_plist_limits(info)
+        check_plist_limits(native)
         require(same_plist(info, native), "plistlib and plutil disagree")
     except (subprocess.SubprocessError, plistlib.InvalidFileException, ExpatError,
             ValueError, TypeError, LookupError, OverflowError, EOFError, RecursionError) as error:
