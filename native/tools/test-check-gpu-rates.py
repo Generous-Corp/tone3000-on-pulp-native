@@ -133,6 +133,27 @@ class RateTest(unittest.TestCase):
             with self.subTest(log=bad), self.assertRaises(ValueError):
                 rates["check_state"](bad)
 
+    def test_complete_fallback_sequence_out_of_order(self):
+        lines = STATE.splitlines(keepends=True)
+        lines[1], lines[2] = lines[2], lines[1]
+        with self.assertRaisesRegex(ValueError, "saved-state sequence"):
+            rates["check_state"]("".join(lines))
+
+    def test_exact_stereo_stimulus_at_every_rate(self):
+        # Independent of stimulus() and the renderer. Compare all silent frames too.
+        for rate, indices in ((44100, (4410, 22047, 44099)),
+                              (48000, (4800, 23997, 47999)),
+                              (96000, (9600, 47997, 95999))):
+            with self.subTest(rate=rate):
+                path = self.output.parent / f"{rate}-expected.wav"
+                rates["impulse"](path, rate)
+                expected = bytearray(2 * rate * 4)
+                for frame, stereo in zip(indices, ((8000, 4000), (-10000, -5000), (11000, 5500))):
+                    struct.pack_into("<hh", expected, 4 * frame, *stereo)
+                with wave.open(str(path), "rb") as source:
+                    self.assertEqual(source.getparams()[:5], (2, 2, rate, 2 * rate, "NONE"))
+                    self.assertTrue(source.readframes(2 * rate) == expected, "unexpected stereo PCM16 stimulus")
+
     def test_incomplete_duplicate_or_unexpected_telemetry(self):
         for log, mode in ((GPU, "gpu"), (CPU, "cpu")):
             for line in log.splitlines(keepends=True):
@@ -532,6 +553,16 @@ class RateTest(unittest.TestCase):
             report = self.diagnostic(self.fake, "parameter")
         self.assertFalse(report["seeds"])
         self.assertEqual(set(report["runs"]), {"three-stage", "seed-cpu", "seed-gpu"})
+
+    def test_valid_but_different_direct_controls(self):
+        original = seed_bytes
+        with patch.dict(self.fake.__globals__,
+                        seed_bytes=lambda gpu: original(gpu, control=0.625 if gpu else 0.5)):
+            report = self.diagnostic(self.fake, "CPU and GPU seed controls differ")
+        self.assertEqual(report["errors"], ["CPU and GPU seed controls differ"])
+        stores = report["seeds"]
+        self.assertNotEqual(stores["cpu"]["store_sha256"], stores["gpu"]["store_sha256"])
+        self.assertEqual(report["direct_48000"]["comparison"]["peak_residual"], 0)
 
     def test_shared_48k_startup_corruption(self):
         def change(argv, **kwargs):
