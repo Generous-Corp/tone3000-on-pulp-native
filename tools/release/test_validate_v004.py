@@ -5,12 +5,14 @@ import json
 import os
 import plistlib
 import shutil
+import stat
 import struct
 import subprocess
 import tarfile
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,11 +36,37 @@ def provider_bytes(content=b"pinned SDK bytes", signature=b"test signature", ext
     return header + extra + linkedit + code_signature + content + signature
 
 
+class ReleaseGuidance(unittest.TestCase):
+    def test_readmes_track_held_sdks(self):
+        docs = Path(__file__).resolve().parent
+        self.assertIn("](tools/release/README.md)", (docs.parents[1] / "README.md").read_text())
+        paragraphs = (docs / "README.md").read_text().split("\n\n")
+        listed = paragraphs[paragraphs.index("**Held Pulp SDK versions**") + 1]
+        self.assertEqual(set(listed.split(", ")), gate.HELD_SDK_VERSIONS)
+
+    def test_sdk_comparison_names_the_member_inside_the_ci_zip(self):
+        docs = Path(__file__).resolve().parent
+        readme = (docs / "README.md").read_text()
+        self.assertIn("tarball inside [CI artifact 17909894270]", readme)
+        receipt = (docs.parents[1] / "docs/release-evidence/pulp-1.314.0-arm64.md").read_text()
+        tarball = "e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9"
+        archive = "77a806c92814960de02028c4baf679f8df19589683eda8af16090e99bcd64f44"
+        self.assertEqual(receipt.count(f"{tarball}  pulp-sdk-darwin-arm64.tar.gz"), 2)
+        self.assertIn(f"{archive}  sdk-17909894270.zip", receipt)
+        self.assertIn(tarball, gate.HELD_SDK_ARCHIVE_SHA256)
+
+
 class InstallerChecks(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        # Only this serial test process creates the synthetic products. Give
+        # every fixture, including ancestors and PACE resources, the same
+        # default modes (0755 directories, 0644 data) under the private root.
+        # Executables and negative controls set their own modes explicitly.
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
         self.args = SimpleNamespace(source="1" * 40, sdk="9.9.9", sdk_archive=self.root / "Pulp SDK.tar.gz",
                                     vellum_version="0.2.13", vellum_archive=self.root / "Vellum SDK.tar.gz",
                                     pulp="2" * 40, team="A" * 10,
@@ -48,11 +76,17 @@ class InstallerChecks(unittest.TestCase):
         self.pack_sdk()
         self.pack_vellum([PROVIDER])
         self.args.vellum_archive_sha256 = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
-        self.args.package.touch()
+        self.args.package.write_bytes(b"stapled installer")
+        self.args.package_sha256 = hashlib.sha256(self.args.package.read_bytes()).hexdigest()
         self.bundles = {}
         self.distribution = self.root / "expanded/Distribution"
-        document = ET.Element("installer-gui-script")
+        document = ET.Element("installer-gui-script", minSpecVersion="2")
         ET.SubElement(document, "title").text = "TONE3000 0.0.4"
+        ET.SubElement(document, "organization").text = "com.pulp"
+        ET.SubElement(document, "options", {"customize": "always", "require-scripts": "false",
+                                            "hostArchitectures": "arm64"})
+        descriptions = {"AU": "Logic, GarageBand", "VST3": "Most DAWs", "CLAP": "REAPER, Bitwig",
+                        "AAX": "Pro Tools", "Standalone": gate.NAME}
         outline = ET.SubElement(document, "choices-outline")
         for path, fmt in gate.BUNDLES.items():
             suffix = "app" if fmt == "Standalone" else fmt.lower()
@@ -60,9 +94,11 @@ class InstallerChecks(unittest.TestCase):
             component_name = f"{gate.NAME}.{suffix}.pkg"
             receipt = f"com.pulp.TONE3000.{choice_id}.pkg"
             ET.SubElement(outline, "line", choice=choice_id)
-            choice = ET.SubElement(document, "choice", id=choice_id)
+            choice = ET.SubElement(document, "choice", id=choice_id, description=descriptions[fmt],
+                                   title=gate.NAME if fmt == "Standalone" else fmt)
             ET.SubElement(choice, "pkg-ref", id=receipt)
-            ref = ET.SubElement(document, "pkg-ref", id=receipt, version="0.0.4")
+            ref = ET.SubElement(document, "pkg-ref", id=receipt, version="0.0.4",
+                                installKBytes="7", updateKBytes="0")
             ref.text = "#" + quote(component_name)
             metadata = ET.SubElement(document, "pkg-ref", id=receipt)
             bundle_id = gate.BUNDLE_ID if fmt == "Standalone" else f"{gate.BUNDLE_ID}.{fmt.lower()}"
@@ -128,17 +164,20 @@ class InstallerChecks(unittest.TestCase):
     def record(self, fmt):
         return self.bundles[fmt] / "Contents/Resources/pulp-build-info.json"
 
-    def check(self, fail=None):
+    def check(self, fail=None, observe=None, argv=None, bom_owner=("0", "0")):
         def fake_run(*cmd):
+            if observe:
+                observe(cmd)
             if cmd[0] == fail:
                 raise subprocess.CalledProcessError(1, cmd)
             if cmd[0] == "lsbom":
                 payload = cmd[-1].parent / "Payload"
-                if cmd[1:3] == ("-p", "fml"):
-                    rows = [f".\t{payload.lstat().st_mode:o}\t"]
+                if cmd[1:3] == ("-p", "fmugl"):
+                    owner = "\t".join(bom_owner)
+                    rows = [f".\t{payload.lstat().st_mode:o}\t{owner}\t"]
                     for path in payload.rglob("*"):
                         target = os.readlink(path) if path.is_symlink() else ""
-                        rows.append(f"./{path.relative_to(payload)}\t{path.lstat().st_mode:o}\t{target}")
+                        rows.append(f"./{path.relative_to(payload)}\t{path.lstat().st_mode:o}\t{owner}\t{target}")
                     return "\n".join(rows)
                 return cmd[-1].read_text() or "\n".join(str(p.relative_to(payload)) for p in payload.rglob("*"))
             if cmd[:2] == ("pkgutil", "--check-signature"):
@@ -146,9 +185,36 @@ class InstallerChecks(unittest.TestCase):
             if cmd[:2] == ("pkgutil", "--expand-full"):
                 shutil.copytree(self.root / "expanded", cmd[-1], symlinks=True)
             return ""
-        with patch.object(gate, "run", side_effect=fake_run) as calls, patch("builtins.print"):
-            gate.validate(self.args)
+        with patch.object(gate, "run", side_effect=fake_run) as calls, redirect_stderr(io.StringIO()):
+            if argv is None:
+                self.receipt = gate.validate(self.args)
+            else:
+                gate.main(argv)
         return [call.args for call in calls.call_args_list]
+
+    def test_cli_emits_exactly_one_receipt_on_success_and_none_on_failure(self):
+        argv = [str(self.args.package)]
+        for key, value in vars(self.args).items():
+            if key != "package":
+                argv.extend(["--" + key.replace("_", "-"), str(value)])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.check(argv=argv)
+        receipt = json.loads(output.getvalue())
+        self.assertEqual(receipt, {
+            "schema": "tone3000.installer-validation.v1", "version": "0.0.4",
+            "source": self.args.source, "package_size": self.args.package.stat().st_size,
+            "package_sha256": self.args.package_sha256, "pulp": self.args.pulp, "sdk": self.args.sdk,
+            "sdk_archive_sha256": self.args.sdk_archive_sha256, "vellum_version": self.args.vellum_version,
+            "vellum_archive_sha256": self.args.vellum_archive_sha256, "team": self.args.team,
+        })
+        for fail in ("spctl", gate.WRAPTOOL, None):
+            if fail is None:
+                self.args.package.write_bytes(b"replacement")
+            with self.subTest(fail=fail), redirect_stdout(io.StringIO()) as output:
+                with self.assertRaisesRegex(SystemExit, "FAIL:"):
+                    self.check(argv=argv, fail=fail)
+                self.assertEqual(output.getvalue(), "")
 
     def test_all_bundles_and_package_checked(self):
         calls = self.check()
@@ -156,9 +222,18 @@ class InstallerChecks(unittest.TestCase):
         self.assertEqual(5, sum(c[0] == "codesign" and c[-1].name == PROVIDER and "--strict" in c
                                 and any(str(arg).startswith("-R=") for arg in c) for c in calls))
         self.assertEqual(5, sum(c[:2] == ("lsbom", "-s") for c in calls))
-        self.assertEqual(5, sum(c[:3] == ("lsbom", "-p", "fml") for c in calls))
-        self.assertIn(("xcrun", "stapler", "validate", self.args.package.resolve()), calls)
-        self.assertIn(("spctl", "--assess", "--type", "install", self.args.package.resolve()), calls)
+        self.assertEqual(5, sum(c[:3] == ("lsbom", "-p", "fmugl") for c in calls))
+        snapshot, = [cmd[-1] for cmd in calls if cmd[:2] == ("pkgutil", "--check-signature")]
+        self.assertNotEqual(snapshot, self.args.package.resolve())
+        self.assertIn(("xcrun", "stapler", "validate", snapshot), calls)
+        self.assertIn(("spctl", "--assess", "--type", "install", snapshot), calls)
+        expanded, = [cmd[-1] for cmd in calls if cmd[:3] == ("pkgutil", "--expand-full", snapshot)]
+        self.assertNotEqual(expanded.parent, snapshot.parent)
+        self.assertFalse(expanded.exists())
+        self.assertFalse(snapshot.exists())
+        self.assertEqual(self.receipt["package_sha256"], self.args.package_sha256)
+        self.assertEqual(self.receipt["package_size"], self.args.package.stat().st_size)
+        self.assertEqual(self.receipt["source"], self.args.source)
         self.assertTrue(any(c[0] == gate.WRAPTOOL and c[-1].suffix == ".aaxplugin" for c in calls))
 
     @unittest.skipUnless(all(shutil.which(tool) for tool in ("pkgbuild", "productbuild", "pkgutil")),
@@ -179,6 +254,7 @@ class InstallerChecks(unittest.TestCase):
             if "version" not in ref.attrib:
                 root.remove(ref)  # productbuild must generate these from the bundle plists.
                 continue
+            del ref.attrib["installKBytes"], ref.attrib["updateKBytes"]
             ref.text = unquote(ref.text[1:])
             payload = self.root / "expanded" / ref.text / "Payload"
             subprocess.run(["pkgbuild", "--root", payload, "--identifier", ref.get("id"),
@@ -192,7 +268,12 @@ class InstallerChecks(unittest.TestCase):
                        check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["pkgutil", "--expand-full", archive, expanded], check=True)
         self.assertEqual(5, len(ET.parse(expanded / "Distribution").findall("pkg-ref[bundle-version]")))
-        self.assertEqual(5, len(gate.check_distribution(expanded)))
+        components = gate.check_distribution(expanded)
+        self.assertEqual(5, len(components))
+        for name, (receipt, path, pace) in components.items():
+            component = expanded / name
+            self.assertTrue((component / "PackageInfo").read_bytes().startswith(b"<?xml "))
+            gate.check_package_info(component, receipt, path, pace)
 
     def add_pace_signature(self, fmt="AAX"):
         bundle = self.bundles[fmt]
@@ -390,12 +471,88 @@ class InstallerChecks(unittest.TestCase):
                 finally:
                     renamed.rename(entry)
 
+    def test_matching_bom_cannot_authorize_world_writable_members(self):
+        payload = self.root / "expanded" / f"{gate.NAME}.au.pkg" / "Payload"
+        binary = self.bundles["AU"] / "Contents/MacOS" / gate.NAME
+        for entry in (payload, payload / "Library", binary.parent, binary):
+            original = entry.stat().st_mode
+            try:
+                entry.chmod(0o777)
+                with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, "world-writable"):
+                    self.check()
+            finally:
+                entry.chmod(original)
+
+    def test_root_owned_payload_requires_ordinary_user_access(self):
+        self.add_pace_signature()
+        app = self.bundles["Standalone"]
+        binary = app / "Contents/MacOS" / gate.NAME
+        provider = binary.parent / PROVIDER
+        pace = self.bundles["AAX"] / gate.PACE_BINARY
+        self.check()
+        for entry, mode in ((app, 0o700), (app.parent, 0o700), (binary, 0o700), (binary, 0o744),
+                            (provider, 0o600), (provider, 0o664), (pace, 0o700), (pace, 0o644)):
+            original = entry.stat().st_mode
+            try:
+                entry.chmod(mode)
+                with self.subTest(entry=entry, mode=oct(mode)), self.assertRaisesRegex(ValueError, "installed mode"):
+                    self.check()
+            finally:
+                entry.chmod(original)
+        binary.chmod(0o555)
+        provider.chmod(0o444)
+        self.check()
+
+    def test_bom_rejects_untrusted_owner_or_group(self):
+        for owner in (("501", "0"), ("0", "20")):
+            with self.subTest(owner=owner), self.assertRaisesRegex(ValueError, "BOM ownership"):
+                self.check(bom_owner=owner)
+
+    def test_matching_bom_cannot_authorize_setuid_or_setgid(self):
+        _, target = self.add_pace_signature()
+        payload = self.root / "expanded" / f"{gate.NAME}.aax.pkg" / "Payload"
+        binary = self.bundles["AAX"] / "Contents/MacOS" / gate.NAME
+        # Some filesystems clear these bits on chmod. Supply the same mode to
+        # the fake lsbom and the validator without following the PACE link.
+        lstat = Path.lstat
+
+        def privileged_mode(entry):
+            info = lstat(entry)
+            if entry.parts[-len(suffix):] == suffix:
+                return os.stat_result((info.st_mode | bit, *info[1:]))
+            return info
+
+        self.check()
+        for path in (binary, binary.parent, payload, target):
+            suffix = path.relative_to(self.distribution.parent).parts
+            member = "." if path == payload else "./" + str(path.relative_to(payload))
+            for bit in (stat.S_ISUID, stat.S_ISGID):
+                with self.subTest(member=member, bit=oct(bit)), patch.object(Path, "lstat", privileged_mode):
+                    with self.assertRaisesRegex(ValueError, "setuid|setgid") as error:
+                        self.check()
+                    self.assertTrue(str(error.exception).endswith(": " + member))
+
+    def make_install_bom(self, directory):
+        # mkbom preserves local ownership. Rebuild its native rows with the
+        # root:wheel IDs that pkgbuild uses for the installation destination.
+        with tempfile.TemporaryDirectory() as work:
+            local = Path(work) / "local"
+            listing = Path(work) / "rows"
+            subprocess.run(["mkbom", directory / "Payload", local], check=True)
+            rows = []
+            for line in gate.run("lsbom", local).splitlines():
+                fields = line.split("\t")
+                fields[2] = "0/0"
+                rows.append("\t".join(fields))
+            listing.write_text("\n".join(rows) + "\n")
+            subprocess.run(["mkbom", "-i", listing, directory / "Bom"], check=True)
+
     @unittest.skipUnless(all(shutil.which(tool) for tool in ("mkbom", "lsbom")), "requires macOS BOM tools")
     def test_native_bom_must_match_link_type_and_exact_destination(self):
         link, target = self.add_pace_signature()
         component = self.root / "expanded" / f"{gate.NAME}.aax.pkg"
         for directory in (self.root / "expanded").glob("*.pkg"):
-            subprocess.run(["mkbom", directory / "Payload", directory / "Bom"], check=True)
+            self.make_install_bom(directory)
 
         def inspect():
             with patch.object(gate, "check_bundle"), patch("builtins.print"):
@@ -415,7 +572,7 @@ class InstallerChecks(unittest.TestCase):
                     member.write_bytes(original_data)
                 else:
                     member.symlink_to(change)
-                subprocess.run(["mkbom", component / "Payload", component / "Bom"], check=True)
+                self.make_install_bom(component)
                 member.unlink()
                 if member == link:
                     member.symlink_to(original_link)
@@ -428,7 +585,7 @@ class InstallerChecks(unittest.TestCase):
     def test_pace_hardlinked_files_are_rejected(self):
         self.add_pace_signature()
         for directory in (self.root / "expanded").glob("*.pkg"):
-            subprocess.run(["mkbom", directory / "Payload", directory / "Bom"], check=True)
+            self.make_install_bom(directory)
         root = self.bundles["AAX"] / "Contents/__Pace_Eden.bundle/Contents"
         for path in (root / "Info.plist", root / "MacOS/__Pace_Eden"):
             with self.subTest(path=path):
@@ -627,6 +784,211 @@ class InstallerChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected top-level component set"):
             self.check()
 
+    def test_distribution_rejects_unrecognized_installer_directives(self):
+        original = self.distribution.read_bytes()
+        for tag in ("installation-check", "volume-check", "script", "domains", "background",
+                    "welcome", "license", "conclusion", "options", "title", "organization"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "Distribution"):
+                document = ET.fromstring(original)
+                ET.SubElement(document, tag, script="false")
+                ET.ElementTree(document).write(self.distribution)
+                gate.check_distribution(self.distribution.parent)
+
+    def test_distribution_validates_attributes_and_content_at_every_level(self):
+        original = self.distribution.read_bytes()
+        for selector in (".", "title", "organization", "options", "choices-outline",
+                         "choices-outline/line", "choice", "choice/pkg-ref", "pkg-ref[@version]",
+                         "pkg-ref[bundle-version]", "pkg-ref/bundle-version", "pkg-ref/bundle-version/bundle"):
+            for change in ("attribute", "nested", "tail"):
+                with self.subTest(selector=selector, change=change), self.assertRaisesRegex(ValueError, "Distribution"):
+                    document = ET.fromstring(original)
+                    item = document.find(selector)
+                    if change == "attribute":
+                        item.set("onConclusionScript", "false")
+                    elif change == "nested":
+                        ET.SubElement(item, "script")
+                    elif selector == ".":
+                        item.text = "installer code"
+                    else:
+                        item.tail = "installer code"
+                    ET.ElementTree(document).write(self.distribution)
+                    gate.check_distribution(self.distribution.parent)
+
+    def test_distribution_only_supports_the_script_free_arm64_product(self):
+        original = self.distribution.read_bytes()
+        for selector, key, value in ((".", "minSpecVersion", "1"), ("options", "require-scripts", "true"),
+                                     ("options", "hostArchitectures", "x86_64"), ("options", "customize", "never"),
+                                     ("choice", "title", "Wrong product"), ("choice", "visible", "false"),
+                                     ("choice", "enabled", "system.run()"), ("pkg-ref[@version]", "auth", "root"),
+                                     ("pkg-ref[@version]", "installKBytes", "0"),
+                                     ("pkg-ref[@version]", "updateKBytes", "1")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "Distribution"):
+                document = ET.fromstring(original)
+                document.find(selector).set(key, value)
+                ET.ElementTree(document).write(self.distribution)
+                gate.check_distribution(self.distribution.parent)
+        for prefix in (b'<!DOCTYPE installer-gui-script>', b'<?installer ignored?>'):
+            self.distribution.write_bytes(prefix + original)
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(ValueError, "Distribution"):
+                gate.check_distribution(self.distribution.parent)
+
+    def test_distribution_rejects_an_unrecognized_namespace(self):
+        self.distribution.write_bytes(self.distribution.read_bytes().replace(
+            b"<installer-gui-script ", b'<installer-gui-script xmlns:extra="urn:extra" '))
+        with self.assertRaisesRegex(ValueError, "Distribution namespace"):
+            gate.check_distribution(self.distribution.parent)
+
+    def test_package_requires_regular_files_and_the_digest_of_the_actual_copy(self):
+        pkg = self.args.package
+        for name in ("empty.pkg", "link.pkg", "fifo.pkg"):
+            path = self.root / name
+            if name == "empty.pkg":
+                path.touch()
+            elif name == "link.pkg":
+                path.symlink_to(pkg)
+            else:
+                os.mkfifo(path)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "nonempty regular package"):
+                gate.snapshot_package(path, self.root / "untrusted.pkg", self.args.package_sha256)
+        with self.assertRaisesRegex(ValueError, "lowercase package SHA-256"):
+            gate.snapshot_package(pkg, self.root / "bad-digest.pkg", self.args.package_sha256.upper())
+        with patch.object(shutil, "copyfileobj", side_effect=lambda source, dest, **kw: dest.write(b"bad")):
+            with self.assertRaisesRegex(ValueError, "package SHA-256 mismatch"):
+                gate.snapshot_package(pkg, self.root / "corrupt-copy.pkg", self.args.package_sha256)
+
+    def test_replaced_package_path_never_mixes_check_results(self):
+        seen = []
+        def replace_after_signature(cmd):
+            if cmd[:2] == ("pkgutil", "--check-signature"):
+                changed = self.root / "changed.pkg"
+                changed.write_bytes(b"replaced installer")
+                changed.replace(self.args.package)
+            if cmd[:2] in (("pkgutil", "--check-signature"), ("xcrun", "stapler"),
+                           ("pkgutil", "--expand-full")) or cmd[:4] == ("spctl", "--assess", "--type", "install"):
+                package = cmd[-2] if cmd[1] == "--expand-full" else cmd[-1]
+                seen.append(package)
+                self.assertEqual(package.read_bytes(), b"stapled installer")
+                self.assertEqual(package.stat().st_mode & 0o777, 0o400)
+                self.assertEqual(package.parent.stat().st_mode & 0o077, 0)
+        with self.assertRaisesRegex(ValueError, "package changed"):
+            self.check(observe=replace_after_signature)
+        self.assertEqual(len(seen), 4)
+        self.assertEqual(len(set(seen)), 1)
+        self.assertFalse(seen[0].exists())
+
+    def test_publication_uses_the_validator_digest_even_after_replacement(self):
+        self.check()
+        approved = self.receipt["package_sha256"]
+        self.args.package = self.root / "downloaded draft.pkg"
+        self.args.package.write_bytes(b"stapled installer")
+        self.args.package_sha256 = approved
+        self.check()
+        self.assertEqual(approved, self.receipt["package_sha256"])
+        self.args.package.write_bytes(b"changed installer")
+        with patch.object(gate, "run") as run, patch("builtins.print"):
+            with self.assertRaisesRegex(ValueError, "package SHA-256 mismatch"):
+                gate.validate(self.args)
+            run.assert_not_called()
+
+    def test_package_rejects_privileged_mode_bits_before_copy(self):
+        for mode in (0o4644, 0o2644, 0o6644):
+            self.args.package.chmod(mode)
+            copy = self.root / f"mode-{mode:o}.pkg"
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "privileged"):
+                gate.snapshot_package(self.args.package, copy, self.args.package_sha256)
+
+    def test_expansion_substitutions_leave_no_receipt(self):
+        argv = [str(self.args.package)]
+        for key, value in vars(self.args).items():
+            if key != "package":
+                argv.extend(["--" + key.replace("_", "-"), str(value)])
+        for part in ("parent", "expanded", "bom", "provider", "pace", "app"):
+            replaced = []
+            def substitute(cmd):
+                if replaced:
+                    return
+                if cmd[0] == "lsbom" and part in ("parent", "expanded", "bom"):
+                    path = {"parent": cmd[-1].parents[2], "expanded": cmd[-1].parents[1], "bom": cmd[-1]}[part]
+                elif part == "provider" and cmd[0] == "codesign" and cmd[-1].name == PROVIDER:
+                    path = cmd[-1]
+                elif part == "pace" and cmd[0] == gate.WRAPTOOL:
+                    path = cmd[-1]
+                elif part == "app" and cmd[0] == "spctl" and "execute" in cmd:
+                    path = cmd[-1]
+                else:
+                    return
+                replaced.append(path)
+                parked = path.with_name(path.name + ".parked")
+                self.assertFalse(parked.exists())
+                path.rename(parked)
+                try:
+                    if parked.is_dir():
+                        path.mkdir()
+                        path.rmdir()
+                    else:
+                        path.write_bytes(b"unverified bytes")
+                        path.unlink()
+                finally:
+                    parked.rename(path)
+            with self.subTest(part=part), redirect_stdout(io.StringIO()) as output:
+                with self.assertRaisesRegex(SystemExit, "FAIL:.*changed"):
+                    self.check(argv=argv, observe=substitute)
+                self.assertEqual(len(replaced), 1)
+                self.assertEqual(output.getvalue(), "")
+
+    def test_installer_ignores_process_selected_temp_root(self):
+        override = self.root / "replaceable-parent"
+        override.mkdir(mode=0o777)
+        with patch.object(tempfile, "tempdir", str(override)):
+            calls = self.check()
+        snapshot, = [cmd[-1] for cmd in calls if cmd[:2] == ("pkgutil", "--check-signature")]
+        self.assertNotIn(override, snapshot.parents)
+        self.assertFalse(snapshot.exists())
+
+    def test_restored_snapshot_ancestor_is_rejected_at_each_installer_step(self):
+        for at in range(4):
+            seen = []
+            def substitute(cmd):
+                seen.append(cmd)
+                if len(seen) != at + 1:
+                    return
+                snapshot = cmd[-2] if cmd[1] == "--expand-full" else cmd[-1]
+                directory = snapshot.parent
+                parked = directory.with_suffix(".parked")
+                self.assertFalse(parked.exists())
+                directory.rename(parked)
+                try:
+                    directory.mkdir(mode=0o700)
+                    snapshot.write_bytes(b"substituted while tool ran")
+                    self.assertNotEqual(gate.package_sha256(snapshot), self.args.package_sha256)
+                    snapshot.unlink()
+                    directory.rmdir()
+                finally:
+                    parked.rename(directory)
+            with self.subTest(at=at):
+                with self.assertRaisesRegex(ValueError, "snapshot changed"):
+                    self.check(observe=substitute)
+                self.assertEqual(len(seen), at + 1)
+
+    def test_installer_rejects_untrusted_or_linked_snapshot_root(self):
+        linked = self.root / "linked"
+        linked.symlink_to(self.root, target_is_directory=True)
+        for directory in (self.root, linked):
+            with self.subTest(directory=directory), patch.object(gate, "SNAPSHOT_ROOT", directory), \
+                    patch.object(gate, "run") as run, redirect_stderr(io.StringIO()):
+                with self.assertRaisesRegex(ValueError, "snapshot root"):
+                    gate.validate(self.args)
+                run.assert_not_called()
+
+    def test_replaced_private_snapshot_rejected_before_receipt(self):
+        def replace(cmd):
+            if cmd[:2] == ("pkgutil", "--expand-full"):
+                replacement = self.root / "altered.pkg"
+                replacement.write_bytes(b"alternate package")
+                replacement.replace(cmd[-2])
+        with self.assertRaisesRegex(ValueError, "snapshot changed"):
+            self.check(observe=replace)
+
     def test_distribution_version_is_checked(self):
         path = self.root / "expanded/Distribution"
         path.write_text(path.read_text().replace("TONE3000 0.0.4", "TONE3000 0.0.3"))
@@ -678,6 +1040,22 @@ class InstallerChecks(unittest.TestCase):
                 ET.ElementTree(document).write(self.distribution)
                 with self.assertRaisesRegex(ValueError, "Distribution"):
                     self.check()
+
+    def test_package_info_rejects_directives_hidden_by_elementtree(self):
+        root = self.distribution.parent
+        for name, (receipt, path, pace) in gate.check_distribution(root).items():
+            component = root / name
+            info = component / "PackageInfo"
+            original = info.read_bytes()
+            for kind, xml in (
+                    ("doctype", b"<!DOCTYPE pkg-info>" + original),
+                    ("entity", b'<!DOCTYPE pkg-info [<!ENTITY user "root">]>' +
+                     original.replace(b'auth="root"', b'auth="&user;"')),
+                    ("instruction", original.replace(b"<payload ", b"<?installer ignored?><payload ")),
+                    ("namespace", original.replace(b"<payload ", b'<payload xmlns:extra="urn:extra" '))):
+                with self.subTest(component=name, kind=kind), self.assertRaisesRegex(ValueError, "PackageInfo"):
+                    info.write_bytes(xml)
+                    gate.check_package_info(component, receipt, path, pace)
 
     def test_package_info_declares_each_exact_bundle_once(self):
         for path in self.root.glob("expanded/*.pkg/PackageInfo"):
@@ -1123,6 +1501,7 @@ class InstallerChecks(unittest.TestCase):
                 ("1.311.0", "0.2.13", "held Pulp SDK"),
                 ("1.312.0", "0.2.12", "held Pulp SDK"),
                 ("1.313.0", "0.2.13", "held Pulp SDK"),
+                ("1.314.0", "0.2.13", "held Pulp SDK"),
                 ("01.0311.0", "0.2.13", "held Pulp SDK"),
                 ("9.9.9", "0.2.12", "held Vellum"),
                 ("9.9.9", "0.02.012", "held Vellum")):
@@ -1139,9 +1518,13 @@ class InstallerChecks(unittest.TestCase):
                     self.check()
 
     def test_held_format_sdk_digest_is_rejected_even_if_relabelled(self):
-        self.args.sdk_archive_sha256 = "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532"
-        with self.assertRaisesRegex(ValueError, "held Pulp SDK archive"):
-            gate.verify_archives(self.args)
+        for digest in (
+                "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532",
+                "e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9"):
+            with self.subTest(digest=digest):
+                self.args.sdk_archive_sha256 = digest
+                with self.assertRaisesRegex(ValueError, "held Pulp SDK archive"):
+                    gate.verify_archives(self.args)
 
     def test_held_archive_rejected_under_an_allowed_version(self):
         digest = self.args.sdk_archive_sha256

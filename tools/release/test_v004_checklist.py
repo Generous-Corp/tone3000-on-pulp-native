@@ -64,6 +64,7 @@ class Checklist(unittest.TestCase):
         }
         # Run the actual Bash gate with a sentinel validator, never the signing tools.
         arguments = (
+            ("--package-sha256", "STAPLED_PACKAGE_SHA256"),
             ("--source", "SOURCE_SHA"), ("--sdk", "PULP_SDK_VERSION"),
             ("--sdk-archive-sha256", "APPROVED_PULP_SDK_ARCHIVE_SHA256"),
             ("--sdk-archive", "PULP_SDK_ARCHIVE"), ("--vellum-version", "VELLUM_VERSION"),
@@ -77,7 +78,7 @@ class Checklist(unittest.TestCase):
             env[variable] = f"test {variable}"
             expected.extend((flag, env[variable]))
         reached = self.root / "reached-validator"
-        suites = ("test_validate_v004.py", "test_stage_v004.py")
+        suites = ("test_validate_v004.py", "test_stage_v004.py", "test_verify_v004_publication.py")
         for suite in suites:
             for label, test in {**bad_cases, "pass": good}.items():
                 with self.subTest(suite=suite, case=label):
