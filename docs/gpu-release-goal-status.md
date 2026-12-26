@@ -1,7 +1,7 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 07:00 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 10:22 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
@@ -17,7 +17,7 @@ At the 2026-12-26 09:56 UTC recovery pass, v0.0.4 is still not public. The
 standing steward had refused TONE PR 30 solely because open PR 32 carried
 unapproved commits. PR 32 was closed at 09:56:19 UTC with its existing
 supersession comment, so PR 30 can be admitted against its exact approved head
-`6682d9434025cc1e14b658bf58dd37dcaddd1904`. PR 30 remains open and unmerged.
+`6682d9434025cc1e14b658bf58dd37dcaddd1904`. PR 30 is merged and its steward merge commit is recorded above.
 
 The prior PR 42 head `b9796d065e27cddff7fdc53659dd08e0a18d2a0f` was replaced by
 one authorized fast-forward push to exact head
@@ -87,8 +87,8 @@ recovering from startup failures. Its 49-test Python matrix passed on Python
 `d71a9d16e00ef6aa0d7ab7a0e01f966ebddff3f48ede7d6ada99eddbed72c675`, and
 `e599079c0279dc59f6afd6b3798748cc37394a31877f5373dd1712fb68738d27`.
 
-TONE PR 42 remains draft and unarmed at exact head
-`b9796d065e27cddff7fdc53659dd08e0a18d2a0f`. The recovered arm64 eligibility
+TONE PR 42 is ready for review at exact head
+`3a8ce670bf487ad99744c4f689bb750c74a276f7`. The recovered arm64 eligibility
 suite passed 119/119 assertions, retry, restored uninterrupted CPU waveform,
 CLAP and three editor checks. The expanded Vellum screenshot set passed with
 maximum observed footer width 406.881/460 and the saved-empty case reduced to
@@ -96,7 +96,7 @@ maximum observed footer width 406.881/460 and the saved-empty case reduced to
 `05d4bc3b395d9a13e8a9cc711f23c909a1e1575e30eaba0880bf86b3d7ef9c20`,
 `be7317ec870b397e3db90a0c807457b7d5a0dce99882cadbba8713402ed3c9de`,
 and montage `1b48c3085963ee7e77efaf5889ad0417c60948a276d9ac745f99ee4b18213853`.
-The PR stays draft while its current CI and exact-head review complete.
+The PR is ready for standing review after its current CI and exact-head review completed.
 
 The private A2 ownership repair at Pulp commit
 `0d5737cb9d73704d6b42605e058b63db1ec7e6f9` passed 9/9 lifecycle cases,
