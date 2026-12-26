@@ -12,11 +12,13 @@ PR 38 merged at `06845602e6c0625dbe639f9bf96343d4ee32dd1b` after exact-head
 Astra approval. The generic SDK hold-list rule is now on main, while the held
 archive digest remains separate data and remains excluded from publication.
 
-TONE PR 30 remains draft at
+TONE PR 30 is ready for review at
 `6682d9434025cc1e14b658bf58dd37dcaddd1904`. Its Linux job was requeued after
 transient SDK-download HTTP 503 responses and was in progress at this pass.
-The other required checks are green, and its 49-test Python matrix remains
-recorded with the three transcript hashes below in the host-rate section.
+The other required checks are green, and the standing reviewer has posted an
+exact-head APPROVE. It awaits steward admission. Its 49-test Python matrix
+remains recorded with the three transcript hashes below in the host-rate
+section.
 
 The private A2 ownership repair at Pulp commit
 `0d5737cb9d73704d6b42605e058b63db1ec7e6f9` passed 9/9 lifecycle cases,
@@ -34,9 +36,9 @@ No eligible corrected official SDK, clean five-format package, signed or
 notarized v0.0.4 artifact, live Logic/REAPER/Pro Tools receipt, or public
 publication exists yet.
 
-This reconciliation is carried by draft [TONE PR 40](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/40)
-at `06809d4f56d85b6b0e9a53eaea90b1db727d2351`. It is status-only and remains
-unarmed pending exact-head checks and standing review.
+This reconciliation is carried by [TONE PR 40](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/40)
+at current head `19fb50a156b0baebac3789e9a0188cc34eed7d85`. It is status-only,
+ready for review and unarmed while the standing reviewer and steward act.
 
 Packaging audit work opened draft [TONE PR 41](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/41)
 at commits `29326b2a117e1079ce9ad7abdc0dc8503813bd9a` and
