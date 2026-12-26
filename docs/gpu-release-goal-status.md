@@ -5,6 +5,76 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
+## Persistent execution-loop update
+
+At the 2026-12-26 08:37 UTC recovery pass, v0.0.4 is still not public. TONE
+PR 38 merged at `06845602e6c0625dbe639f9bf96343d4ee32dd1b` after exact-head
+Astra approval. The generic SDK hold-list rule is now on main, while the held
+archive digest remains separate data and remains excluded from publication.
+
+TONE PR 30 is ready for review at
+`6682d9434025cc1e14b658bf58dd37dcaddd1904`. Its Linux job was requeued after
+transient SDK-download HTTP 503 responses and was in progress at this pass.
+The other required checks are green, and the standing reviewer has posted an
+exact-head APPROVE. It awaits steward admission. Its 49-test Python matrix
+remains recorded with the three transcript hashes below in the host-rate
+section.
+
+The private A2 ownership repair at Pulp commit
+`0d5737cb9d73704d6b42605e058b63db1ec7e6f9` passed 9/9 lifecycle cases,
+1,393/1,393 assertions, and zero skips in the independent M3 proof. Its exact
+binary SHA-256 is
+`9bdc370794d6ca9e68ee292ad3b9d167b2d1e7521709d597c6e34ad8afaf2e4d`.
+This remains private diagnostic evidence. A2 realtime support stays disabled.
+
+The replacement M5s Claude session is alive and building, but its current
+attempt still reports held Vellum SDK staging and no live editor/grouped
+receipt. The user-provided session identity is workspace `1000290000`, surface
+`1000290001`. The queued ownership handoff remains unacknowledged.
+
+No eligible corrected official SDK, clean five-format package, signed or
+notarized v0.0.4 artifact, live Logic/REAPER/Pro Tools receipt, or public
+publication exists yet.
+
+This reconciliation is carried by [TONE PR 40](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/40)
+at current head `19fb50a156b0baebac3789e9a0188cc34eed7d85`. It is status-only,
+ready for review and unarmed while the standing reviewer and steward act.
+
+Packaging audit work opened draft [TONE PR 41](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/41)
+at commits `29326b2a117e1079ce9ad7abdc0dc8503813bd9a` and
+`40ee602578dc62ffb43f81517d50e02f7f0faaf0`. The validator now rejects the
+held Pulp 1.313.0 version and digest
+`6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532`.
+The exact-head Astra re-review found no remaining findings. The focused suite
+passed 69 tests with 2 skips. This is a gate repair only and does not make the
+held SDK eligible for publication.
+
+After main advanced, PR 41 was repaired at
+`d37b5f3f31f9fce42da374cccccca1b71ab8694b`. The post-merge focused run passed
+68 tests with 2 skips on Python 3.15.2. Transcript SHA-256 is
+`c4ab4e4e80d1393b12a7c3702028fbb4879f89e6b66538add08dfcadb2de82ba`.
+All required PR checks are now green, fresh Astra exact-head review found no
+actionable findings, and the PR remains draft/unarmed for the standing review.
+It is unmerged pending that review and steward admission.
+
+Fresh Astra review of the private A2 repair
+`0d5737cb9d73704d6b42605e058b63db1ec7e6f9` found no actionable source defect.
+The corroborated proof remains 36 ownership assertions, 1,056 fault assertions
+and 1,393 randomized assertions, with binary SHA-256
+`9bdc370794d6ca9e68ee292ad3b9d167b2d1e7521709d597c6e34ad8afaf2e4d`.
+Astra did not execute the build, and this evidence establishes neither a
+physical-device result nor A2 realtime support.
+
+Host-rate and matrix work has an additional private repair at
+`2e43d3ffd3842c4451bebfaefa96b0e8b1f51fad`. Its worker and matrix suites passed
+30 matrix and 16 worker tests on Python 3.9.6, 3.12.13 and 3.14.6. A forced-
+unavailable 44.1 kHz / 127-frame serial readmission mismatch remains under
+isolation, so no release gate is promoted from this work.
+
+The same repair received a fresh Astra matrix review with no actionable
+findings. The review receipt SHA-256 is
+`665e6503273198ecd42b119b9ac90938a334bded842c19891c8e510def0c8505`.
+
 ## Release plan
 
 | Gate | Evidence | Remaining work |
