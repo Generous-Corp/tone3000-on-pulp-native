@@ -185,6 +185,49 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         self.assertNotEqual(MODULE.sha256(self.plugin), before)
         self.assertFalse(output.exists())
 
+    def test_plugin_manifest_digest_is_bound_before_private_staging(self):
+        output = self.root / "receipt.json"
+        binary = self.plugin / "Contents/binary"
+        calls = 0
+        real_sha256 = MODULE.sha256
+
+        def digest(path):
+            nonlocal calls
+            if path == self.plugin:
+                calls += 1
+                if calls == 1:
+                    return "a" * 64
+                if calls == 2:
+                    return "b" * 64
+            return real_sha256(path)
+
+        def mutate(*args):
+            binary.write_bytes(b"changed plugin bytes")
+            return "Test authority"
+
+        with mock.patch.object(MODULE, "sha256", side_effect=digest), \
+                mock.patch.object(MODULE, "codesign_identity", side_effect=mutate), \
+                mock.patch.object(MODULE.tempfile, "TemporaryDirectory",
+                                  side_effect=AssertionError("private staging started")), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertFalse(output.exists())
+        self.assertEqual(calls, 2)
+
+    def test_fixture_change_before_staging_is_rejected(self):
+        output = self.root / "receipt.json"
+
+        def mutate(*args):
+            self.fixture.write_bytes(b"changed fixture bytes")
+            return "Test authority"
+
+        with mock.patch.object(MODULE, "codesign_identity", side_effect=mutate), \
+                mock.patch.object(MODULE.tempfile, "TemporaryDirectory",
+                                  side_effect=AssertionError("private staging started")), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertFalse(output.exists())
+
     def test_input_alias_switch_after_precheck_is_rejected_without_deleting(self):
         first = self.root / "first"
         first.mkdir()
@@ -197,10 +240,10 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         output = receipts / "receipt.json"
         publish = MODULE.publish_new
 
-        def switch_alias(source, destination):
+        def switch_alias(source, destination_parent, destination_name):
             current.unlink()
             current.symlink_to(receipts, target_is_directory=True)
-            return publish(source, destination)
+            return publish(source, destination_parent, destination_name)
 
         with mock.patch.object(MODULE, "publish_new", side_effect=switch_alias), \
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -288,6 +331,14 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
             self.invoke(alias / ".." / "other.json")
         self.assertFalse((self.root / "other.json").exists())
 
+    def test_output_parent_created_by_publication_does_not_change_missing_input(self):
+        output = self.root / "new/receipt.json"
+        missing_host = self.root / "new/Logic Pro.app"
+        result = self.invoke(output, logic=missing_host)
+        self.assertEqual(result["status"], "prepared_only")
+        self.assertFalse(missing_host.exists())
+        self.assertTrue(output.exists())
+
     def test_output_parent_moved_inside_bundle_at_exclusive_open(self):
         receipts = self.root / "receipts"
         receipts.mkdir()
@@ -355,46 +406,40 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
 
     def test_move_during_write_preserves_replacements_even_at_unlink(self):
         for when in ("never", "during_write", "at_unlink"):
-            receipts = self.root / "receipts"
+            receipts = self.root / f"receipts-{when}"
             receipts.mkdir()
             moved = self.plugin / "Contents" / when
             leaf = moved / "receipt.json"
             replacement = self.root / "replacement"
             replacement.write_text("preserve me")
-            real_print, real_unlink = print, os.unlink
+            publish = MODULE.publish_new
 
-            def move_after_write(*args, **kwargs):
-                real_print(*args, **kwargs)
-                if "file" in kwargs:
+            def move_before_publish(source, destination_parent, destination_name):
+                if when != "never":
                     receipts.rename(moved)
-                    if when == "during_write":
-                        replacement.replace(leaf)
-
-            def replace_at_unlink(name, *args, **kwargs):
-                # Interpose after any cleanup stat, just before actual deletion.
-                if when == "at_unlink" and os.path.basename(name) == leaf.name:
                     replacement.replace(leaf)
-                return real_unlink(name, *args, **kwargs)
+                return publish(source, destination_parent, destination_name)
 
-            with self.subTest(when=when), mock.patch.object(os, "unlink", side_effect=replace_at_unlink), \
-                    mock.patch.object(MODULE, "print", side_effect=move_after_write, create=True), \
-                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                self.invoke(receipts / leaf.name)
-            if when == "never":
-                self.assertFalse(leaf.exists())
-            else:
-                self.assertTrue(leaf.exists(), "cleanup deleted the replacement")
-                self.assertEqual(leaf.read_text(), "preserve me")
+            with self.subTest(when=when), mock.patch.object(MODULE, "publish_new", side_effect=move_before_publish):
+                if when == "never":
+                    self.assertEqual(self.invoke(receipts / leaf.name)["status"], "prepared_only")
+                    self.assertFalse(leaf.exists())
+                else:
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        self.invoke(receipts / leaf.name)
+                    self.assertTrue(leaf.exists(), "cleanup deleted the replacement")
+                    self.assertEqual(leaf.read_text(), "preserve me")
 
     def test_publish_cannot_replace_a_racing_file_or_directory(self):
         publish = MODULE.publish_new
 
-        def collide(source, destination):
+        def collide(source, destination_parent, destination_name):
+            destination = self.root / destination_name
             if source.is_dir():
                 destination.mkdir()
             else:
                 destination.write_text("preserve me")
-            publish(source, destination)
+            publish(source, destination_parent, destination_name)
 
         for name in ("receipt.json", "new/sub/receipt.json"):
             with self.subTest(name=name), mock.patch.object(MODULE, "publish_new", side_effect=collide), \
@@ -411,29 +456,46 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         moved = self.plugin / "Contents/receipts"
         publish = MODULE.publish_new
 
-        def redirect(source, destination):
+        def redirect(source, destination_parent, destination_name):
             receipts.rename(moved)
             receipts.symlink_to(moved, target_is_directory=True)
-            publish(source, destination)
+            publish(source, destination_parent, destination_name)
 
         with mock.patch.object(MODULE, "publish_new", side_effect=redirect), \
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.invoke(receipts / "new/sub/receipt.json")
-        self.assertEqual(list(moved.iterdir()), [])
+        self.assertEqual(json.loads((moved / "new/sub/receipt.json").read_text())["status"],
+                         "prepared_only")
 
     def test_replacement_after_publish_is_detected_and_preserved(self):
         output = self.root / "receipt.json"
         publish = MODULE.publish_new
 
-        def replace(source, destination):
-            publish(source, destination)
-            destination.unlink()
-            destination.write_text("preserve me")
+        def replace(source, destination_parent, destination_name):
+            publish(source, destination_parent, destination_name)
+            fd = os.open(destination_name, os.O_WRONLY | os.O_TRUNC, dir_fd=destination_parent)
+            try:
+                os.write(fd, b"preserve me")
+            finally:
+                os.close(fd)
 
         with mock.patch.object(MODULE, "publish_new", side_effect=replace), \
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.invoke(output)
         self.assertEqual(output.read_text(), "preserve me")
+
+    def test_fixture_change_after_publish_is_detected(self):
+        output = self.root / "receipt.json"
+        publish = MODULE.publish_new
+
+        def replace(source, destination_parent, destination_name):
+            publish(source, destination_parent, destination_name)
+            self.fixture.write_bytes(b"preserve fixture bytes")
+
+        with mock.patch.object(MODULE, "publish_new", side_effect=replace), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertTrue(output.exists())
 
     def test_output_cannot_change_inputs(self):
         hardlink = self.root / "hard"

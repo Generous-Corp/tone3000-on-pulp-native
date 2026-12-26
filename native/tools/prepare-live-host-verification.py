@@ -16,6 +16,7 @@ import io
 import json
 import os
 import plistlib
+import stat
 import subprocess
 import sys
 import tempfile
@@ -114,11 +115,22 @@ def path_key(path):
             path = path.parent
 
 
+def input_fingerprint(path):
+    try:
+        return sha256(path)
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        if path.is_dir() or (path.is_file() and not path.is_symlink()):
+            raise
+        return None
+
+
 def check_output(parser, output, inputs):
     if os.path.lexists(output):
         parser.error("--output must be a new file")
     input_keys = tuple((root, path_key(root)) for root in inputs)
-    fingerprints = ((inputs[0], sha256(inputs[0])),)
+    fingerprints = tuple((path, input_fingerprint(path)) for path in inputs[:2])
     protected = {key for _, key in input_keys}
     destination = path_key(output)
     if any(destination[:len(root)] == root for root in protected):
@@ -128,20 +140,20 @@ def check_output(parser, output, inputs):
     return protected, input_keys, fingerprints
 
 
-def publish_new(source, destination):
-    """Move a complete file or subtree to a new absolute name on the same volume."""
+def publish_new(source, destination_parent, destination_name):
+    """Move a complete file or subtree to a new name below a pinned directory."""
     libc = ctypes.CDLL(None, use_errno=True)
     if sys.platform == "darwin" and hasattr(libc, "renameatx_np"):
         # sys/fcntl.h and sys/stdio.h: AT_FDCWD, RENAME_EXCL | RENAME_NOFOLLOW_ANY.
-        rename, cwd, flags = libc.renameatx_np, -2, 0x04 | 0x10
+        rename, source_dir, flags = libc.renameatx_np, -2, 0x04 | 0x10
     elif sys.platform == "linux" and hasattr(libc, "renameat2"):
         # Linux has RENAME_NOREPLACE but no rename-time NOFOLLOW_ANY.
-        rename, cwd, flags = libc.renameat2, -100, 1
+        rename, source_dir, flags = libc.renameat2, -100, 1
     else:
         raise OSError("exclusive rename unavailable")
-    if rename(cwd, os.fsencode(source), cwd, os.fsencode(destination), flags):
+    if rename(source_dir, os.fsencode(source), destination_parent, os.fsencode(destination_name), flags):
         error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), str(destination))
+        raise OSError(error, os.strerror(error), str(destination_name))
 
 
 def pin_output_parent(output, protected, input_keys, fingerprints, stack):
@@ -181,36 +193,104 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
             if not os.path.samestat(current, initial):
                 raise ValueError("output directory changed during inventory or publication")
 
-    def verify_inputs():
+    created_destination = destination if destination != path else None
+    created_destination_identity = None
+
+    def path_key_matches_created_parent(input_path, initial):
+        if created_destination is None or os.path.lexists(input_path):
+            return False
+        candidate = input_path.absolute()
+        if sys.platform == "darwin" and candidate.parts[1] in ("var", "tmp"):
+            candidate = Path("/private", *candidate.parts[1:])
+        try:
+            candidate.relative_to(created_destination)
+        except ValueError:
+            return False
+        current = path_key(input_path)
+        expected_suffix = initial[2:]
+        created_name = unicodedata.normalize("NFD", created_destination.name).casefold()
+        return (
+            created_destination_identity is not None
+            and current[:2] == created_destination_identity
+            and expected_suffix[:1] == (created_name,)
+            and current[2:] == expected_suffix[1:]
+        )
+
+    def verify_inputs(allow_created_parent=False):
         for input_path, initial in input_keys:
-            if path_key(input_path) != initial:
+            current = path_key(input_path)
+            if current != initial and not (
+                allow_created_parent and path_key_matches_created_parent(input_path, initial)
+            ):
                 raise ValueError("input path changed during inventory or publication")
         for input_path, initial in fingerprints:
-            if sha256(input_path) != initial:
+            current = input_fingerprint(input_path)
+            if current != initial:
                 raise ValueError("input fingerprint changed during inventory or publication")
 
+    def read_output(relative_parts):
+        directory = parent
+        opened = []
+        try:
+            for part in relative_parts[:-1]:
+                directory = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
+                )
+                opened.append(directory)
+            fd = os.open(relative_parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+            try:
+                entry = os.fstat(fd)
+                if not stat.S_ISREG(entry.st_mode):
+                    raise ValueError("published output is not a regular file")
+                data = bytearray()
+                while True:
+                    chunk = os.read(fd, 1024 * 1024)
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                current = os.stat(relative_parts[-1], dir_fd=directory, follow_symlinks=False)
+                if not os.path.samestat(entry, current) or current.st_nlink != 1:
+                    raise ValueError("output file changed during inventory")
+                return bytes(data)
+            finally:
+                os.close(fd)
+        finally:
+            for fd in reversed(opened):
+                os.close(fd)
+
     @contextmanager
-    def create():
+    def create(expected_bytes):
+        nonlocal created_destination_identity
         # Only the private stage is cleaned up. A destination name can be
         # replaced at any time, including between the final checks and publish.
+        verify_chain()
+        verify_inputs()
         with tempfile.TemporaryDirectory(dir=STAGING_ROOT) as scratch:
             staged = Path(scratch)
             for part in path.parent.relative_to(destination.parent).parts:
                 staged /= part
                 os.mkdir(staged, mode=0o700)
-            fd = os.open(staged / path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            fd = os.open(staged / path.name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                          0o600)
-            stack.callback(os.close, fd)
-            with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as target:
-                yield target
-            verify_chain()
-            verify_inputs()
-            publish_new(Path(scratch) / destination.name, destination)
-            verify_chain()
-            verify_inputs()
-            leaf = path.lstat()
-            if not os.path.samestat(os.fstat(fd), leaf) or leaf.st_nlink != 1:
-                raise ValueError("output file changed during inventory")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as target:
+                    yield target
+                os.lseek(fd, 0, os.SEEK_SET)
+                if os.read(fd, len(expected_bytes) + 1) != expected_bytes:
+                    raise ValueError("staged output differs from the serialized manifest")
+                verify_chain()
+                verify_inputs()
+                publish_new(Path(scratch) / destination.name, parent, destination.name)
+                if created_destination is not None:
+                    identity = os.stat(destination.name, dir_fd=parent, follow_symlinks=False)
+                    created_destination_identity = (identity.st_dev, identity.st_ino)
+                verify_chain()
+                verify_inputs(allow_created_parent=True)
+                relative = path.relative_to(destination.parent).parts
+                if read_output(relative) != expected_bytes:
+                    raise ValueError("published output differs from the serialized manifest")
+            finally:
+                os.close(fd)
 
     return create
 
@@ -239,18 +319,26 @@ def main() -> int:
             create_output = pin_output_parent(args.output, protected, input_keys, fingerprints, stack)
         except (OSError, ValueError, RuntimeError) as error:
             parser.error(f"invalid --output path: {error}")
-        text = json.dumps(inventory(args, fmt), indent=2)
         try:
-            with create_output() as target:
-                print(text, file=target)
+            text = json.dumps(inventory(args, fmt, fingerprints), indent=2)
+        except (OSError, ValueError) as error:
+            parser.error(f"cannot inventory inputs: {error}")
+        expected_bytes = (text + "\n").encode("utf-8")
+        try:
+            with create_output(expected_bytes) as target:
+                target.write(text)
+                target.write("\n")
         except (OSError, ValueError) as error:
             parser.error(f"cannot create --output file: {error}")
     print(text)
     return 0
 
 
-def inventory(args, fmt):
+def inventory(args, fmt, fingerprints):
     fixture = validate_fixture(args.fixture)
+    initial = dict(fingerprints)
+    if initial[args.fixture] is not None and fixture["sha256"] != initial[args.fixture]:
+        raise ValueError("fixture fingerprint changed during inventory")
     formats = [{"host": "logic", "format": "AU", "rates_hz": list(RATES)},
                {"host": "reaper", "format": "VST3", "rates_hz": list(RATES)},
                {"host": "pro_tools", "format": "AAX", "rates_hz": list(RATES)}]
@@ -260,12 +348,12 @@ def inventory(args, fmt):
         "claims": {"live_host_verification": False, "realtime_a2": False},
         "limitations": [
             "This manifest records inventory and a test matrix only. It does not launch a host or verify audio.",
-            "The plug-in bundle is fingerprinted before inventory and rechecked before and after publication.",
-            "Concurrent changes after the final check cannot be excluded. A failed race can leave a receipt in the originally opened output directory.",
+            "The plug-in bundle and fixture are fingerprinted before inventory and rechecked before and after publication.",
+            "Concurrent changes after the final check cannot be excluded. Descriptor-relative publication keeps a failed race in the originally opened output directory.",
         ],
         "hosts": {"logic": bundle_version(args.logic_path), "reaper": bundle_version(args.reaper_path),
                   "pro_tools": bundle_version(args.pro_tools_path)},
-        "plugin": {"path": str(args.plugin), "exists": True, "format": fmt, "sha256": sha256(args.plugin)},
+        "plugin": {"path": str(args.plugin), "exists": True, "format": fmt, "sha256": initial[args.plugin]},
         "fixture": {"path": str(args.fixture), **fixture},
         "provenance": {"source_commit": args.source_commit, "pulp_version": args.pulp_version,
                         "vellum_version": args.vellum_version,
