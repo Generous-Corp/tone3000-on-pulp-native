@@ -16,71 +16,49 @@ release and its archive SHA must be recorded before configuration.
 
 ## Clean governed build
 
-Use a fresh worktree at the approved main commit. Export `T3K_CATALOG_CLIENT_ID`
-and point `PULP_SDK` to the extracted prefix of the verified SDK.
+Use a fresh worktree at the approved main commit and an exported catalog client
+ID. Use absolute paths and a clean Bash process. Stop if any step fails. Run
+`python3 -B tools/release/test_extract_v004_sdk.py` before the build.
+Use the published arm64 digests from the approved release, independently of
+the downloaded files. The extraction helper expects a directory and regular
+file archive. Investigate any layout change before using it.
 
-```sh
+```bash
 set -euo pipefail
 : "${T3K_CATALOG_CLIENT_ID:?Set the registered catalog client ID}"
-: "${PULP_SOURCE:?Set the clean Pulp source checkout}"
-: "${SOURCE_SHA:?Set the exact TONE3000 release source SHA}"
-: "${PULP_SOURCE_SHA:?Set the exact Pulp source SHA}"
-: "${PULP_SDK_VERSION:?Set the approved Pulp SDK version}"
-: "${VELLUM_VERSION:?Set the approved Vellum version}"
-test -d "$PULP_SOURCE" && test -x "$PULP_SOURCE/tools/ci/governed-build.sh"
-test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-SOURCE_STATUS="$(git status --porcelain)" || { echo "TONE source status failed" >&2; exit 1; }
-test -z "$SOURCE_STATUS"
-test "$(git -C "$PULP_SOURCE" rev-parse HEAD)" = "$PULP_SOURCE_SHA"
-PULP_STATUS="$(git -C "$PULP_SOURCE" status --porcelain)" || { echo "Pulp source status failed" >&2; exit 1; }
-test -z "$PULP_STATUS"
-: "${PULP_SDK_ARCHIVE:?Set the approved Pulp SDK archive}"
-: "${VELLUM_SDK_ARCHIVE:?Set the approved Vellum SDK archive}"
-: "${APPROVED_PULP_SDK_ARCHIVE_SHA256:?Set the approved Pulp SDK digest}"
-: "${APPROVED_VELLUM_ARCHIVE_SHA256:?Set the approved Vellum digest}"
-PULP_SDK_ARCHIVE_SHA256="$(shasum -a 256 "$PULP_SDK_ARCHIVE" | awk '{print $1}')"
-VELLUM_ARCHIVE_SHA256="$(shasum -a 256 "$VELLUM_SDK_ARCHIVE" | awk '{print $1}')"
-printf 'pulp_sdk_archive_sha256=%s\nvellum_archive_sha256=%s\n' \
-  "$PULP_SDK_ARCHIVE_SHA256" "$VELLUM_ARCHIVE_SHA256"
-test "$PULP_SDK_ARCHIVE_SHA256" = "$APPROVED_PULP_SDK_ARCHIVE_SHA256"
-test "$VELLUM_ARCHIVE_SHA256" = "$APPROVED_VELLUM_ARCHIVE_SHA256"
-SDK_EXTRACT_ROOT="${PULP_WORKTREES_ROOT:-$PWD}/tone3000-sdk-extract"
-test ! -e "$SDK_EXTRACT_ROOT"
-mkdir "$SDK_EXTRACT_ROOT"
-tar -xzf "$PULP_SDK_ARCHIVE" -C "$SDK_EXTRACT_ROOT"
-PULP_SDK="$SDK_EXTRACT_ROOT/pulp-sdk"
-test -d "$PULP_SDK"
+: "${PULP_SOURCE:?Set the clean Pulp checkout}" "${AAX_SDK_DIR:?Set the Avid SDK root}"
+: "${SOURCE_SHA:?Set the approved main commit}" "${PULP_SOURCE_SHA:?Set the Pulp tag commit}"
+: "${PULP_SDK_VERSION:?Set the approved SDK version}" "${VELLUM_VERSION:?Set the Vellum version}"
+: "${PULP_SDK_ARCHIVE:?Set the Pulp SDK archive}" "${VELLUM_SDK_ARCHIVE:?Set the Vellum SDK archive}"
+: "${APPROVED_PULP_SDK_ARCHIVE_SHA256:?Set the Pulp digest}"
+: "${APPROVED_VELLUM_ARCHIVE_SHA256:?Set the Vellum digest}"
+export T3K_CATALOG_CLIENT_ID
+test -x "$PULP_SOURCE/tools/ci/governed-build.sh"
+test -d "$AAX_SDK_DIR"
+tone_head=$(git rev-parse --verify HEAD)
+pulp_head=$(git -C "$PULP_SOURCE" rev-parse --verify HEAD)
+tag_head=$(git -C "$PULP_SOURCE" rev-parse --verify "refs/tags/v$PULP_SDK_VERSION^{commit}")
+test "$tone_head" = "$SOURCE_SHA"
+test "$pulp_head" = "$PULP_SOURCE_SHA"
+test "$tag_head" = "$pulp_head"
+tone_status=$(git status --porcelain --untracked-files=all)
+pulp_status=$(git -C "$PULP_SOURCE" status --porcelain --untracked-files=all)
+test -z "$tone_status"
+test -z "$pulp_status"
 test ! -e build-v0.0.4
-test -f "$PULP_SDK/lib/cmake/Pulp/PulpConfig.cmake"
-test -f "$PULP_SDK/sdk-provenance.json"
-test "$(jq -r .kind "$PULP_SDK/sdk-provenance.json")" = release
-test "$(jq -r .distribution_eligible "$PULP_SDK/sdk-provenance.json")" = true
-test "$(jq -r .sdk_version "$PULP_SDK/sdk-provenance.json")" = "$PULP_SDK_VERSION"
-test "$(jq -r .source_git_sha "$PULP_SDK/sdk-provenance.json")" = "$PULP_SOURCE_SHA"
-test "$(jq -r .source_git_dirty "$PULP_SDK/sdk-provenance.json")" = false
-test "$(jq -r .profile "$PULP_SDK/sdk-provenance.json")" = official-release
-test "$(jq -r .build_profile "$PULP_SDK/sdk-provenance.json")" = release
-test "$(jq -r .platform "$PULP_SDK/sdk-provenance.json")" = darwin-arm64
-test "$(jq -r .features.audio_probes "$PULP_SDK/sdk-provenance.json")" = false
-test "$(jq -r .features.bridge_exec "$PULP_SDK/sdk-provenance.json")" = false
-test "$(jq -r .features.tracing "$PULP_SDK/sdk-provenance.json")" = false
-VELLUM_DIRS=( "$PULP_SDK"/share/pulp/vellum-sdk/* )
-test "${#VELLUM_DIRS[@]}" -eq 1 && test -d "${VELLUM_DIRS[0]}" && test ! -L "${VELLUM_DIRS[0]}"
-VELLUM_RECORDS=( "$PULP_SDK"/share/pulp/vellum-sdk/*/pulp-vellum-provenance.json )
-test "${#VELLUM_RECORDS[@]}" -eq 1 && test -f "${VELLUM_RECORDS[0]}" && test ! -L "${VELLUM_RECORDS[0]}"
-VELLUM_RECORD="${VELLUM_RECORDS[0]}"
-test "$(jq -r .schema "$VELLUM_RECORD")" = pulp.vellum-sdk-provenance.v1
-test "$(jq -r .source "$VELLUM_RECORD")" = pinned-release
-test "$(jq -r .verified "$VELLUM_RECORD")" = true
-test "$(jq -r .tag "$VELLUM_RECORD")" = "v$VELLUM_VERSION"
-test "$(jq -r .version "$VELLUM_RECORD")" = "$VELLUM_VERSION"
-test "$(jq -r .archive_sha256 "$VELLUM_RECORD")" = "$VELLUM_ARCHIVE_SHA256"
-printf '%s\n' "$(jq -r .manifest_sha256 "$VELLUM_RECORD")" | grep -Eq '^[0-9a-f]{64}$'
+test ! -L build-v0.0.4
+SDK_EXTRACT_ROOT=$(mktemp -d "$(dirname "$PWD")/tone-sdk.XXXXXXXX")
+PULP_SDK="$SDK_EXTRACT_ROOT/pulp-sdk"
+python3 -B tools/release/extract_v004_sdk.py "$SDK_EXTRACT_ROOT" "$PULP_SDK_ARCHIVE" "$APPROVED_PULP_SDK_ARCHIVE_SHA256" \
+    "$VELLUM_SDK_ARCHIVE" "$APPROVED_VELLUM_ARCHIVE_SHA256" "$PULP_SOURCE" \
+    "$pulp_head" "$PULP_SDK_VERSION" "$VELLUM_VERSION"
+python3 -B "$PULP_SOURCE/tools/scripts/sdk_provenance.py" verify \
+  --prefix "$PULP_SDK" --platform darwin-arm64 --source-sha "$PULP_SOURCE_SHA"
 cmake -S native -B build-v0.0.4 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_PREFIX_PATH="$PULP_SDK" \
   -DPulp_DIR:PATH="$PULP_SDK/lib/cmake/Pulp" -DT3K_BUILD_VERSION=0.0.4 \
-  -DPULP_ENABLE_AAX=ON -DPULP_AAX_SDK_DIR="$AAX_SDK_DIR" \
-  -DT3K_AAX_PREVIEW=ON -DT3K_REQUIRE_CATALOG_SIGN_IN=ON
+  -DPULP_ENABLE_AAX:BOOL=ON -DPULP_AAX_SDK_DIR="$AAX_SDK_DIR" \
+  -DT3K_AAX_PREVIEW:BOOL=ON -DT3K_REQUIRE_CATALOG_SIGN_IN=ON
 grep -Fx "Pulp_DIR:PATH=$PULP_SDK/lib/cmake/Pulp" build-v0.0.4/CMakeCache.txt
 "$PULP_SOURCE/tools/ci/governed-build.sh" cmake --build build-v0.0.4 \
   --target Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 \
@@ -88,8 +66,9 @@ grep -Fx "Pulp_DIR:PATH=$PULP_SDK/lib/cmake/Pulp" build-v0.0.4/CMakeCache.txt
   tone3000-test-gpu-eligibility tone3000-render-model
 ```
 
-- [ ] Record the exact build log, compiler/toolchain versions, and every output bundle
-  path, size, and SHA-256. Confirm all five formats are present.
+- [ ] Save the log, the compiler and toolchain versions, and every output bundle
+  path, size, and SHA-256. Hash the five unsigned executables in the governed
+  build log before staging. Retain the checksum file and its own SHA-256.
 - [ ] Run the eligibility and rig/state tests. Run the 48 kHz A1 matrix with
   `native/tools/compare-hosted-gpu.py` for one and four independent instances at
   32, 64, and 128 frames. Record fixture hashes, A/A controls, per-lane peak
@@ -102,41 +81,17 @@ grep -Fx "Pulp_DIR:PATH=$PULP_SDK/lib/cmake/Pulp" build-v0.0.4/CMakeCache.txt
   AppleDouble files, forbidden markers, missing `pulp-build-info`, stale artifacts,
   or a dirty-source provenance record.
 - [ ] Admit the separate release-validation change that provides
-  `tools/release/validate-v004.sh` and its focused tests. Record the merged
-  validator source commit before using the command below. This checklist change
-  does not carry that validator implementation.
+  `tools/release/validate-v004.sh`, `tools/release/stage_v004.py`, and their
+  focused tests. Record the merged source commit before using either tool. The
+  staging tool must hash the approved SDK/Vellum archives and write missing
+  archive identities only to the staged bundle build-info records. A root SDK
+  marker without a trusted archive identity is not release evidence. This
+  checklist change does not carry those implementations.
 - [ ] Hash the exact Pulp SDK and Vellum archives from their files and compare the
   results with the approved values. Preserve those computed hashes with the staging
   record before signing. The expanded package build-info records must carry the same
   Pulp SDK archive SHA-256, Vellum version, and Vellum archive SHA-256.
 
-Retain the governed build output containing the computed archive hashes. The same
-values are reused below for final validation. Record the exact validator source
-commit and its focused test transcript with the release receipts before treating
-the validation step as satisfied.
-
-After signing, notarization, and stapling, run the read-only validator against the
-exact expanded package inputs. Before relying on its result, attach the exact
-validator source and focused tests that prove each required check for the
-package signature, ticket, Gatekeeper assessment, PACE verification, and strict
-codesign state. This checklist does not make those implementation claims on its
-own.
-
-```sh
-test -x tools/release/validate-v004.sh
-python3 -B -m unittest discover -s tools/release -p 'test_*v004.py'
-tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
-  --sdk "$PULP_SDK_VERSION" --sdk-archive-sha256 "$PULP_SDK_ARCHIVE_SHA256" \
-  --sdk-archive "$PULP_SDK_ARCHIVE" \
-  --vellum-version "$VELLUM_VERSION" \
-  --vellum-archive-sha256 "$VELLUM_ARCHIVE_SHA256" \
-  --vellum-archive "$VELLUM_SDK_ARCHIVE" \
-  --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
-```
-
-Retain the validator output with the package hash. A nonzero validator result is
-a release blocker. Keep this read-only step separate from installation and
-publication, which must not be performed by the validator command.
 - [ ] Sign nested code first. Use the authorized PACE signing workflow without
   Fusion protection for AAX. Preserve the result without stripping or re-signing.
   Record the PACE tool version and resulting AAX hash. Run AAX Validator.
@@ -151,6 +106,46 @@ publication, which must not be performed by the validator command.
 - [ ] Staple and validate the ticket, then run `spctl -a -vv --type install` and
   Gatekeeper assessment on the installed app. Generate the final package SHA-256 only
   after stapling.
+
+Retain the governed build output containing the verified archive hashes. The same
+values are reused below for final validation. Record the exact validator source
+commit and its focused test transcript with the release receipts before treating
+the validation step as satisfied.
+
+After signing, notarization, and stapling, inspect the validator source
+and confirm it is read-only before running it on the final stapled package. Before relying on its result, attach the exact
+validator source and focused tests that prove each required check for the
+package signature, ticket, Gatekeeper assessment, PACE verification, and strict
+codesign state. This checklist does not make those implementation claims on its
+own.
+
+```bash
+set -euo pipefail
+test -x tools/release/validate-v004.sh
+for suite in test_validate_v004 test_stage_v004; do
+  test -f "tools/release/$suite.py"
+  /usr/bin/python3 -B - "$suite" <<'PY'
+import sys, unittest
+sys.path.insert(0, "tools/release")
+tests = unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])
+count = tests.countTestCases()
+result = unittest.TextTestRunner(verbosity=2).run(tests)
+if not count or result.testsRun != count or not result.wasSuccessful() or result.skipped:
+    sys.exit("required tests must run and pass")
+PY
+done
+tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
+  --sdk "$PULP_SDK_VERSION" --sdk-archive-sha256 "$APPROVED_PULP_SDK_ARCHIVE_SHA256" \
+  --sdk-archive "$PULP_SDK_ARCHIVE" \
+  --vellum-version "$VELLUM_VERSION" \
+  --vellum-archive-sha256 "$APPROVED_VELLUM_ARCHIVE_SHA256" \
+  --vellum-archive "$VELLUM_SDK_ARCHIVE" \
+  --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
+```
+
+Retain the validator output with the package hash. A nonzero validator result is
+a release blocker. Keep this read-only step separate from installation and
+publication, which must not be performed by the validator command.
 
 ## Live host receipts
 
