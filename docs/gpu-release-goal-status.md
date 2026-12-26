@@ -390,3 +390,8 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 ## Execution loop recovery — 2026-12-26T02:24Z
 
 - The clean PR14187 integration worktree `/Users/danielraffel/Code/pulp-a2-pr14187-push` now contains six cherry-picked A2 commits on top of remote PR14187 head `3ec155fa0b033bcda0e62180816981c73fb81ac5`. Local head is `2bf3dd6606`, `git diff --check origin/main...HEAD` is clean, and the branch remains unpushed. The focused governed test and normal pre-push review/preclaim are the next actions before a single fast-forward push to `feat/gpu-a2-provider-prototype`.
+
+## Execution loop recovery — 2026-12-26T02:24Z
+
+- The six-commit sr codex Astra review found one additional P2 in staged readback only. A cancelled staged map observed before queue/scope completion can still admit sequence 1. Imported-memory and timeout-lifetime paths passed. Review receipt `/Users/danielraffel/Library/Logs/tone3000-release/a2-session/astra-map.md` is 3,304 bytes, SHA-256 `40eeec96b150038b7c8ec1f4ea6576291d03ff3837544678d83d7983e8176eb0`.
+- PR14187 integration is held again. The prepared six-commit branch must not be pushed until the deterministic staged-cancellation repair has a proving test and fresh exact-head Astra review.
