@@ -17,11 +17,12 @@ class MatrixTest(unittest.TestCase):
     def exercise(self, change=lambda path, log: log, duplicate_lanes=False,
                  frames=500, corrupt_lane=None, elapsed_ns=12000, fewer=0,
                  first_delay_ns=1, final_delay_ns=1, extra_budget_ns=0,
-                 mutate_after_validation=None, deadline_change=None, input_path=None, captured_inputs=None):
+                 mutate_after_validation=None, deadline_change=None, input_path=None, model_path=None,
+                 captured_inputs=None):
         def render(cmd, stdout, **kwargs):
             wav, timing = Path(cmd[3]), Path(cmd[4])
             if captured_inputs is not None:
-                captured_inputs.append(Path(cmd[2]).read_bytes())
+                captured_inputs.append((Path(cmd[1]).read_bytes(), Path(cmd[2]).read_bytes()))
             deadline = Path(cmd[cmd.index("--deadline-telemetry") + 1])
             gpu = int("--gpu" in cmd)
             count = int(cmd[cmd.index("--instances") + 1])
@@ -70,7 +71,8 @@ class MatrixTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=render), \
                 patch.dict(matrix.__globals__, validate_a1_model=lambda _: None,
                            validate_stereo_48k_input=(mutate_after_validation or (lambda _: frames))), \
-                patch.object(sys, "argv", ["matrix", __file__, __file__, str(input_path or __file__), tmp]):
+                patch.object(sys, "argv", ["matrix", __file__, str(model_path or __file__),
+                                           str(input_path or __file__), tmp]):
             matrix()
             return json.loads((Path(tmp) / "summary.json").read_text(), parse_constant=self.fail)
 
@@ -197,6 +199,8 @@ class MatrixTest(unittest.TestCase):
     def test_renderer_receives_private_snapshot_after_source_mutation(self):
         seen_inputs = []
         with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "original.nam"
+            model.write_bytes(b"original model")
             source = Path(tmp) / "input.wav"
             with wave.open(str(source), "wb") as audio:
                 audio.setparams((2, 2, 48000, 0, "NONE", ""))
@@ -205,13 +209,14 @@ class MatrixTest(unittest.TestCase):
 
             def mutate_after_snapshot(snapshot):
                 self.assertNotEqual(snapshot, source)
+                model.write_bytes(b"replacement model")
                 source.write_bytes(original[:-1] + b"\x01")
                 return 500
 
-            self.exercise(input_path=source, captured_inputs=seen_inputs,
+            self.exercise(input_path=source, model_path=model, captured_inputs=seen_inputs,
                           mutate_after_validation=mutate_after_snapshot)
         self.assertEqual(len(seen_inputs), 24)
-        self.assertTrue(all(data == original for data in seen_inputs))
+        self.assertEqual(seen_inputs, [(b"original model", original)] * 24)
 
     def test_repeat_delivery_and_latency(self):
         for old, new in (("fallback_blocks=0", "fallback_blocks=1"), ("gpu_blocks=1", "gpu_blocks=0"),
