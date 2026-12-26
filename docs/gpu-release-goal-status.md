@@ -395,3 +395,7 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 
 - The six-commit sr codex Astra review found one additional P2 in staged readback only. A cancelled staged map observed before queue/scope completion can still admit sequence 1. Imported-memory and timeout-lifetime paths passed. Review receipt `/Users/danielraffel/Library/Logs/tone3000-release/a2-session/astra-map.md` is 3,304 bytes, SHA-256 `40eeec96b150038b7c8ec1f4ea6576291d03ff3837544678d83d7983e8176eb0`.
 - PR14187 integration is held again. The prepared six-commit branch must not be pushed until the deterministic staged-cancellation repair has a proving test and fresh exact-head Astra review.
+
+## Execution loop recovery — 2026-12-26T02:24Z gate note
+
+- The six-commit PR14187 integration branch remains local at `2bf3dd6606` and was not pushed. Its focused `pulp build pulp-test-gpu-dawn-shared-io-a2` could not configure on this overloaded host because the cached Dawn archive was `9012e32207a540c5eaa8f60afb3377381a3d5de66d3fa57e5ae029ec57b494bc` instead of the locked `dd3b0b925d35c05198e8a0b322cc8cd665c003b50a4072058d69796b67fdf060`; the checkout CLI also mismatched v1.312.0 versus v1.311.0. This is an environment/cache hold, not a test-pass claim. CI or a valid cache host remains the proving route after the staged-cancellation repair.
