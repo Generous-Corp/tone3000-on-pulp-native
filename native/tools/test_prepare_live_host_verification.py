@@ -7,7 +7,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import plistlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,7 +21,8 @@ MODULE_PATH = Path(__file__).with_name("prepare-live-host-verification.py")
 SPEC = importlib.util.spec_from_file_location("prepare_live_host_verification", MODULE_PATH)
 assert SPEC and SPEC.loader
 MODULE = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(MODULE)
+with mock.patch.object(sys, "path", [str(MODULE_PATH.parent), *sys.path]):
+    SPEC.loader.exec_module(MODULE)
 
 
 class PrepareLiveHostVerificationTests(unittest.TestCase):
@@ -27,73 +30,134 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.plugin = self.root / "TONE3000.vst3"
-        self.plugin.write_bytes(b"exact plugin bytes")
+        (self.plugin / "Contents").mkdir(parents=True)
+        (self.plugin / "Contents" / "binary").write_bytes(b"exact plugin bytes")
+        (self.plugin / "Contents").chmod(0o755)
+        (self.plugin / "Contents/binary").chmod(0o755)
         self.fixture = self.root / "fixture.wav"
         with wave.open(str(self.fixture), "wb") as audio:
             audio.setnchannels(2)
             audio.setsampwidth(2)
             audio.setframerate(48000)
             audio.writeframes(b"\0\0\0\0" * 64)
+        self.fixture_sha256 = hashlib.sha256(self.fixture.read_bytes()).hexdigest()
 
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_fixture_validation_is_fail_closed_for_missing_and_malformed_files(self):
-        self.assertEqual({"present": False}, MODULE.validate_fixture(self.root / "missing.wav"))
-        malformed = self.root / "malformed.wav"
-        malformed.write_bytes(b"not a wav")
-        result = MODULE.validate_fixture(malformed)
-        self.assertTrue(result["present"])
-        self.assertFalse(result["readable"])
-        self.assertIn("error", result)
-
-    def test_fixture_validation_accepts_stereo_48k_nonempty_input(self):
-        self.assertEqual(
-            {"present": True, "readable": True, "channels": 2, "sample_rate_hz": 48000,
-             "frames": 64, "valid_pinned_stereo_48k": True},
-            MODULE.validate_fixture(self.fixture),
-        )
-
-    def test_hashing_and_bundle_inventory_are_deterministic(self):
-        expected = hashlib.sha256(self.plugin.read_bytes()).hexdigest()
-        self.assertEqual(expected, MODULE.sha256(self.plugin))
-        app = self.root / "Logic Pro.app"
-        info = app / "Contents/Info.plist"
-        info.parent.mkdir(parents=True)
-        info.write_bytes(plistlib.dumps({
-            "CFBundleIdentifier": "com.apple.logic10",
-            "CFBundleShortVersionString": "11.0",
-            "CFBundleVersion": "1100",
-        }))
-        self.assertEqual(
-            {"present": True, "path": str(app), "bundle_id": "com.apple.logic10",
-             "version": "11.0", "build": "1100"},
-            MODULE.bundle_version(app),
-        )
-
-    def test_cli_manifest_is_prepared_only_and_contains_receipt_contract(self):
-        output = self.root / "manifest.json"
-        argv = [
-            str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),
-            "--output", str(output), "--source-commit", "a" * 40,
-            "--pulp-version", "1.313.0", "--vellum-version", "0.2.13",
-            "--logic-path", str(self.root / "Logic Pro.app"),
-            "--reaper-path", str(self.root / "REAPER.app"),
-            "--pro-tools-path", str(self.root / "Pro Tools.app"),
-        ]
-        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(sys, "argv", argv):
+    def invoke(self, output):
+        argv = [str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),
+                "--output", str(output), "--source-commit", "a" * 40, "--pulp-version", "1.313.0",
+                "--vellum-version", "0.2.13", "--logic-path", str(self.root / "Logic Pro.app"),
+                "--reaper-path", str(self.root / "REAPER.app"),
+                "--pro-tools-path", str(self.root / "Pro Tools.app")]
+        with contextlib.redirect_stdout(io.StringIO()) as printed, mock.patch.object(sys, "argv", argv):
             self.assertEqual(0, MODULE.main())
         manifest = json.loads(output.read_text())
-        self.assertEqual("prepared_only", manifest["status"])
-        self.assertEqual({"live_host_verification": False, "realtime_a2": False}, manifest["claims"])
-        self.assertEqual("a" * 40, manifest["provenance"]["source_commit"])
-        self.assertEqual("1.313.0", manifest["provenance"]["pulp_version"])
-        self.assertEqual("0.2.13", manifest["provenance"]["vellum_version"])
-        self.assertTrue(manifest["fixture"]["valid_pinned_stereo_48k"])
-        for field in ("cpu_fallback_result", "gpu_status_message", "state_restore_after_restart"):
-            self.assertIn(field, manifest["matrix"]["required_receipts"])
+        self.assertEqual(manifest, json.loads(printed.getvalue()))
+        return manifest
+
+    def test_cli_inventory_digests_identity_and_matrix(self):
+        app = self.root / "REAPER.app"
+        info = app / "Contents/Info.plist"
+        info.parent.mkdir(parents=True)
+        info.write_bytes(plistlib.dumps({"CFBundleIdentifier": "fm.reaper",
+                                        "CFBundleShortVersionString": "7.1", "CFBundleVersion": "710"}))
+        signed = subprocess.CompletedProcess([], 0, "", "Authority=Developer ID Application: Unit (TEST)\n")
+        with mock.patch.object(subprocess, "run", return_value=signed) as signing:
+            result = self.invoke(self.root / "receipts/test.json")
+        self.assertEqual(signing.call_args.args[0], ["/usr/bin/codesign", "-dvv", str(self.plugin.resolve())])
+        self.assertEqual(result["status"], "prepared_only")
+        self.assertEqual(result["claims"], {"live_host_verification": False, "realtime_a2": False})
+        self.assertEqual(result["provenance"], {"source_commit": "a" * 40, "pulp_version": "1.313.0",
+                         "vellum_version": "0.2.13", "codesign_identity": "Developer ID Application: Unit (TEST)"})
+        self.assertEqual(result["plugin"]["format"], "VST3")
+        self.assertEqual(result["plugin"]["sha256"],
+                         "ddf3e924c1ff92aed168a3a79af399b9df04daea256c8d085b3595dfce4d4c8e")
+        self.assertEqual(result["fixture"]["sha256"], self.fixture_sha256)
+        self.assertFalse(result["fixture"]["valid_pinned_stereo_48k"])
+        self.assertEqual(result["hosts"]["reaper"], {"present": True, "path": str(app),
+                         "bundle_id": "fm.reaper", "version": "7.1", "build": "710"})
+        for host in ("logic", "pro_tools"):
+            self.assertFalse(result["hosts"][host]["present"])
+        matrix = result["matrix"]
+        rates = [44100, 48000, 96000]
+        self.assertEqual(matrix["instances"], [1, 4])
+        self.assertEqual(matrix["block_sizes"], [32, 64, 128])
+        self.assertEqual(matrix["sample_rates_hz"], rates)
+        self.assertEqual(matrix["host_formats"], [
+            {"host": host, "format": fmt, "rates_hz": rates}
+            for host, fmt in (("logic", "AU"), ("reaper", "VST3"), ("pro_tools", "AAX"))])
+        for field in ("cpu_fallback_result", "gpu_status_message", "state_restore_after_restart",
+                      "plugin_bundle_sha256", "rendered_output_sha256", "catalog_auth_persisted"):
+            self.assertIn(field, matrix["required_receipts"])
+
+    def test_invalid_host_metadata_does_not_abort_inventory(self):
+        info = self.root / "Logic Pro.app/Contents/Info.plist"
+        info.parent.mkdir(parents=True)
+        for data in (b"bad plist", b"<?xml version='1.0'?><plist>", plistlib.dumps([]),
+                     plistlib.dumps({"CFBundleVersion": b"bad"})):
+            info.write_bytes(data)
+            self.assertIn("error", MODULE.bundle_version(info.parents[1]))
+
+    def test_failed_codesign_cannot_supply_an_identity(self):
+        failure = subprocess.CompletedProcess([], 1, "", "Authority=stale\n")
+        with mock.patch.object(subprocess, "run", return_value=failure):
+            self.assertIsNone(MODULE.codesign_identity(self.plugin))
+
+    def test_fingerprint_binds_names_types_modes_and_symlink_target(self):
+        binary = self.plugin / "Contents/binary"
+        link = self.plugin / "Contents/link"
+        before = MODULE.sha256(self.plugin)
+        binary.chmod(0o644)
+        changed = MODULE.sha256(self.plugin)
+        self.assertNotEqual(before, changed)
+        link.symlink_to("binary")
+        linked = MODULE.sha256(self.plugin)
+        self.assertNotEqual(changed, linked)
+        link.unlink()
+        link.symlink_to("./binary")
+        self.assertNotEqual(linked, MODULE.sha256(self.plugin))
+        link.unlink()
+        link.mkdir()
+        self.assertNotEqual(changed, MODULE.sha256(self.plugin))
+
+    def test_only_complete_matching_stereo_48k_is_pinned(self):
+        self.assertTrue(MODULE.validate_fixture(self.fixture, self.fixture_sha256)["valid_pinned_stereo_48k"])
+        self.assertFalse(MODULE.validate_fixture(self.fixture, "0" * 64)["valid_pinned_stereo_48k"])
+        self.fixture.write_bytes(self.fixture.read_bytes()[:-4])
+        for value in (self.fixture.read_bytes(), b"invalid"):
+            self.fixture.write_bytes(value)
+            result = MODULE.validate_fixture(self.fixture, hashlib.sha256(value).hexdigest())
+            self.assertFalse(result["readable"])
+            self.assertFalse(result["valid_pinned_stereo_48k"])
+        self.fixture.unlink()
+        self.assertFalse(MODULE.validate_fixture(self.fixture)["present"])
+
+    def test_readable_but_wrong_shape_fails_even_with_matching_pin(self):
+        for channels, rate, frames in ((1, 48000, 32), (2, 44100, 32), (2, 48000, 0)):
+            with wave.open(str(self.fixture), "wb") as audio:
+                audio.setparams((channels, 2, rate, 0, "NONE", ""))
+                audio.writeframes(bytes(frames * channels * 2))
+            result = MODULE.validate_fixture(self.fixture, hashlib.sha256(self.fixture.read_bytes()).hexdigest())
+            self.assertTrue(result["readable"])
+            self.assertFalse(result["valid_pinned_stereo_48k"])
+
+    def test_output_cannot_change_inputs(self):
+        hardlink = self.root / "hard"
+        os.link(self.fixture, hardlink)
+        alias = self.root / "alias"
+        alias.symlink_to(self.plugin)
+        escape = self.plugin / "escape"
+        escape.symlink_to(self.root)
+        before = MODULE.sha256(self.plugin)
+        for path in (self.fixture, hardlink, self.plugin, self.plugin / "new/receipt",
+                     self.plugin / "Contents/binary", alias / "new", escape / "new"):
+            with self.subTest(path=path), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.invoke(path)
+        self.assertEqual(before, MODULE.sha256(self.plugin))
+        self.assertEqual(self.fixture_sha256, hashlib.sha256(self.fixture.read_bytes()).hexdigest())
 
 
 if __name__ == "__main__":
     unittest.main()
-
