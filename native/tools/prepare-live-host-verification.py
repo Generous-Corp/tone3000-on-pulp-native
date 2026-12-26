@@ -107,7 +107,9 @@ def main() -> int:
             "required_receipts": [
                 "host_version_and_build", "plugin_bundle_sha256", "sample_rate", "block_size",
                 "instance_count", "catalog_auth_persisted", "GPU_or_CPU_path", "rendered_output_sha256",
-                "no_dialog_or_error", "editor_open_and_close", "fresh_host_restart",
+                "gpu_status_message", "cpu_fallback_result", "impulse_latency_frames",
+                "full_tail_completed", "state_restore_after_restart", "no_dialog_or_error",
+                "editor_open_and_close", "fresh_host_restart",
             ],
         },
     }

@@ -16,8 +16,10 @@ python3 native/tools/prepare-live-host-verification.py \
 For each of Logic Pro (AU), REAPER (VST3), and Pro Tools (AAX), record the exact
 host build, plug-in SHA-256, sample rate (44.1, 48, and 96 kHz), block size,
 one and four instances, catalog sign-in persistence across a host restart, the
-selected GPU or CPU path, rendered-output SHA-256, and absence of dialogs or
-errors. Capture editor open/close and a fresh-host restart for every format.
+selected GPU or CPU path, the GPU status message, the explicit CPU fallback
+result, impulse latency in frames, full-tail completion, state restoration after
+restart, rendered-output SHA-256, and absence of dialogs or errors. Capture
+editor open/close and a fresh-host restart for every format.
 
 Do not convert a manifest into a pass until the host was observed loading the
 same bundle. Do not infer A2 realtime support from a blocking-readback or
