@@ -101,7 +101,9 @@ class ManifestStructureTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             manifest, expected = self._fixture_manifest(root)
-            (root / manifest["artifacts"][0]["relative_path"]).write_bytes(b"tampered\n")
+            receipt = root / manifest["artifacts"][0]["relative_path"]
+            original = receipt.read_bytes()
+            receipt.write_bytes(bytes([original[0] ^ 1]) + original[1:])
             with patch.object(verifier, "EXPECTED_ARTIFACTS", expected), patch.object(
                 verifier, "EXPECTED_REVIEW_TARGET_HEAD", "fixture-head"
             ):
