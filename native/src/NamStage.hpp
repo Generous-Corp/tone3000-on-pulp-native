@@ -18,6 +18,12 @@ namespace t3k {
 class NamStage {
 public:
   void load(std::span<const uint8_t> bytes) {
+    // The CPU shadow state held by a live GPU node points at model_. Quiesce
+    // that node before replacing the DSP so a pending worker callback cannot
+    // dereference the old model.
+    gpu_.reset();
+    active_ = false;
+    startupPadding_ = 0;
     if (containsNamNul(bytes)) throw std::runtime_error("Invalid NAM document: raw NUL byte");
     gpuEligibility_ = inspectGpuEligibility(bytes);
     auto model = nam::get_dsp(nlohmann::json::parse(bytes.begin(), bytes.end()));
@@ -81,6 +87,9 @@ public:
     return gpu_ ? gpu_->transportStatus() : pulp::gpu_audio::GpuAudioStatus{};
   }
   GpuNam::Delivery gpuDelivery() const noexcept { return gpu_ ? gpu_->delivery() : GpuNam::Delivery{}; }
+  bool gpuShadowWorkerObserved() const noexcept {
+    return gpu_ && gpu_->shadowWorkerObserved();
+  }
   float delayDry(float sample) noexcept { return gpu_ ? gpu_->delayDry(sample) : sample; }
   NAM_SAMPLE* input() noexcept { return input_.data(); }
 

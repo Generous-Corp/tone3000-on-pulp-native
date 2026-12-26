@@ -243,8 +243,9 @@ void checkGpuOptOut(const std::filesystem::path& model) {
     require(status.requested && status.available && status.gpuActive() && status.gpuStages == 1 &&
             !status.cpuStages && status.gpuBlocks == renderInputBlocks - 2 && !status.fallbackBlocks &&
             status.recovery == pulp::gpu_audio::GpuAudioRecoveryReason::None &&
-            status.latencySamples == 384 && processor.latency_samples() == 384,
-            "GPU opt-out requires uninterrupted 48 kHz A1 hardware delivery and 384 samples of PDC");
+            status.latencySamples == 384 && processor.latency_samples() == 384 &&
+            status.shadowWorkerObserved,
+            "GPU opt-out requires uninterrupted 48 kHz A1 hardware delivery, a worker shadow and 384 samples of PDC");
     return playback;
   };
   const auto checkCpu = [](const t3k::Processor& processor, bool bypass = false) {
@@ -267,6 +268,15 @@ void checkGpuOptOut(const std::filesystem::path& model) {
     checkCpu(ref, host == &bypass);
   }
   auto& processor = static_cast<t3k::Processor&>(*live.processor());
+  // Replace the active model while the GPU worker may still have pending
+  // shadow work. NamStage must quiesce the old node before its DSP is freed.
+  play(live, false);
+  processor.loadModel(model);
+  live.prepare(48000, renderBlockFrames, 2, 2);
+  const auto reloaded = play(live, false);
+  require(std::ranges::all_of(reloaded, [](float x) { return std::isfinite(x); }) &&
+              std::ranges::any_of(reloaded, [](float x) { return std::abs(x) > 1e-6f; }),
+          "Reloading an active GPU model produced invalid or silent audio");
   processor.setGpuRequested(false);
   checkCpu(processor);
   const auto switched = play(live, false);

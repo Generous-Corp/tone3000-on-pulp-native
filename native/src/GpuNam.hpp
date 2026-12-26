@@ -9,6 +9,7 @@
 #include <pulp/runtime/crypto.hpp>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <span>
 #include <memory>
@@ -25,7 +26,18 @@ struct NamCpuKernelState {
   int maxBufferSize = 128;
   std::vector<NAM_SAMPLE> input;
   std::vector<NAM_SAMPLE> output;
+  std::atomic<std::uintptr_t> processThread{0};
+  std::atomic<uint64_t> processCalls{0};
 };
+
+inline std::uintptr_t namThreadToken() noexcept {
+  // A thread-local object's address is a stable, nonzero identity for the
+  // lifetime of that thread and cannot collide across simultaneously live
+  // threads. Unlike std::hash<std::thread::id>, this does not rely on a
+  // lossy or implementation-defined hash value for worker verification.
+  static thread_local int token = 0;
+  return reinterpret_cast<std::uintptr_t>(&token);
+}
 
 // This owner is the first base so its state outlives the neural node base
 // during destruction. The SDK may still invoke the kernel callbacks while the
@@ -55,6 +67,8 @@ inline void processNamCpu(void* raw, const float* input, float* output,
                           uint32_t frames) noexcept {
   auto* state = static_cast<NamCpuKernelState*>(raw);
   if (!state || !state->dsp || !input || !output) return;
+  state->processThread.store(namThreadToken(), std::memory_order_relaxed);
+  state->processCalls.fetch_add(1, std::memory_order_relaxed);
   if (frames > state->input.size() || frames > state->output.size()) {
     std::fill_n(output, frames, 0.0f);
     return;
@@ -99,9 +113,12 @@ public:
     problem = gpuEligibilityText(model.eligibility);
     if (model.eligibility != GpuEligibility::Eligible) return {};
 
-    auto cpuState = std::make_unique<NamCpuKernelState>(NamCpuKernelState{
-        .dsp = &cpu, .sampleRate = 48000.0, .maxBufferSize = static_cast<int>(quantum),
-        .input = std::vector<NAM_SAMPLE>(quantum), .output = std::vector<NAM_SAMPLE>(quantum)});
+    auto cpuState = std::make_unique<NamCpuKernelState>();
+    cpuState->dsp = &cpu;
+    cpuState->sampleRate = 48000.0;
+    cpuState->maxBufferSize = static_cast<int>(quantum);
+    cpuState->input.resize(quantum);
+    cpuState->output.resize(quantum);
     GpuNeuralCpuKernel cpuKernel{
         .state = cpuState.get(), .prepare = prepareNamCpu,
         .process = processNamCpu, .reset = resetNamCpu};
@@ -184,6 +201,7 @@ public:
   // Each transport invocation emits the next quantum. The adapter consumes
   // that quantum on subsequent samples, independently of the host block size.
   float processSample(float sample) noexcept {
+    audioThread_.store(namThreadToken(), std::memory_order_relaxed);
     const float output = wet_[position_];
     input_[position_++] = sample;
     if (position_ == quantum) {
@@ -203,6 +221,14 @@ public:
     return out;
   }
 
+  bool shadowWorkerObserved() const noexcept {
+    const auto* state = state_.get();
+    const auto calls = state ? state->processCalls.load(std::memory_order_relaxed) : 0;
+    const auto shadowThread = state ? state->processThread.load(std::memory_order_relaxed) : 0;
+    const auto audioThread = audioThread_.load(std::memory_order_relaxed);
+    return calls > 0 && shadowThread != 0 && audioThread != 0 && shadowThread != audioThread;
+  }
+
   auto transportStatus() const noexcept { return transport_.status_snapshot(); }
   Delivery delivery() const noexcept { return transport_.delivery_snapshot(); }
 
@@ -214,6 +240,7 @@ private:
   std::array<float, quantum> input_{}, wet_{};
   std::array<float, latency> dry_{};
   std::size_t position_ = 0, dryPosition_ = 0;
+  std::atomic<std::uintptr_t> audioThread_{0};
   pulp::gpu_audio::GpuAudioTransport transport_;
 };
 
