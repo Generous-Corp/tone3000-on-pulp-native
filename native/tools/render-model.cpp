@@ -83,6 +83,7 @@ int main(int argc, char** argv) {
   if (argc < 4) {
     std::cerr << "Usage: " << argv[0]
               << " <file.nam|file.tonepreset> <input.wav> <output.wav> [timings.txt]"
+                 " [--restore-headless-state <file> (uses saved rig instead of positional model)]"
                  " [--cabinet <file.wav>] [--block <frames>]"
                  " [--append-model <file.nam> | --append-ir <file.wav>]..."
                  " [--block-settings <index,input,output,mix[,size,normalize]>]"
@@ -103,6 +104,7 @@ int main(int argc, char** argv) {
     bool pace = false;
     bool deadlineBurst = false;
     bool defaultState = false;
+    std::filesystem::path restoreHeadless;
     const char* timingPath = nullptr;
     const char* metricsPath = nullptr;
     int option = 4;
@@ -150,6 +152,10 @@ int main(int argc, char** argv) {
         vst3Path = argv[option + 1];
       } else if (name == "--state") {
         statePath = argv[option + 1];
+      } else if (name == "--restore-headless-state") {
+        if (!restoreHeadless.empty() || !*argv[option + 1])
+          throw std::runtime_error("Expected one nonempty headless state path");
+        restoreHeadless = argv[option + 1];
       } else if (name == "--default-state") {
         if (std::string_view(argv[option + 1]) != "on")
           throw std::runtime_error("Expected --default-state on");
@@ -194,6 +200,22 @@ int main(int argc, char** argv) {
     if (referenceChainDelay &&
         (gpuRequested || !vst3Path.empty() || modelPath.extension() == ".tonepreset"))
       throw std::runtime_error("Reference chain delay requires a headless CPU model render");
+    if (!restoreHeadless.empty()) {
+      pace = true;  // The saved preference may enable asynchronous GPU execution.
+      if (!vst3Path.empty() || !statePath.empty() || defaultState || gpuRequested ||
+          modelPath.extension() == ".tonepreset" || !cabinetPath.empty() ||
+          !appendedBlocks.empty() || !blockSettings.empty() || instanceCount != 1 || deadlineBurst)
+        throw std::runtime_error("Headless restore requires one instance and no rig overrides");
+      if (!std::filesystem::is_regular_file(restoreHeadless))
+        throw std::runtime_error("Expected a regular headless state file");
+      for (const std::filesystem::path& destination : {
+               std::filesystem::path(argv[3]), saveStatePath, std::filesystem::path(timingPath ? timingPath : ""),
+               std::filesystem::path(metricsPath ? metricsPath : "")}) {
+        if (!destination.empty() && std::filesystem::exists(destination) &&
+            std::filesystem::equivalent(destination, restoreHeadless))
+          throw std::runtime_error("Cannot overwrite the headless state input");
+      }
+    }
     if (gpuRequested && !statePath.empty())
       throw std::runtime_error("--state already supplies the saved GPU preference");
     if (defaultState && (vst3Path.empty() || !statePath.empty() || gpuRequested ||
@@ -266,10 +288,33 @@ int main(int argc, char** argv) {
       if (paced) std::cout << "host_latency_samples=" << plugin->latency_samples() << '\n';
       if (!saveStatePath.empty()) saveState(plugin->save_state());
     } else {
-      host = std::make_unique<pulp::format::HeadlessHost>(createModelProcessor);
-      loadPresetInput(*host);
+      std::vector<uint8_t> restored;
+      if (restoreHeadless.empty()) {
+        host = std::make_unique<pulp::format::HeadlessHost>(createModelProcessor);
+        loadPresetInput(*host);
+      } else {
+        // A fresh processor must reconstruct the rig exclusively from the
+        // saved bytes. Loading the positional model here would mask a bad restore.
+        std::ifstream file(restoreHeadless, std::ios::binary);
+        if (!file) throw std::runtime_error("Could not open headless state");
+        restored.assign(std::istreambuf_iterator<char>(file), {});
+        host = std::make_unique<pulp::format::HeadlessHost>(
+            +[]() -> std::unique_ptr<pulp::format::Processor> {
+              return t3k::Processor::makeDelayReference(referenceChainDelay);
+            });
+        if (restored.empty() || !host->load_state(restored))
+          throw std::runtime_error("Headless processor rejected saved state");
+        const auto& processor = static_cast<const t3k::Processor&>(*host->processor());
+        if (referenceChainDelay && processor.gpuStatus().requested)
+          throw std::runtime_error("Reference chain delay requires saved CPU state");
+      }
       host->prepare(input->sample_rate, static_cast<int>(block), 2, 2);
-      if (!saveStatePath.empty()) saveState(host->save_state());
+      if (!restored.empty() || !saveStatePath.empty()) {
+        const auto state = host->save_state();
+        if (!restored.empty() && state != restored)
+          throw std::runtime_error("Headless state changed after prepare");
+        saveState(state);
+      }
     }
     std::vector<std::unique_ptr<pulp::format::HeadlessHost>> extraHosts;
     for (unsigned index = 1; index < instanceCount; ++index) {
