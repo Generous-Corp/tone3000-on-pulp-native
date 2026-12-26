@@ -38,6 +38,15 @@ This reconciliation is carried by draft [TONE PR 40](https://github.com/Generous
 at `06809d4f56d85b6b0e9a53eaea90b1db727d2351`. It is status-only and remains
 unarmed pending exact-head checks and standing review.
 
+Packaging audit work opened draft [TONE PR 41](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/41)
+at commits `29326b2a117e1079ce9ad7abdc0dc8503813bd9a` and
+`40ee602578dc62ffb43f81517d50e02f7f0faaf0`. The validator now rejects the
+held Pulp 1.313.0 version and digest
+`6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532`.
+The exact-head Astra re-review found no remaining findings. The focused suite
+passed 69 tests with 2 skips. This is a gate repair only and does not make the
+held SDK eligible for publication.
+
 ## Release plan
 
 | Gate | Evidence | Remaining work |
