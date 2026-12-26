@@ -151,3 +151,10 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 
 - Astra reviewed the matrix milestone and found one actionable telemetry gap. The parser accepted `gpu_blocks>0` while `completed_blocks=0`. PR 24 was repaired and pushed at exact head `24eaaa0` (verify via remote). It now captures `completed_blocks` and requires it to equal delivered GPU blocks, with a regression case. Synthetic suite remains 4/4 passing in 0.131s on Python 3.14.6. This remains synthetic harness evidence only, with no live GPU or DAW claim.
 - Astra reviewed the Pulp lock repair. Public v0.2.13 tag, commit, archive digests and manifest anchors match. Remaining gates are a governed Pulp SDK build and whole-tree forbidden-marker scan against the corrected archive. The lock update itself remains unpushed until gates and exact-head review are complete.
+
+## Execution loop recovery — 2026-12-26T00:57Z
+
+- Astra's exact-head review found that PR 24 still accepted duplicated four-instance lane outputs. The matrix parser now requires all primary and extra CPU lane hashes to be distinct and all primary and extra GPU lane hashes to be distinct. A synthetic duplicate-lane regression was added.
+- TONE3000 PR 24 was pushed at exact head `073e3f3b8d5e1d3c19546a28f89e8c8177db87bd` after `python3 -B native/tools/test-compare-hosted-gpu.py` passed 5/5 and `git diff --check` passed. This remains synthetic harness evidence only, with no live GPU or DAW claim. The PR remains draft and unarmed pending CI and exact-head review.
+- Astra continues to hold PR 20 because its validator does not independently enforce the approved SDK archive SHA-256 and Vellum version/digest in build provenance. PR 21 has no actionable documentation finding.
+- The corrected Pulp SDK configure was started in `/Users/danielraffel/Code/pulp-tone3000-sdk-lock/build-v0213-sdk` against the public Vellum v0.2.13 lock. Build output remains unverified until configure, build, install, provenance stamping, and forbidden-marker scans complete.
