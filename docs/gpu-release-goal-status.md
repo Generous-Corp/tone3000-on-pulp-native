@@ -1,7 +1,7 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 04:26 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 04:31 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
@@ -15,14 +15,17 @@ CI and the standing review before using any source for a build.
 | Independent matrix | [Harness](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/18) merged. [Receipt checks](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/24) [merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/73c1919c89101216a9116c808be82728907422c6). Every full diagnostic cell below failed waveform parity. | Run one and four independent instances at 32, 64 and 128 frames with CPU/GPU/GPU/CPU order. Require A/A agreement, per-lane residual at or below −95 dBFS, p95 callback duration within the buffer budget (0.667, 1.333 or 2.667 ms at 48 kHz, rounded here), zero deadline misses and zero unexpected fallbacks. |
 | Editor and grouped execution | Vellum 0.2.13 includes [Dawn initialization](https://github.com/Generous-Corp/vellum/pull/1606) and [mixed-provider isolation](https://github.com/Generous-Corp/vellum/pull/1627). Neither proves the reported Logic warning has cleared. The Vellum owner retains the editor and grouped work. | Verify editor open, close, reopen and multi-instance behavior in Logic, REAPER and Pro Tools. Keep editor rendering separate from audio acceleration. |
 | SDK | [Vellum 0.2.13](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.13) is pinned by [Pulp's merged update](https://github.com/Generous-Corp/pulp/pull/14270). The [macOS shipping issue](https://github.com/Generous-Corp/pulp/issues/14167) is open. | Verify the next official arm64 SDK, tag, source, lock, provider, release provenance and shipping scan. Reject Pulp 1.309.0 through 1.312.0. A source install cannot qualify. |
-| Packaging | [Validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/20) is in draft. [Checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/21) has a [review hold](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/21#issuecomment-8084168846) on SDK dependency resolution. [Host preparation merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/91e67e77bcd6e47d29ac6bbaa8d28c5a624f5676). | Repair holds, admit reviewed changes, rebuild clean Standalone, AUv2, VST3, CLAP and AAX, verify all component bills of materials and bind executable and archive hashes. |
+| Packaging | [Validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/20) is ready for independent review. [Checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/21) is in draft after the [scope repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/21#issuecomment-8084561120). [Host preparation merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/91e67e77bcd6e47d29ac6bbaa8d28c5a624f5676). | Repair holds, admit reviewed changes, rebuild clean Standalone, AUv2, VST3, CLAP and AAX, verify all component bills of materials and bind executable and archive hashes. |
 | Signing and live tests | No eligible signed package was verified in this snapshot. Prepared manifests are inventories only. | Verify PACE on AAX, strict Developer ID signatures, notarization acceptance, stapling and Gatekeeper. Match the installed bytes to the final payload and loaded modules in all three hosts. |
 | Publication | No eligible release has passed the final review. | Obtain independent release review of the final source, package and receipts. Publish only those verified bytes and verify the public URL, SHA-256, source commit, SDK, Pulp and Vellum versions. |
 
 ## Recovery and next actions
 
 - The [Pulp 1.313.0 version proposal](https://github.com/Generous-Corp/pulp/pull/14283)
-  includes the Vellum 0.2.13 pin in its base. No 1.313.0 release archive has
+  named [this base lock](https://github.com/Generous-Corp/pulp/blob/c3f9da2ab4dba2bd071583518c5e99dc7437bcf6/pulp.lock)
+  with Vellum 0.2.13. The lock SHA-256 was
+  `208860e54180a17b7e3e72b3a6e64e4e8cbb4e3e20592dbc9720da547f1b7083`.
+  No 1.313.0 release archive has
   been verified. The M5s Claude session paused on a provider quota error.
   Vellum editor and grouped execution ownership remains with M5s.
 - The public v0.0.3 installer and checksum were downloaded again. The bytes
@@ -58,8 +61,10 @@ CI and the standing review before using any source for a build.
 - The [installer validation repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/20#issuecomment-8084270220)
   passed 38 native tests. It rejects the PACE signature link and nested
   metadata in the expected AAX layout. A separate change must validate
-  that layout. A Pulp build-info repair also needs to verify the UI mode
-  against the installed SDK marker. The original downloaded archive must
+  that layout. A [Pulp build-info repair](https://github.com/Generous-Corp/pulp/pull/14279)
+  has a local successor at `34b30657f73835934cd3190ba42c68aa931395a1`.
+  It rejected mismatched UI modes and non-boolean markers after the old code
+  accepted a false marker with Vellum enabled. Four generated records passed. The original downloaded archive must
   be hashed externally, since its own digest cannot be embedded in it.
 - The checklist repair separates the required independent build evidence
   from the later validation, host and publication steps. Configuration must
@@ -95,13 +100,14 @@ Times are rounded to the nearest microsecond.
 | 4 | 64 | 1324 / 1961 / 1953 / 1237 | 1947 / 6788 / 6964 / 969 |
 | 4 | 128 | 2550 / 2066 / 2010 / 2510 | 763 / 102 / 40 / 308 |
 
-The same-backend repeats were byte-identical on every lane. Each GPU trial
-reported 7,576 delivered blocks per lane, zero fallback blocks and 384 frames
-of latency. Over 969,722 aligned frames the peak residuals were −90.70,
+The same-backend repeats were byte-identical on every lane. GPU runs
+reported 7,576 delivered blocks for one instance or 30,304 in aggregate
+for four, zero fallback blocks and 384 frames of latency. The aggregate
+cannot establish equal delivery on each lane. Over 969,722 aligned frames the peak residuals were −90.70,
 −90.19, −85.82 and −89.37 dBFS for lanes 1 through 4 at all buffer sizes.
 Lane 1 also reached −90.70 dBFS alone. The four 64-frame lanes exceeded
-the limit on 298, 408, 560 and 648 samples. The error persisted into the last
-second. Investigate model arithmetic and callback cost separately. All six
+the limit on 298, 408, 560 and 648 samples. Investigate model arithmetic and
+callback cost separately. All six
 cells failed the −95 dBFS criterion. None qualifies for release.
 
 ### Recheck or repeat the historical diagnostic
@@ -143,10 +149,46 @@ cp tone3000-render-model libvellum-skia-dawn-provider-d7578929598a.dylib \
    diagnose-matrix.py "$run/"
 cd "$run"
 DYLD_LIBRARY_PATH="$PWD" python3 -B diagnose-matrix.py > run.log 2>&1
+python3 - <<'PYTHON'
+import json, pathlib
+data = json.loads(pathlib.Path("diagnostic/diagnostic-results.json").read_text())
+cells = data["cells"]
+expected = [(n, b) for n in (1, 4) for b in (32, 64, 128)]
+if (data["scope"] != "diagnostic_only" or data["frames"] != 970106 or
+        [(c["instances"], c["block"]) for c in cells] != expected):
+    raise SystemExit("Unexpected diagnostic matrix")
+for cell in cells:
+    runs, lanes = cell["trials"], cell["lanes"]
+    count = cell["instances"]
+    if ([(r["trial"], r["mode"]) for r in runs] !=
+            list(enumerate(("cpu", "gpu", "gpu", "cpu"), 1)) or
+            [x["lane"] for x in lanes] != list(range(1, count + 1)) or
+            any("error" in row for row in [cell, *runs, *lanes])):
+        raise SystemExit("Missing or failed trials or lanes")
+    for r in runs:
+        if (r["returncode"] != 0 or len(r["waves"]) != count or
+                r["callbacks"] != (data["frames"] + cell["block"] - 1) // cell["block"]):
+            raise SystemExit("Incomplete renderer evidence")
+        print(r["mode"], r["p95_us"], r["misses"], r["gpu_blocks"], r["fallbacks"])
+    for lane in lanes:
+        if lane["compared_frames"] != 969722:
+            raise SystemExit("Incomplete waveform comparison")
+        print(lane["lane"], lane["cpu_AA"], lane["gpu_AA"],
+              lane["peak_db"], lane["above_threshold"])
+PYTHON
 shasum -a 256 diagnostic/diagnostic-results.json
 ```
 
 ### Isolating the waveform error
+
+A separate CPU replay reproduced all 3,862,544 history-valid captured
+samples byte for byte. Against a double-precision reference, the CPU
+peak error was −98.634 dBFS and the GPU peak was −86.877 dBFS. The CPU
+was closer on all 960 frames where CPU and GPU differed by more than
+−95 dBFS. The replay report SHA-256 was
+`d54d603ae5a58c86dec66e634a8f0ed7819d649af93822920229ee1f96365670`.
+Compare accumulation order and activation accuracy on device before
+changing the provider. Host arithmetic alone cannot qualify a GPU kernel.
 
 A separate four-instance diagnostic at 128 frames compared the aligned CPU
 shadow and GPU signals before output filtering. All four rendered files
