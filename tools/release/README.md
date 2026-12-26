@@ -27,7 +27,13 @@ digest and to every bundle's build-info record. It checks every component BOM,
 the five product identities and install paths, source provenance, binary
 development markers, strict Developer ID signatures, PACE signature on AAX,
 installer ticket, and Gatekeeper assessments of the package and standalone app.
-It requires Apple command line tools, Python 3 and PACE Fusion's `wraptool`.
+Each bundle must declare and carry exactly one Vellum provider matching the
+approved darwin-arm64 Vellum archive. Signing changes the Mach-O signature and
+its size fields. The validator checks their layout, compares all other provider
+bytes with the archive, and verifies the provider's Developer ID separately.
+Keep the complete signed file hashes for host comparisons.
+
+The validator requires Apple command line tools, Python 3 and PACE Fusion's `wraptool`.
 It does not install or publish. Independently verify the approved SDK archive
 and Vellum version before building. Retain the accepted notarization receipt,
 AAX Validator result and live host receipts separately.

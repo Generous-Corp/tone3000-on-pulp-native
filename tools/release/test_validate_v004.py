@@ -1,9 +1,12 @@
 """Synthetic parser tests only. No host, signing or release evidence."""
 import hashlib
+import io
 import json
 import plistlib
 import shutil
+import struct
 import subprocess
+import tarfile
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -13,6 +16,18 @@ from unittest.mock import patch
 from urllib.parse import quote, unquote
 
 import validate_v004 as gate
+
+
+PROVIDER = "libvellum-skia-dawn-provider-aabbccddeeff.dylib"
+
+
+def provider_bytes(content=b"pinned SDK bytes", signature=b"test signature"):
+    """Small arm64 Mach-O layout fixture. Signature verification is mocked separately."""
+    header = struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, 6, 2, 88, 0, 0)
+    linkedit = struct.pack("<II16s4Q4I", 0x19, 72, b"__LINKEDIT", 0, 16384,
+                           120, len(content) + len(signature), 1, 1, 0, 0)
+    code_signature = struct.pack("<4I", 0x1d, 16, 120 + len(content), len(signature))
+    return header + linkedit + code_signature + content + signature
 
 
 class InstallerChecks(unittest.TestCase):
@@ -25,7 +40,7 @@ class InstallerChecks(unittest.TestCase):
                                     pulp="2" * 40, team="A" * 10,
                                     package=self.root / "test.pkg")
         self.args.sdk_archive.write_bytes(b"synthetic Pulp SDK")
-        self.args.vellum_archive.write_bytes(b"synthetic Vellum SDK")
+        self.pack_vellum([PROVIDER])
         self.args.sdk_archive_sha256 = hashlib.sha256(self.args.sdk_archive.read_bytes()).hexdigest()
         self.args.vellum_archive_sha256 = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
         self.args.package.touch()
@@ -65,6 +80,7 @@ class InstallerChecks(unittest.TestCase):
             binary = contents / "MacOS" / gate.NAME
             binary.write_bytes(b"\0binary")
             binary.chmod(0o755)
+            (binary.parent / PROVIDER).write_bytes(provider_bytes(signature=b"new signature bytes"))
             (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
                 CFBundleIdentifier=bundle_id, CFBundleVersion="0.0.4",
                 CFBundleShortVersionString="0.0.4", CFBundleExecutable=gate.NAME)))
@@ -78,8 +94,18 @@ class InstallerChecks(unittest.TestCase):
                                  vellum_archive_sha256=self.args.vellum_archive_sha256),
                 "runtime_pins": {"pulp": dict(sdk_version=self.args.sdk, source_git_sha=self.args.pulp,
                                                source_git_dirty=False, build_type="Release")},
+                "bundled_runtime_libraries": [{"component": "Vellum::SkiaDawnProvider", "file": PROVIDER}],
             }))
         ET.ElementTree(document).write(self.distribution)
+
+    def pack_vellum(self, providers, data=None):
+        if data is None:
+            data = provider_bytes()
+        with tarfile.open(self.args.vellum_archive, "w:gz") as archive:
+            for provider in providers:
+                member = tarfile.TarInfo("sdk/lib/" + provider)
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
 
     def record(self, fmt):
         return self.bundles[fmt] / "Contents/Resources/pulp-build-info.json"
@@ -103,6 +129,8 @@ class InstallerChecks(unittest.TestCase):
     def test_all_bundles_and_package_checked(self):
         calls = self.check()
         self.assertEqual(5, sum(c[0] == "codesign" and "--strict" in c and "--deep" in c for c in calls))
+        self.assertEqual(5, sum(c[0] == "codesign" and c[-1].name == PROVIDER and "--strict" in c
+                                and any(str(arg).startswith("-R=") for arg in c) for c in calls))
         self.assertEqual(5, sum(c[0] == "lsbom" for c in calls))
         self.assertIn(("xcrun", "stapler", "validate", self.args.package.resolve()), calls)
         self.assertIn(("spctl", "--assess", "--type", "install", self.args.package.resolve()), calls)
@@ -138,6 +166,78 @@ class InstallerChecks(unittest.TestCase):
         shutil.rmtree(self.bundles["AU"])
         with self.assertRaisesRegex(ValueError, "missing formats.*AU"):
             self.check()
+
+    def test_one_provider_required_per_bundle(self):
+        library = self.bundles["AAX"] / "Contents/MacOS" / PROVIDER
+        for name in ("missing", "duplicate", "renamed", "wrong directory"):
+            with self.subTest(name=name):
+                path = library.with_name("libvellum-skia-dawn-provider-001122334455.dylib")
+                if name == "wrong directory":
+                    path = self.bundles["AAX"] / "Contents/Resources" / PROVIDER
+                if name != "missing":
+                    path.write_bytes(library.read_bytes())
+                if name != "duplicate":
+                    library.unlink()
+                with self.assertRaisesRegex(ValueError, "Vellum provider"):
+                    self.check()
+            path.unlink(missing_ok=True)
+            library.write_bytes(provider_bytes())
+
+    def test_provider_record_must_match_the_shipped_binary(self):
+        path = self.record("AU")
+        info = json.loads(path.read_text())
+        provider = info["bundled_runtime_libraries"][0]
+        for declarations in ([], [provider, provider], [dict(provider, file="other.dylib")],
+                             [dict(provider, component="other")], [provider, dict(provider, component="other")]):
+            with self.subTest(declarations=declarations):
+                info["bundled_runtime_libraries"] = declarations
+                path.write_text(json.dumps(info))
+                with self.assertRaisesRegex(ValueError, "Vellum provider"):
+                    self.check()
+
+    def test_provider_code_must_match_the_verified_archive_even_after_signing(self):
+        library = self.bundles["VST3"] / "Contents/MacOS" / PROVIDER
+        for data in (provider_bytes(content=b"pinned SDK Bytes"), provider_bytes()[:-1], b""):
+            with self.subTest(size=len(data)):
+                library.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, "Vellum provider"):
+                    self.check()
+
+    def test_signing_size_fields_must_agree_with_file_layout(self):
+        for field in (64, 80, 116):  # __LINKEDIT vmsize and filesize, LC_CODE_SIGNATURE datasize
+            image = bytearray(provider_bytes())
+            image[field] ^= 1
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Vellum provider layout"):
+                gate.provider_digest(image)
+
+    def test_provider_comes_from_the_archive_snapshot_that_was_hashed(self):
+        verify = gate.verified_archive_sha256
+
+        def replace_after_hashing(name, path, *args):
+            digest = verify(name, path, *args)
+            if path == self.args.vellum_archive:
+                replacement = provider_bytes(content=b"different image!")
+                self.pack_vellum([PROVIDER], replacement)
+                for bundle in self.bundles.values():
+                    (bundle / "Contents/MacOS" / PROVIDER).write_bytes(replacement)
+            return digest
+
+        with patch.object(gate, "verified_archive_sha256", side_effect=replace_after_hashing), \
+                self.assertRaisesRegex(ValueError, "Vellum provider differs from SDK"):
+            self.check()
+
+    def test_vellum_archive_requires_one_provider(self):
+        for names in ([], [PROVIDER, PROVIDER]):
+            with self.subTest(names=names):
+                self.pack_vellum(names)
+                digest = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
+                self.args.vellum_archive_sha256 = digest
+                for fmt in self.bundles:
+                    record = json.loads(self.record(fmt).read_text())
+                    record["pulp_sdk"]["vellum_archive_sha256"] = digest
+                    self.record(fmt).write_text(json.dumps(record))
+                with self.assertRaisesRegex(ValueError, "Vellum provider"):
+                    self.check()
 
     def test_duplicate_bundle(self):
         expanded = self.root / "expanded"
@@ -340,7 +440,7 @@ class InstallerChecks(unittest.TestCase):
             self.check()
 
     def test_changed_archive_and_updated_pin_cannot_reuse_old_build_info(self):
-        self.args.vellum_archive.write_bytes(b"replacement SDK")
+        self.pack_vellum([PROVIDER, "other.dylib"])
         self.args.vellum_archive_sha256 = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
         with self.assertRaisesRegex(ValueError, "SDK/Vellum provenance"):
             self.check()
