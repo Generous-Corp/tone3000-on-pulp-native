@@ -106,12 +106,15 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
     timing_path = stem.with_suffix(".ns")
     if not timing_path.is_file():
         raise SystemExit(f"renderer did not produce timing telemetry: {timing_path}")
-    timings = [int(value) / 1000 for value in timing_path.read_text().split()]
-    if len(timings) != (frames + block - 1) // block or not all(math.isfinite(t) and t >= 0 for t in timings):
+    values = timing_path.read_text().splitlines()
+    if len(values) != (frames + block - 1) // block or any(
+            not re.fullmatch(r"[0-9]+", value) for value in values):
         raise SystemExit(f"invalid callback timings or count: {timing_path}")
-    if any(t * 48000 > min(block, frames - i * block) * 1_000_000
-           for i, t in enumerate(timings)):
+    durations = [int(value) for value in values]
+    budgets = [min(block, frames - i * block) * 1_000_000_000 for i in range(len(durations))]
+    if any(t * 48000 > budget for t, budget in zip(durations, budgets)):
         raise SystemExit(f"callback duration exceeds its frame budget: {stem}")
+    timings = [t / 1000 for t in durations]
     log_text = stem.with_suffix(".log").read_text()
     (rate, latency, stages, reference), = reports(
         log_text, "host_rate",
@@ -124,7 +127,8 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
         r"scheduled_deadline_misses=([0-9]+) max_callback_start_delay_ns=([0-9]+) "
         r"max_completion_lateness_ns=([0-9]+)", stem)
     # Successive absolute deadlines round independently to whole nanoseconds.
-    if not misses and max_callback_start_delay_ns > math.ceil(block * 1_000_000_000 / 48000):
+    slack_ns = max((budget + 47999) // 48000 - t for budget, t in zip(budgets, durations))
+    if not misses and max_callback_start_delay_ns > slack_ns:
         raise SystemExit(f"callback start delay contradicts zero missed deadlines: {stem}")
     delivery = reports(
         log_text, "gpu_blocks", r"gpu_blocks=(\d+) fallback_blocks=(\d+) completed_blocks=(\d+) "

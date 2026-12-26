@@ -97,10 +97,12 @@ class MatrixTest(unittest.TestCase):
                 self.exercise(lambda path, log: log + line + "\n" if path == "1inst-32frames-gpu-3.wav" else log)
 
     def test_impossible_start_delay_and_completions(self):
-        for key, n in (("max_callback_start_delay_ns", 1000000), ("completed_blocks", 4)):
-            with self.subTest(key=key), self.assertRaises(SystemExit):
+        for key, n in (("max_callback_start_delay_ns", 1000000), ("max_callback_start_delay_ns", 660000),
+                       ("completed_blocks", 4)):
+            with self.subTest(key=key, n=n), self.assertRaises(SystemExit):
                 self.exercise(lambda path, log: log.replace(f"{key}=1", f"{key}={n}")
                               if path == "1inst-32frames-gpu-3.wav" else log)
+        self.exercise(lambda path, log: log.replace("max_callback_start_delay_ns=1", "max_callback_start_delay_ns=654667"))
         # At 500 frames the adapter can submit at most three full quanta.
         self.exercise(lambda path, log: log.replace("completed_blocks=1", "completed_blocks=3"))
 
