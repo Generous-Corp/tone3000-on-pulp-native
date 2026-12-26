@@ -204,3 +204,9 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 ## Current exact-head summary — 2026-12-26T01:24Z
 
 - Superseding the earlier historical observations, the current remote heads are PR 20 `af3bfae66e051a6a6d2f76c83d998160136af6bf`, PR 21 `9933226895a15bf92f6f2eaa3f5c63ac88b62298`, PR 23 `00ad5c7f3ecf1ac651c4abf1cdd9d876c710bba8`, and PR 24 `c138b0099954f7af2c2d68cda693b1e3da80545b`. Astra has reviewed PR 20 and PR 24 at these current heads. Earlier heads named in prior entries are superseded and are not approval evidence.
+
+## Execution loop recovery — 2026-12-26T01:26Z
+
+- PR 21 exact head `9a3c7dc466a77a5a1b6e99a48d6b87dbd53063e1` passed fresh Astra review. Archive hashes are computed and recorded before CMake, TONE/Pulp source SHAs are exact and clean, and the SDK provenance eligibility checks are fail-closed. The remaining producer identity dependency is the separate PulpBuildInfo change.
+- PR 24 exact head `c138b0099954f7af2c2d68cda693b1e3da80545b` passed fresh Astra review with 6/6 synthetic tests. It remains synthetic-only.
+- A diagnostic TONE3000 v0.0.4 configure succeeded against the corrected Vellum v0.2.13 SDK prefix. A governed focused build is running for Standalone, AU, VST3, CLAP, eligibility, rig-state, and renderer targets. This build is diagnostic only because the SDK provenance is source-install and not release-eligible.
