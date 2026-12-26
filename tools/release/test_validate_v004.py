@@ -22,7 +22,14 @@ class InstallerChecks(unittest.TestCase):
         self.args.package.touch()
         self.bundles = {}
         for path, fmt in gate.BUNDLES.items():
-            component = self.root / "expanded" / (fmt + ".pkg")
+            component_name = {
+                "Standalone": f"{gate.NAME}.app.pkg",
+                "AU": f"{gate.NAME}.au.pkg",
+                "VST3": f"{gate.NAME}.vst3.pkg",
+                "CLAP": f"{gate.NAME}.clap.pkg",
+                "AAX": f"{gate.NAME}.aax.pkg",
+            }[fmt]
+            component = self.root / "expanded" / component_name
             bundle = component / "Payload" / path
             self.bundles[fmt] = bundle
             contents = bundle / "Contents"
@@ -45,6 +52,14 @@ class InstallerChecks(unittest.TestCase):
                 "runtime_pins": {"pulp": dict(sdk_version=self.args.sdk, source_git_sha=self.args.pulp,
                                                source_git_dirty=False, build_type="Release")},
             }))
+        (self.root / "expanded/Distribution").write_text("""<?xml version="1.0"?>
+<installer-gui-script><title>TONE3000 0.0.4</title>
+<pkg-ref version="0.0.4">#TONE3000%20Native%20Preview.au.pkg</pkg-ref>
+<pkg-ref version="0.0.4">#TONE3000%20Native%20Preview.vst3.pkg</pkg-ref>
+<pkg-ref version="0.0.4">#TONE3000%20Native%20Preview.clap.pkg</pkg-ref>
+<pkg-ref version="0.0.4">#TONE3000%20Native%20Preview.aax.pkg</pkg-ref>
+<pkg-ref version="0.0.4">#TONE3000%20Native%20Preview.app.pkg</pkg-ref>
+</installer-gui-script>""")
 
     def record(self, fmt):
         return self.bundles[fmt] / "Contents/Resources/pulp-build-info.json"
@@ -80,17 +95,31 @@ class InstallerChecks(unittest.TestCase):
 
     def test_duplicate_bundle(self):
         expanded = self.root / "expanded"
-        shutil.copytree(expanded / "AU.pkg", expanded / "copy.pkg")
+        shutil.copytree(expanded / f"{gate.NAME}.au.pkg", expanded / "copy.pkg")
         with self.assertRaisesRegex(ValueError, "duplicate"):
             self.check()
 
     def test_appledouble_only_in_second_component_bom(self):
-        (self.root / "expanded/VST3.pkg/Bom").write_text("./Library/._metadata\n")
+        (self.root / "expanded/TONE3000 Native Preview.vst3.pkg/Bom").write_text("./Library/._metadata\n")
         with self.assertRaisesRegex(ValueError, "AppleDouble"):
             self.check()
 
+    def test_extra_top_level_component_is_rejected(self):
+        extra = self.root / "expanded/extra.pkg"
+        (extra / "Payload").mkdir(parents=True)
+        (extra / "PackageInfo").write_text('<pkg-info version="0.0.4" install-location="/"/>')
+        (extra / "Bom").write_text(".\n")
+        with self.assertRaisesRegex(ValueError, "unexpected top-level component set"):
+            self.check()
+
+    def test_distribution_version_is_checked(self):
+        path = self.root / "expanded/Distribution"
+        path.write_text(path.read_text().replace("TONE3000 0.0.4", "TONE3000 0.0.3"))
+        with self.assertRaisesRegex(ValueError, "outer Distribution title"):
+            self.check()
+
     def test_inconsistent_bom(self):
-        (self.root / "expanded/VST3.pkg/Bom").write_text("./Library/other\n")
+        (self.root / "expanded/TONE3000 Native Preview.vst3.pkg/Bom").write_text("./Library/other\n")
         with self.assertRaisesRegex(ValueError, "manifest and extracted payload differ"):
             self.check()
 

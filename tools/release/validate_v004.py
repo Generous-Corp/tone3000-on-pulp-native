@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -78,7 +79,38 @@ def check_bundle(bundle, fmt, args):
         run("spctl", "--assess", "--type", "execute", bundle)
 
 
+def expected_component_names():
+    return {
+        f"{NAME}.au.pkg",
+        f"{NAME}.vst3.pkg",
+        f"{NAME}.clap.pkg",
+        f"{NAME}.aax.pkg",
+        f"{NAME}.app.pkg",
+    }
+
+
+def check_distribution(root):
+    distribution = root / "Distribution"
+    require(distribution.is_file(), "missing outer Distribution manifest")
+    document = ET.parse(distribution).getroot()
+    require(document.tag == "installer-gui-script"
+            and document.findtext("title") == f"TONE3000 {VERSION}",
+            "unexpected outer Distribution title or root")
+    refs = []
+    for ref in document.findall("pkg-ref"):
+        if "version" not in ref.attrib:
+            continue
+        require(ref.get("version") == VERSION,
+                "outer Distribution component version mismatch")
+        target = (ref.text or "").strip()
+        require(target.startswith("#"), "outer Distribution component ref missing target")
+        refs.append(Path(unquote(target[1:])).name)
+    require(sorted(refs) == sorted(expected_component_names()),
+            "outer Distribution component set mismatch")
+
+
 def check_payloads(root, args):
+    check_distribution(root)
     found = {}
     for component in root.glob("*.pkg"):
         payload = component / "Payload"
@@ -105,6 +137,8 @@ def check_payloads(root, args):
                 marker = FORBIDDEN.search(path.read_bytes())
                 if marker:
                     raise ValueError(f"forbidden marker {marker[0].decode()} in {relative}")
+    require({component.name for component in root.glob("*.pkg")} == expected_component_names(),
+            "unexpected top-level component set")
     missing = [fmt for path, fmt in BUNDLES.items() if path not in found]
     require(not missing, f"missing formats: {missing}")
     for path, fmt in BUNDLES.items():
