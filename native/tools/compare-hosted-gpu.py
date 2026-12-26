@@ -108,12 +108,12 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
     if len(misses) != 1:
         raise SystemExit(f"expected one deadline report: {stem}")
     delivery = re.findall(
-        r"^gpu_blocks=(\d+) fallback_blocks=(\d+) completed_blocks=\d+ "
+        r"^gpu_blocks=(\d+) fallback_blocks=(\d+) completed_blocks=(\d+) "
         r"recovery_reason=\d+ added_latency_samples=(\d+)$", log_text, re.MULTILINE)
     if len(delivery) != expected_stages:
         raise SystemExit(f"unexpected GPU delivery report count: {stem}")
-    delivered, fallback, added = map(int, delivery[0]) if delivery else (0, 0, 0)
-    if expected_stages and (not delivered or fallback or added != latency):
+    delivered, fallback, completed, added = map(int, delivery[0]) if delivery else (0, 0, 0, 0)
+    if expected_stages and (not delivered or completed != delivered or fallback or added != latency):
         raise SystemExit(f"GPU delivery gate failed: {stem}")
     aggregates = re.findall(
         r"^instances=(\d+) gpu_instances=(\d+) total_gpu_blocks=(\d+) "

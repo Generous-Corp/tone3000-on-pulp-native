@@ -51,6 +51,7 @@ class MatrixTest(unittest.TestCase):
 
     def test_repeat_delivery_and_latency(self):
         for old, new in (("fallback_blocks=0", "fallback_blocks=1"), ("gpu_blocks=1", "gpu_blocks=0"),
+                         ("completed_blocks=1", "completed_blocks=0"),
                          ("added_latency_samples=384", "added_latency_samples=0"), ("host_rate=48000", "host_rate=44100")):
             with self.subTest(replacement=new), self.assertRaises(SystemExit):
                 self.exercise(lambda path, log: log.replace(old, new) if path == "1inst-32frames-gpu-3.wav" else log)
