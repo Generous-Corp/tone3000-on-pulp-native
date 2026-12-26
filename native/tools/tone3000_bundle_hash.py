@@ -10,8 +10,10 @@ from pathlib import Path
 
 def _path_parts(path: Path):
     """Return absolute components without following caller-controlled links."""
-    parts = Path(os.path.abspath(os.fspath(path))).parts
-    if len(parts) < 2:
+    # abspath would erase a link or a missing parent in "alias/../bundle"
+    # before the descriptor walk has a chance to reject it.
+    parts = (Path.cwd() / path).parts if not path.is_absolute() else path.parts
+    if len(parts) < 2 or parts[-1] == "..":
         raise ValueError(f"expected a path below the filesystem root: {path}")
     if sys.platform == "darwin" and parts[1] in ("var", "tmp"):
         # Expand only the two fixed macOS aliases without following any links.

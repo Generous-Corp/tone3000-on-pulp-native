@@ -71,6 +71,25 @@ class Tone3000BundleHashTests(unittest.TestCase):
         with self.assertRaises(OSError):
             MODULE.sha256(alias_parent / self.bundle.name)
 
+    def test_parent_components_cannot_hide_a_symlink_or_missing_directory(self):
+        other = self.root / "other"
+        subdir = other / "subdir"
+        subdir.mkdir(parents=True)
+        second = other / self.bundle.name
+        (second / "Contents").mkdir(parents=True)
+        (second / "Contents/binary").write_bytes(b"other bytes")
+        link = self.root / "alias"
+        link.symlink_to(subdir, target_is_directory=True)
+        for ancestor in (link, self.root / "missing"):
+            path = ancestor / ".." / self.bundle.name
+            with self.subTest(ancestor=ancestor), self.assertRaises((OSError, ValueError)):
+                MODULE.sha256(path)
+            with self.subTest(ancestor=ancestor), self.assertRaises((OSError, ValueError)):
+                MODULE.read_regular_file(path / "Contents/binary")
+        direct = subdir / ".." / self.bundle.name
+        self.assertEqual(MODULE.sha256(direct), MODULE.sha256(second))
+        self.assertEqual(MODULE.read_regular_file(direct / "Contents/binary"), b"other bytes")
+
     def test_regular_file_symlink_and_nonregular_entries_are_rejected(self):
         file_alias = self.root / "binary-alias"
         file_alias.symlink_to(self.bundle / "Contents" / "binary")
