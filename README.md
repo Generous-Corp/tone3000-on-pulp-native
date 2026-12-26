@@ -4,10 +4,10 @@ Native development preview of TONE3000 with a serial NAM and cabinet or reverb c
 
 ## Build on macOS arm64
 
-These examples are for local development only. Pulp SDKs 1.309.0 through 1.313.0
-are held for distribution. For v0.0.4 use only the official SDK approved in
-the [release status](docs/gpu-release-goal-status.md) after provenance and
-shipping checks pass.
+These examples are for local development only. Check the
+[held SDK list](tools/release/README.md) before choosing a build input.
+For v0.0.4 use only the official SDK approved in the
+[release status](docs/gpu-release-goal-status.md) after provenance and shipping checks pass.
 
 Use the [Pulp v1.309.0 macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/tag/v1.309.0), which includes Vellum v0.2.12. Verify the archive against the published checksum and set `PULP_SDK` to its extracted directory. Set `PULP_SOURCE` to a Pulp checkout for the governed build wrapper.
 

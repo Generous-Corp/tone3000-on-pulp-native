@@ -34,6 +34,15 @@ def provider_bytes(content=b"pinned SDK bytes", signature=b"test signature", ext
     return header + extra + linkedit + code_signature + content + signature
 
 
+class ReleaseGuidance(unittest.TestCase):
+    def test_readmes_track_held_sdks(self):
+        docs = Path(__file__).resolve().parent
+        self.assertIn("](tools/release/README.md)", (docs.parents[1] / "README.md").read_text())
+        paragraphs = (docs / "README.md").read_text().split("\n\n")
+        listed = paragraphs[paragraphs.index("**Held Pulp SDK versions**") + 1]
+        self.assertEqual(set(listed.split(", ")), gate.HELD_SDK_VERSIONS)
+
+
 class InstallerChecks(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
