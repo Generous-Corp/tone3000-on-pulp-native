@@ -22,13 +22,15 @@ import validate_v004 as gate
 PROVIDER = "libvellum-skia-dawn-provider-aabbccddeeff.dylib"
 
 
-def provider_bytes(content=b"pinned SDK bytes", signature=b"test signature"):
+def provider_bytes(content=b"pinned SDK bytes", signature=b"test signature", extra_sizes=()):
     """Small arm64 Mach-O layout fixture. Signature verification is mocked separately."""
-    header = struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, 6, 2, 88, 0, 0)
+    extra = b"".join(struct.pack("<II", 0x1b, n) + bytes(n - 8) for n in extra_sizes)
+    fileoff = 120 + len(extra)
+    header = struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, 6, 2 + len(extra_sizes), 88 + len(extra), 0, 0)
     linkedit = struct.pack("<II16s4Q4I", 0x19, 72, b"__LINKEDIT", 0, 16384,
-                           120, len(content) + len(signature), 1, 1, 0, 0)
-    code_signature = struct.pack("<4I", 0x1d, 16, 120 + len(content), len(signature))
-    return header + linkedit + code_signature + content + signature
+                           fileoff, len(content) + len(signature), 1, 1, 0, 0)
+    code_signature = struct.pack("<4I", 0x1d, 16, fileoff + len(content), len(signature))
+    return header + extra + linkedit + code_signature + content + signature
 
 
 class InstallerChecks(unittest.TestCase):
@@ -482,6 +484,18 @@ class InstallerChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "arm64 Vellum provider layout"):
             self.check()
 
+    def test_provider_load_commands_must_be_aligned_individually_and_in_total(self):
+        gate.provider_digest(provider_bytes(extra_sizes=(24,)))
+        for lengths in ((9,), (9, 15)):  # Second case has an aligned total.
+            with self.subTest(lengths=lengths), self.assertRaisesRegex(ValueError, "arm64 Vellum provider layout"):
+                gate.provider_digest(provider_bytes(extra_sizes=lengths))
+
+    def test_provider_segment_must_contain_its_own_header(self):
+        image = bytearray(provider_bytes(extra_sizes=(8,)))
+        struct.pack_into("<I", image, 32, 0x19)  # truncated LC_SEGMENT_64
+        with self.assertRaisesRegex(ValueError, "arm64 Vellum provider layout"):
+            gate.provider_digest(image)
+
     def test_signing_size_fields_must_agree_with_file_layout(self):
         for field in (64, 80, 116):  # __LINKEDIT vmsize and filesize, LC_CODE_SIGNATURE datasize
             image = bytearray(provider_bytes())
@@ -760,6 +774,24 @@ class InstallerChecks(unittest.TestCase):
             with self.subTest(case=case), self.assertRaisesRegex(ValueError, "arm64"):
                 binary.write_bytes(header)
                 self.check()
+
+    def test_main_load_commands_must_exactly_fill_the_declared_region(self):
+        for fmt, bundle in self.bundles.items():
+            binary = bundle / "Contents/MacOS" / gate.NAME
+            original = binary.read_bytes()
+            for case, count, lengths in (("zero", 1, (0,)), ("short", 1, (7,)), ("unaligned", 1, (9,)),
+                                         ("overrun", 1, (32,)), ("trailing", 1, (16,)),
+                                         ("missing second", 2, (24,)), ("second overrun", 2, (8, 24)),
+                                         ("unaligned pair", 2, (9, 15))):
+                image = bytearray(original)
+                struct.pack_into("<I", image, 16, count)
+                pos = 32
+                for length in lengths:
+                    struct.pack_into("<II", image, pos, 0x1b, length)
+                    pos += length
+                with self.subTest(fmt=fmt, case=case), self.assertRaisesRegex(ValueError, "arm64"):
+                    binary.write_bytes(image)
+                    gate.check_bundle_identity(bundle, fmt)
 
     def test_binary_marker(self):
         provider = self.bundles["CLAP"] / "Contents/MacOS/provider.dylib"

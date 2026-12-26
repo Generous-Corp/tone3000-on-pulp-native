@@ -1,6 +1,7 @@
 """Read-only macOS installer checks for the signed, stapled TONE3000 v0.0.4."""
 import argparse
 import hashlib
+import io
 import json
 import os
 import plistlib
@@ -84,27 +85,48 @@ def bundle_identifier(fmt):
     return BUNDLE_ID if fmt == "Standalone" else f"{BUNDLE_ID}.{fmt.lower()}"
 
 
+def walk_arm64_commands(stream, expected_kind, error, visit=None):
+    """Check thin Mach-O framing without reading a whole executable or trusting declared sizes."""
+    image_size = stream.seek(0, os.SEEK_END)
+    stream.seek(0)
+    header = stream.read(32)
+    require(len(header) == 32, error)
+    magic, cpu, subtype, kind, count, size = struct.unpack_from("<6I", header)
+    require((magic, cpu, subtype, kind) == (0xfeedfacf, 0x0100000c, 0, expected_kind)
+            and size % 8 == 0 and 0 < count * 8 <= size <= image_size - 32, error)
+    pos, end = 32, 32 + size
+    for _ in range(count):
+        require(pos + 8 <= end, error)
+        stream.seek(pos)
+        command = stream.read(8)
+        require(len(command) == 8, error)
+        cmd, length = struct.unpack("<2I", command)
+        require(length >= 8 and length % 8 == 0 and pos + length <= end, error)
+        if visit is not None:
+            visit(pos, cmd, length)
+        pos += length
+    require(pos == end, error)
+    return end
+
+
 def provider_digest(data):
     """Hash the arm64 provider bytes that Apple signing must preserve."""
     error = "invalid arm64 Vellum provider layout"
-    require(len(data) >= 32, error)
-    magic, cpu, subtype, kind, count, size = struct.unpack_from("<6I", data)
-    require((magic, cpu, subtype, kind) == (0xfeedfacf, 0x0100000c, 0, 6), error)  # arm64 MH_DYLIB
-    pos, end = 32, 32 + size
-    require(end <= len(data), error)
     linkedit = signature = None
-    for _ in range(count):
-        require(pos + 8 <= end, error)
-        cmd, length = struct.unpack_from("<2I", data, pos)
-        require(length >= 8 and pos + length <= end, error)
-        if cmd == 0x19 and data[pos + 8:pos + 24] == b"__LINKEDIT".ljust(16, b"\0"):
-            require(linkedit is None and length == 72, error)  # LC_SEGMENT_64, no sections
-            linkedit = pos
+
+    def inspect_command(pos, cmd, length):
+        nonlocal linkedit, signature
+        if cmd == 0x19:  # LC_SEGMENT_64
+            require(length >= 72, error)
+            if data[pos + 8:pos + 24] == b"__LINKEDIT".ljust(16, b"\0"):
+                require(linkedit is None and length == 72, error)  # no sections
+                linkedit = pos
         elif cmd == 0x1d:  # LC_CODE_SIGNATURE
             require(signature is None and length == 16, error)
             signature = pos
-        pos += length
-    require(pos == end and linkedit is not None and signature is not None and linkedit < signature, error)
+
+    end = walk_arm64_commands(io.BytesIO(data), 6, error, inspect_command)  # MH_DYLIB
+    require(linkedit is not None and signature is not None and linkedit < signature, error)
     vmsize, fileoff, filesize = struct.unpack_from("<3Q", data, linkedit + 32)
     offset, length = struct.unpack_from("<2I", data, signature + 8)
     require(end <= fileoff <= offset < len(data) and offset + length == fileoff + filesize == len(data)
@@ -158,14 +180,9 @@ def check_bundle_identity(bundle, fmt):
             and info["CFBundleExecutable"] == NAME and binary.is_file()
             and os.access(binary, os.X_OK) and binary.stat().st_size > 0,
             f"{fmt}: wrong bundle identity, version or executable")
-    with binary.open("rb") as stream:
-        header = stream.read(32)
-    error = f"{fmt}: expected a thin arm64 Mach-O executable for this format"
-    require(len(header) == 32, error)
-    magic, cpu, subtype, kind, count, size = struct.unpack_from("<6I", header)
     expected_kind = 2 if fmt == "Standalone" else 8  # MH_EXECUTE or MH_BUNDLE
-    require((magic, cpu, subtype, kind) == (0xfeedfacf, 0x0100000c, 0, expected_kind)
-            and size % 8 == 0 and 0 < count * 8 <= size <= binary.stat().st_size - 32, error)
+    with binary.open("rb") as stream:
+        walk_arm64_commands(stream, expected_kind, f"{fmt}: expected a thin arm64 Mach-O executable for this format")
 
 
 def provider_path(bundle, fmt, record, name):
