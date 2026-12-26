@@ -50,9 +50,14 @@ repair is draft PR 14294 at exact head
 2,445,496 bytes, SHA-256
 `8b1e9a8dd2d9fc59690c0901bd2349a336f9699059c34fc3360efc869bd6aab3`, with
 `watcher_loop`, `PULP_RELOAD_DEV_WATCHER_ACTIVE` and
-`PULP_RELOAD_LOGIC_PATH` absent. CI and exact-head Astra review remain open.
-The archive is a proving artifact, not an SDK release and not publication
-permission. The M5s Codex fallback is now draft TONE PR 43 at exact repair head
+`PULP_RELOAD_LOGIC_PATH` absent. Astra review of PR 14294 found three
+blocking defects: conflicting watcher definitions in the shipping fixture,
+loss of reload behavior in the developer SDK profile, and a configure
+assertion that does not fail closed or run in the release-reachable path. The
+Astra receipt is 3,072 bytes, SHA-256
+`36841b7fd98422f3452373bd3dbc5455058c50210f0b6c703733efb8d5ebcf98`. PR
+14294 remains draft and held for those repairs. The archive is a proving
+artifact, not an SDK release and not publication permission. The M5s Codex fallback is now TONE PR 43, ready for standing review, at exact repair head
 `01dfdd93f87a8d3e6fa265c6ca0190b0202ef566`. Astra found no actionable issue
 on the five-format repair. Its clean SSH run passed 137 tests with no skips.
 The repair Astra receipt SHA-256 is
@@ -63,8 +68,9 @@ helper now enumerates Standalone, AUv2, VST3, CLAP and AAX in prepared-only
 mode. Live editor reopen and complete host identity fields remain required.
 No live-host receipt exists. The ledger branch validator rerun passed 68 tests with 2 skips
 and hashes to `cf3f4cd2db80e8297b9fec6a02f50d99ee12c8d0bafadd6068b877b77b8bbe74`.
-This exact ledger is carried by draft TONE PR 44 at head
-`3e1e655669824f0174793ec3a8f011b552d2b420`; its Astra receipt hashes to
+This exact ledger is carried by draft TONE PR 44 at current head
+`c183c74ef4dffbc5f5b6659f9bcbbd5c860df144`. Its latest exact-head Astra
+review is pending. The prior bookkeeping review receipt was
 `7d4869a76b8b4b818f549df962808561e002b478c3ccbf45192f8d2cdf816d1d`.
 
 PR 42 has now been marked ready for review after all seven exact-head checks
