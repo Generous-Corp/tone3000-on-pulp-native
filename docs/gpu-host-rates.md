@@ -42,15 +42,21 @@ and filesystem.
 
 1. Run two direct 48 kHz renders in separate processes with `--save-state`.
    CPU gets `--reference-chain-delay 384` and GPU gets `--gpu on`. Check both
-   PLST v1 envelopes, checksums, matching parameter stores and exact single
-   normalized T3R4 model rigs, including the GPU request and embedded NAM.
+   PLST v1 envelopes, checksums, matching PULP v1 parameter stores and exact
+   single normalized T3R4 model rigs, including the GPU request and embedded
+   NAM. Each of the 26 control IDs must occur exactly once with a finite
+   normalized value from 0 to 1 inclusive.
 2. Start a fresh renderer for each mode at 44100, 48000 and 96000 Hz. Pass
    `--restore-headless-state SEED --save-state RETURNED`. Only CPU gets
    `--reference-chain-delay 384`. No restore gets `--gpu on`. Each returned
    file must be distinct and byte-identical to its unchanged seed. The
-   renderer remains responsible for actually applying the state.
+   positional model path must stay absent, so only the saved state can
+   supply the model. The harness removes inherited `PULP_TRACE_PATH` from
+   the environment for each invocation.
 3. Check the direct pair and all three restored pairs. Each 48 kHz restore
    also has to agree with its own direct render over the entire file.
+   Both channels of all four 48 kHz renders must be silent through frame
+   383 inclusive, covering the full zero-initialized delay.
    Require one GPU stage, 748 delivered blocks, 748–750 completions, no
    fallbacks or recovery, and the expected added latency. CPU has no GPU
    stage or GPU delivery report.
