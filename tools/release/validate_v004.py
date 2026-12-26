@@ -26,8 +26,10 @@ BUNDLES = {
     Path(f"Library/Audio/Plug-Ins/CLAP/{NAME}.clap"): "CLAP",
     Path(f"Library/Application Support/Avid/Audio/Plug-Ins/{NAME}.aaxplugin"): "AAX",
 }
-# Pulp bridge-exec-off and dev-env-off markers, including stripped provider dylibs.
+# Byte checks for Pulp tracing-off, reload-ship, bridge-exec-off and dev-env-off.
+# Keep the separate Pulp scanner for demangled symbols and linked dependencies.
 FORBIDDEN = re.compile(
+    rb"PULP_TRACING_COMPILED_IN__DO_NOT_SHIP|PULP_RELOAD_DEV_WATCHER_ACTIVE|"
     rb"register_platform_services_exec_api|execAsync|PULP_DEV_HOT_RELOAD|PULP_RELOAD_LOGIC_PATH|"
     rb"resolve_logic_path|PULP_SKP_CAPTURE_DIR|PULP_TEST_POINTER_DRAG|PULP_PARTIAL_RENDERING_DEBUG|"
     rb"PULP_PARTIAL_REPAINT|PULP_TEST_FORCE_WIN_FRAME_TIMER_FAILURE|PULP_EMBED_GPU_FRAME_STAT|"

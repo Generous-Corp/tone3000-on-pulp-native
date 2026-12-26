@@ -281,10 +281,13 @@ class InstallerChecks(unittest.TestCase):
             self.check()
 
     def test_binary_marker(self):
-        (self.bundles["CLAP"] / "Contents/MacOS/provider.dylib").write_bytes(
-            b"\x00\xffPULP_PARTIAL_RENDERING_DEBUG\x00")
-        with self.assertRaisesRegex(ValueError, "forbidden marker"):
-            self.check()
+        provider = self.bundles["CLAP"] / "Contents/MacOS/provider.dylib"
+        for marker in ("PULP_PARTIAL_RENDERING_DEBUG", "PULP_TRACING_COMPILED_IN__DO_NOT_SHIP",
+                       "PULP_RELOAD_DEV_WATCHER_ACTIVE"):
+            with self.subTest(marker=marker):
+                provider.write_bytes(b"\x00\xff" + marker.encode() + b"\x00")
+                with self.assertRaisesRegex(ValueError, "forbidden marker " + marker):
+                    self.check()
 
     def test_wrong_provenance_in_one_bundle(self):
         path = self.record("AAX")
