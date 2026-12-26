@@ -47,6 +47,25 @@ The exact-head Astra re-review found no remaining findings. The focused suite
 passed 69 tests with 2 skips. This is a gate repair only and does not make the
 held SDK eligible for publication.
 
+After main advanced, PR 41 was repaired at
+`d37b5f3f31f9fce42da374cccccca1b71ab8694b`. The post-merge focused run passed
+68 tests with 2 skips on Python 3.15.2. Transcript SHA-256 is
+`c4ab4e4e80d1393b12a7c3702028fbb4879f89e6b66538add08dfcadb2de82ba`.
+
+Fresh Astra review of the private A2 repair
+`0d5737cb9d73704d6b42605e058b63db1ec7e6f9` found no actionable source defect.
+The corroborated proof remains 36 ownership assertions, 1,056 fault assertions
+and 1,393 randomized assertions, with binary SHA-256
+`9bdc370794d6ca9e68ee292ad3b9d167b2d1e7521709d597c6e34ad8afaf2e4d`.
+Astra did not execute the build, and this evidence establishes neither a
+physical-device result nor A2 realtime support.
+
+Host-rate and matrix work has an additional private repair at
+`2e43d3ffd3842c4451bebfaefa96b0e8b1f51fad`. Its worker and matrix suites passed
+30 matrix and 16 worker tests on Python 3.9.6, 3.12.13 and 3.14.6. A forced-
+unavailable 44.1 kHz / 127-frame serial readmission mismatch remains under
+isolation, so no release gate is promoted from this work.
+
 ## Release plan
 
 | Gate | Evidence | Remaining work |
