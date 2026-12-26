@@ -246,3 +246,8 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 
 - The official v1.312.0 SDK release was independently downloaded and its 197,048,178-byte archive hash verified as `2f99c4e7dd2e22116c62648f025b4a8b05a644b88c92ad9b8662f2f2193ed026`. It is held because its own provenance record pins Vellum 0.2.12 and the bundled provider fails the forbidden-marker scan. The public release therefore does not satisfy the corrected Pulp/Vellum gate.
 - The long-running source-profile `build-v0213-sdk-release` was stopped after this official release inspection showed that completing it would only produce another untagged source-install SDK. No artifact from that build was admitted, and the host is available for independent tests and later corrected-SDK work.
+
+## Execution loop recovery — 2026-12-26T01:44Z
+
+- Read-only SSH inspection of M5s confirms the installed AU, VST3, and CLAP bundles are version `0.0.1`, built from source SHA `f2d6f5570b9215fa15623d1c2b6bc678aecf5d38` with Pulp SDK `1.301.0` and `provenance_kind=source-install`. They are not v0.0.4 evidence. The available M5s package hashes are historical only: universal package `5b0e32cf9068713825dacd375b2b7847d1beda2bb5506dd578bc6baeacdee8e5`, arm64 package `4fd5dab097d43898b0afe59c0f316074af78726a78814c91b09e6c5cb0773084`, notarized-install package `7397918f7ba8ac64457b93e9be28a590dc0b5dddbe12aa6d9644766c7f3eb220`, and another universal package `33d82369bce2d4c8f4576ef495f3b9c509915f8cab706bd71070fa1507d6497b`.
+- No corrected v0.0.4 package, AAX bundle, or live Logic, REAPER, or Pro Tools receipt is present on M5s. These historical files remain excluded from release claims.
