@@ -26,6 +26,7 @@ static_assert([] {
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -35,6 +36,7 @@ static_assert([] {
 #include <iterator>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 
 #if defined(T3K_CHECK_PLUGIN_FORMATS)
 #include <clap/clap.h>
@@ -204,6 +206,67 @@ void checkGpuEligibility(const std::filesystem::path& model) {
   require(status.gpuActive() && describeGpuStatus(status).starts_with("GPU + CPU fallback ·"),
           "Mixed GPU and CPU transport selections were not reported");
   std::cout << "A1 bypass/restore, retry, CPU waveform continuity and backend selection passed.\n";
+}
+
+// Hardware-only transition check. Give the worker slack between callbacks.
+// This proves delivery and CPU opt-out, not a real-time deadline.
+void checkGpuOptOut(const std::filesystem::path& model) {
+  using namespace pulp::format;
+  const auto play = [](HeadlessHost& host, bool paced) {
+    ProcessContext context;
+    context.process_mode = ProcessMode::Realtime;
+    context.render_speed_hint = RenderSpeedHint::Realtime;
+    auto samples = renderBlocks([&](auto& out, const auto& in) {
+      host.process(out, in, context);
+      if (paced) std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    });
+    require(std::ranges::all_of(samples, [](float x) { return std::isfinite(x); }) &&
+            std::ranges::any_of(samples, [](float x) { return std::abs(x) > 1e-6f; }),
+            "GPU opt-out check rendered nonfinite or silent audio");
+    return samples;
+  };
+  const auto prime = [&](HeadlessHost& host) {
+    auto& processor = static_cast<t3k::Processor&>(*host.processor());
+    processor.loadModel(model);
+    host.prepare(48000, renderBlockFrames, 2, 2);
+    processor.setGpuRequested(true);
+    const auto playback = play(host, true);
+    const auto status = processor.gpuStatus();
+    require(status.requested && status.available && status.gpuActive() && status.gpuStages == 1 &&
+            !status.cpuStages && status.gpuBlocks == renderInputBlocks - 2 && !status.fallbackBlocks &&
+            status.recovery == pulp::gpu_audio::GpuAudioRecoveryReason::None &&
+            status.latencySamples == 384 && processor.latency_samples() == 384,
+            "GPU opt-out requires uninterrupted 48 kHz A1 hardware delivery and 384 samples of PDC");
+    return playback;
+  };
+  const auto checkCpu = [](const t3k::Processor& processor, bool bypass = false) {
+    const auto status = processor.gpuStatus();
+    require(!status.requested && status.available == !bypass && !status.gpuStages && !status.gpuActive() &&
+            status.cpuStages == (bypass ? 0u : 1u) && !status.gpuBlocks && !status.completedBlocks &&
+            !status.fallbackBlocks && !status.latencySamples && !processor.latency_samples(),
+            "GPU opt-out retained a worker, preference, counter or delay, or lost the CPU model");
+  };
+  HeadlessHost live(createTone3000), control(createTone3000), bypass(createTone3000);
+  const auto playback = prime(live);
+  // The output DC blocker retains its history across edits. Match that history
+  // before reloading an independent CPU model and building the bypass control.
+  for (auto* host : {&control, &bypass}) {
+    require(prime(*host) == playback, "GPU opt-out controls started with different playback history");
+    auto& ref = static_cast<t3k::Processor&>(*host->processor());
+    ref.clearBlocks();
+    ref.setGpuRequested(false);
+    if (host == &control) ref.loadModel(model);
+    checkCpu(ref, host == &bypass);
+  }
+  auto& processor = static_cast<t3k::Processor&>(*live.processor());
+  processor.setGpuRequested(false);
+  checkCpu(processor);
+  const auto switched = play(live, false);
+  checkCpu(processor);
+  require(switched == play(control, false) && switched != play(bypass, false),
+          "GPU opt-out audio differed from the matched CPU model or was indistinguishable from bypass");
+  std::cout << "A1 GPU opt-out: " << renderInputBlocks - 2 << " delivered, no fallback, PDC 384 to 0, "
+            << switched.size() << " CPU samples matched and differed from bypass.\n";
 }
 
 void checkChainHistory(const std::filesystem::path& model, const std::filesystem::path& cabinet) {
@@ -615,9 +678,11 @@ void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc == 3 && std::string_view(argv[1]) == "--verify-gpu-eligibility") {
+  if (argc == 3 && (std::string_view(argv[1]) == "--verify-gpu-eligibility" ||
+                    std::string_view(argv[1]) == "--verify-gpu-opt-out")) {
     try {
-      checkGpuEligibility(argv[2]);
+      if (std::string_view(argv[1]) == "--verify-gpu-opt-out") checkGpuOptOut(argv[2]);
+      else checkGpuEligibility(argv[2]);
       return 0;
     } catch (const std::exception& error) {
       std::cerr << error.what() << '\n';
