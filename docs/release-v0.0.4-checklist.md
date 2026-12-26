@@ -77,7 +77,9 @@ grep -Fx "Pulp_DIR:PATH=$PULP_SDK/lib/cmake/Pulp" build-v0.0.4/CMakeCache.txt
   Pulp SDK archive SHA-256, Vellum version, and Vellum archive SHA-256.
 
 Retain the governed build output containing the computed archive hashes. The same
-values are reused below for final validation.
+values are reused below for final validation. Record the exact validator source
+commit and its focused test transcript with the release receipts before treating
+the validation step as satisfied.
 
 After signing, notarization, and stapling, run the read-only validator against the
 exact expanded package inputs. It checks the final package signature, ticket,
@@ -93,8 +95,9 @@ tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
   --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
 ```
 
-Retain the validator output with the package hash. The validator is fail-closed
-and does not install or publish the package.
+Retain the validator output with the package hash. A nonzero validator result is
+a release blocker. Keep this read-only step separate from installation and
+publication, which must not be performed by the validator command.
 - [ ] Sign nested code first. Use the authorized PACE signing workflow without
   Fusion protection for AAX. Preserve the result without stripping or re-signing.
   Record the PACE tool version and resulting AAX hash. Run AAX Validator.
