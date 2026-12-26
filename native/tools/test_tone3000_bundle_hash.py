@@ -132,6 +132,101 @@ class Tone3000BundleHashTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "changed during fingerprinting"):
             MODULE.sha256(self.bundle)
 
+    def test_late_nested_write_is_rejected_before_observation(self):
+        binary = self.bundle / "Contents" / "binary"
+        collect = MODULE._bundle_records
+        observed = []
+
+        def collect_then_write(fd, relative, root, expected):
+            records = collect(fd, relative, root, expected)
+            if relative == Path():
+                binary.write_bytes(b"other plugin bytes")
+                os.utime(binary, (100, 100))
+            return records
+
+        with mock.patch.object(MODULE, "_bundle_records", collect_then_write):
+            with self.assertRaisesRegex(ValueError, "changed during fingerprinting"):
+                MODULE.sha256(self.bundle)
+            binary.write_bytes(b"exact plugin bytes")
+            with self.assertRaisesRegex(ValueError, "changed during fingerprinting"):
+                MODULE.sha256(self.bundle, observe=lambda *entry: observed.append(entry))
+        self.assertEqual(observed, [])
+
+    def test_observer_cannot_change_an_already_observed_file(self):
+        binary = self.bundle / "Contents" / "binary"
+        (self.bundle / "last").touch()
+
+        def observe(relative, kind, data):
+            if relative == Path("last"):
+                binary.chmod(0o644)
+
+        with self.assertRaisesRegex(ValueError, "changed during fingerprinting"):
+            MODULE.sha256(self.bundle, observe=observe)
+
+    def test_observer_replacement_is_rejected_before_stale_callback(self):
+        binary = self.bundle / "Contents" / "binary"
+        replacement = self.root / "replacement"
+        replacement.write_bytes(b"other plugin bytes")
+        replacement.chmod(0o755)
+        observed = []
+
+        def observe(relative, kind, data):
+            observed.append(relative)
+            if relative == Path("Contents"):
+                replacement.replace(binary)
+
+        with self.assertRaisesRegex(ValueError, "changed during fingerprinting"):
+            MODULE.sha256(self.bundle, observe=observe)
+        self.assertEqual(observed, [Path("Contents")])
+
+    def test_observer_cannot_rebind_the_bundle_parent(self):
+        parent = self.root / "plugins"
+        parent.mkdir()
+        bundle = self.bundle.rename(parent / self.bundle.name)
+        observed = []
+
+        def observe(relative, kind, data):
+            observed.append(relative)
+            if relative == Path("Contents"):
+                parent.rename(self.root / "moved")
+                (bundle / "Contents").mkdir(parents=True)
+                (bundle / "Contents" / "binary").write_bytes(b"new plugin")
+
+        with self.assertRaisesRegex(ValueError, "changed during fingerprinting"):
+            MODULE.sha256(bundle, observe=observe)
+        self.assertEqual(observed, [Path("Contents")])
+
+    def test_parent_close_failure_releases_successor_without_retry(self):
+        real_open, real_close = os.open, os.close
+        for path in (self.bundle, self.bundle / "Contents" / "binary"):
+            with self.subTest(path=path):
+                live = set()
+                closed = []
+
+                def track_open(*args, **kwargs):
+                    fd = real_open(*args, **kwargs)
+                    live.add(fd)
+                    return fd
+
+                def fail_first_close(fd):
+                    closed.append(fd)
+                    if fd in live:
+                        live.remove(fd)
+                        real_close(fd)
+                    if len(closed) == 1:
+                        raise OSError("injected close failure")
+
+                try:
+                    with mock.patch.object(os, "open", track_open), \
+                            mock.patch.object(os, "close", fail_first_close), \
+                            self.assertRaisesRegex(OSError, "injected close failure"):
+                        MODULE.sha256(path)
+                    self.assertFalse(live)
+                    self.assertEqual(len(closed), len(set(closed)))
+                finally:
+                    for fd in live:
+                        real_close(fd)
+
     def test_directory_replacement_cannot_be_followed_and_closes_descriptors(self):
         nested = self.bundle / "Contents" / "Nested"
         nested.mkdir()
