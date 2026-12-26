@@ -205,6 +205,14 @@ void checkGpuEligibility(const std::filesystem::path& model) {
   status.addGpuStage({.selected_engine = GpuAudioEngine::Gpu});
   require(status.gpuActive() && describeGpuStatus(status).starts_with("GPU + CPU fallback ·"),
           "Mixed GPU and CPU transport selections were not reported");
+  status.cpuStages = 1;
+  status.latencySamples = 1536;
+  status.gpuBlocks = status.fallbackBlocks = 22500;
+  require(describeGpuStatus(status) ==
+              "GPU + CPU fallback · GPU blocks 22500 · Fallback 22500 · CPU NAM 1 · +1536 samples" &&
+          describeGpuStatus(status, t3k::GpuStatusDetail::Summary) ==
+              "GPU + CPU fallback · CPU NAM 1 · +1536 samples",
+          "A compact footer lost the engine, CPU stages or latency, or changed the full counters");
   std::cout << "A1 bypass/restore, retry, CPU waveform continuity and backend selection passed.\n";
 }
 
