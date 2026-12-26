@@ -51,10 +51,11 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S "$GITHUB_WORKSPACE/project/native" -B "$GITHUB_WORKSPACE/project/build-acceptance" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/sdk"
-          "$GITHUB_WORKSPACE/pulp-infra/tools/ci/governed-build.sh" cmake --build "$GITHUB_WORKSPACE/project/build-acceptance" --target Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP tone3000-check-rig-state
+          "$GITHUB_WORKSPACE/pulp-infra/tools/ci/governed-build.sh" cmake --build "$GITHUB_WORKSPACE/project/build-acceptance" --target Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP tone3000-check-rig-state tone3000-test-gpu-eligibility
       - name: Check hosted audio and state restore
         shell: bash
         run: |
           set -euo pipefail
           build="$GITHUB_WORKSPACE/project/build-acceptance"
+          "$build/tone3000-test-gpu-eligibility"
           "$build/tone3000-check-rig-state" "$GITHUB_WORKSPACE/inputs/model.nam" "$GITHUB_WORKSPACE/inputs/cabinet.wav" "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" "$build/VST3/TONE3000 Native Preview.vst3"

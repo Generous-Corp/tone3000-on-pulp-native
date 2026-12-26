@@ -225,9 +225,21 @@ public:
     bool available = true;
     int latencySamples = 0;
     std::size_t cpuStages = 0, gpuStages = 0, gpuEligibleStages = 0;
+    std::size_t selectedGpuStages = 0, selectedCpuStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
     pulp::gpu_audio::GpuAudioRecoveryReason recovery{};
     std::string_view problem;
+
+    bool gpuActive() const noexcept { return selectedGpuStages != 0; }
+    void addGpuStage(const pulp::gpu_audio::GpuAudioStatus& transport) noexcept {
+      using namespace pulp::gpu_audio;
+      ++gpuStages;
+      selectedGpuStages += transport.selected_engine == GpuAudioEngine::Gpu;
+      selectedCpuStages += transport.selected_engine == GpuAudioEngine::Cpu;
+      completedBlocks += transport.produced_blocks;
+      if (transport.recovery_reason != GpuAudioRecoveryReason::None)
+        recovery = transport.recovery_reason;
+    }
   };
   GpuStatus gpuStatus() const;
   void setGpuRequested(bool requested);
@@ -357,7 +369,7 @@ public:
     RigRead read(*this);
     if (read.rig->restoreGeneration != lastRestoreGeneration_) {
       lastRestoreGeneration_ = read.rig->restoreGeneration;
-      restoreFadeRemaining_ = read.rig->gpuRequested && !read.rig->route ? 0 : restoreFadeSamples_;
+      restoreFadeRemaining_ = useSerialGpuStartup(*read.rig) ? 0 : restoreFadeSamples_;
       mergePrepared_ = false;
     }
     auto* nam = read.rig->nam ? &read.rig->nam->stage : nullptr;
@@ -742,6 +754,12 @@ private:
 
     void summarize();
   };
+
+  // The headless delayed CPU reference models serial GPU startup, including
+  // the absence of undelayed taps. Ordinary CPU and routed restores still fade.
+  bool useSerialGpuStartup(const Rig& rig) const noexcept {
+    return !rig.route && (rig.gpuRequested || !referenceDelay_.empty());
+  }
 
   struct RigRead {
     explicit RigRead(Processor& owner) : processor(owner) {

@@ -30,6 +30,7 @@ public:
   }
 
   int prepare(double rate, int maxFrames) {
+    filter96_ = rate == 2 * baseRate;
     if (!needsConversion(rate)) {
       converter_.reset();
       return 0;
@@ -47,6 +48,7 @@ public:
       // Reserve room for the dependency's own silence prefill, even when a
       // host advertises a callback smaller than that prefill.
       converter->Reset(rate, static_cast<int>(capacity));
+      halfBand_ = {};  // Start both the latency probe and playback with silence.
       return converter;
     };
     converter_ = makeConverter();
@@ -81,7 +83,8 @@ public:
     for (std::size_t offset = 0; offset < frames; offset += block_) {
       const auto count = std::min(block_, frames - offset);
       for (std::size_t i = 0; i < count; ++i) {
-        inputs[0][i] = input(offset + i);
+        const float sample = input(offset + i);
+        inputs[0][i] = filter96_ ? halfBand_.push(sample) : sample;
         inputs[1][i] = inputs[0][i];
       }
       converter_->ProcessBlock(inputs, outputs, static_cast<int>(count), callback);
@@ -90,6 +93,38 @@ public:
   }
 
 private:
+  // At exactly 2:1, Lanczos evaluates its unscaled sinc at integer offsets,
+  // selecting every other input sample. Low-pass the mono signal first.
+  // The causal 63-tap FIR adds 31 host frames to the real 45-frame round
+  // trip. Both phases now peak at 76 (the old near-null probe reported 44).
+  struct HalfBand {
+    // Symmetric pairs at offsets 1, 3, ..., 31. Other taps are zero except
+    // the 0.5 center. Designed with scipy.signal.remez(63, [0,20,28,48],
+    // [1,0], fs=96, grid_density=64)[32::2], scaled to sum to 0.25 for unity DC.
+    static constexpr std::array<float, 16> pairs{
+        0.317161173f, -0.102643028f, 0.0580349006f, -0.0378908105f,
+        0.02610345f, -0.0183054544f, 0.0128220189f, -0.00886160042f,
+        0.00598613871f, -0.00391832599f, 0.00246248557f, -0.00146915368f,
+        0.00081936497f, -0.000416986324f, 0.000185411118f, -6.9579808e-05f};
+    std::array<float, 64> history{};
+    std::size_t cursor = 0;
+
+    float push(float sample) noexcept {
+      history[cursor] = sample;
+      const auto center = cursor + history.size() - 31;
+      float result = 0.5f * history[center % history.size()];
+      for (std::size_t i = 0; i < pairs.size(); ++i) {
+        const auto offset = 2 * i + 1;
+        result += pairs[i] * (history[(center - offset) % history.size()] +
+                              history[(center + offset) % history.size()]);
+      }
+      cursor = (cursor + 1) % history.size();
+      return result;
+    }
+  };
+
+  bool filter96_ = false;
+  HalfBand halfBand_;
   using Converter = dsp::ResamplingContainer<float, 2, 12>;
   static constexpr std::size_t capacity = 256;
   std::unique_ptr<Converter> converter_;

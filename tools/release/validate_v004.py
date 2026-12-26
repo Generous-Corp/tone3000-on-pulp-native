@@ -1,0 +1,837 @@
+"""Read-only macOS installer checks for the signed, stapled TONE3000 v0.0.4."""
+import argparse
+from contextlib import nullcontext
+import hashlib
+import io
+import json
+import math
+import os
+import plistlib
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unicodedata
+from urllib.parse import quote
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from xml.parsers.expat import ExpatError
+
+NAME = "TONE3000 Native Preview"
+BUNDLE_ID = "com.generouscorp.tone3000.preview"
+VERSION = "0.0.4"
+HEX64 = re.compile(r"[0-9a-f]{64}")
+RELEASE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
+# The 1.313.0 and 1.314.0 releases both contain development reload hooks.
+HELD_SDK_VERSIONS = {"1.309.0", "1.310.0", "1.311.0", "1.312.0", "1.313.0", "1.314.0"}
+HELD_SDK_ARCHIVE_SHA256 = frozenset({
+    "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532",  # 1.313.0 macOS arm64
+    "e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9",  # 1.314.0 macOS arm64
+})
+BUNDLES = {
+    Path(f"Applications/{NAME}.app"): "Standalone",
+    Path(f"Library/Audio/Plug-Ins/Components/{NAME}.component"): "AU",
+    Path(f"Library/Audio/Plug-Ins/VST3/{NAME}.vst3"): "VST3",
+    Path(f"Library/Audio/Plug-Ins/CLAP/{NAME}.clap"): "CLAP",
+    Path(f"Library/Application Support/Avid/Audio/Plug-Ins/{NAME}.aaxplugin"): "AAX",
+}
+PACKAGE_TYPES = {"Standalone": "APPL", "AU": "BNDL", "VST3": "BNDL", "CLAP": "BNDL", "AAX": "TDMw"}
+# Byte checks for Pulp tracing-off, reload-ship, bridge-exec-off and dev-env-off.
+# Keep the separate Pulp scanner for demangled symbols and linked dependencies.
+FORBIDDEN = re.compile(
+    rb"PULP_TRACING_COMPILED_IN__DO_NOT_SHIP|PERFETTO_TRACK_EVENT|watcher_loop|PULP_RELOAD_DEV_WATCHER_ACTIVE|"
+    rb"register_platform_services_exec_api|execAsync|PULP_DEV_HOT_RELOAD|PULP_RELOAD_LOGIC_PATH|"
+    rb"resolve_logic_path|PULP_SKP_CAPTURE_DIR|PULP_TEST_POINTER_DRAG|PULP_PARTIAL_RENDERING_DEBUG|"
+    rb"PULP_PARTIAL_REPAINT|PULP_TEST_FORCE_WIN_FRAME_TIMER_FAILURE|PULP_EMBED_GPU_FRAME_STAT|"
+    rb"FORGE_MODULAR_TEST_PROMPT|SC_GPU"
+)
+# FORBIDDEN is an alternation of literal byte strings. Preserve partial matches across reads.
+MARKER_OVERLAP = max(map(len, FORBIDDEN.pattern.split(b"|"))) - 1
+WRAPTOOL = "/Applications/PACEAntiPiracy/Eden/Fusion/bin/wraptool"
+PROVIDER = "libvellum-skia-dawn-provider-*.dylib"
+PACE_BUNDLE = Path("Contents/__Pace_Eden.bundle")
+PACE_LINK = Path("Contents/Resources/__Pace_Eden/Signatures/codesign.dsig")
+PACE_SIGNATURE = PACE_BUNDLE / "Contents/Resources/Signatures/codesign.dsig"
+PACE_ID = "com.paceap.eden.dsig.bundle"
+PACE_BINARY = PACE_BUNDLE / "Contents/MacOS/__Pace_Eden"
+PACE_ENTRIES = {PACE_BUNDLE, PACE_BINARY, PACE_LINK.parents[1], PACE_LINK.parent, PACE_LINK,
+                PACE_SIGNATURE.parent, PACE_SIGNATURE}
+PACE_NAMES = {entry.name.casefold() for entry in PACE_ENTRIES}
+IDENTITY_QUALIFIERS = tuple(
+    key + separator
+    for key in ("CFBundleIdentifier", "CFBundleVersion", "CFBundleShortVersionString",
+                "CFBundleExecutable", "CFBundlePackageType")
+    for separator in ("-", "~")
+)
+INFO_PLIST_MAX_BYTES = 64 * 1024
+INFO_PLIST_MAX_DEPTH = 32
+INFO_PLIST_MAX_DICT_ENTRIES = 256
+INFO_PLIST_MAX_ARRAY_LENGTH = 256
+INFO_PLIST_MAX_NODES = 8192
+
+
+def run(*command):
+    return subprocess.check_output(command, text=True)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def unique_fields(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "duplicate build-info field")
+    return obj
+
+
+def verified_archive_sha256(name, path, approved, snapshot=None):
+    require(path.is_file() and path.stat().st_size > 0,
+            f"{name} archive must be a nonempty file: {path}")
+    digest = hashlib.sha256()
+    with path.open("rb") as archive:
+        for chunk in iter(lambda: archive.read(1024 * 1024), b""):
+            digest.update(chunk)
+            if snapshot is not None:
+                snapshot.write(chunk)
+    actual = digest.hexdigest()
+    require(actual == approved,
+            f"{name} archive SHA-256 mismatch for {path}: expected {approved}, got {actual}")
+    print(f"PASS: {name} archive SHA-256 {actual}  {path}", file=sys.stderr)
+    return actual
+
+
+def bundle_identifier(fmt):
+    return BUNDLE_ID if fmt == "Standalone" else f"{BUNDLE_ID}.{fmt.lower()}"
+
+
+def walk_arm64_commands(stream, expected_kind, error, visit=None):
+    """Check thin Mach-O framing without reading a whole executable or trusting declared sizes."""
+    image_size = stream.seek(0, os.SEEK_END)
+    stream.seek(0)
+    header = stream.read(32)
+    require(len(header) == 32, error)
+    magic, cpu, subtype, kind, count, size = struct.unpack_from("<6I", header)
+    require((magic, cpu, subtype, kind) == (0xfeedfacf, 0x0100000c, 0, expected_kind)
+            and size % 8 == 0 and 0 < count * 8 <= size <= image_size - 32, error)
+    pos, end = 32, 32 + size
+    for _ in range(count):
+        require(pos + 8 <= end, error)
+        stream.seek(pos)
+        command = stream.read(8)
+        require(len(command) == 8, error)
+        cmd, length = struct.unpack("<2I", command)
+        require(length >= 8 and length % 8 == 0 and pos + length <= end, error)
+        if visit is not None:
+            visit(pos, cmd, length)
+        pos += length
+    require(pos == end, error)
+    return end
+
+
+def provider_digest(data):
+    """Hash the arm64 provider bytes that Apple signing must preserve."""
+    error = "invalid arm64 Vellum provider layout"
+    linkedit = signature = None
+
+    def inspect_command(pos, cmd, length):
+        nonlocal linkedit, signature
+        if cmd == 0x19:  # LC_SEGMENT_64
+            require(length >= 72, error)
+            if data[pos + 8:pos + 24] == b"__LINKEDIT".ljust(16, b"\0"):
+                require(linkedit is None and length == 72, error)  # no sections
+                linkedit = pos
+        elif cmd == 0x1d:  # LC_CODE_SIGNATURE
+            require(signature is None and length == 16, error)
+            signature = pos
+
+    end = walk_arm64_commands(io.BytesIO(data), 6, error, inspect_command)  # MH_DYLIB
+    require(linkedit is not None and signature is not None and linkedit < signature, error)
+    vmsize, fileoff, filesize = struct.unpack_from("<3Q", data, linkedit + 32)
+    offset, length = struct.unpack_from("<2I", data, signature + 8)
+    require(end <= fileoff <= offset < len(data) and offset + length == fileoff + filesize == len(data)
+            and vmsize == (filesize + 16383) // 16384 * 16384, error)
+    # Only the final signature and its three checked size fields vary with signing.
+    # Verify the actual Developer ID signature separately, without modifying the file.
+    view = memoryview(data)
+    digest = hashlib.sha256(view[:linkedit + 32])
+    digest.update(view[linkedit + 40:linkedit + 48])
+    digest.update(view[linkedit + 56:signature + 12])
+    digest.update(view[signature + 16:offset])
+    return digest.digest()
+
+
+def check_sdk_libraries(snapshot):
+    """Scan link inputs in the hashed SDK itself, including objects discarded by the linker."""
+    required = {"pulp-sdk/lib/libpulp-format-core.a", "pulp-sdk/lib/libpulp-gpu-audio.a"}
+    seen = set()
+    scanned = 0
+    snapshot.seek(0)
+    with tarfile.open(fileobj=snapshot, mode="r:gz") as archive:
+        for entry in archive:
+            name = entry.name
+            key = unicodedata.normalize("NFD", name).casefold()
+            parts = name.split("/")
+            require(parts[0] == "pulp-sdk" and not {"", ".", ".."}.intersection(parts)
+                    and name.isprintable() and "\\" not in name and ":" not in name
+                    and key not in seen and not entry.linkname and entry.sparse is None
+                    and entry.type in (tarfile.DIRTYPE, tarfile.REGTYPE, tarfile.AREGTYPE)
+                    and entry.size >= 0 and (not entry.isdir() or entry.size == 0),
+                    f"invalid or duplicate Pulp SDK member: {name!r}")
+            seen.add(key)
+            if not key.endswith((".a", ".dylib", ".o", ".so")):
+                continue
+            require(entry.isfile() and entry.size > 0, f"invalid Pulp SDK library: {name}")
+            with archive.extractfile(entry) as source:
+                tail = b""
+                if name in required:
+                    # The arm64 SDK ships ordinary ar archives, not thin references.
+                    require(entry.size > 68 and source.read(8) == b"!<arch>\n",
+                            f"invalid Pulp SDK library: {name}")
+                    required.remove(name)
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    data = tail + block
+                    marker = FORBIDDEN.search(data)
+                    if marker:
+                        raise ValueError(f"forbidden marker {marker[0].decode()} in {name}")
+                    tail = data[-MARKER_OVERLAP:]
+            scanned += 1
+        # tarfile can silently stop at the first damaged header or zero record.
+        stream = archive.fileobj
+        stream.seek(archive.offset)
+        require(stream.read(1024) == bytes(1024)
+                and not any(block.strip(b"\0") for block in iter(lambda: stream.read(65536), b"")),
+                "incomplete Pulp SDK archive or trailing data")
+    require(not required, f"missing Pulp SDK libraries: {sorted(required)}")
+    print(f"PASS: checked {scanned} Pulp SDK library files for forbidden byte markers", file=sys.stderr)
+
+
+def archive_provider(snapshot):
+    snapshot.seek(0)
+    result = None
+    with tarfile.open(fileobj=snapshot, mode="r|gz") as archive:
+        for member in archive:
+            path = Path(member.name)
+            if path.parent == Path("sdk/lib") and path.match(PROVIDER):
+                require(result is None and member.isfile(), "expected one Vellum provider in SDK")
+                with archive.extractfile(member) as source:
+                    result = path.name, source.read()
+    require(result is not None, "missing Vellum provider in SDK")
+    return result
+
+
+def check_build_info(record, fmt, args, sdk_hash, vellum_hash):
+    product, sdk, pins = record["product"], record["pulp_sdk"], record["runtime_pins"]["pulp"]
+    require(record["schema"] == "pulp.build-info.v1" and product["name"] == NAME
+            and product["bundle_id"] == BUNDLE_ID and product["format"] == fmt
+            and product["version"] == VERSION and product["source_git_sha"] == args.source
+            and product["source_git_dirty"] is False and record["build"]["type"] == "Release",
+            f"{fmt}: dirty or mismatched product provenance")
+    require(sdk["provenance_kind"] == "release" and pins["source_git_dirty"] is False
+            and pins["build_type"] == "Release" and sdk["version"] == pins["sdk_version"] == args.sdk
+            and sdk["source_git_sha"] == pins["source_git_sha"] == args.pulp
+            and sdk["archive_sha256"] == sdk_hash
+            and sdk["vellum_version"] == args.vellum_version
+            and sdk["vellum_archive_sha256"] == vellum_hash,
+            f"{fmt}: dirty or mismatched SDK/Vellum provenance")
+
+
+class PlistDictionary(dict):
+    def __setitem__(self, key, value):
+        require(isinstance(key, str) and key not in self,
+                "invalid or duplicate Info.plist key")
+        require(len(self) < INFO_PLIST_MAX_DICT_ENTRIES,
+                "Info.plist dictionary has too many entries")
+        super().__setitem__(key, value)
+
+
+def check_plist_limits(root):
+    pending = [(root, 0)]
+    nodes = 0
+    while pending:
+        value, depth = pending.pop()
+        nodes += 1
+        require(nodes <= INFO_PLIST_MAX_NODES, "Info.plist has too many values")
+        require(depth <= INFO_PLIST_MAX_DEPTH, "Info.plist nesting is too deep")
+        if isinstance(value, dict):
+            require(len(value) <= INFO_PLIST_MAX_DICT_ENTRIES,
+                    "Info.plist dictionary has too many entries")
+            pending.extend((child, depth + 1) for child in value.values())
+        elif isinstance(value, list):
+            require(len(value) <= INFO_PLIST_MAX_ARRAY_LENGTH,
+                    "Info.plist array is too long")
+            pending.extend((child, depth + 1) for child in value)
+        elif isinstance(value, float):
+            require(math.isfinite(value), "Info.plist contains a non-finite real")
+
+
+def same_plist(left, right):
+    # Ordinary container equality treats True, 1 and 1.0 as interchangeable.
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(same_plist(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(same_plist(a, b) for a, b in zip(left, right))
+    if isinstance(left, float):
+        return math.isfinite(left) and math.isfinite(right) and left == right
+    return left == right
+
+
+def read_info_plist(path):
+    # A case-sensitive expansion must not leave conflicting files on a default Mac volume.
+    names = [name for name in os.listdir(path.parent) if name.casefold() == "info.plist"]
+    require(names == ["Info.plist"] and not path.is_symlink() and path.is_file(),
+            f"expected a regular Info.plist at {path}")
+    with path.open("rb") as source:
+        data = source.read(INFO_PLIST_MAX_BYTES + 1)
+    require(len(data) <= INFO_PLIST_MAX_BYTES,
+            f"Info.plist exceeds {INFO_PLIST_MAX_BYTES} bytes at {path}")
+    try:
+        # Convert the same bounded bytes first so native parsing has its timeout
+        # before plistlib allocates the object graph. The original is still parsed
+        # below to preserve duplicate-key rejection and byte-sensitive agreement.
+        converted = subprocess.run(["/usr/bin/plutil", "-convert", "binary1", "-o", "-", "-"],
+                                   input=data, capture_output=True, check=True, timeout=5)
+        converted_data = converted.stdout
+        require(isinstance(converted_data, bytes) and len(converted_data) <= INFO_PLIST_MAX_BYTES,
+                f"native Info.plist exceeds {INFO_PLIST_MAX_BYTES} bytes")
+        info = plistlib.loads(data, dict_type=PlistDictionary)
+        native = plistlib.loads(converted_data, fmt=plistlib.FMT_BINARY,
+                                dict_type=PlistDictionary)
+        check_plist_limits(info)
+        check_plist_limits(native)
+        require(same_plist(info, native), "plistlib and plutil disagree")
+    except (subprocess.SubprocessError, plistlib.InvalidFileException, ExpatError,
+            ValueError, TypeError, LookupError, OverflowError, EOFError, RecursionError) as error:
+        raise ValueError(f"invalid Info.plist at {path}: {error}") from error
+    require(isinstance(info, dict), f"expected an Info.plist dictionary at {path}")
+    # A platform or device override can disagree with the unqualified identity.
+    require(not any(key.startswith(IDENTITY_QUALIFIERS) for key in info),
+            f"unexpected qualified Info.plist identity at {path}")
+    return info
+
+
+def check_bundle_identity(bundle, fmt):
+    contents = bundle / "Contents"
+    info = read_info_plist(contents / "Info.plist")
+    require(info.get("CFBundlePackageType") == PACKAGE_TYPES[fmt], f"{fmt}: missing or wrong package type")
+    binary = contents / "MacOS" / NAME
+    require(info["CFBundleIdentifier"] == bundle_identifier(fmt)
+            and info["CFBundleVersion"] == info["CFBundleShortVersionString"] == VERSION
+            and info["CFBundleExecutable"] == NAME and binary.is_file()
+            and os.access(binary, os.X_OK) and binary.stat().st_size > 0,
+            f"{fmt}: wrong bundle identity, version or executable")
+    expected_kind = 2 if fmt == "Standalone" else 8  # MH_EXECUTE or MH_BUNDLE
+    with binary.open("rb") as stream:
+        walk_arm64_commands(stream, expected_kind, f"{fmt}: expected a thin arm64 Mach-O executable for this format")
+
+
+def provider_path(bundle, fmt, record, name):
+    library = bundle / "Contents" / "MacOS" / name
+    component = "Vellum::SkiaDawnProvider"
+    declared = [(lib["component"], lib["file"]) for lib in record.get("bundled_runtime_libraries", [])
+                if lib["component"] == component or Path(lib["file"]).match(PROVIDER)]
+    require(declared == [(component, name)] and list(bundle.rglob(PROVIDER)) == [library] and library.is_file(),
+            f"{fmt}: expected exactly one declared Vellum provider matching the SDK")
+    return library
+
+
+def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, invoke):
+    check_bundle_identity(bundle, fmt)
+    record = json.loads((bundle / "Contents/Resources/pulp-build-info.json").read_bytes(),
+                        object_pairs_hook=unique_fields)
+    check_build_info(record, fmt, args, sdk_hash, vellum_hash)
+
+    name, digest = provider
+    library = provider_path(bundle, fmt, record, name)
+    require(provider_digest(library.read_bytes()) == digest, f"{fmt}: Vellum provider differs from SDK")
+
+    requirement = (f'anchor apple generic and certificate leaf[subject.OU] = "{args.team}" '
+                   'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
+    invoke("codesign", "--verify", "--strict", "--verbose=2", "-R=" + requirement, library)
+    invoke("codesign", "--verify", "--deep", "--strict", "--verbose=2", "-R=" + requirement, bundle)
+    if fmt == "AAX":
+        if (bundle / PACE_BUNDLE).is_dir():
+            invoke("codesign", "--verify", "--strict", "--verbose=2", "-R=" + requirement, bundle / PACE_BUNDLE)
+        invoke(WRAPTOOL, "verify", "--in", bundle)
+    if fmt == "Standalone":
+        invoke("spctl", "--assess", "--type", "execute", bundle)
+
+
+def installer_components():
+    # Pulp's single-product installer assigns one flat choice and receipt per format.
+    components = {}
+    for path, fmt in BUNDLES.items():
+        suffix = "app" if fmt == "Standalone" else fmt.lower()
+        choice = "tone3000-native-preview" if fmt == "Standalone" else f"plugin-0-{suffix}"
+        components[choice] = (f"com.pulp.TONE3000.{choice}.pkg", f"{NAME}.{suffix}.pkg", path)
+    return components
+
+
+class InstallerTree(ET.TreeBuilder):
+    # Installer comments are inert. Reject directives ElementTree normally drops.
+    def __init__(self, name):
+        super().__init__()
+        self.name = name
+
+    def doctype(self, *args):
+        raise ValueError(f"unexpected {self.name} document type")
+
+    def pi(self, *args):
+        raise ValueError(f"unexpected {self.name} processing instruction")
+
+    def start_ns(self, *args):
+        raise ValueError(f"unexpected {self.name} namespace")
+
+
+def parse_installer_xml(path):
+    return ET.parse(path, parser=ET.XMLParser(target=InstallerTree(path.name))).getroot()
+
+
+def check_distribution(root):
+    distribution = root / "Distribution"
+    require(distribution.is_file() and not distribution.is_symlink(), "missing outer Distribution manifest")
+    document = parse_installer_xml(distribution)
+    require(document.tag == "installer-gui-script" and document.attrib == {"minSpecVersion": "2"}
+            and not (document.text or "").strip()
+            and all(node.tag in {"title", "organization", "options", "choices-outline", "choice", "pkg-ref"}
+                    and not (node.tail or "").strip() for node in document),
+            "unexpected outer Distribution root or directive")
+    # Pulp's combined arm64 product has no JavaScript layer, custom resources
+    # or conditional selections. Validate every node and attribute it emits.
+    for tag, text, attributes in (
+            ("title", f"TONE3000 {VERSION}", {}),
+            ("organization", "com.pulp", {}),
+            ("options", "", {"customize": "always", "require-scripts": "false",
+                             "hostArchitectures": "arm64"})):
+        entries = document.findall(tag)
+        require(len(entries) == 1 and not len(entries[0]) and entries[0].attrib == attributes
+                and (entries[0].text or "") == text, f"unexpected outer Distribution {tag}")
+    components = installer_components()
+    outlines = document.findall("choices-outline")
+    require(len(outlines) == 1 and not outlines[0].attrib and not "".join(outlines[0].itertext()).strip()
+            and all(line.tag == "line" and not len(line) and set(line.attrib) == {"choice"}
+                    for line in outlines[0])
+            and sorted(line.get("choice", "") for line in outlines[0]) == sorted(components),
+            "outer Distribution choices outline mismatch")
+    choices = document.findall("choice")
+    require(sorted(choice.get("id", "") for choice in choices) == sorted(components),
+            "outer Distribution choice set mismatch")
+    descriptions = {"AU": "Logic, GarageBand", "VST3": "Most DAWs", "CLAP": "REAPER, Bitwig",
+                    "AAX": "Pro Tools", "Standalone": NAME}
+    for choice in choices:
+        key = choice.get("id")
+        receipt, _, path = components[key]
+        fmt = BUNDLES[path]
+        require(choice.attrib == {"id": key, "title": NAME if fmt == "Standalone" else fmt,
+                                  "description": descriptions[fmt]}
+                and len(choice) == 1 and choice[0].tag == "pkg-ref"
+                and choice[0].attrib == {"id": receipt} and not len(choice[0])
+                and not "".join(choice.itertext()).strip(), "outer Distribution choice reference mismatch")
+
+    packages = {receipt: (filename, path) for receipt, filename, path in components.values()}
+    declarations = document.findall("pkg-ref")
+    require(len(document.findall(".//pkg-ref")) == len(declarations) + len(choices),
+            "unexpected nested Distribution reference")
+    seen, metadata = set(), {}
+    for ref in declarations:
+        receipt = ref.get("id")
+        require(receipt in packages, "unexpected outer Distribution receipt")
+        filename, bundle = packages[receipt]
+        target = (ref.text or "").strip()
+        # productbuild emits a second metadata-only reference for each bundle.
+        if not target:
+            expected = {"path": str(bundle), "id": bundle_identifier(BUNDLES[bundle]),
+                        "CFBundleVersion": VERSION, "CFBundleShortVersionString": VERSION}
+            require(receipt not in metadata and ref.attrib == {"id": receipt}
+                    and not "".join(ref.itertext()).strip() and len(ref) == 1
+                    and ref[0].tag == "bundle-version" and not ref[0].attrib
+                    and (len(ref[0]) == 1 or (BUNDLES[bundle] == "AAX" and len(ref[0]) == 2))
+                    and all(item.tag == "bundle" and not len(item) for item in ref[0])
+                    and ref[0][0].attrib == expected,
+                    "outer Distribution metadata reference mismatch")
+            # productbuild lists the nested PACE bundle after its parent AAX.
+            pace = ref[0][1].attrib if len(ref[0]) == 2 else None
+            if pace is not None:
+                require(set(pace) == set(expected) and pace["id"] == PACE_ID
+                        and pace["path"] == str(bundle / PACE_BUNDLE)
+                        and all(value.strip() for value in pace.values()), "Distribution metadata for PACE mismatch")
+            metadata[receipt] = pace
+            continue
+        require(receipt not in seen and not len(ref) and ref.get("version") == VERSION
+                and set(ref.attrib) == {"id", "version", "installKBytes", "updateKBytes"}
+                and re.fullmatch(r"[1-9][0-9]*", ref.get("installKBytes")) and ref.get("updateKBytes") == "0"
+                and ref.text == "#" + quote(filename),
+                "outer Distribution component target or version mismatch")
+        seen.add(receipt)
+    require(seen == set(packages), "outer Distribution component set mismatch")
+    require(set(metadata) == set(packages), "outer Distribution metadata set mismatch")
+    return {filename: (receipt, path, metadata[receipt]) for receipt, filename, path in components.values()}
+
+
+def check_bom_types(component, payload, paths, invoke):
+    # A pathname-only listing cannot distinguish links from regular entries.
+    # Require the root:wheel installation policy from pkgbuild. Unprivileged
+    # pkgutil expansion does not reproduce the installed owner and group.
+    entries = {".": payload, **{"./" + str(path.relative_to(payload)): path for path in paths}}
+    for line in invoke("lsbom", "-p", "fmugl", component / "Bom").splitlines():
+        fields = line.split("\t")
+        require(len(fields) == 5 and re.fullmatch("[0-7]+", fields[1]), "malformed BOM entry")
+        name, mode, uid, gid, target = fields
+        require(uid == gid == "0", f"BOM ownership must be root:wheel: {name}")
+        path = entries.pop(name, None)
+        mode = int(mode, 8)
+        require(path is not None and path.lstat().st_mode == mode
+                and target == (os.readlink(path) if stat.S_ISLNK(mode) else ""),
+                f"BOM mode or link mismatch: {name}")
+        if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+            require(not mode & (stat.S_ISUID | stat.S_ISGID), f"setuid or setgid payload member: {name}")
+            require(not mode & stat.S_IWOTH, f"world-writable payload member: {name}")
+            # The expanding account can read owner-only files. Installed as
+            # root:wheel, every user must be able to traverse directories,
+            # read runtime files and execute each bundle's declared binary.
+            permissions = stat.S_IMODE(mode)
+            if stat.S_ISDIR(mode):
+                allowed = (0o755,)
+            elif path.parent.name == "MacOS" and path.name in (NAME, PACE_BINARY.name):
+                allowed = (0o555, 0o755)
+            else:
+                allowed = (0o444, 0o555, 0o644, 0o755)
+            require(permissions in allowed, f"unsupported installed mode {permissions:04o}: {name}")
+    require(not entries, f"incomplete BOM for {component.name}")
+
+
+def check_pace_link(path, bundle, fmt):
+    # The v1 PACE compatibility link is the only symlink in this installer.
+    expected = "../../../" + str(PACE_SIGNATURE.relative_to("Contents"))
+    require(fmt == "AAX" and path == bundle / PACE_LINK and path.is_symlink()
+            and os.readlink(path) == expected,
+            f"unexpected link or invalid PACE signature: {path}")
+    for entry in (PACE_LINK, PACE_SIGNATURE):
+        directory = bundle
+        for name in entry.parts:
+            require(not directory.is_symlink() and directory.is_dir(), "unexpected link in PACE signature path")
+            # Looking up a differently cased name can succeed on macOS.
+            require(name in os.listdir(directory), "missing exact PACE signature path")
+            directory /= name
+    target = bundle / PACE_SIGNATURE
+    require(not target.is_symlink() and target.is_file() and target.stat().st_size > 0
+            and target.stat().st_nlink == 1, "expected one regular, nonempty PACE signature")
+    return expected
+
+
+def check_pace_metadata(bundle, install_path, metadata, paths):
+    link = bundle / PACE_LINK
+    inner = bundle / PACE_BUNDLE
+    if metadata is None and not os.path.lexists(inner) and not os.path.lexists(link):
+        return
+    check_pace_link(link, bundle, BUNDLES[install_path])
+    plist = inner / "Contents/Info.plist"
+    binary = bundle / PACE_BINARY
+    envelope = inner / "Contents/_CodeSignature/CodeResources"
+    files = {path for path in paths if (inner in path.parents or link.parents[1] in path.parents)
+             and not path.is_dir()}
+    require(files == {plist, binary, envelope, link, bundle / PACE_SIGNATURE}
+            and all(path.stat().st_size > 0 for path in files), "unexpected or missing PACE bundle entries")
+    info = read_info_plist(plist)
+    require(info.get("CFBundlePackageType") == "BNDL", "PACE: missing or wrong package type")
+    require(info["CFBundleIdentifier"] == PACE_ID
+            and info["CFBundleExecutable"] == binary.name and binary.is_file() and os.access(binary, os.X_OK)
+            and metadata is not None and metadata == {
+                "path": str(install_path / PACE_BUNDLE), "id": PACE_ID,
+                "CFBundleVersion": info["CFBundleVersion"],
+                "CFBundleShortVersionString": info["CFBundleShortVersionString"]}
+            and all(value.strip() for value in metadata.values()), "PACE bundle and Distribution metadata mismatch")
+
+
+def check_package_info(component, receipt, path, pace):
+    package = parse_installer_xml(component / "PackageInfo")
+    require(package.find(".//scripts") is None, f"{component.name}: unexpected install scripts")
+    require(package.tag == "pkg-info" and package.attrib == {
+        "identifier": receipt, "version": VERSION, "install-location": "/", "auth": "root", "format-version": "2",
+        "relocatable": "false", "postinstall-action": "none", "overwrite-permissions": "true",
+        "generator-version": package.get("generator-version")}, f"{component.name}: PackageInfo component identity")
+    fmt = BUNDLES[path]
+    identifier = bundle_identifier(fmt)
+    declaration = {"path": "./" + str(path), "id": identifier, "CFBundleVersion": VERSION,
+                   "CFBundleShortVersionString": VERSION}
+    expected = [declaration]
+    if pace is not None:
+        require(fmt == "AAX" and "path" in pace, "invalid PACE bundle path in Distribution metadata")
+        expected.append(dict(pace, path="./" + pace["path"]))
+    # pkgbuild upgrades these fixed paths. Only the app also requires strict identifier matching.
+    ref = [("bundle", {"id": identifier}, 0)]
+    directives = {"bundle-version": ref, "upgrade-bundle": ref, "update-bundle": [], "atomic-update-bundle": [],
+                  "strict-identifier": ref if fmt == "Standalone" else [], "relocate": []}
+    policy_start = 1 + len(expected)
+    require([node.tag for node in package] == ["payload"] + ["bundle"] * len(expected) + list(directives)
+            and not "".join(package.itertext()).strip() and not len(package[0])
+            and [item.attrib for item in package[1:policy_start] if not len(item)] == expected
+            and set(package[0].attrib) == {"numberOfFiles", "installKBytes"}
+            and all(value.isdecimal() for value in package[0].attrib.values())
+            and all(not node.attrib and [(item.tag, item.attrib, len(item)) for item in node] == directives[node.tag]
+                    for node in package[policy_start:]),
+            f"{component.name}: PackageInfo bundle mismatch")
+
+
+def check_bom(component, payload, invoke):
+    # Expansion silently consumes AppleDouble metadata. Inspect every component's BOM.
+    members = invoke("lsbom", "-s", component / "Bom").splitlines()
+    require(members and not any(re.search(r"(^|/)\._", path) for path in members),
+            f"{component.name}: empty manifest or AppleDouble member")
+    require(payload.is_dir() and not payload.is_symlink(), f"missing payload in {component.name}")
+    paths = list(payload.rglob("*"))
+    require(sorted(Path(p) for p in members if p != ".") == sorted(p.relative_to(payload) for p in paths),
+            f"{component.name}: manifest and payload differ")
+    return paths
+
+
+def expansion_identity(root):
+    # Capture every component, ancestor and inspected file without following
+    # links. Directory change times also record an entry replaced then restored.
+    result = {}
+
+    def capture(path):
+        info = path.lstat()
+        result[path] = (info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
+                        info.st_size, info.st_ctime_ns, info.st_mtime_ns)
+        return stat.S_ISDIR(info.st_mode)
+
+    require(capture(root.parent) and capture(root), "expanded payload changed or missing")
+    directories = [root]
+    while directories:
+        directories.extend(path for path in directories.pop().iterdir() if capture(path))
+    return result
+
+
+def check_payloads(root, args, sdk_hash, vellum_hash, provider):
+    expected = expansion_identity(root)
+
+    def unchanged():
+        require(expansion_identity(root) == expected, "expanded payload changed during validation")
+
+    def inspect(*command):
+        unchanged()
+        result = run(*command)
+        unchanged()
+        return result
+
+    components = check_distribution(root)
+    require({entry.name for entry in root.iterdir()} == {"Distribution", *components},
+            "unexpected top-level component set")
+    found = {}
+    for component in root.glob("*.pkg"):
+        receipt, expected_bundle, pace = components[component.name]
+        require(component.is_dir() and not component.is_symlink(),
+                f"{component.name}: invalid component directory")
+        require({item.name for item in component.iterdir()} == {"Bom", "PackageInfo", "Payload"}
+                and all(item.is_file() and not item.is_symlink()
+                        for item in (component / "Bom", component / "PackageInfo")),
+                f"{component.name}: unexpected component files")
+        payload = component / "Payload"
+        check_package_info(component, receipt, expected_bundle, pace)
+        paths = check_bom(component, payload, inspect)
+        check_bom_types(component, payload, paths, inspect)
+        allowed_pace = {expected_bundle / entry for entry in PACE_ENTRIES} if pace is not None else set()
+        for path in paths:
+            relative = path.relative_to(payload)
+            if path.name.casefold() in PACE_NAMES:
+                require(relative in allowed_pace, f"unexpected link or undeclared PACE member: {relative}")
+            if path.is_symlink():
+                check_pace_link(path, payload / expected_bundle, BUNDLES[expected_bundle])
+                continue
+            require(not path.name.startswith("._"), f"unexpected AppleDouble member: {relative}")
+            if relative in BUNDLES:
+                require(relative == expected_bundle, f"wrong component for {relative}")
+                require(path.is_dir() and relative not in found, f"duplicate or invalid {relative}")
+                found[relative] = path
+            elif expected_bundle not in relative.parents:
+                # Only the directories needed to reach this component's own bundle may sit outside it.
+                require(path.is_dir() and relative in expected_bundle.parents,
+                        f"extra path or wrong component: {relative}")
+            elif path.is_dir():
+                # This AAX directory is intentionally created by the native preview target.
+                require(any(path.iterdir()) or (BUNDLES[expected_bundle] == "AAX"
+                        and relative == expected_bundle / "Contents/Factory Presets"),
+                        f"unexpected empty directory: {relative}")
+            else:
+                require(path.is_file() and path.stat().st_nlink == 1,
+                        f"unsupported payload member or hardlink: {relative}")
+                marker = FORBIDDEN.search(path.read_bytes())
+                if marker:
+                    raise ValueError(f"forbidden marker {marker[0].decode()} in {relative}")
+        if BUNDLES[expected_bundle] == "AAX":
+            check_pace_metadata(payload / expected_bundle, expected_bundle, pace, paths)
+    missing = [fmt for path, fmt in BUNDLES.items() if path not in found]
+    require(not missing, f"missing formats: {missing}")
+    for path, fmt in BUNDLES.items():
+        check_bundle(found[path], fmt, args, sdk_hash, vellum_hash, provider, inspect)
+        print(f"PASS: {fmt} payload, provenance and signature", file=sys.stderr)
+    unchanged()
+
+
+def verify_archive_pins(args):
+    require(re.fullmatch("[0-9a-f]{40}", args.source) and re.fullmatch("[0-9a-f]{40}", args.pulp),
+            "expected full source and Pulp commit IDs")
+    require(RELEASE_VERSION.fullmatch(args.sdk) and args.sdk not in HELD_SDK_VERSIONS,
+            "invalid or held Pulp SDK version")
+    require(RELEASE_VERSION.fullmatch(args.vellum_version)
+            and tuple(map(int, args.vellum_version.split("."))) >= (0, 2, 13),
+            "invalid or held Vellum version")
+    require(HEX64.fullmatch(args.sdk_archive_sha256) and HEX64.fullmatch(args.vellum_archive_sha256),
+            "expected lowercase SHA-256 SDK and Vellum archive digests")
+    require(args.sdk_archive_sha256 not in HELD_SDK_ARCHIVE_SHA256, "held Pulp SDK archive")
+
+
+def verify_archives(args, sdk_snapshot=None):
+    verify_archive_pins(args)
+    with (tempfile.TemporaryFile() if sdk_snapshot is None else nullcontext(sdk_snapshot)) as snapshot:
+        require(snapshot.seek(0, os.SEEK_END) == 0, "expected an empty Pulp SDK snapshot")
+        sdk_hash = verified_archive_sha256("Pulp SDK", args.sdk_archive, args.sdk_archive_sha256, snapshot)
+        check_sdk_libraries(snapshot)
+    with tempfile.TemporaryFile() as snapshot:
+        vellum_hash = verified_archive_sha256("Vellum SDK", args.vellum_archive, args.vellum_archive_sha256, snapshot)
+        provider = archive_provider(snapshot)
+    return sdk_hash, vellum_hash, provider
+
+
+def package_identity(info):
+    require(stat.S_ISREG(info.st_mode) and info.st_size > 0, "expected a nonempty regular package")
+    require(not info.st_mode & (stat.S_ISUID | stat.S_ISGID), "privileged package mode")
+    return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns
+
+
+def stream_sha256(stream):
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def package_sha256(package):
+    with package.open("rb") as source:
+        return stream_sha256(source)
+
+
+def snapshot_package(package, snapshot, expected):
+    require(HEX64.fullmatch(expected), "expected lowercase package SHA-256")
+    original = package_identity(package.lstat())
+    # Refuse a symlink or a special file even if the path changes after lstat.
+    with os.fdopen(os.open(package, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+        require(package_identity(os.fstat(source.fileno())) == original, "package changed before copy")
+        with snapshot.open("x+b") as output:
+            shutil.copyfileobj(source, output, length=1024 * 1024)
+            output.flush()
+            os.fchmod(output.fileno(), 0o400)
+            frozen = package_identity(os.fstat(output.fileno()))
+            output.seek(0)
+            actual = stream_sha256(output)
+        require(package_identity(os.fstat(source.fileno())) == original, "package changed during copy")
+    require(actual == expected and frozen[2] == original[2],
+            f"package SHA-256 mismatch: expected {expected}, got {actual}")
+    return original, actual, frozen
+
+
+# Never let TMPDIR, a symlink or an untrusted intermediate directory choose
+# where pathname-based installer tools reopen the verified bytes.
+SNAPSHOT_ROOT = Path("/private/tmp" if sys.platform == "darwin" else "/tmp")
+
+
+def snapshot_root_identity():
+    require(SNAPSHOT_ROOT.is_absolute(), "expected an absolute snapshot root")
+    chain = []
+    for path in (*reversed(SNAPSHOT_ROOT.parents), SNAPSHOT_ROOT):
+        info = path.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0
+                and (not (info.st_mode & 0o022) or (path == SNAPSHOT_ROOT and info.st_mode & stat.S_ISVTX)),
+                f"untrusted snapshot root: {path}")
+        chain.append((info.st_dev, info.st_ino, info.st_mode))
+    return chain
+
+
+def private_directory_identity(path):
+    info = path.lstat()
+    require(path.parent == SNAPSHOT_ROOT and stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o700, "untrusted snapshot directory")
+    # A directory rename followed by restoration can preserve every leaf
+    # identity. The private directory's change time also covers that case.
+    return info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+def validate(args):
+    require(re.fullmatch("[A-Z0-9]{10}", args.team), "invalid Developer ID team")
+    sdk_hash, vellum_hash, (name, image) = verify_archives(args)
+    provider = name, provider_digest(image)
+    ancestors = snapshot_root_identity()
+    with tempfile.TemporaryDirectory(prefix="tone3000-v004-", dir=SNAPSHOT_ROOT) as directory:
+        pkg = Path(directory) / "installer.pkg"
+        # Isolate extraction writes one level below the pinned directory so
+        # its change time stays stable for the entire validation.
+        root = pkg.parent / "payload" / "expanded"
+        root.parent.mkdir(mode=0o700)
+        created = private_directory_identity(pkg.parent)
+        original, digest, snapshot = snapshot_package(args.package, pkg, args.package_sha256)
+        private = private_directory_identity(pkg.parent)
+        require(created[:2] == private[:2], "package snapshot changed during copy")
+
+        def assert_pinned():
+            require(snapshot_root_identity() == ancestors and private_directory_identity(pkg.parent) == private
+                    and package_identity(pkg.lstat()) == snapshot, "package snapshot changed during validation")
+
+        def installer(*command):
+            assert_pinned()
+            result = run(*command)
+            assert_pinned()
+            return result
+
+        signature = installer("pkgutil", "--check-signature", pkg)
+        require(re.search(rf"(?m)^\s*1\. Developer ID Installer: [^\n]+ \({args.team}\)$", signature),
+                "unexpected installer signing identity")
+        installer("xcrun", "stapler", "validate", pkg)
+        installer("spctl", "--assess", "--type", "install", pkg)
+        installer("pkgutil", "--expand-full", pkg, root)
+        check_payloads(root, args, sdk_hash, vellum_hash, provider)
+        assert_pinned()
+        require(package_sha256(pkg) == digest, "package snapshot changed during validation")
+        assert_pinned()
+        require(package_identity(args.package.lstat()) == original, "package changed during validation")
+    return {"schema": "tone3000.installer-validation.v1", "version": VERSION, "source": args.source,
+            "package_size": snapshot[2], "package_sha256": digest, "pulp": args.pulp, "sdk": args.sdk,
+            "sdk_archive_sha256": sdk_hash, "vellum_version": args.vellum_version,
+            "vellum_archive_sha256": vellum_hash, "team": args.team}
+
+
+def add_provenance_arguments(parser):
+    parser.add_argument("--source", required=True, help="expected TONE3000 commit")
+    parser.add_argument("--sdk", required=True, help="approved Pulp SDK version")
+    parser.add_argument("--sdk-archive", required=True, type=Path, help="Pulp SDK archive file used for the build")
+    parser.add_argument("--sdk-archive-sha256", required=True,
+                        help="approved Pulp SDK archive SHA-256")
+    parser.add_argument("--vellum-version", required=True, help="approved Vellum SDK version")
+    parser.add_argument("--vellum-archive", required=True, type=Path, help="Vellum archive file pinned by Pulp")
+    parser.add_argument("--vellum-archive-sha256", required=True,
+                        help="approved Vellum SDK archive SHA-256")
+    parser.add_argument("--pulp", required=True, help="expected Pulp commit")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("package", type=Path)
+    parser.add_argument("--package-sha256", required=True, help="pinned post-staple installer SHA-256")
+    add_provenance_arguments(parser)
+    parser.add_argument("--team", required=True, help="expected Apple Developer ID team")
+    try:
+        receipt = validate(parser.parse_args(argv))
+    except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException,
+            ET.ParseError, tarfile.TarError, EOFError, subprocess.CalledProcessError) as error:
+        sys.exit(f"FAIL: {error}")
+    print(json.dumps(receipt, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
