@@ -720,3 +720,15 @@ preparation helper ran 52/52 and explicitly reported `status=prepared_only`,
 comparison helper ran 26/26. These are source and validator proofs only. They
 do not qualify the held SDK, create signed artifacts, verify a live host, or
 permit publication.
+
+## Astra-compatible exact-head review 2026-12-26 15:48 UTC
+
+The merged-main validator ledger update at source head
+`efeb8a28008a81e9691521bea365b14a277031c2` received an independent
+Subrouter Codex Astra-compatible review with no actionable findings. The
+receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/codex-release-validation-1545.review`,
+46,436 bytes, SHA-256
+`239e888d1386a58bbec5d4449a7a7d93ad6683b4b1532ccbaa6c03f7628ae275`.
+The review confirms that the claims remain synthetic and fail-closed. Direct
+`-m astra` selection was unavailable for the ChatGPT account, so this receipt
+uses the available Subrouter Astra-compatible route.
