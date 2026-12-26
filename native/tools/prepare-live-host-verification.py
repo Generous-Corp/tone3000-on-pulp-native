@@ -68,10 +68,13 @@ def codesign_identity(path: Path) -> str | None:
 def validate_fixture(path: Path) -> dict:
     if not path.is_file():
         return {"present": False}
-    with wave.open(str(path), "rb") as audio:
-        channels, rate, frames = audio.getnchannels(), audio.getframerate(), audio.getnframes()
+    try:
+        with wave.open(str(path), "rb") as audio:
+            channels, rate, frames = audio.getnchannels(), audio.getframerate(), audio.getnframes()
+    except (EOFError, OSError, wave.Error) as error:
+        return {"present": True, "readable": False, "error": str(error)}
     return {"present": True, "channels": channels, "sample_rate_hz": rate, "frames": frames,
-            "valid_pinned_stereo_48k": channels == 2 and rate == 48000 and frames > 0}
+            "readable": True, "valid_pinned_stereo_48k": channels == 2 and rate == 48000 and frames > 0}
 
 
 def main() -> int:
