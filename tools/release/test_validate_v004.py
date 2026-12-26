@@ -17,7 +17,9 @@ class InstallerChecks(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.args = SimpleNamespace(source="1" * 40, sdk="9.9.9", pulp="2" * 40, team="A" * 10,
+        self.args = SimpleNamespace(source="1" * 40, sdk="9.9.9", sdk_archive_sha256="3" * 64,
+                                    vellum_version="0.2.13", vellum_archive_sha256="4" * 64,
+                                    pulp="2" * 40, team="A" * 10,
                                     package=self.root / "test.pkg")
         self.args.package.touch()
         self.bundles = {}
@@ -48,7 +50,10 @@ class InstallerChecks(unittest.TestCase):
                 "schema": "pulp.build-info.v1", "build": {"type": "Release"},
                 "product": dict(name=gate.NAME, bundle_id=gate.BUNDLE_ID, format=fmt,
                                 version="0.0.4", source_git_sha=self.args.source, source_git_dirty=False),
-                "pulp_sdk": dict(version=self.args.sdk, provenance_kind="release", source_git_sha=self.args.pulp),
+                "pulp_sdk": dict(version=self.args.sdk, provenance_kind="release", source_git_sha=self.args.pulp,
+                                 archive_sha256=self.args.sdk_archive_sha256,
+                                 vellum_version=self.args.vellum_version,
+                                 vellum_archive_sha256=self.args.vellum_archive_sha256),
                 "runtime_pins": {"pulp": dict(sdk_version=self.args.sdk, source_git_sha=self.args.pulp,
                                                source_git_dirty=False, build_type="Release")},
             }))
@@ -153,7 +158,28 @@ class InstallerChecks(unittest.TestCase):
         info = json.loads(path.read_text())
         info["runtime_pins"]["pulp"]["source_git_dirty"] = True
         path.write_text(json.dumps(info))
-        with self.assertRaisesRegex(ValueError, "SDK provenance"):
+        with self.assertRaisesRegex(ValueError, "SDK/Vellum provenance"):
+            self.check()
+
+    def test_unapproved_sdk_or_vellum_archive_is_rejected(self):
+        path = self.record("AU")
+        original = path.read_text()
+        for field, value in (("archive_sha256", "5" * 64),
+                             ("vellum_version", "0.2.12"),
+                             ("vellum_archive_sha256", "6" * 64)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "SDK/Vellum provenance"):
+                info = json.loads(original)
+                info["pulp_sdk"][field] = value
+                path.write_text(json.dumps(info))
+                self.check()
+        path.write_text(original)
+
+    def test_missing_archive_identity_is_rejected(self):
+        path = self.record("AU")
+        info = json.loads(path.read_text())
+        del info["pulp_sdk"]["vellum_archive_sha256"]
+        path.write_text(json.dumps(info))
+        with self.assertRaisesRegex((ValueError, KeyError), "SDK/Vellum provenance|vellum_archive_sha256"):
             self.check()
 
     def test_held_sdk(self):

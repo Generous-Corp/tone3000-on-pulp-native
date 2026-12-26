@@ -14,6 +14,7 @@ from pathlib import Path
 NAME = "TONE3000 Native Preview"
 BUNDLE_ID = "com.generouscorp.tone3000.preview"
 VERSION = "0.0.4"
+HEX64 = re.compile(r"[0-9a-f]{64}")
 BUNDLES = {
     Path(f"Applications/{NAME}.app"): "Standalone",
     Path(f"Library/Audio/Plug-Ins/Components/{NAME}.component"): "AU",
@@ -67,8 +68,11 @@ def check_bundle(bundle, fmt, args):
             f"{fmt}: dirty or mismatched product provenance")
     require(sdk["provenance_kind"] == "release" and pins["source_git_dirty"] is False
             and pins["build_type"] == "Release" and sdk["version"] == pins["sdk_version"] == args.sdk
-            and sdk["source_git_sha"] == pins["source_git_sha"] == args.pulp,
-            f"{fmt}: dirty or mismatched SDK provenance")
+            and sdk["source_git_sha"] == pins["source_git_sha"] == args.pulp
+            and sdk["archive_sha256"] == args.sdk_archive_sha256
+            and sdk["vellum_version"] == args.vellum_version
+            and sdk["vellum_archive_sha256"] == args.vellum_archive_sha256,
+            f"{fmt}: dirty or mismatched SDK/Vellum provenance")
 
     requirement = (f'anchor apple generic and certificate leaf[subject.OU] = "{args.team}" '
                    'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
@@ -151,6 +155,10 @@ def validate(args):
             "expected full source and Pulp commit IDs")
     require(re.fullmatch(r"\d+\.\d+\.\d+", args.sdk) and args.sdk not in {"1.309.0", "1.310.0", "1.311.0"},
             "invalid or held Pulp SDK version")
+    require(re.fullmatch(r"\d+\.\d+\.\d+", args.vellum_version),
+            "invalid Vellum version")
+    require(HEX64.fullmatch(args.sdk_archive_sha256) and HEX64.fullmatch(args.vellum_archive_sha256),
+            "expected lowercase SHA-256 SDK and Vellum archive digests")
     require(re.fullmatch("[A-Z0-9]{10}", args.team), "invalid Developer ID team")
     pkg = args.package.resolve(strict=True)
     signature = run("pkgutil", "--check-signature", pkg)
@@ -169,6 +177,11 @@ if __name__ == "__main__":
     parser.add_argument("package", type=Path)
     parser.add_argument("--source", required=True, help="expected TONE3000 commit")
     parser.add_argument("--sdk", required=True, help="approved Pulp SDK version")
+    parser.add_argument("--sdk-archive-sha256", required=True,
+                        help="approved Pulp SDK archive SHA-256")
+    parser.add_argument("--vellum-version", required=True, help="approved Vellum SDK version")
+    parser.add_argument("--vellum-archive-sha256", required=True,
+                        help="approved Vellum SDK archive SHA-256")
     parser.add_argument("--pulp", required=True, help="expected Pulp commit")
     parser.add_argument("--team", required=True, help="expected Apple Developer ID team")
     try:
