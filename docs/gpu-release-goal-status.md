@@ -19,11 +19,16 @@ unapproved commits. PR 32 was closed at 09:56:19 UTC with its existing
 supersession comment, so PR 30 can be admitted against its exact approved head
 `6682d9434025cc1e14b658bf58dd37dcaddd1904`. PR 30 remains open and unmerged.
 
-The prior PR 42 head `b9796d065e27cddff7fdc53659dd08e0a18d2a0f` remains draft and
-unarmed. Its post-CI Astra review closed both earlier findings. A private
+The prior PR 42 head `b9796d065e27cddff7fdc53659dd08e0a18d2a0f` was replaced by
+one authorized fast-forward push to exact head
+`3a8ce670bf487ad99744c4f689bb750c74a276f7`. PR 42 remains draft and
+unarmed. Fresh Astra exact-head review found no actionable defects. The
 successor adds a hardware-only opt-out regression and passed 119/119
 eligibility cases, 62 A1 deliveries, zero fallback, PDC 384 to 0, matched
-16,384-sample CPU history and distinct bypass checks. The private proof log
+16,384-sample CPU history and distinct bypass checks. The Astra receipt is
+1,296 bytes, SHA-256
+`b8227d5a612fb61dad31045c610b48cad9b2f4221615a560260d43e20c2711d1`. The
+private proof log
 `proof-0951.log` hashes to
 `cb1cc308775ced46309f33090a34bdd84432f5f49a50bc2bec371e04391f4656`; the
 governed acceptance log `proof-0953.log` hashes to
