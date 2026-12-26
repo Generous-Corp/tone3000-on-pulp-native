@@ -290,3 +290,8 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 
 - The isolated A2 Dawn provider lane compiled `pulp-test-gpu-dawn-shared-io-a2` and ran the native Metal session tests successfully with 2,012 assertions across 2 tests. The tests cover temporal taps across slots, independent reset behavior, and failure retirement without exposing output. This remains provider-owned execution evidence and does not claim A2 realtime support for the blocking-readback probe.
 - The native build receipt log SHA-256 is `d0d199853466e50b102c8a22267c833689b11161825ffb9d4c51cc99284de4d0`. The corrected-oracle configure log SHA-256 is `000c4e80e8b8fff5c0444199f13df79ff7816378340c3450d629a09221c5978a`. The isolated branch still needs its exact commit and Astra review before any PR update.
+
+## Execution loop recovery — 2026-12-26T02:00Z
+
+- Pulp PR 14279 exact head `d835059f02655420ef3b1ee42c18b2162d8ea649` is now open draft with CI running. Its focused producer contract and Astra review are complete, while the required review-verdict and release-path checks remain pending. No SDK or release artifact is admitted.
+- TONE3000 PR 21 exact head `5207e10d56a680d94c80a2c216786fc0da61e60` is fully green, including macOS, but remains draft because the required standing `review-verdict` is absent. PR 20 and PR 24 still have their macOS acceptance checks queued. PR23 ledger head is `643713a3738296ed4f5d178ebadd70b0297e0ecd` with macOS acceptance queued.
