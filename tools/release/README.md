@@ -12,8 +12,9 @@ Never derive them from the inputs under test.
 The 1.313.0 release and
 [1.314.0 release](https://github.com/Generous-Corp/pulp/releases/tag/v1.314.0)
 contain development reload markers. The 1.314.0 macOS arm64 SDK matches the
-[1.314.0 CI archive](https://github.com/Generous-Corp/pulp/actions/runs/51940361530/artifacts/17909894270)
-byte for byte. The [validator](validate_v004.py)
+tarball inside [CI artifact 17909894270](https://github.com/Generous-Corp/pulp/actions/runs/51940361530/artifacts/17909894270)
+byte for byte. The [download receipts](../../docs/release-evidence/pulp-1.314.0-arm64.md)
+record separate SHA-256 values for the ZIP and tarball. The [validator](validate_v004.py)
 also rejects the inspected archives by digest under any version.
 
 The [1.312.0 lock](https://github.com/Generous-Corp/pulp/blob/dd72be54ebc01cf663e7e800e398f0de9c929684/pulp.lock#L2-L11)

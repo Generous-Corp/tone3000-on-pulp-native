@@ -44,12 +44,29 @@ class ReleaseGuidance(unittest.TestCase):
         listed = paragraphs[paragraphs.index("**Held Pulp SDK versions**") + 1]
         self.assertEqual(set(listed.split(", ")), gate.HELD_SDK_VERSIONS)
 
+    def test_sdk_comparison_names_the_member_inside_the_ci_zip(self):
+        docs = Path(__file__).resolve().parent
+        readme = (docs / "README.md").read_text()
+        self.assertIn("tarball inside [CI artifact 17909894270]", readme)
+        receipt = (docs.parents[1] / "docs/release-evidence/pulp-1.314.0-arm64.md").read_text()
+        tarball = "e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9"
+        archive = "77a806c92814960de02028c4baf679f8df19589683eda8af16090e99bcd64f44"
+        self.assertEqual(receipt.count(f"{tarball}  pulp-sdk-darwin-arm64.tar.gz"), 2)
+        self.assertIn(f"{archive}  sdk-17909894270.zip", receipt)
+        self.assertIn(tarball, gate.HELD_SDK_ARCHIVE_SHA256)
+
 
 class InstallerChecks(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        # Only this serial test process creates the synthetic products. Give
+        # every fixture, including ancestors and PACE resources, the same
+        # default modes (0755 directories, 0644 data) under the private root.
+        # Executables and negative controls set their own modes explicitly.
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
         self.args = SimpleNamespace(source="1" * 40, sdk="9.9.9", sdk_archive=self.root / "Pulp SDK.tar.gz",
                                     vellum_version="0.2.13", vellum_archive=self.root / "Vellum SDK.tar.gz",
                                     pulp="2" * 40, team="A" * 10,
