@@ -14,6 +14,7 @@ import tempfile
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 NAME = "TONE3000 Native Preview"
 BUNDLE_ID = "com.generouscorp.tone3000.preview"
@@ -48,6 +49,12 @@ PACE_BINARY = PACE_BUNDLE / "Contents/MacOS/__Pace_Eden"
 PACE_ENTRIES = {PACE_BUNDLE, PACE_BINARY, PACE_LINK.parents[1], PACE_LINK.parent, PACE_LINK,
                 PACE_SIGNATURE.parent, PACE_SIGNATURE}
 PACE_NAMES = {entry.name.casefold() for entry in PACE_ENTRIES}
+IDENTITY_QUALIFIERS = tuple(
+    key + separator
+    for key in ("CFBundleIdentifier", "CFBundleVersion", "CFBundleShortVersionString",
+                "CFBundleExecutable", "CFBundlePackageType")
+    for separator in ("-", "~")
+)
 
 
 def run(*command):
@@ -171,9 +178,37 @@ def check_build_info(record, fmt, args, sdk_hash, vellum_hash):
             f"{fmt}: dirty or mismatched SDK/Vellum provenance")
 
 
+class PlistDictionary(dict):
+    def __setitem__(self, key, value):
+        require(isinstance(key, str) and key not in self, "invalid or duplicate Info.plist key")
+        super().__setitem__(key, value)
+
+
+def read_info_plist(path):
+    # A case-sensitive expansion must not leave conflicting files on a default Mac volume.
+    names = [name for name in os.listdir(path.parent) if name.casefold() == "info.plist"]
+    require(names == ["Info.plist"] and not path.is_symlink() and path.is_file(),
+            f"expected a regular Info.plist at {path}")
+    data = path.read_bytes()
+    # plutil rejects XML that plistlib silently truncates or ignores. Neither
+    # default parser rejects duplicate keys. Check the same bytes with both.
+    try:
+        subprocess.run(["/usr/bin/plutil", "-lint", "-"], input=data,
+                       capture_output=True, check=True, timeout=5)
+        info = plistlib.loads(data, dict_type=PlistDictionary)
+    except (subprocess.SubprocessError, plistlib.InvalidFileException, ExpatError,
+            ValueError, TypeError, LookupError, OverflowError, EOFError) as error:
+        raise ValueError(f"invalid Info.plist at {path}: {error}") from error
+    require(isinstance(info, dict), f"expected an Info.plist dictionary at {path}")
+    # A platform or device override can disagree with the unqualified identity.
+    require(not any(key.startswith(IDENTITY_QUALIFIERS) for key in info),
+            f"unexpected qualified Info.plist identity at {path}")
+    return info
+
+
 def check_bundle_identity(bundle, fmt):
     contents = bundle / "Contents"
-    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    info = read_info_plist(contents / "Info.plist")
     binary = contents / "MacOS" / NAME
     require(info["CFBundleIdentifier"] == bundle_identifier(fmt)
             and info["CFBundleVersion"] == info["CFBundleShortVersionString"] == VERSION
@@ -330,7 +365,7 @@ def check_pace_metadata(bundle, install_path, metadata, paths):
              and not path.is_dir()}
     require(files == {plist, binary, envelope, link, bundle / PACE_SIGNATURE}
             and all(path.stat().st_size > 0 for path in files), "unexpected or missing PACE bundle entries")
-    info = plistlib.loads(plist.read_bytes())
+    info = read_info_plist(plist)
     require(info["CFBundleIdentifier"] == PACE_ID and info["CFBundlePackageType"] == "BNDL"
             and info["CFBundleExecutable"] == binary.name and binary.is_file() and os.access(binary, os.X_OK)
             and metadata is not None and metadata == {

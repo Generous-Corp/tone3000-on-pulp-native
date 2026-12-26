@@ -27,6 +27,12 @@ one provider matching the approved darwin-arm64 Vellum archive. The validator
 checks the Mach-O signature layout and size fields, compares the other bytes,
 and verifies the provider’s Developer ID. Keep signed file hashes for host checks.
 
+Each product and the nested PACE bundle must have a regular file named
+`Contents/Info.plist`, with no differently cased copy. The validator checks
+the same bytes with macOS `plutil` and a parser that rejects duplicate keys
+in XML and binary plists. Bundle identity fields must have no platform or
+device overrides.
+
 Use one Distribution and five components containing only BOM, PackageInfo and
 Payload. Each component upgrades its fixed bundle path. No scripts, relocation,
 custom distribution resources or unrelated paths are allowed. Only the AAX
