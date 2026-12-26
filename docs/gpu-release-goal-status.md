@@ -69,7 +69,9 @@ mode. Live editor reopen and complete host identity fields remain required.
 No live-host receipt exists. PR 43 has all seven exact-head checks green. Its
 23,454-byte check receipt hashes to
 `e4148f912fcd05723fead03a4b4693bc5666c536f347359d41f2b4c2efa3fdb2` and it
-is waiting for the standing reviewer. The ledger branch validator rerun passed 68 tests with 2 skips
+has an exact-head `review-verdict` APPROVE from shipyard-local at
+2026-12-26 10:35:03 UTC. It remains open for steward admission and merge. The
+ledger branch validator rerun passed 68 tests with 2 skips
 and hashes to `cf3f4cd2db80e8297b9fec6a02f50d99ee12c8d0bafadd6068b877b77b8bbe74`.
 This exact ledger is carried by draft TONE PR 44 at current head
 `86d0cc0a17b99d75df37eb6d77070f7d0af01915`. Its latest exact-head Astra
