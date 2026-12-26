@@ -34,6 +34,10 @@ No eligible corrected official SDK, clean five-format package, signed or
 notarized v0.0.4 artifact, live Logic/REAPER/Pro Tools receipt, or public
 publication exists yet.
 
+This reconciliation is carried by draft [TONE PR 40](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/40)
+at `06809d4f56d85b6b0e9a53eaea90b1db727d2351`. It is status-only and remains
+unarmed pending exact-head checks and standing review.
+
 ## Release plan
 
 | Gate | Evidence | Remaining work |
