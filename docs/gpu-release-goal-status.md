@@ -739,7 +739,7 @@ A fresh fail-closed release-validator rerun completed all 25 available tests in
 1.554 seconds. The transcript is
 `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/release-validation-rerun-1640.log`,
 with SHA-256
-`0a4acec25e1d82d6f96b5fb46bc0bbff751962530faf6ecdf6b170b89d6b22`. This
+`0a4acec25e1d82d6f96b5fb46bc0bbff751962530faf6ecdf6b170b89d6b22b7`. This
 proves only the validator behavior. It does not qualify the held SDK, produce
 release artifacts, establish live-host verification, or authorize publication.
 
