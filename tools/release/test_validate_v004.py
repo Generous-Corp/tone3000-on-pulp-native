@@ -1,0 +1,142 @@
+"""Synthetic parser tests only. No host, signing or release evidence."""
+import json
+import plistlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import validate_v004 as gate
+
+
+class InstallerChecks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.args = SimpleNamespace(source="1" * 40, sdk="9.9.9", pulp="2" * 40, team="A" * 10,
+                                    package=self.root / "test.pkg")
+        self.args.package.touch()
+        self.bundles = {}
+        for path, fmt in gate.BUNDLES.items():
+            component = self.root / "expanded" / (fmt + ".pkg")
+            bundle = component / "Payload" / path
+            self.bundles[fmt] = bundle
+            contents = bundle / "Contents"
+            (contents / "MacOS").mkdir(parents=True)
+            (contents / "Resources").mkdir()
+            (component / "PackageInfo").write_text('<pkg-info version="0.0.4" install-location="/"/>')
+            (component / "Bom").touch()
+            binary = contents / "MacOS" / gate.NAME
+            binary.write_bytes(b"\0binary")
+            binary.chmod(0o755)
+            suffix = "" if fmt == "Standalone" else "." + fmt.lower()
+            (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
+                CFBundleIdentifier=gate.BUNDLE_ID + suffix, CFBundleVersion="0.0.4",
+                CFBundleShortVersionString="0.0.4", CFBundleExecutable=gate.NAME)))
+            self.record(fmt).write_text(json.dumps({
+                "schema": "pulp.build-info.v1", "build": {"type": "Release"},
+                "product": dict(name=gate.NAME, bundle_id=gate.BUNDLE_ID, format=fmt,
+                                version="0.0.4", source_git_sha=self.args.source, source_git_dirty=False),
+                "pulp_sdk": dict(version=self.args.sdk, provenance_kind="release", source_git_sha=self.args.pulp),
+                "runtime_pins": {"pulp": dict(sdk_version=self.args.sdk, source_git_sha=self.args.pulp,
+                                               source_git_dirty=False, build_type="Release")},
+            }))
+
+    def record(self, fmt):
+        return self.bundles[fmt] / "Contents/Resources/pulp-build-info.json"
+
+    def check(self, fail=None):
+        def fake_run(*cmd):
+            if cmd[0] == fail:
+                raise subprocess.CalledProcessError(1, cmd)
+            if cmd[0] == "lsbom":
+                payload = cmd[-1].parent / "Payload"
+                return cmd[-1].read_text() or "\n".join(str(p.relative_to(payload)) for p in payload.rglob("*"))
+            if cmd[:2] == ("pkgutil", "--check-signature"):
+                return "    1. Developer ID Installer: Example (AAAAAAAAAA)\n"
+            if cmd[:2] == ("pkgutil", "--expand-full"):
+                shutil.copytree(self.root / "expanded", cmd[-1])
+            return ""
+        with patch.object(gate, "run", side_effect=fake_run) as calls, patch("builtins.print"):
+            gate.validate(self.args)
+        return [call.args for call in calls.call_args_list]
+
+    def test_all_bundles_and_package_checked(self):
+        calls = self.check()
+        self.assertEqual(5, sum(c[0] == "codesign" and "--strict" in c and "--deep" in c for c in calls))
+        self.assertEqual(5, sum(c[0] == "lsbom" for c in calls))
+        self.assertIn(("xcrun", "stapler", "validate", self.args.package.resolve()), calls)
+        self.assertIn(("spctl", "--assess", "--type", "install", self.args.package.resolve()), calls)
+        self.assertTrue(any(c[0] == gate.WRAPTOOL and c[-1].suffix == ".aaxplugin" for c in calls))
+
+    def test_missing_au(self):
+        shutil.rmtree(self.bundles["AU"])
+        with self.assertRaisesRegex(ValueError, "missing formats.*AU"):
+            self.check()
+
+    def test_duplicate_bundle(self):
+        expanded = self.root / "expanded"
+        shutil.copytree(expanded / "AU.pkg", expanded / "copy.pkg")
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.check()
+
+    def test_appledouble_only_in_second_component_bom(self):
+        (self.root / "expanded/VST3.pkg/Bom").write_text("./Library/._metadata\n")
+        with self.assertRaisesRegex(ValueError, "AppleDouble"):
+            self.check()
+
+    def test_inconsistent_bom(self):
+        (self.root / "expanded/VST3.pkg/Bom").write_text("./Library/other\n")
+        with self.assertRaisesRegex(ValueError, "manifest and extracted payload differ"):
+            self.check()
+
+    def test_ambiguous_record(self):
+        path = self.record("AAX")
+        path.write_text(path.read_text().replace('"source_git_dirty": false',
+                                               '"source_git_dirty": true, "source_git_dirty": false'))
+        with self.assertRaisesRegex(ValueError, "duplicate build-info"):
+            self.check()
+
+    def test_binary_marker(self):
+        (self.bundles["CLAP"] / "Contents/MacOS/provider.dylib").write_bytes(
+            b"\x00\xffPULP_PARTIAL_RENDERING_DEBUG\x00")
+        with self.assertRaisesRegex(ValueError, "forbidden marker"):
+            self.check()
+
+    def test_wrong_provenance_in_one_bundle(self):
+        path = self.record("AAX")
+        original = path.read_text()
+        for field, value in (("source_git_sha", "3" * 40), ("source_git_dirty", True),
+                             ("source_git_dirty", 0), ("version", "0.0.3"), ("format", "AU")):
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "product provenance"):
+                info = json.loads(original)
+                info["product"][field] = value
+                info["unrelated"] = self.args.source
+                path.write_text(json.dumps(info))
+                self.check()
+
+    def test_dirty_runtime(self):
+        path = self.record("AU")
+        info = json.loads(path.read_text())
+        info["runtime_pins"]["pulp"]["source_git_dirty"] = True
+        path.write_text(json.dumps(info))
+        with self.assertRaisesRegex(ValueError, "SDK provenance"):
+            self.check()
+
+    def test_held_sdk(self):
+        self.args.sdk = "1.311.0"
+        with self.assertRaisesRegex(ValueError, "held Pulp SDK"):
+            self.check()
+
+    def test_failed_verification_stops_release(self):
+        for tool in ("pkgutil", "lsbom", "codesign", gate.WRAPTOOL, "xcrun", "spctl"):
+            with self.subTest(tool=tool), self.assertRaises(subprocess.CalledProcessError):
+                self.check(fail=tool)
+
+
+if __name__ == "__main__":
+    unittest.main()

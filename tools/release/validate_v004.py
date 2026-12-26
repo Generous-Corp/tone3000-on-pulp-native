@@ -1,0 +1,145 @@
+"""Read-only macOS installer checks for the signed, stapled TONE3000 v0.0.4."""
+import argparse
+import json
+import os
+import plistlib
+import re
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+NAME = "TONE3000 Native Preview"
+BUNDLE_ID = "com.generouscorp.tone3000.preview"
+VERSION = "0.0.4"
+BUNDLES = {
+    Path(f"Applications/{NAME}.app"): "Standalone",
+    Path(f"Library/Audio/Plug-Ins/Components/{NAME}.component"): "AU",
+    Path(f"Library/Audio/Plug-Ins/VST3/{NAME}.vst3"): "VST3",
+    Path(f"Library/Audio/Plug-Ins/CLAP/{NAME}.clap"): "CLAP",
+    Path(f"Library/Application Support/Avid/Audio/Plug-Ins/{NAME}.aaxplugin"): "AAX",
+}
+# Pulp bridge-exec-off and dev-env-off markers, including stripped provider dylibs.
+FORBIDDEN = re.compile(
+    rb"register_platform_services_exec_api|execAsync|PULP_DEV_HOT_RELOAD|PULP_RELOAD_LOGIC_PATH|"
+    rb"resolve_logic_path|PULP_SKP_CAPTURE_DIR|PULP_TEST_POINTER_DRAG|PULP_PARTIAL_RENDERING_DEBUG|"
+    rb"PULP_PARTIAL_REPAINT|PULP_TEST_FORCE_WIN_FRAME_TIMER_FAILURE|PULP_EMBED_GPU_FRAME_STAT|"
+    rb"FORGE_MODULAR_TEST_PROMPT|SC_GPU"
+)
+WRAPTOOL = "/Applications/PACEAntiPiracy/Eden/Fusion/bin/wraptool"
+
+
+def run(*command):
+    return subprocess.check_output(command, text=True)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def unique_fields(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "duplicate build-info field")
+    return obj
+
+
+def check_bundle(bundle, fmt, args):
+    contents = bundle / "Contents"
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    binary = contents / "MacOS" / NAME
+    suffix = "" if fmt == "Standalone" else "." + fmt.lower()
+    require(info["CFBundleIdentifier"] == BUNDLE_ID + suffix
+            and info["CFBundleVersion"] == info["CFBundleShortVersionString"] == VERSION
+            and info["CFBundleExecutable"] == NAME and binary.is_file()
+            and os.access(binary, os.X_OK) and binary.stat().st_size > 0,
+            f"{fmt}: wrong bundle identity, version or executable")
+
+    record = json.loads((contents / "Resources/pulp-build-info.json").read_bytes(),
+                        object_pairs_hook=unique_fields)
+    product, sdk, pins = record["product"], record["pulp_sdk"], record["runtime_pins"]["pulp"]
+    require(record["schema"] == "pulp.build-info.v1" and product["name"] == NAME
+            and product["bundle_id"] == BUNDLE_ID and product["format"] == fmt
+            and product["version"] == VERSION and product["source_git_sha"] == args.source
+            and product["source_git_dirty"] is False and record["build"]["type"] == "Release",
+            f"{fmt}: dirty or mismatched product provenance")
+    require(sdk["provenance_kind"] == "release" and pins["source_git_dirty"] is False
+            and pins["build_type"] == "Release" and sdk["version"] == pins["sdk_version"] == args.sdk
+            and sdk["source_git_sha"] == pins["source_git_sha"] == args.pulp,
+            f"{fmt}: dirty or mismatched SDK provenance")
+
+    requirement = (f'anchor apple generic and certificate leaf[subject.OU] = "{args.team}" '
+                   'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
+    run("codesign", "--verify", "--deep", "--strict", "--verbose=2", "-R=" + requirement, bundle)
+    if fmt == "AAX":
+        run(WRAPTOOL, "verify", "--in", bundle)
+    if fmt == "Standalone":
+        run("spctl", "--assess", "--type", "execute", bundle)
+
+
+def check_payloads(root, args):
+    found = {}
+    for component in root.glob("*.pkg"):
+        payload = component / "Payload"
+        package = ET.parse(component / "PackageInfo").getroot()
+        require(package.get("install-location") == "/" and package.get("version") == VERSION,
+                f"{component.name}: unexpected install location or version")
+        # Expansion silently consumes AppleDouble metadata. Inspect every component's BOM.
+        members = run("lsbom", "-s", component / "Bom").splitlines()
+        require(members and not any(re.search(r"(^|/)\._", path) for path in members),
+                f"{component.name}: empty manifest or AppleDouble member")
+        require(payload.is_dir() and not payload.is_symlink(), f"missing payload in {component.name}")
+        paths = list(payload.rglob("*"))
+        require(sorted(Path(p) for p in members if p != ".") == sorted(p.relative_to(payload) for p in paths),
+                f"{component.name}: manifest and extracted payload differ")
+        for path in paths:
+            relative = path.relative_to(payload)
+            require(not path.is_symlink() and not path.name.startswith("._"),
+                    f"unexpected link or AppleDouble member: {relative}")
+            if relative in BUNDLES:
+                require(path.is_dir() and relative not in found, f"duplicate or invalid {relative}")
+                found[relative] = path
+            elif path.is_file():
+                require(any(parent in BUNDLES for parent in relative.parents), f"extra file: {relative}")
+                marker = FORBIDDEN.search(path.read_bytes())
+                if marker:
+                    raise ValueError(f"forbidden marker {marker[0].decode()} in {relative}")
+    missing = [fmt for path, fmt in BUNDLES.items() if path not in found]
+    require(not missing, f"missing formats: {missing}")
+    for path, fmt in BUNDLES.items():
+        check_bundle(found[path], fmt, args)
+        print(f"PASS: {fmt} payload, provenance and signature")
+
+
+def validate(args):
+    require(re.fullmatch("[0-9a-f]{40}", args.source) and re.fullmatch("[0-9a-f]{40}", args.pulp),
+            "expected full source and Pulp commit IDs")
+    require(re.fullmatch(r"\d+\.\d+\.\d+", args.sdk) and args.sdk not in {"1.309.0", "1.310.0", "1.311.0"},
+            "invalid or held Pulp SDK version")
+    require(re.fullmatch("[A-Z0-9]{10}", args.team), "invalid Developer ID team")
+    pkg = args.package.resolve(strict=True)
+    signature = run("pkgutil", "--check-signature", pkg)
+    require(re.search(rf"(?m)^\s*1\. Developer ID Installer: [^\n]+ \({args.team}\)$", signature),
+            "unexpected installer signing identity")
+    run("xcrun", "stapler", "validate", pkg)
+    run("spctl", "--assess", "--type", "install", pkg)
+    with tempfile.TemporaryDirectory(prefix="tone3000-v004-") as directory:
+        root = Path(directory) / "expanded"
+        run("pkgutil", "--expand-full", pkg, root)
+        check_payloads(root, args)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path)
+    parser.add_argument("--source", required=True, help="expected TONE3000 commit")
+    parser.add_argument("--sdk", required=True, help="approved Pulp SDK version")
+    parser.add_argument("--pulp", required=True, help="expected Pulp commit")
+    parser.add_argument("--team", required=True, help="expected Apple Developer ID team")
+    try:
+        validate(parser.parse_args())
+    except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException,
+            ET.ParseError, subprocess.CalledProcessError) as error:
+        sys.exit(f"FAIL: {error}")
+    print("PASS: v0.0.4 installer validation")
