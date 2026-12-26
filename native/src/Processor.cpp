@@ -266,7 +266,7 @@ Processor::GpuStatus Processor::gpuStatus() const {
     if (rig_->route) status.problem = "Branched rigs use CPU audio";
     else if (status.cpuStages == 0)
       status.problem = bypassedEligible ? "Enable a bypassed A1 WaveNet model"
-                                        : "Load a compatible NAM A1 WaveNet model for GPU audio";
+                                        : gpuEligibilityText(GpuEligibility::Empty);
     else if (!rigPrepared_) status.problem = "Audio processing has not started";
     else if (!supportsGpuHostRate(rigRate_)) status.problem = "GPU audio supports 44.1, 48 and 96 kHz hosts";
     else if (pulp::gpu_audio::forced_unavailable_reason() != pulp::gpu_audio::GpuAudioUnavailableReason::None)

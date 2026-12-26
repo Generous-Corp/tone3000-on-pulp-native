@@ -104,8 +104,13 @@ void checkGpuEligibility(const std::filesystem::path& model) {
   host.prepare(48000, 128, 2, 2);
   const auto empty = processor.gpuStatus();
   require(!empty.requested && !empty.available && !empty.gpuEligibleStages &&
-          empty.problem == "Load a compatible NAM A1 WaveNet model for GPU audio",
+          empty.problem == "Load an A1 WaveNet model for GPU audio",
           "Empty rig did not explain how to enable GPU audio");
+  processor.setGpuRequested(true);
+  require(describeGpuStatus(processor.gpuStatus()) ==
+          "CPU audio · GPU preferred · Load an A1 WaveNet model for GPU audio",
+          "Empty rig lost the preference or exceeded the compact footer wording");
+  processor.setGpuRequested(false);
   processor.loadModel(model);
   const auto loaded = processor.gpuStatus();
   require(loaded.available && loaded.gpuEligibleStages == 1 && loaded.cpuStages == 1 &&
