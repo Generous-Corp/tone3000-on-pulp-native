@@ -89,13 +89,14 @@ int main(int argc, char** argv) {
                  " [--vst3 <bundle> [--state <component-state-file> | --default-state on]"
                  " [--settle-ms <ms>] [--preroll <blocks>]]"
                  " [--metrics <file.json>] [--save-state <file>] [--gpu on] [--pace on]"
-                 " [--reference-chain-delay <frames>] [--deadline-burst on] [--instances <1..64>] [--lane-output-prefix <path>]\n";
+                 " [--reference-chain-delay <frames>] [--deadline-burst on] [--instances <1..64>]"
+                 " [--lane-output-prefix <path>] [--deadline-telemetry <path>]\n";
     return 2;
   }
 
   try {
     modelPath = argv[1];
-    std::filesystem::path vst3Path, statePath, saveStatePath, laneOutputPrefix;
+    std::filesystem::path vst3Path, statePath, saveStatePath, laneOutputPrefix, deadlineTelemetryPath;
     std::size_t block = 128;
     unsigned instanceCount = 1;
     unsigned settleMs = 0;
@@ -160,6 +161,8 @@ int main(int argc, char** argv) {
         metricsPath = argv[option + 1];
       } else if (name == "--lane-output-prefix") {
         laneOutputPrefix = argv[option + 1];
+      } else if (name == "--deadline-telemetry") {
+        deadlineTelemetryPath = argv[option + 1];
       } else if (name == "--instances") {
         const std::string_view number(argv[option + 1]);
         const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), instanceCount);
@@ -225,6 +228,8 @@ int main(int argc, char** argv) {
         throw std::runtime_error("Could not write component state");
     };
     const bool paced = pace || gpuRequested || deadlineBurst;
+    if (!deadlineTelemetryPath.empty() && !paced)
+      throw std::runtime_error("--deadline-telemetry requires paced rendering");
     const bool tracing = paced && std::getenv("PULP_TRACE_PATH") &&
                          pulp::runtime::Tracing::start();
     [[maybe_unused]] Clock::duration pluginLoad{}, stateRestoreCall{}, pluginPrepare{};
@@ -294,6 +299,13 @@ int main(int argc, char** argv) {
       }
     }
     std::vector<Clock::duration> timings;
+    struct CallbackDeadline {
+      Clock::duration duration;
+      Clock::duration startDelay;
+      Clock::duration budget;
+      Clock::duration slack;
+    };
+    std::vector<CallbackDeadline> deadlineTimings;
     pulp::midi::MidiBuffer midiIn, midiOut;
     const pulp::host::ParameterEventQueue parameters;
     const auto frameTime = [&](std::size_t frame, Clock::time_point origin) {
@@ -310,7 +322,9 @@ int main(int argc, char** argv) {
         plugin->process(outView, inView, midiIn, midiOut, parameters, static_cast<int>(block));
       }
     }
-    if (timingPath) timings.reserve((input->num_frames() + block - 1) / block);
+    const auto callbackCount = (input->num_frames() + block - 1) / block;
+    if (timingPath) timings.reserve(callbackCount);
+    if (!deadlineTelemetryPath.empty()) deadlineTimings.reserve(callbackCount);
 #if defined(__APPLE__)
     const ProcessSample before = metricsPath ? sampleProcess() : ProcessSample{};
 #endif
@@ -361,6 +375,12 @@ int main(int argc, char** argv) {
         if (timingPath) timings.push_back(duration);
         if (paced) {
           const auto deadline = frameTime(frame + frames, renderStart);
+          if (!deadlineTelemetryPath.empty()) {
+            const auto startDelay = start - scheduledStart;
+            const auto budget = deadline - scheduledStart;
+            deadlineTimings.push_back({duration, startDelay, budget,
+                                       budget - startDelay - duration});
+          }
           scheduledDeadlineMisses += finish > deadline;
           maxCallbackStartDelay = std::max(maxCallbackStartDelay, start - scheduledStart);
           maxCompletionLateness = std::max(maxCompletionLateness, finish - deadline);
@@ -464,6 +484,16 @@ int main(int argc, char** argv) {
       for (const auto elapsed : timings)
         file << std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count() << '\n';
       if (!file) throw std::runtime_error("Could not write callback timings");
+    }
+    if (!deadlineTelemetryPath.empty()) {
+      std::ofstream file(deadlineTelemetryPath);
+      for (const auto& timing : deadlineTimings) {
+        file << std::chrono::duration_cast<std::chrono::nanoseconds>(timing.duration).count() << ' '
+             << std::chrono::duration_cast<std::chrono::nanoseconds>(timing.startDelay).count() << ' '
+             << std::chrono::duration_cast<std::chrono::nanoseconds>(timing.budget).count() << ' '
+             << std::chrono::duration_cast<std::chrono::nanoseconds>(timing.slack).count() << '\n';
+      }
+      if (!file) throw std::runtime_error("Could not write deadline telemetry");
     }
     return 0;
   } catch (const std::exception& error) {
