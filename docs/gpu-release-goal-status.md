@@ -44,7 +44,15 @@ complete, while standing review and admission remain open.
 
 Pulp PR 14187 is still draft and unarmed at exact head
 `cda16503bc6cd23ae632490067fbc7072dc4c128`. Its Linux, macOS and Vellum-host
-checks were still running at the last scan. The M5s Codex fallback is now draft TONE PR 43 at exact repair head
+checks were still running at the last scan. A separate Pulp marker-removal
+repair is draft PR 14294 at exact head
+`2625746fb0041163b137dd0a3627eb754957ebf8`. Its governed release archive is
+2,445,496 bytes, SHA-256
+`8b1e9a8dd2d9fc59690c0901bd2349a336f9699059c34fc3360efc869bd6aab3`, with
+`watcher_loop`, `PULP_RELOAD_DEV_WATCHER_ACTIVE` and
+`PULP_RELOAD_LOGIC_PATH` absent. CI and exact-head Astra review remain open.
+The archive is a proving artifact, not an SDK release and not publication
+permission. The M5s Codex fallback is now draft TONE PR 43 at exact repair head
 `01dfdd93f87a8d3e6fa265c6ca0190b0202ef566`. Astra found no actionable issue
 on the five-format repair. Its clean SSH run passed 137 tests with no skips.
 The repair Astra receipt SHA-256 is
@@ -63,7 +71,8 @@ PR 42 has now been marked ready for review after all seven exact-head checks
 completed successfully. The check receipt is 23,434 bytes, SHA-256
 `b3dc05977fb0804f06abd974ab5457956fb997d4c96be05231f56de0017a2185`. It
 remains unmerged until the standing reviewer posts its exact-head verdict and
-the steward admits the approved head.
+the steward admits the approved head. The post-CI Astra receipt is 362 bytes,
+SHA-256 `21d42ff3354d3f90e251b57b8da8ac67c020a5d4355297b39fea8e79b8901dbf`.
 
 No merged A2 provider, corrected
 SDK, clean five-format package, signing, notarization, live Logic/REAPER/Pro
