@@ -22,7 +22,7 @@ python3 native/tools/prepare-live-host-verification.py \
 
 Use a new output file outside the inputs for every invocation. The suffix
 selects AU (`.component`), VST3 (`.vst3`) or AAX (`.aaxplugin`). Pass
-Pass `--source-commit`, `--pulp-version`, `--pulp-source-commit`,
+`--source-commit`, `--pulp-version`, `--pulp-source-commit`,
 `--pulp-sdk-archive-sha256`, `--vellum-version` and
 `--vellum-archive-sha256` from the independently approved release record. The
 commit and archive digest arguments are validated as lowercase hexadecimal
@@ -49,8 +49,9 @@ result, grouped deadline and fallback behavior, impulse latency in frames,
 full-tail completion, state restoration after restart, rendered-output SHA-256,
 and absence of dialogs or errors. Capture editor open/close, prove editor
 rendering is separate from audio acceleration, and capture a fresh-host restart
-for every format. The manifest lists each of these as a required receipt field,
-so an incomplete manual receipt cannot satisfy the editor/grouped gate.
+for every format. The manifest lists each of these as a required receipt
+field. The preparation command does not validate a completed host observation. The release reviewer
+must reject any receipt that omits a field or leaves the `prepared_only` status.
 
 Do not convert a manifest into a pass until the host was observed loading the
 same bundle. Do not infer A2 realtime support from a blocking-readback or

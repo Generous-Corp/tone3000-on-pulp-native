@@ -100,8 +100,36 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
                       "plugin_bundle_sha256", "loaded_module_identity", "rendered_output_sha256",
                       "catalog_auth_persisted", "grouped_instance_membership_and_sequence",
                       "grouped_deadline_and_fallback", "editor_rendering_separate_from_audio",
-                      "sdk_pulp_vellum_archive_digests"):
+                      "sdk_pulp_vellum_archive_digests", "loaded_module_sha256",
+                      "fixture_sha256", "load_result", "receipt_timestamp_utc",
+                      "explicit_logout", "model_changes", "fallback_eligibility_and_reason"):
             self.assertIn(field, matrix["required_receipts"])
+
+    def test_argument_names_are_not_abbreviated(self):
+        argv = [str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),
+                "--output", str(self.root / "receipt.json"), "--source-comm", "a" * 40,
+                "--pulp-version", "1.313.0", "--pulp-source-commit", "b" * 40,
+                "--pulp-sdk-archive-sha256", "c" * 64, "--vellum-version", "0.2.13",
+                "--vellum-archive-sha256", "d" * 64]
+        with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(sys, "argv", argv), \
+                self.assertRaises(SystemExit):
+            MODULE.main()
+        self.assertFalse((self.root / "receipt.json").exists())
+
+    def test_release_versions_are_strict(self):
+        base = [str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),
+                "--output", str(self.root / "receipt.json"), "--source-commit", "a" * 40,
+                "--pulp-version", "1.313.0", "--pulp-source-commit", "b" * 40,
+                "--pulp-sdk-archive-sha256", "c" * 64, "--vellum-version", "0.2.13",
+                "--vellum-archive-sha256", "d" * 64]
+        for option in ("--pulp-version", "--vellum-version"):
+            for value in ("", "garbage", "1.2"):
+                argv = [*base]
+                argv[argv.index(option) + 1] = value
+                with self.subTest(option=option, value=value), contextlib.redirect_stderr(io.StringIO()), \
+                        mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit):
+                    MODULE.main()
+                self.assertFalse((self.root / "receipt.json").exists())
 
     def test_provenance_arguments_are_required_and_strict(self):
         base = [str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),

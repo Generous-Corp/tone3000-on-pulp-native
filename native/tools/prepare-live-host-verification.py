@@ -16,6 +16,7 @@ import io
 import json
 import os
 import plistlib
+import re
 import stat
 import subprocess
 import sys
@@ -41,6 +42,7 @@ STAGING_ROOT = Path("/private/tmp" if sys.platform == "darwin" else "/tmp")
 RATES = (44100, 48000, 96000)
 PINNED_FIXTURE_SHA256 = "dc83b0f90c0ee5032cd4147c20532296ec4e2d7a742dcf1ff57ce32134a52f80"
 HEX_COMMIT_LENGTHS = (40, 64)
+RELEASE_VERSION = re.compile(r"^v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$")
 
 
 def exact_hex(value: str, name: str, lengths) -> str:
@@ -52,6 +54,12 @@ def exact_hex(value: str, name: str, lengths) -> str:
 
 def exact_sha256(value: str) -> str:
     return exact_hex(value, "archive SHA-256", (64,))
+
+
+def release_version(value: str) -> str:
+    if not RELEASE_VERSION.fullmatch(value):
+        raise argparse.ArgumentTypeError("release version must use semantic version syntax, such as 1.313.0")
+    return value
 
 
 def exact_commit(value: str) -> str:
@@ -353,17 +361,17 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--plugin", type=Path, required=True, help="exact shipped plug-in bundle")
     parser.add_argument("--fixture", type=Path, required=True, help="pinned stereo WAV fixture")
     parser.add_argument("--output", type=Path, required=True,
                         help="new file on the same volume as fixed staging (/private/tmp on macOS). "
                              "Cross-volume output is rejected")
     parser.add_argument("--source-commit", required=True, type=exact_commit)
-    parser.add_argument("--pulp-version", required=True)
+    parser.add_argument("--pulp-version", required=True, type=release_version)
     parser.add_argument("--pulp-source-commit", required=True, type=exact_commit)
     parser.add_argument("--pulp-sdk-archive-sha256", required=True, type=exact_sha256)
-    parser.add_argument("--vellum-version", required=True)
+    parser.add_argument("--vellum-version", required=True, type=release_version)
     parser.add_argument("--vellum-archive-sha256", required=True, type=exact_sha256)
     parser.add_argument("--logic-path", type=Path, default=HOSTS["logic"])
     parser.add_argument("--reaper-path", type=Path, default=HOSTS["reaper"])
@@ -430,12 +438,14 @@ def inventory(args, fmt, fingerprints):
             "block_sizes": [32, 64, 128],
             "required_receipts": [
                 "host_version_and_build", "plugin_bundle_sha256", "loaded_module_identity",
+                "loaded_module_sha256", "fixture_sha256", "load_result", "receipt_timestamp_utc",
                 "sample_rate", "block_size", "instance_count", "grouped_instance_membership_and_sequence",
-                "catalog_auth_persisted", "GPU_or_CPU_path", "rendered_output_sha256",
-                "gpu_status_message", "cpu_fallback_result", "grouped_deadline_and_fallback",
-                "impulse_latency_frames", "full_tail_completed", "state_restore_after_restart",
-                "no_dialog_or_error", "editor_open_and_close", "editor_rendering_separate_from_audio",
-                "fresh_host_restart", "sdk_pulp_vellum_archive_digests",
+                "catalog_auth_persisted", "explicit_logout", "GPU_or_CPU_path", "rendered_output_sha256",
+                "gpu_status_message", "cpu_fallback_result", "fallback_eligibility_and_reason",
+                "grouped_deadline_and_fallback", "impulse_latency_frames", "full_tail_completed",
+                "state_restore_after_restart", "no_dialog_or_error", "editor_open_and_close",
+                "editor_rendering_separate_from_audio", "fresh_host_restart", "model_changes",
+                "sdk_pulp_vellum_archive_digests",
             ],
         },
     }
