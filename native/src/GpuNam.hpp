@@ -28,6 +28,9 @@ struct NamCpuKernelState {
   std::vector<NAM_SAMPLE> output;
   std::atomic<std::uintptr_t> processThread{0};
   std::atomic<uint64_t> processCalls{0};
+  using ProcessGate = void (*)(void*) noexcept;
+  std::atomic<ProcessGate> processGate{nullptr};
+  void* processGateContext = nullptr;
 };
 
 inline std::uintptr_t namThreadToken() noexcept {
@@ -69,6 +72,8 @@ inline void processNamCpu(void* raw, const float* input, float* output,
   if (!state || !state->dsp || !input || !output) return;
   state->processThread.store(namThreadToken(), std::memory_order_relaxed);
   state->processCalls.fetch_add(1, std::memory_order_relaxed);
+  if (const auto gate = state->processGate.load(std::memory_order_acquire))
+    gate(state->processGateContext);
   if (frames > state->input.size() || frames > state->output.size()) {
     std::fill_n(output, frames, 0.0f);
     return;
@@ -231,6 +236,22 @@ public:
     const auto mode = transport_.status_snapshot().shadow_mode;
     return mode == pulp::gpu_audio::GpuAudioShadowMode::Worker && calls > 0 &&
         shadowThread != 0 && audioThread != 0 && shadowThread != audioThread;
+  }
+
+  bool shadowInlineObserved() const noexcept {
+    const auto* state = state_.get();
+    const auto calls = state ? state->processCalls.load(std::memory_order_relaxed) : 0;
+    const auto shadowThread = state ? state->processThread.load(std::memory_order_relaxed) : 0;
+    const auto audioThread = audioThread_.load(std::memory_order_relaxed);
+    const auto mode = transport_.status_snapshot().shadow_mode;
+    return mode == pulp::gpu_audio::GpuAudioShadowMode::Inline && calls > 0 &&
+        shadowThread != 0 && audioThread != 0 && shadowThread == audioThread;
+  }
+
+  void setShadowProcessGate(NamCpuKernelState::ProcessGate gate, void* context) noexcept {
+    if (!state_) return;
+    state_->processGateContext = context;
+    state_->processGate.store(gate, std::memory_order_release);
   }
 
   std::uint64_t shadowProcessCalls() const noexcept {

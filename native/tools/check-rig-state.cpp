@@ -31,6 +31,7 @@ static_assert([] {
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -218,6 +219,21 @@ void checkGpuEligibility(const std::filesystem::path& model) {
 
 // Hardware-only transition check. Give the worker slack between callbacks.
 // This proves delivery and CPU opt-out, not a real-time deadline.
+struct ShadowProcessGate {
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+};
+
+void holdShadowProcess(void* raw) noexcept {
+  auto* gate = static_cast<ShadowProcessGate*>(raw);
+  gate->entered.store(true, std::memory_order_release);
+  while (!gate->release.load(std::memory_order_acquire)) std::this_thread::yield();
+}
+
+void markLoadEntry(void* raw) noexcept {
+  static_cast<std::atomic<bool>*>(raw)->store(true, std::memory_order_release);
+}
+
 void checkGpuStageReload(const std::filesystem::path& model) {
   std::ifstream file(model, std::ios::binary | std::ios::ate);
   require(file.good(), "Could not open the GPU reload model fixture");
@@ -240,6 +256,9 @@ void checkGpuStageReload(const std::filesystem::path& model) {
                        [](float value) { return std::abs(value) > 1e-6f; });
   };
 
+  // Keep the gate alive until worker teardown joins any callback that may have
+  // entered it during an exceptional test exit.
+  ShadowProcessGate gate;
   t3k::NamStage worker;
   worker.load(bytes);
   worker.prepare(48000, renderBlockFrames, 0.0f, bytes, t3k::GpuNam::ShadowPolicy::Worker);
@@ -253,12 +272,48 @@ void checkGpuStageReload(const std::filesystem::path& model) {
   require(worker.gpuShadowWorkerObserved(),
           "GPU reload fixture did not observe a CPU shadow callback on the worker");
 
-  // Reload the same prepared stage after queueing more work. This is the path
-  // that must destroy GpuNam before replacing model_, while the old node may
-  // still hold the DSP through a pending shadow callback.
-  for (unsigned block = 0; block < 8; ++block)
+  // Hold a real shadow callback in-flight while reload begins. This makes the
+  // teardown ordering deterministic and catches replacing model_ before the
+  // old node has joined its worker callback.
+  worker.setGpuShadowProcessGate(holdShadowProcess, &gate);
+  struct GateRelease {
+    ShadowProcessGate& gate;
+    ~GateRelease() { gate.release.store(true, std::memory_order_release); }
+  } releaseOnExit{gate};
+  for (unsigned block = 0; block < 32 && !gate.entered.load(std::memory_order_acquire); ++block) {
     renderBlock(worker, 2.0f + block * 0.025f);
-  worker.load(bytes);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  require(gate.entered.load(std::memory_order_acquire),
+          "GPU reload fixture did not capture a pending shadow callback");
+  std::atomic<bool> reloadStarted{false};
+  std::atomic<bool> loadEntered{false};
+  std::atomic<bool> reloadDone{false};
+  std::exception_ptr reloadError;
+  worker.setLoadHook(markLoadEntry, &loadEntered);
+  std::thread reloader([&] {
+    reloadStarted.store(true, std::memory_order_release);
+    try {
+      worker.load(bytes);
+    } catch (...) {
+      reloadError = std::current_exception();
+    }
+    reloadDone.store(true, std::memory_order_release);
+  });
+  for (int attempt = 0; attempt < 200 && !loadEntered.load(std::memory_order_acquire); ++attempt)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  const bool started = reloadStarted.load(std::memory_order_acquire);
+  const bool entered = loadEntered.load(std::memory_order_acquire);
+  const bool remainedBlocked = !reloadDone.load(std::memory_order_acquire);
+  gate.release.store(true, std::memory_order_release);
+  reloader.join();
+  worker.setGpuShadowProcessGate(nullptr, nullptr);
+  worker.setLoadHook(nullptr, nullptr);
+  if (reloadError) std::rethrow_exception(reloadError);
+  require(started, "GPU reload fixture did not start the concurrent replacement");
+  require(entered, "GPU reload fixture did not enter same-stage load while the callback was pending");
+  require(remainedBlocked,
+          "GPU reload replacement completed before the pending shadow callback was released");
   require(!worker.active() && worker.latencySamples() == 0,
           "Reloading a prepared stage did not quiesce the old GPU node");
   worker.prepare(48000, renderBlockFrames, 0.0f, bytes, t3k::GpuNam::ShadowPolicy::Worker);
@@ -287,8 +342,9 @@ void checkGpuStageReload(const std::filesystem::path& model) {
     renderBlock(inlineStage, 6.0f + block * 0.025f);
   for (int attempt = 0; attempt < 20 && inlineStage.gpuShadowProcessCalls() == 0; ++attempt)
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
-  require(inlineStage.gpuShadowProcessCalls() > 0 && !inlineStage.gpuShadowWorkerObserved(),
-          "Inline shadow incorrectly satisfied the worker-dispatch witness");
+  require(inlineStage.gpuShadowProcessCalls() > 0 && inlineStage.gpuShadowInlineObserved() &&
+              !inlineStage.gpuShadowWorkerObserved(),
+          "Inline shadow did not run on the host callback or incorrectly satisfied the worker witness");
   std::cout << "GPU NamStage reload and Worker-versus-Inline shadow dispatch passed.\n";
 }
 

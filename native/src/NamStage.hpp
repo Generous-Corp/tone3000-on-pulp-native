@@ -17,10 +17,13 @@ namespace t3k {
 
 class NamStage {
 public:
+  using LoadHook = void (*)(void*) noexcept;
+
   void load(std::span<const uint8_t> bytes) {
     // The CPU shadow state held by a live GPU node points at model_. Quiesce
     // that node before replacing the DSP so a pending worker callback cannot
     // dereference the old model.
+    if (loadHook_) loadHook_(loadHookContext_);
     gpu_.reset();
     active_ = false;
     startupPadding_ = 0;
@@ -92,8 +95,18 @@ public:
   bool gpuShadowWorkerObserved() const noexcept {
     return gpu_ && gpu_->shadowWorkerObserved();
   }
+  bool gpuShadowInlineObserved() const noexcept {
+    return gpu_ && gpu_->shadowInlineObserved();
+  }
   std::uint64_t gpuShadowProcessCalls() const noexcept {
     return gpu_ ? gpu_->shadowProcessCalls() : 0;
+  }
+  void setGpuShadowProcessGate(NamCpuKernelState::ProcessGate gate, void* context) noexcept {
+    if (gpu_) gpu_->setShadowProcessGate(gate, context);
+  }
+  void setLoadHook(LoadHook hook, void* context) noexcept {
+    loadHookContext_ = context;
+    loadHook_ = hook;
   }
   float delayDry(float sample) noexcept { return gpu_ ? gpu_->delayDry(sample) : sample; }
   NAM_SAMPLE* input() noexcept { return input_.data(); }
@@ -120,6 +133,8 @@ private:
   std::size_t startupPadding_ = 0;
   bool active_ = false;
   GpuEligibility gpuEligibility_ = GpuEligibility::Empty;
+  LoadHook loadHook_ = nullptr;
+  void* loadHookContext_ = nullptr;
 };
 
 }  // namespace t3k
