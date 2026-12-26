@@ -2,20 +2,25 @@
 
 Run on macOS after signing, notarizing and stapling the combined installer.
 Supply the approved source and Pulp commits as full lowercase hashes, the SDK
-and Vellum versions without a leading `v`, both approved archive SHA-256 values,
-and the expected Apple Developer team ID.
+and Vellum versions without a leading `v`, and the expected Apple Developer
+team ID. Retain both original archives used for the build. Take the Pulp
+SHA-256 from the approved release record and the Vellum SHA-256 from that
+Pulp commit's lock file. Never derive the approved values from the files
+under test or the package itself.
 
 ```sh
 tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
-  --sdk "$SDK_VERSION" --sdk-archive-sha256 "$PULP_SDK_SHA256" \
-  --vellum-version "$VELLUM_VERSION" \
+  --sdk "$SDK_VERSION" --sdk-archive "$PULP_SDK_ARCHIVE" \
+  --sdk-archive-sha256 "$PULP_SDK_SHA256" \
+  --vellum-version "$VELLUM_VERSION" --vellum-archive "$VELLUM_SDK_ARCHIVE" \
   --vellum-archive-sha256 "$VELLUM_SDK_SHA256" \
   --pulp "$PULP_SHA" --team "$TEAM_ID"
 ```
 
-The check inspects every component BOM and extracted bundle. It verifies the
-five product identities and install paths, source, Pulp SDK archive, and Vellum
-archive provenance, binary development markers, strict Developer ID signatures, PACE signature on AAX,
+The validator hashes each archive and compares the result to its approved
+digest and to every bundle's build-info record. It checks every component BOM,
+the five product identities and install paths, source provenance, binary
+development markers, strict Developer ID signatures, PACE signature on AAX,
 installer ticket, and Gatekeeper assessments of the package and standalone app.
 It requires Apple command line tools, Python 3 and PACE Fusion's `wraptool`.
 It does not install or publish. Independently verify the approved SDK archive

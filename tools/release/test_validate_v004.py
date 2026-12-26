@@ -1,4 +1,5 @@
 """Synthetic parser tests only. No host, signing or release evidence."""
+import hashlib
 import json
 import plistlib
 import shutil
@@ -17,10 +18,14 @@ class InstallerChecks(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.args = SimpleNamespace(source="1" * 40, sdk="9.9.9", sdk_archive_sha256="3" * 64,
-                                    vellum_version="0.2.13", vellum_archive_sha256="4" * 64,
+        self.args = SimpleNamespace(source="1" * 40, sdk="9.9.9", sdk_archive=self.root / "Pulp SDK.tar.gz",
+                                    vellum_version="0.2.13", vellum_archive=self.root / "Vellum SDK.tar.gz",
                                     pulp="2" * 40, team="A" * 10,
                                     package=self.root / "test.pkg")
+        self.args.sdk_archive.write_bytes(b"synthetic Pulp SDK")
+        self.args.vellum_archive.write_bytes(b"synthetic Vellum SDK")
+        self.args.sdk_archive_sha256 = hashlib.sha256(self.args.sdk_archive.read_bytes()).hexdigest()
+        self.args.vellum_archive_sha256 = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
         self.args.package.touch()
         self.bundles = {}
         for path, fmt in gate.BUNDLES.items():
@@ -173,6 +178,29 @@ class InstallerChecks(unittest.TestCase):
                 path.write_text(json.dumps(info))
                 self.check()
         path.write_text(original)
+
+    def test_altered_archive_fails_even_when_all_five_records_match_approved_hash(self):
+        for archive, name in ((self.args.sdk_archive, "Pulp"), (self.args.vellum_archive, "Vellum")):
+            original = archive.read_bytes()
+            archive.write_bytes(original + b"tampered")
+            with self.subTest(archive=name), self.assertRaisesRegex(ValueError, name + ".*SHA-256"):
+                self.check()
+            archive.write_bytes(original)
+
+    def test_empty_or_missing_archive_is_rejected(self):
+        self.args.sdk_archive.write_bytes(b"")
+        self.args.sdk_archive_sha256 = hashlib.sha256(b"").hexdigest()
+        with self.assertRaisesRegex(ValueError, "Pulp.*archive.*nonempty"):
+            self.check()
+        self.args.sdk_archive.unlink()
+        with self.assertRaisesRegex(ValueError, "Pulp.*archive.*nonempty"):
+            self.check()
+
+    def test_changed_archive_and_updated_pin_cannot_reuse_old_build_info(self):
+        self.args.vellum_archive.write_bytes(b"replacement SDK")
+        self.args.vellum_archive_sha256 = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, "SDK/Vellum provenance"):
+            self.check()
 
     def test_missing_archive_identity_is_rejected(self):
         path = self.record("AU")

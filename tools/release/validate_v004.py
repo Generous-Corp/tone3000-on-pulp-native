@@ -1,5 +1,6 @@
 """Read-only macOS installer checks for the signed, stapled TONE3000 v0.0.4."""
 import argparse
+import hashlib
 import json
 import os
 import plistlib
@@ -47,7 +48,21 @@ def unique_fields(pairs):
     return obj
 
 
-def check_bundle(bundle, fmt, args):
+def verified_archive_sha256(name, path, approved):
+    require(path.is_file() and path.stat().st_size > 0,
+            f"{name} archive must be a nonempty file: {path}")
+    digest = hashlib.sha256()
+    with path.open("rb") as archive:
+        for chunk in iter(lambda: archive.read(1024 * 1024), b""):
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    require(actual == approved,
+            f"{name} archive SHA-256 mismatch for {path}: expected {approved}, got {actual}")
+    print(f"PASS: {name} archive SHA-256 {actual}  {path}")
+    return actual
+
+
+def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash):
     contents = bundle / "Contents"
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     binary = contents / "MacOS" / NAME
@@ -69,9 +84,9 @@ def check_bundle(bundle, fmt, args):
     require(sdk["provenance_kind"] == "release" and pins["source_git_dirty"] is False
             and pins["build_type"] == "Release" and sdk["version"] == pins["sdk_version"] == args.sdk
             and sdk["source_git_sha"] == pins["source_git_sha"] == args.pulp
-            and sdk["archive_sha256"] == args.sdk_archive_sha256
+            and sdk["archive_sha256"] == sdk_hash
             and sdk["vellum_version"] == args.vellum_version
-            and sdk["vellum_archive_sha256"] == args.vellum_archive_sha256,
+            and sdk["vellum_archive_sha256"] == vellum_hash,
             f"{fmt}: dirty or mismatched SDK/Vellum provenance")
 
     requirement = (f'anchor apple generic and certificate leaf[subject.OU] = "{args.team}" '
@@ -113,7 +128,7 @@ def check_distribution(root):
             "outer Distribution component set mismatch")
 
 
-def check_payloads(root, args):
+def check_payloads(root, args, sdk_hash, vellum_hash):
     check_distribution(root)
     found = {}
     for component in root.glob("*.pkg"):
@@ -146,7 +161,7 @@ def check_payloads(root, args):
     missing = [fmt for path, fmt in BUNDLES.items() if path not in found]
     require(not missing, f"missing formats: {missing}")
     for path, fmt in BUNDLES.items():
-        check_bundle(found[path], fmt, args)
+        check_bundle(found[path], fmt, args, sdk_hash, vellum_hash)
         print(f"PASS: {fmt} payload, provenance and signature")
 
 
@@ -160,6 +175,8 @@ def validate(args):
     require(HEX64.fullmatch(args.sdk_archive_sha256) and HEX64.fullmatch(args.vellum_archive_sha256),
             "expected lowercase SHA-256 SDK and Vellum archive digests")
     require(re.fullmatch("[A-Z0-9]{10}", args.team), "invalid Developer ID team")
+    sdk_hash = verified_archive_sha256("Pulp SDK", args.sdk_archive, args.sdk_archive_sha256)
+    vellum_hash = verified_archive_sha256("Vellum SDK", args.vellum_archive, args.vellum_archive_sha256)
     pkg = args.package.resolve(strict=True)
     signature = run("pkgutil", "--check-signature", pkg)
     require(re.search(rf"(?m)^\s*1\. Developer ID Installer: [^\n]+ \({args.team}\)$", signature),
@@ -169,17 +186,19 @@ def validate(args):
     with tempfile.TemporaryDirectory(prefix="tone3000-v004-") as directory:
         root = Path(directory) / "expanded"
         run("pkgutil", "--expand-full", pkg, root)
-        check_payloads(root, args)
+        check_payloads(root, args, sdk_hash, vellum_hash)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("package", type=Path)
     parser.add_argument("--source", required=True, help="expected TONE3000 commit")
     parser.add_argument("--sdk", required=True, help="approved Pulp SDK version")
+    parser.add_argument("--sdk-archive", required=True, type=Path, help="Pulp SDK archive file used for the build")
     parser.add_argument("--sdk-archive-sha256", required=True,
                         help="approved Pulp SDK archive SHA-256")
     parser.add_argument("--vellum-version", required=True, help="approved Vellum SDK version")
+    parser.add_argument("--vellum-archive", required=True, type=Path, help="Vellum archive file pinned by Pulp")
     parser.add_argument("--vellum-archive-sha256", required=True,
                         help="approved Vellum SDK archive SHA-256")
     parser.add_argument("--pulp", required=True, help="expected Pulp commit")
