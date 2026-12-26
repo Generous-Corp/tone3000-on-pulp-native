@@ -50,13 +50,8 @@ class InstallerChecks(unittest.TestCase):
         ET.SubElement(document, "title").text = "TONE3000 0.0.4"
         outline = ET.SubElement(document, "choices-outline")
         for path, fmt in gate.BUNDLES.items():
-            suffix, choice_id = {
-                "Standalone": ("app", "tone3000-native-preview"),
-                "AU": ("au", "plugin-0-au"),
-                "VST3": ("vst3", "plugin-0-vst3"),
-                "CLAP": ("clap", "plugin-0-clap"),
-                "AAX": ("aax", "plugin-0-aax"),
-            }[fmt]
+            suffix = "app" if fmt == "Standalone" else fmt.lower()
+            choice_id = "tone3000-native-preview" if fmt == "Standalone" else f"plugin-0-{suffix}"
             component_name = f"{gate.NAME}.{suffix}.pkg"
             receipt = f"com.pulp.TONE3000.{choice_id}.pkg"
             ET.SubElement(outline, "line", choice=choice_id)
@@ -74,10 +69,15 @@ class InstallerChecks(unittest.TestCase):
             contents = bundle / "Contents"
             (contents / "MacOS").mkdir(parents=True)
             (contents / "Resources").mkdir()
+            ref = f'<bundle id="{bundle_id}"/>'
             (component / "PackageInfo").write_text(
-                f'<pkg-info identifier="{receipt}" version="0.0.4" install-location="/">'
-                f'<bundle path="./{path}" id="{bundle_id}" CFBundleVersion="0.0.4" '
-                'CFBundleShortVersionString="0.0.4"/></pkg-info>')
+                f'<pkg-info identifier="{receipt}" version="0.0.4" install-location="/" auth="root" '
+                'relocatable="false" format-version="2" postinstall-action="none" overwrite-permissions="true" '
+                'generator-version="test"><payload numberOfFiles="12" installKBytes="7"/>'
+                f'<bundle path="./{path}" id="{bundle_id}" CFBundleVersion="0.0.4" CFBundleShortVersionString="0.0.4"/>'
+                f'<bundle-version>{ref}</bundle-version><upgrade-bundle>{ref}</upgrade-bundle>'
+                f'<update-bundle/><atomic-update-bundle/><strict-identifier>{ref if fmt == "Standalone" else ""}'
+                '</strict-identifier><relocate/></pkg-info>')
             (component / "Bom").touch()
             binary = contents / "MacOS" / gate.NAME
             binary.write_bytes(b"\0binary")
@@ -289,21 +289,13 @@ class InstallerChecks(unittest.TestCase):
 
     def test_unrelated_expanded_root_entries_are_rejected(self):
         root = self.root / "expanded"
-        for name in ("unexpected", "._Distribution"):
-            with self.subTest(name=name):
-                entry = root / name
-                if name.startswith("._"):
-                    entry.write_bytes(b"sidecar")
-                else:
-                    entry.mkdir()
-                try:
-                    with self.assertRaisesRegex(ValueError, "unexpected top-level"):
-                        self.check()
-                finally:
-                    if entry.is_file():
-                        entry.unlink()
-                    else:
-                        entry.rmdir()
+        (root / "unexpected").mkdir()
+        with self.assertRaisesRegex(ValueError, "unexpected top-level"):
+            self.check()
+        (root / "unexpected").rmdir()
+        (root / "._Distribution").write_bytes(b"sidecar")
+        with self.assertRaisesRegex(ValueError, "unexpected top-level"):
+            self.check()
 
     def test_install_scripts_cannot_change_the_verified_payload(self):
         component = self.root / "expanded" / f"{gate.NAME}.au.pkg"
@@ -408,19 +400,28 @@ class InstallerChecks(unittest.TestCase):
     def test_package_info_declares_each_exact_bundle_once(self):
         for path in self.root.glob("expanded/*.pkg/PackageInfo"):
             original = path.read_bytes()
-            for key in ("id", "path", "CFBundleVersion", "CFBundleShortVersionString", "missing", "duplicate"):
-                with self.subTest(component=path.parent.name, key=key):
+            for key in ("id", "path", "CFBundleVersion", "CFBundleShortVersionString", "missing", "duplicate",
+                        "relocate", "update-bundle", "bundle-version", "nested", "wrong id", "relocatable"):
+                with self.subTest(component=path.parent.name, key=key), self.assertRaisesRegex(ValueError, "PackageInfo"):
                     package = ET.fromstring(original)
                     item = package.find("bundle")
+                    ref = package.find("bundle-version/bundle")
                     if key == "missing":
                         package.remove(item)
                     elif key == "duplicate":
                         package.append(item)
+                    elif key in ("relocate", "update-bundle", "bundle-version"):
+                        package.find(key).append(ref)
+                    elif key == "nested":
+                        package.find("payload").append(item)
+                    elif key == "wrong id":
+                        ref.set("id", "other")
+                    elif key == "relocatable":
+                        package.set(key, "true")
                     else:
                         item.set(key, "other")
                     ET.ElementTree(package).write(path)
-                    with self.assertRaisesRegex(ValueError, "PackageInfo"):
-                        self.check()
+                    self.check()
             path.write_bytes(original)
 
     def test_package_receipt_must_match_choice(self):

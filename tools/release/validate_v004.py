@@ -233,6 +233,30 @@ def check_distribution(root):
     return {filename: (receipt, path) for receipt, filename, path in components.values()}
 
 
+def check_package_info(component, receipt, path):
+    package = ET.parse(component / "PackageInfo").getroot()
+    require(package.find(".//scripts") is None, f"{component.name}: unexpected install scripts")
+    require(package.tag == "pkg-info" and package.attrib == {
+        "identifier": receipt, "version": VERSION, "install-location": "/", "auth": "root", "format-version": "2",
+        "relocatable": "false", "postinstall-action": "none", "overwrite-permissions": "true",
+        "generator-version": package.get("generator-version")}, f"{component.name}: PackageInfo component identity")
+    fmt = BUNDLES[path]
+    identifier = bundle_identifier(fmt)
+    declaration = {"path": "./" + str(path), "id": identifier, "CFBundleVersion": VERSION,
+                   "CFBundleShortVersionString": VERSION}
+    # pkgbuild upgrades these fixed paths. Only the app also requires strict identifier matching.
+    ref = [("bundle", {"id": identifier}, 0)]
+    directives = {"bundle-version": ref, "upgrade-bundle": ref, "update-bundle": [], "atomic-update-bundle": [],
+                  "strict-identifier": ref if fmt == "Standalone" else [], "relocate": []}
+    require([node.tag for node in package] == ["payload", "bundle", *directives]
+            and not "".join(package.itertext()).strip() and not len(package[0]) and not len(package[1])
+            and set(package[0].attrib) == {"numberOfFiles", "installKBytes"} and package[1].attrib == declaration
+            and all(value.isdecimal() for value in package[0].attrib.values())
+            and all(not node.attrib and [(item.tag, item.attrib, len(item)) for item in node] == directives[node.tag]
+                    for node in package[2:]),
+            f"{component.name}: PackageInfo bundle mismatch")
+
+
 def check_payloads(root, args, sdk_hash, vellum_hash, provider):
     components = check_distribution(root)
     require({entry.name for entry in root.iterdir()} == {"Distribution", *components},
@@ -247,16 +271,7 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
                         for item in (component / "Bom", component / "PackageInfo")),
                 f"{component.name}: unexpected component files")
         payload = component / "Payload"
-        package = ET.parse(component / "PackageInfo").getroot()
-        require(package.find(".//scripts") is None, f"{component.name}: unexpected install scripts")
-        require(package.tag == "pkg-info" and package.get("identifier") == receipt
-                and package.get("install-location") == "/" and package.get("version") == VERSION,
-                f"{component.name}: unexpected component identity, install location or version")
-        declarations = package.findall("bundle")
-        expected = {"path": "./" + str(expected_bundle), "id": bundle_identifier(BUNDLES[expected_bundle]),
-                    "CFBundleVersion": VERSION, "CFBundleShortVersionString": VERSION}
-        require(len(declarations) == 1 and declarations[0].attrib == expected and not len(declarations[0])
-                and not (declarations[0].text or "").strip(), f"{component.name}: PackageInfo bundle mismatch")
+        check_package_info(component, receipt, expected_bundle)
         # Expansion silently consumes AppleDouble metadata. Inspect every component's BOM.
         members = run("lsbom", "-s", component / "Bom").splitlines()
         require(members and not any(re.search(r"(^|/)\._", path) for path in members),
