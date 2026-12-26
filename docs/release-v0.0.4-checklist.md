@@ -51,6 +51,21 @@ grep -Fx "Pulp_DIR:PATH=$PULP_SDK/lib/cmake/Pulp" build-v0.0.4/CMakeCache.txt
 - [ ] Build a clean staging tree and validate the five-format payload. Reject
   AppleDouble files, forbidden markers, missing `pulp-build-info`, stale artifacts,
   or a dirty-source provenance record.
+- [ ] Run the read-only validator against the exact expanded package inputs. Its
+  build-info records must carry the Pulp SDK archive SHA-256, Vellum version, and
+  Vellum archive SHA-256, and the validator must compare those fields with the
+  approved values before any signing or publication step.
+
+```sh
+tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
+  --sdk "$PULP_SDK_VERSION" --sdk-archive-sha256 "$PULP_SDK_ARCHIVE_SHA256" \
+  --vellum-version "$VELLUM_VERSION" \
+  --vellum-archive-sha256 "$VELLUM_ARCHIVE_SHA256" \
+  --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
+```
+
+Retain the validator output with the package hash. The validator is fail-closed
+and does not install or publish the package.
 - [ ] Sign nested code first. Use the authorized PACE signing workflow without
   Fusion protection for AAX. Preserve the result without stripping or re-signing.
   Record the PACE tool version and resulting AAX hash. Run AAX Validator.
