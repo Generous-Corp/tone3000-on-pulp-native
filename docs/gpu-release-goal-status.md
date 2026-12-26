@@ -363,3 +363,7 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 ## Execution loop recovery — 2026-12-26T02:19Z
 
 - Pulp PR14279 remains draft at exact head `d835059f02655420ef3b1ee42c18b2162d8ea649`. Source selftests, Linux, release-configure, and trusted-base checks are successful. Version/skill sync and Windows CLI compile are in progress, with macOS queued. The producer remains unmerged and no SDK or release artifact is admitted.
+
+## Execution loop recovery — 2026-12-26T02:20Z
+
+- M5s exact checks on the old `TONE3000 Remote Signed B.aaxplugin` pilot found a 55 MB bundle with inner executable SHA-256 `14ce0b91e25e10466ad3081b65c1df95226d761c59ad5f1b5c4bc4898e6b26e1` and provider SHA-256 `fce50bcd21033d9968b1c5102b0e35b2fc01a23b8cddd30eae75751145c35d3d`. `codesign --verify --deep --strict` passed, but `stapler validate` reported no ticket and `spctl -a -t install -vv` rejected it as `Unnotarized Developer ID`. This old pilot remains excluded from v0.0.4 release evidence.
