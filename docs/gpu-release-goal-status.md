@@ -257,3 +257,7 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 - Fresh exact-head Astra-style review of TONE3000 PR 20 `ed22e7bb1e1547e4de1d611c609a80809483e790` found no material finding. The validator now rejects `PULP_TRACING_COMPILED_IN__DO_NOT_SHIP` and `PULP_RELOAD_DEV_WATCHER_ACTIVE` in addition to the existing forbidden markers. `python3 -B tools/release/test_validate_v004.py` passed 25/25, `py_compile` passed, and `git diff --check` passed.
 - Current open TONE3000 PR heads are PR 20 `ed22e7bb1e1547e4de1d611c609a80809483e790`, PR 21 `9a3c7dc466a77a5a1b6e99a48d6b87dbd53063e1`, PR 23 `ac3a3596896c63c86be37b61e1dca620f3785da9`, and PR 24 `9e5b33a7983ecc1dc6b5d57bc508b9898d22e6cd`. PR 19 remains open at `1bab28218a45541c13beb327b86ce83a2aca7542`. All are draft and unarmed. No PR has been self-approved or self-merged.
 - PR 20 evidence is validator-only and synthetic. The corrected SDK, live runtime matrix, live Logic/REAPER/Pro Tools receipts, signing, notarization, stapling, Gatekeeper verification, and public v0.0.4 publication remain open.
+
+## Execution loop recovery — 2026-12-26T01:46Z
+
+- PR23 ledger branch advanced to exact head `692978772e6ef3715da7bbb94200ed953f86a155` after the exact-head review inventory. The 01:45 inventory line's `ac3a359` value was the immediately prior head and is superseded by this line.
