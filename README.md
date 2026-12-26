@@ -4,6 +4,11 @@ Native development preview of TONE3000 with a serial NAM and cabinet or reverb c
 
 ## Build on macOS arm64
 
+These examples are for local development only. Pulp SDKs 1.309.0 through 1.312.0
+are held for distribution. For v0.0.4 use only the official SDK approved in
+the [release status](docs/gpu-release-goal-status.md) after provenance and
+shipping checks pass.
+
 Use the [Pulp v1.309.0 macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/tag/v1.309.0), which includes Vellum v0.2.12. Verify the archive against the published checksum and set `PULP_SDK` to its extracted directory. Set `PULP_SOURCE` to a Pulp checkout for the governed build wrapper.
 
 ```sh
@@ -15,7 +20,7 @@ The default macOS build produces Standalone, AUv2, VST3, and CLAP. The preview s
 
 ### Build and install with AAX
 
-For AAX, use the [Pulp v1.309.0 macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/tag/v1.309.0).
+For local AAX development, use the [Pulp v1.309.0 macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/tag/v1.309.0).
 Set `PULP_SDK` to that SDK and `AAX_SDK_DIR` to your separately obtained Avid
 AAX SDK. Use a fresh build directory to keep these settings separate from an
 earlier build.
@@ -33,6 +38,16 @@ cmake -S native -B build-aax-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
 Set `T3K_CATALOG_CLIENT_ID` to the registered public OAuth client ID before
 configuring a distribution build. For a local build with public Trending only,
 omit both catalog options.
+
+### Install a published macOS release
+
+For [v0.0.3 on Apple silicon](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3),
+download [TONE3000-0.0.3.pkg](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/download/v0.0.3/TONE3000-0.0.3.pkg)
+and [its checksum](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/download/v0.0.3/TONE3000-0.0.3.pkg.sha256)
+to the same folder. Run `shasum -a 256 -c TONE3000-0.0.3.pkg.sha256` there.
+The installer SHA-256 is `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`.
+This release has a notarized installer. Its AAX lacks PACE wrapping and
+Pro Tools compatibility remains unverified.
 
 For a fresh install, quit your DAWs and remove any installed bundles named
 **TONE3000 Native Preview** from Applications and the AU, VST3, CLAP, and AAX
