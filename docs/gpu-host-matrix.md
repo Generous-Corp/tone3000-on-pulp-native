@@ -21,7 +21,8 @@ python3 native/tools/compare-hosted-gpu.py "$HOST" "$MODEL" "$INPUT" "$OUT"
 python3 -m json.tool "$OUT/summary.json" >/dev/null
 ```
 
-The summary records the host, model and input hashes, per-run WAV hashes, p95
+The summary records renderer, model and input hashes without copying private
+model or audio paths into the report, per-run WAV hashes, p95
 callback time in microseconds, callback overruns, scheduled deadline misses,
 maximum callback wake delay, maximum completion lateness, GPU delivery and
 fallback counts, A/A results, and CPU/GPU peak and RMS residuals. Every run
@@ -40,9 +41,15 @@ parser regressions. They include a 48,011-frame non-round WAV and mutate the
 last aligned right-channel sample in the single instance and each of the four lanes. These tests do not execute the
 renderer.
 
-Each trial needs `ceil(input_frames / block_frames)` callback timings.
+The harness stages the pinned model and audio into a private temporary directory
+and passes those snapshots to every renderer process. It checks the renderer
+executable identity before and after each process bind. Each trial needs
+`ceil(input_frames / block_frames)` callback timings and matching per-callback
+deadline telemetry.
 No callback may exceed its actual buffer duration, including the partial
-last block. At 48 kHz the p95 budget for 32, 64 and 128 frames is 2/3,
+last block. The deadline check pairs each callback's start delay with its
+rounded absolute-deadline slack, so extrema from different callbacks cannot
+create a miss. At 48 kHz the p95 budget for 32, 64 and 128 frames is 2/3,
 4/3 and 8/3 milliseconds respectively. Each A1 stage submits a complete
 128-frame quantum at a time. Two submissions prime the transport, so
 each GPU lane must deliver `floor(input_frames / 128) - 2` blocks.

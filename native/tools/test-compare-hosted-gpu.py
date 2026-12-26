@@ -15,9 +15,15 @@ matrix = runpy.run_path(str(Path(__file__).with_name("compare-hosted-gpu.py")))[
 
 class MatrixTest(unittest.TestCase):
     def exercise(self, change=lambda path, log: log, duplicate_lanes=False,
-                 frames=500, corrupt_lane=None, elapsed_ns=12000, fewer=0):
+                 frames=500, corrupt_lane=None, elapsed_ns=12000, fewer=0,
+                 delayed_callback=None, mutate_after_validation=None,
+                 deadline_change=None, input_path=None, captured_inputs=None):
         def render(cmd, stdout, **kwargs):
             wav, timing = Path(cmd[3]), Path(cmd[4])
+            if captured_inputs is not None:
+                captured_inputs.append(Path(cmd[2]).read_bytes())
+            deadline = (Path(cmd[cmd.index("--deadline-telemetry") + 1])
+                        if "--deadline-telemetry" in cmd else None)
             gpu = int("--gpu" in cmd)
             count = int(cmd[cmd.index("--instances") + 1])
             block = int(cmd[cmd.index("--block") + 1])
@@ -32,8 +38,23 @@ class MatrixTest(unittest.TestCase):
                 out.write_bytes(struct.pack("<4sI8sIHHIIHH4sI", b"RIFF", len(samples) + 36,
                                             b"WAVEfmt ", 16, 3, 2, 48000, 384000, 8, 32,
                                             b"data", len(samples)) + samples)
-            timing.write_text(f"{elapsed_ns}\n" * ((frames + block - 1) // block))
-            log = ("scheduled_deadline_misses=0 max_callback_start_delay_ns=1 max_completion_lateness_ns=0\n"
+            callback_count = (frames + block - 1) // block
+            timing.write_text(f"{elapsed_ns}\n" * callback_count)
+            start_delays = [1] * callback_count
+            if delayed_callback is not None:
+                start_delays[delayed_callback] = 600000
+            if deadline is not None:
+                lines = []
+                for i, start_delay in enumerate(start_delays):
+                    actual_frames = min(block, frames - i * block)
+                    budget = ((i * block + actual_frames) * 1_000_000_000) // 48000 \
+                        - (i * block * 1_000_000_000) // 48000
+                    lines.append(f"{elapsed_ns} {start_delay} {budget} {budget - start_delay - elapsed_ns}")
+                deadline.write_text("\n".join(lines) + "\n")
+                if deadline_change is not None:
+                    deadline.write_text(deadline_change(deadline.read_text()))
+            max_start_delay = max(start_delays)
+            log = (f"scheduled_deadline_misses=0 max_callback_start_delay_ns={max_start_delay} max_completion_lateness_ns=0\n"
                    f"host_rate=48000 total_latency_samples={384 * gpu} gpu_stages={gpu} reference_chain_delay=0\n")
             log += "callback_overruns=0\n"
             blocks = gpu * (frames // 128 - 2 - fewer)
@@ -48,8 +69,8 @@ class MatrixTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=render), \
                 patch.dict(matrix.__globals__, validate_a1_model=lambda _: None,
-                           validate_stereo_48k_input=lambda _: frames), \
-                patch.object(sys, "argv", ["matrix", __file__, __file__, __file__, tmp]):
+                           validate_stereo_48k_input=(mutate_after_validation or (lambda _: frames))), \
+                patch.object(sys, "argv", ["matrix", __file__, __file__, str(input_path or __file__), tmp]):
             matrix()
             return json.loads((Path(tmp) / "summary.json").read_text(), parse_constant=self.fail)
 
@@ -96,15 +117,35 @@ class MatrixTest(unittest.TestCase):
             with self.subTest(line=line), self.assertRaisesRegex(SystemExit, "report"):
                 self.exercise(lambda path, log: log + line + "\n" if path == "1inst-32frames-gpu-3.wav" else log)
 
+    def test_duplicate_deadline_telemetry_cannot_qualify(self):
+        def duplicate(text):
+            return text + text.splitlines()[0] + "\n"
+
+        with self.assertRaisesRegex(SystemExit, "invalid callback deadline telemetry"):
+            self.exercise(deadline_change=duplicate)
+
     def test_impossible_start_delay_and_completions(self):
-        for key, n in (("max_callback_start_delay_ns", 1000000), ("max_callback_start_delay_ns", 660000),
-                       ("completed_blocks", 4)):
-            with self.subTest(key=key, n=n), self.assertRaises(SystemExit):
-                self.exercise(lambda path, log: log.replace(f"{key}=1", f"{key}={n}")
-                              if path == "1inst-32frames-gpu-3.wav" else log)
+        for n in (1000000, 660000):
+            def change_deadline(text, n=n):
+                lines = text.splitlines()
+                fields = lines[0].split()
+                fields[1] = str(n)
+                fields[3] = str(int(fields[2]) - n - int(fields[0]))
+                lines[0] = " ".join(fields)
+                return "\n".join(lines) + "\n"
+
+            with self.subTest(key="paired max_callback_start_delay_ns", n=n), self.assertRaises(SystemExit):
+                self.exercise(deadline_change=change_deadline)
+        with self.assertRaises(SystemExit):
+            self.exercise(lambda path, log: log.replace("completed_blocks=1", "completed_blocks=4")
+                          if path == "1inst-32frames-gpu-3.wav" else log)
         self.exercise(lambda path, log: log.replace("max_callback_start_delay_ns=1", "max_callback_start_delay_ns=654667"))
         # At 500 frames the adapter can submit at most three full quanta.
         self.exercise(lambda path, log: log.replace("completed_blocks=1", "completed_blocks=3"))
+
+    def test_late_partial_callback_is_checked_against_its_paired_slack(self):
+        with self.assertRaisesRegex(SystemExit, "callback start delay contradicts"):
+            self.exercise(delayed_callback=15)
 
     def test_malformed_duplicate_delivery_and_latency_reports(self):
         for key in ("host_rate=", "instances=", "gpu_blocks=", "instance_gpu "):
@@ -132,6 +173,25 @@ class MatrixTest(unittest.TestCase):
                         patch("subprocess.run") as render, self.assertRaisesRegex(SystemExit, "pinned stereo"):
                     matrix()
                 render.assert_not_called()
+
+    def test_renderer_receives_private_snapshot_after_source_mutation(self):
+        seen_inputs = []
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "input.wav"
+            with wave.open(str(source), "wb") as audio:
+                audio.setparams((2, 2, 48000, 0, "NONE", ""))
+                audio.writeframes(bytes(2000))
+            original = source.read_bytes()
+
+            def mutate_after_snapshot(snapshot):
+                self.assertNotEqual(snapshot, source)
+                source.write_bytes(original[:-1] + b"\x01")
+                return 500
+
+            self.exercise(input_path=source, captured_inputs=seen_inputs,
+                          mutate_after_validation=mutate_after_snapshot)
+        self.assertEqual(len(seen_inputs), 24)
+        self.assertTrue(all(data == original for data in seen_inputs))
 
     def test_repeat_delivery_and_latency(self):
         for old, new in (("fallback_blocks=0", "fallback_blocks=1"), ("gpu_blocks=1", "gpu_blocks=0"),
