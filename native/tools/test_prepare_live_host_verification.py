@@ -45,8 +45,8 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def invoke(self, output, logic=None):
-        argv = [str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),
+    def invoke(self, output, logic=None, plugin=None):
+        argv = [str(MODULE_PATH), "--plugin", str(plugin or self.plugin), "--fixture", str(self.fixture),
                 "--output", str(output), "--source-commit", "a" * 40, "--pulp-version", "1.313.0",
                 "--vellum-version", "0.2.13", "--logic-path", str(logic or self.root / "Logic Pro.app"),
                 "--reaper-path", str(self.root / "REAPER.app"),
@@ -168,6 +168,45 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
             self.invoke(receipts / "receipt.json")
         self.assertEqual(MODULE.sha256(self.plugin), before)
         self.assertFalse((self.root / "old" / "receipt.json").exists())
+
+    def test_existing_input_parent_alias_cannot_change_during_inventory(self):
+        current = self.root / "current"
+        second = self.root / "second"
+        for parent in (current, second):
+            bundle = parent / "TONE3000.vst3"
+            (bundle / "Contents").mkdir(parents=True)
+            (bundle / "Contents" / "binary").write_bytes(b"exact plugin bytes")
+        output = second / "TONE3000.vst3" / "receipt.json"
+
+        def redirect(*args):
+            current.rename(self.root / "old-current")
+            current.symlink_to(second, target_is_directory=True)
+            return "Test authority"
+
+        with mock.patch.object(MODULE, "codesign_identity", side_effect=redirect), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output, plugin=current / "TONE3000.vst3")
+        self.assertFalse(output.exists())
+
+    def test_missing_input_parent_alias_key_cannot_change_during_inventory(self):
+        first = self.root / "first"
+        second = self.root / "second"
+        first.mkdir()
+        second.mkdir()
+        current = self.root / "current"
+        current.symlink_to(first, target_is_directory=True)
+        output = self.root / "receipt.json"
+        missing_host = current / "Missing Host.app"
+
+        def redirect(*args):
+            current.unlink()
+            current.symlink_to(second, target_is_directory=True)
+            return "Test authority"
+
+        with mock.patch.object(MODULE, "codesign_identity", side_effect=redirect), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output, logic=missing_host)
+        self.assertFalse(output.exists())
 
     def test_replacing_output_ancestor_with_real_directory_is_rejected(self):
         parent = self.root / "parent"
@@ -371,6 +410,16 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
                 self.invoke(path)
         self.assertEqual(before, MODULE.sha256(self.plugin))
         self.assertEqual(self.fixture_sha256, hashlib.sha256(self.fixture.read_bytes()).hexdigest())
+
+    def test_output_help_documents_same_volume_limit(self):
+        with contextlib.redirect_stdout(io.StringIO()) as help_text, \
+                mock.patch.object(sys, "argv", [str(MODULE_PATH), "--help"]), \
+                self.assertRaises(SystemExit) as exited:
+            MODULE.main()
+        self.assertEqual(exited.exception.code, 0)
+        self.assertIn("same volume as fixed staging", help_text.getvalue())
+        self.assertIn("Cross-volume output is", help_text.getvalue())
+        self.assertIn("rejected", help_text.getvalue())
 
 
 if __name__ == "__main__":

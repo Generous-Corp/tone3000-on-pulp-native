@@ -113,13 +113,14 @@ def path_key(path):
 def check_output(parser, output, inputs):
     if os.path.lexists(output):
         parser.error("--output must be a new file")
-    protected = {path_key(root) for root in inputs}
+    input_keys = tuple((root, path_key(root)) for root in inputs)
+    protected = {key for _, key in input_keys}
     destination = path_key(output)
     if any(destination[:len(root)] == root for root in protected):
         parser.error("--output must not change an input")
     if any(path_key(p) in protected for p in (STAGING_ROOT, *STAGING_ROOT.parents)):
         parser.error("cannot stage a receipt inside an input")
-    return protected
+    return protected, input_keys
 
 
 def publish_new(source, destination):
@@ -138,7 +139,7 @@ def publish_new(source, destination):
         raise OSError(error, os.strerror(error), str(destination))
 
 
-def pin_output_parent(output, protected, stack):
+def pin_output_parent(output, protected, input_keys, stack):
     """Pin existing direct directories across inventory without creating anything."""
     path = output.absolute()
     if path.name in ("", ".."):
@@ -175,6 +176,11 @@ def pin_output_parent(output, protected, stack):
             if not os.path.samestat(current, initial):
                 raise ValueError("output directory changed during inventory")
 
+    def verify_inputs():
+        for input_path, initial in input_keys:
+            if path_key(input_path) != initial:
+                raise ValueError("input path changed during inventory")
+
     @contextmanager
     def create():
         # Only the private stage is cleaned up. A destination name can be
@@ -190,6 +196,7 @@ def pin_output_parent(output, protected, stack):
             with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as target:
                 yield target
             verify_chain()
+            verify_inputs()
             publish_new(Path(scratch) / destination.name, destination)
             verify_chain()
             leaf = path.lstat()
@@ -203,7 +210,9 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--plugin", type=Path, required=True, help="exact shipped plug-in bundle")
     parser.add_argument("--fixture", type=Path, required=True, help="pinned stereo WAV fixture")
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True,
+                        help="new file on the same volume as fixed staging (/private/tmp on macOS). "
+                             "Cross-volume output is rejected")
     parser.add_argument("--source-commit", default=None)
     parser.add_argument("--pulp-version", default=None)
     parser.add_argument("--vellum-version", default=None)
@@ -217,8 +226,8 @@ def main() -> int:
     inputs = (args.plugin, args.fixture, args.logic_path, args.reaper_path, args.pro_tools_path)
     with ExitStack() as stack:
         try:
-            protected = check_output(parser, args.output, inputs)
-            create_output = pin_output_parent(args.output, protected, stack)
+            protected, input_keys = check_output(parser, args.output, inputs)
+            create_output = pin_output_parent(args.output, protected, input_keys, stack)
         except (OSError, ValueError, RuntimeError) as error:
             parser.error(f"invalid --output path: {error}")
         text = json.dumps(inventory(args, fmt), indent=2)
