@@ -732,3 +732,19 @@ receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/cod
 The review confirms that the claims remain synthetic and fail-closed. Direct
 `-m astra` selection was unavailable for the ChatGPT account, so this receipt
 uses the available Subrouter Astra-compatible route.
+
+## SDK marker recheck 2026-12-26 15:53 UTC
+
+A fresh archive scan rechecked both candidate SDKs without building or
+publishing. The transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/sdk-vellum-recheck-1553.log`,
+601 bytes, SHA-256
+`5198753d9b9219d3e26df5b876399a4f77514b1706f697b3589b344573d7c6fb`.
+Vellum 0.2.13 arm64 archive SHA-256 is
+`9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`; 27
+binary files scanned with zero forbidden-marker hits. Pulp v1.314.0 arm64
+archive SHA-256 is
+`e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9`; 117
+binary files scanned and `libpulp-format-core.a` still contains
+`PULP_RELOAD_DEV_WATCHER_ACTIVE` and `PULP_RELOAD_LOGIC_PATH`. The Pulp SDK
+remains held and is not eligible for a build or publication.
