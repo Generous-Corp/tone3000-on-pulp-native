@@ -138,12 +138,71 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
     def test_non_regular_fixture_is_never_opened(self):
         path = self.root / "pipe"
         os.mkfifo(path)
-        with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read from FIFO")):
+        with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read from FIFO")), \
+                mock.patch.object(os, "open", side_effect=AssertionError("opened non-regular input")):
             for source in (path, self.root, self.root / "missing"):
                 result = MODULE.validate_fixture(source)
                 self.assertFalse(result["readable"])
                 self.assertFalse(result["valid_pinned_stereo_48k"])
                 self.assertIn("error", result)
+
+    def test_fixture_leaf_symlink_is_rejected(self):
+        target = self.fixture.rename(self.root / "target.wav")
+        self.fixture.symlink_to(target)
+        for dangling in (False, True):
+            output = self.root / f"receipt-{dangling}.json"
+            if dangling:
+                target.unlink()
+            with self.subTest(dangling=dangling), contextlib.redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(SystemExit) as rejected:
+                    self.invoke(output)
+                self.assertEqual(rejected.exception.code, 2)
+                self.assertIn("--fixture must not be a symlink", errors.getvalue())
+                self.assertFalse(output.exists())
+
+    def test_missing_and_unreadable_fixture_inventory(self):
+        self.fixture.chmod(0)
+        for present in (True, False):
+            if not present:
+                self.fixture.unlink()
+            with self.subTest(present=present):
+                if present and os.access(self.fixture, os.R_OK):
+                    self.skipTest("process can read mode-000 files")
+                result = self.invoke(self.root / f"receipt-{present}.json")
+                self.assertEqual(result["status"], "prepared_only")
+                self.assertEqual(result["claims"], {"live_host_verification": False, "realtime_a2": False})
+                fixture = result["fixture"]
+                self.assertEqual(fixture["present"], present)
+                self.assertFalse(fixture["readable"])
+                self.assertFalse(fixture["valid_pinned_stereo_48k"])
+                self.assertIsNone(fixture["sha256"])
+                self.assertIn("Permission denied" if present else "regular WAV", fixture["error"])
+
+    def test_fixture_path_error_names_input(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        self.fixture = alias / self.fixture.name
+        output = self.root / "receipt.json"
+        with contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertIn(f"cannot inventory --fixture {self.fixture}", errors.getvalue())
+        self.assertNotIn("invalid --output", errors.getvalue())
+        self.assertFalse(output.exists())
+
+    def test_unreadable_fixture_becoming_readable_is_rejected(self):
+        output = self.root / "receipt.json"
+        self.fixture.chmod(0)
+        if os.access(self.fixture, os.R_OK):
+            self.skipTest("process can read mode-000 files")
+
+        def grant_read(*args):
+            self.fixture.chmod(0o600)
+
+        with mock.patch.object(MODULE, "codesign_identity", side_effect=grant_read), \
+                contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertIn("fingerprint changed", errors.getvalue())
+        self.assertFalse(output.exists())
 
     def test_readable_but_wrong_shape_fails_even_with_matching_pin(self):
         for channels, rate, frames in ((1, 48000, 32), (2, 44100, 32), (2, 48000, 0)):
@@ -338,6 +397,33 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         self.assertEqual(result["status"], "prepared_only")
         self.assertFalse(missing_host.exists())
         self.assertTrue(output.exists())
+
+    def test_nested_output_shares_created_ancestors_with_missing_inputs(self):
+        output = self.root / "new/sub/deeper/receipt.json"
+        self.fixture = self.root / "new/sub/missing.wav"
+        result = self.invoke(output, logic=output.parent / "Logic.app")
+        self.assertEqual(result["status"], "prepared_only")
+        self.assertFalse(result["hosts"]["logic"]["present"])
+        self.assertFalse(result["fixture"]["present"])
+        self.assertFalse(self.fixture.exists())
+
+    def test_replaced_nested_shared_parent_is_rejected(self):
+        publish = MODULE.publish_new
+
+        def replace(*args):
+            publish(*args)
+            original = parent.rename(parent.with_name("original"))
+            parent.mkdir()
+            child = output.relative_to(parent).parts[0]
+            (original / child).rename(parent / child)
+
+        for level in (0, 1):
+            output = self.root / f"new-{level}/sub/receipt.json"
+            parent = output.parents[level]
+            with self.subTest(level=level), mock.patch.object(MODULE, "publish_new", side_effect=replace), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.invoke(output, logic=output.parent / "Logic.app")
+            self.assertTrue(output.exists())
 
     def test_output_parent_moved_inside_bundle_at_exclusive_open(self):
         receipts = self.root / "receipts"

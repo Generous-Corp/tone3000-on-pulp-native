@@ -27,7 +27,7 @@ from xml.parsers.expat import ExpatError
 from datetime import datetime, timezone
 from pathlib import Path
 
-from tone3000_bundle_hash import sha256
+from tone3000_bundle_hash import read_regular_file, sha256
 
 FORMATS = {".component": "AU", ".vst3": "VST3", ".aaxplugin": "AAX"}
 HOSTS = {
@@ -88,7 +88,7 @@ def validate_fixture(path: Path, expected_sha256: str = PINNED_FIXTURE_SHA256) -
         result["error"] = "expected a regular WAV file"
         return result
     try:
-        data = path.read_bytes()
+        data = read_regular_file(path)
         result["sha256"] = hashlib.sha256(data).hexdigest()
         with wave.open(io.BytesIO(data), "rb") as audio:
             channels, rate, frames = audio.getnchannels(), audio.getframerate(), audio.getnframes()
@@ -115,22 +115,34 @@ def path_key(path):
             path = path.parent
 
 
-def input_fingerprint(path):
+def fixture_fingerprint(path):
+    if path.is_symlink():
+        raise ValueError("--fixture must not be a symlink")
+    if not path.is_file():
+        return None
     try:
         return sha256(path)
-    except FileNotFoundError:
-        return None
-    except ValueError:
-        if path.is_dir() or (path.is_file() and not path.is_symlink()):
-            raise
+    except PermissionError:
+        # Inventory reports the read error. A later successful read must
+        # disagree with this fingerprint, even if the inode is unchanged.
         return None
 
 
 def check_output(parser, output, inputs):
     if os.path.lexists(output):
         parser.error("--output must be a new file")
-    input_keys = tuple((root, path_key(root)) for root in inputs)
-    fingerprints = tuple((path, input_fingerprint(path)) for path in inputs[:2])
+    input_keys = []
+    fingerprints = {}
+    try:
+        for option, root in inputs.items():
+            if option == "--fixture" and root.is_symlink():
+                parser.error("--fixture must not be a symlink")
+            input_keys.append((root, path_key(root)))
+        for option, digest in (("--plugin", sha256), ("--fixture", fixture_fingerprint)):
+            root = inputs[option]
+            fingerprints[option] = (root, digest, digest(root))
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.error(f"cannot inventory {option} {root}: {error}")
     protected = {key for _, key in input_keys}
     destination = path_key(output)
     if any(destination[:len(root)] == root for root in protected):
@@ -193,38 +205,20 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
             if not os.path.samestat(current, initial):
                 raise ValueError("output directory changed during inventory or publication")
 
-    created_destination = destination if destination != path else None
-    created_destination_identity = None
-
-    def path_key_matches_created_parent(input_path, initial):
-        if created_destination is None or os.path.lexists(input_path):
-            return False
-        candidate = input_path.absolute()
-        if sys.platform == "darwin" and candidate.parts[1] in ("var", "tmp"):
-            candidate = Path("/private", *candidate.parts[1:])
-        try:
-            candidate.relative_to(created_destination)
-        except ValueError:
-            return False
-        current = path_key(input_path)
-        expected_suffix = initial[2:]
-        created_name = unicodedata.normalize("NFD", created_destination.name).casefold()
-        return (
-            created_destination_identity is not None
-            and current[:2] == created_destination_identity
-            and expected_suffix[:1] == (created_name,)
-            and current[2:] == expected_suffix[1:]
-        )
+    # Bind each staged directory's inode to its original missing path key.
+    created_parents = {}
 
     def verify_inputs(allow_created_parent=False):
         for input_path, initial in input_keys:
             current = path_key(input_path)
-            if current != initial and not (
-                allow_created_parent and path_key_matches_created_parent(input_path, initial)
-            ):
+            if allow_created_parent and len(current) > 2 and not os.path.lexists(input_path):
+                prefix = created_parents.get(current[:2])
+                if prefix is not None:
+                    current = (*prefix, *current[2:])
+            if current != initial:
                 raise ValueError("input path changed during inventory or publication")
-        for input_path, initial in fingerprints:
-            current = input_fingerprint(input_path)
+        for input_path, digest, initial in fingerprints.values():
+            current = digest(input_path)
             if current != initial:
                 raise ValueError("input fingerprint changed during inventory or publication")
 
@@ -232,11 +226,16 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
         directory = parent
         opened = []
         try:
-            for part in relative_parts[:-1]:
+            # Check the whole chain even if the deepest shared inode survived.
+            expected_parents = tuple(created_parents)
+            for index, part in enumerate(relative_parts[:-1]):
                 directory = os.open(
                     part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
                 )
                 opened.append(directory)
+                entry = os.fstat(directory)
+                if (entry.st_dev, entry.st_ino) != expected_parents[index]:
+                    raise ValueError("published output directory changed")
             fd = os.open(relative_parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
             try:
                 entry = os.fstat(fd)
@@ -260,16 +259,20 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
 
     @contextmanager
     def create(expected_bytes):
-        nonlocal created_destination_identity
         # Only the private stage is cleaned up. A destination name can be
         # replaced at any time, including between the final checks and publish.
         verify_chain()
         verify_inputs()
         with tempfile.TemporaryDirectory(dir=STAGING_ROOT) as scratch:
             staged = Path(scratch)
+            anchor = os.fstat(parent)
+            prefix = (anchor.st_dev, anchor.st_ino)
             for part in path.parent.relative_to(destination.parent).parts:
                 staged /= part
                 os.mkdir(staged, mode=0o700)
+                prefix = (*prefix, unicodedata.normalize("NFD", part).casefold())
+                entry = staged.lstat()
+                created_parents[entry.st_dev, entry.st_ino] = prefix
             fd = os.open(staged / path.name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                          0o600)
             try:
@@ -281,9 +284,6 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
                 verify_chain()
                 verify_inputs()
                 publish_new(Path(scratch) / destination.name, parent, destination.name)
-                if created_destination is not None:
-                    identity = os.stat(destination.name, dir_fd=parent, follow_symlinks=False)
-                    created_destination_identity = (identity.st_dev, identity.st_ino)
                 verify_chain()
                 verify_inputs(allow_created_parent=True)
                 relative = path.relative_to(destination.parent).parts
@@ -312,7 +312,8 @@ def main() -> int:
     fmt = FORMATS.get(args.plugin.suffix.lower())
     if not fmt or args.plugin.is_symlink() or not args.plugin.is_dir():
         parser.error("--plugin must be an AU, VST3 or AAX directory bundle")
-    inputs = (args.plugin, args.fixture, args.logic_path, args.reaper_path, args.pro_tools_path)
+    inputs = {"--plugin": args.plugin, "--fixture": args.fixture, "--logic-path": args.logic_path,
+              "--reaper-path": args.reaper_path, "--pro-tools-path": args.pro_tools_path}
     with ExitStack() as stack:
         try:
             protected, input_keys, fingerprints = check_output(parser, args.output, inputs)
@@ -336,8 +337,8 @@ def main() -> int:
 
 def inventory(args, fmt, fingerprints):
     fixture = validate_fixture(args.fixture)
-    initial = dict(fingerprints)
-    if initial[args.fixture] is not None and fixture["sha256"] != initial[args.fixture]:
+    initial = {option: value for option, (_, _, value) in fingerprints.items()}
+    if fixture["sha256"] != initial["--fixture"]:
         raise ValueError("fixture fingerprint changed during inventory")
     formats = [{"host": "logic", "format": "AU", "rates_hz": list(RATES)},
                {"host": "reaper", "format": "VST3", "rates_hz": list(RATES)},
@@ -348,12 +349,12 @@ def inventory(args, fmt, fingerprints):
         "claims": {"live_host_verification": False, "realtime_a2": False},
         "limitations": [
             "This manifest records inventory and a test matrix only. It does not launch a host or verify audio.",
-            "The plug-in bundle and fixture are fingerprinted before inventory and rechecked before and after publication.",
+            "The plug-in bundle and any readable regular fixture are fingerprinted before inventory and rechecked before and after publication.",
             "Concurrent changes after the final check cannot be excluded. Descriptor-relative publication keeps a failed race in the originally opened output directory.",
         ],
         "hosts": {"logic": bundle_version(args.logic_path), "reaper": bundle_version(args.reaper_path),
                   "pro_tools": bundle_version(args.pro_tools_path)},
-        "plugin": {"path": str(args.plugin), "exists": True, "format": fmt, "sha256": initial[args.plugin]},
+        "plugin": {"path": str(args.plugin), "exists": True, "format": fmt, "sha256": initial["--plugin"]},
         "fixture": {"path": str(args.fixture), **fixture},
         "provenance": {"source_commit": args.source_commit, "pulp_version": args.pulp_version,
                         "vellum_version": args.vellum_version,
