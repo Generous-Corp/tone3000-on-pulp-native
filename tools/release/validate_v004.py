@@ -39,6 +39,13 @@ FORBIDDEN = re.compile(
 )
 WRAPTOOL = "/Applications/PACEAntiPiracy/Eden/Fusion/bin/wraptool"
 PROVIDER = "libvellum-skia-dawn-provider-*.dylib"
+PACE_BUNDLE = Path("Contents/__Pace_Eden.bundle")
+PACE_LINK = Path("Contents/Resources/__Pace_Eden/Signatures/codesign.dsig")
+PACE_SIGNATURE = PACE_BUNDLE / "Contents/Resources/Signatures/codesign.dsig"
+PACE_ID = "com.paceap.eden.dsig.bundle"
+PACE_BINARY = PACE_BUNDLE / "Contents/MacOS/__Pace_Eden"
+PACE_ENTRIES = {PACE_BUNDLE, PACE_BINARY, PACE_LINK.parents[1], PACE_LINK, PACE_SIGNATURE}
+PACE_NAMES = {entry.name.casefold() for entry in PACE_ENTRIES}
 
 
 def run(*command):
@@ -165,6 +172,8 @@ def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider):
     run("codesign", "--verify", "--strict", "--verbose=2", "-R=" + requirement, library)
     run("codesign", "--verify", "--deep", "--strict", "--verbose=2", "-R=" + requirement, bundle)
     if fmt == "AAX":
+        if (bundle / PACE_BUNDLE).is_dir():
+            run("codesign", "--verify", "--strict", "--verbose=2", "-R=" + requirement, bundle / PACE_BUNDLE)
         run(WRAPTOOL, "verify", "--in", bundle)
     if fmt == "Standalone":
         run("spctl", "--assess", "--type", "execute", bundle)
@@ -206,7 +215,7 @@ def check_distribution(root):
     declarations = document.findall("pkg-ref")
     require(len(document.findall(".//pkg-ref")) == len(declarations) + len(choices),
             "unexpected nested Distribution reference")
-    seen, metadata = set(), set()
+    seen, metadata = set(), {}
     for ref in declarations:
         receipt = ref.get("id")
         require(receipt in packages, "unexpected outer Distribution receipt")
@@ -218,10 +227,13 @@ def check_distribution(root):
                         "CFBundleVersion": VERSION, "CFBundleShortVersionString": VERSION}
             require(receipt not in metadata and ref.attrib == {"id": receipt}
                     and not "".join(ref.itertext()).strip() and len(ref) == 1
-                    and ref[0].tag == "bundle-version" and not ref[0].attrib and len(ref[0]) == 1
-                    and ref[0][0].tag == "bundle" and not len(ref[0][0]) and ref[0][0].attrib == expected,
+                    and ref[0].tag == "bundle-version" and not ref[0].attrib
+                    and (len(ref[0]) == 1 or (BUNDLES[bundle] == "AAX" and len(ref[0]) == 2))
+                    and all(item.tag == "bundle" and not len(item) for item in ref[0])
+                    and ref[0][0].attrib == expected,
                     "outer Distribution metadata reference mismatch")
-            metadata.add(receipt)
+            # productbuild lists the nested PACE bundle after its parent AAX.
+            metadata[receipt] = ref[0][1].attrib if len(ref[0]) == 2 else None
             continue
         require(receipt not in seen and not len(ref) and ref.get("version") == VERSION
                 and ref.get("active", "true") == "true"
@@ -229,11 +241,64 @@ def check_distribution(root):
                 "outer Distribution component target or version mismatch")
         seen.add(receipt)
     require(seen == set(packages), "outer Distribution component set mismatch")
-    require(metadata == set(packages), "outer Distribution metadata set mismatch")
-    return {filename: (receipt, path) for receipt, filename, path in components.values()}
+    require(set(metadata) == set(packages), "outer Distribution metadata set mismatch")
+    return {filename: (receipt, path, metadata[receipt]) for receipt, filename, path in components.values()}
 
 
-def check_package_info(component, receipt, path):
+def check_bom_types(component, payload, paths):
+    # A pathname-only listing cannot distinguish links from regular entries.
+    # lsbom's f/m/l fields are the literal path, octal mode and symlink text.
+    entries = {".": payload, **{"./" + str(path.relative_to(payload)): path for path in paths}}
+    for line in run("lsbom", "-p", "fml", component / "Bom").splitlines():
+        fields = line.split("\t")
+        require(len(fields) == 3 and re.fullmatch("[0-7]+", fields[1]), "malformed BOM entry")
+        name, mode, target = fields
+        path = entries.pop(name, None)
+        require(path is not None and path.lstat().st_mode == int(mode, 8)
+                and target == (os.readlink(path) if path.is_symlink() else ""),
+                f"BOM mode or link mismatch: {name}")
+    require(not entries, f"incomplete BOM for {component.name}")
+
+
+def check_pace_link(path, bundle, fmt):
+    # The v1 PACE compatibility link is the only symlink in this installer.
+    expected = "../../../" + str(PACE_SIGNATURE.relative_to("Contents"))
+    require(fmt == "AAX" and path == bundle / PACE_LINK and path.is_symlink()
+            and os.readlink(path) == expected,
+            f"unexpected link or invalid PACE signature: {path}")
+    for entry in (PACE_LINK, PACE_SIGNATURE):
+        directory = bundle
+        for name in entry.parts:
+            require(not directory.is_symlink() and directory.is_dir(), "unexpected link in PACE signature path")
+            # Looking up a differently cased name can succeed on macOS.
+            require(name in os.listdir(directory), "missing exact PACE signature path")
+            directory /= name
+    target = bundle / PACE_SIGNATURE
+    require(not target.is_symlink() and target.is_file() and target.stat().st_size > 0
+            and target.stat().st_nlink == 1, "expected one regular, nonempty PACE signature")
+    return expected
+
+
+def check_pace_metadata(bundle, install_path, metadata, paths):
+    link = bundle / PACE_LINK
+    inner = bundle / PACE_BUNDLE
+    if metadata is None and not os.path.lexists(inner) and not os.path.lexists(link):
+        return
+    check_pace_link(link, bundle, BUNDLES[install_path])
+    plist = inner / "Contents/Info.plist"
+    binary = bundle / PACE_BINARY
+    require({plist, binary} <= set(paths), "missing exact PACE bundle entries")
+    info = plistlib.loads(plist.read_bytes())
+    require(info["CFBundleIdentifier"] == PACE_ID and info["CFBundlePackageType"] == "BNDL"
+            and info["CFBundleExecutable"] == binary.name and binary.is_file() and os.access(binary, os.X_OK)
+            and metadata is not None and metadata == {
+                "path": str(install_path / PACE_BUNDLE), "id": PACE_ID,
+                "CFBundleVersion": info["CFBundleVersion"],
+                "CFBundleShortVersionString": info["CFBundleShortVersionString"]}
+            and all(value.strip() for value in metadata.values()), "PACE bundle and Distribution metadata mismatch")
+
+
+def check_package_info(component, receipt, path, pace):
     package = ET.parse(component / "PackageInfo").getroot()
     require(package.find(".//scripts") is None, f"{component.name}: unexpected install scripts")
     require(package.tag == "pkg-info" and package.attrib == {
@@ -244,16 +309,22 @@ def check_package_info(component, receipt, path):
     identifier = bundle_identifier(fmt)
     declaration = {"path": "./" + str(path), "id": identifier, "CFBundleVersion": VERSION,
                    "CFBundleShortVersionString": VERSION}
+    expected = [declaration]
+    if pace is not None:
+        require(fmt == "AAX" and "path" in pace, "invalid PACE bundle path in Distribution metadata")
+        expected.append(dict(pace, path="./" + pace["path"]))
     # pkgbuild upgrades these fixed paths. Only the app also requires strict identifier matching.
     ref = [("bundle", {"id": identifier}, 0)]
     directives = {"bundle-version": ref, "upgrade-bundle": ref, "update-bundle": [], "atomic-update-bundle": [],
                   "strict-identifier": ref if fmt == "Standalone" else [], "relocate": []}
-    require([node.tag for node in package] == ["payload", "bundle", *directives]
-            and not "".join(package.itertext()).strip() and not len(package[0]) and not len(package[1])
-            and set(package[0].attrib) == {"numberOfFiles", "installKBytes"} and package[1].attrib == declaration
+    policy_start = 1 + len(expected)
+    require([node.tag for node in package] == ["payload"] + ["bundle"] * len(expected) + list(directives)
+            and not "".join(package.itertext()).strip() and not len(package[0])
+            and [item.attrib for item in package[1:policy_start] if not len(item)] == expected
+            and set(package[0].attrib) == {"numberOfFiles", "installKBytes"}
             and all(value.isdecimal() for value in package[0].attrib.values())
             and all(not node.attrib and [(item.tag, item.attrib, len(item)) for item in node] == directives[node.tag]
-                    for node in package[2:]),
+                    for node in package[policy_start:]),
             f"{component.name}: PackageInfo bundle mismatch")
 
 
@@ -263,7 +334,7 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
             "unexpected top-level component set")
     found = {}
     for component in root.glob("*.pkg"):
-        receipt, expected_bundle = components[component.name]
+        receipt, expected_bundle, pace = components[component.name]
         require(component.is_dir() and not component.is_symlink(),
                 f"{component.name}: invalid component directory")
         require({item.name for item in component.iterdir()} == {"Bom", "PackageInfo", "Payload"}
@@ -271,7 +342,7 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
                         for item in (component / "Bom", component / "PackageInfo")),
                 f"{component.name}: unexpected component files")
         payload = component / "Payload"
-        check_package_info(component, receipt, expected_bundle)
+        check_package_info(component, receipt, expected_bundle, pace)
         # Expansion silently consumes AppleDouble metadata. Inspect every component's BOM.
         members = run("lsbom", "-s", component / "Bom").splitlines()
         require(members and not any(re.search(r"(^|/)\._", path) for path in members),
@@ -280,10 +351,16 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
         paths = list(payload.rglob("*"))
         require(sorted(Path(p) for p in members if p != ".") == sorted(p.relative_to(payload) for p in paths),
                 f"{component.name}: manifest and extracted payload differ")
+        check_bom_types(component, payload, paths)
+        allowed_pace = {expected_bundle / entry for entry in PACE_ENTRIES} if pace is not None else set()
         for path in paths:
             relative = path.relative_to(payload)
-            require(not path.is_symlink() and not path.name.startswith("._"),
-                    f"unexpected link or AppleDouble member: {relative}")
+            if path.name.casefold() in PACE_NAMES:
+                require(relative in allowed_pace, f"unexpected link or undeclared PACE member: {relative}")
+            if path.is_symlink():
+                check_pace_link(path, payload / expected_bundle, BUNDLES[expected_bundle])
+                continue
+            require(not path.name.startswith("._"), f"unexpected AppleDouble member: {relative}")
             if relative in BUNDLES:
                 require(relative == expected_bundle, f"wrong component for {relative}")
                 require(path.is_dir() and relative not in found, f"duplicate or invalid {relative}")
@@ -298,10 +375,13 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
                         and relative == expected_bundle / "Contents/Factory Presets"),
                         f"unexpected empty directory: {relative}")
             else:
-                require(path.is_file(), f"unsupported payload member: {relative}")
+                require(path.is_file() and path.stat().st_nlink == 1,
+                        f"unsupported payload member or hardlink: {relative}")
                 marker = FORBIDDEN.search(path.read_bytes())
                 if marker:
                     raise ValueError(f"forbidden marker {marker[0].decode()} in {relative}")
+        if BUNDLES[expected_bundle] == "AAX":
+            check_pace_metadata(payload / expected_bundle, expected_bundle, pace, paths)
     missing = [fmt for path, fmt in BUNDLES.items() if path not in found]
     require(not missing, f"missing formats: {missing}")
     for path, fmt in BUNDLES.items():

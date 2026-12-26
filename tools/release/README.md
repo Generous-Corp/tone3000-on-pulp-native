@@ -1,7 +1,5 @@
 # Release validation
 
-This intermediate check blocks shipment until PACE v1 nested metadata and links are supported.
-
 Run on macOS after signing, notarization and stapling. Use full lowercase commit hashes,
 versions without `v`, and the expected Developer ID team. Retain both original archives.
 Take approved SHA-256 values from the Pulp release record and its Vellum lock file.
@@ -33,6 +31,16 @@ Use one Distribution and five components containing only BOM, PackageInfo and
 Payload. Each component upgrades its fixed bundle path. No scripts, relocation,
 custom distribution resources or unrelated paths are allowed. Only the AAX
 `Contents/Factory Presets` directory may be empty.
+
+The PACE v1 AAX bundle `Contents/__Pace_Eden.bundle` must match its Distribution
+record and pass strict verification with the same Developer ID team. The only
+permitted link is `Contents/Resources/__Pace_Eden/Signatures/codesign.dsig`
+to the regular signature file inside that signed bundle. Both entries must
+appear in the BOM with matching modes, path spelling and link text. Regular
+payload files cannot have extra hardlinks. PackageInfo, Distribution and
+the embedded PACE plist must agree. The validator still runs `wraptool verify`
+on the AAX. The PACE bundle, executable, signature and compatibility paths
+are reserved for this declaration. Other formats cannot contain them.
 
 Requires Apple command line tools, Python 3 and PACE Fusion’s `wraptool`.
 Validation never installs or publishes. Verify both SDKs before building and
