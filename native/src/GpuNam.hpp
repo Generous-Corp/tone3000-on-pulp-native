@@ -18,6 +18,14 @@
 #include <utility>
 #include <vector>
 
+namespace pulp::gpu_audio {
+using GpuAudioTransportTrialDeliveryFn =
+    void (*)(void*, std::uint64_t, std::uint8_t, std::uint64_t, std::uint64_t,
+             std::uint64_t) noexcept;
+bool configure_gpu_audio_transport_trial_observer(
+    GpuAudioTransport&, void*, GpuAudioTransportTrialDeliveryFn) noexcept;
+} // namespace pulp::gpu_audio
+
 namespace t3k {
 
 struct NamCpuKernelState {
@@ -114,7 +122,8 @@ public:
 
   static std::unique_ptr<GpuNam> create(std::span<const uint8_t> bytes, nam::DSP& cpu,
                                         std::string_view& problem,
-                                        ShadowPolicy shadowPolicy = ShadowPolicy::Worker) {
+                                        ShadowPolicy shadowPolicy = ShadowPolicy::Worker,
+                                        bool runTransportWorker = true) {
     using namespace pulp::gpu_audio;
     const auto model = describeGpuModel(bytes);
     problem = gpuEligibilityText(model.eligibility);
@@ -196,7 +205,8 @@ public:
       }
       return {};
     }
-    if (!gpu->transport_.prepare(gpu.get(), {.ring_blocks = capacity, .run_worker_thread = true,
+    if (!gpu->transport_.prepare(gpu.get(), {.ring_blocks = capacity,
+                                            .run_worker_thread = runTransportWorker,
                                             .wake_on_write = true})) {
       problem = "GPU audio transport preparation failed";
       return {};
@@ -258,6 +268,18 @@ public:
     const auto* state = state_.get();
     return state ? state->processCalls.load(std::memory_order_relaxed) : 0;
   }
+
+#if defined(T3K_GPU_NAM_TEST_SEAM)
+  // Test-only seam for a caller-owned transport worker. Production creation
+  // keeps the SDK-owned worker enabled. The caller must stop pumping before
+  // destroying or replacing this node.
+  void pumpTransport(std::uint32_t maxBlocks = 0) noexcept { transport_.pump(maxBlocks); }
+
+  std::uintptr_t shadowProcessThreadToken() const noexcept {
+    const auto* state = state_.get();
+    return state ? state->processThread.load(std::memory_order_relaxed) : 0;
+  }
+#endif
 
   auto transportStatus() const noexcept { return transport_.status_snapshot(); }
   Delivery delivery() const noexcept { return transport_.delivery_snapshot(); }

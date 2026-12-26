@@ -224,6 +224,44 @@ struct ShadowProcessGate {
   std::atomic<bool> release{false};
 };
 
+// The SDK-owned transport worker is normally opaque. For this regression, use
+// its supported caller-owned pump mode and name that thread explicitly. The
+// shadow callback must then identify a third thread, proving that the lifetime
+// gate protects the neural shadow worker rather than merely the transport
+// worker.
+struct TransportPump {
+  explicit TransportPump(t3k::NamStage& stage) : stage(stage) {}
+
+  void start() {
+    stop.store(false, std::memory_order_release);
+    threadToken.store(0, std::memory_order_release);
+    worker = std::thread([this] {
+      threadToken.store(t3k::namThreadToken(), std::memory_order_release);
+      while (!stop.load(std::memory_order_acquire)) {
+        stage.pumpGpuTransport();
+        std::this_thread::yield();
+      }
+    });
+    for (int attempt = 0; attempt < 200 && threadToken.load(std::memory_order_acquire) == 0;
+         ++attempt)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    require(threadToken.load(std::memory_order_acquire) != 0,
+            "GPU transport pump did not publish its thread identity");
+  }
+
+  void stopAndJoin() {
+    stop.store(true, std::memory_order_release);
+    if (worker.joinable()) worker.join();
+  }
+
+  ~TransportPump() { stopAndJoin(); }
+
+  t3k::NamStage& stage;
+  std::atomic<bool> stop{false};
+  std::atomic<std::uintptr_t> threadToken{0};
+  std::thread worker;
+};
+
 void holdShadowProcess(void* raw) noexcept {
   auto* gate = static_cast<ShadowProcessGate*>(raw);
   gate->entered.store(true, std::memory_order_release);
@@ -261,7 +299,10 @@ void checkGpuStageReload(const std::filesystem::path& model) {
   ShadowProcessGate gate;
   t3k::NamStage worker;
   worker.load(bytes);
-  worker.prepare(48000, renderBlockFrames, 0.0f, bytes, t3k::GpuNam::ShadowPolicy::Worker);
+  worker.prepare(48000, renderBlockFrames, 0.0f, bytes, t3k::GpuNam::ShadowPolicy::Worker,
+                 false);
+  TransportPump transportPump(worker);
+  transportPump.start();
   require(worker.latencySamples() == t3k::GpuNam::latency &&
               worker.gpuTransportStatus().shadow_mode == pulp::gpu_audio::GpuAudioShadowMode::Worker,
           "GPU reload fixture did not prepare the worker shadow");
@@ -271,6 +312,10 @@ void checkGpuStageReload(const std::filesystem::path& model) {
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   require(worker.gpuShadowWorkerObserved(),
           "GPU reload fixture did not observe a CPU shadow callback on the worker");
+  const auto transportThread = transportPump.threadToken.load(std::memory_order_acquire);
+  const auto shadowThread = worker.gpuShadowProcessThreadToken();
+  require(shadowThread != 0 && shadowThread != transportThread,
+          "GPU worker shadow did not run on a distinct thread from the transport pump");
 
   // Hold a real shadow callback in-flight while reload begins. This makes the
   // teardown ordering deterministic and catches replacing model_ before the
@@ -286,6 +331,7 @@ void checkGpuStageReload(const std::filesystem::path& model) {
   }
   require(gate.entered.load(std::memory_order_acquire),
           "GPU reload fixture did not capture a pending shadow callback");
+  transportPump.stopAndJoin();
   std::atomic<bool> reloadStarted{false};
   std::atomic<bool> loadEntered{false};
   std::atomic<bool> reloadDone{false};
@@ -316,7 +362,9 @@ void checkGpuStageReload(const std::filesystem::path& model) {
           "GPU reload replacement completed before the pending shadow callback was released");
   require(!worker.active() && worker.latencySamples() == 0,
           "Reloading a prepared stage did not quiesce the old GPU node");
-  worker.prepare(48000, renderBlockFrames, 0.0f, bytes, t3k::GpuNam::ShadowPolicy::Worker);
+  worker.prepare(48000, renderBlockFrames, 0.0f, bytes, t3k::GpuNam::ShadowPolicy::Worker,
+                 false);
+  transportPump.start();
   bool reloadedAudible = false;
   for (unsigned block = 0; block < 8; ++block) {
     reloadedAudible |= renderBlock(worker, 4.0f + block * 0.025f);
@@ -330,12 +378,20 @@ void checkGpuStageReload(const std::filesystem::path& model) {
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   require(worker.gpuShadowProcessCalls() > 0 && worker.gpuShadowWorkerObserved(),
           "Reloaded GPU stage did not restore the worker shadow");
+  require(worker.gpuShadowProcessThreadToken() != 0 &&
+              worker.gpuShadowProcessThreadToken() !=
+                  transportPump.threadToken.load(std::memory_order_acquire),
+          "Reloaded worker shadow did not remain distinct from the transport pump");
+  transportPump.stopAndJoin();
 
   // Negative control. With the same transport worker, an explicitly Inline
   // shadow must not satisfy the worker-dispatch witness.
   t3k::NamStage inlineStage;
   inlineStage.load(bytes);
-  inlineStage.prepare(48000, renderBlockFrames, 0.0f, bytes, t3k::GpuNam::ShadowPolicy::Inline);
+  inlineStage.prepare(48000, renderBlockFrames, 0.0f, bytes,
+                      t3k::GpuNam::ShadowPolicy::Inline, false);
+  TransportPump inlinePump(inlineStage);
+  inlinePump.start();
   require(inlineStage.gpuTransportStatus().shadow_mode == pulp::gpu_audio::GpuAudioShadowMode::Inline,
           "GPU inline negative control did not select Inline shadow mode");
   for (unsigned block = 0; block < 8; ++block)
@@ -343,8 +399,11 @@ void checkGpuStageReload(const std::filesystem::path& model) {
   for (int attempt = 0; attempt < 20 && inlineStage.gpuShadowProcessCalls() == 0; ++attempt)
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   require(inlineStage.gpuShadowProcessCalls() > 0 && inlineStage.gpuShadowInlineObserved() &&
-              !inlineStage.gpuShadowWorkerObserved(),
+              !inlineStage.gpuShadowWorkerObserved() &&
+              inlineStage.gpuShadowProcessThreadToken() != inlinePump.threadToken.load(
+                  std::memory_order_acquire),
           "Inline shadow did not run on the host callback or incorrectly satisfied the worker witness");
+  inlinePump.stopAndJoin();
   std::cout << "GPU NamStage reload and Worker-versus-Inline shadow dispatch passed.\n";
 }
 

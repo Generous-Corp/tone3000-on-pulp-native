@@ -43,7 +43,8 @@ public:
 
   void prepare(double rate, int maxFrames, float modelSize = 0.0f,
                std::span<const uint8_t> gpuModel = {},
-               GpuNam::ShadowPolicy shadowPolicy = GpuNam::ShadowPolicy::Worker) {
+               GpuNam::ShadowPolicy shadowPolicy = GpuNam::ShadowPolicy::Worker,
+               bool runTransportWorker = true) {
     gpu_.reset();
     startupPadding_ = 0;
     gpuProblem_ = {};
@@ -62,7 +63,8 @@ public:
         gpuProblem_ = "GPU audio does not support slimmable NAM models";
       } else {
         try {
-          gpu_ = GpuNam::create(gpuModel, *model_, gpuProblem_, shadowPolicy);
+          gpu_ = GpuNam::create(gpuModel, *model_, gpuProblem_, shadowPolicy,
+                                runTransportWorker);
         } catch (const std::exception& error) {
           gpuProblem_ = "GPU model preparation failed";
           pulp::runtime::log_warn("GPU NAM preparation failed: {}", error.what());
@@ -101,6 +103,14 @@ public:
   std::uint64_t gpuShadowProcessCalls() const noexcept {
     return gpu_ ? gpu_->shadowProcessCalls() : 0;
   }
+#if defined(T3K_GPU_NAM_TEST_SEAM)
+  std::uintptr_t gpuShadowProcessThreadToken() const noexcept {
+    return gpu_ ? gpu_->shadowProcessThreadToken() : 0;
+  }
+  void pumpGpuTransport(std::uint32_t maxBlocks = 0) noexcept {
+    if (gpu_) gpu_->pumpTransport(maxBlocks);
+  }
+#endif
   void setGpuShadowProcessGate(NamCpuKernelState::ProcessGate gate, void* context) noexcept {
     if (gpu_) gpu_->setShadowProcessGate(gate, context);
   }
