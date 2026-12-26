@@ -16,34 +16,48 @@ release and its archive SHA must be recorded before configuration.
 
 ## Clean governed build
 
+Use a fresh worktree at the approved main commit. Export `T3K_CATALOG_CLIENT_ID`
+and point `PULP_SDK` to the extracted prefix of the verified SDK.
+
 ```sh
 set -euo pipefail
+: "${T3K_CATALOG_CLIENT_ID:?Set the registered catalog client ID}"
+test ! -e build-v0.0.4
+test -f "$PULP_SDK/lib/cmake/Pulp/PulpConfig.cmake"
 cmake -S native -B build-v0.0.4 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_PREFIX_PATH="$PULP_SDK" \
+  -DPulp_DIR:PATH="$PULP_SDK/lib/cmake/Pulp" -DT3K_BUILD_VERSION=0.0.4 \
   -DPULP_ENABLE_AAX=ON -DPULP_AAX_SDK_DIR="$AAX_SDK_DIR" \
-  -DT3K_REQUIRE_CATALOG_SIGN_IN=ON -DT3K_CATALOG_CLIENT_ID="$T3K_CATALOG_CLIENT_ID"
+  -DT3K_AAX_PREVIEW=ON -DT3K_REQUIRE_CATALOG_SIGN_IN=ON
+grep -Fx "Pulp_DIR:PATH=$PULP_SDK/lib/cmake/Pulp" build-v0.0.4/CMakeCache.txt
 "$PULP_SOURCE/tools/ci/governed-build.sh" cmake --build build-v0.0.4 \
   --target Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 \
-  Tone3000Native_CLAP Tone3000Native_AAX tone3000-check-rig-state
+  Tone3000Native_CLAP Tone3000Native_AAX tone3000-check-rig-state \
+  tone3000-test-gpu-eligibility tone3000-render-model
 ```
 
 - [ ] Record the exact build log, compiler/toolchain versions, and every output bundle
   path, size, and SHA-256. Confirm all five formats are present.
-- [ ] Run the focused rig/state and governed matrix tests. Record all six matrix cells
-  for 1/4 instances at 44.1, 48, and 96 kHz, including lane outputs, residuals,
-  deadline misses, fallbacks, and fixture hashes. A blocking-readback probe cannot
-  establish A2 realtime support.
+- [ ] Run the eligibility and rig/state tests. Run the 48 kHz A1 matrix with
+  `native/tools/compare-hosted-gpu.py` for one and four independent instances at
+  32, 64, and 128 frames. Record fixture hashes, A/A controls, per-lane peak
+  residuals at or below −95 dBFS, zero deadline misses and zero unexpected
+  fallbacks. A blocking-readback probe cannot establish A2 realtime support.
 
 ## Payload, signing, and notarization
 
 - [ ] Build a clean staging tree and validate the five-format payload. Reject
   AppleDouble files, forbidden markers, missing `pulp-build-info`, stale artifacts,
   or a dirty-source provenance record.
-- [ ] Apply the authorized PACE wrapping to the AAX bundle, preserving its signature.
-  Record the PACE tool/version and resulting AAX hash.
-- [ ] Sign nested code, each plugin bundle, the standalone app, and the installer with
-  the approved Developer ID identities. Verify each with
-  `codesign --verify --deep --strict --verbose=2` and record designated requirements.
+- [ ] Sign nested code first. Use the authorized PACE signing workflow without
+  Fusion protection for AAX. Preserve the result without stripping or re-signing.
+  Record the PACE tool version and resulting AAX hash. Run AAX Validator.
+- [ ] Sign AUv2, VST3, CLAP and the standalone app with Developer ID Application.
+  Sign the installer with Developer ID Installer. Verify all five bundles using
+  `codesign --verify --deep --strict --verbose=2` and the AAX using
+  `wraptool verify --in "$AAX_BUNDLE"` both before packaging and on the expanded
+  payload. Check each component with `lsbom -s` for AppleDouble entries that
+  expansion can hide. Verify the installer with `pkgutil --check-signature`.
 - [ ] Submit the installer with `xcrun notarytool submit --wait`. Record the submission
   ID and Apple result. Continue only after the result is `Accepted`.
 - [ ] Staple and validate the ticket, then run `spctl -a -vv --type install` and
@@ -54,7 +68,10 @@ cmake -S native -B build-v0.0.4 -G Ninja -DCMAKE_BUILD_TYPE=Release \
 
 For each host, record exact host version, plugin format/path, installed bundle hash,
 plugin process identity, sample rate, buffer size, fixture hash, load result, audio
-render/result, and the receipt timestamp.
+render/result, and the receipt timestamp. Match the loaded module to the installed
+payload. Check one and four instances, editor reopen, sign-in after host restart,
+explicit logout, CPU fallback, model changes, impulse latency, full tail and state
+restore. Record host-rate results separately from the 48 kHz A1 matrix.
 
 - [ ] Logic Pro: load the AU, exercise the eligibility UX, and render at 44.1, 48,
   and 96 kHz.
