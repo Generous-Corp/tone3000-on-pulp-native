@@ -26,11 +26,12 @@ BUNDLE_ID = "com.generouscorp.tone3000.preview"
 VERSION = "0.0.4"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 RELEASE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
-# The 1.313.0 and 1.314.0 releases both contain development reload hooks.
-HELD_SDK_VERSIONS = {"1.309.0", "1.310.0", "1.311.0", "1.312.0", "1.313.0", "1.314.0"}
+# Inspected macOS arm64 SDKs from 1.313.0 through 1.314.1 contain development reload hooks.
+HELD_SDK_VERSIONS = {"1.309.0", "1.310.0", "1.311.0", "1.312.0", "1.313.0", "1.314.0", "1.314.1"}
 HELD_SDK_ARCHIVE_SHA256 = frozenset({
     "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532",  # 1.313.0 macOS arm64
     "e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9",  # 1.314.0 macOS arm64
+    "c04dbae12f9f8ef961101a8835a930eb056aee3ef7b924d7a1242ff79c8d9d2e",  # 1.314.1 macOS arm64
 })
 BUNDLES = {
     Path(f"Applications/{NAME}.app"): "Standalone",

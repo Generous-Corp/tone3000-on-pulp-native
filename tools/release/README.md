@@ -7,7 +7,11 @@ Never derive them from the inputs under test.
 
 **Held Pulp SDK versions**
 
-1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0
+1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0, 1.314.1
+
+The [1.314.1 macOS arm64 SDK](../../docs/release-evidence/pulp-1.314.1-arm64.md)
+still contains three development reload markers in `libpulp-format-core.a`.
+The validator rejects both the version and the archive digest, including a relabeled copy.
 
 The 1.313.0 release and
 [1.314.0 release](https://github.com/Generous-Corp/pulp/releases/tag/v1.314.0)
