@@ -135,7 +135,8 @@ def main():
         run("empty", "--restore-headless-state", "", reject="one nonempty")
         alias = root / "alias"
         os.link(cpu, alias)
-        for option in ([alias], ["--save-state", cpu], ["--metrics", alias]):
+        for option in ([alias], ["--save-state", cpu], ["--metrics", alias],
+                       ["--deadline-telemetry", alias]):
             run("overwrite", *option, *restore, reject="Cannot overwrite")
         run("overwrite-audio", *restore, output=alias, reject="Cannot overwrite")
         for state, data in saved.items():

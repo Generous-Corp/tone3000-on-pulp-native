@@ -212,7 +212,8 @@ int main(int argc, char** argv) {
       if (!std::filesystem::is_regular_file(restoreHeadless))
         throw std::runtime_error("Expected a regular headless state file");
       for (const std::filesystem::path& destination : {
-               std::filesystem::path(argv[3]), saveStatePath, std::filesystem::path(timingPath ? timingPath : ""),
+               std::filesystem::path(argv[3]), saveStatePath, deadlineTelemetryPath,
+               std::filesystem::path(timingPath ? timingPath : ""),
                std::filesystem::path(metricsPath ? metricsPath : "")}) {
         if (!destination.empty() && std::filesystem::exists(destination) &&
             std::filesystem::equivalent(destination, restoreHeadless))
