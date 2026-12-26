@@ -41,9 +41,13 @@ omit both catalog options.
 
 ### Install a published macOS release
 
-Use the signed and notarized installer from the
-[release assets](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases).
-The local development build above produces no distribution installer.
+For [v0.0.3 on Apple silicon](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3),
+download [TONE3000-0.0.3.pkg](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/download/v0.0.3/TONE3000-0.0.3.pkg)
+and [its checksum](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/download/v0.0.3/TONE3000-0.0.3.pkg.sha256)
+to the same folder. Run `shasum -a 256 -c TONE3000-0.0.3.pkg.sha256` there.
+The installer SHA-256 is `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`.
+This release has a notarized installer. Its AAX lacks PACE wrapping and
+Pro Tools compatibility remains unverified.
 
 For a fresh install, quit your DAWs and remove any installed bundles named
 **TONE3000 Native Preview** from Applications and the AU, VST3, CLAP, and AAX

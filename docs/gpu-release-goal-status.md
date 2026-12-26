@@ -1,7 +1,7 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 04:17 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 04:26 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
@@ -20,6 +20,21 @@ CI and the standing review before using any source for a build.
 | Publication | No eligible release has passed the final review. | Obtain independent release review of the final source, package and receipts. Publish only those verified bytes and verify the public URL, SHA-256, source commit, SDK, Pulp and Vellum versions. |
 
 ## Recovery and next actions
+
+- The [Pulp 1.313.0 version proposal](https://github.com/Generous-Corp/pulp/pull/14283)
+  includes the Vellum 0.2.13 pin in its base. No 1.313.0 release archive has
+  been verified. The M5s Claude session paused on a provider quota error.
+  Vellum editor and grouped execution ownership remains with M5s.
+- The public v0.0.3 installer and checksum were downloaded again. The bytes
+  matched the published hash. `pkgutil --check-signature` reported trusted
+  notarization, `xcrun stapler validate` passed and Gatekeeper accepted the
+  installer. Transcript SHA-256
+  `3ecc230449976b7ac0c8e6c5e3d679a84445fcd5fda60cdf7c273eca17493bb2`.
+  This is a recovery reference only. It lacks PACE wrapping.
+- A short M3 worker-shadow diagnostic at 48 kHz reported 384 frames of
+  latency, 30 GPU deliveries and no fallbacks. The GPU WAV SHA-256 was
+  `20459cb07d8184ec5a73a524280c165fa7ac482dcb888adfcd358189422b38ee`.
+  This 4,096-frame test does not qualify a full recording or a live host.
 
 - The A2 importer rejected missing root weights and raw NUL suffixes after both
   defects reproduced. The CPU loader also rejected the trailing data after
@@ -88,6 +103,48 @@ Lane 1 also reached −90.70 dBFS alone. The four 64-frame lanes exceeded
 the limit on 298, 408, 560 and 648 samples. The error persisted into the last
 second. Investigate model arithmetic and callback cost separately. All six
 cells failed the −95 dBFS criterion. None qualifies for release.
+
+### Recheck or repeat the historical diagnostic
+
+The M3 evidence directory is
+`$HOME/Library/Logs/tone3000-release/matrix-pacer-0350`. Keep its audio private.
+In that directory, verify the saved receipt and each driver, input, executable
+and library it names. This checks the original evidence without launching a host.
+
+```sh
+set -eu
+cd "$HOME/Library/Logs/tone3000-release/matrix-pacer-0350"
+printf '%s  %s\n' f0b5eb5573e8b109188a02e6d8720ef0dfc7f2fc657ff4dfb11f44dfb1464cfb diagnostic/diagnostic-results.json | shasum -a 256 -c -
+python3 - <<'PYTHON'
+import hashlib, json, pathlib
+p = pathlib.Path
+record = json.loads(p("diagnostic/diagnostic-results.json").read_text())
+for name, expected in record["inputs"].items():
+    if hashlib.sha256(p(name).read_bytes()).hexdigest() != expected:
+        raise SystemExit(f"Changed input {name}")
+for cell in record["cells"]:
+    runs = cell["trials"]
+    print(cell["instances"], cell["block"], [round(t["p95_us"]) for t in runs],
+          [t["misses"] for t in runs], [t["gpu_blocks"] for t in runs],
+          [t["fallbacks"] for t in runs], [round(x["peak_db"], 2) for x in cell["lanes"]])
+PYTHON
+```
+
+To rerun with reserved host capacity, start in the same verified directory.
+The driver needs a fresh output directory. It launches the renderer in the
+order shown above, records each argument vector and saves failed cells.
+Keep the original receipt. Timings and absolute paths will change on a new run.
+
+```sh
+set -eu
+run=$(mktemp -d "$HOME/Library/Logs/tone3000-release/repeat.XXXXXXXX")
+cp tone3000-render-model libvellum-skia-dawn-provider-d7578929598a.dylib \
+   wavenet_a1_standard.nam input.wav check-gpu-parity.py compare-hosted-gpu.py \
+   diagnose-matrix.py "$run/"
+cd "$run"
+DYLD_LIBRARY_PATH="$PWD" python3 -B diagnose-matrix.py > run.log 2>&1
+shasum -a 256 diagnostic/diagnostic-results.json
+```
 
 ### Isolating the waveform error
 
