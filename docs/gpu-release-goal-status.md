@@ -7,18 +7,24 @@ CI and the standing review before using any source for a build.
 
 ## Persistent execution-loop update — 18:46 UTC
 
-After the timestamp repair, the release validator suite was rerun at exact PR51 worktree head `0457b31`. It again ran 112 tests with 110 passed and 2 skipped. The exact receipt checker parsed 66 ledger receipt rows and verified 66/66 files with zero missing files and zero digest mismatches. These remain validator and evidence-ledger checks only.
+After the timestamp repair, the release validator suite was rerun at exact PR51 worktree head `0457b31d953ccc4ae4f01e9b2f89544603d3a184` (historical). It again ran 112 tests with 110 passed and 2 skipped. The exact receipt checker parsed 66 ledger receipt rows and verified 66/66 files with zero missing files and zero digest mismatches. These remain validator and evidence-ledger checks only.
 
 | Evidence | Local receipt | Bytes | SHA-256 |
 |---|---|---:|---|
 | Release validator rerun | `pr51-release-tests-0457b31.log` | 19,995 | `0fb4e257a405a5a2087c618a1990d6394af036c53ac2db79f18e26f29b655250` |
 | Ledger receipt checker rerun | `pr51-receipt-check-0457b31.log` | 124 | `2df960b8bce13529531b360ab5022a725f25283a859fe5b8c62e3210d8ad6f42` |
 
-A fresh Astra exact-head review of commit `6d7529dd1bb799413b1f043f66503e944c3e19ea` found no actionable defects. The review was documentation-only and did not independently rerun the local receipts. Its 6,778-byte receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/astra-pr51-6d7529d.log`, SHA-256 `817591037ce3cf5aa2ba4cbba530896246ce8cc6150a641a2fe38bd770d5b2a9`.
+A fresh Astra exact-head review of commit `6d7529dd1bb799413b1f043f66503e944c3e19ea` (historical) found no actionable defects. The review was documentation-only and did not independently rerun the local receipts. Its 6,778-byte receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/astra-pr51-6d7529d.log`, SHA-256 `817591037ce3cf5aa2ba4cbba530896246ce8cc6150a641a2fe38bd770d5b2a9`.
+
+## Persistent execution-loop update — 19:16 UTC
+
+PR51 exact head `52e32376e93d8eabf1ace0af15284b730eb7f88e` remains open, draft and unarmed. CodeQL, Linux x64, Windows x64 and all three Analyze checks are successful. Native macOS acceptance remains queued as job `160754643215` in run `51992778992` with labels `self-hosted`, `macOS`, `ARM64`, `tone3000-native-gate`, no runner assigned and no start time. A bounded Shipyard read reports `blocked_on=draft` and the next action is to mark the PR ready only after author-side checks are complete.
+
+The first full-scope Astra review of exact head `52e32376e93d8eabf1ace0af15284b730eb7f88e` returned HOLD for three documentation repairs. Its 1,566-byte receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/astra-pr51-full-1909/review.md`, SHA-256 `c35ceb7e1d395e3565e7d3edf3ef93f9c0a6a4c6ab7050de05683cc6ead16455`. The review identified missing current-head receipt attribution, missing exact queued-macOS/draft wording and abbreviated historical source heads. Those repairs are being applied locally. This review is documentation-only and does not qualify an SDK, A2 realtime support, package, live host, signing, notarization or publication.
 
 ## Persistent execution-loop update — 18:41 UTC
 
-PR51 recovery head `f6c8280` merges the current `origin/main` at `28850bb8d352bd4d24656a0f60b093285b314fc9` after preserving the remote PR head `ad7c515cdefb6fe1091e0b189908e505c7dc4087`. The release test suite ran 112 tests with 110 passed and 2 skipped. This is validator and evidence-ledger coverage only. It does not qualify a corrected SDK, A2 realtime support, a package, a live host, signing, notarization or publication.
+PR51 recovery head `f6c8280a76670fe2ae4e74f9dde3970a6e59b7ad` (historical) merges the current `origin/main` at `28850bb8d352bd4d24656a0f60b093285b314fc9` after preserving the remote PR head `ad7c515cdefb6fe1091e0b189908e505c7dc4087`. The release test suite ran 112 tests with 110 passed and 2 skipped. This is validator and evidence-ledger coverage only. It does not qualify a corrected SDK, A2 realtime support, a package, a live host, signing, notarization or publication.
 
 The exact receipt checker parsed 64 ledger receipt rows and verified 64/64 files under the recovered log root with zero missing files and zero digest mismatches.
 
