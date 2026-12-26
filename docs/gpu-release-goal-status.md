@@ -325,3 +325,7 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 
 - The A2 current-main source-selftest sweep recorded 341 entries, with 340 passing and one `clean-lane-builds-selftest` CTest timeout at its 120-second limit. The direct source-selftest script independently passed 185 tests in 168.563 seconds. This is host/test-timeout evidence and is not a release-gate pass.
 - The isolated A2 test head `afa0de0c02a294635a6055f1ae50a7499e424761` still needs the bounded failure-consumption isolation fix committed and reviewed. Its healthy-peer and failure-retirement checks remain provider evidence only.
+
+## Execution loop recovery — 2026-12-26T02:12Z
+
+- Reconnected to the supplied M5s host over SSH after the restart. Installed TONE3000 AUv2, VST3, and CLAP bundles are all version `0.0.1`. Their executable/provider hashes are AU `dbe4a1b3b60facdc3d0d8d0098961def42448aa9c7be037d7568a5b3740f609f` / `2341479aadfcde130009709cde7708e6e37626dcdf8fd0ff6e68ef39048aa4a2`, VST3 `f9c002076cda59465e64dfd88c5a091998e866c6ae361f076457be32b3a47c64` / `346af47d30290c4574636e5a59d2d11d0eea2252292eb924bbd26201e17b9185`, and CLAP `1bf99567ccfd768c326e767fb27e916dacd674143740d3503e4c1f8334c2059b` / `3de6620a44d5922944b242c9a49faf0743532f90c314cadfe436af7e07958b4e`. No AAX bundle or running Logic Pro, REAPER, or Pro Tools process was observed. These are historical/pre-release install facts and cannot serve as v0.0.4 receipts.
