@@ -72,16 +72,25 @@ No live-host receipt exists. PR 43 has all seven exact-head checks green. Its
 is waiting for the standing reviewer. The ledger branch validator rerun passed 68 tests with 2 skips
 and hashes to `cf3f4cd2db80e8297b9fec6a02f50d99ee12c8d0bafadd6068b877b77b8bbe74`.
 This exact ledger is carried by draft TONE PR 44 at current head
-`12e5534a915ad41bae3fe89bc58b39cb32ed4ca8`. Its latest exact-head Astra
+`86d0cc0a17b99d75df37eb6d77070f7d0af01915`. Its latest exact-head Astra
 review is pending. The prior bookkeeping review receipt was
 `7d4869a76b8b4b818f549df962808561e002b478c3ccbf45192f8d2cdf816d1d`.
 
-PR 42 has now been marked ready for review after all seven exact-head checks
-completed successfully. The check receipt is 23,434 bytes, SHA-256
-`b3dc05977fb0804f06abd974ab5457956fb997d4c96be05231f56de0017a2185`. It
-remains unmerged until the standing reviewer posts its exact-head verdict and
-the steward admits the approved head. The post-CI Astra receipt is 362 bytes,
-SHA-256 `21d42ff3354d3f90e251b57b8da8ac67c020a5d4355297b39fea8e79b8901dbf`.
+PR 42 has all seven exact-head checks green, but the standing reviewer held it
+because the workflow rule and GPU implementation were shipped together. Draft
+PR 45 now carries only the macOS eligibility workflow at exact head
+`bdefe8fd2979d010c381101e8f61a26df6861528`. Astra found no actionable issue.
+Its 817-byte receipt hashes to
+`a2114c7fbe4bd9adbd5304c411fedd0fa2440e1aa2f20c7330c94a625c9d2859`; the
+3,488-byte governed M3 proof hashes to
+`673b620ef2e980d47bdbfc6004453b1816a6275cb6be70f7f381cbefb343ed9e`. PR 45
+remains draft while CI and standing review run. After it lands, PR 42 will
+merge origin/main with rerere disabled and no rebase, verify zero workflow
+diff, rerun the physical opt-out positive and negative cases, then request a
+fresh exact-head Astra review. The PR42 check receipt is 23,434 bytes,
+SHA-256 `b3dc05977fb0804f06abd974ab5457956fb997d4c96be05231f56de0017a2185`.
+The post-CI Astra receipt is 362 bytes, SHA-256
+`21d42ff3354d3f90e251b57b8da8ac67c020a5d4355297b39fea8e79b8901dbf`.
 
 No merged A2 provider, corrected
 SDK, clean five-format package, signing, notarization, live Logic/REAPER/Pro
