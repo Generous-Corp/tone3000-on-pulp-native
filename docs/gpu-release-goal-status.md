@@ -1,7 +1,7 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 06:10 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 06:32 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
@@ -9,32 +9,126 @@ CI and the standing review before using any source for a build.
 
 | Gate | Evidence | Remaining work |
 | --- | --- | --- |
-| Pulp A2 | [Provider contract](https://github.com/Generous-Corp/pulp/pull/14187) is open. The private test group ran with the GPU provider enabled. Review found that the separate model adapter always selected CPU fallback. | Land the reviewed provider and verify model-specific equivalence, reset, isolation, fallback and deadlines. Blocking readback supplies no realtime evidence. |
-| Eligibility and authentication | [Eligibility](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/16) and [authentication](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/15) merged. Eight eligibility cases passed on the diagnostic build. | Verify the actual control, reason text, explicit CPU selection, unavailable provider, persistence and logout in each live host. |
-| Host rates | [Rate changes](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/17) merged. The [96 kHz converter repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/33) is ready for independent review. | Record impulse alignment, full tail, measured and reported latency, CPU fallback and state restore at 44.1, 48 and 96 kHz. |
-| Independent matrix | [Harness](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/18) merged. [Receipt checks](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/24) [merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/73c1919c89101216a9116c808be82728907422c6). [Deadline and fixture checks](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/28) merged. Every full diagnostic cell below failed waveform parity. | Run one and four independent instances at 32, 64 and 128 frames with CPU/GPU/GPU/CPU order. Require A/A agreement, per-lane residual at or below −95 dBFS, p95 callback duration within the buffer budget (0.667, 1.333 or 2.667 ms at 48 kHz, rounded here), zero deadline misses and zero unexpected fallbacks. |
+| Pulp A2 | [Provider contract](https://github.com/Generous-Corp/pulp/pull/14187) is open. The private test group ran with the GPU provider enabled. The private adapter now opens sessions, but its factory control delivered zero GPU callbacks. Independent review found an ownership bug. | Land the reviewed provider and verify model-specific equivalence, reset, isolation, fallback and deadlines. Blocking readback supplies no realtime evidence. |
+| Eligibility and authentication | [Eligibility](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/16) and [authentication](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/15) merged. The M3 diagnostic passed 119 eligibility assertions. | Verify the actual control, reason text, explicit CPU selection, unavailable provider, persistence and logout in each live host. |
+| Host rates | [Rate changes](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/17) merged. The [96 kHz converter repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/33) merged. The private headless run passed at all three rates. | Repeat impulse, tail, latency, fallback and restore on the release SDK and in the three hosts. |
+| Independent matrix | [Harness](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/18) merged. [Receipt checks](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/24) [merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/73c1919c89101216a9116c808be82728907422c6). [Deadline and fixture checks](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/28) merged. The new 24-run diagnostic passed waveform parity but missed deadlines in four of six configurations. | Run one and four independent instances at 32, 64 and 128 frames with CPU/GPU/GPU/CPU order. Require A/A agreement, per-lane residual at or below −95 dBFS, p95 callback duration within the buffer budget (0.667, 1.333 or 2.667 ms at 48 kHz, rounded here), zero deadline misses and zero unexpected fallbacks. |
 | Editor and grouped execution | Vellum 0.2.13 includes [Dawn initialization](https://github.com/Generous-Corp/vellum/pull/1606) and [mixed-provider isolation](https://github.com/Generous-Corp/vellum/pull/1627). Neither proves the reported Logic warning has cleared. The Vellum owner retains the editor and grouped work. | Verify editor open, close, reopen and multi-instance behavior in Logic, REAPER and Pro Tools. Keep editor rendering separate from audio acceleration. |
-| SDK | [Vellum 0.2.13](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.13) is pinned by [Pulp's merged update](https://github.com/Generous-Corp/pulp/pull/14270). The [macOS shipping issue](https://github.com/Generous-Corp/pulp/issues/14167) is open. | Verify the next official arm64 SDK, tag, source, lock, provider, release provenance and shipping scan. Reject Pulp 1.309.0 through 1.312.0. A source install cannot qualify. |
-| Packaging | [Validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/20), [checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/21), [PACE policy](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/25) and [bundle reads](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/29) merged. | Recheck the arm64 validator and rebuild clean Standalone, AUv2, VST3, CLAP and AAX, verify all component bills of materials and bind executable and archive hashes. |
+| SDK | [Vellum 0.2.13](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.13) is pinned by [Pulp's merged update](https://github.com/Generous-Corp/pulp/pull/14270). The [macOS shipping issue](https://github.com/Generous-Corp/pulp/issues/14167) is open. | Hold Pulp 1.309.0 through 1.312.0. The 1.313.0 provider is clean but the static format archive still contains development markers. Resolve these and require the reviewed A2 implementation in an official SDK. |
+| Packaging | [Validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/20), [checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/21), [PACE policy](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/25) and [bundle reads](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/29) merged. | Land the [arm64 validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/34) and rebuild clean Standalone, AUv2, VST3, CLAP and AAX, verify all component bills of materials and bind executable and archive hashes. |
 | Signing and live tests | No eligible signed package was verified in this snapshot. Prepared manifests are inventories only. | Verify PACE on AAX, strict Developer ID signatures, notarization acceptance, stapling and Gatekeeper. Match the installed bytes to the final payload and loaded modules in all three hosts. |
 | Publication | No eligible release has passed the final review. | Obtain independent release review of the final source, package and receipts. Publish only those verified bytes and verify the public URL, SHA-256, source commit, SDK, Pulp and Vellum versions. |
 
 ## Recovery and next actions
 
-The [reconciled main commit](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/29279a68bb6e0a6df8e065c1b09a0196bebcc77a)
-includes both the [A2 importer](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/26)
-and the deadline harness. The [worker change](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/27)
-needs to reject a provider that prepares with CPU only and surface late or missing
-shadow output. The [rate checker](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/30)
-still needs the renderer restore option, corrected 96 kHz calibration and tests.
+The [verified main commit](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/e3e5515911d248cd495c6777af37df67ce1953dd)
+includes the [A2 importer](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/26),
+the deadline harness and the 96 kHz converter. The [rate checker](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/30)
+has its tests and calibration on the same draft branch. It still needs the
+renderer restore change on main. The [ownership plan](https://github.com/danielraffel/pulp-planning/blob/main/architecture/2026-12-24-tone3000-gpu-release-goal.md)
+assigns the editor and grouped execution to M5s. The replacement session was
+paused when checked. No handoff was acknowledged.
 
-- The [Pulp 1.313.0 version change](https://github.com/Generous-Corp/pulp/commit/d7d72625dba68845680594aa26109bf8af814ce5)
-  merged. The GitHub release list still returned 1.312.0 as latest. Check the next
-  official macOS SDK against the published lock and scan the actual libraries.
-  The [SDK provenance change](https://github.com/Generous-Corp/pulp/pull/14279)
-  needs its repaired test input encodings checked by the full gate suite.
-  The [ownership plan](https://github.com/danielraffel/pulp-planning/blob/main/architecture/2026-12-24-tone3000-gpu-release-goal.md)
-  assigns the editor and grouped execution to M5s. No handoff was confirmed.
+### Official SDK investigation
+
+- [Pulp 1.313.0](https://github.com/Generous-Corp/pulp/releases/tag/v1.313.0)
+  matches the [tagged source](https://github.com/Generous-Corp/pulp/commit/d7d72625dba68845680594aa26109bf8af814ce5).
+  The 197,058,147-byte arm64 SDK tarball from the release job matches
+  the published asset digest `6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532`.
+  The 75,520,545-byte Vellum 0.2.13 archive matches the lock and bundled
+  record at `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`.
+  The SDK preflight compared all 7,342 entries with the extracted tree.
+  Its 467-byte log hashes to `64f583534f8a0ef5a2b9d50c060b5694bd24fba7090add02ebc78e76a2d8ca02`.
+- The tagged scanner cleared all 18 markers for the Vellum provider,
+  GPU audio archive and wgpu dylib. The 752-byte scan log SHA-256 is
+  `a0aaa77293063adda9e38c6e2eaeaf28d7f6f7bcfe76fe47b001aa875d2c4ae3`.
+  A broader scan found `watcher_loop`, `PULP_RELOAD_DEV_WATCHER_ACTIVE` and
+  `PULP_RELOAD_LOGIC_PATH` in the 4,028,536-byte `libpulp-format-core.a`,
+  SHA-256 `0677adf425d810bf7502a51c7d5cbb629cf1268d06b7bafa23f5aa6c6397c6fc`.
+  This identifies archive content. Verify separately which objects each product links.
+  Keep 1.313.0 out of publication. The SDK also lacks the new A2 provider.
+- The [SDK provenance PR](https://github.com/Generous-Corp/pulp/pull/14279)
+  remains a draft. Local successor `c7a686966627b7fcfc01d593b7115d1497438510`
+  returned zero from the M3 gates with 33 checks unavailable. The log hashes to
+  `35cd4d96521ffee4a82f00cf902f258903724f3637fcfabd961ab93fea52aec3`.
+  Review found missing source tag, extra directory and incomplete marker checks.
+- At local packaging test commit `29dea715f36742d629d4b4d91d10b40b09be116d`,
+  the clean macOS SSH run passed all 122 tests without skips. The 11,723-byte
+  transcript hashes to `90740c97c78de5f72da908d1c56b33f57591bf5b0afa261856e7f595e1bc8766`.
+  These tests use fixtures. No signed product was accepted.
+
+### Private M3 diagnostics
+
+These runs used TONE3000 `395a14dfe471247e8e8cda123a2703b9c19afa8e`,
+Pulp `c52ff8cf53c330a88c4da3a7a824140908c3db0e`, Vellum 0.2.13
+and a non-distributable source build. The 8,248,296-byte renderer hashes to
+`d19662d75f98902af1ac4bb7e51f937fddeb05cbff2c050b617790c7b11d0d21`.
+The M3 receipt root is `$HOME/Library/Logs/tone3000-release/a1-telemetry-0616`.
+
+The 265,655-byte headless rate receipt `rates/summary.json` hashes to
+`916055b3a4e515b607f5adf2d768ae4098fe6b7c2656e9f7733785c3114976cd`.
+The restored impulse and tail tests used 128-frame callbacks.
+
+| Host rate (Hz) | Compared frames | Peak (dBFS) | Latency (frames) | GPU blocks | Misses | Fallbacks |
+| --- | --- | --- | --- | --- | --- | --- |
+| 44100 | 88200 | -114.95 | 382 | 748 | 0 | 0 |
+| 48000 | 96000 | -128.75 | 384 | 748 | 0 | 0 |
+| 96000 | 192000 | -104.91 | 844 | 748 | 0 | 0 |
+
+The 56,240-byte independent matrix receipt `all-cells/diagnostic.json`
+has SHA-256 `b563b163beb20097d2e7cf1790f722452526329e47e9a248b28b6d3375cdfcad`.
+The model and input WAV hashes are
+`ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1` and
+`dc83b0f90c0ee5032cd4147c20532296ec4e2d7a742dcf1ff57ce32134a52f80`.
+Columns use CPU, GPU, GPU, CPU order at 48 kHz.
+
+| Instances | Frames | Callback p95 (µs) | Scheduled misses | Callback overruns |
+| --- | --- | --- | --- | --- |
+| 1 | 32 | 72.12 / 3.75 / 3.72 / 80.92 | 4 / 0 / 2 / 11 | 0 / 0 / 0 / 2 |
+| 1 | 64 | 145.21 / 8.67 / 6.83 / 136.13 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+| 1 | 128 | 501.92 / 10.71 / 8.25 / 500.64 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+| 4 | 32 | 274.46 / 33.00 / 28.33 / 274.21 | 19 / 0 / 0 / 3 | 6 / 0 / 0 / 3 |
+| 4 | 64 | 487.21 / 112.39 / 86.39 / 461.63 | 1 / 10 / 4 / 6 | 1 / 9 / 3 / 3 |
+| 4 | 128 | 999.67 / 36.79 / 43.75 / 864.75 | 4 / 0 / 0 / 0 | 3 / 0 / 0 / 0 |
+
+A/A matched on each lane. The peak residuals were −100.83, −100.52,
+−100.67 and −100.60 dBFS over 969,722 aligned frames. Each GPU run
+delivered 7,576 blocks per lane, with 384 frames of delay and no fallbacks.
+**The matrix failed on deadlines.** Keep original raw scheduling and
+callback timings when testing audio-thread policy. Rerun against the
+approved SDK and independently verify live hosts.
+
+### Open implementation findings
+
+- The private A2 contract successor `87338100c1df16271292c866aa2b84840c7b548c`
+  fixes stale sequence and causal history after reprime. The regression
+  failed before the change. The focused A2 suite passed 156 assertions
+  in 10 cases afterward. Full gates and independent review are separate.
+- The adapter at `206a1e5a815c161a88d860ee91eced5b3990ced7` fixed session
+  creation. The direct provider passed 3,841 assertions in 12 cases.
+  The factory test passed 17 assertions but delivered **zero GPU callbacks**.
+  Review found that a non-owner could release a live backend. Require
+  owner isolation, positive Lite and Full deliveries, causal equivalence
+  under fallback, watchdog progress and a fresh GPU-disabled build.
+  The 3,534-byte M3 summary hashes to
+  `ba4e289699ac5c850e44da845df07001e3b10d85ca23e98674a135e893c8a704`.
+- The [worker PR](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/27)
+  is still a draft. Local `3163a727b14efabff1ff8bae7d861b72320d57ef` fixed
+  CPU-only setup and silent miss accounting. The 6,265-byte M3 receipt
+  hashes to `14e459ac80ce0187306ea7c9497d8ab72f5a3fc3acf0445dea4890d8f3bdf7f4`.
+  Review requires offline and large-block safety, bypass teardown,
+  accurate degraded status and deterministic rejection of silent misses.
+- Renderer commit `0c7e0f9cc6b556f1020b5f1e926990d2652c81ad` rejects
+  aliases of both restore inputs and collisions between outputs. The old
+  renderer overwrote the test WAV. The repair passed 8,193-frame comparisons,
+  the complete 1,200-frame fade and direct T3R2/T3R3 settings checks on M3.
+  The 8,224,840-byte renderer hashes to
+  `0dd95632cd8c1b5dd2f0c2b2d9886ae379335848709c13db093be18e4fb52e3b`.
+  The 2,620-byte log hashes to `a8c3ff92476e7e1e0b0eb1c1e621a27d7aed1a5545c8aed621a03586d237e72f`.
+  Restoring a GPU request does not prove GPU delivery.
+
+### Earlier observations
+
 - Local Pulp commit `0e7ac32cde399180281ceebaccd8c6714ffa5913` passed
   3,554 assertions in 73 transport cases and 61,110 assertions in the private
   GPU group (188 passed, one provider-disabled case skipped). The 95-target
@@ -72,9 +166,7 @@ still needs the renderer restore option, corrected 96 kHz calibration and tests.
   `$HOME/Library/Logs/tone3000-release/restore-canonical-0607/compact.log`
   is 1,278 bytes, SHA-256
   `d85027d9b2b5f3ee37a449bd2e767ec23b661b41ece35c0b8c35290af0f2df0e`.
-  Check all output aliases including the new deadline stream before landing.
-
-### Earlier observations
+  This preceded the output checks above.
 
 - The public v0.0.3 installer and checksum were downloaded again. The bytes
   matched the published hash. `pkgutil --check-signature` reported trusted
