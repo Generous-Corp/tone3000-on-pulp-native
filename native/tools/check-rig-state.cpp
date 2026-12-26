@@ -21,6 +21,7 @@ static_assert([] {
 
 #include <pulp/state/properties_file.hpp>
 #include <pulp/format/headless.hpp>
+#include <pulp/gpu_audio/gpu_audio_availability.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -93,6 +94,61 @@ std::vector<float> renderBlocks(Process process, unsigned tailFrames = 0) {
 
 std::vector<float> render(pulp::format::HeadlessHost& host, unsigned tailFrames = 0) {
   return renderBlocks([&](auto& out, const auto& in) { host.process(out, in); }, tailFrames);
+}
+
+void checkGpuEligibility(const std::filesystem::path& model) {
+  using namespace pulp::gpu_audio;
+  pulp::format::HeadlessHost host(createTone3000);
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  host.prepare(48000, 128, 2, 2);
+  const auto empty = processor.gpuStatus();
+  require(!empty.requested && !empty.available && !empty.gpuEligibleStages &&
+          empty.problem == "Load a compatible NAM A1 WaveNet model for GPU audio",
+          "Empty rig did not explain how to enable GPU audio");
+  processor.loadModel(model);
+  const auto loaded = processor.gpuStatus();
+  require(loaded.available && loaded.gpuEligibleStages == 1 && loaded.cpuStages == 1 &&
+          !loaded.gpuStages && !loaded.requested && loaded.problem.empty(),
+          "Eligible A1 did not start on CPU with GPU available");
+
+  auto settings = processor.blockSettings(0).value();
+  settings.enabled = false;
+  require(processor.setBlockSettings(0, settings), "Could not bypass A1");
+  processor.setGpuRequested(true);
+  const auto checkDisabled = [](const t3k::Processor& proc) {
+    const auto status = proc.gpuStatus();
+    require(status.requested && !status.available && !status.gpuEligibleStages &&
+            !status.gpuStages && !status.cpuStages && !status.latencySamples && !proc.latency_samples() &&
+            status.problem == "Enable the bypassed A1 WaveNet model for GPU audio",
+            "Bypassed A1 counted a stage, changed latency or gave the wrong enablement advice");
+  };
+  checkDisabled(processor);
+  pulp::format::HeadlessHost restored(createTone3000);
+  require(restored.load_state(host.save_state()), "Could not restore bypassed A1");
+  restored.prepare(48000, 128, 2, 2);
+  auto& other = static_cast<t3k::Processor&>(*restored.processor());
+  checkDisabled(other);
+  {
+    ScopedGpuAudioForce force(GpuAudioForce::Unavailable);
+    require(force.engaged(), "Clear PULP_GPU_AUDIO_FORCE for the eligibility check");
+    settings.enabled = true;
+    require(other.setBlockSettings(0, settings), "Could not enable restored A1");
+  }
+  const auto failed = other.gpuStatus();
+  require(failed.requested && !failed.available && failed.gpuEligibleStages == 1 &&
+          failed.cpuStages == 1 && !failed.gpuStages && !failed.latencySamples &&
+          failed.problem == "GPU audio is disabled by configuration",
+          "Re-enabled A1 did not retain the GPU preference and fallback reason");
+  const auto active = other.catalogReplaceTarget(0).value().identity.lock();
+  other.setGpuRequested(false);
+  const auto cpu = other.gpuStatus();
+  require(!cpu.requested && !cpu.available && cpu.problem == failed.problem &&
+          active && active == other.catalogReplaceTarget(0).value().identity.lock(),
+          "Clearing the request reset CPU processing or erased the GPU failure");
+  restored.prepare(48000, 128, 2, 2);
+  require(other.gpuStatus().available && other.gpuStatus().problem.empty(),
+          "Successful CPU preparation retained a stale GPU failure");
+  std::cout << "A1 eligibility, bypass, saved preference, CPU continuity and reprepare passed.\n";
 }
 
 void checkChainHistory(const std::filesystem::path& model, const std::filesystem::path& cabinet) {
@@ -504,6 +560,16 @@ void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "--verify-gpu-eligibility") {
+    try {
+      checkGpuEligibility(argv[2]);
+      return 0;
+    } catch (const std::exception& error) {
+      std::cerr << error.what() << '\n';
+      return 1;
+    }
+  }
+
   if (argc == 3 && std::string_view(argv[1]) == "--verify-gpu-host-rates") {
     try {
       const auto state = [&] {
