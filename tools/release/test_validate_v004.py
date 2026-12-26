@@ -34,6 +34,15 @@ def provider_bytes(content=b"pinned SDK bytes", signature=b"test signature", ext
     return header + extra + linkedit + code_signature + content + signature
 
 
+class ReleaseGuidance(unittest.TestCase):
+    def test_readmes_track_held_sdks(self):
+        docs = Path(__file__).resolve().parent
+        self.assertIn("](tools/release/README.md)", (docs.parents[1] / "README.md").read_text())
+        paragraphs = (docs / "README.md").read_text().split("\n\n")
+        listed = paragraphs[paragraphs.index("**Held Pulp SDK versions**") + 1]
+        self.assertEqual(set(listed.split(", ")), gate.HELD_SDK_VERSIONS)
+
+
 class InstallerChecks(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -1123,6 +1132,7 @@ class InstallerChecks(unittest.TestCase):
                 ("1.311.0", "0.2.13", "held Pulp SDK"),
                 ("1.312.0", "0.2.12", "held Pulp SDK"),
                 ("1.313.0", "0.2.13", "held Pulp SDK"),
+                ("1.314.0", "0.2.13", "held Pulp SDK"),
                 ("01.0311.0", "0.2.13", "held Pulp SDK"),
                 ("9.9.9", "0.2.12", "held Vellum"),
                 ("9.9.9", "0.02.012", "held Vellum")):
@@ -1139,9 +1149,13 @@ class InstallerChecks(unittest.TestCase):
                     self.check()
 
     def test_held_format_sdk_digest_is_rejected_even_if_relabelled(self):
-        self.args.sdk_archive_sha256 = "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532"
-        with self.assertRaisesRegex(ValueError, "held Pulp SDK archive"):
-            gate.verify_archives(self.args)
+        for digest in (
+                "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532",
+                "e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9"):
+            with self.subTest(digest=digest):
+                self.args.sdk_archive_sha256 = digest
+                with self.assertRaisesRegex(ValueError, "held Pulp SDK archive"):
+                    gate.verify_archives(self.args)
 
     def test_held_archive_rejected_under_an_allowed_version(self):
         digest = self.args.sdk_archive_sha256

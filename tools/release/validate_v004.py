@@ -24,10 +24,11 @@ BUNDLE_ID = "com.generouscorp.tone3000.preview"
 VERSION = "0.0.4"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 RELEASE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
-# Pulp 1.313.0 updates Vellum but still ships development reload hooks.
-HELD_SDK_VERSIONS = {"1.309.0", "1.310.0", "1.311.0", "1.312.0", "1.313.0"}
+# The 1.313.0 release and 1.314.0 CI SDK both contain development reload hooks.
+HELD_SDK_VERSIONS = {"1.309.0", "1.310.0", "1.311.0", "1.312.0", "1.313.0", "1.314.0"}
 HELD_SDK_ARCHIVE_SHA256 = frozenset({
     "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532",  # 1.313.0 macOS arm64
+    "e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9",  # 1.314.0 macOS arm64 CI tarball
 })
 BUNDLES = {
     Path(f"Applications/{NAME}.app"): "Standalone",

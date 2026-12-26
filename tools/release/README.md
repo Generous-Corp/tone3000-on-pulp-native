@@ -5,7 +5,15 @@ versions without `v`, and the expected Developer ID team. Retain both original a
 Take approved SHA-256 values from the Pulp release record and its Vellum lock file.
 Never derive them from the inputs under test.
 
-Pulp 1.309.0, 1.310.0, 1.311.0, 1.312.0 and 1.313.0 are held.
+**Held Pulp SDK versions**
+
+1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0
+
+The 1.313.0 release and the
+[1.314.0 CI archive](https://github.com/Generous-Corp/pulp/actions/runs/51940361530/artifacts/17909894270)
+contain development reload markers. The [validator](validate_v004.py)
+also rejects the inspected archives by digest under any version.
+
 The [1.312.0 lock](https://github.com/Generous-Corp/pulp/blob/dd72be54ebc01cf663e7e800e398f0de9c929684/pulp.lock#L2-L11)
 still uses Vellum 0.2.12. Require Vellum 0.2.13 or newer and verify the provider
 passes the [shipping scan](https://github.com/Generous-Corp/pulp/issues/14167).
