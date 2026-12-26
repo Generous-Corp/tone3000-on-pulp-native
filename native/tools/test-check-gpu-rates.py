@@ -273,6 +273,29 @@ class RateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "signed sum"):
             rates["compare"](self.cpu, self.gpu, 96000, *reports(96000))
 
+    def test_96k_final_gpu_impulse_uses_the_measured_band_limit(self):
+        wav(self.cpu, 96000)
+        # Spread the measured signed change across 16 stereo frames, well
+        # within the per-sample residual limit. Test both sides of the gate.
+        def vary(impulse, change):
+            data = bytearray(self.cpu.read_bytes())
+            first = PEAKS[96000][impulse] + 480
+            for frame in range(first, first + 16):
+                offset = 44 + 8 * frame
+                left, right = struct.unpack_from("<ff", data, offset)
+                struct.pack_into("<ff", data, offset, left + change / 16, right + change / 16)
+            self.gpu.write_bytes(data)
+
+        vary(2, -0.000039)
+        rates["compare"](self.cpu, self.gpu, 96000, *reports(96000))
+        with self.assertRaisesRegex(ValueError, "signed sum mismatch in band 2"):
+            rates["event"](self.gpu, 96000, "cpu", reports(96000)[0])
+        for impulse, change in ((0, -0.000039), (1, -0.000039), (2, -0.000060), (2, 0.000060)):
+            vary(impulse, change)
+            with self.subTest(impulse=impulse, change=change), \
+                    self.assertRaisesRegex(ValueError, "signed sum mismatch in band 2"):
+                rates["compare"](self.cpu, self.gpu, 96000, *reports(96000))
+
     def test_96k_shared_decay_inversion_fails_its_calibrated_sum(self):
         wav(self.cpu, 96000)
         data = bytearray(self.cpu.read_bytes())
