@@ -29,6 +29,8 @@ The 11:32 UTC release-validator rerun passed 70 tests with 2 documented skips an
 
 A separate M5 host inventory at `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/host-readiness-m5-1127.md`, 1,054 bytes, SHA-256 `d899cd44225121722555f43f6823546c508a34ce583a5314b2212cc6319d03d9`, found signed Logic Pro 13.0.1, REAPER 7.86.0_f6d0464u and Pro Tools 26.4.1.179/26.4.1d179 on BlackBook-Pro-5.local. This is inventory-only readiness evidence and does not establish plugin load, audio execution or any live-host release receipt.
 
+The M5 signing-readiness inventory at `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/signing-readiness-m5-1133.md`, 1,593 bytes, SHA-256 `d8e00aa4b60e2f39cb63567198bee1f9b77666524dceb6f423db5782cb0d5260`, found Apple `codesign`, `xcrun`, `stapler`, `notarytool`, Developer ID Application identity `D10A184D5A207EAA926955447DC27E2AD965DFB8` and `/usr/local/bin/iloktool` version 6.0.1 GM. This confirms tool readiness only. No signing, notarization, stapling or Gatekeeper action has been performed.
+
 At the 2026-12-26 10:00 UTC recovery pass, the recovered M5s editor-contract lane was
 reviewed at exact head 8883640b6d27bbd4ecf4a8bb90fa0a7a6ac44b7d. Astra found one
 documentation ambiguity about prepared_only. That wording was repaired and carried
