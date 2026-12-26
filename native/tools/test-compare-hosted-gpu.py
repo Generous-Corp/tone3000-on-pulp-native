@@ -1,0 +1,69 @@
+"""Synthetic telemetry regressions. These are not runtime qualification receipts."""
+import json
+import runpy
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+matrix = runpy.run_path(str(Path(__file__).with_name("compare-hosted-gpu.py")))["main"]
+
+
+class MatrixTest(unittest.TestCase):
+    def exercise(self, change=lambda path, log: log):
+        def render(cmd, stdout, **kwargs):
+            wav, timing = Path(cmd[3]), Path(cmd[4])
+            gpu = int("--gpu" in cmd)
+            count = int(cmd[cmd.index("--instances") + 1])
+            frames = 512
+            samples = bytearray(frames * 8)
+            for lane in range(1, count + 1):
+                struct.pack_into("<ff", samples, gpu * 384 * 8, 0.125 * lane, 0.125 * lane)
+                out = wav if lane == 1 else Path(f"{wav.with_suffix('')}-lane-{lane}.wav")
+                out.write_bytes(struct.pack("<4sI8sIHHIIHH4sI", b"RIFF", len(samples) + 36,
+                                            b"WAVEfmt ", 16, 3, 2, 48000, 384000, 8, 32,
+                                            b"data", len(samples)) + samples)
+            timing.write_text("12000\n" * (frames // int(cmd[cmd.index("--block") + 1])))
+            log = ("scheduled_deadline_misses=0 max_callback_start_delay_ns=1 max_completion_lateness_ns=0\n"
+                   f"host_rate=48000 total_latency_samples={384 * gpu} gpu_stages={gpu} reference_chain_delay=0\n")
+            if gpu:
+                log += "gpu_blocks=1 fallback_blocks=0 completed_blocks=1 recovery_reason=0 added_latency_samples=384\n"
+            if count > 1:
+                for i in range(count):
+                    log += f"instance_gpu index={i} stages={gpu} blocks={gpu} fallback=0\n"
+                log += (f"instances={count} gpu_instances={count * gpu} total_gpu_blocks={count * gpu} "
+                        "total_fallback_blocks=0 callback_overruns=0\n")
+            stdout.write(change(wav.name, log))
+
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=render), \
+                patch.dict(matrix.__globals__, validate_a1_model=lambda _: None,
+                           validate_stereo_48k_input=lambda _: 512), \
+                patch.object(sys, "argv", ["matrix", __file__, __file__, __file__, tmp]):
+            matrix()
+            return json.loads((Path(tmp) / "summary.json").read_text(), parse_constant=self.fail)
+
+    def test_exact_residual_is_strict_json(self):
+        cells = self.exercise()["cells"]
+        self.assertEqual(len(cells), 6)
+        self.assertTrue(all(cell["peak_residual_dbfs"] is None for cell in cells))
+
+    def test_repeat_delivery_and_latency(self):
+        for old, new in (("fallback_blocks=0", "fallback_blocks=1"), ("gpu_blocks=1", "gpu_blocks=0"),
+                         ("added_latency_samples=384", "added_latency_samples=0"), ("host_rate=48000", "host_rate=44100")):
+            with self.subTest(replacement=new), self.assertRaises(SystemExit):
+                self.exercise(lambda path, log: log.replace(old, new) if path == "1inst-32frames-gpu-3.wav" else log)
+
+    def test_aggregate_does_not_replace_primary_report(self):
+        with self.assertRaises(SystemExit):
+            self.exercise(lambda path, log: log.replace("\ngpu_blocks=", "\nmissing=")
+                          if path == "4inst-64frames-gpu-2.wav" else log)
+
+    def test_aggregate_totals_must_match(self):
+        with self.assertRaises(SystemExit):
+            self.exercise(lambda path, log: log.replace("total_gpu_blocks=4", "total_gpu_blocks=3"))
+
+
+if __name__ == "__main__":
+    unittest.main()
