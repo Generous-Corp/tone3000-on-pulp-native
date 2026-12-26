@@ -78,7 +78,7 @@ class Checklist(unittest.TestCase):
             env[variable] = f"test {variable}"
             expected.extend((flag, env[variable]))
         reached = self.root / "reached-validator"
-        suites = ("test_validate_v004.py", "test_stage_v004.py")
+        suites = ("test_validate_v004.py", "test_stage_v004.py", "test_verify_v004_publication.py")
         for suite in suites:
             for label, test in {**bad_cases, "pass": good}.items():
                 with self.subTest(suite=suite, case=label):

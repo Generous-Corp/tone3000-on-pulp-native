@@ -21,6 +21,8 @@ is missing, incomplete or tied to a different candidate.**
   is byte-identical to the tarball inside
   [CI artifact 17909894270](https://github.com/Generous-Corp/pulp/actions/runs/51940361530/artifacts/17909894270)
   and has SHA-256 `e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9`.
+  Compare the [official download receipt](release-evidence/pulp-1.314.0-arm64.md#official-sdk)
+  and [CI download receipt](release-evidence/pulp-1.314.0-arm64.md#ci-artifact).
   Its format-core archive carries three development reload markers. Require a
   corrected official release and verify the exact downloaded archive independently.
   Local rebuilds and CI artifacts provide diagnostic evidence only.
@@ -41,13 +43,12 @@ is missing, incomplete or tied to a different candidate.**
 - [ ] Build a clean staging tree and validate the five-format payload. Reject
   AppleDouble files, forbidden markers, missing `pulp-build-info`, stale artifacts,
   or a dirty-source provenance record.
-- [ ] Admit the separate release-validation change that provides
-  `tools/release/validate-v004.sh`, `tools/release/stage_v004.py`, and their
-  focused tests. Record the merged source commit before using either tool. The
-  staging tool must hash the approved SDK/Vellum archives and write missing
-  archive identities only to the staged bundle build-info records. A root SDK
-  marker without a trusted archive identity is not release evidence. This
-  checklist change does not carry those implementations.
+- [ ] Record the merged sources of the [installer validator](../tools/release/validate_v004.py),
+  its [wrapper](../tools/release/validate-v004.sh), and their focused tests.
+  Require the separate `tools/release/stage_v004.py` change and its tests
+  to be merged before staging. The staging tool must hash the approved SDK
+  and Vellum archives and write missing archive identities only to staged
+  bundle build-info records. A root SDK marker alone cannot establish provenance.
 - [ ] Hash the exact Pulp SDK and Vellum archives from their files and compare the
   results with the approved values. Preserve those computed hashes with the staging
   record before signing. The expanded package build-info records must carry the same
@@ -86,7 +87,7 @@ own.
 ```bash
 set -euo pipefail
 test -x tools/release/validate-v004.sh
-for suite in test_validate_v004 test_stage_v004; do
+for suite in test_validate_v004 test_stage_v004 test_verify_v004_publication; do
   test -f "tools/release/$suite.py"
   /usr/bin/python3 -B - "$suite" <<'PY'
 import sys, unittest
@@ -113,7 +114,7 @@ tools/release/validate-v004.sh "$PKG" --package-sha256 "$STAPLED_PACKAGE_SHA256"
 
 Retain the JSON receipt and verify `package_sha256`, `package_size` and `source`
 against the release record. Signature, ticket, Gatekeeper and payload checks
-use one private, read-only snapshot. A changed input, a missing receipt or
+use one private, read-only snapshot on a trusted release machine. A changed input, a missing receipt or
 a nonzero validator result blocks release. Keep this read-only step separate from installation and
 publication, which must not be performed by the validator command.
 
@@ -152,9 +153,29 @@ audio checks at 44.1, 48 and 96 kHz.
   notarization, stapling, and Gatekeeper are all recorded in the status ledger.
 - [ ] Repeat the validation command with `PKG` set to the actual upload input
   and `STAPLED_PACKAGE_SHA256` pinned to the approved receipt’s `package_sha256`.
-  Upload only to a private draft. Download the draft asset to a new path,
-  repeat validation on it with the same pinned digest, and verify the
-  companion checksum. Require all three JSON receipts to match. If the asset
-  ID, digest or source changes, stop and validate the replacement.
-- [ ] Only then publish v0.0.4 through the authorized release workflow. Record the public release URL,
-  source commit, package SHA-256, SDK/Pulp/Vellum versions, and all receipt references.
+  Upload only to a private draft targeting the full approved source commit.
+  Record the numeric release ID and both asset IDs from the upload responses.
+  Download each asset by its recorded ID. Validate the package against the same
+  pinned digest, compare the three installer receipts, and verify the checksum.
+  Pin the SHA-256 of the approved installer receipt file. Never refresh these
+  pins from the release being checked.
+- [ ] Use the authorized release workflow under exclusive control of the draft,
+  its assets and the tag. Immediately before promotion run the read-only check
+  below with `PHASE=draft`. Require success and save the output. The checker
+  cannot lock GitHub. Stop if another writer could edit the release, tag or
+  assets while the workflow is promoting them.
+- [ ] Promote only the recorded numeric release ID. Change only its draft
+  flag. Never recreate the release or replace an asset. Immediately run the
+  same check with `PHASE=public`, retaining all original pins. Any mismatch
+  invalidates the release proof. Download both public assets by ID and compare
+  their bytes with the validated downloads before reporting publication.
+
+```sh
+python3 -B tools/release/verify_v004_publication.py --phase "$PHASE" \
+  --receipt "$APPROVED_RECEIPT" --receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
+  --release-id "$RELEASE_ID" --package-id "$PACKAGE_ASSET_ID" \
+  --checksum-id "$CHECKSUM_ASSET_ID"
+```
+
+Record the public release URL, source commit, package SHA-256, SDK, Pulp
+and Vellum versions, and all receipt references.

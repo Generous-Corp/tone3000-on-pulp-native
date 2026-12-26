@@ -5,6 +5,7 @@ import json
 import os
 import plistlib
 import shutil
+import stat
 import struct
 import subprocess
 import tarfile
@@ -208,7 +209,9 @@ class InstallerChecks(unittest.TestCase):
         self.assertNotEqual(snapshot, self.args.package.resolve())
         self.assertIn(("xcrun", "stapler", "validate", snapshot), calls)
         self.assertIn(("spctl", "--assess", "--type", "install", snapshot), calls)
-        self.assertIn(("pkgutil", "--expand-full", snapshot, snapshot.parent / "expanded"), calls)
+        expanded, = [cmd[-1] for cmd in calls if cmd[:3] == ("pkgutil", "--expand-full", snapshot)]
+        self.assertNotEqual(expanded.parent, snapshot.parent)
+        self.assertFalse(expanded.exists())
         self.assertFalse(snapshot.exists())
         self.assertEqual(self.receipt["package_sha256"], self.args.package_sha256)
         self.assertEqual(self.receipt["package_size"], self.args.package.stat().st_size)
@@ -247,7 +250,12 @@ class InstallerChecks(unittest.TestCase):
                        check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["pkgutil", "--expand-full", archive, expanded], check=True)
         self.assertEqual(5, len(ET.parse(expanded / "Distribution").findall("pkg-ref[bundle-version]")))
-        self.assertEqual(5, len(gate.check_distribution(expanded)))
+        components = gate.check_distribution(expanded)
+        self.assertEqual(5, len(components))
+        for name, (receipt, path, pace) in components.items():
+            component = expanded / name
+            self.assertTrue((component / "PackageInfo").read_bytes().startswith(b"<?xml "))
+            gate.check_package_info(component, receipt, path, pace)
 
     def add_pace_signature(self, fmt="AAX"):
         bundle = self.bundles[fmt]
@@ -444,6 +452,30 @@ class InstallerChecks(unittest.TestCase):
                         self.check()
                 finally:
                     renamed.rename(entry)
+
+    def test_matching_bom_cannot_authorize_setuid_or_setgid(self):
+        _, target = self.add_pace_signature()
+        payload = self.root / "expanded" / f"{gate.NAME}.aax.pkg" / "Payload"
+        binary = self.bundles["AAX"] / "Contents/MacOS" / gate.NAME
+        # Some filesystems clear these bits on chmod. Supply the same mode to
+        # the fake lsbom and the validator without following the PACE link.
+        lstat = Path.lstat
+
+        def privileged_mode(entry):
+            info = lstat(entry)
+            if entry.parts[-len(suffix):] == suffix:
+                return os.stat_result((info.st_mode | bit, *info[1:]))
+            return info
+
+        self.check()
+        for path in (binary, binary.parent, payload, target):
+            suffix = path.relative_to(self.distribution.parent).parts
+            member = "." if path == payload else "./" + str(path.relative_to(payload))
+            for bit in (stat.S_ISUID, stat.S_ISGID):
+                with self.subTest(member=member, bit=oct(bit)), patch.object(Path, "lstat", privileged_mode):
+                    with self.assertRaisesRegex(ValueError, "setuid|setgid") as error:
+                        self.check()
+                    self.assertTrue(str(error.exception).endswith(": " + member))
 
     @unittest.skipUnless(all(shutil.which(tool) for tool in ("mkbom", "lsbom")), "requires macOS BOM tools")
     def test_native_bom_must_match_link_type_and_exact_destination(self):
@@ -788,6 +820,57 @@ class InstallerChecks(unittest.TestCase):
                 gate.validate(self.args)
             run.assert_not_called()
 
+    def test_package_rejects_privileged_mode_bits_before_copy(self):
+        for mode in (0o4644, 0o2644, 0o6644):
+            self.args.package.chmod(mode)
+            copy = self.root / f"mode-{mode:o}.pkg"
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "privileged"):
+                gate.snapshot_package(self.args.package, copy, self.args.package_sha256)
+
+    def test_installer_ignores_process_selected_temp_root(self):
+        override = self.root / "replaceable-parent"
+        override.mkdir(mode=0o777)
+        with patch.object(tempfile, "tempdir", str(override)):
+            calls = self.check()
+        snapshot, = [cmd[-1] for cmd in calls if cmd[:2] == ("pkgutil", "--check-signature")]
+        self.assertNotIn(override, snapshot.parents)
+        self.assertFalse(snapshot.exists())
+
+    def test_restored_snapshot_ancestor_is_rejected_at_each_installer_step(self):
+        for at in range(4):
+            seen = []
+            def substitute(cmd):
+                seen.append(cmd)
+                if len(seen) != at + 1:
+                    return
+                snapshot = cmd[-2] if cmd[1] == "--expand-full" else cmd[-1]
+                directory = snapshot.parent
+                parked = directory.with_suffix(".parked")
+                self.assertFalse(parked.exists())
+                directory.rename(parked)
+                try:
+                    directory.mkdir(mode=0o700)
+                    snapshot.write_bytes(b"substituted while tool ran")
+                    self.assertNotEqual(gate.package_sha256(snapshot), self.args.package_sha256)
+                    snapshot.unlink()
+                    directory.rmdir()
+                finally:
+                    parked.rename(directory)
+            with self.subTest(at=at):
+                with self.assertRaisesRegex(ValueError, "snapshot changed"):
+                    self.check(observe=substitute)
+                self.assertEqual(len(seen), at + 1)
+
+    def test_installer_rejects_untrusted_or_linked_snapshot_root(self):
+        linked = self.root / "linked"
+        linked.symlink_to(self.root, target_is_directory=True)
+        for directory in (self.root, linked):
+            with self.subTest(directory=directory), patch.object(gate, "SNAPSHOT_ROOT", directory), \
+                    patch.object(gate, "run") as run, redirect_stderr(io.StringIO()):
+                with self.assertRaisesRegex(ValueError, "snapshot root"):
+                    gate.validate(self.args)
+                run.assert_not_called()
+
     def test_replaced_private_snapshot_rejected_before_receipt(self):
         def replace(cmd):
             if cmd[:2] == ("pkgutil", "--expand-full"):
@@ -848,6 +931,22 @@ class InstallerChecks(unittest.TestCase):
                 ET.ElementTree(document).write(self.distribution)
                 with self.assertRaisesRegex(ValueError, "Distribution"):
                     self.check()
+
+    def test_package_info_rejects_directives_hidden_by_elementtree(self):
+        root = self.distribution.parent
+        for name, (receipt, path, pace) in gate.check_distribution(root).items():
+            component = root / name
+            info = component / "PackageInfo"
+            original = info.read_bytes()
+            for kind, xml in (
+                    ("doctype", b"<!DOCTYPE pkg-info>" + original),
+                    ("entity", b'<!DOCTYPE pkg-info [<!ENTITY user "root">]>' +
+                     original.replace(b'auth="root"', b'auth="&user;"')),
+                    ("instruction", original.replace(b"<payload ", b"<?installer ignored?><payload ")),
+                    ("namespace", original.replace(b"<payload ", b'<payload xmlns:extra="urn:extra" '))):
+                with self.subTest(component=name, kind=kind), self.assertRaisesRegex(ValueError, "PackageInfo"):
+                    info.write_bytes(xml)
+                    gate.check_package_info(component, receipt, path, pace)
 
     def test_package_info_declares_each_exact_bundle_once(self):
         for path in self.root.glob("expanded/*.pkg/PackageInfo"):

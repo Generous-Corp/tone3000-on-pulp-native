@@ -373,22 +373,30 @@ def installer_components():
     return components
 
 
-class DistributionTree(ET.TreeBuilder):
+class InstallerTree(ET.TreeBuilder):
     # Installer comments are inert. Reject directives ElementTree normally drops.
+    def __init__(self, name):
+        super().__init__()
+        self.name = name
+
     def doctype(self, *args):
-        raise ValueError("unexpected Distribution document type")
+        raise ValueError(f"unexpected {self.name} document type")
 
     def pi(self, *args):
-        raise ValueError("unexpected Distribution processing instruction")
+        raise ValueError(f"unexpected {self.name} processing instruction")
 
     def start_ns(self, *args):
-        raise ValueError("unexpected Distribution namespace")
+        raise ValueError(f"unexpected {self.name} namespace")
+
+
+def parse_installer_xml(path):
+    return ET.parse(path, parser=ET.XMLParser(target=InstallerTree(path.name))).getroot()
 
 
 def check_distribution(root):
     distribution = root / "Distribution"
     require(distribution.is_file() and not distribution.is_symlink(), "missing outer Distribution manifest")
-    document = ET.parse(distribution, parser=ET.XMLParser(target=DistributionTree())).getroot()
+    document = parse_installer_xml(distribution)
     require(document.tag == "installer-gui-script" and document.attrib == {"minSpecVersion": "2"}
             and not (document.text or "").strip()
             and all(node.tag in {"title", "organization", "options", "choices-outline", "choice", "pkg-ref"}
@@ -475,9 +483,12 @@ def check_bom_types(component, payload, paths):
         require(len(fields) == 3 and re.fullmatch("[0-7]+", fields[1]), "malformed BOM entry")
         name, mode, target = fields
         path = entries.pop(name, None)
-        require(path is not None and path.lstat().st_mode == int(mode, 8)
-                and target == (os.readlink(path) if path.is_symlink() else ""),
+        mode = int(mode, 8)
+        require(path is not None and path.lstat().st_mode == mode
+                and target == (os.readlink(path) if stat.S_ISLNK(mode) else ""),
                 f"BOM mode or link mismatch: {name}")
+        if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+            require(not mode & (stat.S_ISUID | stat.S_ISGID), f"setuid or setgid payload member: {name}")
     require(not entries, f"incomplete BOM for {component.name}")
 
 
@@ -525,7 +536,7 @@ def check_pace_metadata(bundle, install_path, metadata, paths):
 
 
 def check_package_info(component, receipt, path, pace):
-    package = ET.parse(component / "PackageInfo").getroot()
+    package = parse_installer_xml(component / "PackageInfo")
     require(package.find(".//scripts") is None, f"{component.name}: unexpected install scripts")
     require(package.tag == "pkg-info" and package.attrib == {
         "identifier": receipt, "version": VERSION, "install-location": "/", "auth": "root", "format-version": "2",
@@ -620,7 +631,7 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
         print(f"PASS: {fmt} payload, provenance and signature", file=sys.stderr)
 
 
-def verify_archives(args, sdk_snapshot=None):
+def verify_archive_pins(args):
     require(re.fullmatch("[0-9a-f]{40}", args.source) and re.fullmatch("[0-9a-f]{40}", args.pulp),
             "expected full source and Pulp commit IDs")
     require(RELEASE_VERSION.fullmatch(args.sdk) and args.sdk not in HELD_SDK_VERSIONS,
@@ -631,6 +642,10 @@ def verify_archives(args, sdk_snapshot=None):
     require(HEX64.fullmatch(args.sdk_archive_sha256) and HEX64.fullmatch(args.vellum_archive_sha256),
             "expected lowercase SHA-256 SDK and Vellum archive digests")
     require(args.sdk_archive_sha256 not in HELD_SDK_ARCHIVE_SHA256, "held Pulp SDK archive")
+
+
+def verify_archives(args, sdk_snapshot=None):
+    verify_archive_pins(args)
     with (tempfile.TemporaryFile() if sdk_snapshot is None else nullcontext(sdk_snapshot)) as snapshot:
         require(snapshot.seek(0, os.SEEK_END) == 0, "expected an empty Pulp SDK snapshot")
         sdk_hash = verified_archive_sha256("Pulp SDK", args.sdk_archive, args.sdk_archive_sha256, snapshot)
@@ -643,15 +658,20 @@ def verify_archives(args, sdk_snapshot=None):
 
 def package_identity(info):
     require(stat.S_ISREG(info.st_mode) and info.st_size > 0, "expected a nonempty regular package")
+    require(not info.st_mode & (stat.S_ISUID | stat.S_ISGID), "privileged package mode")
     return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns
 
 
-def package_sha256(package):
+def stream_sha256(stream):
     digest = hashlib.sha256()
-    with package.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
     return digest.hexdigest()
+
+
+def package_sha256(package):
+    with package.open("rb") as source:
+        return stream_sha256(source)
 
 
 def snapshot_package(package, snapshot, expected):
@@ -660,36 +680,80 @@ def snapshot_package(package, snapshot, expected):
     # Refuse a symlink or a special file even if the path changes after lstat.
     with os.fdopen(os.open(package, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
         require(package_identity(os.fstat(source.fileno())) == original, "package changed before copy")
-        with snapshot.open("xb") as output:
+        with snapshot.open("x+b") as output:
             shutil.copyfileobj(source, output, length=1024 * 1024)
+            output.flush()
+            os.fchmod(output.fileno(), 0o400)
+            frozen = package_identity(os.fstat(output.fileno()))
+            output.seek(0)
+            actual = stream_sha256(output)
         require(package_identity(os.fstat(source.fileno())) == original, "package changed during copy")
-    snapshot.chmod(0o400)
-    actual = package_sha256(snapshot)
-    require(actual == expected and snapshot.stat().st_size == original[2],
+    require(actual == expected and frozen[2] == original[2],
             f"package SHA-256 mismatch: expected {expected}, got {actual}")
-    return original, actual
+    return original, actual, frozen
+
+
+# Never let TMPDIR, a symlink or an untrusted intermediate directory choose
+# where pathname-based installer tools reopen the verified bytes.
+SNAPSHOT_ROOT = Path("/private/tmp" if sys.platform == "darwin" else "/tmp")
+
+
+def snapshot_root_identity():
+    require(SNAPSHOT_ROOT.is_absolute(), "expected an absolute snapshot root")
+    chain = []
+    for path in (*reversed(SNAPSHOT_ROOT.parents), SNAPSHOT_ROOT):
+        info = path.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0
+                and (not (info.st_mode & 0o022) or (path == SNAPSHOT_ROOT and info.st_mode & stat.S_ISVTX)),
+                f"untrusted snapshot root: {path}")
+        chain.append((info.st_dev, info.st_ino, info.st_mode))
+    return chain
+
+
+def private_directory_identity(path):
+    info = path.lstat()
+    require(path.parent == SNAPSHOT_ROOT and stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o700, "untrusted snapshot directory")
+    # A directory rename followed by restoration can preserve every leaf
+    # identity. The private directory's change time also covers that case.
+    return info.st_dev, info.st_ino, info.st_ctime_ns
 
 
 def validate(args):
     require(re.fullmatch("[A-Z0-9]{10}", args.team), "invalid Developer ID team")
     sdk_hash, vellum_hash, (name, image) = verify_archives(args)
     provider = name, provider_digest(image)
-    # Apple tools reopen their path. Give them one private copy of the pinned
-    # post-staple bytes and issue a receipt only after all checks succeed.
-    with tempfile.TemporaryDirectory(prefix="tone3000-v004-") as directory:
+    ancestors = snapshot_root_identity()
+    with tempfile.TemporaryDirectory(prefix="tone3000-v004-", dir=SNAPSHOT_ROOT) as directory, \
+            tempfile.TemporaryDirectory(prefix="tone3000-expand-", dir=SNAPSHOT_ROOT) as expansion:
         pkg = Path(directory) / "installer.pkg"
-        original, digest = snapshot_package(args.package, pkg, args.package_sha256)
-        snapshot = package_identity(pkg.lstat())
-        signature = run("pkgutil", "--check-signature", pkg)
+        root = Path(expansion) / "expanded"
+        private_directory_identity(root.parent)
+        created = private_directory_identity(pkg.parent)
+        original, digest, snapshot = snapshot_package(args.package, pkg, args.package_sha256)
+        private = private_directory_identity(pkg.parent)
+        require(created[:2] == private[:2], "package snapshot changed during copy")
+
+        def assert_pinned():
+            require(snapshot_root_identity() == ancestors and private_directory_identity(pkg.parent) == private
+                    and package_identity(pkg.lstat()) == snapshot, "package snapshot changed during validation")
+
+        def installer(*command):
+            assert_pinned()
+            result = run(*command)
+            assert_pinned()
+            return result
+
+        signature = installer("pkgutil", "--check-signature", pkg)
         require(re.search(rf"(?m)^\s*1\. Developer ID Installer: [^\n]+ \({args.team}\)$", signature),
                 "unexpected installer signing identity")
-        run("xcrun", "stapler", "validate", pkg)
-        run("spctl", "--assess", "--type", "install", pkg)
-        root = pkg.parent / "expanded"
-        run("pkgutil", "--expand-full", pkg, root)
+        installer("xcrun", "stapler", "validate", pkg)
+        installer("spctl", "--assess", "--type", "install", pkg)
+        installer("pkgutil", "--expand-full", pkg, root)
         check_payloads(root, args, sdk_hash, vellum_hash, provider)
-        require(package_identity(pkg.lstat()) == snapshot and package_sha256(pkg) == digest,
-                "package snapshot changed during validation")
+        assert_pinned()
+        require(package_sha256(pkg) == digest, "package snapshot changed during validation")
+        assert_pinned()
         require(package_identity(args.package.lstat()) == original, "package changed during validation")
     return {"schema": "tone3000.installer-validation.v1", "version": VERSION, "source": args.source,
             "package_size": snapshot[2], "package_sha256": digest, "pulp": args.pulp, "sdk": args.sdk,

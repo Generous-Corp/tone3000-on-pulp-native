@@ -32,9 +32,21 @@ tools/release/validate-v004.sh "$PKG" --package-sha256 "$STAPLED_PACKAGE_SHA256"
 Pin `STAPLED_PACKAGE_SHA256` after stapling. The validator hashes a private
 read-only copy and uses it for all installer checks. On success stdout carries
 one JSON receipt with the checked package SHA-256, byte count and provenance.
+Use an isolated release account. The validator ignores the process temp root for
+installer checks and verifies the private directory and file identities around
+each Apple installer command.
 Retain it. Revalidate the upload input and downloaded private draft with the
 approved digest before publication, as described in the
 [release checklist](../../docs/release-v0.0.4-checklist.md#publication-gate).
+
+The [publication checker](verify_v004_publication.py) uses `ghread` for fresh
+tag and release metadata. Run it under the release workflow’s exclusive writer
+lock immediately before and after promotion. It requires the approved receipt
+digest, release ID, both asset IDs and exact names `TONE3000-0.0.4.pkg` and
+`TONE3000-0.0.4.pkg.sha256`. The checksum must contain the lowercase package
+digest, two spaces, the package name and one newline. A draft may lack a tag.
+The published tag must point directly to the approved commit. This check never
+uploads, edits, publishes or locks a release.
 
 The validator checks both archive hashes against their pins and every build record.
 It scans the hashed Pulp tarball for forbidden byte markers in all `.a`, `.dylib`,
@@ -62,7 +74,9 @@ Use the script-free arm64 Distribution emitted by Pulp’s combined installer.
 Only its title, organization, options, flat outline, five choices, and exact
 component and bundle references are accepted. Use five components containing only BOM, PackageInfo and
 Payload. Each component upgrades its fixed bundle path. No scripts, relocation,
-custom distribution resources or unrelated paths are allowed. Only the AAX
+custom distribution resources or unrelated paths are allowed. Both Distribution
+and PackageInfo reject DTDs, processing instructions and namespaces. Reject setuid
+and setgid bits on the installer, payload files and directories. Only the AAX
 `Contents/Factory Presets` directory may be empty.
 
 The PACE v1 AAX bundle `Contents/__Pace_Eden.bundle` must match its Distribution
