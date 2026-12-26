@@ -53,7 +53,8 @@ that head. Astra receipt SHA-256 is
 follow-up inspection found the receipt-preparation helper still enumerates
 only Logic AU, REAPER VST3 and Pro Tools AAX, while this ledger requires
 Standalone and REAPER CLAP too. A narrow repair is in progress. No live-host
-receipt exists.
+receipt exists. The ledger branch validator rerun passed 68 tests with 2 skips
+and hashes to `cf3f4cd2db80e8297b9fec6a02f50d99ee12c8d0bafadd6068b877b77b8bbe74`.
 
 No merged A2 provider, corrected
 SDK, clean five-format package, signing, notarization, live Logic/REAPER/Pro
