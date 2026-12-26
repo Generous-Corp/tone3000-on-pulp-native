@@ -147,7 +147,7 @@ class InstallerChecks(unittest.TestCase):
     def record(self, fmt):
         return self.bundles[fmt] / "Contents/Resources/pulp-build-info.json"
 
-    def check(self, fail=None, observe=None, argv=None):
+    def check(self, fail=None, observe=None, argv=None, bom_owner=("0", "0")):
         def fake_run(*cmd):
             if observe:
                 observe(cmd)
@@ -155,11 +155,12 @@ class InstallerChecks(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, cmd)
             if cmd[0] == "lsbom":
                 payload = cmd[-1].parent / "Payload"
-                if cmd[1:3] == ("-p", "fml"):
-                    rows = [f".\t{payload.lstat().st_mode:o}\t"]
+                if cmd[1:3] == ("-p", "fmugl"):
+                    owner = "\t".join(bom_owner)
+                    rows = [f".\t{payload.lstat().st_mode:o}\t{owner}\t"]
                     for path in payload.rglob("*"):
                         target = os.readlink(path) if path.is_symlink() else ""
-                        rows.append(f"./{path.relative_to(payload)}\t{path.lstat().st_mode:o}\t{target}")
+                        rows.append(f"./{path.relative_to(payload)}\t{path.lstat().st_mode:o}\t{owner}\t{target}")
                     return "\n".join(rows)
                 return cmd[-1].read_text() or "\n".join(str(p.relative_to(payload)) for p in payload.rglob("*"))
             if cmd[:2] == ("pkgutil", "--check-signature"):
@@ -204,7 +205,7 @@ class InstallerChecks(unittest.TestCase):
         self.assertEqual(5, sum(c[0] == "codesign" and c[-1].name == PROVIDER and "--strict" in c
                                 and any(str(arg).startswith("-R=") for arg in c) for c in calls))
         self.assertEqual(5, sum(c[:2] == ("lsbom", "-s") for c in calls))
-        self.assertEqual(5, sum(c[:3] == ("lsbom", "-p", "fml") for c in calls))
+        self.assertEqual(5, sum(c[:3] == ("lsbom", "-p", "fmugl") for c in calls))
         snapshot, = [cmd[-1] for cmd in calls if cmd[:2] == ("pkgutil", "--check-signature")]
         self.assertNotEqual(snapshot, self.args.package.resolve())
         self.assertIn(("xcrun", "stapler", "validate", snapshot), calls)
@@ -453,6 +454,23 @@ class InstallerChecks(unittest.TestCase):
                 finally:
                     renamed.rename(entry)
 
+    def test_matching_bom_cannot_authorize_world_writable_members(self):
+        payload = self.root / "expanded" / f"{gate.NAME}.au.pkg" / "Payload"
+        binary = self.bundles["AU"] / "Contents/MacOS" / gate.NAME
+        for entry in (payload, payload / "Library", binary.parent, binary):
+            original = entry.stat().st_mode
+            try:
+                entry.chmod(0o777)
+                with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, "world-writable"):
+                    self.check()
+            finally:
+                entry.chmod(original)
+
+    def test_bom_rejects_untrusted_owner_or_group(self):
+        for owner in (("501", "0"), ("0", "20")):
+            with self.subTest(owner=owner), self.assertRaisesRegex(ValueError, "BOM ownership"):
+                self.check(bom_owner=owner)
+
     def test_matching_bom_cannot_authorize_setuid_or_setgid(self):
         _, target = self.add_pace_signature()
         payload = self.root / "expanded" / f"{gate.NAME}.aax.pkg" / "Payload"
@@ -477,12 +495,27 @@ class InstallerChecks(unittest.TestCase):
                         self.check()
                     self.assertTrue(str(error.exception).endswith(": " + member))
 
+    def make_install_bom(self, directory):
+        # mkbom preserves local ownership. Rebuild its native rows with the
+        # root:wheel IDs that pkgbuild uses for the installation destination.
+        with tempfile.TemporaryDirectory() as work:
+            local = Path(work) / "local"
+            listing = Path(work) / "rows"
+            subprocess.run(["mkbom", directory / "Payload", local], check=True)
+            rows = []
+            for line in gate.run("lsbom", local).splitlines():
+                fields = line.split("\t")
+                fields[2] = "0/0"
+                rows.append("\t".join(fields))
+            listing.write_text("\n".join(rows) + "\n")
+            subprocess.run(["mkbom", "-i", listing, directory / "Bom"], check=True)
+
     @unittest.skipUnless(all(shutil.which(tool) for tool in ("mkbom", "lsbom")), "requires macOS BOM tools")
     def test_native_bom_must_match_link_type_and_exact_destination(self):
         link, target = self.add_pace_signature()
         component = self.root / "expanded" / f"{gate.NAME}.aax.pkg"
         for directory in (self.root / "expanded").glob("*.pkg"):
-            subprocess.run(["mkbom", directory / "Payload", directory / "Bom"], check=True)
+            self.make_install_bom(directory)
 
         def inspect():
             with patch.object(gate, "check_bundle"), patch("builtins.print"):
@@ -502,7 +535,7 @@ class InstallerChecks(unittest.TestCase):
                     member.write_bytes(original_data)
                 else:
                     member.symlink_to(change)
-                subprocess.run(["mkbom", component / "Payload", component / "Bom"], check=True)
+                self.make_install_bom(component)
                 member.unlink()
                 if member == link:
                     member.symlink_to(original_link)
@@ -515,7 +548,7 @@ class InstallerChecks(unittest.TestCase):
     def test_pace_hardlinked_files_are_rejected(self):
         self.add_pace_signature()
         for directory in (self.root / "expanded").glob("*.pkg"):
-            subprocess.run(["mkbom", directory / "Payload", directory / "Bom"], check=True)
+            self.make_install_bom(directory)
         root = self.bundles["AAX"] / "Contents/__Pace_Eden.bundle/Contents"
         for path in (root / "Info.plist", root / "MacOS/__Pace_Eden"):
             with self.subTest(path=path):
@@ -826,6 +859,45 @@ class InstallerChecks(unittest.TestCase):
             copy = self.root / f"mode-{mode:o}.pkg"
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "privileged"):
                 gate.snapshot_package(self.args.package, copy, self.args.package_sha256)
+
+    def test_expansion_substitutions_leave_no_receipt(self):
+        argv = [str(self.args.package)]
+        for key, value in vars(self.args).items():
+            if key != "package":
+                argv.extend(["--" + key.replace("_", "-"), str(value)])
+        for part in ("parent", "expanded", "bom", "provider", "pace", "app"):
+            replaced = []
+            def substitute(cmd):
+                if replaced:
+                    return
+                if cmd[0] == "lsbom" and part in ("parent", "expanded", "bom"):
+                    path = {"parent": cmd[-1].parents[2], "expanded": cmd[-1].parents[1], "bom": cmd[-1]}[part]
+                elif part == "provider" and cmd[0] == "codesign" and cmd[-1].name == PROVIDER:
+                    path = cmd[-1]
+                elif part == "pace" and cmd[0] == gate.WRAPTOOL:
+                    path = cmd[-1]
+                elif part == "app" and cmd[0] == "spctl" and "execute" in cmd:
+                    path = cmd[-1]
+                else:
+                    return
+                replaced.append(path)
+                parked = path.with_name(path.name + ".parked")
+                self.assertFalse(parked.exists())
+                path.rename(parked)
+                try:
+                    if parked.is_dir():
+                        path.mkdir()
+                        path.rmdir()
+                    else:
+                        path.write_bytes(b"unverified bytes")
+                        path.unlink()
+                finally:
+                    parked.rename(path)
+            with self.subTest(part=part), redirect_stdout(io.StringIO()) as output:
+                with self.assertRaisesRegex(SystemExit, "FAIL:.*changed"):
+                    self.check(argv=argv, observe=substitute)
+                self.assertEqual(len(replaced), 1)
+                self.assertEqual(output.getvalue(), "")
 
     def test_installer_ignores_process_selected_temp_root(self):
         override = self.root / "replaceable-parent"

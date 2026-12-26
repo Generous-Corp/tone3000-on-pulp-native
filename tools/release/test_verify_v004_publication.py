@@ -68,9 +68,12 @@ class Publication(unittest.TestCase):
         self.check(self.release, [dict(self.tag, object={"type": "commit", "sha": "0" * 40})], reject=True)
         self.check(self.release, [self.tag, self.tag], reject=True)
 
-    def test_changed_receipt_and_held_sdk_rejected_before_api_access(self):
-        self.receipt.write_text(json.dumps(dict(self.record, sdk="1.314.0")))
+    def test_otherwise_valid_receipt_change_rejected_before_api_access(self):
+        self.receipt.write_text(json.dumps(dict(self.record, team="E" * 10)))
         self.assertEqual(self.check(self.release, [], reject=True), 0)
+
+    def test_even_repinned_held_sdk_rejected_before_api_access(self):
+        self.receipt.write_text(json.dumps(dict(self.record, sdk="1.314.0")))
         self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
         self.assertEqual(self.check(self.release, [], reject=True), 0)
 

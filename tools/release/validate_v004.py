@@ -341,7 +341,7 @@ def provider_path(bundle, fmt, record, name):
     return library
 
 
-def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider):
+def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, invoke):
     check_bundle_identity(bundle, fmt)
     record = json.loads((bundle / "Contents/Resources/pulp-build-info.json").read_bytes(),
                         object_pairs_hook=unique_fields)
@@ -353,14 +353,14 @@ def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider):
 
     requirement = (f'anchor apple generic and certificate leaf[subject.OU] = "{args.team}" '
                    'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
-    run("codesign", "--verify", "--strict", "--verbose=2", "-R=" + requirement, library)
-    run("codesign", "--verify", "--deep", "--strict", "--verbose=2", "-R=" + requirement, bundle)
+    invoke("codesign", "--verify", "--strict", "--verbose=2", "-R=" + requirement, library)
+    invoke("codesign", "--verify", "--deep", "--strict", "--verbose=2", "-R=" + requirement, bundle)
     if fmt == "AAX":
         if (bundle / PACE_BUNDLE).is_dir():
-            run("codesign", "--verify", "--strict", "--verbose=2", "-R=" + requirement, bundle / PACE_BUNDLE)
-        run(WRAPTOOL, "verify", "--in", bundle)
+            invoke("codesign", "--verify", "--strict", "--verbose=2", "-R=" + requirement, bundle / PACE_BUNDLE)
+        invoke(WRAPTOOL, "verify", "--in", bundle)
     if fmt == "Standalone":
-        run("spctl", "--assess", "--type", "execute", bundle)
+        invoke("spctl", "--assess", "--type", "execute", bundle)
 
 
 def installer_components():
@@ -474,14 +474,16 @@ def check_distribution(root):
     return {filename: (receipt, path, metadata[receipt]) for receipt, filename, path in components.values()}
 
 
-def check_bom_types(component, payload, paths):
+def check_bom_types(component, payload, paths, invoke):
     # A pathname-only listing cannot distinguish links from regular entries.
-    # lsbom's f/m/l fields are the literal path, octal mode and symlink text.
+    # Require the root:wheel installation policy from pkgbuild. Unprivileged
+    # pkgutil expansion does not reproduce the installed owner and group.
     entries = {".": payload, **{"./" + str(path.relative_to(payload)): path for path in paths}}
-    for line in run("lsbom", "-p", "fml", component / "Bom").splitlines():
+    for line in invoke("lsbom", "-p", "fmugl", component / "Bom").splitlines():
         fields = line.split("\t")
-        require(len(fields) == 3 and re.fullmatch("[0-7]+", fields[1]), "malformed BOM entry")
-        name, mode, target = fields
+        require(len(fields) == 5 and re.fullmatch("[0-7]+", fields[1]), "malformed BOM entry")
+        name, mode, uid, gid, target = fields
+        require(uid == gid == "0", f"BOM ownership must be root:wheel: {name}")
         path = entries.pop(name, None)
         mode = int(mode, 8)
         require(path is not None and path.lstat().st_mode == mode
@@ -489,6 +491,7 @@ def check_bom_types(component, payload, paths):
                 f"BOM mode or link mismatch: {name}")
         if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
             require(not mode & (stat.S_ISUID | stat.S_ISGID), f"setuid or setgid payload member: {name}")
+            require(not mode & stat.S_IWOTH, f"world-writable payload member: {name}")
     require(not entries, f"incomplete BOM for {component.name}")
 
 
@@ -565,9 +568,9 @@ def check_package_info(component, receipt, path, pace):
             f"{component.name}: PackageInfo bundle mismatch")
 
 
-def check_bom(component, payload):
+def check_bom(component, payload, invoke):
     # Expansion silently consumes AppleDouble metadata. Inspect every component's BOM.
-    members = run("lsbom", "-s", component / "Bom").splitlines()
+    members = invoke("lsbom", "-s", component / "Bom").splitlines()
     require(members and not any(re.search(r"(^|/)\._", path) for path in members),
             f"{component.name}: empty manifest or AppleDouble member")
     require(payload.is_dir() and not payload.is_symlink(), f"missing payload in {component.name}")
@@ -577,7 +580,36 @@ def check_bom(component, payload):
     return paths
 
 
+def expansion_identity(root):
+    # Capture every component, ancestor and inspected file without following
+    # links. Directory change times also record an entry replaced then restored.
+    result = {}
+
+    def capture(path):
+        info = path.lstat()
+        result[path] = (info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
+                        info.st_size, info.st_ctime_ns, info.st_mtime_ns)
+        return stat.S_ISDIR(info.st_mode)
+
+    require(capture(root.parent) and capture(root), "expanded payload changed or missing")
+    directories = [root]
+    while directories:
+        directories.extend(path for path in directories.pop().iterdir() if capture(path))
+    return result
+
+
 def check_payloads(root, args, sdk_hash, vellum_hash, provider):
+    expected = expansion_identity(root)
+
+    def unchanged():
+        require(expansion_identity(root) == expected, "expanded payload changed during validation")
+
+    def inspect(*command):
+        unchanged()
+        result = run(*command)
+        unchanged()
+        return result
+
     components = check_distribution(root)
     require({entry.name for entry in root.iterdir()} == {"Distribution", *components},
             "unexpected top-level component set")
@@ -592,8 +624,8 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
                 f"{component.name}: unexpected component files")
         payload = component / "Payload"
         check_package_info(component, receipt, expected_bundle, pace)
-        paths = check_bom(component, payload)
-        check_bom_types(component, payload, paths)
+        paths = check_bom(component, payload, inspect)
+        check_bom_types(component, payload, paths, inspect)
         allowed_pace = {expected_bundle / entry for entry in PACE_ENTRIES} if pace is not None else set()
         for path in paths:
             relative = path.relative_to(payload)
@@ -627,8 +659,9 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
     missing = [fmt for path, fmt in BUNDLES.items() if path not in found]
     require(not missing, f"missing formats: {missing}")
     for path, fmt in BUNDLES.items():
-        check_bundle(found[path], fmt, args, sdk_hash, vellum_hash, provider)
+        check_bundle(found[path], fmt, args, sdk_hash, vellum_hash, provider, inspect)
         print(f"PASS: {fmt} payload, provenance and signature", file=sys.stderr)
+    unchanged()
 
 
 def verify_archive_pins(args):
@@ -724,11 +757,12 @@ def validate(args):
     sdk_hash, vellum_hash, (name, image) = verify_archives(args)
     provider = name, provider_digest(image)
     ancestors = snapshot_root_identity()
-    with tempfile.TemporaryDirectory(prefix="tone3000-v004-", dir=SNAPSHOT_ROOT) as directory, \
-            tempfile.TemporaryDirectory(prefix="tone3000-expand-", dir=SNAPSHOT_ROOT) as expansion:
+    with tempfile.TemporaryDirectory(prefix="tone3000-v004-", dir=SNAPSHOT_ROOT) as directory:
         pkg = Path(directory) / "installer.pkg"
-        root = Path(expansion) / "expanded"
-        private_directory_identity(root.parent)
+        # Isolate extraction writes one level below the pinned directory so
+        # its change time stays stable for the entire validation.
+        root = pkg.parent / "payload" / "expanded"
+        root.parent.mkdir(mode=0o700)
         created = private_directory_identity(pkg.parent)
         original, digest, snapshot = snapshot_package(args.package, pkg, args.package_sha256)
         private = private_directory_identity(pkg.parent)

@@ -34,7 +34,8 @@ read-only copy and uses it for all installer checks. On success stdout carries
 one JSON receipt with the checked package SHA-256, byte count and provenance.
 Use an isolated release account. The validator ignores the process temp root for
 installer checks and verifies the private directory and file identities around
-each Apple installer command.
+each Apple installer command. It also compares the expanded tree’s file and
+directory identities before and after every path-based inspection command.
 Retain it. Revalidate the upload input and downloaded private draft with the
 approved digest before publication, as described in the
 [release checklist](../../docs/release-v0.0.4-checklist.md#publication-gate).
@@ -76,7 +77,8 @@ component and bundle references are accepted. Use five components containing onl
 Payload. Each component upgrades its fixed bundle path. No scripts, relocation,
 custom distribution resources or unrelated paths are allowed. Both Distribution
 and PackageInfo reject DTDs, processing instructions and namespaces. Reject setuid
-and setgid bits on the installer, payload files and directories. Only the AAX
+and setgid bits on the installer, payload files and directories. Each BOM must
+specify root:wheel ownership. No payload file or directory may be world writable. Only the AAX
 `Contents/Factory Presets` directory may be empty.
 
 The PACE v1 AAX bundle `Contents/__Pace_Eden.bundle` must match its Distribution
