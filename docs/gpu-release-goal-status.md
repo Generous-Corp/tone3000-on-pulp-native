@@ -72,7 +72,7 @@ No live-host receipt exists. PR 43 has all seven exact-head checks green. Its
 is waiting for the standing reviewer. The ledger branch validator rerun passed 68 tests with 2 skips
 and hashes to `cf3f4cd2db80e8297b9fec6a02f50d99ee12c8d0bafadd6068b877b77b8bbe74`.
 This exact ledger is carried by draft TONE PR 44 at current head
-`c183c74ef4dffbc5f5b6659f9bcbbd5c860df144`. Its latest exact-head Astra
+`59b2aa6b80660893bafcb59e7b052bbe0a13984d`. Its latest exact-head Astra
 review is pending. The prior bookkeeping review receipt was
 `7d4869a76b8b4b818f549df962808561e002b478c3ccbf45192f8d2cdf816d1d`.
 
