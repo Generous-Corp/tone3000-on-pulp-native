@@ -101,6 +101,10 @@ grep -Fx "Pulp_DIR:PATH=$PULP_SDK/lib/cmake/Pulp" build-v0.0.4/CMakeCache.txt
 - [ ] Build a clean staging tree and validate the five-format payload. Reject
   AppleDouble files, forbidden markers, missing `pulp-build-info`, stale artifacts,
   or a dirty-source provenance record.
+- [ ] Admit the separate release-validation change that provides
+  `tools/release/validate-v004.sh` and its focused tests. Record the merged
+  validator source commit before using the command below. This checklist change
+  does not carry that validator implementation.
 - [ ] Hash the exact Pulp SDK and Vellum archives from their files and compare the
   results with the approved values. Preserve those computed hashes with the staging
   record before signing. The expanded package build-info records must carry the same
@@ -119,6 +123,8 @@ codesign state. This checklist does not make those implementation claims on its
 own.
 
 ```sh
+test -x tools/release/validate-v004.sh
+python3 -B -m unittest discover -s tools/release -p 'test_*v004.py'
 tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
   --sdk "$PULP_SDK_VERSION" --sdk-archive-sha256 "$PULP_SDK_ARCHIVE_SHA256" \
   --sdk-archive "$PULP_SDK_ARCHIVE" \
