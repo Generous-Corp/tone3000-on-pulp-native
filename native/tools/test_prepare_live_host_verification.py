@@ -134,6 +134,16 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         self.fixture.unlink()
         self.assertFalse(MODULE.validate_fixture(self.fixture)["present"])
 
+    def test_non_regular_fixture_is_never_opened(self):
+        path = self.root / "pipe"
+        os.mkfifo(path)
+        with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read from FIFO")):
+            for source in (path, self.root, self.root / "missing"):
+                result = MODULE.validate_fixture(source)
+                self.assertFalse(result["readable"])
+                self.assertFalse(result["valid_pinned_stereo_48k"])
+                self.assertIn("error", result)
+
     def test_readable_but_wrong_shape_fails_even_with_matching_pin(self):
         for channels, rate, frames in ((1, 48000, 32), (2, 44100, 32), (2, 48000, 0)):
             with wave.open(str(self.fixture), "wb") as audio:

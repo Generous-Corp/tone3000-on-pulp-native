@@ -72,6 +72,9 @@ def codesign_identity(path: Path) -> str | None:
 def validate_fixture(path: Path, expected_sha256: str = PINNED_FIXTURE_SHA256) -> dict:
     result = {"present": path.is_file(), "readable": False, "sha256": None,
               "expected_sha256": expected_sha256, "valid_pinned_stereo_48k": False}
+    if not result["present"]:
+        result["error"] = "expected a regular WAV file"
+        return result
     try:
         data = path.read_bytes()
         result["sha256"] = hashlib.sha256(data).hexdigest()
