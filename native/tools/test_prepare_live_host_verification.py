@@ -153,6 +153,44 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
             self.assertTrue(result["readable"])
             self.assertFalse(result["valid_pinned_stereo_48k"])
 
+    def test_output_parent_cannot_be_redirected_during_inventory(self):
+        receipts = self.root / "receipts"
+        receipts.mkdir()
+        before = MODULE.sha256(self.plugin)
+
+        def redirect(*args):
+            receipts.rename(self.root / "old")
+            receipts.symlink_to(self.plugin / "Contents", target_is_directory=True)
+            return "Test authority"
+
+        with mock.patch.object(MODULE, "codesign_identity", side_effect=redirect), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(receipts / "receipt.json")
+        self.assertEqual(MODULE.sha256(self.plugin), before)
+        self.assertFalse((self.root / "old" / "receipt.json").exists())
+
+    def test_replacing_output_ancestor_with_real_directory_is_rejected(self):
+        parent = self.root / "parent"
+        (parent / "receipts").mkdir(parents=True)
+
+        def replace(*args):
+            parent.rename(self.root / "old")
+            (parent / "receipts").mkdir(parents=True)
+            return "Test authority"
+
+        with mock.patch.object(MODULE, "codesign_identity", side_effect=replace), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(parent / "receipts" / "receipt.json")
+        for name in ("parent", "old"):
+            self.assertFalse((self.root / name / "receipts" / "receipt.json").exists())
+
+    def test_existing_parent_alias_cannot_receive_a_manifest(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(alias / "receipts" / "test.json")
+        self.assertFalse((self.root / "receipts").exists())
+
     def test_output_cannot_change_inputs(self):
         hardlink = self.root / "hard"
         os.link(self.fixture, hardlink)

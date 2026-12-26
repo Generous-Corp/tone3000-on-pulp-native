@@ -13,6 +13,7 @@ import os
 import plistlib
 import subprocess
 import wave
+from contextlib import ExitStack
 from xml.parsers.expat import ExpatError
 from datetime import datetime, timezone
 from pathlib import Path
@@ -103,6 +104,49 @@ def check_output(parser, output, inputs):
             parser.error("--output must not change an input")
 
 
+def pin_output_parent(output, inputs, stack):
+    """Keep every output directory open across inventory, without following links."""
+    path = output.absolute()
+    if ".." in path.parts or not path.name:
+        raise ValueError("use a direct output path without '..'")
+    # macOS exposes /private/var and /private/tmp through system aliases.
+    if os.uname().sysname == "Darwin" and path.parts[1] in ("var", "tmp"):
+        path = Path("/private", *path.parts[1:])
+    protected = []
+    for root in inputs:
+        try:
+            protected.append(root.stat())
+        except FileNotFoundError:
+            continue
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(path.anchor, flags)
+    stack.callback(os.close, parent)
+    chain = []
+    for part in path.parent.parts[1:]:
+        try:
+            child = os.open(part, flags, dir_fd=parent)
+        except FileNotFoundError:
+            os.mkdir(part, mode=0o700, dir_fd=parent)
+            child = os.open(part, flags, dir_fd=parent)
+        stack.callback(os.close, child)
+        identity = os.fstat(child)
+        if any(os.path.samestat(identity, root) for root in protected):
+            raise ValueError("output directory overlaps an input")
+        chain.append((parent, part, identity))
+        parent = child
+
+    def create():
+        for directory, name, initial in chain:
+            current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            if not os.path.samestat(current, initial):
+                raise ValueError("output directory changed during inventory")
+        fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=parent)
+        return os.fdopen(fd, "w", encoding="utf-8")
+
+    return create
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--plugin", type=Path, required=True, help="exact shipped plug-in bundle")
@@ -118,8 +162,24 @@ def main() -> int:
     fmt = FORMATS.get(args.plugin.suffix.lower())
     if not fmt or args.plugin.is_symlink() or not args.plugin.is_dir():
         parser.error("--plugin must be an AU, VST3 or AAX directory bundle")
-    check_output(parser, args.output, (args.plugin, args.fixture, args.logic_path,
-                                       args.reaper_path, args.pro_tools_path))
+    inputs = (args.plugin, args.fixture, args.logic_path, args.reaper_path, args.pro_tools_path)
+    with ExitStack() as stack:
+        try:
+            check_output(parser, args.output, inputs)
+            create_output = pin_output_parent(args.output, inputs, stack)
+        except (OSError, ValueError, RuntimeError) as error:
+            parser.error(f"invalid --output path: {error}")
+        text = json.dumps(inventory(args, fmt), indent=2)
+        try:
+            with create_output() as target:
+                print(text, file=target)
+        except (OSError, ValueError) as error:
+            parser.error(f"cannot create --output file: {error}")
+    print(text)
+    return 0
+
+
+def inventory(args, fmt):
     fixture = validate_fixture(args.fixture)
     formats = [{"host": "logic", "format": "AU", "rates_hz": list(RATES)},
                {"host": "reaper", "format": "VST3", "rates_hz": list(RATES)},
@@ -149,12 +209,7 @@ def main() -> int:
             ],
         },
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(manifest, indent=2)
-    with args.output.open("x", encoding="utf-8") as target:
-        print(text, file=target)
-    print(text)
-    return 0
+    return manifest
 
 
 if __name__ == "__main__":
