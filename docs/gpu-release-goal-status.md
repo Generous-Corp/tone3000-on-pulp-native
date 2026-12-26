@@ -14,11 +14,14 @@ archive digest remains separate data and remains excluded from publication.
 
 TONE PR 30 is ready for review at
 `6682d9434025cc1e14b658bf58dd37dcaddd1904`. Its Linux job was requeued after
-transient SDK-download HTTP 503 responses and was in progress at this pass.
-The other required checks are green, and the standing reviewer has posted an
-exact-head APPROVE. It remains open and ready for steward admission. Its 49-test Python matrix
-remains recorded with the three transcript hashes below in the host-rate
-section.
+transient SDK-download HTTP 503 responses. All required code checks are now
+green, and the standing reviewer has posted an exact-head APPROVE. It remains
+open and ready for steward admission, with the review-verdict workflow still
+recovering from startup failures. Its 49-test Python matrix passed on Python
+3.12.13, 3.14.6 and the default Python lane. Transcript SHA-256 values are
+`29f8a3da58c27374f21f7d532979cf97760f3a18d7c3a5398bfef3359645e86f`,
+`d71a9d16e00ef6aa0d7ab7a0e01f966ebddff3f48ede7d6ada99eddbed72c675`, and
+`e599079c0279dc59f6afd6b3798748cc37394a31877f5373dd1712fb68738d27`.
 
 TONE PR 42 remains draft and unarmed at exact head
 `b9796d065e27cddff7fdc53659dd08e0a18d2a0f`. The recovered arm64 eligibility
@@ -27,7 +30,7 @@ CLAP and three editor checks. The expanded Vellum screenshot set passed with
 maximum observed footer width 406.881/460 and the saved-empty case reduced to
 385.523/460. Evidence hashes are `b8796d9bb18a92f234251155c0f104131de4066524283e15231313cb4b92ea87`,
 `05d4bc3b395d9a13e8a9cc711f23c909a1e1575e30eaba0880bf86b3d7ef9c20`,
-`be7317ec870b397e3db90a0c807457b7d5a0dce99882acddbba8713402ed3c9de`,
+`be7317ec870b397e3db90a0c807457b7d5a0dce99882cadbba8713402ed3c9de`,
 and montage `1b48c3085963ee7e77efaf5889ad0417c60948a276d9ac745f99ee4b18213853`.
 The PR stays draft while its current CI and exact-head review complete.
 
@@ -58,9 +61,11 @@ Packaging audit [TONE PR 41](https://github.com/Generous-Corp/tone3000-on-pulp-n
 was steward-merged at `70c5ef82934b83437a5b13d5fedcd8b4fcdce1dd`, carrying exact
 reviewed head `d37b5f3f31f9fce42da374cccccca1b71ab8694b`. The validator now rejects
 the held Pulp 1.313.0 version and digest
-`6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532`. The
-post-merge focused run passed 68 tests with 2 skips on Python 3.15.2.
-Transcript SHA-256 is `c4ab4e4e80d1393b12a7c3702028fbb4879f89e6b66538add08dfcadb2de82ba`.
+`6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532`. The final pre-admission focused run executed 68 tests with 2 skips (66 passed)
+on Python 3.15.2. Its transcript SHA-256 is
+`c4ab4e4e80d1393b12a7c3702028fbb4879f89e6b66538add08dfcadb2de82ba`. This
+validation predates the merge by 37 minutes and is not a post-merge product
+verification.
 This is a gate repair only and does not make the held SDK eligible for publication.
 
 Fresh Astra review of the private A2 repair
@@ -100,10 +105,14 @@ findings. The review receipt SHA-256 is
 The [verified main commit](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/1bde8c49050c85432572d8680e054ea0b808a5e2)
 includes the [A2 importer](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/26),
 the deadline harness and the 96 kHz converter. The [rate checker](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/30)
-has its tests and calibration on the same draft branch. It still needs the
-[renderer restore change](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/35) on main. The renderer passed all seven checks and exact-head Astra review and was marked ready for independent review. The [ownership plan](https://github.com/danielraffel/pulp-planning/blob/main/architecture/2026-12-24-tone3000-gpu-release-goal.md)
-assigns the editor and grouped execution to M5s. The replacement session was
-paused when checked. No handoff was acknowledged.
+has its tests and calibration on the ready, open branch at exact head
+`6682d9434025cc1e14b658bf58dd37dcaddd1904`. The [renderer restore change](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/35)
+was already merged at `36d03f5a2a5ba878eb8ed0029857e354a373a5f6`. The renderer
+passed all seven checks and exact-head Astra review. The [ownership plan](https://github.com/danielraffel/pulp-planning/blob/main/architecture/2026-12-24-tone3000-gpu-release-goal.md)
+assigns the editor and grouped execution to M5s. The replacement session is
+currently blocked by Claude account exhaustion and a repeated remote-diverged
+lane. No live editor/grouped receipt exists. A Codex fallback is prepared at
+`5c19cc93a0c7f12489657ce3209cbdfc8d1f9767` pending exact-head review.
 
 ### Official SDK investigation
 
@@ -162,8 +171,9 @@ passed 65 macOS tests with no skips. The transcript hashes to
 for Logic 13.0.1, REAPER 7.86.0_f6d0464u and Pro Tools 26.4.1.179 explicitly
 set both live verification and A2 realtime claims to false.
 [Prepared receipt handling](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/36)
-is under review. This inventory covered AU, VST3 and AAX only. Standalone and
-a separate REAPER CLAP session remain open as well. Follow the
+was merged at `dd09872024505980940db8b2bc923396ee546411`. This inventory
+covered AU, VST3 and AAX only. Standalone and a separate REAPER CLAP session
+remain open as well. Follow the
 [five-format checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/main/docs/release-v0.0.4-checklist.md#live-host-receipts)
 for sign-in, persistence, logout, editor, DSP, identity and all three rates.
 
