@@ -404,3 +404,9 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 
 - Pulp PR14271 has an exact-head standing reviewer `APPROVE` for `7bf275f8e9ede8fbf97c9e843f0863b7c3e2daa8` from 01:15Z. Its earlier HOLD was repaired. The required macOS check remains queued, so the corrected Vellum v0.2.13 pin is still unmerged and no corrected Pulp SDK is admitted.
 - The isolated A2 worktree has staged-cancellation edits in progress on top of reviewed head `4d3c880dbeb148e8a0551716ee76ef50299f4fd2`. The PR14187 integration branch remains untouched until this repair is committed and passes fresh Astra review.
+
+## Execution loop recovery — 2026-12-26T02:28Z
+
+- The staged readback cancellation P2 is repaired in commit `f2ebbfeb3d96db773991ff542f442d8cd0c8fd1f`, tree `4d795f2318a19813a99832748f070379cdbb2545`, parent `4d3c880dbeb148e8a0551716ee76ef50299f4fd2`. The failing-before proof exited 42 at the second-admission assertion with transcript `/Users/danielraffel/Library/Logs/tone3000-release/a2-session/stage-before.log`, 973 bytes, SHA-256 `00976cf32d427d0971854fb322662b3596f5f923a46d70bea9cd25807bf94afb`; its exact test binary was 1,494,160 bytes, SHA-256 `6a5c67c96a9d0d00971e371a40cf0f79592163b1cb8b5c61b015ac6a8a7b9693`.
+- The governed fixed suite passed 3,330 assertions across 5 cases. `stage.log` SHA-256 `83764f5b5a906dace11edbe3b1d66adb62e59a53a33df9ede2ef34d454cba826`; exact `stage-test` binary is 1,494,160 bytes, SHA-256 `43545f980871a6d7ae07ed63a11b39032a9ef31cb25545a0cc305c0bfc05585`. A fresh high-effort Astra review of the seven-commit range and full private retests are running. PR14187 integration remains held.
+- PR14271 macOS remains queued. PR14279 Version & skill sync is now successful, Windows CLI compile remains in progress, and macOS remains queued. No corrected SDK is admitted.
