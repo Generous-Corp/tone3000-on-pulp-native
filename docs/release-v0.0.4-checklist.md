@@ -27,9 +27,19 @@ set -euo pipefail
 : "${PULP_SOURCE_SHA:?Set the exact Pulp source SHA}"
 test -d "$PULP_SOURCE" && test -x "$PULP_SOURCE/tools/ci/governed-build.sh"
 test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-test -z "$(git status --porcelain --untracked-files=no)"
+test -z "$(git status --porcelain)"
 test "$(git -C "$PULP_SOURCE" rev-parse HEAD)" = "$PULP_SOURCE_SHA"
-test -z "$(git -C "$PULP_SOURCE" status --porcelain --untracked-files=no)"
+test -z "$(git -C "$PULP_SOURCE" status --porcelain)"
+: "${PULP_SDK_ARCHIVE:?Set the approved Pulp SDK archive}"
+: "${VELLUM_SDK_ARCHIVE:?Set the approved Vellum SDK archive}"
+: "${APPROVED_PULP_SDK_ARCHIVE_SHA256:?Set the approved Pulp SDK digest}"
+: "${APPROVED_VELLUM_ARCHIVE_SHA256:?Set the approved Vellum digest}"
+PULP_SDK_ARCHIVE_SHA256="$(shasum -a 256 "$PULP_SDK_ARCHIVE" | awk '{print $1}')"
+VELLUM_ARCHIVE_SHA256="$(shasum -a 256 "$VELLUM_SDK_ARCHIVE" | awk '{print $1}')"
+printf 'pulp_sdk_archive_sha256=%s\nvellum_archive_sha256=%s\n' \
+  "$PULP_SDK_ARCHIVE_SHA256" "$VELLUM_ARCHIVE_SHA256"
+test "$PULP_SDK_ARCHIVE_SHA256" = "$APPROVED_PULP_SDK_ARCHIVE_SHA256"
+test "$VELLUM_ARCHIVE_SHA256" = "$APPROVED_VELLUM_ARCHIVE_SHA256"
 test ! -e build-v0.0.4
 test -f "$PULP_SDK/lib/cmake/Pulp/PulpConfig.cmake"
 test -f "$PULP_SDK/sdk-provenance.json"
@@ -66,12 +76,8 @@ grep -Fx "Pulp_DIR:PATH=$PULP_SDK/lib/cmake/Pulp" build-v0.0.4/CMakeCache.txt
   record before signing. The expanded package build-info records must carry the same
   Pulp SDK archive SHA-256, Vellum version, and Vellum archive SHA-256.
 
-```sh
-PULP_SDK_ARCHIVE_SHA256="$(shasum -a 256 "$PULP_SDK_ARCHIVE" | awk '{print $1}')"
-VELLUM_ARCHIVE_SHA256="$(shasum -a 256 "$VELLUM_SDK_ARCHIVE" | awk '{print $1}')"
-test "$PULP_SDK_ARCHIVE_SHA256" = "$APPROVED_PULP_SDK_ARCHIVE_SHA256"
-test "$VELLUM_ARCHIVE_SHA256" = "$APPROVED_VELLUM_ARCHIVE_SHA256"
-```
+The pre-configure block records the computed archive hashes in
+`release-input-hashes.before-build.txt` and the same values are reused below.
 
 After signing, notarization, and stapling, run the read-only validator against the
 exact expanded package inputs. It checks the final package signature, ticket,
