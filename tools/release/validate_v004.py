@@ -1,6 +1,7 @@
 """Read-only macOS installer checks for the signed, stapled TONE3000 v0.0.4."""
 import argparse
 import hashlib
+import io
 import json
 import os
 import plistlib
@@ -84,27 +85,48 @@ def bundle_identifier(fmt):
     return BUNDLE_ID if fmt == "Standalone" else f"{BUNDLE_ID}.{fmt.lower()}"
 
 
+def walk_arm64_commands(stream, expected_kind, error, visit=None):
+    """Check thin Mach-O framing without reading a whole executable or trusting declared sizes."""
+    image_size = stream.seek(0, os.SEEK_END)
+    stream.seek(0)
+    header = stream.read(32)
+    require(len(header) == 32, error)
+    magic, cpu, subtype, kind, count, size = struct.unpack_from("<6I", header)
+    require((magic, cpu, subtype, kind) == (0xfeedfacf, 0x0100000c, 0, expected_kind)
+            and size % 8 == 0 and 0 < count * 8 <= size <= image_size - 32, error)
+    pos, end = 32, 32 + size
+    for _ in range(count):
+        require(pos + 8 <= end, error)
+        stream.seek(pos)
+        command = stream.read(8)
+        require(len(command) == 8, error)
+        cmd, length = struct.unpack("<2I", command)
+        require(length >= 8 and length % 8 == 0 and pos + length <= end, error)
+        if visit is not None:
+            visit(pos, cmd, length)
+        pos += length
+    require(pos == end, error)
+    return end
+
+
 def provider_digest(data):
     """Hash the arm64 provider bytes that Apple signing must preserve."""
     error = "invalid arm64 Vellum provider layout"
-    require(len(data) >= 32, error)
-    magic, cpu, subtype, kind, count, size = struct.unpack_from("<6I", data)
-    require((magic, cpu, subtype, kind) == (0xfeedfacf, 0x0100000c, 0, 6), error)  # arm64 MH_DYLIB
-    pos, end = 32, 32 + size
-    require(end <= len(data), error)
     linkedit = signature = None
-    for _ in range(count):
-        require(pos + 8 <= end, error)
-        cmd, length = struct.unpack_from("<2I", data, pos)
-        require(length >= 8 and pos + length <= end, error)
-        if cmd == 0x19 and data[pos + 8:pos + 24] == b"__LINKEDIT".ljust(16, b"\0"):
-            require(linkedit is None and length == 72, error)  # LC_SEGMENT_64, no sections
-            linkedit = pos
+
+    def inspect_command(pos, cmd, length):
+        nonlocal linkedit, signature
+        if cmd == 0x19:  # LC_SEGMENT_64
+            require(length >= 72, error)
+            if data[pos + 8:pos + 24] == b"__LINKEDIT".ljust(16, b"\0"):
+                require(linkedit is None and length == 72, error)  # no sections
+                linkedit = pos
         elif cmd == 0x1d:  # LC_CODE_SIGNATURE
             require(signature is None and length == 16, error)
             signature = pos
-        pos += length
-    require(pos == end and linkedit is not None and signature is not None and linkedit < signature, error)
+
+    end = walk_arm64_commands(io.BytesIO(data), 6, error, inspect_command)  # MH_DYLIB
+    require(linkedit is not None and signature is not None and linkedit < signature, error)
     vmsize, fileoff, filesize = struct.unpack_from("<3Q", data, linkedit + 32)
     offset, length = struct.unpack_from("<2I", data, signature + 8)
     require(end <= fileoff <= offset < len(data) and offset + length == fileoff + filesize == len(data)
@@ -128,23 +150,12 @@ def archive_provider(snapshot):
             if path.parent == Path("sdk/lib") and path.match(PROVIDER):
                 require(result is None and member.isfile(), "expected one Vellum provider in SDK")
                 with archive.extractfile(member) as source:
-                    result = path.name, provider_digest(source.read())
+                    result = path.name, source.read()
     require(result is not None, "missing Vellum provider in SDK")
     return result
 
 
-def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider):
-    contents = bundle / "Contents"
-    info = plistlib.loads((contents / "Info.plist").read_bytes())
-    binary = contents / "MacOS" / NAME
-    require(info["CFBundleIdentifier"] == bundle_identifier(fmt)
-            and info["CFBundleVersion"] == info["CFBundleShortVersionString"] == VERSION
-            and info["CFBundleExecutable"] == NAME and binary.is_file()
-            and os.access(binary, os.X_OK) and binary.stat().st_size > 0,
-            f"{fmt}: wrong bundle identity, version or executable")
-
-    record = json.loads((contents / "Resources/pulp-build-info.json").read_bytes(),
-                        object_pairs_hook=unique_fields)
+def check_build_info(record, fmt, args, sdk_hash, vellum_hash):
     product, sdk, pins = record["product"], record["pulp_sdk"], record["runtime_pins"]["pulp"]
     require(record["schema"] == "pulp.build-info.v1" and product["name"] == NAME
             and product["bundle_id"] == BUNDLE_ID and product["format"] == fmt
@@ -159,13 +170,39 @@ def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider):
             and sdk["vellum_archive_sha256"] == vellum_hash,
             f"{fmt}: dirty or mismatched SDK/Vellum provenance")
 
-    name, digest = provider
-    library = contents / "MacOS" / name
+
+def check_bundle_identity(bundle, fmt):
+    contents = bundle / "Contents"
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    binary = contents / "MacOS" / NAME
+    require(info["CFBundleIdentifier"] == bundle_identifier(fmt)
+            and info["CFBundleVersion"] == info["CFBundleShortVersionString"] == VERSION
+            and info["CFBundleExecutable"] == NAME and binary.is_file()
+            and os.access(binary, os.X_OK) and binary.stat().st_size > 0,
+            f"{fmt}: wrong bundle identity, version or executable")
+    expected_kind = 2 if fmt == "Standalone" else 8  # MH_EXECUTE or MH_BUNDLE
+    with binary.open("rb") as stream:
+        walk_arm64_commands(stream, expected_kind, f"{fmt}: expected a thin arm64 Mach-O executable for this format")
+
+
+def provider_path(bundle, fmt, record, name):
+    library = bundle / "Contents" / "MacOS" / name
     component = "Vellum::SkiaDawnProvider"
     declared = [(lib["component"], lib["file"]) for lib in record.get("bundled_runtime_libraries", [])
                 if lib["component"] == component or Path(lib["file"]).match(PROVIDER)]
     require(declared == [(component, name)] and list(bundle.rglob(PROVIDER)) == [library] and library.is_file(),
             f"{fmt}: expected exactly one declared Vellum provider matching the SDK")
+    return library
+
+
+def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider):
+    check_bundle_identity(bundle, fmt)
+    record = json.loads((bundle / "Contents/Resources/pulp-build-info.json").read_bytes(),
+                        object_pairs_hook=unique_fields)
+    check_build_info(record, fmt, args, sdk_hash, vellum_hash)
+
+    name, digest = provider
+    library = provider_path(bundle, fmt, record, name)
     require(provider_digest(library.read_bytes()) == digest, f"{fmt}: Vellum provider differs from SDK")
 
     requirement = (f'anchor apple generic and certificate leaf[subject.OU] = "{args.team}" '
@@ -333,6 +370,18 @@ def check_package_info(component, receipt, path, pace):
             f"{component.name}: PackageInfo bundle mismatch")
 
 
+def check_bom(component, payload):
+    # Expansion silently consumes AppleDouble metadata. Inspect every component's BOM.
+    members = run("lsbom", "-s", component / "Bom").splitlines()
+    require(members and not any(re.search(r"(^|/)\._", path) for path in members),
+            f"{component.name}: empty manifest or AppleDouble member")
+    require(payload.is_dir() and not payload.is_symlink(), f"missing payload in {component.name}")
+    paths = list(payload.rglob("*"))
+    require(sorted(Path(p) for p in members if p != ".") == sorted(p.relative_to(payload) for p in paths),
+            f"{component.name}: manifest and payload differ")
+    return paths
+
+
 def check_payloads(root, args, sdk_hash, vellum_hash, provider):
     components = check_distribution(root)
     require({entry.name for entry in root.iterdir()} == {"Distribution", *components},
@@ -348,14 +397,7 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
                 f"{component.name}: unexpected component files")
         payload = component / "Payload"
         check_package_info(component, receipt, expected_bundle, pace)
-        # Expansion silently consumes AppleDouble metadata. Inspect every component's BOM.
-        members = run("lsbom", "-s", component / "Bom").splitlines()
-        require(members and not any(re.search(r"(^|/)\._", path) for path in members),
-                f"{component.name}: empty manifest or AppleDouble member")
-        require(payload.is_dir() and not payload.is_symlink(), f"missing payload in {component.name}")
-        paths = list(payload.rglob("*"))
-        require(sorted(Path(p) for p in members if p != ".") == sorted(p.relative_to(payload) for p in paths),
-                f"{component.name}: manifest and extracted payload differ")
+        paths = check_bom(component, payload)
         check_bom_types(component, payload, paths)
         allowed_pace = {expected_bundle / entry for entry in PACE_ENTRIES} if pace is not None else set()
         for path in paths:
@@ -394,7 +436,7 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
         print(f"PASS: {fmt} payload, provenance and signature")
 
 
-def validate(args):
+def verify_archives(args, sdk_snapshot=None):
     require(re.fullmatch("[0-9a-f]{40}", args.source) and re.fullmatch("[0-9a-f]{40}", args.pulp),
             "expected full source and Pulp commit IDs")
     require(RELEASE_VERSION.fullmatch(args.sdk) and args.sdk not in HELD_SDK_VERSIONS,
@@ -404,11 +446,17 @@ def validate(args):
             "invalid or held Vellum version")
     require(HEX64.fullmatch(args.sdk_archive_sha256) and HEX64.fullmatch(args.vellum_archive_sha256),
             "expected lowercase SHA-256 SDK and Vellum archive digests")
-    require(re.fullmatch("[A-Z0-9]{10}", args.team), "invalid Developer ID team")
-    sdk_hash = verified_archive_sha256("Pulp SDK", args.sdk_archive, args.sdk_archive_sha256)
+    sdk_hash = verified_archive_sha256("Pulp SDK", args.sdk_archive, args.sdk_archive_sha256, sdk_snapshot)
     with tempfile.TemporaryFile() as snapshot:
         vellum_hash = verified_archive_sha256("Vellum SDK", args.vellum_archive, args.vellum_archive_sha256, snapshot)
         provider = archive_provider(snapshot)
+    return sdk_hash, vellum_hash, provider
+
+
+def validate(args):
+    require(re.fullmatch("[A-Z0-9]{10}", args.team), "invalid Developer ID team")
+    sdk_hash, vellum_hash, (name, image) = verify_archives(args)
+    provider = name, provider_digest(image)
     pkg = args.package.resolve(strict=True)
     signature = run("pkgutil", "--check-signature", pkg)
     require(re.search(rf"(?m)^\s*1\. Developer ID Installer: [^\n]+ \({args.team}\)$", signature),
@@ -421,9 +469,7 @@ def validate(args):
         check_payloads(root, args, sdk_hash, vellum_hash, provider)
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("package", type=Path)
+def add_provenance_arguments(parser):
     parser.add_argument("--source", required=True, help="expected TONE3000 commit")
     parser.add_argument("--sdk", required=True, help="approved Pulp SDK version")
     parser.add_argument("--sdk-archive", required=True, type=Path, help="Pulp SDK archive file used for the build")
@@ -434,6 +480,12 @@ if __name__ == "__main__":
     parser.add_argument("--vellum-archive-sha256", required=True,
                         help="approved Vellum SDK archive SHA-256")
     parser.add_argument("--pulp", required=True, help="expected Pulp commit")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("package", type=Path)
+    add_provenance_arguments(parser)
     parser.add_argument("--team", required=True, help="expected Apple Developer ID team")
     try:
         validate(parser.parse_args())

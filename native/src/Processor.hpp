@@ -357,7 +357,7 @@ public:
     RigRead read(*this);
     if (read.rig->restoreGeneration != lastRestoreGeneration_) {
       lastRestoreGeneration_ = read.rig->restoreGeneration;
-      restoreFadeRemaining_ = read.rig->gpuRequested && !read.rig->route ? 0 : restoreFadeSamples_;
+      restoreFadeRemaining_ = useSerialGpuStartup(*read.rig) ? 0 : restoreFadeSamples_;
       mergePrepared_ = false;
     }
     auto* nam = read.rig->nam ? &read.rig->nam->stage : nullptr;
@@ -742,6 +742,12 @@ private:
 
     void summarize();
   };
+
+  // The headless delayed CPU reference models serial GPU startup, including
+  // the absence of undelayed taps. Ordinary CPU and routed restores still fade.
+  bool useSerialGpuStartup(const Rig& rig) const noexcept {
+    return !rig.route && (rig.gpuRequested || !referenceDelay_.empty());
+  }
 
   struct RigRead {
     explicit RigRead(Processor& owner) : processor(owner) {

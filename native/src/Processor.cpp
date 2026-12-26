@@ -794,7 +794,7 @@ void Processor::renderSerial(const Rig& rig, std::span<float> primary, std::span
     }, block.asset);
     // A live edit inherits the asset's audio-thread history. GPU playback retains
     // its existing delay alignment and never mixes in an undelayed restore tap.
-    if (rig.gpuRequested && !rig.route) startupFrames = restoreGainFrames;
+    if (useSerialGpuStartup(rig)) startupFrames = restoreGainFrames;
     const auto smoothStartup = [&](float& value, float start, float target,
                                    std::size_t frame, std::size_t length) {
       if (startupFrames + frame - firstSample + 1 >= length) return target;
