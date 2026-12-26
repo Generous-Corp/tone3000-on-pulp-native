@@ -76,8 +76,8 @@ grep -Fx "Pulp_DIR:PATH=$PULP_SDK/lib/cmake/Pulp" build-v0.0.4/CMakeCache.txt
   record before signing. The expanded package build-info records must carry the same
   Pulp SDK archive SHA-256, Vellum version, and Vellum archive SHA-256.
 
-The pre-configure block records the computed archive hashes in
-`release-input-hashes.before-build.txt` and the same values are reused below.
+Retain the governed build output containing the computed archive hashes. The same
+values are reused below for final validation.
 
 After signing, notarization, and stapling, run the read-only validator against the
 exact expanded package inputs. It checks the final package signature, ticket,
