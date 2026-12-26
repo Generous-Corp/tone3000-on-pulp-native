@@ -704,3 +704,100 @@ PYTHON
 2. Repair review holds and red checks first. Run focused tests on each repaired commit, request adversarial review and use the independent review and admission process. Verify the merge commit.
 3. Pursue independent provider, matrix, rate and packaging work during bounded external waits. Recheck the SDK and editor handoff before the next build.
 4. Update the evidence on each meaningful change. Keep diagnostic runs, live-host observations and signed release receipts distinct.
+
+## Merged-main validator fallback 2026-12-26 15:45 UTC
+
+A fresh isolated worktree at source commit `4d5bd413721d26eb1e480b7d63ad154455e25587`
+reran the merged-main release validators and matrix helper tests. The combined
+transcript is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/merged-main-validation-1545.log`,
+12,778 bytes, SHA-256
+`f51b117a510762ea32e97775ed9990cbeea7f508e16d563d0ae7db59c8315eb2`.
+`tools/release/test_validate_v004.py` ran 94 tests with 92 passed and 2
+skipped, `tools/release/test_v004_checklist.py` ran 2/2, and
+`tools/release/test_verify_v004_publication.py` ran 6/6. The live-host
+preparation helper ran 52/52 and explicitly reported `status=prepared_only`,
+`live_host_verification=false`, and `realtime_a2=false`. The hosted-GPU
+comparison helper ran 26/26. These are source and validator proofs only. They
+do not qualify the held SDK, create signed artifacts, verify a live host, or
+permit publication.
+
+## Validator ledger review 2026-12-26 15:48 UTC
+
+The merged-main validator ledger update at source head
+`efeb8a28008a81e9691521bea365b14a277031c2` received an independent
+review by `gpt-6.3-astra` through Subrouter with no actionable findings. The
+receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/codex-release-validation-1545.review`,
+46,436 bytes, SHA-256
+`239e888d1386a58bbec5d4449a7a7d93ad6683b4b1532ccbaa6c03f7628ae275`.
+The review covered only the validator results recorded in that commit.
+
+## SDK marker recheck 2026-12-26 15:53 UTC
+
+A fresh archive scan rechecked both candidate SDKs without building or
+publishing. The transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/sdk-vellum-recheck-1553.log`,
+601 bytes, SHA-256
+`5198753d9b9219d3e26df5b876399a4f77514b1706f697b3589b344573d7c6fb`.
+Vellum 0.2.13 arm64 archive SHA-256 is
+`9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`; 27
+binary files scanned with zero forbidden-marker hits. Pulp v1.314.0 arm64
+archive SHA-256 is
+`e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9`; 117
+binary files scanned and `libpulp-format-core.a` still contains
+`PULP_RELOAD_DEV_WATCHER_ACTIVE` and `PULP_RELOAD_LOGIC_PATH`. The Pulp SDK
+remains held and is not eligible for a build or publication.
+
+## Recovery validator rerun 2026-12-26 16:40 UTC
+
+The focused rerun passed 25 selected tests from
+`test_validate_v004.InstallerChecks` in 1.554 seconds. The transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/release-validation-rerun-1640.log`,
+3,333 bytes, SHA-256
+`0a4acec25e1d82d6f96b5fb46bc0bbff751962530faf6ecdf6b170b89d6b22b7`. This
+proves only the validator behavior. It does not qualify the held SDK, produce
+release artifacts, establish live-host verification, or authorize publication.
+
+## Pulp A2 proof reviews 2026-12-26 17:03 UTC
+
+[Pulp PR 14301](https://github.com/Generous-Corp/pulp/pull/14301) was a draft
+stacked on [the provider contract](https://github.com/Generous-Corp/pulp/pull/14187).
+[The inventory update](https://github.com/Generous-Corp/pulp/commit/ed380902a55f9f98b7d8ad8524c37d53186553e6)
+was local at 16:40 UTC. The push at 17:02:49 UTC made it the PR head.
+The Git reflog and GitHub PR records are in
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/pr50-timeline-67975f1b15-175415.log`,
+3,056 bytes, SHA-256
+`d086e6f118579c87e1bb3102f8ab19d9b23878f51ad7bec94baca712381e4aaf`.
+Two reviews of that commit covered different scopes.
+
+- The `gpt-6.3-astra` review began at 16:57:58 UTC. It covered only the
+  Three.js inventory change and found no defects. The transcript is
+  `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/pr14301-astra-ed380902.log`,
+  102,814 bytes, SHA-256
+  `4302de33f35e9898579566f5cebe195450281f72ece6193cc8724b8ad9f03614`.
+- The full PR review by `gpt-6-astra` began at 17:01:51 UTC and returned
+  **HOLD**.
+  The configured scan exited 2 because it could not resolve `SkData.h`,
+  `SkImage.h`, or `SkImageInfo.h`. The transcript is
+  `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/astra-pr14301-ed380.log`,
+  515,371 bytes, SHA-256
+  `6b38d96c5eec60d28e818c25bc3df50cb4b080b743fd34b09027a092ba39818d`.
+
+The next step is to rerun the configured scan after the scanner repair and
+review the resulting PR head. A2 realtime operation remains unverified.
+
+## TONE3000 worker repair 2026-12-26 17:48 UTC
+
+The standing reviewer [held the earlier worker revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/27#issuecomment-8098550380)
+at 17:06:19 UTC. After [the repair and hardware tests](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/27#issuecomment-8099128943),
+the reviewer [approved the replacement](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/27#issuecomment-8099221324)
+at 17:39:31 UTC. The steward [merged PR 27](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/579ad7e6a2fca5bfb6a36af662904c527d3350c9)
+at 17:48:08 UTC. All four files on the merge commit match
+[the approved head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/71f06d171e7a4dd436f20f84d22f5820ab3b1217).
+The verification receipt is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/pr27-postci-71f06d171e-175057.log`,
+1,290 bytes, SHA-256
+`9c3a0f471acbad57dc12ce9397b1b19ae2b3279ab30f2d7826aa6e46fef95180`.
+The hardware checks used diagnostic Pulp 1.309.0 for the A1 worker.
+The [Pulp neural node](https://github.com/Generous-Corp/pulp/blob/6b0f9bdacec5cb1eee6a6a2a9ff9511b2d8c0266/core/gpu_audio/src/gpu_neural_realtime_node.cpp#L457)
+still lacks GPU admission tracing. Live DAW checks and release qualification
+remain open.
