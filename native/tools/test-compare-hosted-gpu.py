@@ -12,12 +12,11 @@ matrix = runpy.run_path(str(Path(__file__).with_name("compare-hosted-gpu.py")))[
 
 
 class MatrixTest(unittest.TestCase):
-    def exercise(self, change=lambda path, log: log, duplicate_lanes=False):
+    def exercise(self, change=lambda path, log: log, duplicate_lanes=False, frames=512):
         def render(cmd, stdout, **kwargs):
             wav, timing = Path(cmd[3]), Path(cmd[4])
             gpu = int("--gpu" in cmd)
             count = int(cmd[cmd.index("--instances") + 1])
-            frames = 512
             samples = bytearray(frames * 8)
             for lane in range(1, count + 1):
                 lane_value = 0.125 if duplicate_lanes else 0.125 * lane
@@ -26,9 +25,11 @@ class MatrixTest(unittest.TestCase):
                 out.write_bytes(struct.pack("<4sI8sIHHIIHH4sI", b"RIFF", len(samples) + 36,
                                             b"WAVEfmt ", 16, 3, 2, 48000, 384000, 8, 32,
                                             b"data", len(samples)) + samples)
-            timing.write_text("12000\n" * (frames // int(cmd[cmd.index("--block") + 1])))
+            block = int(cmd[cmd.index("--block") + 1])
+            timing.write_text("12000\n" * ((frames + block - 1) // block))
             log = ("scheduled_deadline_misses=0 max_callback_start_delay_ns=1 max_completion_lateness_ns=0\n"
                    f"host_rate=48000 total_latency_samples={384 * gpu} gpu_stages={gpu} reference_chain_delay=0\n")
+            log += "callback_overruns=0\n"
             if gpu:
                 log += "gpu_blocks=1 fallback_blocks=0 completed_blocks=1 recovery_reason=0 added_latency_samples=384\n"
             if count > 1:
@@ -40,7 +41,7 @@ class MatrixTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=render), \
                 patch.dict(matrix.__globals__, validate_a1_model=lambda _: None,
-                           validate_stereo_48k_input=lambda _: 512), \
+                           validate_stereo_48k_input=lambda _: frames), \
                 patch.object(sys, "argv", ["matrix", __file__, __file__, __file__, tmp]):
             matrix()
             return json.loads((Path(tmp) / "summary.json").read_text(), parse_constant=self.fail)
@@ -56,6 +57,23 @@ class MatrixTest(unittest.TestCase):
                          ("added_latency_samples=384", "added_latency_samples=0"), ("host_rate=48000", "host_rate=44100")):
             with self.subTest(replacement=new), self.assertRaises(SystemExit):
                 self.exercise(lambda path, log: log.replace(old, new) if path == "1inst-32frames-gpu-3.wav" else log)
+
+    def test_non_48000_frame_input_is_checked_end_to_end(self):
+        original = matrix.__globals__["aligned_residual"]
+
+        def require_frame_count(*args, **kwargs):
+            self.assertEqual(kwargs.get("expected_frames"), 50000)
+            return original(*args, **kwargs)
+
+        with patch.dict(matrix.__globals__, aligned_residual=require_frame_count):
+            summary = self.exercise(frames=50000)
+        self.assertTrue(all(cell["residual_compared_frames"] == 50000 - 384
+                            for cell in summary["cells"]))
+
+    def test_single_instance_callback_overruns_are_required(self):
+        with self.assertRaisesRegex(SystemExit, "callback deadline gate failed"):
+            self.exercise(lambda path, log: log.replace("callback_overruns=0", "callback_overruns=1")
+                          if path == "1inst-32frames-cpu-1.wav" else log)
 
     def test_worker_completion_may_be_ahead_of_delivery(self):
         summary = self.exercise(

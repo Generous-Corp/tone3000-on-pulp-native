@@ -115,6 +115,10 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
     delivered, fallback, completed, added = map(int, delivery[0]) if delivery else (0, 0, 0, 0)
     if expected_stages and (not delivered or completed < delivered or fallback or added != latency):
         raise SystemExit(f"GPU delivery gate failed: {stem}")
+    overruns = re.findall(r"^callback_overruns=(\d+)$", log_text, re.MULTILINE)
+    if len(overruns) != 1:
+        raise SystemExit(f"expected one callback overrun report: {stem}")
+    callback_overruns = int(overruns[0])
     aggregates = re.findall(
         r"^instances=(\d+) gpu_instances=(\d+) total_gpu_blocks=(\d+) "
         r"total_fallback_blocks=(\d+) callback_overruns=(\d+)$",
@@ -124,6 +128,8 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
     if len(aggregates) != int(instances > 1):
         raise SystemExit(f"unexpected aggregate report count: {stem}")
     aggregate = tuple(map(int, aggregates[0])) if aggregates else (None,) * 5
+    if aggregate[4] is not None and aggregate[4] != callback_overruns:
+        raise SystemExit(f"callback overrun reports disagree: {stem}")
     instance_gpu = [tuple(map(int, row)) for row in re.findall(
         r"^instance_gpu index=(\d+) stages=(\d+) blocks=(\d+) fallback=(\d+)$",
         log_text,
@@ -150,7 +156,7 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
         "callback_max_us": max(timings),
         "host_rate": rate, "total_latency_samples": latency,
         "deadline_misses": int(misses[0]),
-        "callback_overruns": aggregate[4],
+        "callback_overruns": callback_overruns,
         "aggregate_instances": aggregate[0],
         "aggregate_gpu_instances": aggregate[1],
         "aggregate_gpu_blocks": aggregate[2],
@@ -193,7 +199,7 @@ def main():
             cpu = runs[0]
             gpu = runs[1]
             peak, rms, peak_sample, outside, compared_frames = aligned_residual(
-                Path(cpu["wav"]), Path(gpu["wav"]), 384, 0, 48000)
+                Path(cpu["wav"]), Path(gpu["wav"]), 384, 0, 48000, expected_frames=frames)
             summary["cells"].append({
                 "instances": instances, "block_frames": block, "runs": runs,
                 "cpu_a_a": cpu["sha256"] == runs[3]["sha256"],
@@ -235,7 +241,8 @@ def main():
                         raise SystemExit(f"GPU lane A/A mismatch at lane {lane}, {block} frames")
                     cpu_lane_hashes.append(cpu_lane_hash)
                     gpu_lane_hashes.append(gpu_lane_hash)
-                    lane_peak, _, _, lane_outside, lane_frames = aligned_residual(cpu_lane, gpu_lane, 384, 0, 48000)
+                    lane_peak, _, _, lane_outside, lane_frames = aligned_residual(
+                        cpu_lane, gpu_lane, 384, 0, 48000, expected_frames=frames)
                     if lane_outside or lane_frames != compared_frames:
                         raise SystemExit(f"lane residual gate failed at lane {lane}, {block} frames")
                     summary["cells"][-1].setdefault("extra_lanes", []).append({
