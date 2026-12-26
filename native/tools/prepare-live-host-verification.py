@@ -13,7 +13,7 @@ import os
 import plistlib
 import subprocess
 import wave
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from xml.parsers.expat import ExpatError
 from datetime import datetime, timezone
 from pathlib import Path
@@ -107,8 +107,8 @@ def check_output(parser, output, inputs):
 def pin_output_parent(output, inputs, stack):
     """Keep every output directory open across inventory, without following links."""
     path = output.absolute()
-    if ".." in path.parts or not path.name:
-        raise ValueError("use a direct output path without '..'")
+    if path.name in ("", ".."):
+        raise ValueError("expected an output filename")
     # macOS exposes /private/var and /private/tmp through system aliases.
     if os.uname().sysname == "Darwin" and path.parts[1] in ("var", "tmp"):
         path = Path("/private", *path.parts[1:])
@@ -122,10 +122,15 @@ def pin_output_parent(output, inputs, stack):
     parent = os.open(path.anchor, flags)
     stack.callback(os.close, parent)
     chain = []
-    for part in path.parent.parts[1:]:
+    parts = path.parent.parts[1:]
+    for index, part in enumerate(parts):
         try:
             child = os.open(part, flags, dir_fd=parent)
         except FileNotFoundError:
+            # Existing directories can be traversed via '..'. Never invent
+            # a missing ancestor only to back out of it later.
+            if ".." in parts[index:]:
+                raise
             os.mkdir(part, mode=0o700, dir_fd=parent)
             child = os.open(part, flags, dir_fd=parent)
         stack.callback(os.close, child)
@@ -135,14 +140,43 @@ def pin_output_parent(output, inputs, stack):
         chain.append((parent, part, identity))
         parent = child
 
-    def create():
+    def verify_chain():
         for directory, name, initial in chain:
             current = os.stat(name, dir_fd=directory, follow_symlinks=False)
             if not os.path.samestat(current, initial):
                 raise ValueError("output directory changed during inventory")
+
+    @contextmanager
+    def create():
+        verify_chain()
         fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                      0o600, dir_fd=parent)
-        return os.fdopen(fd, "w", encoding="utf-8")
+        try:
+            initial = os.fstat(fd)
+
+            def verify_destination():
+                verify_chain()
+                leaf = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                if not os.path.samestat(initial, leaf) or leaf.st_nlink != 1:
+                    raise ValueError("output file changed during inventory")
+
+            try:
+                verify_destination()
+                with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as target:
+                    yield target
+                verify_destination()
+            except BaseException:
+                # Keep the descriptor open during cleanup to prevent inode
+                # reuse, and leave any replacement at this name untouched.
+                try:
+                    current = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                    if os.path.samestat(initial, current):
+                        os.unlink(path.name, dir_fd=parent)
+                except FileNotFoundError:
+                    pass
+                raise
+        finally:
+            os.close(fd)
 
     return create
 

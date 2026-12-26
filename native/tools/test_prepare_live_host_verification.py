@@ -191,6 +191,58 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
             self.invoke(alias / "receipts" / "test.json")
         self.assertFalse((self.root / "receipts").exists())
 
+    def test_existing_direct_parent_traversal_preserves_path_semantics(self):
+        direct = self.root / "direct"
+        direct.mkdir()
+        output = direct / ".." / "receipt.json"
+        self.assertEqual(self.invoke(output)["status"], "prepared_only")
+        alias = self.root / "alias"
+        alias.symlink_to(direct, target_is_directory=True)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(alias / ".." / "other.json")
+        self.assertFalse((self.root / "other.json").exists())
+
+    def test_output_parent_moved_inside_bundle_at_exclusive_open(self):
+        receipts = self.root / "receipts"
+        receipts.mkdir()
+        moved = self.plugin / "Contents/receipts"
+        real_open = os.open
+
+        def move_at_open(name, flags, *args, **kwargs):
+            if flags & os.O_EXCL and name == "receipt.json":
+                receipts.rename(moved)
+            return real_open(name, flags, *args, **kwargs)
+
+        with mock.patch.object(os, "open", side_effect=move_at_open), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(receipts / "receipt.json")
+        self.assertTrue(moved.is_dir())
+        self.assertFalse((moved / "receipt.json").exists())
+
+    def test_late_move_cleans_only_our_own_manifest(self):
+        for replace in (False, True):
+            receipts = self.root / "receipts"
+            receipts.mkdir()
+            moved = self.plugin / "Contents" / str(replace)
+            leaf = moved / "receipt.json"
+            real_print = print
+
+            def move_after_write(*args, **kwargs):
+                real_print(*args, **kwargs)
+                if "file" in kwargs:
+                    receipts.rename(moved)
+                    if replace:
+                        leaf.unlink()
+                        leaf.write_text("preserve me")
+
+            with mock.patch.object(MODULE, "print", side_effect=move_after_write, create=True), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.invoke(receipts / "receipt.json")
+            if replace:
+                self.assertEqual(leaf.read_text(), "preserve me")
+            else:
+                self.assertFalse(leaf.exists())
+
     def test_output_cannot_change_inputs(self):
         hardlink = self.root / "hard"
         os.link(self.fixture, hardlink)
