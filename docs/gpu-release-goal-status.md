@@ -5,6 +5,12 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
+## Persistent execution-loop update — 18:07 UTC
+
+The calibration lane repaired Astra’s third gap at M3 commit `bd84cba77c0496d429a855039f66c30253f24563` with tree `b4fbf1bb475a2a9b25c4c6621176b68fc635b8ea`. Removing only the post-service identity check produced 6/36 failures with red receipt SHA-256 `a9e545a1a8c4883ba01df966ce22fee0b62444fba892310b6f86a14a9c26bc03`, while the restored implementation passed 49,754 assertions across 10 tests for each seed 11, 37 and 823. The restored seed logs hash to `fc1de0e58e69e2fa92fd1ad40a5945145f627999df85c120644f7070db55a464`, `0c2411991cb608ac11801629703d55c15f2fbed3a262149614f2b0fa9082410f` and `922c4caf4c0e480578d685077cab95d2dc3a5b483a65ec3e6e97541dac992174`. Fresh Astra and conformance checks are running.
+
+The lane also identified a manifest overlap. Pulp PR14301 at `ed380902a55f9f98b7d8ad8524c37d53186553e6` changes 65 files and rewrites `test/ctest_script_inputs/executables/pulp-test-threejs-bridge.json` to `data none` with empty sources. That generated change is incompatible with the source-owned Three.js prerequisite fix. The manifest will remain separate, and the dependent inventory will be regenerated only after the base change lands.
+
 ## Persistent execution-loop update — 18:06 UTC
 
 The scanner repair advanced to local commit `0ea1cba57e677e215bc2b742fef2e30c2438ace2`. It records configure-time INTERNAL `PULP_SKIA_EFFECTIVE_ROOTS` and archive provenance, clears those records on every configure, makes the effective roots authoritative and fail-closed, rejects source/generated symlink escapes before provider fallback, and adds four focused negative controls. The full scanner suite passed 133/133. Transcript `/tmp/skia-closure-tests-v9.log` hashes to `0ebdf2b45d422453e40f915d9856fe741163da9a2ef78624a928b3268d87979f`. A fresh Astra exact-head review is pending. No PR has been pushed.
