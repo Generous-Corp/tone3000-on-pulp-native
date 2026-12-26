@@ -59,6 +59,12 @@ This exact ledger is carried by draft TONE PR 44 at head
 `3e1e655669824f0174793ec3a8f011b552d2b420`; its Astra receipt hashes to
 `7d4869a76b8b4b818f549df962808561e002b478c3ccbf45192f8d2cdf816d1d`.
 
+PR 42 has now been marked ready for review after all seven exact-head checks
+completed successfully. The check receipt is 23,434 bytes, SHA-256
+`b3dc05977fb0804f06abd974ab5457956fb997d4c96be05231f56de0017a2185`. It
+remains unmerged until the standing reviewer posts its exact-head verdict and
+the steward admits the approved head.
+
 No merged A2 provider, corrected
 SDK, clean five-format package, signing, notarization, live Logic/REAPER/Pro
 Tools receipt or public v0.0.4 exists. The previously described M1 light-host
