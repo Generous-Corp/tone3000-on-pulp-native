@@ -1,34 +1,272 @@
 #include "../src/GpuEligibility.hpp"
 
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <string>
 
+namespace {
+using t3k::A2Model;
 using t3k::GpuEligibility;
+using Json = nlohmann::json;
 
-int main() {
-  const auto check = [](std::string_view json, GpuEligibility expected) {
-    const auto actual = t3k::inspectGpuEligibility({reinterpret_cast<const uint8_t*>(json.data()), json.size()});
-    if (actual != expected) {
-      std::cerr << "Unexpected eligibility: " << static_cast<int>(actual) << '\n';
-      return false;
+int cases = 0, failures = 0;
+
+void check(bool passed, std::string_view name) {
+  ++cases;
+  if (!passed) {
+    ++failures;
+    std::cerr << "Failed: " << name << '\n';
+  }
+}
+
+std::span<const uint8_t> bytes(std::string_view text) {
+  return {reinterpret_cast<const uint8_t*>(text.data()), text.size()};
+}
+
+Json waveNet(int channels) {
+  Json layer = {
+      {"input_size", 1}, {"condition_size", 1}, {"channels", channels}, {"bottleneck", channels},
+      {"groups_input", 1}, {"groups_input_mixin", 1},
+      {"kernel_sizes", {6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 15, 15, 6, 6, 6, 6, 6, 6, 6}},
+      {"dilations", {1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 17, 41, 101, 239, 1, 13, 1, 3, 7, 17, 41, 101, 239}},
+      {"activation", Json(23, Json{{"type", "LeakyReLU"}, {"negative_slope", 0.01}})},
+      {"gating_mode", Json(23, "none")}, {"secondary_activation", Json(23, nullptr)},
+      {"layer1x1", {{"active", true}, {"groups", 1}}},
+      {"head1x1", {{"active", false}, {"out_channels", channels}, {"groups", 1}}},
+      {"head", {{"out_channels", 1}, {"kernel_size", 16}, {"head_dilation", 1}, {"bias", true}}},
+      {"conv_pre_film", false}, {"activation_post_film", {{"active", false}, {"shift", true}}},
+      {"slimmable", nullptr}};
+  std::vector<float> weights(channels == 3 ? 1871 : 12146);
+  for (std::size_t i = 0; i < weights.size(); ++i)
+    weights[i] = (channels == 3 ? -1.0f : 1.0f) * (i + 1) / 16384.0f;
+  return {{"architecture", "WaveNet"}, {"version", "0.7.0"}, {"sample_rate", 48000.0},
+          {"metadata", {{"loudness", -18.5}, {"input_level_dbu", nullptr}}},
+          {"config", {{"in_channels", 1}, {"out_channels", 1}, {"head_scale", 0.02},
+                      {"condition_dsp", nullptr}, {"head", nullptr}, {"layers", Json::array({layer})}}},
+          {"weights", weights}};
+}
+
+Json container() {
+  return {{"architecture", "SlimmableContainer"}, {"version", "0.7.0"}, {"sample_rate", 48000},
+          {"metadata", {{"output_level_dbu", 3.0}}}, {"weights", Json::array()},
+          {"config", {{"submodels", Json::array({{{"max_value", 0.375}, {"model", waveNet(3)}},
+                                                 {{"max_value", 1.0}, {"model", waveNet(8)}}})}}}};
+}
+
+void testPair(const Json& root, std::string_view text, double boundary) {
+  constexpr A2Model::Layers lite{3, 75, 147, 219, 291, 363, 435, 507, 579, 651, 723, 795, 867,
+                                939, 1011, 1164, 1317, 1389, 1461, 1533, 1605, 1677, 1749};
+  constexpr A2Model::Layers full{8, 480, 952, 1424, 1896, 2368, 2840, 3312, 3784, 4256, 4728, 5200,
+                                5672, 6144, 6616, 7664, 8712, 9184, 9656, 10128, 10600, 11072, 11544};
+  const auto a1 = t3k::describeGpuModel(bytes(text));
+  check(a1.eligibility == GpuEligibility::A2 && a1.layers.empty() && a1.weights.empty() &&
+        !t3k::gpuEligibilityText(a1.eligibility).empty(), "A2 stays CPU-only");
+  const auto select = [&](double size, std::size_t index, const char* name) {
+    const auto model = t3k::importA2Model(bytes(text), size);
+    const auto& source = root.at("config").at("submodels").at(index).at("model");
+    const auto& layer = source.at("config").at("layers").at(0);
+    check(model && model->index == index && model->kind == (index ? A2Model::Kind::Full : A2Model::Kind::Lite) &&
+          model->sampleRate == 48000 && model->blockSize == 128 &&
+          model->kernels == layer.at("kernel_sizes").get<A2Model::Layers>() &&
+          model->dilations == layer.at("dilations").get<A2Model::Layers>() &&
+          model->layerOffsets == (index ? full : lite) && model->headOffset == (index ? 12016 : 1821) &&
+          model->scaleOffset == (index ? 12145 : 1870) &&
+          model->weights == source.at("weights").get<std::vector<float>>(), name);
+  };
+  select(0.0, 0, "Lite at minimum");
+  select(std::nextafter(boundary, 0.0), 0, "Lite immediately below threshold");
+  select(boundary, 1, "Full at threshold");
+  select(std::nextafter(boundary, 1.0), 1, "Full immediately above threshold");
+  select(1.0, 1, "Full at last threshold");
+  for (double size : {-0.01, 1.01, std::numeric_limits<double>::quiet_NaN(),
+                      std::numeric_limits<double>::infinity()})
+    check(!t3k::importA2Model(bytes(text), size), "invalid model size");
+
+}
+
+void testSelection(const Json& root) {
+  testPair(root, root.dump(), 0.375);
+  auto extended = root;
+  extended.erase("weights");
+  auto& entries = extended["config"]["submodels"];
+  entries[1]["max_value"] = 0.75;
+  auto last = entries[0];
+  last["max_value"] = 1.01;
+  last["model"]["weights"][0] = -0.125;
+  entries.push_back(last);
+  const auto extra = extended.dump();
+  const auto middle = t3k::importA2Model(bytes(extra), 0.5);
+  const auto end = t3k::importA2Model(bytes(extra), 0.75);
+  check(middle && middle->index == 1 && end && end->index == 2 && end->kind == A2Model::Kind::Lite &&
+        end->weights.front() == -0.125f, "first strict upper bound with three complete children");
+
+  auto single = root;
+  auto& tiers = single["config"]["submodels"];
+  tiers.erase(0);
+  auto& config = tiers[0]["model"]["config"];
+  config.erase("head");
+  config.erase("in_channels");
+  config.erase("out_channels");
+  for (const char* key : {"head1x1", "gating_mode", "secondary_activation", "slimmable",
+                          "groups_input", "groups_input_mixin"})
+    config["layers"][0].erase(key);
+  const auto only = t3k::importA2Model(bytes(single.dump()), 0);
+  check(only && only->kind == A2Model::Kind::Full && only->index == 0, "single tier with NAM defaults");
+}
+
+void testRejections(const Json& root) {
+  const auto reject = [](const Json& bad, std::string_view name,
+                         GpuEligibility expected = GpuEligibility::UnsupportedShape) {
+    const auto text = bad.dump();
+    check(t3k::inspectGpuEligibility(bytes(text)) == expected &&
+          !t3k::importA2Model(bytes(text), 0) && !t3k::importA2Model(bytes(text), 1), name);
+  };
+  const auto change = [&](std::string path, Json value, GpuEligibility expected = GpuEligibility::UnsupportedShape) {
+    auto bad = root;
+    bad[Json::json_pointer(path)] = std::move(value);
+    reject(bad, path, expected);
+  };
+  const std::string first = "/config/submodels/0/model";
+  const std::string second = "/config/submodels/1/model";
+  const auto config = first + "/config";
+  const auto layer = config + "/layers/0";
+
+  change("/config/submodels", Json::array());
+  change("/config/submodels", Json::object());
+  change("/config/submodels/0", nullptr);
+  change("/config/submodels/1/model", Json::object());
+  change("/version", "0.7.0junk");
+  change("/metadata", "invalid");
+  change("/metadata/loudness", false);
+  change("/weights", {1});
+  change("/weights", nullptr);
+  change("/config/in_channels", 2);
+  change("/sample_rate", 44100, GpuEligibility::UnsupportedRate);
+  change(second + "/sample_rate", 96000, GpuEligibility::UnsupportedRate);
+  change(first + "/sample_rate", "48000", GpuEligibility::UnsupportedRate);
+  change(first + "/version", "0.8.0");
+  change(second + "/architecture", "LSTM");
+  change(first + "/metadata/input_level_dbu", "0");
+  change(second + "/metadata/output_level_dbu", 1e100);
+  for (const auto& bad : Json::array({-1, 0, 1, 2, false, "0.375", nullptr}))
+    change("/config/submodels/0/max_value", bad);
+  for (double bad : {0.25, 0.375, 0.99}) change("/config/submodels/1/max_value", bad);
+
+  change(config + "/head_scale", true);
+  change(config + "/head_scale", 1e100);
+  change(config + "/head", Json::object());
+  change(config + "/condition_dsp", Json::object());
+  change(config + "/in_channels", 1.5);
+  change(config + "/out_channels", 2);
+  change(config + "/layers", Json::array());
+  change(config + "/layers/1", Json::object());
+  change(layer + "/channels", 4);
+  change(layer + "/channels", 3.5);
+  change(layer + "/bottleneck", 8);
+  change(layer + "/condition_size", 2);
+  change(layer + "/input_size", 2);
+  change(layer + "/kernel_sizes/14", 6);
+  change(layer + "/kernel_sizes/0", 4294967302ULL);
+  change(layer + "/kernel_size", 6);
+  change(layer + "/dilations/15", 1);
+  change(layer + "/dilations/22", 239.0);
+  change(layer + "/activation/22/type", "Tanh");
+  change(layer + "/activation/0/negative_slope", 0.02);
+  change(layer + "/gating_mode/15", "gated");
+  change(layer + "/gated", true);
+  change(layer + "/gated", 0);
+  change(layer + "/secondary_activation/1", "Sigmoid");
+  change(layer + "/head1x1/active", true);
+  change(layer + "/head1x1", "inactive");
+  change(layer + "/head1x1/out_channels", "3");
+  change(layer + "/layer1x1/active", false);
+  change(layer + "/layer1x1/active", 1);
+  change(layer + "/layer1x1/groups", 3);
+  change(layer + "/head/bias", false);
+  change(layer + "/head/kernel_size", 1);
+  change(layer + "/head/head_dilation", 2);
+  change(layer + "/head/out_channels", 2);
+  change(layer + "/conv_pre_film", true);
+  change(layer + "/activation_post_film/shift", "false");
+  change(layer + "/conv_post_film", Json::object());
+  change(layer + "/head1x1_post_film", {{"active", true}});
+  change(layer + "/groups_input", 3);
+  change(layer + "/groups_input_mixin", 3);
+  change(layer + "/slimmable", Json::object());
+  change(layer + "/unknown_feature", true);
+  change(first + "/weights/0", true);
+  change(first + "/weights/1821", "0.5");
+  change(first + "/weights/1870", 1e100);
+  change(second + "/weights/12145", nullptr);
+  change(second + "/weights/12146", 0);
+  // nlohmann serializes NaN and infinity as null. Exercise raw numeric
+  // overflow and invalid tokens as well as finite doubles outside float range.
+  auto overflow = root;
+  overflow.at(Json::json_pointer(second + "/weights/0")) = "overflow";
+  for (const char* token : {"1e999", "NaN", "-Infinity"}) {
+    auto text = overflow.dump();
+    text.replace(text.find("\"overflow\""), 10, token);
+    check(!t3k::importA2Model(bytes(text), 0) &&
+          t3k::inspectGpuEligibility(bytes(text)) == GpuEligibility::UnsupportedShape, token);
+  }
+  for (const auto& path : {"/version", "/sample_rate", "/config/submodels/0/max_value",
+                           "/config/submodels/1/model/version", "/config/submodels/1/model/sample_rate",
+                           "/config/submodels/0/model/config/head_scale", "/config/submodels/1/model/weights"}) {
+    auto bad = root;
+    const Json::json_pointer key(path);
+    bad.at(key.parent_pointer()).erase(key.back());
+    reject(bad, path);
+  }
+  for (const auto& path : {first + "/weights", second + "/weights", layer + "/kernel_sizes",
+                           layer + "/dilations", layer + "/activation", layer + "/gating_mode",
+                           layer + "/secondary_activation"}) {
+    auto bad = root;
+    bad.at(Json::json_pointer(path)).erase(0);
+    reject(bad, path);
+  }
+}
+} // namespace
+
+int main(int argc, char** argv) {
+  // Accept local Lite/Full pairs over stdin without redistributing capture weights.
+  if (argc != 1) {
+    if (argc != 2 || std::string_view(argv[1]) != "--a2-pair") return 2;
+    const std::string raw{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
+    try {
+      const auto root = Json::parse(raw);
+      const auto& models = root.at("config").at("submodels");
+      if (models.size() != 2 || models.at(0).at("max_value") != 0.5 ||
+          models.at(1).at("max_value") != 1.0) return 2;
+      testPair(root, raw, 0.5);
+    } catch (const Json::exception&) {
+      return 2;
     }
-    return true;
+    std::cout << "A2 import: " << cases - failures << '/' << cases << " checks passed\n";
+    return failures ? 1 : 0;
+  }
+  const auto eligibility = [](std::string_view json, GpuEligibility expected, const char* name) {
+    check(t3k::inspectGpuEligibility(bytes(json)) == expected && !t3k::importA2Model(bytes(json), 0), name);
   };
   const std::string a1 = R"({"architecture":"WaveNet","version":"0.5.1","config":{"layers":[{"input_size":1,"condition_size":1,"channels":1,"kernel_size":1,"head_size":1,"head_bias":false,"activation":"Tanh","dilations":[1]}]},"weights":[0,0,0,0,0,0,0,1]})";
-  auto malformed = nlohmann::json::parse(a1);
+  auto malformed = Json::parse(a1);
   malformed["weights"].erase(0);
-  auto wrongRate = nlohmann::json::parse(a1);
+  auto wrongRate = Json::parse(a1);
   wrongRate["sample_rate"] = 44100;
-  auto gated = nlohmann::json::parse(a1);
+  auto gated = Json::parse(a1);
   gated["config"]["layers"][0]["gated"] = true;
-  const bool passed = check({}, GpuEligibility::Empty) &&
-      check(a1, GpuEligibility::Eligible) &&
-      check(malformed.dump(), GpuEligibility::UnsupportedShape) &&
-      check(gated.dump(), GpuEligibility::UnsupportedShape) &&
-      check(wrongRate.dump(), GpuEligibility::UnsupportedRate) &&
-      check(R"({"architecture":"SlimmableContainer","version":"0.7.0"})", GpuEligibility::A2) &&
-      check(R"({"architecture":"LSTM","version":"0.5.1"})", GpuEligibility::NonWaveNet) &&
-      check("invalid", GpuEligibility::UnsupportedShape);
-  if (passed) std::cout << "GPU eligibility: 8 cases passed\n";
-  return passed ? 0 : 1;
+  eligibility({}, GpuEligibility::Empty, "empty");
+  eligibility(a1, GpuEligibility::Eligible, "valid A1");
+  eligibility(malformed.dump(), GpuEligibility::UnsupportedShape, "short A1");
+  eligibility(gated.dump(), GpuEligibility::UnsupportedShape, "gated A1");
+  eligibility(wrongRate.dump(), GpuEligibility::UnsupportedRate, "wrong A1 rate");
+  eligibility(R"({"architecture":"SlimmableContainer","version":"0.7.0"})",
+              GpuEligibility::UnsupportedShape, "empty container placeholder");
+  eligibility(R"({"architecture":"LSTM","version":"0.5.1"})", GpuEligibility::NonWaveNet, "LSTM");
+  eligibility("invalid", GpuEligibility::UnsupportedShape, "invalid JSON");
+  const auto root = container();
+  testSelection(root);
+  testRejections(root);
+  std::cout << "GPU eligibility: " << cases - failures << '/' << cases << " cases passed\n";
+  return failures ? 1 : 0;
 }
