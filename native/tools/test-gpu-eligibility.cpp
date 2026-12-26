@@ -100,6 +100,19 @@ void testSelection(const Json& root) {
   check(middle && middle->index == 1 && end && end->index == 2 && end->kind == A2Model::Kind::Lite &&
         end->weights.front() == -0.125f, "first strict upper bound with three complete children");
 
+  for (double limit : {-1.0, 0.0, 1.0, 1.25}) {
+    auto outside = root;
+    auto& models = outside["config"]["submodels"];
+    models[0]["max_value"] = limit;
+    models[1]["max_value"] = 1.5;
+    const auto serialized = outside.dump();
+    for (double size : {0.0, 1.0}) {
+      const auto selected = t3k::importA2Model(bytes(serialized), size);
+      check(t3k::inspectGpuEligibility(bytes(serialized)) == GpuEligibility::A2 &&
+            selected && selected->index == (size < limit ? 0u : 1u), "NAM domain endpoint");
+    }
+  }
+
   auto single = root;
   auto& tiers = single["config"]["submodels"];
   tiers.erase(0);
@@ -148,7 +161,7 @@ void testRejections(const Json& root) {
   change(second + "/architecture", "LSTM");
   change(first + "/metadata/input_level_dbu", "0");
   change(second + "/metadata/output_level_dbu", 1e100);
-  for (const auto& bad : Json::array({-1, 0, 1, 2, false, "0.375", nullptr}))
+  for (const auto& bad : Json::array({1, 2, false, "0.375", nullptr}))
     change("/config/submodels/0/max_value", bad);
   for (double bad : {0.25, 0.375, 0.99}) change("/config/submodels/1/max_value", bad);
 

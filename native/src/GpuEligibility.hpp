@@ -155,14 +155,14 @@ inline GpuEligibility validate(const Json& root, double modelSize, A2Model* sele
   const auto& entries = config.at("submodels");
   if (!entries.is_array() || entries.empty()) return invalid;
 
-  double previous = 0;
+  double previous = -std::numeric_limits<double>::infinity();
   for (std::size_t i = 0; i < entries.size(); ++i) {
     const auto& entry = entries[i];
     const auto& limit = entry.at("max_value");
     if (!limit.is_number()) return invalid;
     const double threshold = limit.get<double>();
     const bool last = i + 1 == entries.size();
-    if (!std::isfinite(threshold) || threshold <= previous || (last ? threshold < 1 : threshold >= 1))
+    if (!std::isfinite(threshold) || threshold <= previous || (last && threshold < 1))
       return invalid;
     // NAM selects the first strict upper bound, falling back to the last.
     const bool chosen = modelSize >= previous && (modelSize < threshold || last);
@@ -195,8 +195,14 @@ inline GpuEligibility validate(const Json& root, double modelSize, A2Model* sele
 }
 } // namespace a2_detail
 
+// The vendored lexer treats a raw NUL as end of input. Reject it before
+// both CPU model creation and GPU inspection can accept a partial document.
+inline bool containsNamNul(std::span<const uint8_t> bytes) {
+  return std::find(bytes.begin(), bytes.end(), 0) != bytes.end();
+}
+
 inline std::optional<A2Model> importA2Model(std::span<const uint8_t> bytes, double modelSize) {
-  if (bytes.empty() || std::find(bytes.begin(), bytes.end(), 0) != bytes.end()) return std::nullopt;
+  if (bytes.empty() || containsNamNul(bytes)) return std::nullopt;
   try {
     A2Model selected{};
     if (a2_detail::validate(nlohmann::json::parse(bytes.begin(), bytes.end()), modelSize, &selected) ==
@@ -230,8 +236,7 @@ struct GpuWaveNetModel {
 inline GpuWaveNetModel describeGpuModel(std::span<const uint8_t> bytes) {
   GpuWaveNetModel model;
   if (bytes.empty()) return model;
-  // The vendored lexer interprets a raw NUL as end of input.
-  if (std::find(bytes.begin(), bytes.end(), 0) != bytes.end()) {
+  if (containsNamNul(bytes)) {
     model.eligibility = GpuEligibility::UnsupportedShape;
     return model;
   }
