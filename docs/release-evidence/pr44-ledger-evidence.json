@@ -1,5 +1,6 @@
 {
   "schema": "tone3000.pr44.ledger-evidence.v1",
+  "evidence_scope": "historical_receipts_only",
   "review_target_head": "60c1ff9e453b08da2dd8ad39fa1cade895145eed",
   "artifacts": [
     {

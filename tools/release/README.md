@@ -5,13 +5,24 @@ versions without `v`, and the expected Developer ID team. Retain both original a
 Take approved SHA-256 values from the Pulp release record and its Vellum lock file.
 Never derive them from the inputs under test.
 
-Pulp 1.309.0, 1.310.0, 1.311.0, 1.312.0 and 1.313.0 are held.
+**Held Pulp SDK versions**
+
+1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0
+
+The 1.313.0 release and
+[1.314.0 release](https://github.com/Generous-Corp/pulp/releases/tag/v1.314.0)
+contain development reload markers. The 1.314.0 macOS arm64 SDK matches the
+tarball inside [CI artifact 17909894270](https://github.com/Generous-Corp/pulp/actions/runs/51940361530/artifacts/17909894270)
+byte for byte. The [download receipts](../../docs/release-evidence/pulp-1.314.0-arm64.md)
+record separate SHA-256 values for the ZIP and tarball. The [validator](validate_v004.py)
+also rejects the inspected archives by digest under any version.
+
 The [1.312.0 lock](https://github.com/Generous-Corp/pulp/blob/dd72be54ebc01cf663e7e800e398f0de9c929684/pulp.lock#L2-L11)
 still uses Vellum 0.2.12. Require Vellum 0.2.13 or newer and verify the provider
 passes the [shipping scan](https://github.com/Generous-Corp/pulp/issues/14167).
 
 ```sh
-tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
+tools/release/validate-v004.sh "$PKG" --package-sha256 "$STAPLED_PACKAGE_SHA256" --source "$SOURCE_SHA" \
   --sdk "$PULP_SDK_VERSION" --sdk-archive "$PULP_SDK_ARCHIVE" \
   --sdk-archive-sha256 "$APPROVED_PULP_SDK_ARCHIVE_SHA256" \
   --vellum-version "$VELLUM_VERSION" --vellum-archive "$VELLUM_SDK_ARCHIVE" \
@@ -19,7 +30,33 @@ tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
   --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
 ```
 
+Pin `STAPLED_PACKAGE_SHA256` after stapling. The validator hashes a private
+read-only copy and uses it for all installer checks. On success stdout carries
+one JSON receipt with the checked package SHA-256, byte count and provenance.
+Use an isolated release account. The validator ignores the process temp root for
+installer checks and verifies the private directory and file identities around
+each Apple installer command. It also compares the expanded tree’s file and
+directory identities before and after every path-based inspection command.
+Retain it. Revalidate the upload input and downloaded private draft with the
+approved digest before publication, as described in the
+[release checklist](../../docs/release-v0.0.4-checklist.md#publication-gate).
+
+The [publication checker](verify_v004_publication.py) uses `ghread` for fresh
+tag and release metadata. Run it under the release workflow’s exclusive writer
+lock immediately before and after promotion. It requires the approved receipt
+digest, release ID, both asset IDs and exact names `TONE3000-0.0.4.pkg` and
+`TONE3000-0.0.4.pkg.sha256`. The checksum must contain the lowercase package
+digest, two spaces, the package name and one newline. A draft may lack a tag.
+The published tag must point directly to the approved commit. This check never
+uploads, edits, publishes or locks a release.
+
 The validator checks both archive hashes against their pins and every build record.
+It scans the hashed Pulp tarball for forbidden byte markers in all `.a`, `.dylib`,
+`.o` and `.so` members, including unused objects in static libraries. The archive
+must include the format core and GPU audio libraries. This byte check complements
+the separate tagged Pulp scanner for demangled symbols and dependencies. Retain
+the independent pre-build SDK provenance and scan receipts.
+
 It checks all five identities, component BOMs, provenance, development markers,
 strict Developer ID signatures, AAX PACE verification, the installer ticket, and
 Gatekeeper assessments of the package and app. Each bundle must declare exactly
@@ -35,9 +72,16 @@ device overrides. Product and nested provider metadata plists are limited to
 64 KiB, 32 levels of nesting, 256 entries per dictionary, 256 items per array
 and 8192 values. Non-finite real values are rejected.
 
-Use one Distribution and five components containing only BOM, PackageInfo and
+Use the script-free arm64 Distribution emitted by Pulp’s combined installer.
+Only its title, organization, options, flat outline, five choices, and exact
+component and bundle references are accepted. Use five components containing only BOM, PackageInfo and
 Payload. Each component upgrades its fixed bundle path. No scripts, relocation,
-custom distribution resources or unrelated paths are allowed. Only the AAX
+custom distribution resources or unrelated paths are allowed. Both Distribution
+and PackageInfo reject DTDs, processing instructions and namespaces. Reject setuid
+and setgid bits on the installer, payload files and directories. Each BOM must
+specify root:wheel ownership. Require mode 0755 for directories and 0555 or 0755
+for each product and PACE executable. Other regular files may also use 0444 or
+0644. These modes preserve access for ordinary users after root installation. Only the AAX
 `Contents/Factory Presets` directory may be empty.
 
 The PACE v1 AAX bundle `Contents/__Pace_Eden.bundle` must match its Distribution

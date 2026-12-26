@@ -42,6 +42,14 @@ class ManifestStructureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "review_target_head"):
             verifier.validate_manifest_structure(self.manifest)
 
+    def test_checked_in_manifest_is_historical_only(self):
+        self.assertEqual(self.manifest["evidence_scope"], "historical_receipts_only")
+
+    def test_rejects_current_head_evidence_scope(self):
+        self.manifest["evidence_scope"] = "current_head"
+        with self.assertRaisesRegex(ValueError, "historical_receipts_only"):
+            verifier.validate_manifest_structure(self.manifest)
+
     def test_rejects_receipt_symlink(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -80,6 +88,7 @@ class ManifestStructureTests(unittest.TestCase):
         return (
             {
                 "schema": "tone3000.pr44.ledger-evidence.v1",
+                "evidence_scope": "historical_receipts_only",
                 "review_target_head": "fixture-head",
                 "artifacts": artifacts,
             },
