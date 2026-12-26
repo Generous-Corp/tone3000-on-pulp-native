@@ -1,7 +1,7 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 18:46 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 18:47 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
@@ -13,6 +13,8 @@ After the timestamp repair, the release validator suite was rerun at exact PR51 
 |---|---|---:|---|
 | Release validator rerun | `pr51-release-tests-0457b31.log` | 19,995 | `0fb4e257a405a5a2087c618a1990d6394af036c53ac2db79f18e26f29b655250` |
 | Ledger receipt checker rerun | `pr51-receipt-check-0457b31.log` | 124 | `2df960b8bce13529531b360ab5022a725f25283a859fe5b8c62e3210d8ad6f42` |
+
+A fresh Astra exact-head review of commit `6d7529dd1bb799413b1f043f66503e944c3e19ea` found no actionable defects. The review was documentation-only and did not independently rerun the local receipts. Its 6,778-byte receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/astra-pr51-6d7529d.log`, SHA-256 `817591037ce3cf5aa2ba4cbba530896246ce8cc6150a641a2fe38bd770d5b2a9`.
 
 ## Persistent execution-loop update — 18:41 UTC
 
