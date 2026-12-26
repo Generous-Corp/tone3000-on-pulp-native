@@ -283,11 +283,15 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
                     raise ValueError("staged output differs from the serialized manifest")
                 verify_chain()
                 verify_inputs()
+                # Re-hashing the bundle can take longer than the rename.
+                # Recheck the caller's binding after each fingerprint pass.
+                verify_chain()
                 publish_new(Path(scratch) / destination.name, parent, destination.name)
                 verify_chain()
                 verify_inputs(allow_created_parent=True)
                 relative = path.relative_to(destination.parent).parts
                 verify_output(relative, fd, expected_bytes)
+                verify_chain()
             finally:
                 os.close(fd)
 

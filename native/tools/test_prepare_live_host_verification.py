@@ -648,6 +648,32 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
             self.invoke(output)
         self.assertTrue(output.exists())
 
+    def test_parent_move_during_final_input_hashes_never_reports_success(self):
+        digest = MODULE.fixture_fingerprint
+        for phase in ("after", "before"):
+            parent = self.root / phase
+            parent.mkdir()
+            moved = self.root / f"{phase}-moved"
+            output = parent / "receipt.json"
+            calls = 0
+
+            def move_at_digest(path):
+                nonlocal calls
+                calls += 1
+                # Baseline, initial checks, pre-rename, post-rename.
+                if calls == (3 if phase == "before" else 4):
+                    parent.rename(moved)
+                    parent.mkdir()
+                return digest(path)
+
+            with self.subTest(phase=phase), \
+                    mock.patch.object(MODULE, "fixture_fingerprint", side_effect=move_at_digest), \
+                    contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+                self.invoke(output)
+            self.assertIn("check the plug-in bundle", error.getvalue())
+            self.assertFalse(output.exists())
+            self.assertEqual((moved / output.name).exists(), phase == "after")
+
     def test_identical_bytes_in_a_replacement_inode_do_not_pass_readback(self):
         output = self.root / "receipt.json"
         publish = MODULE.publish_new
