@@ -386,3 +386,7 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 ## Execution loop recovery — 2026-12-26T02:23Z binary preservation
 
 - The exact current A2 proving binary is now preserved at `/Users/danielraffel/Code/pulp-a2-dawn-session-proof/build/test/pulp-test-gpu-dawn-shared-io-a2`, 1,477,360 bytes, SHA-256 `cfb6c620d83ae80b01a096ad84f6c2f0719075db9c5d9bbb08f7c19bdcc29cdd`, built from commit `4d3c880dbeb148e8a0551716ee76ef50299f4fd2` and tree `f2260541575da49150cc89d5fb1f07c086e18175`. It passed 3,301 assertions across 4 cases. The earlier 1,476,736-byte `b86f733...` binary remains historical for the prior reviewed head.
+
+## Execution loop recovery — 2026-12-26T02:24Z
+
+- The clean PR14187 integration worktree `/Users/danielraffel/Code/pulp-a2-pr14187-push` now contains six cherry-picked A2 commits on top of remote PR14187 head `3ec155fa0b033bcda0e62180816981c73fb81ac5`. Local head is `2bf3dd6606`, `git diff --check origin/main...HEAD` is clean, and the branch remains unpushed. The focused governed test and normal pre-push review/preclaim are the next actions before a single fast-forward push to `feat/gpu-a2-provider-prototype`.
