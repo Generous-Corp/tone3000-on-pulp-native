@@ -1,0 +1,42 @@
+# Release validation
+
+This intermediate check blocks shipment until PACE v1 nested metadata and links are supported.
+
+Run on macOS after signing, notarization and stapling. Use full lowercase commit hashes,
+versions without `v`, and the expected Developer ID team. Retain both original archives.
+Take approved SHA-256 values from the Pulp release record and its Vellum lock file.
+Never derive them from the inputs under test.
+
+Pulp 1.309.0, 1.310.0, 1.311.0 and 1.312.0 are held.
+The [1.312.0 lock](https://github.com/Generous-Corp/pulp/blob/dd72be54ebc01cf663e7e800e398f0de9c929684/pulp.lock#L2-L11)
+still uses Vellum 0.2.12. Require Vellum 0.2.13 or newer and verify the provider
+passes the [shipping scan](https://github.com/Generous-Corp/pulp/issues/14167).
+
+```sh
+tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
+  --sdk "$PULP_SDK_VERSION" --sdk-archive "$PULP_SDK_ARCHIVE" \
+  --sdk-archive-sha256 "$APPROVED_PULP_SDK_ARCHIVE_SHA256" \
+  --vellum-version "$VELLUM_VERSION" --vellum-archive "$VELLUM_SDK_ARCHIVE" \
+  --vellum-archive-sha256 "$APPROVED_VELLUM_ARCHIVE_SHA256" \
+  --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
+```
+
+The validator checks both archive hashes against their pins and every build record.
+It checks all five identities, component BOMs, provenance, development markers,
+strict Developer ID signatures, AAX PACE verification, the installer ticket, and
+Gatekeeper assessments of the package and app. Each bundle must declare exactly
+one provider matching the approved darwin-arm64 Vellum archive. The validator
+checks the Mach-O signature layout and size fields, compares the other bytes,
+and verifies the provider’s Developer ID. Keep signed file hashes for host checks.
+
+Use one Distribution and five components containing only BOM, PackageInfo and
+Payload. Each component upgrades its fixed bundle path. No scripts, relocation,
+custom distribution resources or unrelated paths are allowed. Only the AAX
+`Contents/Factory Presets` directory may be empty.
+
+Requires Apple command line tools, Python 3 and PACE Fusion’s `wraptool`.
+Validation never installs or publishes. Verify both SDKs before building and
+retain the accepted notarization, AAX Validator and live host receipts separately.
+
+Run `python3 -B tools/release/test_validate_v004.py` for synthetic tests.
+Native macOS fixtures use unsigned installers and omit signature, ticket and host checks.
