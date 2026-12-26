@@ -225,9 +225,21 @@ public:
     bool available = true;
     int latencySamples = 0;
     std::size_t cpuStages = 0, gpuStages = 0, gpuEligibleStages = 0;
+    std::size_t selectedGpuStages = 0, selectedCpuStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
     pulp::gpu_audio::GpuAudioRecoveryReason recovery{};
     std::string_view problem;
+
+    bool gpuActive() const noexcept { return selectedGpuStages != 0; }
+    void addGpuStage(const pulp::gpu_audio::GpuAudioStatus& transport) noexcept {
+      using namespace pulp::gpu_audio;
+      ++gpuStages;
+      selectedGpuStages += transport.selected_engine == GpuAudioEngine::Gpu;
+      selectedCpuStages += transport.selected_engine == GpuAudioEngine::Cpu;
+      completedBlocks += transport.produced_blocks;
+      if (transport.recovery_reason != GpuAudioRecoveryReason::None)
+        recovery = transport.recovery_reason;
+    }
   };
   GpuStatus gpuStatus() const;
   void setGpuRequested(bool requested);

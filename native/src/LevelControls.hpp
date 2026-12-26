@@ -3,6 +3,7 @@
 #include "Catalog.hpp"
 #include "CatalogSignIn.hpp"
 #include "CatalogViews.hpp"
+#include "GpuStatusText.hpp"
 #include "MainScreen.hpp"
 #include "PresetFolder.hpp"
 #include "SettingsScreen.hpp"
@@ -1409,23 +1410,10 @@ private:
         });
   }
 
-  static std::string describeGpuStatus(const Processor::GpuStatus& status) {
-    if (!status.requested) return status.problem.empty() ? "CPU audio" : "CPU audio · " + std::string(status.problem);
-    if (status.gpuStages == 0) return "CPU audio · " + std::string(status.problem);
-    const char* backend = status.gpuBlocks == 0 ? "GPU ready" : "GPU audio";
-    if (status.recovery != pulp::gpu_audio::GpuAudioRecoveryReason::None)
-      backend = "CPU fallback";
-    auto text = std::string(backend) + " · GPU blocks " + std::to_string(status.gpuBlocks) +
-                " · Fallback " + std::to_string(status.fallbackBlocks);
-    if (status.cpuStages > 0) text += " · CPU NAM " + std::to_string(status.cpuStages);
-    text += " · +" + std::to_string(status.latencySamples) + " samples";
-    return text;
-  }
-
   void updateMainGpuStatus(const Processor::GpuStatus& status) {
     gpu_->set_on(status.requested);
     gpu_->set_enabled(status.available || status.requested);
-    main_->setGpuPreference(status.requested && status.gpuStages > 0, describeGpuStatus(status), status.available);
+    main_->setGpuPreference(status.requested && status.gpuActive(), describeGpuStatus(status), status.available);
   }
 
   void showGpuStatus() {
