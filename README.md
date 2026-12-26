@@ -4,7 +4,7 @@ Native development preview of TONE3000 with a serial NAM and cabinet or reverb c
 
 ## Build on macOS arm64
 
-These examples are for local development only. Pulp SDKs 1.309.0 through 1.312.0
+These examples are for local development only. Pulp SDKs 1.309.0 through 1.313.0
 are held for distribution. For v0.0.4 use only the official SDK approved in
 the [release status](docs/gpu-release-goal-status.md) after provenance and
 shipping checks pass.

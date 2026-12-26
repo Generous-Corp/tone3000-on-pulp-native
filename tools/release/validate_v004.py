@@ -22,9 +22,11 @@ BUNDLE_ID = "com.generouscorp.tone3000.preview"
 VERSION = "0.0.4"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 RELEASE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
-# Pulp v1.312.0 still pins the Vellum v0.2.12 provider from the shipping regression.
-HELD_SDK_VERSIONS = {"1.309.0", "1.310.0", "1.311.0", "1.312.0"}
-HELD_SDK_ARCHIVE_SHA256 = frozenset()
+# Pulp 1.313.0 updates Vellum but still ships development reload hooks.
+HELD_SDK_VERSIONS = {"1.309.0", "1.310.0", "1.311.0", "1.312.0", "1.313.0"}
+HELD_SDK_ARCHIVE_SHA256 = frozenset({
+    "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532",  # 1.313.0 macOS arm64
+})
 BUNDLES = {
     Path(f"Applications/{NAME}.app"): "Standalone",
     Path(f"Library/Audio/Plug-Ins/Components/{NAME}.component"): "AU",
