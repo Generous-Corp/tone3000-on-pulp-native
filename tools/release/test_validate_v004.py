@@ -81,7 +81,9 @@ class InstallerChecks(unittest.TestCase):
                 '</strict-identifier><relocate/></pkg-info>')
             (component / "Bom").touch()
             binary = contents / "MacOS" / gate.NAME
-            binary.write_bytes(b"\0binary")
+            kind = 2 if fmt == "Standalone" else 8
+            header = struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, kind, 1, 24, 0, 0)
+            binary.write_bytes(header + struct.pack("<II16s", 0x1b, 24, fmt.encode()))
             binary.chmod(0o755)
             (binary.parent / PROVIDER).write_bytes(provider_bytes(signature=b"new signature bytes"))
             (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
@@ -738,7 +740,7 @@ class InstallerChecks(unittest.TestCase):
 
     def test_inconsistent_bom(self):
         (self.root / "expanded/TONE3000 Native Preview.vst3.pkg/Bom").write_text("./Library/other\n")
-        with self.assertRaisesRegex(ValueError, "manifest and extracted payload differ"):
+        with self.assertRaisesRegex(ValueError, "manifest and payload differ"):
             self.check()
 
     def test_ambiguous_record(self):
@@ -747,6 +749,16 @@ class InstallerChecks(unittest.TestCase):
                                                '"source_git_dirty": true, "source_git_dirty": false'))
         with self.assertRaisesRegex(ValueError, "duplicate build-info"):
             self.check()
+
+    def test_executable_header_must_match_format_and_arm64(self):
+        binary = self.bundles["Standalone"] / "Contents/MacOS" / gate.NAME
+        original = binary.read_bytes()
+        for case, header in (("short", original[:20]), ("x86", original[:4] + b"\x07" + original[5:]),
+                             ("bundle", original[:12] + b"\x08" + original[13:]),
+                             ("truncated", original[:36])):
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, "arm64"):
+                binary.write_bytes(header)
+                self.check()
 
     def test_binary_marker(self):
         provider = self.bundles["CLAP"] / "Contents/MacOS/provider.dylib"
