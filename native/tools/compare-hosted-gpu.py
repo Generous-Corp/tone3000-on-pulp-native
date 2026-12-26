@@ -136,7 +136,8 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
         if len(instance_gpu) != instances or instance_gpu[0][2] != delivered:
             raise SystemExit(f"inconsistent primary instance telemetry: {stem}")
         for i, (index, stages, blocks, failures) in enumerate(instance_gpu):
-            if index != i or stages != expected_stages or bool(blocks) != bool(expected_stages) or failures:
+            if (index != i or stages != expected_stages or blocks != delivered or
+                    failures):
                 raise SystemExit(f"inconsistent telemetry for instance {i}: {stem}")
     elif instance_gpu:
         raise SystemExit(f"unexpected multi-instance telemetry: {stem}")

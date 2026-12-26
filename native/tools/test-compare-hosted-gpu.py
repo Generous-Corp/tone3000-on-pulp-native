@@ -66,6 +66,17 @@ class MatrixTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.exercise(lambda path, log: log.replace("total_gpu_blocks=4", "total_gpu_blocks=3"))
 
+    def test_each_lane_block_count_must_match_primary_delivery(self):
+        def alter(path, log):
+            if path != "4inst-64frames-gpu-2.wav":
+                return log
+            return log.replace("index=1 stages=1 blocks=1 fallback=0",
+                               "index=1 stages=1 blocks=2 fallback=0") \
+                      .replace("total_gpu_blocks=4", "total_gpu_blocks=5")
+
+        with self.assertRaisesRegex(SystemExit, "inconsistent telemetry for instance 1"):
+            self.exercise(alter)
+
     def test_lane_identity_is_required(self):
         with self.assertRaisesRegex(SystemExit, "lane identity gate failed"):
             self.exercise(duplicate_lanes=True)
