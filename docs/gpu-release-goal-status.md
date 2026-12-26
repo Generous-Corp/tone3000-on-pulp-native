@@ -21,8 +21,9 @@ supersession comment, so PR 30 can be admitted against its exact approved head
 
 The prior PR 42 head `b9796d065e27cddff7fdc53659dd08e0a18d2a0f` was replaced by
 one authorized fast-forward push to exact head
-`3a8ce670bf487ad99744c4f689bb750c74a276f7`. PR 42 remains draft and
-unarmed. Fresh Astra exact-head review found no actionable defects. The
+`3a8ce670bf487ad99744c4f689bb750c74a276f7`. PR 42 was draft and unarmed
+during evidence collection. It is now ready for review after fresh Astra exact-head
+review found no actionable defects. The
 successor adds a hardware-only opt-out regression and passed 119/119
 eligibility cases, 62 A1 deliveries, zero fallback, PDC 384 to 0, matched
 16,384-sample CPU history and distinct bypass checks. The Astra receipt is
@@ -38,8 +39,8 @@ binary index hashes to
 the wired UI log hashes to
 `a2c11989324969bb7c804e877453320b76715264d1f4c1a4943c311b2d763367`. These
 are private, offscreen or governed acceptance evidence. They do not establish
-release, live-host verification or A2 realtime support. Fresh exact-head Astra
-review and the authorized single push remain in progress.
+release, live-host verification or A2 realtime support. The authorized push is
+complete, while standing review and admission remain open.
 
 Pulp PR 14187 is still draft and unarmed at exact head
 `cda16503bc6cd23ae632490067fbc7072dc4c128`. Its Linux, macOS and Vellum-host
