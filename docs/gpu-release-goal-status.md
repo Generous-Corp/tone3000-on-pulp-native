@@ -5,6 +5,10 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
+## Persistent execution-loop update — 17:48 UTC
+
+TONE PR27 was steward-merged at 17:48:08 UTC. The exact reviewed source head was `71f06d171e7a4dd436f20f84d22f5820ab3b1217`, the merge commit is `579ad7e6a2fca5bfb6a36af662904c527d3350c9`, and `refs/heads/main` was verified at that merge commit. All seven required CI checks were green before admission. The standing review’s only remaining trace note was investigated against Pulp source. The neural node sets `bridge->set_trace(nullptr, &telemetry)` in the reviewed Pulp implementation and in the 1.302.0 and 1.309.0 SDKs, while `configure_trace` and admission capture are exposed only by the older WaveNet node. TONE’s CPU shadow trace remains present. Receipt `pr27-trace-71f06d171e-174748.log` hashes to `159440a9a4016419be3f9ef5f7e2c974f4966f3d0258cd13aa9276a82b825244`. This closes the PR27 source lane without promoting A2 realtime or release qualification.
+
 ## Persistent execution-loop update — 17:46 UTC
 
 The recovered loop has advanced TONE PR27 to exact head `71f06d171e7a4dd436f20f84d22f5820ab3b1217`. All seven required CI checks are now green, including the rerun of the transient Linux fixture-download failure. The standing reviewer posted an exact-head APPROVE at 17:39:31 UTC, receipt `pr27-standing-approval-71f06d171e-174330.log`, SHA-256 `d0d5c15d4aa2d389bc503df7e5580d7eaf1e7cc30d2e50e785f6083b03a12fef`. The portability rerun receipt `pr27-portability-rerun-71f06d171e-174520.json` hashes to `757c4a31973a21e3e09d362e8169aaea4585c35ab2aa57f421354c0105279c24`. The steward has not yet merged the PR, so no merge claim is made.
