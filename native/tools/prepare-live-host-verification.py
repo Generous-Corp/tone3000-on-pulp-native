@@ -42,7 +42,7 @@ STAGING_ROOT = Path("/private/tmp" if sys.platform == "darwin" else "/tmp")
 RATES = (44100, 48000, 96000)
 PINNED_FIXTURE_SHA256 = "dc83b0f90c0ee5032cd4147c20532296ec4e2d7a742dcf1ff57ce32134a52f80"
 HEX_COMMIT_LENGTHS = (40, 64)
-RELEASE_VERSION = re.compile(r"^v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$")
+RELEASE_VERSION = re.compile(r"^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$")
 
 
 def exact_hex(value: str, name: str, lengths) -> str:
@@ -57,8 +57,12 @@ def exact_sha256(value: str) -> str:
 
 
 def release_version(value: str) -> str:
-    if not RELEASE_VERSION.fullmatch(value):
+    match = RELEASE_VERSION.fullmatch(value)
+    if not match:
         raise argparse.ArgumentTypeError("release version must use semantic version syntax, such as 1.313.0")
+    for identifier in (match.group(4) or "").split("."):
+        if identifier.isdigit() and len(identifier) > 1 and identifier.startswith("0"):
+            raise argparse.ArgumentTypeError("numeric prerelease identifiers must not contain leading zeroes")
     return value
 
 
@@ -437,8 +441,9 @@ def inventory(args, fmt, fingerprints):
             "host_formats": formats,
             "block_sizes": [32, 64, 128],
             "required_receipts": [
-                "host_version_and_build", "plugin_bundle_sha256", "loaded_module_identity",
-                "loaded_module_sha256", "fixture_sha256", "load_result", "receipt_timestamp_utc",
+                "host_version_and_build", "plugin_format_and_path", "plugin_process_identity",
+                "plugin_bundle_sha256", "loaded_module_identity", "loaded_module_sha256",
+                "fixture_sha256", "load_result", "audio_render_result", "receipt_timestamp_utc",
                 "sample_rate", "block_size", "instance_count", "grouped_instance_membership_and_sequence",
                 "catalog_auth_persisted", "explicit_logout", "GPU_or_CPU_path", "rendered_output_sha256",
                 "gpu_status_message", "cpu_fallback_result", "fallback_eligibility_and_reason",

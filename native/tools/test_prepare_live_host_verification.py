@@ -96,14 +96,19 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         self.assertEqual(matrix["host_formats"], [
             {"host": host, "format": fmt, "rates_hz": rates}
             for host, fmt in (("logic", "AU"), ("reaper", "VST3"), ("pro_tools", "AAX"))])
-        for field in ("cpu_fallback_result", "gpu_status_message", "state_restore_after_restart",
-                      "plugin_bundle_sha256", "loaded_module_identity", "rendered_output_sha256",
-                      "catalog_auth_persisted", "grouped_instance_membership_and_sequence",
-                      "grouped_deadline_and_fallback", "editor_rendering_separate_from_audio",
-                      "sdk_pulp_vellum_archive_digests", "loaded_module_sha256",
-                      "fixture_sha256", "load_result", "receipt_timestamp_utc",
-                      "explicit_logout", "model_changes", "fallback_eligibility_and_reason"):
-            self.assertIn(field, matrix["required_receipts"])
+        expected_fields = {
+            "host_version_and_build", "plugin_format_and_path", "plugin_process_identity",
+            "plugin_bundle_sha256", "loaded_module_identity", "loaded_module_sha256",
+            "fixture_sha256", "load_result", "audio_render_result", "receipt_timestamp_utc",
+            "sample_rate", "block_size", "instance_count", "grouped_instance_membership_and_sequence",
+            "catalog_auth_persisted", "explicit_logout", "GPU_or_CPU_path", "rendered_output_sha256",
+            "gpu_status_message", "cpu_fallback_result", "fallback_eligibility_and_reason",
+            "grouped_deadline_and_fallback", "impulse_latency_frames", "full_tail_completed",
+            "state_restore_after_restart", "no_dialog_or_error", "editor_open_and_close",
+            "editor_rendering_separate_from_audio", "fresh_host_restart", "model_changes",
+            "sdk_pulp_vellum_archive_digests",
+        }
+        self.assertEqual(set(matrix["required_receipts"]), expected_fields)
 
     def test_argument_names_are_not_abbreviated(self):
         argv = [str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),
@@ -123,13 +128,20 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
                 "--pulp-sdk-archive-sha256", "c" * 64, "--vellum-version", "0.2.13",
                 "--vellum-archive-sha256", "d" * 64]
         for option in ("--pulp-version", "--vellum-version"):
-            for value in ("", "garbage", "1.2"):
+            for value in ("", "garbage", "1.2", "01.2.3", "1.2.3-01", "1.2.3-rc..1", "1.2.3+."):
                 argv = [*base]
                 argv[argv.index(option) + 1] = value
                 with self.subTest(option=option, value=value), contextlib.redirect_stderr(io.StringIO()), \
                         mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit):
                     MODULE.main()
                 self.assertFalse((self.root / "receipt.json").exists())
+        for option in ("--pulp-version", "--vellum-version"):
+            argv = [*base]
+            argv[argv.index(option) + 1] = "1.2.3-rc.1+build.7"
+            with self.subTest(option=option, value=argv[argv.index(option) + 1]), \
+                    contextlib.redirect_stderr(io.StringIO()), mock.patch.object(sys, "argv", argv):
+                self.assertEqual(0, MODULE.main())
+            (self.root / "receipt.json").unlink()
 
     def test_provenance_arguments_are_required_and_strict(self):
         base = [str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),
