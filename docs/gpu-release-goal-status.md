@@ -5,6 +5,10 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
+## Persistent execution-loop update — 18:06 UTC
+
+The scanner repair advanced to local commit `0ea1cba57e677e215bc2b742fef2e30c2438ace2`. It records configure-time INTERNAL `PULP_SKIA_EFFECTIVE_ROOTS` and archive provenance, clears those records on every configure, makes the effective roots authoritative and fail-closed, rejects source/generated symlink escapes before provider fallback, and adds four focused negative controls. The full scanner suite passed 133/133. Transcript `/tmp/skia-closure-tests-v9.log` hashes to `0ebdf2b45d422453e40f915d9856fe741163da9a2ef78624a928b3268d87979f`. A fresh Astra exact-head review is pending. No PR has been pushed.
+
 ## Persistent execution-loop update — 18:02 UTC
 
 TONE PR50’s documentation repair was pushed once at exact head `cabfbfba154e50d58be51e1eb96a98b552235f90`. The single changed file is `docs/gpu-release-goal-status.md`; the PR remains open, draft and unarmed. Fresh GPT-6.3 Astra review returned APPROVE with no findings. Receipt `ledger-pr50-astra-cabfbfba15.md` is 874 bytes and hashes to `b5ab49497b46ed52b668642dbacc8eda53ab1bb030084046cefc3635910af1fc`. Clean SSH rerun passed 102/102 validator, checklist and publication tests with zero skips, plus 52/52 preparation and 26/26 hosted-helper cases and 25/25 focused replay cases. CI is still running. No merge, release, signing or publication claim is made.
