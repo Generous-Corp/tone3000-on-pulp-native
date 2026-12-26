@@ -164,3 +164,8 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 - PR 20 validator repair was pushed at exact head `5c5df6caf1fdd49c4de3db71cae86652ca8b1dc5`. It now requires `pulp_sdk.archive_sha256`, `pulp_sdk.vellum_version`, and `pulp_sdk.vellum_archive_sha256` to match explicit validator inputs for every format. The synthetic suite passes 15/15 and `git diff --check` is clean. Astra exact-head review is pending.
 - PR 24 lane-identity repair is pushed at exact head `073e3f3b8d5e1d3c19546a28f89e8c8177db87bd`. It remains draft and unarmed pending CI and fresh exact-head Astra review.
 - The corrected Pulp/Vellum configure succeeded in `build-v0213-sdk-correct` after selecting the verified Skia cache generation with `libdawn_combined.a` SHA-256 `dd3b0b925d35c05198e8a0b322cc8cd665c003b50a4072058d69796b67fdf060`. The governed Release build is running with 1,508 targets. Toolchain differences are warnings from the host manifest and do not yet constitute a release artifact.
+
+## Execution loop recovery — 2026-12-26T01:05Z
+
+- PR 21 checklist integration was extended at exact head `f6f746e` to invoke the fail-closed v0.0.4 validator with explicit Pulp SDK archive and Vellum archive inputs. It now requires the corresponding build-info fields and retains validator output with the package hash. The PR remains draft and unarmed pending CI and exact-head review.
+- M5s inspection found no new v0.0.4 corrected package or live Logic, REAPER, or Pro Tools receipts. Existing M5s publication candidates are older unsigned or v0.0.3-era artifacts and remain inadmissible for this release.
