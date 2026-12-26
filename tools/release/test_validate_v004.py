@@ -870,6 +870,7 @@ class InstallerChecks(unittest.TestCase):
         for sdk, vellum, reason in (
                 ("1.311.0", "0.2.13", "held Pulp SDK"),
                 ("1.312.0", "0.2.12", "held Pulp SDK"),
+                ("1.313.0", "0.2.13", "held Pulp SDK"),
                 ("01.0311.0", "0.2.13", "held Pulp SDK"),
                 ("9.9.9", "0.2.12", "held Vellum"),
                 ("9.9.9", "0.02.012", "held Vellum")):
@@ -884,6 +885,11 @@ class InstallerChecks(unittest.TestCase):
                     path.write_text(json.dumps(info))
                 with self.assertRaisesRegex(ValueError, reason):
                     self.check()
+
+    def test_held_format_archive_cannot_be_relabelled_as_a_new_sdk(self):
+        self.args.sdk_archive_sha256 = "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532"
+        with self.assertRaisesRegex(ValueError, "held Pulp SDK archive"):
+            gate.verify_archives(self.args)
 
     def test_failed_verification_stops_release(self):
         for tool in ("pkgutil", "lsbom", "codesign", gate.WRAPTOOL, "xcrun", "spctl"):
