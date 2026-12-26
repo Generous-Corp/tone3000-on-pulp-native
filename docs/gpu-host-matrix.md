@@ -24,8 +24,14 @@ python3 -m json.tool "$OUT/summary.json" >/dev/null
 The summary records the host, model and input hashes, per-run WAV hashes, p95
 callback time in microseconds, callback overruns, scheduled deadline misses,
 GPU delivery and fallback counts, A/A results, and CPU/GPU peak and RMS
-residuals. The generated run directory is disposable evidence and is not
-committed.
+residuals. Each GPU trial must report delivery without fallback and 384 frames
+of latency. Each CPU trial must report zero GPU stages and zero latency.
+The summary uses JSON `null` for a zero residual in dBFS. Four-instance
+cells include hashes and residuals for lanes 2–4 under `extra_lanes`.
+The generated run directory is disposable evidence and is not committed.
+
+Run `python3 -B native/tools/test-compare-hosted-gpu.py` for synthetic
+parser regressions. These tests do not execute the renderer.
 
 The known A1 fixture is the pinned `wavenet_a1_standard.nam` from the
 `pulp-gpu-nam` repository at commit `4a3b12aeab7f51cd961d38a4de2af68ad83d2a70`.
