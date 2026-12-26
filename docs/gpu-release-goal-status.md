@@ -47,7 +47,7 @@ checks were still running at the last scan. The M5s Codex fallback is now draft 
 `01dfdd93f87a8d3e6fa265c6ca0190b0202ef566`. Astra found no actionable issue
 on the five-format repair. Its clean SSH run passed 137 tests with no skips.
 The repair Astra receipt SHA-256 is
-`1bc377464342ff3f45aaf291d237708d1fa8f2329e28493ae6feca27e310656`; the
+`1bc3774643423ff3f45aaf291d237708d1fa8f2329e28493ae6feca27e310656`; the
 repair receipt index SHA-256 is
 `e626ccedbf77589c93dfa6f122c702219cd07622fb2712ecc4294d30f2e6c213`. The
 helper now enumerates Standalone, AUv2, VST3, CLAP and AAX in prepared-only
