@@ -51,6 +51,9 @@ After main advanced, PR 41 was repaired at
 `d37b5f3f31f9fce42da374cccccca1b71ab8694b`. The post-merge focused run passed
 68 tests with 2 skips on Python 3.15.2. Transcript SHA-256 is
 `c4ab4e4e80d1393b12a7c3702028fbb4879f89e6b66538add08dfcadb2de82ba`.
+All required PR checks are now green, fresh Astra exact-head review found no
+actionable findings, and the PR was marked ready for review. It remains
+unmerged pending the standing reviewer and steward.
 
 Fresh Astra review of the private A2 repair
 `0d5737cb9d73704d6b42605e058b63db1ec7e6f9` found no actionable source defect.
@@ -65,6 +68,10 @@ Host-rate and matrix work has an additional private repair at
 30 matrix and 16 worker tests on Python 3.9.6, 3.12.13 and 3.14.6. A forced-
 unavailable 44.1 kHz / 127-frame serial readmission mismatch remains under
 isolation, so no release gate is promoted from this work.
+
+The same repair received a fresh Astra matrix review with no actionable
+findings. The review receipt SHA-256 is
+`665e6503273198ecd42b119b9ac90938a334bded842c19891c8e510def0c8505`.
 
 ## Release plan
 
