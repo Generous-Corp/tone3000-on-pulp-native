@@ -33,6 +33,13 @@ its size fields. The validator checks their layout, compares all other provider
 bytes with the archive, and verifies the provider's Developer ID separately.
 Keep the complete signed file hashes for host comparisons.
 
+The v0.0.4 installer has one Distribution file and five components, each
+with its own BOM, PackageInfo and Payload. This recipe has no installer
+scripts or custom distribution resources. Each payload contains only the
+directories needed to reach its own bundle and that bundle's contents.
+The AAX target can include an empty `Contents/Factory Presets` directory.
+The validator rejects other empty directories.
+
 The validator requires Apple command line tools, Python 3 and PACE Fusion's `wraptool`.
 It does not install or publish. Independently verify the approved SDK archive
 and Vellum version before building. Retain the accepted notarization receipt,

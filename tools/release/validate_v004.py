@@ -235,7 +235,7 @@ def check_distribution(root):
 
 def check_payloads(root, args, sdk_hash, vellum_hash, provider):
     components = check_distribution(root)
-    require({component.name for component in root.glob("*.pkg")} == set(components),
+    require({entry.name for entry in root.iterdir()} == {"Distribution", *components},
             "unexpected top-level component set")
     found = {}
     for component in root.glob("*.pkg"):
@@ -272,7 +272,12 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
                 # Only the directories needed to reach this component's own bundle may sit outside it.
                 require(path.is_dir() and relative in expected_bundle.parents,
                         f"extra path or wrong component: {relative}")
-            elif not path.is_dir():
+            elif path.is_dir():
+                # This AAX directory is intentionally created by the native preview target.
+                require(any(path.iterdir()) or (BUNDLES[expected_bundle] == "AAX"
+                        and relative == expected_bundle / "Contents/Factory Presets"),
+                        f"unexpected empty directory: {relative}")
+            else:
                 require(path.is_file(), f"unsupported payload member: {relative}")
                 marker = FORBIDDEN.search(path.read_bytes())
                 if marker:

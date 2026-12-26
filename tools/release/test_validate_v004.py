@@ -139,7 +139,11 @@ class InstallerChecks(unittest.TestCase):
     @unittest.skipUnless(all(shutil.which(tool) for tool in ("pkgbuild", "productbuild", "pkgutil")),
                          "requires macOS installer tools")
     def test_native_productbuild_manifest_with_synthetic_payloads(self):
+        (self.bundles["AAX"] / "Contents/Factory Presets").mkdir()
         self.build_native_product()
+        component = self.root / "productbuild" / f"{gate.NAME}.aax.pkg"
+        aax = next(path for path, fmt in gate.BUNDLES.items() if fmt == "AAX")
+        self.assertTrue((component / "Payload" / aax / "Contents/Factory Presets").is_dir())
 
     def build_native_product(self):
         # Exercise Apple's actual metadata and URL encoding. No signing or installation.
@@ -267,8 +271,37 @@ class InstallerChecks(unittest.TestCase):
                         self.check()
                 finally:
                     path.rmdir()
-        (self.bundles["AU"] / "Contents/Resources/Empty").mkdir()
+
+    def test_only_expected_empty_factory_preset_directory_is_allowed(self):
+        (self.bundles["AAX"] / "Contents/Factory Presets").mkdir()
         self.check()
+        for fmt, relative in (("AU", "Contents/Factory Presets"), ("AAX", "Contents/Resources/Empty")):
+            with self.subTest(fmt=fmt):
+                path = self.bundles[fmt] / relative
+                path.mkdir()
+                try:
+                    with self.assertRaisesRegex(ValueError, "unexpected empty directory"):
+                        self.check()
+                finally:
+                    path.rmdir()
+
+    def test_unrelated_expanded_root_entries_are_rejected(self):
+        root = self.root / "expanded"
+        for name in ("unexpected", "._Distribution"):
+            with self.subTest(name=name):
+                entry = root / name
+                if name.startswith("._"):
+                    entry.write_bytes(b"sidecar")
+                else:
+                    entry.mkdir()
+                try:
+                    with self.assertRaisesRegex(ValueError, "unexpected top-level"):
+                        self.check()
+                finally:
+                    if entry.is_file():
+                        entry.unlink()
+                    else:
+                        entry.rmdir()
 
     def test_install_scripts_cannot_change_the_verified_payload(self):
         component = self.root / "expanded" / f"{gate.NAME}.au.pkg"
