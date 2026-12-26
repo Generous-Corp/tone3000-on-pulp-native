@@ -2,7 +2,11 @@
 """Prepare a receipt manifest for manual live DAW verification.
 
 This tool only inventories installed hosts and records the test matrix. It does
-not launch a DAW, load a plug-in, or claim that any host test passed.
+not launch a DAW, load a plug-in, or claim that any host test passed. The
+plug-in bundle fingerprint and input path bindings are checked around private
+staging and publication. A concurrent change after the last check cannot be
+excluded, and a failed race can leave a new receipt in the originally opened
+output directory for manual review.
 """
 from __future__ import annotations
 import argparse
@@ -114,13 +118,14 @@ def check_output(parser, output, inputs):
     if os.path.lexists(output):
         parser.error("--output must be a new file")
     input_keys = tuple((root, path_key(root)) for root in inputs)
+    fingerprints = ((inputs[0], sha256(inputs[0])),)
     protected = {key for _, key in input_keys}
     destination = path_key(output)
     if any(destination[:len(root)] == root for root in protected):
         parser.error("--output must not change an input")
     if any(path_key(p) in protected for p in (STAGING_ROOT, *STAGING_ROOT.parents)):
         parser.error("cannot stage a receipt inside an input")
-    return protected, input_keys
+    return protected, input_keys, fingerprints
 
 
 def publish_new(source, destination):
@@ -139,7 +144,7 @@ def publish_new(source, destination):
         raise OSError(error, os.strerror(error), str(destination))
 
 
-def pin_output_parent(output, protected, input_keys, stack):
+def pin_output_parent(output, protected, input_keys, fingerprints, stack):
     """Pin existing direct directories across inventory without creating anything."""
     path = output.absolute()
     if path.name in ("", ".."):
@@ -174,17 +179,20 @@ def pin_output_parent(output, protected, input_keys, stack):
         for directory, name, initial in chain:
             current = os.stat(name, dir_fd=directory, follow_symlinks=False)
             if not os.path.samestat(current, initial):
-                raise ValueError("output directory changed during inventory")
+                raise ValueError("output directory changed during inventory or publication")
 
     def verify_inputs():
         for input_path, initial in input_keys:
             if path_key(input_path) != initial:
-                raise ValueError("input path changed during inventory")
+                raise ValueError("input path changed during inventory or publication")
+        for input_path, initial in fingerprints:
+            if sha256(input_path) != initial:
+                raise ValueError("input fingerprint changed during inventory or publication")
 
     @contextmanager
     def create():
         # Only the private stage is cleaned up. A destination name can be
-        # replaced at any time, even between an identity check and unlink.
+        # replaced at any time, including between the final checks and publish.
         with tempfile.TemporaryDirectory(dir=STAGING_ROOT) as scratch:
             staged = Path(scratch)
             for part in path.parent.relative_to(destination.parent).parts:
@@ -199,6 +207,7 @@ def pin_output_parent(output, protected, input_keys, stack):
             verify_inputs()
             publish_new(Path(scratch) / destination.name, destination)
             verify_chain()
+            verify_inputs()
             leaf = path.lstat()
             if not os.path.samestat(os.fstat(fd), leaf) or leaf.st_nlink != 1:
                 raise ValueError("output file changed during inventory")
@@ -226,8 +235,8 @@ def main() -> int:
     inputs = (args.plugin, args.fixture, args.logic_path, args.reaper_path, args.pro_tools_path)
     with ExitStack() as stack:
         try:
-            protected, input_keys = check_output(parser, args.output, inputs)
-            create_output = pin_output_parent(args.output, protected, input_keys, stack)
+            protected, input_keys, fingerprints = check_output(parser, args.output, inputs)
+            create_output = pin_output_parent(args.output, protected, input_keys, fingerprints, stack)
         except (OSError, ValueError, RuntimeError) as error:
             parser.error(f"invalid --output path: {error}")
         text = json.dumps(inventory(args, fmt), indent=2)
@@ -249,6 +258,11 @@ def inventory(args, fmt):
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "status": "prepared_only",
         "claims": {"live_host_verification": False, "realtime_a2": False},
+        "limitations": [
+            "This manifest records inventory and a test matrix only. It does not launch a host or verify audio.",
+            "The plug-in bundle is fingerprinted before inventory and rechecked before and after publication.",
+            "Concurrent changes after the final check cannot be excluded. A failed race can leave a receipt in the originally opened output directory.",
+        ],
         "hosts": {"logic": bundle_version(args.logic_path), "reaper": bundle_version(args.reaper_path),
                   "pro_tools": bundle_version(args.pro_tools_path)},
         "plugin": {"path": str(args.plugin), "exists": True, "format": fmt, "sha256": sha256(args.plugin)},

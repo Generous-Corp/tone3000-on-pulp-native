@@ -9,6 +9,7 @@ import io
 import json
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -168,6 +169,44 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
             self.invoke(receipts / "receipt.json")
         self.assertEqual(MODULE.sha256(self.plugin), before)
         self.assertFalse((self.root / "old" / "receipt.json").exists())
+
+    def test_plugin_replacement_during_inventory_is_rejected(self):
+        output = self.root / "receipt.json"
+        binary = self.plugin / "Contents/binary"
+        before = MODULE.sha256(self.plugin)
+
+        def replace(*args):
+            binary.write_bytes(b"replacement plugin bytes")
+            return "Test authority"
+
+        with mock.patch.object(MODULE, "codesign_identity", side_effect=replace), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertNotEqual(MODULE.sha256(self.plugin), before)
+        self.assertFalse(output.exists())
+
+    def test_input_alias_switch_after_precheck_is_rejected_without_deleting(self):
+        first = self.root / "first"
+        first.mkdir()
+        current = self.root / "current"
+        current.symlink_to(first, target_is_directory=True)
+        receipts = self.root / "receipts"
+        receipts.mkdir()
+        sentinel = receipts / "keep.txt"
+        sentinel.write_text("preserve me")
+        output = receipts / "receipt.json"
+        publish = MODULE.publish_new
+
+        def switch_alias(source, destination):
+            current.unlink()
+            current.symlink_to(receipts, target_is_directory=True)
+            return publish(source, destination)
+
+        with mock.patch.object(MODULE, "publish_new", side_effect=switch_alias), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output, logic=current / "Logic Pro.app")
+        self.assertEqual(sentinel.read_text(), "preserve me")
+        self.assertTrue(output.exists())
 
     def test_existing_input_parent_alias_cannot_change_during_inventory(self):
         current = self.root / "current"
@@ -412,14 +451,16 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         self.assertEqual(self.fixture_sha256, hashlib.sha256(self.fixture.read_bytes()).hexdigest())
 
     def test_output_help_documents_same_volume_limit(self):
-        with contextlib.redirect_stdout(io.StringIO()) as help_text, \
+        with mock.patch.dict(os.environ, {"COLUMNS": "32"}), \
+                contextlib.redirect_stdout(io.StringIO()) as help_text, \
                 mock.patch.object(sys, "argv", [str(MODULE_PATH), "--help"]), \
                 self.assertRaises(SystemExit) as exited:
             MODULE.main()
         self.assertEqual(exited.exception.code, 0)
-        self.assertIn("same volume as fixed staging", help_text.getvalue())
-        self.assertIn("Cross-volume output is", help_text.getvalue())
-        self.assertIn("rejected", help_text.getvalue())
+        normalized = re.sub(r"\s+", " ", help_text.getvalue())
+        self.assertIn("same volume as fixed staging", normalized)
+        self.assertIn("Cross-volume output is", normalized)
+        self.assertIn("rejected", normalized)
 
 
 if __name__ == "__main__":
