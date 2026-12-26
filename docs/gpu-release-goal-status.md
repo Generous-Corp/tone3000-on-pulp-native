@@ -453,3 +453,8 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 ## Execution loop recovery — 2026-12-26T02:58Z
 
 - Packaging audit found AppleDouble metadata is environment-sensitive on this Mac. Native packaging from the GUI-backed process tree or Homebrew Python produced 58 unwanted BOM members per synthetic component even after xattr cleanup. The same six native variations executed through `ssh m5` with `/usr/bin/python3 -B` and system packaging tools produced zero AppleDouble entries across all five BOMs and passed the unsigned inventory checks. Receipt `/Users/danielraffel/Library/Logs/tone3000-release/package-audit/native-controls-ssh-system-m5.log` is 730 bytes, SHA-256 `fe82f6ab8986ef171cd6975fc47beab264cbb04d58896fa2e4991a0e1abdcb2b`. This is a packaging-environment prerequisite, not a signed release artifact.
+
+## Execution loop recovery — 2026-12-26T03:00Z
+
+- Astra found further PR21 provenance gaps. The checklist repair at `50e63d2ac5b1df292883ef9e5345a9c0b898aa3d` now requires SDK version, official-release profile/build profile, arm64 platform, disabled development features, and a single regular Vellum version directory/record with schema, pinned-release source, verified flag, tag, version, archive digest, and manifest digest checks before configure. The extracted shell blocks pass `bash -n` and `git diff --check`; CI and exact-head review are rerunning.
+- PR14279 strict Vellum repair is still local-only. Astra requires one more round for symlinked version-directory rejection and explicit JSON type checks, in addition to the unresolved external root archive identity contract. No Pulp SDK is admitted.
