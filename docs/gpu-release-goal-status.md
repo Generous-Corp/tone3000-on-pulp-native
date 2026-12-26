@@ -733,6 +733,24 @@ The review confirms that the claims remain synthetic and fail-closed. Direct
 `-m astra` selection was unavailable for the ChatGPT account, so this receipt
 uses the available Subrouter Astra-compatible route.
 
+## Recovery validator rerun 2026-12-26 16:40 UTC
+
+A fresh fail-closed release-validator rerun completed all 25 available tests in
+1.554 seconds. The transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/release-validation-rerun-1640.log`,
+with SHA-256
+`0a4acec25e1d82d6f96b5fb46bc0bbff751962530faf6ecdf6b170b89d6b22`. This
+proves only the validator behavior. It does not qualify the held SDK, produce
+release artifacts, establish live-host verification, or authorize publication.
+
+At this recovery point, tone3000 PR 27 is at repaired head
+`1d6d4f787367ab894ff78278d9918d397cbafe26`, and the stacked Pulp A2 proof PR
+14301 is at `ed380902a55f9f98b7d8ad8524c37d53186553e6`. PR 27 still needs the
+standing reviewer to clear the exact-head HOLD. PR 14301 has an Astra-compatible
+exact-head APPROVE receipt with SHA-256
+`4302de33f35e9898579566f5cebe195450281f72ece6193cc8724b8ad9f03614`, but
+remains stacked on the bounded A2 provider contract milestone.
+
 ## SDK marker recheck 2026-12-26 15:53 UTC
 
 A fresh archive scan rechecked both candidate SDKs without building or
