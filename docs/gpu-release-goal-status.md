@@ -196,3 +196,7 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 
 - PR 24 was repaired at exact head `c138b0099954f7af2c2d68cda693b1e3da80545b`. Each `instance_gpu.blocks` value must now equal that run's delivered GPU block count, with a regression that mutates one lane while keeping the aggregate total unchanged. The synthetic suite passes 6/6 and `git diff --check` is clean. Fresh Astra review is pending. This remains synthetic harness evidence only.
 - Astra's earlier PR 20, PR 21 and PR 24 findings were repaired and rechecked. PR 20's new Distribution-ref hardening is in progress on the validator branch.
+
+## Execution loop recovery — 2026-12-26T01:23Z
+
+- Fresh Astra review passed PR 20 exact head `af3bfae66e051a6a6d2f76c83d998160136af6bf`. Distribution choice, receipt/component mapping, missing/duplicate/unversioned/cross-mapped refs, and historical pkgbuild manifest cases are fail-closed. PR 24 exact head `c138b0099954f7af2c2d68cda693b1e3da80545b` also passed review with per-lane block-count enforcement and 6/6 synthetic tests. Both remain draft and unarmed while CI and standing review are pending.
