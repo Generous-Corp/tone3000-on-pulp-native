@@ -127,10 +127,14 @@ for suite in test_validate_v004 test_stage_v004; do
   /usr/bin/python3 -B - "$suite" <<'PY'
 import sys, unittest
 sys.path.insert(0, "tools/release")
-tests = unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])
-count = tests.countTestCases()
-result = unittest.TextTestRunner(verbosity=2).run(tests)
-if not count or result.testsRun != count or not result.wasSuccessful() or result.skipped:
+try:
+    tests = unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])
+    count = tests.countTestCases()
+    result = unittest.TextTestRunner(verbosity=2).run(tests)
+except SystemExit as error:
+    raise SystemExit("required suite exited prematurely") from error
+if (not count or result.testsRun != count or not result.wasSuccessful()
+        or result.skipped or result.expectedFailures):
     sys.exit("required tests must run and pass")
 PY
 done
@@ -156,10 +160,17 @@ payload. Check one and four instances, editor reopen, sign-in after host restart
 explicit logout, CPU fallback, model changes, impulse latency, full tail and state
 restore. Record host-rate results separately from the 48 kHz A1 matrix.
 
-- [ ] Logic Pro: load the AU, exercise the eligibility UX, and render at 44.1, 48,
-  and 96 kHz.
-- [ ] REAPER: load the VST3 or CLAP and render the same three rates.
-- [ ] Pro Tools: load the PACE-signed AAX and render the same three rates.
+Require separate receipts for all five formats. In each one, start signed out,
+complete sign-in, load a catalog tone, quit and reopen, verify the session,
+then explicitly sign out. Capture the eligibility control and the reason for
+any fallback. Keep secrets and account data out of the receipts. Run the
+audio checks at 44.1, 48 and 96 kHz.
+
+- [ ] Test the standalone app.
+- [ ] Test AUv2 in Logic Pro.
+- [ ] Test VST3 in REAPER.
+- [ ] Test CLAP in REAPER in a separate session.
+- [ ] Test the PACE-signed AAX in Pro Tools.
 
 ## Publication gate
 

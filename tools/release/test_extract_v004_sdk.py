@@ -126,16 +126,30 @@ class Preflight(unittest.TestCase):
         validator.write_text("#!/bin/bash\ntouch reached-validator\n")
         validator.chmod(0o755)
         good = "import unittest\nclass Sample(unittest.TestCase):\n    def test_gate(self): pass\n"
-        (tools / "test_stage_v004.py").write_text(good)
-        for test in ("", good.replace("pass", "self.fail()"), good):
-            (tools / "test_validate_v004.py").write_text(test)
-            # End immediately before the validator invocation, so the test
-            # never requires real release inputs or invokes a signing tool.
-            prefix = validate.split('\ntools/release/validate-v004.sh "$PKG"')[0]
-            result = subprocess.run(["bash", "-c", prefix + "\ntools/release/validate-v004.sh"],
-                                    cwd=self.root, capture_output=True, timeout=15)
-            self.assertEqual(test == good, result.returncode == 0, result.stderr)
-            self.assertEqual(test == good, (self.root / "reached-validator").exists())
+        bad_cases = {
+            "empty": "",
+            "failure": good.replace("pass", "self.fail()"),
+            "skip": good.replace("pass", 'self.skipTest("skipped")'),
+            "import exit": "import sys\nsys.exit(0)\n",
+            "load exit": good + "def load_tests(*args): raise SystemExit(0)\n",
+            "expected failure": good.replace("    def test_gate", "    @unittest.expectedFailure\n    def test_gate")
+                                    .replace("pass", "self.fail()"),
+        }
+        # Run the actual Bash gate with a sentinel validator, never the signing tools.
+        prefix, command, _ = validate.partition('\ntools/release/validate-v004.sh "$PKG"')
+        self.assertTrue(command)
+        reached = self.root / "reached-validator"
+        suites = ("test_validate_v004.py", "test_stage_v004.py")
+        for suite in suites:
+            for label, test in {**bad_cases, "pass": good}.items():
+                with self.subTest(suite=suite, case=label):
+                    reached.unlink(missing_ok=True)
+                    for filename in suites:
+                        (tools / filename).write_text(test if suite == filename else good)
+                    result = subprocess.run(["bash", "-c", prefix + "\ntools/release/validate-v004.sh"],
+                                            cwd=self.root, capture_output=True, timeout=15)
+                    self.assertEqual(label == "pass", result.returncode == 0, result.stderr)
+                    self.assertEqual(label == "pass", reached.exists())
 
 
 if __name__ == "__main__":
