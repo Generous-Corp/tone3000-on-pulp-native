@@ -152,6 +152,17 @@ void testRateAndRestoreConsistency(const Json& root) {
           "A2 import follows the rate eligibility classification");
   }
 
+  for (const auto rate : {44100, 96000}) {
+    for (std::size_t child = 0; child < root["config"]["submodels"].size(); ++child) {
+      auto candidate = root;
+      candidate["config"]["submodels"][child]["model"]["sample_rate"] = rate;
+      const auto serialized = candidate.dump();
+      check(t3k::describeGpuModel(bytes(serialized)).eligibility == GpuEligibility::UnsupportedRate &&
+                !t3k::importA2Model(bytes(serialized), child == 0 ? 0.25 : 0.75),
+            "Nested A2 child rate is rejected consistently");
+    }
+  }
+
   // A save/load-style JSON round trip must not change the selected tier or
   // offsets. This checks model-state restoration without exercising a host.
   auto restored = Json::parse(original);
