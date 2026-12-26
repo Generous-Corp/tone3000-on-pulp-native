@@ -295,3 +295,9 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 
 - Pulp PR 14279 exact head `d835059f02655420ef3b1ee42c18b2162d8ea649` is now open draft with CI running. Its focused producer contract and Astra review are complete, while the required review-verdict and release-path checks remain pending. No SDK or release artifact is admitted.
 - TONE3000 PR 21 exact head `5207e10d56a680d94c80a2c216786fc0da61e60` is fully green, including macOS, but remains draft because the required standing `review-verdict` is absent. PR 20 and PR 24 still have their macOS acceptance checks queued. PR23 ledger head is `643713a3738296ed4f5d178ebadd70b0297e0ecd` with macOS acceptance queued.
+
+## Execution loop recovery — 2026-12-26T02:01Z
+
+- A2 native provider test changes are committed locally on the isolated Pulp branch at `9b76caea5efa8f3b3ca627c29d83acec04131274` with tree `7b7b064c4d5ad23bc93b0c0aa130696f5e5bdc`. `git diff --check` and dead-test guard pass. The governed Release arm64 test binary is 1,474,816 bytes with SHA-256 `742a3fd1db0ba9861036bc4af08db765b9eabd461d0b1ea90f89b20d02d899f2`.
+- With a required GPU adapter, the native A2 test passed 2,012 assertions in 2 tests across three consecutive CTest repetitions. Final receipt logs are `native-final.log` SHA-256 `7d4e4e8b1c77a9ccd65f86692365e5d5a895c7a96dd4d713614ea4c8dd536aab` and `native-ctest.log` SHA-256 `adf553aea2fa10b0077c28ad1c7bebb3cdc1caca6ca96843d5368c785bd3b686`. Astra exact-head review is in progress. No push, approval, merge, or A2 realtime claim is made.
+- A private real-fixture render completed 612/612 terminal completions per model on the Apple M5 Max with no runtime copies, maps, writes, or fallbacks. Residual calculation and exact fixture hashes remain in progress, and this private diagnostic is not a blocking-readback or public realtime receipt.
