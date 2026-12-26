@@ -5,67 +5,20 @@ artifact identity. Do not publish, or describe a host as verified, while any req
 item is pending. The SDK must be the independently scanned, corrected Pulp/Vellum
 release and its archive SHA must be recorded before configuration.
 
-## Inputs and provenance
+## Required build evidence
 
-- [ ] Record `git rev-parse HEAD`, `git status --porcelain`, Pulp source SHA, SDK
-  release/version and archive SHA, Vellum version, AAX SDK identity, model and fixture
-  paths and SHA-256 values.
-- [ ] Confirm the source worktree is clean. Stop if `source_git_dirty=true`.
-- [ ] Independently scan the SDK and provider binaries for forbidden held-SDK/Vellum
-  markers. Record the scan output and reject a matching archive.
+This checklist starts with an independently reviewed build receipt. It provides
+no SDK extraction or configuration procedure. **Stop here if the build receipt
+is missing, incomplete or tied to a different candidate.**
 
-## Clean governed build
-
-Use a fresh worktree at the approved main commit and an exported catalog client
-ID. Use absolute paths and a clean Bash process. Stop if any step fails. Run
-`python3 -B tools/release/test_extract_v004_sdk.py` before the build.
-Use the published arm64 digests from the approved release, independently of
-the downloaded files. The extraction helper expects a directory and regular
-file archive. Investigate any layout change before using it.
-
-```bash
-set -euo pipefail
-: "${T3K_CATALOG_CLIENT_ID:?Set the registered catalog client ID}"
-: "${PULP_SOURCE:?Set the clean Pulp checkout}" "${AAX_SDK_DIR:?Set the Avid SDK root}"
-: "${SOURCE_SHA:?Set the approved main commit}" "${PULP_SOURCE_SHA:?Set the Pulp tag commit}"
-: "${PULP_SDK_VERSION:?Set the approved SDK version}" "${VELLUM_VERSION:?Set the Vellum version}"
-: "${PULP_SDK_ARCHIVE:?Set the Pulp SDK archive}" "${VELLUM_SDK_ARCHIVE:?Set the Vellum SDK archive}"
-: "${APPROVED_PULP_SDK_ARCHIVE_SHA256:?Set the Pulp digest}"
-: "${APPROVED_VELLUM_ARCHIVE_SHA256:?Set the Vellum digest}"
-export T3K_CATALOG_CLIENT_ID
-test -x "$PULP_SOURCE/tools/ci/governed-build.sh"
-test -d "$AAX_SDK_DIR"
-tone_head=$(git rev-parse --verify HEAD)
-pulp_head=$(git -C "$PULP_SOURCE" rev-parse --verify HEAD)
-tag_head=$(git -C "$PULP_SOURCE" rev-parse --verify "refs/tags/v$PULP_SDK_VERSION^{commit}")
-test "$tone_head" = "$SOURCE_SHA"
-test "$pulp_head" = "$PULP_SOURCE_SHA"
-test "$tag_head" = "$pulp_head"
-tone_status=$(git status --porcelain --untracked-files=all)
-pulp_status=$(git -C "$PULP_SOURCE" status --porcelain --untracked-files=all)
-test -z "$tone_status"
-test -z "$pulp_status"
-test ! -e build-v0.0.4
-test ! -L build-v0.0.4
-SDK_EXTRACT_ROOT=$(mktemp -d "$(dirname "$PWD")/tone-sdk.XXXXXXXX")
-PULP_SDK="$SDK_EXTRACT_ROOT/pulp-sdk"
-python3 -B tools/release/extract_v004_sdk.py "$SDK_EXTRACT_ROOT" "$PULP_SDK_ARCHIVE" "$APPROVED_PULP_SDK_ARCHIVE_SHA256" \
-    "$VELLUM_SDK_ARCHIVE" "$APPROVED_VELLUM_ARCHIVE_SHA256" "$PULP_SOURCE" \
-    "$pulp_head" "$PULP_SDK_VERSION" "$VELLUM_VERSION"
-python3 -B "$PULP_SOURCE/tools/scripts/sdk_provenance.py" verify \
-  --prefix "$PULP_SDK" --platform darwin-arm64 --source-sha "$PULP_SOURCE_SHA"
-cmake -S native -B build-v0.0.4 -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_PREFIX_PATH="$PULP_SDK" \
-  -DPulp_DIR:PATH="$PULP_SDK/lib/cmake/Pulp" -DT3K_BUILD_VERSION=0.0.4 \
-  -DPULP_ENABLE_AAX:BOOL=ON -DPULP_AAX_SDK_DIR="$AAX_SDK_DIR" \
-  -DT3K_AAX_PREVIEW:BOOL=ON -DT3K_REQUIRE_CATALOG_SIGN_IN=ON
-grep -Fx "Pulp_DIR:PATH=$PULP_SDK/lib/cmake/Pulp" build-v0.0.4/CMakeCache.txt
-"$PULP_SOURCE/tools/ci/governed-build.sh" cmake --build build-v0.0.4 \
-  --target Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 \
-  Tone3000Native_CLAP Tone3000Native_AAX tone3000-check-rig-state \
-  tone3000-test-gpu-eligibility tone3000-render-model
-```
-
+- [ ] Verify that the recorded source is a clean, approved main commit and
+  that all five outputs come from one governed Release build.
+- [ ] Verify the corrected official SDK release, Pulp tag and commit, Vellum
+  version, both approved archive digests, AAX SDK identity and the clean
+  forbidden-marker scans of the SDK, provider and products.
+- [ ] Require separate proof of which SDK configuration, imported libraries,
+  headers and provider the build actually used. A matching SDK archive hash
+  alone cannot establish this. Reject any unverified dependency or path.
 - [ ] Save the log, the compiler and toolchain versions, and every output bundle
   path, size, and SHA-256. Hash the five unsigned executables in the governed
   build log before staging. Retain the checksum file and its own SHA-256.
@@ -107,8 +60,9 @@ grep -Fx "Pulp_DIR:PATH=$PULP_SDK/lib/cmake/Pulp" build-v0.0.4/CMakeCache.txt
   Gatekeeper assessment on the installed app. Generate the final package SHA-256 only
   after stapling.
 
-Retain the governed build output containing the verified archive hashes. The same
-values are reused below for final validation. Record the exact validator source
+Use the verified values and absolute paths from the approved build receipt
+in a clean Bash environment for final validation. Run
+`python3 -B tools/release/test_v004_checklist.py` to test the checklist gate. Record the exact validator source
 commit and its focused test transcript with the release receipts before treating
 the validation step as satisfied.
 
@@ -178,5 +132,5 @@ audio checks at 44.1, 48 and 96 kHz.
   Repair every actionable finding and rerun affected checks.
 - [ ] Confirm CI, exact-head review, SDK scan, matrix, host receipts, signatures,
   notarization, stapling, and Gatekeeper are all recorded in the status ledger.
-- [ ] Only then have the standing steward publish v0.0.4. Record the public release URL,
+- [ ] Only then publish v0.0.4 through the authorized release workflow. Record the public release URL,
   source commit, package SHA-256, SDK/Pulp/Vellum versions, and all receipt references.
