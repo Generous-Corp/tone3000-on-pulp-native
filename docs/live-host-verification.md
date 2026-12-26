@@ -1,9 +1,9 @@
 # TONE3000 live host verification
 
 `native/tools/prepare-live-host-verification.py` creates one receipt manifest
-for manual verification against one exact shipped plug-in bundle and the pinned
-stereo fixture. Invoke it separately for the AUv2, VST3, and AAX bundles, with
-one output manifest per format. It only inventories installed applications and
+for manual verification against one exact shipped app or plug-in bundle and
+the pinned stereo fixture. Run it separately for all five formats, with one
+new output manifest per format. It only inventories installed applications and
 records the required matrix. A `prepared_only` manifest is not evidence of a
 host pass or A2 realtime support.
 
@@ -20,9 +20,20 @@ python3 native/tools/prepare-live-host-verification.py \
   --vellum-archive-sha256 <vellum-archive-sha256>
 ```
 
-Use a new output file outside the inputs for every invocation. The suffix
-selects AU (`.component`), VST3 (`.vst3`) or AAX (`.aaxplugin`). Pass
-`--source-commit`, `--pulp-version`, `--pulp-source-commit`,
+Use a new output file outside the inputs for every invocation. Supply the
+standalone app itself to `--plugin` so its version and bundle fingerprint
+come from the same app. Only the standalone manifest inventories that app
+as a host. Use separate REAPER sessions for VST3 and CLAP.
+
+| Shipped bundle | Host |
+| --- | --- |
+| Standalone (`.app`) | The supplied app |
+| AUv2 (`.component`) | Logic Pro |
+| VST3 (`.vst3`) | REAPER |
+| CLAP (`.clap`) | REAPER |
+| AAX (`.aaxplugin`) | Pro Tools |
+
+Pass `--source-commit`, `--pulp-version`, `--pulp-source-commit`,
 `--pulp-sdk-archive-sha256`, `--vellum-version` and
 `--vellum-archive-sha256` from the independently approved release record. The
 commit and archive digest arguments are validated as lowercase hexadecimal
@@ -40,9 +51,9 @@ targets. Use the same algorithm on the expanded and installed bundles.
 Run `python3 -B native/tools/test_prepare_live_host_verification.py` for
 the inventory tests.
 
-For each of Logic Pro (AU), REAPER (VST3), and Pro Tools (AAX), record the exact
-host build, plug-in SHA-256, loaded module identity and SHA-256, sample rate
-(44.1, 48, and 96 kHz), block size, one and four instances, grouped membership
+For each of the five formats, record the exact host build, app or plug-in
+SHA-256, loaded module identity and SHA-256, sample rate (44.1, 48, and
+96 kHz), block size, one and four instances, grouped membership
 and output sequence, catalog sign-in persistence across a host restart, the
 selected GPU or CPU path, the GPU status message, the explicit CPU fallback
 result, grouped deadline and fallback behavior, impulse latency in frames,

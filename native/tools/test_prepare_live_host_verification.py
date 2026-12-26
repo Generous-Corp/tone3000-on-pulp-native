@@ -95,7 +95,8 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         self.assertEqual(matrix["sample_rates_hz"], rates)
         self.assertEqual(matrix["host_formats"], [
             {"host": host, "format": fmt, "rates_hz": rates}
-            for host, fmt in (("logic", "AU"), ("reaper", "VST3"), ("pro_tools", "AAX"))])
+            for host, fmt in (("standalone", "Standalone"), ("logic", "AU"),
+                              ("reaper", "VST3"), ("reaper", "CLAP"), ("pro_tools", "AAX"))])
         expected_fields = {
             "host_version_and_build", "plugin_format_and_path", "plugin_process_identity",
             "plugin_bundle_sha256", "loaded_module_identity", "loaded_module_sha256",
@@ -109,6 +110,56 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
             "sdk_pulp_vellum_archive_digests",
         }
         self.assertEqual(set(matrix["required_receipts"]), expected_fields)
+
+    def test_separate_manifests_for_every_release_bundle(self):
+        for suffix, host, fmt in ((".app", "standalone", "Standalone"), (".component", "logic", "AU"),
+                                  (".vst3", "reaper", "VST3"), (".clap", "reaper", "CLAP"),
+                                  (".aaxplugin", "pro_tools", "AAX")):
+            with self.subTest(fmt=fmt):
+                bundle = self.root / ("Preview" + suffix)
+                (bundle / "Contents").mkdir(parents=True)
+                (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps({
+                    "CFBundleIdentifier": "test." + fmt, "CFBundleShortVersionString": "0.0.4",
+                    "CFBundleVersion": "4"}))
+                result = self.invoke(self.root / (fmt + ".json"), plugin=bundle)
+                self.assertEqual(result["plugin"], {"format": fmt, "path": str(bundle),
+                                 "exists": True, "sha256": MODULE.sha256(bundle)})
+                self.assertEqual(result["status"], "prepared_only")
+                self.assertEqual(result["claims"], {"live_host_verification": False, "realtime_a2": False})
+                self.assertEqual([row["host"] for row in result["matrix"]["host_formats"]
+                                  if row["format"] == fmt], [host])
+                if fmt == "Standalone":
+                    self.assertEqual(result["hosts"][host], {"path": str(bundle), "present": True,
+                                     "bundle_id": "test.Standalone", "version": "0.0.4", "build": "4"})
+                else:
+                    self.assertNotIn("standalone", result["hosts"])
+                if fmt == "CLAP":
+                    self.assertEqual(result["hosts"][host]["path"], str(self.root / "REAPER.app"))
+
+    def test_new_formats_still_require_real_bundle_directories(self):
+        for suffix in (".app", ".clap"):
+            for kind in ("file", "link"):
+                with self.subTest(suffix=suffix, kind=kind):
+                    path = self.root / (kind + suffix)
+                    if kind == "link":
+                        path.symlink_to(self.plugin, target_is_directory=True)
+                    else:
+                        path.touch()
+                    output = self.root / ("receipt" + suffix + ".json")
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        self.invoke(output, plugin=path)
+                    self.assertFalse(output.exists())
+
+    def test_standalone_cannot_borrow_version_from_another_app(self):
+        app = self.root / "Preview.app"
+        (app / "Contents").mkdir(parents=True)
+        other = self.root / "unrelated.plist"
+        other.write_bytes(plistlib.dumps({"CFBundleVersion": "123"}))
+        (app / "Contents/Info.plist").symlink_to(other)
+        result = self.invoke(self.root / "standalone.json", plugin=app)
+        self.assertIn("error", result["hosts"]["standalone"])
+        self.assertNotIn("build", result["hosts"]["standalone"])
+        self.assertEqual(result["status"], "prepared_only")
 
     def test_argument_names_are_not_abbreviated(self):
         argv = [str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),

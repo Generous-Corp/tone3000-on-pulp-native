@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare a receipt manifest for manual live DAW verification.
+"""Prepare a receipt manifest for manual standalone or DAW verification.
 
 This tool only inventories installed hosts and records the test matrix. It does
 not launch a DAW, load a plug-in, or claim that any host test passed. The
@@ -31,7 +31,13 @@ from pathlib import Path
 
 from tone3000_bundle_hash import read_regular_file, sha256
 
-FORMATS = {".component": "AU", ".vst3": "VST3", ".aaxplugin": "AAX"}
+HOST_FORMATS = {
+    ".app": ("standalone", "Standalone"),
+    ".component": ("logic", "AU"),
+    ".vst3": ("reaper", "VST3"),
+    ".clap": ("reaper", "CLAP"),
+    ".aaxplugin": ("pro_tools", "AAX"),
+}
 HOSTS = {
     "logic": Path("/Applications/Logic Pro.app"),
     "reaper": Path("/Applications/REAPER.app"),
@@ -70,11 +76,16 @@ def exact_commit(value: str) -> str:
     return exact_hex(value, "source commit", HEX_COMMIT_LENGTHS)
 
 
-def bundle_version(app: Path) -> dict:
+def bundle_version(app: Path, *, standalone=False) -> dict:
     info = app / "Contents/Info.plist"
     try:
-        with info.open("rb") as fh:
-            plist = plistlib.load(fh)
+        if standalone:
+            # The shipped app is its own host. Never follow a metadata link
+            # outside the bundle whose bytes are fingerprinted.
+            plist = plistlib.loads(read_regular_file(info))
+        else:
+            with info.open("rb") as fh:
+                plist = plistlib.load(fh)
         keys = ("CFBundleIdentifier", "CFBundleShortVersionString", "CFBundleVersion")
         if not isinstance(plist, dict) or any(
             key in plist and not isinstance(plist[key], str) for key in keys
@@ -366,7 +377,7 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
 
 def main() -> int:
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("--plugin", type=Path, required=True, help="exact shipped plug-in bundle")
+    parser.add_argument("--plugin", type=Path, required=True, help="exact shipped app or plug-in bundle")
     parser.add_argument("--fixture", type=Path, required=True, help="pinned stereo WAV fixture")
     parser.add_argument("--output", type=Path, required=True,
                         help="new file on the same volume as fixed staging (/private/tmp on macOS). "
@@ -381,9 +392,10 @@ def main() -> int:
     parser.add_argument("--reaper-path", type=Path, default=HOSTS["reaper"])
     parser.add_argument("--pro-tools-path", type=Path, default=HOSTS["pro_tools"])
     args = parser.parse_args()
-    fmt = FORMATS.get(args.plugin.suffix.lower())
-    if not fmt or args.plugin.is_symlink() or not args.plugin.is_dir():
-        parser.error("--plugin must be an AU, VST3 or AAX directory bundle")
+    selection = HOST_FORMATS.get(args.plugin.suffix.lower())
+    if not selection or args.plugin.is_symlink() or not args.plugin.is_dir():
+        parser.error("--plugin must be a Standalone, AU, VST3, CLAP or AAX directory bundle")
+    _, fmt = selection
     inputs = {"--plugin": args.plugin, "--fixture": args.fixture, "--logic-path": args.logic_path,
               "--reaper-path": args.reaper_path, "--pro-tools-path": args.pro_tools_path}
     with ExitStack() as stack:
@@ -413,20 +425,22 @@ def inventory(args, fmt, fingerprints):
     initial = {option: value for option, (_, _, value) in fingerprints.items()}
     if fixture["sha256"] != initial["--fixture"]:
         raise ValueError("fixture fingerprint changed during inventory")
-    formats = [{"host": "logic", "format": "AU", "rates_hz": list(RATES)},
-               {"host": "reaper", "format": "VST3", "rates_hz": list(RATES)},
-               {"host": "pro_tools", "format": "AAX", "rates_hz": list(RATES)}]
+    formats = [{"host": host, "format": name, "rates_hz": list(RATES)}
+               for host, name in HOST_FORMATS.values()]
+    hosts = {"logic": bundle_version(args.logic_path), "reaper": bundle_version(args.reaper_path),
+             "pro_tools": bundle_version(args.pro_tools_path)}
+    if fmt == "Standalone":
+        hosts["standalone"] = bundle_version(args.plugin, standalone=True)
     manifest = {
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "status": "prepared_only",
         "claims": {"live_host_verification": False, "realtime_a2": False},
         "limitations": [
             "This manifest records inventory and a test matrix only. It does not launch a host or verify audio.",
-            "The plug-in bundle and any readable regular fixture are fingerprinted before inventory and rechecked before and after publication.",
+            "The app or plug-in bundle and any readable regular fixture are fingerprinted before inventory and rechecked before and after publication.",
             "Concurrent changes after the final check cannot be excluded. Descriptor-relative publication keeps a failed race in the originally opened output directory.",
         ],
-        "hosts": {"logic": bundle_version(args.logic_path), "reaper": bundle_version(args.reaper_path),
-                  "pro_tools": bundle_version(args.pro_tools_path)},
+        "hosts": hosts,
         "plugin": {"path": str(args.plugin), "exists": True, "format": fmt, "sha256": initial["--plugin"]},
         "fixture": {"path": str(args.fixture), **fixture},
         "provenance": {"source_commit": args.source_commit, "pulp_version": args.pulp_version,
