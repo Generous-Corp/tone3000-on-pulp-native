@@ -5,6 +5,12 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
+## Persistent execution-loop update — 18:01 UTC
+
+The corrected-SDK lane recovered after the session interruption. The official Pulp v1.314.0 darwin-arm64 SDK remains held. Its 197,085,994-byte archive hashes to `e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9`; the complete format archive still contains `watcher_loop`, `PULP_RELOAD_DEV_WATCHER_ACTIVE` and `PULP_RELOAD_LOGIC_PATH`. The official preflight receipt `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/sdk-marker-1111/sdk-1405/official-release-preflight.log` is 3,865 bytes and hashes to `3fcb879885948f9a74f1ab67cb8859487709ac96246974e017c4c7bd7f20fe72`. Vellum v0.2.13 remains the pinned archive at `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`.
+
+A locally owned calibration successor at `b366407a445ef8ed59dfc0652b63bf785da145f7` repaired all 17 second-round failing controls. Three seeds each passed 49,718 assertions across 10 tests. This is source-owned calibration evidence only. The lane is collecting fresh Astra, governed-gate and refreshed-SDK reports. No release or publication claim is made.
+
 ## Persistent execution-loop update — 17:56 UTC
 
 The initial Astra approval for scanner head `238108c0e3f6d36b30b952d32a285adeec0e5449` was superseded by a fresh exact-head HOLD. The review found P1 defects where a stale `GPU_RUNTIME_SKIA_DIR` or environment-selected root can survive with runtime disabled or a prefix, and where a broken builder symlink can leave stale flat headers authoritative. It also found a P2 source-relative/generated symlink escape that can be silently ignored when an SDK header has the same name. The exact report `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/skia-fresh-astra-238108c0e3.md` hashes to `f9ddd414c46dd49c673e936eb73e29a9f10f052733dc7c2b1d8a351dfd0064dd`; the 129-test selftest transcript hashes to `a10607f3748c5e15e9b06f11fa97b5dd0aecb4b373011afb80af43f7c7932ad4`. No scanner PR will be opened until the effective-root cache and escaping-symlink repairs pass fresh Astra review.
