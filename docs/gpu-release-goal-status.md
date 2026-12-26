@@ -66,7 +66,10 @@ repair receipt index SHA-256 is
 `e626ccedbf77589c93dfa6f122c702219cd07622fb2712ecc4294d30f2e6c213`. The
 helper now enumerates Standalone, AUv2, VST3, CLAP and AAX in prepared-only
 mode. Live editor reopen and complete host identity fields remain required.
-No live-host receipt exists. The ledger branch validator rerun passed 68 tests with 2 skips
+No live-host receipt exists. PR 43 has all seven exact-head checks green. Its
+23,454-byte check receipt hashes to
+`e4148f912fcd05723fead03a4b4693bc5666c536f347359d41f2b4c2efa3fdb2` and it
+is waiting for the standing reviewer. The ledger branch validator rerun passed 68 tests with 2 skips
 and hashes to `cf3f4cd2db80e8297b9fec6a02f50d99ee12c8d0bafadd6068b877b77b8bbe74`.
 This exact ledger is carried by draft TONE PR 44 at current head
 `c183c74ef4dffbc5f5b6659f9bcbbd5c860df144`. Its latest exact-head Astra
