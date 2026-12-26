@@ -125,16 +125,20 @@ void checkGpuEligibility(const std::filesystem::path& model) {
             "Bypassed A1 counted a stage, changed latency or gave the wrong enablement advice");
   };
   checkDisabled(processor);
-  pulp::format::HeadlessHost restored(createTone3000);
-  require(restored.load_state(host.save_state()), "Could not restore bypassed A1");
+  pulp::format::HeadlessHost restored(createTone3000), reference(createTone3000);
+  const auto saved = host.save_state();
+  require(restored.load_state(saved) && reference.load_state(saved), "Could not restore bypassed A1");
   restored.prepare(48000, 128, 2, 2);
+  reference.prepare(48000, 128, 2, 2);
   auto& other = static_cast<t3k::Processor&>(*restored.processor());
+  auto& control = static_cast<t3k::Processor&>(*reference.processor());
   checkDisabled(other);
   {
     ScopedGpuAudioForce force(GpuAudioForce::Unavailable);
     require(force.engaged(), "Clear PULP_GPU_AUDIO_FORCE for the eligibility check");
     settings.enabled = true;
-    require(other.setBlockSettings(0, settings), "Could not enable restored A1");
+    require(other.setBlockSettings(0, settings) && control.setBlockSettings(0, settings),
+            "Could not enable restored A1");
   }
   const auto failed = other.gpuStatus();
   require(failed.requested && !failed.available && failed.gpuEligibleStages == 1 &&
@@ -142,8 +146,6 @@ void checkGpuEligibility(const std::filesystem::path& model) {
           failed.problem == "GPU audio is disabled by configuration" &&
           describeGpuStatus(failed) == "CPU audio · GPU preferred · GPU audio is disabled by configuration",
           "Re-enabled A1 did not retain the GPU preference and fallback reason");
-  pulp::format::HeadlessHost reference(createTone3000);
-  require(reference.load_state(other.save_state()), "Could not restore the uninterrupted reference");
   {
     ScopedGpuAudioForce force(GpuAudioForce::Software);
     require(force.engaged(), "Could not force a software-only GPU adapter");
