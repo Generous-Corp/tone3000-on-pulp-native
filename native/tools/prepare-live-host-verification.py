@@ -206,8 +206,8 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
         chain.append((parent, part, identity))
         parent = child
 
-    def verify_chain():
-        for directory, name, initial in chain:
+    def verify_chain(created=()):
+        for directory, name, initial in reversed([*chain, *created]):
             current = os.stat(name, dir_fd=directory, follow_symlinks=False)
             if not os.path.samestat(current, initial):
                 raise ValueError("output directory changed during inventory or publication")
@@ -231,18 +231,20 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
 
     def verify_output(relative_parts, staged_fd, expected_bytes):
         directory = parent
-        opened = []
-        try:
+        created = []
+        with ExitStack() as published:
             # Check the whole chain even if the deepest shared inode survived.
             expected_parents = tuple(created_parents)
             for index, part in enumerate(relative_parts[:-1]):
-                directory = os.open(
+                child = os.open(
                     part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
                 )
-                opened.append(directory)
-                entry = os.fstat(directory)
+                published.callback(os.close, child)
+                entry = os.fstat(child)
                 if (entry.st_dev, entry.st_ino) != expected_parents[index]:
                     raise ValueError("published output directory changed")
+                created.append((directory, part, entry))
+                directory = child
             # The staged descriptor survives the rename. Never open a replacement
             # leaf, which could even be a FIFO. Bound readback to one extra byte.
             entry = os.fstat(staged_fd)
@@ -253,9 +255,11 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
             if (not os.path.samestat(entry, current) or current.st_nlink != 1
                     or current.st_size != len(expected_bytes)):
                 raise ValueError("output file changed during inventory")
-        finally:
-            for fd in reversed(opened):
-                os.close(fd)
+            # Keep all descriptors open through the final walk, including
+            # the subtree that was missing when the destination was pinned.
+            verify_chain(created)
+            if not os.path.samestat(entry, os.stat(path, follow_symlinks=False)):
+                raise ValueError("published output path changed")
 
     @contextmanager
     def create(expected_bytes):
@@ -291,7 +295,6 @@ def pin_output_parent(output, protected, input_keys, fingerprints, stack):
                 verify_inputs(allow_created_parent=True)
                 relative = path.relative_to(destination.parent).parts
                 verify_output(relative, fd, expected_bytes)
-                verify_chain()
             finally:
                 os.close(fd)
 

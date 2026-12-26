@@ -674,6 +674,26 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
             self.assertFalse(output.exists())
             self.assertEqual((moved / output.name).exists(), phase == "after")
 
+    def test_move_of_any_new_parent_during_readback_is_detected(self):
+        pread = os.pread
+        for level in (0, 1):
+            output = self.root / f"new-{level}/sub/receipt.json"
+            parent = output.parents[level]
+            moved = self.root / f"moved-{level}"
+
+            def move_during_read(*args):
+                data = pread(*args)
+                parent.rename(moved)
+                parent.mkdir()
+                return data
+
+            with self.subTest(level=level), mock.patch.object(os, "pread", side_effect=move_during_read), \
+                    contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+                self.invoke(output)
+            self.assertIn("check the plug-in bundle", error.getvalue())
+            self.assertFalse(output.exists())
+            self.assertTrue((moved / output.relative_to(parent)).is_file())
+
     def test_identical_bytes_in_a_replacement_inode_do_not_pass_readback(self):
         output = self.root / "receipt.json"
         publish = MODULE.publish_new
