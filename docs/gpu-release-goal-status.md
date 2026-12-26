@@ -158,3 +158,9 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 - TONE3000 PR 24 was pushed at exact head `073e3f3b8d5e1d3c19546a28f89e8c8177db87bd` after `python3 -B native/tools/test-compare-hosted-gpu.py` passed 5/5 and `git diff --check` passed. This remains synthetic harness evidence only, with no live GPU or DAW claim. The PR remains draft and unarmed pending CI and exact-head review.
 - Astra continues to hold PR 20 because its validator does not independently enforce the approved SDK archive SHA-256 and Vellum version/digest in build provenance. PR 21 has no actionable documentation finding.
 - The corrected Pulp SDK configure was started in `/Users/danielraffel/Code/pulp-tone3000-sdk-lock/build-v0213-sdk` against the public Vellum v0.2.13 lock. Build output remains unverified until configure, build, install, provenance stamping, and forbidden-marker scans complete.
+
+## Execution loop recovery — 2026-12-26T01:03Z
+
+- PR 20 validator repair was pushed at exact head `5c5df6caf1fdd49c4de3db71cae86652ca8b1dc5`. It now requires `pulp_sdk.archive_sha256`, `pulp_sdk.vellum_version`, and `pulp_sdk.vellum_archive_sha256` to match explicit validator inputs for every format. The synthetic suite passes 15/15 and `git diff --check` is clean. Astra exact-head review is pending.
+- PR 24 lane-identity repair is pushed at exact head `073e3f3b8d5e1d3c19546a28f89e8c8177db87bd`. It remains draft and unarmed pending CI and fresh exact-head Astra review.
+- The corrected Pulp/Vellum configure succeeded in `build-v0213-sdk-correct` after selecting the verified Skia cache generation with `libdawn_combined.a` SHA-256 `dd3b0b925d35c05198e8a0b322cc8cd665c003b50a4072058d69796b67fdf060`. The governed Release build is running with 1,508 targets. Toolchain differences are warnings from the host manifest and do not yet constitute a release artifact.
