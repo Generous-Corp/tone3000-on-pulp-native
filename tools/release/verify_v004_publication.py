@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from types import SimpleNamespace
+from urllib.parse import quote
 
 from validate_v004 import HEX64, VERSION, require, unique_fields, verify_archive_pins
 
@@ -25,6 +26,30 @@ def positive(value):
     return type(value) is int and value > 0
 
 
+def checked_tag(refs, tag):
+    """Validate every returned prefix match before looking up the exact release tag."""
+    require(isinstance(refs, list), "invalid tag response")
+    prefix = f"refs/tags/{tag}"
+    objects = {}
+    nodes = set()
+    for row in refs:
+        require(isinstance(row, dict), "invalid tag record")
+        name, obj, node_id = row.get("ref"), row.get("object"), row.get("node_id")
+        require(isinstance(name, str) and name.startswith(prefix) and name not in objects
+                and isinstance(node_id, str) and node_id.strip() and node_id not in nodes
+                and row.get("url") == f"{API}/git/{quote(name)}"
+                and subprocess.run(["git", "check-ref-format", name], timeout=10).returncode == 0,
+                "invalid or duplicate tag reference")
+        require(isinstance(obj, dict), "invalid tag object")
+        kind, sha = obj.get("type"), obj.get("sha")
+        require(kind in ("commit", "tag", "tree", "blob") and isinstance(sha, str)
+                and re.fullmatch("[0-9a-f]{40}", sha) and sha != "0" * 40
+                and obj.get("url") == f"{API}/git/{kind}s/{sha}", "invalid tag target")
+        nodes.add(node_id)
+        objects[name] = obj
+    return objects.get(prefix)
+
+
 def verify(args):
     data = args.receipt.read_bytes()
     require(hashlib.sha256(data).hexdigest() == args.receipt_sha256, "installer receipt SHA-256 mismatch")
@@ -41,12 +66,10 @@ def verify(args):
 
     # target_commitish is ignored if a tag already exists. A draft can still
     # lack a tag. The published tag must resolve directly to the approved SHA.
-    refs = github(f"git/matching-refs/tags/{TAG}")
-    require(isinstance(refs, list), "invalid tag response")
-    matches = [ref["object"] for ref in refs if ref["ref"] == f"refs/tags/{TAG}"]
+    target = checked_tag(github(f"git/matching-refs/tags/{TAG}"), TAG)
     draft = args.phase == "draft"
-    require((draft and not matches) or (len(matches) == 1 and matches[0]["type"] == "commit"
-            and matches[0]["sha"] == source), "release tag does not match approved source")
+    require((draft and target is None) or (target is not None and target["type"] == "commit"
+            and target["sha"] == source), "release tag does not match approved source")
 
     # Read the exact release last, inside the publisher's exclusive section.
     # This check neither changes GitHub nor provides a server-side write lock.

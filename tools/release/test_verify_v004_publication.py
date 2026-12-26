@@ -13,6 +13,12 @@ from unittest.mock import patch
 import verify_v004_publication as gate
 
 
+def tag_row(name="v0.0.4", kind="commit", sha="a" * 40):
+    api = "https://api.github.com/repos/Generous-Corp/tone3000-on-pulp-native/git"
+    return {"ref": f"refs/tags/{name}", "node_id": f"REF_{name}", "url": f"{api}/refs/tags/{name}",
+            "object": {"type": kind, "sha": sha, "url": f"{api}/{kind}s/{sha}"}}
+
+
 class Publication(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -26,7 +32,7 @@ class Publication(unittest.TestCase):
         }
         self.receipt.write_text(json.dumps(self.record))
         self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
-        self.tag = {"ref": "refs/tags/v0.0.4", "object": {"type": "commit", "sha": "a" * 40}}
+        self.tag = tag_row()
         root = "https://api.github.com/repos/Generous-Corp/tone3000-on-pulp-native/releases"
         checksum = b"f" * 64 + b"  TONE3000-0.0.4.pkg\n"
         self.release = {
@@ -65,8 +71,42 @@ class Publication(unittest.TestCase):
         public = dict(self.release, draft=False)
         self.check(public, [self.tag], phase="public")
         self.check(public, [], phase="public", reject=True)
-        self.check(self.release, [dict(self.tag, object={"type": "commit", "sha": "0" * 40})], reject=True)
+        self.check(self.release, [tag_row(sha="b" * 40)], reject=True)
         self.check(self.release, [self.tag, self.tag], reject=True)
+
+    def test_valid_prefix_neighbors_do_not_stand_in_for_the_exact_tag(self):
+        neighbors = [tag_row("v0.0.4-rc.1", kind="tag"), tag_row("v0.0.40", sha="b" * 40)]
+        self.check(self.release, neighbors)
+        public = dict(self.release, draft=False)
+        self.check(public, neighbors, phase="public", reject=True)
+        self.check(public, [*neighbors, self.tag], phase="public")
+        self.check(public, [tag_row(kind="tag")], phase="public", reject=True)
+
+    def test_malformed_tag_rows_fail_before_release_lookup_in_both_phases(self):
+        neighbor = tag_row("v0.0.4-rc.1")
+        public = dict(self.release, draft=False)
+        bad_rows = [
+            None, [], {}, {"ref": None}, dict(self.tag, ref=None), dict(neighbor, ref=17),
+            tag_row("v0.0.3"), tag_row("v0.0.4..1"), tag_row("v0.0.4/"), tag_row("v0.0.4.lock"),
+            dict(neighbor, node_id=None), dict(neighbor, url=self.tag["url"]),
+            {"ref": neighbor["ref"]}, dict(neighbor, object=None), dict(neighbor, object=[]),
+            dict(neighbor, object={}), dict(neighbor, object=dict(neighbor["object"], url="other")),
+            tag_row("v0.0.4-rc", kind="other"), tag_row("v0.0.4-rc", sha=None),
+            tag_row("v0.0.4-rc", sha="b" * 39), tag_row("v0.0.4-rc", sha="0" * 40),
+        ]
+        for bad_response in (None, {}, "[]"):
+            self.assertEqual(self.check(self.release, bad_response, reject=True), 1)
+            self.assertEqual(self.check(public, bad_response, phase="public", reject=True), 1)
+        for bad in bad_rows:
+            with self.subTest(row=bad, phase="draft"):
+                self.assertEqual(self.check(self.release, [bad], reject=True), 1)
+            with self.subTest(row=bad, phase="public"):
+                self.assertEqual(self.check(public, [self.tag, bad], phase="public", reject=True), 1)
+        aliased = dict(neighbor, node_id=self.tag["node_id"])
+        self.assertEqual(self.check(self.release, [aliased, self.tag], reject=True), 1)
+        self.assertEqual(self.check(public, [self.tag, aliased], phase="public", reject=True), 1)
+        self.assertEqual(self.check(self.release, [neighbor, neighbor], reject=True), 1)
+        self.assertEqual(self.check(public, [neighbor, neighbor, self.tag], phase="public", reject=True), 1)
 
     def test_otherwise_valid_receipt_change_rejected_before_api_access(self):
         self.receipt.write_text(json.dumps(dict(self.record, team="E" * 10)))
