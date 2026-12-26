@@ -101,44 +101,80 @@ def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash):
         run("spctl", "--assess", "--type", "execute", bundle)
 
 
-def expected_component_names():
-    return {
-        f"{NAME}.au.pkg",
-        f"{NAME}.vst3.pkg",
-        f"{NAME}.clap.pkg",
-        f"{NAME}.aax.pkg",
-        f"{NAME}.app.pkg",
-    }
+def installer_components():
+    # Pulp's single-product installer assigns one flat choice and receipt per format.
+    components = {}
+    for path, fmt in BUNDLES.items():
+        suffix = "app" if fmt == "Standalone" else fmt.lower()
+        choice = "tone3000-native-preview" if fmt == "Standalone" else f"plugin-0-{suffix}"
+        components[choice] = (f"com.pulp.TONE3000.{choice}.pkg", f"{NAME}.{suffix}.pkg", path)
+    return components
 
 
 def check_distribution(root):
     distribution = root / "Distribution"
-    require(distribution.is_file(), "missing outer Distribution manifest")
+    require(distribution.is_file() and not distribution.is_symlink(), "missing outer Distribution manifest")
     document = ET.parse(distribution).getroot()
     require(document.tag == "installer-gui-script"
             and document.findtext("title") == f"TONE3000 {VERSION}",
             "unexpected outer Distribution title or root")
-    refs = []
-    for ref in document.findall("pkg-ref"):
-        if "version" not in ref.attrib:
-            continue
-        require(ref.get("version") == VERSION,
-                "outer Distribution component version mismatch")
+    components = installer_components()
+    outlines = document.findall("choices-outline")
+    require(len(outlines) == 1 and all(line.tag == "line" and not len(line) for line in outlines[0])
+            and sorted(line.get("choice", "") for line in outlines[0]) == sorted(components),
+            "outer Distribution choices outline mismatch")
+    choices = document.findall("choice")
+    require(sorted(choice.get("id", "") for choice in choices) == sorted(components),
+            "outer Distribution choice set mismatch")
+    for choice in choices:
+        receipt, _, _ = components[choice.get("id")]
+        require(choice.get("selected", "true") == choice.get("start_selected", "true") == "true"
+                and len(choice) == 1 and choice[0].tag == "pkg-ref"
+                and choice[0].attrib == {"id": receipt} and not len(choice[0])
+                and not (choice[0].text or "").strip(), "outer Distribution choice reference mismatch")
+
+    packages = {receipt: (filename, path) for receipt, filename, path in components.values()}
+    declarations = document.findall("pkg-ref")
+    require(len(document.findall(".//pkg-ref")) == len(declarations) + len(choices),
+            "unexpected nested Distribution reference")
+    seen, metadata = set(), set()
+    for ref in declarations:
+        receipt = ref.get("id")
+        require(receipt in packages, "unexpected outer Distribution receipt")
+        filename, bundle = packages[receipt]
         target = (ref.text or "").strip()
-        require(target.startswith("#"), "outer Distribution component ref missing target")
-        refs.append(Path(unquote(target[1:])).name)
-    require(sorted(refs) == sorted(expected_component_names()),
-            "outer Distribution component set mismatch")
+        # productbuild emits a second metadata-only reference for each bundle.
+        if not target:
+            require(receipt not in metadata and ref.attrib == {"id": receipt} and len(ref) == 1
+                    and ref[0].tag == "bundle-version" and not (ref[0].tail or "").strip()
+                    and len(ref[0]) == 1 and ref[0][0].tag == "bundle"
+                    and ref[0][0].get("path") == str(bundle),
+                    "outer Distribution metadata reference mismatch")
+            metadata.add(receipt)
+            continue
+        require(receipt not in seen and not len(ref) and ref.get("version") == VERSION
+                and ref.get("active", "true") == "true"
+                and target.startswith("#") and unquote(target[1:]) == filename,
+                "outer Distribution component target or version mismatch")
+        seen.add(receipt)
+    require(seen == set(packages), "outer Distribution component set mismatch")
+    return {filename: (receipt, path) for receipt, filename, path in components.values()}
 
 
 def check_payloads(root, args, sdk_hash, vellum_hash):
-    check_distribution(root)
+    components = check_distribution(root)
+    require({component.name for component in root.glob("*.pkg")} == set(components),
+            "unexpected top-level component set")
     found = {}
     for component in root.glob("*.pkg"):
+        receipt, expected_bundle = components[component.name]
+        require(component.is_dir() and not component.is_symlink(),
+                f"{component.name}: invalid component directory")
         payload = component / "Payload"
         package = ET.parse(component / "PackageInfo").getroot()
-        require(package.get("install-location") == "/" and package.get("version") == VERSION,
-                f"{component.name}: unexpected install location or version")
+        require(package.tag == "pkg-info" and package.get("identifier") == receipt
+                and package.get("install-location") == "/" and package.get("version") == VERSION,
+                f"{component.name}: unexpected component identity, install location or version")
         # Expansion silently consumes AppleDouble metadata. Inspect every component's BOM.
         members = run("lsbom", "-s", component / "Bom").splitlines()
         require(members and not any(re.search(r"(^|/)\._", path) for path in members),
@@ -152,6 +188,7 @@ def check_payloads(root, args, sdk_hash, vellum_hash):
             require(not path.is_symlink() and not path.name.startswith("._"),
                     f"unexpected link or AppleDouble member: {relative}")
             if relative in BUNDLES:
+                require(relative == expected_bundle, f"wrong component for {relative}")
                 require(path.is_dir() and relative not in found, f"duplicate or invalid {relative}")
                 found[relative] = path
             elif path.is_file():
@@ -159,8 +196,6 @@ def check_payloads(root, args, sdk_hash, vellum_hash):
                 marker = FORBIDDEN.search(path.read_bytes())
                 if marker:
                     raise ValueError(f"forbidden marker {marker[0].decode()} in {relative}")
-    require({component.name for component in root.glob("*.pkg")} == expected_component_names(),
-            "unexpected top-level component set")
     missing = [fmt for path, fmt in BUNDLES.items() if path not in found]
     require(not missing, f"missing formats: {missing}")
     for path, fmt in BUNDLES.items():

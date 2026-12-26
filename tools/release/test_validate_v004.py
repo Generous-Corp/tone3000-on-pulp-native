@@ -6,9 +6,11 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import quote
 
 import validate_v004 as gate
 
@@ -28,21 +30,35 @@ class InstallerChecks(unittest.TestCase):
         self.args.vellum_archive_sha256 = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
         self.args.package.touch()
         self.bundles = {}
+        self.distribution = self.root / "expanded/Distribution"
+        document = ET.Element("installer-gui-script")
+        ET.SubElement(document, "title").text = "TONE3000 0.0.4"
+        outline = ET.SubElement(document, "choices-outline")
         for path, fmt in gate.BUNDLES.items():
-            component_name = {
-                "Standalone": f"{gate.NAME}.app.pkg",
-                "AU": f"{gate.NAME}.au.pkg",
-                "VST3": f"{gate.NAME}.vst3.pkg",
-                "CLAP": f"{gate.NAME}.clap.pkg",
-                "AAX": f"{gate.NAME}.aax.pkg",
+            suffix, choice_id = {
+                "Standalone": ("app", "tone3000-native-preview"),
+                "AU": ("au", "plugin-0-au"),
+                "VST3": ("vst3", "plugin-0-vst3"),
+                "CLAP": ("clap", "plugin-0-clap"),
+                "AAX": ("aax", "plugin-0-aax"),
             }[fmt]
+            component_name = f"{gate.NAME}.{suffix}.pkg"
+            receipt = f"com.pulp.TONE3000.{choice_id}.pkg"
+            ET.SubElement(outline, "line", choice=choice_id)
+            choice = ET.SubElement(document, "choice", id=choice_id)
+            ET.SubElement(choice, "pkg-ref", id=receipt)
+            ref = ET.SubElement(document, "pkg-ref", id=receipt, version="0.0.4")
+            ref.text = "#" + quote(component_name)
+            metadata = ET.SubElement(document, "pkg-ref", id=receipt)
+            ET.SubElement(ET.SubElement(metadata, "bundle-version"), "bundle", path=str(path))
             component = self.root / "expanded" / component_name
             bundle = component / "Payload" / path
             self.bundles[fmt] = bundle
             contents = bundle / "Contents"
             (contents / "MacOS").mkdir(parents=True)
             (contents / "Resources").mkdir()
-            (component / "PackageInfo").write_text('<pkg-info version="0.0.4" install-location="/"/>')
+            (component / "PackageInfo").write_text(
+                f'<pkg-info identifier="{receipt}" version="0.0.4" install-location="/"/>')
             (component / "Bom").touch()
             binary = contents / "MacOS" / gate.NAME
             binary.write_bytes(b"\0binary")
@@ -62,14 +78,7 @@ class InstallerChecks(unittest.TestCase):
                 "runtime_pins": {"pulp": dict(sdk_version=self.args.sdk, source_git_sha=self.args.pulp,
                                                source_git_dirty=False, build_type="Release")},
             }))
-        (self.root / "expanded/Distribution").write_text("""<?xml version="1.0"?>
-<installer-gui-script><title>TONE3000 0.0.4</title>
-<pkg-ref version="0.0.4">#TONE3000%20Native%20Preview.au.pkg</pkg-ref>
-<pkg-ref version="0.0.4">#TONE3000%20Native%20Preview.vst3.pkg</pkg-ref>
-<pkg-ref version="0.0.4">#TONE3000%20Native%20Preview.clap.pkg</pkg-ref>
-<pkg-ref version="0.0.4">#TONE3000%20Native%20Preview.aax.pkg</pkg-ref>
-<pkg-ref version="0.0.4">#TONE3000%20Native%20Preview.app.pkg</pkg-ref>
-</installer-gui-script>""")
+        ET.ElementTree(document).write(self.distribution)
 
     def record(self, fmt):
         return self.bundles[fmt] / "Contents/Resources/pulp-build-info.json"
@@ -105,8 +114,9 @@ class InstallerChecks(unittest.TestCase):
 
     def test_duplicate_bundle(self):
         expanded = self.root / "expanded"
-        shutil.copytree(expanded / f"{gate.NAME}.au.pkg", expanded / "copy.pkg")
-        with self.assertRaisesRegex(ValueError, "duplicate"):
+        other = expanded / f"{gate.NAME}.clap.pkg" / "Payload"
+        shutil.copytree(self.bundles["AU"], other / "Library/Audio/Plug-Ins/Components" / self.bundles["AU"].name)
+        with self.assertRaisesRegex(ValueError, "duplicate|wrong component"):
             self.check()
 
     def test_appledouble_only_in_second_component_bom(self):
@@ -127,6 +137,74 @@ class InstallerChecks(unittest.TestCase):
         path.write_text(path.read_text().replace("TONE3000 0.0.4", "TONE3000 0.0.3"))
         with self.assertRaisesRegex(ValueError, "outer Distribution title"):
             self.check()
+
+    def test_each_component_must_be_reachable_from_its_own_choice(self):
+        original = self.distribution.read_bytes()
+        for change in ("missing line", "duplicate line", "missing choice", "wrong ref", "deselected"):
+            with self.subTest(change=change):
+                document = ET.fromstring(original)
+                outline = document.find("choices-outline")
+                choice = document.find("choice[@id='plugin-0-au']")
+                if change == "missing line":
+                    outline.remove(outline.find("line[@choice='plugin-0-au']"))
+                elif change == "duplicate line":
+                    ET.SubElement(outline, "line", choice="plugin-0-au")
+                elif change == "missing choice":
+                    document.remove(choice)
+                elif change == "wrong ref":
+                    choice.find("pkg-ref").set("id", "com.pulp.TONE3000.plugin-0-clap.pkg")
+                else:
+                    choice.set("selected", "false")
+                ET.ElementTree(document).write(self.distribution)
+                with self.assertRaisesRegex(ValueError, "Distribution"):
+                    self.check()
+
+    def test_only_exact_top_level_targets_are_allowed(self):
+        original = self.distribution.read_bytes()
+        for change in ("other/", "..%2F", "duplicate target", "extra unversioned", "choice target",
+                       "missing declaration", "missing version", "inactive"):
+            with self.subTest(change=change):
+                document = ET.fromstring(original)
+                ref = document.find("pkg-ref[@version]")
+                if change == "duplicate target":
+                    document.append(ref)
+                elif change == "extra unversioned":
+                    ET.SubElement(document, "pkg-ref", id=ref.get("id")).text = "#other/extra.pkg"
+                elif change == "missing declaration":
+                    document.remove(ref)
+                elif change == "missing version":
+                    del ref.attrib["version"]
+                elif change == "inactive":
+                    ref.set("active", "false")
+                elif change == "choice target":
+                    document.find("choice/pkg-ref").text = "#other/extra.pkg"
+                else:
+                    ref.text = "#" + change + ref.text[1:]
+                ET.ElementTree(document).write(self.distribution)
+                with self.assertRaisesRegex(ValueError, "Distribution"):
+                    self.check()
+
+    def test_package_receipt_must_match_choice(self):
+        path = self.root / "expanded/TONE3000 Native Preview.au.pkg/PackageInfo"
+        path.write_text(path.read_text().replace("plugin-0-au", "plugin-0-vst3"))
+        with self.assertRaisesRegex(ValueError, "component identity"):
+            self.check()
+
+    def test_productbuild_metadata_cannot_supply_or_redirect_a_target(self):
+        original = self.distribution.read_bytes()
+        for change in ("duplicate", "mismatched bundle", "hidden target"):
+            with self.subTest(change=change):
+                document = ET.fromstring(original)
+                metadata = document.find("pkg-ref[bundle-version]")
+                if change == "duplicate":
+                    document.append(metadata)
+                elif change == "mismatched bundle":
+                    metadata.find("bundle-version/bundle").set("path", "Applications/Other.app")
+                else:
+                    metadata.find("bundle-version").tail = "#other/extra.pkg"
+                ET.ElementTree(document).write(self.distribution)
+                with self.assertRaisesRegex(ValueError, "Distribution metadata"):
+                    self.check()
 
     def test_inconsistent_bom(self):
         (self.root / "expanded/TONE3000 Native Preview.vst3.pkg/Bom").write_text("./Library/other\n")
