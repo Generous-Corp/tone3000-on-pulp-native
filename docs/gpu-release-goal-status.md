@@ -355,3 +355,7 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 
 - Re-ran the exact PR20 validator suite under system Python 3.9.6. All 25 tests passed. Captured output `/Users/danielraffel/Code/tone3000-release-validation/artifacts/recovery-20261226/pr20-validator-py39.log`, 124 bytes, SHA-256 `71909f49b6c320a3d3a4368c8b3e2299694598a52d02042d75715ad2fdb8ddcb`. This remains synthetic validator evidence only.
 - Astra’s current A2 review has two open P2s on the reviewed test lane: the second slot must be proven unable to admit work after poison before drain, and timed-out diagnostic map/readback callbacks must be shown to remain inside the drain barrier. The A2 integration gate remains open until both repairs have exact tests and a fresh clean review.
+
+## Execution loop recovery — 2026-12-26T02:19Z
+
+- Pulp PR14271 remains open at exact head `7bf275f8e9ede8fbf97c9e843f0863b7c3e2daa8`. All completed checks, `review-verdict`, release-configure, Linux, Vellum, and editor-host checks are successful. The required macOS check remains queued. No corrected Pulp SDK is admitted until that check runs and the PR is merged with the exact head verified.
