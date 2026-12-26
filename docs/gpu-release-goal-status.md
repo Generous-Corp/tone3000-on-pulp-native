@@ -399,3 +399,8 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 ## Execution loop recovery — 2026-12-26T02:24Z gate note
 
 - The six-commit PR14187 integration branch remains local at `2bf3dd6606` and was not pushed. Its focused `pulp build pulp-test-gpu-dawn-shared-io-a2` could not configure on this overloaded host because the cached Dawn archive was `9012e32207a540c5eaa8f60afb3377381a3d5de66d3fa57e5ae029ec57b494bc` instead of the locked `dd3b0b925d35c05198e8a0b322cc8cd665c003b50a4072058d69796b67fdf060`; the checkout CLI also mismatched v1.312.0 versus v1.311.0. This is an environment/cache hold, not a test-pass claim. CI or a valid cache host remains the proving route after the staged-cancellation repair.
+
+## Execution loop recovery — 2026-12-26T02:25Z
+
+- Pulp PR14271 has an exact-head standing reviewer `APPROVE` for `7bf275f8e9ede8fbf97c9e843f0863b7c3e2daa8` from 01:15Z. Its earlier HOLD was repaired. The required macOS check remains queued, so the corrected Vellum v0.2.13 pin is still unmerged and no corrected Pulp SDK is admitted.
+- The isolated A2 worktree has staged-cancellation edits in progress on top of reviewed head `4d3c880dbeb148e8a0551716ee76ef50299f4fd2`. The PR14187 integration branch remains untouched until this repair is committed and passes fresh Astra review.
