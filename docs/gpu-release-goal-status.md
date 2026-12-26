@@ -5,6 +5,35 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
+## Persistent execution-loop update
+
+At the 2026-12-26 08:37 UTC recovery pass, v0.0.4 is still not public. TONE
+PR 38 merged at `06845602e6c0625dbe639f9bf96343d4ee32dd1b` after exact-head
+Astra approval. The generic SDK hold-list rule is now on main, while the held
+archive digest remains separate data and remains excluded from publication.
+
+TONE PR 30 remains draft at
+`6682d9434025cc1e14b658bf58dd37dcaddd1904`. Its Linux job was requeued after
+transient SDK-download HTTP 503 responses and was in progress at this pass.
+The other required checks are green, and its 49-test Python matrix remains
+recorded with the three transcript hashes below in the host-rate section.
+
+The private A2 ownership repair at Pulp commit
+`0d5737cb9d73704d6b42605e058b63db1ec7e6f9` passed 9/9 lifecycle cases,
+1,393/1,393 assertions, and zero skips in the independent M3 proof. Its exact
+binary SHA-256 is
+`9bdc370794d6ca9e68ee292ad3b9d167b2d1e7521709d597c6e34ad8afaf2e4d`.
+This remains private diagnostic evidence. A2 realtime support stays disabled.
+
+The replacement M5s Claude session is alive and building, but its current
+attempt still reports held Vellum SDK staging and no live editor/grouped
+receipt. The user-provided session identity is workspace `1000290000`, surface
+`1000290001`. The queued ownership handoff remains unacknowledged.
+
+No eligible corrected official SDK, clean five-format package, signed or
+notarized v0.0.4 artifact, live Logic/REAPER/Pro Tools receipt, or public
+publication exists yet.
+
 ## Release plan
 
 | Gate | Evidence | Remaining work |
