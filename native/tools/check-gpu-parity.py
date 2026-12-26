@@ -15,31 +15,54 @@ def samples(path):
     wav = path.read_bytes()
     if len(wav) < 44 or wav[:4] != b"RIFF" or wav[8:16] != b"WAVEfmt ":
         raise ValueError(f"{path}: expected a renderer WAV")
-    format_fields = struct.unpack_from("<IHHIIHH", wav, 16)
-    if format_fields != (16, 3, 2, 48000, 384000, 8, 32) or wav[36:40] != b"data":
-        raise ValueError(f"{path}: expected 48 kHz stereo float32")
-    if struct.unpack_from("<II", wav, 36)[1] != len(wav) - 44 or (len(wav) - 44) % 8:
+    size, encoding, channels, rate, byte_rate, alignment, bits = struct.unpack_from("<IHHIIHH", wav, 16)
+    if (size, encoding, channels, byte_rate, alignment, bits) != (16, 3, 2, rate * 8, 8, 32):
+        raise ValueError(f"{path}: expected stereo float32")
+    if rate not in (44100, 48000, 96000) or wav[36:40] != b"data":
+        raise ValueError(f"{path}: expected renderer data at 44.1, 48 or 96 kHz")
+    if (struct.unpack_from("<I", wav, 4)[0] != len(wav) - 8
+            or struct.unpack_from("<I", wav, 40)[0] != len(wav) - 44 or (len(wav) - 44) % 8):
         raise ValueError(f"{path}: invalid WAV data length")
-    return tuple(value for (value,) in struct.iter_unpack("<f", wav[44:]))
+    return rate, tuple(value for (value,) in struct.iter_unpack("<f", wav[44:]))
 
 
-def aligned_residual(cpu_wave, gpu_wave, latency):
-    cpu, gpu = samples(cpu_wave), samples(gpu_wave)
-    if len(cpu) != len(gpu) or len(cpu) <= latency * 2:
+def aligned_residual(cpu_wave, gpu_wave, shift, skip, expected_rate):
+    cpu_rate, cpu = samples(cpu_wave)
+    gpu_rate, gpu = samples(gpu_wave)
+    if cpu_rate != gpu_rate or cpu_rate != expected_rate:
+        raise ValueError("render rates differ from the expected host rate")
+    if len(cpu) != len(gpu) or len(cpu) <= (skip + shift) * 2:
         raise ValueError("expected equal render lengths with a nonempty aligned interval")
     if not all(map(math.isfinite, cpu)) or not all(map(math.isfinite, gpu)):
         raise ValueError("render contains nonfinite samples")
-    if not any(cpu[:len(cpu) - latency * 2]):
-        raise ValueError("CPU reference is silent")
+    stop = len(cpu) - shift * 2
+    reference = cpu[skip * 2:stop]
+    candidate = gpu[(skip + shift) * 2:]
+    if not any(reference) or not any(candidate):
+        raise ValueError("comparison interval contains a silent render")
     peak = 0.0
-    peak_sample = 0
+    peak_sample = skip * 2
+    squared = 0.0
     outside_tolerance = 0
-    for sample, (reference, candidate) in enumerate(zip(cpu, gpu[latency * 2:])):
-        error = abs(reference - candidate)
+    for sample, (expected, actual) in enumerate(zip(reference, candidate), start=skip * 2):
+        error = abs(expected - actual)
+        squared += error * error
         outside_tolerance += error > MAX_RESIDUAL
         if error > peak:
             peak, peak_sample = error, sample
-    return (20 * math.log10(peak) if peak else -math.inf), peak_sample, outside_tolerance
+    return peak, math.sqrt(squared / len(reference)), peak_sample, outside_tolerance, stop // 2
+
+
+def render_metadata(log):
+    rows = re.findall(r"^host_rate=(\d+) total_latency_samples=(\d+) gpu_stages=(\d+) "
+                      r"reference_chain_delay=(\d+)$", log, re.MULTILINE)
+    if len(rows) != 1:
+        raise ValueError("expected one headless render latency report")
+    return tuple(map(int, rows[0]))
+
+
+def dbfs(value):
+    return 20 * math.log10(value) if value else -math.inf
 
 
 def main():
@@ -51,7 +74,13 @@ def main():
                         help="require both GPU delivery and CPU deadline fallback")
     parser.add_argument("--lanes", nargs=2, metavar=("CPU_PREFIX", "GPU_PREFIX"),
                         help="also check every lane written by --lane-output-prefix")
+    parser.add_argument("--reference-log", type=Path,
+                        help="stdout from a CPU --reference-chain-delay render, compared without a host shift")
+    parser.add_argument("--expect-stages", type=int, help="expected GPU stage count (default 1 with --reference-log)")
+    parser.add_argument("--skip-frames", type=int, default=0, help="exclude a matched startup interval")
     args = parser.parse_args()
+    if (args.expect_stages is not None and args.expect_stages < 1) or args.skip_frames < 0:
+        parser.error("stage count must be positive and skip frames must be nonnegative")
     try:
         log = args.gpu_log.read_text()
         stats = re.findall(
@@ -64,6 +93,20 @@ def main():
         delivered, fallback, latency = map(int, stats[0])
         if delivered == 0 or latency == 0:
             raise ValueError("expected GPU delivery and positive latency")
+        rate = 48000
+        shift = latency
+        expected_stages = args.expect_stages or 1
+        chain_delay = 384 * expected_stages
+        if args.reference_log:
+            rate, total, stages, gpu_reference = render_metadata(log)
+            cpu_rate, baseline, cpu_stages, cpu_reference = render_metadata(args.reference_log.read_text())
+            expected = (chain_delay * rate + 24000) // 48000
+            if (rate != cpu_rate or cpu_stages or gpu_reference or stages != expected_stages
+                    or cpu_reference != chain_delay or latency != expected or total != baseline + expected):
+                raise ValueError("unexpected rate, stage count, reference delay or reported host latency")
+            shift = 0
+        elif args.expect_stages is not None and latency != chain_delay:
+            raise ValueError("unexpected 48 kHz GPU latency")
         pairs = [(args.cpu_wave, args.gpu_wave)]
         summary = re.findall(
             r"^instances=(\d+) gpu_instances=(\d+) total_gpu_blocks=(\d+) "
@@ -83,20 +126,17 @@ def main():
             raise ValueError("expected CPU deadline fallback")
         if not args.require_fallback and fallback != 0:
             raise ValueError("expected zero CPU deadline fallbacks")
-        residuals = [aligned_residual(cpu, gpu, latency) for cpu, gpu in pairs]
-        worst_lane = max(range(len(residuals)), key=lambda lane: residuals[lane][0])
-        residual, peak_sample, outside_tolerance = residuals[worst_lane]
+        residuals = [aligned_residual(cpu, gpu, shift, args.skip_frames, rate) for cpu, gpu in pairs]
     except (OSError, UnicodeError, ValueError) as error:
         parser.exit(2, f"{error}\n")
-    print(f"{delivered} GPU blocks, {fallback} CPU fallbacks, "
-          f"{latency} samples latency, {residual:.2f} dBFS peak residual")
-    if args.lanes:
-        print(f"Checked {len(pairs)} lanes. Worst aligned residual on lane {worst_lane + 1}.")
-    if outside_tolerance:
+    print(f"{delivered} GPU blocks, {fallback} CPU fallbacks, {latency} host samples latency")
+    for lane, (peak, rms, peak_sample, outside_tolerance, stop) in enumerate(residuals, start=1):
         frame, channel = divmod(peak_sample, 2)
-        print(f"Peak at CPU frame {frame} ({frame / 48000:.6f} s), channel {channel + 1}. "
-              f"{outside_tolerance} samples on the worst lane exceed {MAX_RESIDUAL_DBFS} dBFS.")
-    return int(outside_tolerance != 0)
+        print(f"Lane {lane}, reference frames [{args.skip_frames}, {stop}), "
+              f"peak {dbfs(peak):.2f} dBFS at frame {frame} ({frame / rate:.6f} s), "
+              f"channel {channel + 1}, RMS {dbfs(rms):.2f} dBFS, "
+              f"{outside_tolerance} samples above {MAX_RESIDUAL_DBFS} dBFS")
+    return int(any(result[3] for result in residuals))
 
 
 if __name__ == "__main__":

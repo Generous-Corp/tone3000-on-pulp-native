@@ -2,8 +2,22 @@ cmake_minimum_required(VERSION 3.24)
 project(Tone3000Native LANGUAGES C CXX)
 
 set(T3K_SPARKLE_FEED_URL "" CACHE STRING "Appcast URL for standalone app updates")
-if(T3K_SPARKLE_FEED_URL AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+set(T3K_PULP_SOURCE_DIR "" CACHE PATH "Pulp source checkout for Android builds")
+if(ANDROID)
+    if(T3K_PULP_SOURCE_DIR STREQUAL "")
+        message(FATAL_ERROR "Android builds require T3K_PULP_SOURCE_DIR to point to a Pulp checkout")
+    endif()
+    add_subdirectory("${T3K_PULP_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/pulp" EXCLUDE_FROM_ALL)
+    if(TARGET pulp-format-core AND NOT TARGET Pulp::format-core)
+        add_library(Pulp::format-core ALIAS pulp-format-core)
+    endif()
+    if(TARGET pulp-gpu-audio AND NOT TARGET Pulp::gpu-audio)
+        add_library(Pulp::gpu-audio ALIAS pulp-gpu-audio)
+    endif()
+elseif(T3K_SPARKLE_FEED_URL AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     find_package(Pulp 1.301.0 CONFIG REQUIRED)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    find_package(Pulp CONFIG REQUIRED)
 else()
     find_package(Pulp 1.300.3 CONFIG REQUIRED)
 endif()
@@ -17,6 +31,7 @@ endif()
 
 option(T3K_PROCESSOR_ONLY "Build the offline processor tools without the editor or plugin formats" OFF)
 option(T3K_FORMAT_TEST_ONLY "Build editor-free CLAP and VST3 modules for hosted verification" OFF)
+option(T3K_AAX_PREVIEW "Build the optional TONE3000 Native Preview AAX plug-in" OFF)
 if(T3K_PROCESSOR_ONLY AND T3K_FORMAT_TEST_ONLY)
     message(FATAL_ERROR "Choose either offline processor tools or hosted format verification")
 endif()
@@ -28,7 +43,7 @@ else()
     set(_bundle_id "com.generouscorp.tone3000.preview")
 endif()
 set(_vendor "Generous Corp")
-set(T3K_BUILD_VERSION "0.0.3" CACHE STRING "Numeric app and plugin bundle version")
+set(T3K_BUILD_VERSION "0.0.4" CACHE STRING "Numeric app and plugin bundle version")
 if(NOT T3K_BUILD_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+$")
     message(FATAL_ERROR "T3K_BUILD_VERSION must have three numeric components")
 endif()
@@ -92,14 +107,14 @@ else()
         target_compile_definitions(tone3000-controls INTERFACE
             T3K_CATALOG_CLIENT_ID="${T3K_CATALOG_CLIENT_ID}")
         if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-            target_link_libraries(tone3000-controls INTERFACE curl)
+            target_link_libraries(tone3000-controls INTERFACE curl "-framework Security")
         endif()
 
         set(_formats VST3 CLAP Standalone)
-        if(PULP_ENABLE_AAX AND NOT PULP_HAS_AAX)
-            message(FATAL_ERROR "AAX was requested but is unavailable. Use an AAX-capable Pulp SDK and set PULP_AAX_SDK_DIR to the external Avid SDK.")
+        if(T3K_AAX_PREVIEW AND NOT PULP_HAS_AAX)
+            message(FATAL_ERROR "AAX was requested but is unavailable. Use an AAX-capable Pulp SDK, enable PULP_ENABLE_AAX, and set PULP_AAX_SDK_DIR to the external Avid SDK.")
         endif()
-        if(PULP_HAS_AAX)
+        if(T3K_AAX_PREVIEW)
             list(APPEND _formats AAX)
         endif()
         option(T3K_MACOS_AUV3 "Build a macOS AUv3 preview instead of the AUv2 component" OFF)
@@ -130,8 +145,16 @@ else()
         MANUFACTURER "${_vendor}"
         VERSION "${_plugin_version}"
         CATEGORY Effect
+        AAX_PRODUCT_CODE T3KP
+        AAX_NATIVE_CODE T3KN
         PROCESSOR_FACTORY createTone3000
         SOURCES src/Processor.cpp src/PitchStage.cpp)
+    if(T3K_AAX_PREVIEW AND TARGET Tone3000Native_AAX)
+        add_custom_command(TARGET Tone3000Native_AAX POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "$<TARGET_BUNDLE_CONTENT_DIR:Tone3000Native_AAX>/Factory Presets"
+            COMMENT "Staging AAX factory preset directory")
+    endif()
     if(APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/tone3000.png")
         foreach(_icon_target IN ITEMS Tone3000Native_Standalone Tone3000Native_AU
                                      Tone3000Native_VST3 Tone3000Native_CLAP)
@@ -171,9 +194,13 @@ endif()
 
 target_compile_features(Tone3000Native_Core PUBLIC cxx_std_23)
 target_include_directories(Tone3000Native_Core SYSTEM PUBLIC "${T3K_RESAMPLER_INCLUDE_DIR}")
+if(WIN32)
+    # WDL includes windows.h through ChainRate.hpp.
+    target_compile_definitions(Tone3000Native_Core PUBLIC NOMINMAX)
+endif()
 # The bundled resampler's WDL headers require signed plain char. On Linux
 # AArch64, GCC and Clang default to unsigned char.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID) AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
     target_compile_options(Tone3000Native_Core PUBLIC
         "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>:-fsigned-char>")
 endif()
@@ -212,14 +239,25 @@ if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
     endif()
 endif()
 
-add_executable(tone3000-render-model EXCLUDE_FROM_ALL tools/render-model.cpp)
-target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pulp::host)
+if(NOT ANDROID AND NOT IOS)
+    add_executable(tone3000-render-model EXCLUDE_FROM_ALL tools/render-model.cpp)
+    target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pulp::host)
+endif()
+
+add_executable(tone3000-test-gpu-eligibility EXCLUDE_FROM_ALL tools/test-gpu-eligibility.cpp)
+target_link_libraries(tone3000-test-gpu-eligibility PRIVATE Pulp::gpu-audio)
+target_include_directories(tone3000-test-gpu-eligibility PRIVATE
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
 
 add_executable(tone3000-check-rig-state EXCLUDE_FROM_ALL tools/check-rig-state.cpp)
 target_link_libraries(tone3000-check-rig-state PRIVATE Tone3000Native::Processor)
+if(ANDROID)
+    target_sources(tone3000-check-rig-state PRIVATE
+        "${T3K_PULP_SOURCE_DIR}/core/platform/src/android/file_provider.cpp")
+endif()
 target_include_directories(tone3000-check-rig-state PRIVATE
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
-if(APPLE OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if((APPLE AND NOT IOS) OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(tone3000-check-rig-state PRIVATE T3K_CHECK_PLUGIN_FORMATS)
     target_link_libraries(tone3000-check-rig-state PRIVATE Pulp::host Pulp::clap ${CMAKE_DL_LIBS})
     if(APPLE AND NOT IOS)

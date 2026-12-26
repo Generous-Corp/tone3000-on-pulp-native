@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <pulp/gpu_audio/gpu_audio_transport.hpp>
 #include <pulp/gpu_audio/gpu_wavenet_realtime_node.hpp>
+#include "GpuEligibility.hpp"
 #include <pulp/runtime/trace.hpp>
 #include <pulp/runtime/trace_session.hpp>
 
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <span>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -31,46 +33,12 @@ public:
   static std::unique_ptr<GpuNam> create(std::span<const uint8_t> bytes, nam::DSP& cpu,
                                         std::string_view& problem) {
     using namespace pulp::gpu_audio;
-    problem = "NAM model is incompatible with GPU audio";
-    const auto json = nlohmann::json::parse(bytes.begin(), bytes.end());
-    if (json.value("architecture", "") != "WaveNet" ||
-        !json.value("version", "").starts_with("0.5.")) return {};
-    const auto& config = json.at("config");
-    if ((config.contains("head") && !config.at("head").is_null()) ||
-        config.value("in_channels", 1) != 1 || config.value("out_channels", 1) != 1)
-      return {};
-
-    const auto& arrays = config.at("layers");
-    std::vector<std::vector<uint32_t>> dilations;
-    std::vector<GpuWaveNetLayerDescriptor> layers;
-    dilations.reserve(arrays.size());
-    layers.reserve(arrays.size());
-    for (const auto& layer : arrays) {
-      if (layer.value("activation", "") != "Tanh" || layer.value("gated", false) ||
-          layer.contains("bottleneck") || layer.contains("groups") ||
-          layer.contains("condition_groups") || layer.contains("activation_config"))
-        return {};
-      dilations.push_back(layer.at("dilations").get<std::vector<uint32_t>>());
-      layers.push_back({
-          .input_size = layer.at("input_size").get<uint32_t>(),
-          .condition_size = layer.at("condition_size").get<uint32_t>(),
-          .channels = layer.at("channels").get<uint32_t>(),
-          .kernel = layer.at("kernel_size").get<uint32_t>(),
-          .head_size = layer.at("head_size").get<uint32_t>(),
-          .head_bias = layer.at("head_bias").get<bool>(),
-          .tanh_activation = true,
-          .dilations = dilations.back(),
-      });
-    }
-    const auto weights = json.at("weights").get<std::vector<float>>();
-    if (weights.empty()) return {};
+    const auto model = describeGpuModel(bytes);
+    problem = gpuEligibilityText(model.eligibility);
+    if (model.eligibility != GpuEligibility::Eligible) return {};
     Config setup;
-    setup.session.descriptor = {
-        .block_size = quantum, .sample_rate = 48000, .stream_instances = 1,
-        .head_scale = weights.back(), .layers = layers, .weight_count = weights.size(),
-    };
-    if (!validate_gpu_wavenet_descriptor(setup.session.descriptor).accepted()) return {};
-    setup.session.weights = weights;
+    setup.session.descriptor = model.descriptor();
+    setup.session.weights = model.weights;
     setup.session.slots = capacity;
     setup.session.completion_policy = GpuWaveNetCompletionPolicy::TimedWaitAny;
     setup.session.completion_wait_ns = 250'000;

@@ -4,7 +4,7 @@ Native development preview of TONE3000 with a serial NAM and cabinet or reverb c
 
 ## Build on macOS arm64
 
-Use the [Pulp v1.302.0 macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/tag/v1.302.0), which includes Vellum v0.2.8. Verify the archive against the published checksum and set `PULP_SDK` to its extracted directory. Set `PULP_SOURCE` to a Pulp checkout for the governed build wrapper.
+Use the [Pulp v1.309.0 macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/tag/v1.309.0), which includes Vellum v0.2.12. Verify the archive against the published checksum and set `PULP_SDK` to its extracted directory. Set `PULP_SOURCE` to a Pulp checkout for the governed build wrapper.
 
 ```sh
 cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PULP_SDK"
@@ -15,14 +15,14 @@ The default macOS build produces Standalone, AUv2, VST3, and CLAP. The preview s
 
 ### Build and install with AAX
 
-For AAX, use the [Pulp v1.305.2 macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/tag/v1.305.2).
+For AAX, use the [Pulp v1.309.0 macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/tag/v1.309.0).
 Set `PULP_SDK` to that SDK and `AAX_SDK_DIR` to your separately obtained Avid
 AAX SDK. Use a fresh build directory to keep these settings separate from an
 earlier build.
 
 ```sh
 cmake -S native -B build-aax-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_PREFIX_PATH="$PULP_SDK" -DPULP_ENABLE_AAX=ON \
+  -DCMAKE_PREFIX_PATH="$PULP_SDK" -DPULP_ENABLE_AAX=ON -DT3K_AAX_PREVIEW=ON \
   -DPULP_AAX_SDK_DIR="$AAX_SDK_DIR" -DT3K_REQUIRE_CATALOG_SIGN_IN=ON \
   -DT3K_CATALOG_CLIENT_ID="$T3K_CATALOG_CLIENT_ID"
 "$PULP_SOURCE/tools/ci/governed-build.sh" cmake --build build-aax-release \
