@@ -214,6 +214,8 @@ def main():
                 if run["deadline_misses"] or (run["callback_overruns"] or 0):
                     raise SystemExit(f"callback deadline gate failed at {instances} instances, {block} frames")
             if instances > 1:
+                cpu_lane_hashes = [cpu["sha256"]]
+                gpu_lane_hashes = [gpu["sha256"]]
                 for lane in range(2, instances + 1):
                     cpu_lane = Path(f"{cpu['lane_prefix']}-{lane}.wav")
                     cpu_repeat_lane = Path(f"{runs[3]['lane_prefix']}-{lane}.wav")
@@ -222,10 +224,16 @@ def main():
                     for path in (cpu_lane, cpu_repeat_lane, gpu_lane, gpu_repeat_lane):
                         if not path.is_file():
                             raise SystemExit(f"missing lane output: {path}")
-                    if sha256(cpu_lane) != sha256(cpu_repeat_lane):
+                    cpu_lane_hash = sha256(cpu_lane)
+                    cpu_repeat_lane_hash = sha256(cpu_repeat_lane)
+                    gpu_lane_hash = sha256(gpu_lane)
+                    gpu_repeat_lane_hash = sha256(gpu_repeat_lane)
+                    if cpu_lane_hash != cpu_repeat_lane_hash:
                         raise SystemExit(f"CPU lane A/A mismatch at lane {lane}, {block} frames")
-                    if sha256(gpu_lane) != sha256(gpu_repeat_lane):
+                    if gpu_lane_hash != gpu_repeat_lane_hash:
                         raise SystemExit(f"GPU lane A/A mismatch at lane {lane}, {block} frames")
+                    cpu_lane_hashes.append(cpu_lane_hash)
+                    gpu_lane_hashes.append(gpu_lane_hash)
                     lane_peak, _, _, lane_outside, lane_frames = aligned_residual(cpu_lane, gpu_lane, 384, 0, 48000)
                     if lane_outside or lane_frames != compared_frames:
                         raise SystemExit(f"lane residual gate failed at lane {lane}, {block} frames")
@@ -233,6 +241,10 @@ def main():
                         "lane": lane, "cpu_sha256": sha256(cpu_lane), "gpu_sha256": sha256(gpu_lane),
                         "peak_residual_dbfs": 20 * math.log10(lane_peak) if lane_peak else None,
                     })
+                if len(set(cpu_lane_hashes)) != instances:
+                    raise SystemExit(f"CPU lane identity gate failed at {instances} instances, {block} frames")
+                if len(set(gpu_lane_hashes)) != instances:
+                    raise SystemExit(f"GPU lane identity gate failed at {instances} instances, {block} frames")
     destination = args.output / "summary.json"
     destination.write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
     return 0

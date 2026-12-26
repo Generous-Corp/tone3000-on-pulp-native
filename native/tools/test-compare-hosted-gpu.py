@@ -12,7 +12,7 @@ matrix = runpy.run_path(str(Path(__file__).with_name("compare-hosted-gpu.py")))[
 
 
 class MatrixTest(unittest.TestCase):
-    def exercise(self, change=lambda path, log: log):
+    def exercise(self, change=lambda path, log: log, duplicate_lanes=False):
         def render(cmd, stdout, **kwargs):
             wav, timing = Path(cmd[3]), Path(cmd[4])
             gpu = int("--gpu" in cmd)
@@ -20,7 +20,8 @@ class MatrixTest(unittest.TestCase):
             frames = 512
             samples = bytearray(frames * 8)
             for lane in range(1, count + 1):
-                struct.pack_into("<ff", samples, gpu * 384 * 8, 0.125 * lane, 0.125 * lane)
+                lane_value = 0.125 if duplicate_lanes else 0.125 * lane
+                struct.pack_into("<ff", samples, gpu * 384 * 8, lane_value, lane_value)
                 out = wav if lane == 1 else Path(f"{wav.with_suffix('')}-lane-{lane}.wav")
                 out.write_bytes(struct.pack("<4sI8sIHHIIHH4sI", b"RIFF", len(samples) + 36,
                                             b"WAVEfmt ", 16, 3, 2, 48000, 384000, 8, 32,
@@ -64,6 +65,10 @@ class MatrixTest(unittest.TestCase):
     def test_aggregate_totals_must_match(self):
         with self.assertRaises(SystemExit):
             self.exercise(lambda path, log: log.replace("total_gpu_blocks=4", "total_gpu_blocks=3"))
+
+    def test_lane_identity_is_required(self):
+        with self.assertRaisesRegex(SystemExit, "lane identity gate failed"):
+            self.exercise(duplicate_lanes=True)
 
 
 if __name__ == "__main__":
