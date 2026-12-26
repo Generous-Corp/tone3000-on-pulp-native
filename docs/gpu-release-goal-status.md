@@ -340,3 +340,8 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 
 - The 3,137-assertion run is preserved by `position.log` SHA-256 `a991249d840b03a72edddbc042a0aaba50238c8558fd76f8ecde825a2fcbe8c2` and `position-ctest.log` SHA-256 `2e3d498232edb436c62815301a1354b53f8f2bec668815f54e08e8870846f85d`. The earlier `native-final.log` remains limited to the pre-position 2,012-assertion run.
 - The reported 1,476,736-byte binary digest `b86f73366da7562e31d6311879811cee1447aadf6d9b4ec119285df16cabae44` is treated as historical output for commit `0746988e2588539f6478d526a289310c68be16c4`; the exact binary is not currently preserved in the worktree, so it is excluded from current-artifact identity claims.
+
+## Execution loop recovery — 2026-12-26T02:14Z
+
+- Downloaded and verified the public Vellum v0.2.13 darwin-arm64 archive at `/Users/danielraffel/Code/tone3000-release-validation/artifacts/recovery-20261226/vellum-sdk-0.2.13-darwin-arm64.tar.gz`, 75,520,545 bytes, SHA-256 `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`.
+- Ran the fail-closed validator against the existing candidate `/Users/danielraffel/Code/tone3000-on-pulp-native/build-v0.0.3-check/eval-candidate/TONE3000-0.0.4.pkg` using the official Pulp v1.312.0 archive and verified Vellum v0.2.13 inputs. It exited 1 with `FAIL: invalid or held Pulp SDK version`. The rejection transcript is `/Users/danielraffel/Code/tone3000-release-validation/artifacts/recovery-20261226/held-candidate-validator.log`, SHA-256 `019cc42e1c4d0969de213e137dcad83e550a2ffd1b7e9648a2f13a212b290838`. No held SDK or rejected package was used for release work.
