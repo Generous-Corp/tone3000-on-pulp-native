@@ -52,8 +52,8 @@ After main advanced, PR 41 was repaired at
 68 tests with 2 skips on Python 3.15.2. Transcript SHA-256 is
 `c4ab4e4e80d1393b12a7c3702028fbb4879f89e6b66538add08dfcadb2de82ba`.
 All required PR checks are now green, fresh Astra exact-head review found no
-actionable findings, and the PR was marked ready for review. It remains
-unmerged pending the standing reviewer and steward.
+actionable findings, and the PR remains draft/unarmed for the standing review.
+It is unmerged pending that review and steward admission.
 
 Fresh Astra review of the private A2 repair
 `0d5737cb9d73704d6b42605e058b63db1ec7e6f9` found no actionable source defect.
