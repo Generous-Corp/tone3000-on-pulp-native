@@ -38,8 +38,7 @@ public:
       : resetRig_(&addAction("New rig", std::move(resetRig))),
         account_(&addAction("Account menu", std::move(account))),
         cpu_(&addAction("Use CPU audio", [selectGpu] { selectGpu(false); })),
-        gpu_(&addAction("Use GPU audio for compatible 48 kHz A1 WaveNet models on 44.1, 48 or 96 kHz hosts",
-                        [selectGpu] { selectGpu(true); })),
+        gpu_(&addAction("GPU for 48 kHz A1 · 44.1, 48 or 96 kHz host", [selectGpu] { selectGpu(true); })),
         inputClip_(&addAction("Clear input clipping", [this] { clearClip(inputMeter_, *inputClip_, inputMeterX); })),
         outputClip_(&addAction("Clear output clipping", [this] {
           clearClip(outputMeter_, *outputClip_, stereoMeters_ ? outputMeterLeftX : outputMeterX);

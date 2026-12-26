@@ -142,17 +142,43 @@ void checkGpuEligibility(const std::filesystem::path& model) {
           failed.problem == "GPU audio is disabled by configuration" &&
           describeGpuStatus(failed) == "CPU audio · GPU preferred · GPU audio is disabled by configuration",
           "Re-enabled A1 did not retain the GPU preference and fallback reason");
+  pulp::format::HeadlessHost reference(createTone3000);
+  require(reference.load_state(other.save_state()), "Could not restore the uninterrupted reference");
+  {
+    ScopedGpuAudioForce force(GpuAudioForce::Software);
+    require(force.engaged(), "Could not force a software-only GPU adapter");
+    restored.prepare(48000, 128, 2, 2);
+    reference.prepare(48000, 128, 2, 2);
+  }
+  const auto retried = other.gpuStatus();
+  require(retried.requested && !retried.available && !retried.gpuStages &&
+          retried.problem == "Only a software GPU adapter is available",
+          "Reprepare did not retry the requested GPU provider");
+  const auto initial = render(reference);
+  require(render(restored) == initial &&
+          std::ranges::any_of(initial, [](float value) { return std::abs(value) > 1e-6f; }),
+          "CPU fallback reference differed or was silent before changing the preference");
   const auto active = other.catalogReplaceTarget(0).value().identity.lock();
   other.setGpuRequested(false);
   const auto cpu = other.gpuStatus();
-  require(!cpu.requested && !cpu.available && cpu.problem == failed.problem &&
-          describeGpuStatus(cpu) == "CPU audio · GPU audio is disabled by configuration" &&
+  require(!cpu.requested && !cpu.available && cpu.problem == retried.problem &&
+          describeGpuStatus(cpu) == "CPU audio · Only a software GPU adapter is available" &&
           active && active == other.catalogReplaceTarget(0).value().identity.lock(),
           "Clearing the request reset CPU processing or erased the GPU failure");
+  const auto continuation = render(reference);
+  require(continuation != initial && render(restored) == continuation,
+          "Clearing a GPU preference changed the uninterrupted CPU waveform");
   restored.prepare(48000, 128, 2, 2);
   require(other.gpuStatus().available && other.gpuStatus().problem.empty(),
           "Successful CPU preparation retained a stale GPU failure");
-  std::cout << "A1 eligibility, bypass, saved preference, CPU continuity and reprepare passed.\n";
+  t3k::Processor::GpuStatus status{.requested = true, .gpuBlocks = 1, .fallbackBlocks = 7};
+  status.addGpuStage({.selected_engine = GpuAudioEngine::Cpu});
+  require(!status.gpuActive() && describeGpuStatus(status).starts_with("CPU fallback ·"),
+          "Older GPU deliveries hid CPU fallback without a recovery reason");
+  status.addGpuStage({.selected_engine = GpuAudioEngine::Gpu});
+  require(status.gpuActive() && describeGpuStatus(status).starts_with("GPU + CPU fallback ·"),
+          "Mixed GPU and CPU transport selections were not reported");
+  std::cout << "A1 bypass/restore, retry, CPU waveform continuity and backend selection passed.\n";
 }
 
 void checkChainHistory(const std::filesystem::path& model, const std::filesystem::path& cabinet) {

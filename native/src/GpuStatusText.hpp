@@ -13,8 +13,11 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status) {
     return text;
   }
   const char* backend = status.gpuBlocks == 0 ? "GPU ready" : "GPU audio";
-  if (status.recovery != pulp::gpu_audio::GpuAudioRecoveryReason::None)
-    backend = "CPU fallback";
+  // Delivery counters are cumulative. The transport names its selected engine.
+  if (status.selectedCpuStages)
+    backend = status.gpuActive() ? "GPU + CPU fallback" : "CPU fallback";
+  else if (status.selectedGpuStages != status.gpuStages)
+    backend = "Audio engine unknown";
   auto text = std::string(backend) + " · GPU blocks " + std::to_string(status.gpuBlocks) +
               " · Fallback " + std::to_string(status.fallbackBlocks);
   if (status.cpuStages > 0) text += " · CPU NAM " + std::to_string(status.cpuStages);

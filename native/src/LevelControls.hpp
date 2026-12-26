@@ -1413,7 +1413,7 @@ private:
   void updateMainGpuStatus(const Processor::GpuStatus& status) {
     gpu_->set_on(status.requested);
     gpu_->set_enabled(status.available || status.requested);
-    main_->setGpuPreference(status.requested && status.gpuStages > 0, describeGpuStatus(status), status.available);
+    main_->setGpuPreference(status.requested && status.gpuActive(), describeGpuStatus(status), status.available);
   }
 
   void showGpuStatus() {
