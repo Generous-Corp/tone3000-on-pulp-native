@@ -37,7 +37,7 @@ notarized v0.0.4 artifact, live Logic/REAPER/Pro Tools receipt, or public
 publication exists yet.
 
 This reconciliation is carried by [TONE PR 40](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/40)
-at current head `be0e1ad5c26521c08dbcebc2ff5f3313453ae297`. It is status-only,
+at the head observed at 09:03 UTC, `be0e1ad5c26521c08dbcebc2ff5f3313453ae297`. It is status-only,
 ready for review and unarmed while the standing reviewer and steward act.
 
 Packaging audit work opened draft [TONE PR 41](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/41)
