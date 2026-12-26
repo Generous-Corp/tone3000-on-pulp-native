@@ -1,9 +1,18 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 18:41 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 18:46 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
+
+## Persistent execution-loop update — 18:46 UTC
+
+After the timestamp repair, the release validator suite was rerun at exact PR51 worktree head `0457b31`. It again ran 112 tests with 110 passed and 2 skipped. The exact receipt checker parsed 66 ledger receipt rows and verified 66/66 files with zero missing files and zero digest mismatches. These remain validator and evidence-ledger checks only.
+
+| Evidence | Local receipt | Bytes | SHA-256 |
+|---|---|---:|---|
+| Release validator rerun | `pr51-release-tests-0457b31.log` | 19,995 | `0fb4e257a405a5a2087c618a1990d6394af036c53ac2db79f18e26f29b655250` |
+| Ledger receipt checker rerun | `pr51-receipt-check-0457b31.log` | 124 | `2df960b8bce13529531b360ab5022a725f25283a859fe5b8c62e3210d8ad6f42` |
 
 ## Persistent execution-loop update — 18:41 UTC
 
