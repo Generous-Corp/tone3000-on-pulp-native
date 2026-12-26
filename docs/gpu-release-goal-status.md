@@ -359,3 +359,7 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 ## Execution loop recovery — 2026-12-26T02:19Z
 
 - Pulp PR14271 remains open at exact head `7bf275f8e9ede8fbf97c9e843f0863b7c3e2daa8`. All completed checks, `review-verdict`, release-configure, Linux, Vellum, and editor-host checks are successful. The required macOS check remains queued. No corrected Pulp SDK is admitted until that check runs and the PR is merged with the exact head verified.
+
+## Execution loop recovery — 2026-12-26T02:19Z
+
+- Pulp PR14279 remains draft at exact head `d835059f02655420ef3b1ee42c18b2162d8ea649`. Source selftests, Linux, release-configure, and trusted-base checks are successful. Version/skill sync and Windows CLI compile are in progress, with macOS queued. The producer remains unmerged and no SDK or release artifact is admitted.
