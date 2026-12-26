@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-EXPECTED_SOURCE_HEAD = "60c1ff9e453b08da2dd8ad39fa1cade895145eed"
+EXPECTED_REVIEW_TARGET_HEAD = "60c1ff9e453b08da2dd8ad39fa1cade895145eed"
 EXPECTED_ARTIFACTS = {
     "astra-ledger-60c1ff9/review.md": {
         "kind": "astra_review",
@@ -30,13 +30,13 @@ EXPECTED_ARTIFACTS = {
         "kind": "validator",
         "size": 532,
         "sha256": "e815e99d95447156b11aade85bafe442d7d4ba3e4db45086a97f1880d6af28cd",
-        "source_provenance": "unverified",
+        "source_provenance": "source_revision:unverified",
     },
     "ledger-pr44-repair2-tests-1402.log": {
         "kind": "validator",
         "size": 532,
         "sha256": "b4bec73d27a698991cc3296f4c91b66a7c196e6920348d6333ff13ec1781108e",
-        "source_provenance": "unverified",
+        "source_provenance": "source_revision:unverified",
     },
 }
 
@@ -44,8 +44,8 @@ EXPECTED_ARTIFACTS = {
 def validate_manifest_structure(manifest: dict[str, Any]) -> None:
     if manifest.get("schema") != "tone3000.pr44.ledger-evidence.v1":
         raise ValueError("unexpected manifest schema")
-    if manifest.get("receipt_source_head") != EXPECTED_SOURCE_HEAD:
-        raise ValueError("receipt_source_head does not match the reviewed source head")
+    if manifest.get("review_target_head") != EXPECTED_REVIEW_TARGET_HEAD:
+        raise ValueError("review_target_head does not match the reviewed source head")
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, list) or len(artifacts) != len(EXPECTED_ARTIFACTS):
         raise ValueError("manifest must contain exactly four receipt entries")
@@ -72,20 +72,29 @@ def validate_manifest_structure(manifest: dict[str, Any]) -> None:
         raise ValueError("manifest must contain two Astra reviews and two validator receipts")
 
 
+def _resolve_receipt(root: Path, relative: Path) -> Path:
+    """Resolve a receipt and require a regular file below the evidence root."""
+    root = root.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError(f"evidence root is not a directory: {root}")
+    candidate = root / relative
+    if candidate.is_symlink():
+        raise ValueError(f"receipt must be a regular file, not a symlink: {relative}")
+    resolved = candidate.resolve(strict=True)
+    if resolved == root or root not in resolved.parents:
+        raise ValueError(f"receipt resolves outside evidence root: {relative}")
+    if not resolved.is_file():
+        raise ValueError(f"receipt is not a regular file: {relative}")
+    return resolved
+
+
 def verify_manifest(root: Path, manifest: dict[str, Any]) -> list[str]:
     validate_manifest_structure(manifest)
     root = root.resolve()
     output: list[str] = []
     for item in manifest["artifacts"]:
         relative = Path(item["relative_path"])
-        path = root / relative
-        if path.is_symlink() or not path.is_file():
-            raise ValueError(f"receipt is not a regular file: {relative}")
-        resolved = path.resolve()
-        try:
-            resolved.relative_to(root)
-        except ValueError as exc:
-            raise ValueError(f"receipt escapes evidence root: {relative}") from exc
+        path = _resolve_receipt(root, relative)
         data = path.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         size = len(data)

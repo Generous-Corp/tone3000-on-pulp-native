@@ -5,7 +5,7 @@ import json
 import unittest
 from pathlib import Path
 
-from verify_pr44_ledger_evidence import validate_manifest_structure
+from verify_pr44_ledger_evidence import _resolve_receipt, validate_manifest_structure
 
 
 ROOT = Path(__file__).parents[2]
@@ -35,9 +35,23 @@ class ManifestStructureTests(unittest.TestCase):
             validate_manifest_structure(self.manifest)
 
     def test_rejects_wrong_source_head(self):
-        self.manifest["receipt_source_head"] = "0" * 40
-        with self.assertRaisesRegex(ValueError, "source head"):
+        self.manifest["review_target_head"] = "0" * 40
+        with self.assertRaisesRegex(ValueError, "review_target_head"):
             validate_manifest_structure(self.manifest)
+
+    def test_rejects_receipt_symlink(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            outside = root.parent / f"{root.name}-outside"
+            outside.write_text("outside")
+            try:
+                (root / "receipt.log").symlink_to(outside)
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    _resolve_receipt(root, Path("receipt.log"))
+            finally:
+                outside.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
