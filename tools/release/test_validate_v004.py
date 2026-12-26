@@ -755,6 +755,7 @@ class InstallerChecks(unittest.TestCase):
         original = binary.read_bytes()
         for case, header in (("short", original[:20]), ("x86", original[:4] + b"\x07" + original[5:]),
                              ("bundle", original[:12] + b"\x08" + original[13:]),
+                             ("unaligned", original[:20] + struct.pack("<I", 23) + original[24:]),
                              ("truncated", original[:36])):
             with self.subTest(case=case), self.assertRaisesRegex(ValueError, "arm64"):
                 binary.write_bytes(header)

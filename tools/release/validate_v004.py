@@ -165,7 +165,7 @@ def check_bundle_identity(bundle, fmt):
     magic, cpu, subtype, kind, count, size = struct.unpack_from("<6I", header)
     expected_kind = 2 if fmt == "Standalone" else 8  # MH_EXECUTE or MH_BUNDLE
     require((magic, cpu, subtype, kind) == (0xfeedfacf, 0x0100000c, 0, expected_kind)
-            and 0 < count * 8 <= size <= binary.stat().st_size - 32, error)
+            and size % 8 == 0 and 0 < count * 8 <= size <= binary.stat().st_size - 32, error)
 
 
 def provider_path(bundle, fmt, record, name):
