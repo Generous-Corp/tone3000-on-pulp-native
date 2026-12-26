@@ -261,3 +261,9 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 ## Execution loop recovery — 2026-12-26T01:46Z
 
 - PR23 ledger branch advanced to exact head `692978772e6ef3715da7bbb94200ed953f86a155` after the exact-head review inventory. The 01:45 inventory line's `ac3a359` value was the immediately prior head and is superseded by this line.
+
+## Execution loop recovery — 2026-12-26T01:47Z
+
+- TONE3000 PR 19 exact head `1bab28218a45541c13beb327b86ce83a2aca7542` is fully green, including macOS acceptance. It remains draft because its helper is prepared-only and no live host receipt exists.
+- Pulp PR 14271 exact head `7bf275f8e9ede8fbf97c9e843f0863b7c3e2daa8` pins the public Vellum v0.2.13 release and has an exact-head `review-verdict` APPROVE. Its Linux, Vellum, release-configure, and supporting checks are green. The editor-host slice and macOS checks are still pending, so no merge or corrected SDK publication is claimed.
+- Pulp PR 14187 remains draft at `3ec155fa0b033bcda0e62180816981c73fb81ac5` with a failed/pending review-verdict from the old head. A local repair and current-main merge are still required before any new head can be reviewed.
