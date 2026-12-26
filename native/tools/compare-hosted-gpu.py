@@ -79,14 +79,13 @@ def validate_stereo_48k_input(path):
     return frames
 
 
-def timing_report(text, key, pattern, stem):
-    # Count candidate rows before parsing. A malformed duplicate must not
-    # disappear just because a different row matched the complete format.
-    candidates = [row for row in text.splitlines() if re.match(rf"^\s*{key}\b", row)]
-    match = re.fullmatch(pattern, candidates[0]) if len(candidates) == 1 else None
-    if not match:
-        raise SystemExit(f"expected exactly one valid {key} report: {stem}")
-    return tuple(map(int, match.groups()))
+def reports(text, key, pattern, stem, count=1):
+    # Count candidates first so a malformed duplicate can't hide behind a valid row.
+    rows = [row for row in text.splitlines() if re.match(rf"^\s*{key}\b", row)]
+    matches = [re.fullmatch(pattern, row, re.ASCII) for row in rows]
+    if len(matches) != count or not all(matches):
+        raise SystemExit(f"expected {count} valid {key} reports: {stem}")
+    return [tuple(map(int, match.groups())) for match in matches]
 
 
 def run_case(host, model, input_path, directory, instances, block, mode, trial, frames):
@@ -114,59 +113,51 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
            for i, t in enumerate(timings)):
         raise SystemExit(f"callback duration exceeds its frame budget: {stem}")
     log_text = stem.with_suffix(".log").read_text()
-    try:
-        rate, latency, stages, reference = PARITY["render_metadata"](log_text)
-    except ValueError as error:
-        raise SystemExit(f"{stem}: {error}") from error
+    (rate, latency, stages, reference), = reports(
+        log_text, "host_rate",
+        r"host_rate=(\d+) total_latency_samples=(\d+) gpu_stages=(\d+) reference_chain_delay=(\d+)", stem)
     expected_stages = int(mode == "gpu")
     if (rate, latency, stages, reference) != (48000, 384 * expected_stages, expected_stages, 0):
         raise SystemExit(f"unexpected rate, latency or stage count: {stem}")
-    misses, max_callback_start_delay_ns, max_completion_lateness_ns = timing_report(
+    (misses, max_callback_start_delay_ns, max_completion_lateness_ns), = reports(
         log_text, "scheduled_deadline_misses",
         r"scheduled_deadline_misses=([0-9]+) max_callback_start_delay_ns=([0-9]+) "
         r"max_completion_lateness_ns=([0-9]+)", stem)
-    delivery = re.findall(
-        r"^gpu_blocks=(\d+) fallback_blocks=(\d+) completed_blocks=(\d+) "
-        r"recovery_reason=\d+ added_latency_samples=(\d+)$", log_text, re.MULTILINE)
-    if len(delivery) != expected_stages:
-        raise SystemExit(f"unexpected GPU delivery report count: {stem}")
-    delivered, fallback, completed, added = map(int, delivery[0]) if delivery else (0, 0, 0, 0)
+    # Successive absolute deadlines round independently to whole nanoseconds.
+    if not misses and max_callback_start_delay_ns > math.ceil(block * 1_000_000_000 / 48000):
+        raise SystemExit(f"callback start delay contradicts zero missed deadlines: {stem}")
+    delivery = reports(
+        log_text, "gpu_blocks", r"gpu_blocks=(\d+) fallback_blocks=(\d+) completed_blocks=(\d+) "
+        r"recovery_reason=\d+ added_latency_samples=(\d+)", stem, expected_stages)
+    delivered, fallback, completed, added = delivery[0] if delivery else (0, 0, 0, 0)
     # GpuNam submits each complete 128-frame quantum. The transport primes
     # two quanta before the first delivery. The third quantum of latency
     # belongs to the sample adapter, not to another transport submission.
     due = max(0, frames // 128 - 2)
-    if expected_stages and (not due or delivered != due or completed < delivered or fallback or added != latency):
+    if expected_stages and (not due or delivered != due or not delivered <= completed <= frames // 128
+                            or fallback or added != latency):
         raise SystemExit(f"GPU delivery gate failed: {stem}")
-    callback_overruns, = timing_report(
-        log_text, "callback_overruns", r"callback_overruns=([0-9]+)", stem)
-    aggregates = re.findall(
-        r"^instances=(\d+) gpu_instances=(\d+) total_gpu_blocks=(\d+) "
-        r"total_fallback_blocks=(\d+) callback_overruns=(\d+)$",
-        log_text,
-        re.MULTILINE,
-    )
-    if len(aggregates) != int(instances > 1):
-        raise SystemExit(f"unexpected aggregate report count: {stem}")
-    aggregate = tuple(map(int, aggregates[0])) if aggregates else (None,) * 5
+    (callback_overruns,), = reports(
+        log_text, "callback_overruns", r"callback_overruns=(\d+)", stem)
+    aggregates = reports(
+        log_text, "instances", r"instances=(\d+) gpu_instances=(\d+) total_gpu_blocks=(\d+) "
+        r"total_fallback_blocks=(\d+) callback_overruns=(\d+)", stem, int(instances > 1))
+    aggregate = aggregates[0] if aggregates else (None,) * 5
     if aggregate[4] is not None and aggregate[4] != callback_overruns:
         raise SystemExit(f"callback overrun reports disagree: {stem}")
-    instance_gpu = [tuple(map(int, row)) for row in re.findall(
-        r"^instance_gpu index=(\d+) stages=(\d+) blocks=(\d+) fallback=(\d+)$",
-        log_text,
-        re.MULTILINE,
-    )]
+    instance_gpu = reports(
+        log_text, "instance_gpu", r"instance_gpu index=(\d+) stages=(\d+) blocks=(\d+) fallback=(\d+)",
+        stem, instances if instances > 1 else 0)
     if instances > 1:
         total = sum(row[2] for row in instance_gpu)
         if aggregate[:4] != (instances, instances * expected_stages, total, 0):
             raise SystemExit(f"inconsistent aggregate telemetry: {stem}")
-        if len(instance_gpu) != instances or instance_gpu[0][2] != delivered:
+        if instance_gpu[0][2] != delivered:
             raise SystemExit(f"inconsistent primary instance telemetry: {stem}")
         for i, (index, stages, blocks, failures) in enumerate(instance_gpu):
             if (index != i or stages != expected_stages or blocks != delivered or
                     failures):
                 raise SystemExit(f"inconsistent telemetry for instance {i}: {stem}")
-    elif instance_gpu:
-        raise SystemExit(f"unexpected multi-instance telemetry: {stem}")
     return {
         "mode": mode,
         "trial": trial,

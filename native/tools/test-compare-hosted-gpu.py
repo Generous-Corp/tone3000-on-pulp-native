@@ -96,6 +96,24 @@ class MatrixTest(unittest.TestCase):
             with self.subTest(line=line), self.assertRaisesRegex(SystemExit, "report"):
                 self.exercise(lambda path, log: log + line + "\n" if path == "1inst-32frames-gpu-3.wav" else log)
 
+    def test_impossible_start_delay_and_completions(self):
+        for key, n in (("max_callback_start_delay_ns", 1000000), ("completed_blocks", 4)):
+            with self.subTest(key=key), self.assertRaises(SystemExit):
+                self.exercise(lambda path, log: log.replace(f"{key}=1", f"{key}={n}")
+                              if path == "1inst-32frames-gpu-3.wav" else log)
+        # At 500 frames the adapter can submit at most three full quanta.
+        self.exercise(lambda path, log: log.replace("completed_blocks=1", "completed_blocks=3"))
+
+    def test_malformed_duplicate_delivery_and_latency_reports(self):
+        for key in ("host_rate=", "instances=", "gpu_blocks=", "instance_gpu "):
+            def duplicate(path, log):
+                if path != "4inst-32frames-gpu-3.wav":
+                    return log
+                row = next(row for row in log.splitlines() if row.startswith(key))
+                return log + row.replace("=0", "=1") + " \n"
+            with self.subTest(key=key), self.assertRaises(SystemExit):
+                self.exercise(duplicate)
+
     def test_input_pin_is_checked_before_rendering(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "input.wav"
