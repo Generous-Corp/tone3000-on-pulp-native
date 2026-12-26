@@ -1,7 +1,7 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 05:22 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 05:41 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
@@ -15,11 +15,65 @@ CI and the standing review before using any source for a build.
 | Independent matrix | [Harness](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/18) merged. [Receipt checks](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/24) [merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/73c1919c89101216a9116c808be82728907422c6). The historical full matrix failed parity. Later arithmetic experiments are recorded below. | Run one and four independent instances at 32, 64 and 128 frames with CPU/GPU/GPU/CPU order. Require A/A agreement, per-lane residual at or below −95 dBFS, p95 callback duration within the buffer budget (0.667, 1.333 or 2.667 ms at 48 kHz, rounded here), zero deadline misses and zero unexpected fallbacks. |
 | Editor and grouped execution | Vellum 0.2.13 includes [Dawn initialization](https://github.com/Generous-Corp/vellum/pull/1606) and [mixed-provider isolation](https://github.com/Generous-Corp/vellum/pull/1627). Neither proves the reported Logic warning has cleared. The Vellum owner retains the editor and grouped work. | Verify editor open, close, reopen and multi-instance behavior in Logic, REAPER and Pro Tools. Keep editor rendering separate from audio acceleration. |
 | SDK | [Vellum 0.2.13](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.13) is pinned by [Pulp's merged update](https://github.com/Generous-Corp/pulp/pull/14270). The [macOS shipping issue](https://github.com/Generous-Corp/pulp/issues/14167) is open. | Verify the next official arm64 SDK, tag, source, lock, provider, release provenance and shipping scan. Reject Pulp 1.309.0 through 1.312.0. A source install cannot qualify. |
-| Packaging | [Validator merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f45865d90fb2978d5b412dc33a0990c3dd6b963d). [Checklist merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/037843d694d708e00eae7b12e8288c68184c7348). [PACE layout validation](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/25) awaits CI and independent review. [Host preparation merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/91e67e77bcd6e47d29ac6bbaa8d28c5a624f5676). | Repair holds, admit reviewed changes, rebuild clean Standalone, AUv2, VST3, CLAP and AAX, verify all component bills of materials and bind executable and archive hashes. |
+| Packaging | [Validator merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f45865d90fb2978d5b412dc33a0990c3dd6b963d). [Checklist merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/037843d694d708e00eae7b12e8288c68184c7348). [PACE layout validation](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/25) passed seven checks and is ready for independent review. [Host preparation merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/91e67e77bcd6e47d29ac6bbaa8d28c5a624f5676). | Repair holds, admit reviewed changes, rebuild clean Standalone, AUv2, VST3, CLAP and AAX, verify all component bills of materials and bind executable and archive hashes. |
 | Signing and live tests | No eligible signed package was verified in this snapshot. Prepared manifests are inventories only. | Verify PACE on AAX, strict Developer ID signatures, notarization acceptance, stapling and Gatekeeper. Match the installed bytes to the final payload and loaded modules in all three hosts. |
 | Publication | No eligible release has passed the final review. | Obtain independent release review of the final source, package and receipts. Publish only those verified bytes and verify the public URL, SHA-256, source commit, SDK, Pulp and Vellum versions. |
 
 ## Current evidence and holds
+
+### Recovered work, 05:41 UTC
+
+- The [status record](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/23),
+  [PACE layout](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/25),
+  [A2 importer](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/26) and
+  [bundle reads](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/29)
+  each passed seven CI checks and Astra review. They are ready for standing
+  review. A2 stays on CPU. The [worker](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/27)
+  and [matrix](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/28)
+  still await macOS CI. The latest verified official SDK is held 1.312.0.
+  The M5s agent is paused on a quota error. Coordination is unacknowledged.
+- A private SDK change at `65dd17a769d0b68cd704de28ecd67f2f583ae786`
+  addresses two additional Astra findings. It checks the CLI's nested
+  development marker and walks path ancestors under legacy CMake policy.
+  The M3 repair run reported 131 Python tests and 92 bundle contract checks
+  passing. Independent gates and review are in progress. The verified
+  3,966-byte transfer bundle SHA-256 is
+  `c458f0c6b43e7f5a2d4fc48bfc23a1fdc94f678059c827b328ff572a5384a92e`.
+- At private TONE3000 commit `5045dc842fc36205246bd8d5367b62cb14228681`,
+  experimental A1 arithmetic mode 391 ran 24 trials on the pinned 48 kHz
+  input. All 15 lanes met A/A and −95 dBFS parity. The worst peaks were
+  −100.8326 and −100.5075 dBFS for one and four instances. GPU latency
+  was 384 frames with zero fallback. The strict run failed at 1 × 32.
+  In a separate diagnostic collection of 424,424 callbacks only two cells
+  had no deadline misses across all four trials. Rows were recomputed
+  against the original scheduled deadlines. This is not release evidence.
+  Renderer (8,455,176 bytes) SHA-256
+  `bdcd968143576575c44a7d2a69ff8b63180788bc1c89356498241276d7884594`.
+  Report (83,733 bytes) SHA-256
+  `f52b53d3bac838cc0dba7b40bd3a8a6343851ce4d1aa3b6d720161caea365639`.
+
+| Independent instances × frames | Maximum CPU / GPU p95 (µs) | Deadline misses CPU / GPU / GPU / CPU |
+| --- | --- | --- |
+| 1 × 32 | 142.59 / 8.42 | 277 / 2 / 1 / 0 |
+| 1 × 64 | 138.38 / 11.08 | 0 / 5 / 37 / 1 |
+| 1 × 128 | 511.46 / 11.54 | 0 / 0 / 0 / 0 |
+| 4 × 32 | 252.54 / 33.84 | 4 / 0 / 0 / 4 |
+| 4 × 64 | 475.58 / 48.42 | 0 / 0 / 0 / 0 |
+| 4 × 128 | 894.40 / 115.25 | 0 / 0 / 0 / 1 |
+
+- Fresh processors restored real state at all three rates with the original
+  model removed in a private diagnostic at `089764b5d2bd65627551067e0e709c447fb9283e`.
+  CPU state (407,749 bytes) SHA-256
+  `5d4d70e0e5c04c9d301e548b786748b8f39f1b7811039f4eacac555eb9d03b7a`
+  and GPU state (407,753 bytes) SHA-256
+  `7070705ad7f74b832c959ee69f900378b78b129b50df1db536b3f87f55d06126`
+  round-tripped byte for byte. Audio qualification failed. The restored
+  CPU fade differed from serial GPU startup, 44.1 kHz missed deadlines
+  and the first 96 kHz impulse at frame 9600 had no usable response.
+  Retain both input phases in the regression. Repeat with an aligned CPU
+  reference and verify the ordinary CPU fade independently.
+
+### Earlier checkpoints
 
 - The [Pulp release run](https://github.com/Generous-Corp/pulp/actions/runs/51901337354)
   is pending. The official archive, source, lock, linked provider and final
