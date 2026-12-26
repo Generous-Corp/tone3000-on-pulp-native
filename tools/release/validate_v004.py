@@ -80,8 +80,8 @@ def provider_digest(data):
     """Hash the arm64 provider bytes that Apple signing must preserve."""
     error = "invalid arm64 Vellum provider layout"
     require(len(data) >= 32, error)
-    magic, cpu, _, kind, count, size = struct.unpack_from("<6I", data)
-    require((magic, cpu, kind) == (0xfeedfacf, 0x0100000c, 6), error)  # arm64 MH_DYLIB
+    magic, cpu, subtype, kind, count, size = struct.unpack_from("<6I", data)
+    require((magic, cpu, subtype, kind) == (0xfeedfacf, 0x0100000c, 0, 6), error)  # arm64 MH_DYLIB
     pos, end = 32, 32 + size
     require(end <= len(data), error)
     linkedit = signature = None

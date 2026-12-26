@@ -206,6 +206,19 @@ class InstallerChecks(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Vellum provider"):
                     self.check()
 
+    def test_provider_rejects_arm64e_subtype_even_with_matching_archive(self):
+        image = bytearray(provider_bytes())
+        struct.pack_into("<I", image, 8, 2)  # CPU_SUBTYPE_ARM64E
+        self.pack_vellum([PROVIDER], bytes(image))
+        self.args.vellum_archive_sha256 = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
+        for fmt, bundle in self.bundles.items():
+            (bundle / "Contents/MacOS" / PROVIDER).write_bytes(image)
+            record = json.loads(self.record(fmt).read_text())
+            record["pulp_sdk"]["vellum_archive_sha256"] = self.args.vellum_archive_sha256
+            self.record(fmt).write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "arm64 Vellum provider layout"):
+            self.check()
+
     def test_signing_size_fields_must_agree_with_file_layout(self):
         for field in (64, 80, 116):  # __LINKEDIT vmsize and filesize, LC_CODE_SIGNATURE datasize
             image = bytearray(provider_bytes())
