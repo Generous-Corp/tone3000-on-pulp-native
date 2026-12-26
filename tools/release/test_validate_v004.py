@@ -1077,6 +1077,13 @@ class InstallerChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "held Pulp SDK archive"):
             gate.verify_archives(self.args)
 
+    def test_held_archive_rejected_under_an_allowed_version(self):
+        digest = self.args.sdk_archive_sha256
+        self.assertEqual(gate.verify_archives(self.args)[0], digest)
+        with patch.object(gate, "HELD_SDK_ARCHIVE_SHA256", frozenset({digest})):
+            with self.assertRaisesRegex(ValueError, "held Pulp SDK archive"):
+                gate.verify_archives(self.args)
+
     def test_failed_verification_stops_release(self):
         for tool in ("pkgutil", "lsbom", "codesign", gate.WRAPTOOL, "xcrun", "spctl"):
             with self.subTest(tool=tool), self.assertRaises(subprocess.CalledProcessError):
