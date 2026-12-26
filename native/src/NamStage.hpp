@@ -58,7 +58,8 @@ public:
       }
     }
     const int cpuBufferSize = static_cast<int>(input_.size());
-    model_->ResetAndPrewarm(rate, gpu_ ? std::max(cpuBufferSize, GpuNam::blockSize) : cpuBufferSize);
+    if (!gpu_)
+      model_->ResetAndPrewarm(rate, cpuBufferSize);
     startupPadding_ = gpu_ ? GpuNam::latency : 0;
     if (auto* slimmable = dynamic_cast<nam::SlimmableModel*>(model_.get()))
       slimmable->SetSlimmableSize(modelSize);
