@@ -11,14 +11,24 @@ host pass or A2 realtime support.
 python3 native/tools/prepare-live-host-verification.py \
   --plugin /absolute/path/to/TONE3000.vst3 \
   --fixture /absolute/path/to/pinned-48k-stereo.wav \
-  --output /absolute/path/to/receipts/host-manifest.json
+  --output /absolute/path/to/receipts/host-manifest.json \
+  --source-commit <tone-source-commit> \
+  --pulp-version <pulp-version> \
+  --pulp-source-commit <pulp-source-commit> \
+  --pulp-sdk-archive-sha256 <pulp-sdk-archive-sha256> \
+  --vellum-version <vellum-version> \
+  --vellum-archive-sha256 <vellum-archive-sha256>
 ```
 
 Use a new output file outside the inputs for every invocation. The suffix
 selects AU (`.component`), VST3 (`.vst3`) or AAX (`.aaxplugin`). Pass
-`--source-commit`, `--pulp-version` and `--vellum-version` from the release
-record. These fields are operator inputs. The displayed signing authority
-is an inventory field. Verify signatures independently.
+Pass `--source-commit`, `--pulp-version`, `--pulp-source-commit`,
+`--pulp-sdk-archive-sha256`, `--vellum-version` and
+`--vellum-archive-sha256` from the independently approved release record. The
+commit and archive digest arguments are validated as lowercase hexadecimal
+identities, then recorded in the manifest. These fields are operator inputs,
+not archive verification. The displayed signing authority is an inventory
+field. Verify signatures and archive bytes independently.
 
 The pinned 48 kHz stereo WAV has SHA-256
 `dc83b0f90c0ee5032cd4147c20532296ec4e2d7a742dcf1ff57ce32134a52f80`.
@@ -31,12 +41,16 @@ Run `python3 -B native/tools/test_prepare_live_host_verification.py` for
 the inventory tests.
 
 For each of Logic Pro (AU), REAPER (VST3), and Pro Tools (AAX), record the exact
-host build, plug-in SHA-256, sample rate (44.1, 48, and 96 kHz), block size,
-one and four instances, catalog sign-in persistence across a host restart, the
+host build, plug-in SHA-256, loaded module identity and SHA-256, sample rate
+(44.1, 48, and 96 kHz), block size, one and four instances, grouped membership
+and output sequence, catalog sign-in persistence across a host restart, the
 selected GPU or CPU path, the GPU status message, the explicit CPU fallback
-result, impulse latency in frames, full-tail completion, state restoration after
-restart, rendered-output SHA-256, and absence of dialogs or errors. Capture
-editor open/close and a fresh-host restart for every format.
+result, grouped deadline and fallback behavior, impulse latency in frames,
+full-tail completion, state restoration after restart, rendered-output SHA-256,
+and absence of dialogs or errors. Capture editor open/close, prove editor
+rendering is separate from audio acceleration, and capture a fresh-host restart
+for every format. The manifest lists each of these as a required receipt field,
+so an incomplete manual receipt cannot satisfy the editor/grouped gate.
 
 Do not convert a manifest into a pass until the host was observed loading the
 same bundle. Do not infer A2 realtime support from a blocking-readback or

@@ -40,6 +40,22 @@ HOSTS = {
 STAGING_ROOT = Path("/private/tmp" if sys.platform == "darwin" else "/tmp")
 RATES = (44100, 48000, 96000)
 PINNED_FIXTURE_SHA256 = "dc83b0f90c0ee5032cd4147c20532296ec4e2d7a742dcf1ff57ce32134a52f80"
+HEX_COMMIT_LENGTHS = (40, 64)
+
+
+def exact_hex(value: str, name: str, lengths) -> str:
+    if len(value) not in lengths or any(character not in "0123456789abcdef" for character in value):
+        allowed = " or ".join(str(length) for length in lengths)
+        raise argparse.ArgumentTypeError(f"{name} must be lowercase hexadecimal ({allowed} characters)")
+    return value
+
+
+def exact_sha256(value: str) -> str:
+    return exact_hex(value, "archive SHA-256", (64,))
+
+
+def exact_commit(value: str) -> str:
+    return exact_hex(value, "source commit", HEX_COMMIT_LENGTHS)
 
 
 def bundle_version(app: Path) -> dict:
@@ -343,9 +359,12 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True,
                         help="new file on the same volume as fixed staging (/private/tmp on macOS). "
                              "Cross-volume output is rejected")
-    parser.add_argument("--source-commit", default=None)
-    parser.add_argument("--pulp-version", default=None)
-    parser.add_argument("--vellum-version", default=None)
+    parser.add_argument("--source-commit", required=True, type=exact_commit)
+    parser.add_argument("--pulp-version", required=True)
+    parser.add_argument("--pulp-source-commit", required=True, type=exact_commit)
+    parser.add_argument("--pulp-sdk-archive-sha256", required=True, type=exact_sha256)
+    parser.add_argument("--vellum-version", required=True)
+    parser.add_argument("--vellum-archive-sha256", required=True, type=exact_sha256)
     parser.add_argument("--logic-path", type=Path, default=HOSTS["logic"])
     parser.add_argument("--reaper-path", type=Path, default=HOSTS["reaper"])
     parser.add_argument("--pro-tools-path", type=Path, default=HOSTS["pro_tools"])
@@ -399,7 +418,10 @@ def inventory(args, fmt, fingerprints):
         "plugin": {"path": str(args.plugin), "exists": True, "format": fmt, "sha256": initial["--plugin"]},
         "fixture": {"path": str(args.fixture), **fixture},
         "provenance": {"source_commit": args.source_commit, "pulp_version": args.pulp_version,
+                        "pulp_source_commit": args.pulp_source_commit,
+                        "pulp_sdk_archive_sha256": args.pulp_sdk_archive_sha256,
                         "vellum_version": args.vellum_version,
+                        "vellum_archive_sha256": args.vellum_archive_sha256,
                         "codesign_identity": codesign_identity(args.plugin)},
         "matrix": {
             "sample_rates_hz": list(RATES),
@@ -407,11 +429,13 @@ def inventory(args, fmt, fingerprints):
             "host_formats": formats,
             "block_sizes": [32, 64, 128],
             "required_receipts": [
-                "host_version_and_build", "plugin_bundle_sha256", "sample_rate", "block_size",
-                "instance_count", "catalog_auth_persisted", "GPU_or_CPU_path", "rendered_output_sha256",
-                "gpu_status_message", "cpu_fallback_result", "impulse_latency_frames",
-                "full_tail_completed", "state_restore_after_restart", "no_dialog_or_error",
-                "editor_open_and_close", "fresh_host_restart",
+                "host_version_and_build", "plugin_bundle_sha256", "loaded_module_identity",
+                "sample_rate", "block_size", "instance_count", "grouped_instance_membership_and_sequence",
+                "catalog_auth_persisted", "GPU_or_CPU_path", "rendered_output_sha256",
+                "gpu_status_message", "cpu_fallback_result", "grouped_deadline_and_fallback",
+                "impulse_latency_frames", "full_tail_completed", "state_restore_after_restart",
+                "no_dialog_or_error", "editor_open_and_close", "editor_rendering_separate_from_audio",
+                "fresh_host_restart", "sdk_pulp_vellum_archive_digests",
             ],
         },
     }

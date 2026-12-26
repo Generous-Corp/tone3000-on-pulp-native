@@ -108,11 +108,14 @@ publication, which must not be performed by the validator command.
 ## Live host receipts
 
 For each host, record exact host version, plugin format/path, installed bundle hash,
-plugin process identity, sample rate, buffer size, fixture hash, load result, audio
-render/result, and the receipt timestamp. Match the loaded module to the installed
-payload. Check one and four instances, editor reopen, sign-in after host restart,
-explicit logout, CPU fallback, model changes, impulse latency, full tail and state
-restore. Record host-rate results separately from the 48 kHz A1 matrix.
+plugin process identity, loaded module identity and SHA-256, sample rate, buffer
+size, fixture hash, load result, audio render/result, and the receipt timestamp.
+Match the loaded module to the installed payload. Check one and four instances,
+grouped instance membership and output sequencing, grouped deadline and fallback
+behavior, editor reopen, sign-in after host restart, explicit logout, CPU fallback,
+model changes, impulse latency, full tail and state restore. Record host-rate
+results separately from the 48 kHz A1 matrix. Keep editor rendering evidence
+separate from audio acceleration evidence.
 
 Require separate receipts for all five formats. In each one, start signed out,
 complete sign-in, load a catalog tone, quit and reopen, verify the session,

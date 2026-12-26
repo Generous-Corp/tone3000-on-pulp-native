@@ -51,7 +51,10 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
     def invoke(self, output, logic=None, plugin=None):
         argv = [str(MODULE_PATH), "--plugin", str(plugin or self.plugin), "--fixture", str(self.fixture),
                 "--output", str(output), "--source-commit", "a" * 40, "--pulp-version", "1.313.0",
-                "--vellum-version", "0.2.13", "--logic-path", str(logic or self.root / "Logic Pro.app"),
+                "--pulp-source-commit", "b" * 40,
+                "--pulp-sdk-archive-sha256", "c" * 64, "--vellum-version", "0.2.13",
+                "--vellum-archive-sha256", "d" * 64,
+                "--logic-path", str(logic or self.root / "Logic Pro.app"),
                 "--reaper-path", str(self.root / "REAPER.app"),
                 "--pro-tools-path", str(self.root / "Pro Tools.app")]
         with contextlib.redirect_stdout(io.StringIO()) as printed, mock.patch.object(sys, "argv", argv):
@@ -73,7 +76,9 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         self.assertEqual(result["status"], "prepared_only")
         self.assertEqual(result["claims"], {"live_host_verification": False, "realtime_a2": False})
         self.assertEqual(result["provenance"], {"source_commit": "a" * 40, "pulp_version": "1.313.0",
-                         "vellum_version": "0.2.13", "codesign_identity": "Developer ID Application: Unit (TEST)"})
+                         "pulp_source_commit": "b" * 40, "pulp_sdk_archive_sha256": "c" * 64,
+                         "vellum_version": "0.2.13", "vellum_archive_sha256": "d" * 64,
+                         "codesign_identity": "Developer ID Application: Unit (TEST)"})
         self.assertEqual(result["plugin"]["format"], "VST3")
         self.assertEqual(result["plugin"]["sha256"],
                          "ddf3e924c1ff92aed168a3a79af399b9df04daea256c8d085b3595dfce4d4c8e")
@@ -92,8 +97,30 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
             {"host": host, "format": fmt, "rates_hz": rates}
             for host, fmt in (("logic", "AU"), ("reaper", "VST3"), ("pro_tools", "AAX"))])
         for field in ("cpu_fallback_result", "gpu_status_message", "state_restore_after_restart",
-                      "plugin_bundle_sha256", "rendered_output_sha256", "catalog_auth_persisted"):
+                      "plugin_bundle_sha256", "loaded_module_identity", "rendered_output_sha256",
+                      "catalog_auth_persisted", "grouped_instance_membership_and_sequence",
+                      "grouped_deadline_and_fallback", "editor_rendering_separate_from_audio",
+                      "sdk_pulp_vellum_archive_digests"):
             self.assertIn(field, matrix["required_receipts"])
+
+    def test_provenance_arguments_are_required_and_strict(self):
+        base = [str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),
+                "--output", str(self.root / "receipt.json"), "--source-commit", "a" * 40,
+                "--pulp-version", "1.313.0", "--vellum-version", "0.2.13"]
+        with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(sys, "argv", base), \
+                self.assertRaises(SystemExit):
+            MODULE.main()
+        for option, value in (("--pulp-source-commit", "z" * 40),
+                              ("--pulp-sdk-archive-sha256", "c" * 63),
+                              ("--vellum-archive-sha256", "d" * 63)):
+            argv = [*base, "--pulp-source-commit", "b" * 40,
+                    "--pulp-sdk-archive-sha256", "c" * 64,
+                    "--vellum-archive-sha256", "d" * 64]
+            argv[argv.index(option) + 1] = value
+            with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit):
+                MODULE.main()
+            self.assertFalse((self.root / "receipt.json").exists())
 
     def test_invalid_host_metadata_does_not_abort_inventory(self):
         info = self.root / "Logic Pro.app/Contents/Info.plist"
