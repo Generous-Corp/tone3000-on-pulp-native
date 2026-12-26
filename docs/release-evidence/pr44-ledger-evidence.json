@@ -5,22 +5,30 @@
     {
       "relative_path": "astra-ledger-60c1ff9/review.md",
       "size": 591,
-      "sha256": "ab94dd82515ff3814ab047798f0e562c38b125d5c798d1cf92ebf2ead59b764a"
+      "sha256": "ab94dd82515ff3814ab047798f0e562c38b125d5c798d1cf92ebf2ead59b764a",
+      "kind": "astra_review",
+      "source_provenance": "reviewed_head:60c1ff9e453b08da2dd8ad39fa1cade895145eed"
     },
     {
       "relative_path": "astra-pr44-60c1ff9/review.md",
       "size": 3640,
-      "sha256": "784fcc89cecb450fd4042cb4e0e0fb92b1e43b359823eeb24c56434d30045e59"
+      "sha256": "784fcc89cecb450fd4042cb4e0e0fb92b1e43b359823eeb24c56434d30045e59",
+      "kind": "astra_review",
+      "source_provenance": "reviewed_head:60c1ff9e453b08da2dd8ad39fa1cade895145eed"
     },
     {
       "relative_path": "ledger-pr44-repair-tests-1351.log",
       "size": 532,
-      "sha256": "e815e99d95447156b11aade85bafe442d7d4ba3e4db45086a97f1880d6af28cd"
+      "sha256": "e815e99d95447156b11aade85bafe442d7d4ba3e4db45086a97f1880d6af28cd",
+      "kind": "validator",
+      "source_provenance": "unverified"
     },
     {
       "relative_path": "ledger-pr44-repair2-tests-1402.log",
       "size": 532,
-      "sha256": "b4bec73d27a698991cc3296f4c91b66a7c196e6920348d6333ff13ec1781108e"
+      "sha256": "b4bec73d27a698991cc3296f4c91b66a7c196e6920348d6333ff13ec1781108e",
+      "kind": "validator",
+      "source_provenance": "unverified"
     }
   ]
 }
