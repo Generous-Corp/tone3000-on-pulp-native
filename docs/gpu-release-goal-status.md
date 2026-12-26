@@ -5,6 +5,17 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
+## Persistent execution-loop update — 18:41 UTC
+
+PR51 recovery head `f6c8280` merges the current `origin/main` at `28850bb8d352bd4d24656a0f60b093285b314fc9` after preserving the remote PR head `ad7c515cdefb6fe1091e0b189908e505c7dc4087`. The release test suite ran 112 tests with 110 passed and 2 skipped. This is validator and evidence-ledger coverage only. It does not qualify a corrected SDK, A2 realtime support, a package, a live host, signing, notarization or publication.
+
+The exact receipt checker parsed 64 ledger receipt rows and verified 64/64 files under the recovered log root with zero missing files and zero digest mismatches.
+
+| Evidence | Local receipt | Bytes | SHA-256 |
+|---|---|---:|---|
+| Release validator suite | `pr51-release-tests-f6c8280.log` | 19,985 | `1016245a269d515b3f680f705be00631bb72d22aecb588180d88d557e5440c60` |
+| Ledger receipt checker | `pr51-receipt-check-f6c8280.log` | 124 | `eea55bfe7117a1c97f52d8d47b0a9a3a248704422edb612abe02e3669ede7677` |
+
 ## Recovery checkpoint, 2026-12-26 at 18:11 UTC
 
 **Release held.** Pulp v1.314.0 for darwin-arm64 still contains `watcher_loop`, `PULP_RELOAD_DEV_WATCHER_ACTIVE` and `PULP_RELOAD_LOGIC_PATH` in `libpulp-format-core.a`. The inspected GPU archive exposed no A2 provider symbols. The Vellum v0.2.13 archive passed the recorded marker scan. This checkpoint establishes no A2 realtime support, release matrix, live host receipts, five-format installer, signing, notarization or publication. The following entries describe historical source and diagnostic tests. Receipt paths are relative to `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/`.
