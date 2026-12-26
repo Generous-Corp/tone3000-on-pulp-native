@@ -51,7 +51,7 @@ and absence of dialogs or errors. Capture editor open/close, prove editor
 rendering is separate from audio acceleration, and capture a fresh-host restart
 for every format. The manifest lists each of these as a required receipt
 field. The preparation command does not validate a completed host observation. The release reviewer
-must reject any receipt that omits a field or leaves the `prepared_only` status.
+must reject any receipt that omits a required field or still has `prepared_only` status.
 
 Do not convert a manifest into a pass until the host was observed loading the
 same bundle. Do not infer A2 realtime support from a blocking-readback or
