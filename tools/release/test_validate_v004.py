@@ -466,6 +466,26 @@ class InstallerChecks(unittest.TestCase):
             finally:
                 entry.chmod(original)
 
+    def test_root_owned_payload_requires_ordinary_user_access(self):
+        self.add_pace_signature()
+        app = self.bundles["Standalone"]
+        binary = app / "Contents/MacOS" / gate.NAME
+        provider = binary.parent / PROVIDER
+        pace = self.bundles["AAX"] / gate.PACE_BINARY
+        self.check()
+        for entry, mode in ((app, 0o700), (app.parent, 0o700), (binary, 0o700), (binary, 0o744),
+                            (provider, 0o600), (provider, 0o664), (pace, 0o700), (pace, 0o644)):
+            original = entry.stat().st_mode
+            try:
+                entry.chmod(mode)
+                with self.subTest(entry=entry, mode=oct(mode)), self.assertRaisesRegex(ValueError, "installed mode"):
+                    self.check()
+            finally:
+                entry.chmod(original)
+        binary.chmod(0o555)
+        provider.chmod(0o444)
+        self.check()
+
     def test_bom_rejects_untrusted_owner_or_group(self):
         for owner in (("501", "0"), ("0", "20")):
             with self.subTest(owner=owner), self.assertRaisesRegex(ValueError, "BOM ownership"):

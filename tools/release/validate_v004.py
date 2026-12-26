@@ -492,6 +492,17 @@ def check_bom_types(component, payload, paths, invoke):
         if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
             require(not mode & (stat.S_ISUID | stat.S_ISGID), f"setuid or setgid payload member: {name}")
             require(not mode & stat.S_IWOTH, f"world-writable payload member: {name}")
+            # The expanding account can read owner-only files. Installed as
+            # root:wheel, every user must be able to traverse directories,
+            # read runtime files and execute each bundle's declared binary.
+            permissions = stat.S_IMODE(mode)
+            if stat.S_ISDIR(mode):
+                allowed = (0o755,)
+            elif path.parent.name == "MacOS" and path.name in (NAME, PACE_BINARY.name):
+                allowed = (0o555, 0o755)
+            else:
+                allowed = (0o444, 0o555, 0o644, 0o755)
+            require(permissions in allowed, f"unsupported installed mode {permissions:04o}: {name}")
     require(not entries, f"incomplete BOM for {component.name}")
 
 

@@ -78,7 +78,9 @@ Payload. Each component upgrades its fixed bundle path. No scripts, relocation,
 custom distribution resources or unrelated paths are allowed. Both Distribution
 and PackageInfo reject DTDs, processing instructions and namespaces. Reject setuid
 and setgid bits on the installer, payload files and directories. Each BOM must
-specify root:wheel ownership. No payload file or directory may be world writable. Only the AAX
+specify root:wheel ownership. Require mode 0755 for directories and 0555 or 0755
+for each product and PACE executable. Other regular files may also use 0444 or
+0644. These modes preserve access for ordinary users after root installation. Only the AAX
 `Contents/Factory Presets` directory may be empty.
 
 The PACE v1 AAX bundle `Contents/__Pace_Eden.bundle` must match its Distribution
