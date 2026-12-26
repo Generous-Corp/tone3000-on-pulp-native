@@ -200,3 +200,7 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 ## Execution loop recovery — 2026-12-26T01:23Z
 
 - Fresh Astra review passed PR 20 exact head `af3bfae66e051a6a6d2f76c83d998160136af6bf`. Distribution choice, receipt/component mapping, missing/duplicate/unversioned/cross-mapped refs, and historical pkgbuild manifest cases are fail-closed. PR 24 exact head `c138b0099954f7af2c2d68cda693b1e3da80545b` also passed review with per-lane block-count enforcement and 6/6 synthetic tests. Both remain draft and unarmed while CI and standing review are pending.
+
+## Current exact-head summary — 2026-12-26T01:24Z
+
+- Superseding the earlier historical observations, the current remote heads are PR 20 `af3bfae66e051a6a6d2f76c83d998160136af6bf`, PR 21 `9933226895a15bf92f6f2eaa3f5c63ac88b62298`, PR 23 `00ad5c7f3ecf1ac651c4abf1cdd9d876c710bba8`, and PR 24 `c138b0099954f7af2c2d68cda693b1e3da80545b`. Astra has reviewed PR 20 and PR 24 at these current heads. Earlier heads named in prior entries are superseded and are not approval evidence.
