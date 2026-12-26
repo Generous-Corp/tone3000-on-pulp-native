@@ -19,7 +19,7 @@ class NamStage {
 public:
   void load(std::span<const uint8_t> bytes) {
     if (containsNamNul(bytes)) throw std::runtime_error("Invalid NAM document: raw NUL byte");
-    gpuEligibility_ = inspectGpuEligibility(bytes);
+    const auto eligibility = inspectGpuEligibility(bytes);
     auto model = nam::get_dsp(nlohmann::json::parse(bytes.begin(), bytes.end()));
     if (!model || model->NumInputChannels() != 1 || model->NumOutputChannels() != 1)
       throw std::runtime_error("Expected a mono NAM model");
@@ -27,12 +27,28 @@ public:
     if (rate > 0.0 && rate != 48000.0)
       throw std::runtime_error("The preview supports 48 kHz NAM models");
     const double loudness = model->HasLoudness() ? model->GetLoudness() : 1.0;
+    // Validation can throw. Keep the active stage intact until it succeeds,
+    // then join the old shadow before replacing the model it borrows.
+    gpu_.reset();
+    active_ = false;
+    startupPadding_ = 0;
+    gpuProblem_ = {};
+    gpuEligibility_ = eligibility;
     loudness_ = std::isfinite(loudness) && loudness >= -100.0 && loudness <= 0.0
         ? std::optional<float>(static_cast<float>(loudness)) : std::nullopt;
     model_ = std::move(model);
   }
 
-  void prepare(double rate, int maxFrames, float modelSize = 0.0f, std::span<const uint8_t> gpuModel = {}) {
+  void prepare(double rate, int maxFrames, float modelSize = 0.0f,
+               std::span<const uint8_t> gpuModel = {}) {
+    prepareImpl(rate, maxFrames, modelSize, gpuModel, GpuNam::ShadowPolicy::Worker, true, nullptr);
+  }
+
+private:
+  friend struct NamStageTestAccess;
+  void prepareImpl(double rate, int maxFrames, float modelSize, std::span<const uint8_t> gpuModel,
+                   GpuNam::ShadowPolicy shadowPolicy, bool runTransportWorker,
+                   NamShadowObserver* observer) {
     gpu_.reset();
     startupPadding_ = 0;
     gpuProblem_ = {};
@@ -51,7 +67,8 @@ public:
         gpuProblem_ = "GPU audio does not support slimmable NAM models";
       } else {
         try {
-          gpu_ = GpuNam::create(gpuModel, *model_, gpuProblem_);
+          gpu_ = GpuNam::create(gpuModel, *model_, gpuProblem_, shadowPolicy,
+                                runTransportWorker, observer);
         } catch (const std::exception& error) {
           gpuProblem_ = "GPU model preparation failed";
           pulp::runtime::log_warn("GPU NAM preparation failed: {}", error.what());
@@ -59,13 +76,15 @@ public:
       }
     }
     const int cpuBufferSize = static_cast<int>(input_.size());
-    model_->ResetAndPrewarm(rate, gpu_ ? std::max(cpuBufferSize, GpuNam::blockSize) : cpuBufferSize);
+    if (!gpu_)
+      model_->ResetAndPrewarm(rate, cpuBufferSize);
     startupPadding_ = gpu_ ? GpuNam::latency : 0;
     if (auto* slimmable = dynamic_cast<nam::SlimmableModel*>(model_.get()))
       slimmable->SetSlimmableSize(modelSize);
     active_ = true;
   }
 
+public:
   [[nodiscard]] bool active() const noexcept { return active_; }
   [[nodiscard]] std::size_t chunkSize() const noexcept { return input_.size(); }
   [[nodiscard]] bool hasTiers() const noexcept { return dynamic_cast<nam::SlimmableModel*>(model_.get()); }
