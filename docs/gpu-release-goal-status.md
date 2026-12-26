@@ -305,3 +305,8 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 ## Execution loop recovery — 2026-12-26T02:01Z correction
 
 - A2 artifact paths are explicit. The governed build transcript is `/Users/danielraffel/Library/Logs/tone3000-release/a2-session/a2-native-build2.log` with SHA-256 `d0d199853466e50b102c8a22267c833689b11161825ffb9d4c51cc99284de4d0`. The 2,012-assertion test output is `/Users/danielraffel/Library/Logs/tone3000-release/a2-session/native-final.log` with SHA-256 `7d4e4e8b1c77a9ccd65f86692365e5d5a895c7a96dd4d713614ea4c8dd536aab`, and the three-repeat CTest transcript is `/Users/danielraffel/Library/Logs/tone3000-release/a2-session/native-ctest.log` with SHA-256 `adf553aea2fa10b0077c28ad1c7bebb3cdc1caca6ca96843d5368c785bd3b686`.
+
+## Execution loop recovery — 2026-12-26T02:04Z
+
+- Astra exact-head review confirmed the A2 test commit `9b76caea5efa8f3b3ca627c29d83acec04131274` is structurally sound and has no actionable finding. The exact governed binary hash `742a3fd1db0ba9861036bc4af08db765b9eabd461d0b1ea90f89b20d02d899f2` belongs to that prior build output and is no longer present in the current worktree after later isolated edits. It remains historical evidence tied to the commit and receipt logs, not a current-file identity claim. The current uncommitted binary hash is `bc5387...` and is not release evidence.
+- The A2 lane is extending coverage for a healthy second session while one fails, explicit fault-callback consumption before drain, and observable sample position across wrap seeds. No A2 realtime, eligibility, live-host, or shipping-SDK claim is made.
