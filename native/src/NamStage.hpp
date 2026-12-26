@@ -18,6 +18,7 @@ namespace t3k {
 class NamStage {
 public:
   void load(std::span<const uint8_t> bytes) {
+    if (containsNamNul(bytes)) throw std::runtime_error("Invalid NAM document: raw NUL byte");
     gpuEligibility_ = inspectGpuEligibility(bytes);
     auto model = nam::get_dsp(nlohmann::json::parse(bytes.begin(), bytes.end()));
     if (!model || model->NumInputChannels() != 1 || model->NumOutputChannels() != 1)
