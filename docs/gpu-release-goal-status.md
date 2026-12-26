@@ -5,6 +5,12 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
+## Persistent execution-loop update — 17:54 UTC
+
+The scanner repair is now exact-head Astra-approved at `238108c0e3f6d36b30b952d32a285adeec0e5449`. Full scanner tests passed 129/129, PR14301 inventory synchronization passed 744/744, and the adversarial matrix passed 17/17 provider, 12/12 closure and 44/44 direct-Skia include cases with negative controls. Astra receipt SHA-256 is `da5a21bae13fd45380682b589d1144fa116fa5e63053e0ee40859718512285e2`. The repair owner is preparing a small draft, unarmed Pulp PR. The prior Dawn lock mismatch remains an explicit environment gate and will not be called green from the source-only checks.
+
+The post-merge PR27 identity receipt `pr27-postci-71f06d171e-175057.log` hashes to `9c3a0f471acbad57dc12ce9397b1b19ae2b3279ab30f2d7826aa6e46fef95180`, confirming all four changed files match the reviewed head after steward merge.
+
 ## Persistent execution-loop update — 17:48 UTC
 
 TONE PR27 was steward-merged at 17:48:08 UTC. The exact reviewed source head was `71f06d171e7a4dd436f20f84d22f5820ab3b1217`, the merge commit is `579ad7e6a2fca5bfb6a36af662904c527d3350c9`, and `refs/heads/main` was verified at that merge commit. All seven required CI checks were green before admission. The standing review’s only remaining trace note was investigated against Pulp source. The neural node sets `bridge->set_trace(nullptr, &telemetry)` in the reviewed Pulp implementation and in the 1.302.0 and 1.309.0 SDKs, while `configure_trace` and admission capture are exposed only by the older WaveNet node. TONE’s CPU shadow trace remains present. Receipt `pr27-trace-71f06d171e-174748.log` hashes to `159440a9a4016419be3f9ef5f7e2c974f4966f3d0258cd13aa9276a82b825244`. This closes the PR27 source lane without promoting A2 realtime or release qualification.
