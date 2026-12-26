@@ -51,10 +51,14 @@ def main():
         gpu = root / "gpu.state"
         delay = ["--reference-chain-delay", "384"]
 
-        def run(label, *options, output=None, reject=None):
+        def run(label, *options, output=None, reject=None, trace=None):
             destination = output or root / (label + ".wav")
             cmd = [renderer, model, audio, destination, *options]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            env = os.environ.copy()
+            env.pop("PULP_TRACE_PATH", None)
+            if trace is not None:
+                env["PULP_TRACE_PATH"] = str(trace)
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env)
             if reject:
                 require(result.returncode == 1 and reject in result.stderr,
                         f"{label} did not reject the invalid input as expected: {result}")
@@ -138,6 +142,8 @@ def main():
         for option in ([alias], ["--save-state", cpu], ["--metrics", alias],
                        ["--deadline-telemetry", alias]):
             run("overwrite", *option, *restore, reject="Cannot overwrite")
+        for output in (cpu, alias):
+            run("overwrite-trace", *restore, reject="Cannot overwrite", trace=output)
         run("overwrite-audio", *restore, output=alias, reject="Cannot overwrite")
         for state, data in saved.items():
             require(state.read_bytes() == data, f"overwrote {state.name}")

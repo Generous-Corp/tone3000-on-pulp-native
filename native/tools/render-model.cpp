@@ -211,10 +211,12 @@ int main(int argc, char** argv) {
         throw std::runtime_error("Headless restore requires one instance and no rig overrides");
       if (!std::filesystem::is_regular_file(restoreHeadless))
         throw std::runtime_error("Expected a regular headless state file");
+      const char* trace = std::getenv("PULP_TRACE_PATH");
       for (const std::filesystem::path& destination : {
                std::filesystem::path(argv[3]), saveStatePath, deadlineTelemetryPath,
                std::filesystem::path(timingPath ? timingPath : ""),
-               std::filesystem::path(metricsPath ? metricsPath : "")}) {
+               std::filesystem::path(metricsPath ? metricsPath : ""),
+               std::filesystem::path(trace ? trace : "")}) {
         if (!destination.empty() && std::filesystem::exists(destination) &&
             std::filesystem::equivalent(destination, restoreHeadless))
           throw std::runtime_error("Cannot overwrite the headless state input");
