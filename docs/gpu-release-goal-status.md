@@ -5,6 +5,10 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
+## Persistent execution-loop update — 17:56 UTC
+
+The initial Astra approval for scanner head `238108c0e3f6d36b30b952d32a285adeec0e5449` was superseded by a fresh exact-head HOLD. The review found P1 defects where a stale `GPU_RUNTIME_SKIA_DIR` or environment-selected root can survive with runtime disabled or a prefix, and where a broken builder symlink can leave stale flat headers authoritative. It also found a P2 source-relative/generated symlink escape that can be silently ignored when an SDK header has the same name. The exact report `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/skia-fresh-astra-238108c0e3.md` hashes to `f9ddd414c46dd49c673e936eb73e29a9f10f052733dc7c2b1d8a351dfd0064dd`; the 129-test selftest transcript hashes to `a10607f3748c5e15e9b06f11fa97b5dd0aecb4b373011afb80af43f7c7932ad4`. No scanner PR will be opened until the effective-root cache and escaping-symlink repairs pass fresh Astra review.
+
 ## Persistent execution-loop update — 17:54 UTC
 
 The scanner repair is now exact-head Astra-approved at `238108c0e3f6d36b30b952d32a285adeec0e5449`. Full scanner tests passed 129/129, PR14301 inventory synchronization passed 744/744, and the adversarial matrix passed 17/17 provider, 12/12 closure and 44/44 direct-Skia include cases with negative controls. Astra receipt SHA-256 is `da5a21bae13fd45380682b589d1144fa116fa5e63053e0ee40859718512285e2`. The repair owner is preparing a small draft, unarmed Pulp PR. The prior Dawn lock mismatch remains an explicit environment gate and will not be called green from the source-only checks.
