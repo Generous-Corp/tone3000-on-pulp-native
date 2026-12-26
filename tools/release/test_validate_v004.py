@@ -210,10 +210,24 @@ class InstallerChecks(unittest.TestCase):
         with self.assertRaisesRegex((ValueError, KeyError), "SDK/Vellum provenance|vellum_archive_sha256"):
             self.check()
 
-    def test_held_sdk(self):
-        self.args.sdk = "1.311.0"
-        with self.assertRaisesRegex(ValueError, "held Pulp SDK"):
-            self.check()
+    def test_held_versions_fail_even_if_every_record_agrees(self):
+        for sdk, vellum, reason in (
+                ("1.311.0", "0.2.13", "held Pulp SDK"),
+                ("1.312.0", "0.2.12", "held Pulp SDK"),
+                ("01.0311.0", "0.2.13", "held Pulp SDK"),
+                ("9.9.9", "0.2.12", "held Vellum"),
+                ("9.9.9", "0.02.012", "held Vellum")):
+            with self.subTest(sdk=sdk, vellum=vellum):
+                self.args.sdk = sdk
+                self.args.vellum_version = vellum
+                for fmt in self.bundles:
+                    path = self.record(fmt)
+                    info = json.loads(path.read_text())
+                    info["pulp_sdk"].update(version=sdk, vellum_version=vellum)
+                    info["runtime_pins"]["pulp"]["sdk_version"] = sdk
+                    path.write_text(json.dumps(info))
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.check()
 
     def test_failed_verification_stops_release(self):
         for tool in ("pkgutil", "lsbom", "codesign", gate.WRAPTOOL, "xcrun", "spctl"):

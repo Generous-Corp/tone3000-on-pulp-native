@@ -16,6 +16,9 @@ NAME = "TONE3000 Native Preview"
 BUNDLE_ID = "com.generouscorp.tone3000.preview"
 VERSION = "0.0.4"
 HEX64 = re.compile(r"[0-9a-f]{64}")
+RELEASE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
+# Pulp v1.312.0 still pins the Vellum v0.2.12 provider from the shipping regression.
+HELD_SDK_VERSIONS = {"1.309.0", "1.310.0", "1.311.0", "1.312.0"}
 BUNDLES = {
     Path(f"Applications/{NAME}.app"): "Standalone",
     Path(f"Library/Audio/Plug-Ins/Components/{NAME}.component"): "AU",
@@ -168,10 +171,11 @@ def check_payloads(root, args, sdk_hash, vellum_hash):
 def validate(args):
     require(re.fullmatch("[0-9a-f]{40}", args.source) and re.fullmatch("[0-9a-f]{40}", args.pulp),
             "expected full source and Pulp commit IDs")
-    require(re.fullmatch(r"\d+\.\d+\.\d+", args.sdk) and args.sdk not in {"1.309.0", "1.310.0", "1.311.0"},
+    require(RELEASE_VERSION.fullmatch(args.sdk) and args.sdk not in HELD_SDK_VERSIONS,
             "invalid or held Pulp SDK version")
-    require(re.fullmatch(r"\d+\.\d+\.\d+", args.vellum_version),
-            "invalid Vellum version")
+    require(RELEASE_VERSION.fullmatch(args.vellum_version)
+            and tuple(map(int, args.vellum_version.split("."))) >= (0, 2, 13),
+            "invalid or held Vellum version")
     require(HEX64.fullmatch(args.sdk_archive_sha256) and HEX64.fullmatch(args.vellum_archive_sha256),
             "expected lowercase SHA-256 SDK and Vellum archive digests")
     require(re.fullmatch("[A-Z0-9]{10}", args.team), "invalid Developer ID team")

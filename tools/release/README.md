@@ -8,13 +8,18 @@ SHA-256 from the approved release record and the Vellum SHA-256 from that
 Pulp commit's lock file. Never derive the approved values from the files
 under test or the package itself.
 
+Pulp 1.309.0, 1.310.0, 1.311.0 and 1.312.0 are held.
+The [1.312.0 lock](https://github.com/Generous-Corp/pulp/blob/dd72be54ebc01cf663e7e800e398f0de9c929684/pulp.lock#L2-L11)
+still uses Vellum 0.2.12. Require Vellum 0.2.13 or newer and verify the provider
+passes the [shipping scan](https://github.com/Generous-Corp/pulp/issues/14167).
+
 ```sh
 tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
-  --sdk "$SDK_VERSION" --sdk-archive "$PULP_SDK_ARCHIVE" \
-  --sdk-archive-sha256 "$PULP_SDK_SHA256" \
+  --sdk "$PULP_SDK_VERSION" --sdk-archive "$PULP_SDK_ARCHIVE" \
+  --sdk-archive-sha256 "$APPROVED_PULP_SDK_ARCHIVE_SHA256" \
   --vellum-version "$VELLUM_VERSION" --vellum-archive "$VELLUM_SDK_ARCHIVE" \
-  --vellum-archive-sha256 "$VELLUM_SDK_SHA256" \
-  --pulp "$PULP_SHA" --team "$TEAM_ID"
+  --vellum-archive-sha256 "$APPROVED_VELLUM_ARCHIVE_SHA256" \
+  --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
 ```
 
 The validator hashes each archive and compares the result to its approved
