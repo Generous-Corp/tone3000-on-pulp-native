@@ -1,7 +1,7 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 04:01 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 04:17 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
@@ -15,38 +15,53 @@ CI and the standing review before using any source for a build.
 | Independent matrix | [Harness](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/18) merged. [Receipt checks](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/24) [merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/73c1919c89101216a9116c808be82728907422c6). Every full diagnostic cell below failed waveform parity. | Run one and four independent instances at 32, 64 and 128 frames with CPU/GPU/GPU/CPU order. Require A/A agreement, per-lane residual at or below −95 dBFS, p95 callback duration within the buffer budget (0.667, 1.333 or 2.667 ms at 48 kHz, rounded here), zero deadline misses and zero unexpected fallbacks. |
 | Editor and grouped execution | Vellum 0.2.13 includes [Dawn initialization](https://github.com/Generous-Corp/vellum/pull/1606) and [mixed-provider isolation](https://github.com/Generous-Corp/vellum/pull/1627). Neither proves the reported Logic warning has cleared. The Vellum owner retains the editor and grouped work. | Verify editor open, close, reopen and multi-instance behavior in Logic, REAPER and Pro Tools. Keep editor rendering separate from audio acceleration. |
 | SDK | [Vellum 0.2.13](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.13) is pinned by [Pulp's merged update](https://github.com/Generous-Corp/pulp/pull/14270). The [macOS shipping issue](https://github.com/Generous-Corp/pulp/issues/14167) is open. | Verify the next official arm64 SDK, tag, source, lock, provider, release provenance and shipping scan. Reject Pulp 1.309.0 through 1.312.0. A source install cannot qualify. |
-| Packaging | [Validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/20) is in draft. [Checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/21) has a [repair awaiting review](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/21#issuecomment-8084016177). [Host preparation merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/91e67e77bcd6e47d29ac6bbaa8d28c5a624f5676). | Repair holds, admit reviewed changes, rebuild clean Standalone, AUv2, VST3, CLAP and AAX, verify all component bills of materials and bind executable and archive hashes. |
+| Packaging | [Validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/20) is in draft. [Checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/21) has a [review hold](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/21#issuecomment-8084168846) on SDK dependency resolution. [Host preparation merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/91e67e77bcd6e47d29ac6bbaa8d28c5a624f5676). | Repair holds, admit reviewed changes, rebuild clean Standalone, AUv2, VST3, CLAP and AAX, verify all component bills of materials and bind executable and archive hashes. |
 | Signing and live tests | No eligible signed package was verified in this snapshot. Prepared manifests are inventories only. | Verify PACE on AAX, strict Developer ID signatures, notarization acceptance, stapling and Gatekeeper. Match the installed bytes to the final payload and loaded modules in all three hosts. |
 | Publication | No eligible release has passed the final review. | Obtain independent release review of the final source, package and receipts. Publish only those verified bytes and verify the public URL, SHA-256, source commit, SDK, Pulp and Vellum versions. |
 
 ## Recovery and next actions
 
 - The A2 importer rejected missing root weights and raw NUL suffixes after both
-  defects reproduced. The revised diagnostic passed 113 synthetic cases and
+  defects reproduced. The CPU loader also rejected the trailing data after
+  repair, with a byte-identical valid control. At local TONE3000 commit
+  `c205d99635bc6644493607e89b57096813acf6d0` the importer passed 119 synthetic cases and
   ten checks each on 24 local Lite/Full pairs. They included 20 unique factory
   models from nine presets. Binary size 392,528 bytes, SHA-256
-  `139495634401fd4c5c798850cb91f94e04fdc5f8c009dbbd7fb02b72184adfb7`.
-  Local receipt SHA-256 `4a9fc5ba3f3549321063f152778763684bc3de9de521c5480b5de98da61e1a62`.
+  `b3ecd75702d4f239e56405f578421078183f0122ff398451fc25f408f09c5b1d`.
+  Local receipt SHA-256 `8b1b6612e19f9565f281ae174adccc5b8bc01bc0566f0860c50c1b7adb6ca230`.
   This tests model selection and weights only. A2 remains disabled for GPU audio.
 - The local Pulp provider now rejects a mismatched token slot before encoding.
   Reversed buffer allocation is covered by a regression test. The locally
   modified 11,332,000-byte test binary has SHA-256
   `41a93c1602e046b8486c6f4a534d41d39bf840dcc96f3b2054f56c93f64c0c19`.
   These changes still require independent review and admission.
-- The local host inventory tools passed 23 tests on each of two Python versions.
-  The five prepared manifests used four diagnostic bundles and one older
+- The local host inventory tools passed 25 tests on each of two Python versions.
+  Five earlier prepared manifests used four diagnostic bundles and one older
   installed AAX. The checksum list hashes to
   `80e94561b598d45ca66a70ffea45f5cebf1cd68b5594859f7c218abe522ede2f`.
   No live playback was tested. The release must use a single qualified build.
-- The intermediate installer validator rejects the PACE signature link
-  and nested metadata on the expected AAX layout. Correct the PackageInfo
-  checks and accept only the verified PACE layout before final validation.
-  The build-info change also needs tests for SDKs without Vellum, sidecar
-  links and the provenance emitted into an actual bundle.
+- The [installer validation repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/20#issuecomment-8084270220)
+  passed 38 native tests. It rejects the PACE signature link and nested
+  metadata in the expected AAX layout. A separate change must validate
+  that layout. A Pulp build-info repair also needs to verify the UI mode
+  against the installed SDK marker. The original downloaded archive must
+  be hashed externally, since its own digest cannot be embedded in it.
+- The checklist repair separates the required independent build evidence
+  from the later validation, host and publication steps. Configuration must
+  still prove which imported libraries, headers and provider were used.
 
 ### M3 independent matrix, 48 kHz
 
-This diagnostic used the pinned inputs below and the updated macOS pacer.
+This is historical, pre-change evidence from local builds, independent of
+the status document's commit. The diagnostic used the pinned inputs below.
+The renderer came from local TONE3000 commit
+`05c290769885cfd94fbfb5630b404dba57eec26f`. The local diagnostic driver
+(SHA-256 `6abc9c916a8dd326d945e4b8f23aaf1bf60b4ee6c229c13b0a994ced33ffdfa5`)
+collected failures without producing a qualifying matrix summary. It used
+the comparison and parity helpers from local TONE3000 commit
+`c4e073f3765ed3180a3df6f3c52f3a62395b3909`. The non-distributable Pulp
+source install recorded `fd38d5e0cc9c08c0d4eba7002eba9f2d1130338b` and
+Vellum 0.2.13.
 The 8,199,272-byte renderer has SHA-256
 `bffe178c95eb1d604e4ac046e3d378e0150a2049bd4e2a070fd17f96bf47df52`.
 The local provider has SHA-256
@@ -73,6 +88,24 @@ Lane 1 also reached −90.70 dBFS alone. The four 64-frame lanes exceeded
 the limit on 298, 408, 560 and 648 samples. The error persisted into the last
 second. Investigate model arithmetic and callback cost separately. All six
 cells failed the −95 dBFS criterion. None qualifies for release.
+
+### Isolating the waveform error
+
+A separate four-instance diagnostic at 128 frames compared the aligned CPU
+shadow and GPU signals before output filtering. All four rendered files
+matched the earlier GPU WAV hashes. The worst raw peak was −85.85 dBFS
+on lane 3 at frame 845,113. There were 27 missed deadlines and zero fallback
+blocks. The error is already present at the model output. Measure activation
+and accumulation precision independently using those exact model inputs.
+
+The local TONE3000 diagnostic commit was
+`1dc0c9e26b45ecbaae1848374a051ee589eacd4c`. The instrumented renderer was
+8,200,312 bytes, SHA-256
+`64185667f39906d695e7d7a11823893b9db58f6876c614db782128d308be5365`.
+The private 47,529,216-byte capture had SHA-256
+`abe92107d3fa4596201d05b8c2e96a009704440a29b29863dd15be82b054783d`.
+The alignment record had SHA-256
+`832ed3a8eca34c3122fe5ba79c49a5ae45451977f462c11a1fe53146dcfa2375`.
 
 ## Diagnostic runs and remaining work
 
