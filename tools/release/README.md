@@ -20,6 +20,12 @@ tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
 ```
 
 The validator checks both archive hashes against their pins and every build record.
+It scans the hashed Pulp tarball for forbidden byte markers in all `.a`, `.dylib`,
+`.o` and `.so` members, including unused objects in static libraries. The archive
+must include the format core and GPU audio libraries. This byte check complements
+the separate tagged Pulp scanner for demangled symbols and dependencies. Retain
+the independent pre-build SDK provenance and scan receipts.
+
 It checks all five identities, component BOMs, provenance, development markers,
 strict Developer ID signatures, AAX PACE verification, the installer ticket, and
 Gatekeeper assessments of the package and app. Each bundle must declare exactly

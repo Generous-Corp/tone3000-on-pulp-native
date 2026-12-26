@@ -1,5 +1,6 @@
 """Read-only macOS installer checks for the signed, stapled TONE3000 v0.0.4."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import io
 import json
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import unicodedata
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -38,12 +40,14 @@ PACKAGE_TYPES = {"Standalone": "APPL", "AU": "BNDL", "VST3": "BNDL", "CLAP": "BN
 # Byte checks for Pulp tracing-off, reload-ship, bridge-exec-off and dev-env-off.
 # Keep the separate Pulp scanner for demangled symbols and linked dependencies.
 FORBIDDEN = re.compile(
-    rb"PULP_TRACING_COMPILED_IN__DO_NOT_SHIP|PULP_RELOAD_DEV_WATCHER_ACTIVE|"
+    rb"PULP_TRACING_COMPILED_IN__DO_NOT_SHIP|PERFETTO_TRACK_EVENT|watcher_loop|PULP_RELOAD_DEV_WATCHER_ACTIVE|"
     rb"register_platform_services_exec_api|execAsync|PULP_DEV_HOT_RELOAD|PULP_RELOAD_LOGIC_PATH|"
     rb"resolve_logic_path|PULP_SKP_CAPTURE_DIR|PULP_TEST_POINTER_DRAG|PULP_PARTIAL_RENDERING_DEBUG|"
     rb"PULP_PARTIAL_REPAINT|PULP_TEST_FORCE_WIN_FRAME_TIMER_FAILURE|PULP_EMBED_GPU_FRAME_STAT|"
     rb"FORGE_MODULAR_TEST_PROMPT|SC_GPU"
 )
+# FORBIDDEN is an alternation of literal byte strings. Preserve partial matches across reads.
+MARKER_OVERLAP = max(map(len, FORBIDDEN.pattern.split(b"|"))) - 1
 WRAPTOOL = "/Applications/PACEAntiPiracy/Eden/Fusion/bin/wraptool"
 PROVIDER = "libvellum-skia-dawn-provider-*.dylib"
 PACE_BUNDLE = Path("Contents/__Pace_Eden.bundle")
@@ -156,6 +160,51 @@ def provider_digest(data):
     digest.update(view[linkedit + 56:signature + 12])
     digest.update(view[signature + 16:offset])
     return digest.digest()
+
+
+def check_sdk_libraries(snapshot):
+    """Scan link inputs in the hashed SDK itself, including objects discarded by the linker."""
+    required = {"pulp-sdk/lib/libpulp-format-core.a", "pulp-sdk/lib/libpulp-gpu-audio.a"}
+    seen = set()
+    scanned = 0
+    snapshot.seek(0)
+    with tarfile.open(fileobj=snapshot, mode="r:gz") as archive:
+        for entry in archive:
+            name = entry.name
+            key = unicodedata.normalize("NFD", name).casefold()
+            parts = name.split("/")
+            require(parts[0] == "pulp-sdk" and not {"", ".", ".."}.intersection(parts)
+                    and name.isprintable() and "\\" not in name and ":" not in name
+                    and key not in seen and not entry.linkname and entry.sparse is None
+                    and entry.type in (tarfile.DIRTYPE, tarfile.REGTYPE, tarfile.AREGTYPE)
+                    and entry.size >= 0 and (not entry.isdir() or entry.size == 0),
+                    f"invalid or duplicate Pulp SDK member: {name!r}")
+            seen.add(key)
+            if not key.endswith((".a", ".dylib", ".o", ".so")):
+                continue
+            require(entry.isfile() and entry.size > 0, f"invalid Pulp SDK library: {name}")
+            with archive.extractfile(entry) as source:
+                tail = b""
+                if name in required:
+                    # The arm64 SDK ships ordinary ar archives, not thin references.
+                    require(entry.size > 68 and source.read(8) == b"!<arch>\n",
+                            f"invalid Pulp SDK library: {name}")
+                    required.remove(name)
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    data = tail + block
+                    marker = FORBIDDEN.search(data)
+                    if marker:
+                        raise ValueError(f"forbidden marker {marker[0].decode()} in {name}")
+                    tail = data[-MARKER_OVERLAP:]
+            scanned += 1
+        # tarfile can silently stop at the first damaged header or zero record.
+        stream = archive.fileobj
+        stream.seek(archive.offset)
+        require(stream.read(1024) == bytes(1024)
+                and not any(block.strip(b"\0") for block in iter(lambda: stream.read(65536), b"")),
+                "incomplete Pulp SDK archive or trailing data")
+    require(not required, f"missing Pulp SDK libraries: {sorted(required)}")
+    print(f"PASS: checked {scanned} Pulp SDK library files for forbidden byte markers")
 
 
 def archive_provider(snapshot):
@@ -542,7 +591,10 @@ def verify_archives(args, sdk_snapshot=None):
     require(HEX64.fullmatch(args.sdk_archive_sha256) and HEX64.fullmatch(args.vellum_archive_sha256),
             "expected lowercase SHA-256 SDK and Vellum archive digests")
     require(args.sdk_archive_sha256 not in HELD_SDK_ARCHIVE_SHA256, "held Pulp SDK archive")
-    sdk_hash = verified_archive_sha256("Pulp SDK", args.sdk_archive, args.sdk_archive_sha256, sdk_snapshot)
+    with (tempfile.TemporaryFile() if sdk_snapshot is None else nullcontext(sdk_snapshot)) as snapshot:
+        require(snapshot.seek(0, os.SEEK_END) == 0, "expected an empty Pulp SDK snapshot")
+        sdk_hash = verified_archive_sha256("Pulp SDK", args.sdk_archive, args.sdk_archive_sha256, snapshot)
+        check_sdk_libraries(snapshot)
     with tempfile.TemporaryFile() as snapshot:
         vellum_hash = verified_archive_sha256("Vellum SDK", args.vellum_archive, args.vellum_archive_sha256, snapshot)
         provider = archive_provider(snapshot)
