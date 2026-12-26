@@ -43,9 +43,10 @@ class InstallerChecks(unittest.TestCase):
                                     vellum_version="0.2.13", vellum_archive=self.root / "Vellum SDK.tar.gz",
                                     pulp="2" * 40, team="A" * 10,
                                     package=self.root / "test.pkg")
-        self.args.sdk_archive.write_bytes(b"synthetic Pulp SDK")
+        self.sdk_libraries = {"lib/libpulp-format-core.a": b"!<arch>\n" + b"format" * 12,
+                              "lib/libpulp-gpu-audio.a": b"!<arch>\n" + b"gpu" * 24}
+        self.pack_sdk()
         self.pack_vellum([PROVIDER])
-        self.args.sdk_archive_sha256 = hashlib.sha256(self.args.sdk_archive.read_bytes()).hexdigest()
         self.args.vellum_archive_sha256 = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
         self.args.package.touch()
         self.bundles = {}
@@ -106,6 +107,14 @@ class InstallerChecks(unittest.TestCase):
                 "bundled_runtime_libraries": [{"component": "Vellum::SkiaDawnProvider", "file": PROVIDER}],
             }))
         ET.ElementTree(document).write(self.distribution)
+
+    def pack_sdk(self):
+        with tarfile.open(self.args.sdk_archive, "w:gz") as archive:
+            for path, data in self.sdk_libraries.items():
+                member = tarfile.TarInfo("pulp-sdk/" + path)
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+        self.args.sdk_archive_sha256 = hashlib.sha256(self.args.sdk_archive.read_bytes()).hexdigest()
 
     def pack_vellum(self, providers, data=None):
         if data is None:
@@ -1050,6 +1059,63 @@ class InstallerChecks(unittest.TestCase):
         del info["pulp_sdk"]["vellum_archive_sha256"]
         path.write_text(json.dumps(info))
         with self.assertRaisesRegex((ValueError, KeyError), "SDK/Vellum provenance|vellum_archive_sha256"):
+            self.check()
+
+    def test_sdk_library_markers_rejected_before_package_checks(self):
+        for name, marker in (("lib/libpulp-format-core.a", b"PULP_RELOAD_DEV_WATCHER_ACTIVE"),
+                             ("lib/libpulp-gpu-audio.a", b"watcher_loop"),
+                             ("share/pulp/vellum-sdk/0.2.13/sdk/lib/" + PROVIDER, b"execAsync"),
+                             ("external/unused.O", b"PULP_RELOAD_LOGIC_PATH"),
+                             ("lib/another.so", b"PERFETTO_TRACK_EVENT")):
+            with self.subTest(name=name):
+                previous = self.sdk_libraries.copy()
+                self.sdk_libraries[name] = b"!<arch>\n" + b"x" * (1024 * 1024 - 9) + marker
+                self.pack_sdk()
+                with self.assertRaisesRegex(ValueError, "forbidden marker " + marker.decode()):
+                    gate.verify_archives(self.args)
+                self.sdk_libraries = previous
+
+    def test_sdk_archive_requires_unique_canonical_libraries(self):
+        core = "lib/libpulp-format-core.a"
+        for path in ("lib/./libpulp-format-core.a", "other/../lib/libpulp-format-core.a",
+                     core.upper(), "lib/empty.a", None):
+            with self.subTest(path=path):
+                previous = self.sdk_libraries.copy()
+                if path is None:
+                    del self.sdk_libraries[core]
+                else:
+                    self.sdk_libraries[path] = b"" if path == "lib/empty.a" else b"duplicate"
+                self.pack_sdk()
+                with self.assertRaisesRegex(ValueError, "Pulp SDK (member|librar)"):
+                    gate.verify_archives(self.args)
+                self.sdk_libraries = previous
+
+    def test_required_sdk_library_must_be_a_static_archive(self):
+        for body in (b"!<arch>\n", b"!<thin>\n" + bytes(100), b"plain text" * 20):
+            self.sdk_libraries["lib/libpulp-gpu-audio.a"] = body
+            self.pack_sdk()
+            with self.assertRaisesRegex(ValueError, "invalid Pulp SDK library"):
+                gate.verify_archives(self.args)
+
+    def test_malformed_or_concatenated_sdk_archive_is_rejected_even_when_pinned(self):
+        data = self.args.sdk_archive.read_bytes()
+        for bad in (b"plain text", data[:-8], data + data):
+            with self.subTest(length=len(bad)):
+                self.args.sdk_archive.write_bytes(bad)
+                self.args.sdk_archive_sha256 = hashlib.sha256(bad).hexdigest()
+                with self.assertRaises((ValueError, tarfile.TarError, EOFError, OSError)):
+                    gate.verify_archives(self.args)
+
+    def test_sdk_scan_uses_the_pulp_snapshot_that_was_hashed(self):
+        verify = gate.verified_archive_sha256
+
+        def replace_after_hashing(name, path, *args):
+            digest = verify(name, path, *args)
+            if path == self.args.sdk_archive:
+                path.write_bytes(b"changed after hashing")
+            return digest
+
+        with patch.object(gate, "verified_archive_sha256", side_effect=replace_after_hashing):
             self.check()
 
     def test_held_versions_fail_even_if_every_record_agrees(self):
