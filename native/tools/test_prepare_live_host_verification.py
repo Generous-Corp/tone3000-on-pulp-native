@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
 import json
 import os
 import plistlib
+import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -45,10 +48,10 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def invoke(self, output):
-        argv = [str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),
+    def invoke(self, output, logic=None, plugin=None):
+        argv = [str(MODULE_PATH), "--plugin", str(plugin or self.plugin), "--fixture", str(self.fixture),
                 "--output", str(output), "--source-commit", "a" * 40, "--pulp-version", "1.313.0",
-                "--vellum-version", "0.2.13", "--logic-path", str(self.root / "Logic Pro.app"),
+                "--vellum-version", "0.2.13", "--logic-path", str(logic or self.root / "Logic Pro.app"),
                 "--reaper-path", str(self.root / "REAPER.app"),
                 "--pro-tools-path", str(self.root / "Pro Tools.app")]
         with contextlib.redirect_stdout(io.StringIO()) as printed, mock.patch.object(sys, "argv", argv):
@@ -137,12 +140,71 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
     def test_non_regular_fixture_is_never_opened(self):
         path = self.root / "pipe"
         os.mkfifo(path)
-        with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read from FIFO")):
+        with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read from FIFO")), \
+                mock.patch.object(os, "open", side_effect=AssertionError("opened non-regular input")):
             for source in (path, self.root, self.root / "missing"):
                 result = MODULE.validate_fixture(source)
                 self.assertFalse(result["readable"])
                 self.assertFalse(result["valid_pinned_stereo_48k"])
                 self.assertIn("error", result)
+
+    def test_fixture_leaf_symlink_is_rejected(self):
+        target = self.fixture.rename(self.root / "target.wav")
+        self.fixture.symlink_to(target)
+        for dangling in (False, True):
+            output = self.root / f"receipt-{dangling}.json"
+            if dangling:
+                target.unlink()
+            with self.subTest(dangling=dangling), contextlib.redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(SystemExit) as rejected:
+                    self.invoke(output)
+                self.assertEqual(rejected.exception.code, 2)
+                self.assertIn("--fixture must not be a symlink", errors.getvalue())
+                self.assertFalse(output.exists())
+
+    def test_missing_and_unreadable_fixture_inventory(self):
+        self.fixture.chmod(0)
+        for present in (True, False):
+            if not present:
+                self.fixture.unlink()
+            with self.subTest(present=present):
+                if present and os.access(self.fixture, os.R_OK):
+                    self.skipTest("process can read mode-000 files")
+                result = self.invoke(self.root / f"receipt-{present}.json")
+                self.assertEqual(result["status"], "prepared_only")
+                self.assertEqual(result["claims"], {"live_host_verification": False, "realtime_a2": False})
+                fixture = result["fixture"]
+                self.assertEqual(fixture["present"], present)
+                self.assertFalse(fixture["readable"])
+                self.assertFalse(fixture["valid_pinned_stereo_48k"])
+                self.assertIsNone(fixture["sha256"])
+                self.assertIn("Permission denied" if present else "regular WAV", fixture["error"])
+
+    def test_fixture_path_error_names_input(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        self.fixture = alias / self.fixture.name
+        output = self.root / "receipt.json"
+        with contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertIn(f"cannot inventory --fixture {self.fixture}", errors.getvalue())
+        self.assertNotIn("invalid --output", errors.getvalue())
+        self.assertFalse(output.exists())
+
+    def test_unreadable_fixture_becoming_readable_is_rejected(self):
+        output = self.root / "receipt.json"
+        self.fixture.chmod(0)
+        if os.access(self.fixture, os.R_OK):
+            self.skipTest("process can read mode-000 files")
+
+        def grant_read(*args):
+            self.fixture.chmod(0o600)
+
+        with mock.patch.object(MODULE, "codesign_identity", side_effect=grant_read), \
+                contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertIn("fingerprint changed", errors.getvalue())
+        self.assertFalse(output.exists())
 
     def test_readable_but_wrong_shape_fails_even_with_matching_pin(self):
         for channels, rate, frames in ((1, 48000, 32), (2, 44100, 32), (2, 48000, 0)):
@@ -152,6 +214,546 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
             result = MODULE.validate_fixture(self.fixture, hashlib.sha256(self.fixture.read_bytes()).hexdigest())
             self.assertTrue(result["readable"])
             self.assertFalse(result["valid_pinned_stereo_48k"])
+
+    def test_output_parent_cannot_be_redirected_during_inventory(self):
+        receipts = self.root / "receipts"
+        receipts.mkdir()
+        before = MODULE.sha256(self.plugin)
+
+        def redirect(*args):
+            receipts.rename(self.root / "old")
+            receipts.symlink_to(self.plugin / "Contents", target_is_directory=True)
+            return "Test authority"
+
+        with mock.patch.object(MODULE, "codesign_identity", side_effect=redirect), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(receipts / "receipt.json")
+        self.assertEqual(MODULE.sha256(self.plugin), before)
+        self.assertFalse((self.root / "old" / "receipt.json").exists())
+
+    def test_plugin_replacement_during_inventory_is_rejected(self):
+        output = self.root / "receipt.json"
+        binary = self.plugin / "Contents/binary"
+        before = MODULE.sha256(self.plugin)
+
+        def replace(*args):
+            binary.write_bytes(b"replacement plugin bytes")
+            return "Test authority"
+
+        with mock.patch.object(MODULE, "codesign_identity", side_effect=replace), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertNotEqual(MODULE.sha256(self.plugin), before)
+        self.assertFalse(output.exists())
+
+    def test_plugin_manifest_digest_is_bound_before_private_staging(self):
+        output = self.root / "receipt.json"
+        binary = self.plugin / "Contents/binary"
+        calls = 0
+        real_sha256 = MODULE.sha256
+
+        def digest(path, **kwargs):
+            nonlocal calls
+            if path == self.plugin:
+                calls += 1
+                if calls == 1:
+                    return "a" * 64
+                if calls == 2:
+                    return "b" * 64
+            return real_sha256(path, **kwargs)
+
+        def mutate(*args):
+            binary.write_bytes(b"changed plugin bytes")
+            return "Test authority"
+
+        with mock.patch.object(MODULE, "sha256", side_effect=digest), \
+                mock.patch.object(MODULE, "codesign_identity", side_effect=mutate), \
+                mock.patch.object(MODULE.tempfile, "mkdtemp",
+                                  side_effect=AssertionError("private staging started")), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertFalse(output.exists())
+        self.assertEqual(calls, 2)
+
+    def test_fixture_change_before_staging_is_rejected(self):
+        output = self.root / "receipt.json"
+
+        def mutate(*args):
+            self.fixture.write_bytes(b"changed fixture bytes")
+            return "Test authority"
+
+        with mock.patch.object(MODULE, "codesign_identity", side_effect=mutate), \
+                mock.patch.object(MODULE.tempfile, "mkdtemp",
+                                  side_effect=AssertionError("private staging started")), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertFalse(output.exists())
+
+    def test_input_alias_switch_after_precheck_is_rejected_without_deleting(self):
+        first = self.root / "first"
+        first.mkdir()
+        current = self.root / "current"
+        current.symlink_to(first, target_is_directory=True)
+        receipts = self.root / "receipts"
+        receipts.mkdir()
+        sentinel = receipts / "keep.txt"
+        sentinel.write_text("preserve me")
+        output = receipts / "receipt.json"
+        publish = MODULE.publish_new
+
+        def switch_alias(source, destination_parent, destination_name):
+            current.unlink()
+            current.symlink_to(receipts, target_is_directory=True)
+            return publish(source, destination_parent, destination_name)
+
+        with mock.patch.object(MODULE, "publish_new", side_effect=switch_alias), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output, logic=current / "Logic Pro.app")
+        self.assertEqual(sentinel.read_text(), "preserve me")
+        self.assertTrue(output.exists())
+
+    def test_existing_input_parent_alias_cannot_change_during_inventory(self):
+        current = self.root / "current"
+        second = self.root / "second"
+        for parent in (current, second):
+            bundle = parent / "TONE3000.vst3"
+            (bundle / "Contents").mkdir(parents=True)
+            (bundle / "Contents" / "binary").write_bytes(b"exact plugin bytes")
+        output = second / "TONE3000.vst3" / "receipt.json"
+
+        def redirect(*args):
+            current.rename(self.root / "old-current")
+            current.symlink_to(second, target_is_directory=True)
+            return "Test authority"
+
+        with mock.patch.object(MODULE, "codesign_identity", side_effect=redirect), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output, plugin=current / "TONE3000.vst3")
+        self.assertFalse(output.exists())
+
+    def test_missing_input_parent_alias_key_cannot_change_during_inventory(self):
+        first = self.root / "first"
+        second = self.root / "second"
+        first.mkdir()
+        second.mkdir()
+        current = self.root / "current"
+        current.symlink_to(first, target_is_directory=True)
+        output = self.root / "receipt.json"
+        missing_host = current / "Missing Host.app"
+
+        def redirect(*args):
+            current.unlink()
+            current.symlink_to(second, target_is_directory=True)
+            return "Test authority"
+
+        with mock.patch.object(MODULE, "codesign_identity", side_effect=redirect), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output, logic=missing_host)
+        self.assertFalse(output.exists())
+
+    def test_replacing_output_ancestor_with_real_directory_is_rejected(self):
+        parent = self.root / "parent"
+        (parent / "receipts").mkdir(parents=True)
+
+        def replace(*args):
+            parent.rename(self.root / "old")
+            (parent / "receipts").mkdir(parents=True)
+            return "Test authority"
+
+        with mock.patch.object(MODULE, "codesign_identity", side_effect=replace), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(parent / "receipts" / "receipt.json")
+        for name in ("parent", "old"):
+            self.assertFalse((self.root / name / "receipts" / "receipt.json").exists())
+
+    def test_existing_parent_alias_cannot_receive_a_manifest(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(alias / "receipts" / "test.json")
+        self.assertFalse((self.root / "receipts").exists())
+
+    def test_existing_direct_parent_traversal_preserves_path_semantics(self):
+        direct = self.root / "direct"
+        direct.mkdir()
+        output = direct / ".." / "receipt.json"
+        self.assertEqual(self.invoke(output)["status"], "prepared_only")
+        nested = direct / "../new/sub/receipt.json"
+        self.assertEqual(self.invoke(nested)["status"], "prepared_only")
+        self.assertEqual(nested.stat().st_mode & 0o777, 0o600)
+        for folder in (nested.parent, nested.parent.parent):
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(self.root / "missing/../other.json")
+        self.assertFalse((self.root / "missing").exists())
+        alias = self.root / "alias"
+        alias.symlink_to(direct, target_is_directory=True)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(alias / ".." / "other.json")
+        self.assertFalse((self.root / "other.json").exists())
+
+    def test_output_parent_created_by_publication_does_not_change_missing_input(self):
+        output = self.root / "new/receipt.json"
+        missing_host = self.root / "new/Logic Pro.app"
+        result = self.invoke(output, logic=missing_host)
+        self.assertEqual(result["status"], "prepared_only")
+        self.assertFalse(missing_host.exists())
+        self.assertTrue(output.exists())
+
+    def test_nested_output_shares_created_ancestors_with_missing_inputs(self):
+        output = self.root / "new/sub/deeper/receipt.json"
+        self.fixture = self.root / "new/sub/missing.wav"
+        result = self.invoke(output, logic=output.parent / "Logic.app")
+        self.assertEqual(result["status"], "prepared_only")
+        self.assertFalse(result["hosts"]["logic"]["present"])
+        self.assertFalse(result["fixture"]["present"])
+        self.assertFalse(self.fixture.exists())
+
+    def test_replaced_nested_shared_parent_is_rejected(self):
+        publish = MODULE.publish_new
+
+        def replace(*args):
+            publish(*args)
+            original = parent.rename(parent.with_name("original"))
+            parent.mkdir()
+            child = output.relative_to(parent).parts[0]
+            (original / child).rename(parent / child)
+
+        for level in (0, 1):
+            output = self.root / f"new-{level}/sub/receipt.json"
+            parent = output.parents[level]
+            with self.subTest(level=level), mock.patch.object(MODULE, "publish_new", side_effect=replace), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.invoke(output, logic=output.parent / "Logic.app")
+            self.assertTrue(output.exists())
+
+    def test_output_parent_moved_inside_bundle_at_exclusive_open(self):
+        receipts = self.root / "receipts"
+        receipts.mkdir()
+        moved = self.plugin / "Contents/receipts"
+        real_open = os.open
+        writes_inside_plugin = []
+
+        def move_at_open(name, flags, *args, **kwargs):
+            if flags & os.O_EXCL and os.path.basename(name) == "receipt.json":
+                receipts.rename(moved)
+            fd = real_open(name, flags, *args, **kwargs)
+            if (moved / "receipt.json").exists():
+                writes_inside_plugin.append(name)
+            return fd
+
+        with mock.patch.object(os, "open", side_effect=move_at_open), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(receipts / "receipt.json")
+        self.assertTrue(moved.is_dir())
+        self.assertEqual(writes_inside_plugin, [])
+        self.assertFalse((moved / "receipt.json").exists())
+
+    def test_parent_moved_inside_bundle_at_mkdir(self):
+        receipts = self.root / "receipts"
+        receipts.mkdir()
+        moved = self.plugin / "Contents/receipts"
+        real_mkdir = os.mkdir
+
+        def move_at_mkdir(name, *args, **kwargs):
+            if os.path.basename(name) == "new":
+                receipts.rename(moved)
+            real_mkdir(name, *args, **kwargs)
+            self.assertFalse((moved / "new").exists())
+
+        with mock.patch.object(os, "mkdir", side_effect=move_at_mkdir), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(receipts / "new/receipt.json")
+        self.assertTrue(moved.is_dir())
+        self.assertEqual(list(moved.iterdir()), [])
+
+    def test_missing_host_aliases_cannot_receive_output(self):
+        cases = (("Logic Pro.app", "logic pro.app/receipt.json"),
+                 ("Lógic.app", "Lo\u0301gic.app/new/receipt.json"),
+                 ("Hósts/Logic.app", "ho\u0301sts/LOGIC.APP"))
+        for host, output in cases:
+            with self.subTest(output=output), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    self.invoke(self.root / output, self.root / host)
+                self.assertFalse((self.root / Path(output).parts[0]).exists())
+
+    def test_output_cannot_occupy_missing_input_ancestor(self):
+        self.fixture = self.root / "inputs/fixture.wav"
+        host = self.root / "new/Hósts/Logic.app"
+        for leaf in ("inputs", "INPUTS", "new", "new/Ho\u0301sts"):
+            with self.subTest(leaf=leaf), contextlib.redirect_stderr(io.StringIO()) as error, \
+                    self.assertRaises(SystemExit):
+                self.invoke(self.root / leaf, logic=host)
+            self.assertFalse(os.path.lexists(self.root / Path(leaf).parts[0]))
+            self.assertIn("--output must not change an input", error.getvalue())
+
+    def test_unavailable_inputs_below_regular_file_allow_independent_output(self):
+        regular = self.fixture
+        self.fixture = regular / "missing.wav"
+        result = self.invoke(self.root / "receipt.json", logic=regular / "Logic.app")
+        self.assertFalse(result["hosts"]["logic"]["present"])
+        self.assertFalse(result["fixture"]["present"])
+        self.assertEqual(self.fixture_sha256, MODULE.sha256(regular))
+
+    def test_missing_traversal_does_not_change_host_availability(self):
+        (self.root / "Logic.app").mkdir()
+        host = self.root / "new/../Logic.app"
+        for leaf in ("new/receipt.json", "new"):
+            with self.subTest(leaf=leaf), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                self.invoke(self.root / leaf, logic=host)
+            self.assertFalse(os.path.lexists(self.root / "new"))
+
+    def test_missing_target_of_host_link_is_rejected_before_staging(self):
+        host = self.root / "alias"
+        host.symlink_to(self.root / "new/Logic.app", target_is_directory=True)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(self.root / "new/receipt.json", logic=host)
+        self.assertFalse(os.path.lexists(self.root / "new"))
+
+    def test_plugin_file_substitution_before_identity_capture_is_rejected(self):
+        original = MODULE.check_output
+        output = self.root / "receipt.json"
+
+        def swap(*args):
+            self.plugin.rename(self.root / "original")
+            self.plugin.write_bytes(b"plain file")
+            return original(*args)
+
+        with mock.patch.object(MODULE, "check_output", side_effect=swap), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertFalse(output.exists())
+
+    def test_post_publish_resolution_failure_reports_misplaced_receipt_risk(self):
+        output = self.root / "receipt.json"
+        real_key = MODULE.path_key
+
+        def fail_after_publish(path):
+            if output.exists():
+                raise RuntimeError("Symlink loop")
+            return real_key(path)
+
+        with mock.patch.object(MODULE, "path_key", side_effect=fail_after_publish), \
+                contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertIn("check the plug-in bundle", error.getvalue())
+        self.assertTrue(output.is_file())
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS volume aliases")
+    def test_missing_host_below_same_directory_with_different_paths(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+            root = Path(folder)
+            host = root.resolve() / "Logic.app"
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.invoke(root / "LOGIC.app/receipt.json", host)
+            self.assertFalse(host.exists())
+            data = Path("/System/Volumes/Data") / root.resolve().relative_to("/")
+            if data.is_dir() and data.samefile(root):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    self.invoke(root / "logic.app/receipt.json", data / host.name)
+                self.assertFalse(host.exists())
+            self.assertEqual(self.invoke(root / "new/receipt.json")["status"], "prepared_only")
+
+    def test_move_during_write_preserves_replacements_even_at_unlink(self):
+        for when in ("never", "during_write", "at_unlink"):
+            receipts = self.root / f"receipts-{when}"
+            receipts.mkdir()
+            moved = self.plugin / "Contents" / when
+            leaf = moved / "receipt.json"
+            replacement = self.root / "replacement"
+            replacement.write_text("preserve me")
+            publish = MODULE.publish_new
+
+            def move_before_publish(source, destination_parent, destination_name):
+                if when != "never":
+                    receipts.rename(moved)
+                    replacement.replace(leaf)
+                return publish(source, destination_parent, destination_name)
+
+            with self.subTest(when=when), mock.patch.object(MODULE, "publish_new", side_effect=move_before_publish):
+                if when == "never":
+                    self.assertEqual(self.invoke(receipts / leaf.name)["status"], "prepared_only")
+                    self.assertFalse(leaf.exists())
+                else:
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        self.invoke(receipts / leaf.name)
+                    self.assertTrue(leaf.exists(), "cleanup deleted the replacement")
+                    self.assertEqual(leaf.read_text(), "preserve me")
+
+    def test_publish_cannot_replace_a_racing_file_or_directory(self):
+        publish = MODULE.publish_new
+
+        def collide(source, destination_parent, destination_name):
+            destination = self.root / destination_name
+            if stat.S_ISDIR(os.stat(destination_name, dir_fd=source).st_mode):
+                destination.mkdir()
+            else:
+                destination.write_text("preserve me")
+            publish(source, destination_parent, destination_name)
+
+        for name in ("receipt.json", "new/sub/receipt.json"):
+            with self.subTest(name=name), mock.patch.object(MODULE, "publish_new", side_effect=collide), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as rejected:
+                self.invoke(self.root / name)
+            self.assertEqual(rejected.exception.code, 2)
+        self.assertEqual((self.root / "receipt.json").read_text(), "preserve me")
+        self.assertEqual(list((self.root / "new").iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires RENAME_NOFOLLOW_ANY")
+    def test_symlink_swap_at_publish_cannot_redirect_a_subtree(self):
+        receipts = self.root / "receipts"
+        receipts.mkdir()
+        moved = self.plugin / "Contents/receipts"
+        publish = MODULE.publish_new
+
+        def redirect(source, destination_parent, destination_name):
+            receipts.rename(moved)
+            receipts.symlink_to(moved, target_is_directory=True)
+            publish(source, destination_parent, destination_name)
+
+        with mock.patch.object(MODULE, "publish_new", side_effect=redirect), \
+                contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            self.invoke(receipts / "new/sub/receipt.json")
+        self.assertIn("check the plug-in bundle", error.getvalue())
+        self.assertEqual(json.loads((moved / "new/sub/receipt.json").read_text())["status"],
+                         "prepared_only")
+
+    def test_replacement_after_publish_is_detected_and_preserved(self):
+        output = self.root / "receipt.json"
+        publish = MODULE.publish_new
+
+        def replace(source, destination_parent, destination_name):
+            publish(source, destination_parent, destination_name)
+            fd = os.open(destination_name, os.O_WRONLY | os.O_TRUNC, dir_fd=destination_parent)
+            try:
+                os.write(fd, b"preserve me")
+            finally:
+                os.close(fd)
+
+        with mock.patch.object(MODULE, "publish_new", side_effect=replace), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertEqual(output.read_text(), "preserve me")
+
+    def test_cleanup_never_removes_a_replacement_staging_directory(self):
+        publish = MODULE.publish_new
+        for fail in (False, True):
+            with self.subTest(post_publish_error=fail):
+                stage = self.root.resolve() / f"stage-{fail}"
+                stage.mkdir()
+                replacement = self.root / f"other-{fail}"
+                replacement.mkdir()
+                (replacement / "keep.txt").write_text("unrelated data")
+                output = self.root / f"receipt-{fail}.json"
+
+                def swap(*args):
+                    publish(*args)
+                    scratch, = stage.iterdir()
+                    replacement.replace(scratch)
+                    if fail:
+                        raise ValueError("injected post-publication failure")
+
+                with mock.patch.object(MODULE, "STAGING_ROOT", stage), \
+                        mock.patch.object(MODULE, "publish_new", side_effect=swap):
+                    if fail:
+                        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                            self.invoke(output)
+                    else:
+                        self.invoke(output)
+                self.assertTrue(output.is_file())
+                self.assertEqual([p.read_text() for p in stage.glob("*/keep.txt")], ["unrelated data"])
+
+    def test_fixture_change_after_publish_is_detected(self):
+        output = self.root / "receipt.json"
+        publish = MODULE.publish_new
+
+        def replace(source, destination_parent, destination_name):
+            publish(source, destination_parent, destination_name)
+            self.fixture.write_bytes(b"preserve fixture bytes")
+
+        with mock.patch.object(MODULE, "publish_new", side_effect=replace), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertTrue(output.exists())
+
+    def test_parent_move_during_final_input_hashes_never_reports_success(self):
+        digest = MODULE.fixture_fingerprint
+        for phase in ("after", "before"):
+            parent = self.root / phase
+            parent.mkdir()
+            moved = self.root / f"{phase}-moved"
+            output = parent / "receipt.json"
+            calls = 0
+
+            def move_at_digest(path):
+                nonlocal calls
+                calls += 1
+                # Baseline, initial checks, pre-rename, post-rename.
+                if calls == (3 if phase == "before" else 4):
+                    parent.rename(moved)
+                    parent.mkdir()
+                return digest(path)
+
+            with self.subTest(phase=phase), \
+                    mock.patch.object(MODULE, "fixture_fingerprint", side_effect=move_at_digest), \
+                    contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+                self.invoke(output)
+            self.assertIn("check the plug-in bundle", error.getvalue())
+            self.assertFalse(output.exists())
+            self.assertEqual((moved / output.name).exists(), phase == "after")
+
+    def test_move_of_any_new_parent_during_readback_is_detected(self):
+        pread = os.pread
+        for level in (0, 1):
+            output = self.root / f"new-{level}/sub/receipt.json"
+            parent = output.parents[level]
+            moved = self.root / f"moved-{level}"
+
+            def move_during_read(*args):
+                data = pread(*args)
+                parent.rename(moved)
+                parent.mkdir()
+                return data
+
+            with self.subTest(level=level), mock.patch.object(os, "pread", side_effect=move_during_read), \
+                    contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+                self.invoke(output)
+            self.assertIn("check the plug-in bundle", error.getvalue())
+            self.assertFalse(output.exists())
+            self.assertTrue((moved / output.relative_to(parent)).is_file())
+
+    def test_identical_bytes_in_a_replacement_inode_do_not_pass_readback(self):
+        output = self.root / "receipt.json"
+        publish = MODULE.publish_new
+
+        def replace(*args):
+            publish(*args)
+            contents = output.read_bytes()
+            output.rename(self.root / "original")
+            output.write_bytes(contents)
+
+        with mock.patch.object(MODULE, "publish_new", side_effect=replace), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertEqual(output.read_bytes(), (self.root / "original").read_bytes())
+
+    def test_cross_volume_publish_leaves_leaf_and_missing_subtree_untouched(self):
+        stage = self.root.resolve() / "staging"
+        stage.mkdir()
+        for leaf in ("receipt.json", "new/sub/receipt.json"):
+            with self.subTest(leaf=leaf), mock.patch.object(MODULE, "STAGING_ROOT", stage), \
+                    contextlib.redirect_stderr(io.StringIO()) as error, \
+                    mock.patch.object(MODULE, "publish_new",
+                                      side_effect=OSError(errno.EXDEV, os.strerror(errno.EXDEV))) as move, \
+                    self.assertRaises(SystemExit) as rejected:
+                self.invoke(self.root / leaf)
+            move.assert_called_once()
+            self.assertEqual(move.call_args.args[2], Path(leaf).parts[0])
+            self.assertEqual(rejected.exception.code, 2)
+            self.assertIn(os.strerror(errno.EXDEV), error.getvalue())
+            self.assertFalse(os.path.lexists(self.root / Path(leaf).parts[0]))
+            self.assertEqual(list(stage.iterdir()), [])
 
     def test_output_cannot_change_inputs(self):
         hardlink = self.root / "hard"
@@ -167,6 +769,18 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
                 self.invoke(path)
         self.assertEqual(before, MODULE.sha256(self.plugin))
         self.assertEqual(self.fixture_sha256, hashlib.sha256(self.fixture.read_bytes()).hexdigest())
+
+    def test_output_help_documents_same_volume_limit(self):
+        with mock.patch.dict(os.environ, {"COLUMNS": "32"}), \
+                contextlib.redirect_stdout(io.StringIO()) as help_text, \
+                mock.patch.object(sys, "argv", [str(MODULE_PATH), "--help"]), \
+                self.assertRaises(SystemExit) as exited:
+            MODULE.main()
+        self.assertEqual(exited.exception.code, 0)
+        normalized = re.sub(r"\s+", " ", help_text.getvalue())
+        self.assertIn("same volume as fixed staging", normalized)
+        self.assertIn("Cross-volume output is", normalized)
+        self.assertIn("rejected", normalized)
 
 
 if __name__ == "__main__":

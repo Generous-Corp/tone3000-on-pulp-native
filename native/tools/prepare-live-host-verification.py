@@ -2,22 +2,33 @@
 """Prepare a receipt manifest for manual live DAW verification.
 
 This tool only inventories installed hosts and records the test matrix. It does
-not launch a DAW, load a plug-in, or claim that any host test passed.
+not launch a DAW, load a plug-in, or claim that any host test passed. The
+plug-in bundle fingerprint and input path bindings are checked around private
+staging and publication. A concurrent change after the last check cannot be
+excluded, and a failed race can leave a new receipt in the originally opened
+output directory for manual review.
 """
 from __future__ import annotations
 import argparse
+import ctypes
 import hashlib
 import io
 import json
 import os
 import plistlib
+import stat
 import subprocess
+import sys
+import tempfile
+import unicodedata
 import wave
+from contextlib import ExitStack, contextmanager
 from xml.parsers.expat import ExpatError
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
-from tone3000_bundle_hash import sha256
+from tone3000_bundle_hash import read_regular_file, sha256
 
 FORMATS = {".component": "AU", ".vst3": "VST3", ".aaxplugin": "AAX"}
 HOSTS = {
@@ -25,6 +36,8 @@ HOSTS = {
     "reaper": Path("/Applications/REAPER.app"),
     "pro_tools": Path("/Applications/Pro Tools.app"),
 }
+# Keep staging independent of the output parent and caller-controlled TMPDIR.
+STAGING_ROOT = Path("/private/tmp" if sys.platform == "darwin" else "/tmp")
 RATES = (44100, 48000, 96000)
 PINNED_FIXTURE_SHA256 = "dc83b0f90c0ee5032cd4147c20532296ec4e2d7a742dcf1ff57ce32134a52f80"
 
@@ -76,7 +89,7 @@ def validate_fixture(path: Path, expected_sha256: str = PINNED_FIXTURE_SHA256) -
         result["error"] = "expected a regular WAV file"
         return result
     try:
-        data = path.read_bytes()
+        data = read_regular_file(path)
         result["sha256"] = hashlib.sha256(data).hexdigest()
         with wave.open(io.BytesIO(data), "rb") as audio:
             channels, rate, frames = audio.getnchannels(), audio.getframerate(), audio.getnframes()
@@ -90,24 +103,246 @@ def validate_fixture(path: Path, expected_sha256: str = PINNED_FIXTURE_SHA256) -
     return result
 
 
+def path_key(path):
+    """Anchor missing names to an existing inode, even across macOS volume aliases."""
+    # Resolve only existing components via stat. A lexical collapse of a
+    # missing 'new/..' could hide a change in input availability at publish.
+    path = Path.cwd() / path
+    missing = []
+    while True:
+        try:
+            identity = path.stat()
+            return (identity.st_dev, identity.st_ino, *reversed(missing))
+        except (FileNotFoundError, NotADirectoryError):
+            if path.name in ("", "..") or path.is_symlink():
+                raise ValueError(f"ambiguous missing path component: {path}")
+            missing.append(unicodedata.normalize("NFD", path.name).casefold())
+            path = path.parent
+
+
+def fixture_fingerprint(path):
+    if path.is_symlink():
+        raise ValueError("--fixture must not be a symlink")
+    if not path.is_file():
+        return None
+    try:
+        return sha256(path)
+    except PermissionError:
+        # Inventory reports the read error. A later successful read must
+        # disagree with this fingerprint, even if the inode is unchanged.
+        return None
+
+
 def check_output(parser, output, inputs):
-    # Exclusive creation also rejects hard links and dangling symlinks.
     if os.path.lexists(output):
         parser.error("--output must be a new file")
-    for root in inputs:
-        for parent in output.absolute().parents:
-            if parent == root.absolute() or (parent.exists() and root.exists() and parent.samefile(root)):
-                parser.error("--output must be outside the input trees")
-        real = output.resolve()
-        if root.resolve() == real or root.resolve() in real.parents:
-            parser.error("--output must not change an input")
+    input_keys = []
+    fingerprints = {}
+    try:
+        for option, root in inputs.items():
+            if option == "--fixture" and root.is_symlink():
+                parser.error("--fixture must not be a symlink")
+            input_keys.append((root, path_key(root)))
+        plugin_digest = partial(sha256, bundle_key=dict(input_keys)[inputs["--plugin"]])
+        for option, digest in (("--plugin", plugin_digest), ("--fixture", fixture_fingerprint)):
+            root = inputs[option]
+            fingerprints[option] = (root, digest, digest(root))
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.error(f"cannot inventory {option} {root}: {error}")
+    protected = {key for _, key in input_keys}
+    destination = path_key(output)
+    if any(destination[:len(root)] == root or root[:len(destination)] == destination
+           for root in protected):
+        parser.error("--output must not change an input")
+    if any(path_key(p) in protected for p in (STAGING_ROOT, *STAGING_ROOT.parents)):
+        parser.error("cannot stage a receipt inside an input")
+    return protected, input_keys, fingerprints
+
+
+def publish_new(source_dir, destination_parent, destination_name):
+    """Move one complete entry between pinned directories under the same name."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin" and hasattr(libc, "renameatx_np"):
+        # sys/fcntl.h and sys/stdio.h: RENAME_EXCL | RENAME_NOFOLLOW_ANY.
+        rename, flags = libc.renameatx_np, 0x04 | 0x10
+    elif sys.platform == "linux" and hasattr(libc, "renameat2"):
+        # Linux has RENAME_NOREPLACE but no rename-time NOFOLLOW_ANY.
+        rename, flags = libc.renameat2, 1
+    else:
+        raise OSError("exclusive rename unavailable")
+    name = os.fsencode(destination_name)
+    if rename(source_dir, name, destination_parent, name, flags):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(destination_name))
+
+
+@contextmanager
+def private_stage():
+    """Remove only our own entries, never traverse a replacement directory."""
+    with ExitStack() as stack:
+        scratch = tempfile.mkdtemp(dir=STAGING_ROOT)
+        root = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, root)
+        identity = os.fstat(root)
+        entries = []
+
+        def still_ours(directory, name, expected):
+            try:
+                current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            return os.path.samestat(current, expected)
+
+        try:
+            yield root, entries, stack
+        finally:
+            # After a successful rename the first entry is gone. Deeper
+            # descriptors then refer to published files, which we leave alone.
+            if all(still_ours(*entry) for entry in entries):
+                for directory, name, expected in reversed(entries):
+                    if not still_ours(directory, name, expected):
+                        break
+                    remove = os.rmdir if stat.S_ISDIR(expected.st_mode) else os.unlink
+                    remove(name, dir_fd=directory)
+            if still_ours(None, scratch, identity):
+                os.rmdir(scratch)
+
+
+def pin_output_parent(output, protected, input_keys, fingerprints, stack):
+    """Pin existing direct directories across inventory without creating anything."""
+    path = output.absolute()
+    if path.name in ("", ".."):
+        raise ValueError("expected an output filename")
+    # macOS exposes /private/var and /private/tmp through system aliases.
+    if sys.platform == "darwin" and path.parts[1] in ("var", "tmp"):
+        path = Path("/private", *path.parts[1:])
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(path.anchor, flags)
+    stack.callback(os.close, parent)
+    chain = []
+    destination = path
+    parts = path.parent.parts[1:]
+    for index, part in enumerate(parts):
+        try:
+            child = os.open(part, flags, dir_fd=parent)
+        except FileNotFoundError:
+            # Existing directories can be traversed via '..'. Never invent
+            # a missing ancestor only to back out of it later.
+            if ".." in parts[index:]:
+                raise
+            destination = Path(path.anchor, *parts[:index + 1])
+            break
+        stack.callback(os.close, child)
+        identity = os.fstat(child)
+        if (identity.st_dev, identity.st_ino) in protected:
+            raise ValueError("output directory overlaps an input")
+        chain.append((parent, part, identity))
+        parent = child
+
+    def verify_chain(created=()):
+        for directory, name, initial in reversed([*chain, *created]):
+            current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            if not os.path.samestat(current, initial):
+                raise ValueError("output directory changed during inventory or publication")
+
+    # Bind each staged directory's inode to its original missing path key.
+    created_parents = {}
+
+    def verify_inputs(allow_created_parent=False):
+        for input_path, initial in input_keys:
+            current = path_key(input_path)
+            if allow_created_parent and len(current) > 2 and not os.path.lexists(input_path):
+                prefix = created_parents.get(current[:2])
+                if prefix is not None:
+                    current = (*prefix, *current[2:])
+            if current != initial:
+                raise ValueError("input path changed during inventory or publication")
+        for input_path, digest, initial in fingerprints.values():
+            current = digest(input_path)
+            if current != initial:
+                raise ValueError("input fingerprint changed during inventory or publication")
+
+    def verify_output(relative_parts, staged_fd, expected_bytes):
+        directory = parent
+        created = []
+        with ExitStack() as published:
+            # Check the whole chain even if the deepest shared inode survived.
+            expected_parents = tuple(created_parents)
+            for index, part in enumerate(relative_parts[:-1]):
+                child = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
+                )
+                published.callback(os.close, child)
+                entry = os.fstat(child)
+                if (entry.st_dev, entry.st_ino) != expected_parents[index]:
+                    raise ValueError("published output directory changed")
+                created.append((directory, part, entry))
+                directory = child
+            # The staged descriptor survives the rename. Never open a replacement
+            # leaf, which could even be a FIFO. Bound readback to one extra byte.
+            entry = os.fstat(staged_fd)
+            if not stat.S_ISREG(entry.st_mode) or entry.st_size != len(expected_bytes) or \
+                    os.pread(staged_fd, len(expected_bytes) + 1, 0) != expected_bytes:
+                raise ValueError("published output differs from the serialized manifest")
+            current = os.stat(relative_parts[-1], dir_fd=directory, follow_symlinks=False)
+            if (not os.path.samestat(entry, current) or current.st_nlink != 1
+                    or current.st_size != len(expected_bytes)):
+                raise ValueError("output file changed during inventory")
+            # Keep all descriptors open through the final walk, including
+            # the subtree that was missing when the destination was pinned.
+            verify_chain(created)
+            if not os.path.samestat(entry, os.stat(path, follow_symlinks=False)):
+                raise ValueError("published output path changed")
+
+    @contextmanager
+    def create(expected_bytes):
+        # Only the private stage is cleaned up. A destination name can be
+        # replaced at any time, including between the final checks and publish.
+        verify_chain()
+        verify_inputs()
+        with private_stage() as (scratch, entries, stage_stack):
+            staged = scratch
+            anchor = os.fstat(parent)
+            prefix = (anchor.st_dev, anchor.st_ino)
+            for part in path.parent.relative_to(destination.parent).parts:
+                os.mkdir(part, mode=0o700, dir_fd=staged)
+                child = os.open(part, flags, dir_fd=staged)
+                stage_stack.callback(os.close, child)
+                prefix = (*prefix, unicodedata.normalize("NFD", part).casefold())
+                entry = os.fstat(child)
+                entries.append((staged, part, entry))
+                staged = child
+                created_parents[entry.st_dev, entry.st_ino] = prefix
+            fd = os.open(path.name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=staged)
+            stage_stack.callback(os.close, fd)
+            entries.append((staged, path.name, os.fstat(fd)))
+            with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as target:
+                yield target
+            os.lseek(fd, 0, os.SEEK_SET)
+            if os.read(fd, len(expected_bytes) + 1) != expected_bytes:
+                raise ValueError("staged output differs from the serialized manifest")
+            verify_chain()
+            verify_inputs()
+            # Re-hashing the bundle can take longer than the rename.
+            # Recheck the caller's binding after each fingerprint pass.
+            verify_chain(entries)
+            publish_new(scratch, parent, destination.name)
+            verify_chain()
+            verify_inputs(allow_created_parent=True)
+            relative = path.relative_to(destination.parent).parts
+            verify_output(relative, fd, expected_bytes)
+
+    return create
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--plugin", type=Path, required=True, help="exact shipped plug-in bundle")
     parser.add_argument("--fixture", type=Path, required=True, help="pinned stereo WAV fixture")
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True,
+                        help="new file on the same volume as fixed staging (/private/tmp on macOS). "
+                             "Cross-volume output is rejected")
     parser.add_argument("--source-commit", default=None)
     parser.add_argument("--pulp-version", default=None)
     parser.add_argument("--vellum-version", default=None)
@@ -118,9 +353,35 @@ def main() -> int:
     fmt = FORMATS.get(args.plugin.suffix.lower())
     if not fmt or args.plugin.is_symlink() or not args.plugin.is_dir():
         parser.error("--plugin must be an AU, VST3 or AAX directory bundle")
-    check_output(parser, args.output, (args.plugin, args.fixture, args.logic_path,
-                                       args.reaper_path, args.pro_tools_path))
+    inputs = {"--plugin": args.plugin, "--fixture": args.fixture, "--logic-path": args.logic_path,
+              "--reaper-path": args.reaper_path, "--pro-tools-path": args.pro_tools_path}
+    with ExitStack() as stack:
+        try:
+            protected, input_keys, fingerprints = check_output(parser, args.output, inputs)
+            create_output = pin_output_parent(args.output, protected, input_keys, fingerprints, stack)
+        except (OSError, ValueError, RuntimeError) as error:
+            parser.error(f"invalid --output path: {error}")
+        try:
+            text = json.dumps(inventory(args, fmt, fingerprints), indent=2)
+        except (OSError, ValueError, RuntimeError) as error:
+            parser.error(f"cannot inventory inputs: {error}")
+        expected_bytes = (text + "\n").encode("utf-8")
+        try:
+            with create_output(expected_bytes) as target:
+                target.write(text)
+                target.write("\n")
+        except (OSError, ValueError, RuntimeError) as error:
+            parser.error(f"cannot create --output file: {error}. If the output directory moved, "
+                         "check the plug-in bundle for a misplaced receipt before use.")
+    print(text)
+    return 0
+
+
+def inventory(args, fmt, fingerprints):
     fixture = validate_fixture(args.fixture)
+    initial = {option: value for option, (_, _, value) in fingerprints.items()}
+    if fixture["sha256"] != initial["--fixture"]:
+        raise ValueError("fixture fingerprint changed during inventory")
     formats = [{"host": "logic", "format": "AU", "rates_hz": list(RATES)},
                {"host": "reaper", "format": "VST3", "rates_hz": list(RATES)},
                {"host": "pro_tools", "format": "AAX", "rates_hz": list(RATES)}]
@@ -128,9 +389,14 @@ def main() -> int:
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "status": "prepared_only",
         "claims": {"live_host_verification": False, "realtime_a2": False},
+        "limitations": [
+            "This manifest records inventory and a test matrix only. It does not launch a host or verify audio.",
+            "The plug-in bundle and any readable regular fixture are fingerprinted before inventory and rechecked before and after publication.",
+            "Concurrent changes after the final check cannot be excluded. Descriptor-relative publication keeps a failed race in the originally opened output directory.",
+        ],
         "hosts": {"logic": bundle_version(args.logic_path), "reaper": bundle_version(args.reaper_path),
                   "pro_tools": bundle_version(args.pro_tools_path)},
-        "plugin": {"path": str(args.plugin), "exists": True, "format": fmt, "sha256": sha256(args.plugin)},
+        "plugin": {"path": str(args.plugin), "exists": True, "format": fmt, "sha256": initial["--plugin"]},
         "fixture": {"path": str(args.fixture), **fixture},
         "provenance": {"source_commit": args.source_commit, "pulp_version": args.pulp_version,
                         "vellum_version": args.vellum_version,
@@ -149,12 +415,7 @@ def main() -> int:
             ],
         },
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(manifest, indent=2)
-    with args.output.open("x", encoding="utf-8") as target:
-        print(text, file=target)
-    print(text)
-    return 0
+    return manifest
 
 
 if __name__ == "__main__":

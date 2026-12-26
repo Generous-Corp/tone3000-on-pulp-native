@@ -31,6 +31,20 @@ class Tone3000BundleHashTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_selected_directory_key_rejects_changed_directory_or_file(self):
+        entry = self.bundle.stat()
+        key = (entry.st_dev, entry.st_ino)
+        self.assertEqual(MODULE.sha256(self.bundle, bundle_key=key), MODULE.sha256(self.bundle))
+        self.bundle.rename(self.root / "old")
+        self.bundle.mkdir()
+        with self.assertRaisesRegex(ValueError, "selected bundle directory"):
+            MODULE.sha256(self.bundle, bundle_key=key)
+        plain = self.root / "file"
+        plain.write_bytes(b"not a bundle")
+        current = plain.stat()
+        with self.assertRaisesRegex(ValueError, "selected bundle directory"):
+            MODULE.sha256(plain, bundle_key=(current.st_dev, current.st_ino))
+
     def test_regular_file_api_and_digest_shape_remain_stable(self):
         path = self.root / "fixture.bin"
         data = b"fixture bytes\x00"

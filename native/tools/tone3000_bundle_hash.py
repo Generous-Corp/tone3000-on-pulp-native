@@ -165,7 +165,7 @@ def _hash_bundle(root_fd, path, root_entry, observe):
     return digest.hexdigest()
 
 
-def sha256(path: Path, *, observe=None) -> str:
+def sha256(path: Path, *, observe=None, bundle_key=None) -> str:
     """Hash file bytes, or sorted relative names, kinds, modes and payloads.
 
     Names and payloads use unsigned 64-bit big-endian byte counts. The kind
@@ -174,10 +174,14 @@ def sha256(path: Path, *, observe=None) -> str:
     For a bundle, observe(relative_path, kind, data) receives each relative
     Path and the exact kind and payload bytes hashed. An exception aborts
     hashing. Use observed entries only after the digest succeeds.
+    Supply bundle_key=(device, inode) to require that exact directory.
     """
     parts = _path_parts(path)
     with _open_parent(parts) as parent_fd:
         entry = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+        if bundle_key is not None and (not stat.S_ISDIR(entry.st_mode)
+                                       or (entry.st_dev, entry.st_ino) != bundle_key):
+            raise ValueError(f"expected the selected bundle directory: {path}")
         with _open_entry_at(parent_fd, parts[-1], entry, path) as fd:
             if stat.S_ISREG(entry.st_mode):
                 result = _hash_regular_file(fd, path)
