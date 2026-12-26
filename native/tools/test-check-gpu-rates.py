@@ -1,6 +1,7 @@
 """Synthetic rate checks. No GPU, product executable or installed model required."""
 import json
 import math
+import os
 import runpy
 import struct
 import subprocess
@@ -261,6 +262,30 @@ class RateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "signed sum"):
             rates["compare"](self.cpu, self.gpu, 44100, *reports(44100))
 
+    def test_96k_shared_startup_spike_fails_its_calibrated_sum(self):
+        wav(self.cpu, 96000)
+        data = bytearray(self.cpu.read_bytes())
+        offset = 44 + 12906 * 8
+        left, right = struct.unpack_from("<ff", data, offset)
+        struct.pack_into("<ff", data, offset, left + 0.095, right + 0.095)
+        self.cpu.write_bytes(data)
+        self.gpu.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "signed sum"):
+            rates["compare"](self.cpu, self.gpu, 96000, *reports(96000))
+
+    def test_96k_shared_decay_inversion_fails_its_calibrated_sum(self):
+        wav(self.cpu, 96000)
+        data = bytearray(self.cpu.read_bytes())
+        start = PEAKS[96000][0] + round(96000 * 0.100)
+        stop = PEAKS[96000][0] + round(96000 * 0.250)
+        for frame in range(start, stop):
+            for channel in (0, 1):
+                data[44 + frame * 8 + channel * 4 + 3] ^= 0x80
+        self.cpu.write_bytes(data)
+        self.gpu.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "signed sum"):
+            rates["compare"](self.cpu, self.gpu, 96000, *reports(96000))
+
     def test_expected_latency_rejects_equal_cpu_gpu_shift(self):
         for rate in PEAKS:
             for shift in (-1, 1):
@@ -318,6 +343,7 @@ class RateTest(unittest.TestCase):
             rates["compare"](self.cpu, self.gpu, 44100, *reports(44100))
 
     def fake(self, argv, stdout, **kwargs):
+        self.assertNotIn("PULP_TRACE_PATH", kwargs["env"])
         if "--verify-gpu-host-rates" in argv:
             self.assertEqual(Path(argv[2]).read_bytes(), b"test model")
             self.assertNotEqual(Path(argv[2]), self.model)
@@ -328,7 +354,10 @@ class RateTest(unittest.TestCase):
                 self.assertEqual(source.getnframes(), 2 * rate)
                 source.setpos(rate - 1)
                 self.assertEqual(source.readframes(rate + 1), struct.pack("<hh", 11000, 5500) + bytes(rate * 4))
-            self.assertEqual(Path(argv[1]).read_bytes(), b"test model")
+            if "--restore-headless-state" in argv:
+                self.assertFalse(Path(argv[1]).exists())
+            else:
+                self.assertEqual(Path(argv[1]).read_bytes(), b"test model")
             self.assertEqual(argv[5:9], ["--block", "128", "--pace", "on"])
             self.assertEqual(argv[9], "--deadline-telemetry")
             self.assertEqual(argv[-2], "--save-state")
@@ -394,6 +423,26 @@ class RateTest(unittest.TestCase):
             self.assertEqual(digest, rates["sha256"](Path(name)))
         for entry in summary["runs"].values():
             self.assertEqual(entry["identity_before"], entry["identity_after"])
+
+    def test_restores_use_nonexistent_positional_model(self):
+        positional_models = []
+
+        def restore(argv, **kwargs):
+            if "--restore-headless-state" in argv:
+                positional_models.append(Path(argv[1]))
+                self.assertFalse(positional_models[-1].exists())
+            return self.fake(argv, **kwargs)
+
+        self.exercise(restore)
+        self.assertEqual(len(positional_models), 6)
+
+    def test_inherited_trace_destination_is_stripped(self):
+        def trace_aware(argv, **kwargs):
+            self.assertNotIn("PULP_TRACE_PATH", kwargs["env"])
+            return self.fake(argv, **kwargs)
+
+        with patch.dict(os.environ, {"PULP_TRACE_PATH": str(self.model)}, clear=False):
+            self.exercise(trace_aware)
 
     def diagnostic(self, fake, reason):
         with self.assertRaisesRegex(ValueError, reason):
@@ -506,8 +555,8 @@ class RateTest(unittest.TestCase):
 
     def test_transient_replacement_cannot_change_consumed_model_or_audio(self):
         def swap(argv, **kwargs):
-            if len(argv) > 3 and "44100-cpu" in argv[3]:
-                audio = self.output / "44100-impulse.wav"
+            if len(argv) > 3 and "seed-cpu" in argv[3]:
+                audio = self.output / "48000-impulse.wav"
                 for original, consumed in ((self.model, Path(argv[1])), (audio, Path(argv[2]))):
                     self.assertNotEqual(original, consumed)
                     self.assertEqual(consumed.stat().st_mode & 0o777, 0o400)
@@ -519,7 +568,7 @@ class RateTest(unittest.TestCase):
                     backup.replace(original)
             return self.fake(argv, **kwargs)
 
-        with self.assertRaisesRegex(ValueError, "changed during 44100-cpu"):
+        with self.assertRaisesRegex(ValueError, "changed during seed-cpu"):
             self.exercise(swap)
         self.assertFalse((self.output / "summary.json").exists())
 

@@ -103,8 +103,15 @@ final right sample, at a −95 dBFS residual limit. Check both channels for
 unexpected energy before and between responses. For each response, check
 the pre-peak interval and decay bands ending at 5, 25, 50, 100 and 250 ms
 after the peak. Each band has an absolute ceiling, a reference L2 norm
-(1% relative or 0.00002 absolute tolerance) and a signed sum (0.005 absolute
-tolerance, 0.1 for the repaired first response to allow startup drift).
+(1% relative or 0.00002 absolute tolerance) and a signed sum. The signed-sum
+limits are 0.005 for every band at 44.1 and 48 kHz. At 96 kHz, the limits are
+calibrated per band from the CPU and GPU values in both private telemetry
+summaries.
+
+| Band | Pre-peak | 0–5 ms | 5–25 ms | 25–50 ms | 50–100 ms | 100–250 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Largest observed absolute excursion | 0.000001 | 0.000021 | 0.000008 | 0.000075 | 0.000013 | 0.000015 |
+| Enforced 96 kHz limit | 0.00001 | 0.00005 | 0.00002 | 0.0002 | 0.00005 | 0.00005 |
 After the final band every remaining sample must stay within the fixed
 quiet limit of 0.0000096, 0.000001 or 0.0000018 respectively. These checks
 catch shared spikes, lost decay and polarity changes. They cannot exclude

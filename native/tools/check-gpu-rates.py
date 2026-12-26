@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import runpy
 import struct
@@ -72,6 +73,13 @@ DECAY_LIMITS_BY_RATE = {
     44100: DECAY_LIMITS,
     48000: DECAY_LIMITS,
     96000: (0.33, 0.11, 0.03, 0.0035, 0.00015),
+}
+# Signed sums are calibrated against the two private 96 kHz CPU/GPU receipts.
+# The other rates retain the original fixed limit for every response band.
+SIGNED_SUM_TOLERANCES_BY_RATE = {
+    44100: (0.005,) * 6,
+    48000: (0.005,) * 6,
+    96000: (0.00001, 0.00005, 0.00002, 0.0002, 0.00005, 0.00005),
 }
 TAIL_QUIET_LIMIT = {44100: 0.0000096, 48000: 0.000001, 96000: 0.0000018}
 PRE_RESPONSE_LIMIT = {44100: 0.0004, 48000: 0.0004, 96000: 0.0008}
@@ -236,10 +244,8 @@ def event(path, rate, mode, stats):
             for band, (actual, expected) in enumerate(zip(norms, expected_norms)):
                 if not math.isclose(actual, expected, rel_tol=0.01, abs_tol=0.00002):
                     raise ValueError(f"{label}: response norm mismatch in band {band}: {actual} vs {expected}")
-            # The corrected 96 kHz first response has a larger signed-sum
-            # tolerance from the measured startup floor. Keep other rates tight.
-            tolerance = 0.1 if rate == 96000 and index == 0 else 0.005
             for band, (actual, expected) in enumerate(zip(sums, expected_sums)):
+                tolerance = SIGNED_SUM_TOLERANCES_BY_RATE[rate][band]
                 if abs(actual - expected) > tolerance:
                     raise ValueError(f"{label}: signed sum mismatch in band {band}: {actual} vs {expected}")
             channels.append(dict(peak_frame=peak, peak_amplitude=lane[peak],
@@ -359,9 +365,11 @@ def run(renderer, checker, model, output):
         if any(entry["identity_before"][str(path)] != identities[path] for path in bindings):
             raise ValueError(f"bound executable or input changed before {name}")
         try:
+            environment = os.environ.copy()
+            environment.pop("PULP_TRACE_PATH", None)
             with log.open("xb") as stream:
                 entry["exit"] = subprocess.run(argv, stdout=stream, stderr=subprocess.STDOUT,
-                                               timeout=40).returncode
+                                               timeout=40, env=environment).returncode
         finally:
             entry["identity_after"] = {str(path): file_identity(path) for path in bindings}
             for path in (log, *outputs):
@@ -393,6 +401,7 @@ def run(renderer, checker, model, output):
         deadline = output / f"{name}.deadline"
         saved = states / f"{name}.state"
         bindings = [renderer, model, model_copy, source, audio]
+        positional_model = None
         flags = ["--reference-chain-delay", DELAY] if mode == "cpu" else []
         if direct:
             if rate != 48000:
@@ -404,10 +413,16 @@ def run(renderer, checker, model, output):
                 raise ValueError(f"no validated {mode} seed")
             seed = Path(seeds[mode]["path"])
             bindings.append(seed)
+            positional_model = private / f"{name}-positional-missing.nam"
+            if positional_model.exists() or positional_model.is_symlink():
+                raise ValueError(f"unexpected restore positional model: {positional_model}")
             flags += ["--restore-headless-state", seed]
-        log = capture(name, [renderer, model_copy, audio, wav, timing, "--block", BLOCK,
+        model_argument = model_copy if direct else positional_model
+        log = capture(name, [renderer, model_argument, audio, wav, timing, "--block", BLOCK,
                              "--pace", "on", "--deadline-telemetry", deadline,
                              *flags, "--save-state", saved], (wav, timing, deadline, saved), bindings)
+        if positional_model is not None and (positional_model.exists() or positional_model.is_symlink()):
+            raise ValueError(f"restore created positional model: {positional_model}")
         state = dict(path=str(saved), sha256=digests[str(saved)])
         if direct:
             # Keep valid seeds for diagnosis even when a paced run is late.
