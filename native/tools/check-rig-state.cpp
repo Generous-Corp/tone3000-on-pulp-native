@@ -25,7 +25,9 @@ static_assert([] {
 #include <pulp/gpu_audio/gpu_audio_availability.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -138,6 +140,22 @@ void checkGpuEligibility(const std::filesystem::path& model) {
   auto& other = static_cast<t3k::Processor&>(*restored.processor());
   auto& control = static_cast<t3k::Processor&>(*reference.processor());
   checkDisabled(other);
+  {
+    processor.clearBlocks();
+    const auto cleared = host.save_state();
+    pulp::format::HeadlessHost reopened(createTone3000);
+    require(reopened.load_state(cleared), "Could not restore a cleared GPU-preferred rig");
+    reopened.prepare(48000, 128, 2, 2);
+    auto& rig = static_cast<t3k::Processor&>(*reopened.processor());
+    const auto status = rig.gpuStatus();
+    require(!rig.blockCount() && !rig.latency_samples() && status.requested && !status.available &&
+            !status.cpuStages && !status.gpuStages && reopened.save_state() == cleared &&
+            describeGpuStatus(status) == "CPU audio · GPU preferred · Load an A1 WaveNet model for GPU audio",
+            "Cleared rig lost the GPU preference, empty chain or guidance after restore");
+    constexpr std::array<std::uint8_t, 4> tagOnly{'T', '3', 'G', '1'};
+    require(!rig.deserialize_plugin_state(tagOnly) && reopened.save_state() == cleared,
+            "Truncated GPU preference tag was accepted or altered the cleared rig");
+  }
   {
     ScopedGpuAudioForce force(GpuAudioForce::Unavailable);
     require(force.engaged(), "Clear PULP_GPU_AUDIO_FORCE for the eligibility check");
