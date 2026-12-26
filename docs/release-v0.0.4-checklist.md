@@ -51,16 +51,29 @@ grep -Fx "Pulp_DIR:PATH=$PULP_SDK/lib/cmake/Pulp" build-v0.0.4/CMakeCache.txt
 - [ ] Build a clean staging tree and validate the five-format payload. Reject
   AppleDouble files, forbidden markers, missing `pulp-build-info`, stale artifacts,
   or a dirty-source provenance record.
-- [ ] Run the read-only validator against the exact expanded package inputs. Its
-  build-info records must carry the Pulp SDK archive SHA-256, Vellum version, and
-  Vellum archive SHA-256, and the validator must compare those fields with the
-  approved values before any signing or publication step.
+- [ ] Hash the exact Pulp SDK and Vellum archives from their files and compare the
+  results with the approved values. Preserve those computed hashes with the staging
+  record before signing. The expanded package build-info records must carry the same
+  Pulp SDK archive SHA-256, Vellum version, and Vellum archive SHA-256.
+
+```sh
+PULP_SDK_ARCHIVE_SHA256="$(shasum -a 256 "$PULP_SDK_ARCHIVE" | awk '{print $1}')"
+VELLUM_ARCHIVE_SHA256="$(shasum -a 256 "$VELLUM_SDK_ARCHIVE" | awk '{print $1}')"
+test "$PULP_SDK_ARCHIVE_SHA256" = "$APPROVED_PULP_SDK_ARCHIVE_SHA256"
+test "$VELLUM_ARCHIVE_SHA256" = "$APPROVED_VELLUM_ARCHIVE_SHA256"
+```
+
+After signing, notarization, and stapling, run the read-only validator against the
+exact expanded package inputs. It checks the final package signature, ticket,
+Gatekeeper assessment, PACE verification, and strict codesign state.
 
 ```sh
 tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
   --sdk "$PULP_SDK_VERSION" --sdk-archive-sha256 "$PULP_SDK_ARCHIVE_SHA256" \
+  --sdk-archive "$PULP_SDK_ARCHIVE" \
   --vellum-version "$VELLUM_VERSION" \
   --vellum-archive-sha256 "$VELLUM_ARCHIVE_SHA256" \
+  --vellum-archive "$VELLUM_SDK_ARCHIVE" \
   --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
 ```
 
