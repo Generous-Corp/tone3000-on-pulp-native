@@ -127,8 +127,8 @@ class MatrixTest(unittest.TestCase):
             self.exercise(deadline_change=duplicate)
 
     def test_impossible_start_delay_and_completions(self):
-        for n in (1000000, 660000, 330000):
-            with self.subTest(n=n), self.assertRaisesRegex(SystemExit, "callback start delay contradicts"):
+        for n in (1000000, 660000, 654667):
+            with self.subTest(n=n), self.assertRaisesRegex(SystemExit, "completion reports disagree"):
                 self.exercise(first_delay_ns=n)
         with self.assertRaises(SystemExit):
             self.exercise(lambda path, log: log.replace("completed_blocks=1", "completed_blocks=4")
@@ -136,8 +136,28 @@ class MatrixTest(unittest.TestCase):
         # At 500 frames the adapter can submit at most three full quanta.
         self.exercise(lambda path, log: log.replace("completed_blocks=1", "completed_blocks=3"))
 
+    def test_start_delay_is_charged_once_including_exact_deadline(self):
+        # At 48 kHz the first 32-frame deadline is 666666 ns. The partial
+        # 20-frame tail at 500 frames has a 416666 ns budget.
+        self.exercise(first_delay_ns=330000)
+        summary = self.exercise(first_delay_ns=654666, final_delay_ns=404666)
+        self.assertEqual(summary["cells"][0]["runs"][0]["minimum_callback_slack_ns"], 0)
+        with self.assertRaisesRegex(SystemExit, "completion reports disagree"):
+            self.exercise(final_delay_ns=404667)
+
+    def test_deadline_reports_must_agree_with_individual_finishes(self):
+        def late(path, log):
+            return log.replace("misses=0", "misses=1").replace("lateness_ns=0", "lateness_ns=1")
+
+        with self.assertRaisesRegex(SystemExit, "completion reports disagree"):
+            self.exercise(late)
+        with self.assertRaisesRegex(SystemExit, "completion reports disagree"):
+            self.exercise(late, first_delay_ns=654668)
+        with self.assertRaisesRegex(SystemExit, "callback deadline gate failed"):
+            self.exercise(late, first_delay_ns=654667)
+
     def test_late_partial_callback_is_checked_against_its_paired_slack(self):
-        with self.assertRaisesRegex(SystemExit, "callback start delay contradicts"):
+        with self.assertRaisesRegex(SystemExit, "completion reports disagree"):
             self.exercise(final_delay_ns=600000)
 
     def test_inflated_partial_budget_cannot_hide_late_callback(self):

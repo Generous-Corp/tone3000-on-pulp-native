@@ -163,10 +163,12 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
         r"max_completion_lateness_ns=([0-9]+)", stem)
     if max_callback_start_delay_ns != max(row[1] for row in deadlines):
         raise SystemExit(f"maximum callback start delay disagrees with deadline telemetry: {stem}")
-    if not misses:
-        for index, (_, start_delay, _, slack) in enumerate(deadlines):
-            if start_delay > slack:
-                raise SystemExit(f"callback start delay contradicts zero missed deadlines: {stem} callback {index}")
+    # The renderer already subtracted start delay when computing slack.
+    # A callback finishing exactly at its deadline has zero slack and is on time.
+    missed = sum(row[3] < 0 for row in deadlines)
+    worst_lateness = max(0, -min(row[3] for row in deadlines))
+    if (misses, max_completion_lateness_ns) != (missed, worst_lateness):
+        raise SystemExit(f"callback completion reports disagree with deadline telemetry: {stem}")
     delivery = reports(
         log_text, "gpu_blocks", r"gpu_blocks=(\d+) fallback_blocks=(\d+) completed_blocks=(\d+) "
         r"recovery_reason=\d+ added_latency_samples=(\d+)", stem, expected_stages)

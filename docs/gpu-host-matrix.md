@@ -47,9 +47,10 @@ executable identity before and after each process bind. Each trial needs
 `ceil(input_frames / block_frames)` callback timings and matching per-callback
 deadline telemetry.
 No callback may exceed its actual buffer duration, including the partial
-last block. The deadline check pairs each callback's start delay with its
-rounded absolute-deadline slack, so extrema from different callbacks cannot
-create a miss. At 48 kHz the p95 budget for 32, 64 and 128 frames is 2/3,
+last block. For each callback, subtract its start delay and duration from
+the difference between its rounded frame deadlines. Zero slack means the callback
+finished exactly on time. The reported miss count and maximum lateness must
+match the negative slack values, and both must be zero. At 48 kHz the p95 budget for 32, 64 and 128 frames is 2/3,
 4/3 and 8/3 milliseconds respectively. Each A1 stage submits a complete
 128-frame quantum at a time. Two submissions prime the transport, so
 each GPU lane must deliver `floor(input_frames / 128) - 2` blocks.
