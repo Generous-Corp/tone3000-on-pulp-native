@@ -226,6 +226,7 @@ public:
     int latencySamples = 0;
     std::size_t cpuStages = 0, gpuStages = 0, gpuEligibleStages = 0;
     std::size_t selectedGpuStages = 0, selectedCpuStages = 0;
+    std::size_t workerShadowStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
     pulp::gpu_audio::GpuAudioRecoveryReason recovery{};
     std::string_view problem;
@@ -234,6 +235,7 @@ public:
     void addGpuStage(const pulp::gpu_audio::GpuAudioStatus& transport) noexcept {
       using namespace pulp::gpu_audio;
       ++gpuStages;
+      workerShadowStages += transport.shadow_mode == GpuAudioShadowMode::Worker;
       selectedGpuStages += transport.selected_engine == GpuAudioEngine::Gpu;
       selectedCpuStages += transport.selected_engine == GpuAudioEngine::Cpu;
       completedBlocks += transport.produced_blocks;
