@@ -6,6 +6,8 @@
 #include <pulp/runtime/trace_session.hpp>
 #include <charconv>
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -16,6 +18,7 @@
 #include <utility>
 
 #if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
 #include <mach/mach.h>
 #include <sys/resource.h>
 #endif
@@ -23,6 +26,29 @@
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+// Missing outputs have no inode yet. Compare the real parent directories
+// and reject ambiguous spellings before starting tracing or saving the rig.
+bool sameOutput(const std::filesystem::path& a, const std::filesystem::path& b) {
+  namespace fs = std::filesystem;
+  if (fs::exists(a) || fs::exists(b))
+    return fs::exists(a) && fs::exists(b) && fs::equivalent(a, b);
+  if (!fs::equivalent(fs::absolute(a).parent_path(), fs::absolute(b).parent_path()))
+    return false;
+#if defined(__APPLE__)
+  auto left = CFStringCreateWithFileSystemRepresentation(nullptr, a.filename().c_str());
+  auto right = CFStringCreateWithFileSystemRepresentation(nullptr, b.filename().c_str());
+  const bool match = !left || !right ||
+      CFStringCompare(left, right, kCFCompareCaseInsensitive | kCFCompareNonliteral) == kCFCompareEqualTo;
+  if (left) CFRelease(left);
+  if (right) CFRelease(right);
+  return match;
+#elif defined(_WIN32)
+  return _wcsicmp(a.filename().c_str(), b.filename().c_str()) == 0;
+#else
+  return a.filename() == b.filename();
+#endif
+}
 
 #if defined(__APPLE__)
 struct ProcessSample {
@@ -212,14 +238,24 @@ int main(int argc, char** argv) {
       if (!std::filesystem::is_regular_file(restoreHeadless))
         throw std::runtime_error("Expected a regular headless state file");
       const char* trace = std::getenv("PULP_TRACE_PATH");
+      std::vector<std::filesystem::path> outputs;
       for (const std::filesystem::path& destination : {
                std::filesystem::path(argv[3]), saveStatePath, deadlineTelemetryPath,
                std::filesystem::path(timingPath ? timingPath : ""),
                std::filesystem::path(metricsPath ? metricsPath : ""),
                std::filesystem::path(trace ? trace : "")}) {
-        if (!destination.empty() && std::filesystem::exists(destination) &&
-            std::filesystem::equivalent(destination, restoreHeadless))
-          throw std::runtime_error("Cannot overwrite the headless state input");
+        if (destination.empty()) continue;
+        if (std::filesystem::exists(destination)) {
+          if (std::filesystem::equivalent(destination, restoreHeadless) ||
+              std::filesystem::equivalent(destination, argv[2]))
+            throw std::runtime_error("Cannot overwrite a headless restore input");
+        } else if (std::filesystem::is_symlink(destination)) {
+          throw std::runtime_error("Conflicting output: dangling symlink");
+        }
+        for (const auto& previous : outputs)
+          if (sameOutput(previous, destination))
+            throw std::runtime_error("Conflicting output destinations");
+        outputs.push_back(destination);
       }
     }
     if (gpuRequested && !statePath.empty())

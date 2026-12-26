@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import wave
 import zlib
@@ -79,9 +80,12 @@ def main():
         gains = root / "gain.state"
         edited, _ = run("with-gain", "--block-settings", "0,0.47,0.45,0.85", *delay,
                         "--save-state", gains)
+        # R2 has no normalization flag. A newly loaded NAM has normalization on.
+        defaults = root / "defaults.state"
+        run("old-defaults", "--block-settings", "0,0.5,0.5,-1,0,0", "--save-state", defaults)
         model.unlink()
-        saved = {state: state.read_bytes() for state in (cpu, gpu, gains)}
-        require(len(set(saved.values())) == 3, "expected distinct saved rigs")
+        saved = {state: state.read_bytes() for state in (cpu, gpu, gains, defaults)}
+        require(len(set(saved.values())) == 4, "expected distinct saved rigs")
 
         def restored(label, state, *options):
             returned = root / (label + ".state")
@@ -92,7 +96,12 @@ def main():
             return samples
 
         ordinary = restored("ordinary", cpu)
-        require(ordinary[:2400] != original[:2400], "ordinary restored CPU lost its startup fade")
+        # WAV samples are interleaved. Both channels must follow the 25 ms ramp,
+        # then match the direct render through the partial final block.
+        fade_error = max(abs(y - x * min(1.0, (i // 2 + 1) / 1200))
+                         for i, (x, y) in enumerate(zip(original, ordinary)))
+        require(fade_error < 1e-6, f"ordinary restored CPU fade or tail error {fade_error}")
+        print("CPU fade and tail peak", fade_error, "frames", len(ordinary) // 2)
         # Compare every interleaved sample including startup and the partial final block.
         # A requested GPU may use the CPU shadow. Delivery is checked separately.
         recovered = restored("requested", gpu)
@@ -116,6 +125,8 @@ def main():
             offset = legacy.read_bytes().index(version.encode("ascii"), 16)
             require(saved[current][offset:offset + 4] == expected_tag,
                     f"{version}: rig was not upgraded")
+            expected = defaults if version == "T3R2" else gains
+            require(saved[current] == saved[expected], f"{version}: migrated settings changed")
             require(restored(version + "-repeat", current) == first, f"{version}: upgrade changed audio")
             print(version, "canonical restore passed")
 
@@ -145,6 +156,38 @@ def main():
         for output in (cpu, alias):
             run("overwrite-trace", *restore, reject="Cannot overwrite", trace=output)
         run("overwrite-audio", *restore, output=alias, reject="Cannot overwrite")
+        original_wav = audio.read_bytes()
+        wav_alias = root / "wav-alias"
+        os.link(audio, wav_alias)
+        for source in (audio, wav_alias):
+            run("source-wav", *restore, output=source, reject="Cannot overwrite")
+            run("state-on-wav", *restore, "--save-state", source, reject="Cannot overwrite")
+            run("trace-on-wav", *restore, trace=source, reject="Cannot overwrite")
+            require(audio.read_bytes() == original_wav, "overwrote input WAV")
+
+        target = root / "shared"
+        subdir = root / "subdir"
+        subdir.mkdir()
+        candidates = [target, subdir / ".." / "shared"]
+        if sys.platform in ("darwin", "win32"):
+            candidates.append(root / "SHARED")
+        if sys.platform == "darwin":
+            dangling = root / "dangling"
+            dangling.symlink_to(target)
+            candidates.append(dangling)
+        for other in candidates:
+            run("same-output", *restore, "--save-state", other, output=target,
+                reject="Conflicting output")
+            run("same-telemetry", other, *restore, "--deadline-telemetry", target,
+                reject="Conflicting output")
+            run("same-trace", *restore, "--metrics", other, trace=target,
+                reject="Conflicting output")
+            require(not target.exists(), "created a conflicting output")
+        target.write_bytes(b"existing output")
+        link = root / "hardlink"
+        os.link(target, link)
+        run("alias-output", link, *restore, "--save-state", target, reject="Conflicting output")
+        require(target.read_bytes() == b"existing output", "changed a conflicting output")
         for state, data in saved.items():
             require(state.read_bytes() == data, f"overwrote {state.name}")
             print(state.name, len(data), hashlib.sha256(data).hexdigest())
