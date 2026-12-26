@@ -241,9 +241,13 @@ void Processor::updateLatency() {
 Processor::GpuStatus Processor::gpuStatus() const {
   std::lock_guard lock(rigMutex_);
   GpuStatus status{.requested = rig_->gpuRequested, .latencySamples = gpuHostLatency()};
+  bool bypassedEligible = false;
   for (const auto& block : rig_->blocks) {
-    if (!block.settings.enabled) continue;
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
+      if (!block.settings.enabled) {
+        bypassedEligible |= (*model)->stage.gpuEligibility() == GpuEligibility::Eligible;
+        continue;
+      }
       if (status.problem.empty()) {
         status.problem = (*model)->stage.gpuProblem();
         if (status.problem.empty() && (*model)->stage.gpuEligibility() != GpuEligibility::Eligible)
@@ -264,7 +268,9 @@ Processor::GpuStatus Processor::gpuStatus() const {
   }
   if (status.latencySamples == 0) {
     if (rig_->route) status.problem = "Branched rigs use CPU audio";
-    else if (status.cpuStages == 0) status.problem = "Load a compatible NAM A1 WaveNet model for GPU audio";
+    else if (status.cpuStages == 0)
+      status.problem = bypassedEligible ? "Enable a bypassed A1 WaveNet model"
+                                        : "Load a compatible NAM A1 WaveNet model for GPU audio";
     else if (!rigPrepared_) status.problem = "Audio processing has not started";
     else if (!supportsGpuHostRate(rigRate_)) status.problem = "GPU audio supports 44.1, 48 and 96 kHz hosts";
     else if (pulp::gpu_audio::forced_unavailable_reason() != pulp::gpu_audio::GpuAudioUnavailableReason::None)
@@ -285,6 +291,9 @@ void Processor::setGpuRequested(bool requested) {
     for (auto& block : replacement->blocks) {
       if (!block.settings.enabled) continue;
       if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
+        // Clearing a preference must preserve an existing CPU stage, its DSP
+        // history and any provider failure until the next actual preparation.
+        if (!requested && (*model)->stage.latencySamples() == 0) continue;
         auto next = std::make_shared<Asset<NamStage>>();
         next->bytes = (*model)->bytes;
         next->stage.load(*next->bytes);

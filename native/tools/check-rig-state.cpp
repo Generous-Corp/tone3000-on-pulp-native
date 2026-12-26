@@ -18,6 +18,7 @@ static_assert([] {
 #include "src/Catalog.hpp"
 #include "src/PresetFolder.hpp"
 #include "src/Processor.hpp"
+#include "src/GpuStatusText.hpp"
 
 #include <pulp/state/properties_file.hpp>
 #include <pulp/format/headless.hpp>
@@ -119,7 +120,8 @@ void checkGpuEligibility(const std::filesystem::path& model) {
     const auto status = proc.gpuStatus();
     require(status.requested && !status.available && !status.gpuEligibleStages &&
             !status.gpuStages && !status.cpuStages && !status.latencySamples && !proc.latency_samples() &&
-            status.problem == "Enable the bypassed A1 WaveNet model for GPU audio",
+            status.problem == "Enable a bypassed A1 WaveNet model" &&
+            describeGpuStatus(status) == "CPU audio · GPU preferred · Enable a bypassed A1 WaveNet model",
             "Bypassed A1 counted a stage, changed latency or gave the wrong enablement advice");
   };
   checkDisabled(processor);
@@ -137,12 +139,14 @@ void checkGpuEligibility(const std::filesystem::path& model) {
   const auto failed = other.gpuStatus();
   require(failed.requested && !failed.available && failed.gpuEligibleStages == 1 &&
           failed.cpuStages == 1 && !failed.gpuStages && !failed.latencySamples &&
-          failed.problem == "GPU audio is disabled by configuration",
+          failed.problem == "GPU audio is disabled by configuration" &&
+          describeGpuStatus(failed) == "CPU audio · GPU preferred · GPU audio is disabled by configuration",
           "Re-enabled A1 did not retain the GPU preference and fallback reason");
   const auto active = other.catalogReplaceTarget(0).value().identity.lock();
   other.setGpuRequested(false);
   const auto cpu = other.gpuStatus();
   require(!cpu.requested && !cpu.available && cpu.problem == failed.problem &&
+          describeGpuStatus(cpu) == "CPU audio · GPU audio is disabled by configuration" &&
           active && active == other.catalogReplaceTarget(0).value().identity.lock(),
           "Clearing the request reset CPU processing or erased the GPU failure");
   restored.prepare(48000, 128, 2, 2);
