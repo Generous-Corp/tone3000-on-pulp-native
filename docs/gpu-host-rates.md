@@ -63,13 +63,13 @@ substitute for any seed or render.
 | Host Hz | 48000 | 44100 | 88200 | 96000 | 48000 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | GPU stages | 3 | 3 | 0 | 3 | 3 |
-| PDC in host frames | 1152 | 1087 | 42 | 2348 | 1152 |
+| PDC in host frames | 1152 | 1087 | 42 | 2380 | 1152 |
 
 ## Measured latency and waveform
 
 All frame numbers are zero-based. The right PCM16 input is half the left.
-The first left impulse is +8000 at one tenth of the rate, except for the
-repaired 96 kHz stimulus below. The other two are −10000 three frames before
+The first left impulse is +8000 at one tenth of the rate, including the
+corrected 96 kHz converter path. The other two are −10000 three frames before
 half a second and +11000 one frame before one second. The last second is
 zero input.
 
@@ -77,20 +77,17 @@ zero input.
 | --- | --- | --- | ---: | --- | --- | --- |
 | 44100 | 4410, 22047, 44099 | 29 + 353 | 382 | 44, 29, 43 | 4836, 22458, 44524 | −0.294785, −0.304015, −0.295908 |
 | 48000 | 4800, 23997, 47999 | 0 + 384 | 384 | 48, 32, 48 | 5232, 24413, 48431 | −0.301484, −0.309279, −0.303037 |
-| 96000 | **9599**, 47997, 95999 | 44 + 768 | 812 | **64**, 66, 64 | **10475**, 48875, 96875 | **+0.343581**, −0.327304, +0.343581 |
+| 96000 | **9600**, 47997, 95999 | 76 + 768 | 844 | **63**, 65, 64 | **10507**, 48906, 96907 | **+0.339713**, −0.336767, +0.324952 |
 
-**The first 96 kHz response is predicted and needs device confirmation.**
-In the retained A1 diagnostics, the old input at 9600 had no usable delayed
-response. Both modes peaked at 10401 in the inclusive offset range 800–1100,
-with magnitude about 0.000052. The small sample at 9601 was startup signal.
-The new input at 9599 repeats the measured third stimulus (+11000, +5500)
-exactly 675 blocks earlier, preserving converter and block phase. Its required
-offset of 876 and response profile come from the third peak at 96875.
-The retained diagnostic report has SHA-256
-`e4591bc3d50e4a54096a307718b595ac317385509f1ca4608b67bda471be59e0`.
-All nine WAVs and six logs matched its recorded hashes. The old GPU runs
-reported 1, 14 and 7 fallbacks respectively and missed deadlines at every
-rate. These recordings supply calibration only.
+The corrected M3 device run uses the original 9600-frame +8000 PCM16
+stimulus. CPU and independent-GPU renders agree at 10507, 48906 and 96907,
+with model lags 63, 65 and 64 frames. The private receipts are
+`d1551089fb4934d2d8a5d504cf9c5252489224d4f69c72985b15506b5fec32c3` for CPU
+and `457ddba6fb83a128029100b03bfe716cca6f783fdedc77efe01dda56ced0a2e7`
+for GPU. Their first, second and third signed peaks are +0.33971277,
+−0.3367666 and +0.32495168. The 96000 Hz sequence reports PDC 2380 for the
+three-stage state restore. These are private device receipts and do not
+qualify a live DAW host or a release artifact.
 
 For each channel and input, search for the absolute maximum starting 12
 frames before the effective reported onset and ending just before 3 ms

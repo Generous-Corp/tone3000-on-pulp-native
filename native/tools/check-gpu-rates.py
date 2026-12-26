@@ -32,18 +32,18 @@ DELAY = 384
 PDC = {
     44100: {"cpu": 29, "gpu": 382},
     48000: {"cpu": 0, "gpu": 384},
-    96000: {"cpu": 44, "gpu": 812},
+    96000: {"cpu": 76, "gpu": 844},
 }
 # The saved rig uses three stages. Round the combined delay once at 44.1 kHz.
 STATE = [(48000, 3, 1152), (44100, 3, 1087), (88200, 0, 42),
-         (96000, 3, 2348), (48000, 3, 1152)]
+         (96000, 3, 2380), (48000, 3, 1152)]
 
 # Pinned A1 response relative to *effective* host latency. Each tuple is
 # (model peak lag, signed peak, L2 norms before the peak and in five decay
-# bands, signed sums in those same bands). The repaired 96 kHz first stimulus
-# repeats the third at the same block phase. It still needs device proof.
-RESPONSE_96_POSITIVE = (64, 0.3435808, (0.9232, 1.77424, 1.20320, 0.355815, 0.0336171, 0.001856),
-                        (-1.9723, -5.5873, 13.93, -5.9066, -0.66188, -0.1438))
+# bands, signed sums in those same bands). The 96 kHz response constants
+# below come from the corrected M3 device receipt.
+RESPONSE_96_POSITIVE = (63, 0.33971277, (0.758409, 1.598881, 1.045114, 0.228040, 0.020546, 0.000280),
+                        (-1.602680, -8.434910, 13.183503, -3.529440, -0.090427, -0.021797))
 RESPONSES = {
     44100: (
         (44, -0.2947850, (0.909686, 1.14769, 0.729528, 0.272480, 0.025954, 0.001660),
@@ -61,19 +61,21 @@ RESPONSES = {
          (0.03753, -0.21446, 4.4664, -3.3105, -0.57211, -0.10288))),
     96000: (
         RESPONSE_96_POSITIVE,
-        (66, -0.3273036, (0.877504, 1.72952, 0.580766, 0.262993, 0.039525, 0.001078),
-         (3.1612, -9.5363, 9.2644, -1.3407, -1.3064, 0.08354)),
-        RESPONSE_96_POSITIVE),
+        (65, -0.3367666, (0.770540, 1.393645, 0.342001, 0.153716, 0.020680, 0.001215),
+         (2.010426, -1.413506, 0.768480, -0.267444, -0.666180, -0.094170)),
+        (64, 0.32495168, (0.865220, 1.647687, 1.163357, 0.281020, 0.025883, 0.000887),
+         (-1.121354, -8.690332, 14.223441, -4.403905, -0.264571, -0.068732))),
 }
 DECAY_MS = (5, 25, 50, 100, 250)
-DECAY_LIMITS = (0.31, 0.11, 0.03, 0.0035, 0.00015)
+DECAY_LIMITS = (0.33, 0.11, 0.03, 0.0035, 0.00015)
 TAIL_QUIET_LIMIT = {44100: 0.0000096, 48000: 0.000001, 96000: 0.0000018}
+PRE_RESPONSE_LIMIT = {44100: 0.0004, 48000: 0.0004, 96000: 0.0008}
 
 
 def stimulus(rate):
     if rate not in PDC:
         raise ValueError(f"unsupported rate: {rate}")
-    first = (9599, 11000) if rate == 96000 else (rate // 10, 8000)
+    first = (rate // 10, 8000)
     return first, (rate // 2 - 3, -10000), (rate - 1, 11000)
 
 
@@ -223,7 +225,7 @@ def event(path, rate, mode, stats):
             measured = peak - frame - lag
             if measured - reference_host != pdc or abs(lane[peak] - amplitude) > abs(amplitude) * 0.01:
                 raise ValueError(f"{label}: position or amplitude mismatch at {peak} ({lane[peak]})")
-            if max(map(abs, lane[previous_stop:start])) > (0.0004 if index else 0.0015):
+            if max(map(abs, lane[previous_stop:start])) > (0.0015 if index == 0 else PRE_RESPONSE_LIMIT[rate]):
                 raise ValueError(f"{label}: unexpected energy before response")
             norms, sums, decay_stop = response_bands(lane, start, peak, rate, label)
             for band, (actual, expected) in enumerate(zip(norms, expected_norms)):

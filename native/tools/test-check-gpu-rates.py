@@ -15,7 +15,7 @@ rates = runpy.run_path(str(Path(__file__).with_name("check-gpu-rates.py")))
 STATE = """48000 Hz: GPU request retained, 3 prepared GPU stages, PDC 1152
 44100 Hz: GPU request retained, 3 prepared GPU stages, PDC 1087
 88200 Hz: GPU request retained, 0 prepared GPU stages, PDC 42
-96000 Hz: GPU request retained, 3 prepared GPU stages, PDC 2348
+96000 Hz: GPU request retained, 3 prepared GPU stages, PDC 2380
 48000 Hz: GPU request retained, 3 prepared GPU stages, PDC 1152
 """
 CPU = """scheduled_deadline_misses=0 max_callback_start_delay_ns=1 max_completion_lateness_ns=0
@@ -54,10 +54,10 @@ def write_timings(timing, deadline, rate):
 
 
 # Absolute peaks from independent inspection, including the projected first
-# 96 kHz peak for the new input at frame 9599. Synthetic bands have the
+# 96 kHz peak for the new input at frame 9600. Synthetic bands have the
 # reference energy, without embedding model audio in the test.
-PEAKS = {44100: (4836, 22458, 44524), 48000: (5232, 24413, 48431), 96000: (10475, 48875, 96875)}
-LATENCY = {44100: (29, 382), 48000: (0, 384), 96000: (44, 812)}
+PEAKS = {44100: (4836, 22458, 44524), 48000: (5232, 24413, 48431), 96000: (10507, 48906, 96907)}
+LATENCY = {44100: (29, 382), 48000: (0, 384), 96000: (76, 844)}
 
 
 def reports(rate):
@@ -224,8 +224,8 @@ class RateTest(unittest.TestCase):
     def test_96k_stimulus_and_missing_first_response(self):
         rates["impulse"](self.gpu, 96000)
         with wave.open(str(self.gpu), "rb") as source:
-            source.setpos(9599)
-            self.assertEqual(source.readframes(2), struct.pack("<hhhh", 11000, 5500, 0, 0))
+            source.setpos(9600)
+            self.assertEqual(source.readframes(2), struct.pack("<hhhh", 8000, 4000, 0, 0))
         wav(self.cpu, 96000, omit=(0,))
         with self.cpu.open("r+b") as stream:
             stream.seek(44 + 9601 * 8)
@@ -340,7 +340,7 @@ class RateTest(unittest.TestCase):
                 self.assertEqual(argv[11:-2], ["--gpu", "on"] if gpu else ["--reference-chain-delay", "384"])
                 state = seed_bytes(gpu)
             saved.write_bytes(state)
-            baseline, added = {44100: (29, 353), 48000: (0, 384), 96000: (44, 768)}[rate]
+            baseline, added = {44100: (29, 353), 48000: (0, 384), 96000: (76, 768)}[rate]
             wav(Path(argv[3]), rate, 2 * rate)
             write_timings(Path(argv[4]), Path(argv[10]), rate)
             log = (GPU if gpu else CPU).replace("44100", str(rate)).replace("=29 ", f"={baseline} ")
