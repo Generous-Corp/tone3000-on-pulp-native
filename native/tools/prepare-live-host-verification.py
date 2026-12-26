@@ -6,12 +6,16 @@ not launch a DAW, load a plug-in, or claim that any host test passed.
 """
 from __future__ import annotations
 import argparse
+import ctypes
 import hashlib
 import io
 import json
 import os
 import plistlib
 import subprocess
+import sys
+import tempfile
+import unicodedata
 import wave
 from contextlib import ExitStack, contextmanager
 from xml.parsers.expat import ExpatError
@@ -26,6 +30,8 @@ HOSTS = {
     "reaper": Path("/Applications/REAPER.app"),
     "pro_tools": Path("/Applications/Pro Tools.app"),
 }
+# Keep staging independent of the output parent and caller-controlled TMPDIR.
+STAGING_ROOT = Path("/private/tmp" if sys.platform == "darwin" else "/tmp")
 RATES = (44100, 48000, 96000)
 PINNED_FIXTURE_SHA256 = "dc83b0f90c0ee5032cd4147c20532296ec4e2d7a742dcf1ff57ce32134a52f80"
 
@@ -91,37 +97,60 @@ def validate_fixture(path: Path, expected_sha256: str = PINNED_FIXTURE_SHA256) -
     return result
 
 
+def path_key(path):
+    """Anchor missing names to an existing inode, even across macOS volume aliases."""
+    path = path.resolve()
+    missing = []
+    while True:
+        try:
+            identity = path.stat()
+            return (identity.st_dev, identity.st_ino, *reversed(missing))
+        except FileNotFoundError:
+            missing.append(unicodedata.normalize("NFD", path.name).casefold())
+            path = path.parent
+
+
 def check_output(parser, output, inputs):
-    # Exclusive creation also rejects hard links and dangling symlinks.
     if os.path.lexists(output):
         parser.error("--output must be a new file")
-    for root in inputs:
-        for parent in output.absolute().parents:
-            if parent == root.absolute() or (parent.exists() and root.exists() and parent.samefile(root)):
-                parser.error("--output must be outside the input trees")
-        real = output.resolve()
-        if root.resolve() == real or root.resolve() in real.parents:
-            parser.error("--output must not change an input")
+    protected = {path_key(root) for root in inputs}
+    destination = path_key(output)
+    if any(destination[:len(root)] == root for root in protected):
+        parser.error("--output must not change an input")
+    if any(path_key(p) in protected for p in (STAGING_ROOT, *STAGING_ROOT.parents)):
+        parser.error("cannot stage a receipt inside an input")
+    return protected
 
 
-def pin_output_parent(output, inputs, stack):
-    """Keep every output directory open across inventory, without following links."""
+def publish_new(source, destination):
+    """Move a complete file or subtree to a new absolute name on the same volume."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin" and hasattr(libc, "renameatx_np"):
+        # sys/fcntl.h and sys/stdio.h: AT_FDCWD, RENAME_EXCL | RENAME_NOFOLLOW_ANY.
+        rename, cwd, flags = libc.renameatx_np, -2, 0x04 | 0x10
+    elif sys.platform == "linux" and hasattr(libc, "renameat2"):
+        # Linux has RENAME_NOREPLACE but no rename-time NOFOLLOW_ANY.
+        rename, cwd, flags = libc.renameat2, -100, 1
+    else:
+        raise OSError("exclusive rename unavailable")
+    if rename(cwd, os.fsencode(source), cwd, os.fsencode(destination), flags):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(destination))
+
+
+def pin_output_parent(output, protected, stack):
+    """Pin existing direct directories across inventory without creating anything."""
     path = output.absolute()
     if path.name in ("", ".."):
         raise ValueError("expected an output filename")
     # macOS exposes /private/var and /private/tmp through system aliases.
-    if os.uname().sysname == "Darwin" and path.parts[1] in ("var", "tmp"):
+    if sys.platform == "darwin" and path.parts[1] in ("var", "tmp"):
         path = Path("/private", *path.parts[1:])
-    protected = []
-    for root in inputs:
-        try:
-            protected.append(root.stat())
-        except FileNotFoundError:
-            continue
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     parent = os.open(path.anchor, flags)
     stack.callback(os.close, parent)
     chain = []
+    destination = path
     parts = path.parent.parts[1:]
     for index, part in enumerate(parts):
         try:
@@ -131,11 +160,11 @@ def pin_output_parent(output, inputs, stack):
             # a missing ancestor only to back out of it later.
             if ".." in parts[index:]:
                 raise
-            os.mkdir(part, mode=0o700, dir_fd=parent)
-            child = os.open(part, flags, dir_fd=parent)
+            destination = Path(path.anchor, *parts[:index + 1])
+            break
         stack.callback(os.close, child)
         identity = os.fstat(child)
-        if any(os.path.samestat(identity, root) for root in protected):
+        if (identity.st_dev, identity.st_ino) in protected:
             raise ValueError("output directory overlaps an input")
         chain.append((parent, part, identity))
         parent = child
@@ -148,35 +177,24 @@ def pin_output_parent(output, inputs, stack):
 
     @contextmanager
     def create():
-        verify_chain()
-        fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                     0o600, dir_fd=parent)
-        try:
-            initial = os.fstat(fd)
-
-            def verify_destination():
-                verify_chain()
-                leaf = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
-                if not os.path.samestat(initial, leaf) or leaf.st_nlink != 1:
-                    raise ValueError("output file changed during inventory")
-
-            try:
-                verify_destination()
-                with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as target:
-                    yield target
-                verify_destination()
-            except BaseException:
-                # Keep the descriptor open during cleanup to prevent inode
-                # reuse, and leave any replacement at this name untouched.
-                try:
-                    current = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
-                    if os.path.samestat(initial, current):
-                        os.unlink(path.name, dir_fd=parent)
-                except FileNotFoundError:
-                    pass
-                raise
-        finally:
-            os.close(fd)
+        # Only the private stage is cleaned up. A destination name can be
+        # replaced at any time, even between an identity check and unlink.
+        with tempfile.TemporaryDirectory(dir=STAGING_ROOT) as scratch:
+            staged = Path(scratch)
+            for part in path.parent.relative_to(destination.parent).parts:
+                staged /= part
+                os.mkdir(staged, mode=0o700)
+            fd = os.open(staged / path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600)
+            stack.callback(os.close, fd)
+            with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as target:
+                yield target
+            verify_chain()
+            publish_new(Path(scratch) / destination.name, destination)
+            verify_chain()
+            leaf = path.lstat()
+            if not os.path.samestat(os.fstat(fd), leaf) or leaf.st_nlink != 1:
+                raise ValueError("output file changed during inventory")
 
     return create
 
@@ -199,8 +217,8 @@ def main() -> int:
     inputs = (args.plugin, args.fixture, args.logic_path, args.reaper_path, args.pro_tools_path)
     with ExitStack() as stack:
         try:
-            check_output(parser, args.output, inputs)
-            create_output = pin_output_parent(args.output, inputs, stack)
+            protected = check_output(parser, args.output, inputs)
+            create_output = pin_output_parent(args.output, protected, stack)
         except (OSError, ValueError, RuntimeError) as error:
             parser.error(f"invalid --output path: {error}")
         text = json.dumps(inventory(args, fmt), indent=2)

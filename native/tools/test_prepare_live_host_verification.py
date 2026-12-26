@@ -45,10 +45,10 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def invoke(self, output):
+    def invoke(self, output, logic=None):
         argv = [str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),
                 "--output", str(output), "--source-commit", "a" * 40, "--pulp-version", "1.313.0",
-                "--vellum-version", "0.2.13", "--logic-path", str(self.root / "Logic Pro.app"),
+                "--vellum-version", "0.2.13", "--logic-path", str(logic or self.root / "Logic Pro.app"),
                 "--reaper-path", str(self.root / "REAPER.app"),
                 "--pro-tools-path", str(self.root / "Pro Tools.app")]
         with contextlib.redirect_stdout(io.StringIO()) as printed, mock.patch.object(sys, "argv", argv):
@@ -196,6 +196,14 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         direct.mkdir()
         output = direct / ".." / "receipt.json"
         self.assertEqual(self.invoke(output)["status"], "prepared_only")
+        nested = direct / "../new/sub/receipt.json"
+        self.assertEqual(self.invoke(nested)["status"], "prepared_only")
+        self.assertEqual(nested.stat().st_mode & 0o777, 0o600)
+        for folder in (nested.parent, nested.parent.parent):
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(self.root / "missing/../other.json")
+        self.assertFalse((self.root / "missing").exists())
         alias = self.root / "alias"
         alias.symlink_to(direct, target_is_directory=True)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -207,41 +215,147 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         receipts.mkdir()
         moved = self.plugin / "Contents/receipts"
         real_open = os.open
+        writes_inside_plugin = []
 
         def move_at_open(name, flags, *args, **kwargs):
-            if flags & os.O_EXCL and name == "receipt.json":
+            if flags & os.O_EXCL and os.path.basename(name) == "receipt.json":
                 receipts.rename(moved)
-            return real_open(name, flags, *args, **kwargs)
+            fd = real_open(name, flags, *args, **kwargs)
+            if (moved / "receipt.json").exists():
+                writes_inside_plugin.append(name)
+            return fd
 
         with mock.patch.object(os, "open", side_effect=move_at_open), \
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.invoke(receipts / "receipt.json")
         self.assertTrue(moved.is_dir())
+        self.assertEqual(writes_inside_plugin, [])
         self.assertFalse((moved / "receipt.json").exists())
 
-    def test_late_move_cleans_only_our_own_manifest(self):
-        for replace in (False, True):
+    def test_parent_moved_inside_bundle_at_mkdir(self):
+        receipts = self.root / "receipts"
+        receipts.mkdir()
+        moved = self.plugin / "Contents/receipts"
+        real_mkdir = os.mkdir
+
+        def move_at_mkdir(name, *args, **kwargs):
+            if os.path.basename(name) == "new":
+                receipts.rename(moved)
+            real_mkdir(name, *args, **kwargs)
+            self.assertFalse((moved / "new").exists())
+
+        with mock.patch.object(os, "mkdir", side_effect=move_at_mkdir), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(receipts / "new/receipt.json")
+        self.assertTrue(moved.is_dir())
+        self.assertEqual(list(moved.iterdir()), [])
+
+    def test_missing_host_aliases_cannot_receive_output(self):
+        cases = (("Logic Pro.app", "logic pro.app/receipt.json"),
+                 ("Lógic.app", "Lo\u0301gic.app/new/receipt.json"),
+                 ("Hósts/Logic.app", "ho\u0301sts/LOGIC.APP"))
+        for host, output in cases:
+            with self.subTest(output=output), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    self.invoke(self.root / output, self.root / host)
+                self.assertFalse((self.root / Path(output).parts[0]).exists())
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS volume aliases")
+    def test_missing_host_below_same_directory_with_different_paths(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+            root = Path(folder)
+            host = root.resolve() / "Logic.app"
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.invoke(root / "LOGIC.app/receipt.json", host)
+            self.assertFalse(host.exists())
+            data = Path("/System/Volumes/Data") / root.resolve().relative_to("/")
+            if data.is_dir() and data.samefile(root):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    self.invoke(root / "logic.app/receipt.json", data / host.name)
+                self.assertFalse(host.exists())
+            self.assertEqual(self.invoke(root / "new/receipt.json")["status"], "prepared_only")
+
+    def test_move_during_write_preserves_replacements_even_at_unlink(self):
+        for when in ("never", "during_write", "at_unlink"):
             receipts = self.root / "receipts"
             receipts.mkdir()
-            moved = self.plugin / "Contents" / str(replace)
+            moved = self.plugin / "Contents" / when
             leaf = moved / "receipt.json"
-            real_print = print
+            replacement = self.root / "replacement"
+            replacement.write_text("preserve me")
+            real_print, real_unlink = print, os.unlink
 
             def move_after_write(*args, **kwargs):
                 real_print(*args, **kwargs)
                 if "file" in kwargs:
                     receipts.rename(moved)
-                    if replace:
-                        leaf.unlink()
-                        leaf.write_text("preserve me")
+                    if when == "during_write":
+                        replacement.replace(leaf)
 
-            with mock.patch.object(MODULE, "print", side_effect=move_after_write, create=True), \
+            def replace_at_unlink(name, *args, **kwargs):
+                # Interpose after any cleanup stat, just before actual deletion.
+                if when == "at_unlink" and os.path.basename(name) == leaf.name:
+                    replacement.replace(leaf)
+                return real_unlink(name, *args, **kwargs)
+
+            with self.subTest(when=when), mock.patch.object(os, "unlink", side_effect=replace_at_unlink), \
+                    mock.patch.object(MODULE, "print", side_effect=move_after_write, create=True), \
                     contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                self.invoke(receipts / "receipt.json")
-            if replace:
-                self.assertEqual(leaf.read_text(), "preserve me")
-            else:
+                self.invoke(receipts / leaf.name)
+            if when == "never":
                 self.assertFalse(leaf.exists())
+            else:
+                self.assertTrue(leaf.exists(), "cleanup deleted the replacement")
+                self.assertEqual(leaf.read_text(), "preserve me")
+
+    def test_publish_cannot_replace_a_racing_file_or_directory(self):
+        publish = MODULE.publish_new
+
+        def collide(source, destination):
+            if source.is_dir():
+                destination.mkdir()
+            else:
+                destination.write_text("preserve me")
+            publish(source, destination)
+
+        for name in ("receipt.json", "new/sub/receipt.json"):
+            with self.subTest(name=name), mock.patch.object(MODULE, "publish_new", side_effect=collide), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as rejected:
+                self.invoke(self.root / name)
+            self.assertEqual(rejected.exception.code, 2)
+        self.assertEqual((self.root / "receipt.json").read_text(), "preserve me")
+        self.assertEqual(list((self.root / "new").iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires RENAME_NOFOLLOW_ANY")
+    def test_symlink_swap_at_publish_cannot_redirect_a_subtree(self):
+        receipts = self.root / "receipts"
+        receipts.mkdir()
+        moved = self.plugin / "Contents/receipts"
+        publish = MODULE.publish_new
+
+        def redirect(source, destination):
+            receipts.rename(moved)
+            receipts.symlink_to(moved, target_is_directory=True)
+            publish(source, destination)
+
+        with mock.patch.object(MODULE, "publish_new", side_effect=redirect), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(receipts / "new/sub/receipt.json")
+        self.assertEqual(list(moved.iterdir()), [])
+
+    def test_replacement_after_publish_is_detected_and_preserved(self):
+        output = self.root / "receipt.json"
+        publish = MODULE.publish_new
+
+        def replace(source, destination):
+            publish(source, destination)
+            destination.unlink()
+            destination.write_text("preserve me")
+
+        with mock.patch.object(MODULE, "publish_new", side_effect=replace), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke(output)
+        self.assertEqual(output.read_text(), "preserve me")
 
     def test_output_cannot_change_inputs(self):
         hardlink = self.root / "hard"
