@@ -12,6 +12,7 @@ BUILD_ANCHORS = (
     "Pulp_DIR", "PULP_SDK", "build-v0.0.4", "SDK_EXTRACT_ROOT", "PULP_SOURCE",
     "T3K_CATALOG_CLIENT_ID", "AAX_SDK_DIR", "PULP_ENABLE_AAX", "T3K_AAX_PREVIEW",
     "T3K_REQUIRE_CATALOG_SIGN_IN", "T3K_BUILD_VERSION", "Tone3000Native_",
+    "tar -", "tar xf", "tar xz", "tarfile.", "unpack_archive",
 )
 
 
@@ -37,7 +38,7 @@ class Checklist(unittest.TestCase):
         self.assertIn("Stop here if the build receipt", text)
         self.assertIn("Reject any unverified dependency or path", text)
         check_evidence_only(text)
-        for anchor in BUILD_ANCHORS:
+        for anchor in (*BUILD_ANCHORS, 'tar -xf "$PULP_SDK_ARCHIVE"'):
             with self.subTest(anchor=anchor), self.assertRaises(ValueError):
                 check_evidence_only(text + "\n" + anchor)
 
