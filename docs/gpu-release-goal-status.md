@@ -1,7 +1,7 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 06:54 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 07:00 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
@@ -9,14 +9,14 @@ CI and the standing review before using any source for a build.
 
 | Gate | Evidence | Remaining work |
 | --- | --- | --- |
-| Pulp A2 | [Provider contract](https://github.com/Generous-Corp/pulp/pull/14187) is open. Controlled private Lite and Full tests delivered 22 of 22 GPU blocks each. Both paced runs delivered zero of 254. A2 stays off in the product. | Land the reviewed provider and verify model-specific equivalence, reset, isolation, fallback and deadlines. Blocking readback supplies no realtime evidence. |
+| Pulp A2 | [Provider contract](https://github.com/Generous-Corp/pulp/pull/14187) is open. Controlled synthetic Lite and Full tests delivered 22 of 22 GPU blocks each. Both paced runs delivered zero of 254. A2 stays off in the product. | Land the reviewed provider and verify model-specific equivalence, reset, isolation, fallback and deadlines. Blocking readback supplies no realtime evidence. |
 | Eligibility and authentication | [Eligibility](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/16) and [authentication](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/15) merged. The M3 diagnostic passed 119 eligibility assertions. | Verify the actual control, reason text, explicit CPU selection, unavailable provider, persistence and logout in each live host. |
 | Host rates | [Rate changes](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/17) merged. The [96 kHz converter repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/33) merged. The private headless run passed at all three rates. | Repeat impulse, tail, latency, fallback and restore on the release SDK and in the three hosts. |
 | Independent matrix | [Harness](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/18) merged. [Receipt checks](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/24) [merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/73c1919c89101216a9116c808be82728907422c6). [Deadline and fixture checks](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/28) merged. All six cells passed on the private A1 build with scoped Mach scheduling. Earlier builds missed deadlines or substituted CPU audio. | Repeat on the release SDK with one and four independent instances at 32, 64 and 128 frames with CPU/GPU/GPU/CPU order. Require A/A agreement, per-lane residual at or below −95 dBFS, p95 callback duration within the buffer budget (0.667, 1.333 or 2.667 ms at 48 kHz, rounded here), zero deadline misses and zero unexpected fallbacks. |
 | Editor and grouped execution | Vellum 0.2.13 includes [Dawn initialization](https://github.com/Generous-Corp/vellum/pull/1606) and [mixed-provider isolation](https://github.com/Generous-Corp/vellum/pull/1627). Neither proves the reported Logic warning has cleared. The Vellum owner retains the editor and grouped work. | Verify editor open, close, reopen and multi-instance behavior in Logic, REAPER and Pro Tools. Keep editor rendering separate from audio acceleration. |
-| SDK | [Vellum 0.2.13](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.13) is pinned by [Pulp's merged update](https://github.com/Generous-Corp/pulp/pull/14270). The [macOS shipping issue](https://github.com/Generous-Corp/pulp/issues/14167) is open. | Hold Pulp 1.309.0 through 1.312.0. The 1.313.0 provider is clean but the static format archive still contains development markers. Resolve these and require the reviewed A2 implementation in an official SDK. |
+| SDK | [Vellum 0.2.13](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.13) is pinned by [Pulp's merged update](https://github.com/Generous-Corp/pulp/pull/14270). The [macOS shipping issue](https://github.com/Generous-Corp/pulp/issues/14167) is open. | Hold Pulp 1.309.0 through 1.312.0. The 1.313.0 provider is clean but the static format archive still contains development markers. Require an official release containing the reviewed A2 implementation. Verify the tag, source commit, lock, Pulp and Vellum archive digests, AAX identity and the actual headers, libraries and provider used. Repeat shipping scans on the complete SDK, provider and products. Exclude source installs. |
 | Packaging | [Validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/20), [checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/21), [PACE policy](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/25) and [bundle reads](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/29) merged. | The [arm64 validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/34) merged. Rebuild clean Standalone, AUv2, VST3, CLAP and AAX, verify all component bills of materials and bind executable and archive hashes. |
-| Signing and live tests | No eligible signed package was verified in this snapshot. Prepared manifests are inventories only. | Verify PACE on AAX, strict Developer ID signatures, notarization acceptance, stapling and Gatekeeper. Match the installed bytes to the final payload and loaded modules in all three hosts. |
+| Signing and live tests | No eligible signed package was verified in this snapshot. Prepared manifests are inventories only. | Verify PACE on AAX, strict Developer ID signatures, notarization acceptance, stapling and Gatekeeper. Match the installed bytes to the final payload and loaded modules. Collect separate Standalone, Logic AUv2, REAPER VST3, REAPER CLAP and Pro Tools AAX receipts. |
 | Publication | No eligible release has passed the final review. | Obtain independent release review of the final source, package and receipts. Publish only those verified bytes and verify the public URL, SHA-256, source commit, SDK, Pulp and Vellum versions. |
 
 ## Recovery and next actions
@@ -85,6 +85,11 @@ passed 65 macOS tests with no skips. The transcript hashes to
 `d9a09dca63a0a44933851d54e4a8383c5e6076d91fafcc87936d301bc87e3d80`. Inventories
 for Logic 13.0.1, REAPER 7.86.0_f6d0464u and Pro Tools 26.4.1.179 explicitly
 set both live verification and A2 realtime claims to false.
+[Prepared receipt handling](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/36)
+is under review. This inventory covered AU, VST3 and AAX only. Standalone and
+a separate REAPER CLAP session remain open as well. Follow the
+[five-format checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/main/docs/release-v0.0.4-checklist.md#live-host-receipts)
+for sign-in, persistence, logout, editor, DSP, identity and all three rates.
 
 ### Private A1 rate and independent matrix results
 
@@ -173,8 +178,33 @@ approved SDK and independently verify live hosts.
 
 ### Open implementation findings
 
+- Private Pulp format repair `332c1500e6e82c93ff80b04f36039070998e64f8`
+  passed the four shipping scan gates on the 4,046,480-byte release-profile
+  archive, SHA-256 `a7ff9cc7d65641cebbcc89d94ea83db4b8ff510b6313f9d6965308177e775d70`,
+  and installed consumer. The development control failed as required.
+  Reload checks passed 33 assertions in five cases. The build used the
+  in-tree Pulp UI. The official Vellum-mode SDK gate stays open.
+- Private TONE3000 `608f8a22784a2e029f62de98eb6c936ffd519f7a` compared
+  the real A2 capture with SHA-256
+  `2d2d744516dc0197737a2c5001010429692d4cb20d72b08264781de626fcf4ca`
+  against a provider-disabled Pulp build based on
+  `f3f46cf413e7bb3730f06e8d9122cf6fcd59f627`. Cold scalar peaks differed by
+  0.0641502 (Lite) and 0.0601436 (Full). After 50 silent 128-frame blocks,
+  the maximum difference over 16,384 samples per tier was 8.9407 × 10⁻⁸.
+  The 8,011-byte report hashes to
+  `cf3c9373616855e905f133e10e31f2dffbace41eb8e344c32de5e7ba0d80368a`.
+  Verify matched prewarm on the actual GPU path.
+- Private worker commit `9846aa37da4c249d81b48eafff6175d0732fb749`
+  separated offline deliveries and passed the playback, bounce and return
+  control without re-preparation. The 7,311-byte transcript hashes to
+  `257d625554219eb209ab85a901b4d0c300a0bca0f9946d4b68bc0513b5d00053`.
+  After the bounce the GPU remained fenced as required by this SDK.
+
+
 - A2 adapter repair `86f3655bb407406cd12931147b0fa8e65a0c1057` addressed
-  backend ownership and delivery accounting. Metal passed 36,023 assertions
+  backend ownership and delivery accounting. The tests used synthetic temporal
+  weights for both tiers and an off-callback wait for controlled publication.
+  They establish no actual-capture GPU parity. Metal passed 36,023 assertions
   in 135 cases. GPU-disabled passed 31,686 in 121 cases. Each model delivered
   22 of 22 controlled blocks and 21 GPU plus one CPU block under forced
   underflow. Maximum absolute error was 3 × 10⁻⁸. At 48 kHz and 64 frames,
@@ -188,7 +218,7 @@ approved SDK and independently verify live hosts.
   all 766 due GPU blocks. The intentional burst produced 30 double misses.
   The 5,845-byte transcript hashes to
   `98cd26918831535ff6a51f2c9de2e7c69b99f598ef701c0aa49ef5c6d59f148d`.
-  Resolve converted block limits, deferred retirement, bounce accounting and
+  Resolve converted block limits, deferred retirement and
   per-stage receipt validation before advancing the worker draft.
 
 ### Previous implementation checkpoints
