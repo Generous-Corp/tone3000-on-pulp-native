@@ -221,3 +221,8 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 
 - Astra reviewed PR 24 exact head `9e5b33a7983ecc1dc6b5d57bc508b9898d22e6cd` and confirmed the `completed >= delivered` rule is semantically correct because render-model reports callback-side delivery separately from worker-produced blocks. The 7/7 synthetic suite and diff-check pass. No additional finding remains.
 - PR 20 exact head is now `8acbad05e54eb36ae31bc77b7b934815e7fdb5ed`, with 25/25 validator tests and no material Astra finding. PR 21 remains `9a3c7dc466a77a5a1b6e99a48d6b87dbd53063e1` and is Astra-reviewed. These heads remain draft and unarmed pending CI and standing review.
+
+## Execution loop recovery — 2026-12-26T01:34Z
+
+- Diagnostic pre-signing staging against the source-install SDK verified four bundle identities, ad-hoc signatures, and the Vellum provider across eight Mach-O files. The cache-derived active-marker receipt is `/Users/danielraffel/Code/tone3000-on-pulp-native/.git/worktrees/tone3000-sdk-archive-staging/release-review/pre-signing-diagnostic.active.log` with SHA-256 `382c53a83ac9ff8bc9ebd3449ed4c5baa00a8a247e857dcf45cf45409cdf020c`. The helper rejected the source-install SDK and historical signed inputs. This is diagnostic evidence only.
+- The failed diagnostic matrix log hashes are CPU first `7364abf15d1c63894fc20ff5fbc2523a116a0434d709b883f80f0b944bb9cd6b`, CPU repeat `2ad421e149a684c860f90679fe4cc6920f0669ec5656c0443f9c1e8185131aa8`, GPU first `ccaa3a90de1ff7e6f46ee2f67d9029c190fd250e0af45e282c4fd5cc19cdacbc`, and GPU repeat `e4082d157d24d2e70cc6c780320c0d8f0f57fc3732628607550a657bfe58876b`. The run remains rejected for deadline misses and is not a release receipt.
