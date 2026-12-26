@@ -282,6 +282,30 @@ void checkGpuStageReload(const std::filesystem::path& model) {
   require(static_cast<bool>(file.read(reinterpret_cast<char*>(bytes.data()), size)),
           "Could not read the GPU reload model fixture");
 
+  // Exercise the default production configuration before switching to the
+  // caller-owned pump seam below. This keeps SDK-owned transport-worker
+  // startup and shadow delivery covered by the same GPU fixture.
+  {
+    t3k::NamStage production;
+    production.load(bytes);
+    production.prepare(48000, renderBlockFrames, 0.0f, bytes,
+                       t3k::GpuNam::ShadowPolicy::Worker);
+    require(production.gpuTransportStatus().shadow_mode ==
+                pulp::gpu_audio::GpuAudioShadowMode::Worker,
+            "GPU production fixture did not prepare the worker shadow");
+    for (unsigned block = 0; block < renderInputBlocks; ++block) {
+      auto* input = production.input();
+      for (unsigned i = 0; i < renderBlockFrames; ++i)
+        input[i] = static_cast<float>(0.08 * std::sin(block * 0.025f + i * 0.025f));
+      production.process(renderBlockFrames);
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    for (int attempt = 0; attempt < 20 && !production.gpuShadowWorkerObserved(); ++attempt)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    require(production.gpuShadowWorkerObserved() && production.gpuShadowProcessThreadToken() != 0,
+            "GPU production fixture did not observe the SDK-owned transport path");
+  }
+
   const auto renderBlock = [](t3k::NamStage& stage, float phase) {
     auto* input = stage.input();
     for (unsigned i = 0; i < renderBlockFrames; ++i)
