@@ -5,6 +5,10 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
+## Persistent execution-loop update — 18:02 UTC
+
+TONE PR50’s documentation repair was pushed once at exact head `cabfbfba154e50d58be51e1eb96a98b552235f90`. The single changed file is `docs/gpu-release-goal-status.md`; the PR remains open, draft and unarmed. Fresh GPT-6.3 Astra review returned APPROVE with no findings. Receipt `ledger-pr50-astra-cabfbfba15.md` is 874 bytes and hashes to `b5ab49497b46ed52b668642dbacc8eda53ab1bb030084046cefc3635910af1fc`. Clean SSH rerun passed 102/102 validator, checklist and publication tests with zero skips, plus 52/52 preparation and 26/26 hosted-helper cases and 25/25 focused replay cases. CI is still running. No merge, release, signing or publication claim is made.
+
 ## Persistent execution-loop update — 18:01 UTC
 
 The corrected-SDK lane recovered after the session interruption. The official Pulp v1.314.0 darwin-arm64 SDK remains held. Its 197,085,994-byte archive hashes to `e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9`; the complete format archive still contains `watcher_loop`, `PULP_RELOAD_DEV_WATCHER_ACTIVE` and `PULP_RELOAD_LOGIC_PATH`. The official preflight receipt `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/sdk-marker-1111/sdk-1405/official-release-preflight.log` is 3,865 bytes and hashes to `3fcb879885948f9a74f1ab67cb8859487709ac96246974e017c4c7bd7f20fe72`. Vellum v0.2.13 remains the pinned archive at `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`.
