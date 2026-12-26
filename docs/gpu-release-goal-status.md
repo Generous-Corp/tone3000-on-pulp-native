@@ -169,3 +169,9 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 
 - PR 21 checklist integration was extended at exact head `f6f746e` to invoke the fail-closed v0.0.4 validator with explicit Pulp SDK archive and Vellum archive inputs. It now requires the corresponding build-info fields and retains validator output with the package hash. The PR remains draft and unarmed pending CI and exact-head review.
 - M5s inspection found no new v0.0.4 corrected package or live Logic, REAPER, or Pro Tools receipts. Existing M5s publication candidates are older unsigned or v0.0.3-era artifacts and remain inadmissible for this release.
+
+## Execution loop recovery — 2026-12-26T01:10Z
+
+- PR 21 checklist repair advanced to exact head `42c6964`. The checklist now computes SHA-256 directly from the Pulp SDK and Vellum archive files before signing, passes archive paths to the validator, and runs the final validator after notarization and stapling so ticket, Gatekeeper, PACE, and strict-codesign checks apply to the final bytes. `git diff --check` passed before push. The PR remains draft and unarmed pending CI and exact-head review.
+- The corrected Pulp SDK governed build is still active in `build-v0213-sdk-correct`, at approximately target 946/1508. Warnings are compiler diagnostics only. No SDK artifact is admitted until build exit, install, provenance stamp, full forbidden-marker scan, and archive hash are recorded.
+- M5s recovery verified Logic 13.0.1, REAPER 7.86.0, and Pro Tools 26.4.1 are installed, but only an old rejected v0.0.3-era candidate is available. A prepared-only host manifest exists and is explicitly not a live receipt. No corrected v0.0.4 package or live host receipt has been found.
