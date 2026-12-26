@@ -7,6 +7,20 @@ CI and the standing review before using any source for a build.
 
 ## Persistent execution-loop update
 
+At the 2026-12-26 10:00 UTC recovery pass, the recovered M5s editor-contract lane was
+reviewed at exact head 8883640b6d27bbd4ecf4a8bb90fa0a7a6ac44b7d. Astra found one
+documentation ambiguity about prepared_only. That wording was repaired at
+ d4565e9ab94edb60cd62a52ba15db808ea0b0a65. The focused proof passed 49 host
+contract tests, 68 release-validator tests with 2 skips and 2 checklist tests.
+The final test transcript SHA-256 is
+1fe1e2a0bb42f12a67e4cdfca8ef660558859a4a8a9d819a953de4c8d1efc6bf. The Astra
+receipt is persisted outside the repository at
+/Users/danielraffel/Library/Logs/tone3000-release/recovered-0923/native-editor-fallback/astra-final2-result.md
+with SHA-256 b5ca9eec71177ebde19f7d3b33065ea10558726d4d07bfef99b3d53b5a6103ca.
+Draft TONE PR 43 is open at exact head d4565e9ab94edb60cd62a52ba15db808ea0b0a65,
+unarmed and awaiting the standing reviewer. This remains contract evidence only.
+It does not establish live-host verification or A2 realtime support.
+
 At the 2026-12-26 08:37 UTC recovery pass, v0.0.4 is still not public. TONE
 PR 38 merged at `06845602e6c0625dbe639f9bf96343d4ee32dd1b` after exact-head
 Astra approval. The generic SDK hold-list rule is now on main, while the held

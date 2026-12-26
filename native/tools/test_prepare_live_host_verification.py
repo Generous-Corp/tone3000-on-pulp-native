@@ -51,7 +51,10 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
     def invoke(self, output, logic=None, plugin=None):
         argv = [str(MODULE_PATH), "--plugin", str(plugin or self.plugin), "--fixture", str(self.fixture),
                 "--output", str(output), "--source-commit", "a" * 40, "--pulp-version", "1.313.0",
-                "--vellum-version", "0.2.13", "--logic-path", str(logic or self.root / "Logic Pro.app"),
+                "--pulp-source-commit", "b" * 40,
+                "--pulp-sdk-archive-sha256", "c" * 64, "--vellum-version", "0.2.13",
+                "--vellum-archive-sha256", "d" * 64,
+                "--logic-path", str(logic or self.root / "Logic Pro.app"),
                 "--reaper-path", str(self.root / "REAPER.app"),
                 "--pro-tools-path", str(self.root / "Pro Tools.app")]
         with contextlib.redirect_stdout(io.StringIO()) as printed, mock.patch.object(sys, "argv", argv):
@@ -73,7 +76,9 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         self.assertEqual(result["status"], "prepared_only")
         self.assertEqual(result["claims"], {"live_host_verification": False, "realtime_a2": False})
         self.assertEqual(result["provenance"], {"source_commit": "a" * 40, "pulp_version": "1.313.0",
-                         "vellum_version": "0.2.13", "codesign_identity": "Developer ID Application: Unit (TEST)"})
+                         "pulp_source_commit": "b" * 40, "pulp_sdk_archive_sha256": "c" * 64,
+                         "vellum_version": "0.2.13", "vellum_archive_sha256": "d" * 64,
+                         "codesign_identity": "Developer ID Application: Unit (TEST)"})
         self.assertEqual(result["plugin"]["format"], "VST3")
         self.assertEqual(result["plugin"]["sha256"],
                          "ddf3e924c1ff92aed168a3a79af399b9df04daea256c8d085b3595dfce4d4c8e")
@@ -90,10 +95,123 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
         self.assertEqual(matrix["sample_rates_hz"], rates)
         self.assertEqual(matrix["host_formats"], [
             {"host": host, "format": fmt, "rates_hz": rates}
-            for host, fmt in (("logic", "AU"), ("reaper", "VST3"), ("pro_tools", "AAX"))])
-        for field in ("cpu_fallback_result", "gpu_status_message", "state_restore_after_restart",
-                      "plugin_bundle_sha256", "rendered_output_sha256", "catalog_auth_persisted"):
-            self.assertIn(field, matrix["required_receipts"])
+            for host, fmt in (("standalone", "Standalone"), ("logic", "AU"),
+                              ("reaper", "VST3"), ("reaper", "CLAP"), ("pro_tools", "AAX"))])
+        expected_fields = {
+            "host_version_and_build", "plugin_format_and_path", "plugin_process_identity",
+            "plugin_bundle_sha256", "loaded_module_identity", "loaded_module_sha256",
+            "fixture_sha256", "load_result", "audio_render_result", "receipt_timestamp_utc",
+            "sample_rate", "block_size", "instance_count", "grouped_instance_membership_and_sequence",
+            "catalog_auth_persisted", "explicit_logout", "GPU_or_CPU_path", "rendered_output_sha256",
+            "gpu_status_message", "cpu_fallback_result", "fallback_eligibility_and_reason",
+            "grouped_deadline_and_fallback", "impulse_latency_frames", "full_tail_completed",
+            "state_restore_after_restart", "no_dialog_or_error", "editor_open_and_close",
+            "editor_rendering_separate_from_audio", "fresh_host_restart", "model_changes",
+            "sdk_pulp_vellum_archive_digests",
+        }
+        self.assertEqual(set(matrix["required_receipts"]), expected_fields)
+
+    def test_separate_manifests_for_every_release_bundle(self):
+        for suffix, host, fmt in ((".app", "standalone", "Standalone"), (".component", "logic", "AU"),
+                                  (".vst3", "reaper", "VST3"), (".clap", "reaper", "CLAP"),
+                                  (".aaxplugin", "pro_tools", "AAX")):
+            with self.subTest(fmt=fmt):
+                bundle = self.root / ("Preview" + suffix)
+                (bundle / "Contents").mkdir(parents=True)
+                (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps({
+                    "CFBundleIdentifier": "test." + fmt, "CFBundleShortVersionString": "0.0.4",
+                    "CFBundleVersion": "4"}))
+                result = self.invoke(self.root / (fmt + ".json"), plugin=bundle)
+                self.assertEqual(result["plugin"], {"format": fmt, "path": str(bundle),
+                                 "exists": True, "sha256": MODULE.sha256(bundle)})
+                self.assertEqual(result["status"], "prepared_only")
+                self.assertEqual(result["claims"], {"live_host_verification": False, "realtime_a2": False})
+                self.assertEqual([row["host"] for row in result["matrix"]["host_formats"]
+                                  if row["format"] == fmt], [host])
+                if fmt == "Standalone":
+                    self.assertEqual(result["hosts"][host], {"path": str(bundle), "present": True,
+                                     "bundle_id": "test.Standalone", "version": "0.0.4", "build": "4"})
+                else:
+                    self.assertNotIn("standalone", result["hosts"])
+                if fmt == "CLAP":
+                    self.assertEqual(result["hosts"][host]["path"], str(self.root / "REAPER.app"))
+
+    def test_new_formats_still_require_real_bundle_directories(self):
+        for suffix in (".app", ".clap"):
+            for kind in ("file", "link"):
+                with self.subTest(suffix=suffix, kind=kind):
+                    path = self.root / (kind + suffix)
+                    if kind == "link":
+                        path.symlink_to(self.plugin, target_is_directory=True)
+                    else:
+                        path.touch()
+                    output = self.root / ("receipt" + suffix + ".json")
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        self.invoke(output, plugin=path)
+                    self.assertFalse(output.exists())
+
+    def test_standalone_cannot_borrow_version_from_another_app(self):
+        app = self.root / "Preview.app"
+        (app / "Contents").mkdir(parents=True)
+        other = self.root / "unrelated.plist"
+        other.write_bytes(plistlib.dumps({"CFBundleVersion": "123"}))
+        (app / "Contents/Info.plist").symlink_to(other)
+        result = self.invoke(self.root / "standalone.json", plugin=app)
+        self.assertIn("error", result["hosts"]["standalone"])
+        self.assertNotIn("build", result["hosts"]["standalone"])
+        self.assertEqual(result["status"], "prepared_only")
+
+    def test_argument_names_are_not_abbreviated(self):
+        argv = [str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),
+                "--output", str(self.root / "receipt.json"), "--source-comm", "a" * 40,
+                "--pulp-version", "1.313.0", "--pulp-source-commit", "b" * 40,
+                "--pulp-sdk-archive-sha256", "c" * 64, "--vellum-version", "0.2.13",
+                "--vellum-archive-sha256", "d" * 64]
+        with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(sys, "argv", argv), \
+                self.assertRaises(SystemExit):
+            MODULE.main()
+        self.assertFalse((self.root / "receipt.json").exists())
+
+    def test_release_versions_are_strict(self):
+        base = [str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),
+                "--output", str(self.root / "receipt.json"), "--source-commit", "a" * 40,
+                "--pulp-version", "1.313.0", "--pulp-source-commit", "b" * 40,
+                "--pulp-sdk-archive-sha256", "c" * 64, "--vellum-version", "0.2.13",
+                "--vellum-archive-sha256", "d" * 64]
+        for option in ("--pulp-version", "--vellum-version"):
+            for value in ("", "garbage", "1.2", "01.2.3", "1.2.3-01", "1.2.3-rc..1", "1.2.3+.", "v1.2.3"):
+                argv = [*base]
+                argv[argv.index(option) + 1] = value
+                with self.subTest(option=option, value=value), contextlib.redirect_stderr(io.StringIO()), \
+                        mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit):
+                    MODULE.main()
+                self.assertFalse((self.root / "receipt.json").exists())
+        for option in ("--pulp-version", "--vellum-version"):
+            argv = [*base]
+            argv[argv.index(option) + 1] = "1.2.3-rc.1+build.7"
+            with self.subTest(option=option, value=argv[argv.index(option) + 1]), \
+                    contextlib.redirect_stderr(io.StringIO()), mock.patch.object(sys, "argv", argv):
+                self.assertEqual(0, MODULE.main())
+            (self.root / "receipt.json").unlink()
+
+    def test_provenance_arguments_are_required_and_strict(self):
+        base = [str(MODULE_PATH), "--plugin", str(self.plugin), "--fixture", str(self.fixture),
+                "--output", str(self.root / "receipt.json"), "--source-commit", "a" * 40,
+                "--pulp-version", "1.313.0", "--vellum-version", "0.2.13"]
+        with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(sys, "argv", base), \
+                self.assertRaises(SystemExit):
+            MODULE.main()
+        for option, value in (("--pulp-source-commit", "z" * 40),
+                              ("--pulp-sdk-archive-sha256", "c" * 63),
+                              ("--vellum-archive-sha256", "d" * 63)):
+            argv = [*base, "--pulp-source-commit", "b" * 40,
+                    "--pulp-sdk-archive-sha256", "c" * 64,
+                    "--vellum-archive-sha256", "d" * 64]
+            argv[argv.index(option) + 1] = value
+            with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit):
+                MODULE.main()
+            self.assertFalse((self.root / "receipt.json").exists())
 
     def test_invalid_host_metadata_does_not_abort_inventory(self):
         info = self.root / "Logic Pro.app/Contents/Info.plist"
