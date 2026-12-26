@@ -9,11 +9,27 @@ import struct
 import subprocess
 import tempfile
 import wave
+import zlib
 
 
 def require(ok, message):
     if not ok:
         raise RuntimeError(message)
+
+
+def legacy_rig(state, tag):
+    """Construct a real one-block T3R2 or T3R3 rig inside a valid Pulp envelope."""
+    magic, version, store_size, plugin_size = struct.unpack_from("<4sIII", state)
+    start = 16 + store_size
+    require((magic, version, start + plugin_size + 4) == (b"PLST", 1, len(state)),
+            "unexpected seed envelope")
+    rig = state.index(b"T3R4", start)
+    require(state[rig + 4:rig + 9] == struct.pack("<IB", 1, 0), "expected one NAM")
+    # R2 predates gain/mix. R3 includes gain/mix but predates model size and flags.
+    end = rig + (9 if tag == b"T3R2" else 21)
+    payload = state[start:rig] + tag + state[rig + 4:end] + state[rig + 29:-4]
+    body = state[:12] + struct.pack("<I", len(payload)) + state[16:start] + payload
+    return body + struct.pack("<I", zlib.crc32(body))
 
 
 def main():
@@ -54,7 +70,7 @@ def main():
 
         original, _ = run("direct", "--save-state", cpu)
         aligned, _ = run("reference", *delay)
-        run("gpu-seed", "--gpu", "on", "--save-state", gpu)
+        requested, _ = run("gpu-seed", "--gpu", "on", "--save-state", gpu)
         # A gain change exercises the per-block startup taps on the noncompact path.
         gains = root / "gain.state"
         edited, _ = run("with-gain", "--block-settings", "0,0.47,0.45,0.85", *delay,
@@ -73,19 +89,39 @@ def main():
 
         ordinary = restored("ordinary", cpu)
         require(ordinary[:2400] != original[:2400], "ordinary restored CPU lost its startup fade")
-        restored("requested", gpu)
+        # Compare every interleaved sample including startup and the partial final block.
+        # A requested GPU may use the CPU shadow. Delivery is checked separately.
+        recovered = restored("requested", gpu)
+        peak = max(abs(x - y) for x, y in zip(requested, recovered))
+        require(peak <= 10 ** (-95 / 20), f"GPU-requested restore changed audio: {peak}")
+        print("GPU-requested peak", peak, "frames", len(requested) // 2)
         for label, state, expected in (("aligned", cpu, aligned), ("edited", gains, edited)):
             actual = restored(label, state, *delay)
             peak = max(abs(x - y) for x, y in zip(actual, expected))
             require(peak <= 1e-6, f"{label}: direct versus restored CPU reference peak {peak}")
             print(label, "peak", peak, "frames", len(actual) // 2)
 
+        for version in ("T3R2", "T3R3"):
+            legacy = root / (version + ".state")
+            legacy.write_bytes(legacy_rig(saved[gains], version.encode("ascii")))
+            current = root / (version + "-canonical.state")
+            first, _ = run(version, "--restore-headless-state", legacy, "--save-state", current)
+            saved[current] = current.read_bytes()
+            require(b"T3R4" in saved[current] and saved[current] != legacy.read_bytes(),
+                    f"{version}: rig was not upgraded")
+            require(restored(version + "-repeat", current) == first, f"{version}: upgrade changed audio")
+            print(version, "canonical restore passed")
+
         bad = root / "bad.state"
-        for data in (None, b"", b"invalid", saved[cpu][:-1], saved[cpu] + b"junk"):
+        store_only = saved[cpu][16:16 + struct.unpack_from("<I", saved[cpu], 8)[0]]
+        for data in (None, b"", b"invalid", store_only, saved[cpu][:-1], saved[cpu] + b"junk"):
             if data is not None:
                 bad.write_bytes(data)
             run("invalid", "--restore-headless-state", bad,
                 reject="regular headless state" if data is None else "state")
+        with bad.open("wb") as oversized:
+            oversized.truncate(129 * 1024 * 1024 + 1)
+        run("oversized", "--restore-headless-state", bad, reject="state length")
         run("gpu-delay", "--restore-headless-state", gpu, *delay, reject="saved CPU state")
         restore = ["--restore-headless-state", cpu]
         for option in (["--gpu", "on"], ["--cabinet", audio], ["--state", gpu],

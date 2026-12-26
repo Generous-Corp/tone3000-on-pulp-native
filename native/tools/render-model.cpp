@@ -295,18 +295,34 @@ int main(int argc, char** argv) {
       } else {
         // A fresh processor must reconstruct the rig exclusively from the
         // saved bytes. Loading the positional model here would mask a bad restore.
-        std::ifstream file(restoreHeadless, std::ios::binary);
+        std::ifstream file(restoreHeadless, std::ios::binary | std::ios::ate);
         if (!file) throw std::runtime_error("Could not open headless state");
-        restored.assign(std::istreambuf_iterator<char>(file), {});
+        // Bound the read before allocation. The rig permits 128 MiB of model
+        // and cabinet data plus a small amount of catalog and host metadata.
+        constexpr std::streamoff maxStateBytes = 129 * 1024 * 1024;
+        const std::streamoff length = file.tellg();
+        if (length <= 0 || length > maxStateBytes)
+          throw std::runtime_error("Invalid headless state length");
+        restored.resize(static_cast<std::size_t>(length));
+        file.seekg(0);
+        if (!file.read(reinterpret_cast<char*>(restored.data()), length) ||
+            file.peek() != std::char_traits<char>::eof() || file.bad())
+          throw std::runtime_error("Could not read complete headless state");
         host = std::make_unique<pulp::format::HeadlessHost>(
             +[]() -> std::unique_ptr<pulp::format::Processor> {
               return t3k::Processor::makeDelayReference(referenceChainDelay);
             });
-        if (restored.empty() || !host->load_state(restored))
+        if (!host->load_state(restored))
           throw std::runtime_error("Headless processor rejected saved state");
         const auto& processor = static_cast<const t3k::Processor&>(*host->processor());
+        if (processor.blockCount() == 0)
+          throw std::runtime_error("Headless state has no rig");
         if (referenceChainDelay && processor.gpuStatus().requested)
           throw std::runtime_error("Reference chain delay requires saved CPU state");
+        // Loading can upgrade an older rig. Compare prepare against the same
+        // serializer's canonical output, including the restored GPU preference.
+        restored = host->save_state();
+        if (restored.empty()) throw std::runtime_error("Could not serialize restored state");
       }
       host->prepare(input->sample_rate, static_cast<int>(block), 2, 2);
       if (!restored.empty() || !saveStatePath.empty()) {
