@@ -367,3 +367,8 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 ## Execution loop recovery — 2026-12-26T02:20Z
 
 - M5s exact checks on the old `TONE3000 Remote Signed B.aaxplugin` pilot found a 55 MB bundle with inner executable SHA-256 `14ce0b91e25e10466ad3081b65c1df95226d761c59ad5f1b5c4bc4898e6b26e1` and provider SHA-256 `fce50bcd21033d9968b1c5102b0e35b2fc01a23b8cddd30eae75751145c35d3d`. `codesign --verify --deep --strict` passed, but `stapler validate` reported no ticket and `spctl -a -t install -vv` rejected it as `Unnotarized Developer ID`. This old pilot remains excluded from v0.0.4 release evidence.
+
+## Execution loop recovery — 2026-12-26T02:21Z
+
+- A `strings` scan of the old M5s AAX pilot provider `libvellum-skia-dawn-provider-2756d2a8b0e4.dylib` found all six forbidden markers: `register_platform_services_exec_api`, `execAsync`, `PULP_SKP_CAPTURE_DIR`, `PULP_TEST_POINTER_DRAG`, `PULP_PARTIAL_RENDERING_DEBUG`, and `PULP_PARTIAL_REPAINT`. The artifact is provenance-invalid and remains excluded from publication.
+- Both A2 review P2s now have failing-before proofs and local repairs. The retained diagnostic timeout/readback ownership repair is `4d3c880dbeb148e8a0551716ee76ef50299f4fd2` with tree `f2260541575da49150cc89d5fb1f07c086e18175`, atop poison repair `a975dc3556abe448086a74fc0a4326af715ba036`. The governed Metal suite passed 3,301 assertions across 4 cases. Runtime log SHA-256 `d4fb780c6bd907b3ecfdcb4b47ce982b3b9aff7ebf3a0fd0c0f6bf8640f57d0b`. A high-effort Astra review of the complete six-commit diff is in progress. No push, integration, or realtime claim is made.
