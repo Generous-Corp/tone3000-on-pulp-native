@@ -38,7 +38,9 @@ public:
     model_ = std::move(model);
   }
 
-  void prepare(double rate, int maxFrames, float modelSize = 0.0f, std::span<const uint8_t> gpuModel = {}) {
+  void prepare(double rate, int maxFrames, float modelSize = 0.0f,
+               std::span<const uint8_t> gpuModel = {},
+               GpuNam::ShadowPolicy shadowPolicy = GpuNam::ShadowPolicy::Worker) {
     gpu_.reset();
     startupPadding_ = 0;
     gpuProblem_ = {};
@@ -57,7 +59,7 @@ public:
         gpuProblem_ = "GPU audio does not support slimmable NAM models";
       } else {
         try {
-          gpu_ = GpuNam::create(gpuModel, *model_, gpuProblem_);
+          gpu_ = GpuNam::create(gpuModel, *model_, gpuProblem_, shadowPolicy);
         } catch (const std::exception& error) {
           gpuProblem_ = "GPU model preparation failed";
           pulp::runtime::log_warn("GPU NAM preparation failed: {}", error.what());
@@ -89,6 +91,9 @@ public:
   GpuNam::Delivery gpuDelivery() const noexcept { return gpu_ ? gpu_->delivery() : GpuNam::Delivery{}; }
   bool gpuShadowWorkerObserved() const noexcept {
     return gpu_ && gpu_->shadowWorkerObserved();
+  }
+  std::uint64_t gpuShadowProcessCalls() const noexcept {
+    return gpu_ ? gpu_->shadowProcessCalls() : 0;
   }
   float delayDry(float sample) noexcept { return gpu_ ? gpu_->delayDry(sample) : sample; }
   NAM_SAMPLE* input() noexcept { return input_.data(); }

@@ -105,9 +105,11 @@ public:
   static constexpr int blockSize = quantum;
   static constexpr int latency = (lead + 1) * quantum;
   using Delivery = pulp::gpu_audio::GpuAudioTransport::DeliverySnapshot;
+  using ShadowPolicy = pulp::gpu_audio::GpuNeuralRealtimeNode::ShadowPolicy;
 
   static std::unique_ptr<GpuNam> create(std::span<const uint8_t> bytes, nam::DSP& cpu,
-                                        std::string_view& problem) {
+                                        std::string_view& problem,
+                                        ShadowPolicy shadowPolicy = ShadowPolicy::Worker) {
     using namespace pulp::gpu_audio;
     const auto model = describeGpuModel(bytes);
     problem = gpuEligibilityText(model.eligibility);
@@ -172,7 +174,7 @@ public:
     setup.prewarm_blocks = (std::max(0, cpu.GetPrewarmSamples()) + quantum - 1) / quantum;
     setup.completion_service_wait_ns = 250'000;
     setup.miss_policy = MissPolicy::CpuFallback;
-    setup.shadow_policy = ShadowPolicy::Worker;
+    setup.shadow_policy = shadowPolicy;
     setup.shadow_queue_blocks = capacity;
     auto gpu = std::unique_ptr<GpuNam>(new GpuNam(std::move(setup), std::move(cpuState)));
     if (!gpu->prepare()) {
@@ -226,7 +228,14 @@ public:
     const auto calls = state ? state->processCalls.load(std::memory_order_relaxed) : 0;
     const auto shadowThread = state ? state->processThread.load(std::memory_order_relaxed) : 0;
     const auto audioThread = audioThread_.load(std::memory_order_relaxed);
-    return calls > 0 && shadowThread != 0 && audioThread != 0 && shadowThread != audioThread;
+    const auto mode = transport_.status_snapshot().shadow_mode;
+    return mode == pulp::gpu_audio::GpuAudioShadowMode::Worker && calls > 0 &&
+        shadowThread != 0 && audioThread != 0 && shadowThread != audioThread;
+  }
+
+  std::uint64_t shadowProcessCalls() const noexcept {
+    const auto* state = state_.get();
+    return state ? state->processCalls.load(std::memory_order_relaxed) : 0;
   }
 
   auto transportStatus() const noexcept { return transport_.status_snapshot(); }

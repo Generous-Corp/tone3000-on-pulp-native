@@ -218,6 +218,80 @@ void checkGpuEligibility(const std::filesystem::path& model) {
 
 // Hardware-only transition check. Give the worker slack between callbacks.
 // This proves delivery and CPU opt-out, not a real-time deadline.
+void checkGpuStageReload(const std::filesystem::path& model) {
+  std::ifstream file(model, std::ios::binary | std::ios::ate);
+  require(file.good(), "Could not open the GPU reload model fixture");
+  const auto size = file.tellg();
+  require(size > 0, "The GPU reload model fixture is empty");
+  file.seekg(0);
+  std::vector<uint8_t> bytes(static_cast<std::size_t>(size));
+  require(static_cast<bool>(file.read(reinterpret_cast<char*>(bytes.data()), size)),
+          "Could not read the GPU reload model fixture");
+
+  const auto renderBlock = [](t3k::NamStage& stage, float phase) {
+    auto* input = stage.input();
+    for (unsigned i = 0; i < renderBlockFrames; ++i)
+      input[i] = static_cast<float>(0.08 * std::sin(phase + i * 0.025));
+    const auto* output = stage.process(renderBlockFrames);
+    require(std::all_of(output, output + renderBlockFrames,
+                        [](float value) { return std::isfinite(value); }),
+            "GPU reload fixture produced nonfinite audio");
+    return std::any_of(output, output + renderBlockFrames,
+                       [](float value) { return std::abs(value) > 1e-6f; });
+  };
+
+  t3k::NamStage worker;
+  worker.load(bytes);
+  worker.prepare(48000, renderBlockFrames, 0.0f, bytes, t3k::GpuNam::ShadowPolicy::Worker);
+  require(worker.latencySamples() == t3k::GpuNam::latency &&
+              worker.gpuTransportStatus().shadow_mode == pulp::gpu_audio::GpuAudioShadowMode::Worker,
+          "GPU reload fixture did not prepare the worker shadow");
+  for (unsigned block = 0; block < renderInputBlocks; ++block)
+    renderBlock(worker, block * 0.025f);
+  for (int attempt = 0; attempt < 20 && !worker.gpuShadowWorkerObserved(); ++attempt)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  require(worker.gpuShadowWorkerObserved(),
+          "GPU reload fixture did not observe a CPU shadow callback on the worker");
+
+  // Reload the same prepared stage after queueing more work. This is the path
+  // that must destroy GpuNam before replacing model_, while the old node may
+  // still hold the DSP through a pending shadow callback.
+  for (unsigned block = 0; block < 8; ++block)
+    renderBlock(worker, 2.0f + block * 0.025f);
+  worker.load(bytes);
+  require(!worker.active() && worker.latencySamples() == 0,
+          "Reloading a prepared stage did not quiesce the old GPU node");
+  worker.prepare(48000, renderBlockFrames, 0.0f, bytes, t3k::GpuNam::ShadowPolicy::Worker);
+  bool reloadedAudible = false;
+  for (unsigned block = 0; block < 8; ++block) {
+    reloadedAudible |= renderBlock(worker, 4.0f + block * 0.025f);
+    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+  }
+  require(reloadedAudible,
+          "Reloaded GPU stage produced only startup silence after its 384-sample latency");
+  for (int attempt = 0;
+       attempt < 20 && (worker.gpuShadowProcessCalls() == 0 || !worker.gpuShadowWorkerObserved());
+       ++attempt)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  require(worker.gpuShadowProcessCalls() > 0 && worker.gpuShadowWorkerObserved(),
+          "Reloaded GPU stage did not restore the worker shadow");
+
+  // Negative control. With the same transport worker, an explicitly Inline
+  // shadow must not satisfy the worker-dispatch witness.
+  t3k::NamStage inlineStage;
+  inlineStage.load(bytes);
+  inlineStage.prepare(48000, renderBlockFrames, 0.0f, bytes, t3k::GpuNam::ShadowPolicy::Inline);
+  require(inlineStage.gpuTransportStatus().shadow_mode == pulp::gpu_audio::GpuAudioShadowMode::Inline,
+          "GPU inline negative control did not select Inline shadow mode");
+  for (unsigned block = 0; block < 8; ++block)
+    renderBlock(inlineStage, 6.0f + block * 0.025f);
+  for (int attempt = 0; attempt < 20 && inlineStage.gpuShadowProcessCalls() == 0; ++attempt)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  require(inlineStage.gpuShadowProcessCalls() > 0 && !inlineStage.gpuShadowWorkerObserved(),
+          "Inline shadow incorrectly satisfied the worker-dispatch witness");
+  std::cout << "GPU NamStage reload and Worker-versus-Inline shadow dispatch passed.\n";
+}
+
 void checkGpuOptOut(const std::filesystem::path& model) {
   using namespace pulp::format;
   const auto play = [](HeadlessHost& host, bool paced) {
@@ -256,6 +330,7 @@ void checkGpuOptOut(const std::filesystem::path& model) {
             "GPU opt-out retained a worker, preference, counter or delay, or lost the CPU model");
   };
   HeadlessHost live(createTone3000), control(createTone3000), bypass(createTone3000);
+  checkGpuStageReload(model);
   const auto playback = prime(live);
   // The output DC blocker retains its history across edits. Match that history
   // before reloading an independent CPU model and building the bypass control.
@@ -268,15 +343,6 @@ void checkGpuOptOut(const std::filesystem::path& model) {
     checkCpu(ref, host == &bypass);
   }
   auto& processor = static_cast<t3k::Processor&>(*live.processor());
-  // Replace the active model while the GPU worker may still have pending
-  // shadow work. NamStage must quiesce the old node before its DSP is freed.
-  play(live, false);
-  processor.loadModel(model);
-  live.prepare(48000, renderBlockFrames, 2, 2);
-  const auto reloaded = play(live, false);
-  require(std::ranges::all_of(reloaded, [](float x) { return std::isfinite(x); }) &&
-              std::ranges::any_of(reloaded, [](float x) { return std::abs(x) > 1e-6f; }),
-          "Reloading an active GPU model produced invalid or silent audio");
   processor.setGpuRequested(false);
   checkCpu(processor);
   const auto switched = play(live, false);
