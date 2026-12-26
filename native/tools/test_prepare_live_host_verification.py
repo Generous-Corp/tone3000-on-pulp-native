@@ -128,7 +128,7 @@ class PrepareLiveHostVerificationTests(unittest.TestCase):
                 "--pulp-sdk-archive-sha256", "c" * 64, "--vellum-version", "0.2.13",
                 "--vellum-archive-sha256", "d" * 64]
         for option in ("--pulp-version", "--vellum-version"):
-            for value in ("", "garbage", "1.2", "01.2.3", "1.2.3-01", "1.2.3-rc..1", "1.2.3+."):
+            for value in ("", "garbage", "1.2", "01.2.3", "1.2.3-01", "1.2.3-rc..1", "1.2.3+.", "v1.2.3"):
                 argv = [*base]
                 argv[argv.index(option) + 1] = value
                 with self.subTest(option=option, value=value), contextlib.redirect_stderr(io.StringIO()), \
