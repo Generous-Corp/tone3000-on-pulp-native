@@ -267,3 +267,8 @@ The harness now also validates per-instance telemetry indices and finite nonnega
 - TONE3000 PR 19 exact head `1bab28218a45541c13beb327b86ce83a2aca7542` is fully green, including macOS acceptance. It remains draft because its helper is prepared-only and no live host receipt exists.
 - Pulp PR 14271 exact head `7bf275f8e9ede8fbf97c9e843f0863b7c3e2daa8` pins the public Vellum v0.2.13 release and has an exact-head `review-verdict` APPROVE. Its Linux, Vellum, release-configure, and supporting checks are green. The editor-host slice and macOS checks are still pending, so no merge or corrected SDK publication is claimed.
 - Pulp PR 14187 remains draft at `3ec155fa0b033bcda0e62180816981c73fb81ac5` with a failed/pending review-verdict from the old head. A local repair and current-main merge are still required before any new head can be reviewed.
+
+## Execution loop recovery — 2026-12-26T01:48Z
+
+- Astra repaired TONE3000 PR 21's checklist wording at exact head `5207e10d56a680d94c80a2c216786fc0da61e60`. The checklist now says to retain the governed build output containing archive hashes instead of claiming a file the pre-configure block does not write. `bash -n` and `git diff --check` pass, and Astra found no further material issue. PR 21 remains draft and unarmed.
+- PulpBuildInfo producer repair head `d835059f02655420ef3b1ee42c18b2162d8ea649` passed the focused bundle-build-info contract, including installed SDK/Vellum identity, source null identity, provider selection, and retire-layout cases. It remains unpushed while current-main integration and the remaining gates are finalized.
