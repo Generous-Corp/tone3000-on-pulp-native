@@ -25,6 +25,8 @@ set -euo pipefail
 : "${PULP_SOURCE:?Set the clean Pulp source checkout}"
 : "${SOURCE_SHA:?Set the exact TONE3000 release source SHA}"
 : "${PULP_SOURCE_SHA:?Set the exact Pulp source SHA}"
+: "${PULP_SDK_VERSION:?Set the approved Pulp SDK version}"
+: "${VELLUM_VERSION:?Set the approved Vellum version}"
 test -d "$PULP_SOURCE" && test -x "$PULP_SOURCE/tools/ci/governed-build.sh"
 test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
 SOURCE_STATUS="$(git status --porcelain)" || { echo "TONE source status failed" >&2; exit 1; }
@@ -53,7 +55,27 @@ test -f "$PULP_SDK/lib/cmake/Pulp/PulpConfig.cmake"
 test -f "$PULP_SDK/sdk-provenance.json"
 test "$(jq -r .kind "$PULP_SDK/sdk-provenance.json")" = release
 test "$(jq -r .distribution_eligible "$PULP_SDK/sdk-provenance.json")" = true
+test "$(jq -r .sdk_version "$PULP_SDK/sdk-provenance.json")" = "$PULP_SDK_VERSION"
 test "$(jq -r .source_git_sha "$PULP_SDK/sdk-provenance.json")" = "$PULP_SOURCE_SHA"
+test "$(jq -r .source_git_dirty "$PULP_SDK/sdk-provenance.json")" = false
+test "$(jq -r .profile "$PULP_SDK/sdk-provenance.json")" = official-release
+test "$(jq -r .build_profile "$PULP_SDK/sdk-provenance.json")" = release
+test "$(jq -r .platform "$PULP_SDK/sdk-provenance.json")" = darwin-arm64
+test "$(jq -r .features.audio_probes "$PULP_SDK/sdk-provenance.json")" = false
+test "$(jq -r .features.bridge_exec "$PULP_SDK/sdk-provenance.json")" = false
+test "$(jq -r .features.tracing "$PULP_SDK/sdk-provenance.json")" = false
+VELLUM_DIRS=( "$PULP_SDK"/share/pulp/vellum-sdk/* )
+test "${#VELLUM_DIRS[@]}" -eq 1 && test -d "${VELLUM_DIRS[0]}" && test ! -L "${VELLUM_DIRS[0]}"
+VELLUM_RECORDS=( "$PULP_SDK"/share/pulp/vellum-sdk/*/pulp-vellum-provenance.json )
+test "${#VELLUM_RECORDS[@]}" -eq 1 && test -f "${VELLUM_RECORDS[0]}" && test ! -L "${VELLUM_RECORDS[0]}"
+VELLUM_RECORD="${VELLUM_RECORDS[0]}"
+test "$(jq -r .schema "$VELLUM_RECORD")" = pulp.vellum-sdk-provenance.v1
+test "$(jq -r .source "$VELLUM_RECORD")" = pinned-release
+test "$(jq -r .verified "$VELLUM_RECORD")" = true
+test "$(jq -r .tag "$VELLUM_RECORD")" = "v$VELLUM_VERSION"
+test "$(jq -r .version "$VELLUM_RECORD")" = "$VELLUM_VERSION"
+test "$(jq -r .archive_sha256 "$VELLUM_RECORD")" = "$VELLUM_ARCHIVE_SHA256"
+printf '%s\n' "$(jq -r .manifest_sha256 "$VELLUM_RECORD")" | grep -Eq '^[0-9a-f]{64}$'
 cmake -S native -B build-v0.0.4 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_PREFIX_PATH="$PULP_SDK" \
   -DPulp_DIR:PATH="$PULP_SDK/lib/cmake/Pulp" -DT3K_BUILD_VERSION=0.0.4 \
