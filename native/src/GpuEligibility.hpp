@@ -231,6 +231,15 @@ struct GpuWaveNetModel {
   }
 };
 
+// SDK 1.308.0 includes the eligibility types without the WaveNet evaluator.
+// Let argument-dependent lookup test the operation on the SDK's descriptor.
+inline bool acceptsGpuWaveNet(const auto& descriptor) {
+  if constexpr (requires { evaluate_gpu_wavenet_eligibility(descriptor, 384, true); })
+    return evaluate_gpu_wavenet_eligibility(descriptor, 384, true).accepted();
+  else
+    return pulp::gpu_audio::validate_gpu_wavenet_descriptor(descriptor).accepted();
+}
+
 // Parse the same shape used by provider preparation. Called on model load,
 // never in the audio callback or the editor's periodic status query.
 inline GpuWaveNetModel describeGpuModel(std::span<const uint8_t> bytes) {
@@ -281,12 +290,7 @@ inline GpuWaveNetModel describeGpuModel(std::span<const uint8_t> bytes) {
     model.weights = json.at("weights").get<std::vector<float>>();
     if (!std::all_of(model.weights.begin(), model.weights.end(), [](float w) { return std::isfinite(w); }))
       return model;
-#if __has_include(<pulp/gpu_audio/gpu_model_eligibility.hpp>)
-    if (pulp::gpu_audio::evaluate_gpu_wavenet_eligibility(model.descriptor(), 384, true).accepted())
-#else
-    // Older released SDKs expose the same descriptor validator.
-    if (pulp::gpu_audio::validate_gpu_wavenet_descriptor(model.descriptor()).accepted())
-#endif
+    if (acceptsGpuWaveNet(model.descriptor()))
       model.eligibility = GpuEligibility::Eligible;
   } catch (const nlohmann::json::exception&) {
     model.eligibility = GpuEligibility::UnsupportedShape;
