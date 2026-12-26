@@ -28,11 +28,26 @@ gpu_blocks=748 fallback_blocks=0 completed_blocks=749 recovery_reason=0 added_la
 """
 
 
-def seed_bytes(gpu, model=b"test model", control=0.5):
+# Host controls in a real direct 48 kHz seed, independent of the validator.
+CONTROLS = (
+    (1368695258, 0.5), (3452570371, 0.5), (3572886496, 0.2), (2784553974, 1),
+    (1189775548, 0.5), (2725861418, 0.1), (2906145586, 1), (826871130, 0.7),
+    (3875328266, 0.5), (3501274088, 0.5), (606831207, 0.5), (3963902915, 1),
+    (2093167243, 0), (1808038041, 0.8125), (1919790731, 0.25), (2316169968, 1),
+    (828380740, 0.5), (1765218981, 1), (2284269741, 1), (2254188278, 0.5),
+    (1682732260, 0), (3362729510, 0.5), (3727215423, 1), (3851596490, 1),
+    (1722843577, 1 / 3), (2054950105, 1),
+)
+
+
+def seed_bytes(gpu, model=b"test model", control=None, params=CONTROLS, version=1):
     def with_crc(data):
         return data + struct.pack("<I", zlib.crc32(data))
 
-    store = with_crc(b"PULP" + struct.pack("<IIIf", 1, 1, 1368695258, control))
+    if control is not None:
+        params = ((params[0][0], control),) + params[1:]
+    store = with_crc(b"PULP" + struct.pack("<II", version, len(params))
+                     + b"".join(struct.pack("<If", *item) for item in params))
     rig = (b"T3G1" if gpu else b"") + b"T3N1" + struct.pack("<II", 1, 2) + b"a1" + bytes(4)
     rig += b"T3R4" + struct.pack("<IB4fI", 1, 0, 0.5, 0.5, -1, 0, 1)
     rig += struct.pack("<I", len(model)) + model
@@ -494,6 +509,57 @@ class RateTest(unittest.TestCase):
         report = self.diagnostic(wrong, "unexpected gpu seed")
         self.assertNotIn("44100-gpu", report["runs"])
         self.assertIn("44100-cpu", report["runs"])
+
+    def test_crc_valid_wrong_controls(self):
+        for mode in ("cpu", "gpu"):
+            for params in (CONTROLS[:-1], CONTROLS + CONTROLS[:1], CONTROLS[:-1] + CONTROLS[:1],
+                           CONTROLS[:-1] + ((12345, 1),)):
+                with self.subTest(mode=mode, last=params[-1]), self.assertRaisesRegex(ValueError, "parameter"):
+                    rates["validate_seed"](seed_bytes(mode == "gpu", params=params), mode, b"test model")
+            with self.assertRaisesRegex(ValueError, "parameter"):
+                rates["validate_seed"](seed_bytes(mode == "gpu", version=2), mode, b"test model")
+            for value in (math.nan, math.inf, -math.inf, -0.0001, 1.0001):
+                for index, (param_id, _) in enumerate(CONTROLS):
+                    params = CONTROLS[:index] + ((param_id, value),) + CONTROLS[index + 1:]
+                    with self.subTest(mode=mode, value=value, param_id=param_id), \
+                            self.assertRaisesRegex(ValueError, "parameter"):
+                        rates["validate_seed"](seed_bytes(mode == "gpu", params=params), mode, b"test model")
+
+    def test_matching_invalid_stores_never_seed_restores(self):
+        params = CONTROLS[:-1] + ((2054950105, math.nan),)
+        original = seed_bytes
+        with patch.dict(self.fake.__globals__, seed_bytes=lambda gpu: original(gpu, params=params)):
+            report = self.diagnostic(self.fake, "parameter")
+        self.assertFalse(report["seeds"])
+        self.assertEqual(set(report["runs"]), {"three-stage", "seed-cpu", "seed-gpu"})
+
+    def test_shared_48k_startup_corruption(self):
+        def change(argv, **kwargs):
+            result = self.fake(argv, **kwargs)
+            if "--save-state" in argv and Path(argv[3]).stem.startswith(("seed-", "48000-")):
+                with Path(argv[3]).open("r+b") as stream:
+                    stream.seek(44)
+                    stream.write(struct.pack("<4f", 0.0014, 0.0014, -0.0014, -0.0014) * 192)
+            return result
+
+        report = self.diagnostic(change, "startup silence")
+        for prefix in ("seed:", "48000:"):
+            self.assertTrue(any(msg.startswith(prefix) and "startup silence" in msg for msg in report["errors"]))
+
+    def test_startup_silence_boundary_both_channels_and_modes(self):
+        for mode, stats in zip(("cpu", "gpu"), reports(48000)):
+            for channel in (0, 1):
+                for frame in (0, 383, 384):
+                    wav(self.cpu, 48000)
+                    with self.cpu.open("r+b") as stream:
+                        stream.seek(44 + 8 * frame + 4 * channel)
+                        stream.write(struct.pack("<f", 1e-7))
+                    with self.subTest(mode=mode, channel=channel, frame=frame):
+                        if frame < 384:
+                            with self.assertRaisesRegex(ValueError, "startup silence"):
+                                rates["event"](self.cpu, 48000, mode, stats)
+                        else:
+                            rates["event"](self.cpu, 48000, mode, stats)
 
     def test_returned_state_mismatch_with_unchanged_audio(self):
         def change(argv, **kwargs):

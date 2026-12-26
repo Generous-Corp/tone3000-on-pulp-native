@@ -27,6 +27,15 @@ parity = helpers["PARITY"]
 sha256 = helpers["sha256"]
 BLOCK = 128
 DELAY = 384
+# Stable TONE3000 ParamIDs from Processor.hpp. A well-formed PULP store
+# alone does not establish that all controls survived the round trip.
+CONTROL_IDS = frozenset((
+    1368695258, 3452570371, 3572886496, 2784553974, 1189775548, 2725861418,
+    2906145586, 826871130, 3875328266, 3501274088, 606831207, 3963902915,
+    2093167243, 1808038041, 1919790731, 2316169968, 828380740, 1765218981,
+    2284269741, 2254188278, 1682732260, 3362729510, 3727215423, 3851596490,
+    1722843577, 2054950105,
+))
 # These are the renderer's reported host PDC values. CPU includes the
 # reference-chain-delay flag in its render, while GPU reports the complete
 # one-stage host latency.
@@ -227,6 +236,10 @@ def event(path, rate, mode, stats):
         raise ValueError(f"{path.name}: unexpected reported PDC or reference delay")
     # Positive std::lround, converting the CPU-only 48 kHz delay exactly once.
     reference_host = (reference * rate + 24000) // 48000
+    # Only the native-rate path has a guaranteed zero-filled delay line
+    # with no resampler. Check both channels before comparing waveforms.
+    if rate == 48000 and any(samples[:2 * DELAY]):
+        raise ValueError(f"{path.name}: {mode} startup silence violated in the first {DELAY} frames")
     lanes = samples[::2], samples[1::2]
     events = []
     previous_stop = 0
@@ -308,9 +321,15 @@ def validate_seed(seed, mode, model_bytes):
             or not valid_crc(seed)):
         raise ValueError("invalid PLST seed")
     store = seed[16:16 + size]
-    count, = struct.unpack_from("<I", store, 8)
-    if store[:4] != b"PULP" or not count or size != 16 + count * 8 or not valid_crc(store):
+    magic, version, count = struct.unpack_from("<4sII", store)
+    if (magic != b"PULP" or version != 1 or count != len(CONTROL_IDS)
+            or size != 16 + count * 8 or not valid_crc(store)):
         raise ValueError("invalid seed parameter store")
+    remaining = set(CONTROL_IDS)
+    for param_id, value in struct.iter_unpack("<If", store[12:-4]):
+        if param_id not in remaining or not math.isfinite(value) or not 0 <= value <= 1:
+            raise ValueError(f"invalid seed parameter {param_id}: duplicate, unknown or out of range")
+        remaining.remove(param_id)
     request = b"T3G1" if mode == "gpu" else b""
     names = struct.pack("<4sII2sI", b"T3N1", 1, 2, b"a1", 0)
     block = struct.pack("<4sIBffffII", b"T3R4", 1, 0, 0.5, 0.5, -1.0, 0.0, 1, len(model_bytes))
