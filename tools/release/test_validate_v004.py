@@ -185,6 +185,9 @@ class InstallerChecks(unittest.TestCase):
         path = inner / "Contents/Resources/Signatures/codesign.dsig"
         path.parent.mkdir(parents=True)
         path.write_bytes(b"signed fixture")
+        resources = inner / "Contents/_CodeSignature/CodeResources"
+        resources.parent.mkdir()
+        resources.write_bytes(b"synthetic envelope")
         binary = inner / "Contents/MacOS/__Pace_Eden"
         binary.parent.mkdir()
         binary.write_bytes(b"synthetic fixture")
@@ -226,7 +229,8 @@ class InstallerChecks(unittest.TestCase):
         for fmt, bundle in self.bundles.items():
             for directory, name in (("Contents/__Pace_Eden.bundle", "Info.plist"),
                                     ("Contents/Resources/__PACE_EDEN", "signature"),
-                                    ("Contents/Resources/Unrelated", "codesign.dsig")):
+                                    ("Contents/Resources/Unrelated", "codesign.dsig"),
+                                    ("Contents/Resources/Other", "SIGNATURES")):
                 root = bundle / directory
                 root.mkdir()
                 (root / name).write_bytes(b"undeclared")
@@ -235,14 +239,26 @@ class InstallerChecks(unittest.TestCase):
                         self.check()
                 finally:
                     shutil.rmtree(root)
-        self.add_pace_signature()
-        for name in ("__Pace_Eden.bundle", "__pace_eden", "CodeSign.dsig"):
+        link, target = self.add_pace_signature()
+        for directory in (link.parent, target.parent, target.parent.parent):
+            with self.subTest(directory=directory):
+                extra = directory / "extra.bin"
+                extra.write_bytes(b"unexpected")
+                with self.assertRaisesRegex(ValueError, "PACE"):
+                    self.check()
+                extra.unlink()
+        for name in ("__Pace_Eden.bundle", "__pace_eden", "CodeSign.dsig", "Signatures"):
             with self.subTest(name=name):
                 extra = self.bundles["AAX"] / "Contents/MacOS" / name
                 extra.write_bytes(b"unrelated")
                 with self.assertRaisesRegex(ValueError, "PACE"):
                     self.check()
                 extra.unlink()
+
+    def test_au_cannot_declare_a_pace_signatures_file(self):
+        (self.bundles["AU"] / "Contents/Resources/SIGNATURES").write_bytes(b"undeclared")
+        with self.assertRaisesRegex(ValueError, "PACE"):
+            self.check()
 
     def test_no_alternate_link_or_pace_target(self):
         link, path = self.add_pace_signature()

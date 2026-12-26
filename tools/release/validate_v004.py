@@ -44,7 +44,8 @@ PACE_LINK = Path("Contents/Resources/__Pace_Eden/Signatures/codesign.dsig")
 PACE_SIGNATURE = PACE_BUNDLE / "Contents/Resources/Signatures/codesign.dsig"
 PACE_ID = "com.paceap.eden.dsig.bundle"
 PACE_BINARY = PACE_BUNDLE / "Contents/MacOS/__Pace_Eden"
-PACE_ENTRIES = {PACE_BUNDLE, PACE_BINARY, PACE_LINK.parents[1], PACE_LINK, PACE_SIGNATURE}
+PACE_ENTRIES = {PACE_BUNDLE, PACE_BINARY, PACE_LINK.parents[1], PACE_LINK.parent, PACE_LINK,
+                PACE_SIGNATURE.parent, PACE_SIGNATURE}
 PACE_NAMES = {entry.name.casefold() for entry in PACE_ENTRIES}
 
 
@@ -287,7 +288,11 @@ def check_pace_metadata(bundle, install_path, metadata, paths):
     check_pace_link(link, bundle, BUNDLES[install_path])
     plist = inner / "Contents/Info.plist"
     binary = bundle / PACE_BINARY
-    require({plist, binary} <= set(paths), "missing exact PACE bundle entries")
+    envelope = inner / "Contents/_CodeSignature/CodeResources"
+    files = {path for path in paths if (inner in path.parents or link.parents[1] in path.parents)
+             and not path.is_dir()}
+    require(files == {plist, binary, envelope, link, bundle / PACE_SIGNATURE}
+            and all(path.stat().st_size > 0 for path in files), "unexpected or missing PACE bundle entries")
     info = plistlib.loads(plist.read_bytes())
     require(info["CFBundleIdentifier"] == PACE_ID and info["CFBundlePackageType"] == "BNDL"
             and info["CFBundleExecutable"] == binary.name and binary.is_file() and os.access(binary, os.X_OK)

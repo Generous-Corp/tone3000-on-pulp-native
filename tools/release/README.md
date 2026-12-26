@@ -39,8 +39,9 @@ to the regular signature file inside that signed bundle. Both entries must
 appear in the BOM with matching modes, path spelling and link text. Regular
 payload files cannot have extra hardlinks. PackageInfo, Distribution and
 the embedded PACE plist must agree. The validator still runs `wraptool verify`
-on the AAX. The PACE bundle, executable, signature and compatibility paths
-are reserved for this declaration. Other formats cannot contain them.
+on the AAX. Only these PACE paths may use the reserved names, including
+`Signatures`. Both subtrees have a fixed inventory. The nested bundle contains
+only its Info.plist, executable, CodeResources and regular signature file.
 
 Requires Apple command line tools, Python 3 and PACE Fusion’s `wraptool`.
 Validation never installs or publishes. Verify both SDKs before building and
