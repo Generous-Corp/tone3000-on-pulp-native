@@ -14,12 +14,16 @@ At 14:34 UTC, the current TONE PR 44 head was `68ea8238420c2bcba0fbfc590ff580977
 The exact-head CI snapshot had CodeQL, Linux x64, Analyze (c-cpp), Analyze (python),
 and Analyze (actions) successful, with Windows x64 in progress and native macOS
 acceptance queued. The standing reviewer later approved this exact head at 14:38:19
-UTC. Astra's fresh exact-head review remains a HOLD because the checked-in PR44
-receipt manifest is explicitly historical-only, omits this current head, and keeps
-its validator source revisions unverified. The Astra receipt is
+UTC. The pre-repair Astra exact-head review of this head was a HOLD because the
+checked-in PR44 receipt manifest was not scoped as historical-only, omitted this
+current head, and kept its validator source revisions unverified. Its receipt is
 `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/astra-pr44-68ea823/review.md`,
 1,677 bytes, SHA-256 `5568bfb442ae43657de15a2cb61485b2052b4dc8f7c1598d3204f66fc18a69ee`.
-The current-head review and CI observation do not upgrade the historical receipts,
+The repair at exact head `ba3d53194ffad2bc34bf964482caf12968a9eccf` received Astra
+APPROVE with no actionable findings. Its receipt is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1226/astra-pr44-ba3d531/review.md`,
+1,042 bytes, SHA-256 `425c6faeaa1252e5041c5d2f921700f3950a03a5a4c32bbe0140d11d19f504ef`.
+The current-head review and CI observations do not upgrade the historical receipts,
 SDK eligibility, A2 realtime support, live-host verification, signing, notarization,
 or publication status.
 
