@@ -27,9 +27,11 @@ set -euo pipefail
 : "${PULP_SOURCE_SHA:?Set the exact Pulp source SHA}"
 test -d "$PULP_SOURCE" && test -x "$PULP_SOURCE/tools/ci/governed-build.sh"
 test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-test -z "$(git status --porcelain)"
+SOURCE_STATUS="$(git status --porcelain)" || { echo "TONE source status failed" >&2; exit 1; }
+test -z "$SOURCE_STATUS"
 test "$(git -C "$PULP_SOURCE" rev-parse HEAD)" = "$PULP_SOURCE_SHA"
-test -z "$(git -C "$PULP_SOURCE" status --porcelain)"
+PULP_STATUS="$(git -C "$PULP_SOURCE" status --porcelain)" || { echo "Pulp source status failed" >&2; exit 1; }
+test -z "$PULP_STATUS"
 : "${PULP_SDK_ARCHIVE:?Set the approved Pulp SDK archive}"
 : "${VELLUM_SDK_ARCHIVE:?Set the approved Vellum SDK archive}"
 : "${APPROVED_PULP_SDK_ARCHIVE_SHA256:?Set the approved Pulp SDK digest}"
@@ -40,6 +42,12 @@ printf 'pulp_sdk_archive_sha256=%s\nvellum_archive_sha256=%s\n' \
   "$PULP_SDK_ARCHIVE_SHA256" "$VELLUM_ARCHIVE_SHA256"
 test "$PULP_SDK_ARCHIVE_SHA256" = "$APPROVED_PULP_SDK_ARCHIVE_SHA256"
 test "$VELLUM_ARCHIVE_SHA256" = "$APPROVED_VELLUM_ARCHIVE_SHA256"
+SDK_EXTRACT_ROOT="${PULP_WORKTREES_ROOT:-$PWD}/tone3000-sdk-extract"
+test ! -e "$SDK_EXTRACT_ROOT"
+mkdir "$SDK_EXTRACT_ROOT"
+tar -xzf "$PULP_SDK_ARCHIVE" -C "$SDK_EXTRACT_ROOT"
+PULP_SDK="$SDK_EXTRACT_ROOT/pulp-sdk"
+test -d "$PULP_SDK"
 test ! -e build-v0.0.4
 test -f "$PULP_SDK/lib/cmake/Pulp/PulpConfig.cmake"
 test -f "$PULP_SDK/sdk-provenance.json"
@@ -82,8 +90,11 @@ commit and its focused test transcript with the release receipts before treating
 the validation step as satisfied.
 
 After signing, notarization, and stapling, run the read-only validator against the
-exact expanded package inputs. It checks the final package signature, ticket,
-Gatekeeper assessment, PACE verification, and strict codesign state.
+exact expanded package inputs. Before relying on its result, attach the exact
+validator source and focused tests that prove each required check for the
+package signature, ticket, Gatekeeper assessment, PACE verification, and strict
+codesign state. This checklist does not make those implementation claims on its
+own.
 
 ```sh
 tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
