@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 EXPECTED_REVIEW_TARGET_HEAD = "60c1ff9e453b08da2dd8ad39fa1cade895145eed"
+EXPECTED_EVIDENCE_SCOPE = "historical_receipts_only"
 EXPECTED_ARTIFACTS = {
     "astra-ledger-60c1ff9/review.md": {
         "kind": "astra_review",
@@ -44,6 +45,11 @@ EXPECTED_ARTIFACTS = {
 def validate_manifest_structure(manifest: dict[str, Any]) -> None:
     if manifest.get("schema") != "tone3000.pr44.ledger-evidence.v1":
         raise ValueError("unexpected manifest schema")
+    if manifest.get("evidence_scope") != EXPECTED_EVIDENCE_SCOPE:
+        raise ValueError(
+            "manifest evidence_scope must be historical_receipts_only; "
+            "it cannot be used as current-head evidence"
+        )
     if manifest.get("review_target_head") != EXPECTED_REVIEW_TARGET_HEAD:
         raise ValueError("review_target_head does not match the reviewed source head")
     artifacts = manifest.get("artifacts")
