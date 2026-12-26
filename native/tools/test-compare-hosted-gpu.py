@@ -57,6 +57,12 @@ class MatrixTest(unittest.TestCase):
             with self.subTest(replacement=new), self.assertRaises(SystemExit):
                 self.exercise(lambda path, log: log.replace(old, new) if path == "1inst-32frames-gpu-3.wav" else log)
 
+    def test_worker_completion_may_be_ahead_of_delivery(self):
+        summary = self.exercise(
+            lambda path, log: log.replace("completed_blocks=1", "completed_blocks=2")
+            if path == "1inst-32frames-gpu-2.wav" else log)
+        self.assertEqual(len(summary["cells"]), 6)
+
     def test_aggregate_does_not_replace_primary_report(self):
         with self.assertRaises(SystemExit):
             self.exercise(lambda path, log: log.replace("\ngpu_blocks=", "\nmissing=")
