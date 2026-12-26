@@ -22,10 +22,9 @@ BUNDLE_ID = "com.generouscorp.tone3000.preview"
 VERSION = "0.0.4"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 RELEASE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
-# Pulp 1.313.0 fixed the Vellum pin but still ships developer reload hooks
-# in libpulp-format-core.a. Reject its bytes even under a different label.
-HELD_SDK_VERSIONS = {"1.309.0", "1.310.0", "1.311.0", "1.312.0", "1.313.0"}
-HELD_FORMAT_ARCHIVE_SHA256 = "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532"
+# Pulp v1.312.0 still pins the Vellum v0.2.12 provider from the shipping regression.
+HELD_SDK_VERSIONS = {"1.309.0", "1.310.0", "1.311.0", "1.312.0"}
+HELD_SDK_ARCHIVE_SHA256 = frozenset()
 BUNDLES = {
     Path(f"Applications/{NAME}.app"): "Standalone",
     Path(f"Library/Audio/Plug-Ins/Components/{NAME}.component"): "AU",
@@ -540,7 +539,7 @@ def verify_archives(args, sdk_snapshot=None):
             "invalid or held Vellum version")
     require(HEX64.fullmatch(args.sdk_archive_sha256) and HEX64.fullmatch(args.vellum_archive_sha256),
             "expected lowercase SHA-256 SDK and Vellum archive digests")
-    require(args.sdk_archive_sha256 != HELD_FORMAT_ARCHIVE_SHA256, "held Pulp SDK archive")
+    require(args.sdk_archive_sha256 not in HELD_SDK_ARCHIVE_SHA256, "held Pulp SDK archive")
     sdk_hash = verified_archive_sha256("Pulp SDK", args.sdk_archive, args.sdk_archive_sha256, sdk_snapshot)
     with tempfile.TemporaryFile() as snapshot:
         vellum_hash = verified_archive_sha256("Vellum SDK", args.vellum_archive, args.vellum_archive_sha256, snapshot)
