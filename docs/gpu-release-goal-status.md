@@ -1,5 +1,176 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 19:45 UTC
+
+**Retail Pro Tools opened a PACE-signed diagnostic. v0.0.4 is unpublished.**
+This was a reversible AAX-only test on M5 using held Pulp 1.318.0 and
+Vellum 0.2.13. The [plug-in source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b42b8e394d8ad64b28524d52c18221466fcb1b72)
+includes the login fix. The private M5s signing helper with SHA-256
+`85b9703956b4a2408b6ce1b84e72262d1e9d6a7ddb73be5cc56f538148149747`
+produced a verified AAX signature without copy protection. Developer ID
+verification passed for the plug-in, provider and nested signature. All
+five Avid tests passed. The old Apple-only rehearsal had failed with
+`EdenDsigDataMissing` and `-7054`.
+
+On a new stereo audio track at 48 kHz in Pro Tools Ultimate 2026.4.1
+(build 26.4.1.179), the host instantiated TONE3000 Native Preview in
+slot A. The empty editor showed CPU audio, GPU preferred and the A1
+WaveNet requirement. The host log recorded the insert and DLL load.
+PID 58101 mapped the signed executable and provider. Device, inode,
+file size, path and SHA-256 matched. This test provides no final
+installer, latency, realtime A2 or publication evidence.
+
+The [Avid result check](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/96)
+rejects a captured `E_ABORTED` despite an exit code of zero and a
+PASSED banner. The [reviewed revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3d646534107cc9c17c79f44a41ad428684355d7f)
+passed Astra review, 248 local tests and seven CI checks.
+
+### SDK and rate diagnostics
+
+A governed arm64 build of [merged TONE3000](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/267e8c3554840b3c2f05a78125a68194128695d9)
+used the [Pulp 1.319.0 CI artifact](https://github.com/Generous-Corp/pulp/actions/runs/52151613031/artifacts/17994551148)
+from [the tagged source](https://github.com/Generous-Corp/pulp/commit/e3d16c0cebd363d1f00bffdcb79ac0c023924c36)
+and Vellum 0.2.13. The temporary archive measured 197,230,139 bytes,
+SHA-256 `345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac`.
+The TONE3000 forbidden byte check passed for all 117 SDK libraries,
+five product executables and their five provider copies. Each format
+reported the expected clean product and SDK sources. CI artifacts
+are ineligible for publication.
+
+Eligibility passed 205/205 cases, the A2 parser passed 44/44, and the
+processor restored A2 Lite and Full on CPU at 44.1, 48 and 96 kHz with
+both preferences. The four-instance unload and continuation test passed.
+AUv2, VST3 and CLAP state restores produced identical samples.
+The M5 environment check failed load and thermal limits. These functional
+results do not establish realtime performance.
+
+**Correction to the 17:33 UTC entry.** The 1.308.0 ordinary CPU restore
+driver omitted the block size and ran at 128 frames for all six labels.
+The separate timing driver did specify the block sizes. Disregard the
+six-size claim for the original ordinary controls.
+
+### Retail host, settings and sign-in
+
+[The Avid result change merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c659651a472477c94ea6492ac875f417d7a2aa0c)
+with the reviewed files and reconstructed tree intact. The user confirmed
+Pro Tools authentication on the private signed diagnostic. The editor
+displayed a Fender Twin Reverb A2 model in CPU mode. The loaded AAX
+executable measured 6,083,504 bytes with SHA-256
+`6b14c35895bbbcd9ba23818ce644f8d9eecdae6a63b30c60feb4b4e4e25081b3`.
+The loaded provider measured 40,068,080 bytes with SHA-256
+`722cdc69757bd9a53c95ab2fd10fa884bb39b89d1680355a79d64d320aa8da1d`.
+The diagnostic remains ineligible for distribution.
+
+In all 91 main-thread samples during the catalog stall, opening the
+catalog waited for a saved sign-in lookup. The control after OS approval
+was back in the app event loop. An isolated offline test with a delayed
+reader reproduced the synchronous wait. The new background reader
+passed the same test, including Back, repeated Login, cancellation,
+editor teardown and separate catalog traffic. OS authorization and
+the existing save and erase behavior remain in effect. This test did
+not read the user's account.
+
+New instances now start on CPU. The [CPU preference change](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/97)
+preserves explicit saved choices. [The tested revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/893ebca14c7f35c7e3c5dc8aea275ea44c6bc670)
+passed ten local checks and Astra review. All five formats linked GPU
+audio on the interim SDK with catalog login disabled. At 48 kHz the A1
+test delivered 62 GPU blocks with no fallback, switched to CPU, removed
+384 samples of delay and matched 16,384 CPU samples. The three updated
+preference tests caught the previous default.
+
+### Timing and numerical failures
+
+The private A1 run attempted all 18 combinations of 44.1, 48 and 96 kHz,
+32, 64 and 128 frames and one or four independent instances. It reported
+82 errors. It does not qualify any release matrix. At 44.1 kHz, 26 of
+35 final eight-frame callbacks were late before rendering started.
+At 96 kHz, both direct controls reported no missed deadline or fallback.
+Both paths had 844 effective frames of latency. The full waveform passed
+the peak residual limit, but 12 of 36 GPU signed sums failed. The first
+failure was frames 10,987 through 12,906. The sum was 13.183385833887826
+against 13.183503 ± 0.000020. Keep the existing limit. Investigate the
+render stages separately from the pacing failures.
+
+On the same private CI build, a separate A2 CPU replay passed 648 renders
+of Lite and Full at the three rates and 32, 64, 128, 256, 512 and 1024
+frames. All 432 lanes in serial groups matched their isolated controls,
+and 72 fresh restores matched. The held and interim SDK runs matched on
+1,130 payloads. The first interim replay hit a process timeout. The retry
+increased the wall timeout without changing the audio checks. It recorded
+37,346 late calls and 871 duration overruns in 39,780 paced callbacks.
+These comparisons do not prove concurrent execution or realtime delivery.
+
+M5 owns the sign-in repair, CPU preference, matrix diagnosis, clean build,
+installed-host verification and publication. M5s owns the official SDK,
+shared A2 work and Vellum. Release still requires the official archive,
+a reviewed SDK pin, passing runtime gates and the signed, notarized,
+stapled and Gatekeeper-accepted package. Logic, REAPER and Pro Tools
+must verify the final installed bytes before release review and publication.
+
+### Changes after the first replay
+
+The [CPU preference merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/de14461d6ddbbc4aae03afa4e9323fe52c09ca03)
+has the reviewed head as its second parent and the same Git tree.
+All seven checks passed. The Windows fixture request returned HTTP 503
+on the first attempt and passed on the same source after retry.
+
+The [AAX checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/98)
+and [asynchronous catalog restore](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/99)
+are separate changes. The [reviewed sign-in revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/d9f3441ddb9b89208f741cfb2a025109b5826803)
+built all five formats on the interim SDK. It passed 50 offline runs
+and Astra review after two repairs. A worker startup failure still allows
+manual login. A queued callback cannot open a prompt if submission fails
+before returning its handle. Lookups within a module serialize, and
+module unload can wait for a pending OS prompt.
+
+A separate, deliberately slow diagnostic compared 96,000 identical
+model input samples. The first aligned CPU and GPU outputs already
+differed on silence. Substituting the recorded GPU model outputs into
+the CPU signal chain reproduced the failing GPU WAV byte for byte.
+This run recorded 748 GPU deliveries without fallback and missed all
+1,500 scheduled deadlines. It isolates the waveform difference to the
+model output boundary. It does not identify the arithmetic operation
+responsible or measure realtime performance.
+
+Private evidence under the M5 release log directory
+`recovered-1227/lead-1705/`
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `diagnostic-five/pulp-sign-only/receipt.json` | 1,455 | `409e4d5ac5b96291f7e67ba5965c7c58aec1609c36452676f1c96b49355ca0bb` |
+| `diagnostic-five/pulp-sign-only/avid-signed/result.json` | 2,417 | `6469ded300e2ef13254b8b257ac467cc9088038fbe6e27afbf0e58b391c97ef5` |
+| `diagnostic-five/host-aax/activate.json` | 974 | `804b730b84241f153f34dfc4216aee3976b1ebd9e80e85a6e170cf98efbb6f04` |
+| `diagnostic-five/host-aax/insert.json` | 4,588 | `9035ae1c1998f07e6b3c7c4d91b848035ad215ec4704f8c6a8cba3219e5f9fe3` |
+| `diagnostic-five/repaired-astra.md` | 1,139 | `e54a17aed694cd202ca682e8ac071b8411018d08856aeec1f4c6b0aecded0365` |
+| `avid-result/3d646534107cc9c17c79f44a41ad428684355d7f-astra.md` | 1,157 | `6f48a629550b6afd9473d8f26128d14cf322b4abc75b2263adbc01e49557bc6f` |
+| `avid-result/3d646534107cc9c17c79f44a41ad428684355d7f-full-1850.log` | 28,036 | `bbf26cd513035ba28bda0118587fc9c4779fb008238def44137f4aa571622259` |
+| `avid-result/ci-1902.json` | 23,402 | `370b69230779b74f4e7348fd6dc43b0c8b3b7e470f962c04032a780db0d69df4` |
+| `ci1319-1902/built.json` | 1,279 | `adafe0b2a6f90cdc707937ddee4056a4bd39e0a4c2b463023697f42bce402a35` |
+| `ci1319-1902/scan.json` | 2,274 | `2c347a79f74da945fc1c2867779b0e4ee3607b8f88a49ea78f80866192ebe356` |
+| `ci1319-1902/test-inputs.sha256` | 1,349 | `39a09b0c2ebef9f1a285ab45ea7be6e2fd0fc95b0d8a7c7ba3b7cee62192c24a` |
+| `ci1319-1902/checks.log` | 3,476 | `b5de54c5e97d385b11ad50761a1c86f5396792e4081519949643436d096e9f33` |
+| `ci1319-1902/bench-host.json` | 542 | `00ac3d4e00398c9ffe16674db2044e579452d7f1dea3e6c3c14eed6bff2e448b` |
+| `diagnostic-five/host-aax/model.json` | 4,587 | `d7e48189192c14d5e443b21ad1a8aa9f7079f1ebd036e61c32d0f557c75627fc` |
+| `diagnostic-five/host-aax/pt-1907.sample.txt` | 411,374 | `804448f9d6f4d34aed6a5d94ea86dc60e7068de9f7b18a3fa15cbaab21bd814f` |
+| `diagnostic-five/host-aax/pt-1908-control.sample.txt` | 449,343 | `e2f2bb89b031b7f7c276996e7fab07550315a3e41a84f1829c27a6637f17e629` |
+| `catalog-restore-1912/red.log` | 44 | `d484681aaeff54bff1242ba58b35140504e07047fe9014328a4a4b442adb5b85` |
+| `catalog-restore-1912/green.log` | 139 | `6647fc8979df2550d0cfe8ccc08dc8de3df948dc575405410af0f4e5d34bb824` |
+| `default-cpu-1913/astra.md` | 1,498 | `e5f30281af9eeeea71f08148b45c92209d1e8bc92a844e919edf5d64ead747a4` |
+| `default-cpu-1913/built.json` | 1,396 | `883510efcab4bb4909f66ae700275d2842476760c86d155abb8cfd19e0e9d0c7` |
+| `default-cpu-1913/scan.json` | 2,274 | `0b941f088cfdb31e208584dafd41d0cc4ca992f8afe694d654a3b0d59c6742cb` |
+| `default-cpu-1913/checks.log` | 3,665 | `275ddb37d4372575fc77ae56fc91ea494e83a6c07ed8e940d7977192fb4bd6d6` |
+| `ci1319-1902/matrix/diagnostic.json` | 1,072,857 | `9b4ca5624c3e85928e73fa11a8cebee99ed091a5989d1a259f2c8fa30ef58c65` |
+| `ledger-pt-1902/replay-v2.json` | 265,498 | `495d6da676d489c0c7e261098a02640f672bf49a7b1aa222cd2e49f929276fad` |
+| `ledger-pt-1902/callback-decomposition.json` | 57,512 | `c774276a8c6471e8016da06f087cd0e785d8ce8d270caec06b62d32c54321977` |
+| `ledger-pt-1902/review.md` | 1,228 | `3613089a92a056e8df4695ddd3d3d306a21ba3b116f28f09e55b6b1e792d9744` |
+| `ledger-pt-1902/a2-ci-proof-index.json` | 16,883 | `5a940ec03b16910bab460aa1f75ca782b71032e2c792721f6076c667a53d0bb7` |
+| `default-cpu-1913/merge.txt` | 164 | `b77266ac40a3041a49874e04bb81c3f6368c231922815ad900e8af0175652f24` |
+| `default-cpu-1913/checks-latest.json` | 23,402 | `a00acf89695874e6b5b725d241d9056fa8cd57deedec3a85b19af8f090d8e879` |
+| `catalog-restore-1912/retained-red.log` | 61 | `2b0c8cb2cd481095ee86679e7a7dd8665856825e0bbf0236e5549a5e1a691f63` |
+| `catalog-restore-1912/third.md` | 1,043 | `8acdf6986138c8fb2c06f5b9c547d58f1879fbe88272c36849ca9886e0af0b5f` |
+| `catalog-restore-1912/repeat.json` | 161 | `7826c0f32f79c167068af7d0613c44dab519c65d4381dcfabf2c70a62e515d93` |
+| `ledger-pt-1902/spaced-analysis.json` | 18,306 | `aee7bd273c2eebd1ac2698a48859c0c4ac09f441205b6240a6d1fb045649616b` |
+
 ## 2026-12-27 at 18:35 UTC
 
 **The login repair merged. v0.0.4 is unpublished.** The installed r3
