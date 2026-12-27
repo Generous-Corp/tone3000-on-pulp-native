@@ -113,9 +113,14 @@ class Publication(unittest.TestCase):
         self.assertEqual(self.check(self.release, [], reject=True), 0)
 
     def test_even_repinned_held_sdk_rejected_before_api_access(self):
-        self.receipt.write_text(json.dumps(dict(self.record, sdk="1.314.0")))
-        self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
-        self.assertEqual(self.check(self.release, [], reject=True), 0)
+        for changes in ({"sdk": "1.314.0"}, {"sdk": "1.314.1"},
+                        {"sdk_archive_sha256": "c04dbae12f9f8ef961101a8835a930eb056aee3ef7b924d7a1242ff79c8d9d2e"}):
+            with self.subTest(changes=changes):
+                self.receipt.write_text(json.dumps(dict(self.record, **changes)))
+                self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+                self.assertEqual(self.check(self.release, [], reject=True), 0)
+                self.assertEqual(self.check(dict(self.release, draft=False), [self.tag],
+                                            phase="public", reject=True), 0)
 
     def test_replaced_draft_or_asset_never_permits_promotion(self):
         for field, value in (("id", 99), ("url", "other"), ("draft", False), ("tag_name", "v0.0.3"),

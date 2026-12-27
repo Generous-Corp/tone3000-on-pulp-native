@@ -43,6 +43,8 @@ class ReleaseGuidance(unittest.TestCase):
         paragraphs = (docs / "README.md").read_text().split("\n\n")
         listed = paragraphs[paragraphs.index("**Held Pulp SDK versions**") + 1]
         self.assertEqual(set(listed.split(", ")), gate.HELD_SDK_VERSIONS)
+        checklist = (docs.parents[1] / "docs/release-v0.0.4-checklist.md").read_text()
+        self.assertIn("](../tools/release/README.md)", checklist)
 
     def test_sdk_comparison_names_the_member_inside_the_ci_zip(self):
         docs = Path(__file__).resolve().parent
@@ -1502,6 +1504,7 @@ class InstallerChecks(unittest.TestCase):
                 ("1.312.0", "0.2.12", "held Pulp SDK"),
                 ("1.313.0", "0.2.13", "held Pulp SDK"),
                 ("1.314.0", "0.2.13", "held Pulp SDK"),
+                ("1.314.1", "0.2.13", "held Pulp SDK"),
                 ("01.0311.0", "0.2.13", "held Pulp SDK"),
                 ("9.9.9", "0.2.12", "held Vellum"),
                 ("9.9.9", "0.02.012", "held Vellum")):
@@ -1520,7 +1523,8 @@ class InstallerChecks(unittest.TestCase):
     def test_held_format_sdk_digest_is_rejected_even_if_relabelled(self):
         for digest in (
                 "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532",
-                "e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9"):
+                "e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9",
+                "c04dbae12f9f8ef961101a8835a930eb056aee3ef7b924d7a1242ff79c8d9d2e"):
             with self.subTest(digest=digest):
                 self.args.sdk_archive_sha256 = digest
                 with self.assertRaisesRegex(ValueError, "held Pulp SDK archive"):

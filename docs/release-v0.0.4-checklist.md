@@ -16,7 +16,9 @@ is missing, incomplete or tied to a different candidate.**
 - [ ] Verify the corrected official SDK release, Pulp tag and commit, Vellum
   version, both approved archive digests, AAX SDK identity and the clean
   forbidden-marker scans of the SDK, provider and products.
-  Pulp 1.313.0 and 1.314.0 are held. The
+  Check the [held SDK list](../tools/release/README.md) before building.
+  The [1.314.1 scan](release-evidence/pulp-1.314.1-arm64.md) found the same
+  development reload markers as 1.314.0. The
   [official 1.314.0 macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/download/v1.314.0/pulp-sdk-darwin-arm64.tar.gz)
   is byte-identical to the tarball inside
   [CI artifact 17909894270](https://github.com/Generous-Corp/pulp/actions/runs/51940361530/artifacts/17909894270)
