@@ -60,8 +60,10 @@ class Checklist(unittest.TestCase):
         self.assertIn("no release receipt", apple)
         self.assertNotIn("wraptool", apple)
         default = item_with("default no-Fusion TONE3000")
-        self.assertIn("staged bundle", default)
-        self.assertIn("expanded installer payload", default)
+        self.assertIn(
+            "read-only PACE verification result on both the staged bundle and the expanded installer payload",
+            default,
+        )
         wrapped = item_with("wraptool")
         self.assertIn("For a PACE-wrapped AAX", wrapped)
         self.assertIn('wraptool verify --in "$AAX_BUNDLE"', wrapped)
