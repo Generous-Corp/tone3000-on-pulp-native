@@ -6,6 +6,10 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. The top reconciliation was refreshed at 2026-12-27 05:01 UTC, and entries below are historical observations or explicitly marked pending. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 05:52 UTC
+
+A separate small CI repair is open as draft PR61 at exact head `0776b708804afecaf491d801743189a9d21d1927`. It updates the native macOS acceptance workflow from the legacy Pulp 1.302.0 archive to the official Pulp 1.316.0 darwin-arm64 archive and its published SHA-256 `7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc`. `git diff --check` passed. `actionlint` reports only the existing custom `tone3000-native-gate` label warning. This PR does not claim A2 realtime support and remains draft and unarmed pending CI and exact-head review.
+
 ## 2026-12-27 execution-loop update — 05:48 UTC
 
 The independent fresh-eyes replay reproduced all five PR59 Astra findings in 28 separate invalid-input cases on the held head. The before-fix transcript is `/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/tone59-0536-hold-regression.log`, SHA-256 `bc718dd9d7c0752b5a22dc18d9987534993778883b1d3683aa97f2d637319b25`. These cases are now the successor proving checklist.
