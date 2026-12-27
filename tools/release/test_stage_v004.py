@@ -17,14 +17,21 @@ import validate_v004 as gate
 from test_verify_sdk_v004 import SDKFixture, write
 
 
-def fixture_icon(raw=b"\x00\xff\xff\xff\xff"):
+def fixture_png(raw=b"\x00\xff\xff\xff\xff"):
     def chunk(kind, payload):
         return (struct.pack(">I", len(payload)) + kind + payload
                 + struct.pack(">I", zlib.crc32(kind + payload) & 0xffffffff))
-    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)) \
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)) \
           + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
-    return b"icns" + struct.pack(">I", 8 + 8 + len(png)) + b"ic09" \
-        + struct.pack(">I", 8 + len(png)) + png
+
+
+def fixture_icns(chunks):
+    body = b"".join(tag + struct.pack(">I", 8 + len(payload)) + payload for tag, payload in chunks)
+    return b"icns" + struct.pack(">I", 8 + len(body)) + body
+
+
+def fixture_icon(raw=b"\x00\xff\xff\xff\xff", tag=b"ic09"):
+    return fixture_icns([(tag, fixture_png(raw))])
 
 
 class StageChecks(SDKFixture):
@@ -63,11 +70,10 @@ class StageChecks(SDKFixture):
             write(record.parent / "ThirdPartyNotices.json", dict(schema="pulp.third-party-notices.v1",
                      product=gate.NAME, target="Tone3000Native_" + fmt, format=fmt,
                      sdks=[dict(name="Pulp", version="fixture", license="MIT")], sdks_without_manifest=[],
-                     notices=[dict(name="Fixture", version="1", license="MIT")]))
-            (record.parent / "ThirdPartyNotices.txt").write_text(
-                f"Third-party notices for {gate.NAME} ({fmt})\n\n"
-                "This software includes the third-party components listed below.\n"
-                "Fixture notice: MIT.\n")
+                     notices=[dict(name="Fixture", version="1", license="MIT", source="",
+                                   license_text="Fixture notice: MIT.")]))
+            notices = stage.read_record(record.parent / "ThirdPartyNotices.json")
+            (record.parent / "ThirdPartyNotices.txt").write_text(stage._third_party_notices_text(notices))
             if fmt != "AAX":
                 (record.parent / "AppIcon.icns").write_bytes(fixture_icon())
                 if fmt in ("AU", "VST3", "CLAP"):
@@ -333,7 +339,36 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         with self.assertRaisesRegex(ValueError, "generated resource"):
             self.check()
         self.assertFalse(self.args.stage.exists())
-        value["notices"] = [dict(name="Fixture", version="1", license="MIT")]
+        value["notices"] = [dict(name="Fixture", version="1", license="MIT", source="",
+                                  license_text="Fixture notice: MIT.")]
+        write(notices, value)
+        self.sync_governed_resource("AU", notices.name)
+        value["notices"][0]["license_text"] = ""
+        write(notices, value)
+        self.sync_governed_resource("AU", notices.name)
+        with self.assertRaisesRegex(ValueError, "generated resource"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        value["notices"][0]["license_text"] = "Fixture notice: MIT."
+        write(notices, value)
+        self.sync_governed_resource("AU", notices.name)
+        notice_text = notices.with_name("ThirdPartyNotices.txt")
+        text_original = notice_text.read_bytes()
+        notice_text.write_bytes(text_original[:text_original.index(b"=" * 64) + 65])
+        self.sync_governed_resource("AU", notice_text.name)
+        with self.assertRaisesRegex(ValueError, "(generated resource|notice JSON/TXT)"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        notice_text.write_bytes(text_original)
+        self.sync_governed_resource("AU", notice_text.name)
+        value["notices"] = []
+        write(notices, value)
+        self.sync_governed_resource("AU", notices.name)
+        with self.assertRaisesRegex(ValueError, "generated resource"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        value["notices"] = [dict(name="Fixture", version="1", license="MIT", source="",
+                                  license_text="Fixture notice: MIT.")]
         write(notices, value)
         self.sync_governed_resource("AU", notices.name)
         icon = self.records["AU"].parent / "AppIcon.icns"
@@ -343,6 +378,16 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
             self.check()
         self.assertFalse(self.args.stage.exists())
         icon.write_bytes(b"icns" + (16).to_bytes(4, "big") + b"ic10" + (8).to_bytes(4, "big"))
+        self.sync_governed_resource("AU", icon.name)
+        with self.assertRaisesRegex(ValueError, "generated resource"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        icon.write_bytes(fixture_icon(tag=b"pbad"))
+        self.sync_governed_resource("AU", icon.name)
+        with self.assertRaisesRegex(ValueError, "generated resource"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        icon.write_bytes(fixture_icns([(b"ic10", fixture_png()[:-12]), (b"ic11", fixture_png())]))
         self.sync_governed_resource("AU", icon.name)
         with self.assertRaisesRegex(ValueError, "generated resource"):
             self.check()

@@ -29,6 +29,14 @@ MACH_HEADERS = {magic.to_bytes(4, order)
                 for magic in (0xfeedface, 0xfeedfacf, 0xcafebabe, 0xcafebabf)
                 for order in ("big", "little")}
 
+ICNS_PNG_TYPES = {
+    b"ic07", b"ic08", b"ic09", b"ic10", b"ic11", b"ic12", b"ic13", b"ic14",
+    b"icp4", b"icp5", b"icp6",
+}
+ICNS_LEGACY_TYPES = {b"ic04", b"ic05", b"is32", b"il32", b"ih32", b"it32",
+                     b"s8mk", b"l8mk", b"h8mk", b"t8mk"}
+ICNS_INFO_TYPES = {b"info"}
+
 
 DISTRIBUTION_RESOURCES = {
     "LICENSE": "native/LICENSE",
@@ -113,6 +121,22 @@ def preflight_bom(root):
     print(f"PASS: unsigned preflight BOM matched {len(paths)} staged paths, zero AppleDouble members")
 
 
+def _third_party_notices_text(notices):
+    result = (f"Third-party notices for {notices['product']} ({notices['format']})\n\n"
+              "This software includes the third-party components listed below.\n")
+    missing = notices.get("sdks_without_manifest", [])
+    if missing:
+        result += "No notices manifest was available for: " + ", ".join(missing) + ".\n"
+    result += "\n"
+    for notice in notices["notices"]:
+        result += "=" * 64 + "\n"
+        result += f"{notice['name']} {notice['version']} ({notice['license']})\n"
+        if notice.get("source"):
+            result += notice["source"] + "\n"
+        result += "\n" + notice["license_text"] + "\n"
+    return result
+
+
 def _shipping_marker(value):
     return value.upper().replace("-", "_").replace(".", "_")
 
@@ -162,11 +186,16 @@ def _valid_png(data):
     row_bytes = width * channels * bytes_per_sample
     if row_bytes > 64 * 1024 * 1024 or height > 64 * 1024 * 1024 // max(1, row_bytes):
         return False
+    expected_length = (row_bytes + 1) * height
     try:
-        decoded = zlib.decompress(b"".join(idat))
+        decompressor = zlib.decompressobj()
+        decoded = decompressor.decompress(b"".join(idat), expected_length + 1)
+        if decompressor.unconsumed_tail:
+            return False
+        decoded += decompressor.flush()
     except zlib.error:
         return False
-    if len(decoded) != (row_bytes + 1) * height:
+    if (len(decoded) != expected_length or decompressor.unused_data or not decompressor.eof):
         return False
     bytes_per_pixel = max(1, channels * bytes_per_sample)
     previous = bytearray(row_bytes)
@@ -202,7 +231,8 @@ def _valid_png(data):
     return has_pixel_data
 
 
-def check_generated_resources(resources, fmt, executable=None, expected_generated=None):
+def check_generated_resources(resources, fmt, executable=None, expected_generated=None,
+                             report_executable=None):
     # PulpControlShipping, PulpThirdPartyNotices and pulp_app_icon contribute
     # these files in addition to the checked-in notices and build information.
     control_fmt = "AUv2" if fmt == "AU" else fmt
@@ -232,14 +262,16 @@ def check_generated_resources(resources, fmt, executable=None, expected_generate
     require(all(path.is_file() and not path.is_symlink() for path in required),
             f"{fmt}: missing or incomplete control manifest set")
     if executable is not None:
+        artifact_executable = report_executable or executable
         require(executable.is_file() and not executable.is_symlink(),
                 f"{fmt}: governed executable is missing")
         records[report.name].update(
-            artifact=str(executable.resolve()), artifact_size_bytes=executable.stat().st_size,
+            artifact=str(artifact_executable.resolve()), artifact_size_bytes=executable.stat().st_size,
             symbol_scanner="nm", dependency_scanner="otool", architecture_scanner="lipo",
             packaged_dependency_binaries_scanned=1)
     base = {"LICENSE", "upstream-source.json", "ModelNotices", "pulp-build-info.json"}
-    inspector_obj = shipping_obj = report_obj = None
+    inspector_obj = shipping_obj = report_obj = notices_obj = None
+    notices_txt = None
     for path in resources.iterdir():
         if path.name in base:
             continue
@@ -252,6 +284,8 @@ def check_generated_resources(resources, fmt, executable=None, expected_generate
                 shipping_obj = obj
             elif path == report:
                 report_obj = obj
+            elif path.name == "ThirdPartyNotices.json":
+                notices_obj = obj
             if path == shipping:
                 require(obj.get("control_manifest_sha256") == gate.package_sha256(inspector),
                         f"{fmt}: stale control manifest digest")
@@ -263,9 +297,13 @@ def check_generated_resources(resources, fmt, executable=None, expected_generate
                 valid = valid and isinstance(sdks, list) and isinstance(obj.get("sdks_without_manifest"), list)
                 valid = valid and isinstance(notices, list) and bool(notices)
                 valid = valid and all(isinstance(item, dict) and item.get("name")
-                                      and item.get("version") and item.get("license") for item in notices)
+                                      and item.get("version") and item.get("license")
+                                      and isinstance(item.get("license_text"), str)
+                                      and bool(item["license_text"].strip())
+                                      for item in notices)
         elif path.name == "ThirdPartyNotices.txt":
             text = path.read_text()
+            notices_txt = text
             valid = (text.startswith(f"Third-party notices for {gate.NAME} ({fmt})\n\n")
                      and "This software includes the third-party components listed below." in text
                      and text.endswith("\n") and len(text) >= 128)
@@ -273,26 +311,39 @@ def check_generated_resources(resources, fmt, executable=None, expected_generate
             data = path.read_bytes()
             valid = len(data) >= 16 and data[:4] == b"icns" and int.from_bytes(data[4:8], "big") == len(data)
             offset = 8
-            seen = png = False
+            seen = seen_png = False
+            png = True
             while valid and offset < len(data):
                 valid = offset + 8 <= len(data)
                 if not valid:
                     break
+                tag = data[offset:offset + 4]
                 length = int.from_bytes(data[offset + 4:offset + 8], "big")
                 valid = length > 8 and offset + length <= len(data)
                 if valid:
                     payload = data[offset + 8:offset + length]
-                    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
-                        png = _valid_png(payload)
+                    valid = tag in ICNS_PNG_TYPES | ICNS_LEGACY_TYPES | ICNS_INFO_TYPES
+                    if valid and tag in ICNS_PNG_TYPES:
+                        seen_png = True
+                        valid = payload.startswith(b"\x89PNG\r\n\x1a\n") and _valid_png(payload)
+                        png = png and valid
+                    elif valid and tag in ICNS_INFO_TYPES:
+                        try:
+                            valid = isinstance(plistlib.loads(payload), dict)
+                        except (plistlib.InvalidFileException, ValueError, TypeError):
+                            valid = False
                 offset += length
                 seen = True
-            valid = valid and seen and png and offset == len(data)
+            valid = valid and seen and seen_png and png and offset == len(data)
         else:
             raise ValueError(f"unexpected distribution resource: {path}")
         require(valid, f"invalid generated resource: {path}")
         if expected_generated is not None and path.name in expected_generated:
             require(path.read_bytes() == expected_generated[path.name],
                     f"{fmt}: generated resource differs from governed output")
+    require(isinstance(notices_obj, dict) and isinstance(notices_txt, str)
+            and notices_txt == _third_party_notices_text(notices_obj),
+            f"{fmt}: third-party notice JSON/TXT mismatch")
     require(isinstance(inspector_obj, dict) and isinstance(inspector_obj.get("capabilities"), list),
             f"{fmt}: missing production capability declarations")
     require(isinstance(shipping_obj, dict)
@@ -301,7 +352,8 @@ def check_generated_resources(resources, fmt, executable=None, expected_generate
             f"{fmt}: inconsistent production capability count")
     require(isinstance(report_obj, dict), f"{fmt}: missing shipping report")
     if executable is not None:
-        require(Path(report_obj.get("artifact", "")).resolve() == executable.resolve()
+        artifact_executable = report_executable or executable
+        require(Path(report_obj.get("artifact", "")).resolve() == artifact_executable.resolve()
                 and type(report_obj.get("artifact_size_bytes")) is int
                 and report_obj["artifact_size_bytes"] == executable.stat().st_size
                 and report_obj.get("symbol_scanner") == "nm"
@@ -325,8 +377,9 @@ def check_generated_resources(resources, fmt, executable=None, expected_generate
                 f"{fmt}: shipping manifest identity markers are absent from executable")
 
 
-def check_distribution_resources(resources, fmt, executable=None, expected_generated=None):
-    check_generated_resources(resources, fmt, executable, expected_generated)
+def check_distribution_resources(resources, fmt, executable=None, expected_generated=None,
+                                 report_executable=None):
+    check_generated_resources(resources, fmt, executable, expected_generated, report_executable)
     names = os.listdir(resources)
     for label in ("LICENSE", "upstream-source.json", "ModelNotices"):
         require([name for name in names if name.casefold() == label.casefold()] == [label],
@@ -487,8 +540,9 @@ def stage(args):
                     == checksums[fmt], f"{fmt}: executable differs from the governed build")
             source_executable = builds[relative] / "Contents/MacOS" / gate.NAME
             expected_generated = governed_generated_resources(args.build, fmt)
-            check_distribution_resources(copy / "Contents/Resources", fmt, source_executable,
-                                         expected_generated)
+            check_distribution_resources(copy / "Contents/Resources", fmt,
+                                         copy / "Contents/MacOS" / gate.NAME,
+                                         expected_generated, report_executable=source_executable)
             path = copy / "Contents/Resources/pulp-build-info.json"
             record = read_record(path)
             require(gate.provider_path(copy, fmt, record, name).read_bytes() == sdk.provider_bytes,
