@@ -1,5 +1,35 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 11:20 UTC
+
+**v0.0.4 remains on hold.** The latest public release was [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3).
+The [Pulp v1.317.0 workflow](https://github.com/Generous-Corp/pulp/actions/runs/52092450528)
+had 12 successful jobs. The [Darwin arm64](https://github.com/Generous-Corp/pulp/actions/runs/52092450528/job/161098465050)
+and [Darwin x64](https://github.com/Generous-Corp/pulp/actions/runs/52092450528/job/161098465059) smoke jobs were queued.
+GitHub returned HTTP 404 for the v1.317.0 release by tag. No official checksum
+manifest was available there. The CI archive is diagnostic only. Pulp 1.316.0
+remains held and A2 realtime support remains unverified.
+
+All eight pull requests were open. Linux x64, Windows x64, CodeQL and three
+analysis jobs passed on each head. The required GitHub Actions `review-verdict`
+status is separate from these checks and from native macOS acceptance.
+
+| Pull request | Exact head | Native macOS | Review verdict |
+|---|---|---|---|
+| [PR 67](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/67) (ready) | [`92e547628d687bce7499e14725ec36488040fa5c`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/92e547628d687bce7499e14725ec36488040fa5c) | [success](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52085911438/job/161053194082) | [success](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52094436230) |
+| [PR 68](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/68) (ready) | [`14de993f2715f8b194100c93fa3ef5c3e3fb6f20`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/14de993f2715f8b194100c93fa3ef5c3e3fb6f20) | [success](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52094052363/job/161079349193) | [success](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52100709946) |
+| [PR 69](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/69) (ready) | [`728d51906619cda9808456838889193a0f6fb4f8`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/728d51906619cda9808456838889193a0f6fb4f8) | [queued](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52099517487/job/161096918748) | [success](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52099764059) |
+| [PR 70](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/70) (draft) | [`5388e71850bc1b5864dd1d894df02108033a72ba`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/5388e71850bc1b5864dd1d894df02108033a72ba) | [queued](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52090728649/job/161068653371) | [pending](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52091563473) |
+| [PR 71](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/71) (draft) | [`87379755729cd553c968dd03e2a4c16031187194`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/87379755729cd553c968dd03e2a4c16031187194) | [queued](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52092999429/job/161075930410) | No status |
+| [PR 72](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/72) (draft) | [`b5add16b615733add4b39e442e2161b2ddd66f8c`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b5add16b615733add4b39e442e2161b2ddd66f8c) | [queued](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52094452697/job/161080619223) | No status |
+| [PR 73](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/73) (draft) | [`129181b08559564d3f48ddddb4f97e5b37d05e32`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/129181b08559564d3f48ddddb4f97e5b37d05e32) | [queued](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52094891159/job/161082070383) | No status |
+| [PR 74](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/74) (draft) | [`f8647e4ec6eb299021794fba21688ab9c037c8ab`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f8647e4ec6eb299021794fba21688ab9c037c8ab) | [queued](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52098039021/job/161092198666) | No status |
+
+The steward owns admission. Verify the merge parents on main before using any
+change as a release input.
+
+## Earlier observations
+
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
 showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 05:01 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
