@@ -441,12 +441,18 @@ def validate_required_observation(value, name: str, manifest_provenance: dict,
         # an otherwise valid-looking ``pid=...`` string.
         success_words = {"ok", "pass", "passed", "success", "succeeded",
                          "verified", "complete", "completed", "true", "yes", "1"}
+        result_fields = {"passed", "success", "verified", "ok", "status", "result", "state"}
+        failure_fields = {"error", "failure", "failed", "exception"}
         for field in fields:
             key, result = field.split("=", 1)
-            if key in {"passed", "success", "verified", "ok"}:
-                require(result.casefold() in success_words,
-                        f"required observation {name} failed")
-            elif key in {"status", "result", "state"}:
+            normalized_key = key.casefold()
+            # Process identity is positive evidence. Explicit error/failure
+            # fields are never admissible, even when their value is a benign
+            # looking word, because a producer must omit them rather than
+            # smuggle a failed observation through this free-form grammar.
+            require(normalized_key not in failure_fields,
+                    f"required observation {name} failed")
+            if normalized_key in result_fields:
                 require(result.casefold() in success_words,
                         f"required observation {name} failed")
         process_ids = [field[4:] for field in fields if field.startswith("pid=")]
