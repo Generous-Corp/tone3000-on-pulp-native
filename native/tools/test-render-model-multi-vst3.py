@@ -46,7 +46,50 @@ def check_slots(renderer: Path, vst3: Path) -> None:
         for name in ("timings.ns", "deadlines.ns"):
             if len((root / name).read_text().splitlines()) != 65:
                 raise AssertionError(f"{name} must include the last partial block")
+        slots = [line for line in result.stdout.splitlines() if line.startswith("vst3_slot ")]
+        if len(slots) != 0:
+            raise AssertionError(f"slots with their own inputs are not compared: {slots}")
+        same = subprocess.run([*cmd[:cmd.index("--lane-output-prefix")],
+                               *cmd[cmd.index("--lane-output-prefix") + 2:]],
+                              text=True, capture_output=True, timeout=60, env=env)
+        reported = [line.split() for line in same.stdout.splitlines() if line.startswith("vst3_slot ")]
+        if same.returncode or [line[1] for line in reported] != ["index=1", "index=2", "index=3"] \
+                or any(line[3] != "max_difference=0" for line in reported):
+            raise AssertionError(f"expected three equal slots: {same.stdout} {same.stderr}")
         print("PASS: four independent VST3 slots, no headless model load, 65 callbacks")
+
+
+def check_refusals(renderer: Path) -> None:
+    """Rules that refuse an invocation before any model or plug-in is loaded."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        audio = root / "input.wav"
+        with wave.open(str(audio), "wb") as wav:
+            wav.setparams((2, 2, 48000, 0, "NONE", ""))
+            wav.writeframes(bytes(4 * 256))
+        saved = root / "saved.state"
+        saved.write_bytes(b"state")
+        outputs = [audio, root / "out.wav", root / "out.ns"]
+        preset = [root / "absent.tonepreset", *outputs]
+        model = [root / "absent.nam", *outputs]
+        cases = (
+            ([*model, "--gate", "on"], "Expected --gate off"),
+            ([*preset, "--gate", "off"], "--gate off applies only"),
+            ([*model, "--gate", "off", "--vst3", root / "x.vst3", "--state", saved],
+             "--gate off applies only"),
+            ([*model, "--restore-headless-state", saved, "--thread-report", root / "out.wav"],
+             "Conflicting output"),
+            ([*model, "--thread-report", audio], "thread report names another file"),
+            ([*model, "--vst3", root / "x.vst3", "--state", saved, "--thread-report", saved],
+             "thread report names another file"),
+            ([*model, "--thread-report", root / "out.wav"], "thread report names another file"),
+        )
+        for arguments, reason in cases:
+            result = subprocess.run([renderer, *arguments], text=True, capture_output=True,
+                                    check=False, timeout=60)
+            if result.returncode == 0 or reason not in result.stderr:
+                raise AssertionError(f"expected refusal '{reason}': {result.stdout} {result.stderr}")
+    print(f"PASS: {len(cases)} invocations refused")
 
 
 def main() -> int:
@@ -55,6 +98,8 @@ def main() -> int:
     parser.add_argument("--vst3", type=Path, help="TONE3000 bundle for the four-slot runtime regression")
     args = parser.parse_args()
     source = Path(__file__).with_name("render-model.cpp").read_text()
+    if source.index("const ProcessSample after = ") > source.index("t3k::render::threadReport()"):
+        raise AssertionError("process metrics must be sampled before the thread report is written")
     if "if (host && instanceCount > 1)" not in source:
         raise AssertionError("headless aggregation must guard the nullable host")
     if "if (plugin && instanceCount > 1)" not in source:
@@ -67,6 +112,7 @@ def main() -> int:
         if option not in usage:
             raise AssertionError(f"usage omits {option}")
     print("PASS: guarded host aggregation and multi-instance VST3 usage")
+    check_refusals(args.renderer.resolve(strict=True))
     if args.vst3:
         check_slots(args.renderer.resolve(strict=True), args.vst3.resolve(strict=True))
     else:
