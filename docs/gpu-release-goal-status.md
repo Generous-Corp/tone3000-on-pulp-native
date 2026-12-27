@@ -2184,3 +2184,47 @@ Editor evidence is under
 | `ten2-results.json` | 3,153 | `26178bce09c72a434c7c35fdaeb41bb90911462ac67be65ac740e7dfb0d8a6fc` |
 | `layers-all.json` | 68,959 | `b149a644677262f38104929306022f0594b306d99ca93574e45c5b9fdc664ad3` |
 | `editor-2.md` | 2,387 | `6d7c10f704b0fccec984cae44b7a45e576b643c44951d64c9bf1393b3fcfe70e` |
+
+## 2026-12-27 execution-loop update — 15:31 UTC
+
+The release loop remains active with independent provider, shader, benchmark and
+release-preflight lanes running in parallel.
+
+Pulp PR 14362 is a draft and remains unarmed at exact head
+`e614872e0cf1b893f36dfcc460d53b4f0a37d9f4`. The A1 physical regression passed
+532/532 assertions on both the M5 Max and M3 Ultra. Astra passed the exact head.
+The CI snapshot has 33 checks, with native checks still running. The A1 lane
+reported five 44.1 kHz diagnostic renders below -103 dBFS, but the diagnostic
+runs still missed scheduled deadlines and one 32-frame repeat reported 16
+fallbacks. This does not qualify the runtime matrix.
+
+The A2 provider lifetime repair is committed at
+`abb22c5da607657d8d78054468e420365e69875b`. Focused official-Dawn tests passed
+400 assertions in 33 convolution-session cases, 7 release-refusal assertions,
+27 lifecycle assertions in 3 cases, and 4,834 assertions in the merged A2
+filter. Astra passed the exact head. The second full gates run is still in
+progress. This CPU contract and lifecycle work does not establish A2 realtime
+GPU support.
+
+The official Pulp version-bump PR 14361 is at
+`7c339ec82fd6424b265096a62abd967286fadcba`. CI is still building and the only
+current review-verdict failure says the standing reviewer has not yet named the
+exact head. Shipyard reported that release automation owns the next action.
+The held Pulp 1.317.0 SDK remains unsuitable as the final SDK because it predates
+PR 14358. No build or publication uses the held SDK.
+
+Perfetto follow-up evidence remains diagnostic only. The archived M3 timing run
+read back 164,608 slots and 164,608 callback slices with all SQL checks matching.
+It recorded 143 GPU-mode deadline misses, including 68 in the 96 kHz four-instance
+64-frame cells. Astra passed the offline review. The evidence is retained under
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/qualified-source-matrix-1304/perfetto-followup`.
+The benchmark harness parser regression suite passed 29 tests. Its transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/benchmark-harness-1530.log`
+with SHA-256 `238c357197628fd318557c174a646641162fb41ffbe7a498e13b58e163ef25ee`.
+
+The registered `T3K_CATALOG_CLIENT_ID` is not present in the current shell and
+must come from the authorized GitHub secret route before a distributable
+catalog-sign-in build. Live Logic, REAPER and Pro Tools receipts remain open.
+AAX PACE customer number and wrap configuration remain externally owned. The
+existing Apple-only package is a recovery artifact and is not the publication
+candidate.
