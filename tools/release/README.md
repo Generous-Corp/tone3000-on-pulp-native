@@ -5,6 +5,13 @@ versions without `v`, and the expected Developer ID team. Retain both original a
 Take approved SHA-256 values from the Pulp release record and its Vellum lock file.
 Never derive them from the inputs under test.
 
+The release validator requires a reviewed `APPROVED_SDK` entry covering the
+Pulp version, tagged source commit, macOS arm64 SDK archive digest, Vellum
+version and locked Vellum archive digest. With no entry, validation fails.
+The same check runs before build, staging, installer validation, live receipt
+verification and publication. Retain the tagged verifier and marker checks
+even when the pins match.
+
 **Held Pulp SDK versions**
 
 1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0, 1.314.1, 1.315.0, 1.316.0, 1.317.0, 1.318.0
@@ -12,9 +19,17 @@ Never derive them from the inputs under test.
 Pulp 1.318.0 adds the [CPU A2 reference program](https://github.com/Generous-Corp/pulp/blob/27cac10bc3b2db6323a75b931d91a511b0e99b31/core/gpu_audio/src/detail/cpu_shared_io_provider.cpp#L508-L517).
 Its [Dawn provider](https://github.com/Generous-Corp/pulp/blob/27cac10bc3b2db6323a75b931d91a511b0e99b31/core/gpu_audio/src/detail/dawn_shared_io_provider.hpp#L172-L179)
 only exposes convolution and WaveNet program factories. It also predates
-the [arena repair](https://github.com/Generous-Corp/pulp/pull/14364).
-The release validator holds this version based on the tagged source.
-Require a corrected SDK and independent realtime A2 results before shipping.
+the [arena repair](https://github.com/Generous-Corp/pulp/commit/61fb90ee92020e699fc6c4f24136b39e788553ae)
+and [A1 precision fix](https://github.com/Generous-Corp/pulp/commit/c33a810cfbfca1bbfcdee0ffd2680c5bbbd06ac7).
+Reject both this version and its
+[197,200,270-byte macOS arm64 archive](https://github.com/Generous-Corp/pulp/releases/download/v1.318.0/pulp-sdk-darwin-arm64.tar.gz)
+even under a different name. The downloaded archive matched its
+[published SHA-256](https://github.com/Generous-Corp/pulp/releases/download/v1.318.0/SHA256SUMS)
+of `b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be`.
+
+For v0.0.4, verify A2 Lite and Full on CPU with both processing preferences.
+Only eligible A1 models may use GPU audio. A2 GPU execution requires separate
+realtime qualification before any later release can claim support.
 
 The [Pulp 1.317.0 source](https://github.com/Generous-Corp/pulp/commit/8b1b9422ff330b27eef47efd45978b03c2195ce4)
 predates the [CPU A2 reference merge](https://github.com/Generous-Corp/pulp/commit/be3106b6dcdcb996bd847bd686e01db59e38f266).
@@ -24,7 +39,7 @@ even if relabeled. Its [published SHA-256](https://github.com/Generous-Corp/pulp
 is `1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406`.
 
 The [1.316.0 macOS arm64 SDK](../../docs/release-evidence/pulp-1.316.0-arm64.md)
-predates the required A2 provider integration. Its library marker scan passed,
+predates both repairs. Its library marker scan passed,
 but the inspected GPU archives lack the named A2 provider symbols. The release
 validator rejects this version and the official archive digest even under a
 different version. CI compatibility checks do not qualify it for distribution.

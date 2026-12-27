@@ -44,6 +44,10 @@ class LiveReceipt(unittest.TestCase):
                              team="A" * 10, package_sha256="a" * 64, package_size=1000,
                              source="c" * 40, sdk="9.9.9", pulp="d" * 40, sdk_archive_sha256="e" * 64,
                              vellum_version="0.2.13", vellum_archive_sha256="f" * 64)
+        pin = installer.ReleaseSDK("9.9.9", "d" * 40, "e" * 64, "0.2.13", "f" * 64)
+        approval = mock.patch.object(installer, "APPROVED_SDK", pin)
+        approval.start()
+        self.addCleanup(approval.stop)
         self.approval_path = self.root / "approved.json"
         self.pin = save(self.approval_path, self.approval)
         self.approved = gate.read_installer(self.approval_path, self.pin)
@@ -177,6 +181,8 @@ class LiveReceipt(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
             gate.read_installer(self.approval_path, "0" * 64)
         for key, value in (("sdk", "1.315.0"), ("vellum_version", "0.2.12"),
+                           ("pulp", "1" * 40), ("sdk_archive_sha256", "2" * 64),
+                           ("vellum_archive_sha256", "3" * 64),
                            ("sdk_archive_sha256", next(iter(installer.HELD_SDK_ARCHIVE_SHA256))),
                            ("source", "not-a-commit"), ("package_size", False), ("version", "0.0.3")):
             with self.subTest(key=key), self.assertRaises(ValueError):

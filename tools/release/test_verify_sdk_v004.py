@@ -61,6 +61,7 @@ class SDKFixture(unittest.TestCase):
         with tarfile.open(self.args.sdk_archive, "w:gz") as tar:
             tar.add(self.args.sdk_prefix, arcname="pulp-sdk")
         self.args.sdk_archive_sha256 = hashlib.sha256(self.args.sdk_archive.read_bytes()).hexdigest()
+        self.fixture.pin_fixture()
 
     def fake_sdk_run(self, *command):
         args = self.args
@@ -247,6 +248,7 @@ handoff = build_handoff(root, sdk_source_sha=sys.argv[2], platform=sys.argv[3], 
     def test_rejects_provider_with_a_forbidden_marker(self):
         self.fixture.pack_vellum([fixtures.PROVIDER], fixtures.provider_bytes(content=b"PULP_TEST_POINTER_DRAG"))
         self.args.vellum_archive_sha256 = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
+        self.fixture.pin_fixture()
         with self.assertRaisesRegex(ValueError, "forbidden marker"):
             self.check()
 
@@ -357,6 +359,7 @@ handoff = build_handoff(root, sdk_source_sha=sys.argv[2], platform=sys.argv[3], 
         image[8] = 2  # CPU_SUBTYPE_ARM64E
         self.fixture.pack_vellum([fixtures.PROVIDER], bytes(image))
         self.args.vellum_archive_sha256 = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
+        self.fixture.pin_fixture()
         with self.assertRaisesRegex(ValueError, "arm64 Vellum provider layout"):
             self.check()
 
@@ -460,6 +463,7 @@ handoff = build_handoff(root, sdk_source_sha=sys.argv[2], platform=sys.argv[3], 
     def test_vellum_must_match_pinned_release(self):
         self.fixture.pack_vellum([fixtures.PROVIDER, "other.dylib"])
         self.args.vellum_archive_sha256 = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
+        self.fixture.pin_fixture()
         with self.assertRaisesRegex(ValueError, "Pulp release lock"):
             self.check()
 
