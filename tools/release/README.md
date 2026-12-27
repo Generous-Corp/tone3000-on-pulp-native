@@ -7,7 +7,13 @@ Never derive them from the inputs under test.
 
 **Held Pulp SDK versions**
 
-1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0, 1.314.1
+1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0, 1.314.1, 1.315.0
+
+The [1.315.0 macOS arm64 SDK](../../docs/release-evidence/pulp-1.315.0-arm64.md)
+also contains development reload markers in `libpulp-format-core.a`. The
+official release asset and checksum were verified, then scanned with the
+tagged Pulp `PulpReleaseArtifactScan.cmake` at source commit
+`d1478eee1fe2e5ae0e811dd082ed7aeb89227c7f`. Keep it out of distribution.
 
 The [1.314.1 macOS arm64 SDK](../../docs/release-evidence/pulp-1.314.1-arm64.md)
 still contains three development reload markers in `libpulp-format-core.a`.
