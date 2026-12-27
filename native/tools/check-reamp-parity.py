@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 
-def samples(path):
+def samples(path, channels):
     format_fields = None
     data = None
     wav = path.read_bytes()
@@ -28,8 +28,10 @@ def samples(path):
         elif kind == b"data":
             data = wav[offset:end]
         offset = end + length % 2
-    if format_fields != (3, 1, 48000, 192000, 4, 32) or not data or len(data) % 4:
-        raise ValueError(f"{path}: expected nonempty 48 kHz mono float32 WAV")
+    frame_bytes = 4 * channels
+    if (format_fields != (3, channels, 48000, 48000 * frame_bytes, frame_bytes, 32)
+            or not data or len(data) % frame_bytes):
+        raise ValueError(f"{path}: expected nonempty 48 kHz {channels}-channel float32 WAV")
     values = array.array("f")
     values.frombytes(data)
     if sys.byteorder != "little":
@@ -45,6 +47,9 @@ def main():
     parser.add_argument("gpu", type=Path)
     parser.add_argument("--tracks", type=int, required=True)
     parser.add_argument("--frames", type=int, required=True)
+    parser.add_argument("--channels", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--report-only", action="store_true",
+                        help="report the residual without applying the -95 dBFS threshold")
     args = parser.parse_args()
     if min(args.tracks, args.frames) < 1:
         parser.error("tracks and frames must be positive")
@@ -52,10 +57,13 @@ def main():
     try:
         for track in range(1, args.tracks + 1):
             name = f"{track}.wav"
-            cpu = samples(args.cpu / name)
-            gpu = samples(args.gpu / name)
-            if len(cpu) != args.frames or len(gpu) != args.frames or not any(cpu):
-                raise ValueError(f"{name}: invalid frame count or silent CPU reference")
+            cpu = samples(args.cpu / name, args.channels)
+            gpu = samples(args.gpu / name, args.channels)
+            expected_samples = args.frames * args.channels
+            if len(cpu) != expected_samples or len(gpu) != expected_samples:
+                raise ValueError(f"{name}: invalid frame count")
+            if not any(cpu) or (args.report_only and not any(gpu)):
+                raise ValueError(f"{name}: silent audio")
             peaks.append(max(abs(a - b) for a, b in zip(cpu, gpu)))
     except (OSError, ValueError) as error:
         parser.exit(2, f"{error}\n")
@@ -70,7 +78,7 @@ def main():
         "peak_residual_dbfs": peak_dbfs,
         "passed": passed,
     }))
-    return 0 if passed else 1
+    return 0 if passed or args.report_only else 1
 
 
 if __name__ == "__main__":

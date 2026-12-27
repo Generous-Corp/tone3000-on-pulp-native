@@ -1,20 +1,44 @@
 # Release validation
 
-Run on macOS after signing, notarizing and stapling the combined installer.
-Supply the approved source and Pulp commits as full lowercase hashes, the SDK
-and Vellum versions without a leading `v`, and the expected Apple Developer
-team ID. Retain both original archives used for the build. Take the Pulp
-SHA-256 from the approved release record and the Vellum SHA-256 from that
-Pulp commit's lock file. Never derive the approved values from the files
-under test or the package itself.
+Run on macOS after signing, notarization and stapling. Use full lowercase commit hashes,
+versions without `v`, and the expected Developer ID team. Retain both original archives.
+Take approved SHA-256 values from the Pulp release record and its Vellum lock file.
+Never derive them from the inputs under test.
 
-Pulp 1.309.0, 1.310.0, 1.311.0 and 1.312.0 are held.
+**Held Pulp SDK versions**
+
+1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0, 1.314.1, 1.315.0, 1.316.0
+
+The [1.316.0 macOS arm64 SDK](../../docs/release-evidence/pulp-1.316.0-arm64.md)
+predates the required A2 provider integration. Its library marker scan passed,
+but the inspected GPU archives lack the named A2 provider symbols. The release
+validator rejects this version and the official archive digest even under a
+different version. CI compatibility checks do not qualify it for distribution.
+
+The [1.315.0 macOS arm64 SDK](../../docs/release-evidence/pulp-1.315.0-arm64.md)
+also contains development reload markers in `libpulp-format-core.a`. The
+official release asset and checksum were verified, then scanned with the
+tagged Pulp `PulpReleaseArtifactScan.cmake` at source commit
+`d1478eee1fe2e5ae0e811dd082ed7aeb89227c7f`. Keep it out of distribution.
+
+The [1.314.1 macOS arm64 SDK](../../docs/release-evidence/pulp-1.314.1-arm64.md)
+still contains three development reload markers in `libpulp-format-core.a`.
+The validator rejects both the version and the archive digest, including a relabeled copy.
+
+The 1.313.0 release and
+[1.314.0 release](https://github.com/Generous-Corp/pulp/releases/tag/v1.314.0)
+contain development reload markers. The 1.314.0 macOS arm64 SDK matches the
+tarball inside [CI artifact 17909894270](https://github.com/Generous-Corp/pulp/actions/runs/51940361530/artifacts/17909894270)
+byte for byte. The [download receipts](../../docs/release-evidence/pulp-1.314.0-arm64.md)
+record separate SHA-256 values for the ZIP and tarball. The [validator](validate_v004.py)
+also rejects the inspected archives by digest under any version.
+
 The [1.312.0 lock](https://github.com/Generous-Corp/pulp/blob/dd72be54ebc01cf663e7e800e398f0de9c929684/pulp.lock#L2-L11)
 still uses Vellum 0.2.12. Require Vellum 0.2.13 or newer and verify the provider
 passes the [shipping scan](https://github.com/Generous-Corp/pulp/issues/14167).
 
 ```sh
-tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
+tools/release/validate-v004.sh "$PKG" --package-sha256 "$STAPLED_PACKAGE_SHA256" --source "$SOURCE_SHA" \
   --sdk "$PULP_SDK_VERSION" --sdk-archive "$PULP_SDK_ARCHIVE" \
   --sdk-archive-sha256 "$APPROVED_PULP_SDK_ARCHIVE_SHA256" \
   --vellum-version "$VELLUM_VERSION" --vellum-archive "$VELLUM_SDK_ARCHIVE" \
@@ -22,20 +46,81 @@ tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
   --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
 ```
 
-The validator hashes each archive and compares the result to its approved
-digest and to every bundle's build-info record. It checks every component BOM,
-the five product identities and install paths, source provenance, binary
-development markers, strict Developer ID signatures, installer ticket, and
-Gatekeeper assessments of the package and standalone app. PACE Fusion wrapping
-is optional. When an AAX bundle contains a PACE envelope, the validator checks
-its nested signature and runs Fusion's `wraptool verify`. An Apple-signed AAX
-without that optional envelope is accepted and reported as Apple-only. A partial
-PACE envelope fails closed. Apple command line tools and Python 3 are required.
-It does not install or publish. Independently verify the approved SDK archive
-and Vellum version before building. Retain the accepted notarization receipt,
-AAX Validator result and live host receipts separately.
+Pin `STAPLED_PACKAGE_SHA256` after stapling. The validator hashes a private
+read-only copy and uses it for all installer checks. On success stdout carries
+one JSON receipt with the checked package SHA-256, byte count and provenance.
+Use an isolated release account. The validator ignores the process temp root for
+installer checks and verifies the private directory and file identities around
+each Apple installer command. It also compares the expanded tree’s file and
+directory identities before and after every path-based inspection command.
+Retain it. Revalidate the upload input and downloaded private draft with the
+approved digest before publication, as described in the
+[release checklist](../../docs/release-v0.0.4-checklist.md#publication-gate).
 
-Run `python3 -B tools/release/test_validate_v004.py` for synthetic regression
-tests. On macOS one test builds and expands an unsigned installer to check
-Apple's generated manifest. Signature, ticket, and host checks are outside
-the scope of these tests.
+The [publication checker](verify_v004_publication.py) uses `ghread` for fresh
+tag and release metadata. Run it under the release workflow’s exclusive writer
+lock immediately before and after promotion. It requires the approved receipt
+digest, release ID, both asset IDs and exact names `TONE3000-0.0.4.pkg` and
+`TONE3000-0.0.4.pkg.sha256`. The checksum must contain the lowercase package
+digest, two spaces, the package name and one newline. A draft may lack a tag.
+The published tag must point directly to the approved commit. This check never
+uploads, edits, publishes or locks a release.
+
+The validator checks both archive hashes against their pins and every build record.
+It scans the hashed Pulp tarball for forbidden byte markers in all `.a`, `.dylib`,
+`.o` and `.so` members, including unused objects in static libraries. The archive
+must include the format core and GPU audio libraries. This byte check complements
+the separate tagged Pulp scanner for demangled symbols and dependencies. Retain
+the independent pre-build SDK provenance and scan receipts.
+
+It checks all five identities, component BOMs, provenance, development markers,
+strict Developer ID signatures, the installer ticket, and
+Gatekeeper assessments of the package and app. Each bundle must declare exactly
+one provider matching the approved darwin-arm64 Vellum archive. The validator
+checks the Mach-O signature layout and size fields, compares the other bytes,
+and verifies the provider’s Developer ID. Keep signed file hashes for host checks.
+
+Each product and any nested PACE bundle must have a regular file named
+`Contents/Info.plist`, with no differently cased copy. The validator checks
+the same bytes with macOS `plutil` and a parser that rejects duplicate keys
+in XML and binary plists. Bundle identity fields must have no platform or
+device overrides. Product and nested provider metadata plists are limited to
+64 KiB, 32 levels of nesting, 256 entries per dictionary, 256 items per array
+and 8192 values. Non-finite real values are rejected.
+
+Use the script-free arm64 Distribution emitted by Pulp’s combined installer.
+Only its title, organization, options, flat outline, five choices, and exact
+component and bundle references are accepted. Use five components containing only BOM, PackageInfo and
+Payload. Each component upgrades its fixed bundle path. No scripts, relocation,
+custom distribution resources or unrelated paths are allowed. Both Distribution
+and PackageInfo reject DTDs, processing instructions and namespaces. Reject setuid
+and setgid bits on the installer, payload files and directories. Each BOM must
+specify root:wheel ownership. Keep the full `pkgbuild` BOM. A path-only
+`mkbom -s` manifest lacks the required modes. Require 0755 for directories and 0555 or 0755
+for each product and PACE executable. Other regular files may also use 0444 or
+0644. These modes preserve access for ordinary users after root installation. Only the AAX
+`Contents/Factory Presets` directory may be empty.
+
+An Apple-signed AAX without copy protection requires no Fusion tools. The
+validator reports this on stderr and still checks the AAX and its provider
+against the expected Developer ID team. An incomplete or undeclared PACE
+envelope fails validation.
+
+For wrapped AAX, the PACE v1 bundle `Contents/__Pace_Eden.bundle` must match
+its Distribution record and pass strict verification with the same Developer ID team. The only
+permitted link is `Contents/Resources/__Pace_Eden/Signatures/codesign.dsig`
+to the regular signature file inside that signed bundle. Both entries must
+appear in the BOM with matching modes, path spelling and link text. Regular
+payload files cannot have extra hardlinks. PackageInfo, Distribution and
+the embedded PACE plist must agree. The validator also requires a successful
+`wraptool verify` on the wrapped AAX. Only these PACE paths may use the
+reserved names, including `Signatures`. Both subtrees have a fixed inventory. The nested bundle contains
+only its Info.plist, executable, CodeResources and regular signature file.
+
+Requires Apple command line tools and Python 3. Only wrapped AAX requires
+PACE Fusion’s `wraptool`.
+Validation never installs or publishes. Verify both SDKs before building and
+retain the accepted notarization, AAX Validator and live host receipts separately.
+
+Run `python3 -B tools/release/test_validate_v004.py` for synthetic tests.
+Native macOS fixtures use unsigned installers and omit signature, ticket and host checks.

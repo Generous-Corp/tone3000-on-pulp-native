@@ -1,12 +1,16 @@
 #pragma once
 
 #include "Catalog.hpp"
+#include "CatalogRefreshPolicy.hpp"
 
 #include <pulp/runtime/url.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <string>
+#if defined(__APPLE__)
+#include <Security/Security.h>
+#endif
 
 namespace t3k {
 
@@ -14,7 +18,33 @@ class CatalogSignIn {
 public:
   static constexpr std::string_view clientId = T3K_CATALOG_CLIENT_ID;
 
+  static constexpr std::string_view signOutStatus(bool erased) noexcept {
+    return CatalogRefreshPolicy::signOutStatus(erased);
+  }
+
   ~CatalogSignIn() { cancel(); }
+
+  void restore() {
+#if defined(__APPLE__)
+    UInt32 length = 0;
+    void* data = nullptr;
+    if (SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+                                       sizeof(account_) - 1, account_, &length, &data, nullptr) == errSecSuccess) {
+      std::string token(static_cast<const char*>(data), length);
+      SecKeychainItemFreeContent(nullptr, data);
+      if (CatalogRefreshPolicy::validToken(token)) refreshToken = std::move(token);
+    }
+#endif
+  }
+
+  [[nodiscard]] bool signOut() {
+    cancel();
+    accessToken.clear();
+    refreshToken.clear();
+    const bool erased = eraseSavedRefreshToken();
+    status = signOutStatus(erased);
+    return erased;
+  }
 
   void start() {
     cancel();
@@ -23,6 +53,7 @@ public:
   }
 
   void cancel() {
+    refreshing_ = false;
     job_.cancel();
     response_.reset();
     deviceCode_.clear();
@@ -44,6 +75,12 @@ public:
       return true;
     }
     if (!response_) {
+      if (refreshPolicy_.canRefresh(now, accessToken.empty(), !refreshToken.empty(),
+                                    deviceCode_.empty(), !refreshing_)) {
+        refreshing_ = true;
+        submit("/api/v1/oauth/token", "grant_type=refresh_token&refresh_token=" +
+               pulp::runtime::form_encode(refreshToken) + "&client_id=" + std::string(clientId));
+      }
       if (!deviceCode_.empty() && now >= nextPoll_) {
         submit("/api/v1/oauth/token",
                "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=" +
@@ -65,7 +102,7 @@ public:
                                              std::int64_t{86400}));
     };
 
-    if (deviceCode_.empty()) {
+    if (deviceCode_.empty() && !refreshing_) {
       auto deviceCode = text("device_code");
       auto userCode = text("user_code");
       auto url = text("verification_uri");
@@ -88,21 +125,56 @@ public:
       return true;
     }
 
-    if (auto token = text("access_token"); response->ok() && !token.empty() && token.size() <= 8192 &&
-        token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") ==
-            std::string::npos) {
+    if (auto token = text("access_token"); response->ok() && CatalogRefreshPolicy::validToken(token)) {
       accessToken = std::move(token);
       tokenExpires_ = now + seconds("expires_in", 3600);
+      const auto storage = CatalogRefreshPolicy::acceptGrant(refreshing_, text("refresh_token"), refreshToken);
+      const auto persistence = storage == CatalogRefreshPolicy::Storage::erase
+          ? eraseSavedRefreshToken()
+          : storage == CatalogRefreshPolicy::Storage::write
+              ? writeSavedRefreshToken(refreshToken)
+              : true;
+      switch (CatalogRefreshPolicy::grantPersistenceOutcome(refreshing_, storage, persistence)) {
+      case CatalogRefreshPolicy::GrantPersistenceOutcome::reject:
+        accessToken.clear();
+        refreshToken.clear();
+        cancel();
+        status = "Could not finish TONE3000 sign-in";
+        return true;
+      case CatalogRefreshPolicy::GrantPersistenceOutcome::retainSession:
+        cancel();
+        refreshPolicy_.defer(now);
+        status = "Signed in, but could not save TONE3000 sign-in";
+        return true;
+      case CatalogRefreshPolicy::GrantPersistenceOutcome::complete:
+        break;
+      }
       cancel();
       status = "Signed in to TONE3000";
       return true;
     }
     const auto error = text("error");
+    if (refreshing_) {
+      if (error == "invalid_grant") {
+        const bool erased = signOut();
+        if (!erased) {
+          status = signOutStatus(false);
+          return true;
+        }
+      }
+      else {
+        cancel();
+        refreshPolicy_.defer(now);
+      }
+      status = "Could not restore TONE3000 sign-in";
+      return true;
+    }
     if (error == "slow_down" || !response->error.empty()) pollInterval_ += std::chrono::seconds(5);
     if (error == "authorization_pending" || error == "slow_down" || !response->error.empty()) {
       nextPoll_ = now + pollInterval_;
       return false;
     }
+    refreshing_ = false;
     cancel();
     status = error == "access_denied" ? "Sign-in declined" : "Could not sign in to TONE3000";
     return true;
@@ -115,8 +187,49 @@ public:
   std::string verificationUrl;
   std::string verificationCompleteUrl;
   std::string accessToken;
+  std::string refreshToken;
+  bool refreshing_ = false;
 
 private:
+  static constexpr char service_[] = "com.generouscorp.tone3000.oauth";
+  static constexpr char account_[] = "catalog";
+  static bool eraseSavedRefreshToken() {
+#if defined(__APPLE__)
+    SecKeychainItemRef item = nullptr;
+    const auto lookup = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+        sizeof(account_) - 1, account_, nullptr, nullptr, &item);
+    if (lookup == errSecItemNotFound) return true;
+    if (lookup != errSecSuccess) return false;
+    const auto deletion = SecKeychainItemDelete(item);
+    CFRelease(item);
+    return CatalogRefreshPolicy::persistentEraseSucceeded(
+        true, deletion == errSecSuccess || deletion == errSecItemNotFound);
+#else
+    return true;
+#endif
+  }
+
+  static bool writeSavedRefreshToken(std::string_view token) {
+#if defined(__APPLE__)
+    SecKeychainItemRef item = nullptr;
+    const auto lookup = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+        sizeof(account_) - 1, account_, nullptr, nullptr, &item);
+    if (lookup == errSecSuccess) {
+      const auto result = SecKeychainItemModifyAttributesAndData(
+          item, nullptr, static_cast<UInt32>(token.size()), token.data());
+      CFRelease(item);
+      return result == errSecSuccess;
+    }
+    if (lookup != errSecItemNotFound) return false;
+    return SecKeychainAddGenericPassword(nullptr, sizeof(service_) - 1, service_,
+        sizeof(account_) - 1, account_, static_cast<UInt32>(token.size()), token.data(), nullptr) ==
+        errSecSuccess;
+#else
+    (void)token;
+    return true;
+#endif
+  }
+
   using Clock = std::chrono::steady_clock;
 
   static bool isVerificationUrl(std::string_view url) {
@@ -143,6 +256,7 @@ private:
   pulp::runtime::BackgroundJobHandle job_;
   std::string deviceCode_;
   std::chrono::seconds pollInterval_{5};
+  CatalogRefreshPolicy refreshPolicy_;
   Clock::time_point nextPoll_;
   Clock::time_point codeExpires_;
   Clock::time_point tokenExpires_;

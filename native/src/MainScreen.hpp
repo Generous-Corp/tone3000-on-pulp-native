@@ -38,7 +38,7 @@ public:
       : resetRig_(&addAction("New rig", std::move(resetRig))),
         account_(&addAction("Account menu", std::move(account))),
         cpu_(&addAction("Use CPU audio", [selectGpu] { selectGpu(false); })),
-        gpu_(&addAction("Use GPU audio", [selectGpu] { selectGpu(true); })),
+        gpu_(&addAction("GPU for 48 kHz A1 · 44.1, 48 or 96 kHz host", [selectGpu] { selectGpu(true); })),
         inputClip_(&addAction("Clear input clipping", [this] { clearClip(inputMeter_, *inputClip_, inputMeterX); })),
         outputClip_(&addAction("Clear output clipping", [this] {
           clearClip(outputMeter_, *outputClip_, stereoMeters_ ? outputMeterLeftX : outputMeterX);
@@ -722,10 +722,14 @@ public:
     if (detail_) request_repaint();
   }
 
-  void setGpuPreference(bool requested, std::string text) {
-    if (gpuRequested_ == requested && gpuText_ == text) return;
+  void setGpuPreference(bool requested, std::string text, std::string summary, bool available) {
+    gpu_->set_enabled(available);
+    if (gpuRequested_ == requested && gpuText_ == text && gpuSummary_ == summary &&
+        gpuAvailable_ == available) return;
+    gpuAvailable_ = available;
     gpuRequested_ = requested;
     gpuText_ = std::move(text);
+    gpuSummary_ = std::move(summary);
     repaintFooter();
   }
 
@@ -1143,8 +1147,11 @@ private:
     canvas.set_font("sans-serif", 12);
     if (showInfoBar_) canvas.fill_text(cpuText_, 880, top + 23);
     canvas.save();
-    canvas.clip_rect(330, top + 1, showInfoBar_ ? 460 : 550, hintHeight - 1);
-    canvas.fill_text(gpuText_, showInfoBar_ ? 790 : 880, top + 23);
+    const float width = showInfoBar_ ? 460 : 550;
+    canvas.clip_rect(330, top + 1, width, hintHeight - 1);
+    // A right-aligned label otherwise loses its engine name as the counters grow.
+    const auto& label = canvas.measure_text(gpuText_) > width ? gpuSummary_ : gpuText_;
+    canvas.fill_text(label, 330 + width, top + 23);
     canvas.restore();
     if (showInfoBar_ && !faceplateHint_.empty()) {
       canvas.clip_rect(24, top + 1, 300, hintHeight - 1);
@@ -1161,6 +1168,7 @@ private:
     canvas.set_text_align(vellum::canvas::TextAlign::center);
     canvas.set_font("sans-serif", 12);
     canvas.fill_text("CPU", 922, top + 22);
+    if (!gpuAvailable_) canvas.set_fill_color(Color::rgba(.45f, .45f, .48f, 1));
     canvas.fill_text("GPU", 972, top + 22);
   }
 
@@ -2242,10 +2250,12 @@ private:
   bool stereoMeters_ = false;
   std::string notice_;
   std::string gpuText_ = "CPU audio";
+  std::string gpuSummary_ = "CPU audio";
   std::string faceplateHint_;
   std::string cpuText_ = "CPU 0.0%";
   bool showInfoBar_ = true;
   bool gpuRequested_ = false;
+  bool gpuAvailable_ = true;
 };
 
 }  // namespace t3k

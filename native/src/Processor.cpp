@@ -1,4 +1,5 @@
 #include "Processor.hpp"
+#include <pulp/gpu_audio/gpu_audio_availability.hpp>
 
 #include <pulp/state/properties_file.hpp>
 #include "ArtworkUrl.hpp"
@@ -13,6 +14,10 @@
 
 namespace t3k {
 namespace {
+
+bool supportsGpuHostRate(double rate) noexcept {
+  return rate == 44100.0 || rate == ChainRate::baseRate || rate == 96000.0;
+}
 
 constexpr std::array<uint8_t, 4> blockNamesTag{'T', '3', 'N', '1'};
 constexpr std::array<uint8_t, 4> blockArtworkTag{'T', '3', 'N', '2'};
@@ -217,43 +222,59 @@ void Processor::updateTail() {
     flag_tail_changed();
 }
 
-void Processor::updateLatency() {
-  int samples = conversionLatency_;
+int Processor::gpuHostLatency() const {
+  int chainSamples = 0;
   for (const auto& block : rig_->blocks) {
     if (!block.settings.enabled) continue;
     if (const auto model = std::get_if<ModelAsset>(&block.asset))
-      samples += (*model)->stage.latencySamples();
+      chainSamples += (*model)->stage.latencySamples();
   }
+  // The serial stages share one conversion boundary. Round their sum once.
+  return static_cast<int>(std::lround(chainSamples * rigRate_ / ChainRate::baseRate));
+}
+
+void Processor::updateLatency() {
+  const int samples = conversionLatency_ + gpuHostLatency();
   if (latency_.exchange(samples, std::memory_order_relaxed) != samples) flag_latency_changed();
 }
 
 Processor::GpuStatus Processor::gpuStatus() const {
   std::lock_guard lock(rigMutex_);
-  GpuStatus status{.requested = rig_->gpuRequested};
+  GpuStatus status{.requested = rig_->gpuRequested, .latencySamples = gpuHostLatency()};
+  bool bypassedEligible = false;
   for (const auto& block : rig_->blocks) {
-    if (!block.settings.enabled) continue;
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
-      if (status.problem.empty()) status.problem = (*model)->stage.gpuProblem();
-      const auto stageLatency = (*model)->stage.latencySamples();
-      if (stageLatency > 0) ++status.gpuStages;
+      if (!block.settings.enabled) {
+        bypassedEligible |= (*model)->stage.gpuEligibility() == GpuEligibility::Eligible;
+        continue;
+      }
+      if (status.problem.empty()) {
+        status.problem = (*model)->stage.gpuProblem();
+        if (status.problem.empty() && (*model)->stage.gpuEligibility() != GpuEligibility::Eligible)
+          status.problem = gpuEligibilityText((*model)->stage.gpuEligibility());
+      }
+      if ((*model)->stage.gpuEligibility() == GpuEligibility::Eligible) ++status.gpuEligibleStages;
+      if ((*model)->stage.latencySamples() > 0)
+        status.addGpuStage((*model)->stage.gpuTransportStatus());
       else ++status.cpuStages;
-      status.latencySamples += stageLatency;
       const auto delivery = (*model)->stage.gpuDelivery();
       status.gpuBlocks += delivery.gpu_blocks;
       status.fallbackBlocks += delivery.cpu_fallback_blocks;
-      const auto transport = (*model)->stage.gpuTransportStatus();
-      status.completedBlocks += transport.produced_blocks;
-      if (transport.recovery_reason != pulp::gpu_audio::GpuAudioRecoveryReason::None)
-        status.recovery = transport.recovery_reason;
     }
   }
-  if (status.requested && status.latencySamples == 0) {
+  if (status.latencySamples == 0) {
     if (rig_->route) status.problem = "Branched rigs use CPU audio";
-    else if (status.cpuStages == 0) status.problem = "No active NAM model";
+    else if (status.cpuStages == 0)
+      status.problem = bypassedEligible ? "Enable a bypassed A1 WaveNet model"
+                                        : gpuEligibilityText(GpuEligibility::Empty);
     else if (!rigPrepared_) status.problem = "Audio processing has not started";
-    else if (rigRate_ != ChainRate::baseRate) status.problem = "GPU audio requires a 48 kHz host";
-    else if (status.problem.empty()) status.problem = "GPU audio could not start";
+    else if (!supportsGpuHostRate(rigRate_)) status.problem = "GPU audio supports 44.1, 48 and 96 kHz hosts";
+    else if (pulp::gpu_audio::forced_unavailable_reason() != pulp::gpu_audio::GpuAudioUnavailableReason::None)
+      status.problem = "GPU audio is disabled by configuration";
+    else if (status.requested && status.problem.empty()) status.problem = "GPU audio could not start";
   }
+  status.available = !rig_->route && rigPrepared_ && supportsGpuHostRate(rigRate_) &&
+      status.gpuEligibleStages > 0 && status.problem.empty();
   return status;
 }
 
@@ -262,15 +283,18 @@ void Processor::setGpuRequested(bool requested) {
   if (rig_->gpuRequested == requested) return;
   auto replacement = std::make_unique<Rig>(*rig_);
   replacement->gpuRequested = requested;
-  if (!replacement->route) {
+  if (rigPrepared_ && !replacement->route && supportsGpuHostRate(rigRate_)) {
     for (auto& block : replacement->blocks) {
       if (!block.settings.enabled) continue;
       if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
+        // Clearing a preference must preserve an existing CPU stage, its DSP
+        // history and any provider failure until the next actual preparation.
+        if (!requested && (*model)->stage.latencySamples() == 0) continue;
         auto next = std::make_shared<Asset<NamStage>>();
         next->bytes = (*model)->bytes;
         next->stage.load(*next->bytes);
         block.asset = std::move(next);
-        if (rigPrepared_) prepareBlock(block, requested);
+        prepareBlock(block, requested);
       }
     }
   }
@@ -291,7 +315,7 @@ void Processor::prepareBlock(Block& block, bool gpuRequested) const {
     }
   }
   if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
-    const auto gpuModel = gpuRequested && rigRate_ == ChainRate::baseRate
+    const auto gpuModel = gpuRequested && supportsGpuHostRate(rigRate_)
         ? std::span<const uint8_t>(*(*model)->bytes) : std::span<const uint8_t>{};
     (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel);
   } else {
@@ -775,7 +799,7 @@ void Processor::renderSerial(const Rig& rig, std::span<float> primary, std::span
     }, block.asset);
     // A live edit inherits the asset's audio-thread history. GPU playback retains
     // its existing delay alignment and never mixes in an undelayed restore tap.
-    if (rig.gpuRequested && !rig.route) startupFrames = restoreGainFrames;
+    if (useSerialGpuStartup(rig)) startupFrames = restoreGainFrames;
     const auto smoothStartup = [&](float& value, float start, float target,
                                    std::size_t frame, std::size_t length) {
       if (startupFrames + frame - firstSample + 1 >= length) return target;

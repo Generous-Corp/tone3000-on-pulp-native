@@ -1,19 +1,44 @@
+#include "src/CatalogRefreshPolicy.hpp"
+
+// Exercise the same scheduling predicate used by the live editor.
+static_assert([] {
+  using namespace std::chrono_literals;
+  t3k::CatalogRefreshPolicy policy;
+  const auto now = t3k::CatalogRefreshPolicy::Clock::time_point{};
+  if (!policy.canRefresh(now, true, true, true, true)) return false;
+  if (policy.canRefresh(now, true, true, false, true)) return false;
+  if (policy.canRefresh(now, true, true, true, false)) return false;
+  if (policy.canRefresh(now, false, true, true, true)) return false;
+  if (policy.canRefresh(now, true, false, true, true)) return false;
+  policy.defer(now);
+  return !policy.canRefresh(now + 29s, true, true, true, true) &&
+         policy.canRefresh(now + 30s, true, true, true, true) &&
+         !policy.canRefresh(now + 30s, true, true, false, true);
+}());
 #include "src/Catalog.hpp"
 #include "src/PresetFolder.hpp"
 #include "src/Processor.hpp"
+#include "src/GpuStatusText.hpp"
 
 #include <pulp/state/properties_file.hpp>
 #include <pulp/format/headless.hpp>
+#include <pulp/gpu_audio/gpu_audio_availability.hpp>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <thread>
 
 #if defined(T3K_CHECK_PLUGIN_FORMATS)
 #include <clap/clap.h>
@@ -37,10 +62,64 @@
 #endif
 #endif
 
+namespace t3k {
+struct NamStageTestAccess {
+  static std::uintptr_t model(const NamStage& stage) noexcept {
+    return reinterpret_cast<std::uintptr_t>(stage.model_.get());
+  }
+  static void prepare(NamStage& stage, std::span<const uint8_t> bytes,
+                      GpuNam::ShadowPolicy policy, NamShadowObserver& observer) {
+    stage.prepareImpl(48000, GpuNam::blockSize, 0.0f, bytes, policy, false, &observer);
+  }
+  static void pump(NamStage& stage) noexcept { stage.gpu_->transport_.pump(); }
+};
+} // namespace t3k
+
 namespace {
 
 void require(bool ok, const char* description) {
   if (!ok) throw std::runtime_error(description);
+}
+
+void checkCatalogGrant() {
+  using Policy = t3k::CatalogRefreshPolicy;
+  using Storage = Policy::Storage;
+  std::string current = "prior";
+  require(Policy::acceptGrant(true, {}, current) == Storage::unchanged && current == "prior",
+          "A non-rotating refresh must preserve this session without rewriting the saved token");
+  require(Policy::acceptGrant(true, "rotated", current) == Storage::write && current == "rotated",
+          "A rotating refresh must replace the previous token");
+  require(Policy::acceptGrant(false, {}, current) == Storage::erase && current.empty(),
+          "An access-only device grant must discard the previous account in memory and storage");
+  require(Policy::acceptGrant(false, "replacement", current) == Storage::write && current == "replacement",
+          "A device grant must store its own refresh token");
+  require(Policy::acceptGrant(false, "invalid value", current) == Storage::erase && current.empty(),
+          "A malformed replacement must not revive the previous account");
+  require(Policy::persistentEraseSucceeded(false, false),
+          "A missing saved token is already erased");
+  require(Policy::persistentEraseSucceeded(true, true),
+          "A successfully deleted saved token is erased");
+  require(!Policy::persistentEraseSucceeded(true, false),
+          "A failed saved-token deletion must block account-switch completion");
+  require(Policy::grantPersistenceOutcome(false, Storage::erase, true) ==
+              Policy::GrantPersistenceOutcome::complete,
+          "A successful account-switch erase may complete");
+  require(Policy::grantPersistenceOutcome(false, Storage::erase, false) ==
+              Policy::GrantPersistenceOutcome::reject,
+          "A failed account-switch erase must reject completion");
+  require(Policy::grantPersistenceOutcome(false, Storage::write, false) ==
+              Policy::GrantPersistenceOutcome::reject,
+          "A failed account-switch write must reject completion");
+  require(Policy::grantPersistenceOutcome(true, Storage::write, false) ==
+              Policy::GrantPersistenceOutcome::retainSession,
+          "A failed refresh write must retain the current in-memory session");
+  require(Policy::grantPersistenceOutcome(true, Storage::unchanged, false) ==
+              Policy::GrantPersistenceOutcome::complete,
+          "A refresh without token rotation needs no persistent write");
+  require(Policy::signOutStatus(true) == "Signed out",
+          "Successful explicit logout must report signed out");
+  require(Policy::signOutStatus(false) == "Could not clear TONE3000 sign-in",
+          "Failed explicit logout must expose the persistent erase failure");
 }
 
 constexpr unsigned renderBlockFrames = 128;
@@ -76,6 +155,335 @@ std::vector<float> renderBlocks(Process process, unsigned tailFrames = 0) {
 
 std::vector<float> render(pulp::format::HeadlessHost& host, unsigned tailFrames = 0) {
   return renderBlocks([&](auto& out, const auto& in) { host.process(out, in); }, tailFrames);
+}
+
+void checkGpuEligibility(const std::filesystem::path& model) {
+  using namespace pulp::gpu_audio;
+  pulp::format::HeadlessHost host(createTone3000);
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  host.prepare(48000, 128, 2, 2);
+  const auto empty = processor.gpuStatus();
+  require(!empty.requested && !empty.available && !empty.gpuEligibleStages &&
+          empty.problem == "Load an A1 WaveNet model for GPU audio",
+          "Empty rig did not explain how to enable GPU audio");
+  processor.setGpuRequested(true);
+  require(describeGpuStatus(processor.gpuStatus()) ==
+          "CPU audio · GPU preferred · Load an A1 WaveNet model for GPU audio",
+          "Empty rig lost the preference or exceeded the compact footer wording");
+  processor.setGpuRequested(false);
+  processor.loadModel(model);
+  const auto loaded = processor.gpuStatus();
+  require(loaded.available && loaded.gpuEligibleStages == 1 && loaded.cpuStages == 1 &&
+          !loaded.gpuStages && !loaded.requested && loaded.problem.empty(),
+          "Eligible A1 did not start on CPU with GPU available");
+
+  auto settings = processor.blockSettings(0).value();
+  settings.enabled = false;
+  require(processor.setBlockSettings(0, settings), "Could not bypass A1");
+  processor.setGpuRequested(true);
+  const auto checkDisabled = [](const t3k::Processor& proc) {
+    const auto status = proc.gpuStatus();
+    require(status.requested && !status.available && !status.gpuEligibleStages &&
+            !status.gpuStages && !status.cpuStages && !status.latencySamples && !proc.latency_samples() &&
+            status.problem == "Enable a bypassed A1 WaveNet model" &&
+            describeGpuStatus(status) == "CPU audio · GPU preferred · Enable a bypassed A1 WaveNet model",
+            "Bypassed A1 counted a stage, changed latency or gave the wrong enablement advice");
+  };
+  checkDisabled(processor);
+  pulp::format::HeadlessHost restored(createTone3000), reference(createTone3000);
+  const auto saved = host.save_state();
+  require(restored.load_state(saved) && reference.load_state(saved), "Could not restore bypassed A1");
+  restored.prepare(48000, 128, 2, 2);
+  reference.prepare(48000, 128, 2, 2);
+  auto& other = static_cast<t3k::Processor&>(*restored.processor());
+  auto& control = static_cast<t3k::Processor&>(*reference.processor());
+  checkDisabled(other);
+  {
+    processor.clearBlocks();
+    const auto cleared = host.save_state();
+    pulp::format::HeadlessHost reopened(createTone3000);
+    require(reopened.load_state(cleared), "Could not restore a cleared GPU-preferred rig");
+    reopened.prepare(48000, 128, 2, 2);
+    auto& rig = static_cast<t3k::Processor&>(*reopened.processor());
+    const auto status = rig.gpuStatus();
+    require(!rig.blockCount() && !rig.latency_samples() && status.requested && !status.available &&
+            !status.cpuStages && !status.gpuStages && reopened.save_state() == cleared &&
+            describeGpuStatus(status) == "CPU audio · GPU preferred · Load an A1 WaveNet model for GPU audio",
+            "Cleared rig lost the GPU preference, empty chain or guidance after restore");
+    constexpr std::array<std::uint8_t, 4> tagOnly{'T', '3', 'G', '1'};
+    require(!rig.deserialize_plugin_state(tagOnly) && reopened.save_state() == cleared,
+            "Truncated GPU preference tag was accepted or altered the cleared rig");
+  }
+  {
+    ScopedGpuAudioForce force(GpuAudioForce::Unavailable);
+    require(force.engaged(), "Clear PULP_GPU_AUDIO_FORCE for the eligibility check");
+    settings.enabled = true;
+    require(other.setBlockSettings(0, settings) && control.setBlockSettings(0, settings),
+            "Could not enable restored A1");
+  }
+  const auto failed = other.gpuStatus();
+  require(failed.requested && !failed.available && failed.gpuEligibleStages == 1 &&
+          failed.cpuStages == 1 && !failed.gpuStages && !failed.latencySamples &&
+          failed.problem == "GPU audio is disabled by configuration" &&
+          describeGpuStatus(failed) == "CPU audio · GPU preferred · GPU audio is disabled by configuration",
+          "Re-enabled A1 did not retain the GPU preference and fallback reason");
+  {
+    ScopedGpuAudioForce force(GpuAudioForce::Software);
+    require(force.engaged(), "Could not force a software-only GPU adapter");
+    restored.prepare(48000, 128, 2, 2);
+    reference.prepare(48000, 128, 2, 2);
+  }
+  const auto retried = other.gpuStatus();
+  require(retried.requested && !retried.available && !retried.gpuStages &&
+          retried.problem == "Only a software GPU adapter is available",
+          "Reprepare did not retry the requested GPU provider");
+  const auto initial = render(reference);
+  require(render(restored) == initial &&
+          std::ranges::any_of(initial, [](float value) { return std::abs(value) > 1e-6f; }),
+          "CPU fallback reference differed or was silent before changing the preference");
+  const auto active = other.catalogReplaceTarget(0).value().identity.lock();
+  other.setGpuRequested(false);
+  const auto cpu = other.gpuStatus();
+  require(!cpu.requested && !cpu.available && cpu.problem == retried.problem &&
+          describeGpuStatus(cpu) == "CPU audio · Only a software GPU adapter is available" &&
+          active && active == other.catalogReplaceTarget(0).value().identity.lock(),
+          "Clearing the request reset CPU processing or erased the GPU failure");
+  const auto continuation = render(reference);
+  require(continuation != initial && render(restored) == continuation,
+          "Clearing a GPU preference changed the uninterrupted CPU waveform");
+  restored.prepare(48000, 128, 2, 2);
+  require(other.gpuStatus().available && other.gpuStatus().problem.empty(),
+          "Successful CPU preparation retained a stale GPU failure");
+  t3k::Processor::GpuStatus status{.requested = true, .gpuBlocks = 1, .fallbackBlocks = 7};
+  status.addGpuStage({.selected_engine = GpuAudioEngine::Cpu});
+  require(!status.gpuActive() && describeGpuStatus(status).starts_with("CPU fallback ·"),
+          "Older GPU deliveries hid CPU fallback without a recovery reason");
+  status.addGpuStage({.selected_engine = GpuAudioEngine::Gpu});
+  require(status.gpuActive() && describeGpuStatus(status).starts_with("GPU + CPU fallback ·"),
+          "Mixed GPU and CPU transport selections were not reported");
+  status.cpuStages = 1;
+  status.latencySamples = 1536;
+  status.gpuBlocks = status.fallbackBlocks = 22500;
+  require(describeGpuStatus(status) ==
+              "GPU + CPU fallback · GPU blocks 22500 · Fallback 22500 · CPU NAM 1 · +1536 samples" &&
+          describeGpuStatus(status, t3k::GpuStatusDetail::Summary) ==
+              "GPU + CPU fallback · CPU NAM 1 · +1536 samples",
+          "A compact footer lost the engine, CPU stages or latency, or changed the full counters");
+  std::cout << "A1 bypass/restore, retry, CPU waveform continuity and backend selection passed.\n";
+}
+
+// All three threads are alive when compared. Their thread-local addresses
+// have distinct identities without relying on a thread-id hash.
+std::uintptr_t threadToken() noexcept {
+  static thread_local int token;
+  return reinterpret_cast<std::uintptr_t>(&token);
+}
+
+struct ShadowProbe final : t3k::NamShadowObserver {
+  using Access = t3k::NamStageTestAccess;
+  t3k::NamStage* stage = nullptr;
+  std::uintptr_t oldModel = 0;
+  std::atomic<std::uintptr_t> processThread{0};
+  std::atomic<bool> capturing{false}, hold{false}, entered{false}, completed{false};
+  std::atomic<bool> released{false}, timedOut{false};
+  bool validAtStart = false, validAtEnd = false;
+
+  void prepare(t3k::NamStage& target, std::span<const uint8_t> bytes,
+               t3k::GpuNam::ShadowPolicy policy) {
+    stage = &target;
+    oldModel = Access::model(target);
+    Access::prepare(target, bytes, policy, *this);
+    capturing.store(true); // Exclude prepare-time measurements and prewarming.
+  }
+
+  bool beforeProcess() noexcept override {
+    if (!capturing.load()) return true;
+    processThread.store(threadToken());
+    if (!hold.load()) return true;
+    entered.store(true);
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!released.load()) {
+      if (std::chrono::steady_clock::now() >= limit) {
+        timedOut.store(true);
+        return false;
+      }
+      std::this_thread::yield();
+    }
+    return validAtStart; // A reordered replacement must never dereference a stale DSP.
+  }
+
+  void afterProcess() noexcept override {
+    if (entered.load()) completed.store(true);
+  }
+
+  // The old GPU node's destructor releases the blocked callback. A timeout
+  // fails the check even if reload subsequently completes.
+  void startingTeardown() noexcept override {
+    validAtStart = entered.load() && !completed.load() && Access::model(*stage) == oldModel;
+    released.store(true);
+  }
+
+  // The kernel owner outlives the SDK node and runs after its worker joined.
+  void finishedTeardown() noexcept override {
+    validAtEnd = completed.load() && Access::model(*stage) == oldModel;
+  }
+};
+
+void checkGpuStageReload(const std::filesystem::path& model) {
+  std::ifstream file(model, std::ios::binary | std::ios::ate);
+  require(file.good(), "Could not open the GPU reload model fixture");
+  const auto size = file.tellg();
+  require(size > 0, "The GPU reload model fixture is empty");
+  file.seekg(0);
+  std::vector<uint8_t> bytes(static_cast<std::size_t>(size));
+  require(static_cast<bool>(file.read(reinterpret_cast<char*>(bytes.data()), size)),
+          "Could not read the GPU reload model fixture");
+
+  const auto renderBlock = [](t3k::NamStage& stage, float phase) {
+    auto* input = stage.input();
+    for (unsigned i = 0; i < renderBlockFrames; ++i)
+      input[i] = static_cast<float>(0.08 * std::sin(phase + i * 0.025));
+    const auto* output = stage.process(renderBlockFrames);
+    require(std::all_of(output, output + renderBlockFrames,
+                        [](float value) { return std::isfinite(value); }),
+            "GPU reload fixture produced nonfinite audio");
+    return std::any_of(output, output + renderBlockFrames,
+                       [](float value) { return std::abs(value) > 1e-6f; });
+  };
+
+  using Access = t3k::NamStageTestAccess;
+  using Policy = t3k::GpuNam::ShadowPolicy;
+  using Mode = pulp::gpu_audio::GpuAudioShadowMode;
+  const auto audioThread = threadToken();
+  for (auto policy : {Policy::Worker, Policy::Inline}) {
+    const bool worker = policy == Policy::Worker;
+    ShadowProbe probe; // Outlives the node, including on failure.
+    t3k::NamStage stage;
+    stage.load(bytes);
+    probe.prepare(stage, bytes, policy);
+    require(stage.latencySamples() == t3k::GpuNam::latency &&
+                stage.gpuTransportStatus().shadow_mode == (worker ? Mode::Worker : Mode::Inline),
+            "GPU reload fixture did not prepare the requested shadow mode");
+
+    bool rejected = false;
+    try {
+      stage.load(std::array<uint8_t, 1>{'{'});
+    } catch (const nlohmann::json::parse_error&) {
+      rejected = true;
+    }
+    require(rejected && stage.active() && stage.gpuEligibility() == t3k::GpuEligibility::Eligible &&
+                Access::model(stage) == probe.oldModel &&
+                stage.latencySamples() == t3k::GpuNam::latency && !probe.released.load(),
+            "A rejected reload changed the prepared GPU stage");
+
+    // Name the transport thread by driving the SDK's public pump ourselves.
+    // Production mode with the SDK-owned worker is exercised after reload.
+    std::atomic<std::uintptr_t> pumpThread{0};
+    std::jthread pump([&](std::stop_token stop) {
+      while (!stop.stop_requested()) {
+        Access::pump(stage);
+        pumpThread.store(threadToken());
+        std::this_thread::yield();
+      }
+    });
+    for (unsigned block = 0; block < 8; ++block) {
+      renderBlock(stage, block * 0.025f);
+      std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    }
+    const auto shadow = probe.processThread.load();
+    const auto transport = pumpThread.load();
+    require(transport && transport != audioThread && shadow && shadow != transport &&
+                (worker ? shadow != audioThread : shadow == audioThread),
+            "CPU shadow executed on the wrong audio, transport or neural thread");
+    if (!worker) continue;
+
+    probe.hold.store(true);
+    for (unsigned block = 0; block < 32 && !probe.entered.load(); ++block) {
+      renderBlock(stage, 2.0f + block * 0.025f);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    require(probe.entered.load() && probe.processThread.load() == shadow,
+            "Did not capture a live callback on the identified neural worker");
+    pump.request_stop();
+    pump.join();
+    stage.load(bytes);
+    require(!probe.timedOut.load() && probe.validAtStart && probe.validAtEnd &&
+                Access::model(stage) != probe.oldModel && !stage.active() && !stage.latencySamples(),
+            "Old DSP did not survive teardown from the held callback through the worker join");
+
+    stage.prepare(48000, renderBlockFrames, 0.0f, bytes);
+    bool audible = false;
+    for (unsigned block = 0; block < 16; ++block) {
+      audible |= renderBlock(stage, 4.0f + block * 0.025f);
+      std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    }
+    require(audible && stage.gpuTransportStatus().shadow_mode == Mode::Worker &&
+                stage.gpuDelivery().gpu_blocks > 0,
+            "Reloaded production stage did not restore worker mode and deliver GPU audio");
+  }
+  std::cout << "GPU NamStage reload and Worker-versus-Inline shadow dispatch passed.\n";
+}
+
+// Paced hardware transition check. This proves delivery and CPU opt-out only.
+void checkGpuOptOut(const std::filesystem::path& model) {
+  using namespace pulp::format;
+  const auto play = [](HeadlessHost& host, bool paced) {
+    ProcessContext context;
+    context.process_mode = ProcessMode::Realtime;
+    context.render_speed_hint = RenderSpeedHint::Realtime;
+    auto samples = renderBlocks([&](auto& out, const auto& in) {
+      host.process(out, in, context);
+      if (paced) std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    });
+    require(std::ranges::all_of(samples, [](float x) { return std::isfinite(x); }) &&
+            std::ranges::any_of(samples, [](float x) { return std::abs(x) > 1e-6f; }),
+            "GPU opt-out check rendered nonfinite or silent audio");
+    return samples;
+  };
+  const auto prime = [&](HeadlessHost& host) {
+    auto& processor = static_cast<t3k::Processor&>(*host.processor());
+    processor.loadModel(model);
+    host.prepare(48000, renderBlockFrames, 2, 2);
+    processor.setGpuRequested(true);
+    const auto playback = play(host, true);
+    const auto status = processor.gpuStatus();
+    require(status.requested && status.available && status.gpuActive() && status.gpuStages == 1 &&
+            !status.cpuStages && status.gpuBlocks == renderInputBlocks - 2 && !status.fallbackBlocks &&
+            status.recovery == pulp::gpu_audio::GpuAudioRecoveryReason::None &&
+            status.latencySamples == 384 && processor.latency_samples() == 384 &&
+            status.workerShadowStages == 1,
+            "GPU opt-out requires uninterrupted 48 kHz A1 hardware delivery, a worker shadow and 384 samples of PDC");
+    return playback;
+  };
+  const auto checkCpu = [](const t3k::Processor& processor, bool bypass = false) {
+    const auto status = processor.gpuStatus();
+    require(!status.requested && status.available == !bypass && !status.gpuStages && !status.gpuActive() &&
+            status.cpuStages == (bypass ? 0u : 1u) && !status.gpuBlocks && !status.completedBlocks &&
+            !status.fallbackBlocks && !status.latencySamples && !processor.latency_samples(),
+            "GPU opt-out retained a worker, preference, counter or delay, or lost the CPU model");
+  };
+  HeadlessHost live(createTone3000), control(createTone3000), bypass(createTone3000);
+  checkGpuStageReload(model);
+  const auto playback = prime(live);
+  // The output DC blocker retains its history across edits. Match that history
+  // before reloading an independent CPU model and building the bypass control.
+  for (auto* host : {&control, &bypass}) {
+    require(prime(*host) == playback, "GPU opt-out controls started with different playback history");
+    auto& ref = static_cast<t3k::Processor&>(*host->processor());
+    ref.clearBlocks();
+    ref.setGpuRequested(false);
+    if (host == &control) ref.loadModel(model);
+    checkCpu(ref, host == &bypass);
+  }
+  auto& processor = static_cast<t3k::Processor&>(*live.processor());
+  processor.setGpuRequested(false);
+  checkCpu(processor);
+  const auto switched = play(live, false);
+  checkCpu(processor);
+  require(switched == play(control, false) && switched != play(bypass, false),
+          "GPU opt-out audio differed from the matched CPU model or was indistinguishable from bypass");
+  std::cout << "A1 GPU opt-out: " << renderInputBlocks - 2 << " delivered, no fallback, PDC 384 to 0, "
+            << switched.size() << " CPU samples matched and differed from bypass.\n";
 }
 
 void checkChainHistory(const std::filesystem::path& model, const std::filesystem::path& cabinet) {
@@ -487,6 +895,59 @@ void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 3 && (std::string_view(argv[1]) == "--verify-gpu-eligibility" ||
+                    std::string_view(argv[1]) == "--verify-gpu-opt-out")) {
+    try {
+      if (std::string_view(argv[1]) == "--verify-gpu-opt-out") checkGpuOptOut(argv[2]);
+      else checkGpuEligibility(argv[2]);
+      return 0;
+    } catch (const std::exception& error) {
+      std::cerr << error.what() << '\n';
+      return 1;
+    }
+  }
+
+  if (argc == 3 && std::string_view(argv[1]) == "--verify-gpu-host-rates") {
+    try {
+      const auto state = [&] {
+        pulp::format::HeadlessHost source(createTone3000);
+        auto& sourceProcessor = static_cast<t3k::Processor&>(*source.processor());
+        sourceProcessor.loadModel(argv[2]);
+        sourceProcessor.loadModel(argv[2], true);
+        sourceProcessor.loadModel(argv[2], true);
+        sourceProcessor.setGpuRequested(true);
+        source.prepare(48000, 128, 2, 2);
+        return source.save_state();
+      }();
+      pulp::format::HeadlessHost restored(createTone3000);
+      auto& processor = static_cast<t3k::Processor&>(*restored.processor());
+      require(restored.load_state(state), "Could not restore GPU-requested state");
+
+      for (const auto [rate, maxFrames, gpuLatency] : {
+               std::array{48000, 128, 1152}, std::array{44100, 127, 1058},
+               std::array{88200, 128, 0}, std::array{96000, 511, 2304},
+               std::array{48000, 64, 1152}}) {
+        pulp::format::HeadlessHost empty(createTone3000);
+        empty.prepare(rate, maxFrames, 2, 2);
+        restored.prepare(rate, maxFrames, 2, 2);
+        const auto status = processor.gpuStatus();
+        if (gpuLatency != 0 && status.gpuStages != 3)
+          throw std::runtime_error(std::to_string(rate) + " Hz: " + std::string(status.problem));
+        require(status.requested && status.latencySamples == gpuLatency &&
+                status.gpuStages == (gpuLatency == 0 ? 0u : 3u),
+                "Unexpected GPU request, prepared backend count or host latency");
+        require(processor.latency_samples() == empty.processor()->latency_samples() + gpuLatency,
+                "Processor PDC disagrees with aggregate GPU delay");
+        std::cout << rate << " Hz: GPU request retained, " << status.gpuStages
+                  << " prepared GPU stages, PDC " << processor.latency_samples() << '\n';
+      }
+      return 0;
+    } catch (const std::exception& error) {
+      std::cerr << error.what() << '\n';
+      return 1;
+    }
+  }
+
   if (argc == 4 && std::string_view(argv[1]) == "--replay-catalog-download") {
     try {
       std::vector<uint8_t> downloadedNamState;
@@ -862,6 +1323,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   try {
+    checkCatalogGrant();
+    std::cout << "Catalog device login dropped prior state and same-session refresh handled rotation.\n";
     {
       pulp::format::HeadlessHost eqHost(createTone3000);
       auto& eqProcessor = static_cast<t3k::Processor&>(*eqHost.processor());
