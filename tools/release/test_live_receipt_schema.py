@@ -87,6 +87,15 @@ class ReceiptSchema(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observation_value(value, "load_result", strict=True)
 
+    def test_success_never_overrides_explicit_failure_fields(self):
+        for key in ("failed", "failure", "exception", "error", "Failed", "ERROR"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                observation_value({"passed": True, key: True}, "load_result", strict=True)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate_path_observation({"path": "CPU", key: "failed"}, "GPU_or_CPU_path")
+        for value in ({"passed": True, "error": None}, {"status": "passed", "failed": False}):
+            self.assertEqual(observation_value(value, "load_result", strict=True), value)
+
     def test_path_aliases_must_agree(self):
         self.assertEqual(validate_path_observation("GPU", "GPU_or_CPU_path"), "GPU")
         self.assertEqual(validate_path_observation(
@@ -107,6 +116,7 @@ class ReceiptSchema(unittest.TestCase):
                 {"path": "CPU", "message": "GPU audio"},
                 {"path": "GPU", "message": "GPU audio failed"},
                 {"path": "GPU", "message": "GPU audio", "success": False},
+                {"path": "GPU", "message": "GPU audio", "Status": "failed"},
                 {"path": "GPU", "message": "GPU audio", "status": "GPU ready"},
         ):
             with self.assertRaises(ValueError):
@@ -115,6 +125,7 @@ class ReceiptSchema(unittest.TestCase):
         for value in ("GPU audio could not start", "GPU audio is disabled by configuration",
                       "GPU audio · GPU audio could not start", "GPU audio · GPU blocks -1",
                       "GPU audio · GPU blocks nonsense", "GPU audio · GPU blocks 0",
+                      "GPU + CPU fallback · GPU blocks 0 · Fallback 12 · +384 samples",
                       "GPU ready · GPU blocks 12", "GPU audio · GPU blocks 1 · GPU blocks 0",
                       "GPU audio · fallback 1 · fallback 2",
                       "GPU audio · CPU NAM 1 · CPU NAM 2",

@@ -77,7 +77,8 @@ addition to every entry in the manifest's `matrix.required_receipts`.
 
 - Set `schema` to `tone3000.live-host-receipt.v1`, `status` to `verified`,
   and `claims` to `{"live_host_verification": true, "realtime_a2": false}`
-  for an ordinary host observation. Set `prepared_only`, `diagnostic_only`,
+  for an ordinary host observation. Omit `a2_execution_mode` and
+  `a2_realtime_basis` in that case. Set `prepared_only`, `diagnostic_only`,
   `blocking_readback`, `diagnostic_probe` and `private_probe` to boolean false.
 - Copy `package_sha256` from the approved installer receipt. Record
   `provenance` with the same six release identities as the manifest.

@@ -168,6 +168,9 @@ def check_observations(manifest, receipt, provenance):
                 and receipt.get("a2_execution_mode") == "live_realtime_host"
                 and receipt.get("render_source") == "live_realtime_host",
                 "A2 claims require a live GPU host observation")
+    else:
+        require("a2_execution_mode" not in receipt and "a2_realtime_basis" not in receipt,
+                "A2 realtime evidence requires an explicit A2 claim")
     return selected
 
 

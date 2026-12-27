@@ -103,24 +103,7 @@ def observation_value(value, name: str, *, strict: bool = False):
     if isinstance(value, bool):
         require(value, f"required observation {name} failed")
     if isinstance(value, dict):
-        recognized = False
-        for key in ("passed", "success", "verified", "ok"):
-            if key in value:
-                recognized = True
-                require(type(value[key]) is bool and value[key],
-                        f"required observation {name} failed")
-        success_words = {"ok", "pass", "passed", "success", "succeeded",
-                         "verified", "complete", "completed"}
-        for key in ("status", "result", "state"):
-            if key in value:
-                recognized = True
-                state = value[key]
-                require(isinstance(state, str) and state.strip().casefold() in success_words,
-                        f"required observation {name} failed")
-        if "error" in value:
-            error = value["error"]
-            require(error is False or error is None or error == "",
-                    f"required observation {name} failed")
+        recognized = _explicit_result_fields(value, name)
         if strict:
             require(recognized, f"required observation {name} has no success result")
     if isinstance(value, str):
@@ -134,22 +117,28 @@ def observation_value(value, name: str, *, strict: bool = False):
     return value
 
 
-def _explicit_result_fields(value, name: str, *, status_is_message: bool = False) -> None:
-    for key in ("passed", "success", "verified", "ok"):
-        if key in value:
-            require(type(value[key]) is bool and value[key],
-                    f"required observation {name} failed")
+def _explicit_result_fields(value, name: str, *, status_is_message: bool = False) -> bool:
+    """Check every supplied result, even when another field already reports success."""
+    recognized = False
     success_words = {"ok", "pass", "passed", "success", "succeeded",
                      "verified", "complete", "completed"}
-    for key in ("result", "state") + (() if status_is_message else ("status",)):
-        if key in value:
-            state = value[key]
-            require(isinstance(state, str) and state.strip().casefold() in success_words,
+    for key, result in value.items():
+        require(isinstance(key, str), f"required observation {name} needs text keys")
+        field = key.casefold()
+        if field == "status" and status_is_message:
+            require(key == field, f"required observation {name} has ambiguous status")
+            continue
+        if field in {"passed", "success", "verified", "ok"}:
+            require(field == key and result is True, f"required observation {name} failed")
+            recognized = True
+        elif field in {"result", "state", "status"}:
+            require(field == key and isinstance(result, str) and result.strip().casefold() in success_words,
                     f"required observation {name} failed")
-    if "error" in value:
-        error = value["error"]
-        require(error is False or error is None or error == "",
-                f"required observation {name} failed")
+            recognized = True
+        elif field in {"error", "failure", "failed", "exception"}:
+            require(result is False or result is None or result == "",
+                    f"required observation {name} failed")
+    return recognized
 
 
 def validate_path_observation(value, name: str):
@@ -234,7 +223,7 @@ def validate_gpu_status_observation(value, name: str):
             if label == "gpu ready" and block_counts:
                 require(block_counts[0] == 0,
                         f"required observation {name} GPU ready status must report zero GPU blocks")
-            elif label == "gpu audio":
+            elif label in {"gpu audio", "gpu + cpu fallback"}:
                 require(not block_counts or block_counts[0] > 0,
                         f"required observation {name} GPU audio status must report delivered GPU blocks")
         elif separator and label == "cpu audio":

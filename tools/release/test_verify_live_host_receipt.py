@@ -246,6 +246,16 @@ class LiveReceipt(unittest.TestCase):
             with self.subTest(field=key), self.assertRaises(ValueError):
                 gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, key: value}))
 
+    def test_contradictory_failure_or_probe_fields_cannot_become_live_evidence(self):
+        for key, value in (
+                ("failed", True), ("cpu_fallback_result", {"passed": True, "failed": True}),
+                ("grouped_deadline_and_fallback", {"deadline_met": True,
+                                                    "fallback": {"passed": True, "failure": "timeout"}}),
+                ("a2_execution_mode", "private_blocking_readback"), ("a2_realtime_basis", "diagnostic"),
+                ("gpu_status_message", "GPU + CPU fallback · GPU blocks 0 · Fallback 12 · +384 samples")):
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, key: value}))
+
     def test_probes_and_incomplete_observations_never_satisfy_live_host_check(self):
         for key in ("diagnostic_only", "private_probe", "diagnostic_probe", "blocking_readback", "prepared_only"):
             for invalid in (True, None, 0, "false"):
