@@ -5,6 +5,38 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
+## 2026-12-27 at 07:41 UTC
+
+PR59 exact head `a87929555e3766ea0f4f9f0c260dfe3431113963` passed all seven
+required checks, including native macOS. The exact check-runs snapshot is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-a879295-ci-snapshot.json`,
+23,438 bytes, SHA-256
+`f45bc756274dbd6f8136ebc87da7af9c6c2638c039dbd78cd9961f863b63391e`.
+The compact projection is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-a879295-checks.json`,
+1,451 bytes, SHA-256
+`b03592fe52eb68218bf66c1809db0a19d5203d13b006afc7ff7d896b8ddb1dde`.
+The reconciliation record is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-a879295-reconciliation.json`,
+595 bytes, SHA-256
+`a9a5820fddf7aa2a32dd981c5069ce8d0b5afa1a29f9882840dba546e6313e38`.
+The repaired worktree's full release-validator transcript ran 189 tests with
+four skips at
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-successor-release-tests.log`,
+3,504 bytes, SHA-256
+`b415dd9284958e83619624f39c51ff161dff117704b29f43c0a4080b5909ed3f`.
+
+Fresh exact-head Astra review receipt
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr59-a879295/review.txt`
+is 1,989 bytes, SHA-256
+`3e9ad4206773eea74b6347555b9b47a74594abf2bfeb732f72676ee681f01340` and
+returned HOLD. It found that the ledger still attributed predecessor
+`64b49288deaa63cf36cfe789b67a028fd1002fde` receipts to the successor and that
+the macOS lifecycle executable/test had been removed from the workflow and
+CMake target graph. The predecessor receipts remain historical only. This
+successor repair restores the lifecycle target and test invocation and keeps
+the A2 realtime, SDK, signing, live-host and publication gates unresolved.
+
 ## 2026-12-27 at 07:03 UTC
 
 PR59 exact head `64b49288deaa63cf36cfe789b67a028fd1002fde` passed all seven
