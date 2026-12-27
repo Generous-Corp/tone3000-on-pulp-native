@@ -49,6 +49,11 @@ class ReceiptSchema(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_gpu_status_observation(value, "gpu_status_message")
 
+        for value in ("GPU audio could not start", "GPU audio is disabled by configuration",
+                      "GPU audio · GPU audio could not start"):
+            with self.assertRaises(ValueError):
+                validate_gpu_status_observation(value, "gpu_status_message")
+
     def test_grouped_observation_covers_instances_and_aliases(self):
         valid = {"membership": [1, 2, 3, 4], "sequence": [1, 2, 3, 4]}
         self.assertEqual(validate_grouped_observation(valid, "grouped", 4), valid)
@@ -85,6 +90,13 @@ class ReceiptSchema(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_deadline_observation(value, "deadline")
 
+        for value in (
+                {"deadline_met": True, "within_deadline": 1, "fallback": True},
+                {"deadline_met": True, "fallback": True, "fallback_result": 1},
+        ):
+            with self.assertRaises(ValueError):
+                validate_deadline_observation(value, "deadline")
+
     def test_sdk_archive_digests_bind_to_provenance(self):
         valid = {"pulp_sdk_archive_sha256": "a" * 64, "vellum_archive_sha256": "b" * 64}
         self.assertEqual(validate_required_observation(
@@ -102,6 +114,14 @@ class ReceiptSchema(unittest.TestCase):
         self.assertEqual(validate_required_observation(timestamp, "receipt_timestamp_utc", self.provenance), timestamp)
         with self.assertRaises(ValueError):
             validate_required_observation(-1, "impulse_latency_frames", self.provenance)
+        for name, value in (("sample_rate", 192000), ("block_size", 16), ("instance_count", 2)):
+            with self.assertRaises(ValueError):
+                validate_required_observation(value, name, self.provenance)
+
+    def test_identity_observations_require_fields(self):
+        for name in ("host_version_and_build", "plugin_format_and_path", "loaded_module_identity"):
+            with self.assertRaisesRegex(ValueError, "must include"):
+                validate_required_observation({}, name, self.provenance)
 
 
 if __name__ == "__main__":

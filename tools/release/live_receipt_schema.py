@@ -177,13 +177,27 @@ def path_name(value) -> str:
 
 
 def validate_gpu_status_observation(value, name: str):
-    prefixes = ("cpu audio", "cpu fallback", "gpu audio", "gpu ready",
-                "gpu + cpu fallback", "audio engine unknown")
-    failure_words = ("failed", "error", "invalid")
-    if isinstance(value, str):
-        status = value.strip().casefold()
-        require(status.startswith(prefixes) and not any(word in status for word in failure_words),
+    labels = {"cpu audio", "cpu fallback", "gpu audio", "gpu ready",
+              "gpu + cpu fallback", "audio engine unknown"}
+    failure_phrases = ("failed", "error", "invalid", "could not start",
+                       "disabled by configuration", "unavailable",
+                       "could not initialize", "transport preparation failed")
+
+    def validate_status_text(status: str) -> str:
+        normalized = status.strip().casefold()
+        label, separator, detail = normalized.partition(" · ")
+        require(label in labels,
                 f"required observation {name} must use a supported GPU status")
+        require(not any(phrase in normalized for phrase in failure_phrases),
+                f"required observation {name} must use a supported GPU status")
+        if label in {"gpu audio", "gpu ready", "gpu + cpu fallback", "cpu fallback",
+                     "audio engine unknown"} and separator:
+            require(detail.startswith("gpu blocks "),
+                    f"required observation {name} must include GPU block delivery detail")
+        return label
+
+    if isinstance(value, str):
+        validate_status_text(value)
         return value
     require(isinstance(value, dict), f"required observation {name} must identify a GPU or CPU status")
     _explicit_result_fields(value, name, status_is_message=True)
@@ -199,14 +213,12 @@ def validate_gpu_status_observation(value, name: str):
             f"required observation {name} must include a status message")
     require(len({message.strip().casefold() for message in message_aliases}) == 1,
             f"required observation {name} has contradictory status aliases")
-    status = message_aliases[0].strip().casefold()
-    require(status.startswith(prefixes) and not any(word in status for word in failure_words),
-            f"required observation {name} must use a supported GPU status")
+    status = validate_status_text(message_aliases[0])
     selected_path = path_aliases[0].strip().casefold()
-    if status.startswith(("gpu audio", "gpu ready", "gpu + cpu fallback")):
+    if status in {"gpu audio", "gpu ready", "gpu + cpu fallback"}:
         require(selected_path == "gpu",
                 f"required observation {name} path contradicts its status message")
-    elif status.startswith(("cpu audio", "cpu fallback")):
+    elif status in {"cpu audio", "cpu fallback"}:
         require(selected_path == "cpu",
                 f"required observation {name} path contradicts its status message")
     return value
@@ -293,10 +305,14 @@ def validate_deadline_observation(value, name: str):
     _explicit_result_fields(value, name)
     deadline_aliases = [value[key] for key in ("deadline_met", "within_deadline") if key in value]
     require(deadline_aliases, f"required observation {name} must include deadline and fallback")
+    require(all(type(item) is bool for item in deadline_aliases),
+            f"required observation {name} deadline aliases must be boolean")
     require(len(deadline_aliases) == 1 or all(item == deadline_aliases[0] for item in deadline_aliases[1:]),
             f"required observation {name} has contradictory deadline aliases")
     fallback_aliases = [value[key] for key in ("fallback", "fallback_result") if key in value]
     require(fallback_aliases, f"required observation {name} must include deadline and fallback")
+    for index, fallback_alias in enumerate(fallback_aliases):
+        observation_value(fallback_alias, f"{name}.fallback[{index}]", strict=True)
     require(len(fallback_aliases) == 1 or all(item == fallback_aliases[0] for item in fallback_aliases[1:]),
             f"required observation {name} has contradictory fallback aliases")
     deadline = deadline_aliases[0]
@@ -337,6 +353,14 @@ def validate_required_observation(value, name: str, manifest_provenance: dict,
         return observation_value(value, name, strict=True)
     if name in {"host_version_and_build", "plugin_format_and_path", "loaded_module_identity"}:
         require(isinstance(value, dict), f"required observation {name} must be an object")
+        required_identity_fields = {
+            "host_version_and_build": ("path", "bundle_id", "version", "build"),
+            "plugin_format_and_path": ("format", "path"),
+            "loaded_module_identity": ("module_path", "bundle_path", "bundle_sha256", "process_id"),
+        }[name]
+        for key in required_identity_fields:
+            require(key in value and present(value[key]),
+                    f"required observation {name} must include {key}")
         return value
     if name == "plugin_process_identity":
         require(isinstance(value, str) and re.search(r"\bpid=\d+\b", value),
@@ -347,8 +371,17 @@ def validate_required_observation(value, name: str, manifest_provenance: dict,
     if name == "receipt_timestamp_utc":
         timestamp_value(value)
         return value
-    if name in {"sample_rate", "block_size", "instance_count"}:
-        require(type(value) is int, f"required observation {name} must be an integer")
+    if name == "sample_rate":
+        require(type(value) is int and value in RATES,
+                f"required observation {name} must use a supported rate")
+        return value
+    if name == "block_size":
+        require(type(value) is int and value in BLOCK_SIZES,
+                f"required observation {name} must use a supported block size")
+        return value
+    if name == "instance_count":
+        require(type(value) is int and value in INSTANCE_COUNTS,
+                f"required observation {name} must use a supported instance count")
         return value
     if name == "GPU_or_CPU_path":
         return validate_path_observation(value, name)
