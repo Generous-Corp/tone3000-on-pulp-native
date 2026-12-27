@@ -6,9 +6,13 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. The top reconciliation was refreshed at 2026-12-27 05:01 UTC, and entries below are historical observations or explicitly marked pending. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 06:30 UTC
+
+Astra exact-head review of ledger commit `0b9e016bb79fdf2318ce96b70c880dac86beac93` found one documentation mismatch. The receipt transcript reports 42 tests in 0.476 seconds, so the ledger was corrected from 0.461 to 0.476 seconds. The review is recorded at `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr58-0b9e016/review.log` after its final hash is verified. No release-gate status changed.
+
 ## 2026-12-27 execution-loop update — 06:25 UTC
 
-The live-host receipt verifier suite was rerun on the isolated verifier worktree. All 42 tests passed in 0.461 seconds. The transcript is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/live-receipt-verifier-004/schema-suite.log`, 6,361 bytes, SHA-256 `1343a33eb0391385e071cdf56f6cbc1cc141417c6166a9f61f5059f923a5ead8`. This validates the fail-closed receipt schema only. It is not a live-host receipt and does not qualify any DAW or A2 runtime gate.
+The live-host receipt verifier suite was rerun on the isolated verifier worktree. All 42 tests passed in 0.476 seconds. The transcript is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/live-receipt-verifier-004/schema-suite.log`, 6,361 bytes, SHA-256 `1343a33eb0391385e071cdf56f6cbc1cc141417c6166a9f61f5059f923a5ead8`. This validates the fail-closed receipt schema only. It is not a live-host receipt and does not qualify any DAW or A2 runtime gate.
 
 ## 2026-12-27 execution-loop update — 06:24 UTC
 
