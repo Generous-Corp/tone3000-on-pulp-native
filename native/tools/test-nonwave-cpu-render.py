@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise portable CPU rendering for NAM Linear and LSTM models.
+"""Exercise portable CPU rendering for NAM Linear, LSTM and ConvNet models.
 
 The fixtures are intentionally tiny and synthesized in memory. This proves only
 that the native CPU path loads and isolates these formats. It does not claim
@@ -78,7 +78,18 @@ def write_models(root: Path) -> dict[str, Path]:
         "weights": weights,
         "sample_rate": 48000,
     }))
-    return {"Linear": linear, "LSTM": lstm}
+    # One two-tap convolution and a linear head. Both taps are nonzero so
+    # the independent lane comparison also checks history across callbacks.
+    convnet = root / "convnet.nam"
+    convnet.write_text(json.dumps({
+        "version": "0.7.0",
+        "architecture": "ConvNet",
+        "config": {"channels": 1, "dilations": [1], "activation": "Tanh",
+                   "batchnorm": False, "in_channels": 1, "out_channels": 1},
+        "weights": [0.25, 0.5, 0.0, 1.0, 0.0],
+        "sample_rate": 48000,
+    }))
+    return {"Linear": linear, "LSTM": lstm, "ConvNet": convnet}
 
 
 def read_float_wav(path: Path, sample_rate: int = 48000) -> tuple[bytes, tuple[float, ...]]:
@@ -142,8 +153,12 @@ def test_model(renderer: Path, model: Path, root: Path) -> None:
     document = json.loads(model.read_text())
     if document["architecture"] == "Linear":
         document["weights"] = [1.0]
-    else:
+    elif document["architecture"] == "LSTM":
         document["weights"][4] = 0.5
+    elif document["architecture"] == "ConvNet":
+        document["weights"][1] = 0.25
+    else:
+        raise ValueError("Missing model perturbation")
     variant.write_text(json.dumps(document))
     variant_output = root / f"{model.stem}-variant.wav"
     _, _, variant_bytes = run(renderer, variant, input_a, variant_output)
@@ -221,9 +236,11 @@ def main() -> None:
     renderer = args.renderer.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="tone3000-nonwave-") as temporary:
         root = Path(temporary)
-        for model in write_models(root).values():
+        models = write_models(root)
+        for model in models.values():
             test_model(renderer, model, root)
         manifest = {
+            "architectures": sorted(models),
             "renderer_sha256": hashlib.sha256(renderer.read_bytes()).hexdigest(),
             "models": {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                        for path in root.glob("*.nam")},
