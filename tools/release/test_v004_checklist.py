@@ -56,6 +56,8 @@ class Checklist(unittest.TestCase):
 
         apple = item_with("Apple-only AAX")
         self.assertIn("without Fusion", apple)
+        self.assertIn("--inspect-only", apple)
+        self.assertIn("no release receipt", apple)
         self.assertNotIn("wraptool", apple)
         wrapped = item_with("wraptool")
         self.assertIn("For a PACE-wrapped AAX", wrapped)

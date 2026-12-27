@@ -26,7 +26,8 @@ class Publication(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.receipt = Path(work.name) / "approved.json"
         self.record = {
-            "schema": "tone3000.installer-validation.v1", "version": "0.0.4", "team": "D" * 10,
+            "schema": "tone3000.installer-validation.v2", "version": "0.0.4", "team": "D" * 10,
+            "pace_verified_aax_sha256": "1" * 64,
             "package_sha256": "f" * 64, "package_size": 23456, "source": "a" * 40, "pulp": "b" * 40,
             "sdk": "9.9.9", "sdk_archive_sha256": "c" * 64, "vellum_version": "0.2.13",
             "vellum_archive_sha256": "d" * 64,
@@ -69,6 +70,21 @@ class Publication(unittest.TestCase):
                           ["ghread", "api", f"{repo}/releases/34"]])
         self.assertEqual((result["phase"], result["release_id"], result["receipt_sha256"]), (phase, 34, self.pin))
         self.assertEqual({item[0] for item in result["assets"].values()}, {35, 36})
+
+    def test_legacy_or_unverified_aax_stops_before_github(self):
+        for invalid in ({"schema": "tone3000.installer-validation.v1"},
+                        {"schema": "tone3000.installer-inspection.v1"},
+                        {"pace_verified_aax_sha256": None}, {"pace_verified_aax_sha256": True},
+                        {"pace_verified_aax_sha256": "0" * 64}, {"pace_verified_aax_sha256": "abc"}):
+            record = {**self.record, **invalid}
+            if invalid.get("pace_verified_aax_sha256", "") is None:
+                record.pop("pace_verified_aax_sha256", None)
+            self.receipt.write_text(json.dumps(record))
+            self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+            for phase in ("draft", "public"):
+                with self.subTest(invalid=invalid, phase=phase):
+                    release = dict(self.release, draft=phase == "draft")
+                    self.assertEqual(0, self.check(release, [self.tag], phase=phase, reject=True))
 
     def test_exact_draft_and_public_identities(self):
         self.check(self.release, [])

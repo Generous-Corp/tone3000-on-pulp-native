@@ -204,7 +204,7 @@ class InstallerChecks(unittest.TestCase):
     def record(self, fmt):
         return self.bundles[fmt] / "Contents/Resources/pulp-build-info.json"
 
-    def check(self, fail=None, observe=None, argv=None, bom_owner=("0", "0")):
+    def check(self, fail=None, observe=None, argv=None, bom_owner=("0", "0"), *, inspect_only=False):
         def fake_run(*cmd):
             if observe:
                 observe(cmd)
@@ -228,7 +228,7 @@ class InstallerChecks(unittest.TestCase):
         self.stderr = io.StringIO()
         with patch.object(gate, "run", side_effect=fake_run) as calls, redirect_stderr(self.stderr):
             if argv is None:
-                self.receipt = gate.validate(self.args)
+                self.receipt = gate.validate(self.args, inspect_only=inspect_only)
             else:
                 gate.main(argv)
         return [call.args for call in calls.call_args_list]
@@ -238,18 +238,31 @@ class InstallerChecks(unittest.TestCase):
         for key, value in vars(self.args).items():
             if key != "package":
                 argv.extend(["--" + key.replace("_", "-"), str(value)])
-        output = io.StringIO()
-        with redirect_stdout(output):
+        # A signed installer and valid Apple signature did not prevent Pro Tools
+        # from rejecting the Apple-only rehearsal with EdenDsigDataMissing.
+        with redirect_stdout(io.StringIO()) as output:
+            with self.assertRaisesRegex(SystemExit, "retail Pro Tools"):
+                self.check(argv=argv)
+            self.assertEqual(output.getvalue(), "")
+        with redirect_stdout(io.StringIO()) as output:
+            calls = self.check(argv=[*argv, "--inspect-only"])
+            self.assertEqual(output.getvalue(), "")
+            self.assertFalse(any(c[0] == gate.WRAPTOOL for c in calls))
+        self.add_pace_signature()
+        with redirect_stdout(io.StringIO()) as output:
             self.check(argv=argv)
         receipt = json.loads(output.getvalue())
         self.assertEqual(receipt, {
-            "schema": "tone3000.installer-validation.v1", "version": "0.0.4",
+            "schema": "tone3000.installer-validation.v2", "version": "0.0.4",
+            "pace_verified_aax_sha256": gate.bundle_sha256(self.bundles["AAX"]),
             "source": self.args.source, "package_size": self.args.package.stat().st_size,
             "package_sha256": self.args.package_sha256, "pulp": self.args.pulp, "sdk": self.args.sdk,
             "sdk_archive_sha256": self.args.sdk_archive_sha256, "vellum_version": self.args.vellum_version,
             "vellum_archive_sha256": self.args.vellum_archive_sha256, "team": self.args.team,
         })
-        self.add_pace_signature()
+        with redirect_stdout(io.StringIO()) as output:
+            self.check(argv=[*argv, "--inspect-only"])
+            self.assertEqual(output.getvalue(), "")
         for fail in ("spctl", gate.WRAPTOOL, None):
             if fail is None:
                 self.args.package.write_bytes(b"replacement")
@@ -258,8 +271,9 @@ class InstallerChecks(unittest.TestCase):
                     self.check(argv=argv, fail=fail)
                 self.assertEqual(output.getvalue(), "")
 
-    def test_all_bundles_and_package_checked(self):
-        calls = self.check()
+    def test_all_bundles_and_package_checked_during_apple_only_inspection(self):
+        calls = self.check(inspect_only=True)
+        self.assertIsNone(self.receipt)
         self.assertEqual(5, sum(c[0] == "codesign" and "--strict" in c and "--deep" in c for c in calls))
         self.assertEqual(5, sum(c[0] == "codesign" and c[-1].name == PROVIDER and "--strict" in c
                                 and any(str(arg).startswith("-R=") for arg in c) for c in calls))
@@ -273,9 +287,6 @@ class InstallerChecks(unittest.TestCase):
         self.assertNotEqual(expanded.parent, snapshot.parent)
         self.assertFalse(expanded.exists())
         self.assertFalse(snapshot.exists())
-        self.assertEqual(self.receipt["package_sha256"], self.args.package_sha256)
-        self.assertEqual(self.receipt["package_size"], self.args.package.stat().st_size)
-        self.assertEqual(self.receipt["source"], self.args.source)
         self.assertFalse(any(c[0] == gate.WRAPTOOL for c in calls))
         self.assertIn("AAX is Apple-signed only", self.stderr.getvalue())
 
@@ -773,6 +784,7 @@ class InstallerChecks(unittest.TestCase):
                     path.rmdir()
 
     def test_only_expected_empty_factory_preset_directory_is_allowed(self):
+        self.add_pace_signature()
         (self.bundles["AAX"] / "Contents/Factory Presets").mkdir()
         self.check()
         for fmt, relative in (("AU", "Contents/Factory Presets"), ("AAX", "Contents/Resources/Empty")):
@@ -936,6 +948,7 @@ class InstallerChecks(unittest.TestCase):
         self.assertFalse(seen[0].exists())
 
     def test_publication_uses_the_validator_digest_even_after_replacement(self):
+        self.add_pace_signature()
         self.check()
         approved = self.receipt["package_sha256"]
         self.args.package = self.root / "downloaded draft.pkg"
@@ -997,6 +1010,7 @@ class InstallerChecks(unittest.TestCase):
                 self.assertEqual(output.getvalue(), "")
 
     def test_installer_ignores_process_selected_temp_root(self):
+        self.add_pace_signature()
         override = self.root / "replaceable-parent"
         override.mkdir(mode=0o777)
         with patch.object(tempfile, "tempdir", str(override)):
@@ -1548,6 +1562,7 @@ class InstallerChecks(unittest.TestCase):
                     gate.verify_archives(self.args)
 
     def test_sdk_scan_uses_the_pulp_snapshot_that_was_hashed(self):
+        self.add_pace_signature()
         verify = gate.verified_archive_sha256
 
         def replace_after_hashing(name, path, *args):
