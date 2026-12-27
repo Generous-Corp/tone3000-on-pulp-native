@@ -217,32 +217,18 @@ if(DEFINED PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO AND NOT PULP_GPU_AUDIO_HAS_DAWN_SHA
 endif()
 
 if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
-    set_source_files_properties(LICENSE "${T3K_UPSTREAM_RECEIPT}" PROPERTIES
+    include(cmake/DistributionResources.cmake)
+    set_source_files_properties(${_receipts} PROPERTIES
         HEADER_FILE_ONLY TRUE
         MACOSX_PACKAGE_LOCATION Resources)
-    set(_model_notices "${CMAKE_CURRENT_BINARY_DIR}/ModelNotices")
-    configure_file("${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/LICENSE" "${_model_notices}/NeuralAmpModelerCore.txt" COPYONLY)
-    configure_file("${T3K_NAM_SOURCE_ROOT}/nam-a2-engine/LICENSE" "${_model_notices}/NAM-A2-License.txt" COPYONLY)
-    configure_file("${T3K_NAM_SOURCE_ROOT}/nam-a2-engine/NOTICE" "${_model_notices}/NAM-A2-Notice.txt" COPYONLY)
-    foreach(_notice IN ITEMS COPYING.APACHE COPYING.BSD COPYING.MINPACK COPYING.MPL2 COPYING.README)
-        configure_file("${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/eigen/${_notice}"
-                       "${_model_notices}/Eigen-${_notice}.txt" COPYONLY)
-    endforeach()
-    configure_file(vendor/qrcodegen/LICENSE.txt "${_model_notices}/QRCodeGenerator.txt" COPYONLY)
-    set(_notices licenses/nlohmann-json.txt licenses/audio-dsp-tools-resampling.txt licenses/lucide.txt)
-    if(NOT T3K_FORMAT_TEST_ONLY)
-        list(APPEND _notices licenses/RobotoMono.txt)
-    endif()
-    file(GLOB _nam_notices "${_model_notices}/*.txt")
-    list(APPEND _notices ${_nam_notices})
     set_source_files_properties(${_notices} PROPERTIES
         HEADER_FILE_ONLY TRUE
         MACOSX_PACKAGE_LOCATION Resources/ModelNotices)
     foreach(_format IN LISTS _formats)
-        target_sources(Tone3000Native_${_format} PRIVATE LICENSE "${T3K_UPSTREAM_RECEIPT}" ${_notices})
+        target_sources(Tone3000Native_${_format} PRIVATE ${_receipts} ${_notices})
     endforeach()
     if(TARGET Tone3000Native_AUv3Host)
-        target_sources(Tone3000Native_AUv3Host PRIVATE LICENSE "${T3K_UPSTREAM_RECEIPT}" ${_notices})
+        target_sources(Tone3000Native_AUv3Host PRIVATE ${_receipts} ${_notices})
     endif()
 endif()
 
