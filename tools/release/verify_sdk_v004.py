@@ -157,6 +157,7 @@ def verify(args):
         # and reject replaced or edited-then-restored entries, even with identical bytes.
         snapshot.seek(0)
         verify_sdk_tree(prefix, snapshot)
+        verify_sources(args)
         require(before == sdk_identity(prefix), "SDK prefix changed during verification")
     return VerifiedSDK(sdk_hash, vellum_hash, name, image, pins)
 

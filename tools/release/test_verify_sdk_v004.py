@@ -279,6 +279,27 @@ handoff = build_handoff(root, sdk_source_sha=sys.argv[2], platform=sys.argv[3], 
                 self.assertRaisesRegex(ValueError, "(invalid|changed) SDK file"):
             self.check()
 
+    def test_rejects_a_dirty_or_moved_checkout_after_tagged_verification(self):
+        for root in (sdk.SOURCE, self.args.pulp_source):
+            for change in ("dirty", "moved"):
+                checked = False
+
+                def run(*command):
+                    nonlocal checked
+                    result = self.fake_sdk_run(*command)
+                    if "verify" in command:
+                        checked = True
+                    if checked and command[:3] == ("git", "-C", root):
+                        if change == "dirty" and "status" in command:
+                            return " M changed.cpp"
+                        if change == "moved" and command[-1] == "HEAD":
+                            return "f" * 40
+                    return result
+
+                with self.subTest(root=root, change=change), patch.object(gate, "run", side_effect=run), \
+                        patch("builtins.print"), self.assertRaisesRegex(ValueError, "source must be clean"):
+                    sdk.verify(self.args)
+
     def test_unrelated_sibling_creation_does_not_invalidate_the_sdk(self):
         verify_release = sdk.verify_sdk_release
 
