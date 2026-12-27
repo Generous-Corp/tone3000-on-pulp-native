@@ -1,5 +1,39 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 16:31 UTC
+
+**The release loop is active on the merged TONE baseline, but v0.0.4 is not
+qualified.** TONE PR83 merged at [source commit
+`37692f5c8acec495bc4d199fbac18a1c6d69ccbd`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/37692f5c8acec495bc4d199fbac18a1c6d69ccbd),
+with reviewed ledger head `87ff6f146d920d33e99030ac7a11775b2b457702`. The
+post-merge source worktree is clean and remains separate from the stale
+`release/v0.0.3-catalog` checkout.
+
+The corrected release harness passed all eight focused suites on the fresh
+source. Its summary receipt is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/focused-correct-1626/summary.log`
+with SHA-256
+`f578a11654208d686898020cda8b104786468721836d553e75ad33e21b345183`. The
+source preflight also passed against Pulp source `27cac10bc3b2db6323a75b931d91a511b0e99b31`
+and Vellum `b3a316e926cab262e3c41890e8393b795f0bad4d`; no SDK archive was
+consumed.
+
+Pulp tag `v1.318.0` is held as **diagnostic input only**. It contains the CPU
+A2 contract but no Dawn A2 execution and no A1 precision repair. Pulp PR14364
+(`abb22c5da607657d8d78054468e420365e69875b`) repairs arena quarantine and has
+an exact-head approval, but remains open. Pulp PR14365
+(`a976bbd014ff8d8b0a6eb4b10b3ef63ee7b0c51b`) adds the private Dawn A2 program
+and is still under CI and standing review. Its tests call the provider directly
+and drain after submission, so this evidence does not establish public
+realtime support. The release must wait for the merged Dawn integration, the A1
+repair, a corrected SDK archive with a clean marker scan, and the independent
+44.1/48/96 kHz one/four-instance matrix.
+
+The remaining release inputs are unchanged. The catalog client ID, corrected
+Pulp archive, signing and notarization credentials, live Logic/REAPER/Pro Tools
+receipts, and final signed/notarized package are still required. Do not publish
+from Pulp 1.317.0 or the diagnostic 1.318.0 archive.
+
 ## 2026-12-27 at 15:07 UTC
 
 **v0.0.4 remains on hold.** [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3)
