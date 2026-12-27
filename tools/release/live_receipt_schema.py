@@ -1,0 +1,381 @@
+"""Standalone schemas for TONE3000 live-host receipt observations.
+
+This module contains only JSON observation validation and provenance helpers.
+It does not read files, inspect bundles, launch hosts, or make live-host claims.
+The executable verifier composes these schemas with measured identity checks.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import re
+
+
+HEX64 = re.compile(r"[0-9a-f]{64}\Z")
+COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}\Z")
+TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z\Z")
+REQUIRED_PROVENANCE = (
+    "source_commit",
+    "pulp_version",
+    "pulp_source_commit",
+    "pulp_sdk_archive_sha256",
+    "vellum_version",
+    "vellum_archive_sha256",
+)
+RATES = {44100, 48000, 96000}
+BLOCK_SIZES = {32, 64, 128}
+INSTANCE_COUNTS = {1, 4}
+PINNED_FIXTURE_SHA256 = "dc83b0f90c0ee5032cd4147c20532296ec4e2d7a742dcf1ff57ce32134a52f80"
+MAX_RECEIPT_AGE = timedelta(days=30)
+MAX_FUTURE_SKEW = timedelta(minutes=5)
+
+STRICT_OBSERVATIONS = {
+    "load_result", "audio_render_result", "catalog_auth_persisted", "explicit_logout",
+    "cpu_fallback_result", "full_tail_completed", "state_restore_after_restart",
+    "no_dialog_or_error", "editor_open_and_close", "editor_rendering_separate_from_audio",
+    "fresh_host_restart", "model_changes",
+}
+
+REQUIRED_RECEIPT_FIELDS = {
+    "host_version_and_build", "plugin_format_and_path", "plugin_process_identity",
+    "plugin_bundle_sha256", "loaded_module_identity", "loaded_module_sha256",
+    "fixture_sha256", "load_result", "audio_render_result", "receipt_timestamp_utc",
+    "sample_rate", "block_size", "instance_count",
+    "grouped_instance_membership_and_sequence", "catalog_auth_persisted", "explicit_logout",
+    "GPU_or_CPU_path", "rendered_output_sha256", "gpu_status_message",
+    "cpu_fallback_result", "fallback_eligibility_and_reason", "grouped_deadline_and_fallback",
+    "impulse_latency_frames", "full_tail_completed", "state_restore_after_restart",
+    "no_dialog_or_error", "editor_open_and_close", "editor_rendering_separate_from_audio",
+    "fresh_host_restart", "model_changes", "sdk_pulp_vellum_archive_digests",
+}
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
+def object_value(value, name: str) -> dict:
+    require(isinstance(value, dict), f"{name} must be an object")
+    return value
+
+
+def text_value(value, name: str) -> str:
+    require(isinstance(value, str) and value.strip(), f"{name} must be non-empty text")
+    return value
+
+
+def present(value) -> bool:
+    return value is not None and value is not False and value != "" and value != [] and value != {}
+
+
+def digest_value(value, name: str) -> str:
+    value = text_value(value, name)
+    require(HEX64.fullmatch(value) is not None, f"{name} must be a lowercase SHA-256")
+    return value
+
+
+def commit_value(value, name: str) -> str:
+    value = text_value(value, name)
+    require(COMMIT.fullmatch(value) is not None,
+            f"{name} must be lowercase hexadecimal source identity")
+    return value
+
+
+def timestamp_value(value) -> datetime:
+    text = text_value(value, "receipt_timestamp_utc")
+    require(TIMESTAMP.fullmatch(text) is not None,
+            "receipt_timestamp_utc must use strict UTC ISO-8601 notation")
+    try:
+        parsed = datetime.fromisoformat(text[:-1] + "+00:00")
+    except ValueError as error:
+        raise ValueError("receipt_timestamp_utc is not ISO-8601") from error
+    require(parsed.utcoffset().total_seconds() == 0, "receipt_timestamp_utc must be UTC")
+    return parsed
+
+
+def observation_value(value, name: str, *, strict: bool = False):
+    if strict:
+        require(isinstance(value, (bool, dict, str)),
+                f"required observation {name} has an unsupported result type")
+    require(present(value), f"receipt is missing required field {name}")
+    failure_words = {"false", "fail", "failed", "error", "errored", "invalid",
+                     "no", "rejected", "timeout", "timed_out", "aborted", "pending"}
+    if isinstance(value, bool):
+        require(value, f"required observation {name} failed")
+    if isinstance(value, dict):
+        recognized = False
+        for key in ("passed", "success", "verified", "ok"):
+            if key in value:
+                recognized = True
+                require(type(value[key]) is bool and value[key],
+                        f"required observation {name} failed")
+        success_words = {"ok", "pass", "passed", "success", "succeeded",
+                         "verified", "complete", "completed"}
+        for key in ("status", "result", "state"):
+            if key in value:
+                recognized = True
+                state = value[key]
+                require(isinstance(state, str) and state.strip().casefold() in success_words,
+                        f"required observation {name} failed")
+        if "error" in value:
+            error = value["error"]
+            require(error is False or error is None or error == "",
+                    f"required observation {name} failed")
+        if strict:
+            require(recognized, f"required observation {name} has no success result")
+    if isinstance(value, str):
+        if strict:
+            require(value.strip().casefold() in {"ok", "pass", "passed", "success", "succeeded",
+                                                  "verified", "complete", "completed"},
+                    f"required observation {name} failed")
+        else:
+            require(value.strip().casefold() not in failure_words,
+                    f"required observation {name} failed")
+    return value
+
+
+def _explicit_result_fields(value, name: str, *, status_is_message: bool = False) -> None:
+    for key in ("passed", "success", "verified", "ok"):
+        if key in value:
+            require(type(value[key]) is bool and value[key],
+                    f"required observation {name} failed")
+    success_words = {"ok", "pass", "passed", "success", "succeeded",
+                     "verified", "complete", "completed"}
+    for key in ("result", "state") + (() if status_is_message else ("status",)):
+        if key in value:
+            state = value[key]
+            require(isinstance(state, str) and state.strip().casefold() in success_words,
+                    f"required observation {name} failed")
+    if "error" in value:
+        error = value["error"]
+        require(error is False or error is None or error == "",
+                f"required observation {name} failed")
+
+
+def validate_path_observation(value, name: str):
+    allowed = {"gpu", "cpu"}
+    if isinstance(value, str):
+        require(value.strip().casefold() in allowed,
+                f"required observation {name} must identify GPU or CPU")
+        return value
+    require(isinstance(value, dict), f"required observation {name} must identify GPU or CPU")
+    _explicit_result_fields(value, name)
+    aliases = [value[key] for key in ("path", "selected_path") if key in value]
+    require(aliases and all(isinstance(path, str) and path.strip().casefold() in allowed
+                            for path in aliases),
+            f"required observation {name} must identify GPU or CPU")
+    require(len({path.strip().casefold() for path in aliases}) == 1,
+            f"required observation {name} has contradictory path aliases")
+    return value
+
+
+def path_name(value) -> str:
+    if isinstance(value, str):
+        return value.strip().casefold()
+    validate_path_observation(value, "GPU_or_CPU_path")
+    return value.get("path", value.get("selected_path")).strip().casefold()
+
+
+def validate_gpu_status_observation(value, name: str):
+    prefixes = ("cpu audio", "cpu fallback", "gpu audio", "gpu ready",
+                "gpu + cpu fallback", "audio engine unknown")
+    failure_words = ("failed", "error", "invalid")
+    if isinstance(value, str):
+        status = value.strip().casefold()
+        require(status.startswith(prefixes) and not any(word in status for word in failure_words),
+                f"required observation {name} must use a supported GPU status")
+        return value
+    require(isinstance(value, dict), f"required observation {name} must identify a GPU or CPU status")
+    _explicit_result_fields(value, name, status_is_message=True)
+    path_aliases = [value[key] for key in ("path", "selected_path") if key in value]
+    message_aliases = [value[key] for key in ("message", "status") if key in value]
+    require(path_aliases and all(isinstance(path, str) and path.strip().casefold() in {"gpu", "cpu"}
+                                for path in path_aliases),
+            f"required observation {name} must identify a GPU or CPU status")
+    require(len({path.strip().casefold() for path in path_aliases}) == 1,
+            f"required observation {name} has contradictory path aliases")
+    require(message_aliases and all(isinstance(message, str) and message.strip()
+                                    for message in message_aliases),
+            f"required observation {name} must include a status message")
+    require(len({message.strip().casefold() for message in message_aliases}) == 1,
+            f"required observation {name} has contradictory status aliases")
+    status = message_aliases[0].strip().casefold()
+    require(status.startswith(prefixes) and not any(word in status for word in failure_words),
+            f"required observation {name} must use a supported GPU status")
+    selected_path = path_aliases[0].strip().casefold()
+    if status.startswith(("gpu audio", "gpu ready", "gpu + cpu fallback")):
+        require(selected_path == "gpu",
+                f"required observation {name} path contradicts its status message")
+    elif status.startswith(("cpu audio", "cpu fallback")):
+        require(selected_path == "cpu",
+                f"required observation {name} path contradicts its status message")
+    return value
+
+
+def _group_identity(value, name: str, index: int) -> str:
+    if type(value) is int:
+        require(value > 0, f"required observation {name} entry {index} must identify an instance")
+        return str(value)
+    if isinstance(value, str):
+        identity = value.strip()
+        require(identity, f"required observation {name} entry {index} must identify an instance")
+        return identity
+    if isinstance(value, dict):
+        for key in ("instance_id", "instance", "id", "index", "name"):
+            if key in value:
+                return _group_identity(value[key], name, index)
+    raise ValueError(f"required observation {name} entry {index} must identify an instance")
+
+
+def validate_grouped_observation(value, name: str, instance_count: int | None = None):
+    require(isinstance(value, dict), f"required observation {name} must include membership and sequence")
+    _explicit_result_fields(value, name)
+    membership_aliases = [value[key] for key in ("membership", "members", "groups", "instance_membership")
+                          if key in value]
+    sequence_aliases = [value[key] for key in ("sequence", "output_sequence", "order")
+                        if key in value]
+    require(membership_aliases and all(item == membership_aliases[0] for item in membership_aliases[1:]),
+            f"required observation {name} has contradictory membership aliases")
+    require(sequence_aliases and all(item == sequence_aliases[0] for item in sequence_aliases[1:]),
+            f"required observation {name} has contradictory sequence aliases")
+    membership = membership_aliases[0]
+    sequence = sequence_aliases[0]
+    require(isinstance(membership, (list, tuple)) and len(membership) > 0,
+            f"required observation {name} must include non-empty membership")
+    require(isinstance(sequence, (list, tuple)) and len(sequence) > 0,
+            f"required observation {name} must include non-empty sequence")
+    require(type(instance_count) is int and instance_count > 0,
+            f"required observation {name} requires a positive instance count")
+    require(len(membership) == instance_count and len(sequence) == instance_count,
+            f"required observation {name} must cover all reported instances")
+    membership_ids = {_group_identity(item, name, index) for index, item in enumerate(membership)}
+    sequence_ids = {_group_identity(item, name, index) for index, item in enumerate(sequence)}
+    require(len(membership_ids) == instance_count and len(sequence_ids) == instance_count,
+            f"required observation {name} must identify each instance exactly once")
+    require(sequence_ids == membership_ids,
+            f"required observation {name} sequence does not cover grouped membership")
+    if all(type(item) is int for item in membership):
+        require(membership_ids == {str(index) for index in range(1, instance_count + 1)},
+                f"required observation {name} membership does not cover instance IDs 1..{instance_count}")
+    return value
+
+
+def validate_eligibility_observation(value, name: str):
+    require(isinstance(value, dict), f"required observation {name} must include eligibility and reason")
+    _explicit_result_fields(value, name)
+    has_eligible = "eligible" in value
+    has_gpu_eligible = "gpu_eligible" in value
+    eligible = value.get("eligible")
+    gpu_eligible = value.get("gpu_eligible")
+    reason = value.get("reason", value.get("eligibility_reason"))
+    if has_eligible:
+        require(type(eligible) is bool,
+                f"required observation {name} must include a boolean eligibility")
+    if has_gpu_eligible:
+        require(type(gpu_eligible) is bool,
+                f"required observation {name} must include a boolean GPU eligibility")
+    if has_eligible and has_gpu_eligible:
+        require(eligible == gpu_eligible,
+                f"required observation {name} has contradictory eligibility")
+    if has_eligible:
+        require(eligible,
+                f"required observation {name} reports an ineligible fallback")
+    else:
+        require(has_gpu_eligible,
+                f"required observation {name} must include a boolean eligibility")
+    require(isinstance(reason, str) and reason.strip(),
+            f"required observation {name} must include a reason")
+    return value
+
+
+def validate_deadline_observation(value, name: str):
+    require(isinstance(value, dict), f"required observation {name} must include deadline and fallback")
+    _explicit_result_fields(value, name)
+    deadline_aliases = [value[key] for key in ("deadline_met", "within_deadline") if key in value]
+    require(deadline_aliases, f"required observation {name} must include deadline and fallback")
+    require(len(deadline_aliases) == 1 or all(item == deadline_aliases[0] for item in deadline_aliases[1:]),
+            f"required observation {name} has contradictory deadline aliases")
+    fallback_aliases = [value[key] for key in ("fallback", "fallback_result") if key in value]
+    require(fallback_aliases, f"required observation {name} must include deadline and fallback")
+    require(len(fallback_aliases) == 1 or all(item == fallback_aliases[0] for item in fallback_aliases[1:]),
+            f"required observation {name} has contradictory fallback aliases")
+    deadline = deadline_aliases[0]
+    fallback = fallback_aliases[0]
+    require(type(deadline) is bool and deadline,
+            f"required observation {name} reports a missed deadline")
+    observation_value(fallback, f"{name}.fallback", strict=True)
+    return value
+
+
+def validate_sdk_archive_observation(value, name: str, manifest_provenance: dict):
+    require(isinstance(value, dict), f"required observation {name} must be an object")
+    pulp = value.get("pulp_sdk_archive_sha256")
+    vellum = value.get("vellum_archive_sha256")
+    nested_pulp = value.get("pulp", {}).get("archive_sha256") if isinstance(value.get("pulp"), dict) else None
+    nested_vellum = value.get("vellum", {}).get("archive_sha256") if isinstance(value.get("vellum"), dict) else None
+    if pulp is not None and nested_pulp is not None:
+        require(pulp == nested_pulp, f"required observation {name} has contradictory Pulp digests")
+    if vellum is not None and nested_vellum is not None:
+        require(vellum == nested_vellum, f"required observation {name} has contradictory Vellum digests")
+    pulp = pulp if pulp is not None else nested_pulp
+    vellum = vellum if vellum is not None else nested_vellum
+    require(pulp is not None and vellum is not None,
+            f"required observation {name} must include Pulp and Vellum archive digests")
+    require(digest_value(pulp, f"{name}.pulp_sdk_archive_sha256")
+            == manifest_provenance["pulp_sdk_archive_sha256"],
+            f"required observation {name} Pulp archive digest does not match manifest")
+    require(digest_value(vellum, f"{name}.vellum_archive_sha256")
+            == manifest_provenance["vellum_archive_sha256"],
+            f"required observation {name} Vellum archive digest does not match manifest")
+    return value
+
+
+def validate_required_observation(value, name: str, manifest_provenance: dict,
+                                  instance_count: int | None = None):
+    require(name in REQUIRED_RECEIPT_FIELDS, f"unsupported required receipt field {name}")
+    if name in STRICT_OBSERVATIONS:
+        return observation_value(value, name, strict=True)
+    if name in {"host_version_and_build", "plugin_format_and_path", "loaded_module_identity"}:
+        require(isinstance(value, dict), f"required observation {name} must be an object")
+        return value
+    if name == "plugin_process_identity":
+        require(isinstance(value, str) and re.search(r"\bpid=\d+\b", value),
+                f"required observation {name} must identify a process id")
+        return value
+    if name in {"plugin_bundle_sha256", "loaded_module_sha256", "fixture_sha256", "rendered_output_sha256"}:
+        return digest_value(value, name)
+    if name == "receipt_timestamp_utc":
+        timestamp_value(value)
+        return value
+    if name in {"sample_rate", "block_size", "instance_count"}:
+        require(type(value) is int, f"required observation {name} must be an integer")
+        return value
+    if name == "GPU_or_CPU_path":
+        return validate_path_observation(value, name)
+    if name == "gpu_status_message":
+        return validate_gpu_status_observation(value, name)
+    if name == "grouped_instance_membership_and_sequence":
+        return validate_grouped_observation(value, name, instance_count)
+    if name == "fallback_eligibility_and_reason":
+        return validate_eligibility_observation(value, name)
+    if name == "grouped_deadline_and_fallback":
+        return validate_deadline_observation(value, name)
+    if name == "impulse_latency_frames":
+        require(type(value) is int and value >= 0,
+                f"required observation {name} must be a non-negative integer")
+        return value
+    if name == "sdk_pulp_vellum_archive_digests":
+        return validate_sdk_archive_observation(value, name, manifest_provenance)
+    raise ValueError(f"no schema for required receipt field {name}")
+
+
+__all__ = [
+    "BLOCK_SIZES", "COMMIT", "HEX64", "INSTANCE_COUNTS", "MAX_FUTURE_SKEW",
+    "MAX_RECEIPT_AGE", "PINNED_FIXTURE_SHA256", "RATES", "REQUIRED_PROVENANCE",
+    "REQUIRED_RECEIPT_FIELDS", "STRICT_OBSERVATIONS", "commit_value", "digest_value",
+    "object_value", "observation_value", "path_name", "present", "require",
+    "text_value", "timestamp_value", "validate_deadline_observation",
+    "validate_eligibility_observation", "validate_gpu_status_observation",
+    "validate_grouped_observation", "validate_path_observation",
+    "validate_required_observation", "validate_sdk_archive_observation",
+]

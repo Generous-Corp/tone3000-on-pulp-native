@@ -1,0 +1,108 @@
+"""Unit tests for the standalone live-host receipt observation schemas."""
+from datetime import datetime, timezone
+import unittest
+
+from live_receipt_schema import (
+    PINNED_FIXTURE_SHA256,
+    validate_deadline_observation,
+    validate_eligibility_observation,
+    validate_gpu_status_observation,
+    validate_grouped_observation,
+    validate_path_observation,
+    validate_required_observation,
+    observation_value,
+)
+
+
+class ReceiptSchema(unittest.TestCase):
+    def setUp(self):
+        self.provenance = {
+            "pulp_sdk_archive_sha256": "a" * 64,
+            "vellum_archive_sha256": "b" * 64,
+        }
+
+    def test_strict_observations_accept_only_success_forms(self):
+        for value in (True, {"passed": True}, {"status": "verified"}, "complete"):
+            self.assertEqual(observation_value(value, "load_result", strict=True), value)
+        for value in (0, 1, [], ["passed"], {"status": "failed"}, "failed"):
+            with self.assertRaises(ValueError):
+                observation_value(value, "load_result", strict=True)
+
+    def test_path_aliases_must_agree(self):
+        self.assertEqual(validate_path_observation("GPU", "GPU_or_CPU_path"), "GPU")
+        self.assertEqual(validate_path_observation(
+            {"path": "CPU", "selected_path": "CPU"}, "GPU_or_CPU_path")["path"], "CPU")
+        with self.assertRaisesRegex(ValueError, "contradictory path aliases"):
+            validate_path_observation({"path": "GPU", "selected_path": "CPU"}, "GPU_or_CPU_path")
+
+    def test_gpu_status_requires_path_consistency_and_no_failure(self):
+        self.assertEqual(validate_gpu_status_observation("GPU audio · GPU blocks 1", "gpu_status_message"),
+                         "GPU audio · GPU blocks 1")
+        self.assertEqual(validate_gpu_status_observation(
+            {"path": "GPU", "message": "GPU audio"}, "gpu_status_message")["path"], "GPU")
+        for value in (
+                {"path": "CPU", "message": "GPU audio"},
+                {"path": "GPU", "message": "GPU audio failed"},
+                {"path": "GPU", "message": "GPU audio", "success": False},
+                {"path": "GPU", "message": "GPU audio", "status": "GPU ready"},
+        ):
+            with self.assertRaises(ValueError):
+                validate_gpu_status_observation(value, "gpu_status_message")
+
+    def test_grouped_observation_covers_instances_and_aliases(self):
+        valid = {"membership": [1, 2, 3, 4], "sequence": [1, 2, 3, 4]}
+        self.assertEqual(validate_grouped_observation(valid, "grouped", 4), valid)
+        for value, count in (
+                ({"membership": [1], "sequence": [1]}, 4),
+                ({"membership": [None], "sequence": [None]}, 1),
+                ({"membership": [1, 2, 3, 4], "sequence": [1, 2, 3, 4],
+                  "output_sequence": [1, 1, 1, 1]}, 4),
+                ({"membership": [1], "sequence": [1], "status": "failed"}, 1),
+        ):
+            with self.assertRaises(ValueError):
+                validate_grouped_observation(value, "grouped", count)
+
+    def test_eligibility_requires_boolean_success_and_reason(self):
+        valid = {"gpu_eligible": True, "reason": "GPU available"}
+        self.assertEqual(validate_eligibility_observation(valid, "eligibility"), valid)
+        for value in (
+                {"gpu_eligible": None, "reason": "bad"},
+                {"eligible": False, "reason": "unavailable"},
+                {"gpu_eligible": True, "reason": "ok", "status": "failed"},
+        ):
+            with self.assertRaises(ValueError):
+                validate_eligibility_observation(value, "eligibility")
+
+    def test_deadline_aliases_and_fallback_must_pass(self):
+        valid = {"deadline_met": True, "fallback": {"passed": True}}
+        self.assertEqual(validate_deadline_observation(valid, "deadline"), valid)
+        for value in (
+                {"deadline_met": True, "within_deadline": False, "fallback": {"passed": True}},
+                {"deadline_met": True, "fallback": {"passed": True},
+                 "fallback_result": {"passed": False}},
+                {"deadline_met": True, "fallback": {"passed": True}, "status": "failed"},
+        ):
+            with self.assertRaises(ValueError):
+                validate_deadline_observation(value, "deadline")
+
+    def test_sdk_archive_digests_bind_to_provenance(self):
+        valid = {"pulp_sdk_archive_sha256": "a" * 64, "vellum_archive_sha256": "b" * 64}
+        self.assertEqual(validate_required_observation(
+            valid, "sdk_pulp_vellum_archive_digests", self.provenance), valid)
+        contradictory = {
+            **valid, "pulp": {"archive_sha256": "c" * 64},
+        }
+        with self.assertRaisesRegex(ValueError, "contradictory Pulp"):
+            validate_required_observation(contradictory, "sdk_pulp_vellum_archive_digests", self.provenance)
+
+    def test_required_observation_dispatches_numeric_and_timestamp_schemas(self):
+        self.assertEqual(validate_required_observation(44100, "sample_rate", self.provenance), 44100)
+        self.assertEqual(validate_required_observation(0, "impulse_latency_frames", self.provenance), 0)
+        timestamp = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        self.assertEqual(validate_required_observation(timestamp, "receipt_timestamp_utc", self.provenance), timestamp)
+        with self.assertRaises(ValueError):
+            validate_required_observation(-1, "impulse_latency_frames", self.provenance)
+
+
+if __name__ == "__main__":
+    unittest.main()
