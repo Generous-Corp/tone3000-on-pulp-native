@@ -296,6 +296,7 @@ int main(int argc, char** argv) {
     [[maybe_unused]] Clock::duration pluginLoad{}, stateRestoreCall{}, pluginPrepare{};
     [[maybe_unused]] Clock::duration pluginLoadTotal{}, stateRestoreTotal{}, pluginPrepareTotal{};
     std::unique_ptr<pulp::format::HeadlessHost> host;
+    std::vector<std::unique_ptr<pulp::format::HeadlessHost>> extraHosts;
     std::unique_ptr<pulp::host::PluginSlot> plugin;
     std::vector<std::unique_ptr<pulp::host::PluginSlot>> extraPlugins;
     bool firstPluginMetrics = true;
@@ -391,14 +392,17 @@ int main(int argc, char** argv) {
           throw std::runtime_error("Headless state changed after prepare");
         saveState(state);
       }
+      for (unsigned index = 1; index < instanceCount; ++index) {
+        auto extra = std::make_unique<pulp::format::HeadlessHost>(createModelProcessor);
+        loadPresetInput(*extra);
+        extra->prepare(input->sample_rate, static_cast<int>(block), 2, 2);
+        extraHosts.push_back(std::move(extra));
+      }
     }
-    std::vector<std::unique_ptr<pulp::format::HeadlessHost>> extraHosts;
-    for (unsigned index = 1; index < instanceCount; ++index) {
-      auto extra = std::make_unique<pulp::format::HeadlessHost>(createModelProcessor);
-      loadPresetInput(*extra);
-      extra->prepare(input->sample_rate, static_cast<int>(block), 2, 2);
-      extraHosts.push_back(std::move(extra));
-    }
+    const auto pluginCount = extraPlugins.size() + (plugin ? 1U : 0U);
+    const auto headlessCount = extraHosts.size() + (host ? 1U : 0U);
+    if (pluginCount + headlessCount != instanceCount || (pluginCount && headlessCount))
+      throw std::runtime_error("Unexpected mix or count of prepared renderer instances");
     pulp::audio::Buffer<float> instanceScratch(2, block);
     pulp::audio::AudioFileData output{{
         std::vector<float>(input->num_frames()), std::vector<float>(input->num_frames())}, input->sample_rate};
@@ -446,6 +450,12 @@ int main(int argc, char** argv) {
 #if defined(__APPLE__)
     const ProcessSample before = metricsPath ? sampleProcess() : ProcessSample{};
 #endif
+    // The no-context HeadlessHost overload always selects offline processing.
+    pulp::format::ProcessContext context;
+    context.process_mode = paced ? pulp::format::ProcessMode::Realtime
+                                 : pulp::format::ProcessMode::Offline;
+    context.render_speed_hint = paced ? pulp::format::RenderSpeedHint::Realtime
+                                      : pulp::format::RenderSpeedHint::FasterThanRealtime;
     const auto renderStart = Clock::now();
     std::size_t callbackOverruns = 0, scheduledDeadlineMisses = 0;
     Clock::duration maxCallbackStartDelay{}, maxCompletionLateness{};
@@ -465,13 +475,13 @@ int main(int argc, char** argv) {
         if (plugin)
           plugin->process(outputView, inputView, midiIn, midiOut, parameters, static_cast<int>(frames));
         else
-          host->process(outputView, inputView);
+          host->process(outputView, inputView, context);
         if (instanceCount > 1) {
           const auto processExtra = [&](std::size_t index, auto outLane, auto inLane) {
             if (plugin)
               extraPlugins[index]->process(outLane, inLane, midiIn, midiOut, parameters, static_cast<int>(frames));
             else
-              extraHosts[index]->process(outLane, inLane);
+              extraHosts[index]->process(outLane, inLane, context);
           };
           float* scratch[] = {instanceScratch.channel(0).data(), instanceScratch.channel(1).data()};
           pulp::audio::BufferView<float> scratchView(scratch, 2, frames);
@@ -528,12 +538,13 @@ int main(int argc, char** argv) {
         file << "  \"plugin_load_us\": " << micros(pluginLoad) << ",\n"
              << "  \"plugin_state_restore_call_us\": " << micros(stateRestoreCall) << ",\n"
              << "  \"plugin_prepare_us\": " << micros(pluginPrepare) << ",\n"
-             << "  \"plugin_instance_count\": " << instanceCount << ",\n"
+             << "  \"plugin_instance_count\": " << pluginCount << ",\n"
              << "  \"plugin_load_total_us\": " << micros(pluginLoadTotal) << ",\n"
              << "  \"plugin_state_restore_total_us\": " << micros(stateRestoreTotal) << ",\n"
              << "  \"plugin_prepare_total_us\": " << micros(pluginPrepareTotal) << ",\n";
       }
       file
+           << "  \"headless_instance_count\": " << headlessCount << ",\n"
            << "  \"render_process_cpu_us\": " << after.cpuUs - before.cpuUs << ",\n"
            << "  \"prerender_rss_bytes\": " << before.residentBytes << ",\n"
            << "  \"postrender_rss_bytes\": " << after.residentBytes << ",\n"
@@ -592,7 +603,7 @@ int main(int argc, char** argv) {
       for (auto& extra : extraHosts) extra->release();
     }
     if (plugin && instanceCount > 1)
-      std::cout << "vst3_instances=" << instanceCount << " callback_overruns=" << callbackOverruns << '\n';
+      std::cout << "vst3_instances=" << pluginCount << " callback_overruns=" << callbackOverruns << '\n';
     for (auto& extra : extraPlugins) extra->release();
     if (plugin) {
       plugin->release();

@@ -25,10 +25,12 @@ device xruns are a separate measurement.
 | 128 | 1 | 517 / 614 | 0, 0 | 1, 0 | −127.55 |
 | 128 | 4 | 2242 / 1292 | 22, 3 | 0, 0 | −121.64 |
 
-The p95 columns are medians of two per-run values. GPU reported 384 samples of
-latency and used more total process CPU in every row. Four instances at 128
-frames merit a longer real-DAW test. The smaller-buffer four-instance results
-show a regression that must stay visible alongside any favorable result.
+The p95 columns are medians of two per-run values. The GPU-requested runs
+reported 384 samples of latency and used more total process CPU in every row.
+The earlier runner could prepare three extra headless processors alongside
+four VST3 slots. Repeat the four-instance measurements with a recorded count
+of four VST3 slots and zero headless hosts before drawing performance conclusions.
+Keep the smaller-buffer regressions visible in the historical record.
 
 ## Comparisons to ship with the evaluation
 
@@ -55,15 +57,26 @@ preset reload and a full IR tail. Set equivalent upstream tolerances before
 timing, accounting for intentional differences such as normalization or
 resampling. Report measured differences even when timing is favorable.
 
-To rerun the packaged port matrix, use the governed
-`tone3000-render-model` build and an extracted VST3 bundle. Omit
-`--cabinet` for raw NAM.
+For one GPU-requested VST3 diagnostic trial on macOS, use a governed
+`tone3000-render-model` build, an extracted VST3 bundle and a fresh directory.
+Omit `--gpu on` for CPU and `--cabinet "$CABINET"` for raw NAM. Use a new
+directory for each trial. Omit `--lane-output-prefix` and its value for one slot.
 
 ```sh
-python3 native/tools/compare-hosted-gpu.py \
-  "$RENDERER" "$PORT_VST3" "$A1_MODEL" "$STEREO_48K_INPUT" "$FRESH_OUTPUT_DIR" \
-  --cabinet "$CABINET"
+mkdir "$FRESH_OUTPUT_DIR" &&
+env -u PULP_TRACE_PATH "$RENDERER" "$A1_MODEL" "$STEREO_48K_INPUT" \
+  "$FRESH_OUTPUT_DIR/lane-1.wav" "$FRESH_OUTPUT_DIR/timings.ns" \
+  --vst3 "$PORT_VST3" --cabinet "$CABINET" --gpu on --pace on \
+  --instances 4 --lane-output-prefix "$FRESH_OUTPUT_DIR/lane" --block 128 \
+  --settle-ms 500 --preroll 64 --metrics "$FRESH_OUTPUT_DIR/metrics.json" \
+  --deadline-telemetry "$FRESH_OUTPUT_DIR/deadlines.ns" >"$FRESH_OUTPUT_DIR/render.log" 2>&1
 ```
+
+Check `plugin_instance_count` and `headless_instance_count` in `metrics.json`.
+The VST3 host reports latency and callback timing. It cannot prove internal GPU
+delivery or fallback counts. Use the [headless matrix](gpu-host-matrix.md)
+for that evidence. Its Python driver accepts the renderer, model, input and
+output directory as its four positional arguments.
 
 For a matched official-versus-port CPU run, use the existing
 [release comparison driver](benchmarks.md#repeat-a-cpu-factory-comparison-for-a-new-release).
@@ -84,9 +97,9 @@ Keep the original guitar DI and a longer real DAW run in the qualification.
    Use the same power mode for all runs, and record foreground workload and
    process architecture. Keep traced and untraced runs separate.
 2. Supply the same stereo PCM input, NAM and IR bytes to every run. Save the
-   driver command and its `inputs.json` digest receipt. The Standard A1
+   command and SHA-256 digests of its inputs. The Standard A1
    starting fixture is [wavenet_a1_standard.nam at the pinned GPU NAM revision](https://github.com/danielraffel/pulp-gpu-nam/blob/4a3b12aeab7f51cd961d38a4de2af68ad83d2a70/src/models/wavenet_a1_standard.nam).
-3. Keep `summary.json`, per-run logs, timings, metrics and audio on every
+3. Keep per-run logs, timings, metrics, deadlines and audio on every
    lane. Start with CPU/CPU to establish run-to-run noise for the new host.
    Verify the audio gate before reading performance. Compare deltas on
    that machine instead of treating M5 timings as universal.
