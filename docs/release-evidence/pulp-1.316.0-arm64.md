@@ -37,6 +37,14 @@ The SDK provenance says `shared_provider: true` and
 not establish an A2 provider, A2 realtime support, calibrated runtime receipts,
 signed packaging, live-host verification or publication eligibility.
 
+An exact demangled-symbol scan of the official GPU archives found no
+`A2`, `A2Lite` or `A2Full` symbols. Its receipt is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/sdk-v1316-symbol-a2-exact-075330/symbol-scan.log`,
+with SHA-256
+`e52d737788bfb3ff0116d88c52c139de8e0acc7b88ddcf31ab29f7cd52be125b`.
+This is evidence that the public SDK still lacks the A2 provider surface. It
+does not qualify A2 realtime support.
+
 This evidence file records the official SDK identity and its bounded scan. It
 must be paired with the corrected Pulp/A2 integration, exact package build,
 signing, notarization, live Logic/REAPER/Pro Tools receipts and final review
