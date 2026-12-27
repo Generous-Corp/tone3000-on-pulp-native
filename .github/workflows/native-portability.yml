@@ -76,7 +76,8 @@ jobs:
           sdk="$RUNNER_TEMP/pulp-sdk"
           cmake -S native -B build-processor "${generator[@]}" \
             -DCMAKE_PREFIX_PATH="$sdk" -DT3K_PROCESSOR_ONLY=ON
-          cmake --build build-processor --config Release --parallel 2 --target tone3000-render-model tone3000-test-render-pacing
+          cmake --build build-processor --config Release --parallel 2 --target \
+            tone3000-render-model tone3000-test-render-pacing tone3000-test-a2-multi-instance
           cmake -S native -B build-formats "${generator[@]}" \
             -DCMAKE_PREFIX_PATH="$sdk" -DT3K_FORMAT_TEST_ONLY=ON
           cmake --build build-formats --config Release --parallel 2 --target \
@@ -103,6 +104,12 @@ jobs:
 
           python -B native/tools/test-render-restore.py "$renderer" fixtures/model.nam
           python -B native/tools/test-nonwave-cpu-render.py "$renderer"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            a2_matrix=build-processor/Release/tone3000-test-a2-multi-instance.exe
+          else
+            a2_matrix=build-processor/tone3000-test-a2-multi-instance
+          fi
+          "$a2_matrix"
           python ci/prepare-render-input.py fixtures/input.wav
           mkdir -p reference candidate
           python -c 'from pathlib import Path; Path("reference/1.wav").write_bytes(bytes.fromhex(Path("ci/reference-arm64.hex").read_text()))'
