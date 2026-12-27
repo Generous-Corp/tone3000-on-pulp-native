@@ -1,6 +1,6 @@
 # TONE3000 GPU release status
 
-## 2026-12-27 at 17:23 UTC
+## 2026-12-27 at 17:28 UTC
 
 **v0.0.4 remains unpublished.** The [previous ledger](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/85)
 [merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/fa9bd7b8e3dc19249a2f07a80899409e295beb12)
@@ -11,8 +11,13 @@ in place pending an eligible official archive. The [A1 shader](https://github.co
 in 1.316.0 matches [1.317.0](https://github.com/Generous-Corp/pulp/blob/8b1b9422ff330b27eef47efd45978b03c2195ce4/core/render/src/wavenet_layer_wgsl.hpp)
 byte for byte. SHA-256 is `7383170e9c34135107e641a547ecfc981f1c86aa057a4b6f6a0438ff76665b64`.
 The [precision repair](https://github.com/Generous-Corp/pulp/pull/14362)
-measured a raw peak residual of −92.43 dBFS on 1.317.0 and −101.11 dBFS
-with a local shader overlay. This comparison does not qualify either SDK.
+measured a raw 48 kHz peak residual of −92.43 dBFS on 1.317.0 and −101.11 dBFS
+with a local shader overlay over 8,088 samples. The
+[precision fix](https://github.com/Generous-Corp/pulp/commit/c33a810cfbfca1bbfcdee0ffd2680c5bbbd06ac7),
+[program release quarantine](https://github.com/Generous-Corp/pulp/commit/61fb90ee92020e699fc6c4f24136b39e788553ae)
+and [private Dawn A2 path](https://github.com/Generous-Corp/pulp/commit/1388386d4fabfccb100d4903001892f3262ed91f)
+merged. The [version workflow](https://github.com/Generous-Corp/pulp/actions/runs/52144546208)
+started. The official SDK version and archive checksum remain unconfirmed.
 
 The [direct A1 run](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/14de993f2715f8b194100c93fa3ef5c3e3fb6f20)
 with the official 1.316.0 arm64 SDK failed at 96 kHz. Peak residual was
@@ -35,7 +40,15 @@ Lite and Full ran at 44.1, 48 and 96 kHz with 32 through 1,024 frames
 in powers of two. Four serially driven instances with distinct inputs
 matched 144 single-instance controls. Of 6,048 full callbacks in a
 separate diagnostic run, 98 finished late and eight exceeded the duration
-budget. Those tests establish waveform behavior only.
+budget. All 36 partial callbacks finished late, including 12 over budget.
+Those tests establish waveform behavior only.
+
+A separate unpaced CPU test on held Pulp 1.317.0 exercised editorless
+VST3 and CLAP across both A2 tiers, the same rates and six buffer sizes.
+All 72 cells matched the single-instance controls across 288 lanes,
+including four simultaneous threads and replacement of one slot.
+The checker rejected 2,016 negative controls. These diagnostic bundles
+used manual runtime staging. They cannot ship or prove live DAW behavior.
 
 On M5 Max, a private Pulp integration build passed 4,860 assertions in 42
 cases. Its short synthetic GPU run covered one and four streams at all
@@ -56,7 +69,8 @@ totals cannot establish the most recent delivery. The Pulp 1.308.0
 diagnostic passed 173 eligibility cases, 57 rate tests, 29 hosted parser
 tests, CPU continuity, opt-out, restore and the four-instance lifecycle.
 The widest summary in 740 Vellum measurements was 452.197 px, within
-the 460 px minimum footer width.
+the 460 px minimum footer width. All seven CI checks passed on this
+revision. The change is ready for the standing reviewer.
 
 ### Release work
 
@@ -74,6 +88,9 @@ Receipts relative to `~/Library/Logs/tone3000-release/recovered-1227/`
 
 | Receipt | Bytes | SHA-256 |
 |---|---:|---|
+| `lead-1705/a1-pr.json` | 19,931 | `edcb965fa4270dc13f73c00a7505d1222aea22d366fd032ae7180e5db8e484e3` |
+| `sdk-release-verify-1626/consumer-1636/format-1711/round3/format-a2-proof.json` | 13,043 | `209d530976b1126de10eee40554660b28b8c1cbbabc67033208951602fbf1dad` |
+| `sdk-release-verify-1626/consumer-1636/format-1711/round3/payload.sha256` | 145,188 | `fbf7c698541e69eb08ab3ed4cde5b0b28c0006d15bc58751faa8400795a0e34a` |
 | `sdk-release-verify-1626/consumer-1636/8822e87d2ac0c820c0f95cbf8dda362d9381cda8/cpu-matrix-proof.json` | 4,692 | `b644693990f7cb5890d8f48f765427ec13e981b840aff9574c161aabf79b08f3` |
 | `sdk-release-verify-1626/consumer-1636/8822e87d2ac0c820c0f95cbf8dda362d9381cda8/strict-wav-validation.json` | 283 | `5c0885c5ed5f65b5065a7355f9014e9843f7a98137559cfe40e609adb4e06d86` |
 | `m5s-a2-bundle-build/a2-tests.log` | 87 | `909a6bdfa062b2b1ca01af0a8273ffed35dcf4baceb30d7c47362e1d19e434ea` |
