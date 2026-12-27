@@ -1,14 +1,171 @@
 # TONE3000 GPU release status
 
-## 2026-12-27 at 14:15 UTC
+## 2026-12-27 at 14:38 UTC
 
-The merged TONE3000 source head is `ceaaba76e1b1d9abdef9642caaabc36a0dfa76d6`, including the editor, matrix, and Apple-only AAX policy merges. Focused governed-build outputs passed GPU eligibility `173/173`, multi-instance lifecycle, and rig-state checks. The exact fresh A1 matrix receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/merged-main-matrix-20261227T141053Z/manifest.sha256` with SHA-256 `0d4f6c058b0d9a22931fd8ae60877ce90c75b5c1938eab92aac5d26cfc49ee8b`. This is diagnostic A1 evidence only. At 48 kHz, CPU one-instance 32/64/128-frame cells recorded 1/1/0 scheduled misses, CPU four-instance cells recorded 1/0/0, and GPU four-instance cells recorded 0/0/0. All callback-overrun counters were zero. The existing 44.1/96 kHz diagnostic failures remain open, including the fourth-lane 44.1 kHz frame 4813/4814 mismatch and 14/36 signed-sum failures at 96 kHz. No cell is promoted to qualification.
+**v0.0.4 remains on hold.** [The previous ledger](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/81)
+[merged at 14:34:59 UTC](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ccd59922b20d45e7bc6bedf0bcee01257631c790).
+Its second parent and ledger contents match the
+[standing review](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/81#issuecomment-8122687852).
 
-The exact post-staple package remains `/Users/danielraffel/agent-worktrees/tone3000-v004-components-v1317-r2/TONE3000-0.0.4-signed.pkg`, 92,548,804 bytes, SHA-256 `461e793be1ca366c8fd915b985e80a70296326fd21c163badb5f978eefa3c5f7`. `stapler validate` and Gatekeeper accepted it. The installed AUv2, VST3, CLAP and Standalone bundle inventory is recorded at `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/installed-v004-inventory-20261227T140855Z.log`, SHA-256 `1ed738f9ad745e9b79a6deb0ca4f5c50d000b4bf0b13d2ebea5cec9db656c039`. This package predates the current merged source and is not a publication input until rebuilt from the final merged head.
+### Installer and catalog
 
-Pulp PR14358 remains open at exact head `16e9ce26764d4b3f43a3e19bafa0d93fb0c1b6c6`, with standing `APPROVE`, clean required checks, and steward admission next. Its Full-model vectors, single-stream contract and 32 MiB ring bound are reviewed. The provider-lifetime hardening patch from PR14357 has a clean apply-check against that head at `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pulp-a2-provider-alive-apply-check.txt`, SHA-256 `c3095c32b3794c1149dfe85bcb3a197b4198c497996a243048c9668d9182a9e0`; M5s owns integrating it. No A2 realtime claim is made.
+The validator rejected r2 because its installer manifest had zeroed mode
+fields, as recorded at 14:18 UTC. Its replacement, r3, passed the installer
+validator from [this ledger revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/548757d0d40855fefc14760a134d322679fc035f).
+The 92,729,160-byte stapled r3 installer has SHA-256
+`4dc04f22c8b0edb17bb125366be73f861c11d68a154b16a5a88cb089dfa47acf`.
+All 187 native bill-of-materials entries passed. The 536-byte validation
+receipt matched the original r3 receipt byte for byte.
 
-The live Logic, REAPER and Pro Tools gate remains blocked by locked M5/M3/M5s screens. The read-only availability snapshot is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/host-availability-1409/m5-r3-blocker.json`, SHA-256 `e0c241d505f7080d753d9f963921648dd6f31c7ac6200a061d3ae27c6d23d21f`. It records all three hosts installed, zero visible live receipts and no TONE3000 mappings.
+**Catalog sign-in requires the registered public client ID.** All five r3
+bundle fingerprints matched r2 and the installed bundles on M5. All five
+executables contained the archived fixture client ID. The release owner
+must confirm the public ID registered with TONE3000 for this distribution.
+Use the [catalog build settings](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/763880eb88336b2257da26cb04ddca1632bf4ada/docs/updates.md#L27-L38)
+and rebuild all five formats on approved source and SDK inputs. The r3
+[product revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/626220dd9cab0906cefc018c0b8a5246c021c8bf)
+also predates the [editor fix](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/79).
+The earlier M5 inventory covered Standalone, AUv2, VST3 and CLAP. The
+r3 comparison also includes AAX. The 14:17 UTC host inventory recorded
+**0 of 90** live observations. M5, M3 and M5s had locked desktops. M5
+was the only machine with all three DAWs at the inspected paths. Its
+sampled Logic, REAPER and Pro Tools processes showed no matching TONE3000
+mappings. Verify each format in an unlocked session on the new signed bytes.
+
+### Matrix diagnostics
+
+The focused native tests identify the [editor merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/35131297932663ffcb705edd3d7a4e1b6c4bf0a1).
+The accompanying 48 kHz A1 manifest cited at 14:18 UTC verifies the files
+for nine renders. It does not independently identify the build or confirm
+GPU execution. All callback-overrun counts were zero. The table lists
+scheduled deadline misses.
+
+| Requested path | Instances | 32 frames | 64 frames | 128 frames |
+|---|---:|---:|---:|---:|
+| CPU | 1 | 1 | 1 | 0 |
+| CPU | 4 | 1 | 0 | 0 |
+| GPU | 4 | 0 | 0 | 0 |
+
+An offline replay of the earlier M3 A1 waveforms found fourth-instance
+errors at 44.1 kHz on zero-based frames 4813 and 4814 in both channels
+at all three block sizes. At 96 kHz, 14 of 36 GPU signed-sum checks failed
+across seven stereo windows. All 36 CPU checks passed. No diagnostic cell
+counts toward qualification.
+
+### Pulp and release checks
+
+At 14:29 UTC the [CPU A2 reference implementation](https://github.com/Generous-Corp/pulp/pull/14358)
+was open at [this revision](https://github.com/Generous-Corp/pulp/commit/16e9ce26764d4b3f43a3e19bafa0d93fb0c1b6c6).
+The [standing review](https://github.com/Generous-Corp/pulp/pull/14358#issuecomment-8122086576)
+covered the Full-model test vectors, single-stream contract and
+[32 MiB history limit](https://github.com/Generous-Corp/pulp/blob/16e9ce26764d4b3f43a3e19bafa0d93fb0c1b6c6/core/gpu_audio/src/detail/shared_io_a2_spec.hpp#L55-L61).
+The [provider lifetime change](https://github.com/Generous-Corp/pulp/pull/14357)
+was on hold and behind main at [this revision](https://github.com/Generous-Corp/pulp/commit/90ddbd9bc74943390655414b311de877933a7d05).
+The lifetime patch passed `git apply --check` on the reference revision,
+but its proposed test called a private method. The M5s team has the
+follow-up to verify the guard through an internal test. Realtime A2
+and the independent rate and instance matrix remain unverified.
+
+The [merged source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/763880eb88336b2257da26cb04ddca1632bf4ada)
+passed the official SDK input check for Pulp 1.317.0 and Vellum 0.2.13.
+The scan found zero forbidden markers in 117 SDK libraries. A local test
+transcript recorded 196 passes and four skips. A clean SSH run on the
+ledger revision with identical release tools passed all 231 tests across
+eight suites without skips. A separate run passed 29 hosted comparison
+parser tests.
+
+An unsigned staging rehearsal using the archived governed outputs passed the
+native preflight with 165 paths and zero AppleDouble entries. These results
+cover the tools and staging route only.
+
+Local evidence under `~/Library/Logs/tone3000-release/recovered-1227/`
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `ledger-provenance-1411/r3-validator.json` | 536 | `fda08884d58b78ffc8aeadd0d39b107f8b9c18f17e9b47e68e85419607bf6b9d` |
+| `ledger-provenance-1411/r3-validation.log` | 9,984 | `226c04645e1417aac07631566cb4728c5dda670e67d914f242f234d9542c77b1` |
+| `ledger-provenance-1411/r3-fixture.log` | 1,460 | `619b0ecffbf40f42e563baafcdaba5a2504d264801c708f612c418ea0a527337` |
+| `ledger-provenance-1411/replay-stage-r2.log` | 1,383 | `6a0fa7741d690e26236fc5a0f4e13f6072ea9a4d7ff86deec7acb6ae3d834643` |
+| `ledger-provenance-1411/ssh-suites-548757d0d40855fefc14760a134d322679fc035f.log` | 26,398 | `6a67737455282d72d5a513e0470083f455fdb74dfc9c0c4a68d5dafe974b32e0` |
+| `ledger-provenance-1411/hosted-parser-548757d0d40855fefc14760a134d322679fc035f.log` | 3,895 | `0862525b9d2bda8cf11a516aa716088a58b3fad74b2278e1783b46684cd539e0` |
+| `host-availability-1409/evidence-index.json` | 4,952 | `06302d3443251edf5a2412a707cdbd0406540182d7c603daf14d00d79ad93293` |
+| `ledger-provenance-1411/sdk-inputs-763880eb88336b2257da26cb04ddca1632bf4ada.log` | 996 | `40b7b0b1f8a97b2e13b5a19962a90a3a6686886a6ce26385cc8dfad747238b16` |
+| `release-tests-merged-main-1430.log` | 3,520 | `16591cf7f1aa7ff8582ab60aa4f265e15d02f15c41602b07e8e260641538f993` |
+| `ledger-provenance-1411/pulp-14357-1430.json` | 544 | `41e68f042731fb2f12ea43fd67ba66532f0e6a15503a1ba473ad498c359024c0` |
+| `ledger-provenance-1411/pulp-14358-1430.json` | 452 | `17df61f83f0fe067b6bfd2ad8b5a6bd4d49a2e5db91b0d1259661ba473256cd5` |
+| `installed-v004-inventory-20261227T140855Z.log` | 2,454 | `1ed738f9ad745e9b79a6deb0ca4f5c50d000b4bf0b13d2ebea5cec9db656c039` |
+| `host-availability-1409/m5-r3-blocker.json` | 20,742 | `e0c241d505f7080d753d9f963921648dd6f31c7ac6200a061d3ae27c6d23d21f` |
+| `qualified-source-matrix-1304/parity-followup/run-a.json` | 53,465 | `f073b2d6c24ff506c4b2bf74554841763d92b659f19497050f772febb427eb96` |
+| `pulp-a2-provider-alive-apply-check.txt` | 1,142 | `c3095c32b3794c1149dfe85bcb3a197b4198c497996a243048c9668d9182a9e0` |
+| `drain-1119/drain-1303/pulp/m5s-approved-canonical-1400.md` | 885 | `918310da917e79ab2a4578160c7298dec5199a7c4b9f7019479a84eb22d47c74` |
+| `ledger-provenance-1411/pulp-14358-review.json` | 3,295 | `70b62aeb86c0b372f80985b6ce7e616ecccef95801aa21a710605897361a41df` |
+| `drain-1119/drain-1303/pulp/m5s-canonical-1352.txt` | 1,155 | `35dc3433074b65ab7698aac8905dccc559f7a29eb4c82af8c2e311d52d42284f` |
+
+## 2026-12-27 at 14:18 UTC
+
+**v0.0.4 remains on hold.** [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3)
+was the latest public release at 14:18:02 UTC. The steward merged
+[the previous ledger](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/75)
+into [main](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/763880eb88336b2257da26cb04ddca1632bf4ada)
+at 14:11:50 UTC. Its second parent matches the
+[reviewed head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b4d9a9a37001cca8ead2f466f361ccea80f63dae).
+All seven checks passed, followed by the
+[standing approval](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/75#issuecomment-8122225415)
+and the [required review verdict](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52120351968).
+
+### Installer correction
+
+The previous 92,548,804-byte stapled installer, SHA-256
+`461e793be1ca366c8fd915b985e80a70296326fd21c163badb5f978eefa3c5f7`,
+contains [older product code](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/626220dd9cab0906cefc018c0b8a5246c021c8bf)
+and predates the [editor fix](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/79).
+The [merged validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/ceaaba76e1b1d9abdef9642caaabc36a0dfa76d6/tools/release/validate_v004.py#L489-L519)
+rejected it with `BOM mode or link mismatch: .` even with the original source pin.
+The packaging helper used `mkbom -s`, which left all 187 mode fields at zero.
+On M5, all five installed bundles matched the old payload using the
+[shared SHA-256 fingerprint function](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/763880eb88336b2257da26cb04ddca1632bf4ada/native/tools/tone3000_bundle_hash.py).
+
+A separate, unsigned packaging experiment used the same signed bundles from
+a clean extraction. Keeping the full `pkgbuild` bills of materials preserved
+all 187 entries across five components with zero AppleDouble entries. The
+merged payload checks accepted all five bundles for the original source.
+The newer source check stopped at Standalone with a provenance mismatch.
+Separate checks of each build record rejected the
+[newer source pin](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ceaaba76e1b1d9abdef9642caaabc36a0dfa76d6)
+for all five formats. Eight native packaging and staging tests passed.
+The unsigned control remains excluded from release.
+Rebuild all five formats with the approved source and SDK, retain native
+bills of materials, then sign, notarize, staple and validate the new installer.
+
+### Native diagnostics
+
+[The editor merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/35131297932663ffcb705edd3d7a4e1b6c4bf0a1)
+with Pulp 1.317.0 passed 173 eligibility cases and same-model lifecycle
+checks. After one of four instances released its model, the others continued
+independently. The rig test measured 29 samples of latency at 44.1 kHz and
+76 at 96 kHz.
+
+The separate 48 kHz A1 diagnostic covered 32, 64 and 128 frames for one
+and four CPU instances and four GPU-requested instances. All 33 files
+matched the manifest. The GPU-requested logs reported 384 samples of
+latency, zero scheduled misses and zero callback overruns. The CPU logs
+reported three scheduled misses and zero callback overruns. The manifest
+does not establish GPU execution, model identity or a single-instance GPU
+result. A2 realtime, the full independent matrix, editor behavior in live
+hosts, Logic, REAPER and Pro Tools receipts on the final bytes, final
+release review and publication remain open.
+
+Local receipts under `~/Library/Logs/tone3000-release/recovered-1227/`
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `merged-main-1358-native-tests-v2.log` | 1,456 | `724c44147a51d6eb8422573d772e19de6e54a2111a33d1fc267bcb048ef420a4` |
+| `merged-main-matrix-20261227T141053Z/manifest.sha256` | 2,840 | `0d4f6c058b0d9a22931fd8ae60877ce90c75b5c1938eab92aac5d26cfc49ee8b` |
+| `ledger-provenance-1411/previous-installer.log` | 511 | `1d3ef0ad760b1e760351fd7b14b8c78f10ae464768e53e2e4eadc6486a190664` |
+| `ledger-provenance-1411/latest-public.json` | 951 | `f5b0a07f78d73da57b307af8ab440ced5b104ef1b24215acccfd9e0a2c7df00f` |
+| `ledger-provenance-1411/identity-controls.log` | 1,136 | `0df5008f602d3b39041ba1ab6403184b23fc324686cae2fe2732a6616eaacc10` |
+| `ledger-provenance-1411/ssh-bom-tests.log` | 918 | `96a164b80b29fde4462ab7d177ead2731e8888d86d2c603e1bdd9064f927c138` |
+| `ledger-provenance-1411/control-r1.log` | 13,047 | `2a721e45a4995302a81526c526e5aae15df3cc616bcbef70dfe55f72d1f41d80` |
 
 ## 2026-12-27 at 12:58 UTC
 
