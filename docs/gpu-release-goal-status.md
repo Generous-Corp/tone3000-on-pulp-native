@@ -1555,3 +1555,37 @@ The hardware checks used diagnostic Pulp 1.309.0 for the A1 worker.
 The [Pulp neural node](https://github.com/Generous-Corp/pulp/blob/6b0f9bdacec5cb1eee6a6a2a9ff9511b2d8c0266/core/gpu_audio/src/gpu_neural_realtime_node.cpp#L457)
 still lacks GPU admission tracing. Live DAW checks and release qualification
 remain open.
+
+## 2026-12-27 execution-loop update — 13:05 UTC
+
+The exact v0.0.4 package remains the single qualified build candidate. The
+post-staple package at
+`/Users/danielraffel/agent-worktrees/tone3000-v004-components-v1317-r2/TONE3000-0.0.4-signed.pkg`
+is 92,548,804 bytes with SHA-256
+`461e793be1ca366c8fd915b985e80a70296326fd21c163badb5f978eefa3c5f7`.
+`pkgutil --check-signature` reports a trusted Developer ID Installer signature
+and trusted Apple notarization, `xcrun stapler validate` passes, and
+`spctl --assess --type install --verbose=4` reports `accepted` from Notarized
+Developer ID. This is package evidence only. It does not qualify live DAW
+verification or the runtime matrix.
+
+PR76 exact head `84cc594e910f1d5cb643f3af8955b736bea4b813` has the Astra
+APPROVE receipt and 31 passing focused tests, but GitHub currently reports
+`mergeable=false`, `mergeable_state=dirty` against `main`. The review-verdict
+workflow startup failed on the current head. A separate repair lane is merging
+`origin/main` with rerere disabled, then will rerun the focused tests and seek a
+fresh exact-head Astra review. No package files are involved.
+
+PR73 exact head `b7f90cf5fcd8936942592b46c438b998e945d939` has all seven checks
+green and the standing reviewer `APPROVE head:b7f90cf5fcd8936942592b46c438b998e945d939`.
+It remains under steward admission. PR75 stays draft at
+`c9fb564a5738068ff418a9b7fc21eab0d3f9bc62` until its latest ledger additions
+receive exact-head review.
+
+The matrix lane has started a fresh public-SDK A1 diagnostic from the exact
+installer source. It is diagnostic until all 18 one/four-instance cells at
+44.1, 48 and 96 kHz, 32/64/128 frames, meet the release residual, deadline,
+fallback and provenance gates. Vellum editor fixes are confirmed as ancestors
+of locked Vellum 0.2.13 at `f86cb468d7abda91c18bfb6428f4d1a08ea47ebe` and
+`34ae8fbca5f0e00899fc2d861a8b9b0ee09379c9`, but live editor verification in
+Logic, REAPER and Pro Tools remains open.
