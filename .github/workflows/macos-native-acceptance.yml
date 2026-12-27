@@ -15,8 +15,8 @@ concurrency:
 jobs:
   acceptance:
     name: TONE3000 native macOS acceptance
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # PR-controlled code runs only on GitHub's ephemeral hosted ARM64 runner.
+    # The build is manual-only so PR-controlled code never executes on a persistent runner.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-14
     timeout-minutes: 120
     steps:
