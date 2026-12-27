@@ -505,6 +505,18 @@ transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 priming_blocks
             with self.subTest(detail=bad), self.assertRaises(ValueError):
                 parse(settled + bad, 44100, "gpu", 4)
 
+    def test_protected_audio_disqualifies_any_lane_including_with_valid_gpu_totals(self):
+        reject = rates["parity"]["reject_dropouts"]
+        reject(GPU + shadow_rows(1))
+        for row in ("dropout_blocks=1 protected_cpu_blocks=0", "shadow_double_miss_blocks=1",
+                    "shadow index=2 double_miss=1", "instance_gpu index=3 protected_cpu_blocks=2",
+                    "total_dropout_blocks=1 total_protected_cpu_blocks=3"):
+            log = GPU + row + "\n"
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "GPU dropout"):
+                reject(log)
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "GPU dropout"):
+                rates["renderer_reports"](log, 44100, "gpu")
+
     def test_instance_overruns_are_timing_failures_and_must_agree(self):
         for mode, log, gpu in (("cpu", CPU, 0), ("gpu", GPU, 1)):
             with self.subTest(mode=mode):

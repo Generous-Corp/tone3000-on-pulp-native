@@ -277,6 +277,13 @@ Processor::GpuStatus Processor::gpuStatus() const {
   }
   status.available = status.available && !rig_->route && rigPrepared_ && supportsGpuHostRate(rigRate_) &&
       forced == GpuAudioUnavailableReason::None && (!status.requested || status.gpuStages > 0);
+  status.dropoutBlocks = gpuProtection_.dropouts.load(std::memory_order_relaxed);
+  if (status.dropoutBlocks) {
+    status.protectedCpuBlocks = gpuProtection_.protectedCpuBlocks.load(std::memory_order_relaxed);
+    status.activeGpuStages = status.primingStages = 0;
+    status.fallbackStages = status.gpuStages;
+    status.available = false;
+  }
   return status;
 }
 
@@ -335,6 +342,7 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   rigFrames_ = frames;
   conversionLatency_ = conversionLatency;
   for (auto& block : rig_->blocks) prepareBlock(block, rig_->gpuRequested && !rig_->route);
+  gpuProtection_.reset();
   rig_->updateGpuDelay();
   rigPrepared_ = true;
   updateTail();
@@ -855,7 +863,7 @@ void Processor::renderSerial(const Rig& rig, std::span<float> primary, std::span
         const auto count = std::min(nam.chunkSize(), frames - offset);
         for (std::size_t i = 0; i < count; ++i)
           nam.input()[i] = drive(primary[offset + i], 0, offset + i);
-        const auto* samples = nam.process(count);
+        const auto* samples = nam.process(count, gpuProtection_);
         for (std::size_t i = 0; i < count; ++i) {
           auto& dry = primary[offset + i];
           const auto frame = offset + i;

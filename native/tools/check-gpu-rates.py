@@ -178,6 +178,7 @@ def shadow_reports(log, instances):
 
 
 def renderer_reports(log, rate, mode, instances=1):
+    parity["reject_dropouts"](log)
     if rate not in PDC or mode not in PDC[rate]:
         raise ValueError(f"unsupported rate or mode: {rate} {mode}")
     gpu = mode == "gpu"

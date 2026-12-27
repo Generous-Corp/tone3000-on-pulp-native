@@ -1,6 +1,7 @@
 #pragma once
 
 #include <NAM/dsp.h>
+#include <NAM/get_dsp.h>
 #include <json.hpp>
 #include <algorithm>
 #include <pulp/gpu_audio/gpu_audio_transport.hpp>
@@ -10,6 +11,8 @@
 #include <pulp/runtime/trace.hpp>
 
 #include <array>
+#include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <span>
 #include <memory>
@@ -19,6 +22,18 @@
 #include <vector>
 
 namespace t3k {
+
+// One audio writer per processor. A rig edit may replace any or all of its
+// stages, so only the host's prepare may re-arm GPU delivery.
+struct GpuRigProtection {
+  static_assert(std::atomic<uint64_t>::is_always_lock_free);
+  std::atomic<uint64_t> dropouts{0}, protectedCpuBlocks{0};
+
+  void reset() noexcept {
+    dropouts.store(0, std::memory_order_relaxed);
+    protectedCpuBlocks.store(0, std::memory_order_relaxed);
+  }
+};
 
 // Optional instrumentation is bound before preparation. The rig checker owns
 // the observer until after the node and its CPU kernel have been destroyed.
@@ -106,7 +121,9 @@ class GpuNam final : private NamCpuKernelStateOwner,
 public:
   static constexpr int blockSize = quantum;
   static constexpr int latency = (lead + 1) * quantum;
-  using Delivery = pulp::gpu_audio::GpuAudioTransport::DeliverySnapshot;
+  struct Delivery {
+    uint64_t gpu_blocks = 0, cpu_fallback_blocks = 0;
+  };
   using ShadowPolicy = pulp::gpu_audio::GpuNeuralRealtimeNode::ShadowPolicy;
 
   ~GpuNam() override {
@@ -208,6 +225,14 @@ private:
       }
       return {};
     }
+    // The worker owns the borrowed DSP and can be stalled inside process().
+    // Never wait for it or try to take its state on the audio thread.
+    gpu->reserve_ = nam::get_dsp(nlohmann::json::parse(bytes.begin(), bytes.end()));
+    if (!gpu->reserve_ || gpu->reserve_->NumInputChannels() != 1 || gpu->reserve_->NumOutputChannels() != 1) {
+      problem = "CPU reserve preparation failed";
+      return {};
+    }
+    gpu->reserve_->ResetAndPrewarm(48000.0, quantum);
     if (!gpu->transport_.prepare(gpu.get(), {.ring_blocks = capacity,
                                             .run_worker_thread = runTransportWorker,
                                             .wake_on_write = true})) {
@@ -221,15 +246,12 @@ private:
 public:
   // Each transport invocation emits the next quantum. The adapter consumes
   // that quantum on subsequent samples, independently of the host block size.
-  float processSample(float sample) noexcept {
+  float processSample(float sample, GpuRigProtection& protection) noexcept {
     const float output = wet_[position_];
-    input_[position_++] = sample;
+    inputs_[write_][position_++] = sample;
     if (position_ == quantum) {
-      const float* in[]{input_.data()};
-      float* out[]{wet_.data()};
-      pulp::audio::BufferView<const float> input(in, 1, quantum);
-      pulp::audio::BufferView<float> wet(out, 1, quantum);
-      transport_.process(input, wet, quantum);
+      const float* in[]{inputs_[write_].data()};
+      processQuantum({in, 1, quantum}, protection, output);
       position_ = 0;
     }
     return output;
@@ -241,15 +263,111 @@ public:
     return out;
   }
 
-  auto transportStatus() const noexcept { return transport_.status_snapshot(); }
-  Delivery delivery() const noexcept { return transport_.delivery_snapshot(); }
+  auto transportStatus() const noexcept {
+    auto status = transport_.status_snapshot();
+    const auto node = status_snapshot();
+    status.shadow_late_blocks = node.shadow_late_blocks;
+    status.shadow_double_miss_blocks = node.shadow_double_miss_blocks;
+    status.shadow_delivered_blocks = std::min(transport_.delivery_snapshot().cpu_fallback_blocks,
+                                               node.shadow_delivered_blocks);
+    status.fallback_blocks = status.shadow_delivered_blocks;
+    return status;
+  }
+  Delivery delivery() const noexcept {
+    // Older transports count silent double misses as fallbacks. The node
+    // counts actual substitutions, the transport excludes rejected views.
+    const auto delivery = transport_.delivery_snapshot();
+    return {delivery.gpu_blocks,
+            std::min(delivery.cpu_fallback_blocks, status_snapshot().shadow_delivered_blocks)};
+  }
 
 private:
+  bool missedDelivery(const auto& node) noexcept {
+    const auto delivery = transport_.delivery_snapshot();
+    if (delivery.invalid_blocks || delivery.silence_blocks) return true;
+    if constexpr (requires { { node.shadow_double_miss_blocks() } noexcept; }) {
+      return node.shadow_double_miss_blocks() != 0;
+    } else {
+      // SDK 1.319 records every double miss as a transport fallback. Only
+      // on that path read its bounded, allocation-free node snapshot. The
+      // callback writes the counter. The worker's mirror can lag indefinitely.
+      if (delivery.cpu_fallback_blocks == priorFallbacks_) return false;
+      priorFallbacks_ = delivery.cpu_fallback_blocks;
+      return node.status_snapshot().shadow_double_miss_blocks != 0;
+    }
+  }
+
+  void processQuantum(const pulp::audio::BufferView<const float>& input,
+                      GpuRigProtection& protection, float lastSample) noexcept {
+    write_ = (write_ + 1) % inputs_.size();
+    const bool tripped = protection.dropouts.load(std::memory_order_relaxed) != 0;
+    if (!tripped) {
+      float* out[]{wet_.data()};
+      pulp::audio::BufferView<float> wet(out, 1, quantum);
+      transport_.process(input, wet, quantum);
+      if (!missedDelivery(static_cast<const GpuNeuralRealtimeNode&>(*this))) {
+        if (priming_) --priming_;
+        else path_ = Path::Live;
+        return;
+      }
+      protection.dropouts.store(1, std::memory_order_relaxed);
+    }
+    if (priming_) {
+      --priming_;
+      wet_.fill(0.0f);
+      return;
+    }
+    // Count the triggering position solely as a dropout, even when concealed.
+    if (!renderReserve(lastSample)) {
+      wet_.fill(0.0f);
+      if (tripped) protection.dropouts.fetch_add(1, std::memory_order_relaxed);
+    } else if (tripped) {
+      protection.protectedCpuBlocks.fetch_add(1, std::memory_order_relaxed);
+    }
+    path_ = Path::Protected;
+  }
+
+  bool renderReserve(float lastSample) noexcept {
+    // The oldest input is due now, exactly lead quanta behind the write.
+    // The adapter adds its usual one-quantum delay. No history replay or
+    // duplicate healthy inference. Fade over the first prewarmed block, since
+    // the reserve does not have the stalled worker's recent model history.
+    for (std::size_t i = 0; i < quantum; ++i) {
+      const float sample = inputs_[write_][i];
+      reserveInput_[i] = std::isfinite(sample) ? sample : 0.0f;
+    }
+    NAM_SAMPLE* source[]{reserveInput_.data()};
+    NAM_SAMPLE* target[]{reserveOutput_.data()};
+    try {
+      reserve_->process(source, target, quantum);
+    } catch (...) {
+      return false;
+    }
+    for (std::size_t i = 0; i < quantum; ++i) {
+      const float sample = static_cast<float>(reserveOutput_[i]);
+      if (!std::isfinite(sample)) return false;
+      if (path_ == Path::Live) {
+        const float t = static_cast<float>(i) / (quantum - 1);
+        wet_[i] = std::lerp(lastSample, sample, t * t * (3.0f - 2.0f * t));
+      } else {
+        wet_[i] = sample;
+      }
+    }
+    return true;
+  }
+
   GpuNam(Config config, std::unique_ptr<NamCpuKernelState> cpuState)
       : NamCpuKernelStateOwner(std::move(cpuState)),
         GpuNeuralRealtimeNode(std::move(config)) {}
 
-  std::array<float, quantum> input_{}, wet_{};
+  std::unique_ptr<nam::DSP> reserve_;
+  std::array<NAM_SAMPLE, quantum> reserveInput_{}, reserveOutput_{};
+  std::array<std::array<float, quantum>, lead + 1> inputs_{};
+  std::array<float, quantum> wet_{};
+  std::size_t write_ = 0, priming_ = lead;
+  enum class Path { Priming, Live, Protected };
+  Path path_ = Path::Priming;
+  uint64_t priorFallbacks_ = 0;
   std::array<float, latency> dry_{};
   std::size_t position_ = 0, dryPosition_ = 0;
   pulp::gpu_audio::GpuAudioTransport transport_;

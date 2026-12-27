@@ -103,11 +103,11 @@ public:
   float delayDry(float sample) noexcept { return gpu_ ? gpu_->delayDry(sample) : sample; }
   NAM_SAMPLE* input() noexcept { return input_.data(); }
 
-  const NAM_SAMPLE* process(std::size_t frames) {
+  const NAM_SAMPLE* process(std::size_t frames, GpuRigProtection& protection) {
     if (gpu_) {
       startupPadding_ -= std::min(startupPadding_, frames);
       for (std::size_t i = 0; i < frames; ++i)
-        output_[i] = gpu_->processSample(static_cast<float>(input_[i]));
+        output_[i] = gpu_->processSample(static_cast<float>(input_[i]), protection);
       return output_.data();
     }
     NAM_SAMPLE* inputs[] = {input_.data()};

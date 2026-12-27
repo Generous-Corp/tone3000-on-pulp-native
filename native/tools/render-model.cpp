@@ -34,6 +34,14 @@ namespace t3k {
 // release clears the shadow counters. These are snapshots, not a worker drain.
 // In particular a double miss may be counted as fallback by the transport.
 struct RenderShadowReport {
+  // Preserve the successful receipt format. A tripped run must fail even
+  // the older strict delivery readers that do not know about protection.
+  static void writeProtection(const Processor::GpuStatus& status) {
+    if (status.dropoutBlocks)
+      std::cout << " dropout_blocks=" << status.dropoutBlocks
+                << " protected_cpu_blocks=" << status.protectedCpuBlocks;
+  }
+
   // The transport worker and the shadow CPU worker are separate threads.
   // This flag reports the startup request on the transport worker only.
   template <typename Stats>
@@ -78,7 +86,7 @@ struct RenderShadowReport {
                           status.shadow_mode == Mode::Inline ? "inline" : "none";
         report << "shadow index=" << instance << " stage=" << i << " mode=" << mode
                << " inline_cost_total_pct=" << shadow.inline_cost_total_pct
-               << " delivered=" << status.shadow_delivered_blocks
+               << " delivered=" << node.delivery().cpu_fallback_blocks
                << " late=" << status.shadow_late_blocks
                << " double_miss=" << status.shadow_double_miss_blocks
                << " input_dropped=" << shadow.shadow_input_dropped
@@ -655,7 +663,9 @@ int main(int argc, char** argv) {
         std::cout << "gpu_blocks=" << status.gpuBlocks << " fallback_blocks=" << status.fallbackBlocks
                   << " completed_blocks=" << status.completedBlocks
                   << " recovery_reason=" << static_cast<int>(status.recovery)
-                  << " added_latency_samples=" << status.latencySamples << '\n';
+                  << " added_latency_samples=" << status.latencySamples;
+        t3k::RenderShadowReport::writeProtection(status);
+        std::cout << '\n';
         if (status.latencySamples == 0 && !status.problem.empty())
           std::cout << "GPU unavailable: " << status.problem << '\n';
         if (status.gpuStages > 0 && status.cpuStages > 0)
@@ -673,22 +683,30 @@ int main(int argc, char** argv) {
       std::size_t gpuInstances = 0;
       uint64_t delivered = 0;
       uint64_t fallback = 0;
+      uint64_t dropouts = 0, protectedCpu = 0;
       std::size_t instanceIndex = 0;
       const auto collect = [&](auto& instance) {
         const auto gpu = static_cast<t3k::Processor*>(instance.processor())->gpuStatus();
-        gpuInstances += gpu.gpuStages > 0;
+        gpuInstances += gpu.gpuStages > 0 && !gpu.dropoutBlocks;
         delivered += gpu.gpuBlocks;
         fallback += gpu.fallbackBlocks;
+        dropouts += gpu.dropoutBlocks;
+        protectedCpu += gpu.protectedCpuBlocks;
         std::cout << "instance_gpu index=" << instanceIndex++
                   << " stages=" << gpu.gpuStages
                   << " blocks=" << gpu.gpuBlocks
-                  << " fallback=" << gpu.fallbackBlocks << '\n';
+                  << " fallback=" << gpu.fallbackBlocks;
+        t3k::RenderShadowReport::writeProtection(gpu);
+        std::cout << '\n';
       };
       collect(*host);
       for (auto& extra : extraHosts) collect(*extra);
       std::cout << "instances=" << instanceCount << " gpu_instances=" << gpuInstances
                 << " total_gpu_blocks=" << delivered << " total_fallback_blocks=" << fallback
-                << " callback_overruns=" << callbackOverruns << '\n';
+                << " callback_overruns=" << callbackOverruns;
+      if (dropouts)
+        std::cout << " total_dropout_blocks=" << dropouts << " total_protected_cpu_blocks=" << protectedCpu;
+      std::cout << '\n';
       for (auto& extra : extraHosts) extra->release();
     }
     if (plugin && instanceCount > 1)
