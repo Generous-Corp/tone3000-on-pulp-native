@@ -1903,6 +1903,16 @@ int main(int argc, char** argv) {
       require(!eqProcessor.setBlockSettings(0, settings), "Accepted an invalid EQ band");
       std::cout << "Block EQ passed pre/post processing, partial NAM and IR mix, bypass and state restore.\n";
     }
+    if (argc >= 4) {
+      // Hosted CI supplies a stateful NAM. Leave the model/cabinet-only
+      // checks independent of that fixture's history. The legacy round trip
+      // opts in on a prepared rig, so block GPU acquisition just for it.
+      using namespace pulp::gpu_audio;
+      ScopedGpuAudioForce unavailable(GpuAudioForce::Unavailable);
+      require(forced_unavailable_reason() != GpuAudioUnavailableReason::None,
+              "GPU acquisition was not disabled for preference checks");
+      checkGpuPreferenceState(argv[1]);
+    }
     pulp::format::HeadlessHost reference(createTone3000);
     auto& processor = static_cast<t3k::Processor&>(*reference.processor());
     // Exercise the production default in the hosted acceptance tests.
