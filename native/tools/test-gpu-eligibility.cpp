@@ -383,7 +383,15 @@ int main(int argc, char** argv) {
   }
   eligibility(R"({"architecture":"SlimmableContainer","version":"0.7.0"})",
               GpuEligibility::UnsupportedShape, "empty container placeholder");
-  eligibility(R"({"architecture":"LSTM","version":"0.5.1"})", GpuEligibility::NonWaveNet, "LSTM");
+  for (const auto architecture : {"ConvNet", "LSTM", "Linear"}) {
+    const auto cpuModel = Json{{"architecture", architecture}, {"version", "0.5.1"},
+                               {"sample_rate", 48000}}.dump();
+    const auto described = t3k::describeGpuModel(bytes(cpuModel));
+    check(described.eligibility == GpuEligibility::NonWaveNet && described.layers.empty() &&
+              described.dilations.empty() && described.weights.empty() &&
+              !t3k::importA2Model(bytes(cpuModel), 0),
+          (std::string("CPU-only ") + architecture + " has no GPU descriptor").c_str());
+  }
   eligibility("invalid", GpuEligibility::UnsupportedShape, "invalid JSON");
   const auto root = t3k::fixtures::a2Container();
   testSelection(root);
