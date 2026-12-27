@@ -443,6 +443,7 @@ def validate_required_observation(value, name: str, manifest_provenance: dict,
                          "verified", "complete", "completed", "true", "yes", "1"}
         result_fields = {"passed", "success", "verified", "ok", "status", "result", "state"}
         failure_fields = {"error", "failure", "failed", "exception"}
+        failure_fragments = ("error", "fail", "exception", "timeout")
         for field in fields:
             key, result = field.split("=", 1)
             normalized_key = key.casefold()
@@ -450,7 +451,8 @@ def validate_required_observation(value, name: str, manifest_provenance: dict,
             # fields are never admissible, even when their value is a benign
             # looking word, because a producer must omit them rather than
             # smuggle a failed observation through this free-form grammar.
-            require(normalized_key not in failure_fields,
+            require(normalized_key not in failure_fields and
+                    not any(fragment in normalized_key for fragment in failure_fragments),
                     f"required observation {name} failed")
             if normalized_key in result_fields:
                 require(result.casefold() in success_words,

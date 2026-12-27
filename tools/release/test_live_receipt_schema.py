@@ -43,7 +43,9 @@ class ReceiptSchema(unittest.TestCase):
         for value in (
                 "pid=123 status=failed", "pid=123 result=error", "pid=123 verified=false",
                 "pid=123 error=failed", "pid=123 failure=true", "pid=123 failed=yes",
-                "pid=123 exception=raised", "pid=123 Status=failed", "pid=123 Verified=false"):
+                "pid=123 exception=raised", "pid=123 Status=failed", "pid=123 Verified=false",
+                "pid=123 error_message=failed", "pid=123 failure_reason=timeout",
+                "pid=123 ExceptionType=raised", "pid=123 timeout_reason=expired"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_required_observation(value, "plugin_process_identity", self.provenance)
 
