@@ -40,6 +40,8 @@ class ReceiptSchema(unittest.TestCase):
                          "GPU audio · GPU blocks 1")
         self.assertEqual(validate_gpu_status_observation("GPU audio · +384 samples", "gpu_status_message"),
                          "GPU audio · +384 samples")
+        self.assertEqual(validate_gpu_status_observation("GPU ready · +384 samples", "gpu_status_message"),
+                         "GPU ready · +384 samples")
         self.assertEqual(validate_gpu_status_observation(
             {"path": "GPU", "message": "GPU audio"}, "gpu_status_message")["path"], "GPU")
         for value in (
@@ -56,7 +58,10 @@ class ReceiptSchema(unittest.TestCase):
                       "GPU audio · GPU blocks nonsense", "GPU audio · GPU blocks 0",
                       "GPU ready · GPU blocks 12", "GPU audio · GPU blocks 1 · GPU blocks 0",
                       "GPU audio · fallback 1 · fallback 2",
-                      "GPU audio · CPU NAM 1 · CPU NAM 2"):
+                      "GPU audio · CPU NAM 1 · CPU NAM 2",
+                      "GPU audio · GPU blocks 1 · +384 samples · +1536 samples",
+                      "CPU audio · GPU preferred · Audio processing has not started",
+                      "CPU audio · GPU blocks 1 · GPU blocks 0"):
             with self.assertRaises(ValueError):
                 validate_gpu_status_observation(value, "gpu_status_message")
         for value in ("CPU audio · GPU preferred · No compatible GPU adapter",

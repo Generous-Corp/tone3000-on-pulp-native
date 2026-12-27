@@ -184,7 +184,7 @@ def validate_gpu_status_observation(value, name: str):
                        "could not initialize", "transport preparation failed",
                        "no compatible gpu adapter", "only a software gpu adapter",
                        "gpu backend is unavailable", "gpu audio provider could not initialize",
-                       "gpu audio does not support")
+                       "gpu audio does not support", "audio processing has not started")
 
     def validate_status_text(status: str) -> str:
         normalized = status.strip().casefold()
@@ -196,6 +196,7 @@ def validate_gpu_status_observation(value, name: str):
         block_counts = []
         fallback_counts = []
         cpu_stage_counts = []
+        latency_values = []
         if separator and label in {"gpu audio", "gpu ready", "gpu + cpu fallback", "cpu fallback",
                                    "audio engine unknown"}:
             segments = detail.split(" · ")
@@ -216,21 +217,27 @@ def validate_gpu_status_observation(value, name: str):
                             f"required observation {name} must use non-negative CPU stage counts")
                     cpu_stage_counts.append(int(count))
                 elif re.fullmatch(r"\+[0-9]+ samples", segment):
-                    pass
+                    latency_values.append(int(segment.split()[0][1:]))
                 else:
                     raise ValueError(f"required observation {name} has unsupported status detail")
+            require(len(latency_values) <= 1 or all(item == latency_values[0] for item in latency_values),
+                    f"required observation {name} has contradictory latency values")
             require(len(block_counts) == 1 or all(item == block_counts[0] for item in block_counts),
                     f"required observation {name} has contradictory GPU block counts")
             require(len(fallback_counts) == 1 or all(item == fallback_counts[0] for item in fallback_counts),
                     f"required observation {name} has contradictory fallback counts")
             require(len(cpu_stage_counts) == 1 or all(item == cpu_stage_counts[0] for item in cpu_stage_counts),
                     f"required observation {name} has contradictory CPU stage counts")
-            if label == "gpu ready":
-                require(block_counts and block_counts[0] == 0,
+            if label == "gpu ready" and block_counts:
+                require(block_counts[0] == 0,
                         f"required observation {name} GPU ready status must report zero GPU blocks")
             elif label == "gpu audio":
                 require(not block_counts or block_counts[0] > 0,
                         f"required observation {name} GPU audio status must report delivered GPU blocks")
+        elif separator and label == "cpu audio":
+            for segment in detail.split(" · "):
+                require(not segment.startswith(("gpu blocks ", "fallback ", "cpu nam ", "+")),
+                        f"required observation {name} CPU audio status has contradictory delivery detail")
         return label
 
     if isinstance(value, str):
