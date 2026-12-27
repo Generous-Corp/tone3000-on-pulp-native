@@ -8,7 +8,8 @@ import unittest
 
 from stage_v004 import DISTRIBUTION_RESOURCES
 
-HELPER = Path(__file__).resolve().parents[2] / "native/cmake/DistributionResources.cmake"
+PROJECT = Path(__file__).resolve().parents[2]
+CMAKE = PROJECT / "native/cmake"
 
 
 @unittest.skipUnless(os.name == "posix", "requires POSIX file permissions")
@@ -21,23 +22,31 @@ class DistributionResourcesTest(unittest.TestCase):
                 original = root / source
                 original.parent.mkdir(parents=True, exist_ok=True)
                 original.write_bytes(f"license {index}\r\n".encode())
+                if source == "upstream-source.json":
+                    original.write_bytes((PROJECT / source).read_bytes())
                 original.chmod(0o600)
 
-            run = root / "copy.cmake"
-            run.write_text(f"""cmake_minimum_required(VERSION 3.24)
+            build = root / "build"
+            (native / "CMakeLists.txt").write_text(f"""cmake_minimum_required(VERSION 3.24)
+project(NoticeCopies NONE)
 set(T3K_NAM_SOURCE_ROOT "${{CMAKE_CURRENT_SOURCE_DIR}}/../plugin")
-set(T3K_UPSTREAM_RECEIPT "${{CMAKE_CURRENT_SOURCE_DIR}}/../upstream-source.json")
-include("{HELPER.as_posix()}")
-file(WRITE receipts.txt "${{_receipts}}")
-file(WRITE notices.txt "${{_notices}}")
+include("{CMAKE.as_posix()}/UpstreamReceipt.cmake")
+include("{CMAKE.as_posix()}/DistributionResources.cmake")
+file(WRITE "${{CMAKE_CURRENT_BINARY_DIR}}/receipts.txt" "${{_receipts}}")
+file(WRITE "${{CMAKE_CURRENT_BINARY_DIR}}/notices.txt" "${{_notices}}")
 """)
-            destination = native / "Tone3000Distribution"
+            destination = build / "Tone3000Distribution"
             for attempt in range(2):
                 if attempt:
                     (native / "LICENSE").write_bytes(b"updated notice")
-                subprocess.run(["cmake", "-P", run], cwd=native, check=True, umask=0o077)
+                    (destination / "upstream-source.json").chmod(0o600)
+                subprocess.run(["cmake", "-S", native, "-B", build, "-G", "Ninja"],
+                               check=True, umask=0o077)
+                # Fail for duplicate upstream receipt rules even if configure succeeded.
+                subprocess.run(["ninja", "-C", build, "-t", "targets"], check=True,
+                               stdout=subprocess.DEVNULL)
                 for filename, folder_name in (("receipts.txt", "."), ("notices.txt", "ModelNotices")):
-                    outputs = (native / filename).read_text().split(";")
+                    outputs = (build / filename).read_text().split(";")
                     expected = [destination / name for name in DISTRIBUTION_RESOURCES
                                 if Path(name).parent == Path(folder_name)]
                     self.assertCountEqual([Path(s).resolve() for s in outputs],

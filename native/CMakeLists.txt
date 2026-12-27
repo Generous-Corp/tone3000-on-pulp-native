@@ -68,12 +68,7 @@ else()
     else()
         include("${Pulp_DIR}/PulpVellumEditorPackage.cmake")
 
-        set(T3K_UPSTREAM_RECEIPT "${CMAKE_CURRENT_SOURCE_DIR}/../upstream-source.json")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${T3K_UPSTREAM_RECEIPT}")
-        file(READ "${T3K_UPSTREAM_RECEIPT}" _upstream_receipt)
-        foreach(_field IN ITEMS repository commit version tag release_notes_url)
-            string(JSON T3K_UPSTREAM_${_field} GET "${_upstream_receipt}" "${_field}")
-        endforeach()
+        include(cmake/UpstreamReceipt.cmake)
         configure_file(src/UpstreamSource.hpp.in generated/UpstreamSource.hpp @ONLY)
 
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS assets/t3k.svg)
