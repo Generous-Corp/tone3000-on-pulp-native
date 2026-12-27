@@ -127,6 +127,57 @@ void testSelection(const Json& root) {
   check(only && only->kind == A2Model::Kind::Full && only->index == 0, "single tier with NAM defaults");
 }
 
+void testRateAndSerializedImportDiagnostics(const Json& root) {
+  const auto original = root.dump();
+  const auto originalBytes = bytes(original);
+  const auto originalDescription = t3k::describeGpuModel(originalBytes);
+  check(originalDescription.eligibility == GpuEligibility::A2 &&
+            originalDescription.layers.empty() && originalDescription.weights.empty(),
+        "A2 remains CPU-only without a GPU descriptor");
+  const auto originalModel = t3k::importA2Model(originalBytes, 0.5);
+  check(originalModel && originalModel->kind == A2Model::Kind::Full &&
+            originalModel->sampleRate == 48000 && originalModel->blockSize == 128,
+        "A2 CPU import retains its 48 kHz model contract");
+
+  for (const auto rate : {44100, 48000, 96000}) {
+    auto candidate = root;
+    candidate["sample_rate"] = rate;
+    const auto serialized = candidate.dump();
+    const auto description = t3k::describeGpuModel(bytes(serialized));
+    const auto expected = rate == 48000 ? GpuEligibility::A2 : GpuEligibility::UnsupportedRate;
+    check(description.eligibility == expected && description.layers.empty() &&
+              description.weights.empty(),
+          "A2 parser rate classification is stable at 44.1/48/96 kHz");
+    check((rate == 48000) == static_cast<bool>(t3k::importA2Model(bytes(serialized), 0.5)),
+          "A2 parser import follows the rate classification");
+  }
+
+  for (const auto rate : {44100, 96000}) {
+    for (std::size_t child = 0; child < root["config"]["submodels"].size(); ++child) {
+      auto candidate = root;
+      candidate["config"]["submodels"][child]["model"]["sample_rate"] = rate;
+      const auto serialized = candidate.dump();
+      check(t3k::describeGpuModel(bytes(serialized)).eligibility == GpuEligibility::UnsupportedRate &&
+                !t3k::importA2Model(bytes(serialized), child == 0 ? 0.25 : 0.75),
+            "Nested A2 parser child rate is rejected consistently");
+    }
+  }
+
+  // A save/load-style JSON round trip must not change the selected tier or
+  // offsets. This is a parser/import diagnostic. It does not exercise a host
+  // or a processor save_state/load_state restore.
+  auto restored = Json::parse(original);
+  const auto restoredText = restored.dump();
+  const auto restoredModel = t3k::importA2Model(bytes(restoredText), 0.5);
+  check(restoredModel && originalModel && restoredModel->kind == originalModel->kind &&
+            restoredModel->index == originalModel->index &&
+            restoredModel->layerOffsets == originalModel->layerOffsets &&
+            restoredModel->headOffset == originalModel->headOffset &&
+            restoredModel->scaleOffset == originalModel->scaleOffset &&
+            restoredModel->weights == originalModel->weights,
+        "A2 parser import and selected model survive a JSON round trip");
+}
+
 void testRejections(const Json& root) {
   const auto reject = [](const Json& bad, std::string_view name,
                          GpuEligibility expected = GpuEligibility::UnsupportedShape) {
@@ -254,10 +305,17 @@ int main(int argc, char** argv) {
       if (models.size() != 2 || models.at(0).at("max_value") != 0.5 ||
           models.at(1).at("max_value") != 1.0) return 2;
       testPair(root, raw, 0.5);
+      check(root.at("sample_rate") == A2Model::sampleRate,
+            "real A2 fixture parser host-rate classification is 48 kHz");
+      const auto restoredText = Json::parse(raw).dump();
+      const auto restored = t3k::importA2Model(bytes(restoredText), 0.5);
+      check(restored && restored->kind == A2Model::Kind::Full && restored->index == 1,
+            "real A2 fixture parser import survives a JSON round trip");
     } catch (const Json::exception&) {
       return 2;
     }
-    std::cout << "A2 import: " << cases - failures << '/' << cases << " checks passed\n";
+    std::cout << "A2 parser/import diagnostics: " << cases - failures << '/' << cases
+              << " checks passed; processor save_state/load_state restore is external.\n";
     return failures ? 1 : 0;
   }
   const auto eligibility = [](std::string_view json, GpuEligibility expected, const char* name) {
@@ -281,6 +339,7 @@ int main(int argc, char** argv) {
   eligibility("invalid", GpuEligibility::UnsupportedShape, "invalid JSON");
   const auto root = container();
   testSelection(root);
+  testRateAndSerializedImportDiagnostics(root);
   testRejections(root);
   std::cout << "GPU eligibility: " << cases - failures << '/' << cases << " cases passed\n";
   return failures ? 1 : 0;
