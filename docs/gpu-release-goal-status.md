@@ -6,6 +6,12 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. The top reconciliation was refreshed at 2026-12-27 05:01 UTC, and entries below are historical observations or explicitly marked pending. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 06:24 UTC
+
+Astra performed a fresh exact-commit review of PR59 head `e96ee5765033311cd58e98081e51215772713ea9`. The receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr59-e96ee576-codex/review.log`, 45,700 bytes, SHA-256 `e55d01797fd71551f57a1e4b82f653eae8a72663cc6140430509f22d69c0675f`. It confirms three actionable findings: validate every recognized ICNS image member and reject malformed or unknown entries, require complete and JSON-consistent third-party license notices, and bind shipping markers to the staged executable bytes. A separate Astra pass also identified unbounded PNG decompression and that issue is included in the repair checklist. PR59 remains held and draft.
+
+PR58 ledger successor `33618ca` records the SDK symbol scan, M3 host-readiness inventory and PR59 adversarial probe. Its CI was restarted by this evidence update and remains draft and unarmed.
+
 ## 2026-12-27 execution-loop update — 06:20 UTC
 
 The repaired PR58 ledger successor is `df347c27c4a9f6adce97eeaf6402d95da7f26b54`, pushed as draft and unarmed. Its CI is running on Windows, Linux, macOS acceptance and CodeQL. The required source and review gates remain separate from this documentation update.
