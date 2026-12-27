@@ -4,15 +4,16 @@
 
 The narrow p95 estimator repair on existing PR73 is at exact head
 `b7f90cf5fcd8936942592b46c438b998e945d939`, still draft and unarmed. Hosted
-native macOS acceptance passed against the repaired driver. The exact advisory
-Astra receipt is
+native macOS acceptance passed on this commit. Separate synthetic tests
+exercised the repaired p95 estimator. The exact advisory Astra receipt is
 `~/Library/Logs/tone3000-release/recovered-1227/drain-1119/parity-1149/a1-consumer-1213/runtime/factory-exact-b7f90cf5fcd8936942592b46c438b998e945d939.md`
 with SHA-256 `b865365ca85ce9d57c64cb9fdfe4464b9238d3844354e001907cf2610f76bcb0`.
 The factory test receipt is
 `~/Library/Logs/tone3000-release/recovered-1227/drain-1119/parity-1149/a1-consumer-1213/runtime/factory-p95-tests.log`
 with SHA-256 `2fe9e49e5bd4ae6414f63854fced4472ca3888460fa1ef255b504cf1a0416c24`.
-Windows CI remains in progress. This is diagnostic control evidence and does
-not qualify A2 realtime support or the release matrix.
+[Windows CI](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52111216236/job/161134433759)
+completed successfully at 12:58:22 UTC. This diagnostic evidence does not
+qualify A2 realtime support or the release matrix.
 
 ## 2026-12-27 at 12:57 UTC
 
