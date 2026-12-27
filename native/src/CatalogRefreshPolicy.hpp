@@ -16,6 +16,42 @@ public:
   constexpr bool take(bool refreshing, bool signedIn) noexcept {
     return !refreshing && std::exchange(pending_, false) && !signedIn;
   }
+  // A deferred restore can start while the failed device prompt is open.
+  // Back and editor close must both let that restore finish.
+  template <typename SignIn>
+  void dismiss(SignIn& auth) {
+    cancel();
+    if (auth.refreshing()) return;
+    auth.cancel();
+    auth.status.clear();
+  }
+
+  template <typename SignIn>
+  static bool canRetry(const SignIn& auth, bool promptVisible) {
+    return promptVisible && !auth.requesting() && !auth.refreshing() &&
+           auth.accessToken.empty() && auth.code.empty();
+  }
+
+  template <typename SignIn>
+  static bool retry(SignIn& auth, bool promptVisible) {
+    if (!canRetry(auth, promptVisible)) return false;
+    auth.start();
+    return true;
+  }
+
+  // Only display fixed local text, never the service or transport error.
+  static constexpr std::string_view startFailure(int status, bool transportError,
+                                                 std::string_view error) noexcept {
+    if (transportError || status <= 0) return "Could not reach TONE3000. Check your connection.";
+    if (status == 429 || error == "slow_down" || error == "rate_limit_exceeded")
+      return "Too many sign-in requests. Try again later.";
+    if (status >= 500) return "TONE3000 is unavailable. Try again later.";
+    if (error == "invalid_client") return "TONE3000 did not recognize this app. Check for updates.";
+    if (error == "unauthorized_client") return "TONE3000 sign-in is not enabled for this app.";
+    if (status >= 400) return "TONE3000 rejected the sign-in request.";
+    return "TONE3000 returned an invalid sign-in response.";
+  }
+
 private:
   bool pending_ = false;
 };

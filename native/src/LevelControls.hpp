@@ -859,10 +859,10 @@ private:
     panel->add_child(std::make_unique<CatalogHeader>());
 
     auto back = addButton(*panel, "← Back to tones", [this] {
-      catalogAuth_.cancel();
-      catalogAuth_.status.clear();
-      refreshCatalogSignIn();
+      if (!signIn_->visible()) return;
+      catalogLogin_.dismiss(catalogAuth_);
       showCatalogSignIn(false);
+      refreshCatalogSignIn();
     }, 130);
     back->flex().align_self = FlexAlign::start;
     back->flex().preferred_height = 34;
@@ -920,8 +920,7 @@ private:
     signInCards_ = cards.get();
     content->add_child(std::move(cards));
     signInRetry_ = addButton(*content, "Get a new code", [this] {
-      catalogAuth_.start();
-      refreshCatalogSignIn();
+      if (CatalogLoginIntent::retry(catalogAuth_, signIn_->visible())) refreshCatalogSignIn();
     }, 180);
     signInRetry_->flex().preferred_height = 34;
     panel->add_child(std::move(content));
@@ -1121,19 +1120,13 @@ private:
   }
 
   void closeCatalog() {
-    catalogLogin_.cancel();
+    catalogLogin_.dismiss(catalogAuth_);
     cancelCatalogRequest();
     catalogReplace_.reset();
-    // A refresh can rotate the saved token. Let it finish even if the user
-    // leaves the browser before the first response arrives.
-    if (!catalogAuth_.refreshing()) {
-      catalogAuth_.cancel();
-      catalogAuth_.status.clear();
-    }
+    if (signIn_) signIn_->set_visible(false);
     refreshCatalogSignIn();
     clearCatalogCards();
     catalog_->set_visible(false);
-    if (signIn_) signIn_->set_visible(false);
     showControls(!catalogFromMain_);
     if (main_->blockInfoOpen()) requestBlockInfo();
   }
@@ -1364,8 +1357,7 @@ private:
       signInCode_->set_text(catalogAuth_.code);
     signInQr_->setUrl(catalogAuth_.verificationCompleteUrl);
     signInCards_->set_visible(!catalogAuth_.code.empty());
-    signInRetry_->set_visible(catalogAuth_.accessToken.empty() && catalogAuth_.code.empty() &&
-                              !catalogAuth_.requesting());
+    signInRetry_->set_visible(CatalogLoginIntent::canRetry(catalogAuth_, signIn_->visible()));
   }
 
   bool refreshCatalogAuth(CatalogActivity activity = CatalogActivity::idle) {

@@ -82,7 +82,51 @@ void require(bool ok, const char* description) {
   if (!ok) throw std::runtime_error(description);
 }
 
+void checkCatalogLoginPrompt() {
+  using Login = t3k::CatalogLoginIntent;
+  struct Prompt {
+    bool busy = false;
+    bool restoring = false;
+    std::string accessToken, code, status;
+    bool requesting() const { return busy; }
+    bool refreshing() const { return restoring; }
+    void cancel() { busy = restoring = false; code.clear(); }
+    void start() { cancel(); busy = true; }
+  } auth;
+  Login login;
+  require(Login::retry(auth, true) && !Login::retry(auth, true),
+          "A second retry must not replace a pending request");
+  auth.busy = false;
+  auth.code = "TEST";
+  require(!Login::retry(auth, true) && auth.code == "TEST", "A delayed retry discarded a new code");
+  auth.status = "Code ready";
+  login.dismiss(auth);
+  require(auth.code.empty() && auth.status.empty() && !Login::retry(auth, false),
+          "Back must clear the prompt and ignore delayed retries");
+  auth.busy = auth.restoring = true;
+  auth.status = "Restoring";
+  login.request();
+  login.dismiss(auth);
+  require(auth.busy && auth.restoring && auth.status == "Restoring" && !Login::retry(auth, true),
+          "Dismissing the prompt interrupted a deferred restore");
+  auth.busy = auth.restoring = false;
+  require(!login.take(false, false), "Reopening the editor replayed a dismissed login");
+  auth.accessToken = "present";
+  require(!Login::retry(auth, true), "A stale retry restarted sign-in after a restore");
+
+  constexpr auto limit = "Too many sign-in requests. Try again later.";
+  require(Login::startFailure(0, true, "invalid_client") == "Could not reach TONE3000. Check your connection." &&
+          Login::startFailure(400, false, "invalid_client") ==
+              "TONE3000 did not recognize this app. Check for updates." &&
+          Login::startFailure(429, false, {}) == limit && Login::startFailure(400, false, "slow_down") == limit &&
+          Login::startFailure(200, false, "unexpected data") == "TONE3000 returned an invalid sign-in response." &&
+          Login::startFailure(503, false, "unexpected data") == "TONE3000 is unavailable. Try again later." &&
+          Login::startFailure(401, false, "unexpected data") == "TONE3000 rejected the sign-in request.",
+          "Initial sign-in errors must use distinct local messages");
+}
+
 void checkCatalogGrant() {
+  checkCatalogLoginPrompt();
   using Policy = t3k::CatalogRefreshPolicy;
   using Activity = Policy::Activity;
   Policy editor;
