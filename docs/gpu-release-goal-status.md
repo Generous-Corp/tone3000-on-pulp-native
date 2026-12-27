@@ -6,6 +6,10 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. The top reconciliation was refreshed at 2026-12-27 05:01 UTC, and entries below are historical observations or explicitly marked pending. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 05:48 UTC
+
+The independent fresh-eyes replay reproduced all five PR59 Astra findings in 28 separate invalid-input cases on the held head. The before-fix transcript is `/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/tone59-0536-hold-regression.log`, SHA-256 `bc718dd9d7c0752b5a22dc18d9987534993778883b1d3683aa97f2d637319b25`. These cases are now the successor proving checklist.
+
 ## 2026-12-27 execution-loop update — 05:45 UTC
 
 Astra reviewed PR59 exact head `2b18495aa22b74264166ef836d92fefc018c6d29` and returned HOLD. The exact receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr59-2b18495aa22b74264166ef836d92fefc018c6d29/review.md`, SHA-256 `af5c380d8c9285a05b2a67fd0e46d1834fa3b4748e92a2c2a517dc9307e1047a`. The five actionable findings are being repaired in the staging lane. They require exact governed executable and report identity checks, preservation of payload identity through build-info enrichment, structural validation against governed notices and icons, an exact per-format bundle inventory, and strict build provenance fields for architecture, minimum OS and target. PR59 remains draft and unarmed.
