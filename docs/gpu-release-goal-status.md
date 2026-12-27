@@ -1,5 +1,14 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 11:23 UTC
+
+The source checks on [TONE3000 main](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/96cadd831ad82ee34a2fe430ca9391aa97fdcf30)
+passed all 3 release checklist tests, 21 live receipt schema tests and 6
+publication verifier tests. The [test transcript](release-evidence/receipts/release-loop-1123-validator-suite.log)
+is 374 bytes with SHA-256 `18cb71fbc52651fdf2e7aebe4a10db3aa57229e117205635f67126f650977769`.
+These results cover the source checks only. They establish no package, signing,
+live host or publication result.
+
 ## 2026-12-27 at 11:20 UTC
 
 **v0.0.4 remains on hold.** The latest public release was [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3).
@@ -10,7 +19,7 @@ GitHub returned HTTP 404 for the v1.317.0 release by tag. No official checksum
 manifest was available there. The CI archive is diagnostic only. Pulp 1.316.0
 remains held and A2 realtime support remains unverified.
 
-All eight pull requests were open. Linux x64, Windows x64, CodeQL and three
+The eight pull requests below were open. Linux x64, Windows x64, CodeQL and three
 analysis jobs passed on each head. The required GitHub Actions `review-verdict`
 status is separate from these checks and from native macOS acceptance.
 
