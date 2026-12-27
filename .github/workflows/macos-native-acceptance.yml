@@ -16,8 +16,8 @@ jobs:
   acceptance:
     name: TONE3000 native macOS acceptance
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # The dedicated runner label and preflight identity check are the trust boundary for this PR-controlled build.
-    runs-on: [self-hosted, macOS, ARM64, tone3000-native-gate]
+    # Vellum's trusted macOS group currently supplies the ARM64 M3 gate for this PR-controlled build.
+    runs-on: [self-hosted, macOS, ARM64, vellum-host-m3]
     timeout-minutes: 120
     steps:
       - name: Verify dedicated runner identity
@@ -25,7 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$RUNNER_NAME" in
-            studio-tone3000-native-gate-*) ;;
+            studio-vellum-gate-*) ;;
             *) echo "refusing unrecognized runner: $RUNNER_NAME" >&2; exit 1 ;;
           esac
           [[ "$RUNNER_OS" == "macOS" ]]
