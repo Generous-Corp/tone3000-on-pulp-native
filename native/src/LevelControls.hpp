@@ -467,6 +467,7 @@ public:
         requestCatalog(catalogQuery_, 1);
       }
     }
+    finishCatalogLoginRequest();
     if (awaitingBlockInfoSignIn_ && !catalogAuth_.refreshing()) {
       awaitingBlockInfoSignIn_ = false;
       if (main_->blockInfoOpen() && processor_.blockNames(selected_).toneId == blockInfoToneId_)
@@ -934,9 +935,7 @@ private:
     MainScreen::MenuRows rows{{"Settings", [this] { showSettings(true); }}};
     if constexpr (!CatalogSignIn::clientId.empty()) {
       refreshCatalogAuth(CatalogActivity::catalogAction);
-      if (catalogAuth_.refreshing())
-        rows.emplace_back("Restoring…", [this] { openCatalog(); });
-      else if (catalogAuth_.accessToken.empty())
+      if (catalogAuth_.accessToken.empty())
         rows.emplace_back("Login", [this] { openCatalog(); beginCatalogSignIn(); });
       else
         rows.emplace_back("Logout", [this] { signOutCatalog(); });
@@ -945,14 +944,20 @@ private:
   }
 
   void beginCatalogSignIn() {
-    // A restore may finish between displaying the Login action and clicking it.
-    if (catalogAuth_.refreshing() || !catalogAuth_.accessToken.empty()) return;
+    if constexpr (CatalogSignIn::clientId.empty()) return;
+    catalogLogin_.request();
+    finishCatalogLoginRequest();
+  }
+
+  void finishCatalogLoginRequest() {
+    if (!catalogLogin_.take(catalogAuth_.refreshing(), !catalogAuth_.accessToken.empty())) return;
     catalogAuth_.start();
     refreshCatalogSignIn();
     showCatalogSignIn(true);
   }
 
   void signOutCatalog() {
+    catalogLogin_.cancel();
     const bool signedOut = catalogAuth_.signOut();
     if (signedOut) {
       catalogAuth_.status = CatalogSignIn::signOutStatus(true);
@@ -1116,6 +1121,7 @@ private:
   }
 
   void closeCatalog() {
+    catalogLogin_.cancel();
     cancelCatalogRequest();
     catalogReplace_.reset();
     // A refresh can rotate the saved token. Let it finish even if the user
@@ -1793,6 +1799,7 @@ private:
   SignInQr* signInQr_ = nullptr;
   ActionButton* signInRetry_ = nullptr;
   CatalogSignIn catalogAuth_;
+  CatalogLoginIntent catalogLogin_;
   bool awaitingBlockInfoSignIn_ = false;
   std::optional<CatalogTone> pendingCatalogTone_;
   std::shared_ptr<CatalogDownload> catalogDownload_;

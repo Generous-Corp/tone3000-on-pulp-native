@@ -97,6 +97,17 @@ void checkCatalogGrant() {
   explicitAccountChange.discardRestore();
   require(!explicitAccountChange.beginRestore(Activity::catalogAction, true),
           "A deferred lookup could resurrect the previous account");
+  t3k::CatalogLoginIntent login;
+  require(!login.take(false, false), "An idle editor started a login");
+  login.request();
+  require(!login.take(true, false) && login.take(false, false) && !login.take(false, false),
+          "Login during a failed restore must start exactly one device sign-in");
+  login.request();
+  require(!login.take(true, false) && !login.take(false, true) && !login.take(false, false),
+          "A completed restore must consume the old Login click");
+  login.request();
+  login.cancel();
+  require(!login.take(false, false), "Closing the catalog must cancel deferred login");
   using Storage = Policy::Storage;
   std::string current = "prior";
   require(Policy::acceptGrant(true, {}, current) == Storage::unchanged && current == "prior",
