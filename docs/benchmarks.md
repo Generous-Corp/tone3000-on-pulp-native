@@ -370,9 +370,13 @@ extends beyond the single largest residual. See `block-sweep/equivalence.json`
 in the local receipt.
 
 To check a repeat run from the offline probe, pass the CPU and GPU output
-directories to the all-stem checker. It compares every sample in each
-numbered WAV, validates the format and frame count, and exits with status 1
-if the worst peak residual exceeds −95 dBFS.
+directories to the all-stem checker. It validates the format and frame count,
+compares every sample in each numbered WAV and exits with status 1 if the
+worst peak residual exceeds −95 dBFS. The `--report-only` option keeps that
+residual informational.
+Both modes exit with status 2 for invalid input, including a completely
+silent reference or candidate track. A quiet tail with any nonzero sample
+is valid.
 
 ```sh
 python3 native/tools/check-reamp-parity.py "$CPU_OUT" "$GPU_OUT" \
