@@ -1,6 +1,7 @@
 """Synthetic telemetry regressions. These are not runtime qualification receipts."""
 import hashlib
 import json
+import os
 import runpy
 import struct
 import sys
@@ -18,9 +19,12 @@ class MatrixTest(unittest.TestCase):
                  frames=500, corrupt_lane=None, elapsed_ns=12000, fewer=0,
                  first_delay_ns=1, final_delay_ns=1, extra_budget_ns=0,
                  mutate_after_validation=None, deadline_change=None, input_path=None, model_path=None,
-                 captured_inputs=None, zero_callback=False):
+                 captured_inputs=None, zero_callback=False, captured_environments=None):
         def render(cmd, stdout, **kwargs):
             wav, timing = Path(cmd[3]), Path(cmd[4])
+            if captured_environments is not None:
+                environment = kwargs.get("env", os.environ)
+                captured_environments.append(("PULP_TRACE_PATH" in environment, environment.get("T3K_TEST")))
             if captured_inputs is not None:
                 captured_inputs.append((Path(cmd[1]).read_bytes(), Path(cmd[2]).read_bytes()))
             deadline = Path(cmd[cmd.index("--deadline-telemetry") + 1])
@@ -88,6 +92,13 @@ class MatrixTest(unittest.TestCase):
         self.assertTrue(all(run["max_callback_start_delay_ns"] == 1 and
                             run["max_completion_lateness_ns"] == 0
                             for cell in cells for run in cell["runs"]))
+
+    def test_each_paced_trial_ignores_inherited_trace_path(self):
+        environments = []
+        with patch.dict(os.environ, {"PULP_TRACE_PATH": "diagnostic.pftrace", "T3K_TEST": "kept"}):
+            self.exercise(captured_environments=environments)
+            self.assertEqual(os.environ["PULP_TRACE_PATH"], "diagnostic.pftrace")
+        self.assertEqual(environments, [(False, "kept")] * 24)
 
     def test_callback_overruns_are_exact_and_required_for_single_instances(self):
         changes = {
