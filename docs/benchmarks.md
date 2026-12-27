@@ -949,10 +949,14 @@ python3 native/tools/compare-vst3-releases.py \
   "$INPUT_WAV" "$OUTPUT_DIR"
 ```
 
-It runs two CPU ABBA rounds by default, records input and executable hashes
-alongside per-run logs, and writes the median metrics and worst audio residual
-to `summary.json`. It exits 1 if a build's renders differ between repeats
-or any upstream/port pair exceeds the −95 dBFS peak threshold.
+It runs two CPU ABBA rounds by default and records input and executable hashes
+alongside per-run logs. Supply a stereo WAV at 44.1, 48 or 96 kHz. The driver
+checks each render against the input rate and frame count and includes the
+last partial callback. It writes the median metrics and worst peak residual
+to `summary.json`. An exact match has a null dBFS value. It exits 1 if a
+build's renders differ between repeats or any upstream/port pair exceeds the
+−95 dBFS peak threshold. Run `python3 -B native/tools/test-compare-vst3-releases.py`
+for synthetic regression checks.
 
 ### CPU factory comparison with Pulp v1.305.1
 
