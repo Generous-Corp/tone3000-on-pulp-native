@@ -3,6 +3,7 @@
 import argparse
 import ctypes
 import hashlib
+import io
 import json
 import os
 import plistlib
@@ -23,6 +24,9 @@ if __name__ == "__main__":
 import validate_v004 as gate
 from validate_v004 import require
 from verify_sdk_v004 import SOURCE, add_sdk_arguments, read_record, verify as verify_sdk
+
+# All five rehearsal formats contained this test client. A match blocks release.
+CATALOG_FIXTURE_SHA256 = "8c39d93572ea4a8dbcbf4cf2c433b5435a5e384fe15dbebc48543062396cd405"
 
 # 32/64-bit thin and universal Mach-O headers, in both byte orders.
 MACH_HEADERS = {magic.to_bytes(4, order)
@@ -74,6 +78,9 @@ def verify_build_configuration(args):
     clients = [line for line in lines if line.startswith("T3K_CATALOG_CLIENT_ID:")]
     require(len(clients) == 1 and re.fullmatch(r"T3K_CATALOG_CLIENT_ID:STRING=[A-Za-z0-9._~-]+", clients[0]),
             "missing, duplicate or invalid CMake setting: T3K_CATALOG_CLIENT_ID")
+    client = clients[0].partition("=")[2].encode("ascii")
+    require(hashlib.sha256(client).hexdigest() != CATALOG_FIXTURE_SHA256,
+            "T3K_CATALOG_CLIENT_ID is the catalog rehearsal fixture")
     for name, value in expected.items():
         actual = [line for line in lines if line.startswith(name + ":")]
         require(len(actual) == 1 and actual[0].partition("=")[2] == value,
@@ -85,6 +92,44 @@ def verify_build_configuration(args):
                     "invalid CMake setting: PULP_ENABLE_AAX")
         if name.startswith("T3K_") and value in ("ON", "OFF"):
             require(actual[0] == f"{name}:BOOL={value}", f"unused or untyped CMake setting: {name}")
+    return client
+
+
+def check_catalog_client(image, fmt, client):
+    """Check the actual C strings in the governed executable, independent of cache edits."""
+    error = f"{fmt}: invalid catalog client string section"
+    sections = []
+
+    def visit(offset, command, size):
+        if command != 0x19:  # LC_SEGMENT_64
+            return
+        require(size >= 72, error)
+        count, = struct.unpack_from("<I", image, offset + 64)
+        require(size == 72 + count * 80, error)
+        text = b"__TEXT".ljust(16, b"\0")
+        if image[offset + 8:offset + 24] != text:
+            return
+        start, length = struct.unpack_from("<QQ", image, offset + 40)
+        require(start + length <= len(image), error)
+        for pos in range(offset + 72, offset + size, 80):
+            name, segment = struct.unpack_from("<16s16s", image, pos)
+            if name != b"__cstring".ljust(16, b"\0"):
+                continue
+            size_bytes, file_offset = struct.unpack_from("<QI", image, pos + 40)
+            flags, = struct.unpack_from("<I", image, pos + 64)
+            end = file_offset + size_bytes
+            require(segment == text and flags & 0xff == 2  # S_CSTRING_LITERALS
+                    and start <= file_offset < end <= start + length, error)
+            sections.append((file_offset, end))
+
+    commands_end = gate.walk_arm64_commands(io.BytesIO(image), 2 if fmt == "Standalone" else 8, error, visit)
+    require(len(sections) == 1, error)
+    start, end = sections[0]
+    require(start >= commands_end and image[end - 1] == 0, error)
+    literals = image[start:end].split(b"\0")
+    require(not any(hashlib.sha256(value).hexdigest() == CATALOG_FIXTURE_SHA256 for value in literals if value),
+            f"{fmt}: executable contains the catalog rehearsal fixture")
+    require(literals.count(client) == 1, f"{fmt}: missing or duplicate configured catalog client")
 
 
 def governed_checksums(args, builds):
@@ -595,7 +640,7 @@ def stage(args):
         # Compare identities because macOS may resolve alternate letter casing to the same directory.
         require(not any(parent.samefile(original) for parent in destination.parents),
                 f"staging output may not change an input tree: {original}")
-    verify_build_configuration(args)
+    client = verify_build_configuration(args)
     checksums = governed_checksums(args, builds)
     sdk = verify_sdk(args)
     shipping_checker = args.sdk_prefix / "lib/cmake/Pulp/check_control_shipping_artifact.cmake"
@@ -636,8 +681,10 @@ def stage(args):
             gate.check_bundle_identity(copy, fmt)
             if fmt == "AU":
                 check_au_registration(copy)
-            require(hashlib.sha256((copy / "Contents/MacOS" / gate.NAME).read_bytes()).hexdigest()
-                    == checksums[fmt], f"{fmt}: executable differs from the governed build")
+            image = expected_code[0].read_bytes()
+            require(hashlib.sha256(image).hexdigest() == checksums[fmt],
+                    f"{fmt}: executable differs from the governed build")
+            check_catalog_client(image, fmt, client)
             source_executable = builds[relative] / "Contents/MacOS" / gate.NAME
             expected_generated = governed_generated_resources(args.build, fmt)
             check_distribution_resources(copy / "Contents/Resources", fmt,
