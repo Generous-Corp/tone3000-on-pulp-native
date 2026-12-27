@@ -41,7 +41,8 @@ class SDKFixture(unittest.TestCase):
         write(self.pins, sdk.read_record(fixture.record("AU"))["runtime_pins"])
         write(self.vellum, dict(schema="pulp.vellum-sdk-provenance.v1", source="pinned-release",
                                 verified=True, tag="v0.2.13", version="0.2.13", manifest_sha256="6" * 64,
-                                archive_sha256=args.vellum_archive_sha256))
+                                archive_sha256=args.vellum_archive_sha256, bundled=".", lock_tag="v0.2.13",
+                                lock_sdk_digest=args.vellum_archive_sha256, lock_sdk_manifest_digest="6" * 64))
         write(args.pulp_source / "pulp.lock", {"vellum": {"tag": "v0.2.13", "sdk": {sdk.PLATFORM: {
             "digest": args.vellum_archive_sha256, "manifest_digest": "6" * 64}}}})
         self.provider = self.vellum.parent / "sdk/lib" / fixtures.PROVIDER
@@ -396,6 +397,21 @@ handoff = build_handoff(root, sdk_source_sha=sys.argv[2], platform=sys.argv[3], 
             finally:
                 path.unlink()
                 target.rename(path)
+
+    def test_bundled_vellum_must_restate_its_locked_identity(self):
+        original = sdk.read_record(self.vellum)
+        for field, stale in (("bundled", "other"), ("lock_tag", "v0.2.12"),
+                             ("lock_sdk_digest", "0" * 64), ("lock_sdk_manifest_digest", "1" * 64)):
+            for replacement in (None, stale):
+                record = dict(original)
+                if replacement is None:
+                    del record[field]
+                else:
+                    record[field] = replacement
+                write(self.vellum, record)
+                self.pack_sdk()
+                with self.subTest(field=field, value=replacement), self.assertRaisesRegex(ValueError, "Pulp release lock"):
+                    self.check()
 
     def test_matching_malformed_vellum_manifest_hash_is_rejected(self):
         lock = self.args.pulp_source / "pulp.lock"

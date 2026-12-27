@@ -116,11 +116,12 @@ def verify_sdk_release(args, vellum_hash):
     bundled = read_record(record)
     require(bundled["schema"] == "pulp.vellum-sdk-provenance.v1"
             and bundled["source"] == "pinned-release" and bundled["verified"] is True
-            and bundled["tag"] == locked["tag"] == f"v{args.vellum_version}"
+            and bundled.get("bundled") == "."
+            and bundled["tag"] == bundled.get("lock_tag") == locked["tag"] == f"v{args.vellum_version}"
             and bundled["version"] == args.vellum_version
             and gate.HEX64.fullmatch(bundled["manifest_sha256"])
-            and bundled["manifest_sha256"] == sdk["manifest_digest"]
-            and bundled["archive_sha256"] == sdk["digest"] == vellum_hash,
+            and bundled["manifest_sha256"] == bundled.get("lock_sdk_manifest_digest") == sdk["manifest_digest"]
+            and bundled["archive_sha256"] == bundled.get("lock_sdk_digest") == sdk["digest"] == vellum_hash,
             "Vellum archive does not match the Pulp release lock and bundled record")
     pins = read_record(prefix / "share/pulp/runtime-pins.json")
     pulp = pins["pulp"]
