@@ -1,5 +1,108 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 20:38 UTC
+
+**v0.0.4 is unpublished. The A1 fallback failed under load at every target rate.**
+The [public release](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3)
+is still v0.0.3. No A2 realtime path is qualified.
+
+### Merged changes
+
+- [GPU support stays in the build](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/de14461d6ddbbc4aae03afa4e9323fe52c09ca03).
+  New rigs use CPU and saved GPU choices persist.
+- [AAX signing guidance](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/0fd1eb28ea317e878d524ca8147f185685ffce3d)
+  covers PACE signing without Fusion. [Saved sign-in lookup](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7e2de2a0f782cfbaab0f85d64622484615376a23)
+  now runs off the editor thread.
+- [The official SDK pin](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/568d6be987c6f8ccccd04021b9ef0e442ae5c78b)
+  passed the clean SDK and source preflight on M5.
+- [Portable CPU checks](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/bf54fc1d7800f6023961930008ab898f5a780096)
+  passed macOS, Linux and Windows CI at the reviewed head. Generated Linear,
+  LSTM and ConvNet models respond to weight changes at 44.1, 48 and 96 kHz.
+  At 48 kHz the test compares four scaled lanes with isolated renders, restores
+  state and checks CPU fallback for a GPU request. These checks cover synthetic
+  models. Catalog availability and GPU support require separate evidence.
+
+### Official archives and functional checks
+
+The [Pulp 1.319.0 macOS arm64 release](https://github.com/Generous-Corp/pulp/releases/tag/v1.319.0)
+at [the tagged source](https://github.com/Generous-Corp/pulp/commit/e3d16c0cebd363d1f00bffdcb79ac0c023924c36)
+measured 197,230,139 bytes with SHA-256
+`345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac`.
+The matching [Vellum 0.2.13 source](https://github.com/Generous-Corp/vellum/commit/b3a316e926cab262e3c41890e8393b795f0bad4d)
+has an SDK archive of 75,520,545 bytes with SHA-256
+`9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`.
+
+The first official-archive diagnostic used
+[the CPU-default revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/de14461d6ddbbc4aae03afa4e9323fe52c09ca03).
+All 117 SDK libraries, five executables and five bundled providers passed
+the forbidden-marker check. Ten functional groups passed, including 205
+eligibility cases, 44 A2 import cases, Lite and Full CPU restores at all
+three rates with both GPU preferences, four-instance lifecycle and AUv2,
+VST3 and CLAP restores. These bytes predate the background lookup change.
+
+### Why the rate matrix failed
+
+Both governed runs used A1 fixture SHA-256
+`ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1`
+and retained 582 file hashes each. The first ran 108 commands with 91
+reported errors. At 96 kHz, 12 of 36 GPU response sums missed tolerance.
+A four-instance 32-frame trial exceeded the −95 dBFS residual limit on
+every lane at frame 125,215. This run lacked worker counters.
+
+A second run with [instrumented rendering](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/aff422f6d1bb48b69d8d951f9a58e5ba37ad6e4a)
+ran 108 commands. All 582 files matched on replay. The 94 GPU lane recordings
+include the direct seed and restored renders. Counters are snapshots after the
+final callback, before teardown. No input drops or resyncs were observed.
+
+| Host kHz | GPU fallbacks | CPU delivered | Both missed | Recordings over limit / total |
+|---|---:|---:|---:|---:|
+| 44.1 | 302 | 274 | 28 | 11 / 31 |
+| 48 | 169 | 164 | 5 | 5 / 32 |
+| 96 | 170 | 164 | 6 | 3 / 31 |
+
+All 19 recordings with a double miss exceeded the limit. All 75 others
+stayed within it. The largest difference was −19.15 dBFS at frame 97,055
+in the third 96 kHz, 32-frame, single-instance trial. The counters identify
+affected recordings, not the exact missed frames. The Mac failed load and
+thermal checks. These measurements cannot establish speed.
+
+[The diagnostic repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/103)
+keeps independent delivery and timing errors visible alongside bad worker
+counters. All 59 local rate tests and Astra review passed at the
+[revised head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/efc41ebd573d12af36aa6f6ea26a0581ba6a9d9e).
+The published thresholds and product fallback policy are unchanged.
+
+### Remaining release work
+
+M5 is testing forced CPU fallback and peak Inline callback times for one
+and four instances at 32, 64 and 128 frames. M5s owns the [A2 provider
+sequence](https://github.com/Generous-Corp/pulp/pull/14372), grouped
+execution and editor coordination. The private A1 arithmetic repair must
+land in an official SDK before a new qualification run. Reject held and
+unverified inputs. Rebuild all formats on merged source, repeat runtime
+and marker checks, verify PACE and Apple signatures, notarize, staple and
+verify Gatekeeper. Check the installed bytes in Logic, REAPER and Pro Tools
+before final Astra review and publication.
+
+Private evidence under the M5 release log directory
+`recovered-1227/lead-1705/`
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `official-1951/built.json` | 1,305 | `03ae88a4f164fc389afb14a6145671926626a9f6d47b0208b9c797bfdac4c27b` |
+| `official-1951/scan.json` | 2,296 | `0349d17aa58ac3c1a53bb9b366c2123684e8bce8af2fda739abba48f4b68ea88` |
+| `official-1951/checks.log` | 3,486 | `ea843f3e4b5dbfd67728046e0a9a08c095ce2ad7ebcbe790b67fc441675896fb` |
+| `official-1951/matrix/diagnostic.json` | 1,053,193 | `3b120a9b67f05d13f15c56407a6a75c32f4be7b1baa2dd353f2dbf2e94502606` |
+| `official-1951/replay.json` | 268,964 | `7233983ccb6eccd24ad5630fa7c7a6ec7a1cc7dc6c2dd88e6cf4e3d1d252ae91` |
+| `shadow-report-2018/matrix-1/diagnostic.json` | 1,020,543 | `b4bea505019bb65011c69e6cfa7245821883d7989937b10017c85f1f41e37764` |
+| `shadow-report-2018/correlation-1.json` | 46,329 | `a75ee98607290b3574ffad2950f929246a2507e479b25a7f7dbad0b277cf779a` |
+| `shadow-report-2018/rates-tests-2.log` | 7,727 | `5b30c99549b9c1c8937dd4e1463fc87200a1fe6bb0990c163af22c91e20844fb` |
+| `shadow-report-2018/astra-2.md` | 1,128 | `1c0a6bb2224f9c0f4e942441972166d26ed2c80ef4bf95374dbb5a9596d79d0e` |
+| `continuation-1948/pr102-ci-after.json` | 23,451 | `8e35ec4c92fcd42bd14bff63144934a7ba37c983fe9ce4b0766a998b2c7734af` |
+| `ledger-2023/merge102.txt` | 662 | `f0a7f0ac780a454192c55f135d1e050fa22427d94aa96a8ba23bc4094cbb26b1` |
+| `sdk-main-2025/568d6be987c6f8ccccd04021b9ef0e442ae5c78b-clean-preflight.log` | 546 | `216c59046fa3ee41336819867cf03a8c9c0eb966743828df404873f575350800` |
+| `shadow-report-2018/bench-2022.json` | 543 | `41f8bbd8a4564ee98c9d5873c74c93a45622f5e76f90cccf668c1c54c94e66e0` |
+
 ## 2026-12-27 at 19:45 UTC
 
 **Retail Pro Tools opened a PACE-signed diagnostic. v0.0.4 is unpublished.**
