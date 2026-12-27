@@ -1,6 +1,6 @@
 # TONE3000 GPU release status
 
-## Evidence through 22:13 UTC on 2026-12-27
+## Evidence through 22:22 UTC on 2026-12-27
 
 **Unsigned staging passed for all five macOS formats.** The public version
 remains [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3).
@@ -21,9 +21,8 @@ libraries. All 75 notice and receipt files matched source bytes and mode 0644.
 
 All ten functional groups passed, including 207 eligibility checks, 44 A2 import
 checks, Lite and Full CPU restore at 44.1, 48 and 96 kHz with both GPU preferences,
-and hosted-format and state checks. Astra reviewed the inputs and build records
-for unsigned staging. The installer rehearsal matched 165 paths with zero
-AppleDouble members. The staged executables retained these hashes.
+and hosted-format and state checks. The installer rehearsal matched
+165 paths with zero AppleDouble members. The staged executables retained these hashes.
 
 | Unsigned executable | Bytes | SHA-256 |
 |---|---:|---|
@@ -43,8 +42,8 @@ sizes and one or four instances. The first three-block lead run in this set had
 36 fallback blocks, four double misses, three recordings above the residual limit
 and two overruns. Repeating with three blocks and then four gave zero for those
 four counts and a worst residual of −98.16 dBFS. All three runs failed the load
-and thermal checks. Late callback starts and the changed 44.1 kHz impulse
-alignment also require investigation. No timing or reliability claim follows.
+and thermal checks. The diagnostics also recorded late callback starts and a
+44.1 kHz impulse position or amplitude mismatch. No timing or reliability claim follows.
 
 The [merged scheduling diagnostic](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/774bd92a52c3c707c023a3f81f56d21baf699859)
 recorded the worker startup result and render-thread priority for one and four instances at 48 kHz
@@ -65,12 +64,26 @@ preference on CPU with 42 and 76 samples of rate-conversion delay. The
 48 kHz restore comparison measured zero peak difference. This narrower
 policy has no release approval. The A1 tests do not establish realtime A2.
 
-The updated private A2 probe identifies the chosen tier by index, topology
-and weights, retaining the file digest separately. It compared every CPU
-sample against an isolated reference. All 12 cases matched, including four
-cases with two distinct Lite tiers in one file. The private SDK delivered
-zero GPU blocks. Its calibration concerns timing and cannot certify audio
-identity. Keep this probe separate from official builds.
+The updated private A2 probe reported zero peak error for all 12 CPU
+fallback cases, including four sibling-tier cases. It delivered zero GPU
+blocks. The reviewed private source and the older binary log have no
+independent build receipt tying them together.
+
+### Independent A2 CPU instances
+
+[The four-instance regression](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/110)
+passed on macOS at [this source revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/bd692cb0525cd19ced0f751b6e3046b2c679ec5c).
+It checked 128-frame buffers at 44.1, 48 and 96 kHz with synthetic Lite and
+Full models. The four instances kept separate histories and the surviving
+instances continued to match their references after one was removed.
+Changing just the delayed convolution tap or just the output scale changed
+the result for each tier.
+
+A separate local test extended that check to 32, 64, 128, 256, 512 and
+1024 frames using a fixed 128-frame reference. All 36 CPU cases passed.
+The largest reported restore difference was 1.58325e-07. Conversion latency
+was 29, 0 and 76 host samples at the three rates, respectively. These
+headless results concern CPU processing only.
 
 ### Local receipts
 
@@ -96,6 +109,10 @@ identity. Keep this probe separate from official builds.
 | Opt-in staging | 2,294 | `df89d15c5d975679b7aee97d4c905d854613e688a3d11b68f122b44ee0c80432` |
 | Opt-in payload | 1,629 | `af01bd643794969fb939cfc7b62ca95cc4bc72788d49d0e94ccddd748d6bf7b8` |
 | Revised A2 CPU probe | 2,836 | `26f7a4e3bfbf7fee7fdb74985b9c3e6f78e51b65f68f7d88fdda17a78e866195` |
+| Staged resources against source | 26,542 | `526e83d7eb76969a0c3140ed4d328c6f4743391081c30725720b0c562d17104f` |
+| Three-rate restore | 474 | `0ecb6be24c169a23d80347d636c1f4681ccd1c34d533ea82324a7f43c7ce7bbe` |
+| Four-instance CPU test | 1,409 | `4af2b39cfa188339f150e8655027c5535f3959f62ca314805dd941438c9d5a9d` |
+| Six buffer sizes on CPU | 7,445 | `1aced71334156aadf4856015ed767323032ad9e56179be98c1459c620dd19c94` |
 
 ### Remaining work
 
