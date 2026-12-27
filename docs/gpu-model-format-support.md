@@ -45,13 +45,32 @@ declares 48 kHz.
 
 ## Current TONE3000 boundary
 
-The current TONE3000 source accepts A2 model containers for CPU playback and
-reports A2 as CPU-only. Its GPU descriptor path accepts compatible A1 WaveNet
-models only. A2 validation currently requires a 48 kHz model contract. Parser
-tests vary the model and child sample-rate fields. They accept 48 kHz and reject
-44.1 and 96 kHz. Separate host tests must exercise 48 kHz models at all three
-host rates. These parser and rate-classification checks do not establish GPU
-execution or a live-host receipt.
+The repository's A2 descriptor and parser accept A2 model containers for CPU
+playback and report A2 as CPU-only. Its GPU descriptor path accepts compatible
+A1 WaveNet models only. A2 validation requires a 48 kHz model contract. The
+repository evidence for these enforcement boundaries is pinned below; the
+parser tests vary both the root and child sample-rate fields, accept 48 kHz,
+and reject 44.1 and 96 kHz. Separate host tests must exercise 48 kHz models at
+all three host rates. These parser and rate-classification checks do not
+establish GPU execution or a live-host receipt.
+
+### TONE3000 source and test evidence
+
+The A2 implementation checks the root and child sample rates and returns the
+CPU-only classification in [`native/src/GpuEligibility.hpp`](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/87379755729cd553c968dd03e2a4c16031187194/native/src/GpuEligibility.hpp#L145-L194)
+and [`native/src/GpuEligibility.hpp`](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/87379755729cd553c968dd03e2a4c16031187194/native/src/GpuEligibility.hpp#L248-L312).
+The focused test asserts A2 CPU-only behavior, the 48 kHz import contract, and
+44.1/48/96 kHz root and child-rate classification in
+[`native/tools/test-gpu-eligibility.cpp`](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/87379755729cd553c968dd03e2a4c16031187194/native/tools/test-gpu-eligibility.cpp#L130-L163).
+It also checks that a valid A1 is GPU-eligible while LSTM and malformed or
+wrong-rate models are not ([same test](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/87379755729cd553c968dd03e2a4c16031187194/native/tools/test-gpu-eligibility.cpp#L321-L342)).
+
+The vendored NAM source registers the ConvNet, Linear, and LSTM CPU config
+parsers at [`convnet.cpp`](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/87379755729cd553c968dd03e2a4c16031187194/plugin/NeuralAmpModelerCore/NAM/convnet.cpp#L372-L385),
+[`linear.cpp`](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/87379755729cd553c968dd03e2a4c16031187194/plugin/NeuralAmpModelerCore/NAM/linear.cpp#L639-L650), and
+[`lstm.cpp`](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/87379755729cd553c968dd03e2a4c16031187194/plugin/NeuralAmpModelerCore/NAM/lstm.cpp#L190-L204).
+Those registration and parser checks are source-level evidence only; they do
+not claim a TONE-owned load/render proof or GPU support.
 
 That boundary is intentional for v0.0.4. Downloading a model that the plugin
 can parse is not enough to claim GPU support. Each new architecture needs a
@@ -66,8 +85,9 @@ qualification, one/four-instance measurements, and live host receipts.
    tested separately rather than inferred from one another.
 2. Finish the corrected Pulp shared-I/O/A2 provider integration first. Do not
    infer A2 realtime support from a blocking-readback or CPU probe.
-3. The current TONE3000 tree already compiles and registers ConvNet, Linear and
-   LSTM CPU loaders. Add download eligibility only after each loader has a
+3. The vendored NAM source registers ConvNet, Linear and LSTM CPU parsers, but
+   this document does not claim a TONE-owned load/render proof for them. Add
+   download eligibility only after each loader has a
    TONE-owned mono 48 kHz load/render proof, catalog-selection coverage and
    exact 44.1/48/96 kHz receipts. These CPU paths do not establish GPU support.
 4. Treat Keras/JSON as a separate adapter project. The source toggle alone is
