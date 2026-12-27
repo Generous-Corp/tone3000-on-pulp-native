@@ -16,20 +16,14 @@ jobs:
   acceptance:
     name: TONE3000 native macOS acceptance
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # Vellum's trusted macOS group currently supplies the ARM64 M3 gate for this PR-controlled build.
-    runs-on:
-      group: vellum-macos-build
-      labels: vellum-host-m3
+    # PR-controlled code runs only on GitHub's ephemeral hosted ARM64 runner.
+    runs-on: macos-14
     timeout-minutes: 120
     steps:
-      - name: Verify dedicated runner identity
+      - name: Verify hosted runner identity
         shell: bash
         run: |
           set -euo pipefail
-          case "$RUNNER_NAME" in
-            studio-vellum-gate-*) ;;
-            *) echo "refusing unrecognized runner: $RUNNER_NAME" >&2; exit 1 ;;
-          esac
           [[ "$RUNNER_OS" == "macOS" ]]
           [[ "$RUNNER_ARCH" == "ARM64" ]]
           printf "runner=%s os=%s arch=%s\n" "$RUNNER_NAME" "$RUNNER_OS" "$RUNNER_ARCH"
