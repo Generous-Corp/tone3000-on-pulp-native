@@ -90,6 +90,9 @@ is missing, incomplete or tied to a different candidate.**
   SHA-256. A passing installer does not establish retail Pro Tools acceptance.
   [Retail AAX signing](aax-copy-protection.md) requires an authorized PACE
   signing environment. Fusion copy protection is optional.
+- [ ] For the default no-Fusion TONE3000 product, record the authorized PACE
+  sign-only receipt with `pace_verified: true` and `copy_protected: false`.
+  Do not invoke Fusion setup or create a copy-protection envelope.
 - [ ] For a PACE-wrapped AAX, record the PACE tool version and final hash.
   Preserve the signature without stripping or re-signing. Require
   `wraptool verify --in "$AAX_BUNDLE"` before packaging and on the expanded
