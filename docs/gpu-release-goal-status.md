@@ -1,6 +1,6 @@
 # TONE3000 GPU release status
 
-## 2026-12-27 at 15:02 UTC
+## 2026-12-27 at 15:04 UTC
 
 **v0.0.4 remains on hold.** [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3)
 was the latest public release at 14:59:01 UTC. The steward merged
@@ -13,6 +13,17 @@ The [standing review](https://github.com/Generous-Corp/tone3000-on-pulp-native/p
 [required verdict](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52126064766) cover that revision.
 The [rendered table check](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/80#issuecomment-8123198433)
 confirmed a header and all 28 receipt rows.
+
+### Pulp A2 reference
+
+The [CPU reference](https://github.com/Generous-Corp/pulp/pull/14358)
+[merged into Pulp](https://github.com/Generous-Corp/pulp/commit/be3106b6dcdcb996bd847bd686e01db59e38f266)
+at 15:00:54 UTC. Its second parent is the
+[reviewed revision](https://github.com/Generous-Corp/pulp/commit/16e9ce26764d4b3f43a3e19bafa0d93fb0c1b6c6).
+The merge matched Pulp main at the 15:04 UTC check. The separate
+[lifetime change](https://github.com/Generous-Corp/pulp/pull/14357)
+remained open on hold at [this revision](https://github.com/Generous-Corp/pulp/commit/90ddbd9bc74943390655414b311de877933a7d05).
+The CPU merge establishes neither a new SDK release nor realtime GPU execution.
 
 ### M5 host evidence
 
@@ -37,7 +48,7 @@ The release owner must independently confirm the registered public ID or
 its SHA-256. Rebuild all five formats with the registered public ID.
 A static match still requires functional sign-in verification.
 
-The reviewed ledger revision passed all 231 release and receipt tests in
+The reviewed TONE3000 ledger passed all 231 release and receipt tests in
 eight clean M5 SSH suites with no skips. The SDK input scan found no
 forbidden markers in 117 libraries. A separate local test transcript
 recorded 168 passes and four skips. Realtime A2 and live hosts remain
@@ -51,6 +62,10 @@ Receipts relative to `~/Library/Logs/tone3000-release/recovered-1227/`
 | `ledger-provenance-1411/pr80-frozen-merge.json` | 641 | `cada640d45ea0f3baf3c2b9c54d1efe8b61bca25281451e7cca14856352edbf7` |
 | `ledger-provenance-1411/pr80-after-retry.json` | 23,414 | `33ce3694e82f99ef2359d6aa98a8b6df15fb36ff65bf90a5994cb920baad620b` |
 | `ledger-provenance-1411/pr80-rendered-proof.txt` | 226 | `82d6598ab9b89266a316141a31db9983a88a1ee36dd47a0aebf1f6145d9bfadb` |
+| `ledger-provenance-1411/pulp-14358-1504.json` | 237 | `729bb0308aea96d7a7c9d1c9797d49af6c8d9d4cc666e668584240c26744ce98` |
+| `ledger-provenance-1411/pulp-14358-commit-1504.json` | 375 | `d35b2782951c3f890fde225f0651f12f74b8e183e975de86441cbe98c3c8390c` |
+| `ledger-provenance-1411/pulp-14358-main-1504.json` | 258 | `739df064fab7a0246582a42d51996842fff4c6d2c9a32761b748d085ff804be9` |
+| `ledger-provenance-1411/pulp-14357-1504.json` | 285 | `59c6e46772a859e2f1737bca91aeaee907de4ed13473592e5d4bf01e73e63558` |
 | `host-availability-1449/m5-r3-refresh.json` | 12,075 | `6ec5e38a890a52b040cb5a59f009a878da7f118f39bd4a28804318d7fccd8643` |
 | `host-availability-1449/raw-1449/snapshot.json` | 9,559 | `1763efa5346204839d2ddf650a4d89ddff1d92ef4cdfe1c4999c0e0effb732f1` |
 | `ledger-provenance-1411/catalog-binding/verify_client.py` | 13,141 | `19e0a95ee89225f9ee89a05c30858d16b7997064d35bd59bc15a54559e82bc44` |
