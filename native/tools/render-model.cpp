@@ -9,7 +9,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <limits>
+#include <mutex>
 #include <iterator>
 #include <locale>
 #include <sstream>
@@ -22,6 +25,43 @@
 #include <mach/mach.h>
 #include <sys/resource.h>
 #endif
+
+namespace t3k {
+
+// Headless renderer only. Read the node after the last callback and before
+// release clears the shadow counters. These are snapshots, not a worker drain.
+// In particular a double miss may be counted as fallback by the transport.
+struct RenderShadowReport {
+  static void write(const Processor& processor, std::size_t instance) {
+    using Mode = pulp::gpu_audio::GpuAudioShadowMode;
+    std::ostringstream report;
+    report.imbue(std::locale::classic());
+    report << std::setprecision(std::numeric_limits<float>::max_digits10);
+    {
+      std::lock_guard lock(processor.rigMutex_);
+      for (std::size_t i = 0; i < processor.rig_->blocks.size(); ++i) {
+        const auto& block = processor.rig_->blocks[i];
+        const auto* model = std::get_if<Processor::ModelAsset>(&block.asset);
+        if (!block.settings.enabled || !model || !(*model)->stage.gpu_) continue;
+        const auto& node = *(*model)->stage.gpu_;
+        const auto status = node.status_snapshot();
+        const auto shadow = node.shadow_status();
+        const auto mode = status.shadow_mode == Mode::Worker ? "worker" :
+                          status.shadow_mode == Mode::Inline ? "inline" : "none";
+        report << "shadow index=" << instance << " stage=" << i << " mode=" << mode
+               << " inline_cost_total_pct=" << shadow.inline_cost_total_pct
+               << " delivered=" << status.shadow_delivered_blocks
+               << " late=" << status.shadow_late_blocks
+               << " double_miss=" << status.shadow_double_miss_blocks
+               << " input_dropped=" << shadow.shadow_input_dropped
+               << " resyncs=" << shadow.shadow_resyncs << '\n';
+      }
+    }
+    std::cout << report.str();
+  }
+};
+
+}  // namespace t3k
 
 namespace {
 
@@ -117,7 +157,7 @@ int main(int argc, char** argv) {
                  " [--settle-ms <ms>] [--preroll <blocks>]]"
                  " [--metrics <file.json>] [--save-state <file>] [--gpu on] [--pace on]"
                  " [--reference-chain-delay <frames>] [--deadline-burst on] [--instances <1..64>]"
-                 " [--lane-output-prefix <path>] [--deadline-telemetry <path>]\n";
+                 " [--lane-output-prefix <path>] [--deadline-telemetry <path>] [--shadow-report on]\n";
     return 2;
   }
 
@@ -130,6 +170,7 @@ int main(int argc, char** argv) {
     unsigned prerollBlocks = 0;
     bool pace = false;
     bool deadlineBurst = false;
+    bool shadowReport = false;
     bool defaultState = false;
     std::filesystem::path restoreHeadless;
     const char* timingPath = nullptr;
@@ -144,6 +185,10 @@ int main(int argc, char** argv) {
         if (std::string_view(argv[option + 1]) != "on")
           throw std::runtime_error("Expected --gpu on");
         gpuRequested = true;
+      } else if (name == "--shadow-report") {
+        if (shadowReport || std::string_view(argv[option + 1]) != "on")
+          throw std::runtime_error("Expected one --shadow-report on");
+        shadowReport = true;
       } else if (name == "--pace") {
         if (std::string_view(argv[option + 1]) != "on")
           throw std::runtime_error("Expected --pace on");
@@ -226,6 +271,8 @@ int main(int argc, char** argv) {
         (input->sample_rate != t3k::ChainRate::baseRate && !t3k::ChainRate::needsConversion(input->sample_rate)))
       throw std::runtime_error("Expected nonempty stereo PCM at a supported host rate");
 
+    if (shadowReport && !vst3Path.empty())
+      throw std::runtime_error("--shadow-report requires a headless render");
     if (referenceChainDelay &&
         (gpuRequested || !vst3Path.empty() || modelPath.extension() == ".tonepreset"))
       throw std::runtime_error("Reference chain delay requires a headless CPU model render");
@@ -579,6 +626,11 @@ int main(int argc, char** argv) {
           std::cout << "GPU NAM stages=" << status.gpuStages << " CPU NAM stages=" << status.cpuStages
                     << ": " << status.problem << '\n';
       }
+    }
+    if (host && shadowReport) {
+      t3k::RenderShadowReport::write(static_cast<const t3k::Processor&>(*host->processor()), 0);
+      for (std::size_t i = 0; i < extraHosts.size(); ++i)
+        t3k::RenderShadowReport::write(static_cast<const t3k::Processor&>(*extraHosts[i]->processor()), i + 1);
     }
     if (host && instanceCount > 1) {
       std::size_t gpuInstances = 0;

@@ -4,6 +4,8 @@
 Pass the renderer, rig checker, A1 model and a fresh dedicated output directory.
 Use --instance-matrix to also run fresh CPU/GPU/GPU/CPU trials at every rate
 and 32/64/128 host frames, with one and four instances of the same A1 model.
+New GPU captures require one Worker snapshot per instance after the last
+callback. The renderer reads before teardown without waiting for a worker drain.
 This measures paced headless delivery, not physical GPU execution or DAW load.
 A rerun invalidates summary.json before preflight and refuses to reuse evidence.
 Only a complete pass publishes summary.json. Failures retain diagnostic.json.
@@ -143,6 +145,29 @@ def callback_budget_ns(frame, count, rate):
     # frameTime() rounds both endpoints separately. This differs by one
     # nanosecond from floor(count * 1e9 / rate) on some 44.1 kHz rows.
     return cxx_time_ns(frame + count, rate) - cxx_time_ns(frame, rate)
+
+
+def shadow_reports(log, instances):
+    """Extract the one-stage A1 snapshots, keeping unhealthy counts for diagnosis."""
+    lines = log.splitlines()
+    end = len(lines) - (instances + 1 if instances > 1 else 0)
+    start = end - instances
+    if start < 4:
+        raise ValueError("missing shadow reports")
+    snapshots = []
+    for index, line in enumerate(lines[start:end]):
+        match = re.fullmatch(
+            rf"shadow index={index} stage=0 mode=(worker|inline|none) "
+            r"inline_cost_total_pct=([0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?) "
+            r"delivered=([0-9]+) late=([0-9]+) double_miss=([0-9]+) "
+            r"input_dropped=([0-9]+) resyncs=([0-9]+)", line)
+        if not match or not math.isfinite(float(match[2])):
+            raise ValueError(f"malformed or missing shadow report for instance {index}")
+        counters = dict(zip(("delivered", "late", "double_miss", "input_dropped", "resyncs"),
+                            map(int, match.groups()[2:])))
+        snapshots.append(dict(index=index, mode=match[1], inline_cost_total_pct=float(match[2]),
+                              **counters))
+    return "\n".join(lines[:start] + lines[end:]), snapshots
 
 
 def renderer_reports(log, rate, mode, instances=1):
@@ -499,11 +524,25 @@ def run(renderer, checker, model, output, instance_matrix=False):
             errors.append(f"{name}: {error}")
             return None
 
-    def read_reports(log, rate, mode, count=1):
+    def read_reports(name, log, rate, mode, timing, deadline, block=BLOCK, count=1):
+        # The log is already bound and hashed. Preserve each lane even when
+        # the original delivery checks fail or no waveform is publishable.
+        shadow_valid = True
+        if mode == "gpu":
+            log, snapshots = shadow_reports(log, count)
+            runs[name]["shadow_snapshots"] = snapshots
+            for snapshot in snapshots:
+                if snapshot["mode"] != "worker" or any(snapshot[key] for key in
+                        ("delivered", "late", "double_miss", "input_dropped", "resyncs")):
+                    errors.append(f"{name}: unhealthy worker shadow: {snapshot}")
+                    shadow_valid = False
         stats = renderer_reports(log, rate, mode, count)
         settled = report.setdefault("diagnostics_settled", stats["diagnostics_settled"])
         if settled != stats["diagnostics_settled"]:
             raise ValueError("renderer switched diagnostic schemas during the run")
+        # Always check delivery and callback timing, even for an unhealthy shadow.
+        telemetry = check(name, validate_telemetry, stats, timing, deadline, block)
+        stats["telemetry_valid"] = telemetry is not None and shadow_valid
         return stats
 
     def render(rate, mode, direct=False):
@@ -515,7 +554,7 @@ def run(renderer, checker, model, output, instance_matrix=False):
         saved = states / f"{name}.state"
         bindings = [renderer, model, model_copy, source, audio]
         positional_model = None
-        flags = ["--reference-chain-delay", DELAY] if mode == "cpu" else []
+        flags = ["--reference-chain-delay", DELAY] if mode == "cpu" else ["--shadow-report", "on"]
         if direct:
             if rate != 48000:
                 raise ValueError("direct seeds require 48000 Hz")
@@ -547,8 +586,7 @@ def run(renderer, checker, model, output, instance_matrix=False):
                 raise ValueError(f"{mode} returned state differs from seed")
             state["seed_sha256"] = seeds[mode]["sha256"]
         # Preserve waveform measurements even when delivery or deadlines fail.
-        stats = read_reports(log, rate, mode)
-        stats["telemetry_valid"] = check(name, validate_telemetry, stats, timing, deadline) is not None
+        stats = read_reports(name, log, rate, mode, timing, deadline)
         stats["state"] = state
         return stats
 
@@ -557,14 +595,14 @@ def run(renderer, checker, model, output, instance_matrix=False):
         audio = private / source.name
         waves = [output / f"{name}.wav"] + [output / f"{name}-lane-{i}.wav" for i in range(2, count + 1)]
         timing, deadline = output / f"{name}.ns", output / f"{name}.deadline"
-        flags = ["--reference-chain-delay", DELAY] if mode == "cpu" else ["--gpu", "on"]
+        flags = (["--reference-chain-delay", DELAY] if mode == "cpu"
+                 else ["--shadow-report", "on", "--gpu", "on"])
         if count > 1:
             flags.extend(["--lane-output-prefix", output / f"{name}-lane"])
         log = capture(name, [renderer, model_copy, audio, waves[0], timing, "--block", block,
                              "--pace", "on", "--instances", count, "--deadline-telemetry", deadline, *flags],
                       (*waves, timing, deadline), [renderer, model, model_copy, source, audio])
-        stats = read_reports(log, rate, mode, count)
-        stats["telemetry_valid"] = check(name, validate_telemetry, stats, timing, deadline, block) is not None
+        stats = read_reports(name, log, rate, mode, timing, deadline, block, count)
         # Exact per-callback budgets remain in the bound deadline file.
         stats.pop("callback_budget_ns", None)
         return dict(name=name, mode=mode, telemetry=stats, wav=list(map(str, waves)),

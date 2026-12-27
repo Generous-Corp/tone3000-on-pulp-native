@@ -28,6 +28,11 @@ gpu_blocks=748 fallback_blocks=0 completed_blocks=749 recovery_reason=0 added_la
 """
 
 
+def shadow_rows(count):
+    return "".join(f"shadow index={i} stage=0 mode=worker inline_cost_total_pct=3.125 "
+                   "delivered=0 late=0 double_miss=0 input_dropped=0 resyncs=0\n" for i in range(count))
+
+
 # Host controls in a real direct 48 kHz seed, independent of the validator.
 CONTROLS = (
     (1368695258, 0.5), (3452570371, 0.5), (3572886496, 0.2), (2784553974, 1),
@@ -430,17 +435,20 @@ class RateTest(unittest.TestCase):
                 state = seed.read_bytes()
                 gpu = state == seed_bytes(True)
                 self.assertEqual(state, seed_bytes(gpu))
-                self.assertEqual(argv[11:-4], [] if gpu else ["--reference-chain-delay", "384"])
+                self.assertEqual(argv[11:-4], ["--shadow-report", "on"] if gpu else ["--reference-chain-delay", "384"])
             else:
                 self.assertEqual(rate, 48000)
                 gpu = "--gpu" in argv
-                self.assertEqual(argv[11:-2], ["--gpu", "on"] if gpu else ["--reference-chain-delay", "384"])
+                self.assertEqual(argv[11:-2], ["--shadow-report", "on", "--gpu", "on"]
+                                 if gpu else ["--reference-chain-delay", "384"])
                 state = seed_bytes(gpu)
             saved.write_bytes(state)
             baseline, added = {44100: (29, 353), 48000: (0, 384), 96000: (76, 768)}[rate]
             wav(Path(argv[3]), rate, 2 * rate)
             write_timings(Path(argv[4]), Path(argv[10]), rate)
             log = (GPU if gpu else CPU).replace("44100", str(rate)).replace("=29 ", f"={baseline} ")
+            if gpu:
+                log += shadow_rows(1)
             stdout.write(log.replace("=382 ", f"={baseline + added} ").replace("=353", f"={added}").encode())
         return subprocess.CompletedProcess(argv, 0)
 
@@ -535,6 +543,9 @@ transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 priming_blocks
         cpu, delayed = LATENCY[rate]
         log = (GPU if gpu else CPU).replace("44100", str(rate)).replace("=29 ", f"={cpu} ")
         log = log.replace("=382 ", f"={delayed} ").replace("=353", f"={delayed - cpu}")
+        if gpu:
+            self.assertEqual(argv[argv.index("--shadow-report") + 1], "on")
+            log += shadow_rows(count)
         if count == 4:
             self.assertEqual(lane, 1)
             prefix = argv[argv.index("--lane-output-prefix") + 1]
@@ -546,6 +557,79 @@ transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 priming_blocks
                     "total_fallback_blocks=0 callback_overruns=0\n")
         stdout.write(log.encode())
         return subprocess.CompletedProcess(argv, 0)
+
+    def test_shadow_snapshots_require_exact_stage_order_and_cost(self):
+        parse = rates["shadow_reports"]
+        four = shadow_rows(4)
+        suffix = "instance\n" * 5
+        remainder, snapshots = parse(GPU + four + suffix, 4)
+        self.assertEqual(remainder.splitlines(), (GPU + suffix).splitlines())
+        self.assertEqual([s["index"] for s in snapshots], list(range(4)))
+        self.assertEqual(snapshots[-1]["inline_cost_total_pct"], 3.125)
+        for before, after in (("index=2", "index=0"), ("stage=0", "stage=1"),
+                              ("mode=worker", "mode=unknown"), ("3.125", "-1"),
+                              ("3.125", "nan"), ("3.125", "1e999"), (" late=0", "")):
+            with self.subTest(change=after), self.assertRaises(ValueError):
+                parse(GPU + four.replace(before, after) + suffix, 4)
+        for bad in ("", shadow_rows(3)):
+            with self.assertRaises(ValueError):
+                parse(GPU + bad + suffix, 4)
+
+    def test_unhealthy_shadows_preserve_independent_delivery_and_timing_failures(self):
+        # Exercise each counter and each alternative policy in a separate trial.
+        changes = {
+            "44100-32-1inst-gpu-2": ("double_miss=0", "double_miss=1"),
+            "44100-32-1inst-gpu-3": ("input_dropped=0", "input_dropped=1"),
+            "48000-64-4inst-gpu-2": ("delivered=0", "delivered=1"),
+            "48000-64-4inst-gpu-3": ("late=0", "late=1"),
+            "96000-32-4inst-gpu-2": ("mode=worker", "mode=none"),
+            "96000-32-4inst-gpu-3": ("resyncs=0", "resyncs=1"),
+            "96000-128-1inst-gpu-3": ("mode=worker", "mode=inline"),
+        }
+
+        def bad_shadow(argv, stdout, **kwargs):
+            result = self.simulate_instance(argv, stdout, **kwargs)
+            if "--instances" not in argv:
+                return result
+            name = Path(argv[3]).stem
+            if name in changes:
+                log = Path(stdout.name)
+                stdout.flush()
+                rows = log.read_text().splitlines(keepends=True)
+                index = max(i for i, row in enumerate(rows) if row.startswith("shadow "))
+                rows[index] = rows[index].replace(*changes[name])
+                if name == "44100-32-1inst-gpu-2":
+                    rows[3] = rows[3].replace("fallback_blocks=0", "fallback_blocks=1")
+                if name == "44100-32-1inst-gpu-3":
+                    deadline = Path(argv[argv.index("--deadline-telemetry") + 1])
+                    times = deadline.read_text().splitlines(keepends=True)
+                    budget = int(times[0].split()[2])
+                    times[0] = f"12000 {budget} {budget} -12000\n"
+                    deadline.write_text("".join(times))
+                log.write_text("".join(rows))
+            return result
+
+        with self.assertRaisesRegex(ValueError, "unhealthy worker shadow"):
+            self.exercise(bad_shadow, instance_matrix=True)
+        self.assertFalse((self.output / "summary.json").exists())
+        report = json.loads((self.output / "diagnostic.json").read_text())
+        self.assertEqual(report["status"], "diagnostic-only")
+        self.assertTrue(any(e.startswith("44100-32-1inst-gpu-2: invalid GPU delivery")
+                            for e in report["errors"]))
+        self.assertIn("44100-32-1inst-gpu-3: late callback at block 0", report["errors"])
+        for name, (_, change) in changes.items():
+            with self.subTest(run=name):
+                self.assertTrue(any(e.startswith(f"{name}: unhealthy worker shadow:")
+                                    for e in report["errors"]))
+                rate, block, count, _, attempt = name.split("-")
+                cell = report["rates"][rate]["instance_matrix"][block][count[0]]
+                self.assertIsNone(cell["comparison"])
+                run = cell["renders"][int(attempt) - 1]
+                self.assertFalse(run["telemetry"]["telemetry_valid"])
+                snapshots = report["runs"][name]["shadow_snapshots"]
+                self.assertEqual(len(snapshots), int(count[0]))
+                key, value = change.split("=")
+                self.assertEqual(str(snapshots[-1][key]), value)
 
     def test_matrix_all_18_cells_and_bound_isolated_controls(self):
         self.exercise(self.simulate_instance, instance_matrix=True)
