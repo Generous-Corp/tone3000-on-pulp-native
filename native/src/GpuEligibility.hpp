@@ -37,7 +37,7 @@ struct A2Model {
   std::vector<float> weights;
 };
 
-namespace a2_detail {
+namespace gpu_model_detail {
 using Json = nlohmann::json;
 
 inline bool onlyKeys(const Json& object, std::initializer_list<std::string_view> keys) {
@@ -58,6 +58,12 @@ inline bool optionalOne(const Json& object, const char* key) {
 
 inline bool finiteFloat(const Json& value) {
   return value.is_number() && std::abs(value.get<double>()) <= std::numeric_limits<float>::max();
+}
+
+// NAM reads dimensions as int. The GPU descriptor uses uint32_t. Validate
+// the common positive range before either narrowing or truncating a number.
+inline bool validDimension(const Json& value) {
+  return value.is_number_integer() && value > 0 && value <= std::numeric_limits<int>::max();
 }
 
 inline bool validMetadata(const Json& model) {
@@ -142,7 +148,7 @@ inline bool validShape(const Json& config, uint32_t& channels) {
 
 // Validate all siblings even when only the first is requested. Classification
 // uses the same checks without retaining a copy of the selected weights.
-inline GpuEligibility validate(const Json& root, double modelSize, A2Model* selected) {
+inline GpuEligibility validateA2(const Json& root, double modelSize, A2Model* selected) {
   constexpr auto invalid = GpuEligibility::UnsupportedShape;
   if (!(modelSize >= 0 && modelSize <= 1) || root.at("architecture") != "SlimmableContainer" ||
       root.at("version") != "0.7.0" || !validMetadata(root) ||
@@ -193,7 +199,7 @@ inline GpuEligibility validate(const Json& root, double modelSize, A2Model* sele
   }
   return GpuEligibility::A2;
 }
-} // namespace a2_detail
+} // namespace gpu_model_detail
 
 // The vendored lexer treats a raw NUL as end of input. Reject it before
 // both CPU model creation and GPU inspection can accept a partial document.
@@ -205,7 +211,7 @@ inline std::optional<A2Model> importA2Model(std::span<const uint8_t> bytes, doub
   if (bytes.empty() || containsNamNul(bytes)) return std::nullopt;
   try {
     A2Model selected{};
-    if (a2_detail::validate(nlohmann::json::parse(bytes.begin(), bytes.end()), modelSize, &selected) ==
+    if (gpu_model_detail::validateA2(nlohmann::json::parse(bytes.begin(), bytes.end()), modelSize, &selected) ==
         GpuEligibility::A2) return selected;
   } catch (const nlohmann::json::exception&) {
     return std::nullopt;
@@ -253,7 +259,7 @@ inline GpuWaveNetModel describeGpuModel(std::span<const uint8_t> bytes) {
     const auto json = nlohmann::json::parse(bytes.begin(), bytes.end());
     const auto architecture = json.value("architecture", "");
     if (architecture == "SlimmableContainer") {
-      model.eligibility = a2_detail::validate(json, 0, nullptr);
+      model.eligibility = gpu_model_detail::validateA2(json, 0, nullptr);
       return model;
     }
     if (architecture != "WaveNet" || !json.value("version", "").starts_with("0.5.")) {
@@ -267,10 +273,16 @@ inline GpuWaveNetModel describeGpuModel(std::span<const uint8_t> bytes) {
     }
     model.eligibility = GpuEligibility::UnsupportedShape;
     const auto& config = json.at("config");
+    // The A1 descriptor has no nested condition processor. Dropping it
+    // would change the waveform even when the primary weights match.
     if ((config.contains("head") && !config.at("head").is_null()) ||
-        config.value("in_channels", 1) != 1 || config.value("out_channels", 1) != 1)
+        (config.contains("condition_dsp") && !config.at("condition_dsp").is_null()) ||
+        (config.contains("head_scale") && !gpu_model_detail::finiteFloat(config.at("head_scale"))) ||
+        !gpu_model_detail::optionalOne(config, "in_channels") ||
+        !gpu_model_detail::optionalOne(config, "out_channels"))
       return model;
     const auto& arrays = config.at("layers");
+    if (!arrays.is_array()) return model;
     model.dilations.reserve(arrays.size());
     model.layers.reserve(arrays.size());
     for (const auto& layer : arrays) {
@@ -278,7 +290,13 @@ inline GpuWaveNetModel describeGpuModel(std::span<const uint8_t> bytes) {
           layer.contains("bottleneck") || layer.contains("groups") ||
           layer.contains("condition_groups") || layer.contains("activation_config"))
         return model;
-      model.dilations.push_back(layer.at("dilations").get<std::vector<uint32_t>>());
+      for (const char* field : {"input_size", "condition_size", "channels", "kernel_size", "head_size"})
+        if (!gpu_model_detail::validDimension(layer.at(field))) return model;
+      const auto& dilations = layer.at("dilations");
+      if (!dilations.is_array() ||
+          !std::all_of(dilations.begin(), dilations.end(), gpu_model_detail::validDimension))
+        return model;
+      model.dilations.push_back(dilations.get<std::vector<uint32_t>>());
       model.layers.push_back({.input_size = layer.at("input_size").get<uint32_t>(),
           .condition_size = layer.at("condition_size").get<uint32_t>(),
           .channels = layer.at("channels").get<uint32_t>(),
@@ -287,9 +305,10 @@ inline GpuWaveNetModel describeGpuModel(std::span<const uint8_t> bytes) {
           .head_bias = layer.at("head_bias").get<bool>(), .tanh_activation = true,
           .dilations = model.dilations.back()});
     }
-    model.weights = json.at("weights").get<std::vector<float>>();
-    if (!std::all_of(model.weights.begin(), model.weights.end(), [](float w) { return std::isfinite(w); }))
+    const auto& weights = json.at("weights");
+    if (!weights.is_array() || !std::all_of(weights.begin(), weights.end(), gpu_model_detail::finiteFloat))
       return model;
+    model.weights = weights.get<std::vector<float>>();
     if (acceptsGpuWaveNet(model.descriptor()))
       model.eligibility = GpuEligibility::Eligible;
   } catch (const nlohmann::json::exception&) {
