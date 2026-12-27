@@ -16,7 +16,8 @@ jobs:
   acceptance:
     name: TONE3000 native macOS acceptance
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, macOS, ARM64, tone3000-native-gate]
+    # PR-controlled source is built only on GitHub-hosted macOS, never an unverified self-hosted runner.
+    runs-on: macos-14
     timeout-minutes: 120
     steps:
       - name: Check out TONE3000
