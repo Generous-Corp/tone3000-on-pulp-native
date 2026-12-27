@@ -1,6 +1,6 @@
 # TONE3000 GPU release status
 
-## Evidence through 23:47 UTC on 2026-12-27
+## Evidence through 23:54 UTC on 2026-12-27
 
 **The five-format private installer passed signature and payload verification.** The public version
 remains [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3).
@@ -17,10 +17,10 @@ An untested or failed combination must use CPU and explain why. A missing
 audio block fails that GPU case, including a miss by both the GPU and its
 CPU substitute. New rigs start on CPU with GPU support built in.
 
-M5s owns the provider, official SDK and the M1 Max measurement window.
-M5 owns consumer integration, the independent product matrix, packaging,
-live tests and its own calibration window. The M3 Ultra is a backup after
-the merge queue clears. No official A2 calibration result is recorded here.
+M5s coordinates the provider and official SDK. M5 owns consumer
+integration, the independent product matrix, packaging, live tests and
+its own calibration window. The M1 Max and M3 Ultra are candidates for
+additional measurements. No official A2 calibration result is recorded here.
 The next SDK must be verified by tag, source revision, archive and provider
 hashes, and a clean marker scan.
 
@@ -72,9 +72,9 @@ The Avid validator passed description validation, load and unload, parameters,
 data model and fast random parameter traversal. An independent check found
 one complete result for each of the five tests. The AAX tree remained
 `a595185d9b72470c6cb334b1c58d40fdb137149870c877c302dbc45da05777b2`.
-The original run used a DTT-only adapter for missing disk information on
-two HFS test volumes. The same five tests then passed with stock disk tools
-after unmounting those idle test images. The AAX executable, bundle tree and
+The original run used a disk information adapter confined to DTT. The
+same five tests then passed with stock disk tools after unmounting two
+idle test images. The AAX executable, bundle tree and
 vendor tool hashes matched across runs. The installer receipt references the
 first run. The stock rerun is independent supplemental evidence.
 
