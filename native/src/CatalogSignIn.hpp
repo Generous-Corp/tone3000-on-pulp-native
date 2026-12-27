@@ -117,7 +117,8 @@ public:
           userCode.empty() || userCode.size() > 40 ||
           userCode.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-") !=
               std::string::npos || !isVerificationUrl(url)) {
-        status = "Could not start TONE3000 sign-in";
+        status = CatalogLoginIntent::startFailure(response->status_code, !response->error.empty(),
+                                                  text("error"));
         return true;
       }
       deviceCode_ = std::move(deviceCode);
