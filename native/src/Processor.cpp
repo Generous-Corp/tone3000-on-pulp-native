@@ -179,6 +179,7 @@ void Processor::Rig::summarize() {
 
 void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::optional<HistoryKey> key) {
   rig->summarize();
+  rig->updateGpuDelay();
   if (change == RigChange::edit || change == RigChange::routing || change == RigChange::preset) {
     const auto now = std::chrono::steady_clock::now();
     const bool coalescing = key && key == lastHistoryKey_ && !undo_.empty() && redo_.empty() &&
@@ -222,15 +223,18 @@ void Processor::updateTail() {
     flag_tail_changed();
 }
 
-int Processor::gpuHostLatency() const {
-  int chainSamples = 0;
-  for (const auto& block : rig_->blocks) {
+void Processor::Rig::updateGpuDelay() noexcept {
+  gpuChainSamples = 0;
+  for (const auto& block : blocks) {
     if (!block.settings.enabled) continue;
     if (const auto model = std::get_if<ModelAsset>(&block.asset))
-      chainSamples += (*model)->stage.latencySamples();
+      gpuChainSamples += (*model)->stage.latencySamples();
   }
+}
+
+int Processor::gpuHostLatency() const {
   // The serial stages share one conversion boundary. Round their sum once.
-  return static_cast<int>(std::lround(chainSamples * rigRate_ / ChainRate::baseRate));
+  return static_cast<int>(std::lround(rig_->gpuChainSamples * rigRate_ / ChainRate::baseRate));
 }
 
 void Processor::updateLatency() {
@@ -330,6 +334,7 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   rigFrames_ = frames;
   conversionLatency_ = conversionLatency;
   for (auto& block : rig_->blocks) prepareBlock(block, rig_->gpuRequested && !rig_->route);
+  rig_->updateGpuDelay();
   rigPrepared_ = true;
   updateTail();
   updateLatency();
@@ -688,7 +693,7 @@ bool Processor::stepHistory(bool redo) {
       auto asset = std::make_shared<Asset<Stage>>();
       asset->bytes = saved.bytes;
       asset->stage.load(*asset->bytes);
-      if (!next->gpuRequested || next->route) asset->startupFrames = 0;
+      asset->startupFrames = 0;
       return asset;
     };
     Block block{saved.model ? load.template operator()<NamStage>() : load.template operator()<CabinetStage>(),
@@ -1074,7 +1079,7 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
       auto asset = std::make_shared<Asset<Stage>>();
       asset->bytes = std::make_shared<const std::vector<uint8_t>>(data.begin(), data.end());
       asset->stage.load(*asset->bytes);
-      if (!rig->gpuRequested || rig->route) asset->startupFrames = 0;
+      asset->startupFrames = 0;
       rig->blocks.push_back(Block{std::move(asset), settings});
     };
     if (bytes.size() >= gpuStateTag.size() &&

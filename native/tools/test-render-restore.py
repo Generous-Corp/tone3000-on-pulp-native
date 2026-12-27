@@ -92,7 +92,13 @@ def main():
                 "conditioned A1 must stay on CPU with zero added latency")
         print("A1 condition DSP preserved on CPU with GPU preferred")
         aligned, _ = run("reference", *delay)
-        requested, _ = run("gpu-seed", "--gpu", "on", "--save-state", gpu)
+        requested, preferred_log = run("gpu-seed", "--gpu", "on", "--save-state", gpu)
+        delayed_path = "total_latency_samples=384 gpu_stages=1 "
+        delayed = delayed_path in preferred_log
+        expected_path = delayed_path if delayed else "total_latency_samples=0 gpu_stages=0 "
+        require(expected_path in preferred_log, "unexpected A1 GPU stage count or latency")
+        if not delayed:
+            require(requested == original, "unavailable GPU changed the direct CPU waveform")
         # A gain change exercises the per-block startup taps on the noncompact path.
         gains = root / "gain.state"
         edited, _ = run("with-gain", "--block-settings", "0,0.47,0.45,0.85", *delay,
@@ -110,6 +116,8 @@ def main():
                                "--save-state", returned)
             require(returned.read_bytes() == saved[state], f"{label}: state changed")
             require(("gpu_blocks=" in log) == (state == gpu), f"{label}: wrong GPU preference")
+            if state == gpu:
+                require(expected_path in log, f"{label}: GPU stage count or latency changed on restore")
             return samples
 
         ordinary = restored("ordinary", cpu)
@@ -120,9 +128,10 @@ def main():
         require(fade_error < 1e-6, f"ordinary restored CPU fade or tail error {fade_error}")
         print("CPU fade and tail peak", fade_error, "frames", len(ordinary) // 2)
         # Compare every interleaved sample including startup and the partial final block.
-        # A requested GPU may use the CPU shadow. Delivery is checked separately.
+        # A delayed stage can use its aligned CPU shadow. Without a prepared
+        # stage the restored audio must instead follow the ordinary CPU fade.
         recovered = restored("requested", gpu)
-        peak = max(abs(x - y) for x, y in zip(requested, recovered))
+        peak = max(abs(x - y) for x, y in zip(requested if delayed else ordinary, recovered))
         require(peak <= 10 ** (-95 / 20), f"GPU-requested restore changed audio: {peak}")
         print("GPU-requested peak", peak, "frames", len(requested) // 2)
         for label, state, expected in (("aligned", cpu, aligned), ("edited", gains, edited)):
