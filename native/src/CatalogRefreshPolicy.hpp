@@ -14,6 +14,10 @@ public:
   enum class Storage { unchanged, write, erase };
   enum class GrantPersistenceOutcome { complete, retainSession, reject };
 
+  static constexpr std::string_view signOutStatus(bool erased) noexcept {
+    return erased ? "Signed out" : "Could not clear TONE3000 sign-in";
+  }
+
   static constexpr bool validToken(std::string_view token) noexcept {
     return !token.empty() && token.size() <= 8192 &&
            token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") ==

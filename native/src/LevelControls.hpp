@@ -463,6 +463,13 @@ public:
     }
     if (catalogAuth_.update()) {
       refreshCatalogSignIn();
+      if (catalogAuth_.status == "Signed in, but could not save TONE3000 sign-in") {
+        showMainNotice(catalogAuth_.status);
+        if (catalog_->visible()) {
+          catalogStatus_->set_visible(true);
+          catalogStatus_->set_text(catalogAuth_.status);
+        }
+      }
       if (signIn_ && signIn_->visible() && !catalogAuth_.accessToken.empty()) {
         showCatalogSignIn(false);
         requestCatalog(catalogQuery_, 1);
@@ -947,7 +954,7 @@ private:
       catalogStatus_->set_text(catalogAuth_.status);
     }
     catalogSearch_->set_text("");
-    if (catalog_->visible()) requestCatalog({}, 1);
+    if (signedOut && catalog_->visible()) requestCatalog({}, 1);
     refreshCatalogSignIn();
   }
 

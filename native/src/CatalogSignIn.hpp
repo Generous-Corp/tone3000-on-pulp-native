@@ -19,7 +19,7 @@ public:
   static constexpr std::string_view clientId = T3K_CATALOG_CLIENT_ID;
 
   static constexpr std::string_view signOutStatus(bool erased) noexcept {
-    return erased ? "Signed out" : "Could not clear TONE3000 sign-in";
+    return CatalogRefreshPolicy::signOutStatus(erased);
   }
 
   ~CatalogSignIn() { cancel(); }
