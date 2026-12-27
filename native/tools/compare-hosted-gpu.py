@@ -134,6 +134,8 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
             not re.fullmatch(r"[0-9]+", value) for value in values):
         raise SystemExit(f"invalid callback timings or count: {timing_path}")
     durations = [int(value) for value in values]
+    if not all(durations):
+        raise SystemExit(f"invalid callback timing: zero duration in {timing_path}")
     deadline_values = deadline_path.read_text().splitlines() if deadline_path.is_file() else []
     deadline_pattern = r"([0-9]+) ([0-9]+) ([0-9]+) (-?[0-9]+)"
     deadline_matches = [re.fullmatch(deadline_pattern, value, re.ASCII) for value in deadline_values]
@@ -171,14 +173,14 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
         raise SystemExit(f"callback completion reports disagree with deadline telemetry: {stem}")
     delivery = reports(
         log_text, "gpu_blocks", r"gpu_blocks=(\d+) fallback_blocks=(\d+) completed_blocks=(\d+) "
-        r"recovery_reason=\d+ added_latency_samples=(\d+)", stem, expected_stages)
-    delivered, fallback, completed, added = delivery[0] if delivery else (0, 0, 0, 0)
+        r"recovery_reason=(\d+) added_latency_samples=(\d+)", stem, expected_stages)
+    delivered, fallback, completed, recovery, added = delivery[0] if delivery else (0,) * 5
     # GpuNam submits each complete 128-frame quantum. The transport primes
     # two quanta before the first delivery. The third quantum of latency
     # belongs to the sample adapter, not to another transport submission.
     due = max(0, frames // 128 - 2)
     if expected_stages and (not due or delivered != due or not delivered <= completed <= frames // 128
-                            or fallback or added != latency):
+                            or fallback or recovery or added != latency):
         raise SystemExit(f"GPU delivery gate failed: {stem}")
     (callback_overruns,), = reports(
         log_text, "callback_overruns", r"callback_overruns=(\d+)", stem)
@@ -221,6 +223,7 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
         "instance_gpu": instance_gpu,
         "gpu_blocks": delivered,
         "completed_blocks": completed,
+        "recovery_reason": recovery,
         "fallback_blocks": fallback,
         "log": str(stem.with_suffix(".log")),
         "lane_prefix": str(stem) + "-lane",

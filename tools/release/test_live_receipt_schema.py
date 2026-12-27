@@ -40,6 +40,14 @@ class ReceiptSchema(unittest.TestCase):
         for value in ("pid=123 pid=-1", "parent-pid=123", "pid=123 parent-pid=456", "pid=123 garbage"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_required_observation(value, "plugin_process_identity", self.provenance)
+        for value in (
+                "pid=123 status=failed", "pid=123 result=error", "pid=123 verified=false",
+                "pid=123 error=failed", "pid=123 failure=true", "pid=123 failed=yes",
+                "pid=123 exception=raised", "pid=123 Status=failed", "pid=123 Verified=false",
+                "pid=123 error_message=failed", "pid=123 failure_reason=timeout",
+                "pid=123 ExceptionType=raised", "pid=123 timeout_reason=expired"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate_required_observation(value, "plugin_process_identity", self.provenance)
 
     def test_group_identity_schemes(self):
         for ids in (["1", "01", "left", "right"], ["1", "2", "3", "left"], ["1", "01", "3", "4"]):
@@ -87,6 +95,15 @@ class ReceiptSchema(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observation_value(value, "load_result", strict=True)
 
+    def test_success_never_overrides_explicit_failure_fields(self):
+        for key in ("failed", "failure", "exception", "error", "Failed", "ERROR"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                observation_value({"passed": True, key: True}, "load_result", strict=True)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate_path_observation({"path": "CPU", key: "failed"}, "GPU_or_CPU_path")
+        for value in ({"passed": True, "error": None}, {"status": "passed", "failed": False}):
+            self.assertEqual(observation_value(value, "load_result", strict=True), value)
+
     def test_path_aliases_must_agree(self):
         self.assertEqual(validate_path_observation("GPU", "GPU_or_CPU_path"), "GPU")
         self.assertEqual(validate_path_observation(
@@ -107,6 +124,7 @@ class ReceiptSchema(unittest.TestCase):
                 {"path": "CPU", "message": "GPU audio"},
                 {"path": "GPU", "message": "GPU audio failed"},
                 {"path": "GPU", "message": "GPU audio", "success": False},
+                {"path": "GPU", "message": "GPU audio", "Status": "failed"},
                 {"path": "GPU", "message": "GPU audio", "status": "GPU ready"},
         ):
             with self.assertRaises(ValueError):
@@ -115,6 +133,7 @@ class ReceiptSchema(unittest.TestCase):
         for value in ("GPU audio could not start", "GPU audio is disabled by configuration",
                       "GPU audio · GPU audio could not start", "GPU audio · GPU blocks -1",
                       "GPU audio · GPU blocks nonsense", "GPU audio · GPU blocks 0",
+                      "GPU + CPU fallback · GPU blocks 0 · Fallback 12 · +384 samples",
                       "GPU ready · GPU blocks 12", "GPU audio · GPU blocks 1 · GPU blocks 0",
                       "GPU audio · fallback 1 · fallback 2",
                       "GPU audio · CPU NAM 1 · CPU NAM 2",
@@ -157,6 +176,14 @@ class ReceiptSchema(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 validate_eligibility_observation(value, "eligibility")
+
+    def test_unavailable_gpu_requires_an_explicit_successful_fallback(self):
+        valid = {"eligible": True, "gpu_eligible": False, "reason": "Branched rig"}
+        self.assertEqual(validate_eligibility_observation(valid, "eligibility"), valid)
+        for change in ({"eligible": False}, {"eligible": 1}, {"gpu_eligible": 0},
+                       {"status": "failed"}, {"reason": ""}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate_eligibility_observation(dict(valid, **change), "eligibility")
 
     def test_deadline_aliases_and_fallback_must_pass(self):
         valid = {"deadline_met": True, "fallback": {"passed": True}}

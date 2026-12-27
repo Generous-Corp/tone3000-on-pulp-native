@@ -2,6 +2,9 @@
 """Qualify pinned A1 headless rates only. No live host or plug-in is exercised.
 
 Pass the renderer, rig checker, A1 model and a fresh dedicated output directory.
+Use --instance-matrix to also run fresh CPU/GPU/GPU/CPU trials at every rate
+and 32/64/128 host frames, with one and four instances of the same A1 model.
+This measures paced headless delivery, not physical GPU execution or DAW load.
 A rerun invalidates summary.json before preflight and refuses to reuse evidence.
 Only a complete pass publishes summary.json. Failures retain diagnostic.json.
 """
@@ -27,6 +30,9 @@ parity = helpers["PARITY"]
 sha256 = helpers["sha256"]
 BLOCK = 128
 DELAY = 384
+# Two seconds of audio at the 48 kHz model rate, independent of host block size.
+MODEL_BLOCKS = 2 * 48000 // BLOCK
+DUE = MODEL_BLOCKS - 2
 # Stable TONE3000 ParamIDs from Processor.hpp. A well-formed PULP store
 # alone does not establish that all controls survived the round trip.
 CONTROL_IDS = frozenset((
@@ -139,20 +145,41 @@ def callback_budget_ns(frame, count, rate):
     return cxx_time_ns(frame + count, rate) - cxx_time_ns(frame, rate)
 
 
-def renderer_reports(log, rate, mode):
+def renderer_reports(log, rate, mode, instances=1):
     if rate not in PDC or mode not in PDC[rate]:
         raise ValueError(f"unsupported rate or mode: {rate} {mode}")
     gpu = mode == "gpu"
-    # Require exactly the renderer's single-instance reports, including on CPU.
+    if instances not in (1, 4):
+        raise ValueError(f"unexpected instance count: {instances}")
     latency = "host_rate total_latency_samples gpu_stages reference_chain_delay"
     fields = ["scheduled_deadline_misses max_callback_start_delay_ns max_completion_lateness_ns",
               "callback_overruns", latency]
     if gpu:
         fields.append("gpu_blocks fallback_blocks completed_blocks recovery_reason added_latency_samples")
     lines = log.splitlines()
+    if instances == 4:
+        delivered = DUE * int(gpu)
+        rows = [f"instance_gpu index={i} stages={int(gpu)} blocks={delivered} fallback=0"
+                for i in range(instances)]
+        rows.append(f"instances=4 gpu_instances={4 * int(gpu)} total_gpu_blocks={4 * delivered} "
+                    "total_fallback_blocks=0 callback_overruns=0")
+        if lines[-len(rows):] != rows:
+            raise ValueError("unexpected per-instance or aggregate delivery report")
+        lines = lines[:-len(rows)]
+    # Newer diagnostic renderers finish the worker before reporting counters.
+    # Accept only the complete older schema or the complete settled schema.
+    settled = lines[2:3] == ["diagnostics_settled=1"]
+    if settled:
+        del lines[2]
+        if gpu:
+            if lines[-1] != ("transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 "
+                             "priming_blocks=2 invalid_blocks=0 shadow_delivered_blocks=0 "
+                             "shadow_late_blocks=0 shadow_double_miss_blocks=0"):
+                raise ValueError("missing or unhealthy settled transport report")
+            lines.pop()
     if len(lines) != len(fields):
         raise ValueError("missing or extra renderer reports")
-    stats = {}
+    stats = dict(instances=instances, diagnostics_settled=settled)
     for keys, line in zip(fields, lines):
         match = re.fullmatch(" ".join(key + r"=([0-9]+)" for key in keys.split()), line)
         if not match:
@@ -165,25 +192,24 @@ def renderer_reports(log, rate, mode):
     return stats
 
 
-def validate_telemetry(stats, timing, deadline):
+def validate_telemetry(stats, timing, deadline, block=BLOCK):
     rate = stats["host_rate"]
     if stats["gpu_stages"]:
         # The GPU transport runs at the 48 kHz model rate after host conversion.
-        blocks = 2 * 48000 // BLOCK
-        if (stats["gpu_blocks"] != blocks - 2 or stats["fallback_blocks"] or stats["recovery_reason"]
-                or not stats["gpu_blocks"] <= stats["completed_blocks"] <= blocks
+        if (stats["gpu_blocks"] != DUE or stats["fallback_blocks"] or stats["recovery_reason"]
+                or not stats["gpu_blocks"] <= stats["completed_blocks"] <= MODEL_BLOCKS
                 or stats["added_latency_samples"] != stats["total_latency_samples"] - PDC[rate]["cpu"]):
             raise ValueError(f"invalid GPU delivery or latency: {stats}")
     durations = timing.read_text().splitlines()
     rows = deadline.read_text().splitlines()
     frames = 2 * rate
-    expected_count = (frames + BLOCK - 1) // BLOCK
+    expected_count = (frames + block - 1) // block
     if len(durations) != expected_count or len(rows) != expected_count:
         raise ValueError("wrong number of callback timings or deadlines")
     slacks, budgets, starts = [], [], []
     for i, (duration, row) in enumerate(zip(durations, rows)):
-        frame = i * BLOCK
-        count = min(BLOCK, frames - frame)
+        frame = i * block
+        count = min(block, frames - frame)
         match = re.fullmatch(r"([0-9]+) (-?[0-9]+) ([0-9]+) (-?[0-9]+)", row)
         if not match or not re.fullmatch("[0-9]+", duration):
             raise ValueError(f"invalid callback telemetry at block {i}")
@@ -204,6 +230,8 @@ def validate_telemetry(stats, timing, deadline):
     if stats["scheduled_deadline_misses"] or stats["max_completion_lateness_ns"] or stats["callback_overruns"]:
         raise ValueError(f"late callback: {stats}")
     stats["callback_count"] = expected_count
+    stats["callback_p95_ns"] = helpers["percentile"](list(map(int, durations)), .95)
+    stats["callback_max_ns"] = max(map(int, durations))
     stats["callback_budget_ns"] = budgets
     stats["minimum_callback_slack_ns"] = min(slacks)
     return stats
@@ -347,7 +375,56 @@ def file_identity(path):
             "size": stat.st_size, "ctime_ns": stat.st_ctime_ns, "sha256": sha256(path)}
 
 
-def run(renderer, checker, model, output):
+def isolated_impulse(path, rate, lane):
+    """Use float32 for both the four-instance input and isolated controls."""
+    if lane not in (1, 2, 3, 4):
+        raise ValueError(f"unsupported isolated lane: {lane}")
+    # Match render-model's gains (1, 7/8, 6/8, 5/8). With PCM16 the last
+    # right-hand sample (5500) would round differently for lanes 2 and 4.
+    # Every scaled value here is exact in binary32.
+    gain = (9 - lane) / 8
+    data = bytearray(2 * rate * 8)
+    for frame, value in stimulus(rate):
+        pair = [sample / 32768 * gain for sample in (value, value // 2)]
+        struct.pack_into("<ff", data, frame * 8, *pair)
+    header = struct.pack("<4sI8sIHHIIHH4sI", b"RIFF", len(data) + 36, b"WAVEfmt ",
+                         16, 3, 2, rate, rate * 8, 8, 32, b"data", len(data))
+    with path.open("xb") as output:
+        output.write(header + data)
+    return hashlib.sha256(header + data).hexdigest()
+
+
+def compare_instances(rate, count, renders, controls):
+    expected_controls = 4 if count == 4 else 0
+    if (count not in (1, 4) or len(renders) != 4 or not all(renders)
+            or len(controls) != expected_controls or not all(controls)
+            or [run["mode"] for run in renders] != ["cpu", "gpu", "gpu", "cpu"]):
+        raise ValueError("missing instance render or control")
+    # Invalid telemetry already prevents a summary. Keep that cell's audio
+    # comparison out of diagnostic output too, even if all waveforms match.
+    if any(run.get("telemetry", {}).get("telemetry_valid") is not True for run in (*renders, *controls)):
+        raise ValueError("invalid telemetry for instance render or isolated control")
+    cpu, gpu, gpu_repeat, cpu_repeat = renders
+    for first, repeat in ((cpu, cpu_repeat), (gpu, gpu_repeat)):
+        if len(set(first["sha256"])) != count:
+            raise ValueError(f"{first['mode']} lane outputs not distinct")
+        if first["sha256"] != repeat["sha256"]:
+            raise ValueError(f"{first['mode']} lane A/A mismatch")
+    lanes = []
+    for i in range(count):
+        control = controls[i] if controls else None
+        if control and (control["mode"] != "cpu" or control["sha256"] != [cpu["sha256"][i]]):
+            raise ValueError(f"CPU output differs from isolated lane {i + 1}")
+        paths = Path(cpu["wav"][i]), Path(gpu["wav"][i])
+        # Anchor the unscaled primary to calibrated impulse positions and
+        # response bands. A shared CPU/GPU shift would pass the residual alone.
+        result = (compare(*paths, rate, cpu["telemetry"], gpu["telemetry"]) if i == 0
+                  else residual(*paths, rate))
+        lanes.append(dict(lane=i + 1, isolated_cpu=control["name"] if control else None, **result))
+    return lanes
+
+
+def run(renderer, checker, model, output, instance_matrix=False):
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
     summary = output / "summary.json"
     if summary.is_file() or summary.is_symlink():
@@ -362,7 +439,8 @@ def run(renderer, checker, model, output):
     states = output / "states"
     seeds = {}
     identities, digests, runs, cases, errors = {}, {}, {}, {}, []
-    report = dict(scope="headless-only", sha256=digests, runs=runs, seeds=seeds, rates=cases, errors=errors)
+    report = dict(scope="headless-only", fixture="A1", instance_matrix_requested=instance_matrix,
+                  sha256=digests, runs=runs, seeds=seeds, rates=cases, errors=errors)
 
     def record(path):
         snapshot = file_identity(path)
@@ -417,6 +495,13 @@ def run(renderer, checker, model, output):
             errors.append(f"{name}: {error}")
             return None
 
+    def read_reports(log, rate, mode, count=1):
+        stats = renderer_reports(log, rate, mode, count)
+        settled = report.setdefault("diagnostics_settled", stats["diagnostics_settled"])
+        if settled != stats["diagnostics_settled"]:
+            raise ValueError("renderer switched diagnostic schemas during the run")
+        return stats
+
     def render(rate, mode, direct=False):
         name = f"seed-{mode}" if direct else f"{rate}-{mode}"
         source = output / f"{rate}-impulse.wav"
@@ -458,10 +543,46 @@ def run(renderer, checker, model, output):
                 raise ValueError(f"{mode} returned state differs from seed")
             state["seed_sha256"] = seeds[mode]["sha256"]
         # Preserve waveform measurements even when delivery or deadlines fail.
-        stats = renderer_reports(log, rate, mode)
+        stats = read_reports(log, rate, mode)
         stats["telemetry_valid"] = check(name, validate_telemetry, stats, timing, deadline) is not None
         stats["state"] = state
         return stats
+
+    def trial(name, rate, block, mode, count, lane):
+        source = output / f"{rate}-lane-{lane}.wav"
+        audio = private / source.name
+        waves = [output / f"{name}.wav"] + [output / f"{name}-lane-{i}.wav" for i in range(2, count + 1)]
+        timing, deadline = output / f"{name}.ns", output / f"{name}.deadline"
+        flags = ["--reference-chain-delay", DELAY] if mode == "cpu" else ["--gpu", "on"]
+        if count > 1:
+            flags.extend(["--lane-output-prefix", output / f"{name}-lane"])
+        log = capture(name, [renderer, model_copy, audio, waves[0], timing, "--block", block,
+                             "--pace", "on", "--instances", count, "--deadline-telemetry", deadline, *flags],
+                      (*waves, timing, deadline), [renderer, model, model_copy, source, audio])
+        stats = read_reports(log, rate, mode, count)
+        stats["telemetry_valid"] = check(name, validate_telemetry, stats, timing, deadline, block) is not None
+        # Exact per-callback budgets remain in the bound deadline file.
+        stats.pop("callback_budget_ns", None)
+        return dict(name=name, mode=mode, telemetry=stats, wav=list(map(str, waves)),
+                    sha256=[digests[str(path)] for path in waves])
+
+    def matrix(rate, block):
+        prefix = f"{rate}-{block}"
+        cells = {}
+        for count in (1, 4):
+            controls = []
+            if count == 4:
+                controls.append(cells[1]["renders"][0])
+                for lane in (2, 3, 4):
+                    name = f"{prefix}-isolated-{lane}"
+                    controls.append(check(name, trial, name, rate, block, "cpu", 1, lane))
+            renders = []
+            for i, mode in enumerate(("cpu", "gpu", "gpu", "cpu"), 1):
+                name = f"{prefix}-{count}inst-{mode}-{i}"
+                renders.append(check(name, trial, name, rate, block, mode, count, 1))
+            evidence = check(f"{prefix}-{count}inst", compare_instances, rate, count, renders, controls)
+            cells[count] = dict(renders=renders, isolated=controls, comparison=evidence)
+        return cells
 
     def fallback():
         log = capture("three-stage", [checker, "--verify-gpu-host-rates", model_copy],
@@ -489,6 +610,14 @@ def run(renderer, checker, model, output):
             snapshot(source, private / source.name)
             cases[rate] = {"input": str(private / source.name), "frames": 2 * rate,
                            "input_sha256": digests[str(source)]}
+            if instance_matrix:
+                for lane in range(1, 5):
+                    source = output / f"{rate}-lane-{lane}.wav"
+                    expected = isolated_impulse(source, rate, lane)
+                    record(source)
+                    if digests[str(source)] != expected:
+                        raise ValueError(f"unexpected generated matrix input at {rate} lane {lane}")
+                    snapshot(source, private / source.name)
         private.chmod(0o500)
         input_dir_ctime = private.stat().st_ctime_ns
         states.mkdir(mode=0o700)
@@ -507,6 +636,8 @@ def run(renderer, checker, model, output):
                         f"{mode} restore parity", residual, output / f"seed-{mode}.wav",
                         output / f"{rate}-{mode}.wav", rate)
             pair(str(rate), rate, case)
+            if instance_matrix:
+                case["instance_matrix"] = {block: matrix(rate, block) for block in (32, 64, 128)}
         if private.is_symlink() or private.stat().st_ctime_ns != input_dir_ctime:
             raise ValueError("private input directory changed during run")
         for name, identity in identities.items():
@@ -527,9 +658,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("renderer", "checker", "model", "output"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--instance-matrix", action="store_true",
+                        help="also run the 18 paced same-model cells with isolated CPU controls")
     args = parser.parse_args()
     try:
-        run(args.renderer.absolute(), args.checker.absolute(), args.model.absolute(), args.output.absolute())
+        run(args.renderer.absolute(), args.checker.absolute(), args.model.absolute(), args.output.absolute(),
+            args.instance_matrix)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
     print(f"Headless rates qualified: {args.output / 'summary.json'}")
