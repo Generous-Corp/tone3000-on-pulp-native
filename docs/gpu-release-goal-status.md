@@ -1,11 +1,12 @@
 # TONE3000 GPU release status
 
-## 2026-12-27 at 14:38 UTC
+## 2026-12-27 at 14:44 UTC
 
 **v0.0.4 remains on hold.** [The previous ledger](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/81)
 [merged at 14:34:59 UTC](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ccd59922b20d45e7bc6bedf0bcee01257631c790).
-Its second parent and ledger contents match the
-[standing review](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/81#issuecomment-8122687852).
+Its [second parent](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/548757d0d40855fefc14760a134d322679fc035f)
+received the [standing review](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/81#issuecomment-8122687852).
+The merge preserved the reviewed ledger byte for byte.
 
 ### Installer and catalog
 
@@ -56,6 +57,8 @@ counts toward qualification.
 
 At 14:29 UTC the [CPU A2 reference implementation](https://github.com/Generous-Corp/pulp/pull/14358)
 was open at [this revision](https://github.com/Generous-Corp/pulp/commit/16e9ce26764d4b3f43a3e19bafa0d93fb0c1b6c6).
+At 14:42:39 UTC that revision was first in the merge queue and awaiting
+checks. The queue receipt shows no merge.
 The [standing review](https://github.com/Generous-Corp/pulp/pull/14358#issuecomment-8122086576)
 covered the Full-model test vectors, single-stream contract and
 [32 MiB history limit](https://github.com/Generous-Corp/pulp/blob/16e9ce26764d4b3f43a3e19bafa0d93fb0c1b6c6/core/gpu_audio/src/detail/shared_io_a2_spec.hpp#L55-L61).
@@ -74,9 +77,26 @@ ledger revision with identical release tools passed all 231 tests across
 eight suites without skips. A separate run passed 29 hosted comparison
 parser tests.
 
-An unsigned staging rehearsal using the archived governed outputs passed the
-native preflight with 165 paths and zero AppleDouble entries. These results
-cover the tools and staging route only.
+### Unsigned fixture builds
+
+Two arm64 builds of the [merged source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/763880eb88336b2257da26cb04ddca1632bf4ada)
+used the [catalog test fixture](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/763880eb88336b2257da26cb04ddca1632bf4ada/tools/release/test_stage_v004.py#L180).
+Both inventories cover Standalone, AUv2, VST3, CLAP and AAX. The original
+and out-of-tree builds have different executable hashes. Neither is a
+release input. Do not sign, install or distribute these builds.
+
+The local out-of-tree staging attempt failed the expanded manifest check.
+A clean M5 SSH run with identical executable checksums passed the unsigned
+preflight for 165 staged paths with zero AppleDouble entries. A recursive
+check found no extended attributes. A separate rehearsal with archived
+outputs also passed the staging preflight.
+
+The private unsigned test installer contained 177 entries across the five
+component manifests. It weighed 92,777,630 bytes and had SHA-256
+`591691380560291d53299c152e6a5d4320e833fff200cf4bf85d3f1293f163cf`.
+The release validator correctly rejected its missing installer signature.
+No signing, notarization, installation or publication took place in this
+rehearsal.
 
 Local evidence under `~/Library/Logs/tone3000-release/recovered-1227/`
 
@@ -100,6 +120,16 @@ Local evidence under `~/Library/Logs/tone3000-release/recovered-1227/`
 | `drain-1119/drain-1303/pulp/m5s-approved-canonical-1400.md` | 885 | `918310da917e79ab2a4578160c7298dec5199a7c4b9f7019479a84eb22d47c74` |
 | `ledger-provenance-1411/pulp-14358-review.json` | 3,295 | `70b62aeb86c0b372f80985b6ce7e616ecccef95801aa21a710605897361a41df` |
 | `drain-1119/drain-1303/pulp/m5s-canonical-1352.txt` | 1,155 | `35dc3433074b65ab7698aac8905dccc559f7a29eb4c82af8c2e311d52d42284f` |
+| `ledger-provenance-1411/pulp-14358-queue-1442.json` | 282 | `65cab625c6d45dea8ae5e8771790dce07135a88de224264075dccd9e72382894` |
+| `fixture-merged-main-1436.jlI940/original/build-inventory.json` | 5,317 | `2979851d77e67d22afb85249be224379877b2c4639ab046ae551c03b12fd7ca8` |
+| `fixture-merged-main-1436.jlI940/external/build-inventory.json` | 5,301 | `a31152c83083a6f909a7d140192d20d06fa1b7802bed325adb9680b4e3e53982` |
+| `fixture-merged-main-1436.jlI940/external/executable-checksums.sha256` | 696 | `23320ba89a728fcbd1fb3dacc560f7d9a539468651ab56bf3da3f52e59cf43a8` |
+| `fixture-merged-main-1436.jlI940/external/stage.log` | 529 | `13deb1959e07b73a616dea451e250e378007d7b6124e7c13a0196d0e321dc87d` |
+| `fixture-merged-main-1436.jlI940/ssh-external/executable-checksums.sha256` | 696 | `23320ba89a728fcbd1fb3dacc560f7d9a539468651ab56bf3da3f52e59cf43a8` |
+| `fixture-merged-main-1436.jlI940/ssh-external/stage.log` | 724 | `75539fddf58470885af338d6d34c65c73744f86f7cffa75a104276c4529d9b36` |
+| `ledger-provenance-1411/pr80-stage-attrs.json` | 303 | `cde1b6afa2719646298028bbd570ebccccd52e6678e9731c83f03bb9fce54bd7` |
+| `fixture-merged-main-1436.jlI940/ssh-external/inventory-summary.json` | 4,241 | `5c6c03de0c29f78485de838fbbeff4bb0249cfc03bbc24c37db8359581235cf7` |
+| `fixture-merged-main-1436.jlI940/ssh-external/negative-validator.stderr` | 622 | `e4edd6309ea3d3be0fe2fd45f0f623b7e79434f51224cb5c5329b5f7b6eb9d8c` |
 
 ## 2026-12-27 at 14:18 UTC
 
