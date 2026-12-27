@@ -67,7 +67,8 @@ class SDKFixture(unittest.TestCase):
         if command[0] == "git":
             if "--show-toplevel" in command:
                 return str(command[2])
-            if command[3] == "status":
+            if "status" in command:
+                self.assertEqual(command[3:5], ("--no-optional-locks", "status"))
                 self.assertIn("--ignored=matching", command)
                 self.assertIn("--untracked-files=normal", command)
                 self.assertIn("--ignore-submodules=none", command)
@@ -276,6 +277,38 @@ handoff = build_handoff(root, sdk_source_sha=sys.argv[2], platform=sys.argv[3], 
 
         with patch.object(sdk, "verify_sources", side_effect=substitute), \
                 self.assertRaisesRegex(ValueError, "(invalid|changed) SDK file"):
+            self.check()
+
+    def test_rejects_a_dirty_or_moved_checkout_after_tagged_verification(self):
+        for root in (sdk.SOURCE, self.args.pulp_source):
+            for change in ("dirty", "moved"):
+                checked = False
+
+                def run(*command):
+                    nonlocal checked
+                    result = self.fake_sdk_run(*command)
+                    if "verify" in command:
+                        checked = True
+                    if checked and command[:3] == ("git", "-C", root):
+                        if change == "dirty" and "status" in command:
+                            return " M changed.cpp"
+                        if change == "moved" and command[-1] == "HEAD":
+                            return "f" * 40
+                    return result
+
+                with self.subTest(root=root, change=change), patch.object(gate, "run", side_effect=run), \
+                        patch("builtins.print"), self.assertRaisesRegex(ValueError, "source must be clean"):
+                    sdk.verify(self.args)
+
+    def test_unrelated_sibling_creation_does_not_invalidate_the_sdk(self):
+        verify_release = sdk.verify_sdk_release
+
+        def concurrent_output(args, vellum_hash):
+            (args.sdk_prefix.parent / "other-build").mkdir()
+            (args.sdk_prefix.parent / "other.log").write_text("unrelated")
+            return verify_release(args, vellum_hash)
+
+        with patch.object(sdk, "verify_sdk_release", side_effect=concurrent_output):
             self.check()
 
     def test_rejects_mutation_or_identical_replacement_during_tagged_verification(self):

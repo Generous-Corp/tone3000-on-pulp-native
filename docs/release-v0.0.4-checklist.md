@@ -38,6 +38,9 @@ is missing, incomplete or tied to a different candidate.**
   version, both approved archive digests, AAX SDK identity and the clean
   forbidden-marker scans of the SDK, provider and products.
   Check the [held SDK list](../tools/release/README.md) before building.
+  The [1.315.0 scan](release-evidence/pulp-1.315.0-arm64.md) also found
+  development reload markers in the official arm64 SDK. Do not build or
+  publish from it.
   The [1.314.1 scan](release-evidence/pulp-1.314.1-arm64.md) found the same
   development reload markers as 1.314.0. The
   [official 1.314.0 macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/download/v1.314.0/pulp-sdk-darwin-arm64.tar.gz)
