@@ -68,7 +68,12 @@ The [tested A2 revision](https://github.com/Generous-Corp/tone3000-on-pulp-nativ
 passed all six tier and host-rate combinations on CPU. Its private matrix
 log is 1,409 bytes with SHA-256
 `4af2b39cfa188339f150e8655027c5535f3959f62ca314805dd941438c9d5a9d`.
-This is a separate test binary from the LSTM renderer below.
+The [expanded CPU test](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/504d53e873edd681126d9d05fa653619c364b3dc/native/tools/test-a2-multi-instance.cpp#L316-L344)
+then passed 36/36 cases across both tiers, all three rates and
+[32, 64, 128, 256, 512 and 1,024 frames](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/504d53e873edd681126d9d05fa653619c364b3dc/native/tools/test-a2-multi-instance.cpp#L21-L30).
+Its private log is 7,445 bytes with SHA-256
+`1aced71334156aadf4856015ed767323032ad9e56179be98c1459c620dd19c94`.
+Both tests used separate binaries from the LSTM renderer below.
 
 [Pulp 1.319.0](https://github.com/Generous-Corp/pulp/blob/e3d16c0cebd363d1f00bffdcb79ac0c023924c36/core/gpu_audio/include/pulp/gpu_audio/gpu_audio_program.hpp#L227-L230)
 rejects the `NeuralA2` program kind. The later [A2 session](https://github.com/Generous-Corp/pulp/blob/eaa993db831b98a5d0a0134548121338364d30ea/core/gpu_audio/include/pulp/gpu_audio/gpu_a2.hpp#L53-L70)
@@ -127,5 +132,6 @@ missed deadlines. The counts describe this build and run only.
 2. Keep A2 on CPU until a compatible provider and consumer pass the
    realtime matrix and live host checks. A blocking readback cannot prove
    deadline-safe processing.
-3. Keep the v0.0.4 release matrix at one and four instances and 32, 64
-   and 128 frames. Larger buffers and additional formats are follow-up work.
+3. Verify v0.0.4 with one and four instances at 32, 64 and 128 frames.
+   The larger buffers have A2 CPU regression coverage. GPU and live DAW
+   qualification at those sizes remain follow-up work.
