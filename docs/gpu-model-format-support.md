@@ -1,6 +1,7 @@
 # GPU model format support inventory
 
-TONE3000 has headless CPU render tests for A2, ConvNet, LSTM and Linear.
+The [TONE3000 source reviewed here](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/b4770f322e9453bbed64928b0fc9b4783b1ed0c2/native/src/GpuEligibility.hpp#L267-L343)
+includes headless CPU tests for A2, ConvNet, LSTM and Linear.
 Only compatible A1 WaveNet models pass the GPU eligibility check.
 The evidence below covers local files and generated models. It does not
 qualify a catalog download, realtime performance or a v0.0.4 release.
@@ -63,6 +64,12 @@ stages and zero added GPU latency. At [128 frames](https://github.com/Generous-C
 the [four-instance test](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/b4770f322e9453bbed64928b0fc9b4783b1ed0c2/native/tools/test-a2-multi-instance.cpp#L187-L316)
 checks isolated histories and continued rendering after one instance closes.
 
+The [tested A2 revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/bd692cb0525cd19ced0f751b6e3046b2c679ec5c/native/tools/test-a2-multi-instance.cpp#L307-L316)
+passed all six tier and host-rate combinations on CPU. Its private matrix
+log is 1,409 bytes with SHA-256
+`4af2b39cfa188339f150e8655027c5535f3959f62ca314805dd941438c9d5a9d`.
+This is a separate test binary from the LSTM renderer below.
+
 [Pulp 1.319.0](https://github.com/Generous-Corp/pulp/blob/e3d16c0cebd363d1f00bffdcb79ac0c023924c36/core/gpu_audio/include/pulp/gpu_audio/gpu_audio_program.hpp#L227-L230)
 rejects the `NeuralA2` program kind. The later [A2 session](https://github.com/Generous-Corp/pulp/blob/eaa993db831b98a5d0a0134548121338364d30ea/core/gpu_audio/include/pulp/gpu_audio/gpu_a2.hpp#L53-L70)
 is a diagnostic for one stream. Multiple in-flight slots do not establish
@@ -88,7 +95,7 @@ and [portability CI](https://github.com/Generous-Corp/tone3000-on-pulp-native/bl
 ### Separate LSTM diagnostic
 
 On 2026-12-27 a private macOS arm64 run used the 48 kHz LSTM 0.5.4 file
-pinned above and the [headless renderer](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/972543464e185f7ac9dcd1fcdaf9db4bb850c09c/native/tools/render-model.cpp#L513-L550)
+pinned above and an [earlier headless renderer](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/972543464e185f7ac9dcd1fcdaf9db4bb850c09c/native/tools/render-model.cpp#L513-L550)
 built with Pulp 1.319.0 and Vellum 0.2.13. At each host rate, it processed
 8,193 frames in blocks of up to 64. Four instances ran serially with input
 [gains of 1, 0.875, 0.75 and 0.625](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/972543464e185f7ac9dcd1fcdaf9db4bb850c09c/native/tools/render-model.cpp#L456-L465). Each output differed from the others
