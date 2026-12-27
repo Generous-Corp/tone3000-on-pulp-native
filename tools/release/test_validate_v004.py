@@ -271,6 +271,11 @@ class InstallerChecks(unittest.TestCase):
                     self.check(argv=argv, fail=fail)
                 self.assertEqual(output.getvalue(), "")
 
+    def test_apple_only_cannot_issue_a_release_receipt_via_the_api(self):
+        with self.assertRaisesRegex(ValueError, "retail Pro Tools"):
+            self.check(inspect_only=False)
+        self.assertFalse(hasattr(self, "receipt"))
+
     def test_all_bundles_and_package_checked_during_apple_only_inspection(self):
         calls = self.check(inspect_only=True)
         self.assertIsNone(self.receipt)
