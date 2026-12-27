@@ -48,7 +48,7 @@ def seed_bytes(gpu, model=b"test model", control=None, params=CONTROLS, version=
         params = ((params[0][0], control),) + params[1:]
     store = with_crc(b"PULP" + struct.pack("<II", version, len(params))
                      + b"".join(struct.pack("<If", *item) for item in params))
-    rig = (b"T3G1" if gpu else b"") + b"T3N1" + struct.pack("<II", 1, 2) + b"a1" + bytes(4)
+    rig = (b"T3G1" if gpu else b"T3G0") + b"T3N1" + struct.pack("<II", 1, 2) + b"a1" + bytes(4)
     rig += b"T3R4" + struct.pack("<IB4fI", 1, 0, 0.5, 0.5, -1, 0, 1)
     rig += struct.pack("<I", len(model)) + model
     return with_crc(b"PLST" + struct.pack("<III", 1, len(store), len(rig)) + store + rig)

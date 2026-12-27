@@ -747,7 +747,10 @@ private:
     bool simple = true;
     bool compact = true;
     bool normalizeNam = false;
-    bool gpuRequested = false;
+    // New instances prefer the GPU. Untagged projects predate that default
+    // and keep their original CPU state bytes until the user makes a choice.
+    bool gpuRequested = true;
+    bool legacyCpuState = false;
     uint32_t route = 0;
     float mergeOffset = .5f;
     LanePan pan;

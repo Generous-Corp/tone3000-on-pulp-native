@@ -362,7 +362,7 @@ def validate_seed(seed, mode, model_bytes):
         if param_id not in remaining or not math.isfinite(value) or not 0 <= value <= 1:
             raise ValueError(f"invalid seed parameter {param_id}: duplicate, unknown or out of range")
         remaining.remove(param_id)
-    request = b"T3G1" if mode == "gpu" else b""
+    request = b"T3G1" if mode == "gpu" else b"T3G0"
     names = struct.pack("<4sII2sI", b"T3N1", 1, 2, b"a1", 0)
     block = struct.pack("<4sIBffffII", b"T3R4", 1, 0, 0.5, 0.5, -1.0, 0.0, 1, len(model_bytes))
     if seed[16 + size:-4] != request + names + block + model_bytes:

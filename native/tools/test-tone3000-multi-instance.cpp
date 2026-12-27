@@ -122,6 +122,8 @@ HostPtr restoreWithGains(const std::vector<std::uint8_t>& state, float input, fl
 HostPtr makeDirect(const std::filesystem::path& model, std::size_t index, bool enabled = true) {
   auto host = std::make_unique<Host>(createDeterministicTone3000);
   auto& processor = static_cast<t3k::Processor&>(*host->processor());
+  // These unpaced, sample-exact lifecycle controls require zero GPU delay.
+  processor.setGpuRequested(false);
   processor.loadModel(model);
   auto settings = processor.blockSettings(0);
   require(settings.has_value(), "direct control did not create a block");

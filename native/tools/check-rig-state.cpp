@@ -182,13 +182,61 @@ std::vector<float> render(pulp::format::HeadlessHost& host, unsigned tailFrames 
   return renderBlocks([&](auto& out, const auto& in) { host.process(out, in); }, tailFrames);
 }
 
+void checkGpuPreferenceState(const std::filesystem::path& model) {
+  using pulp::format::HeadlessHost;
+  HeadlessHost original(createTone3000), reopened(createTone3000);
+  auto& first = static_cast<t3k::Processor&>(*original.processor());
+  auto& next = static_cast<t3k::Processor&>(*reopened.processor());
+  require(first.gpuStatus().requested && next.gpuStatus().requested,
+          "New instances did not prefer GPU audio");
+  first.loadModel(model);
+  const auto on = first.serialize_plugin_state();
+  const auto tagged = [](const std::vector<uint8_t>& data, char value) {
+    const std::array<uint8_t, 4> tag{'T', '3', 'G', static_cast<uint8_t>(value)};
+    return data.size() > tag.size() && std::equal(tag.begin(), tag.end(), data.begin());
+  };
+  require(tagged(on, '1'), "A new A1 did not save its default GPU preference");
+  const auto onState = original.save_state();
+  first.setGpuRequested(false);
+  const auto off = first.serialize_plugin_state();
+  const auto offState = original.save_state();
+  require(tagged(off, '0') && on.size() == off.size() &&
+          std::equal(on.begin() + 4, on.end(), off.begin() + 4),
+          "An explicit CPU preference changed the model or was not recorded");
+  for (const auto* state : {&offState, &onState, &offState}) {
+    require(reopened.load_state(*state) && next.gpuStatus().requested == (state == &onState) &&
+            reopened.save_state() == *state, "Host round trip changed the GPU preference");
+  }
+  const std::vector<uint8_t> legacy(off.begin() + 4, off.end());
+  require(next.deserialize_plugin_state(on) && next.gpuStatus().requested &&
+          next.deserialize_plugin_state(legacy) && !next.gpuStatus().requested &&
+          next.serialize_plugin_state() == legacy, "Untagged legacy CPU project changed");
+  reopened.prepare(48000, 128, 2, 2);
+  require(!next.gpuStatus().requested && !next.gpuStatus().latencySamples && !next.latency_samples(),
+          "Untagged CPU project acquired GPU latency");
+  for (const auto& invalid : {std::vector<uint8_t>{'T', '3', 'G', '0'},
+                              std::vector<uint8_t>{'T', '3', 'G', '1'},
+                              std::vector<uint8_t>{'T', '3', 'G', '2'}}) {
+    require(!next.deserialize_plugin_state(invalid) && next.serialize_plugin_state() == legacy,
+            "Invalid GPU preference damaged a restored project");
+  }
+  auto duplicate = on;
+  duplicate.insert(duplicate.begin(), off.begin(), off.begin() + 4);
+  require(!next.deserialize_plugin_state(duplicate) && next.serialize_plugin_state() == legacy,
+          "Conflicting CPU and GPU tags were accepted");
+  next.setGpuRequested(true);
+  next.setGpuRequested(false);
+  require(next.serialize_plugin_state() == off, "A new CPU choice on a legacy project did not persist");
+  std::cout << "New instance, legacy CPU, explicit CPU/GPU and same-session preference restores passed.\n";
+}
+
 void checkGpuEligibility(const std::filesystem::path& model) {
   using namespace pulp::gpu_audio;
   pulp::format::HeadlessHost host(createTone3000);
   auto& processor = static_cast<t3k::Processor&>(*host.processor());
   host.prepare(48000, 128, 2, 2);
   const auto empty = processor.gpuStatus();
-  require(!empty.requested && !empty.available && !empty.gpuEligibleStages &&
+  require(empty.requested && !empty.available && !empty.gpuEligibleStages &&
           empty.problem == "Load an A1 WaveNet model for GPU audio",
           "Empty rig did not explain how to enable GPU audio");
   processor.setGpuRequested(true);
@@ -469,7 +517,6 @@ void checkGpuOptOut(const std::filesystem::path& model) {
     auto& processor = static_cast<t3k::Processor&>(*host.processor());
     processor.loadModel(model);
     host.prepare(48000, renderBlockFrames, 2, 2);
-    processor.setGpuRequested(true);
     const auto playback = play(host, true);
     const auto status = processor.gpuStatus();
     require(status.requested && status.available && status.gpuActive() && status.gpuStages == 1 &&
@@ -487,6 +534,25 @@ void checkGpuOptOut(const std::filesystem::path& model) {
             !status.fallbackBlocks && !status.latencySamples && !processor.latency_samples(),
             "GPU opt-out retained a worker, preference, counter or delay, or lost the CPU model");
   };
+  {
+    HeadlessHost swapped(createTone3000);
+    auto& p = static_cast<t3k::Processor&>(*swapped.processor());
+    swapped.prepare(48000, renderBlockFrames, 2, 2);
+    p.loadModel(model);
+    require(p.gpuStatus().requested && p.gpuStatus().gpuStages == 1 && p.latency_samples() == 384,
+            "An eligible model did not use the new instance preference");
+    constexpr std::string_view linear = R"({"version":"0.5.0","architecture":"Linear","sample_rate":48000,
+        "config":{"receptive_field":1,"bias":false},"weights":[0.5]})";
+    p.loadCatalogAsset({linear.begin(), linear.end()}, true, false);
+    const auto cpu = p.gpuStatus();
+    require(cpu.requested && !cpu.available && !cpu.gpuStages && cpu.cpuStages == 1 &&
+            !p.latency_samples() && cpu.problem == t3k::gpuEligibilityText(t3k::GpuEligibility::NonWaveNet),
+            "Replacing an A1 with Linear lost its CPU explanation or retained GPU latency");
+    play(swapped, false);
+    p.loadModel(model);
+    require(p.gpuStatus().requested && p.gpuStatus().gpuStages == 1 && p.latency_samples() == 384,
+            "Returning to an eligible model lost the default preference");
+  }
   HeadlessHost live(createTone3000), control(createTone3000), bypass(createTone3000);
   checkGpuStageReload(model);
   const auto playback = prime(live);
@@ -924,7 +990,10 @@ int main(int argc, char** argv) {
                     std::string_view(argv[1]) == "--verify-gpu-opt-out")) {
     try {
       if (std::string_view(argv[1]) == "--verify-gpu-opt-out") checkGpuOptOut(argv[2]);
-      else checkGpuEligibility(argv[2]);
+      else {
+        checkGpuPreferenceState(argv[2]);
+        checkGpuEligibility(argv[2]);
+      }
       return 0;
     } catch (const std::exception& error) {
       std::cerr << error.what() << '\n';
@@ -940,7 +1009,7 @@ int main(int argc, char** argv) {
         sourceProcessor.loadModel(argv[2]);
         sourceProcessor.loadModel(argv[2], true);
         sourceProcessor.loadModel(argv[2], true);
-        sourceProcessor.setGpuRequested(true);
+        require(sourceProcessor.gpuStatus().requested, "A new rig did not prefer the GPU");
         source.prepare(48000, 128, 2, 2);
         return source.save_state();
       }();
@@ -1353,6 +1422,9 @@ int main(int argc, char** argv) {
     {
       pulp::format::HeadlessHost eqHost(createTone3000);
       auto& eqProcessor = static_cast<t3k::Processor&>(*eqHost.processor());
+      // This is a zero-latency CPU spectrum and EQ reference. The default
+      // GPU path is tested with paced blocks in checkGpuOptOut.
+      eqProcessor.setGpuRequested(false);
       eqProcessor.loadModel(argv[1]);
       auto settings = *eqProcessor.blockSettings(0);
       settings.mix = 1.0f;
@@ -1468,6 +1540,8 @@ int main(int argc, char** argv) {
     }
     pulp::format::HeadlessHost reference(createTone3000);
     auto& processor = static_cast<t3k::Processor&>(*reference.processor());
+    // Metering and format round trips compare deterministic CPU samples.
+    processor.setGpuRequested(false);
     processor.loadModel(argv[1]);
     if (const char* followingModel = std::getenv("T3K_TEST_APPEND_NAM"))
       processor.loadModel(followingModel, true);

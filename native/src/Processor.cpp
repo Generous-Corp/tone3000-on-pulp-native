@@ -28,6 +28,7 @@ constexpr std::size_t blockNameLimit = 512;
 constexpr auto namesOverhead = blockNamesTag.size() + sizeof(uint32_t) +
     Processor::maxBlocks * (8 * sizeof(uint32_t) + 3 * blockNameLimit + artworkUrlLimit);
 constexpr std::array<uint8_t, 4> gpuStateTag{'T', '3', 'G', '1'};
+constexpr std::array<uint8_t, 4> cpuStateTag{'T', '3', 'G', '0'};
 constexpr std::array<uint8_t, 4> stateTag{'T', '3', 'R', '1'};
 constexpr std::array<uint8_t, 4> oldChainTag{'T', '3', 'R', '2'};
 constexpr std::array<uint8_t, 4> trimChainTag{'T', '3', 'R', '3'};
@@ -283,6 +284,7 @@ void Processor::setGpuRequested(bool requested) {
   if (rig_->gpuRequested == requested) return;
   auto replacement = std::make_unique<Rig>(*rig_);
   replacement->gpuRequested = requested;
+  replacement->legacyCpuState = false;
   if (rigPrepared_ && !replacement->route && supportsGpuHostRate(rigRate_)) {
     for (auto& block : replacement->blocks) {
       if (!block.settings.enabled) continue;
@@ -979,7 +981,10 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
 std::vector<uint8_t> Processor::serialize_plugin_state() const {
   std::lock_guard lock(rigMutex_);
   std::vector<uint8_t> state;
-  if (rig_->gpuRequested) state.insert(state.end(), gpuStateTag.begin(), gpuStateTag.end());
+  if (!rig_->legacyCpuState) {
+    const auto& preference = rig_->gpuRequested ? gpuStateTag : cpuStateTag;
+    state.insert(state.end(), preference.begin(), preference.end());
+  }
   const bool hasArtwork = std::any_of(rig_->blocks.begin(), rig_->blocks.end(),
       [](const Block& block) { return !block.names.artwork.empty(); });
   const bool hasCatalog = std::any_of(rig_->blocks.begin(), rig_->blocks.end(),
@@ -1077,9 +1082,13 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
       if (!rig->gpuRequested || rig->route) asset->startupFrames = 0;
       rig->blocks.push_back(Block{std::move(asset), settings});
     };
-    if (bytes.size() >= gpuStateTag.size() &&
-        std::equal(gpuStateTag.begin(), gpuStateTag.end(), bytes.begin())) {
-      rig->gpuRequested = true;
+    // Tagless projects always used CPU, including when loaded by a new instance.
+    const auto hasTag = [&](const auto& tag) {
+      return bytes.size() >= tag.size() && std::equal(tag.begin(), tag.end(), bytes.begin());
+    };
+    rig->gpuRequested = hasTag(gpuStateTag);
+    rig->legacyCpuState = !rig->gpuRequested && !hasTag(cpuStateTag);
+    if (!rig->legacyCpuState) {
       bytes = bytes.subspan(gpuStateTag.size());
       if (bytes.empty()) return false;
     }
