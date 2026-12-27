@@ -333,6 +333,38 @@ int main(int argc, char** argv) {
   eligibility(malformed.dump(), GpuEligibility::UnsupportedShape, "short A1");
   eligibility(gated.dump(), GpuEligibility::UnsupportedShape, "gated A1");
   eligibility(wrongRate.dump(), GpuEligibility::UnsupportedRate, "wrong A1 rate");
+  auto conditioned = Json::parse(a1);
+  conditioned["sample_rate"] = 48000.0;
+  conditioned["config"]["head_scale"] = 1.0;
+  conditioned["config"]["condition_dsp"] = nullptr;
+  eligibility(conditioned.dump(), GpuEligibility::Eligible, "A1 with null conditioning");
+  conditioned["config"]["condition_dsp"] = {
+      {"architecture", "Linear"}, {"version", "0.5.0"}, {"sample_rate", 48000},
+      {"config", {{"receptive_field", 1}, {"bias", false}}}, {"weights", {0.0}}};
+  eligibility(conditioned.dump(), GpuEligibility::UnsupportedShape, "A1 with a condition DSP");
+  auto objectLayers = Json::parse(a1);
+  objectLayers["config"]["layers"] = Json{{"first", objectLayers["config"]["layers"][0]}};
+  eligibility(objectLayers.dump(), GpuEligibility::UnsupportedShape, "object-shaped A1 layers");
+  // Each dimension below would turn into 1 if converted before validation.
+  for (const char* path : {"/config/in_channels", "/config/out_channels",
+                           "/config/layers/0/input_size", "/config/layers/0/condition_size",
+                           "/config/layers/0/channels", "/config/layers/0/kernel_size",
+                           "/config/layers/0/head_size", "/config/layers/0/dilations/0"}) {
+    for (const auto& value : Json::array({1.5, 4294967297ULL, -4294967295LL, true})) {
+      auto bad = Json::parse(a1);
+      bad[Json::json_pointer(path)] = value;
+      const auto name = std::string("invalid A1 ") + path + " = " + value.dump();
+      eligibility(bad.dump(), GpuEligibility::UnsupportedShape, name.c_str());
+    }
+  }
+  for (const auto& value : Json::array({true, false, 1e100})) {
+    auto bad = Json::parse(a1);
+    bad["weights"][0] = value;
+    eligibility(bad.dump(), GpuEligibility::UnsupportedShape, "invalid A1 weight");
+    bad = Json::parse(a1);
+    bad["config"]["head_scale"] = value;
+    eligibility(bad.dump(), GpuEligibility::UnsupportedShape, "invalid A1 head scale");
+  }
   eligibility(R"({"architecture":"SlimmableContainer","version":"0.7.0"})",
               GpuEligibility::UnsupportedShape, "empty container placeholder");
   eligibility(R"({"architecture":"LSTM","version":"0.5.1"})", GpuEligibility::NonWaveNet, "LSTM");

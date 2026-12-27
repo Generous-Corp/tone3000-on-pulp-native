@@ -28,12 +28,14 @@ VERSION = "0.0.4"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 RELEASE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 # Inspected macOS arm64 SDKs from 1.313.0 through 1.315.0 contain development reload hooks.
-HELD_SDK_VERSIONS = {"1.309.0", "1.310.0", "1.311.0", "1.312.0", "1.313.0", "1.314.0", "1.314.1", "1.315.0"}
+# 1.316.0 predates the reviewed A2 integration required for this release.
+HELD_SDK_VERSIONS = {"1.309.0", "1.310.0", "1.311.0", "1.312.0", "1.313.0", "1.314.0", "1.314.1", "1.315.0", "1.316.0"}
 HELD_SDK_ARCHIVE_SHA256 = frozenset({
     "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532",  # 1.313.0 macOS arm64
     "e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9",  # 1.314.0 macOS arm64
     "c04dbae12f9f8ef961101a8835a930eb056aee3ef7b924d7a1242ff79c8d9d2e",  # 1.314.1 macOS arm64
     "a49b7645b0ebf109bb6705f8f8c0464b12b09167841e4f5a80410cbd5f62ed50",  # 1.315.0 macOS arm64
+    "7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc",  # 1.316.0 macOS arm64
 })
 BUNDLES = {
     Path(f"Applications/{NAME}.app"): "Standalone",
@@ -349,7 +351,7 @@ def provider_path(bundle, fmt, record, name):
     return library
 
 
-def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, invoke):
+def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, invoke, *, wrapped):
     check_bundle_identity(bundle, fmt)
     record = json.loads((bundle / "Contents/Resources/pulp-build-info.json").read_bytes(),
                         object_pairs_hook=unique_fields)
@@ -364,9 +366,11 @@ def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, invoke):
     invoke("codesign", "--verify", "--strict", "--verbose=2", "-R=" + requirement, library)
     invoke("codesign", "--verify", "--deep", "--strict", "--verbose=2", "-R=" + requirement, bundle)
     if fmt == "AAX":
-        if (bundle / PACE_BUNDLE).is_dir():
+        if wrapped:
             invoke("codesign", "--verify", "--strict", "--verbose=2", "-R=" + requirement, bundle / PACE_BUNDLE)
-        invoke(WRAPTOOL, "verify", "--in", bundle)
+            invoke(WRAPTOOL, "verify", "--in", bundle)
+        else:
+            print("INFO: AAX is Apple-signed only (no PACE envelope)", file=sys.stderr)
     if fmt == "Standalone":
         invoke("spctl", "--assess", "--type", "execute", bundle)
 
@@ -657,7 +661,7 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
             if relative in BUNDLES:
                 require(relative == expected_bundle, f"wrong component for {relative}")
                 require(path.is_dir() and relative not in found, f"duplicate or invalid {relative}")
-                found[relative] = path
+                found[relative] = (path, pace is not None)
             elif expected_bundle not in relative.parents:
                 # Only the directories needed to reach this component's own bundle may sit outside it.
                 require(path.is_dir() and relative in expected_bundle.parents,
@@ -678,7 +682,8 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
     missing = [fmt for path, fmt in BUNDLES.items() if path not in found]
     require(not missing, f"missing formats: {missing}")
     for path, fmt in BUNDLES.items():
-        check_bundle(found[path], fmt, args, sdk_hash, vellum_hash, provider, inspect)
+        bundle, wrapped = found[path]
+        check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, inspect, wrapped=wrapped)
         print(f"PASS: {fmt} payload, provenance and signature", file=sys.stderr)
     unchanged()
 

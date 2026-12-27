@@ -188,7 +188,8 @@ class InstallerChecks(unittest.TestCase):
             if cmd[:2] == ("pkgutil", "--expand-full"):
                 shutil.copytree(self.root / "expanded", cmd[-1], symlinks=True)
             return ""
-        with patch.object(gate, "run", side_effect=fake_run) as calls, redirect_stderr(io.StringIO()):
+        self.stderr = io.StringIO()
+        with patch.object(gate, "run", side_effect=fake_run) as calls, redirect_stderr(self.stderr):
             if argv is None:
                 self.receipt = gate.validate(self.args)
             else:
@@ -211,6 +212,7 @@ class InstallerChecks(unittest.TestCase):
             "sdk_archive_sha256": self.args.sdk_archive_sha256, "vellum_version": self.args.vellum_version,
             "vellum_archive_sha256": self.args.vellum_archive_sha256, "team": self.args.team,
         })
+        self.add_pace_signature()
         for fail in ("spctl", gate.WRAPTOOL, None):
             if fail is None:
                 self.args.package.write_bytes(b"replacement")
@@ -237,7 +239,8 @@ class InstallerChecks(unittest.TestCase):
         self.assertEqual(self.receipt["package_sha256"], self.args.package_sha256)
         self.assertEqual(self.receipt["package_size"], self.args.package.stat().st_size)
         self.assertEqual(self.receipt["source"], self.args.source)
-        self.assertTrue(any(c[0] == gate.WRAPTOOL and c[-1].suffix == ".aaxplugin" for c in calls))
+        self.assertFalse(any(c[0] == gate.WRAPTOOL for c in calls))
+        self.assertIn("AAX is Apple-signed only", self.stderr.getvalue())
 
     @unittest.skipUnless(all(shutil.which(tool) for tool in ("pkgbuild", "productbuild", "pkgutil")),
                          "requires macOS installer tools")
@@ -319,7 +322,9 @@ class InstallerChecks(unittest.TestCase):
         self.assertEqual(1, len(inner))
         self.assertIn("--strict", inner[0])
         self.assertTrue(any("AAAAAAAAAA" in str(arg) for arg in inner[0]))
-        self.assertTrue(any(c[0] == gate.WRAPTOOL and c[-1].suffix == ".aaxplugin" for c in calls))
+        self.assertEqual([c for c in calls if c[0] == gate.WRAPTOOL],
+                         [(gate.WRAPTOOL, "verify", "--in", inner[0][-1].parents[1])])
+        self.assertNotIn("AAX is Apple-signed only", self.stderr.getvalue())
         self.add_pace_signature("AU")
         with self.assertRaisesRegex(ValueError, "Distribution metadata|unexpected link"):
             self.check()
@@ -549,6 +554,18 @@ class InstallerChecks(unittest.TestCase):
                 rows.append("\t".join(fields))
             listing.write_text("\n".join(rows) + "\n")
             subprocess.run(["mkbom", "-i", listing, directory / "Bom"], check=True)
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("mkbom", "lsbom")), "requires macOS BOM tools")
+    def test_apple_only_aax_still_requires_full_bom_modes(self):
+        component = self.root / "expanded" / f"{gate.NAME}.aax.pkg"
+        payload = component / "Payload"
+        self.make_install_bom(component)
+        paths = gate.check_bom(component, payload, gate.run)
+        gate.check_bom_types(component, payload, paths, gate.run)
+        subprocess.run(["mkbom", "-s", payload, component / "Bom"], check=True)
+        paths = gate.check_bom(component, payload, gate.run)
+        with self.assertRaisesRegex(ValueError, "BOM mode or link mismatch"):
+            gate.check_bom_types(component, payload, paths, gate.run)
 
     @unittest.skipUnless(all(shutil.which(tool) for tool in ("mkbom", "lsbom")), "requires macOS BOM tools")
     def test_native_bom_must_match_link_type_and_exact_destination(self):
@@ -901,6 +918,7 @@ class InstallerChecks(unittest.TestCase):
                 gate.snapshot_package(self.args.package, copy, self.args.package_sha256)
 
     def test_expansion_substitutions_leave_no_receipt(self):
+        self.add_pace_signature()
         argv = [str(self.args.package)]
         for key, value in vars(self.args).items():
             if key != "package":
@@ -1507,6 +1525,7 @@ class InstallerChecks(unittest.TestCase):
                 ("1.314.0", "0.2.13", "held Pulp SDK"),
                 ("1.314.1", "0.2.13", "held Pulp SDK"),
                 ("1.315.0", "0.2.13", "held Pulp SDK"),
+                ("1.316.0", "0.2.13", "held Pulp SDK"),
                 ("01.0311.0", "0.2.13", "held Pulp SDK"),
                 ("9.9.9", "0.2.12", "held Vellum"),
                 ("9.9.9", "0.02.012", "held Vellum")):
@@ -1522,12 +1541,13 @@ class InstallerChecks(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     self.check()
 
-    def test_held_format_sdk_digest_is_rejected_even_if_relabelled(self):
+    def test_held_sdk_digest_is_rejected_even_if_relabelled(self):
         for digest in (
                 "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532",
                 "e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9",
                 "c04dbae12f9f8ef961101a8835a930eb056aee3ef7b924d7a1242ff79c8d9d2e",
-                "a49b7645b0ebf109bb6705f8f8c0464b12b09167841e4f5a80410cbd5f62ed50"):
+                "a49b7645b0ebf109bb6705f8f8c0464b12b09167841e4f5a80410cbd5f62ed50",
+                "7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc"):
             with self.subTest(digest=digest):
                 self.args.sdk_archive_sha256 = digest
                 with self.assertRaisesRegex(ValueError, "held Pulp SDK archive"):
@@ -1540,8 +1560,13 @@ class InstallerChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "held Pulp SDK archive"):
                 gate.verify_archives(self.args)
 
+    def test_pace_verification_failure_stops_release(self):
+        self.add_pace_signature()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.check(fail=gate.WRAPTOOL)
+
     def test_failed_verification_stops_release(self):
-        for tool in ("pkgutil", "lsbom", "codesign", gate.WRAPTOOL, "xcrun", "spctl"):
+        for tool in ("pkgutil", "lsbom", "codesign", "xcrun", "spctl"):
             with self.subTest(tool=tool), self.assertRaises(subprocess.CalledProcessError):
                 self.check(fail=tool)
 

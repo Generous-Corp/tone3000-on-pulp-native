@@ -1,0 +1,10 @@
+validator_commit e44c0ceb6e6a5eb5a84c094ecdfc25530ad84c86
+validator_sha256 1827dae87ba738183d51a00174f3da632dbba30ae2481085e1a727f5f0a4fd2b
+archive_bytes 197144200
+archive_sha256 7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc
+PASS: checked 117 Pulp SDK library files for forbidden byte markers
+input pulp-sdk/lib/libgpu-runtime-device.a 1132296 60b61deffcebb3d10dd39f4fb87da0b954aa26c9f8f5f5b43eacd2aad41eb7c1
+input pulp-sdk/lib/libpulp-format-core.a 3905136 663b865fe6ef1e4529f9ffce924eccc688541f382d630a97aea337273b8ba55d
+input pulp-sdk/lib/libpulp-gpu-audio.a 1380736 3dc53e15242b42b3ceb8638d2b37ba2d3119c33d3c3b2d597718d683dc8695e3
+scanned_file_types {'.a': 98, '.dylib': 19}
+scope byte marker check of linked inputs only. No A2 capability, live host, package or release claim.

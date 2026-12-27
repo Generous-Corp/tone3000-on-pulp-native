@@ -1,10 +1,154 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 05:01 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The latest release was checked on 2026-12-27 at 09:43 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
-All timestamps in this ledger are UTC observations. The top reconciliation was refreshed at 2026-12-27 05:01 UTC, and entries below are historical observations or explicitly marked pending. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
+All timestamps in this ledger are UTC observations. Each dated entry records what was known at that time. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
+
+## 2026-12-27 execution-loop update — 11:08 UTC
+
+The Pulp workflow `52092450528` has produced the darwin-arm64 CI SDK artifact,
+but the workflow is still in progress because the Windows arm64 job remains
+active. The official `v1.317.0` release endpoint and checksum manifest are still
+absent. The downloaded CI tarball is 197,195,252 bytes with SHA-256
+`1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406` at
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pulp-v1317-ci-darwin-arm64/pulp-sdk-darwin-arm64.tar.gz`.
+Its embedded provenance identifies SDK `1.317.0`, Pulp source
+`8b1b9422ff330b27eef47efd45978b03c2195ce4`, Vellum 0.2.13 and a clean
+official-release build. This CI artifact remains diagnostic and is not a
+publication input.
+
+An independent scan of the tarball checked 117 `.a`, `.dylib`, `.o` and `.so`
+members and found zero forbidden release markers. The receipt
+`ci-marker-scan.log` is 16,620 bytes, SHA-256
+`08c751efe1202138f639a759ae96b4ee9d9d741ad10673e11510df5b3d6ff274`.
+The exact `libpulp-gpu-audio.a` symbol scan found A2 calibration and CPU
+reference symbols, but no A2 realtime GPU-provider symbols. Receipt
+`a2-symbol-scan.log` is 47,264 bytes, SHA-256
+`568cdf7e103be471a21cf0aec18b207ba8735bc651f7de5564d57fe6b6d5b22c`.
+This does not qualify A2 realtime support and does not authorize a TONE build
+or publication from the CI artifact.
+
+TONE PR74 is open draft at exact head
+`f8647e4ec6eb299021794fba21688ab9c037c8ab`. Its A1 conditioning/eligibility
+repair has an Astra advisory APPROVE receipt
+`a1-dimensions-1045/astra-f8647e4ec6eb299021794fba21688ab9c037c8ab-review.md`,
+2,318 bytes, SHA-256
+`d400c84a07c285e4b2b2ea0a37db2b4a0659f5fde6f87dba8c2883155a79aba7`.
+Linux and Windows checks are green, native macOS acceptance is queued, and the
+PR remains unarmed. Its held-SDK diagnostics are not release evidence.
+
+The private M3 clock-only optimization replay now has an Astra PASS receipt
+`matrix-telemetry-1047/astra-clock-v3-review.md`, 789 bytes, SHA-256
+`80c98d7469b259216e7ccb04877ed54fef82a58273433c1a70bc1070b2b8da3c`.
+The corrected private clock receipt is 21,455 bytes, SHA-256
+`02e7080974b5920c68f6891a865e51af78dcf517997921ec4ddad9e86f67fb99`.
+It remains a clock-only follow-up and is excluded from the release gate.
+
+## 2026-12-27 execution-loop update — 10:49 UTC
+
+The official Pulp v1.317.0 workflow `52092450528` remains in progress. The
+latest GitHub snapshot has the darwin-arm64, darwin-x64 and iOS jobs green, with
+windows-arm64 and windows-x64 still running. Linux arm64 and x64 completed
+successfully, but the workflow has not published its release assets. No official
+release asset or `SHA256SUMS` manifest exists yet, so the TONE build remains
+unstarted against v1.317.0 and the held 1.316.0 SDK is still excluded.
+
+A clean detached worktree at merged-main `96cadd831ad82ee34a2fe430ca9391aa97fdcf30`
+reran `test_v004_checklist.py`, `test_live_receipt_schema.py` and
+`test_validate_v004.py`. The release validator passed 94 tests with two
+documented skips. The exact combined transcript
+`release-harness-1049-combined.log` is 3,742 bytes, SHA-256
+`7e4fe0a71e494461c7f4be1371c0f8a222111ca551f61977fba697bc46758dbd`. It
+contains the 3-test checklist, 21-test live-receipt schema suite and 94-test
+validator suite with two documented skips. This remains source and
+synthetic-fixture evidence only.
+
+Host readiness was refreshed independently. M3 is macOS 27.3.1 build 26C91
+with Logic Pro 13.0.1 and REAPER 7.86, but no Pro Tools installation or TONE
+bundles. M5 is macOS 27.3 build 26C62 with Logic Pro 13.0.1, REAPER 7.86 and
+Pro Tools 26.4.1.179, but no TONE bundles. M3 inventory
+`m3-host-inventory-1048.log` is 411 bytes, SHA-256
+`de23a929a75cc54df6f448f6acf2a905dda1eeb03c7b6846eb51ffbc0df097ad`.
+M5 inventory `m5-host-inventory-1048.log` is 412 bytes, SHA-256
+`9ee7869ac7b8e1bbd8381ee610ca5b56d8c19a3b2bb2e0c1d39b22889c62c535`.
+These are readiness records, not live plug-in receipts.
+
+## 2026-12-27 execution-loop update — 10:37 UTC
+
+Pulp main is now `8b1b9422ff330b27eef47efd45978b03c2195ce4` after the reviewed
+version bump, and tag `v1.317.0` exists at
+`a2e093e428c9e41537122fc71660c978b89bbfb7`. The official Pulp release workflow
+`52092450528` is still building its six platform SDK archives. No v1.317.0
+GitHub release or checksum manifest was published at this observation, so no
+TONE build has consumed it. Source-only A2 evidence is the pinned header
+`pulp-v1317-a2-calibration-record.hpp`, 4,463 bytes, SHA-256
+`4ff8d07f315990d489ff45969f609bb5845096f827dfb88525041dbed69f7469`.
+The JSON receipt is 386 bytes, SHA-256
+`bacfe314a0884faedcab86c79c044932512a3efe1b9a997d1a078efb0a9587f2`.
+
+TONE PR67 is ready, green on all seven checks and has an exact-head standing
+`verdict: APPROVE head:92e547628d687bce7499e14725ec36488040fa5c`; it remains
+open for steward admission. PR68 is at repaired head
+`14de993f2715f8b194100c93fa3ef5c3e3fb6f20`, with all non-native checks green,
+fresh Astra APPROVE and native macOS acceptance queued. PR70 remains the held
+SDK denylist repair. PR71 is the model-format documentation repair, PR72 is
+the Perfetto trace-isolation repair and PR73 is the Python factory-driver
+repair. These three remain draft and unarmed while their native checks settle.
+
+The clean merged-main release harness passed 94 validation tests with two
+documented skips, 3 checklist tests, 21 live-receipt schema tests, 30 SDK
+validator tests with one documented skip and 6 publication tests. Transcript
+`release-harness-current-main.log` is 4,114 bytes, SHA-256
+`8b66442aa7ab8c928f1e4976931d92ce7ca2d85cbf10b2287d102733bf65db77`.
+This is harness evidence only. It does not qualify the new SDK, GPU/A2
+realtime, package, signing, notarization, live DAW behavior or publication.
+
+The required one/four-instance 32/64/128 matrix, corrected SDK preflight,
+five-format package, signing, notarization, stapling, Gatekeeper, live Logic,
+REAPER and Pro Tools receipts, final Astra release review and public v0.0.4
+publication remain open.
+
+## 2026-12-27 SDK scans and merged changes — 09:43 UTC
+
+**Pulp v1.316.0 remains on hold for v0.0.4.** The [SDK audit](release-evidence/pulp-1.316.0-arm64.md) found no named A2 provider symbols in the GPU archives it inspected. We still need the reviewed provider, a qualifying SDK and independent realtime measurements.
+
+The 13 text matches in the 08:57 inventory came from the CLI, reload headers and CMake files, including the scanner’s own definitions. The [top-level library check](release-evidence/receipts/pulp-1.316.0-root-library-scan.log) found zero matches across 79 libraries. The [release validator](release-evidence/receipts/pulp-1.316.0-shipping-library-scan.log) checked all 117 library files in the pinned archive, including the bundled Vellum and Skia dependencies. All 98 static archives and 19 dynamic libraries passed its forbidden-byte scan.
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| Top-level libraries | 420 | `4821f4fa02e64adcffaaf48d3ab53c8cd426cc09f18638e8a4324d8124321d74` |
+| Release validator | 800 | `17f6c0a3f41ae5e0f2967e92d72bd168d0b21a0c9e76930a7fc69d88465295aa` |
+
+| Merged change | PR head | Merge on main |
+|---|---|---|
+| [Unsigned staging](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/59) | [`9135b179be`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/9135b179bed342b9acb39cafac0f77eb98e676e6) | [`20d1f103ec`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/20d1f103ec4010dc4db1ab204d2d342dd4395904) |
+| [Live receipt verifier](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/65) | [`cae73dcf15`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/cae73dcf15f367496872d8faa392b7361ee89cc8) | [`64390a61ca`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/64390a61cacf6a8ce1637b07fef91ec38cf36eea) |
+| [Catalog sign-in fix](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/64) | [`1348111acf`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/1348111acf082e02c31bc874b6fd423ffe5b6a3f) | [`e44c0ceb6e`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/e44c0ceb6e6a5eb5a84c094ecdfc25530ad84c86) |
+| [Release ledger](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/66) | [`995ab1bfba`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/995ab1bfba25cb6c0b00738e690dc1a2c6953bfc) | [`96cadd831a`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/96cadd831ad82ee34a2fe430ca9391aa97fdcf30) |
+| [Pulp GPU adapter identity](https://github.com/Generous-Corp/pulp/pull/14328) | [`c8a3b975c5`](https://github.com/Generous-Corp/pulp/commit/c8a3b975c5c78718c26d363ea99b4bbf388d2e7f) | [`48d7613b87`](https://github.com/Generous-Corp/pulp/commit/48d7613b87bb0991ac413cd0da240de1f17f8e33) |
+| [Pulp A2 callback-rate harness](https://github.com/Generous-Corp/pulp/pull/14338) | [`4ea76dc852`](https://github.com/Generous-Corp/pulp/commit/4ea76dc8529313ce10d57601138b0290028d64eb) | [`5e03317551`](https://github.com/Generous-Corp/pulp/commit/5e03317551f98d2fdefbff8b1985ae4c6c4b148b) |
+
+At 09:42 UTC, [native acceptance](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/61) at [`32d0d9d257`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/32d0d9d257f12d2acb993c727d31ddb8aa71d838) and [optional Fusion guidance](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/67) at [`92e547628d`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/92e547628d687bce7499e14725ec36488040fa5c) were drafts.
+
+At the catalog merge, 52 preparation tests and 18 receipt checks passed. The local transcript `live-host-prep-e44c0c.log` is 8,886 bytes, SHA-256 `2fb3ae5257e0413deb48e5f471496644e1f94846cbdd99096761a4a445efcc57`. Its status is `prepared_only`. Live sign-in and exact-byte Logic, REAPER and Pro Tools verification remain open.
+
+Both Pulp changes merged after the SDK was published. The callback-rate harness still needs results for one and four independent instances at 44.1, 48 and 96 kHz with 32, 64 and 128 frames. The private blocking-readback probe cannot establish A2 realtime support. The five-format package, signing, notarization, stapling, Gatekeeper verification, final review and publication remain open.
+
+## Historical observations
+
+The entries below preserve earlier test evidence. Use the merge table above for the updated disposition of those changes.
+
+### 2026-12-27 execution-loop update — 08:57 UTC
+
+PR58 was steward-merged at `2026-12-27T08:47:33Z` as merge commit `dbfeb380857d27deeea24c8d9f49a5d8a01f333e`; the merge has parents `47a0bde2b3bb04fab1422794edfd0f70976419b3` and the exact PR head `959bb49a12aa6b2abdca15fc1c0c21760527e39c`. The merged documentation is source evidence only. A post-merge validation on `dbfeb38` recorded 92 passes and two skips for `test_validate_v004`. The release checklist passed 3/3, the publication verifier 6/6, `compare-hosted-gpu` 28/28 and `check-gpu-rates` 56/56. The combined transcript `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/current-main-validation-dbfeb38.log` is 3,952 bytes with SHA-256 `dd82fcb4a0990290edeba1a57d4e4b71607ab28a20390ef808a64855bdec13c1`. These checks do not qualify an SDK, A2 realtime, package, host, signing or publication gate.
+
+At 08:57 UTC, the [staging PR](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/59) was at exact head `9135b179bed342b9acb39cafac0f77eb98e676e6`, with all seven CI checks green and standing `verdict: APPROVE head:9135b179bed342b9acb39cafac0f77eb98e676e6`. Shipyard reported merge state CLEAN. Of 208 release tests, 204 passed and four were skipped. Transcript `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-9135-full-release-suite.log` is 33,929 bytes with SHA-256 `43874c2508bc2343a5ff3d5d8794cbc90c5ff3541e7a0ce4559c4f5d7b501aea`. Astra found no actionable findings on this exact head. The receipt `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-9135-astra-review.log` is 131 bytes with SHA-256 `849f4497c5dc952bf2f7c82fcfe4aa8420289e9bc8e69144affa3f44a048c66b`. The steward merged this head at 08:58:11 UTC. The merge verifies source only.
+
+The official Pulp v1.316.0 SDK remains held. Its archive SHA-256 is `7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc`. The whole-SDK inventory recorded 13 text matches outside the library files in `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/sdk-v1.3160-marker-a2-recheck.log` (SHA-256 `e04c366d746b7efe9fabb2e5f5d6165cc722ca358e51bde623269322004a562a`), and the exact symbol scan over 66 `libgpu`/`libpulp` archives found zero A2 matches in `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/sdk-v1.3160-exact-a2-symbols.log` (SHA-256 `5e1484cc03215286446ec600e917c653a4707ccdd57571136d2c5b80a1be7acb`). Do not build or publish from this SDK, and do not treat the private blocking-readback probe as A2 realtime support.
+
+At 08:57 UTC, the [original Pulp draft](https://github.com/Generous-Corp/pulp/pull/14187) was at `5dba434eb22c6397e3243e25af561723eeaa7f22` with conflicts and a failed review verdict. The work split into independently owned changes. [Pulp PR 14326](https://github.com/Generous-Corp/pulp/pull/14326), [14324](https://github.com/Generous-Corp/pulp/pull/14324), [14330](https://github.com/Generous-Corp/pulp/pull/14330) and [14331](https://github.com/Generous-Corp/pulp/pull/14331) had merged. The [adapter identity check](https://github.com/Generous-Corp/pulp/pull/14328) and [callback-rate harness](https://github.com/Generous-Corp/pulp/pull/14338) both merged at 09:37:41 UTC. The M5 handoff at the time assigned parts 2 and 4 to the draft owner and later parts to M5.
 
 ## 2026-12-27 execution-loop update — 06:55 UTC
 

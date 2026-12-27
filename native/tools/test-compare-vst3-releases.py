@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Exercise the factory comparison driver with synthetic renderer output."""
+import json
+from pathlib import Path
+import plistlib
+import runpy
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import wave
+
+
+driver = runpy.run_path(str(Path(__file__).with_name("compare-vst3-releases.py")))
+
+
+def render_wav(path, rate, frames, delta=0.0):
+    samples = [0.125, -0.125] * frames
+    samples[-1] += delta
+    data = struct.pack(f"<{len(samples)}f", *samples)
+    header = struct.pack("<4sI8sIHHIIHH4sI", b"RIFF", len(data) + 36, b"WAVEfmt ",
+                         16, 3, 2, rate, rate * 8, 8, 32, b"data", len(data))
+    path.write_bytes(header + data)
+
+
+class FactoryComparisonTest(unittest.TestCase):
+    def exercise(self, rate=48000, frames=257, delta=0.0, change_repeat=False,
+                 render_rate=None, render_frames=None, float_input=False, missing_timing=False,
+                 timings=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            host, state, preset = (root / name for name in ("host", "upstream.state", "port.tonepreset"))
+            for path in (host, state, preset):
+                path.write_bytes(path.name.encode())
+            bundles = [root / f"{name}.vst3" for name in ("upstream", "port")]
+            for bundle in bundles:
+                contents = bundle / "Contents"
+                (contents / "MacOS").mkdir(parents=True)
+                (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "module"}))
+                (contents / "MacOS" / "module").write_bytes(bundle.name.encode())
+            source = root / "source.wav"
+            if float_input:
+                render_wav(source, rate, frames)
+            else:
+                with wave.open(str(source), "wb") as stream:
+                    stream.setparams((2, 2, rate, 0, "NONE", ""))
+                    stream.writeframes(struct.pack("<hh", 4096, -4096) * frames)
+            output = root / "summary"
+            modes = []
+
+            def render(cmd, **kwargs):
+                upstream = "--state" in cmd
+                modes.append("upstream" if upstream else "port")
+                self.assertEqual(cmd[1], state if upstream else preset)
+                error = 0 if upstream or (change_repeat and len(modes) == 3) else delta
+                render_wav(cmd[3], render_rate or rate, render_frames or frames, error)
+                cmd[4].write_text(timings if timings is not None else
+                                  "13000\n" * ((frames + 127) // 128 - int(missing_timing)))
+                cmd[cmd.index("--metrics") + 1].write_text(json.dumps({
+                    "render_process_cpu_us": 500, "postrender_rss_bytes": 1024,
+                    "plugin_load_us": 12}))
+
+            argv = [sys.argv[0], *map(str, (host, *bundles, state, preset, source, output)),
+                    "--rounds", "1"]
+            with patch.object(sys, "argv", argv), patch("subprocess.run", side_effect=render):
+                code = driver["main"]()
+            self.assertEqual(modes, ["upstream", "port", "port", "upstream"])
+            return code, json.loads((output / "summary.json").read_text())
+
+    def test_exact_match_preserves_input_rate_and_frames(self):
+        for rate in (44100, 48000, 96000):
+            with self.subTest(rate=rate):
+                code, summary = self.exercise(rate=rate, float_input=rate == 48000)
+                self.assertEqual(code, 0)
+                self.assertEqual(summary["settings"]["sample_rate"], rate)
+                self.assertEqual(summary["settings"]["input_frames"], 257)
+                self.assertIsNone(summary["audio"]["peak_residual_dbfs"])
+                self.assertEqual(summary["audio"]["outside_tolerance_samples"], 0)
+
+    def test_final_right_sample_uses_dbfs_and_the_existing_tolerance(self):
+        for delta, expected, dbfs in [(2 ** -16, 0, -96.329599), (2 ** -12, 1, -72.247199)]:
+            with self.subTest(delta=delta):
+                code, summary = self.exercise(delta=delta)
+                self.assertEqual(code, expected)
+                self.assertEqual(summary["audio"]["peak_frame"], 256)
+                self.assertAlmostEqual(summary["audio"]["peak_residual_dbfs"], dbfs, places=5)
+                self.assertEqual(summary["audio"]["outside_tolerance_samples"], expected)
+
+    def test_repeatability_still_fails_below_the_audio_threshold(self):
+        code, summary = self.exercise(delta=2 ** -16, change_repeat=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(summary["repeatability"], {"upstream": True, "port": False})
+
+    def test_both_builds_cannot_drop_the_tail_or_change_rate(self):
+        for change in ({"render_frames": 256}, {"render_rate": 44100}, {"missing_timing": True}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.exercise(**change)
+
+    def test_short_render_p95_stays_within_observed_callback_times(self):
+        code, summary = self.exercise(frames=129, timings="11000\n17000\n")
+        self.assertEqual(code, 0)
+        for build in ("upstream", "port"):
+            self.assertAlmostEqual(summary["median_by_build"][build]["callback_p95_us"], 16.7)
+
+    def test_one_partial_callback_has_a_defined_percentile(self):
+        code, summary = self.exercise(frames=49)
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["median_by_build"]["port"]["callback_p95_us"], 13.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

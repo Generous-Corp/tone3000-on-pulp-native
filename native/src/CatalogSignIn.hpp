@@ -18,6 +18,10 @@ class CatalogSignIn {
 public:
   static constexpr std::string_view clientId = T3K_CATALOG_CLIENT_ID;
 
+  static constexpr std::string_view signOutStatus(bool erased) noexcept {
+    return CatalogRefreshPolicy::signOutStatus(erased);
+  }
+
   ~CatalogSignIn() { cancel(); }
 
   void restore() {
@@ -28,23 +32,18 @@ public:
                                        sizeof(account_) - 1, account_, &length, &data, nullptr) == errSecSuccess) {
       std::string token(static_cast<const char*>(data), length);
       SecKeychainItemFreeContent(nullptr, data);
-      if (validToken(token)) refreshToken = std::move(token);
+      if (CatalogRefreshPolicy::validToken(token)) refreshToken = std::move(token);
     }
 #endif
   }
 
-  void signOut() {
+  [[nodiscard]] bool signOut() {
     cancel();
     accessToken.clear();
     refreshToken.clear();
-#if defined(__APPLE__)
-    SecKeychainItemRef item = nullptr;
-    if (SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
-        sizeof(account_) - 1, account_, nullptr, nullptr, &item) == errSecSuccess) {
-      SecKeychainItemDelete(item);
-      CFRelease(item);
-    }
-#endif
+    const bool erased = eraseSavedRefreshToken();
+    status = signOutStatus(erased);
+    return erased;
   }
 
   void start() {
@@ -126,35 +125,43 @@ public:
       return true;
     }
 
-    if (auto token = text("access_token"); response->ok() && !token.empty() && token.size() <= 8192 &&
-        token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") ==
-            std::string::npos) {
+    if (auto token = text("access_token"); response->ok() && CatalogRefreshPolicy::validToken(token)) {
       accessToken = std::move(token);
-      auto persistedRefreshToken = text("refresh_token");
-      if (validToken(persistedRefreshToken)) refreshToken = std::move(persistedRefreshToken);
       tokenExpires_ = now + seconds("expires_in", 3600);
-      refreshing_ = false;
-#if defined(__APPLE__)
-      if (!refreshToken.empty()) {
-        SecKeychainItemRef item = nullptr;
-        auto result = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
-            sizeof(account_) - 1, account_, nullptr, nullptr, &item);
-        if (result == errSecSuccess) {
-          SecKeychainItemModifyAttributesAndData(item, nullptr, refreshToken.size(), refreshToken.data());
-          CFRelease(item);
-        } else if (result == errSecItemNotFound) {
-          SecKeychainAddGenericPassword(nullptr, sizeof(service_) - 1, service_,
-              sizeof(account_) - 1, account_, refreshToken.size(), refreshToken.data(), nullptr);
-        }
+      const auto storage = CatalogRefreshPolicy::acceptGrant(refreshing_, text("refresh_token"), refreshToken);
+      const auto persistence = storage == CatalogRefreshPolicy::Storage::erase
+          ? eraseSavedRefreshToken()
+          : storage == CatalogRefreshPolicy::Storage::write
+              ? writeSavedRefreshToken(refreshToken)
+              : true;
+      switch (CatalogRefreshPolicy::grantPersistenceOutcome(refreshing_, storage, persistence)) {
+      case CatalogRefreshPolicy::GrantPersistenceOutcome::reject:
+        accessToken.clear();
+        refreshToken.clear();
+        cancel();
+        status = "Could not finish TONE3000 sign-in";
+        return true;
+      case CatalogRefreshPolicy::GrantPersistenceOutcome::retainSession:
+        cancel();
+        refreshPolicy_.defer(now);
+        status = "Signed in, but could not save TONE3000 sign-in";
+        return true;
+      case CatalogRefreshPolicy::GrantPersistenceOutcome::complete:
+        break;
       }
-#endif
       cancel();
       status = "Signed in to TONE3000";
       return true;
     }
     const auto error = text("error");
     if (refreshing_) {
-      if (error == "invalid_grant") signOut();
+      if (error == "invalid_grant") {
+        const bool erased = signOut();
+        if (!erased) {
+          status = signOutStatus(false);
+          return true;
+        }
+      }
       else {
         cancel();
         refreshPolicy_.defer(now);
@@ -186,10 +193,41 @@ public:
 private:
   static constexpr char service_[] = "com.generouscorp.tone3000.oauth";
   static constexpr char account_[] = "catalog";
-  static bool validToken(const std::string& token) {
-    return !token.empty() && token.size() <= 8192 &&
-           token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") ==
-           std::string::npos;
+  static bool eraseSavedRefreshToken() {
+#if defined(__APPLE__)
+    SecKeychainItemRef item = nullptr;
+    const auto lookup = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+        sizeof(account_) - 1, account_, nullptr, nullptr, &item);
+    if (lookup == errSecItemNotFound) return true;
+    if (lookup != errSecSuccess) return false;
+    const auto deletion = SecKeychainItemDelete(item);
+    CFRelease(item);
+    return CatalogRefreshPolicy::persistentEraseSucceeded(
+        true, deletion == errSecSuccess || deletion == errSecItemNotFound);
+#else
+    return true;
+#endif
+  }
+
+  static bool writeSavedRefreshToken(std::string_view token) {
+#if defined(__APPLE__)
+    SecKeychainItemRef item = nullptr;
+    const auto lookup = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+        sizeof(account_) - 1, account_, nullptr, nullptr, &item);
+    if (lookup == errSecSuccess) {
+      const auto result = SecKeychainItemModifyAttributesAndData(
+          item, nullptr, static_cast<UInt32>(token.size()), token.data());
+      CFRelease(item);
+      return result == errSecSuccess;
+    }
+    if (lookup != errSecItemNotFound) return false;
+    return SecKeychainAddGenericPassword(nullptr, sizeof(service_) - 1, service_,
+        sizeof(account_) - 1, account_, static_cast<UInt32>(token.size()), token.data(), nullptr) ==
+        errSecSuccess;
+#else
+    (void)token;
+    return true;
+#endif
   }
 
   using Clock = std::chrono::steady_clock;
