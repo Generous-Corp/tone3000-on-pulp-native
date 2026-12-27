@@ -178,6 +178,8 @@ def _valid_png(data, expected_size=None):
     offset = len(signature)
     header = None
     idat = []
+    seen_plte = False
+    closed_idat = False
     seen_end = False
     while offset + 12 <= len(data):
         length = int.from_bytes(data[offset:offset + 4], "big")
@@ -189,18 +191,36 @@ def _valid_png(data, expected_size=None):
         expected_crc = int.from_bytes(data[offset + 8 + length:end], "big")
         if zlib.crc32(kind + payload) & 0xffffffff != expected_crc:
             return False
+        # PNG chunk type codes are four ASCII letters. A critical chunk has an
+        # uppercase first letter and the only critical chunks accepted here are
+        # the four required by the PNG format. Rejecting other critical chunks
+        # keeps an ICNS member from smuggling unvalidated image semantics.
+        if (len(kind) != 4
+                or not all(65 <= char <= 90 or 97 <= char <= 122 for char in kind)
+                or (65 <= kind[0] <= 90 and kind not in {b"IHDR", b"PLTE", b"IDAT", b"IEND"})):
+            return False
+        if header is None and kind != b"IHDR":
+            return False
         if kind == b"IHDR":
             if header is not None or length != 13:
                 return False
             header = payload
+        elif kind == b"PLTE":
+            if seen_plte or idat or length < 3 or length > 768 or length % 3:
+                return False
+            seen_plte = True
         elif kind == b"IDAT":
-            if length == 0:
+            if length == 0 or closed_idat:
                 return False
             idat.append(payload)
         elif kind == b"IEND":
             seen_end = length == 0 and end == len(data)
             if not seen_end:
                 return False
+        elif idat:
+            # IDAT chunks must be consecutive. Ancillary chunks are allowed
+            # before or after the run, but a later IDAT would be ambiguous.
+            closed_idat = True
         offset = end
         if seen_end:
             break
@@ -209,9 +229,13 @@ def _valid_png(data, expected_size=None):
     width, height, bit_depth, color_type, compression, filter_method, interlace = struct.unpack(
         ">IIBBBBB", header)
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type)
+    allowed_depths = {0: (1, 2, 4, 8, 16), 2: (8, 16),
+                      3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
     if (width == 0 or height == 0 or (expected_size is not None
                                      and (width != expected_size or height != expected_size))
-            or channels is None or bit_depth not in (8, 16)
+            or channels is None or bit_depth not in allowed_depths.get(color_type, ())
+            or (color_type == 3 and not seen_plte)
+            or (color_type in (0, 4) and seen_plte)
             or compression != 0 or filter_method != 0 or interlace != 0):
         return False
     bytes_per_sample = bit_depth // 8
@@ -263,8 +287,43 @@ def _valid_png(data, expected_size=None):
     return has_pixel_data
 
 
+def check_shipping_report(resources, fmt, executable, report_executable, checker):
+    """Re-run Pulp's shipping inspection against the exact staged executable.
+
+    The report's path and size fields are not an executable identity. A stale
+    report can otherwise pass when a same-sized binary replaces the original at
+    the same path. The SDK checker recomputes all report fields from the staged
+    bytes. Only its artifact path varies between the staged copy and the
+    governed build report, so that one field is normalized before comparison.
+    """
+    require(checker.is_file() and not checker.is_symlink(),
+            f"{fmt}: missing shipping artifact checker")
+    control_fmt = "AUv2" if fmt == "AU" else fmt
+    stem = f"Tone3000Native.{control_fmt}.control-shipping"
+    report = resources / (stem + "-report.json")
+    inspector = resources / "Tone3000Native.inspector-capabilities.json"
+    shipping = resources / (stem + ".json")
+    with tempfile.TemporaryDirectory(prefix=".tone3000-shipping-report-") as temporary:
+        output = Path(temporary) / "inspection.json"
+        subprocess.run(
+            ["cmake", f"-DARTIFACT={executable}", f"-DMANIFEST={inspector}",
+             f"-DSHIPPING_MANIFEST={shipping}", "-DCXX_COMPILER=/usr/bin/c++",
+             f"-DREPORT={output}", "-P", str(checker)],
+            cwd=temporary, check=True, capture_output=True, text=True, timeout=100)
+        require(output.is_file() and not output.is_symlink(),
+                f"{fmt}: shipping checker did not produce a report")
+        generated = read_record(output)
+    expected = read_record(report)
+    require(isinstance(generated.get("artifact"), str)
+            and isinstance(expected.get("artifact"), str),
+            f"{fmt}: shipping checker report has no artifact identity")
+    generated["artifact"] = expected["artifact"]
+    require(generated == expected,
+            f"{fmt}: shipping report differs from inspection of governed executable")
+
+
 def check_generated_resources(resources, fmt, executable=None, expected_generated=None,
-                             report_executable=None):
+                             report_executable=None, shipping_checker=None):
     # PulpControlShipping, PulpThirdPartyNotices and pulp_app_icon contribute
     # these files in addition to the checked-in notices and build information.
     control_fmt = "AUv2" if fmt == "AU" else fmt
@@ -410,11 +469,14 @@ def check_generated_resources(resources, fmt, executable=None, expected_generate
         data = executable.read_bytes()
         require(all(marker.encode("ascii") in data for marker in markers),
                 f"{fmt}: shipping manifest identity markers are absent from executable")
+        if shipping_checker is not None:
+            check_shipping_report(resources, fmt, executable, artifact_executable, shipping_checker)
 
 
 def check_distribution_resources(resources, fmt, executable=None, expected_generated=None,
-                                 report_executable=None):
-    check_generated_resources(resources, fmt, executable, expected_generated, report_executable)
+                                 report_executable=None, shipping_checker=None):
+    check_generated_resources(resources, fmt, executable, expected_generated, report_executable,
+                              shipping_checker)
     names = os.listdir(resources)
     for label in ("LICENSE", "upstream-source.json", "ModelNotices"):
         require([name for name in names if name.casefold() == label.casefold()] == [label],
@@ -536,6 +598,9 @@ def stage(args):
     verify_build_configuration(args)
     checksums = governed_checksums(args, builds)
     sdk = verify_sdk(args)
+    shipping_checker = args.sdk_prefix / "lib/cmake/Pulp/check_control_shipping_artifact.cmake"
+    require(shipping_checker.is_file() and not shipping_checker.is_symlink(),
+            f"missing shipping artifact checker: {shipping_checker}")
     name = sdk.provider_name
     # Move the copies into place only after all five records have passed.
     with tempfile.TemporaryDirectory(prefix=".tone3000-stage-", dir=destination.parent) as scratch:
@@ -577,7 +642,8 @@ def stage(args):
             expected_generated = governed_generated_resources(args.build, fmt)
             check_distribution_resources(copy / "Contents/Resources", fmt,
                                          copy / "Contents/MacOS" / gate.NAME,
-                                         expected_generated, report_executable=source_executable)
+                                         expected_generated, report_executable=source_executable,
+                                         shipping_checker=shipping_checker)
             path = copy / "Contents/Resources/pulp-build-info.json"
             record = read_record(path)
             require(gate.provider_path(copy, fmt, record, name).read_bytes() == sdk.provider_bytes,

@@ -5,6 +5,38 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
+## 2026-12-27 at 07:03 UTC
+
+PR59 exact head `64b49288deaa63cf36cfe789b67a028fd1002fde` passed all seven
+required checks and was marked ready, but the post-CI Astra review returned
+HOLD. The review found that the ICNS PNG parser accepted an IDAT-before-IHDR
+ordering and other malformed chunk layouts, and that the shipping report was
+not regenerated against the exact staged executable. A successor repair is
+being prepared in an isolated worktree. It remains draft and unarmed.
+
+The full check-runs snapshot is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-64b4928-ci-snapshot.json`,
+23,438 bytes, SHA-256
+`80a5eae1715f82fa08e3131f12b71b49ea20e2ac6abf6a6aa4a1f17b284cf1c5`. Its
+compact projection is
+`/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/tone59-0639-checks-green.json`,
+1,638 bytes, SHA-256
+`681683e92f7b2b4791cc2c189b282dec6a2165fc1a03b15c8576401279ab88a2`.
+The native macOS job log was downloaded twice and matched at
+`/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/tone59-0639-macos.log`
+and `tone59-0639-macos-repeat.log`, each 133,501 bytes, SHA-256
+`f0f6e2ff4d7e2bc1f93a72c3f41aa54e299731bbc20973c173c5aea14b87cbfa`.
+The reconciliation record is
+`/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/tone59-0639-reconciliation.json`,
+1,831 bytes, SHA-256
+`eb684def15e285d2d2c9f21ec8b85b0c246cd44f96b3bf3423277764ec961f2e`.
+The post-CI Astra review is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr59-64b4928-postci/run.log`,
+2,680 bytes, SHA-256
+`796bb7fda190fa395eee0f4e7e1af5ffb5088c8b1c4a524fe3c57b7be342d731`.
+These are staging and review receipts only. They do not qualify the SDK,
+A2 realtime support, signed packaging, live hosts or public publication.
+
 ## Persistent execution-loop update — 19:16 UTC
 
 PR51 exact head `52e32376e93d8eabf1ace0af15284b730eb7f88e` remains open, draft and unarmed. CodeQL, Linux x64, Windows x64 and all three Analyze checks are successful. Native macOS acceptance remains queued as job `160754643215` in run `51992778992` with labels `self-hosted`, `macOS`, `ARM64`, `tone3000-native-gate`, no runner assigned and no start time. A bounded Shipyard read reports `blocked_on=draft` and the next action is to mark the PR ready only after author-side checks are complete.

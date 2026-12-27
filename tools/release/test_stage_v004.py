@@ -22,11 +22,35 @@ def fixture_png(raw=None, size=1):
         raw = (b"\x00" + b"\xff\xff\xff\xff" * size) * size
     elif size != 1 and len(raw) == 5:
         raw = (bytes((raw[0],)) + raw[1:] * size) * size
-    def chunk(kind, payload):
-        return (struct.pack(">I", len(payload)) + kind + payload
-                + struct.pack(">I", zlib.crc32(kind + payload) & 0xffffffff))
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)) \
-          + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    return (b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+            + png_chunk(b"IDAT", zlib.compress(raw)) + png_chunk(b"IEND", b""))
+
+
+def png_chunk(kind, payload):
+    return (struct.pack(">I", len(payload)) + kind + payload
+            + struct.pack(">I", zlib.crc32(kind + payload) & 0xffffffff))
+
+
+def fixture_png_variant(size=1, color_type=6, bit_depth=8, before_idat=()):
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color_type]
+    raw = (b"\x00" + bytes(channels * size)) * size
+    return (b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, bit_depth,
+                                              color_type, 0, 0, 0))
+            + b"".join(before_idat)
+            + png_chunk(b"IDAT", zlib.compress(raw)) + png_chunk(b"IEND", b""))
+
+
+def reorder_png(data, order):
+    chunks = []
+    offset = 8
+    while offset < len(data):
+        length = int.from_bytes(data[offset:offset + 4], "big")
+        end = offset + 12 + length
+        chunks.append(data[offset:end])
+        offset = end
+    return data[:8] + b"".join(chunks[index] for index in order)
 
 
 def fixture_icns(chunks):
@@ -58,6 +82,10 @@ class StageChecks(SDKFixture):
         fixture, args = self.fixture, self.args
         args.build = fixture.root / "build"
         args.stage = fixture.root / "stage"
+        checker = args.sdk_prefix / "lib/cmake/Pulp/check_control_shipping_artifact.cmake"
+        checker.parent.mkdir(parents=True, exist_ok=True)
+        checker.write_text("# mocked by StageChecks.check")
+        self.pack_sdk()
         self.records = {}
         for fmt, bundle in fixture.bundles.items():
             dest = args.build if fmt == "Standalone" else args.build / fmt
@@ -192,7 +220,8 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
             return self.fake_sdk_run(*command)
 
         with patch.object(gate, "run", side_effect=fake_run) as calls, patch("builtins.print"), \
-                patch.object(stage, "check_unsigned", side_effect=inspect) as unsigned:
+                patch.object(stage, "check_unsigned", side_effect=inspect) as unsigned, \
+                patch.object(stage, "check_shipping_report"):
             stage.stage(args)
         checked = [call.args[0] for call in unsigned.call_args_list]
         self.assertEqual(15, len(checked))
@@ -337,6 +366,22 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
             self.check()
         self.assertFalse(self.args.stage.exists())
 
+    @unittest.skipUnless(shutil.which("cmake"), "requires cmake shipping checker")
+    def test_shipping_checker_recomputes_report_from_exact_executable(self):
+        resources = self.records["AU"].parent
+        executable = self.records["AU"].parents[1] / "MacOS" / gate.NAME
+        checker = self.fixture.root / "real-check-control-shipping.cmake"
+        checker.write_text(r'''set(REPORT_JSON [=[{"schema":"dev.pulp.control/shipping-report@1","verdict":"pass","target":"Tone3000Native","format":"AUv2","platform":"darwin","architectures":["arm64"],"profile":"production-stripped","artifact":"@ARTIFACT@","artifact_size_bytes":@SIZE@,"symbol_scanner":"nm","dependency_scanner":"otool","architecture_scanner":"lipo","packaged_dependency_binaries_scanned":1}]=])
+file(SIZE "${ARTIFACT}" SIZE)
+string(REPLACE "@ARTIFACT@" "${ARTIFACT}" REPORT_JSON "${REPORT_JSON}")
+string(REPLACE "@SIZE@" "${SIZE}" REPORT_JSON "${REPORT_JSON}")
+file(WRITE "${REPORT}" "${REPORT_JSON}")
+''')
+        stage.check_shipping_report(resources, "AU", executable, executable, checker)
+        checker.write_text(checker.read_text().replace('"nm"', '"stale"'))
+        with self.assertRaisesRegex(ValueError, "shipping report differs"):
+            stage.check_shipping_report(resources, "AU", executable, executable, checker)
+
     def test_shipping_manifest_markers_bind_digest(self):
         shipping = self.records["AU"].parent / "Tone3000Native.AUv2.control-shipping.json"
         value = stage.read_record(shipping)
@@ -437,6 +482,40 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         with self.assertRaisesRegex(ValueError, "generated resource"):
             self.check()
         self.assertFalse(self.args.stage.exists())
+
+    def test_png_chunk_order_and_palette_rules_are_required(self):
+        icon = self.records["AU"].parent / "AppIcon.icns"
+
+        def reject(png):
+            icon.write_bytes(fixture_icns([(b"ic09", png)]))
+            self.sync_governed_resource("AU", icon.name)
+            with self.assertRaisesRegex(ValueError, "generated resource"):
+                self.check()
+            self.assertFalse(self.args.stage.exists())
+
+        valid = fixture_png(size=512)
+        reject(reorder_png(valid, (1, 0, 2)))  # IDAT before IHDR
+        reject(fixture_png_variant(size=512, before_idat=(png_chunk(b"ABCD", b""),)))
+        reject(fixture_png_variant(size=512, color_type=3))  # indexed PNG without PLTE
+        reject(fixture_png_variant(size=512, color_type=3,
+                                   before_idat=(png_chunk(b"PLTE", b"\x00\x00"),)))
+        reject(fixture_png_variant(size=512, color_type=0,
+                                   before_idat=(png_chunk(b"PLTE", b"\x00\x00\x00"),)))
+        split_idat = fixture_png(size=512)
+        chunks = []
+        offset = 8
+        while offset < len(split_idat):
+            length = int.from_bytes(split_idat[offset:offset + 4], "big")
+            end = offset + 12 + length
+            chunks.append(split_idat[offset:end])
+            offset = end
+        idat = chunks[1]
+        payload = idat[8:-4]
+        midpoint = len(payload) // 2
+        first = png_chunk(b"IDAT", payload[:midpoint])
+        second = png_chunk(b"IDAT", payload[midpoint:])
+        reject(split_idat[:8] + chunks[0] + first + png_chunk(b"tEXt", b"a\x00b")
+               + second + chunks[2])
 
     def test_bundle_root_requires_only_a_real_contents_directory(self):
         contents = self.records["AU"].parents[2] / "Contents"
