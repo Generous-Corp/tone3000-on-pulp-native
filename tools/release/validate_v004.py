@@ -19,6 +19,7 @@ import unicodedata
 from urllib.parse import quote
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import NamedTuple
 from xml.parsers.expat import ExpatError
 
 NAME = "TONE3000 Native Preview"
@@ -28,7 +29,7 @@ VERSION = "0.0.4"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 RELEASE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 # Inspected macOS arm64 SDKs from 1.313.0 through 1.315.0 contain development reload hooks.
-# 1.316.0 through 1.318.0 predate the required realtime A2 provider.
+# 1.316.0 through 1.318.0 predate the A1 precision and program release repairs.
 HELD_SDK_VERSIONS = {
     "1.309.0", "1.310.0", "1.311.0", "1.312.0", "1.313.0", "1.314.0",
     "1.314.1", "1.315.0", "1.316.0", "1.317.0", "1.318.0",
@@ -40,6 +41,7 @@ HELD_SDK_ARCHIVE_SHA256 = frozenset({
     "a49b7645b0ebf109bb6705f8f8c0464b12b09167841e4f5a80410cbd5f62ed50",  # 1.315.0 macOS arm64
     "7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc",  # 1.316.0 macOS arm64
     "1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406",  # 1.317.0 macOS arm64
+    "b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be",  # 1.318.0 macOS arm64
 })
 BUNDLES = {
     Path(f"Applications/{NAME}.app"): "Standalone",
@@ -692,6 +694,19 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
     unchanged()
 
 
+class ReleaseSDK(NamedTuple):
+    sdk: str
+    pulp: str
+    sdk_archive_sha256: str
+    vellum_version: str
+    vellum_archive_sha256: str
+
+
+# Only the independently verified official darwin-arm64 release may be pinned
+# here. CLI arguments and rehashed receipts cannot authorize a replacement.
+APPROVED_SDK = None
+
+
 def verify_archive_pins(args):
     require(re.fullmatch("[0-9a-f]{40}", args.source) and re.fullmatch("[0-9a-f]{40}", args.pulp),
             "expected full source and Pulp commit IDs")
@@ -703,6 +718,9 @@ def verify_archive_pins(args):
     require(HEX64.fullmatch(args.sdk_archive_sha256) and HEX64.fullmatch(args.vellum_archive_sha256),
             "expected lowercase SHA-256 SDK and Vellum archive digests")
     require(args.sdk_archive_sha256 not in HELD_SDK_ARCHIVE_SHA256, "held Pulp SDK archive")
+    supplied = ReleaseSDK(args.sdk, args.pulp, args.sdk_archive_sha256,
+                          args.vellum_version, args.vellum_archive_sha256)
+    require(supplied == APPROVED_SDK, "expected the approved SDK and locked Vellum archives for v0.0.4")
 
 
 def verify_archives(args, sdk_snapshot=None):

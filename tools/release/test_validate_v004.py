@@ -58,6 +58,33 @@ class ReleaseGuidance(unittest.TestCase):
         self.assertIn(tarball, gate.HELD_SDK_ARCHIVE_SHA256)
 
 
+class ReleasePinChecks(unittest.TestCase):
+    def setUp(self):
+        self.args = SimpleNamespace(source="1" * 40, sdk="9.9.9", pulp="2" * 40,
+                                    sdk_archive_sha256="3" * 64, vellum_version="0.2.13",
+                                    vellum_archive_sha256="4" * 64)
+
+    def test_no_successor_is_approved_yet(self):
+        # Replace with the independently verified identity at SDK admission.
+        self.assertIsNone(gate.APPROVED_SDK)
+
+    def test_arbitrary_well_formed_pins_do_not_authorize_a_release(self):
+        with self.assertRaisesRegex(ValueError, "approved SDK"):
+            gate.verify_archive_pins(self.args)
+
+    def test_each_approved_release_field_is_required(self):
+        approved = gate.ReleaseSDK("9.9.9", "2" * 40, "3" * 64, "0.2.13", "4" * 64)
+        with patch.object(gate, "APPROVED_SDK", None), self.assertRaisesRegex(ValueError, "approved SDK"):
+            gate.verify_archive_pins(self.args)
+        with patch.object(gate, "APPROVED_SDK", approved):
+            gate.verify_archive_pins(self.args)
+            for key, value in (("sdk", "9.9.8"), ("pulp", "5" * 40), ("sdk_archive_sha256", "6" * 64),
+                               ("vellum_version", "0.2.14"), ("vellum_archive_sha256", "7" * 64)):
+                changed = SimpleNamespace(**{**vars(self.args), key: value})
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "approved SDK"):
+                    gate.verify_archive_pins(changed)
+
+
 class InstallerChecks(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -75,9 +102,9 @@ class InstallerChecks(unittest.TestCase):
                                     package=self.root / "test.pkg")
         self.sdk_libraries = {"lib/libpulp-format-core.a": b"!<arch>\n" + b"format" * 12,
                               "lib/libpulp-gpu-audio.a": b"!<arch>\n" + b"gpu" * 24}
-        self.pack_sdk()
         self.pack_vellum([PROVIDER])
         self.args.vellum_archive_sha256 = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
+        self.pack_sdk()
         self.args.package.write_bytes(b"stapled installer")
         self.args.package_sha256 = hashlib.sha256(self.args.package.read_bytes()).hexdigest()
         self.bundles = {}
@@ -147,6 +174,15 @@ class InstallerChecks(unittest.TestCase):
             }))
         ET.ElementTree(document).write(self.distribution)
 
+    def pin_fixture(self):
+        # Repacked parser fixtures deliberately exercise validation after pinning.
+        a = self.args
+        pin = gate.ReleaseSDK(a.sdk, a.pulp, a.sdk_archive_sha256,
+                              a.vellum_version, a.vellum_archive_sha256)
+        approval = patch.object(gate, "APPROVED_SDK", pin)
+        approval.start()
+        self.addCleanup(approval.stop)
+
     def pack_sdk(self):
         with tarfile.open(self.args.sdk_archive, "w:gz") as archive:
             for path, data in self.sdk_libraries.items():
@@ -154,6 +190,7 @@ class InstallerChecks(unittest.TestCase):
                 member.size = len(data)
                 archive.addfile(member, io.BytesIO(data))
         self.args.sdk_archive_sha256 = hashlib.sha256(self.args.sdk_archive.read_bytes()).hexdigest()
+        self.pin_fixture()
 
     def pack_vellum(self, providers, data=None):
         if data is None:
@@ -664,6 +701,7 @@ class InstallerChecks(unittest.TestCase):
         struct.pack_into("<I", image, 8, 2)  # CPU_SUBTYPE_ARM64E
         self.pack_vellum([PROVIDER], bytes(image))
         self.args.vellum_archive_sha256 = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
+        self.pin_fixture()
         for fmt, bundle in self.bundles.items():
             (bundle / "Contents/MacOS" / PROVIDER).write_bytes(image)
             record = json.loads(self.record(fmt).read_text())
@@ -713,6 +751,7 @@ class InstallerChecks(unittest.TestCase):
                 self.pack_vellum(names)
                 digest = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
                 self.args.vellum_archive_sha256 = digest
+                self.pin_fixture()
                 for fmt in self.bundles:
                     record = json.loads(self.record(fmt).read_text())
                     record["pulp_sdk"]["vellum_archive_sha256"] = digest
@@ -1440,6 +1479,7 @@ class InstallerChecks(unittest.TestCase):
     def test_empty_or_missing_archive_is_rejected(self):
         self.args.sdk_archive.write_bytes(b"")
         self.args.sdk_archive_sha256 = hashlib.sha256(b"").hexdigest()
+        self.pin_fixture()
         with self.assertRaisesRegex(ValueError, "Pulp.*archive.*nonempty"):
             self.check()
         self.args.sdk_archive.unlink()
@@ -1449,6 +1489,7 @@ class InstallerChecks(unittest.TestCase):
     def test_changed_archive_and_updated_pin_cannot_reuse_old_build_info(self):
         self.pack_vellum([PROVIDER, "other.dylib"])
         self.args.vellum_archive_sha256 = hashlib.sha256(self.args.vellum_archive.read_bytes()).hexdigest()
+        self.pin_fixture()
         with self.assertRaisesRegex(ValueError, "SDK/Vellum provenance"):
             self.check()
 
@@ -1502,6 +1543,7 @@ class InstallerChecks(unittest.TestCase):
             with self.subTest(length=len(bad)):
                 self.args.sdk_archive.write_bytes(bad)
                 self.args.sdk_archive_sha256 = hashlib.sha256(bad).hexdigest()
+                self.pin_fixture()
                 with self.assertRaises((ValueError, tarfile.TarError, EOFError, OSError)):
                     gate.verify_archives(self.args)
 
@@ -1550,7 +1592,8 @@ class InstallerChecks(unittest.TestCase):
                 "c04dbae12f9f8ef961101a8835a930eb056aee3ef7b924d7a1242ff79c8d9d2e",
                 "a49b7645b0ebf109bb6705f8f8c0464b12b09167841e4f5a80410cbd5f62ed50",
                 "7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc",
-                "1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406"):
+                "1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406",
+                "b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be"):
             with self.subTest(digest=digest):
                 self.args.sdk_archive_sha256 = digest
                 with self.assertRaisesRegex(ValueError, "held Pulp SDK archive"):

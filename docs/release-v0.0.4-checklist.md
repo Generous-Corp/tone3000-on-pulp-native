@@ -58,9 +58,11 @@ is missing, incomplete or tied to a different candidate.**
 - [ ] Save the log, the compiler and toolchain versions, and every output bundle
   path, size, and SHA-256. Hash the five unsigned executables in the governed
   build log before staging. Retain the checksum file and its own SHA-256.
-- [ ] Run the eligibility and rig/state tests. Run the 48 kHz A1 matrix with
-  `native/tools/compare-hosted-gpu.py` for one and four independent instances at
-  32, 64, and 128 frames. Record fixture hashes, A/A controls, per-lane peak
+- [ ] Run the eligibility and rig/state tests. Confirm A2 Lite and Full stay on CPU
+  with either preference. Run the headless A1 matrix at 44.1, 48 and 96 kHz
+  with `native/tools/check-gpu-rates.py --instance-matrix`. Run the hosted
+  A1 comparison at 48 kHz with `native/tools/compare-hosted-gpu.py`.
+  Exercise one and four independent instances at 32, 64 and 128 frames. Record fixture hashes, A/A controls, per-lane peak
   residuals at or below −95 dBFS, zero deadline misses and zero unexpected
   fallbacks. A blocking-readback probe cannot establish A2 realtime support.
 

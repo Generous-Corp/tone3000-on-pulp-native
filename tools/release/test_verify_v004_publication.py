@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import validate_v004 as installer
 import verify_v004_publication as gate
 
 
@@ -30,6 +31,10 @@ class Publication(unittest.TestCase):
             "sdk": "9.9.9", "sdk_archive_sha256": "c" * 64, "vellum_version": "0.2.13",
             "vellum_archive_sha256": "d" * 64,
         }
+        pin = installer.ReleaseSDK("9.9.9", "b" * 40, "c" * 64, "0.2.13", "d" * 64)
+        approval = patch.object(installer, "APPROVED_SDK", pin)
+        approval.start()
+        self.addCleanup(approval.stop)
         self.receipt.write_text(json.dumps(self.record))
         self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
         self.tag = tag_row()
@@ -112,9 +117,12 @@ class Publication(unittest.TestCase):
         self.receipt.write_text(json.dumps(dict(self.record, team="E" * 10)))
         self.assertEqual(self.check(self.release, [], reject=True), 0)
 
-    def test_even_repinned_held_sdk_rejected_before_api_access(self):
-        for changes in ({"sdk": "1.314.0"}, {"sdk": "1.314.1"}, {"sdk": "1.316.0"},
+    def test_repinned_held_or_substituted_sdk_rejected_before_api_access(self):
+        for changes in ({"sdk": "9.9.8"}, {"pulp": "e" * 40}, {"sdk_archive_sha256": "1" * 64},
+                        {"vellum_version": "0.2.14"}, {"vellum_archive_sha256": "2" * 64},
+                        {"sdk": "1.314.0"}, {"sdk": "1.314.1"}, {"sdk": "1.316.0"},
                         {"sdk": "1.317.0"}, {"sdk": "1.318.0"},
+                        {"sdk_archive_sha256": "b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be"},
                         {"sdk_archive_sha256": "1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406"},
                         {"sdk_archive_sha256": "7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc"},
                         {"sdk_archive_sha256": "c04dbae12f9f8ef961101a8835a930eb056aee3ef7b924d7a1242ff79c8d9d2e"}):
