@@ -1,5 +1,34 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 11:37 UTC
+
+**TONE3000 v0.0.4 remains on hold.** [Pulp v1.317.0](https://github.com/Generous-Corp/pulp/releases/tag/v1.317.0)
+was published at 11:32:02 UTC as release ID 499475742. Both Darwin smoke jobs
+and the [release workflow](https://github.com/Generous-Corp/pulp/actions/runs/52092450528)
+passed. A fresh download matched both GitHub’s asset digest and the checksum manifest.
+
+| Public asset | Asset ID | Bytes | SHA-256 |
+|---|---|---:|---|
+| [macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/download/v1.317.0/pulp-sdk-darwin-arm64.tar.gz) | 951880911 | 197,195,252 | `1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406` |
+| [SHA256SUMS](https://github.com/Generous-Corp/pulp/releases/download/v1.317.0/SHA256SUMS) | 951897758 | 1,176 | `d6ce33b94daeb6bc4254ebd9b4b02956d014b49a7b215836b1df3aaec559fd43` |
+
+The SDK records a clean `official-release` build from [Pulp source](https://github.com/Generous-Corp/pulp/commit/8b1b9422ff330b27eef47efd45978b03c2195ce4)
+with Vellum 0.2.13 matching the [release lock](https://github.com/Generous-Corp/pulp/blob/8b1b9422ff330b27eef47efd45978b03c2195ce4/pulp.lock).
+The [library scan](release-evidence/receipts/pulp-1.317.0-public-arm64-scan.log)
+found zero forbidden markers across 117 libraries. The receipt is 790 bytes
+with SHA-256 `c74261be835173576b57b8ffa5aca3872ede2f05822ead51fbf7dff86d1e7334`.
+
+The [public contract](https://github.com/Generous-Corp/pulp/blob/8b1b9422ff330b27eef47efd45978b03c2195ce4/core/gpu_audio/include/pulp/gpu_audio/gpu_audio_program.hpp#L227-L230)
+still returns `CapabilityProgramKindUnavailable` for `NeuralA2` when validating
+a descriptor against a prepared capability. This SDK is for CI only.
+A2 realtime, runtime qualification, packaging, signing, live hosts and public
+TONE3000 release remain open.
+
+The steward merged [the four-slot VST3 harness](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/68)
+at [the verified merge commit](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/77f6f1ce3a6fb363a8bed55dfb1e86388bd82f65).
+The [native workflow repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/61/commits/22a01206f9b84e50364ca6012ad8250e292a968b)
+was under test on the GitHub-hosted ARM64 runner.
+
 ## 2026-12-27 at 11:23 UTC
 
 The source checks on [TONE3000 main](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/96cadd831ad82ee34a2fe430ca9391aa97fdcf30)

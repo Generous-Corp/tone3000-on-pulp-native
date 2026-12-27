@@ -1,0 +1,7 @@
+release https://github.com/Generous-Corp/pulp/releases/tag/v1.317.0 499475742 2026-12-27T11:32:02Z
+https://github.com/Generous-Corp/pulp/releases/download/v1.317.0/SHA256SUMS 1176 d6ce33b94daeb6bc4254ebd9b4b02956d014b49a7b215836b1df3aaec559fd43
+https://github.com/Generous-Corp/pulp/releases/download/v1.317.0/pulp-sdk-darwin-arm64.tar.gz 197195252 1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406
+PASS: checked 117 Pulp SDK library files for forbidden byte markers
+Pulp 8b1b9422ff330b27eef47efd45978b03c2195ce4 1.317.0 official-release {'exact_provider_proof': False, 'shared_convolver': True, 'shared_provider': True}
+Vellum 0.2.13 9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98
+SDK check for CI only, no realtime, release package or host qualification.
