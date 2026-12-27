@@ -1,5 +1,133 @@
 # TONE3000 GPU release status
 
+## Evidence through 22:27 UTC on 2026-12-27
+
+**Unsigned staging passed for all five macOS formats.** The public version
+remains [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3).
+The measured builds below are private diagnostics. A2 GPU playback is unqualified.
+
+### Package rehearsal
+
+The [readable-resource repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/105)
+landed with its reviewed head as the second parent of
+[the source built here](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/972543464e185f7ac9dcd1fcdaf9db4bb850c09c).
+The governed arm64 build completed all 196 steps with the official
+[Pulp 1.319.0](https://github.com/Generous-Corp/pulp/commit/e3d16c0cebd363d1f00bffdcb79ac0c023924c36)
+and [Vellum 0.2.13](https://github.com/Generous-Corp/vellum/commit/b3a316e926cab262e3c41890e8393b795f0bad4d)
+inputs. The SDK archive hashes are recorded below under **Official archives and functional checks**.
+The marker scan passed for 117 SDK libraries, five executables and five provider copies.
+The dependency check traced 100 objects, 34 imported libraries and three generated
+libraries. All 75 notice and receipt files matched source bytes and mode 0644.
+
+All ten functional groups passed, including 207 eligibility checks, 44 A2 import
+checks, Lite and Full CPU restore at 44.1, 48 and 96 kHz with both GPU preferences,
+and hosted-format and state checks. The installer rehearsal matched
+165 paths with zero AppleDouble members. The staged executables retained these hashes.
+
+| Unsigned executable | Bytes | SHA-256 |
+|---|---:|---|
+| Standalone | 7,072,696 | `4d252fb74ccbcebbefab91454f420cf898398986078d96744397c384be3f037a` |
+| AUv2 | 5,338,392 | `254351437a2979ebf474e6421e325205a1c1b62e0f0a0a99fe885336156ee87e` |
+| VST3 | 5,405,944 | `8b248cc4bc41a5f490865ac85b3406022979483dc573d99f075e1d01e435a115` |
+| CLAP | 5,399,640 | `a937918b1bf28c33153ee8065356ef49bfcc2f82a8f1200515a21124e5297fcc` |
+| AAX | 6,153,176 | `ed8c833c40b4d4030cd5ea825dacc65ad64e0d76d404a405fd31bf25a8f5e4f1` |
+
+### Runtime evidence and limits
+
+The [pacing change](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f14d4cf0c0a64658e4422e68a5a1738ab0fcaa1d)
+and [previous ledger](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/9a2900cd15c2f2409cac95e07d0cc9171f9cd6ec)
+merged after the package source above. In separate A1 diagnostics with a 128-frame
+model quantum, each run recorded 94 lanes across three host rates, three callback
+sizes and one or four instances. The first three-block lead run in this set had
+36 fallback blocks, four double misses, three recordings above the residual limit
+and two overruns. Repeating with three blocks and then four gave zero for those
+four counts and a worst residual of −98.16 dBFS. All three runs failed the load
+and thermal checks. The diagnostics also recorded late callback starts and a
+44.1 kHz impulse position or amplitude mismatch. No timing or reliability claim follows.
+
+The [merged scheduling diagnostic](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/774bd92a52c3c707c023a3f81f56d21baf699859)
+recorded the worker startup result and render-thread priority for one and four instances at 48 kHz
+and 128 frames. Load and thermal conditions again excluded performance claims.
+[The Pulp A2 session change](https://github.com/Generous-Corp/pulp/pull/14380)
+merged. A separate private SDK probe used one or four CPU lanes with missing
+or unreadable calibration and both model tiers. All eight runs reported zero
+GPU blocks and zero measured error against delayed CPU controls. This did
+not measure GPU performance or qualify a one-instance calibration cell.
+
+### Private follow-up
+
+A separate, unmerged A1 experiment used the same official SDK with CPU
+selected for new rigs and GPU enabled at build time. The ten functional
+groups and unsigned staging passed. A three-stage request reported 1,440
+samples at 44.1 kHz and 1,536 at 48 kHz. At 88.2 and 96 kHz it kept the
+preference on CPU with 42 and 76 samples of rate-conversion delay. The
+48 kHz restore comparison measured zero peak difference. This narrower
+policy has no release approval. The A1 tests do not establish realtime A2.
+
+The updated private A2 probe reported zero peak error for 12 CPU fallback
+cases. Eight reported `no_record` and four reported `unreadable_record`.
+The separate sibling isolation control reported a peak difference of
+0.236467. A fresh build from clean private source reproduced both test
+executable hashes and all 12 cases. Each reported zero GPU blocks. The
+private SDK is excluded from the release.
+
+### Independent A2 CPU instances
+
+[The four-instance regression](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/110)
+passed on macOS at [this source revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/bd692cb0525cd19ced0f751b6e3046b2c679ec5c).
+It checked 128-frame buffers at 44.1, 48 and 96 kHz with synthetic Lite and
+Full models. The four instances kept separate histories and the surviving
+instances continued to match their references after one was removed.
+Changing just the delayed convolution tap or just the output scale changed
+the result for each tier.
+
+A separate local test extended that check to 32, 64, 128, 256, 512 and
+1024 frames using a fixed 128-frame reference. All 36 CPU cases passed.
+The largest reported restore difference was 1.58325e-07. Conversion latency
+was 29, 0 and 76 host samples at the three rates, respectively. These
+headless results concern CPU processing only.
+
+### Local receipts
+
+| Evidence | Bytes | SHA-256 |
+|---|---:|---|
+| Unsigned build | 1,769 | `3deefbfe4008e282a2a1f61f51fb114182ff5cdff9829faeff34c4bf5ff0e731` |
+| Marker and binary inventory | 2,296 | `4f9ae3f742636d739c608ae63960b63bee69a6940cd79bbc72becc75dd03c6a9` |
+| Resolved dependencies | 1,038,625 | `8434882575e122785ebd3ba4688866a00ccf56c23b511edbc1655bf976c6afa6` |
+| Distribution resources | 16,192 | `f731856c08e040aa701f833dc5e42eb83fc57ff185d0be243915dd6b18eb1a10` |
+| Ten functional groups | 3,481 | `1701fd967dbe9103f0297d89e742fbaeb135e958cbe353fbb6781f2cbcfc7e9b` |
+| Staged payload | 1,629 | `589e2e691c3adbf68a28a445c17f7cea7d4e2b310020365748ebadd6a1bff8cf` |
+| Installer rehearsal | 2,259 | `e57c575cef589be29631e087dc624682088cd79551b209c1781b32de4252887a` |
+| Lead 3 under load | 120,573 | `f0f9e4c91f6150ed1cc00f8674b61ef59a3cfcb9ee2baa3c1dc707173f8f385e` |
+| Lead 3 repeat | 120,349 | `530a6306617822dcc40a9fab66dd38c6de8ca77af5e979600730cc5059eaa256` |
+| Lead 4 | 120,314 | `397366c1c8bdc28776181ba4033467cefe76d7f7e01c3d8df2b9a73a26f5369a` |
+| A1 scheduling smoke test | 5,816 | `30068b3803ee35d1a9e89a057f18df2f17901e9a6f38b5dc3484ba06e54029ce` |
+| Private A2 fallback | 1,872 | `c26a7a58a5f77841196c9f9a16433dec732b697612a2225757a654f3787a5be5` |
+| Build and run metadata | 4,899 | `df0657e39e080acd1a740befff5a084c552a28ef7192795221122a6a8a8684e2` |
+| Private opt-in build | 1,769 | `c9879d25e69d2c9a44cfd06796c3631a4cfdddbeacfd6a4ab24567c881466518` |
+| Opt-in functional groups | 3,490 | `7228e44f25691e85aed60a4d36aae08748db094c2d2bf233b1e4c71e9322db10` |
+| Opt-in rate decisions | 316 | `823cd74e571657a2a417acf10a6c795716c603584be11c5f31e19691bd561ed6` |
+| Opt-in restore | 819 | `10fb89924a87f99fa4ea946265e8e0f051e4c2228ba9b66994b925f2f3ddc7cd` |
+| Opt-in staging | 2,294 | `df89d15c5d975679b7aee97d4c905d854613e688a3d11b68f122b44ee0c80432` |
+| Opt-in payload | 1,629 | `af01bd643794969fb939cfc7b62ca95cc4bc72788d49d0e94ccddd748d6bf7b8` |
+| Revised A2 CPU probe | 2,836 | `26f7a4e3bfbf7fee7fdb74985b9c3e6f78e51b65f68f7d88fdda17a78e866195` |
+| Staged resources against source | 26,542 | `526e83d7eb76969a0c3140ed4d328c6f4743391081c30725720b0c562d17104f` |
+| Three-rate restore | 474 | `0ecb6be24c169a23d80347d636c1f4681ccd1c34d533ea82324a7f43c7ce7bbe` |
+| Four-instance CPU test | 1,409 | `4af2b39cfa188339f150e8655027c5535f3959f62ca314805dd941438c9d5a9d` |
+| Six buffer sizes on CPU | 7,445 | `1aced71334156aadf4856015ed767323032ad9e56179be98c1459c620dd19c94` |
+| Private A2 rebuild | 997 | `67dfcf2ec411aecb0e65758999d729b5c333faac076f7afe86a7a05cc0eac2d7` |
+| Private A2 rerun | 2,836 | `93c6ea6b782f0064107903692ee4416ff51ad2631b55f30c4077c361aa8b28de` |
+
+### Remaining work
+
+M5s owns the remaining A2 provider, official SDK and calibration. M5 owns
+consumer integration, independent instance checks, release packaging and
+live verification. Rebuild from the reviewed, merged release source. Require
+the full runtime matrix, PACE sign-only AAX validation, strict Apple signatures,
+notarization, stapling, Gatekeeper and matching installed binaries in Logic,
+REAPER and Pro Tools. Include editor, audio, sign-in, reopen and logout evidence
+and a final independent release review before publication.
+
 ## 2026-12-27 at 21:17 UTC
 
 **v0.0.4 is unpublished.** The public build is still
