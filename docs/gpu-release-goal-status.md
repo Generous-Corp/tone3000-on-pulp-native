@@ -101,6 +101,7 @@ Private evidence under the M5 release log directory
 | `continuation-1948/pr102-ci-after.json` | 23,451 | `8e35ec4c92fcd42bd14bff63144934a7ba37c983fe9ce4b0766a998b2c7734af` |
 | `ledger-2023/merge102.txt` | 662 | `f0a7f0ac780a454192c55f135d1e050fa22427d94aa96a8ba23bc4094cbb26b1` |
 | `sdk-main-2025/568d6be987c6f8ccccd04021b9ef0e442ae5c78b-clean-preflight.log` | 546 | `216c59046fa3ee41336819867cf03a8c9c0eb966743828df404873f575350800` |
+| `shadow-report-2018/bench-2022.json` | 543 | `41f8bbd8a4564ee98c9d5873c74c93a45622f5e76f90cccf668c1c54c94e66e0` |
 
 ## 2026-12-27 at 19:45 UTC
 
