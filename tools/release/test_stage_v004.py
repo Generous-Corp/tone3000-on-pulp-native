@@ -43,7 +43,8 @@ class StageChecks(SDKFixture):
             write(inspector, dict(schema="dev.pulp.control/artifact-manifest@1", target="Tone3000Native",
                                   product_name=gate.NAME, profile="production-stripped", endpoint_included=False))
             write(record.parent / (stem + ".json"), dict(schema="dev.pulp.control/shipping-artifact@1",
-                     target="Tone3000Native", format=control_fmt, profile="production-stripped",
+                     target="Tone3000Native", format=control_fmt, platform="darwin", architectures=["arm64"],
+                     profile="production-stripped",
                      ordinary_production=True, control_manifest_sha256=hashlib.sha256(inspector.read_bytes()).hexdigest()))
             write(record.parent / (stem + "-report.json"), dict(schema="dev.pulp.control/shipping-report@1",
                      verdict="pass", target="Tone3000Native", format=control_fmt, platform="darwin",
@@ -249,7 +250,7 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         stem = "Tone3000Native.AUv2.control-shipping"
         shipping = folder / (stem + ".json")
         manifest = dict(schema="dev.pulp.control/shipping-artifact@1", target="Tone3000Native", format="AUv2",
-                        profile="production-stripped", ordinary_production=True,
+                        platform="darwin", architectures=["arm64"], profile="production-stripped", ordinary_production=True,
                         control_manifest_sha256=hashlib.sha256(inspector.read_bytes()).hexdigest())
         write(shipping, manifest)
         report = folder / (stem + "-report.json")
@@ -262,6 +263,12 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
                 self.check()
             self.assertFalse(self.args.stage.exists())
         write(report, value)
+        for defect in (dict(platform="linux"), dict(architectures=["x86_64"])):
+            write(shipping, {**manifest, **defect})
+            with self.subTest(shipping_defect=defect), self.assertRaisesRegex(ValueError, "generated resource"):
+                self.check()
+            self.assertFalse(self.args.stage.exists())
+        write(shipping, manifest)
         for digest in ("0" * 64, None):
             write(shipping, dict(manifest, control_manifest_sha256=digest))
             with self.subTest(digest=digest), self.assertRaisesRegex(ValueError, "control manifest"):

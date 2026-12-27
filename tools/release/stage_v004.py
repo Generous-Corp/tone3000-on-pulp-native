@@ -116,7 +116,8 @@ def check_generated_resources(resources, fmt):
     # these files in addition to the checked-in notices and build information.
     control_fmt = "AUv2" if fmt == "AU" else fmt
     stem = f"Tone3000Native.{control_fmt}.control-shipping"
-    controls = dict(format=control_fmt, profile="production-stripped")
+    controls = dict(format=control_fmt, platform="darwin", architectures=["arm64"],
+                    profile="production-stripped")
     records = {
         "ThirdPartyNotices.json": dict(schema="pulp.third-party-notices.v1", product=gate.NAME,
                                        target="Tone3000Native_" + fmt, format=fmt),
@@ -125,8 +126,7 @@ def check_generated_resources(resources, fmt):
             profile="production-stripped", endpoint_included=False),
         stem + ".json": dict(schema="dev.pulp.control/shipping-artifact@1", target="Tone3000Native",
                             ordinary_production=True, **controls),
-        stem + "-report.json": dict(schema="dev.pulp.control/shipping-report@1", verdict="pass",
-                                    platform="darwin", architectures=["arm64"], **controls),
+        stem + "-report.json": dict(schema="dev.pulp.control/shipping-report@1", verdict="pass", **controls),
     }
     inspector = resources / "Tone3000Native.inspector-capabilities.json"
     shipping = resources / (stem + ".json")
