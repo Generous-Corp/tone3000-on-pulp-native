@@ -449,6 +449,33 @@ class RateTest(unittest.TestCase):
                 patch("subprocess.run", side_effect=fake):
             rates["run"](self.ns, Path(__file__), self.model, self.output, instance_matrix)
 
+    def test_paced_settled_renderer_order_and_telemetry(self):
+        # Literal rows in render-model's paced emission order. Keep this fixture
+        # independent of the legacy log strings and of the parser's field list.
+        cpu = """scheduled_deadline_misses=0 max_callback_start_delay_ns=1 max_completion_lateness_ns=0
+callback_overruns=0
+diagnostics_settled=1
+host_rate=44100 total_latency_samples=29 gpu_stages=0 reference_chain_delay=384
+"""
+        gpu = """scheduled_deadline_misses=0 max_callback_start_delay_ns=1 max_completion_lateness_ns=0
+callback_overruns=0
+diagnostics_settled=1
+host_rate=44100 total_latency_samples=382 gpu_stages=1 reference_chain_delay=0
+gpu_blocks=748 fallback_blocks=0 completed_blocks=750 recovery_reason=0 added_latency_samples=353
+transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 priming_blocks=2 invalid_blocks=0 shadow_delivered_blocks=0 shadow_late_blocks=0 shadow_double_miss_blocks=0
+"""
+        for log, mode in ((cpu, "cpu"), (gpu, "gpu")):
+            stats = telemetry(log, self.ns, self.deadline, 44100, mode)
+            self.assertTrue(stats["diagnostics_settled"])
+            self.assertEqual(stats["callback_count"], 690)
+            self.assertEqual(stats["callback_overruns"], 0)
+            rows = log.splitlines()
+            for index in range(len(rows) - 1):
+                swapped = rows.copy()
+                swapped[index:index + 2] = swapped[index:index + 2][::-1]
+                with self.subTest(mode=mode, swap=index), self.assertRaises(ValueError):
+                    telemetry("\n".join(swapped), self.ns, self.deadline, 44100, mode)
+
     def test_instance_reports_reject_incomplete_settled_and_secondary_rows(self):
         transport = ("transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 priming_blocks=2 "
                      "invalid_blocks=0 shadow_delivered_blocks=0 shadow_late_blocks=0 shadow_double_miss_blocks=0\n")
