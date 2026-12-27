@@ -6,6 +6,32 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. Each dated entry records what was known at that time. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 10:49 UTC
+
+The official Pulp v1.317.0 workflow `52092450528` remains in progress. The
+latest GitHub snapshot has the darwin-arm64, darwin-x64 and iOS jobs green, with
+windows-arm64, windows-x64, linux-arm64 and linux-x64 still running. No official
+release asset or `SHA256SUMS` manifest exists yet, so the TONE build remains
+unstarted against v1.317.0 and the held 1.316.0 SDK is still excluded.
+
+A clean detached worktree at merged-main `96cadd831ad82ee34a2fe430ca9391aa97fdcf30`
+reran `test_v004_checklist.py`, `test_live_receipt_schema.py` and
+`test_validate_v004.py`. The release validator passed 94 tests with two
+documented skips. The combined transcript
+`/tmp/t3k-release-loop-validate.log` is 3,408 bytes, SHA-256
+`7eaf3de47ca3e1fae52162bf2902096484b88ed1473a83ce9b8359e30abe826b`.
+This remains source and synthetic-fixture evidence only.
+
+Host readiness was refreshed independently. M3 is macOS 27.3.1 build 26C91
+with Logic Pro 13.0.1 and REAPER 7.86, but no Pro Tools installation or TONE
+bundles. M5 is macOS 27.3 build 26C62 with Logic Pro 13.0.1, REAPER 7.86 and
+Pro Tools 26.4.1.179, but no TONE bundles. M3 inventory
+`m3-host-inventory-1048.log` is 411 bytes, SHA-256
+`de23a929a75cc54df6f448f6acf2a905dda1eeb03c7b6846eb51ffbc0df097ad`.
+M5 inventory `m5-host-inventory-1048.log` is 412 bytes, SHA-256
+`9ee7869ac7b8e1bbd8381ee610ca5b56d8c19a3b2bb2e0c1d39b22889c62c535`.
+These are readiness records, not live plug-in receipts.
+
 ## 2026-12-27 execution-loop update — 10:37 UTC
 
 Pulp main is now `8b1b9422ff330b27eef47efd45978b03c2195ce4` after the reviewed
