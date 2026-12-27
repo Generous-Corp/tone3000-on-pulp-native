@@ -6,6 +6,10 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. The top reconciliation was refreshed at 2026-12-27 05:01 UTC, and entries below are historical observations or explicitly marked pending. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 06:40 UTC
+
+PR61 exact head `0776b708804afecaf491d801743189a9d21d1927` has all seven CI checks green and an Astra APPROVE receipt with SHA-256 `a659155e757a655281850978ff242195c0f5cf76f3cc901565bafcccd547824d`. It is now ready for standing review and steward admission, still unarmed. This workflow update only points native acceptance at the official Pulp 1.316.0 archive. That SDK remains Vellum-corrected but lacks the A2 provider, so PR61 cannot authorize v0.0.4 publication.
+
 ## 2026-12-27 execution-loop update — 06:38 UTC
 
 PR59 now has exact successor head `b4dc7d09cf4b406a932621f8e4e9805ca8476d69`, still draft and unarmed. The verified test receipt `/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/tone59-0634-tests-receipt.json` is 5,537 bytes with SHA-256 `127143009751b9ae7850ffdf888056391a181f81dc381d97881e46dc0f61aa76` and records 177/177 source tests. The supplemental control manifest `/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/tone59-0634-extended-tests.json` is 2,875 bytes with SHA-256 `4084425a7485988d84077fe0f6ba71a4ab27ad1ea2ce7cee7bc5ad92124f29b2` and records 324/324 controls, including the legacy ARGB replay. The combined native checklist transcript `/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/tone59-0634-native-checklist.log` is 20,337 bytes with SHA-256 `5924fd18e4852c8d556f49654038e9d123be626bc112c7b9d2332b768eb17de8` and records 174/174 tests with zero skips. These are unsigned fixture-client staging controls only. CI and fresh Astra review for `b4dc7d0` remain pending.
