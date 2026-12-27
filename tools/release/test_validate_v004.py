@@ -1505,6 +1505,7 @@ class InstallerChecks(unittest.TestCase):
                 ("1.313.0", "0.2.13", "held Pulp SDK"),
                 ("1.314.0", "0.2.13", "held Pulp SDK"),
                 ("1.314.1", "0.2.13", "held Pulp SDK"),
+                ("1.315.0", "0.2.13", "held Pulp SDK"),
                 ("01.0311.0", "0.2.13", "held Pulp SDK"),
                 ("9.9.9", "0.2.12", "held Vellum"),
                 ("9.9.9", "0.02.012", "held Vellum")):
@@ -1524,7 +1525,8 @@ class InstallerChecks(unittest.TestCase):
         for digest in (
                 "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532",
                 "e299ed1b8829f69ea34f3f18d14bd980b9c23766cda57e0ee2626822092c5ad9",
-                "c04dbae12f9f8ef961101a8835a930eb056aee3ef7b924d7a1242ff79c8d9d2e"):
+                "c04dbae12f9f8ef961101a8835a930eb056aee3ef7b924d7a1242ff79c8d9d2e",
+                "a49b7645b0ebf109bb6705f8f8c0464b12b09167841e4f5a80410cbd5f62ed50"):
             with self.subTest(digest=digest):
                 self.args.sdk_archive_sha256 = digest
                 with self.assertRaisesRegex(ValueError, "held Pulp SDK archive"):
