@@ -130,9 +130,8 @@ def check_generated_resources(resources, fmt):
     inspector = resources / "Tone3000Native.inspector-capabilities.json"
     shipping = resources / (stem + ".json")
     report = resources / (stem + "-report.json")
-    if any(path.exists() for path in (inspector, shipping, report)):
-        require(all(path.is_file() and not path.is_symlink() for path in (inspector, shipping, report)),
-                f"{fmt}: incomplete control manifest set")
+    require(all(path.is_file() and not path.is_symlink() for path in (inspector, shipping, report)),
+            f"{fmt}: missing or incomplete control manifest set")
     base = {"LICENSE", "upstream-source.json", "ModelNotices", "pulp-build-info.json"}
     for path in resources.iterdir():
         if path.name in base:
@@ -237,8 +236,11 @@ def stage(args):
         for relative, fmt in gate.BUNDLES.items():
             bundle = builds[relative]
             require(bundle.is_dir() and not bundle.is_symlink(), f"missing build bundle: {bundle}")
+            source_identity = gate.expansion_identity(bundle)
             check_build_tree(bundle, fmt)
             shutil.copytree(bundle, root / relative, symlinks=True)
+            require(source_identity == gate.expansion_identity(bundle),
+                    f"{fmt}: source bundle changed during staging")
         # Close over all five copies before inspecting any of them. A later
         # format's tool invocation cannot silently change an earlier bundle.
         before = gate.expansion_identity(root)

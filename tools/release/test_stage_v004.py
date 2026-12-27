@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+from pathlib import Path
 import plistlib
 import shutil
 import subprocess
@@ -36,6 +37,16 @@ class StageChecks(SDKFixture):
                 target = record.parent / name
                 target.parent.mkdir(exist_ok=True)
                 target.write_bytes((stage.SOURCE / source).read_bytes())
+            control_fmt = "AUv2" if fmt == "AU" else fmt
+            stem = f"Tone3000Native.{control_fmt}.control-shipping"
+            inspector = record.parent / "Tone3000Native.inspector-capabilities.json"
+            write(inspector, dict(schema="dev.pulp.control/artifact-manifest@1", target="Tone3000Native",
+                                  product_name=gate.NAME, profile="production-stripped", endpoint_included=False))
+            write(record.parent / (stem + ".json"), dict(schema="dev.pulp.control/shipping-artifact@1",
+                     target="Tone3000Native", format=control_fmt, profile="production-stripped",
+                     ordinary_production=True, control_manifest_sha256=hashlib.sha256(inspector.read_bytes()).hexdigest()))
+            write(record.parent / (stem + "-report.json"), dict(schema="dev.pulp.control/shipping-report@1",
+                     verdict="pass", target="Tone3000Native", format=control_fmt, profile="production-stripped"))
             info = stage.read_record(record)
             shutil.copyfile(self.provider, build / "Contents/MacOS" / self.provider.name)
             for key in ("archive_sha256", "vellum_version", "vellum_archive_sha256"):
@@ -199,6 +210,14 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
             path.unlink()
             self.assertFalse(self.args.stage.exists())
 
+    def test_generated_resource_set_is_required(self):
+        folder = self.records["AU"].parent
+        report = folder / "Tone3000Native.AUv2.control-shipping-report.json"
+        report.unlink()
+        with self.assertRaisesRegex(ValueError, "missing or incomplete control manifest set"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+
     def test_generated_resources_match_the_product_and_format(self):
         folder = self.records["AU"].parent
         (folder / "AppIcon.icns").write_bytes(b"icns" + (12).to_bytes(4, "big") + b"icon")
@@ -351,6 +370,25 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
                 path.write_bytes(path.read_bytes() + b"changed")
         with self.assertRaisesRegex(ValueError, "payload changed during signature checks"):
             self.check(inspect=mutate)
+        self.assertFalse(self.args.stage.exists())
+
+    def test_source_change_during_copy_is_detected(self):
+        # The AU bundle is the app directory containing Contents/. Mutate it
+        # after its copy returns so the source-side identity comparison proves
+        # the staging TOCTOU guard rather than a preflight check.
+        source = self.records["AU"].parents[2]
+        original_copytree = stage.shutil.copytree
+
+        def mutate(*args, **kwargs):
+            result = original_copytree(*args, **kwargs)
+            if Path(args[0]).samefile(source):
+                path = source / "Contents/Resources/pulp-build-info.json"
+                path.write_bytes(path.read_bytes() + b"changed")
+            return result
+
+        with patch.object(stage.shutil, "copytree", side_effect=mutate), \
+                self.assertRaisesRegex(ValueError, "source bundle changed during staging"):
+            self.check()
         self.assertFalse(self.args.stage.exists())
 
     def test_payload_change_during_packaging_is_detected(self):
