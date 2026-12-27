@@ -42,7 +42,7 @@ paths, multiple outstanding blocks and causal failure propagation, and stale
 wrapper lifetime across model replacement. The review receipt is
 `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr14365-a976bb/astra-review.md`
 with SHA-256
-`1e8ea4e01ff8d8b0a6eb4b10b3ef63ee7b0c51b`. Its tests call the provider directly
+`1e8ea4e01ae38fdf879ac18011bfcf6760e0ce044b0155f162cbfb60bab83a2e`. Its tests call the provider directly
 and drain after submission, so this evidence does not establish public
 realtime support. The public Pulp program API still returns
 `CapabilityProgramKindUnavailable` for `NeuralA2`, and TONE eligibility still
