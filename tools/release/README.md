@@ -7,7 +7,21 @@ Never derive them from the inputs under test.
 
 **Held Pulp SDK versions**
 
-1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0, 1.314.1, 1.315.0, 1.316.0
+1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0, 1.314.1, 1.315.0, 1.316.0, 1.317.0, 1.318.0
+
+Pulp 1.318.0 adds the [CPU A2 reference program](https://github.com/Generous-Corp/pulp/blob/27cac10bc3b2db6323a75b931d91a511b0e99b31/core/gpu_audio/src/detail/cpu_shared_io_provider.cpp#L508-L517).
+Its [Dawn provider](https://github.com/Generous-Corp/pulp/blob/27cac10bc3b2db6323a75b931d91a511b0e99b31/core/gpu_audio/src/detail/dawn_shared_io_provider.hpp#L172-L179)
+only exposes convolution and WaveNet program factories. It also predates
+the [arena repair](https://github.com/Generous-Corp/pulp/pull/14364).
+The release validator holds this version based on the tagged source.
+Require a corrected SDK and independent realtime A2 results before shipping.
+
+The [Pulp 1.317.0 source](https://github.com/Generous-Corp/pulp/commit/8b1b9422ff330b27eef47efd45978b03c2195ce4)
+predates the [CPU A2 reference merge](https://github.com/Generous-Corp/pulp/commit/be3106b6dcdcb996bd847bd686e01db59e38f266).
+The validator rejects the version and the
+[197,195,252-byte macOS arm64 archive](https://github.com/Generous-Corp/pulp/releases/download/v1.317.0/pulp-sdk-darwin-arm64.tar.gz)
+even if relabeled. Its [published SHA-256](https://github.com/Generous-Corp/pulp/releases/download/v1.317.0/SHA256SUMS)
+is `1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406`.
 
 The [1.316.0 macOS arm64 SDK](../../docs/release-evidence/pulp-1.316.0-arm64.md)
 predates the required A2 provider integration. Its library marker scan passed,
