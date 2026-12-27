@@ -10,18 +10,13 @@ asset ID `RA_kwDOR7YGt844pcQv`, size 197,144,200 bytes, SHA-256
 `7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc`.
 The release `SHA256SUMS` asset is 1,176 bytes with SHA-256
 `1c506b247013457c5f4d9782cf8009016f3deb5f5b0b06ed1be503b97384f319`.
-Independently inspectable release metadata is
-`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/sdk-v1316-release-metadata-0804/github-release-v1.316.0.json`,
-26,127 bytes, SHA-256
-`fca54865bddc8e64b7336040036ac892287a9afb23cdcd9ac3cf17d66284f05a`.
-The downloaded `SHA256SUMS` bytes are retained at
-`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/sdk-v1316-release-metadata-0804/SHA256SUMS`,
-1,176 bytes, SHA-256
-`1c506b247013457c5f4d9782cf8009016f3deb5f5b0b06ed1be503b97384f319`.
-The normalized archive/release reconciliation is
-`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/sdk-v1316-release-metadata-0804/release-evidence.json`,
-864 bytes, SHA-256
-`d65feb874108f93e43462de91f02e12423b70c073ff5032ce48322074f9d9e66`.
+Independently inspectable release metadata is the
+[GitHub release API record](https://api.github.com/repos/Generous-Corp/pulp/releases/tags/v1.316.0)
+and the published
+[`SHA256SUMS`](https://github.com/Generous-Corp/pulp/releases/download/v1.316.0/SHA256SUMS)
+asset. The downloaded `SHA256SUMS` is 1,176 bytes with SHA-256
+`1c506b247013457c5f4d9782cf8009016f3deb5f5b0b06ed1be503b97384f319`, and its
+line for `pulp-sdk-darwin-arm64.tar.gz` matches the archive digest above.
 
 The extracted SDK provenance reports SDK `1.316.0`, platform `darwin-arm64`,
 profile `official-release`, `distribution_eligible: true`, clean source, and
@@ -40,8 +35,8 @@ locked GPU runtime digest is
 A relevant-library scan inspected `libpulp-format-core.a`, `libpulp-gpu-audio.a`
 and `libpulp-gpu-device.a` for `watcher_loop`,
 `PULP_RELOAD_DEV_WATCHER_ACTIVE` and `PULP_RELOAD_LOGIC_PATH`. It found no
-matches in those libraries. The scan receipt is
-`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/sdk-v1316-marker-relevant-074703/marker-scan.log`,
+matches in those libraries. The tracked scan receipt is
+[`receipts/pulp-1.316.0-marker-scan.log`](receipts/pulp-1.316.0-marker-scan.log),
 465 bytes, SHA-256
 `d0a3cfcbccef717d087758640b2994ae958a7de27776ba03ce43e8ccfeb5cba3`.
 
@@ -51,8 +46,8 @@ not establish an A2 provider, A2 realtime support, calibrated runtime receipts,
 signed packaging, live-host verification or publication eligibility.
 
 An exact demangled-symbol scan of the official GPU archives found no
-`A2`, `A2Lite` or `A2Full` symbols. Its receipt is
-`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/sdk-v1316-symbol-a2-exact-075330/symbol-scan.log`,
+`A2`, `A2Lite` or `A2Full` symbols. Its tracked receipt is
+[`receipts/pulp-1.316.0-a2-symbol-scan.log`](receipts/pulp-1.316.0-a2-symbol-scan.log),
 434 bytes, with SHA-256
 `e52d737788bfb3ff0116d88c52c139de8e0acc7b88ddcf31ab29f7cd52be125b`.
 This is evidence that the inspected public SDK archives lack the named A2
