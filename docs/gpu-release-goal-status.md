@@ -1,5 +1,173 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 12:58 UTC
+
+The narrow p95 estimator repair on existing PR73 is at exact head
+`b7f90cf5fcd8936942592b46c438b998e945d939`, still draft and unarmed. Hosted
+native macOS acceptance passed on this commit. Separate synthetic tests
+exercised the repaired p95 estimator. The exact advisory Astra receipt is
+`~/Library/Logs/tone3000-release/recovered-1227/drain-1119/parity-1149/a1-consumer-1213/runtime/factory-exact-b7f90cf5fcd8936942592b46c438b998e945d939.md`
+with SHA-256 `b865365ca85ce9d57c64cb9fdfe4464b9238d3844354e001907cf2610f76bcb0`.
+The factory test receipt is
+`~/Library/Logs/tone3000-release/recovered-1227/drain-1119/parity-1149/a1-consumer-1213/runtime/factory-p95-tests.log`
+with SHA-256 `2fe9e49e5bd4ae6414f63854fced4472ca3888460fa1ef255b504cf1a0416c24`.
+[Windows CI](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52111216236/job/161134433759)
+completed successfully at 12:58:22 UTC. This diagnostic evidence does not
+qualify A2 realtime support or the release matrix.
+
+## 2026-12-27 at 12:57 UTC
+
+The exact installed AUv2 now has a successful Aqua-session receipt. Running
+`auval -v aufx TnPv Gnrs` through `launchctl asuser` with `launchctl managername=Aqua`
+passed Cocoa view discovery, callbacks, parameter checks, 44.1/48/96 kHz
+render tests, channel handling and the final `AU VALIDATION SUCCEEDED` gate.
+Receipt `~/Library/Logs/tone3000-release/recovered-1227/auval-aqua-t3k-v004.log`
+is 9,684 bytes with SHA-256
+`5cb9021a1407d84eb58e52a5113e56a62e7a7b1ff223ce8093e0d28d4b401806`. A
+repeated as-user receipt is
+`~/Library/Logs/tone3000-release/recovered-1227/auval-launchctl-asuser.log`
+with SHA-256 `a8c784da372dad36eecfb61d922250033261bfab078f41e2c4c7d02ff46edfc0`.
+The ordinary SSH Background namespace still reports no third-party Audio Units,
+so this host result must remain bound to the Aqua session.
+
+Logic Pro, REAPER and Pro Tools are installed on M5, but no visible DAW window or
+exact plugin-load/render receipt was observable from the current automation
+surface. Logic PID 39775 had no mapped TONE3000 module. The next concrete action
+is a visible Aqua Plug-in Manager lookup and fresh disposable project load. This
+remains an external live-host interaction gate, not a pass inferred from AUVal or
+process presence.
+
+## 2026-12-27 at 12:52 UTC
+
+The focused tests covered [the original validator repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/84cc594e910f1d5cb643f3af8955b736bea4b813).
+The [Astra advisory approval](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/76#issuecomment-8120840364)
+was posted at 12:56:51 UTC. The 31-test transcript is
+`~/Library/Logs/tone3000-release/recovered-1227/pr76-84cc594-tests.log` with
+SHA-256 `df2a6a2a1468a796eb97b29bcbc4945ef82f40c5d2d0126e61340cf203557314`;
+all 31 tests passed in 4.961 seconds. PR76 remains draft because the
+repository's Shipyard App allowlist refuses the ready-for-review mutation for
+this bot-owned PR. The exact owner is the repository's GitHub/Shipyard
+workflow. No merge, arm or self-approval was attempted. Required next action
+is the standing reviewer or steward marking the exact approved head ready and
+posting the fleet verdict, after which hosted native/macOS checks can run.
+
+The exact stapled package still passes the repaired validator. The updated
+validator transcript is
+`~/Library/Logs/tone3000-release/recovered-1227/validate-v004-v1317-pace-optional-84cc594.log`
+with SHA-256 `f4038d29138c00a5a32073fef87ff49c824932a1e0e366935f1ffb096488777e`.
+
+## 2026-12-27 at 12:46 UTC
+
+Astra exact-head review of release-validator PR76 found and repaired two more
+wrapped-AAX edge cases. The validator now requires exactly one Distribution
+metadata child for an unwrapped AAX and exactly two when the nested
+`__Pace_Eden.bundle` exists. It binds the nested child to
+`com.paceap.eden.dsig.bundle` and matches both nested version fields to the
+nested Info.plist. The exact PR head is `84cc594e910f1d5cb643f3af8955b736bea4b813`;
+31 focused tests pass, including native productbuild metadata coverage and
+negative tests for omitted and incorrect PACE metadata. Fresh Astra review is
+running on this exact head.
+
+This changes validator policy only. The exact notarized package remains the
+previously recorded post-staple byte set and is not rebuilt or republished from
+this draft PR.
+
+## 2026-12-27 at 12:42 UTC
+
+The exact v0.0.4 package remains notarized, stapled and Gatekeeper-accepted.
+Post-staple package SHA-256 is `461e793be1ca366c8fd915b985e80a70296326fd21c163badb5f978eefa3c5f7`.
+Apple notarization submission `202841e3-a85c-4a07-827f-a50504eddca6` was
+Accepted. The package was installed on M5 from the exact post-staple bytes.
+Deep-strict codesign passed for AUv2, VST3, CLAP and AAX, and CLAP validation
+passed 16 non-skipped tests with zero failures. AUVal and AudioComponentFindNext
+found no third-party units on that host, so Logic AU registration is still open.
+No live Logic, REAPER or Pro Tools load/render receipt exists.
+
+Release validator PR76 is draft and unarmed at exact head
+`de8087aa26d31b2254c8b3fd553dcd2d94338f67`. The repair makes PACE/Fusion
+wrapping optional for Apple-signed AAX, fails closed on partial wrappers, allows
+only the expected in-payload signature link, and validates productbuild's nested
+PACE metadata against the nested Info.plist. The exact-head 29-test suite passes.
+Fresh Astra review is running on this head. The exact stapled-package validator
+receipt for the preceding repair passed all five formats and recorded the
+Apple-only AAX policy at
+`~/Library/Logs/tone3000-release/recovered-1227/validate-v004-v1317-pace-optional-f047c1d.log`
+with SHA-256 `08ec32bd3a94ae7adbaad2ac761cdb04e9045d9bcce409a7739687bb155c5e22`.
+
+The public v1.317.0 SDK is marker-clean but its public contract still rejects
+NeuralA2 capability binding. Private blocking-readback and diagnostic matrix
+runs remain excluded from A2 realtime claims. Required 44.1/48/96 kHz
+one/four-instance qualification, Vellum editor fix verification, visible DAW
+receipts and public v0.0.4 publication remain open.
+
+## 2026-12-27 at 11:37 UTC
+
+**TONE3000 v0.0.4 remains on hold.** [Pulp v1.317.0](https://github.com/Generous-Corp/pulp/releases/tag/v1.317.0)
+was published at 11:32:02 UTC as release ID 499475742. Both Darwin smoke jobs
+and the [release workflow](https://github.com/Generous-Corp/pulp/actions/runs/52092450528)
+passed. A fresh download matched both GitHub’s asset digest and the checksum manifest.
+
+| Public asset | Asset ID | Bytes | SHA-256 |
+|---|---|---:|---|
+| [macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/download/v1.317.0/pulp-sdk-darwin-arm64.tar.gz) | 951880911 | 197,195,252 | `1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406` |
+| [SHA256SUMS](https://github.com/Generous-Corp/pulp/releases/download/v1.317.0/SHA256SUMS) | 951897758 | 1,176 | `d6ce33b94daeb6bc4254ebd9b4b02956d014b49a7b215836b1df3aaec559fd43` |
+
+The SDK records a clean `official-release` build from [Pulp source](https://github.com/Generous-Corp/pulp/commit/8b1b9422ff330b27eef47efd45978b03c2195ce4)
+with Vellum 0.2.13 matching the [release lock](https://github.com/Generous-Corp/pulp/blob/8b1b9422ff330b27eef47efd45978b03c2195ce4/pulp.lock).
+The [library scan](release-evidence/receipts/pulp-1.317.0-public-arm64-scan.log)
+found zero forbidden markers across 117 libraries. The receipt is 790 bytes
+with SHA-256 `c74261be835173576b57b8ffa5aca3872ede2f05822ead51fbf7dff86d1e7334`.
+
+The [public contract](https://github.com/Generous-Corp/pulp/blob/8b1b9422ff330b27eef47efd45978b03c2195ce4/core/gpu_audio/include/pulp/gpu_audio/gpu_audio_program.hpp#L227-L230)
+still returns `CapabilityProgramKindUnavailable` for `NeuralA2` when validating
+a descriptor against a prepared capability. This SDK is for CI only.
+A2 realtime, runtime qualification, packaging, signing, live hosts and public
+TONE3000 release remain open.
+
+The steward merged [the four-slot VST3 harness](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/68)
+at [the verified merge commit](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/77f6f1ce3a6fb363a8bed55dfb1e86388bd82f65).
+The [native workflow repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/61/commits/22a01206f9b84e50364ca6012ad8250e292a968b)
+was under test on the GitHub-hosted ARM64 runner.
+
+## 2026-12-27 at 11:23 UTC
+
+The source checks on [TONE3000 main](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/96cadd831ad82ee34a2fe430ca9391aa97fdcf30)
+passed all 3 release checklist tests, 21 live receipt schema tests and 6
+publication verifier tests. The [test transcript](release-evidence/receipts/release-loop-1123-validator-suite.log)
+is 374 bytes with SHA-256 `18cb71fbc52651fdf2e7aebe4a10db3aa57229e117205635f67126f650977769`.
+These results cover the source checks only. They establish no package, signing,
+live host or publication result.
+
+## 2026-12-27 at 11:20 UTC
+
+**v0.0.4 remains on hold.** The latest public release was [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3).
+The [Pulp v1.317.0 workflow](https://github.com/Generous-Corp/pulp/actions/runs/52092450528)
+had 12 successful jobs. The [Darwin arm64](https://github.com/Generous-Corp/pulp/actions/runs/52092450528/job/161098465050)
+and [Darwin x64](https://github.com/Generous-Corp/pulp/actions/runs/52092450528/job/161098465059) smoke jobs were queued.
+GitHub returned HTTP 404 for the v1.317.0 release by tag. No official checksum
+manifest was available there. The CI archive is diagnostic only. Pulp 1.316.0
+remains held and A2 realtime support remains unverified.
+
+The eight pull requests below were open. Linux x64, Windows x64, CodeQL and three
+analysis jobs passed on each head. The required GitHub Actions `review-verdict`
+status is separate from these checks and from native macOS acceptance.
+
+| Pull request | Exact head | Native macOS | Review verdict |
+|---|---|---|---|
+| [PR 67](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/67) (ready) | [`92e547628d687bce7499e14725ec36488040fa5c`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/92e547628d687bce7499e14725ec36488040fa5c) | [success](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52085911438/job/161053194082) | [success](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52094436230) |
+| [PR 68](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/68) (ready) | [`14de993f2715f8b194100c93fa3ef5c3e3fb6f20`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/14de993f2715f8b194100c93fa3ef5c3e3fb6f20) | [success](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52094052363/job/161079349193) | [success](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52100709946) |
+| [PR 69](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/69) (ready) | [`728d51906619cda9808456838889193a0f6fb4f8`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/728d51906619cda9808456838889193a0f6fb4f8) | [queued](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52099517487/job/161096918748) | [success](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52099764059) |
+| [PR 70](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/70) (draft) | [`5388e71850bc1b5864dd1d894df02108033a72ba`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/5388e71850bc1b5864dd1d894df02108033a72ba) | [queued](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52090728649/job/161068653371) | [pending](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52091563473) |
+| [PR 71](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/71) (draft) | [`87379755729cd553c968dd03e2a4c16031187194`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/87379755729cd553c968dd03e2a4c16031187194) | [queued](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52092999429/job/161075930410) | No status |
+| [PR 72](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/72) (draft) | [`b5add16b615733add4b39e442e2161b2ddd66f8c`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b5add16b615733add4b39e442e2161b2ddd66f8c) | [queued](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52094452697/job/161080619223) | No status |
+| [PR 73](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/73) (draft) | [`129181b08559564d3f48ddddb4f97e5b37d05e32`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/129181b08559564d3f48ddddb4f97e5b37d05e32) | [queued](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52094891159/job/161082070383) | No status |
+| [PR 74](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/74) (draft) | [`f8647e4ec6eb299021794fba21688ab9c037c8ab`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f8647e4ec6eb299021794fba21688ab9c037c8ab) | [queued](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52098039021/job/161092198666) | No status |
+
+The steward owns admission. Verify the merge parents on main before using any
+change as a release input.
+
+## Earlier observations
+
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
 showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The latest release was checked on 2026-12-27 at 09:43 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
@@ -1523,3 +1691,209 @@ The hardware checks used diagnostic Pulp 1.309.0 for the A1 worker.
 The [Pulp neural node](https://github.com/Generous-Corp/pulp/blob/6b0f9bdacec5cb1eee6a6a2a9ff9511b2d8c0266/core/gpu_audio/src/gpu_neural_realtime_node.cpp#L457)
 still lacks GPU admission tracing. Live DAW checks and release qualification
 remain open.
+
+## 2026-12-27 execution-loop update — 13:05 UTC
+
+The exact v0.0.4 package remains the single qualified build candidate. The
+post-staple package at
+`/Users/danielraffel/agent-worktrees/tone3000-v004-components-v1317-r2/TONE3000-0.0.4-signed.pkg`
+is 92,548,804 bytes with SHA-256
+`461e793be1ca366c8fd915b985e80a70296326fd21c163badb5f978eefa3c5f7`.
+`pkgutil --check-signature` reports a trusted Developer ID Installer signature
+and trusted Apple notarization, `xcrun stapler validate` passes, and
+`spctl --assess --type install --verbose=4` reports `accepted` from Notarized
+Developer ID. This is package evidence only. It does not qualify live DAW
+verification or the runtime matrix.
+
+PR76 exact head `84cc594e910f1d5cb643f3af8955b736bea4b813` has the Astra
+APPROVE receipt and 31 passing focused tests, but GitHub currently reports
+`mergeable=false`, `mergeable_state=dirty` against `main`. The review-verdict
+workflow startup failed on the current head. A separate repair lane is merging
+`origin/main` with rerere disabled, then will rerun the focused tests and seek a
+fresh exact-head Astra review. No package files are involved.
+
+PR73 exact head `b7f90cf5fcd8936942592b46c438b998e945d939` has all seven checks
+green and the standing reviewer `APPROVE head:b7f90cf5fcd8936942592b46c438b998e945d939`.
+It remains under steward admission. PR75 stays draft at
+`c9fb564a5738068ff418a9b7fc21eab0d3f9bc62` until its latest ledger additions
+receive exact-head review.
+
+The matrix lane has started a fresh public-SDK A1 diagnostic from the exact
+installer source. It is diagnostic until all 18 one/four-instance cells at
+44.1, 48 and 96 kHz, 32/64/128 frames, meet the release residual, deadline,
+fallback and provenance gates. Vellum editor fixes are confirmed as ancestors
+of locked Vellum 0.2.13 at `f86cb468d7abda91c18bfb6428f4d1a08ea47ebe` and
+`34ae8fbca5f0e00899fc2d861a8b9b0ee09379c9`, but live editor verification in
+Logic, REAPER and Pro Tools remains open.
+
+## 2026-12-27 execution-loop update — 13:12 UTC
+
+A new exact-package validation pass exposed a release-blocking packaging defect.
+The current r2 package's component BOMs were regenerated with `mkbom -s`, which
+stripped file modes from all 187 BOM entries. The repaired validator therefore
+fails closed on the package root with `BOM mode or link mismatch: .` under both
+normal and restrictive umasks. This is a package defect, not a validator waiver,
+and the current package is held from publication.
+
+The diagnostic transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119/drain-1303/pr76-bom-diagnostic.log`,
+5,848 bytes, SHA-256
+`32db122c8536376d5ddf262bf611b806b4d538da9ad08348fcf515eb21abf660`.
+The native pkgbuild control transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119/drain-1303/pr76-bom-controls.log`,
+1,747 bytes, SHA-256
+`6720051c430aa379d7f1612732c7630aa0692c3e3327833f88932c611450e506`.
+
+The package lane is rebuilding from native pkgbuild output while preserving the
+same exact source, official Pulp 1.317.0 SDK, Vellum 0.2.13, component payloads,
+and provenance. It must produce fresh signed, notarized, stapled and Gatekeeper-
+accepted bytes before any release review or publication. The prior package hash
+`461e793be1ca366c8fd915b985e80a70296326fd21c163badb5f978eefa3c5f7` remains a
+recovery reference only.
+
+## 2026-12-27 execution-loop update — 13:13 UTC
+
+The fresh public Pulp 1.317.0 A1 runtime matrix completed as a diagnostic run
+and failed the release gates. It recorded all 18 cells, 582 files and
+233,716 callbacks. Across the run there were 2,838 deadline misses and 793
+callback overruns, 70,312 GPU blocks and zero reported fallbacks. Repeated WAVs
+and isolated CPU controls matched, but lane 4 at 44.1 kHz exceeded the residual
+limit in all three buffer cells, with peak residuals from -92.1282 to -92.1859
+dBFS. The 96 kHz GPU first signed-sum check also failed at
+`-1.6026659762355848` versus `-1.60268`. Only the 48 kHz single-instance
+128-frame cell retained a comparison. No matrix cell qualifies v0.0.4.
+
+The verified diagnostic receipt is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/qualified-source-matrix-1304/m3/rates/diagnostic.json`,
+1,082,312 bytes, SHA-256
+`ec0118ef97cbda13f0962c68c50d7582bff37f64f40dc5123cb26df665abf44d`.
+The matrix lane is auditing the overrun classification and will open a small
+harness repair only if the finding is locally actionable. The failed runtime
+result remains diagnostic and does not claim A2 realtime support.
+
+## 2026-12-27 execution-loop update — 13:22 UTC
+
+**Public release remains on hold.** The replacement r3 installer passed package
+validation. The failed runtime matrix, A2 provider and live Logic, REAPER and
+Pro Tools gates remain open. This installer supersedes r2 for package checks.
+
+The [product source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/626220dd9cab0906cefc018c0b8a5246c021c8bf)
+uses the [Pulp 1.317.0 release](https://github.com/Generous-Corp/pulp/commit/8b1b9422ff330b27eef47efd45978b03c2195ce4)
+and Vellum 0.2.13. The validator scanned 117 SDK libraries and
+matched both pinned archive digests.
+
+| Verified input or output | Bytes | SHA-256 |
+|---|---:|---|
+| Pulp SDK | 197,195,252 | `1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406` |
+| Vellum SDK | 75,520,545 | `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98` |
+| Signed installer submitted to Apple | 92,727,349 | `7a0b9b62ae5ab1009743f428b423c2dd0823e3e069e3848328920faa0785e112` |
+| Stapled `TONE3000-0.0.4.pkg` | 92,729,160 | `4dc04f22c8b0edb17bb125366be73f861c11d68a154b16a5a88cb089dfa47acf` |
+| `TONE3000-0.0.4.pkg.sha256` | 85 | `b7b55af60bf226a7768a6cf70fb89c09e177be40d42894fb81cfeb6ec3762374` |
+
+Native `pkgbuild` preserved the full BOM for every component. All 187 entries
+have matching modes and root ownership in the BOM and cpio. All 133 regular
+files match the original signed bundles. The five format executables and their
+five Vellum providers match the Apple tickets by path and CDHash. Standalone,
+AUv2, VST3, CLAP and Apple-only AAX passed strict Developer ID verification.
+
+Apple accepted submission `cd20deba-bcc5-46ff-9f6f-f4c5c6fe8dbf`.
+`stapler validate` passed, `pkgutil --check-signature` reported a trusted
+notarization and `spctl --assess --type install` returned `accepted` from
+`Notarized Developer ID`. The [repaired validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/cde2830e163ef5dabccd2af9d0f2451c380de1af)
+also passed all 230 release tests in a clean session with the tagged SDK source.
+
+The local installer is `/Users/danielraffel/agent-worktrees/tone3000-v004-components-v1317-r3-1313/native/TONE3000-0.0.4.pkg`.
+The following receipts are under `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119/native-r3-1313`.
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `native-r3-manifest.json` | 12,084 | `8f9795e7356249f0919925c82e5cb08ee5b96a96d446c1f2c6df53e4fdfacc74` |
+| `apple-log.json` | 6,302 | `e4d9eaba67b7a93084d616d209597502101ea59b352101e8b2b7a340a721cf23` |
+| `staple-gatekeeper.log` | 1,701 | `cddf7692ac5a976b982d20cf21a60aed18bbda0da1ceadaba7429f5cf0970b38` |
+| `validator.json` | 536 | `fda08884d58b78ffc8aeadd0d39b107f8b9c18f17e9b47e68e85419607bf6b9d` |
+| `validator.log` | 9,462 | `90bf249d66f2e8cb948232e497fca792c77fc221c52274cf0b4b1401e8cef975` |
+
+The [validator repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/76)
+has a clean-session transcript at `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119/drain-1303/pr76-clean-full.log`,
+25,192 bytes, SHA-256 `fdfe36ffe2d9c9b13864514320cbe7ba957707be79081a75f584b6eca6c99f94`.
+No host or publication receipt is implied.
+
+## 2026-12-27 at 13:38 UTC, reconciled through 13:41 UTC
+
+**Release held.** [Validator PR 76](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/76)
+[merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/21b9f52c68671560c303b58a9d63abd972ab8303)
+at 13:35:44 UTC. Its second parent and all three changed files match the
+[reviewed revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/cde2830e163ef5dabccd2af9d0f2451c380de1af).
+The merged validator reproduced the r3 receipt byte for byte. All 230 macOS
+release tests passed without skips in 102.848 seconds.
+
+| Open work at this checkpoint | Evidence and limits |
+|---|---|
+| [Matrix PR 77](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/77) | The [diagnostic repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/9fead264d567e4a03276e1ae43b1a5516fffac5a) preserves the four-instance overrun failures. The failed matrix still disqualifies r3. |
+| [Checklist PR 78](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/78) | The [two proposed files](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3f4ec0fea6f7f534343c3c7777260867a86a9102) and merged validator passed 10 focused tests in 12.716 seconds. Seven CI checks and the integrated Astra advisory passed. Standing review requested. |
+| [Editor PR 79](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/79) | The [catalog sign-in change](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/75a1a5c7f17c777b4f36daca506f7570f852a496) defers the saved-session lookup. Verify editor startup and rendering on the final build. |
+| [Pulp PR 14357](https://github.com/Generous-Corp/pulp/pull/14357) | The [CPU A2 declaration repair](https://github.com/Generous-Corp/pulp/commit/3b1d3dbcb29d155ade7ceaca4100774054a2df65) and [realtime admission guard](https://github.com/Generous-Corp/pulp/commit/67b90a0a6db85ed11590346c711b1659f8578c54) await admission. The [review verdict](https://github.com/Generous-Corp/pulp/actions/runs/52116637606/job/161151658869) failed. Neither CPU fallback nor blocking readback qualifies A2 GPU execution. |
+
+M5 recorded the four installed plug-in executables at 13:28 UTC. At 13:40 UTC
+all five installed executables and their five Vellum providers matched the r3
+manifest by path, size, SHA-256 and CDHash. Strict signature checks passed.
+The four recorded inodes were unchanged. These checks establish installed
+identity only. Receipts are under
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119`.
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `native-r3-1313/m5-installed-r3-receipt.json` | 1,651 | `b55cd798d6f9cb5353ffd78291646cf4b284cb4118781e73038c77afc746d3b6` |
+| `drain-1303/installed-r3-all-1340.json` | 5,364 | `d4fbe679bf2065181b2a8830ce1da108289ac8b72899bbac6d0d94be7643e907` |
+| `drain-1303/pr76-merged-validator.json` | 536 | `fda08884d58b78ffc8aeadd0d39b107f8b9c18f17e9b47e68e85419607bf6b9d` |
+| `drain-1303/pr76-merged-clean-suite.log` | 25,192 | `b8ae546a4714efecf7e226f3b862aceb238aad1b72eb10eb31352200d8e8be06` |
+| `drain-1303/checklist-merged76-focused.log` | 996 | `0f8a6d3fb674d7d11c501aa1b7e67157ca377e190c53b5c0883c87535d20d23f` |
+
+The M5s provider team owns the A2 GPU path and calibration. A clean SDK with
+that path, eligibility checks and independent one- and four-instance runs at
+44.1/48/96 kHz with 32/64/128 frames remain required. The r3 AAX carries only
+Apple signatures. Retail Pro Tools acceptance depends on access to a
+configured PACE signing host and a live test of the resulting payload. Fusion
+copy protection is optional. Rebuild, sign, notarize, staple and revalidate any changed payload,
+then verify those exact bytes in Logic, REAPER and Pro Tools before final
+Astra review and public publication.
+
+## 2026-12-27 at 13:52 UTC
+
+**Release held.** M5s selected [Pulp PR 14358](https://github.com/Generous-Corp/pulp/pull/14358)
+as the canonical CPU A2 implementation. The [compared revision](https://github.com/Generous-Corp/pulp/commit/16e9ce26764d4b3f43a3e19bafa0d93fb0c1b6c6)
+validates one stream, limits aggregate ring memory and adds Full reference samples.
+Only the arena can submit, reset or release the program. [Pulp PR 14357](https://github.com/Generous-Corp/pulp/pull/14357)
+is held. Preserve its [provider lifetime and realtime safeguards](https://github.com/Generous-Corp/pulp/commit/90ddbd9bc74943390655414b311de877933a7d05)
+before closing it. Test the `provider_alive` check and the refusal of CPU
+fallback when `realtime_required` is set. The diff from the held revision to
+the selected revision is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119/drain-1303/pulp/pr14357-vs-14358-1349.diff`,
+21,324 bytes with SHA-256 `be794736c43ee1aa55081cbd80fe534d3f834d95037259b7aa0f850277d56575`.
+Neither revision establishes A2 GPU delivery.
+
+[Matrix PR 77](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/77)
+[merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/4782779ddd2db0a77d3183f0c5c9a251c365c93c)
+at 13:44:34 UTC with both reviewed files unchanged. The merge passed 57 tests.
+The 157-byte transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119/drain-1303/pr77-merged-tests.log`
+with SHA-256 `2319d9df793660bd1d021774bedcc1cec3d394745781ec9d1f4715e20697ff17`.
+The failed runtime cells remain disqualified. The [standing reviewer approved the checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/78#issuecomment-8121768832).
+
+[Editor PR 79](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/79)
+passed seven checks and advisory Astra review at the
+[tested revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/75a1a5c7f17c777b4f36daca506f7570f852a496).
+On M5, the offscreen AUv2, CLAP and VST3 diagnostics opened 33 times, verified
+101 frames and ran 18,189 empty-rig callbacks at 48 kHz and 128 frames without
+errors or overruns. **Lifecycle failed.** One VST3 layer survived the two-second
+close check. All 234 layer observations in the separate TONE3000 and PulpGain
+controls showed detached 1×1 layers without contents, delegates or post-close
+drawing. These builds establish no live sign-in, DAW, GPU audio or package result.
+
+Editor evidence is under
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/qualified-source-matrix-1304/editor`.
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `ten2-results.json` | 3,153 | `26178bce09c72a434c7c35fdaeb41bb90911462ac67be65ac740e7dfb0d8a6fc` |
+| `layers-all.json` | 68,959 | `b149a644677262f38104929306022f0594b306d99ca93574e45c5b9fdc664ad3` |
+| `editor-2.md` | 2,387 | `6d7c10f704b0fccec984cae44b7a45e576b643c44951d64c9bf1393b3fcfe70e` |
