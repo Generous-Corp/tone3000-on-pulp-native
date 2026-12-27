@@ -29,6 +29,16 @@ the added delay and explains when a model runs on CPU. A2 Lite and Full,
 cabinets and reverb IRs use the CPU. A GPU preference alone does not
 establish GPU delivery.
 
+### Restoring catalog sign-in on macOS
+
+The first catalog action in each editor can ask macOS for access to the
+saved sign-in. The editor stays responsive while macOS waits for an answer.
+Lookups in the same plug-in module run one at a time, so another editor may
+also show **Restoring…** until the first prompt is resolved. Closing an
+editor discards its result. macOS can keep a prompt open, and unloading
+the plug-in module can wait for that prompt. Respond to the prompt before
+quitting the host. Declining access still lets you sign in manually.
+
 ### Build and install with AAX
 
 For local AAX development, use the [Pulp v1.309.0 macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/tag/v1.309.0).

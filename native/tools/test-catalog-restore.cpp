@@ -64,6 +64,12 @@ int main() {
           "Login overtook the saved sign-in lookup");
   for (int frame = 0; frame < 100; ++frame)
     require(!auth.update(Activity::catalogAction) && auth.refreshing(), "duplicate read");
+  {
+    CatalogSignIn other(delayedRead, offlineRequest);
+    require(other.update(Activity::catalogAction) && other.refreshing(),
+            "second editor did not enter restore while the first was pending");
+    require(!other.update(Activity::idle) && reads == 1, "unexpected overlapping OS prompts");
+  } // A queued read from a closed editor must not open a second prompt.
   login.dismiss(auth);
   require(auth.refreshing(), "Back cancelled the saved sign-in lookup");
   std::binary_semaphore networkRan{0};
@@ -102,6 +108,16 @@ int main() {
   require(!cancelled.update(Activity::catalogAction) && !cancelled.refreshing() &&
               cancelled.accessToken.empty() && cancelled.refreshToken.empty() && requests == 1 &&
               reads == 3, "cancelled lookup revived an old session");
+  for (auto submit : {
+           +[](pulp::runtime::BackgroundJobFunction) -> pulp::runtime::BackgroundJobHandle { throw 1; },
+           +[](pulp::runtime::BackgroundJobFunction) { return pulp::runtime::BackgroundJobHandle{}; }}) {
+    CatalogSignIn unavailable(delayedRead, offlineRequest, submit);
+    login.request();
+    require(unavailable.update(Activity::catalogAction) && !unavailable.refreshing() &&
+                unavailable.status.empty() && login.take(unavailable.refreshing(), false) &&
+                !unavailable.update(Activity::catalogAction) && reads == 3 && requests == 1,
+            "failed worker submission blocked manual Login or retried");
+  }
   std::puts("PASS: delayed restore, editor progress, independent catalog, Login, Back, cancellation, "
-            "editor teardown, invalid and missing saved sign-in");
+            "overlapping editors, teardown, missing or invalid sign-in, worker failure");
 }

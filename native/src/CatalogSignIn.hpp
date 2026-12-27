@@ -23,9 +23,12 @@ public:
     return CatalogRefreshPolicy::signOutStatus(erased);
   }
 
+  using LookupSubmit = pulp::runtime::BackgroundJobHandle (*)(pulp::runtime::BackgroundJobFunction);
+
   CatalogSignIn() = default;
-  CatalogSignIn(std::string (*readSaved)(), decltype(&catalogRequest) request)
-      : readSaved_(readSaved), request_(request) {}
+  CatalogSignIn(std::string (*readSaved)(), decltype(&catalogRequest) request,
+                LookupSubmit submitLookup = scheduleLookup)
+      : readSaved_(readSaved), request_(request), submitLookup_(submitLookup) {}
   CatalogSignIn(const CatalogSignIn&) = delete;
   CatalogSignIn& operator=(const CatalogSignIn&) = delete;
   ~CatalogSignIn() { cancel(); }
@@ -47,26 +50,38 @@ private:
 
   // An OS approval dialog can outlive this editor. Keep it off the editor
   // thread and leave the catalog worker available to other instances.
-  void beginLookup() {
+  static pulp::runtime::BackgroundJobHandle scheduleLookup(pulp::runtime::BackgroundJobFunction read) {
     static pulp::runtime::BackgroundJobService lookups;
-    auto saved = std::make_shared<std::string>();
-    job_ = lookups.submit({.name = "TONE3000 saved sign-in"},
-        [saved, read = readSaved_](auto& job) {
-          try {
-            auto token = read();
-            if (!job.is_cancelled() && CatalogRefreshPolicy::validToken(token))
-              *saved = std::move(token);
-          } catch (...) {
-            // An unavailable store should still allow a manual sign-in.
-          }
-        });
-    lookup_ = std::move(saved);
-    status = "Restoring TONE3000 sign-in…";
+    return lookups.submit({.name = "TONE3000 saved sign-in"}, std::move(read));
+  }
+
+  void beginLookup() noexcept {
+    try {
+      auto saved = std::make_shared<std::string>();
+      status = "Restoring TONE3000 sign-in…";
+      job_ = submitLookup_([saved, read = readSaved_](auto& job) {
+        try {
+          auto token = read();
+          if (!job.is_cancelled() && CatalogRefreshPolicy::validToken(token))
+            *saved = std::move(token);
+        } catch (...) {
+          // An unavailable store should still allow a manual sign-in.
+        }
+      });
+      if (job_.valid()) {
+        lookup_ = std::move(saved);
+        return;
+      }
+    } catch (...) {
+      // Worker creation or submission can fail before a handle is returned.
+    }
+    status.clear();
   }
 
   std::shared_ptr<std::string> lookup_;
   std::string (*readSaved_)() = readSavedRefreshToken;
   decltype(&catalogRequest) request_ = catalogRequest;
+  LookupSubmit submitLookup_ = scheduleLookup;
 
 public:
   [[nodiscard]] bool signOut() {
