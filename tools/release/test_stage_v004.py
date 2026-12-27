@@ -17,6 +17,22 @@ import validate_v004 as gate
 from test_verify_sdk_v004 import SDKFixture, write
 
 
+REHEARSAL_CLIENT = "public.fixture~id_1-2"
+
+
+def catalog_image(fmt, literals):
+    """One thin arm64 image with a __TEXT,__cstring section for the staged client."""
+    command_size = 72 + 80
+    offset = 32 + command_size
+    header = struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, 2 if fmt == "Standalone" else 8,
+                         1, command_size, 0, 0)
+    segment = struct.pack("<II16s4Q4I", 0x19, command_size, b"__TEXT", 0, 16384,
+                          0, offset + len(literals), 5, 5, 1, 0)
+    section = struct.pack("<16s16sQQ8I", b"__cstring", b"__TEXT", offset, len(literals),
+                          offset, 0, 0, 0, 2, 0, 0, 0)
+    return header + segment + section + literals
+
+
 def fixture_png(raw=None, size=1):
     if raw is None:
         raw = (b"\x00" + b"\xff\xff\xff\xff" * size) * size
@@ -76,6 +92,34 @@ def fixture_icon(raw=b"\x00\xff\xff\xff\xff", tag=b"ic09"):
     return fixture_icns([(tag, fixture_png(raw, stage.ICNS_PNG_SIZES.get(tag, 512)))])
 
 
+class CatalogClientChecks(unittest.TestCase):
+    def test_only_exact_client_literals_count(self):
+        rehearsal = REHEARSAL_CLIENT.encode()
+        client = rehearsal + b".other"
+        stage.check_catalog_client(catalog_image("AU", client + b"\0"), "AU", client)
+        for literals in (b"prefix" + client + b"\0", (client + b"\0") * 2, b"unrelated\0"):
+            image = catalog_image("AU", literals) + client + b"\0"
+            with self.assertRaisesRegex(ValueError, "configured catalog client"):
+                stage.check_catalog_client(image, "AU", client)
+        both = client + b"\0" + rehearsal + b"\0"
+        with self.assertRaisesRegex(ValueError, "catalog rehearsal fixture"):
+            stage.check_catalog_client(catalog_image("AU", both), "AU", client)
+
+    def test_catalog_string_section_must_be_complete_and_in_text(self):
+        client = os.urandom(8).hex().encode()
+        original = catalog_image("Standalone", client + b"\0")
+        section = 32 + 72
+        for field, value in ((32 + 64, 2), (section + 16, 0), (section + 40, 0xffffffff),
+                             (section + 48, 1), (section + 64, 0)):
+            image = bytearray(original)
+            struct.pack_into("<I", image, field, value)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "string section"):
+                stage.check_catalog_client(bytes(image), "Standalone", client)
+        for image in (original[:-1], original[:-1] + b"x", original.replace(b"__cstring", b"__missing")):
+            with self.assertRaisesRegex(ValueError, "string section"):
+                stage.check_catalog_client(image, "Standalone", client)
+
+
 class StageChecks(SDKFixture):
     def setUp(self):
         super().setUp()
@@ -86,6 +130,8 @@ class StageChecks(SDKFixture):
         checker.parent.mkdir(parents=True, exist_ok=True)
         checker.write_text("# mocked by StageChecks.check")
         self.pack_sdk()
+        # Don't offer another reusable example client for a distribution build.
+        self.client = "test." + os.urandom(8).hex()
         self.records = {}
         for fmt, bundle in fixture.bundles.items():
             dest = args.build if fmt == "Standalone" else args.build / fmt
@@ -139,7 +185,8 @@ class StageChecks(SDKFixture):
                 "PULP_CONTROL_ARTIFACT_PLATFORM_DARWIN_V1",
                 "PULP_CONTROL_ARTIFACT_ARCH_ARM64_V1",
             )
-            binary.write_bytes(binary.read_bytes() + b"\0" + "\0".join(markers).encode("ascii"))
+            literals = "\0".join((*markers, self.client, "")).encode("ascii")
+            binary.write_bytes(catalog_image(fmt, literals))
             write(record.parent / (stem + "-report.json"), dict(schema="dev.pulp.control/shipping-report@1",
                      verdict="pass", target="Tone3000Native", format=control_fmt, platform="darwin",
                      architectures=["arm64"], profile="production-stripped", artifact=str(binary.resolve()),
@@ -177,7 +224,7 @@ CMAKE_BUILD_TYPE:STRING=Release
 CMAKE_OSX_ARCHITECTURES:STRING=arm64
 Pulp_DIR:PATH={args.sdk_prefix / 'lib/cmake/Pulp'}
 T3K_BUILD_VERSION:STRING=0.0.4
-T3K_CATALOG_CLIENT_ID:STRING=public.fixture~id_1-2
+T3K_CATALOG_CLIENT_ID:STRING={self.client}
 T3K_REQUIRE_CATALOG_SIGN_IN:BOOL=ON
 T3K_AAX_PREVIEW:BOOL=ON
 T3K_MACOS_AUV3:BOOL=OFF
@@ -185,6 +232,10 @@ T3K_PROCESSOR_ONLY:BOOL=OFF
 T3K_FORMAT_TEST_ONLY:BOOL=OFF
 PULP_ENABLE_AAX:UNINITIALIZED=ON
 """)
+        self.pin_executables()
+
+    def pin_executables(self):
+        args = self.args
         binaries = [record.parents[1] / "MacOS" / gate.NAME for record in self.records.values()]
         args.build_checksums = self.fixture.root / "governed-build.sha256"
         args.build_checksums.write_text("".join(
@@ -599,7 +650,7 @@ file(WRITE "${REPORT}" "${REPORT_JSON}")
         self.check()
 
     def test_catalog_sign_in_requires_a_single_valid_client_id(self):
-        item = "T3K_CATALOG_CLIENT_ID:STRING=public.fixture~id_1-2"
+        item = f"T3K_CATALOG_CLIENT_ID:STRING={self.client}"
         cache = self.cache.read_text()
         for bad in ("", item.partition("=")[0] + "=", item + "/", item + "\n" + item,
                     item.replace(":STRING=", ":UNINITIALIZED=")):
@@ -607,6 +658,37 @@ file(WRITE "${REPORT}" "${REPORT_JSON}")
             with self.subTest(setting=bad), self.assertRaisesRegex(ValueError, "T3K_CATALOG_CLIENT_ID"):
                 self.check()
             self.assertFalse(self.args.stage.exists())
+
+    def test_rehearsal_catalog_client_stops_staging_before_sdk_checks(self):
+        self.cache.write_text(self.cache.read_text().replace(self.client, REHEARSAL_CLIENT))
+        with patch.object(stage, "verify_sdk", wraps=stage.verify_sdk) as verify:
+            with self.assertRaisesRegex(ValueError, "catalog rehearsal fixture") as error:
+                self.check()
+            verify.assert_not_called()
+        self.assertNotIn(REHEARSAL_CLIENT, str(error.exception))
+        self.assertFalse(self.args.stage.exists())
+
+    def test_rehearsal_executable_rejected_even_with_changed_cache_and_fresh_checksums(self):
+        for fmt, record in self.records.items():
+            binary = record.parents[1] / "MacOS" / gate.NAME
+            original = binary.read_bytes()
+            binary.write_bytes(original.replace(self.client.encode(), REHEARSAL_CLIENT.encode()))
+            self.pin_executables()
+            self.args.stage = self.fixture.root / f"stage-{fmt}"
+            with self.subTest(fmt=fmt):
+                with self.assertRaisesRegex(ValueError, fmt + ".*catalog rehearsal fixture") as error:
+                    self.check()
+                self.assertNotIn(REHEARSAL_CLIENT, str(error.exception))
+                self.assertNotIn(self.client, str(error.exception))
+                self.assertFalse(self.args.stage.exists())
+            binary.write_bytes(original)
+
+    def test_catalog_client_must_match_the_governed_executables(self):
+        self.cache.write_text(self.cache.read_text().replace(self.client, self.client[1:]))
+        with self.assertRaisesRegex(ValueError, "catalog client") as error:
+            self.check()
+        self.assertNotIn(self.client[1:], str(error.exception))
+        self.assertFalse(self.args.stage.exists())
 
     def test_read_only_build_info_remains_read_only_and_source_is_untouched(self):
         original = self.records["AAX"]

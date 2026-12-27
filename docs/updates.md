@@ -26,16 +26,20 @@ users updating AU, VST3, and CLAP.
 
 ## Publishing from a local build host
 
-GitHub Actions reads the public OAuth client ID from the repository secret
-`T3K_CATALOG_CLIENT_ID`. For a fresh local build, export the same variable or
-pass it explicitly to CMake. Keep the TONE3000 secret key out of release builds.
+The current GitHub Actions checks do not supply a registered catalog client.
+For local distribution builds, obtain the public OAuth client ID from the
+independent TONE3000 registration record. Set `T3K_CATALOG_CLIENT_ID` in the
+build environment before configuring a fresh build directory with
+`-DT3K_REQUIRE_CATALOG_SIGN_IN=ON`. An existing CMake cache can retain an old
+value. Keep the secret key out of builds and logs.
 
-Configure the distribution build with `-DT3K_REQUIRE_CATALOG_SIGN_IN=ON` and
-`-DT3K_CATALOG_CLIENT_ID=<registered public client ID>`. All native editor
-targets use this shared setting. Before publishing, open each shipped plugin
-format in its host and verify that a signed-out user can start sign-in, complete
-it, and load a catalog tone. Check AU in Logic even if the standalone app is
-already signed in.
+The [staging check](../tools/release/stage_v004.py) rejects the known rehearsal
+client in the cache or any of the five executables. It checks that each
+executable contains the configured client. This check cannot establish service
+registration. Verify the signed installer payload against the registration
+record and test sign-in in each shipped format. Start signed out, complete
+sign-in and load a catalog tone. Check AU in Logic even if the standalone
+app is already signed in.
 
 Use the managed GitHub App through `ghapp` for releases built and
 qualified on local infrastructure. Spectr 1.0.14 used this path to
