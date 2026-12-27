@@ -126,16 +126,16 @@ def check_generated_resources(resources, fmt):
         stem + ".json": dict(schema="dev.pulp.control/shipping-artifact@1", target="Tone3000Native",
                             ordinary_production=True, **controls),
         stem + "-report.json": dict(schema="dev.pulp.control/shipping-report@1", verdict="pass",
-                                    platform="darwin-arm64", **controls),
+                                    platform="darwin", architectures=["arm64"], **controls),
     }
     inspector = resources / "Tone3000Native.inspector-capabilities.json"
     shipping = resources / (stem + ".json")
     report = resources / (stem + "-report.json")
     required = [inspector, shipping, report]
-    if fmt == "AU":
-        required.extend((resources / "ThirdPartyNotices.json",
-                         resources / "ThirdPartyNotices.txt",
-                         resources / "AppIcon.icns"))
+    required.extend((resources / "ThirdPartyNotices.json",
+                     resources / "ThirdPartyNotices.txt"))
+    if fmt != "AAX":
+        required.append(resources / "AppIcon.icns")
     require(all(path.is_file() and not path.is_symlink() for path in required),
             f"{fmt}: missing or incomplete control manifest set")
     base = {"LICENSE", "upstream-source.json", "ModelNotices", "pulp-build-info.json"}

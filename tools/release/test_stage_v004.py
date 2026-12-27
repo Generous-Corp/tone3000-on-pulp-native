@@ -46,13 +46,13 @@ class StageChecks(SDKFixture):
                      target="Tone3000Native", format=control_fmt, profile="production-stripped",
                      ordinary_production=True, control_manifest_sha256=hashlib.sha256(inspector.read_bytes()).hexdigest()))
             write(record.parent / (stem + "-report.json"), dict(schema="dev.pulp.control/shipping-report@1",
-                     verdict="pass", target="Tone3000Native", format=control_fmt, platform="darwin-arm64",
-                     profile="production-stripped"))
-            if fmt == "AU":
-                write(record.parent / "ThirdPartyNotices.json", dict(schema="pulp.third-party-notices.v1",
-                         product=gate.NAME, target="Tone3000Native_AU", format="AU"))
-                (record.parent / "ThirdPartyNotices.txt").write_text(
-                    f"Third-party notices for {gate.NAME} (AU)\n")
+                     verdict="pass", target="Tone3000Native", format=control_fmt, platform="darwin",
+                     architectures=["arm64"], profile="production-stripped"))
+            write(record.parent / "ThirdPartyNotices.json", dict(schema="pulp.third-party-notices.v1",
+                     product=gate.NAME, target="Tone3000Native_" + fmt, format=fmt))
+            (record.parent / "ThirdPartyNotices.txt").write_text(
+                f"Third-party notices for {gate.NAME} ({fmt})\n")
+            if fmt != "AAX":
                 (record.parent / "AppIcon.icns").write_bytes(b"icns" + (12).to_bytes(4, "big") + b"icon")
             info = stage.read_record(record)
             shutil.copyfile(self.provider, build / "Contents/MacOS" / self.provider.name)
@@ -219,15 +219,22 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
 
     def test_generated_resource_set_is_required(self):
         folder = self.records["AU"].parent
-        for name in ("Tone3000Native.AUv2.control-shipping-report.json", "ThirdPartyNotices.json",
-                     "ThirdPartyNotices.txt", "AppIcon.icns"):
-            path = folder / name
-            original = path.read_bytes()
-            path.unlink()
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "missing or incomplete control manifest set"):
-                self.check()
-            self.assertFalse(self.args.stage.exists())
-            path.write_bytes(original)
+        for fmt, record in self.records.items():
+            folder = record.parent
+            names = ["Tone3000Native." + ("AUv2" if fmt == "AU" else fmt)
+                     + ".control-shipping-report.json", "ThirdPartyNotices.json",
+                     "ThirdPartyNotices.txt"]
+            if fmt != "AAX":
+                names.append("AppIcon.icns")
+            for name in names:
+                path = folder / name
+                original = path.read_bytes()
+                path.unlink()
+                with self.subTest(fmt=fmt, name=name), self.assertRaisesRegex(
+                        ValueError, "missing or incomplete control manifest set"):
+                    self.check()
+                self.assertFalse(self.args.stage.exists())
+                path.write_bytes(original)
 
     def test_generated_resources_match_the_product_and_format(self):
         folder = self.records["AU"].parent
@@ -247,8 +254,9 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         write(shipping, manifest)
         report = folder / (stem + "-report.json")
         value = dict(schema="dev.pulp.control/shipping-report@1", format="AUv2",
-                     platform="darwin-arm64", profile="production-stripped", verdict="pass")
-        for defect in (dict(format="AAX"), dict(platform="linux-x64"), dict(verdict="fail")):
+                     platform="darwin", architectures=["arm64"], profile="production-stripped", verdict="pass")
+        for defect in (dict(format="AAX"), dict(platform="linux"), dict(architectures=["x86_64"]),
+                       dict(verdict="fail")):
             write(report, {**value, **defect})
             with self.subTest(defect=defect), self.assertRaisesRegex(ValueError, "generated resource"):
                 self.check()
