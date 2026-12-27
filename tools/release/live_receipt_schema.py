@@ -170,9 +170,9 @@ def validate_path_observation(value, name: str):
 
 
 def path_name(value) -> str:
+    validate_path_observation(value, "GPU_or_CPU_path")
     if isinstance(value, str):
         return value.strip().casefold()
-    validate_path_observation(value, "GPU_or_CPU_path")
     return value.get("path", value.get("selected_path")).strip().casefold()
 
 
@@ -202,21 +202,21 @@ def validate_gpu_status_observation(value, name: str):
         latency_values = []
         if separator and label in {"gpu audio", "gpu ready", "gpu + cpu fallback", "cpu fallback",
                                    "audio engine unknown"}:
-            segments = detail.split(" · ")
+            segments = [segment.strip() for segment in detail.split("·")]
             for segment in segments:
                 if segment.startswith("gpu blocks "):
                     counter = segment.removeprefix("gpu blocks ")
-                    require(counter.isdigit(),
+                    require(re.fullmatch(r"[0-9]+", counter) is not None,
                             f"required observation {name} must use non-negative GPU block counts")
                     block_counts.append(int(counter))
                 elif segment.startswith("fallback "):
                     counter = segment.removeprefix("fallback ")
-                    require(counter.isdigit(),
+                    require(re.fullmatch(r"[0-9]+", counter) is not None,
                             f"required observation {name} must use non-negative fallback counts")
                     fallback_counts.append(int(counter))
                 elif segment.startswith("cpu nam "):
                     count = segment.removeprefix("cpu nam ")
-                    require(count.isdigit(),
+                    require(re.fullmatch(r"[0-9]+", count) is not None,
                             f"required observation {name} must use non-negative CPU stage counts")
                     cpu_stage_counts.append(int(count))
                 elif re.fullmatch(r"\+[0-9]+ samples", segment):
@@ -238,13 +238,11 @@ def validate_gpu_status_observation(value, name: str):
                 require(not block_counts or block_counts[0] > 0,
                         f"required observation {name} GPU audio status must report delivered GPU blocks")
         elif separator and label == "cpu audio":
-            engine_labels = {"gpu audio", "gpu ready", "gpu + cpu fallback",
-                             "cpu fallback", "audio engine unknown"}
-            for segment in detail.split(" · "):
-                require(segment not in engine_labels,
-                        f"required observation {name} CPU audio status has contradictory engine detail")
-                require(not segment.startswith(("gpu blocks ", "fallback ", "cpu nam ", "+")),
-                        f"required observation {name} CPU audio status has contradictory delivery detail")
+            segments = [segment.strip() for segment in detail.split("·")]
+            allowed_cpu_details = {"gpu preferred", "load an a1 wavenet model for gpu audio",
+                                   "enable a bypassed a1 wavenet model"}
+            require(all(segment in allowed_cpu_details for segment in segments),
+                    f"required observation {name} CPU audio status has unsupported detail")
         return label
 
     if isinstance(value, str):
@@ -282,6 +280,9 @@ def _group_identity(value, name: str, index: int) -> str:
     if isinstance(value, str):
         identity = value.strip()
         require(identity, f"required observation {name} entry {index} must identify an instance")
+        if re.fullmatch(r"[0-9]+", identity):
+            require(int(identity) > 0, f"required observation {name} entry {index} must identify an instance")
+            return str(int(identity))
         return identity
     if isinstance(value, dict):
         _explicit_result_fields(value, name)
@@ -305,7 +306,10 @@ def validate_grouped_observation(value, name: str, instance_count: int | None = 
         ids = [_group_identity(item, name, index) for index, item in enumerate(alias)]
         require(len(set(ids)) == instance_count,
                 f"required observation {name} {alias_name} must identify each instance exactly once")
-        if all(identity.isdigit() for identity in ids):
+        numeric = [re.fullmatch(r"[0-9]+", identity) is not None for identity in ids]
+        require(all(numeric) or not any(numeric),
+                f"required observation {name} {alias_name} mixes identity schemes")
+        if all(numeric):
             require(set(ids) == {str(index) for index in range(1, instance_count + 1)},
                     f"required observation {name} {alias_name} does not cover instance IDs 1..{instance_count}")
         return ids
@@ -388,24 +392,20 @@ def validate_deadline_observation(value, name: str):
 
 def validate_sdk_archive_observation(value, name: str, manifest_provenance: dict):
     require(isinstance(value, dict), f"required observation {name} must be an object")
-    pulp = value.get("pulp_sdk_archive_sha256")
-    vellum = value.get("vellum_archive_sha256")
-    nested_pulp = value.get("pulp", {}).get("archive_sha256") if isinstance(value.get("pulp"), dict) else None
-    nested_vellum = value.get("vellum", {}).get("archive_sha256") if isinstance(value.get("vellum"), dict) else None
-    if pulp is not None and nested_pulp is not None:
-        require(pulp == nested_pulp, f"required observation {name} has contradictory Pulp digests")
-    if vellum is not None and nested_vellum is not None:
-        require(vellum == nested_vellum, f"required observation {name} has contradictory Vellum digests")
-    pulp = pulp if pulp is not None else nested_pulp
-    vellum = vellum if vellum is not None else nested_vellum
-    require(pulp is not None and vellum is not None,
-            f"required observation {name} must include Pulp and Vellum archive digests")
-    require(digest_value(pulp, f"{name}.pulp_sdk_archive_sha256")
-            == manifest_provenance["pulp_sdk_archive_sha256"],
-            f"required observation {name} Pulp archive digest does not match manifest")
-    require(digest_value(vellum, f"{name}.vellum_archive_sha256")
-            == manifest_provenance["vellum_archive_sha256"],
-            f"required observation {name} Vellum archive digest does not match manifest")
+    _explicit_result_fields(value, name)
+    for sdk, flat in (("pulp", "pulp_sdk_archive_sha256"), ("vellum", "vellum_archive_sha256")):
+        digests = []
+        if flat in value:
+            digests.append(digest_value(value[flat], f"{name}.{flat}"))
+        if sdk in value:
+            nested = object_value(value[sdk], f"{name}.{sdk}")
+            _explicit_result_fields(nested, f"{name}.{sdk}")
+            digests.append(digest_value(nested.get("archive_sha256"), f"{name}.{sdk}.archive_sha256"))
+        require(digests, f"required observation {name} must include {sdk} archive digest")
+        require(all(item == digests[0] for item in digests),
+                f"required observation {name} has contradictory {sdk.capitalize()} digests")
+        require(digests[0] == manifest_provenance[flat],
+                f"required observation {name} {sdk.capitalize()} archive digest does not match manifest")
     return value
 
 
@@ -416,6 +416,7 @@ def validate_required_observation(value, name: str, manifest_provenance: dict,
         return observation_value(value, name, strict=True)
     if name in {"host_version_and_build", "plugin_format_and_path", "loaded_module_identity"}:
         require(isinstance(value, dict), f"required observation {name} must be an object")
+        _explicit_result_fields(value, name)
         if name == "host_version_and_build":
             for key in ("path", "bundle_id", "version", "build"):
                 text_value(value.get(key), f"required observation {name}.{key}")
@@ -431,8 +432,13 @@ def validate_required_observation(value, name: str, manifest_provenance: dict,
         return value
     if name == "plugin_process_identity":
         require(isinstance(value, str), f"required observation {name} must identify a process id")
-        process_ids = re.findall(r"\bpid=(\d+)(?![0-9A-Za-z_.-])", value)
-        require(len(process_ids) == 1 and int(process_ids[0]) > 0,
+        fields = value.split()
+        require(fields and all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=[^\s=]+", field)
+                               for field in fields),
+                f"required observation {name} must use process fields")
+        process_ids = [field[4:] for field in fields if field.startswith("pid=")]
+        require(len(process_ids) == 1 and re.fullmatch(r"[0-9]+", process_ids[0]) is not None
+                and int(process_ids[0]) > 0,
                 f"required observation {name} must identify one positive process id")
         return value
     if name in {"plugin_bundle_sha256", "loaded_module_sha256", "fixture_sha256", "rendered_output_sha256"}:

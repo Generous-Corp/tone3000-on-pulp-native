@@ -4,6 +4,8 @@ import unittest
 
 from live_receipt_schema import (
     PINNED_FIXTURE_SHA256,
+    commit_value,
+    path_name,
     validate_deadline_observation,
     validate_eligibility_observation,
     validate_gpu_status_observation,
@@ -20,6 +22,63 @@ class ReceiptSchema(unittest.TestCase):
             "pulp_sdk_archive_sha256": "a" * 64,
             "vellum_archive_sha256": "b" * 64,
         }
+
+    def test_path_name_validates_string_inputs(self):
+        self.assertEqual(path_name(" GPU "), "gpu")
+        with self.assertRaises(ValueError):
+            path_name("malicious")
+
+    def test_source_commit_full_validation(self):
+        for value in ("a" * 40, "b" * 64):
+            self.assertEqual(commit_value(value, "commit"), value)
+        for value in ("a" * 39, "a" * 41, "a" * 63, "a" * 65, "A" * 40, "a" * 40 + "x"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                commit_value(value, "commit")
+
+    def test_process_field_grammar(self):
+        self.assertEqual(validate_required_observation("name=host pid=123", "plugin_process_identity", self.provenance), "name=host pid=123")
+        for value in ("pid=123 pid=-1", "parent-pid=123", "pid=123 parent-pid=456", "pid=123 garbage"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate_required_observation(value, "plugin_process_identity", self.provenance)
+
+    def test_group_identity_schemes(self):
+        for ids in (["1", "01", "left", "right"], ["1", "2", "3", "left"], ["1", "01", "3", "4"]):
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                validate_grouped_observation({"membership": ids, "sequence": ids}, "grouped", 4)
+
+    def test_identity_and_sdk_failure_fields(self):
+        values = {
+            "host_version_and_build": {"path": "x", "bundle_id": "x", "version": "1", "build": "1"},
+            "plugin_format_and_path": {"format": "AU", "path": "x"},
+            "loaded_module_identity": {"module_path": "x", "bundle_path": "x", "bundle_sha256": "a" * 64, "process_id": 1},
+            "sdk_pulp_vellum_archive_digests": dict(self.provenance),
+        }
+        for name, value in values.items():
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                validate_required_observation({**value, "status": "failed"}, name, self.provenance)
+        for sdk in ("pulp", "vellum"):
+            digest = "a" * 64 if sdk == "pulp" else "b" * 64
+            value = {**self.provenance, sdk: {"archive_sha256": digest, "status": "failed"}}
+            with self.subTest(sdk=sdk), self.assertRaises(ValueError):
+                validate_required_observation(value, "sdk_pulp_vellum_archive_digests", self.provenance)
+
+    def test_sdk_supplied_aliases_are_all_validated(self):
+        for sdk, flat in (("pulp", "pulp_sdk_archive_sha256"), ("vellum", "vellum_archive_sha256")):
+            digest = self.provenance[flat]
+            for override in ({flat: None, sdk: {"archive_sha256": digest}}, {sdk: None}, {sdk: {}}, {sdk: {"archive_sha256": None}}):
+                with self.subTest(sdk=sdk, override=override), self.assertRaises(ValueError):
+                    validate_required_observation({**self.provenance, **override}, "sdk_pulp_vellum_archive_digests", self.provenance)
+
+    def test_status_counters_use_ascii_digits(self):
+        for prefix in ("GPU blocks", "fallback", "CPU NAM"):
+            for digit in ("١", "²"):
+                with self.subTest(prefix=prefix, digit=digit), self.assertRaisesRegex(ValueError, "non-negative"):
+                    validate_gpu_status_observation(f"GPU audio · {prefix} {digit}", "gpu_status_message")
+
+    def test_cpu_status_detail_whitespace(self):
+        for value in ("CPU audio ·  GPU blocks 1", "CPU audio ·  fallback 1", "CPU audio · arbitrary"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate_gpu_status_observation(value, "gpu_status_message")
 
     def test_strict_observations_accept_only_success_forms(self):
         for value in (True, {"passed": True}, {"status": "verified"}, "complete"):
