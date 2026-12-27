@@ -1589,3 +1589,28 @@ fallback and provenance gates. Vellum editor fixes are confirmed as ancestors
 of locked Vellum 0.2.13 at `f86cb468d7abda91c18bfb6428f4d1a08ea47ebe` and
 `34ae8fbca5f0e00899fc2d861a8b9b0ee09379c9`, but live editor verification in
 Logic, REAPER and Pro Tools remains open.
+
+## 2026-12-27 execution-loop update — 13:12 UTC
+
+A new exact-package validation pass exposed a release-blocking packaging defect.
+The current r2 package's component BOMs were regenerated with `mkbom -s`, which
+stripped file modes from all 187 BOM entries. The repaired validator therefore
+fails closed on the package root with `BOM mode or link mismatch: .` under both
+normal and restrictive umasks. This is a package defect, not a validator waiver,
+and the current package is held from publication.
+
+The diagnostic transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119/drain-1303/pr76-bom-diagnostic.log`,
+5,848 bytes, SHA-256
+`32db122c8536376d5ddf262bf611b806b4d538da9ad08348fcf515eb21abf660`.
+The native pkgbuild control transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119/drain-1303/pr76-bom-controls.log`,
+1,747 bytes, SHA-256
+`6720051c430aa379d7f1612732c7630aa0692c3e3327833f88932c611450e506`.
+
+The package lane is rebuilding from native pkgbuild output while preserving the
+same exact source, official Pulp 1.317.0 SDK, Vellum 0.2.13, component payloads,
+and provenance. It must produce fresh signed, notarized, stapled and Gatekeeper-
+accepted bytes before any release review or publication. The prior package hash
+`461e793be1ca366c8fd915b985e80a70296326fd21c163badb5f978eefa3c5f7` remains a
+recovery reference only.
