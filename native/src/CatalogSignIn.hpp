@@ -28,7 +28,7 @@ public:
                                        sizeof(account_) - 1, account_, &length, &data, nullptr) == errSecSuccess) {
       std::string token(static_cast<const char*>(data), length);
       SecKeychainItemFreeContent(nullptr, data);
-      if (validToken(token)) refreshToken = std::move(token);
+      if (CatalogRefreshPolicy::validToken(token)) refreshToken = std::move(token);
     }
 #endif
   }
@@ -37,14 +37,7 @@ public:
     cancel();
     accessToken.clear();
     refreshToken.clear();
-#if defined(__APPLE__)
-    SecKeychainItemRef item = nullptr;
-    if (SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
-        sizeof(account_) - 1, account_, nullptr, nullptr, &item) == errSecSuccess) {
-      SecKeychainItemDelete(item);
-      CFRelease(item);
-    }
-#endif
+    eraseSavedRefreshToken();
   }
 
   void start() {
@@ -126,16 +119,13 @@ public:
       return true;
     }
 
-    if (auto token = text("access_token"); response->ok() && !token.empty() && token.size() <= 8192 &&
-        token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") ==
-            std::string::npos) {
+    if (auto token = text("access_token"); response->ok() && CatalogRefreshPolicy::validToken(token)) {
       accessToken = std::move(token);
-      auto persistedRefreshToken = text("refresh_token");
-      if (validToken(persistedRefreshToken)) refreshToken = std::move(persistedRefreshToken);
       tokenExpires_ = now + seconds("expires_in", 3600);
-      refreshing_ = false;
+      const auto storage = CatalogRefreshPolicy::acceptGrant(refreshing_, text("refresh_token"), refreshToken);
+      if (storage == CatalogRefreshPolicy::Storage::erase) eraseSavedRefreshToken();
 #if defined(__APPLE__)
-      if (!refreshToken.empty()) {
+      if (storage == CatalogRefreshPolicy::Storage::write) {
         SecKeychainItemRef item = nullptr;
         auto result = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
             sizeof(account_) - 1, account_, nullptr, nullptr, &item);
@@ -186,10 +176,15 @@ public:
 private:
   static constexpr char service_[] = "com.generouscorp.tone3000.oauth";
   static constexpr char account_[] = "catalog";
-  static bool validToken(const std::string& token) {
-    return !token.empty() && token.size() <= 8192 &&
-           token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") ==
-           std::string::npos;
+  static void eraseSavedRefreshToken() {
+#if defined(__APPLE__)
+    SecKeychainItemRef item = nullptr;
+    if (SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+        sizeof(account_) - 1, account_, nullptr, nullptr, &item) == errSecSuccess) {
+      SecKeychainItemDelete(item);
+      CFRelease(item);
+    }
+#endif
   }
 
   using Clock = std::chrono::steady_clock;

@@ -36,6 +36,7 @@ static_assert([] {
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <thread>
 
@@ -78,6 +79,22 @@ namespace {
 
 void require(bool ok, const char* description) {
   if (!ok) throw std::runtime_error(description);
+}
+
+void checkCatalogGrant() {
+  using Policy = t3k::CatalogRefreshPolicy;
+  using Storage = Policy::Storage;
+  std::string current = "prior";
+  require(Policy::acceptGrant(true, {}, current) == Storage::unchanged && current == "prior",
+          "A non-rotating refresh must preserve this session without rewriting the saved token");
+  require(Policy::acceptGrant(true, "rotated", current) == Storage::write && current == "rotated",
+          "A rotating refresh must replace the previous token");
+  require(Policy::acceptGrant(false, {}, current) == Storage::erase && current.empty(),
+          "An access-only device grant must discard the previous account in memory and storage");
+  require(Policy::acceptGrant(false, "replacement", current) == Storage::write && current == "replacement",
+          "A device grant must store its own refresh token");
+  require(Policy::acceptGrant(false, "invalid value", current) == Storage::erase && current.empty(),
+          "A malformed replacement must not revive the previous account");
 }
 
 constexpr unsigned renderBlockFrames = 128;
@@ -1281,6 +1298,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   try {
+    checkCatalogGrant();
+    std::cout << "Catalog device login dropped prior state and same-session refresh handled rotation.\n";
     {
       pulp::format::HeadlessHost eqHost(createTone3000);
       auto& eqProcessor = static_cast<t3k::Processor&>(*eqHost.processor());
