@@ -127,6 +127,50 @@ void testSelection(const Json& root) {
   check(only && only->kind == A2Model::Kind::Full && only->index == 0, "single tier with NAM defaults");
 }
 
+void testStandaloneA2(const Json& root) {
+  const auto pair = root.dump();
+  for (const auto size : {0.0, 1.0}) {
+    const auto tier = t3k::importA2Model(bytes(pair), size);
+    const auto& model = root.at("config").at("submodels").at(size == 0 ? 0 : 1).at("model");
+    const auto text = model.dump();
+    const auto description = t3k::describeGpuModel(bytes(text));
+    check(description.eligibility == GpuEligibility::A2 && description.layers.empty() &&
+              description.weights.empty() && description.dilations.empty() &&
+              t3k::gpuEligibilityText(description.eligibility) == "A2 models use CPU audio",
+          "standalone A2 stays on CPU without an A1 descriptor");
+    for (double requested : {0.0, 0.5, 1.0}) {
+      const auto only = t3k::importA2Model(bytes(text), requested);
+      check(only && tier && only->index == 0 && only->kind == tier->kind &&
+                only->layerOffsets == tier->layerOffsets && only->headOffset == tier->headOffset &&
+                only->scaleOffset == tier->scaleOffset && only->weights == tier->weights,
+            "standalone A2 preserves its tier's exact weight stream for every model size");
+    }
+    check(!t3k::importA2Model(bytes(text), std::numeric_limits<double>::quiet_NaN()) &&
+              !t3k::importA2Model(bytes(text), 1.5),
+          "standalone A2 rejects invalid model size");
+    const auto reject = [&](const char* path, Json value, GpuEligibility reason = GpuEligibility::UnsupportedShape) {
+      auto bad = model;
+      bad[Json::json_pointer(path)] = std::move(value);
+      const auto raw = bad.dump();
+      check(t3k::inspectGpuEligibility(bytes(raw)) == reason && !t3k::importA2Model(bytes(raw), size), path);
+    };
+    reject("/version", "0.7.0junk", GpuEligibility::NonWaveNet);
+    reject("/architecture", "LSTM", GpuEligibility::NonWaveNet);
+    reject("/sample_rate", 44100, GpuEligibility::UnsupportedRate);
+    reject("/sample_rate", 96000, GpuEligibility::UnsupportedRate);
+    reject("/config/condition_dsp", Json::object());
+    reject("/config/layers/0/kernel_sizes/0", 5);
+    reject("/config/layers/0/dilations/1", 7);
+    reject("/weights/0", 1e100);
+    reject("/weights", Json::array());
+    reject("/metadata/loudness", true);
+    const auto trailing = text + std::string("\0garbage", 8);
+    check(t3k::inspectGpuEligibility(bytes(trailing)) == GpuEligibility::UnsupportedShape &&
+              !t3k::importA2Model(bytes(trailing), size),
+          "standalone A2 rejects trailing bytes after a raw NUL");
+  }
+}
+
 void testRateAndSerializedImportDiagnostics(const Json& root) {
   const auto original = root.dump();
   const auto originalBytes = bytes(original);
@@ -372,6 +416,7 @@ int main(int argc, char** argv) {
   const auto root = container();
   testSelection(root);
   testRateAndSerializedImportDiagnostics(root);
+  testStandaloneA2(root);
   testRejections(root);
   std::cout << "GPU eligibility: " << cases - failures << '/' << cases << " cases passed\n";
   return failures ? 1 : 0;

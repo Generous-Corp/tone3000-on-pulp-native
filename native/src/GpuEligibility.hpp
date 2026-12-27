@@ -146,13 +146,42 @@ inline bool validShape(const Json& config, uint32_t& channels) {
   return true;
 }
 
+// A standalone A2 capture is a single WaveNet with the same serialized
+// topology and weight order as a tier in a SlimmableContainer.
+inline GpuEligibility validateA2WaveNet(const Json& model, std::size_t index, A2Model* selected) {
+  constexpr auto invalid = GpuEligibility::UnsupportedShape;
+  if (model.at("architecture") != "WaveNet" || model.at("version") != "0.7.0" || !validMetadata(model))
+    return invalid;
+  if (model.at("sample_rate") != A2Model::sampleRate) return GpuEligibility::UnsupportedRate;
+  uint32_t c = 0;
+  if (!validShape(model.at("config"), c)) return invalid;
+
+  // NAM stream: mono projection, then conv+bias, mixin and residual+bias
+  // per layer, followed by the head, its bias and the authoritative scale.
+  uint32_t offset = c;
+  A2Model::Layers offsets{};
+  for (std::size_t l = 0; l < offsets.size(); ++l) {
+    offsets[l] = offset;
+    offset += (A2Model::kernels[l] + 1) * c * c + 3 * c;
+  }
+  const auto scale = offset + A2Model::headKernel * c + 1;
+  const auto& weights = model.at("weights");
+  if (!weights.is_array() || weights.size() != scale + 1 ||
+      !std::all_of(weights.begin(), weights.end(), finiteFloat)) return invalid;
+  if (selected)
+    *selected = {c == 3 ? A2Model::Kind::Lite : A2Model::Kind::Full, index, offsets, offset, scale,
+                 weights.get<std::vector<float>>()};
+  return GpuEligibility::A2;
+}
+
 // Validate all siblings even when only the first is requested. Classification
 // uses the same checks without retaining a copy of the selected weights.
 inline GpuEligibility validateA2(const Json& root, double modelSize, A2Model* selected) {
   constexpr auto invalid = GpuEligibility::UnsupportedShape;
-  if (!(modelSize >= 0 && modelSize <= 1) || root.at("architecture") != "SlimmableContainer" ||
-      root.at("version") != "0.7.0" || !validMetadata(root) ||
-      !root.at("weights").is_array() || !root.at("weights").empty())
+  if (!(modelSize >= 0 && modelSize <= 1)) return invalid;
+  if (root.at("architecture") == "WaveNet") return validateA2WaveNet(root, 0, selected);
+  if (root.at("architecture") != "SlimmableContainer" || root.at("version") != "0.7.0" ||
+      !validMetadata(root) || !root.at("weights").is_array() || !root.at("weights").empty())
     return invalid;
   if (root.at("sample_rate") != A2Model::sampleRate) return GpuEligibility::UnsupportedRate;
   const auto& config = root.at("config");
@@ -174,28 +203,8 @@ inline GpuEligibility validateA2(const Json& root, double modelSize, A2Model* se
     const bool chosen = modelSize >= previous && (modelSize < threshold || last);
     previous = threshold;
 
-    const auto& child = entry.at("model");
-    if (child.at("architecture") != "WaveNet" || child.at("version") != "0.7.0" || !validMetadata(child))
-      return invalid;
-    if (child.at("sample_rate") != A2Model::sampleRate) return GpuEligibility::UnsupportedRate;
-    uint32_t c = 0;
-    if (!validShape(child.at("config"), c)) return invalid;
-
-    // NAM stream: mono projection, then conv+bias, mixin and residual+bias
-    // per layer, followed by the head, its bias and the authoritative scale.
-    uint32_t offset = c;
-    A2Model::Layers offsets{};
-    for (std::size_t l = 0; l < offsets.size(); ++l) {
-      offsets[l] = offset;
-      offset += (A2Model::kernels[l] + 1) * c * c + 3 * c;
-    }
-    const auto scale = offset + A2Model::headKernel * c + 1;
-    const auto& weights = child.at("weights");
-    if (!weights.is_array() || weights.size() != scale + 1 ||
-        !std::all_of(weights.begin(), weights.end(), finiteFloat)) return invalid;
-    if (selected && chosen)
-      *selected = {c == 3 ? A2Model::Kind::Lite : A2Model::Kind::Full, i, offsets, offset, scale,
-                   weights.get<std::vector<float>>()};
+    const auto result = validateA2WaveNet(entry.at("model"), i, chosen ? selected : nullptr);
+    if (result != GpuEligibility::A2) return result;
   }
   return GpuEligibility::A2;
 }
@@ -258,11 +267,12 @@ inline GpuWaveNetModel describeGpuModel(std::span<const uint8_t> bytes) {
   try {
     const auto json = nlohmann::json::parse(bytes.begin(), bytes.end());
     const auto architecture = json.value("architecture", "");
-    if (architecture == "SlimmableContainer") {
+    const auto version = json.value("version", "");
+    if (architecture == "SlimmableContainer" || (architecture == "WaveNet" && version == "0.7.0")) {
       model.eligibility = gpu_model_detail::validateA2(json, 0, nullptr);
       return model;
     }
-    if (architecture != "WaveNet" || !json.value("version", "").starts_with("0.5.")) {
+    if (architecture != "WaveNet" || !version.starts_with("0.5.")) {
       model.eligibility = GpuEligibility::NonWaveNet;
       return model;
     }
@@ -325,7 +335,7 @@ inline std::string_view gpuEligibilityText(GpuEligibility value) {
   switch (value) {
     case GpuEligibility::Empty: return "Load an A1 WaveNet model for GPU audio";
     case GpuEligibility::NonWaveNet: return "GPU audio supports compatible A1 WaveNet models";
-    case GpuEligibility::A2: return "A2 and other slimmable models use CPU audio";
+    case GpuEligibility::A2: return "A2 models use CPU audio";
     case GpuEligibility::UnsupportedShape: return "This NAM architecture uses CPU audio";
     case GpuEligibility::UnsupportedRate: return "GPU models must use 48 kHz";
     case GpuEligibility::Eligible: return {};
