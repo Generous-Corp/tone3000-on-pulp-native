@@ -47,6 +47,10 @@ inline std::vector<std::uint8_t> a2SignalBytes() {
     auto& model = entry["model"];
     const auto channels = model["config"]["layers"][0]["channels"].get<std::size_t>();
     std::vector<float> weights(model["weights"].size());
+    // Keep a delayed first-layer tap active so an instance's prior callback
+    // history is observable.  The multi-instance test relies on this to
+    // detect accidental history sharing between sibling processors.
+    weights.at(3 + 0 * channels * channels + 0 * channels + 0) = 0.25f;
     weights.at(2 * channels + 6 * channels * channels) = channels == 3 ? 0.5f : 1.0f;
     weights.at(weights.size() - 2 - 16 * channels + 15) = 1.0f;
     weights.back() = 1.0f;

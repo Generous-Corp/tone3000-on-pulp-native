@@ -19,7 +19,10 @@ namespace {
 
 constexpr std::size_t instanceCount = 4;
 constexpr std::size_t blockFrames = 128;
-constexpr std::size_t warmBlocks = 32;
+// Allow restored gain/resampler ramps to settle before comparing against the
+// independently loaded direct oracle.  256 x 128 frames is still a short
+// deterministic headless pre-roll and keeps the continuity bound meaningful.
+constexpr std::size_t warmBlocks = 256;
 constexpr std::size_t continuationBlocks = 4;
 
 using Host = pulp::format::HeadlessHost;
@@ -86,6 +89,26 @@ std::vector<float> process(Host& host, const std::vector<float>& values) {
   return output;
 }
 
+int expectedLatencyForRate(int rate) {
+  switch (rate) {
+    case 44100: return 29;
+    case 48000: return 0;
+    case 96000: return 76;
+    default: throw std::runtime_error("unexpected A2 verification rate");
+  }
+}
+
+void requireCpuA2Status(const t3k::Processor& processor, int rate, const char* context,
+                        bool expectedRequested = true) {
+  const auto status = processor.gpuStatus();
+  require(status.requested == expectedRequested, context);
+  require(!status.available && !status.gpuEligibleStages && !status.gpuStages &&
+              !status.gpuBlocks && !status.fallbackBlocks && !status.latencySamples &&
+              !status.gpuActive() && status.cpuStages == 1,
+          context);
+  require(processor.latency_samples() == expectedLatencyForRate(rate), context);
+}
+
 float peakDifference(const std::vector<float>& actual, const std::vector<float>& expected) {
   require(actual.size() == expected.size(), "A2 output lengths differ");
   float peak = 0.0f;
@@ -106,49 +129,77 @@ void runTierAtRate(const std::vector<std::uint8_t>& bytes, float modelSize, int 
   require(!state.empty(), "A2 source state was empty");
   source.reset();
 
-  std::array<HostPtr, instanceCount> expected, actual, solo;
-  std::array<std::weak_ptr<const void>, instanceCount> identities;
+  using Block = std::vector<float>;
+  // Render all references to completion before constructing subjects.  This
+  // freezes the oracle and prevents a shared live reference from masking
+  // cross-instance history or teardown bugs.
+  std::array<HostPtr, instanceCount> expected;
+  std::array<std::array<Block, continuationBlocks * 2>, instanceCount> oracle{};
   for (std::size_t i = 0; i < instanceCount; ++i) {
     expected[i] = std::make_unique<Host>(createTone3000);
+    require(expected[i]->load_state(state), "A2 reference rejected saved state");
+    auto& processor = static_cast<t3k::Processor&>(*expected[i]->processor());
+    const auto settings = processor.blockSettings(0);
+    require(settings.has_value() && settings->modelSize == modelSize,
+            "A2 reference restore changed the selected tier");
+    expected[i]->prepare(rate, static_cast<int>(blockFrames), 2, 2);
+    for (std::size_t block = 0; block < warmBlocks + continuationBlocks * 2; ++block) {
+      const auto audio = process(*expected[i], input(i, block));
+      if (block >= warmBlocks)
+        oracle[i][block - warmBlocks] = audio;
+    }
+    requireCpuA2Status(processor, rate, "A2 reference delivered GPU work or wrong PDC", false);
+  }
+  for (auto& host : expected) {
+    host->release();
+    host.reset();
+  }
+
+  std::array<HostPtr, instanceCount> actual, solo;
+  std::array<std::weak_ptr<const void>, instanceCount> identities;
+  for (std::size_t i = 0; i < instanceCount; ++i) {
     actual[i] = std::make_unique<Host>(createTone3000);
     solo[i] = std::make_unique<Host>(createTone3000);
-    require(expected[i]->load_state(state) && actual[i]->load_state(state) && solo[i]->load_state(state),
+    require(actual[i]->load_state(state) && solo[i]->load_state(state),
             "A2 independent instance rejected saved state");
-    auto& expectedProcessor = static_cast<t3k::Processor&>(*expected[i]->processor());
     auto& actualProcessor = static_cast<t3k::Processor&>(*actual[i]->processor());
     auto& soloProcessor = static_cast<t3k::Processor&>(*solo[i]->processor());
-    require(expectedProcessor.blockSettings(0)->modelSize == modelSize &&
-                actualProcessor.blockSettings(0)->modelSize == modelSize &&
-                soloProcessor.blockSettings(0)->modelSize == modelSize,
+    const auto actualSettings = actualProcessor.blockSettings(0);
+    const auto soloSettings = soloProcessor.blockSettings(0);
+    require(actualSettings.has_value() && soloSettings.has_value() &&
+                actualSettings->modelSize == modelSize && soloSettings->modelSize == modelSize,
             "A2 restore changed the selected tier");
     // Keep the explicit GPU preference path CPU-safe until a reviewed A2
     // provider exists. This is a preference/eligibility assertion only.
     actualProcessor.setGpuRequested(true);
-    expected[i]->prepare(rate, static_cast<int>(blockFrames), 2, 2);
     actual[i]->prepare(rate, static_cast<int>(blockFrames), 2, 2);
     solo[i]->prepare(rate, static_cast<int>(blockFrames), 2, 2);
-    const auto status = actualProcessor.gpuStatus();
-    require(!status.gpuStages && !status.gpuBlocks && status.cpuStages == 1 &&
-                !status.fallbackBlocks && !status.latencySamples && !status.gpuActive(),
-            "A2 multi-instance regression observed a GPU stage or fallback");
-    require(actualProcessor.latency_samples() == expectedProcessor.latency_samples() &&
-                actualProcessor.latency_samples() == soloProcessor.latency_samples(),
-            "A2 host SRC/DPC latency differed between independent instances");
     identities[i] = modelIdentity(*actual[i]);
     for (std::size_t previous = 0; previous < i; ++previous)
       require(identities[i].lock() != identities[previous].lock(),
               "A2 instances shared model identity");
   }
 
-  using Block = std::vector<float>;
-  std::array<std::array<Block, continuationBlocks>, instanceCount> continuation{};
+  // A freshly loaded direct control is the independent restore oracle.  A
+  // cleared control supplies a settled bypass oracle after restore ramps.
+  auto direct = seed(bytes, modelSize);
+  direct->prepare(rate, static_cast<int>(blockFrames), 2, 2);
+  auto bypass = std::make_unique<Host>(createTone3000);
+  require(bypass->load_state(state), "A2 bypass control rejected saved state");
+  auto& bypassProcessor = static_cast<t3k::Processor&>(*bypass->processor());
+  bypassProcessor.clearBlocks();
+  bypass->prepare(rate, static_cast<int>(blockFrames), 2, 2);
+  float maxDirectDifference = 0.0f;
+
   for (std::size_t block = 0; block < warmBlocks + continuationBlocks; ++block) {
     for (std::size_t i = 0; i < instanceCount; ++i) {
       const auto values = input(i, block);
-      const auto expectedAudio = process(*expected[i], values);
       const auto actualAudio = process(*actual[i], values);
-      compare(actualAudio, expectedAudio, "A2 instance diverged from its isolated reference");
-      if (block >= warmBlocks) continuation[i][block - warmBlocks] = expectedAudio;
+      if (block >= warmBlocks)
+        compare(actualAudio, oracle[i][block - warmBlocks],
+                "A2 instance diverged from its frozen isolated reference");
+      requireCpuA2Status(static_cast<t3k::Processor&>(*actual[i]->processor()), rate,
+                         "A2 subject delivered GPU work or wrong PDC");
     }
     // Four solo controls receive the same signal and must agree exactly. This
     // catches cross-instance shared history while keeping the model bytes and
@@ -158,11 +209,42 @@ void runTierAtRate(const std::vector<std::uint8_t>& bytes, float modelSize, int 
     for (std::size_t i = 1; i < instanceCount; ++i)
       compare(process(*solo[i], soloInput), soloReference,
               "A2 same-input solo controls diverged");
+    if (block >= warmBlocks) {
+      const auto directAudio = process(*direct, input(0, block));
+      const auto bypassAudio = process(*bypass, input(0, block));
+      const auto directDifference = peakDifference(oracle[0][block - warmBlocks], directAudio);
+      maxDirectDifference = std::max(maxDirectDifference, directDifference);
+      // Restore and host SRC ramps must be settled below -95 dBFS before the
+      // independent direct-control oracle is accepted.
+      if (directDifference > 1.77828e-5f) {
+        throw std::runtime_error("A2 restored audio disagreed with direct loaded control");
+      }
+      require(peakDifference(oracle[0][block - warmBlocks], bypassAudio) > 1e-7f,
+              "A2 restored audio unexpectedly matched bypass control");
+    } else {
+      process(*direct, input(0, block));
+      process(*bypass, input(0, block));
+    }
   }
-  for (std::size_t i = 0; i < instanceCount; ++i)
-    for (std::size_t j = 0; j < i; ++j)
-      require(peakDifference(continuation[i][0], continuation[j][0]) > 1e-7f,
-              "A2 independent inputs produced identical audio");
+
+  // Divergent histories followed by identical input must remain divergent.
+  // This is the focused regression for accidental shared delay lines.
+  auto historyA = seed(bytes, modelSize);
+  auto historyB = seed(bytes, modelSize);
+  historyA->prepare(rate, static_cast<int>(blockFrames), 2, 2);
+  historyB->prepare(rate, static_cast<int>(blockFrames), 2, 2);
+  for (std::size_t block = 0; block < warmBlocks; ++block) {
+    process(*historyA, input(0, block));
+    process(*historyB, input(1, block));
+  }
+  const auto divergentA = process(*historyA, input(0, warmBlocks));
+  const auto divergentB = process(*historyB, input(0, warmBlocks));
+  require(peakDifference(divergentA, divergentB) > 1e-7f,
+          "A2 divergent histories collapsed to shared state");
+  requireCpuA2Status(static_cast<t3k::Processor&>(*historyA->processor()), rate,
+                     "A2 history A delivered GPU work or wrong PDC", false);
+  requireCpuA2Status(static_cast<t3k::Processor&>(*historyB->processor()), rate,
+                     "A2 history B delivered GPU work or wrong PDC", false);
 
   const auto released = identities[1];
   actual[1]->release();
@@ -171,18 +253,24 @@ void runTierAtRate(const std::vector<std::uint8_t>& bytes, float modelSize, int 
   for (std::size_t block = 0; block < continuationBlocks; ++block) {
     for (std::size_t i : {0u, 2u, 3u}) {
       const auto audio = process(*actual[i], input(i, warmBlocks + continuationBlocks + block));
-      require(std::any_of(audio.begin(), audio.end(), [](float sample) { return std::abs(sample) > 1e-7f; }),
-              "A2 surviving instance became silent after sibling teardown");
-      // The isolated reference advances from the same pre-teardown history.
-      const auto expectedAudio = process(*expected[i], input(i, warmBlocks + continuationBlocks + block));
+      const auto expectedAudio = oracle[i][continuationBlocks + block];
       compare(audio, expectedAudio, "A2 surviving instance changed after sibling teardown");
+      requireCpuA2Status(static_cast<t3k::Processor&>(*actual[i]->processor()), rate,
+                         "A2 surviving instance delivered GPU work after teardown");
     }
   }
   for (auto& host : solo) host->release();
+  for (auto& host : actual) {
+    if (host) host->release();
+  }
+  direct->release();
+  bypass->release();
+  historyA->release();
+  historyB->release();
   std::cout << rate << " Hz A2 " << (modelSize == 0.0f ? "Lite" : "Full")
-            << ": four independent CPU instances, same-input controls, restore and sibling teardown passed"
-            << " (host_src_latency="
-            << static_cast<t3k::Processor&>(*expected[0]->processor()).latency_samples() << ", gpu_latency=0)\n";
+            << ": four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed"
+            << " (host_src_latency=" << expectedLatencyForRate(rate) << ", gpu_latency=0"
+            << ", restore_direct_peak=" << maxDirectDifference << ")\n";
 }
 
 } // namespace
