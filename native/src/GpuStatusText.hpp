@@ -16,11 +16,17 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status,
     if (!status.problem.empty()) text += " · " + std::string(status.problem);
     return text;
   }
-  const char* backend = status.gpuActive() ? "GPU audio" : "GPU ready";
-  if (status.fallbackStages)
-    backend = status.gpuActive() ? "GPU + CPU fallback" : "CPU fallback";
-  else if (status.activeGpuStages + status.primingStages != status.gpuStages)
+  // A delivery snapshot gives totals, not the order of GPU and CPU blocks.
+  // In a mixed history only the selected engine is known.
+  const char* backend = "GPU ready";
+  if (status.activeGpuStages + status.primingStages + status.fallbackStages != status.gpuStages)
     backend = "Audio engine unknown";
+  else if (status.mixedDeliveryHistory)
+    backend = status.fallbackStages ? "GPU selected + CPU fallback" : "GPU selected";
+  else if (status.fallbackStages)
+    backend = status.gpuActive() ? "GPU + CPU fallback" : "CPU fallback";
+  else if (status.gpuActive())
+    backend = "GPU audio";
   auto text = std::string(backend);
   if (detail == GpuStatusDetail::Full)
     text += " · GPU blocks " + std::to_string(status.gpuBlocks) +

@@ -226,6 +226,7 @@ public:
     int latencySamples = 0;
     std::size_t cpuStages = 0, gpuStages = 0, gpuEligibleStages = 0;
     std::size_t activeGpuStages = 0, primingStages = 0, fallbackStages = 0;
+    bool mixedDeliveryHistory = false;
     std::size_t workerShadowStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
     pulp::gpu_audio::GpuAudioRecoveryReason recovery{};
@@ -236,14 +237,15 @@ public:
     // Require both GPU selection and a GPU delivery on the same stage.
     bool gpuActive() const noexcept { return activeGpuStages != 0; }
 
-    // Each stage supplies a static-lifetime refusal. Retain the first one for
-    // display, but let every eligible model contribute to the choice.
+    // Each stage supplies a static-lifetime refusal. A failed preparation
+    // explains more than a CPU-only sibling, regardless of model order.
     void noteModel(GpuEligibility model, std::string_view failure) noexcept {
       if (model == GpuEligibility::Eligible) {
         ++gpuEligibleStages;
         available |= failure.empty();
       }
-      if (!problem.empty()) return;
+      const bool failed = model == GpuEligibility::Eligible && !failure.empty();
+      if (!problem.empty() && (!failed || problemModel == GpuEligibility::Eligible)) return;
       problem = failure.empty() ? gpuEligibilityText(model) : failure;
       if (!problem.empty()) problemModel = model;
     }
@@ -254,8 +256,10 @@ public:
       ++gpuStages;
       workerShadowStages += transport.shadow_mode == GpuAudioShadowMode::Worker;
       if (transport.selected_engine == GpuAudioEngine::Gpu) {
-        if (delivery.gpu_blocks) ++activeGpuStages;
-        else if (delivery.cpu_fallback_blocks) ++fallbackStages;
+        if (delivery.gpu_blocks) {
+          ++activeGpuStages;
+          mixedDeliveryHistory |= delivery.cpu_fallback_blocks != 0;
+        } else if (delivery.cpu_fallback_blocks) ++fallbackStages;
         else ++primingStages;
       } else if (transport.selected_engine == GpuAudioEngine::Cpu) {
         ++fallbackStages;

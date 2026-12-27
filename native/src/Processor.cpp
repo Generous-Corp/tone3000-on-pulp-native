@@ -242,7 +242,6 @@ Processor::GpuStatus Processor::gpuStatus() const {
   std::lock_guard lock(rigMutex_);
   GpuStatus status{.requested = rig_->gpuRequested, .latencySamples = gpuHostLatency()};
   bool bypassedEligible = false;
-  std::string_view preparationFailure;
   for (const auto& block : rig_->blocks) {
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
       if (!block.settings.enabled) {
@@ -251,15 +250,13 @@ Processor::GpuStatus Processor::gpuStatus() const {
       }
       const auto& stage = (*model)->stage;
       status.noteModel(stage.gpuEligibility(), stage.gpuProblem());
-      if (stage.gpuEligibility() == GpuEligibility::Eligible && preparationFailure.empty())
-        preparationFailure = stage.gpuProblem();
       if (stage.latencySamples() > 0)
         status.addGpuStage(stage.gpuTransportStatus(), stage.gpuDelivery());
       else ++status.cpuStages;
     }
   }
-  const bool forcedOff = pulp::gpu_audio::forced_unavailable_reason() !=
-                         pulp::gpu_audio::GpuAudioUnavailableReason::None;
+  using pulp::gpu_audio::GpuAudioUnavailableReason;
+  const auto forced = pulp::gpu_audio::forced_unavailable_reason();
   if (status.latencySamples == 0) {
     if (rig_->route) status.problem = "Branched rigs use CPU audio";
     else if (status.cpuStages == 0)
@@ -267,16 +264,14 @@ Processor::GpuStatus Processor::gpuStatus() const {
                                         : gpuEligibilityText(GpuEligibility::Empty);
     else if (!rigPrepared_) status.problem = "Audio processing has not started";
     else if (!supportsGpuHostRate(rigRate_)) status.problem = "GPU audio supports 44.1, 48 and 96 kHz hosts";
-    else if (forcedOff)
+    else if (forced == GpuAudioUnavailableReason::ForcedSoftware)
+      status.problem = "Only a software GPU adapter is available";
+    else if (forced != GpuAudioUnavailableReason::None)
       status.problem = "GPU audio is disabled by configuration";
-    else if (!preparationFailure.empty()) {
-      // A CPU-only sibling does not explain why the eligible stage failed.
-      status.problem = preparationFailure;
-      status.problemModel = GpuEligibility::Eligible;
-    } else if (status.requested && status.problem.empty()) status.problem = "GPU audio could not start";
+    else if (status.requested && status.problem.empty()) status.problem = "GPU audio could not start";
   }
   status.available = status.available && !rig_->route && rigPrepared_ && supportsGpuHostRate(rigRate_) &&
-      !forcedOff && (!status.requested || status.gpuStages > 0);
+      forced == GpuAudioUnavailableReason::None && (!status.requested || status.gpuStages > 0);
   return status;
 }
 

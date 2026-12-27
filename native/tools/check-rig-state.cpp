@@ -232,6 +232,9 @@ void checkGpuEligibility(const std::filesystem::path& model) {
       ScopedGpuAudioForce force(GpuAudioForce::Software);
       require(force.engaged(), "Could not force a software GPU in the mixed rig");
       mixed.prepare(48000, 128, 2, 2);
+      require(!pair.gpuStatus().available &&
+              pair.gpuStatus().problem == "Only a software GPU adapter is available",
+              "An active software-only override lost its specific refusal");
     }
     require(pair.gpuStatus().problem == "Only a software GPU adapter is available",
             "A CPU-only sibling concealed the new provider failure after retry");
@@ -348,6 +351,18 @@ void checkGpuEligibility(const std::filesystem::path& model) {
           describeGpuStatus(status).find(status.problem) != std::string::npos &&
           describeGpuStatus(status, t3k::GpuStatusDetail::Summary).find("Model GPU failed") != std::string::npos,
           "A provider failure was lost beside an active GPU stage");
+  for (bool failedFirst : {false, true}) {
+    t3k::Processor::GpuStatus triple{.requested = true, .latencySamples = 384, .cpuStages = 2};
+    triple.addGpuStage({.selected_engine = GpuAudioEngine::Gpu}, {.gpu_blocks = 1});
+    triple.noteModel(GpuEligibility::Eligible, {});
+    if (failedFirst) triple.noteModel(GpuEligibility::Eligible, "GPU model preparation failed");
+    triple.noteModel(GpuEligibility::A2, {});
+    if (!failedFirst) triple.noteModel(GpuEligibility::Eligible, "GPU model preparation failed");
+    require(triple.available && triple.problem == "GPU model preparation failed" &&
+            describeGpuStatus(triple, t3k::GpuStatusDetail::Summary) ==
+                "GPU audio · CPU NAM 2 · Model GPU failed · +384 samples",
+            "A CPU-only sibling concealed a preparation failure next to a working A1");
+  }
   for (auto modelReason : {GpuEligibility::NonWaveNet, GpuEligibility::UnsupportedShape,
                            GpuEligibility::UnsupportedRate}) {
     status = {.requested = true, .latencySamples = 384, .cpuStages = 1};
@@ -375,10 +390,24 @@ void checkGpuEligibility(const std::filesystem::path& model) {
   require(!status.gpuActive() && describeGpuStatus(status).starts_with("CPU fallback ·") &&
           describeGpuStatus(status, t3k::GpuStatusDetail::Summary) == "CPU fallback · +384 samples",
           "Only CPU blocks were delivered but the footer did not report fallback");
-  status = {.requested = true, .latencySamples = 384};
-  status.addGpuStage(selected, {.gpu_blocks = 1, .cpu_fallback_blocks = 3});
-  require(status.gpuActive() && describeGpuStatus(status).starts_with("GPU audio ·"),
-          "An earlier fallback hid the selected GPU after delivery resumed");
+  // The SDK can select GPU with either delivery order. Its totals do not
+  // identify the last block and must not be presented as latest playback.
+  for (const bool gpuFirst : {false, true}) {
+    t3k::GpuNam::Delivery totals{};
+    for (int block = 0; block < 4; ++block) {
+      if (block == (gpuFirst ? 0 : 3)) ++totals.gpu_blocks;
+      else ++totals.cpu_fallback_blocks;
+      status = {.requested = true, .latencySamples = 384};
+      status.addGpuStage(selected, totals);
+    }
+    require(status.gpuActive() &&
+            describeGpuStatus(status) == "GPU selected · GPU blocks 1 · Fallback 3 · +384 samples" &&
+            describeGpuStatus(status, t3k::GpuStatusDetail::Summary) == "GPU selected · +384 samples",
+            "Mixed history was mistaken for the latest delivered block");
+    status.addGpuStage(selected, fallback);
+    require(describeGpuStatus(status).starts_with("GPU selected + CPU fallback ·"),
+            "Mixed history falsely implied GPU delivery beside a fallback-only stage");
+  }
   for (const bool olderFirst : {false, true}) {
     status = {.requested = true, .latencySamples = 768};
     const t3k::GpuNam::Delivery older{.gpu_blocks = 100};
