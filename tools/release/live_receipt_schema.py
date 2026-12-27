@@ -194,6 +194,8 @@ def validate_gpu_status_observation(value, name: str):
         require(not any(phrase in normalized for phrase in failure_phrases),
                 f"required observation {name} must use a supported GPU status")
         block_counts = []
+        fallback_counts = []
+        cpu_stage_counts = []
         if separator and label in {"gpu audio", "gpu ready", "gpu + cpu fallback", "cpu fallback",
                                    "audio engine unknown"}:
             segments = detail.split(" · ")
@@ -207,16 +209,22 @@ def validate_gpu_status_observation(value, name: str):
                     counter = segment.removeprefix("fallback ")
                     require(counter.isdigit(),
                             f"required observation {name} must use non-negative fallback counts")
+                    fallback_counts.append(int(counter))
                 elif segment.startswith("cpu nam "):
                     count = segment.removeprefix("cpu nam ")
                     require(count.isdigit(),
                             f"required observation {name} must use non-negative CPU stage counts")
+                    cpu_stage_counts.append(int(count))
                 elif re.fullmatch(r"\+[0-9]+ samples", segment):
                     pass
                 else:
                     raise ValueError(f"required observation {name} has unsupported status detail")
             require(len(block_counts) == 1 or all(item == block_counts[0] for item in block_counts),
                     f"required observation {name} has contradictory GPU block counts")
+            require(len(fallback_counts) == 1 or all(item == fallback_counts[0] for item in fallback_counts),
+                    f"required observation {name} has contradictory fallback counts")
+            require(len(cpu_stage_counts) == 1 or all(item == cpu_stage_counts[0] for item in cpu_stage_counts),
+                    f"required observation {name} has contradictory CPU stage counts")
             if label == "gpu ready":
                 require(block_counts and block_counts[0] == 0,
                         f"required observation {name} GPU ready status must report zero GPU blocks")

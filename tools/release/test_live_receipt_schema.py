@@ -54,7 +54,9 @@ class ReceiptSchema(unittest.TestCase):
         for value in ("GPU audio could not start", "GPU audio is disabled by configuration",
                       "GPU audio · GPU audio could not start", "GPU audio · GPU blocks -1",
                       "GPU audio · GPU blocks nonsense", "GPU audio · GPU blocks 0",
-                      "GPU ready · GPU blocks 12", "GPU audio · GPU blocks 1 · GPU blocks 0"):
+                      "GPU ready · GPU blocks 12", "GPU audio · GPU blocks 1 · GPU blocks 0",
+                      "GPU audio · fallback 1 · fallback 2",
+                      "GPU audio · CPU NAM 1 · CPU NAM 2"):
             with self.assertRaises(ValueError):
                 validate_gpu_status_observation(value, "gpu_status_message")
         for value in ("CPU audio · GPU preferred · No compatible GPU adapter",
