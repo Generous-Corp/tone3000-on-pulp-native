@@ -294,9 +294,11 @@ int main(int argc, char** argv) {
     const bool tracing = paced && std::getenv("PULP_TRACE_PATH") &&
                          pulp::runtime::Tracing::start();
     [[maybe_unused]] Clock::duration pluginLoad{}, stateRestoreCall{}, pluginPrepare{};
+    [[maybe_unused]] Clock::duration pluginLoadTotal{}, stateRestoreTotal{}, pluginPrepareTotal{};
     std::unique_ptr<pulp::format::HeadlessHost> host;
     std::unique_ptr<pulp::host::PluginSlot> plugin;
     std::vector<std::unique_ptr<pulp::host::PluginSlot>> extraPlugins;
+    bool firstPluginMetrics = true;
     if (!vst3Path.empty()) {
       std::vector<uint8_t> state;
       if (!statePath.empty()) {
@@ -315,12 +317,16 @@ int main(int argc, char** argv) {
       const auto loadPlugin = [&] {
         auto stageStart = Clock::now();
         auto loaded = pulp::host::PluginSlot::load(info);
-        pluginLoad = Clock::now() - stageStart;
+        const auto loadElapsed = Clock::now() - stageStart;
+        if (firstPluginMetrics) pluginLoad = loadElapsed;
+        pluginLoadTotal += loadElapsed;
         if (!loaded) throw std::runtime_error("Could not load VST3 bundle");
         stageStart = Clock::now();
         if (!defaultState && !loaded->restore_state(state))
           throw std::runtime_error("VST3 rejected the component state");
-        stateRestoreCall = Clock::now() - stageStart;
+        const auto restoreElapsed = Clock::now() - stageStart;
+        if (firstPluginMetrics) stateRestoreCall = restoreElapsed;
+        stateRestoreTotal += restoreElapsed;
         pulp::host::PluginHostSettings settings;
         settings.process_mode = paced ? pulp::format::ProcessMode::Realtime
                                       : pulp::format::ProcessMode::Offline;
@@ -329,7 +335,10 @@ int main(int argc, char** argv) {
         stageStart = Clock::now();
         if (!loaded->prepare(input->sample_rate, static_cast<int>(block)))
           throw std::runtime_error("Could not prepare VST3 bundle");
-        pluginPrepare = Clock::now() - stageStart;
+        const auto prepareElapsed = Clock::now() - stageStart;
+        if (firstPluginMetrics) pluginPrepare = prepareElapsed;
+        pluginPrepareTotal += prepareElapsed;
+        firstPluginMetrics = false;
         return loaded;
       };
       plugin = loadPlugin();
@@ -518,7 +527,11 @@ int main(int argc, char** argv) {
         };
         file << "  \"plugin_load_us\": " << micros(pluginLoad) << ",\n"
              << "  \"plugin_state_restore_call_us\": " << micros(stateRestoreCall) << ",\n"
-             << "  \"plugin_prepare_us\": " << micros(pluginPrepare) << ",\n";
+             << "  \"plugin_prepare_us\": " << micros(pluginPrepare) << ",\n"
+             << "  \"plugin_instance_count\": " << instanceCount << ",\n"
+             << "  \"plugin_load_total_us\": " << micros(pluginLoadTotal) << ",\n"
+             << "  \"plugin_state_restore_total_us\": " << micros(stateRestoreTotal) << ",\n"
+             << "  \"plugin_prepare_total_us\": " << micros(pluginPrepareTotal) << ",\n";
       }
       file
            << "  \"render_process_cpu_us\": " << after.cpuUs - before.cpuUs << ",\n"
@@ -556,7 +569,7 @@ int main(int argc, char** argv) {
                     << ": " << status.problem << '\n';
       }
     }
-    if (instanceCount > 1) {
+    if (host && instanceCount > 1) {
       std::size_t gpuInstances = 0;
       uint64_t delivered = 0;
       uint64_t fallback = 0;
