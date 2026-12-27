@@ -1,0 +1,31 @@
+# A private checkout can have 0600 notices. A system-wide plug-in needs
+# readable copies. Set their modes before CMake copies them into each bundle.
+set(_distribution "${CMAKE_CURRENT_BINARY_DIR}/Tone3000Distribution")
+function(t3k_distribution_file source name)
+    set(output "${_distribution}/${name}")
+    configure_file("${source}" "${output}" COPYONLY
+        FILE_PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
+    if(name MATCHES "^ModelNotices/")
+        list(APPEND _notices "${output}")
+        set(_notices "${_notices}" PARENT_SCOPE)
+    else()
+        list(APPEND _receipts "${output}")
+        set(_receipts "${_receipts}" PARENT_SCOPE)
+    endif()
+endfunction()
+
+set(_receipts)
+set(_notices)
+t3k_distribution_file(LICENSE LICENSE)
+t3k_distribution_file("${T3K_UPSTREAM_RECEIPT}" upstream-source.json)
+t3k_distribution_file("${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/LICENSE" ModelNotices/NeuralAmpModelerCore.txt)
+t3k_distribution_file("${T3K_NAM_SOURCE_ROOT}/nam-a2-engine/LICENSE" ModelNotices/NAM-A2-License.txt)
+t3k_distribution_file("${T3K_NAM_SOURCE_ROOT}/nam-a2-engine/NOTICE" ModelNotices/NAM-A2-Notice.txt)
+foreach(_notice IN ITEMS COPYING.APACHE COPYING.BSD COPYING.MINPACK COPYING.MPL2 COPYING.README)
+    t3k_distribution_file("${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/eigen/${_notice}"
+        "ModelNotices/Eigen-${_notice}.txt")
+endforeach()
+t3k_distribution_file(vendor/qrcodegen/LICENSE.txt ModelNotices/QRCodeGenerator.txt)
+foreach(_notice IN ITEMS nlohmann-json audio-dsp-tools-resampling lucide RobotoMono)
+    t3k_distribution_file("licenses/${_notice}.txt" "ModelNotices/${_notice}.txt")
+endforeach()
