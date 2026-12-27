@@ -1,5 +1,134 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 21:17 UTC
+
+**v0.0.4 is unpublished.** The public build is still
+[v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3).
+The [diagnostics](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/13269d8628fd4909323e90a155a8d1a9a25411eb)
+and [earlier status](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b0bc40211469dd76b81949d40e33fd54ef33285f)
+merged with the reviewed heads as their second parents. A2 GPU playback
+still needs the provider, matching calibration and live verification.
+
+### Build and package
+
+The [SDK pin revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/568d6be987c6f8ccccd04021b9ef0e442ae5c78b)
+built Standalone, AUv2, VST3, CLAP and AAX against the official
+[Pulp 1.319.0 archive](https://github.com/Generous-Corp/pulp/releases/tag/v1.319.0)
+and Vellum 0.2.13 identified below. The marker scan passed for 117 libraries,
+all five executables and all five provider copies. Dependency verification
+passed. **Do not ship this build.** Staging refused owner-only distribution
+resources. The GPU restore check also failed, with peak sample difference
+0.43977490585530177. The other nine functional groups passed.
+
+The [packaging repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/105)
+uses explicit readable build-tree copies of two receipts and thirteen notices.
+[The draft head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/d7c64133be5a2f1219fa9a29165ff5fdf2a56d6e)
+passed focused tests on Python 3.9 and 3.12 and an advisory Astra review. A
+negative control reproduced the duplicate Ninja rule for the upstream receipt.
+All seven checks passed at that head, including macOS, Windows and Linux.
+The draft moved to independent review. The fresh five-format rebuild and
+staging check remained open at this checkpoint.
+
+### A1 timing and fallback
+
+These private M5 diagnostics used the same A1 fixture and SDK as above.
+Each ran 108 commands, covered 44.1, 48 and 96 kHz, and included one and
+four independent instances at 32, 64 and 128 host frames. The counts cover
+94 GPU lane recordings per run, including direct and restored renders.
+The CPU references include the corresponding model delay. The model runs at
+48 kHz with 128-frame quanta. The adapter adds one quantum to the worker lead.
+
+| Mode | Total model delay | Lease | CPU fallbacks | Both missed | Cells exceeding the 80% work limit |
+|---|---:|---|---:|---:|---:|
+| Inline | 384 samples, 8 ms | floor | 23,877 | 0 | 18/18 |
+| Worker, lead 3 | 512 samples, 10.67 ms | share | 7 | 0 | 1/18 |
+| Worker, lead 2, device workgroup | 384 samples, 8 ms | share | 133 | 0 | 1/18 |
+
+The worst peak residual in each run was −98.16 dBFS. All three runs failed
+qualification. Load and thermal checks failed and the scheduling classes
+differed. At 96 kHz and 128 frames the single-instance lead 3 trial entered
+callback 1293 (zero-based) 611,708 ns late relative to its scheduled start.
+It spent 2,711,417 ns in the callback against a 1,333,333 ns budget. The
+receipt cannot attribute that elapsed time to GPU computation. The private
+lead 3 checker still expected the old three-stage latency, and its 44.1 kHz
+impulse control also failed. Keep the original failures. The scoped workgroup
+test reported membership in all 94 lane recordings. This headless test
+does not prove a plug-in can safely change groups in a running host.
+
+### Restore under scheduling pressure
+
+Separate 8,193-frame runs at 48 kHz and 128 host frames used the floor lease.
+Each direct and restored pair preserved identical state bytes. Each row
+below compares 12 pairs, with CPU and GPU misses summed across 24 renders.
+The ordinary renderer lacks the independent double-miss counter.
+
+| Batch | Mode | Pairs over −95 dBFS | Both missed |
+|---|---|---:|---:|
+| First | Ordinary renderer | 12/12 | unavailable |
+| First | Worker, lead 2 | 12/12 | 693 |
+| First | Worker, lead 3 | 12/12 | 483 |
+| First | Inline | 0/12 | 0 |
+| Second | Worker, lead 2 | 12/12 | 743 |
+| Second | Worker, lead 3 | 12/12 | 437 |
+| Second | Worker, lead 2, device workgroup | 12/12 | 723 |
+
+The workgroup joined in all 24 renders in its row. Neither the longer lead
+nor the workgroup prevented audio errors in these stress tests.
+
+A third batch repeated the second on a share lease (nice 10, QoS 0x21).
+All 36 pairs passed. All 72 renders also stayed within tolerance against
+the corresponding delayed CPU reference. The workgroup row used one CPU
+fallback. No double misses were recorded. This difference warrants matching
+process scheduling and load before comparing strategies. No timing policy
+has qualified. Retain all late callbacks, including the partial final buffer.
+Track [simultaneous misses](https://github.com/Generous-Corp/pulp/issues/14377)
+and [workgroup changes](https://github.com/Generous-Corp/pulp/issues/14379)
+with M5s. Keep CPU selected for new rigs.
+
+### Next release gates
+
+M5s owns the [A2 session](https://github.com/Generous-Corp/pulp/pull/14380),
+grouped execution and editor coordination. The
+[provider lifetime fix](https://github.com/Generous-Corp/pulp/commit/8b1b6c4c70273dfd335e88409f76d759011fdc5d)
+landed in Pulp. Its presence on main does not change the released SDK.
+M5 owns the consumer, latency checks, clean packaging and live-host receipts.
+Require a corrected public SDK, A1 and A2 runtime evidence, verified host
+latency and fallback, PACE signing without copy protection, strict Apple
+signatures, accepted notarization, stapling and Gatekeeper. Verify the exact
+installed bytes in Logic, REAPER and Pro Tools, including reopen, sign-in and
+logout, before final independent review and publication.
+
+The private diagnostic source revisions on M5 were
+`cba2adf407d7f84aad409903f212f1fdcba0e827` (Inline),
+`b9a7579a9a2a4978240f02932918f60f89aea756` (lead 3) and
+`62bec4718e34b3ca41ed17c0f98ae74e51d999f9` (device workgroup).
+The ordinary renderer came from the SDK pin revision. The instrumented
+lead 2 renderer came from the [reviewed diagnostics](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/efc41ebd573d12af36aa6f6ea26a0581ba6a9d9e).
+
+### Private receipts
+
+Paths are relative to the M5 release log directory
+`recovered-1227/lead-1705/`. Keep model files and saved rigs private.
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `sdk-main-2025/built.json` | 1,769 | `93f8bc94847cf53a2e9c986cad5d76f790b4b0199d8dae2c64599197156e4217` |
+| `sdk-main-2025/scan.json` | 2,296 | `b183d3dabd013623a73cf251651423658f8da936ed17159047179da72d0fc636` |
+| `sdk-main-2025/dependency/resolved.json` | 1,039,757 | `2134c28beb078657b9750842a76682fa5f4c319507174df209098af074e67b09` |
+| `sdk-main-2025/checks.log` | 3,491 | `ddad221245fad89c7ef3fdb58d3c45c9650a5389a87a3dbe7c0a6abdd821efbd` |
+| `sdk-main-2025/stage-1.log` | 1,342 | `998b233f169a8ed4501f972cecb2d1d015258fb1868741630197e8584c583e09` |
+| `sdk-main-2025/restore.log` | 720 | `b78adeacb79fbdd0f762711367145b705e7562a65dc9f12013deeb2ec17c2f8f` |
+| `inline-2036/matrix/diagnostic.json` | 1,007,742 | `5fcc92a6e8475aae57f30273b57eee8aa8b12e88c9f1c8b8220734f4e74dcbac` |
+| `inline-2036/peak-report.json` | 122,288 | `4e612d5b69903760b937bf49e2ce4aa028b58fad040a0f69141d47c5eb61bc50` |
+| `shadow-lead3-2049/matrix/diagnostic.json` | 1,220,375 | `02d87689eecf0b40e927c083d6f0f120405d22878dcfae45a9b78278da3f83e1` |
+| `shadow-lead3-2049/peak-report.json` | 120,368 | `63ec82c9df76a281d46e30353df27fce177fbc1425d3c2a18a0a2815caa89d71` |
+| `workgroup-2051/matrix/diagnostic.json` | 1,121,870 | `dd0d44943d8d0ab7202271f68d41e50d16ed1cb9f6df3dae4434242f5ea99008` |
+| `workgroup-2051/peak-report.json` | 122,215 | `6c3735625851335d17166e923ee6aba10fc900ce1f3fcc3add8d3905b3f7e7b9` |
+| `restore-2104/summary-0-12.json` | 226,502 | `c1e52c014eb944d16f5e835cc279e3da8645d115a2a0b92feb364752cb681e42` |
+| `restore-2104/summary-12-24.json` | 174,874 | `5739be903e0e2aab595c7c36b72bdbcb6e8e0a4ae6ef46c82ee88d1e9e0791a6` |
+| `restore-2104/scheduling-24.json` | 210 | `0046818fa1ce0b21f29488c13238845e8aa5deff8f8f1e903eca7d641ea017df` |
+| `restore-2104/summary-24-36.json` | 173,507 | `4d2011b308cd0d3bb75a238c45bf996d6664405291244728db7f3bb33e6e12e9` |
+
 ## 2026-12-27 at 20:38 UTC
 
 **v0.0.4 is unpublished. The A1 fallback failed under load at every target rate.**

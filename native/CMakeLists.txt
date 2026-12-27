@@ -68,12 +68,7 @@ else()
     else()
         include("${Pulp_DIR}/PulpVellumEditorPackage.cmake")
 
-        set(T3K_UPSTREAM_RECEIPT "${CMAKE_CURRENT_SOURCE_DIR}/../upstream-source.json")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${T3K_UPSTREAM_RECEIPT}")
-        file(READ "${T3K_UPSTREAM_RECEIPT}" _upstream_receipt)
-        foreach(_field IN ITEMS repository commit version tag release_notes_url)
-            string(JSON T3K_UPSTREAM_${_field} GET "${_upstream_receipt}" "${_field}")
-        endforeach()
+        include(cmake/UpstreamReceipt.cmake)
         configure_file(src/UpstreamSource.hpp.in generated/UpstreamSource.hpp @ONLY)
 
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS assets/t3k.svg)
@@ -217,36 +212,25 @@ if(DEFINED PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO AND NOT PULP_GPU_AUDIO_HAS_DAWN_SHA
 endif()
 
 if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
-    set_source_files_properties(LICENSE "${T3K_UPSTREAM_RECEIPT}" PROPERTIES
+    include(cmake/DistributionResources.cmake)
+    set_source_files_properties(${_receipts} PROPERTIES
         HEADER_FILE_ONLY TRUE
         MACOSX_PACKAGE_LOCATION Resources)
-    set(_model_notices "${CMAKE_CURRENT_BINARY_DIR}/ModelNotices")
-    configure_file("${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/LICENSE" "${_model_notices}/NeuralAmpModelerCore.txt" COPYONLY)
-    configure_file("${T3K_NAM_SOURCE_ROOT}/nam-a2-engine/LICENSE" "${_model_notices}/NAM-A2-License.txt" COPYONLY)
-    configure_file("${T3K_NAM_SOURCE_ROOT}/nam-a2-engine/NOTICE" "${_model_notices}/NAM-A2-Notice.txt" COPYONLY)
-    foreach(_notice IN ITEMS COPYING.APACHE COPYING.BSD COPYING.MINPACK COPYING.MPL2 COPYING.README)
-        configure_file("${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/eigen/${_notice}"
-                       "${_model_notices}/Eigen-${_notice}.txt" COPYONLY)
-    endforeach()
-    configure_file(vendor/qrcodegen/LICENSE.txt "${_model_notices}/QRCodeGenerator.txt" COPYONLY)
-    set(_notices licenses/nlohmann-json.txt licenses/audio-dsp-tools-resampling.txt licenses/lucide.txt)
-    if(NOT T3K_FORMAT_TEST_ONLY)
-        list(APPEND _notices licenses/RobotoMono.txt)
-    endif()
-    file(GLOB _nam_notices "${_model_notices}/*.txt")
-    list(APPEND _notices ${_nam_notices})
     set_source_files_properties(${_notices} PROPERTIES
         HEADER_FILE_ONLY TRUE
         MACOSX_PACKAGE_LOCATION Resources/ModelNotices)
     foreach(_format IN LISTS _formats)
-        target_sources(Tone3000Native_${_format} PRIVATE LICENSE "${T3K_UPSTREAM_RECEIPT}" ${_notices})
+        target_sources(Tone3000Native_${_format} PRIVATE ${_receipts} ${_notices})
     endforeach()
     if(TARGET Tone3000Native_AUv3Host)
-        target_sources(Tone3000Native_AUv3Host PRIVATE LICENSE "${T3K_UPSTREAM_RECEIPT}" ${_notices})
+        target_sources(Tone3000Native_AUv3Host PRIVATE ${_receipts} ${_notices})
     endif()
 endif()
 
 if(NOT ANDROID AND NOT IOS)
+    add_executable(tone3000-test-render-pacing EXCLUDE_FROM_ALL tools/test-render-pacing.cpp)
+    target_compile_features(tone3000-test-render-pacing PRIVATE cxx_std_23)
+
     add_executable(tone3000-render-model EXCLUDE_FROM_ALL tools/render-model.cpp)
     target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pulp::host)
     if(APPLE)
