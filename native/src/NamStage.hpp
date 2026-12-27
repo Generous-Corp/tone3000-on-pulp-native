@@ -46,6 +46,7 @@ public:
 
 private:
   friend struct NamStageTestAccess;
+  friend struct RenderShadowReport;
   void prepareImpl(double rate, int maxFrames, float modelSize, std::span<const uint8_t> gpuModel,
                    GpuNam::ShadowPolicy shadowPolicy, bool runTransportWorker,
                    NamShadowObserver* observer) {

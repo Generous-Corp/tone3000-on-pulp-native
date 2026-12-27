@@ -116,6 +116,7 @@ public:
 private:
   friend class NamStage;
   friend struct NamStageTestAccess;
+  friend struct RenderShadowReport;
 
   static std::unique_ptr<GpuNam> create(std::span<const uint8_t> bytes, nam::DSP& cpu,
                                         std::string_view& problem,

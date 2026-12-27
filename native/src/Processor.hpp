@@ -665,6 +665,7 @@ public:
   }
 
 private:
+  friend struct RenderShadowReport;
   void updatePitch() noexcept {
     const auto& [power, amount, step, tonality, windowControl, mix] = pitchControls_;
     const bool enabled = power.get() >= .5f;
