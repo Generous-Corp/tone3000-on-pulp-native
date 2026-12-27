@@ -1,5 +1,27 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 12:57 UTC
+
+The exact installed AUv2 now has a successful Aqua-session receipt. Running
+`auval -v aufx TnPv Gnrs` through `launchctl asuser` with `launchctl managername=Aqua`
+passed Cocoa view discovery, callbacks, parameter checks, 44.1/48/96 kHz
+render tests, channel handling and the final `AU VALIDATION SUCCEEDED` gate.
+Receipt `~/Library/Logs/tone3000-release/recovered-1227/auval-aqua-t3k-v004.log`
+is 9,684 bytes with SHA-256
+`5cb9021a1407d84eb58e52a5113e56a62e7a7b1ff223ce8093e0d28d4b401806`. A
+repeated as-user receipt is
+`~/Library/Logs/tone3000-release/recovered-1227/auval-launchctl-asuser.log`
+with SHA-256 `a8c784da372dad36eecfb61d922250033261bfab078f41e2c4c7d02ff46edfc0`.
+The ordinary SSH Background namespace still reports no third-party Audio Units,
+so this host result must remain bound to the Aqua session.
+
+Logic Pro, REAPER and Pro Tools are installed on M5, but no visible DAW window or
+exact plugin-load/render receipt was observable from the current automation
+surface. Logic PID 39775 had no mapped TONE3000 module. The next concrete action
+is a visible Aqua Plug-in Manager lookup and fresh disposable project load. This
+remains an external live-host interaction gate, not a pass inferred from AUVal or
+process presence.
+
 ## 2026-12-27 at 12:52 UTC
 
 PR76 exact-head focused review is APPROVE from Astra at
