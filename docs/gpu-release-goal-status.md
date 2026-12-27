@@ -1,5 +1,21 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 12:46 UTC
+
+Astra exact-head review of release-validator PR76 found and repaired two more
+wrapped-AAX edge cases. The validator now requires exactly one Distribution
+metadata child for an unwrapped AAX and exactly two when the nested
+`__Pace_Eden.bundle` exists. It binds the nested child to
+`com.paceap.eden.dsig.bundle` and matches both nested version fields to the
+nested Info.plist. The exact PR head is `84cc594e910f1d5cb643f3af8955b736bea4b813`;
+31 focused tests pass, including native productbuild metadata coverage and
+negative tests for omitted and incorrect PACE metadata. Fresh Astra review is
+running on this exact head.
+
+This changes validator policy only. The exact notarized package remains the
+previously recorded post-staple byte set and is not rebuilt or republished from
+this draft PR.
+
 ## 2026-12-27 at 12:42 UTC
 
 The exact v0.0.4 package remains notarized, stapled and Gatekeeper-accepted.
