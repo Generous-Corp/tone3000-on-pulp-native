@@ -6,6 +6,16 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. The top reconciliation was refreshed at 2026-12-27 05:01 UTC, and entries below are historical observations or explicitly marked pending. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 06:20 UTC
+
+The repaired PR58 ledger successor is `df347c27c4a9f6adce97eeaf6402d95da7f26b54`, pushed as draft and unarmed. Its CI is running on Windows, Linux, macOS acceptance and CodeQL. The required source and review gates remain separate from this documentation update.
+
+The official Pulp v1.316.0 archive still lacks the A2 provider. The exact symbol scan found only the WaveNet GPU family and no A2 realtime node surface. Receipt `/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/sdk-v1.3160-a2-symbol-scan-0617.log` has SHA-256 `b3feaac7d55c3ed6b13b8b916b2574e2bca060e3b9b2432e2083bcc1710125d2`. This is a release dependency record and does not promote the private blocking-readback probe.
+
+A fresh M3 host inventory found macOS 27.3.1 build 26C91 arm64 with Logic Pro 13.0.1 and REAPER 7.86 installed. Pro Tools and installed TONE3000 Native Preview bundles were absent, so this is host readiness only. Receipt `/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/m3-host-inventory-0616.log` has SHA-256 `810a44cb97274a4fefebafac2a9cfabf8049625c4c1e945ab0a2cca6a84231bd`.
+
+A fresh adversarial replay against PR59 head `e96ee5765033311cd58e98081e51215772713ea9` found twelve failures in four resource-validation classes. The successor must reject truncated non-empty `ThirdPartyNotices.txt`, missing JSON notice entries, malformed large ICNS PNG data despite valid small chunks, and unknown ICNS tags. The exact probe log has SHA-256 `9603ff20e0129544e708b2a3ed90721c6b581c16246ed6ad4c74765d899a7fd4`. PR59 remains held in draft while the repair agent implements these checks.
+
 ## 2026-12-27 execution-loop update — 06:15 UTC
 
 Astra reviewed PR58 exact head `92d1c59176a95a84118b7d279782a84caf487b14` and returned HOLD. The receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr58-92d1c59176a95a84118b7d279782a84caf487b14/review.md`, 4,792 bytes, SHA-256 `d23e1e8f22c4d01f5d051c7a21fd39b178dc9efe9b1258059e0259c58fcc067a`. The repair corrects the evidence attribution and timestamps below. The PR60 matrix head is the verified 40-character object `16461f1c2a995a169f6d50d7f1a1c72f6204c15` in every reference.
