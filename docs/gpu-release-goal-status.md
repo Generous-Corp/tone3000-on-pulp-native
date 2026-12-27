@@ -39,8 +39,9 @@ process presence.
 
 ## 2026-12-27 at 12:52 UTC
 
-PR76 exact-head focused review is APPROVE from Astra at
-`84cc594e910f1d5cb643f3af8955b736bea4b813`. The 31-test transcript is
+The focused tests covered [the original validator repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/84cc594e910f1d5cb643f3af8955b736bea4b813).
+The [Astra advisory approval](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/76#issuecomment-8120840364)
+was posted at 12:56:51 UTC. The 31-test transcript is
 `~/Library/Logs/tone3000-release/recovered-1227/pr76-84cc594-tests.log` with
 SHA-256 `df2a6a2a1468a796eb97b29bcbc4945ef82f40c5d2d0126e61340cf203557314`;
 all 31 tests passed in 4.961 seconds. PR76 remains draft because the
@@ -1635,3 +1636,50 @@ The verified diagnostic receipt is
 The matrix lane is auditing the overrun classification and will open a small
 harness repair only if the finding is locally actionable. The failed runtime
 result remains diagnostic and does not claim A2 realtime support.
+
+## 2026-12-27 execution-loop update — 13:22 UTC
+
+**Public release remains on hold.** The replacement r3 installer passed package
+validation. The failed runtime matrix, A2 provider and live Logic, REAPER and
+Pro Tools gates remain open. This installer supersedes r2 for package checks.
+
+The [product source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/626220dd9cab0906cefc018c0b8a5246c021c8bf)
+uses the [Pulp 1.317.0 release](https://github.com/Generous-Corp/pulp/commit/8b1b9422ff330b27eef47efd45978b03c2195ce4)
+and Vellum 0.2.13. The validator scanned 117 SDK libraries and
+matched both pinned archive digests.
+
+| Verified input or output | Bytes | SHA-256 |
+|---|---:|---|
+| Pulp SDK | 197,195,252 | `1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406` |
+| Vellum SDK | 75,520,545 | `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98` |
+| Signed installer submitted to Apple | 92,727,349 | `7a0b9b62ae5ab1009743f428b423c2dd0823e3e069e3848328920faa0785e112` |
+| Stapled `TONE3000-0.0.4.pkg` | 92,729,160 | `4dc04f22c8b0edb17bb125366be73f861c11d68a154b16a5a88cb089dfa47acf` |
+| `TONE3000-0.0.4.pkg.sha256` | 85 | `b7b55af60bf226a7768a6cf70fb89c09e177be40d42894fb81cfeb6ec3762374` |
+
+Native `pkgbuild` preserved the full BOM for every component. All 187 entries
+have matching modes and root ownership in the BOM and cpio. All 133 regular
+files match the original signed bundles. The five format executables and their
+five Vellum providers match the Apple tickets by path and CDHash. Standalone,
+AUv2, VST3, CLAP and Apple-only AAX passed strict Developer ID verification.
+
+Apple accepted submission `cd20deba-bcc5-46ff-9f6f-f4c5c6fe8dbf`.
+`stapler validate` passed, `pkgutil --check-signature` reported a trusted
+notarization and `spctl --assess --type install` returned `accepted` from
+`Notarized Developer ID`. The [repaired validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/cde2830e163ef5dabccd2af9d0f2451c380de1af)
+also passed all 230 release tests in a clean session with the tagged SDK source.
+
+The local installer is `/Users/danielraffel/agent-worktrees/tone3000-v004-components-v1317-r3-1313/native/TONE3000-0.0.4.pkg`.
+The following receipts are under `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119/native-r3-1313`.
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `native-r3-manifest.json` | 12,084 | `8f9795e7356249f0919925c82e5cb08ee5b96a96d446c1f2c6df53e4fdfacc74` |
+| `apple-log.json` | 6,302 | `e4d9eaba67b7a93084d616d209597502101ea59b352101e8b2b7a340a721cf23` |
+| `staple-gatekeeper.log` | 1,701 | `cddf7692ac5a976b982d20cf21a60aed18bbda0da1ceadaba7429f5cf0970b38` |
+| `validator.json` | 536 | `fda08884d58b78ffc8aeadd0d39b107f8b9c18f17e9b47e68e85419607bf6b9d` |
+| `validator.log` | 9,462 | `90bf249d66f2e8cb948232e497fca792c77fc221c52274cf0b4b1401e8cef975` |
+
+The [validator repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/76)
+has a clean-session transcript at `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119/drain-1303/pr76-clean-full.log`,
+25,192 bytes, SHA-256 `fdfe36ffe2d9c9b13864514320cbe7ba957707be79081a75f584b6eca6c99f94`.
+No host or publication receipt is implied.
