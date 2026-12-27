@@ -16,7 +16,17 @@ cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH
 "$PULP_SOURCE/tools/ci/governed-build.sh" cmake --build build
 ```
 
-The default macOS build produces Standalone, AUv2, VST3, and CLAP. The preview starts on CPU. The **CPU/GPU** control in the editor footer selects the processing preference. With a compatible A1 WaveNet capture at 48 kHz, the footer reports GPU deliveries, CPU fallbacks, and added latency. Each active GPU NAM stage adds 384 samples at 48 kHz. A2 NAM, cabinets, and reverb IRs use CPU. The footer reports why the current rig stays on CPU when GPU is selected.
+The default macOS build produces Standalone, AUv2, VST3, and CLAP.
+New instances prefer the GPU for eligible A1 WaveNet models at 44.1, 48 and
+96 kHz. Use **CPU/GPU** in the editor footer to change the preference.
+Existing projects keep their saved choice. Older projects without a saved
+GPU preference stay on CPU.
+
+One active GPU stage adds 353, 384 or 768 samples at those rates,
+respectively, in addition to any sample rate conversion. The footer reports
+the added delay and explains when a model runs on CPU. A2 Lite and Full,
+cabinets and reverb IRs use the CPU. A GPU preference alone does not
+establish GPU delivery.
 
 ### Build and install with AAX
 

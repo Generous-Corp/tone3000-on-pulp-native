@@ -285,7 +285,9 @@ Processor::GpuStatus Processor::gpuStatus() const {
 
 void Processor::setGpuRequested(bool requested) {
   std::lock_guard lock(rigMutex_);
-  if (rig_->gpuRequested == requested) return;
+  // A direct CPU selection on a tagless project is the first explicit
+  // choice. Publish its tag while retaining every existing CPU stage.
+  if (rig_->gpuRequested == requested && !rig_->legacyCpuState) return;
   auto replacement = std::make_unique<Rig>(*rig_);
   replacement->gpuRequested = requested;
   replacement->legacyCpuState = false;
@@ -460,6 +462,7 @@ void Processor::clearBlocks() {
   if (rig_->blocks.empty()) return;
   auto empty = std::make_unique<Rig>();
   empty->gpuRequested = rig_->gpuRequested;
+  empty->legacyCpuState = rig_->legacyCpuState;
   publishRig(std::move(empty), RigChange::edit);
   flag_state_dirty();
 }
@@ -677,6 +680,7 @@ bool Processor::stepHistory(bool redo) {
 
   auto next = std::make_unique<Rig>();
   next->gpuRequested = rig_->gpuRequested;
+  next->legacyCpuState = rig_->legacyCpuState;
   next->route = source.back().route;
   next->mergeOffset = source.back().mergeOffset;
   next->pan = source.back().pan;

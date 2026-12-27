@@ -225,6 +225,30 @@ void checkGpuPreferenceState(const std::filesystem::path& model) {
   duplicate.insert(duplicate.begin(), off.begin(), off.begin() + 4);
   require(!next.deserialize_plugin_state(duplicate) && next.serialize_plugin_state() == legacy,
           "Conflicting CPU and GPU tags were accepted");
+  // A direct choice of CPU on a tagless project records intent without
+  // rebuilding a running stage or changing its waveform.
+  HeadlessHost reference(createTone3000);
+  auto& control = static_cast<t3k::Processor&>(*reference.processor());
+  require(control.deserialize_plugin_state(legacy), "Could not restore the legacy CPU control");
+  reference.prepare(48000, 128, 2, 2);
+  const auto initial = render(reference);
+  require(render(reopened) == initial, "Legacy CPU reference did not match before selection");
+  const auto active = next.catalogReplaceTarget(0).value().identity.lock();
+  next.setGpuRequested(false);
+  require(next.serialize_plugin_state() == off && reopened.save_state() == offState,
+          "A direct CPU choice on a legacy project did not persist");
+  const auto continuation = render(reference);
+  require(active && active == next.catalogReplaceTarget(0).value().identity.lock() &&
+          !next.latency_samples() && continuation != initial && render(reopened) == continuation,
+          "Selecting CPU on a legacy project interrupted CPU history");
+
+  require(next.deserialize_plugin_state(legacy), "Could not reload a legacy CPU project");
+  next.clearBlocks();
+  const auto cleared = next.serialize_plugin_state();
+  require(!tagged(cleared, '0') && !tagged(cleared, '1') && !next.gpuStatus().requested &&
+          next.undoChain() && next.serialize_plugin_state() == legacy &&
+          next.redoChain() && next.serialize_plugin_state() == cleared && next.undoChain(),
+          "Clear or undo/redo changed the legacy preference");
   next.setGpuRequested(true);
   next.setGpuRequested(false);
   require(next.serialize_plugin_state() == off, "A new CPU choice on a legacy project did not persist");
@@ -703,6 +727,9 @@ void checkPreset(const std::filesystem::path& directory, const t3k::Processor& s
   pulp::format::HeadlessHost restored(createTone3000);
   auto& processor = static_cast<t3k::Processor&>(*restored.processor());
   const auto values = processor.loadPreset(path);
+  require(processor.gpuStatus().requested == source.gpuStatus().requested &&
+          processor.serialize_plugin_state() == source.serialize_plugin_state(),
+          "The preset changed the CPU/GPU preference or rig bytes");
   for (std::size_t i = 0; i < t3k::controls.size(); ++i) {
     const auto id = t3k::controls[i].id;
     require(values[i] == source.state().get_value(id), "Preset changed a saved control");
@@ -1068,6 +1095,35 @@ int main(int argc, char** argv) {
 
   if (argc == 3 && std::string_view(argv[1]) == "--verify-gpu-host-rates") {
     try {
+      // The host adds one conversion delay to the serial GPU delay. Check
+      // each boundary independently so equal and opposite errors cannot cancel.
+      for (const auto [rate, conversion, added] : {
+               std::array{44100, 29, 353}, std::array{48000, 0, 384},
+               std::array{96000, 76, 768}, std::array{88200, 42, 0}}) {
+        pulp::format::HeadlessHost single(createTone3000);
+        auto& rig = static_cast<t3k::Processor&>(*single.processor());
+        single.prepare(rate, 128, 2, 2);
+        require(rig.latency_samples() == conversion, "Incorrect empty host conversion delay");
+        rig.loadModel(argv[2]);
+        const auto status = rig.gpuStatus();
+        require(status.requested && status.latencySamples == added &&
+                status.gpuStages == (added ? 1u : 0u) && status.cpuStages == (added ? 0u : 1u) &&
+                rig.latency_samples() == conversion + added,
+                "A new single A1 did not report the expected backend and PDC");
+        std::cout << rate << " Hz: single A1 conversion " << conversion << ", GPU "
+                  << status.latencySamples << ", PDC " << rig.latency_samples() << '\n';
+        {
+          using namespace pulp::gpu_audio;
+          ScopedGpuAudioForce force(GpuAudioForce::Unavailable);
+          require(force.engaged(), "Could not force GPU refusal at host rate");
+          single.prepare(rate, 128, 2, 2);
+        }
+        const auto refused = rig.gpuStatus();
+        require(refused.requested && !refused.available && !refused.gpuStages &&
+                refused.cpuStages == 1 && !refused.latencySamples &&
+                rig.latency_samples() == conversion,
+                "Refused GPU changed the saved preference or retained GPU latency");
+      }
       const auto state = [&] {
         pulp::format::HeadlessHost source(createTone3000);
         auto& sourceProcessor = static_cast<t3k::Processor&>(*source.processor());
@@ -1839,7 +1895,9 @@ int main(int argc, char** argv) {
       require(!named.deserialize_plugin_state(invalidArtwork) && catalogRestore.save_state() == catalogState,
               "An invalid artwork URL changed the active rig");
       auto invalidNames = named.serialize_plugin_state();
-      invalidNames[4] = 0;
+      // The saved preference and the metadata tag precede the block count.
+      require(invalidNames.size() > 8 && invalidNames[8] == 3, "Missing catalog name count");
+      invalidNames[8] = 0;
       require(!named.deserialize_plugin_state(invalidNames) && catalogRestore.save_state() == catalogState,
               "Invalid metadata changed the active rig");
 
