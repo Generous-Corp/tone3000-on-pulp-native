@@ -12,6 +12,7 @@ namespace t3k {
 class CatalogRefreshPolicy {
 public:
   enum class Storage { unchanged, write, erase };
+  enum class GrantPersistenceOutcome { complete, retainSession, reject };
 
   static constexpr bool validToken(std::string_view token) noexcept {
     return !token.empty() && token.size() <= 8192 &&
@@ -21,6 +22,14 @@ public:
 
   static constexpr bool persistentEraseSucceeded(bool itemFound, bool deleteSucceeded) noexcept {
     return !itemFound || deleteSucceeded;
+  }
+
+  static constexpr GrantPersistenceOutcome grantPersistenceOutcome(
+      bool refreshing, Storage storage, bool persistentOperationSucceeded) noexcept {
+    if (persistentOperationSucceeded || storage == Storage::unchanged)
+      return GrantPersistenceOutcome::complete;
+    return refreshing && storage == Storage::write ? GrantPersistenceOutcome::retainSession
+                                                    : GrantPersistenceOutcome::reject;
   }
 
   // Only a refresh of this session may omit a replacement and retain its

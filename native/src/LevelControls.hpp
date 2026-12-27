@@ -938,8 +938,14 @@ private:
       showCatalogSignIn(true);
       return;
     }
-    catalogAuth_.signOut();
-    catalogAuth_.status = "Signed out";
+    const bool signedOut = catalogAuth_.signOut();
+    if (signedOut) {
+      catalogAuth_.status = CatalogSignIn::signOutStatus(true);
+    } else {
+      showMainNotice(catalogAuth_.status);
+      catalogStatus_->set_visible(true);
+      catalogStatus_->set_text(catalogAuth_.status);
+    }
     catalogSearch_->set_text("");
     if (catalog_->visible()) requestCatalog({}, 1);
     refreshCatalogSignIn();

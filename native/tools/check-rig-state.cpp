@@ -1,4 +1,5 @@
 #include "src/CatalogRefreshPolicy.hpp"
+#include "src/CatalogSignIn.hpp"
 
 // Exercise the same scheduling predicate used by the live editor.
 static_assert([] {
@@ -101,6 +102,25 @@ void checkCatalogGrant() {
           "A successfully deleted saved token is erased");
   require(!Policy::persistentEraseSucceeded(true, false),
           "A failed saved-token deletion must block account-switch completion");
+  require(Policy::grantPersistenceOutcome(false, Storage::erase, true) ==
+              Policy::GrantPersistenceOutcome::complete,
+          "A successful account-switch erase may complete");
+  require(Policy::grantPersistenceOutcome(false, Storage::erase, false) ==
+              Policy::GrantPersistenceOutcome::reject,
+          "A failed account-switch erase must reject completion");
+  require(Policy::grantPersistenceOutcome(false, Storage::write, false) ==
+              Policy::GrantPersistenceOutcome::reject,
+          "A failed account-switch write must reject completion");
+  require(Policy::grantPersistenceOutcome(true, Storage::write, false) ==
+              Policy::GrantPersistenceOutcome::retainSession,
+          "A failed refresh write must retain the current in-memory session");
+  require(Policy::grantPersistenceOutcome(true, Storage::unchanged, false) ==
+              Policy::GrantPersistenceOutcome::complete,
+          "A refresh without token rotation needs no persistent write");
+  require(t3k::CatalogSignIn::signOutStatus(true) == "Signed out",
+          "Successful explicit logout must report signed out");
+  require(t3k::CatalogSignIn::signOutStatus(false) == "Could not clear TONE3000 sign-in",
+          "Failed explicit logout must expose the persistent erase failure");
 }
 
 constexpr unsigned renderBlockFrames = 128;
