@@ -6,6 +6,10 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. The top reconciliation was refreshed at 2026-12-27 05:01 UTC, and entries below are historical observations or explicitly marked pending. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 06:35 UTC
+
+Astra reviewed PR59 exact head `f1d7e1c22c5e7201908c7ddb08051d45a64900d6` while its CI was settling. The receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr59-f1d7e1c/review.log`, 35,927 bytes, SHA-256 `b353441ce5f7760b4dd7ca8c04a544a7b2cb3a6b9d4d9b4a222f2f3bbee6414a`. It found two actionable icon gaps. Legacy ICNS chunks are allowlisted without payload validation, and PNG dimensions are not checked against each ICNS representation tag. The repair lane is adding per-tag dimensions and validated legacy encodings with proving tests. PR59 remains draft and held.
+
 ## 2026-12-27 execution-loop update — 06:34 UTC
 
 PR59 advanced to exact head `f1d7e1c22c5e7201908c7ddb08051d45a64900d6` with the ICNS, notice-consistency, staged-executable binding and bounded PNG validation repairs. The isolated focused stage suite ran 44 tests with one documented native-BOM skip in 18.883 seconds. Transcript `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-f1d7e1c/stage-suite.log` is 8,000 bytes with SHA-256 `f6fb6dce0cce2f00dbf56a1d1cb2086d6c6453387fbcdefec17d756cc0970902`. Linux and static analysis are green, Windows is running and native macOS acceptance is queued. Fresh Astra exact-head review remains required after all checks settle. The PR stays draft and unarmed.
