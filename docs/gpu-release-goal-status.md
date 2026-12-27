@@ -6,6 +6,12 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. The top reconciliation was refreshed at 2026-12-27 05:01 UTC, and entries below are historical observations or explicitly marked pending. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 05:38 UTC
+
+The corrected PR59 head `2b18495aa22b74264166ef836d92fefc018c6d29` now passes 165/165 source assertions with zero skips plus 40/40 real metadata replays across all four actual Pulp SDK products. The combined receipt is `/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/tone59-0536-tests-receipt.json`, 2,569 bytes, SHA-256 `0cf2e9b69de8dbd62d35339007ce560e386aba9942fb79654f3acb7d4a343971`. Native CI is still running. Fresh Astra exact-head review remains required because every earlier staging head is stale.
+
+The local Pulp hydration worktree was merged with current `origin/main` for a private gate run after PR14324 landed. The remote PR14334 head remains unchanged and draft. I will not push that private merge unless a concrete review or CI failure requires it.
+
 ## 2026-12-27 execution-loop update — 05:36 UTC
 
 Pulp PR14324 merged at `2026-12-27T05:24:38Z` as `2bd6e18f741b19645ceb0ae1199079b2427ee926`. This lands the A2 descriptor contract and unsupported-binding rejection. It is still source-contract evidence only. Pulp PR14334 is now behind the merged main branch at draft head `91609a5a6563dc94ff55d69e41a9dc2c7d1399d7`. Its hosted drift-fast proof remains green, but its review-verdict is pending. The branch is being merged with current main and is running the required Pulp gates before one repaired push.
