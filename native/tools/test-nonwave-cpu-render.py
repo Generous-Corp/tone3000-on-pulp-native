@@ -5,10 +5,13 @@ The fixtures are intentionally tiny and synthesized in memory. This proves only
 that the native CPU path loads and isolates these formats. It does not claim
 catalog, GPU, realtime, or host support.
 """
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -78,15 +81,16 @@ def write_models(root: Path) -> dict[str, Path]:
     return {"Linear": linear, "LSTM": lstm}
 
 
-def read_float_wav(path: Path) -> tuple[bytes, tuple[float, ...]]:
+def read_float_wav(path: Path, sample_rate: int = 48000) -> tuple[bytes, tuple[float, ...]]:
     data = path.read_bytes()
-    require(data[:4] == b"RIFF" and data[8:12] == b"WAVE", f"{path.name}: invalid WAV")
-    offset = data.find(b"data")
-    require(offset >= 0, f"{path.name}: missing data chunk")
-    size = struct.unpack_from("<I", data, offset + 4)[0]
-    payload = data[offset + 8:offset + 8 + size]
-    require(len(payload) % 4 == 0, f"{path.name}: non-float payload")
-    samples = struct.unpack("<" + "f" * (len(payload) // 4), payload)
+    # This renderer writes a canonical 44-byte IEEE float header. Check the
+    # full format and frame count before comparing lanes or restored tails.
+    size = FRAMES * 8
+    header = struct.pack("<4sI8sIHHIIHH4sI", b"RIFF", 36 + size, b"WAVEfmt ",
+                         16, 3, 2, sample_rate, sample_rate * 8, 8, 32, b"data", size)
+    require(len(data) == 44 + size and data[:44] == header,
+            f"{path.name}: expected {FRAMES} stereo float frames at {sample_rate} Hz")
+    samples = struct.unpack_from(f"<{FRAMES * 2}f", data, 44)
     require(all(math.isfinite(sample) for sample in samples), f"{path.name}: nonfinite output")
     require(any(abs(sample) > 1e-8 for sample in samples), f"{path.name}: silent output")
     return data, samples
@@ -108,12 +112,14 @@ def run(renderer: Path, model: Path, audio: Path, output: Path, *, instances=1,
         command += ["--save-state", str(save_state)]
     if restore_state is not None:
         command += ["--restore-headless-state", str(restore_state)]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    env = os.environ.copy()
+    env.pop("PULP_TRACE_PATH", None)
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30, env=env)
     require(result.returncode == 0,
             f"{model.name} {instances} instance(s) failed\nstdout={result.stdout}\nstderr={result.stderr}")
-    _, samples = read_float_wav(output)
-    require(len(samples) == 2 * FRAMES, f"{model.name}: output frame count changed")
-    return result.stdout, samples, output.read_bytes()
+    rate, = struct.unpack_from("<I", audio.read_bytes(), 24)
+    data, samples = read_float_wav(output, rate)
+    return result.stdout, samples, data
 
 
 def test_model(renderer: Path, model: Path, root: Path) -> None:
@@ -124,7 +130,7 @@ def test_model(renderer: Path, model: Path, root: Path) -> None:
     write_input(input_b, 48000, 1)
     out_a = root / f"{model.stem}-a.wav"
     out_b = root / f"{model.stem}-b.wav"
-    stdout_a, samples_a, bytes_a = run(renderer, model, input_a, out_a)
+    stdout_a, _, bytes_a = run(renderer, model, input_a, out_a)
     _, _, bytes_b = run(renderer, model, input_b, out_b)
     require(bytes_a != bytes_b, f"{model.stem}: differing inputs produced identical output")
     require("host_rate=48000" in stdout_a and "gpu_stages=0" in stdout_a,
