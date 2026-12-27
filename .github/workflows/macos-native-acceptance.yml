@@ -15,18 +15,22 @@ concurrency:
 jobs:
   acceptance:
     name: TONE3000 native macOS acceptance
-    # The build is manual-only so PR-controlled code never executes on a persistent runner.
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-14
+    # Keep pull request builds on a fresh GitHub-hosted ARM64 machine.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-26
     timeout-minutes: 120
     steps:
       - name: Verify hosted runner identity
         shell: bash
+        env:
+          T3K_RUNNER_KIND: ${{ runner.environment }}
         run: |
           set -euo pipefail
-          [[ "$RUNNER_OS" == "macOS" ]]
-          [[ "$RUNNER_ARCH" == "ARM64" ]]
-          printf "runner=%s os=%s arch=%s\n" "$RUNNER_NAME" "$RUNNER_OS" "$RUNNER_ARCH"
+          printf "runner=%s kind=%s os=%s arch=%s\n" "$RUNNER_NAME" "$T3K_RUNNER_KIND" "$RUNNER_OS" "$RUNNER_ARCH"
+          if [[ "$T3K_RUNNER_KIND" != "github-hosted" || "$RUNNER_OS" != "macOS" || "$RUNNER_ARCH" != "ARM64" ]]; then
+            echo 'Native acceptance requires a GitHub-hosted ARM64 macOS runner.' >&2
+            exit 1
+          fi
       - name: Check out TONE3000
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -36,19 +40,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Generous-Corp/pulp
-          ref: 1487d1267a81a45ff4fc7db1db696f97362166e6
+          ref: 8b1b9422ff330b27eef47efd45978b03c2195ce4
           path: pulp-infra-${{ github.run_id }}-${{ github.run_attempt }}
           persist-credentials: false
       - name: Verify released SDK and fixtures
         shell: bash
         run: |
           set -euo pipefail
+          # The hosted runner discards the workspace and RUNNER_TEMP after this job.
           inputs_root="$(mktemp -d "$RUNNER_TEMP/tone3000-native-inputs.XXXXXX")"
           sdk_root="$(mktemp -d "$RUNNER_TEMP/tone3000-pulp-sdk.XXXXXX")"
           printf 'T3K_INPUTS_ROOT=%s\n' "$inputs_root" >> "$GITHUB_ENV"
           printf 'T3K_SDK_ROOT=%s\n' "$sdk_root" >> "$GITHUB_ENV"
-          curl -fsSL --retry 2 https://github.com/Generous-Corp/pulp/releases/download/v1.316.0/pulp-sdk-darwin-arm64.tar.gz -o "$inputs_root/sdk.tar.gz"
-          echo '7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc  '"$inputs_root/sdk.tar.gz" | shasum -a 256 -c
+          curl -fsSL --retry 2 https://github.com/Generous-Corp/pulp/releases/download/v1.317.0/pulp-sdk-darwin-arm64.tar.gz -o "$inputs_root/sdk.tar.gz"
+          echo '1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406  '"$inputs_root/sdk.tar.gz" | shasum -a 256 -c
           tar -xzf "$inputs_root/sdk.tar.gz" -C "$sdk_root" --strip-components 1
           source=https://raw.githubusercontent.com/danielraffel/pulp-gpu-nam/4a3b12aeab7f51cd961d38a4de2af68ad83d2a70/src/models
           curl -fsSL --retry 2 "$source/wavenet_a1_standard.nam" -o "$inputs_root/model.nam"
@@ -59,23 +64,28 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S "$GITHUB_WORKSPACE/project-${{ github.run_id }}-${{ github.run_attempt }}/native" -B "$GITHUB_WORKSPACE/project-${{ github.run_id }}-${{ github.run_attempt }}/build-acceptance" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_PREFIX_PATH="$T3K_SDK_ROOT"
-          "$GITHUB_WORKSPACE/pulp-infra-${{ github.run_id }}-${{ github.run_attempt }}/tools/ci/governed-build.sh" cmake --build "$GITHUB_WORKSPACE/project-${{ github.run_id }}-${{ github.run_attempt }}/build-acceptance" --target Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle
+          project="$GITHUB_WORKSPACE/project-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          infra="$GITHUB_WORKSPACE/pulp-infra-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          build="$project/build-acceptance"
+          test -f "$T3K_SDK_ROOT/lib/cmake/Pulp/PulpConfig.cmake"
+          cmake -S "$project/native" -B "$build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.4 -DPulp_DIR="$T3K_SDK_ROOT/lib/cmake/Pulp"
+          "$infra/tools/ci/governed-build.sh" cmake --build "$build" --target \
+            Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP \
+            tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle \
+            tone3000-render-model
       - name: Check hosted audio and state restore
         shell: bash
         run: |
           set -euo pipefail
-          build="$GITHUB_WORKSPACE/project-${{ github.run_id }}-${{ github.run_attempt }}/build-acceptance"
+          project="$GITHUB_WORKSPACE/project-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          build="$project/build-acceptance"
           "$build/tone3000-test-gpu-eligibility"
           "$build/tone3000-test-multi-instance-lifecycle" "$T3K_INPUTS_ROOT/model.nam"
-          "$build/tone3000-check-rig-state" "$T3K_INPUTS_ROOT/model.nam" "$T3K_INPUTS_ROOT/cabinet.wav" "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" "$build/VST3/TONE3000 Native Preview.vst3"
-
-      - name: Remove per-run checkout and inputs
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf -- "$GITHUB_WORKSPACE/project-${{ github.run_id }}-${{ github.run_attempt }}"
-          rm -rf -- "$GITHUB_WORKSPACE/pulp-infra-${{ github.run_id }}-${{ github.run_attempt }}"
-          [[ -z "${T3K_INPUTS_ROOT:-}" ]] || rm -rf -- "$T3K_INPUTS_ROOT"
-          [[ -z "${T3K_SDK_ROOT:-}" ]] || rm -rf -- "$T3K_SDK_ROOT"
+          "$build/tone3000-check-rig-state" "$T3K_INPUTS_ROOT/model.nam" "$T3K_INPUTS_ROOT/cabinet.wav" \
+            "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" \
+            "$build/VST3/TONE3000 Native Preview.vst3"
+          python3 "$project/native/tools/test-render-model-multi-vst3.py" \
+            --renderer "$build/tone3000-render-model" \
+            --vst3 "$build/VST3/TONE3000 Native Preview.vst3"
