@@ -11,8 +11,17 @@ namespace t3k {
 // editor's frame clock into a token endpoint retry loop.
 class CatalogRefreshPolicy {
 public:
+  enum class Activity { idle, catalogAction };
   enum class Storage { unchanged, write, erase };
   enum class GrantPersistenceOutcome { complete, retainSession, reject };
+
+  // The OS may display an approval dialog. Only an explicit catalog action
+  // may start the lookup, once per editor even when the user declines.
+  constexpr bool beginRestore(Activity activity, bool signInEnabled) noexcept {
+    return signInEnabled && activity == Activity::catalogAction &&
+           std::exchange(restorePending_, false);
+  }
+  constexpr void discardRestore() noexcept { restorePending_ = false; }
 
   static constexpr std::string_view signOutStatus(bool erased) noexcept {
     return erased ? "Signed out" : "Could not clear TONE3000 sign-in";
@@ -60,6 +69,7 @@ public:
     nextRefresh_ = now + std::chrono::seconds(30);
   }
 private:
+  bool restorePending_ = true;
   Clock::time_point nextRefresh_{};
 };
 

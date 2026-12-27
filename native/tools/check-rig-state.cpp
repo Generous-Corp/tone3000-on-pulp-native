@@ -83,6 +83,20 @@ void require(bool ok, const char* description) {
 
 void checkCatalogGrant() {
   using Policy = t3k::CatalogRefreshPolicy;
+  using Activity = Policy::Activity;
+  Policy editor;
+  for (int frame = 0; frame < 120; ++frame)
+    require(!editor.beginRestore(Activity::idle, true), "Editor idle requested saved sign-in");
+  require(!editor.beginRestore(Activity::catalogAction, false),
+          "Catalog without a client ID requested saved sign-in");
+  require(editor.beginRestore(Activity::catalogAction, true), "First catalog action skipped restore");
+  require(!editor.beginRestore(Activity::catalogAction, true), "Catalog repeated the saved sign-in lookup");
+  Policy otherEditor;
+  require(otherEditor.beginRestore(Activity::catalogAction, true), "Editors shared a restore flag");
+  Policy explicitAccountChange;
+  explicitAccountChange.discardRestore();
+  require(!explicitAccountChange.beginRestore(Activity::catalogAction, true),
+          "A deferred lookup could resurrect the previous account");
   using Storage = Policy::Storage;
   std::string current = "prior";
   require(Policy::acceptGrant(true, {}, current) == Storage::unchanged && current == "prior",

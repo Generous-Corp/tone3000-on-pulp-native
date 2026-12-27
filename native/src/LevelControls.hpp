@@ -30,12 +30,12 @@
 namespace t3k {
 
 class LevelControls final : public vellum::view::View {
+  using CatalogActivity = CatalogRefreshPolicy::Activity;
 public:
   LevelControls(pulp::vellum::EditorEnv& env, pulp::format::Processor& processor)
       : processor_(static_cast<Processor&>(processor)),
         presetFolder_(userPresetDirectory()), params_(env.params) {
     PULP_TRACE_SCOPE_NAMED("lifecycle", "tone3000_editor_construct");
-    catalogAuth_.restore();
     flex().direction = vellum::view::FlexDirection::column;
     auto controls = std::make_unique<vellum::view::View>();
     controls->flex().direction = vellum::view::FlexDirection::column;
@@ -279,7 +279,7 @@ public:
     main_->addBlockInfoControls([this] { requestBlockInfo(); }, [this] {
       if (!catalogAuth_.accessToken.empty()) return;
       openCatalog();
-      toggleCatalogSignIn();
+      beginCatalogSignIn();
     });
     main_->addBlockEqControls([this](const BlockEqSettings& eq) {
       if (auto settings = processor_.blockSettings(selected_)) {
@@ -467,6 +467,11 @@ public:
         requestCatalog(catalogQuery_, 1);
       }
     }
+    if (awaitingBlockInfoSignIn_ && !catalogAuth_.refreshing()) {
+      awaitingBlockInfoSignIn_ = false;
+      if (main_->blockInfoOpen() && processor_.blockNames(selected_).toneId == blockInfoToneId_)
+        requestBlockInfo();
+    }
     if (pendingCatalogTone_) {
       const auto tone = std::exchange(pendingCatalogTone_, {});
       downloadCatalogModel(*tone);
@@ -527,7 +532,7 @@ public:
         if (tone.id > 0 && (tone.format == "nam" || tone.format == "ir")) {
           if (catalogAuth_.accessToken.empty()) {
             if constexpr (!CatalogSignIn::clientId.empty()) {
-              toggleCatalogSignIn();
+              beginCatalogSignIn();
             } else {
               catalogStatus_->set_visible(true);
               catalogStatus_->set_text("Sign-in is unavailable in this build");
@@ -829,7 +834,10 @@ private:
     }, 100);
 
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      catalogSignIn_ = addButton(*pages, "Sign In", [this] { toggleCatalogSignIn(); }, 110);
+      catalogSignIn_ = addButton(*pages, "Sign In", [this] {
+        if (catalogAuth_.accessToken.empty()) beginCatalogSignIn();
+        else signOutCatalog();
+      }, 110);
     }
     catalog->add_child(std::move(pages));
     catalog_ = catalog.get();
@@ -925,22 +933,26 @@ private:
   void showAccountMenu() {
     MainScreen::MenuRows rows{{"Settings", [this] { showSettings(true); }}};
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      refreshCatalogAuth();
-      rows.emplace_back(catalogAuth_.accessToken.empty() ? "Login" : "Logout", [this] {
-        if (catalogAuth_.accessToken.empty()) openCatalog();
-        toggleCatalogSignIn();
-      });
+      refreshCatalogAuth(CatalogActivity::catalogAction);
+      if (catalogAuth_.refreshing())
+        rows.emplace_back("Restoring…", [this] { openCatalog(); });
+      else if (catalogAuth_.accessToken.empty())
+        rows.emplace_back("Login", [this] { openCatalog(); beginCatalogSignIn(); });
+      else
+        rows.emplace_back("Logout", [this] { signOutCatalog(); });
     }
     main_->showAccountMenu(std::move(rows));
   }
 
-  void toggleCatalogSignIn() {
-    if (catalogAuth_.accessToken.empty()) {
-      catalogAuth_.start();
-      refreshCatalogSignIn();
-      showCatalogSignIn(true);
-      return;
-    }
+  void beginCatalogSignIn() {
+    // A restore may finish between displaying the Login action and clicking it.
+    if (catalogAuth_.refreshing() || !catalogAuth_.accessToken.empty()) return;
+    catalogAuth_.start();
+    refreshCatalogSignIn();
+    showCatalogSignIn(true);
+  }
+
+  void signOutCatalog() {
     const bool signedOut = catalogAuth_.signOut();
     if (signedOut) {
       catalogAuth_.status = CatalogSignIn::signOutStatus(true);
@@ -967,7 +979,7 @@ private:
       return;
     }
     catalogPurpose_ = purpose;
-    refreshCatalogAuth();
+    refreshCatalogAuth(CatalogActivity::catalogAction);
     catalogFromMain_ = main_->visible();
     main_->set_visible(false);
     updateMetering();
@@ -1106,8 +1118,12 @@ private:
   void closeCatalog() {
     cancelCatalogRequest();
     catalogReplace_.reset();
-    catalogAuth_.cancel();
-    catalogAuth_.status.clear();
+    // A refresh can rotate the saved token. Let it finish even if the user
+    // leaves the browser before the first response arrives.
+    if (!catalogAuth_.refreshing()) {
+      catalogAuth_.cancel();
+      catalogAuth_.status.clear();
+    }
     refreshCatalogSignIn();
     clearCatalogCards();
     catalog_->set_visible(false);
@@ -1119,9 +1135,15 @@ private:
   void requestBlockInfo() {
     blockInfoJob_.cancel();
     pendingBlockInfo_.reset();
+    awaitingBlockInfoSignIn_ = false;
     blockInfoToneId_ = processor_.blockNames(selected_).toneId;
     if (blockInfoToneId_ <= 0) return;
-    refreshCatalogAuth();
+    refreshCatalogAuth(CatalogActivity::catalogAction);
+    if (catalogAuth_.refreshing()) {
+      awaitingBlockInfoSignIn_ = true;
+      main_->setBlockInfo("Restoring TONE3000 sign-in…");
+      return;
+    }
     if (catalogAuth_.accessToken.empty()) {
       main_->setBlockInfo("Sign in to TONE3000 to see tone details.", true);
       return;
@@ -1165,9 +1187,10 @@ private:
   }
 
   bool canChangeCatalogModel() {
-    refreshCatalogAuth();
+    refreshCatalogAuth(CatalogActivity::catalogAction);
     if (!catalogAuth_.accessToken.empty()) return true;
-    showMainNotice("Sign in to switch catalog models");
+    showMainNotice(catalogAuth_.refreshing() ? "Restoring sign-in. Try again in a moment."
+                                           : "Sign in to switch catalog models");
     return false;
   }
 
@@ -1327,7 +1350,9 @@ private:
   void refreshCatalogSignIn() {
     refreshCatalogFilters();
     if (!catalogAuthStatus_) return;
-    catalogSignIn_->set_label(catalogAuth_.accessToken.empty() ? "Sign In" : "Sign Out");
+    catalogSignIn_->set_enabled(!catalogAuth_.refreshing());
+    catalogSignIn_->set_label(catalogAuth_.refreshing() ? "Restoring…"
+                              : catalogAuth_.accessToken.empty() ? "Sign In" : "Sign Out");
     catalogAuthStatus_->set_text(catalogAuth_.status);
     if (signInCode_->text() != catalogAuth_.code)
       signInCode_->set_text(catalogAuth_.code);
@@ -1337,8 +1362,8 @@ private:
                               !catalogAuth_.requesting());
   }
 
-  bool refreshCatalogAuth() {
-    if (!catalogAuth_.update()) return false;
+  bool refreshCatalogAuth(CatalogActivity activity = CatalogActivity::idle) {
+    if (!catalogAuth_.update(activity)) return false;
     refreshCatalogSignIn();
     if (catalogAuth_.status == "Signed in to TONE3000")
       catalogPersistenceWarning_.clear();
@@ -1768,6 +1793,7 @@ private:
   SignInQr* signInQr_ = nullptr;
   ActionButton* signInRetry_ = nullptr;
   CatalogSignIn catalogAuth_;
+  bool awaitingBlockInfoSignIn_ = false;
   std::optional<CatalogTone> pendingCatalogTone_;
   std::shared_ptr<CatalogDownload> catalogDownload_;
   CatalogPurpose catalogPurpose_ = CatalogPurpose::browse;

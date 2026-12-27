@@ -24,6 +24,7 @@ public:
 
   ~CatalogSignIn() { cancel(); }
 
+private:
   void restore() {
 #if defined(__APPLE__)
     UInt32 length = 0;
@@ -37,7 +38,9 @@ public:
 #endif
   }
 
+public:
   [[nodiscard]] bool signOut() {
+    refreshPolicy_.discardRestore();
     cancel();
     accessToken.clear();
     refreshToken.clear();
@@ -47,6 +50,7 @@ public:
   }
 
   void start() {
+    refreshPolicy_.discardRestore();
     cancel();
     status = "Requesting a sign-in code…";
     submit("/api/v1/oauth/device_authorization", "client_id=" + std::string(clientId));
@@ -62,7 +66,8 @@ public:
     verificationCompleteUrl.clear();
   }
 
-  bool update() {
+  bool update(CatalogRefreshPolicy::Activity activity) {
+    if (refreshPolicy_.beginRestore(activity, !clientId.empty())) restore();
     const auto now = Clock::now();
     if (!accessToken.empty() && now >= tokenExpires_) {
       accessToken.clear();
@@ -78,8 +83,10 @@ public:
       if (refreshPolicy_.canRefresh(now, accessToken.empty(), !refreshToken.empty(),
                                     deviceCode_.empty(), !refreshing_)) {
         refreshing_ = true;
+        status = "Restoring TONE3000 sign-in…";
         submit("/api/v1/oauth/token", "grant_type=refresh_token&refresh_token=" +
                pulp::runtime::form_encode(refreshToken) + "&client_id=" + std::string(clientId));
+        return true;
       }
       if (!deviceCode_.empty() && now >= nextPoll_) {
         submit("/api/v1/oauth/token",
@@ -181,6 +188,7 @@ public:
   }
 
   bool requesting() const { return response_ && deviceCode_.empty(); }
+  bool refreshing() const { return refreshing_; }
 
   std::string status;
   std::string code;
@@ -188,9 +196,9 @@ public:
   std::string verificationCompleteUrl;
   std::string accessToken;
   std::string refreshToken;
-  bool refreshing_ = false;
 
 private:
+  bool refreshing_ = false;
   static constexpr char service_[] = "com.generouscorp.tone3000.oauth";
   static constexpr char account_[] = "catalog";
   static bool eraseSavedRefreshToken() {
