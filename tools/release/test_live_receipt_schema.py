@@ -40,6 +40,9 @@ class ReceiptSchema(unittest.TestCase):
         for value in ("pid=123 pid=-1", "parent-pid=123", "pid=123 parent-pid=456", "pid=123 garbage"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_required_observation(value, "plugin_process_identity", self.provenance)
+        for value in ("pid=123 status=failed", "pid=123 result=error", "pid=123 verified=false"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate_required_observation(value, "plugin_process_identity", self.provenance)
 
     def test_group_identity_schemes(self):
         for ids in (["1", "01", "left", "right"], ["1", "2", "3", "left"], ["1", "01", "3", "4"]):
