@@ -80,15 +80,21 @@ is missing, incomplete or tied to a different candidate.**
   record before signing. The expanded package build-info records must carry the same
   Pulp SDK archive SHA-256, Vellum version, and Vellum archive SHA-256.
 
-- [ ] Sign nested code first. Use the authorized PACE signing workflow without
-  Fusion protection for AAX. Preserve the result without stripping or re-signing.
-  Record the PACE tool version and resulting AAX hash. Run AAX Validator.
-- [ ] Sign AUv2, VST3, CLAP and the standalone app with Developer ID Application.
-  Sign the installer with Developer ID Installer. Verify all five bundles using
-  `codesign --verify --deep --strict --verbose=2` and the AAX using
-  `wraptool verify --in "$AAX_BUNDLE"` both before packaging and on the expanded
-  payload. Check each component with `lsbom -s` for AppleDouble entries that
-  expansion can hide. Verify the installer with `pkgutil --check-signature`.
+- [ ] Sign nested code first. Sign the standalone app, AUv2, VST3, CLAP and AAX
+  with Developer ID Application. Record the AAX hash and run AAX Validator.
+- [ ] Validate an Apple-only AAX without Fusion for internal package checks.
+  A passing installer does not establish retail Pro Tools acceptance.
+  [Retail AAX signing](aax-copy-protection.md) requires an authorized PACE
+  signing environment. Fusion copy protection is optional.
+- [ ] For a PACE-wrapped AAX, record the PACE tool version and final hash.
+  Preserve the signature without stripping or re-signing. Require
+  `wraptool verify --in "$AAX_BUNDLE"` before packaging and on the expanded
+  payload. Reject incomplete or undeclared PACE envelopes.
+- [ ] Verify all five bundles with `codesign --verify --deep --strict --verbose=2`
+  before packaging and on the expanded payload. Keep the full `pkgbuild` BOM.
+  Check each component with `lsbom -s` for hidden AppleDouble entries and
+  `lsbom -p fmugl` for modes, ownership and link targets. Sign the installer
+  with Developer ID Installer and verify it with `pkgutil --check-signature`.
 - [ ] Submit the installer with `xcrun notarytool submit --wait`. Record the submission
   ID and Apple result. Continue only after the result is `Accepted`.
 - [ ] Staple and validate the ticket, then run `spctl -a -vv --type install` and
@@ -108,8 +114,8 @@ and confirm it is read-only before running it on the final stapled package.
 Keep the approved Pulp checkout and version pins available for the tagged
 verifier integration test. Before relying on the result, attach the exact
 validator source and focused tests that prove each required check for the
-package signature, ticket, Gatekeeper assessment, PACE verification, and strict
-codesign state. This checklist does not make those implementation claims on its
+package signature, ticket, Gatekeeper assessment, strict codesign state and
+PACE verification for wrapped AAX. This checklist does not make those implementation claims on its
 own.
 
 ```bash
@@ -172,7 +178,10 @@ audio checks at 44.1, 48 and 96 kHz.
 - [ ] Test AUv2 in Logic Pro.
 - [ ] Test VST3 in REAPER.
 - [ ] Test CLAP in REAPER in a separate session.
-- [ ] Test the PACE-signed AAX in Pro Tools.
+- [ ] Test the PACE-signed AAX in Pro Tools. Keep this gate open until the
+  exact packaged AAX loads and passes the live checks. If signing changes the
+  payload, repeat packaging, notarization, stapling and host verification
+  against the new installer hash.
 
 ## Publication gate
 

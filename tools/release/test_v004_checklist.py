@@ -44,6 +44,26 @@ class Checklist(unittest.TestCase):
             with self.subTest(anchor=anchor), self.assertRaises(ValueError):
                 check_evidence_only(text + "\n" + anchor)
 
+    def test_apple_only_checks_are_separate_from_retail_aax(self):
+        text = CHECKLIST.read_text()
+        payload, hosts = text.split("## Live host receipts", 1)
+        items = [" ".join(item.split()) for item in payload.split("- [ ] ")]
+
+        def item_with(term):
+            matches = [item for item in items if term in item]
+            self.assertEqual(len(matches), 1, f"expected one checklist item for {term}")
+            return matches[0]
+
+        apple = item_with("Apple-only AAX")
+        self.assertIn("without Fusion", apple)
+        self.assertNotIn("wraptool", apple)
+        wrapped = item_with("wraptool")
+        self.assertIn("For a PACE-wrapped AAX", wrapped)
+        self.assertIn('wraptool verify --in "$AAX_BUNDLE"', wrapped)
+        self.assertIn("codesign --verify --deep --strict", payload)
+        self.assertIn("AAX Validator", payload)
+        self.assertIn("PACE-signed AAX in Pro Tools", hosts)
+
     def test_preflight_pins_log_and_exit_status(self):
         preflight, _ = re.findall(r"```bash\n(.*?)```", CHECKLIST.read_text(), re.S)
         args = (("--source", "SOURCE_SHA"), ("--pulp", "PULP_SOURCE_SHA"), ("--pulp-source", "PULP_SOURCE"),
