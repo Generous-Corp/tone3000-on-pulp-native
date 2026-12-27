@@ -119,6 +119,11 @@ An Apple-signed AAX without copy protection requires no Fusion tools. The
 validator reports this on stderr and still checks the AAX and its provider
 against the expected Developer ID team. An incomplete or undeclared PACE
 envelope fails validation.
+Fusion copy protection is optional. An AAX release that uses ordinary PACE signing
+without Fusion protection must continue through Apple signing, notarization,
+stapling and package validation without waiting for Fusion activation or account
+provisioning. If Fusion protection is explicitly enabled, record its configuration
+and receipt as a separate gate.
 
 For wrapped AAX, the PACE v1 bundle `Contents/__Pace_Eden.bundle` must match
 its Distribution record and pass strict verification with the same Developer ID team. The only
