@@ -55,7 +55,6 @@ def verify_sources(args):
 
 def verify_sdk_tree(prefix, archive):
     """Compare the build prefix to the approved tar without extracting or following links."""
-    require(prefix.is_dir() and not prefix.is_symlink(), "expected a regular Pulp SDK prefix")
     prefix = prefix.resolve(strict=True)
     disk = {"pulp-sdk/" + path.relative_to(prefix).as_posix(): path for path in prefix.rglob("*")}
     require(disk, "empty Pulp SDK prefix")
@@ -137,11 +136,19 @@ def verify(args):
         gate.provider_digest(image)
         require(not gate.FORBIDDEN.search(image), "forbidden marker in the Vellum provider")
         verify_sources(args)
+        prefix = args.sdk_prefix
+        require(prefix.is_dir() and not prefix.is_symlink(), "expected a regular Pulp SDK prefix")
+        before = gate.expansion_identity(prefix)
         snapshot.seek(0)
-        verify_sdk_tree(args.sdk_prefix, snapshot)
-    pins = verify_sdk_release(args, vellum_hash)
-    sdk = args.sdk_prefix / "share/pulp/vellum-sdk" / args.vellum_version / "sdk/lib"
-    require((sdk / name).read_bytes() == image, "Pulp SDK provider differs from Vellum archive")
+        verify_sdk_tree(prefix, snapshot)
+        pins = verify_sdk_release(args, vellum_hash)
+        sdk = prefix / "share/pulp/vellum-sdk" / args.vellum_version / "sdk/lib"
+        require((sdk / name).read_bytes() == image, "Pulp SDK provider differs from Vellum archive")
+        # The tagged verifier reopens files by name. Recheck against the frozen archive
+        # and reject replaced or edited-then-restored entries, even with identical bytes.
+        snapshot.seek(0)
+        verify_sdk_tree(prefix, snapshot)
+        require(before == gate.expansion_identity(prefix), "SDK prefix changed during verification")
     return VerifiedSDK(sdk_hash, vellum_hash, name, image, pins)
 
 

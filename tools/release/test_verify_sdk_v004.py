@@ -2,6 +2,8 @@
 import hashlib
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tarfile
 import unittest
@@ -95,6 +97,83 @@ class SDKChecks(SDKFixture):
         self.assertEqual(verified.provider_name, self.provider.name)
         self.assertEqual(verified.provider_bytes, self.provider.read_bytes())
         self.assertEqual(verified.runtime_pins, sdk.read_record(self.pins))
+
+    @unittest.skipUnless(os.environ.get("PULP_SOURCE"), "set the approved Pulp source and tag pins for release")
+    def test_real_tagged_verifier_accepts_complete_fixture_and_rejects_stale_gpu_receipt(self):
+        # Keep this an independent consumer test. Read the tagged scripts and schema
+        # from Git, never the active checkout or a locally installed verifier.
+        repo = os.environ["PULP_SOURCE"]
+        version = os.environ["PULP_SDK_VERSION"]
+        self.assertIsNotNone(gate.RELEASE_VERSION.fullmatch(version))
+        tag = f"refs/tags/v{version}"
+        commit = gate.run("git", "-C", repo, "rev-parse", "--verify", tag + "^{commit}").strip()
+        self.assertEqual(commit, os.environ["PULP_SOURCE_SHA"])
+
+        def tagged(relative):
+            return subprocess.check_output(["git", "-C", repo, "show", f"{commit}:{relative}"])
+
+        args = self.args
+        root = args.sdk_prefix
+        scripts = args.pulp_source / "tools/scripts"
+        scripts.mkdir(parents=True)
+        for name in ("sdk_provenance.py", "sdk_capability_handoff.py", "json_schema_lite.py",
+                     "release_product_matrix.json"):
+            (scripts / name).write_bytes(tagged("tools/scripts/" + name))
+        (root / "version.txt").write_text(args.sdk)
+        (root / "sdk_build_type.txt").write_text("Release")
+        header = root / "include/pulp/runtime/build_info.hpp"
+        header.parent.mkdir(parents=True)
+        header.write_text(f"""#pragma once
+#include <string_view>
+namespace pulp::runtime {{
+inline constexpr std::string_view kBuildType = "Release";
+inline constexpr std::string_view kBuildIso8601 = "2026-01-01T00:00:00Z";
+inline constexpr std::string_view kGitSha = "{args.pulp[:7]}";
+inline constexpr bool kGitDirty = false;
+inline constexpr std::string_view kSdkVersion = "{args.sdk}";
+inline constexpr std::string_view kStampLabel = "synthetic test fixture";
+}}
+""")
+        config = root / "lib/cmake/Pulp/PulpConfig.cmake"
+        config.parent.mkdir(parents=True)
+        config.write_text("""set(PULP_SDK_UI_FROM_VELLUM "ON")
+set(PULP_GPU_AUDIO_CAPABILITY_SCHEMA "1")
+set(PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO "ON")
+set(PULP_GPU_AUDIO_SHARED_CONVOLVER_ENABLED "ON")
+set(PULP_GPU_AUDIO_EXACT_PROVIDER_PROOF_ENABLED "OFF")
+""")
+        shared = self.pins.parent
+        schema = "agent-capability-handoff.schema.json"
+        (shared / schema).write_bytes(tagged("docs/status/" + schema))
+        write(shared / "agent-capabilities.json", {"schema": "fixture.v1"})
+        write(shared / "agent-capabilities.schema.json", {"type": "object", "required": ["schema"]})
+        subprocess.run([sys.executable, "-B", "-c", """
+import json, sys
+from pathlib import Path
+from sdk_capability_handoff import HANDOFF_PATH, build_handoff
+root = Path(sys.argv[1])
+handoff = build_handoff(root, sdk_source_sha=sys.argv[2], platform=sys.argv[3], expected_importer_runtime_paths=None)
+(root / HANDOFF_PATH).write_text(json.dumps(handoff))
+""", root, args.pulp, sdk.PLATFORM], cwd=scripts, check=True)
+
+        def hashes(*paths):
+            return {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+
+        gpu = root / "lib/libpulp-gpu-audio.a"
+        marker = sdk.read_record(self.marker)
+        marker.update(schema="pulp.sdk-provenance.v1", build_type="Release", source_git_ref="v" + args.sdk,
+                      integrity=dict(schema="pulp.sdk-integrity.v1", algorithm="sha256", files=hashes(config, self.vellum)))
+        marker["features"]["inspector"] = True
+        marker["gpu_audio"]["files"] = hashes(config, gpu)
+        write(self.marker, marker)
+        self.pack_sdk()
+        with patch.object(sdk, "verify_sources"), patch("builtins.print"):
+            sdk.verify(args)
+            gpu.write_bytes(gpu.read_bytes() + b"stale")
+            self.pack_sdk()
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                sdk.verify(args)
+            self.assertEqual(failure.exception.cmd[2], scripts / "sdk_provenance.py")
 
     def test_rejects_checkout_subdirectory(self):
         self.args.pulp_source = self.args.pulp_source / "subdir"
@@ -197,6 +276,29 @@ class SDKChecks(SDKFixture):
         with patch.object(sdk, "verify_sources", side_effect=substitute), \
                 self.assertRaisesRegex(ValueError, "(invalid|changed) SDK file"):
             self.check()
+
+    def test_rejects_mutation_or_identical_replacement_during_tagged_verification(self):
+        prefix = self.args.sdk_prefix
+        library = prefix / "lib/libpulp-format-core.a"
+        original = library.read_bytes()
+        for change in ("mutate", "restore", "replace"):
+            def run(*command):
+                result = self.fake_sdk_run(*command)
+                if "verify" in command:
+                    if change == "replace":
+                        moved = prefix.with_name("original")
+                        prefix.rename(moved)
+                        shutil.copytree(moved, prefix)
+                    else:
+                        library.write_bytes(b"m" * len(original))
+                        if change == "restore":
+                            library.write_bytes(original)
+                return result
+
+            with self.subTest(change=change), patch.object(gate, "run", side_effect=run), \
+                    patch("builtins.print"), self.assertRaisesRegex(ValueError, "changed SDK file|SDK prefix changed"):
+                sdk.verify(self.args)
+            library.write_bytes(original)
 
     def test_sdk_files_and_directories_require_exact_archive_permissions(self):
         for path in (self.marker, self.pins.parent, self.args.sdk_prefix):

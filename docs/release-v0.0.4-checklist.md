@@ -5,9 +5,30 @@ artifact identity. Do not publish, or describe a host as verified, while any req
 item is pending. The SDK must be the independently scanned, corrected Pulp/Vellum
 release and its archive SHA must be recorded before configuration.
 
+## Before configuring the release build
+
+- [ ] Use independently approved pins and absolute paths. The two full, clean
+  source checkouts must include the approved product commit and the official
+  Pulp tag. Keep both archives, the unmodified SDK prefix and a new log path
+  outside the checkouts. Run this read-only preflight from the product checkout
+  in Bash and retain its output. Stop on failure. A successful preflight checks
+  the inputs. The governed build still needs a separate dependency trace.
+
+```bash
+set -euo pipefail
+set -C
+/usr/bin/python3 -B tools/release/verify_sdk_v004.py \
+  --source "$SOURCE_SHA" --pulp "$PULP_SOURCE_SHA" --pulp-source "$PULP_SOURCE" \
+  --sdk "$PULP_SDK_VERSION" --sdk-prefix "$PULP_SDK" \
+  --sdk-archive "$PULP_SDK_ARCHIVE" --sdk-archive-sha256 "$APPROVED_PULP_SDK_ARCHIVE_SHA256" \
+  --vellum-version "$VELLUM_VERSION" --vellum-archive "$VELLUM_SDK_ARCHIVE" \
+  --vellum-archive-sha256 "$APPROVED_VELLUM_ARCHIVE_SHA256" > "$SDK_PREFLIGHT_LOG" 2>&1
+test -s "$SDK_PREFLIGHT_LOG"
+```
+
 ## Required build evidence
 
-This checklist starts with an independently reviewed build receipt. It provides
+Continue with an independently reviewed build receipt. This checklist provides
 no SDK extraction or configuration procedure. **Stop here if the build receipt
 is missing, incomplete or tied to a different candidate.**
 
@@ -80,7 +101,9 @@ commit and its focused test transcript with the release receipts before treating
 the validation step as satisfied.
 
 After signing, notarization, and stapling, inspect the validator source
-and confirm it is read-only before running it on the final stapled package. Before relying on its result, attach the exact
+and confirm it is read-only before running it on the final stapled package.
+Keep the approved Pulp checkout and version pins available for the tagged
+verifier integration test. Before relying on the result, attach the exact
 validator source and focused tests that prove each required check for the
 package signature, ticket, Gatekeeper assessment, PACE verification, and strict
 codesign state. This checklist does not make those implementation claims on its
@@ -89,7 +112,8 @@ own.
 ```bash
 set -euo pipefail
 test -x tools/release/validate-v004.sh
-for suite in test_validate_v004 test_stage_v004 test_verify_v004_publication; do
+export PULP_SOURCE PULP_SOURCE_SHA PULP_SDK_VERSION
+for suite in test_validate_v004 test_verify_sdk_v004 test_stage_v004 test_verify_v004_publication; do
   test -f "tools/release/$suite.py"
   /usr/bin/python3 -B - "$suite" <<'PY'
 import sys, unittest
