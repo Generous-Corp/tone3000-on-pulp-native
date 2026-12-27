@@ -1,7 +1,7 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 04:45 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 04:50 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
@@ -14,6 +14,12 @@ PR57 remains open at approved head `f6c27c8d7a8e4127b00d4d65f902bd6a10588a8e` wi
 The independent matrix lane recut against `27958de1dbfebe9570af7acfe12cda017b2de98f` at private head `f5c5487818987beb97ebeebb63d001db5720147e`. Python 3.9.6, 3.12.13 and 3.14.6 each passed 28 plus 54 tests, and a clean SSH release run passed 143 fixture tests with no skips. The transcript is `/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/matrix-clean-ssh-0442.log`, 10,551 bytes, SHA-256 `76924f412e1ec13377e0e78bf6c1aa1f454d018a20138cef73d0d1f7b4e243d9`; fresh Astra review found one per-cell telemetry issue that is being repaired before PR creation. This is CPU/diagnostic evidence only.
 
 The stage PR tests passed 36 tests with one platform skip, 94 validator tests with two skips, 30 SDK tests with one skip and three checklist tests. The exact transcripts are recorded in PR59. The Pulp 1.316.0 workflow `52049985739` still has Darwin smoke jobs queued and no official release archive or `SHA256SUMS`. M5s currently has private A2 Dawn head `f5338827e3c55f244d32e6b3aa6e803010fcd25d` with 4,391 passing assertions in the blocking probe. This remains private provider evidence and does not establish A2 realtime support.
+
+## 2026-12-27 at 04:50 UTC
+
+Draft PR60 is open and unarmed at exact head `16461f1c2a995a169f6d50d7f1a1c72f6204c15`, based on merged-main `2b35fa95356d910b70cd915d42859ff612885d73`. Astra approved the full diff. Python 3.9.6, 3.12.13 and 3.14.6 each passed 84 matrix tests, the clean release suite passed 143 tests without skips, and the unpaced CPU diagnostic matched 36 of 36 lane pairs across the nine required rate and buffer cells. The evidence manifest is `/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/matrix-0425/matrix-receipt-r3.json`, 9,603 bytes, SHA-256 `76c0ab684ae249ec3681e9f22a88964a7f1691cc9345050869201961a09f3317`. A separate 48 kHz held-SDK overload run was rejected for missed deadlines. This is diagnostic CPU evidence and does not qualify the corrected SDK, GPU realtime, A2 or live hosts.
+
+PR56 is now merged as `2b35fa95356d910b70cd915d42859ff612885d73`. On merged main, `test_live_receipt_schema.py` passed 19 tests and `test_v004_checklist.py` passed 3 tests. PR58 and PR59 remain draft while their CI and exact-head reviews complete.
 
 ## 2026-12-27 at 04:19 UTC
 
