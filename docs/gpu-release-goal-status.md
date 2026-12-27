@@ -1,5 +1,68 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 15:02 UTC
+
+**v0.0.4 remains on hold.** [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3)
+was the latest public release at 14:59:01 UTC. The steward merged
+[the previous ledger](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/80)
+[at 15:01:59 UTC](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/234c8be44a921e2ec58b0b5ad78722978c72a4ab).
+The [reviewed revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/2106d33c42a432128db949c72b3e81288201ae93)
+is its second parent. The ledger contents match byte for byte.
+All seven checks passed after the [Windows fixture retry](https://github.com/Generous-Corp/tone3000-on-pulp-native/issues/82#issuecomment-8123184916).
+The [standing review](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/80#issuecomment-8123140872) and
+[required verdict](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52126064766) cover that revision.
+The [rendered table check](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/80#issuecomment-8123198433)
+confirmed a header and all 28 receipt rows.
+
+### M5 host evidence
+
+At 14:49 UTC all five installed bundles matched the older r3 package
+and passed strict signature checks. Logic, REAPER and Pro Tools started
+before installation. The desktop was locked. The three hosts exposed no
+accessible windows and the sampled host processes showed no matching
+product or provider mappings. Live observations remain at **0 of 90**.
+The next host run needs an unlocked session with the final signed bytes.
+
+### Catalog client and release checks
+
+A private verifier checked the CMake cache, five arm64 build executables
+and five staged executables from [the rehearsal source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/763880eb88336b2257da26cb04ddca1632bf4ada).
+It found the catalog fixture in each executable and returned `HOLD_KNOWN_FIXTURE`.
+All 13 verifier tests passed without skips. Eleven additional negative
+input checks rejected absent, conflicting, malformed or mismatched inputs.
+Astra found no remaining issues after the integration tests began requiring
+explicit inputs and a newly generated receipt.
+
+The release owner must independently confirm the registered public ID or
+its SHA-256. Rebuild all five formats with the registered public ID.
+A static match still requires functional sign-in verification.
+
+The reviewed ledger revision passed all 231 release and receipt tests in
+eight clean M5 SSH suites with no skips. The SDK input scan found no
+forbidden markers in 117 libraries. A separate local test transcript
+recorded 168 passes and four skips. Realtime A2 and live hosts remain
+unverified.
+
+Receipts relative to `~/Library/Logs/tone3000-release/recovered-1227/`
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `ledger-provenance-1411/releases-1459.json` | 3,892 | `87e2543af66e44695a8c9f45df3f6d0f7b184bf74e8aea8bee4dc988fb89d99f` |
+| `ledger-provenance-1411/pr80-frozen-merge.json` | 641 | `cada640d45ea0f3baf3c2b9c54d1efe8b61bca25281451e7cca14856352edbf7` |
+| `ledger-provenance-1411/pr80-after-retry.json` | 23,414 | `33ce3694e82f99ef2359d6aa98a8b6df15fb36ff65bf90a5994cb920baad620b` |
+| `ledger-provenance-1411/pr80-rendered-proof.txt` | 226 | `82d6598ab9b89266a316141a31db9983a88a1ee36dd47a0aebf1f6145d9bfadb` |
+| `host-availability-1449/m5-r3-refresh.json` | 12,075 | `6ec5e38a890a52b040cb5a59f009a878da7f118f39bd4a28804318d7fccd8643` |
+| `host-availability-1449/raw-1449/snapshot.json` | 9,559 | `1763efa5346204839d2ddf650a4d89ddff1d92ef4cdfe1c4999c0e0effb732f1` |
+| `ledger-provenance-1411/catalog-binding/verify_client.py` | 13,141 | `19e0a95ee89225f9ee89a05c30858d16b7997064d35bd59bc15a54559e82bc44` |
+| `ledger-provenance-1411/catalog-binding/test_client.py` | 8,050 | `9af3ae1446127ea50faea5b61187e6f73895e082c30d223259d0a44b08fa2e25` |
+| `ledger-provenance-1411/client-tests-19e0a95ee89225f9ee89a05c30858d16b7997064d35bd59bc15a54559e82bc44.log` | 998 | `0483b420b2cc8591fe89a174a11ccce936f2ac6616235097f45eab8b021154b5` |
+| `ledger-provenance-1411/catalog-binding/binding-3fb073532d7d24d16f647bcccbfdb24d7d9224c3eed44c7bb17d82c71a06e3a3.json` | 4,530 | `3fb073532d7d24d16f647bcccbfdb24d7d9224c3eed44c7bb17d82c71a06e3a3` |
+| `ledger-provenance-1411/astra-client-19e0a95ee89225f9ee89a05c30858d16b7997064d35bd59bc15a54559e82bc44.md` | 617 | `a2dbf7885ff3960d9abd9ad321b88352851b44b2a881f5cc7ba7d8a44413619d` |
+| `ledger-provenance-1411/negative-inputs-1459.json` | 1,052 | `cad1f047157fdd14b6e5b66a49d6814428566caea8df08d401bdb7fcea61b1f9` |
+| `release-tests-merged-1451.log` | 3,487 | `8d4b7b17a4acde202deec937b12286042cda409b10e0837c402cf2392e1a75f3` |
+| `ledger-provenance-1411/ssh-suites-2106d33c42a432128db949c72b3e81288201ae93.log` | 26,398 | `05f85f731ae45c21c651ef2997f178f5748084c2f1eb6743a822c2f89dc60493` |
+| `ledger-provenance-1411/sdk-inputs-2106d33c42a432128db949c72b3e81288201ae93.log` | 996 | `c0d33e6506322b7dc3d0f70a337742f4a385f999a52e4e530c5f01d49be75127` |
+
 ## 2026-12-27 at 14:44 UTC
 
 **v0.0.4 remains on hold.** [The previous ledger](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/81)
