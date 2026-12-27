@@ -18,7 +18,7 @@ class MatrixTest(unittest.TestCase):
                  frames=500, corrupt_lane=None, elapsed_ns=12000, fewer=0,
                  first_delay_ns=1, final_delay_ns=1, extra_budget_ns=0,
                  mutate_after_validation=None, deadline_change=None, input_path=None, model_path=None,
-                 captured_inputs=None):
+                 captured_inputs=None, zero_callback=False):
         def render(cmd, stdout, **kwargs):
             wav, timing = Path(cmd[3]), Path(cmd[4])
             if captured_inputs is not None:
@@ -39,7 +39,10 @@ class MatrixTest(unittest.TestCase):
                                             b"WAVEfmt ", 16, 3, 2, 48000, 384000, 8, 32,
                                             b"data", len(samples)) + samples)
             callback_count = (frames + block - 1) // block
-            timing.write_text(f"{elapsed_ns}\n" * callback_count)
+            durations = [elapsed_ns] * callback_count
+            if zero_callback:
+                durations[1] = 0
+            timing.write_text("".join(f"{elapsed}\n" for elapsed in durations))
             start_delays = [1] * callback_count
             start_delays[0] = first_delay_ns
             start_delays[-1] = final_delay_ns
@@ -51,7 +54,8 @@ class MatrixTest(unittest.TestCase):
                 previous = end
                 if i == callback_count - 1:
                     budget += extra_budget_ns
-                lines.append(f"{elapsed_ns} {start_delay} {budget} {budget - start_delay - elapsed_ns}")
+                elapsed = durations[i]
+                lines.append(f"{elapsed} {start_delay} {budget} {budget - start_delay - elapsed}")
             text = "\n".join(lines) + "\n"
             deadline.write_text(deadline_change(text) if deadline_change else text)
             max_start_delay = max(start_delays)
@@ -173,6 +177,16 @@ class MatrixTest(unittest.TestCase):
         for cell in summary["cells"]:
             if cell["block_frames"] == 128:
                 self.assertEqual(cell["runs"][0]["minimum_callback_slack_ns"], 1999999 - 1 - 12000)
+
+    def test_one_zero_callback_fails_even_with_consistent_deadlines(self):
+        with self.assertRaisesRegex(SystemExit, "invalid callback timing"):
+            self.exercise(zero_callback=True)
+
+    def test_gpu_recovery_fails_on_a_repeat_even_when_all_blocks_arrive(self):
+        for instances in (1, 4):
+            with self.subTest(instances=instances), self.assertRaisesRegex(SystemExit, "GPU delivery"):
+                self.exercise(lambda path, log: log.replace("recovery_reason=0", "recovery_reason=1")
+                              if path == f"{instances}inst-32frames-gpu-3.wav" else log)
 
     def test_malformed_deadline_metrics(self):
         with self.assertRaisesRegex(SystemExit, "invalid callback deadline telemetry"):
