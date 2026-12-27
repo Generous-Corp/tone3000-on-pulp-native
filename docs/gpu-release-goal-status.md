@@ -1,6 +1,6 @@
 # TONE3000 GPU release status
 
-## 2026-12-27 at 15:04 UTC
+## 2026-12-27 at 15:07 UTC
 
 **v0.0.4 remains on hold.** [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3)
 was the latest public release at 14:59:01 UTC. The steward merged
@@ -23,7 +23,15 @@ at 15:00:54 UTC. Its second parent is the
 The merge matched Pulp main at the 15:04 UTC check. The separate
 [lifetime change](https://github.com/Generous-Corp/pulp/pull/14357)
 remained open on hold at [this revision](https://github.com/Generous-Corp/pulp/commit/90ddbd9bc74943390655414b311de877933a7d05).
-The CPU merge establishes neither a new SDK release nor realtime GPU execution.
+The [1.317.0 release source](https://github.com/Generous-Corp/pulp/commit/8b1b9422ff330b27eef47efd45978b03c2195ce4)
+predates the reference merge. Both commits have identical `pulp.lock` files
+pinning Vellum 0.2.13. Only the later revision contains the
+[CPU A2 program and factory](https://github.com/Generous-Corp/pulp/blob/be3106b6dcdcb996bd847bd686e01db59e38f266/core/gpu_audio/src/detail/cpu_shared_io_provider.cpp#L372-L513).
+A new SDK containing this change and realtime GPU verification remain open.
+
+The 15:03 UTC local build attempt stopped while the Pulp CLI tried to
+update from 1.314.1 to the checkout version, 1.317.0. Ninja could not
+find `build.ninja`. That attempt produced no CPU execution result.
 
 ### M5 host evidence
 
@@ -51,8 +59,9 @@ A static match still requires functional sign-in verification.
 The reviewed TONE3000 ledger passed all 231 release and receipt tests in
 eight clean M5 SSH suites with no skips. The SDK input scan found no
 forbidden markers in 117 libraries. A separate local test transcript
-recorded 168 passes and four skips. Realtime A2 and live hosts remain
-unverified.
+recorded 168 passes and four skips. The subsequent six-suite run recorded
+172 passes and three skips across 175 cases. Its transcript does not
+record the source commit. These results cover release tooling only.
 
 Receipts relative to `~/Library/Logs/tone3000-release/recovered-1227/`
 
@@ -66,6 +75,9 @@ Receipts relative to `~/Library/Logs/tone3000-release/recovered-1227/`
 | `ledger-provenance-1411/pulp-14358-commit-1504.json` | 375 | `d35b2782951c3f890fde225f0651f12f74b8e183e975de86441cbe98c3c8390c` |
 | `ledger-provenance-1411/pulp-14358-main-1504.json` | 258 | `739df064fab7a0246582a42d51996842fff4c6d2c9a32761b748d085ff804be9` |
 | `ledger-provenance-1411/pulp-14357-1504.json` | 285 | `59c6e46772a859e2f1737bca91aeaee907de4ed13473592e5d4bf01e73e63558` |
+| `ledger-provenance-1411/pulp-source-comparison-1506.json` | 1,334 | `ea543545c8bbb058c8c3957d9608a14d9409d37e09ac3016a0e1fe090f8c6bb6` |
+| `pulp-pr14358-merged-build-1503.log` | 1,208 | `1704a2be505a4c0d059a4cad486a5c04f7cb4403bfb9dfd6973d45d466143085` |
+| `merged-main-1504-release-tests.log` | 3,994 | `8add9ee3578d49f7cc8adba237c87b60c3da75940202b18ddcbe62bf638762b4` |
 | `host-availability-1449/m5-r3-refresh.json` | 12,075 | `6ec5e38a890a52b040cb5a59f009a878da7f118f39bd4a28804318d7fccd8643` |
 | `host-availability-1449/raw-1449/snapshot.json` | 9,559 | `1763efa5346204839d2ddf650a4d89ddff1d92ef4cdfe1c4999c0e0effb732f1` |
 | `ledger-provenance-1411/catalog-binding/verify_client.py` | 13,141 | `19e0a95ee89225f9ee89a05c30858d16b7997064d35bd59bc15a54559e82bc44` |
