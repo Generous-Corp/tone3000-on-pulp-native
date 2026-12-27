@@ -2199,12 +2199,14 @@ runs still missed scheduled deadlines and one 32-frame repeat reported 16
 fallbacks. This does not qualify the runtime matrix.
 
 The A2 provider lifetime repair is committed at
-`abb22c5da607657d8d78054468e420365e69875b`. Focused official-Dawn tests passed
-400 assertions in 33 convolution-session cases, 7 release-refusal assertions,
-27 lifecycle assertions in 3 cases, and 4,834 assertions in the merged A2
-filter. Astra passed the exact head. The second full gates run is still in
-progress. This CPU contract and lifecycle work does not establish A2 realtime
-GPU support.
+`abb22c5da607657d8d78054468e420365e69875b`, and its exact-head Astra review
+passed. The focused official-Dawn transcripts currently available were built
+from the merged A2 contract at `be3106b6dcdcb996bd847bd686e01db59e38f266`.
+They passed 400 assertions in 33 convolution-session cases, 7 release-refusal
+assertions, 27 lifecycle assertions in 3 cases, and 4,834 assertions in the
+merged A2 filter. The repair's full gates and source-to-binary test receipt are
+still in progress. This CPU contract and lifecycle work does not establish A2
+realtime GPU support.
 
 The official Pulp version-bump PR 14361 is at
 `7c339ec82fd6424b265096a62abd967286fadcba`. CI is still building and the only
