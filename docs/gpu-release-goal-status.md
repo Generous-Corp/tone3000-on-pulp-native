@@ -1,5 +1,64 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 14:15 UTC
+
+**v0.0.4 remains on hold.** [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3)
+was the latest public release at 14:12 UTC. The steward merged
+[the previous ledger](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/75)
+into [main](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/763880eb88336b2257da26cb04ddca1632bf4ada)
+at 14:11:50 UTC. Its second parent matches the
+[reviewed head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b4d9a9a37001cca8ead2f466f361ccea80f63dae).
+All seven checks passed, followed by the
+[standing approval](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/75#issuecomment-8122225415)
+and the [required review verdict](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52120351968).
+
+### Installer correction
+
+The previous 92,548,804-byte stapled installer, SHA-256
+`461e793be1ca366c8fd915b985e80a70296326fd21c163badb5f978eefa3c5f7`,
+contains [older product code](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/626220dd9cab0906cefc018c0b8a5246c021c8bf)
+and predates the [editor fix](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/79).
+The [merged validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/ceaaba76e1b1d9abdef9642caaabc36a0dfa76d6/tools/release/validate_v004.py#L489-L519)
+rejected it with `BOM mode or link mismatch: .` even with the original source pin.
+The packaging helper used `mkbom -s`, which left all 187 mode fields at zero.
+The five installed bundle fingerprints matched the old payload on M5.
+
+A separate, unsigned packaging experiment used the same signed bundles from
+a clean extraction. Keeping the full `pkgbuild` bills of materials preserved
+all 187 entries across five components with zero AppleDouble entries. The
+merged payload checks accepted all five bundles for the original source
+and rejected them for the newer source. This test covered packaging only.
+Rebuild all five formats with the approved source and SDK, retain native
+bills of materials, then sign, notarize, staple and validate the new installer.
+
+### Native diagnostics
+
+[The editor merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/35131297932663ffcb705edd3d7a4e1b6c4bf0a1)
+with Pulp 1.317.0 passed 173 eligibility cases and same-model lifecycle
+checks. After one of four instances released its model, the others continued
+independently. The rig test measured 29 samples of latency at 44.1 kHz and
+76 at 96 kHz.
+
+The separate 48 kHz A1 diagnostic covered 32, 64 and 128 frames for one
+and four CPU instances and four GPU-requested instances. All 33 files
+matched the manifest. The GPU-requested logs reported 384 samples of
+latency, zero scheduled misses and zero callback overruns. The CPU logs
+reported three scheduled misses and zero callback overruns. The manifest
+does not establish GPU execution, model identity or a single-instance GPU
+result. A2 realtime, the full independent matrix, editor behavior in live
+hosts, Logic, REAPER and Pro Tools receipts on the final bytes, final
+release review and publication remain open.
+
+Local receipts under `~/Library/Logs/tone3000-release/recovered-1227/`
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `merged-main-1358-native-tests-v2.log` | 1,456 | `724c44147a51d6eb8422573d772e19de6e54a2111a33d1fc267bcb048ef420a4` |
+| `merged-main-matrix-20261227T141053Z/manifest.sha256` | 2,840 | `0d4f6c058b0d9a22931fd8ae60877ce90c75b5c1938eab92aac5d26cfc49ee8b` |
+| `ledger-provenance-1411/previous-installer.log` | 511 | `1d3ef0ad760b1e760351fd7b14b8c78f10ae464768e53e2e4eadc6486a190664` |
+| `ledger-provenance-1411/installed-compare.log` | 841 | `b1045f17091abceab44a764726f04b370306ac557a80df94de692fa76e00fa4d` |
+| `ledger-provenance-1411/control-r1.log` | 13,047 | `2a721e45a4995302a81526c526e5aae15df3cc616bcbef70dfe55f72d1f41d80` |
+
 ## 2026-12-27 at 12:58 UTC
 
 The narrow p95 estimator repair on existing PR73 is at exact head
