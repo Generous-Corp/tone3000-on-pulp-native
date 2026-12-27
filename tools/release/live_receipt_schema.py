@@ -239,8 +239,12 @@ def validate_gpu_status_observation(value, name: str):
                         f"required observation {name} GPU audio status must report delivered GPU blocks")
         elif separator and label == "cpu audio":
             segments = [segment.strip() for segment in detail.split("·")]
-            allowed_cpu_details = {"gpu preferred", "load an a1 wavenet model for gpu audio",
-                                   "enable a bypassed a1 wavenet model"}
+            allowed_cpu_details = {
+                "gpu preferred", "load an a1 wavenet model for gpu audio",
+                "enable a bypassed a1 wavenet model", "branched rigs use cpu audio",
+                "a2 and other slimmable models use cpu audio", "this nam architecture uses cpu audio",
+                "gpu audio supports compatible a1 wavenet models", "gpu models must use 48 khz",
+            }
             require(all(segment in allowed_cpu_details for segment in segments),
                     f"required observation {name} CPU audio status has unsupported detail")
         return label
@@ -357,11 +361,10 @@ def validate_eligibility_observation(value, name: str):
     if has_gpu_eligible:
         require(type(gpu_eligible) is bool,
                 f"required observation {name} must include a boolean GPU eligibility")
-        require(gpu_eligible,
-                f"required observation {name} reports an ineligible GPU path")
-    if has_eligible and has_gpu_eligible:
-        require(eligible == gpu_eligible,
-                f"required observation {name} has contradictory eligibility")
+        # A successful CPU fallback can coexist with an ineligible GPU.
+        # An unavailable GPU alone does not prove that the fallback succeeded.
+        require(gpu_eligible or eligible is True,
+                f"required observation {name} needs explicit CPU fallback eligibility")
     require(has_eligible or has_gpu_eligible,
             f"required observation {name} must include a boolean eligibility")
     return value

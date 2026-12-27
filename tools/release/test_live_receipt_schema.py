@@ -158,6 +158,14 @@ class ReceiptSchema(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_eligibility_observation(value, "eligibility")
 
+    def test_unavailable_gpu_requires_an_explicit_successful_fallback(self):
+        valid = {"eligible": True, "gpu_eligible": False, "reason": "Branched rig"}
+        self.assertEqual(validate_eligibility_observation(valid, "eligibility"), valid)
+        for change in ({"eligible": False}, {"eligible": 1}, {"gpu_eligible": 0},
+                       {"status": "failed"}, {"reason": ""}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate_eligibility_observation(dict(valid, **change), "eligibility")
+
     def test_deadline_aliases_and_fallback_must_pass(self):
         valid = {"deadline_met": True, "fallback": {"passed": True}}
         self.assertEqual(validate_deadline_observation(valid, "deadline"), valid)

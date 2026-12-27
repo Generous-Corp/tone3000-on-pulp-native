@@ -1,0 +1,312 @@
+"""Read-only consistency checks for recorded TONE3000 live-host observations.
+
+The caller pins the approved installer receipt and previously checked manifests.
+We measure installed files. Process, playback and UI observations remain operator
+evidence. This command cannot run hosts or authorize an A2 or release claim.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+from itertools import product
+import json
+from pathlib import Path
+import plistlib
+import re
+import stat
+import sys
+from types import SimpleNamespace
+from xml.parsers.expat import ExpatError
+
+import validate_v004 as installer
+from live_receipt_schema import (
+    BLOCK_SIZES, INSTANCE_COUNTS, MAX_FUTURE_SKEW, MAX_RECEIPT_AGE,
+    PINNED_FIXTURE_SHA256, RATES, REQUIRED_RECEIPT_FIELDS,
+    digest_value, object_value, observation_value, path_name, require, text_value, timestamp_value,
+    validate_required_observation,
+)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "native" / "tools"))
+try:
+    from tone3000_bundle_hash import read_regular_file, sha256 as bundle_sha256
+finally:
+    sys.path.pop(0)
+
+HOSTS = {"Standalone": "standalone", "AU": "logic", "VST3": "reaper",
+         "CLAP": "reaper", "AAX": "pro_tools"}
+INSTALLED = {fmt: Path("/") / path for path, fmt in installer.BUNDLES.items()}
+CELLS = set(product(HOSTS, RATES, BLOCK_SIZES, INSTANCE_COUNTS))
+HOST_IDS = {"standalone": installer.BUNDLE_ID, "logic": "com.apple.logic10",
+            "reaper": "com.cockos.reaper", "pro_tools": "com.avid.ProTools"}
+HOST_FIELDS = ("path", "bundle_id", "version", "build")
+
+
+def read_json(path: Path, pin=None):
+    """Use the same checked bytes for hashing and parsing."""
+    entry = path.lstat()
+    require(stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1,
+            f"expected a single-link regular file at {path}")
+    data = read_regular_file(path, entry)
+    if pin is not None:
+        require(hashlib.sha256(data).hexdigest() == digest_value(pin, "SHA-256"),
+                f"SHA-256 mismatch at {path}")
+    result = json.loads(data, object_pairs_hook=installer.unique_fields)
+    json.dumps(result, allow_nan=False)
+    return result
+
+
+def read_installer(path, pin):
+    digest_value(pin, "installer receipt SHA-256")
+    record = object_value(read_json(path, pin), "installer receipt")
+    require(record.get("schema") == "tone3000.installer-validation.v1"
+            and record.get("version") == installer.VERSION
+            and type(record.get("package_size")) is int and record["package_size"] > 0
+            and re.fullmatch("[A-Z0-9]{10}", record["team"]), "invalid installer receipt")
+    digest_value(record["package_sha256"], "package SHA-256")
+    observation_value(record, "installer receipt")
+    approved = SimpleNamespace(**record)
+    installer.verify_archive_pins(approved)
+    return approved
+
+
+def check_provenance(approved, manifest, receipt):
+    expected = dict(source_commit=approved.source, pulp_version=approved.sdk,
+                    pulp_source_commit=approved.pulp, pulp_sdk_archive_sha256=approved.sdk_archive_sha256,
+                    vellum_version=approved.vellum_version, vellum_archive_sha256=approved.vellum_archive_sha256)
+    require(receipt.get("package_sha256") == approved.package_sha256,
+            "receipt package SHA-256 differs from approved installer")
+    for row in (manifest, receipt):
+        provenance = object_value(row.get("provenance"), "provenance")
+        observation_value(provenance, "provenance")
+        for key, value in expected.items():
+            require(provenance.get(key) == value, f"provenance {key} differs from approved installer")
+    authority = text_value(manifest["provenance"].get("codesign_identity"), "signing inventory")
+    require(re.fullmatch(rf"Developer ID Application: [^\n]+ \({approved.team}\)", authority)
+            and receipt["provenance"].get("codesign_identity", authority) == authority,
+            "signing inventory differs from approved installer team")
+    return expected
+
+
+def check_matrix(matrix):
+    def exact(items, allowed, kind, name):
+        require(isinstance(items, list) and len(items) == len(allowed)
+                and all(type(value) is kind for value in items) and set(items) == allowed,
+                f"manifest matrix must contain the complete {name} set")
+
+    exact(matrix.get("sample_rates_hz"), RATES, int, "sample rates")
+    exact(matrix.get("block_sizes"), BLOCK_SIZES, int, "block sizes")
+    exact(matrix.get("instances"), INSTANCE_COUNTS, int, "instances")
+    exact(matrix.get("required_receipts"), REQUIRED_RECEIPT_FIELDS, str, "receipt fields")
+    rows = matrix.get("host_formats")
+    require(isinstance(rows, list) and len(rows) == len(HOSTS), "incomplete host formats")
+    pairs = {}
+    for row in rows:
+        row = object_value(row, "host format")
+        exact(row.get("rates_hz"), RATES, int, "host rates")
+        pairs[text_value(row.get("format"), "format")] = row.get("host")
+    require(pairs == HOSTS, "expected each canonical host and format exactly once")
+
+
+def check_observations(manifest, receipt, provenance):
+    require(manifest.get("status") == "prepared_only", "expected a prepared manifest")
+    inventory = object_value(manifest.get("claims"), "manifest claims")
+    require(set(inventory) == {"live_host_verification", "realtime_a2"}
+            and inventory.get("live_host_verification") is False and inventory.get("realtime_a2") is False,
+            "manifest must be an inventory only")
+    require(receipt.get("schema") == "tone3000.live-host-receipt.v1"
+            and receipt.get("status") == "verified", "expected a completed live-host receipt")
+    observation_value(receipt, "live receipt", strict=True)
+    for field in ("prepared_only", "diagnostic_only", "blocking_readback", "diagnostic_probe", "private_probe"):
+        require(receipt.get(field) is False, f"receipt requires explicit {field}=false")
+    claims = object_value(receipt.get("claims"), "claims")
+    require(set(claims) == set(inventory)
+            and claims.get("live_host_verification") is True and type(claims.get("realtime_a2")) is bool,
+            "expected explicit live host and A2 claims")
+    check_matrix(object_value(manifest.get("matrix"), "matrix"))
+    for field in REQUIRED_RECEIPT_FIELDS:
+        validate_required_observation(receipt.get(field), field, provenance, receipt.get("instance_count"))
+
+    recorded = timestamp_value(receipt["receipt_timestamp_utc"])
+    created = text_value(manifest.get("created_utc"), "manifest creation time")
+    created = timestamp_value(created.removesuffix("+00:00") + "Z" if created.endswith("+00:00") else created)
+    now = datetime.now(timezone.utc)
+    require(now - MAX_RECEIPT_AGE <= recorded <= now + MAX_FUTURE_SKEW
+            and created <= min(recorded, now) + MAX_FUTURE_SKEW,
+            "receipt time outside prepared observation window")
+    fixture = object_value(manifest.get("fixture"), "fixture")
+    observation_value(fixture, "fixture")
+    fixture_path = Path(text_value(fixture.get("path"), "fixture path"))
+    require(all(fixture.get(k) is True for k in ("present", "readable", "valid_pinned_stereo_48k"))
+            and fixture_path.is_absolute() and fixture_path.is_file()
+            and fixture.get("channels") == 2 and fixture.get("sample_rate_hz") == 48000
+            and fixture.get("expected_sha256") == PINNED_FIXTURE_SHA256
+            and fixture.get("sha256") == receipt["fixture_sha256"] == PINNED_FIXTURE_SHA256
+            and bundle_sha256(fixture_path) == PINNED_FIXTURE_SHA256,
+            "expected the pinned stereo 48 kHz fixture")
+
+    selected = path_name(receipt["GPU_or_CPU_path"])
+    eligibility = receipt["fallback_eligibility_and_reason"]
+    require(eligibility.get("eligible") is True and eligibility.get("gpu_eligible") is (selected == "gpu"),
+            "expected successful fallback eligibility and matching GPU availability")
+    status = receipt["gpu_status_message"]
+    if isinstance(status, dict):
+        status = status.get("message", status.get("status"))
+    label = status.strip().casefold().partition(" · ")[0]
+    if selected == "gpu":
+        require(label in ("gpu audio", "gpu + cpu fallback"), "GPU delivery missing")
+    else:
+        require(label in ("cpu audio", "cpu fallback"), "CPU status missing")
+    if "render_source" in receipt:
+        require(receipt["render_source"] == "live_realtime_host", "invalid live render source")
+    if claims["realtime_a2"]:
+        digest_value(receipt.get("model_sha256"), "A2 model SHA-256")
+        require(selected == "gpu" and label == "gpu audio"
+                and receipt.get("a2_model_variant") in ("A2Lite", "A2Full")
+                and re.search(r"·\s*gpu blocks [1-9][0-9]*\s*·\s*fallback 0(?:\s*·|$)", status.casefold())
+                and receipt.get("a2_realtime_basis") == "live_host_observation"
+                and receipt.get("a2_execution_mode") == "live_realtime_host"
+                and receipt.get("render_source") == "live_realtime_host",
+                "A2 claims require a live GPU host observation")
+    return selected
+
+
+def check_host(manifest, receipt, fmt):
+    host = HOSTS[fmt]
+    require(receipt.get("host") == host, "wrong host for format")
+    expected = object_value(object_value(manifest.get("hosts"), "hosts").get(host), "host")
+    require(expected.get("present") is True and "error" not in expected, "host missing or malformed")
+    observed = receipt["host_version_and_build"]
+    require(all(expected.get(key) == observed[key] for key in HOST_FIELDS),
+            "observed host differs from manifest")
+    app = Path(expected["path"])
+    require(app.is_absolute() and ".." not in app.parts and app.suffix == ".app", "expected an app path")
+    require(observed.get("present", True) is True, "observed host missing")
+    info = plistlib.loads(read_regular_file(app / "Contents/Info.plist"), dict_type=installer.PlistDictionary)
+    require(info["CFBundleIdentifier"] == expected["bundle_id"] == HOST_IDS[host]
+            and info["CFBundleShortVersionString"] == expected["version"]
+            and info["CFBundleVersion"] == expected["build"], "host app identity changed")
+    if fmt == "Standalone":
+        require(expected["path"] == receipt["plugin_format_and_path"]["path"]
+                and expected["bundle_id"] == installer.BUNDLE_ID
+                and expected["version"] == expected["build"] == installer.VERSION,
+                "standalone must be its own host")
+    return tuple(observed[key] for key in HOST_FIELDS)
+
+
+def check_installed(approved, manifest, receipt, fmt):
+    plugin = object_value(manifest.get("plugin"), "plugin")
+    observation_value(plugin, "manifest plug-in")
+    observed = receipt["plugin_format_and_path"]
+    loaded = receipt["loaded_module_identity"]
+    require(plugin.get("exists") is True and plugin.get("format") == observed["format"] == fmt
+            and plugin.get("path") == observed["path"] == loaded["bundle_path"],
+            "bundle path or format differs from inventory")
+    bundle = Path(observed["path"])
+    require(observed["path"] == str(INSTALLED[fmt]),
+            "unexpected installed bundle path")
+    digest = plugin.get("sha256")
+    require(digest == receipt["plugin_bundle_sha256"] == loaded["bundle_sha256"] == bundle_sha256(bundle),
+            "installed bundle SHA-256 mismatch")
+    contents = bundle / "Contents"
+    plist = plistlib.loads(read_regular_file(contents / "Info.plist"), dict_type=installer.PlistDictionary)
+    require(plist["CFBundleExecutable"] == installer.NAME
+            and plist["CFBundleIdentifier"] == installer.bundle_identifier(fmt)
+            and plist["CFBundlePackageType"] == installer.PACKAGE_TYPES[fmt]
+            and plist["CFBundleVersion"] == plist["CFBundleShortVersionString"] == installer.VERSION
+            and not any(key.startswith(installer.IDENTITY_QUALIFIERS) for key in plist),
+            "installed plug-in identity differs from approved build")
+    record = read_json(contents / "Resources/pulp-build-info.json")
+    installer.check_build_info(record, fmt, approved, approved.sdk_archive_sha256,
+                               approved.vellum_archive_sha256)
+    executable = contents / "MacOS" / installer.NAME
+    require(loaded["module_path"] == str(executable), "expected the exact format executable")
+    info = executable.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_mode & 0o111 and info.st_size > 0,
+            "expected a regular executable")
+    require(hashlib.sha256(read_regular_file(executable, info)).hexdigest() == receipt["loaded_module_sha256"],
+            "loaded module SHA-256 mismatch")
+    require(bundle_sha256(bundle) == digest, "bundle changed during module verification")
+    parts = receipt["plugin_process_identity"].split()
+    fields = dict(item.split("=", 1) for item in parts)
+    require(len(fields) == len(parts) and set(fields) <= {"pid", "name"},
+            "expected process pid and optional name only")
+    require(int(fields["pid"]) == loaded["process_id"], "loaded module PID mismatch")
+
+
+def verify(approved, item):
+    """Check one manifest/receipt pair and its immutable content pins."""
+    def pinned(name):
+        path = Path(text_value(item.get(name), name))
+        pin = digest_value(item.get(name + "_sha256"), name + " SHA-256")
+        return object_value(read_json(path, pin), name)
+
+    manifest, receipt = pinned("manifest"), pinned("receipt")
+    provenance = check_provenance(approved, manifest, receipt)
+    selected = check_observations(manifest, receipt, provenance)
+    fmt = text_value(receipt.get("format"), "format")
+    require(fmt in HOSTS, "unsupported format")
+    host_identity = check_host(manifest, receipt, fmt)
+    check_installed(approved, manifest, receipt, fmt)
+    return {
+        "mechanical_schema_check": "passed",
+        "manifest_sha256": item["manifest_sha256"], "receipt_sha256": item["receipt_sha256"],
+        "host": HOSTS[fmt], "host_identity": host_identity, "format": fmt,
+        "sample_rate": receipt["sample_rate"], "block_size": receipt["block_size"],
+        "instance_count": receipt["instance_count"], "selected_path": selected,
+        "realtime_a2_claim": receipt["claims"]["realtime_a2"],
+        "bundle_identity": "measured", "module_identity": "measured",
+        "process_identity": "declared_receipt_observation",
+    }
+
+
+def verify_collection(approved, entries):
+    """Require every release cell exactly once, independent of supplied matrices."""
+    require(isinstance(entries, list) and len(entries) == len(CELLS),
+            f"expected exactly {len(CELLS)} release cells")
+    observed, manifests, hosts, results = set(), {}, {}, []
+    for item in entries:
+        result = verify(approved, object_value(item, "collection entry"))
+        fmt, host = result["format"], result["host"]
+        require(manifests.setdefault(fmt, result["manifest_sha256"]) == result["manifest_sha256"],
+                "multiple inventories for one format")
+        require(hosts.setdefault(host, result["host_identity"]) == result["host_identity"],
+                "host build changed across formats")
+        cell = (fmt, result["sample_rate"], result["block_size"], result["instance_count"])
+        require(cell not in observed, "duplicate release cell")
+        observed.add(cell)
+        results.append(result)
+    require(observed == CELLS, "incomplete release matrix")
+    return {"mechanical_collection_check": "passed", "coverage_count": len(observed), "receipts": results}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--installer-receipt", type=Path, required=True)
+    parser.add_argument("--installer-receipt-sha256", required=True)
+    parser.add_argument("--collection", type=Path)
+    parser.add_argument("--collection-sha256")
+    for key in ("manifest", "receipt"):
+        parser.add_argument("--" + key)
+        parser.add_argument("--" + key + "-sha256")
+    args = parser.parse_args(argv)
+    try:
+        approved = read_installer(args.installer_receipt, args.installer_receipt_sha256)
+        item = {k: getattr(args, k) for k in ("manifest", "manifest_sha256", "receipt", "receipt_sha256")}
+        if args.collection is not None:
+            require(all(v is None for v in item.values()), "cannot mix collection and single-cell options")
+            pin = digest_value(args.collection_sha256, "collection SHA-256")
+            result = verify_collection(approved, read_json(args.collection, pin))
+            result["collection_sha256"] = pin
+        else:
+            require(args.collection_sha256 is None, "missing --collection")
+            result = verify(approved, item)
+        result.update(installer_receipt_sha256=args.installer_receipt_sha256, package_sha256=approved.package_sha256)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError,
+            OverflowError, ExpatError, plistlib.InvalidFileException, EOFError) as error:
+        sys.exit(f"FAIL: {error}")
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
