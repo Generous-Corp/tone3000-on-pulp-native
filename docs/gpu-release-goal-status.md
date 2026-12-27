@@ -5,6 +5,16 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
+## 2026-12-27 at 04:45 UTC
+
+The release loop advanced several independent gates. TONE PR54 merged at `2026-12-27T04:25:34Z` as `7a614f1a16a300d2d40575be2b1da3f0549080e3`, PR55 merged at `2026-12-27T04:25:56Z` as `27958de1dbfebe9570af7acfe12cda017b2de98f`, and PR56 merged at `2026-12-27T04:44:53Z` as `2b35fa95356d910b70cd915d42859ff612885d73`. PR56 head `86099c6507ab9b1e72c93296cd0e94bde33bcb0a` had standing-review approval and all required checks green before admission.
+
+PR57 remains open at approved head `f6c27c8d7a8e4127b00d4d65f902bd6a10588a8e` with the native macOS acceptance still queued. The ledger update is draft PR58 at repaired head `7c0faaf1b4367c31d917d18a3da315d485e37075`, and the unsigned staging implementation is draft PR59 at `26fcca1e14e9551c5689442e58642a9f977fe266`. Neither draft is ready for review or merge.
+
+The independent matrix lane recut against `27958de1dbfebe9570af7acfe12cda017b2de98f` at private head `f5c5487818987beb97ebeebb63d001db5720147e`. Python 3.9.6, 3.12.13 and 3.14.6 each passed 28 plus 54 tests, and a clean SSH release run passed 143 fixture tests with no skips. The transcript is `/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/matrix-clean-ssh-0442.log`, 10,551 bytes, SHA-256 `76924f412e1ec13377e0e78bf6c1aa1f454d018a20138cef73d0d1f7b4e243d9`; fresh Astra review found one per-cell telemetry issue that is being repaired before PR creation. This is CPU/diagnostic evidence only.
+
+The stage PR tests passed 36 tests with one platform skip, 94 validator tests with two skips, 30 SDK tests with one skip and three checklist tests. The exact transcripts are recorded in PR59. The Pulp 1.316.0 workflow `52049985739` still has Darwin smoke jobs queued and no official release archive or `SHA256SUMS`. M5s currently has private A2 Dawn head `f5338827e3c55f244d32e6b3aa6e803010fcd25d` with 4,391 passing assertions in the blocking probe. This remains private provider evidence and does not establish A2 realtime support.
+
 ## 2026-12-27 at 04:19 UTC
 
 M5s received the reviewed provider and consumer bundles and their evidence. All seven file hashes matched. The first Part 4 bundle still required four private commits missing on M5s. A replacement containing those commits passed `git bundle verify` on M5s at the same reviewed head. Import and integration remain unconfirmed.
