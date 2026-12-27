@@ -1,8 +1,8 @@
 # TONE3000 GPU release status
 
-## Evidence through 22:27 UTC on 2026-12-27
+## Evidence through 23:05 UTC on 2026-12-27
 
-**Unsigned staging passed for all five macOS formats.** The public version
+**Five macOS formats passed a private signing rehearsal.** The public version
 remains [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3).
 The measured builds below are private diagnostics. A2 GPU playback is unqualified.
 
@@ -31,6 +31,44 @@ and hosted-format and state checks. The installer rehearsal matched
 | VST3 | 5,405,944 | `8b248cc4bc41a5f490865ac85b3406022979483dc573d99f075e1d01e435a115` |
 | CLAP | 5,399,640 | `a937918b1bf28c33153ee8065356ef49bfcc2f82a8f1200515a21124e5297fcc` |
 | AAX | 6,153,176 | `ed8c833c40b4d4030cd5ea825dacc65ad64e0d76d404a405fd31bf25a8f5e4f1` |
+
+### Signed bundles and Avid checks
+
+The rehearsal used the same merged source and official SDK as the unsigned
+build above. Each bundle passed strict Developer ID verification with the
+expected certificate, timestamp and hardened runtime. The executable comparison
+accounted for signing changes. The checks also covered the embedded provider,
+resource contents and file permissions. AAX used PACE signing without copy
+protection. A temporary helper preserved file permissions during copying and
+required an unambiguous sign-only verification result.
+
+| Signed executable | Bytes | SHA-256 |
+|---|---:|---|
+| Standalone | 7,049,920 | `66f596339050be258fac57e1f37d03aedcaaf8456278253743238f81fb42876c` |
+| AUv2 | 5,325,696 | `6b0a2779402050a897d78457183c0220df19a3bdade5fe7e0d529286272383ae` |
+| VST3 | 5,392,864 | `10f01813f7b733b820d3e57d714f8677662ee82a653160b9e01dbe69eb00371c` |
+| CLAP | 5,386,592 | `d41e2026073010d2188b3a904d87fe705259762a081a99c8cad5007e5c56d825` |
+| AAX | 6,135,744 | `e04418bbd98e1b66ed83a9f7c60843f8734235ce4a32472d541ceec8c784096d` |
+
+The Avid validator passed description validation, load and unload, parameters,
+data model and fast random parameter traversal. An independent check found
+one complete result for each of the five tests. The AAX tree remained
+`a595185d9b72470c6cb334b1c58d40fdb137149870c877c302dbc45da05777b2`.
+These results cover the signed rehearsal only. The build predates the A2
+session work. It has no approval for distribution, notarization receipt or
+live Pro Tools result.
+
+### Merged changes
+
+The [four-instance test](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b4770f322e9453bbed64928b0fc9b4783b1ed0c2),
+[live-host preflight](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/871897221eb5b3145e7badf57a9a4faf90916c1e),
+[previous status](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/26e45d73170fdb3f28299eb9028b6468f6fda7a2) and
+[six-buffer CPU test](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/504d53e873edd681126d9d05fa653619c364b3dc)
+each landed with the reviewed commit as the second parent. The
+[host checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/871897221eb5b3145e7badf57a9a4faf90916c1e/docs/release-v0.0.4-live-host-15-minute.md)
+covers 18 live observations per format. All 90 still need to be collected on
+the approved release. Keep macOS first and continue checking shared changes
+on Linux and Windows. Platform CI cannot establish live host support.
 
 ### Runtime evidence and limits
 
@@ -81,7 +119,7 @@ instances continued to match their references after one was removed.
 Changing just the delayed convolution tap or just the output scale changed
 the result for each tier.
 
-A separate local test extended that check to 32, 64, 128, 256, 512 and
+The merged regression extends that check to 32, 64, 128, 256, 512 and
 1024 frames using a fixed 128-frame reference. All 36 CPU cases passed.
 The largest reported restore difference was 1.58325e-07. Conversion latency
 was 29, 0 and 76 host samples at the three rates, respectively. These
@@ -117,6 +155,10 @@ headless results concern CPU processing only.
 | Six buffer sizes on CPU | 7,445 | `1aced71334156aadf4856015ed767323032ad9e56179be98c1459c620dd19c94` |
 | Private A2 rebuild | 997 | `67dfcf2ec411aecb0e65758999d729b5c333faac076f7afe86a7a05cc0eac2d7` |
 | Private A2 rerun | 2,836 | `93c6ea6b782f0064107903692ee4416ff51ad2631b55f30c4077c361aa8b28de` |
+| Signed bundle rehearsal | 3,893 | `3eca7b4418baa87b7fe6c66a3304d4e7fbff90f24943a77337c674b32ee3e8b5` |
+| Avid result inventory | 2,676 | `179a0ea91d0a18b867d47e27429f5d1c9a2d4b12bc04f646f8f8aa932aeb249c` |
+| Temporary signing helper | 3,764 | `afec074d01f33ed732772808d42f31e3c37071c1712fa70a53001d97dd617f82` |
+| Avid runner | 6,033 | `1e799a67acb3f6102b2f0b2d67987d6e57217d4cd8fbfd190cc0779078a52682` |
 
 ### Remaining work
 
