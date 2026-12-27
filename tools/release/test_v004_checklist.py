@@ -1,5 +1,6 @@
 """Test the release checklist gate without invoking a real validator."""
 from pathlib import Path
+import json
 import re
 import subprocess
 import tempfile
@@ -18,7 +19,8 @@ BUILD_ANCHORS = (
 
 def check_evidence_only(text):
     # Allow the quoted receipt arguments, not a new extraction or build step.
-    for variable in ("PULP_SDK_VERSION", "PULP_SDK_ARCHIVE", "PULP_SOURCE_SHA",
+    text = text.replace("export PULP_SOURCE PULP_SOURCE_SHA PULP_SDK_VERSION\n", "")
+    for variable in ("PULP_SDK", "PULP_SOURCE", "PULP_SDK_VERSION", "PULP_SDK_ARCHIVE", "PULP_SOURCE_SHA",
                      "APPROVED_PULP_SDK_ARCHIVE_SHA256"):
         text = text.replace(f'"${variable}"', "")
     text = text.casefold()
@@ -42,10 +44,33 @@ class Checklist(unittest.TestCase):
             with self.subTest(anchor=anchor), self.assertRaises(ValueError):
                 check_evidence_only(text + "\n" + anchor)
 
+    def test_preflight_pins_log_and_exit_status(self):
+        preflight, _ = re.findall(r"```bash\n(.*?)```", CHECKLIST.read_text(), re.S)
+        args = (("--source", "SOURCE_SHA"), ("--pulp", "PULP_SOURCE_SHA"), ("--pulp-source", "PULP_SOURCE"),
+                ("--sdk", "PULP_SDK_VERSION"), ("--sdk-prefix", "PULP_SDK"),
+                ("--sdk-archive", "PULP_SDK_ARCHIVE"), ("--sdk-archive-sha256", "APPROVED_PULP_SDK_ARCHIVE_SHA256"),
+                ("--vellum-version", "VELLUM_VERSION"), ("--vellum-archive", "VELLUM_SDK_ARCHIVE"),
+                ("--vellum-archive-sha256", "APPROVED_VELLUM_ARCHIVE_SHA256"))
+        env = {"PATH": "/usr/bin:/bin", **{name: f"test {name}" for _, name in args}}
+        verifier = self.root / "tools/release/verify_sdk_v004.py"
+        verifier.parent.mkdir(parents=True)
+        verifier.write_text("import json, os, sys\nprint(json.dumps(sys.argv[1:]))\nsys.exit(int(os.environ['RC']))")
+        for code in (0, 1):
+            log = self.root / f"check {code}.log"
+            current = dict(env, RC=str(code), SDK_PREFLIGHT_LOG=str(log))
+            result = subprocess.run(["bash", "-c", preflight], cwd=self.root, env=current, timeout=15)
+            self.assertEqual(result.returncode, code)
+            self.assertEqual(json.loads(log.read_bytes()), [v for flag, name in args for v in (flag, env[name])])
+            old = log.read_bytes()
+            rerun = subprocess.run(["bash", "-c", preflight], cwd=self.root, env=current,
+                                   capture_output=True, timeout=15)
+            self.assertNotEqual(rerun.returncode, 0)
+            self.assertEqual(log.read_bytes(), old)
+
     def test_checklist_stops_on_zero_or_failing_tests(self):
         text = CHECKLIST.read_text()
         check_evidence_only(text)
-        validate, = re.findall(r"```bash\n(.*?)```", text, re.S)
+        _, validate = re.findall(r"```bash\n(.*?)```", text, re.S)
         subprocess.run(["bash", "-n"], input=validate, text=True, check=True)
         tools = self.root / "tools/release"
         tools.mkdir(parents=True)
@@ -78,7 +103,8 @@ class Checklist(unittest.TestCase):
             env[variable] = f"test {variable}"
             expected.extend((flag, env[variable]))
         reached = self.root / "reached-validator"
-        suites = ("test_validate_v004.py", "test_stage_v004.py", "test_verify_v004_publication.py")
+        suites = ("test_validate_v004.py", "test_verify_sdk_v004.py", "test_stage_v004.py",
+                  "test_verify_v004_publication.py")
         for suite in suites:
             for label, test in {**bad_cases, "pass": good}.items():
                 with self.subTest(suite=suite, case=label):
