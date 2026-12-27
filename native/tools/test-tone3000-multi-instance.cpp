@@ -31,6 +31,13 @@ void require(bool condition, const char* message) {
 using Host = pulp::format::HeadlessHost;
 using HostPtr = std::unique_ptr<Host>;
 
+// Keep this diagnostic independent of any user's editor preference file. Tiered
+// NAM fixtures always start in the pinned Lite configuration unless the saved
+// state explicitly changes the model size.
+std::unique_ptr<pulp::format::Processor> createDeterministicTone3000() {
+  return std::make_unique<t3k::Processor>(std::string{});
+}
+
 struct Instance {
   HostPtr host;
   std::vector<std::uint8_t> state;
@@ -85,15 +92,28 @@ void compare(const std::vector<float>& actual, const std::vector<float>& expecte
 }
 
 HostPtr restore(const std::vector<std::uint8_t>& state) {
-  auto host = std::make_unique<Host>(createTone3000);
+  auto host = std::make_unique<Host>(createDeterministicTone3000);
   require(host->load_state(state), "fresh instance rejected saved state");
   host->prepare(48000, static_cast<int>(blockFrames), 2, 2);
   require(host->save_state() == state, "fresh instance changed saved state after prepare");
   return host;
 }
 
+HostPtr restoreWithGains(const std::vector<std::uint8_t>& state, float input, float output) {
+  auto host = std::make_unique<Host>(createDeterministicTone3000);
+  require(host->load_state(state), "gain control rejected saved state");
+  auto& processor = static_cast<t3k::Processor&>(*host->processor());
+  auto settings = processor.blockSettings(0);
+  require(settings.has_value(), "gain control lost its model block");
+  settings->input = input;
+  settings->output = output;
+  require(processor.setBlockSettings(0, *settings), "gain control settings failed");
+  host->prepare(48000, static_cast<int>(blockFrames), 2, 2);
+  return host;
+}
+
 HostPtr makeDirect(const std::filesystem::path& model, std::size_t index, bool enabled = true) {
-  auto host = std::make_unique<Host>(createTone3000);
+  auto host = std::make_unique<Host>(createDeterministicTone3000);
   auto& processor = static_cast<t3k::Processor&>(*host->processor());
   processor.loadModel(model);
   auto settings = processor.blockSettings(0);
@@ -194,18 +214,19 @@ int main(int argc, char** argv) {
 
     // A model that emits a fixed waveform can satisfy replay and bypass checks
     // when each lane has different gains. Identical settings with different input
-    // histories must still settle to distinguishable audio.
+    // histories must settle to distinguishable audio, including every continuation
+    // block after the histories diverge.
     {
       auto inputProbeA = restore(instances[0].state);
       auto inputProbeB = restore(instances[0].state);
-      for (std::size_t block = 0; block <= warmBlocks; ++block) {
-        const auto inputA = makeInput(0, block);
-        const auto inputB = makeInput(1, block);
-        require(peakDifference(inputA, inputB) > 1e-4f,
-                "input sensitivity control generated identical histories");
-        const auto outputA = processBlock(*inputProbeA, inputA);
-        const auto outputB = processBlock(*inputProbeB, inputB);
-        if (block != warmBlocks) continue;
+      for (std::size_t block = 0; block < warmBlocks; ++block) {
+        const auto input = makeInput(0, block);
+        compare(processBlock(*inputProbeB, input), processBlock(*inputProbeA, input),
+                "identical input histories diverged before the control");
+      }
+      for (std::size_t block = 0; block < continuationBlocks; ++block) {
+        const auto outputA = processBlock(*inputProbeA, makeInput(0, warmBlocks + block));
+        const auto outputB = processBlock(*inputProbeB, makeInput(1, warmBlocks + block));
         requireSignal(outputA);
         requireSignal(outputB);
         require(peakDifference(outputA, outputB) > 1e-4f,
@@ -213,6 +234,38 @@ int main(int argc, char** argv) {
       }
       unload(inputProbeA);
       unload(inputProbeB);
+    }
+
+    // Same-input controls that vary exactly one gain must settle to different
+    // audio. This catches a process-wide gain cache that ignores per-instance
+    // settings while still allowing the input-history control above to pass.
+    {
+      const auto& base = static_cast<t3k::Processor&>(*instances[0].host->processor());
+      const auto baseSettings = base.blockSettings(0);
+      require(baseSettings.has_value(), "gain controls lost the base model block");
+      auto inputReference = restoreWithGains(instances[0].state, baseSettings->input,
+                                             baseSettings->output);
+      auto inputChanged = restoreWithGains(instances[0].state, baseSettings->input + 0.1f,
+                                           baseSettings->output);
+      auto outputChanged = restoreWithGains(instances[0].state, baseSettings->input,
+                                            baseSettings->output - 0.1f);
+      for (std::size_t block = 0; block <= warmBlocks; ++block) {
+        const auto input = makeInput(0, block);
+        const auto reference = processBlock(*inputReference, input);
+        const auto changedInput = processBlock(*inputChanged, input);
+        const auto changedOutput = processBlock(*outputChanged, input);
+        if (block != warmBlocks) continue;
+        requireSignal(reference);
+        requireSignal(changedInput);
+        requireSignal(changedOutput);
+        require(peakDifference(reference, changedInput) > 1e-4f,
+                "per-instance input gain did not change settled audio");
+        require(peakDifference(reference, changedOutput) > 1e-4f,
+                "per-instance output gain did not change settled audio");
+      }
+      unload(inputReference);
+      unload(inputChanged);
+      unload(outputChanged);
     }
 
     // Freeze the expected continuation before any host teardown can affect a reference.
