@@ -524,20 +524,25 @@ def run(renderer, checker, model, output, instance_matrix=False):
             errors.append(f"{name}: {error}")
             return None
 
-    def read_reports(name, log, rate, mode, count=1):
+    def read_reports(name, log, rate, mode, timing, deadline, block=BLOCK, count=1):
         # The log is already bound and hashed. Preserve each lane even when
         # the original delivery checks fail or no waveform is publishable.
+        shadow_valid = True
         if mode == "gpu":
             log, snapshots = shadow_reports(log, count)
             runs[name]["shadow_snapshots"] = snapshots
             for snapshot in snapshots:
                 if snapshot["mode"] != "worker" or any(snapshot[key] for key in
                         ("delivered", "late", "double_miss", "input_dropped", "resyncs")):
-                    raise ValueError(f"unhealthy worker shadow: {snapshot}")
+                    errors.append(f"{name}: unhealthy worker shadow: {snapshot}")
+                    shadow_valid = False
         stats = renderer_reports(log, rate, mode, count)
         settled = report.setdefault("diagnostics_settled", stats["diagnostics_settled"])
         if settled != stats["diagnostics_settled"]:
             raise ValueError("renderer switched diagnostic schemas during the run")
+        # Always check delivery and callback timing, even for an unhealthy shadow.
+        telemetry = check(name, validate_telemetry, stats, timing, deadline, block)
+        stats["telemetry_valid"] = telemetry is not None and shadow_valid
         return stats
 
     def render(rate, mode, direct=False):
@@ -581,8 +586,7 @@ def run(renderer, checker, model, output, instance_matrix=False):
                 raise ValueError(f"{mode} returned state differs from seed")
             state["seed_sha256"] = seeds[mode]["sha256"]
         # Preserve waveform measurements even when delivery or deadlines fail.
-        stats = read_reports(name, log, rate, mode)
-        stats["telemetry_valid"] = check(name, validate_telemetry, stats, timing, deadline) is not None
+        stats = read_reports(name, log, rate, mode, timing, deadline)
         stats["state"] = state
         return stats
 
@@ -598,8 +602,7 @@ def run(renderer, checker, model, output, instance_matrix=False):
         log = capture(name, [renderer, model_copy, audio, waves[0], timing, "--block", block,
                              "--pace", "on", "--instances", count, "--deadline-telemetry", deadline, *flags],
                       (*waves, timing, deadline), [renderer, model, model_copy, source, audio])
-        stats = read_reports(name, log, rate, mode, count)
-        stats["telemetry_valid"] = check(name, validate_telemetry, stats, timing, deadline, block) is not None
+        stats = read_reports(name, log, rate, mode, timing, deadline, block, count)
         # Exact per-callback budgets remain in the bound deadline file.
         stats.pop("callback_budget_ns", None)
         return dict(name=name, mode=mode, telemetry=stats, wav=list(map(str, waves)),

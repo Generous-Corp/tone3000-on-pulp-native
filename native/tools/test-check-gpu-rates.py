@@ -575,25 +575,61 @@ transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 priming_blocks
             with self.assertRaises(ValueError):
                 parse(GPU + bad + suffix, 4)
 
-    def test_unhealthy_secondary_shadow_is_retained_and_blocks_summary(self):
+    def test_unhealthy_shadows_preserve_independent_delivery_and_timing_failures(self):
+        # Exercise each counter and each alternative policy in a separate trial.
+        changes = {
+            "44100-32-1inst-gpu-2": ("double_miss=0", "double_miss=1"),
+            "44100-32-1inst-gpu-3": ("input_dropped=0", "input_dropped=1"),
+            "48000-64-4inst-gpu-2": ("delivered=0", "delivered=1"),
+            "48000-64-4inst-gpu-3": ("late=0", "late=1"),
+            "96000-32-4inst-gpu-2": ("mode=worker", "mode=none"),
+            "96000-32-4inst-gpu-3": ("resyncs=0", "resyncs=1"),
+            "96000-128-1inst-gpu-3": ("mode=worker", "mode=inline"),
+        }
+
         def bad_shadow(argv, stdout, **kwargs):
             result = self.simulate_instance(argv, stdout, **kwargs)
-            if "--instances" in argv and Path(argv[3]).stem == "96000-32-4inst-gpu-3":
+            if "--instances" not in argv:
+                return result
+            name = Path(argv[3]).stem
+            if name in changes:
                 log = Path(stdout.name)
                 stdout.flush()
-                changed = log.read_bytes().replace(
-                    b"double_miss=0 input_dropped=0 resyncs=0\ninstance_gpu index=0",
-                    b"double_miss=1 input_dropped=2 resyncs=1\ninstance_gpu index=0")
-                log.write_bytes(changed)
+                rows = log.read_text().splitlines(keepends=True)
+                index = max(i for i, row in enumerate(rows) if row.startswith("shadow "))
+                rows[index] = rows[index].replace(*changes[name])
+                if name == "44100-32-1inst-gpu-2":
+                    rows[3] = rows[3].replace("fallback_blocks=0", "fallback_blocks=1")
+                if name == "44100-32-1inst-gpu-3":
+                    deadline = Path(argv[argv.index("--deadline-telemetry") + 1])
+                    times = deadline.read_text().splitlines(keepends=True)
+                    budget = int(times[0].split()[2])
+                    times[0] = f"12000 {budget} {budget} -12000\n"
+                    deadline.write_text("".join(times))
+                log.write_text("".join(rows))
             return result
 
         with self.assertRaisesRegex(ValueError, "unhealthy worker shadow"):
             self.exercise(bad_shadow, instance_matrix=True)
         self.assertFalse((self.output / "summary.json").exists())
         report = json.loads((self.output / "diagnostic.json").read_text())
-        snapshot = report["runs"]["96000-32-4inst-gpu-3"]["shadow_snapshots"][3]
-        self.assertEqual((snapshot["double_miss"], snapshot["input_dropped"], snapshot["resyncs"]),
-                         (1, 2, 1))
+        self.assertEqual(report["status"], "diagnostic-only")
+        self.assertTrue(any(e.startswith("44100-32-1inst-gpu-2: invalid GPU delivery")
+                            for e in report["errors"]))
+        self.assertIn("44100-32-1inst-gpu-3: late callback at block 0", report["errors"])
+        for name, (_, change) in changes.items():
+            with self.subTest(run=name):
+                self.assertTrue(any(e.startswith(f"{name}: unhealthy worker shadow:")
+                                    for e in report["errors"]))
+                rate, block, count, _, attempt = name.split("-")
+                cell = report["rates"][rate]["instance_matrix"][block][count[0]]
+                self.assertIsNone(cell["comparison"])
+                run = cell["renders"][int(attempt) - 1]
+                self.assertFalse(run["telemetry"]["telemetry_valid"])
+                snapshots = report["runs"][name]["shadow_snapshots"]
+                self.assertEqual(len(snapshots), int(count[0]))
+                key, value = change.split("=")
+                self.assertEqual(str(snapshots[-1][key]), value)
 
     def test_matrix_all_18_cells_and_bound_isolated_controls(self):
         self.exercise(self.simulate_instance, instance_matrix=True)
