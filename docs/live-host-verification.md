@@ -9,15 +9,15 @@ host pass or A2 realtime support.
 
 ```sh
 python3 native/tools/prepare-live-host-verification.py \
-  --plugin /absolute/path/to/TONE3000.vst3 \
+  --plugin "/Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3" \
   --fixture /absolute/path/to/pinned-48k-stereo.wav \
   --output /absolute/path/to/receipts/host-manifest.json \
-  --source-commit <tone-source-commit> \
-  --pulp-version <pulp-version> \
-  --pulp-source-commit <pulp-source-commit> \
-  --pulp-sdk-archive-sha256 <pulp-sdk-archive-sha256> \
-  --vellum-version <vellum-version> \
-  --vellum-archive-sha256 <vellum-archive-sha256>
+  --source-commit "$SOURCE_SHA" \
+  --pulp-version "$PULP_SDK_VERSION" \
+  --pulp-source-commit "$PULP_SOURCE_SHA" \
+  --pulp-sdk-archive-sha256 "$APPROVED_PULP_SDK_ARCHIVE_SHA256" \
+  --vellum-version "$VELLUM_VERSION" \
+  --vellum-archive-sha256 "$APPROVED_VELLUM_ARCHIVE_SHA256"
 ```
 
 Use a new output file outside the inputs for every invocation. Supply the
@@ -51,19 +51,89 @@ targets. Use the same algorithm on the expanded and installed bundles.
 Run `python3 -B native/tools/test_prepare_live_host_verification.py` for
 the inventory tests.
 
-For each of the five formats, record the exact host build, app or plug-in
-SHA-256, loaded module identity and SHA-256, sample rate (44.1, 48, and
-96 kHz), block size, one and four instances, grouped membership
-and output sequence, catalog sign-in persistence across a host restart, the
-selected GPU or CPU path, the GPU status message, the explicit CPU fallback
-result, grouped deadline and fallback behavior, impulse latency in frames,
-full-tail completion, state restoration after restart, rendered-output SHA-256,
-and absence of dialogs or errors. Capture editor open/close, prove editor
-rendering is separate from audio acceleration, and capture a fresh-host restart
-for every format. The manifest lists each of these as a required receipt
-field. The preparation command does not validate a completed host observation. The release reviewer
-must reject any receipt that omits a required field or still has `prepared_only` status.
+## Establish the approved input identities
 
-Do not convert a manifest into a pass until the host was observed loading the
-same bundle. Do not infer A2 realtime support from a blocking-readback or
-private diagnostic probe.
+Use the approved installer validation receipt from the
+[release checklist](release-v0.0.4-checklist.md#live-host-receipts). Keep the
+installer receipt, source and archive pins, and the signed payload fingerprints
+from the governed build. The installer receipt carries one package digest and
+no per-format bundle digests. Before approving **each** manifest, compare
+`plugin.sha256` with the corresponding signed bundle in the expanded approved
+package and record both fingerprints. Stop on any difference. The
+[shared fingerprint function](../native/tools/tone3000_bundle_hash.py) applies
+the same rules to the expanded and installed trees.
+
+Retain independent, lowercase SHA-256 pins for the approved installer receipt
+and the five approved manifests. After review, pin each completed observation
+and the collection file as well. Never refresh a pin to match an unexpected
+input. These hashes identify bytes. The reviewer must establish who made the
+observations and verify the signing, SDK and provider evidence separately.
+
+## Record each host observation
+
+Leave the prepared manifest unchanged. Write a separate JSON receipt per
+format, sample rate, block size and instance count. Use these fields in
+addition to every entry in the manifest's `matrix.required_receipts`.
+
+- Set `schema` to `tone3000.live-host-receipt.v1`, `status` to `verified`,
+  and `claims` to `{"live_host_verification": true, "realtime_a2": false}`
+  for an ordinary host observation. Omit `a2_execution_mode` and
+  `a2_realtime_basis` in that case. Set `prepared_only`, `diagnostic_only`,
+  `blocking_readback`, `diagnostic_probe` and `private_probe` to boolean false.
+- Copy `package_sha256` from the approved installer receipt. Record
+  `provenance` with the same six release identities as the manifest.
+  Use the exact `host` and `format` strings in `matrix.host_formats`.
+  Record `receipt_timestamp_utc` in UTC ending in `Z`, after preparation.
+  The maximum age is 30 days and clock skew allowance is five minutes.
+- Observe the actual host or hosting helper. Capture the executable mapping,
+  process start time, device and inode while it is loaded. Preserve that
+  evidence separately. Record `plugin_process_identity` as `pid=1234`
+  with the observed PID and an optional single-token `name=...`. Match
+  `loaded_module_identity.process_id`, `module_path`, `bundle_path` and
+  `bundle_sha256` to the correct process and installed bundle. Record the
+  executable digest in `loaded_module_sha256`.
+- Verify editor open, close and reopen, sign-in persistence after a fresh
+  host restart, model changes, explicit logout and state restoration.
+  Exclude account data. Check audio independently of editor rendering.
+  Save the rendered output and its SHA-256, impulse latency, full tail,
+  group membership, output order, deadlines and fallback results.
+- Record `GPU_or_CPU_path` and the exact `gpu_status_message`. In
+  `fallback_eligibility_and_reason`, give a reason and set `eligible` to true
+  for a usable fallback. Set `gpu_eligible` to false for a CPU fallback or
+  true for GPU delivery. Independently verify `cpu_fallback_result`.
+
+A realtime A2 claim requires a separate live GPU observation. If setting
+`claims.realtime_a2` to true, record `model_sha256`, `a2_model_variant`
+(`A2Lite` or `A2Full`), `a2_realtime_basis` (`live_host_observation`), and
+both `a2_execution_mode` and `render_source` as `live_realtime_host`. Use
+the full GPU audio status showing positive GPU blocks and zero fallback.
+Never derive this claim from a private, diagnostic or blocking-readback probe.
+
+## Check the receipts on the installed machine
+
+```sh
+python3 -B tools/release/verify_live_host_receipt.py \
+  --installer-receipt "$APPROVED_RECEIPT" \
+  --installer-receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
+  --manifest "$MANIFEST" --manifest-sha256 "$MANIFEST_SHA256" \
+  --receipt "$RECEIPT" --receipt-sha256 "$RECEIPT_SHA256"
+```
+
+For the collection, prepare a JSON list of objects with `manifest`,
+`manifest_sha256`, `receipt` and `receipt_sha256`. Use absolute paths for
+the two files. Use the same approved manifest bytes across a format's 18
+observations and the same REAPER build in both sessions.
+
+```sh
+python3 -B tools/release/verify_live_host_receipt.py \
+  --installer-receipt "$APPROVED_RECEIPT" \
+  --installer-receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
+  --collection "$COLLECTION" --collection-sha256 "$COLLECTION_SHA256"
+```
+
+The collection requires 90 unique cells across five formats, 44.1/48/96 kHz,
+32/64/128 frames and one/four instances. The checker reads the host plist,
+fixture, installed bundle, build record and executable. It compares them with
+the pinned records. Process mapping, rendered output, playback, UI, sign-in,
+fallback and A2 observations remain operator evidence. A successful check
+alone establishes neither realtime support nor release readiness.

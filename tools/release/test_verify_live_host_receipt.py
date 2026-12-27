@@ -1,0 +1,389 @@
+"""Synthetic mechanical checks only. No host observations or signing."""
+from contextlib import redirect_stdout
+from copy import deepcopy
+from datetime import datetime, timezone
+from functools import partial
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import plistlib
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+import wave
+
+import validate_v004 as installer
+import verify_live_host_receipt as gate
+
+PREPARE = Path(__file__).resolve().parents[2] / "native/tools/prepare-live-host-verification.py"
+SPEC = importlib.util.spec_from_file_location("prepare_live_host_verification", PREPARE)
+prepare = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(prepare)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def save(path, value):
+    path.write_text(json.dumps(value))
+    return digest(path)
+
+
+class LiveReceipt(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        self.approval = dict(schema="tone3000.installer-validation.v1", version="0.0.4",
+                             team="A" * 10, package_sha256="a" * 64, package_size=1000,
+                             source="c" * 40, sdk="9.9.9", pulp="d" * 40, sdk_archive_sha256="e" * 64,
+                             vellum_version="0.2.13", vellum_archive_sha256="f" * 64)
+        self.approval_path = self.root / "approved.json"
+        self.pin = save(self.approval_path, self.approval)
+        self.approved = gate.read_installer(self.approval_path, self.pin)
+        self.fixture = self.root / "input.wav"
+        with wave.open(str(self.fixture), "wb") as audio:
+            audio.setparams((2, 2, 48000, 64, "NONE", ""))
+            audio.writeframes(bytes(256))
+        pin = digest(self.fixture)
+        for patch in (
+                mock.patch.object(gate, "INSTALLED", {fmt: self.root / path.name
+                                                     for fmt, path in gate.INSTALLED.items()}),
+                mock.patch.object(gate, "PINNED_FIXTURE_SHA256", pin),
+                mock.patch.object(prepare, "validate_fixture", partial(prepare.validate_fixture, expected_sha256=pin)),
+                mock.patch.object(prepare, "codesign_identity",
+                                  return_value="Developer ID Application: Synthetic (AAAAAAAAAA)")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.hosts = {}
+        for host in ("reaper", "logic", "pro_tools"):
+            app = self.root / (host + ".app")
+            (app / "Contents").mkdir(parents=True)
+            (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleIdentifier": gate.HOST_IDS[host], "CFBundleShortVersionString": "7.86",
+                "CFBundleVersion": "7.86.1"}))
+            self.hosts[host] = app
+        self.manifest = self.inventory("VST3")
+        self.bundle = Path(self.manifest["plugin"]["path"])
+        self.module = self.bundle / "Contents/MacOS" / installer.NAME
+        self.receipt = self.observation(self.manifest, 48000, 128, 1)
+
+    def inventory(self, fmt):
+        """Produce a real preparation manifest for a synthetic signed-payload layout."""
+        bundle = gate.INSTALLED[fmt]
+        contents = bundle / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / "Resources").mkdir()
+        module = contents / "MacOS" / installer.NAME
+        module.write_bytes(b"synthetic module " + fmt.encode())
+        module.chmod(0o755)
+        (contents / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleExecutable": installer.NAME, "CFBundleIdentifier": installer.bundle_identifier(fmt),
+            "CFBundlePackageType": installer.PACKAGE_TYPES[fmt], "CFBundleVersion": installer.VERSION,
+            "CFBundleShortVersionString": installer.VERSION}))
+        a = self.approved
+        save(contents / "Resources/pulp-build-info.json", {
+            "schema": "pulp.build-info.v1", "build": {"type": "Release", "archs": ["arm64"],
+                                                        "min_os": {"platform": "macos", "version": "13.4"}},
+            "product": dict(name=installer.NAME, target="Tone3000Native", bundle_id=installer.BUNDLE_ID, format=fmt,
+                            version=installer.VERSION, source_git_sha=a.source, source_git_dirty=False),
+            "pulp_sdk": dict(version=a.sdk, provenance_kind="release", source_git_sha=a.pulp,
+                             archive_sha256=a.sdk_archive_sha256, vellum_version=a.vellum_version,
+                             vellum_archive_sha256=a.vellum_archive_sha256),
+            "runtime_pins": {"pulp": dict(sdk_version=a.sdk, source_git_sha=a.pulp,
+                                           source_git_dirty=False, build_type="Release")},
+        })
+        args = SimpleNamespace(plugin=bundle, fixture=self.fixture, logic_path=self.hosts["logic"],
+                               reaper_path=self.hosts["reaper"], pro_tools_path=self.hosts["pro_tools"],
+                               source_commit=a.source, pulp_version=a.sdk, pulp_source_commit=a.pulp,
+                               pulp_sdk_archive_sha256=a.sdk_archive_sha256, vellum_version=a.vellum_version,
+                               vellum_archive_sha256=a.vellum_archive_sha256)
+        return prepare.inventory(args, fmt, {"--fixture": (0, 0, digest(self.fixture)),
+                                             "--plugin": (0, 0, gate.bundle_sha256(bundle))})
+
+    def observation(self, manifest, rate, block, instances):
+        plugin = manifest["plugin"]
+        host = gate.HOSTS[plugin["format"]]
+        module = Path(plugin["path"]) / "Contents/MacOS" / installer.NAME
+        members = list(range(1, instances + 1))
+        return {
+            "schema": "tone3000.live-host-receipt.v1", "status": "verified",
+            "prepared_only": False, "diagnostic_only": False,
+            "claims": {"live_host_verification": True, "realtime_a2": False},
+            "blocking_readback": False, "diagnostic_probe": False, "private_probe": False,
+            "host": host, "format": plugin["format"], "package_sha256": self.approved.package_sha256,
+            "plugin_format_and_path": {"format": plugin["format"], "path": plugin["path"]},
+            "plugin_bundle_sha256": plugin["sha256"],
+            "loaded_module_identity": {"module_path": str(module), "bundle_path": plugin["path"],
+                                       "bundle_sha256": plugin["sha256"], "process_id": 1234},
+            "loaded_module_sha256": digest(module), "plugin_process_identity": "pid=1234",
+            "fixture_sha256": digest(self.fixture), "receipt_timestamp_utc": self.now,
+            "sample_rate": rate, "block_size": block, "instance_count": instances,
+            "rendered_output_sha256": "2" * 64,
+            "host_version_and_build": dict(manifest["hosts"][host]),
+            "grouped_instance_membership_and_sequence": {"membership": members, "sequence": members},
+            "catalog_auth_persisted": True, "explicit_logout": True,
+            "GPU_or_CPU_path": "GPU", "gpu_status_message": "GPU audio · GPU blocks 32 · Fallback 0 · +384 samples",
+            "cpu_fallback_result": {"passed": True},
+            "fallback_eligibility_and_reason": {"eligible": True, "gpu_eligible": True, "reason": "GPU available"},
+            "grouped_deadline_and_fallback": {"deadline_met": True, "fallback": {"passed": True}},
+            "impulse_latency_frames": 384, "full_tail_completed": True, "state_restore_after_restart": True,
+            "no_dialog_or_error": True, "editor_rendering_separate_from_audio": True,
+            "fresh_host_restart": True, "model_changes": True,
+            "sdk_pulp_vellum_archive_digests": {
+                "pulp_sdk_archive_sha256": self.approved.sdk_archive_sha256,
+                "vellum_archive_sha256": self.approved.vellum_archive_sha256},
+            "provenance": dict(manifest["provenance"]),
+            "load_result": True, "audio_render_result": True, "editor_open_and_close": True,
+        }
+
+    def entry(self, manifest, receipt, suffix=""):
+        pair = {}
+        for name, obj in (("manifest", manifest), ("receipt", receipt)):
+            path = self.root / f"{name}{suffix}.json"
+            pair[name] = str(path)
+            pair[name + "_sha256"] = save(path, obj)
+        return pair
+
+    def check(self):
+        return gate.verify(self.approved, self.entry(self.manifest, self.receipt))
+
+    def cli(self, *options):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            gate.main(["--installer-receipt", str(self.approval_path),
+                       "--installer-receipt-sha256", self.pin, *options])
+        return json.loads(out.getvalue())
+
+    def test_single_cell_cli(self):
+        args = []
+        for key, value in self.entry(self.manifest, self.receipt).items():
+            args.extend(("--" + key.replace("_", "-"), value))
+        result = self.cli(*args)
+        self.assertEqual(result["mechanical_schema_check"], "passed")
+        self.assertEqual(result["process_identity"], "declared_receipt_observation")
+        self.assertFalse(result["realtime_a2_claim"])
+        self.assertEqual(result["package_sha256"], self.approved.package_sha256)
+        with self.assertRaises(SystemExit):
+            self.cli(*args, "--collection", "different")
+
+    def test_pins_and_installer_checks(self):
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            gate.read_installer(self.approval_path, "0" * 64)
+        for key, value in (("sdk", "1.315.0"), ("vellum_version", "0.2.12"),
+                           ("sdk_archive_sha256", next(iter(installer.HELD_SDK_ARCHIVE_SHA256))),
+                           ("source", "not-a-commit"), ("package_size", False), ("version", "0.0.3")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                pin = save(self.approval_path, {**self.approval, key: value})
+                gate.read_installer(self.approval_path, pin)
+        for key in ("manifest_sha256", "receipt_sha256"):
+            for invalid in (None, 1, "0" * 64):
+                with self.subTest(key=key, pin=invalid), self.assertRaises(ValueError):
+                    gate.verify(self.approved, {**self.entry(self.manifest, self.receipt), key: invalid})
+
+    def test_every_receipt_field_required(self):
+        for key in gate.REQUIRED_RECEIPT_FIELDS:
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                gate.verify(self.approved, self.entry(self.manifest, {k: v for k, v in self.receipt.items() if k != key}))
+
+    def test_cpu_fallback_and_gpu_availability(self):
+        self.receipt.update(GPU_or_CPU_path="CPU",
+                            gpu_status_message="CPU audio · GPU preferred · Branched rigs use CPU audio")
+        with self.assertRaisesRegex(ValueError, "GPU availability"):
+            self.check()
+        eligibility = self.receipt["fallback_eligibility_and_reason"]
+        eligibility.update(gpu_eligible=False, reason="Branched rig")
+        self.assertEqual(self.check()["selected_path"], "cpu")
+        self.receipt["gpu_status_message"] = "CPU audio · A2 and other slimmable models use CPU audio"
+        self.assertEqual(self.check()["selected_path"], "cpu")
+        for key in ("gpu_eligible", "eligible"):
+            previous = eligibility.pop(key)
+            with self.assertRaises(ValueError):
+                self.check()
+            eligibility[key] = previous
+        self.receipt["cpu_fallback_result"] = {"status": "failed"}
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_reject_negative_observations(self):
+        for key, value in (
+                ("gpu_status_message", "GPU ready · GPU blocks 0"), ("gpu_status_message", "CPU audio"),
+                ("gpu_status_message", {"path": "GPU", "message": "GPU audio", "success": False}),
+                ("GPU_or_CPU_path", {"path": "GPU", "selected_path": "CPU"}),
+                ("grouped_deadline_and_fallback", {"deadline_met": False, "fallback": True}),
+                ("grouped_instance_membership_and_sequence", {"membership": [1], "sequence": [2]}),
+                ("catalog_auth_persisted", "failed"), ("state_restore_after_restart", {"status": "pending"}),
+                ("explicit_logout", {"verified": False}), ("no_dialog_or_error", 1),
+                ("loaded_module_sha256", "a" * 64), ("plugin_process_identity", "pid=456"),
+                ("plugin_process_identity", "pid=1234 verified=false"), ("verified", False),
+                ("error", "test failed"), ("result", "pending"),
+                ("claims", {**self.receipt["claims"], "private_probe": True}),
+                ("plugin_process_identity", "pid=1 pid=1234"), ("host", "logic"),
+                ("instance_count", True), ("sample_rate", 88200), ("block_size", 1024),
+                ("package_sha256", "0" * 64), ("receipt_timestamp_utc", "2099-01-01T00:00:00Z"),
+                ("receipt_timestamp_utc", "2000-01-01T00:00:00Z"),
+                ("render_source", "private blocking-readback probe"), ("status", "prepared_only")):
+            with self.subTest(field=key, value=value), self.assertRaises(ValueError):
+                gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, key: value}))
+
+    def test_a2_is_an_attributed_live_claim_only(self):
+        self.receipt["claims"]["realtime_a2"] = True
+        with self.assertRaises(ValueError):
+            self.check()
+        self.receipt.update(a2_realtime_basis="live_host_observation", a2_execution_mode="live_realtime_host",
+                            render_source="live_realtime_host", model_sha256="1" * 64, a2_model_variant="A2Lite")
+        self.assertTrue(self.check()["realtime_a2_claim"])
+        for key, value in (("model_sha256", None), ("a2_model_variant", "A1"),
+                           ("gpu_status_message", "GPU audio · GPU blocks 3 · Fallback 1"),
+                           ("gpu_status_message", "GPU audio"), ("a2_execution_mode", "blocking_readback"),
+                           ("a2_realtime_basis", "diagnostic"), ("render_source", "probe")):
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, key: value}))
+
+    def test_contradictory_failure_or_probe_fields_cannot_become_live_evidence(self):
+        for key, value in (
+                ("failed", True), ("cpu_fallback_result", {"passed": True, "failed": True}),
+                ("grouped_deadline_and_fallback", {"deadline_met": True,
+                                                    "fallback": {"passed": True, "failure": "timeout"}}),
+                ("a2_execution_mode", "private_blocking_readback"), ("a2_realtime_basis", "diagnostic"),
+                ("gpu_status_message", "GPU + CPU fallback · GPU blocks 0 · Fallback 12 · +384 samples")):
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, key: value}))
+
+    def test_probes_and_incomplete_observations_never_satisfy_live_host_check(self):
+        for key in ("diagnostic_only", "private_probe", "diagnostic_probe", "blocking_readback", "prepared_only"):
+            for invalid in (True, None, 0, "false"):
+                with self.subTest(field=key, value=invalid), self.assertRaises(ValueError):
+                    gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, key: invalid}))
+
+    def test_matrix_must_match_full_release_contract(self):
+        for key in ("sample_rates_hz", "block_sizes", "instances", "host_formats", "required_receipts"):
+            for change in ("truncate", "duplicate"):
+                manifest = deepcopy(self.manifest)
+                values = manifest["matrix"][key]
+                values[-1:] = [] if change == "truncate" else [values[0]]
+                with self.subTest(field=key, change=change), self.assertRaises(ValueError):
+                    gate.verify(self.approved, self.entry(manifest, self.receipt))
+        self.manifest["matrix"]["host_formats"][0]["rates_hz"] = [48000]
+        with self.assertRaisesRegex(ValueError, "host rates"):
+            self.check()
+
+    def test_manifest_host_version_and_fixture_are_measured(self):
+        for path in (self.fixture, self.hosts["reaper"] / "Contents/Info.plist"):
+            original = path.read_bytes()
+            path.write_bytes(original.replace(b"7.86", b"9.99") if path.suffix == ".plist" else b"wrong")
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.check()
+            path.write_bytes(original)
+
+    def test_loaded_module_is_format_executable(self):
+        self.receipt["loaded_module_identity"]["module_path"] = str(self.bundle / "Contents/Info.plist")
+        self.receipt["loaded_module_sha256"] = digest(self.bundle / "Contents/Info.plist")
+        with self.assertRaisesRegex(ValueError, "exact format executable"):
+            self.check()
+
+    def test_same_bytes_at_another_path_or_wrong_signing_inventory_fail(self):
+        with mock.patch.dict(gate.INSTALLED, {"VST3": self.root / "different" / self.bundle.name}):
+            with self.assertRaisesRegex(ValueError, "installed bundle path"):
+                self.check()
+        for authority in (None, "Apple Development: Synthetic (AAAAAAAAAA)",
+                          "Developer ID Application: Synthetic (BBBBBBBBBB)"):
+            self.manifest["provenance"]["codesign_identity"] = authority
+            with self.subTest(authority=authority), self.assertRaisesRegex(ValueError, "signing inventory"):
+                self.check()
+
+    def test_changed_bundle_or_dirty_build_fails_even_with_updated_inventory(self):
+        record = self.bundle / "Contents/Resources/pulp-build-info.json"
+        data = json.loads(record.read_bytes())
+        data["product"]["source_git_dirty"] = True
+        save(record, data)
+        with self.assertRaisesRegex(ValueError, "bundle SHA-256 mismatch"):
+            self.check()
+        self.manifest["plugin"]["sha256"] = gate.bundle_sha256(self.bundle)
+        self.receipt = self.observation(self.manifest, 48000, 128, 1)
+        with self.assertRaisesRegex(ValueError, "dirty or mismatched"):
+            self.check()
+
+    def test_bundle_is_remeasured_after_module(self):
+        original = gate.read_regular_file
+
+        def replace(path, *args):
+            result = original(path, *args)
+            if path == self.module:
+                (self.bundle / "changed").write_bytes(b"changed")
+            return result
+
+        with mock.patch.object(gate, "read_regular_file", side_effect=replace):
+            with self.assertRaisesRegex(ValueError, "bundle changed"):
+                self.check()
+
+    def test_json_paths_must_be_unique_regular_files(self):
+        duplicate = self.root / "duplicate"
+        duplicate.write_bytes(b'{"key": 1, "key": 2}')
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            gate.read_json(duplicate)
+        link = self.root / "symlink"
+        link.symlink_to(duplicate)
+        fifo = self.root / "fifo"
+        os.mkfifo(fifo)
+        hardlink = self.root / "hardlink"
+        os.link(self.approval_path, hardlink)
+        for path in (fifo, link, hardlink):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "single-link"):
+                gate.read_json(path)
+
+    def collection(self):
+        manifests = {"VST3": self.manifest}
+        entries = []
+        for i, (fmt, rate, block, count) in enumerate(sorted(gate.CELLS)):
+            if fmt not in manifests:
+                manifests[fmt] = self.inventory(fmt)
+            manifest = manifests[fmt]
+            entries.append(self.entry(manifest, self.observation(manifest, rate, block, count), str(i)))
+        return entries
+
+    def test_complete_collection_cli_and_missing_or_duplicate_cells(self):
+        entries = self.collection()
+        path = self.root / "collection.json"
+        pin = save(path, entries)
+        result = self.cli("--collection", str(path), "--collection-sha256", pin)
+        self.assertEqual(result["coverage_count"], 90)
+        self.assertEqual(result["collection_sha256"], pin)
+        with self.assertRaisesRegex(SystemExit, "SHA-256 mismatch"):
+            self.cli("--collection", str(path), "--collection-sha256", "a" * 64)
+        for reduced in (entries[:2], entries[:-1], entries + entries[:1], [entries[0]] + entries[:-1]):
+            with self.subTest(count=len(reduced)), self.assertRaisesRegex(ValueError, "cells|duplicate"):
+                gate.verify_collection(self.approved, reduced)
+
+    def test_mixed_provenance_rejected_even_when_manifest_and_receipt_agree(self):
+        entries = self.collection()
+        first = entries[0]
+        manifest = json.loads(Path(first["manifest"]).read_bytes())
+        receipt = json.loads(Path(first["receipt"]).read_bytes())
+        for key in ("source_commit", "pulp_source_commit", "pulp_version",
+                    "pulp_sdk_archive_sha256", "vellum_archive_sha256", "vellum_version"):
+            other = "1" * (40 if key.endswith("commit") else 64) if not key.endswith("version") else "3.2.1"
+            manifest["provenance"][key] = receipt["provenance"][key] = other
+            entries[0] = self.entry(manifest, receipt)
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, f"provenance {key}"):
+                gate.verify_collection(self.approved, entries)
+            manifest["provenance"][key] = receipt["provenance"][key] = self.manifest["provenance"][key]
+
+    def test_changed_manifest_in_same_format_rejected(self):
+        entries = self.collection()
+        m = Path(entries[1]["manifest"])
+        manifest = json.loads(m.read_bytes())
+        manifest["created_utc"] = self.now
+        entries[1]["manifest_sha256"] = save(m, manifest)
+        with self.assertRaisesRegex(ValueError, "multiple inventories"):
+            gate.verify_collection(self.approved, entries)
+
+
+if __name__ == "__main__":
+    unittest.main()
