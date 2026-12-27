@@ -202,9 +202,9 @@ def main() -> int:
                                "Editor frame/open measurements require the native editor host and are not in this headless command."]}
     (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     with (args.output / "summary.tsv").open("w") as table:
-        table.write("build\tmode\tblock\tcallback_median_us\tcallback_p99_us\tcallback_worst_us\tbudget_share\tprocess_cpu_ms\trss_mib\tplugin_load_ms\n")
+        table.write("build\tmode\tinstances\tblock\tcallback_median_us\tcallback_p99_us\tcallback_worst_us\tbudget_share\tprocess_cpu_ms\trss_mib\tplugin_load_ms\n")
         for row in results:
-            table.write("{build}\t{mode}\t{block}\t{callback_median_us:.3f}\t{callback_p99_us:.3f}\t{callback_worst_us:.3f}\t{share:.4f}\t{process_cpu_ms:.3f}\t{rss_mib:.3f}\t{plugin_load_ms:.3f}\n".format(share=row["callback_p99_us"] / row["budget_us"], **row))
+            table.write("{build}\t{mode}\t{instances}\t{block}\t{callback_median_us:.3f}\t{callback_p99_us:.3f}\t{callback_worst_us:.3f}\t{share:.4f}\t{process_cpu_ms:.3f}\t{rss_mib:.3f}\t{plugin_load_ms:.3f}\n".format(share=row["callback_p99_us"] / row["budget_us"], **row))
     return 0
 
 
