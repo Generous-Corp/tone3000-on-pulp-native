@@ -1,9 +1,41 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 04:05 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 04:19 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
+
+## 2026-12-27 at 04:19 UTC
+
+M5s received the reviewed provider and consumer bundles and their evidence. All seven file hashes matched. The first Part 4 bundle still required four private commits missing on M5s. A replacement containing those commits passed `git bundle verify` on M5s at the same reviewed head. Import and integration remain unconfirmed.
+
+| Transfer | Bytes | SHA-256 |
+|---|---:|---|
+| Part 4 replacement bundle | 128,999 | `008d9700bc244dcffb9d9a54baf51c12030f5ef2b902771227ce107c39e5ba95` |
+| M5s verification | 451 | `03adf47c037d1880e030b10f4309932ec6fc847dd985a91ec0a6e167daff24c7` |
+
+## 2026-12-27 at 04:18 UTC
+
+**Part 4.** Astra gave advisory approval to the integrated change at `8e3dd9f369646eff5eac267ffb9d2db31cb1989b` against `6bb1408039343d105fe51cb6f634ffc4b3cdbc51`. Preparation now checks provider identity and its lifetime token. Rollback avoids consulting a stale provider. This clears the earlier ownership finding. Pre-push gates were pending at the time of the receipt.
+
+- M3 passed 4,524 assertions in 22 A2 cases per seed for seeds 11, 37 and 823, plus 422 lifetime and rollback assertions. Five negative controls failed as intended. Restoring the code reproduced the original executable hash.
+- The GPU audio group passed 90,258 assertions across 207 cases. One convolver test required a build with the GPU disabled and skipped. Seven physical CTests passed, including WaveNet qualification. These results cover CPU A2 and existing GPU regressions. Realtime A2 is still unverified.
+
+**Private consumer draft.** Astra approved the second revision at `37c38f048e42d8d88200cb713d3010579128db42` against [TONE3000 main](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/da104b00690e18766ed66da6386883024a14f1e4). Tree `670f3abf8b8e8525c4a5f426995ea81c335f021e` keeps the test opt-in. With diagnostic SDK 1.305.2 it exercised 2,646 callbacks over 44.1/48/96 kHz and 32/64/128 frames, passed 132 eligibility checks and rejected nine mutations. The product still has no A2 activation through this draft. Production calibration, integrated timing and the one/four-instance release matrix remain open.
+
+**SDK.** The Darwin arm64 CI archive passed the diagnostic scan across 117 native libraries. Supplemental checks resolved all 15 symbol checks left open by the scanner. The [Pulp 1.316.0 release workflow](https://github.com/Generous-Corp/pulp/actions/runs/52049985739) was still running at the last check. Verify the official SDK and published checksums independently. The CI archive cannot be used for publication.
+
+| Evidence | Bytes | SHA-256 |
+|---|---:|---|
+| Initial Part 4 transfer | 42,033 | `47f51f66ab0ff4fb11a9cdea09b6e9a34dff1ee4933e76bfdf24b709d452dafc` |
+| Part 4 runtime receipt | 10,554 | `85b99f77aa020c5aa590d570c3708ec9238c4124520f5eb2a5870c31ff4c50e4` |
+| Integrated Astra review | 1,333 | `708ee79c43c4307de20499d5617db35611ecc8f5893801a0bec7d5bf87e60092` |
+| M3 GPU audio test executable | 14,098,424 | `148668f9b10add90367d1f1b557b6a476989559dca3f52c8a5415e15992ec4fb` |
+| Consumer draft bundle | 6,449 | `e04670830a812f09a0a7b09037349dc6eb4b02a5a8242ed9e8d83bcd1ad45690` |
+| Consumer draft receipt | 8,435 | `03f794cbfbeb972e20f3dd12c7b3167f2e391652f91cb00187b59bd9b8d962f3` |
+| Consumer Astra review | 1,207 | `77e33b4dac742497ddeccb19f532bac770047256a095ce30c5c8768e95060d57` |
+| Diagnostic Darwin arm64 tarball | 197,144,200 | `7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc` |
+| Diagnostic SDK inspection | 13,255 | `5382d41c27678d7ace29c64b0238829e8a4cd5fc76b29724583d0682abe64796` |
 
 ## 2026-12-27 at 04:05 UTC
 
