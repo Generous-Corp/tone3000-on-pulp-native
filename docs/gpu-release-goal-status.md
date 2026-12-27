@@ -1,5 +1,23 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 12:52 UTC
+
+PR76 exact-head focused review is APPROVE from Astra at
+`84cc594e910f1d5cb643f3af8955b736bea4b813`. The 31-test transcript is
+`~/Library/Logs/tone3000-release/recovered-1227/pr76-84cc594-tests.log` with
+SHA-256 `df2a6a2a1468a796eb97b29bcbc4945ef82f40c5d2d0126e61340cf203557314`;
+all 31 tests passed in 4.961 seconds. PR76 remains draft because the
+repository's Shipyard App allowlist refuses the ready-for-review mutation for
+this bot-owned PR. The exact owner is the repository's GitHub/Shipyard
+workflow. No merge, arm or self-approval was attempted. Required next action
+is the standing reviewer or steward marking the exact approved head ready and
+posting the fleet verdict, after which hosted native/macOS checks can run.
+
+The exact stapled package still passes the repaired validator. The updated
+validator transcript is
+`~/Library/Logs/tone3000-release/recovered-1227/validate-v004-v1317-pace-optional-84cc594.log`
+with SHA-256 `f4038d29138c00a5a32073fef87ff49c824932a1e0e366935f1ffb096488777e`.
+
 ## 2026-12-27 at 12:46 UTC
 
 Astra exact-head review of release-validator PR76 found and repaired two more
