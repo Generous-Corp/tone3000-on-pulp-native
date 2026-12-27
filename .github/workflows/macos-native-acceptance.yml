@@ -17,7 +17,9 @@ jobs:
     name: TONE3000 native macOS acceptance
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # Vellum's trusted macOS group currently supplies the ARM64 M3 gate for this PR-controlled build.
-    runs-on: [self-hosted, macOS, ARM64, vellum-host-m3]
+    runs-on:
+      group: vellum-macos-build
+      labels: vellum-host-m3
     timeout-minutes: 120
     steps:
       - name: Verify dedicated runner identity
