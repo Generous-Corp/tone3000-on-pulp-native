@@ -26,7 +26,8 @@ def render_wav(path, rate, frames, delta=0.0):
 
 class FactoryComparisonTest(unittest.TestCase):
     def exercise(self, rate=48000, frames=257, delta=0.0, change_repeat=False,
-                 render_rate=None, render_frames=None, float_input=False, missing_timing=False):
+                 render_rate=None, render_frames=None, float_input=False, missing_timing=False,
+                 timings=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             host, state, preset = (root / name for name in ("host", "upstream.state", "port.tonepreset"))
@@ -54,7 +55,8 @@ class FactoryComparisonTest(unittest.TestCase):
                 self.assertEqual(cmd[1], state if upstream else preset)
                 error = 0 if upstream or (change_repeat and len(modes) == 3) else delta
                 render_wav(cmd[3], render_rate or rate, render_frames or frames, error)
-                cmd[4].write_text("13000\n" * ((frames + 127) // 128 - int(missing_timing)))
+                cmd[4].write_text(timings if timings is not None else
+                                  "13000\n" * ((frames + 127) // 128 - int(missing_timing)))
                 cmd[cmd.index("--metrics") + 1].write_text(json.dumps({
                     "render_process_cpu_us": 500, "postrender_rss_bytes": 1024,
                     "plugin_load_us": 12}))
@@ -94,6 +96,12 @@ class FactoryComparisonTest(unittest.TestCase):
         for change in ({"render_frames": 256}, {"render_rate": 44100}, {"missing_timing": True}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.exercise(**change)
+
+    def test_short_render_p95_stays_within_observed_callback_times(self):
+        code, summary = self.exercise(frames=129, timings="11000\n17000\n")
+        self.assertEqual(code, 0)
+        for build in ("upstream", "port"):
+            self.assertAlmostEqual(summary["median_by_build"][build]["callback_p95_us"], 16.7)
 
     def test_one_partial_callback_has_a_defined_percentile(self):
         code, summary = self.exercise(frames=49)

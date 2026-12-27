@@ -78,7 +78,7 @@ def main():
             data = json.loads(metrics.read_text())
             runs[mode].append({
                 "callback_median_us": statistics.median(durations),
-                "callback_p95_us": (statistics.quantiles(durations, n=100)[94]
+                "callback_p95_us": (statistics.quantiles(durations, n=100, method="inclusive")[94]
                                     if len(durations) > 1 else durations[0]),
                 "render_cpu_ms": data["render_process_cpu_us"] / 1000,
                 "resident_mib": data["postrender_rss_bytes"] / 2**20,
