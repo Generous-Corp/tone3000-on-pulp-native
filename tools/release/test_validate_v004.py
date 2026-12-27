@@ -94,7 +94,7 @@ class InstallerChecks(unittest.TestCase):
             if cmd[:2] == ("pkgutil", "--check-signature"):
                 return "    1. Developer ID Installer: Example (AAAAAAAAAA)\n"
             if cmd[:2] == ("pkgutil", "--expand-full"):
-                shutil.copytree(self.root / "expanded", cmd[-1])
+                shutil.copytree(self.root / "expanded", cmd[-1], symlinks=True)
             return ""
         with patch.object(gate, "run", side_effect=fake_run) as calls, patch("builtins.print"):
             gate.validate(self.args)
@@ -124,6 +124,19 @@ class InstallerChecks(unittest.TestCase):
         observed = [call.args for call in calls.call_args_list]
         self.assertTrue(any(c[0] == gate.WRAPTOOL and c[-1] == bundle for c in observed))
         self.assertTrue(any(c[0] == "codesign" and c[-1] == inner for c in observed))
+
+    def test_wrapped_aax_passes_full_payload_validation(self):
+        bundle = self.bundles["AAX"]
+        inner = bundle / gate.PACE_BUNDLE
+        signature = inner / "Contents/Resources/Signatures/codesign.dsig"
+        signature.parent.mkdir(parents=True)
+        signature.write_bytes(b"synthetic PACE signature")
+        link = bundle / gate.PACE_LINK
+        link.parent.mkdir(parents=True)
+        link.symlink_to(gate.PACE_LINK_TARGET)
+        calls = self.check()
+        self.assertTrue(any(c[0] == gate.WRAPTOOL and c[-1].suffix == ".aaxplugin"
+                            for c in calls))
 
     def test_partial_pace_envelope_fails_closed(self):
         bundle = self.bundles["AAX"]

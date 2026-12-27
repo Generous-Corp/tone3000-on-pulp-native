@@ -36,6 +36,11 @@ FORBIDDEN = re.compile(
     rb"FORGE_MODULAR_TEST_PROMPT|SC_GPU"
 )
 WRAPTOOL = "/Applications/PACEAntiPiracy/Eden/Fusion/bin/wraptool"
+# Optional PACE/Fusion envelope paths inside an AAX bundle.
+PACE_BUNDLE = Path("Contents/__Pace_Eden.bundle")
+PACE_LINK = Path("Contents/Resources/__Pace_Eden/Signatures/codesign.dsig")
+PACE_SIGNATURE = PACE_BUNDLE / "Contents/Resources/Signatures/codesign.dsig"
+PACE_LINK_TARGET = "../../../__Pace_Eden.bundle/Contents/Resources/Signatures/codesign.dsig"
 
 
 def run(*command):
@@ -105,14 +110,15 @@ def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash):
         # AAX bundle without that envelope remains a valid ordinary AAX release.
         # If any PACE path is present, require the complete envelope and verify it
         # rather than silently accepting a partial or malformed wrapper.
-        pace_bundle = bundle / Path("Contents/__Pace_Eden.bundle")
-        pace_root = bundle / Path("Contents/Resources/__Pace_Eden")
-        pace_link = pace_root / "Signatures/codesign.dsig"
+        pace_bundle = bundle / PACE_BUNDLE
+        pace_root = bundle / PACE_LINK.parents[1]
+        pace_link = bundle / PACE_LINK
         pace_present = pace_bundle.exists() or pace_root.exists() or pace_link.is_symlink()
         if pace_present:
-            pace_signature = pace_bundle / "Contents/Resources/Signatures/codesign.dsig"
+            pace_signature = bundle / PACE_SIGNATURE
             require(pace_bundle.is_dir() and pace_signature.is_file()
-                    and pace_link.is_symlink(),
+                    and pace_link.is_symlink()
+                    and os.readlink(pace_link) == PACE_LINK_TARGET,
                     "AAX: incomplete PACE/Fusion envelope")
             run("codesign", "--verify", "--strict", "--verbose=2",
                 "-R=" + requirement, pace_bundle)
@@ -210,7 +216,22 @@ def check_payloads(root, args, sdk_hash, vellum_hash):
                 f"{component.name}: manifest and extracted payload differ")
         for path in paths:
             relative = path.relative_to(payload)
-            require(not path.is_symlink() and not path.name.startswith("._"),
+            if path.is_symlink():
+                # The only permitted link is the standard optional PACE signature
+                # link in the AAX payload. Keep every other symlink forbidden and
+                # require the link target to resolve inside this extracted payload.
+                expected_link = next(bundle_path for bundle_path, bundle_fmt in BUNDLES.items()
+                                     if bundle_fmt == "AAX") / PACE_LINK
+                target = path.resolve(strict=False)
+                require(expected_bundle == next(bundle_path for bundle_path, bundle_fmt in BUNDLES.items()
+                                               if bundle_fmt == "AAX")
+                        and relative == expected_link
+                        and os.readlink(path) == PACE_LINK_TARGET
+                        and target.is_file()
+                        and target.is_relative_to(payload.resolve()),
+                        f"unexpected link or AppleDouble member: {relative}")
+                continue
+            require(not path.name.startswith("._"),
                     f"unexpected link or AppleDouble member: {relative}")
             if relative in BUNDLES:
                 require(relative == expected_bundle, f"wrong component for {relative}")
