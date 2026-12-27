@@ -6,6 +6,46 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. Each dated entry records what was known at that time. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 11:08 UTC
+
+The Pulp workflow `52092450528` has produced the darwin-arm64 CI SDK artifact,
+but the workflow is still in progress because the Windows arm64 job remains
+active. The official `v1.317.0` release endpoint and checksum manifest are still
+absent. The downloaded CI tarball is 197,195,252 bytes with SHA-256
+`1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406` at
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pulp-v1317-ci-darwin-arm64/pulp-sdk-darwin-arm64.tar.gz`.
+Its embedded provenance identifies SDK `1.317.0`, Pulp source
+`8b1b9422ff330b27eef47efd45978b03c2195ce4`, Vellum 0.2.13 and a clean
+official-release build. This CI artifact remains diagnostic and is not a
+publication input.
+
+An independent scan of the tarball checked 117 `.a`, `.dylib`, `.o` and `.so`
+members and found zero forbidden release markers. The receipt
+`ci-marker-scan.log` is 16,620 bytes, SHA-256
+`08c751efe1202138f639a759ae96b4ee9d9d741ad10673e11510df5b3d6ff274`.
+The exact `libpulp-gpu-audio.a` symbol scan found A2 calibration and CPU
+reference symbols, but no A2 realtime GPU-provider symbols. Receipt
+`a2-symbol-scan.log` is 47,264 bytes, SHA-256
+`568cdf7e103be471a21cf0aec18b207ba8735bc651f7de5564d57fe6b6d5b22c`.
+This does not qualify A2 realtime support and does not authorize a TONE build
+or publication from the CI artifact.
+
+TONE PR74 is open draft at exact head
+`f8647e4ec6eb299021794fba21688ab9c037c8ab`. Its A1 conditioning/eligibility
+repair has an Astra advisory APPROVE receipt
+`a1-dimensions-1045/astra-f8647e4ec6eb299021794fba21688ab9c037c8ab-review.md`,
+2,318 bytes, SHA-256
+`d400c84a07c285e4b2b2ea0a37db2b4a0659f5fde6f87dba8c2883155a79aba7`.
+Linux and Windows checks are green, native macOS acceptance is queued, and the
+PR remains unarmed. Its held-SDK diagnostics are not release evidence.
+
+The private M3 clock-only optimization replay now has an Astra PASS receipt
+`matrix-telemetry-1047/astra-clock-v3-review.md`, 789 bytes, SHA-256
+`80c98d7469b259216e7ccb04877ed54fef82a58273433c1a70bc1070b2b8da3c`.
+The corrected private clock receipt is 21,455 bytes, SHA-256
+`02e7080974b5920c68f6891a865e51af78dcf517997921ec4ddad9e86f67fb99`.
+It remains a clock-only follow-up and is excluded from the release gate.
+
 ## 2026-12-27 execution-loop update — 10:49 UTC
 
 The official Pulp v1.317.0 workflow `52092450528` remains in progress. The
