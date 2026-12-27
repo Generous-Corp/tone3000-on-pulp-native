@@ -547,16 +547,18 @@ public:
       }
     }
     catalogScroll_->setRows((result->tones.size() + 1) / 2, 136);
-    if (!catalogPersistenceWarning_.empty()) {
-      catalogStatus_->set_text(catalogPersistenceWarning_);
-    } else if (!result->error.empty()) {
-      catalogStatus_->set_text(result->error);
+    if (!result->error.empty()) {
+      catalogStatus_->set_text(catalogPersistenceWarning_.empty() ? result->error
+          : catalogPersistenceWarning_ + " · " + result->error);
     } else if (result->tones.empty()) {
-      catalogStatus_->set_text("No tones match. Try fewer filters.");
+      catalogStatus_->set_text(catalogPersistenceWarning_.empty() ? "No tones match. Try fewer filters."
+          : catalogPersistenceWarning_ + " · No tones match. Try fewer filters.");
     } else {
-      catalogStatus_->set_text(result->totalPages > 1
+      const auto resultStatus = result->totalPages > 1
           ? "Results · Page " + std::to_string(catalogPage_) + " of " + std::to_string(result->totalPages)
           : "");
+      catalogStatus_->set_text(catalogPersistenceWarning_.empty() ? resultStatus
+          : catalogPersistenceWarning_ + (resultStatus.empty() ? "" : " · " + resultStatus));
     }
     catalogStatus_->set_visible(!catalogStatus_->text().empty());
     const bool paginate = !catalogAuth_.accessToken.empty() &&
@@ -945,6 +947,7 @@ private:
       catalogPersistenceWarning_.clear();
     } else {
       catalogPersistenceWarning_ = catalogAuth_.status;
+      showMainNotice(catalogAuth_.status);
     }
     catalogSearch_->set_text("");
     if (catalog_->visible()) requestCatalog({}, 1);
@@ -1337,6 +1340,8 @@ private:
   bool refreshCatalogAuth() {
     if (!catalogAuth_.update()) return false;
     refreshCatalogSignIn();
+    if (catalogAuth_.status == "Signed in to TONE3000")
+      catalogPersistenceWarning_.clear();
     if (catalogAuth_.status == "Signed in, but could not save TONE3000 sign-in") {
       catalogPersistenceWarning_ = catalogAuth_.status;
       showMainNotice(catalogAuth_.status);
