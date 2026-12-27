@@ -6,6 +6,16 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. The top reconciliation was refreshed at 2026-12-27 05:01 UTC, and entries below are historical observations or explicitly marked pending. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 05:22 UTC
+
+The persistent loop rechecked all open TONE3000 PRs and the Pulp hydration lane. PR58 remains draft and unarmed at exact head `5fe130813a73fe0722292c366516027a37da4bf6`. PR59 remains draft and unarmed at `4ccef007d300f8d8e59c0d94decace8efdc9f224`. PR60 remains draft and unarmed at `16461f1c2a995a169f6d50d7f1a1c72f6204c15`. Each is currently blocked only by draft state pending author-side review completion. No PR was armed, self-approved or self-merged.
+
+Pulp PR14334 remains a draft hydration repair at `91609a5a6563dc94ff55d69e41a9dc2c7d1399d7`. Its hosted drift-fast job is green with 66 fetched checks and no failures. The receipt is `/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/14324-91609a5a65-pr-drift-fast.log`, 261,731 bytes, SHA-256 `bd02f7e1cd5869d3ee90388737f435ba4540547a780f4e5bbbd1ef4034b562b3`. The queue route and standing review still need exact-head confirmation.
+
+A fresh adversarial staging check against PR59 found that the current validator accepts AU bundles without the paired `ThirdPartyNotices` files or `AppIcon.icns`, and accepts a Linux/x86_64 shipping report for an arm64 Darwin release. The reproducer is `/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/tone59-0516-resource-check.py`, with log SHA-256 `da7457775d61e59eb69dfd301fcca5664cb1441335af4a0f3a2077d5cdc5c633`. A small repair is being prepared to require those resources and match the platform record. The existing PR59 synthetic receipt remains 165 checks, 2,090 bytes, SHA-256 `3b360a780d86be86e352d4c23462f618fa2470178ae77cef751774b3948f445b`.
+
+The official Pulp 1.316.0 SDK and Vellum 0.2.13 provenance remain valid. No A2 realtime qualification, five-format package, signing, notarization, stapling, Gatekeeper verification, live Logic, REAPER or Pro Tools receipt, or public v0.0.4 publication exists yet.
+
 ## 2026-12-27 reconciliation — observations from 04:25 through 04:59 UTC
 
 The release loop advanced several independent gates. TONE PR54 merged at `2026-12-27T04:25:34Z` as `7a614f1a16a300d2d40575be2b1da3f0549080e3`, PR55 merged at `2026-12-27T04:25:56Z` as `27958de1dbfebe9570af7acfe12cda017b2de98f`, and PR56 merged at `2026-12-27T04:44:53Z` as `2b35fa95356d910b70cd915d42859ff612885d73`. PR56 head `86099c6507ab9b1e72c93296cd0e94bde33bcb0a` had standing-review approval and all required checks green before admission.
