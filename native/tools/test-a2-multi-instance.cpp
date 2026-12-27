@@ -136,7 +136,7 @@ std::vector<float> renderSettled(const std::vector<std::uint8_t>& bytes, float m
 void checkFixtureMutationSensitivity(float modelSize) {
   constexpr int rate = 48000;
   const auto baseline = renderSettled(fixtureBytes(), modelSize, rate);
-  const auto withoutDelayedTap = renderSettled(t3k::fixtures::a2SignalBytes(0.0f, 0.0f, 1.0f),
+  const auto withoutDelayedTap = renderSettled(t3k::fixtures::a2SignalBytes(0.0f, 1.0f, 1.0f),
                                                modelSize, rate);
   const auto scaledHead = renderSettled(t3k::fixtures::a2SignalBytes(0.25f, 1.0f, 1.5f),
                                         modelSize, rate);

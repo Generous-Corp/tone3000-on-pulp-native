@@ -49,6 +49,9 @@ inline std::vector<std::uint8_t> a2SignalBytes(float delayedTap = 0.25f,
     auto& model = entry["model"];
     const auto channels = model["config"]["layers"][0]["channels"].get<std::size_t>();
     std::vector<float> weights(model["weights"].size());
+    // Seed the first rechannel lane so the delayed convolution tap is
+    // observable independently of the head-history tap.
+    weights.at(0) = 1.0f;
     // Keep a delayed first-layer tap active so an instance's prior callback
     // history is observable.  The multi-instance test relies on this to
     // detect accidental history sharing between sibling processors.
