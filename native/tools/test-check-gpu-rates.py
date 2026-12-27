@@ -585,14 +585,44 @@ transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 priming_blocks
         self.assertIn("48000-64-4inst-gpu-2-lane-4.wav", str(report["errors"]))
         self.assertIn("96000-128-4inst: cpu lane A/A mismatch", str(report["errors"]))
 
+    def test_only_bad_timing_with_matching_audio_is_diagnostic(self):
+        def bad_timing(argv, stdout, **kwargs):
+            outcome = self.simulate_instance(argv, stdout, **kwargs)
+            if "--instances" in argv and Path(argv[3]).stem == "96000-64-4inst-gpu-3":
+                timing = Path(argv[4])
+                timing.write_text(timing.read_text().replace("12000", "0", 1))
+            return outcome
+
+        with self.assertRaisesRegex(ValueError, "inconsistent callback deadline"):
+            self.exercise(bad_timing, instance_matrix=True)
+        self.assertFalse((self.output / "summary.json").exists())
+        report = json.loads((self.output / "diagnostic.json").read_text())
+        self.assertEqual(report["status"], "diagnostic-only")
+        cell = report["rates"]["96000"]["instance_matrix"]["64"]["4"]
+        self.assertEqual(cell["renders"][1]["sha256"], cell["renders"][2]["sha256"])
+        self.assertFalse(cell["renders"][2]["telemetry"]["telemetry_valid"])
+        self.assertIsNone(cell["comparison"])
+
+    def test_telemetry_required_for_every_trial_and_isolated_control(self):
+        runs = [dict(mode=mode, telemetry={"telemetry_valid": True})
+                for mode in ("cpu", "gpu", "gpu", "cpu")]
+        controls = [dict(mode="cpu", telemetry={"telemetry_valid": True}) for _ in range(4)]
+        for index, trial in enumerate(runs + controls):
+            for bad in ({}, {"telemetry_valid": False}, {"telemetry_valid": 1}):
+                with self.subTest(index=index, bad=bad), self.assertRaisesRegex(ValueError, "invalid telemetry"):
+                    with patch.dict(trial, telemetry=bad):
+                        rates["compare_instances"](44100, 4, runs, controls)
+
     def test_isolated_controls_catch_consistent_swaps_and_shared_corruption(self):
         paths = [self.cpu.parent / f"lane-{i}.wav" for i in range(4)]
         for index, path in enumerate(paths):
             wav(path, scale=1 - index / 8)
         hashes = list(map(rates["sha256"], paths))
-        controls = [dict(name=str(i), mode="cpu", sha256=[h]) for i, h in enumerate(hashes)]
+        controls = [dict(name=str(i), mode="cpu", sha256=[h], telemetry={"telemetry_valid": True})
+                    for i, h in enumerate(hashes)]
         runs = [dict(mode=mode, wav=list(paths), sha256=list(hashes),
-                     telemetry=reports(44100)[mode == "gpu"]) for mode in ("cpu", "gpu", "gpu", "cpu")]
+                     telemetry=dict(reports(44100)[mode == "gpu"], telemetry_valid=True))
+                for mode in ("cpu", "gpu", "gpu", "cpu")]
         compare = rates["compare_instances"]
         for run in runs:
             for field in ("wav", "sha256"):

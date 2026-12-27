@@ -400,6 +400,10 @@ def compare_instances(rate, count, renders, controls):
             or len(controls) != expected_controls or not all(controls)
             or [run["mode"] for run in renders] != ["cpu", "gpu", "gpu", "cpu"]):
         raise ValueError("missing instance render or control")
+    # Invalid telemetry already prevents a summary. Keep that cell's audio
+    # comparison out of diagnostic output too, even if all waveforms match.
+    if any(run.get("telemetry", {}).get("telemetry_valid") is not True for run in (*renders, *controls)):
+        raise ValueError("invalid telemetry for instance render or isolated control")
     cpu, gpu, gpu_repeat, cpu_repeat = renders
     for first, repeat in ((cpu, cpu_repeat), (gpu, gpu_repeat)):
         if len(set(first["sha256"])) != count:
