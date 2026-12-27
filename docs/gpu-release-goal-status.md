@@ -1723,3 +1723,43 @@ configured PACE signing host and a live test of the resulting payload. Fusion
 copy protection is optional. Rebuild, sign, notarize, staple and revalidate any changed payload,
 then verify those exact bytes in Logic, REAPER and Pro Tools before final
 Astra review and public publication.
+
+## 2026-12-27 at 13:52 UTC
+
+**Release held.** M5s selected [Pulp PR 14358](https://github.com/Generous-Corp/pulp/pull/14358)
+as the canonical CPU A2 implementation. The [compared revision](https://github.com/Generous-Corp/pulp/commit/16e9ce26764d4b3f43a3e19bafa0d93fb0c1b6c6)
+validates one stream, limits aggregate ring memory and adds Full reference samples.
+Only the arena can submit, reset or release the program. [Pulp PR 14357](https://github.com/Generous-Corp/pulp/pull/14357)
+is held. Preserve its [provider lifetime and realtime safeguards](https://github.com/Generous-Corp/pulp/commit/90ddbd9bc74943390655414b311de877933a7d05)
+before closing it. Test the `provider_alive` check and the refusal of CPU
+fallback when `realtime_required` is set. The diff from the held revision to
+the selected revision is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119/drain-1303/pulp/pr14357-vs-14358-1349.diff`,
+21,324 bytes with SHA-256 `be794736c43ee1aa55081cbd80fe534d3f834d95037259b7aa0f850277d56575`.
+Neither revision establishes A2 GPU delivery.
+
+[Matrix PR 77](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/77)
+[merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/4782779ddd2db0a77d3183f0c5c9a251c365c93c)
+at 13:44:34 UTC with both reviewed files unchanged. The merge passed 57 tests.
+The 157-byte transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119/drain-1303/pr77-merged-tests.log`
+with SHA-256 `2319d9df793660bd1d021774bedcc1cec3d394745781ec9d1f4715e20697ff17`.
+The failed runtime cells remain disqualified. The [standing reviewer approved the checklist](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/78#issuecomment-8121768832).
+
+[Editor PR 79](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/79)
+passed seven checks and advisory Astra review at the
+[tested revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/75a1a5c7f17c777b4f36daca506f7570f852a496).
+On M5, the offscreen AUv2, CLAP and VST3 diagnostics opened 33 times, verified
+101 frames and ran 18,189 empty-rig callbacks at 48 kHz and 128 frames without
+errors or overruns. **Lifecycle failed.** One VST3 layer survived the two-second
+close check. All 234 layer observations in the separate TONE3000 and PulpGain
+controls showed detached 1×1 layers without contents, delegates or post-close
+drawing. These builds establish no live sign-in, DAW, GPU audio or package result.
+
+Editor evidence is under
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/qualified-source-matrix-1304/editor`.
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `ten2-results.json` | 3,153 | `26178bce09c72a434c7c35fdaeb41bb90911462ac67be65ac740e7dfb0d8a6fc` |
+| `layers-all.json` | 68,959 | `b149a644677262f38104929306022f0594b306d99ca93574e45c5b9fdc664ad3` |
+| `editor-2.md` | 2,387 | `6d7c10f704b0fccec984cae44b7a45e576b643c44951d64c9bf1393b3fcfe70e` |
