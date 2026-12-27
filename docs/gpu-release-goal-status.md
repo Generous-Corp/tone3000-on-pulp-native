@@ -1,9 +1,46 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 03:55 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 04:00 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
+
+## 2026-12-27 at 04:00 UTC
+
+**M5s transfer.** All three original bundle hashes matched on M5s. Git could not verify the larger Part 4 bundle there because the checkout lacked `dedcd11fa7e05d6ccbde1001b6001eee5dc00329`, `94e2373b315ae3886fb827c943141da7ded48719`, `ab69723b6d87cda516adb36e575e84182cea3b61`, `6bb1408039343d105fe51cb6f634ffc4b3cdbc51`. The dispatcher bundle required `94556dfa168ba47d966b7223a316b77434b6632f`, also missing.
+
+The replacement bundles include the missing commits. They exclude the history of [the M5s main revision](https://github.com/Generous-Corp/pulp/commit/ba366e984e2a51e2bc2c992f472a24629b78f400) and preserve both source heads below. Part 4 contains 24 commits and the dispatcher contains 48. M5s verified both bundle and inventory hashes. The bundles passed `git bundle verify` with 2 and 8 public prerequisites respectively. Verification made no changes to Git refs. Coordinator import and integration remain unconfirmed.
+
+| Evidence | Bytes | SHA-256 |
+|---|---:|---|
+| Original Part 4 transfer | 41,096 | `b85d788f6b09b40c355d262a65251df00f3b28d3305855f57c8f0a5430792b97` |
+| Replacement Part 4 transfer | 126,391 | `7f5ee0e882b7e407694aa8908f1ebb4dbd598176e50e50ebd1ed2b0ea70b1765` |
+| Replacement dispatcher transfer | 264,692 | `52b82f093ce4fd1c62e3338b6ca6eaca014d2e8bebb3041f5b40f792adc596d5` |
+| Part 4 commit inventory | 1,888 | `49ba1e284c7e4817f4e2eb98a6479d36d87bcddd7735c0e626edd50a0e74071c` |
+| Dispatcher commit inventory | 3,194 | `b0e6b295dd6b70bd70db61d7dcdb4b96d6056bb36b04fb1fe3f53d9c9a6a595d` |
+| M5s verification | 1,169 | `793334effa1526c6ce4da5c1f0877e6ca77458b5a43149c1b9b1be9807d59d9d` |
+
+## 2026-12-27 at 03:58 UTC
+
+[Pulp PR 14326](https://github.com/Generous-Corp/pulp/pull/14326) was marked ready for review at [the A2 reference commit](https://github.com/Generous-Corp/pulp/commit/9efb4749f9acfbc1377b2225f6e5d2f31f432c0c). The [macOS](https://github.com/Generous-Corp/pulp/actions/runs/52046273144/job/160926759373), [Linux](https://github.com/Generous-Corp/pulp/actions/runs/52046273144/job/160945046916) and [Windows](https://github.com/Generous-Corp/pulp/actions/runs/52046273144/job/160945046932) checks passed. The standing reviewer’s `review-verdict` was still pending. The [Pulp 1.316.0 Darwin arm64 build](https://github.com/Generous-Corp/pulp/actions/runs/52049985739/job/160938587113) was in progress at the last SDK check. No official archive or checksum was available.
+
+Private Part 4 successor `0b4061ed94a9a9aaa17b4e72ae21b7dda809b479` corrected the Lite boundary and added rollback and two-slot history tests for Lite and Full. Astra cleared the repair against the held head. A separate review of the integrated CPU path was pending.
+
+- The governed M3 Release build passed 4,256 assertions in 21 A2 cases per seed for seeds 11, 37 and 823. The GPU audio group passed 89,990 assertions across 206 cases. One convolver case skipped because the GPU provider was enabled.
+- Seven physical CTests passed, including WaveNet history and qualification. These results cover this integrated commit. Part 2 still needs its own exact-source receipts.
+- Breaking rollback and history independently made each regression fail. Restoring the implementation passed all 154 assertions in each control. These are CPU provider and integration diagnostics. Realtime A2 and the shipping matrix remain unverified.
+
+Astra gave advisory approval to dispatcher `ebac3585456c76fe1e81c25a8af51cb190daf4b6`. The transfer to M5s included the reviewed bundle. The returned consumer package is a draft with synthetic records that cannot enable GPU playback.
+
+| Evidence | Bytes | SHA-256 |
+|---|---:|---|
+| Part 4 repair relative to the held head | 2,163 | `d4192a785341b22dfdd84bf51ba58a65e5132b47ede5bd707050e81f8d7e3906` |
+| Part 4 advisory review | 1,820 | `36268a6e72abca097d3c3d1933ca85b38771ffc3daba261d2b66f1c3d016b1a0` |
+| M3 test transcript | 3,947 | `40b6eb7c1c1a3c15ad56b2970af7d18214e7a6b5696c1fdbf145aea304b4e3d1` |
+| M3 test log and executable digests | 2,366 | `cbda2d2f682d177335b030ed2e901959e1ecbd3212f4eae9be8c30e17694d2f7` |
+| M3 regression controls | 3,103 | `1877760069272b62e0e4770dc448d2beaf5e638a35fb18c0aed15ef4044589a6` |
+| Original dispatcher transfer | 64,008 | `25ae3c5bc33c6e28b954d7b66691e44d3478d4f96eafaa04e17bbc18544c3ff4` |
+| M5s draft consumer package | 6,220 | `f28bcdeb14fe10a5af58e7a55c3c433023c70388a8439ee96f1420d7492c54ee` |
 
 ## 2026-12-27 at 03:55 UTC
 
