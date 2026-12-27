@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Check one approved installed format before its manual live-host session.
+
+This read-only command never launches a host, loads a plug-in, signs in, records
+audio or creates a live receipt. Every cell still needs independent observation.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import stat
+import subprocess
+from xml.parsers.expat import ExpatError
+
+import validate_v004 as installer
+import verify_live_host_receipt as gate
+from live_receipt_schema import digest_value, object_value, observation_value, require, text_value
+
+
+CHECKLIST = (
+    "Match the running host or helper PID, process start, module path, device, inode and SHA-256.",
+    "Verify signed-out start, sign-in, catalog load, model changes and state after a fresh host restart.",
+    "Record measured latency, full tail, output SHA-256, group membership and output order.",
+    "Record the actual engine, eligibility, reason, deadlines, fallback and exact GPU status.",
+    "Check editor open, close and reopen separately from audio. Record any dialog or error.",
+    "Verify explicit logout after a fresh restart. Keep account data out of receipts.",
+    "Pin a separate completed observation for this format, rate, block size and instance count.",
+)
+
+
+def check_signature(bundle, team, authority):
+    require(re.fullmatch(rf"Developer ID Application: [^\n]+ \({team}\)", authority),
+            "expected the approved Developer ID Application team")
+    requirement = (f'anchor apple generic and certificate leaf[subject.OU] = "{team}" '
+                   'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R=" + requirement,
+                    str(bundle)], check=True, capture_output=True, timeout=60)
+    display = subprocess.run(["/usr/bin/codesign", "-dvv", str(bundle)], check=True,
+                             capture_output=True, text=True, timeout=10)
+    leaf = next((line for line in display.stderr.splitlines() if line.startswith("Authority=")), None)
+    require(leaf == "Authority=" + authority, "installed signing identity differs from inventory")
+
+
+def check_host(manifest, fmt):
+    name = gate.HOSTS[fmt]
+    row = object_value(manifest["hosts"][name], name)
+    require(row.get("present") is True and "error" not in row, f"{name} host missing or malformed")
+    identity = {key: text_value(row.get(key), key) for key in gate.HOST_FIELDS}
+    path = Path(identity["path"])
+    require(path.is_absolute() and ".." not in path.parts and path.suffix == ".app",
+            "expected an absolute host app path")
+    info = plistlib.loads(gate.read_regular_file(path / "Contents/Info.plist"),
+                          dict_type=installer.PlistDictionary)
+    require(info["CFBundleIdentifier"] == identity["bundle_id"] == gate.HOST_IDS[name]
+            and info["CFBundleShortVersionString"] == identity["version"]
+            and info["CFBundleVersion"] == identity["build"], f"{name} host identity changed")
+    if fmt == "Standalone":
+        require(identity["path"] == manifest["plugin"]["path"], "standalone must be its own host")
+    return identity
+
+
+def check_fixture(row):
+    observation_value(row, "fixture")
+    path = Path(text_value(row.get("path"), "fixture path"))
+    require(all(row.get(k) is True for k in ("present", "readable", "valid_pinned_stereo_48k"))
+            and path.is_absolute() and path.is_file() and row.get("channels") == 2
+            and row.get("sample_rate_hz") == 48000
+            and row.get("expected_sha256") == row.get("sha256") == gate.PINNED_FIXTURE_SHA256
+            and gate.bundle_sha256(path) == gate.PINNED_FIXTURE_SHA256,
+            "expected the pinned stereo 48 kHz fixture")
+
+
+def check_inputs(args):
+    approved = gate.read_installer(args.installer_receipt, args.installer_receipt_sha256)
+    pin = digest_value(args.manifest_sha256, "manifest SHA-256")
+    manifest = object_value(gate.read_json(args.manifest, pin), "manifest")
+    claims = object_value(manifest["claims"], "inventory claims")
+    require(manifest.get("status") == "prepared_only"
+            and set(claims) == {"live_host_verification", "realtime_a2"}
+            and all(value is False for value in claims.values()), "expected a prepared inventory only")
+    created = text_value(manifest.get("created_utc"), "manifest creation time")
+    timestamp = gate.timestamp_value(created.removesuffix("+00:00") + "Z" if created.endswith("+00:00") else created)
+    require(timestamp <= datetime.now(timezone.utc) + gate.MAX_FUTURE_SKEW, "inventory is in the future")
+    gate.check_matrix(object_value(manifest["matrix"], "matrix"))
+    source = object_value(manifest["provenance"], "provenance")
+    observation_value(source, "provenance")
+    expected = dict(source_commit=approved.source, pulp_version=approved.sdk, pulp_source_commit=approved.pulp,
+                    pulp_sdk_archive_sha256=approved.sdk_archive_sha256, vellum_version=approved.vellum_version,
+                    vellum_archive_sha256=approved.vellum_archive_sha256)
+    require(all(source.get(k) == v for k, v in expected.items()), "provenance differs from approved installer")
+    authority = text_value(source.get("codesign_identity"), "signing inventory")
+    plugin = object_value(manifest["plugin"], "plug-in")
+    observation_value(plugin, "plug-in")
+    fmt = text_value(plugin.get("format"), "format")
+    require(fmt in gate.INSTALLED, "unsupported format")
+    bundle = gate.INSTALLED[fmt]
+    payload = digest_value(args.payload_bundle_sha256, "approved payload bundle SHA-256")
+    require(plugin.get("exists") is True and plugin.get("path") == str(bundle),
+            "unexpected installed bundle path")
+    if fmt == "AAX":
+        require(payload == approved.pace_verified_aax_sha256, "AAX differs from PACE-verified payload")
+    require(plugin.get("sha256") == payload == gate.bundle_sha256(bundle),
+            "installed bundle, inventory and approved payload must match")
+    module = bundle / "Contents/MacOS" / installer.NAME
+    entry = module.lstat()
+    require(stat.S_ISREG(entry.st_mode) and entry.st_mode & 0o111 and entry.st_size > 0,
+            "expected a regular executable")
+    module_sha = hashlib.sha256(gate.read_regular_file(module, entry)).hexdigest()
+    installer.check_bundle_identity(bundle, fmt)
+    record = gate.read_json(bundle / "Contents/Resources/pulp-build-info.json")
+    installer.check_build_info(record, fmt, approved, approved.sdk_archive_sha256, approved.vellum_archive_sha256)
+    check_signature(bundle, approved.team, authority)
+    check_fixture(object_value(manifest["fixture"], "fixture"))
+    host = check_host(manifest, fmt)
+    require(gate.bundle_sha256(bundle) == payload and os.path.samestat(module.lstat(), entry),
+            "bundle changed during preflight")
+    return {
+        "status": "ready_for_manual_observation",
+        "installer_receipt_sha256": args.installer_receipt_sha256, "manifest_sha256": pin,
+        "package_sha256": approved.package_sha256, "provenance": expected,
+        "format": fmt, "host": gate.HOSTS[fmt], "host_identity": host,
+        "fixture_sha256": gate.PINNED_FIXTURE_SHA256,
+        "installed_bundle": {"path": str(bundle), "sha256": payload, "codesign_identity": authority},
+        "installed_module": {"path": str(module), "sha256": module_sha,
+                             "device": entry.st_dev, "inode": entry.st_ino},
+        "manual_checklist": [{"instruction": step, "result": "pending"} for step in CHECKLIST],
+        "cells": [{"sample_rate": rate, "block_size": block, "instance_count": instances, "result": "pending"}
+                  for name, rate, block, instances in sorted(gate.CELLS) if name == fmt],
+        "required_receipt_fields": sorted(gate.REQUIRED_RECEIPT_FIELDS),
+        "required_collection_size": len(gate.CELLS),
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--installer-receipt", type=Path, required=True)
+    parser.add_argument("--installer-receipt-sha256", required=True)
+    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--payload-bundle-sha256", required=True,
+                        help="independent signed bundle fingerprint from the approved expanded package")
+    args = parser.parse_args(argv)
+    try:
+        report = check_inputs(args)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError,
+            ExpatError, plistlib.InvalidFileException, EOFError, subprocess.SubprocessError) as error:
+        report = {"status": "blocked", "reason": str(error)}
+    report.update(schema="tone3000.live-host-preflight.v1",
+                  preflight_timestamp_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                  claims={"live_host_verification": False, "realtime_a2": False},
+                  manual_observations_required=True)
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0 if report["status"] == "ready_for_manual_observation" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
