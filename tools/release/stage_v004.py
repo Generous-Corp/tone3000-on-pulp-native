@@ -9,10 +9,12 @@ import plistlib
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
+import zlib
 from pathlib import Path
 
 if __name__ == "__main__":
@@ -111,7 +113,96 @@ def preflight_bom(root):
     print(f"PASS: unsigned preflight BOM matched {len(paths)} staged paths, zero AppleDouble members")
 
 
-def check_generated_resources(resources, fmt):
+def _shipping_marker(value):
+    return value.upper().replace("-", "_").replace(".", "_")
+
+
+def _valid_png(data):
+    signature = b"\x89PNG\r\n\x1a\n"
+    if not data.startswith(signature):
+        return False
+    offset = len(signature)
+    header = None
+    idat = []
+    seen_end = False
+    while offset + 12 <= len(data):
+        length = int.from_bytes(data[offset:offset + 4], "big")
+        kind = data[offset + 4:offset + 8]
+        end = offset + 12 + length
+        if end > len(data):
+            return False
+        payload = data[offset + 8:offset + 8 + length]
+        expected_crc = int.from_bytes(data[offset + 8 + length:end], "big")
+        if zlib.crc32(kind + payload) & 0xffffffff != expected_crc:
+            return False
+        if kind == b"IHDR":
+            if header is not None or length != 13:
+                return False
+            header = payload
+        elif kind == b"IDAT":
+            if length == 0:
+                return False
+            idat.append(payload)
+        elif kind == b"IEND":
+            seen_end = length == 0 and end == len(data)
+            if not seen_end:
+                return False
+        offset = end
+        if seen_end:
+            break
+    if header is None or not idat or not seen_end:
+        return False
+    width, height, bit_depth, color_type, compression, filter_method, interlace = struct.unpack(
+        ">IIBBBBB", header)
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type)
+    if (width == 0 or height == 0 or channels is None or bit_depth not in (8, 16)
+            or compression != 0 or filter_method != 0 or interlace != 0):
+        return False
+    bytes_per_sample = bit_depth // 8
+    row_bytes = width * channels * bytes_per_sample
+    if row_bytes > 64 * 1024 * 1024 or height > 64 * 1024 * 1024 // max(1, row_bytes):
+        return False
+    try:
+        decoded = zlib.decompress(b"".join(idat))
+    except zlib.error:
+        return False
+    if len(decoded) != (row_bytes + 1) * height:
+        return False
+    bytes_per_pixel = max(1, channels * bytes_per_sample)
+    previous = bytearray(row_bytes)
+    cursor = 0
+    has_pixel_data = False
+    for _ in range(height):
+        filter_type = decoded[cursor]
+        cursor += 1
+        encoded = decoded[cursor:cursor + row_bytes]
+        cursor += row_bytes
+        if filter_type not in (0, 1, 2, 3, 4):
+            return False
+        row = bytearray(row_bytes)
+        for index, value in enumerate(encoded):
+            left = row[index - bytes_per_pixel] if index >= bytes_per_pixel else 0
+            up = previous[index]
+            up_left = previous[index - bytes_per_pixel] if index >= bytes_per_pixel else 0
+            if filter_type == 0:
+                predictor = 0
+            elif filter_type == 1:
+                predictor = left
+            elif filter_type == 2:
+                predictor = up
+            elif filter_type == 3:
+                predictor = (left + up) // 2
+            else:
+                p = left + up - up_left
+                pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
+                predictor = left if pa <= pb and pa <= pc else up if pb <= pc else up_left
+            row[index] = (value + predictor) & 0xff
+        has_pixel_data = has_pixel_data or any(row)
+        previous = row
+    return has_pixel_data
+
+
+def check_generated_resources(resources, fmt, executable=None, expected_generated=None):
     # PulpControlShipping, PulpThirdPartyNotices and pulp_app_icon contribute
     # these files in addition to the checked-in notices and build information.
     control_fmt = "AUv2" if fmt == "AU" else fmt
@@ -122,10 +213,12 @@ def check_generated_resources(resources, fmt):
         "ThirdPartyNotices.json": dict(schema="pulp.third-party-notices.v1", product=gate.NAME,
                                        target="Tone3000Native_" + fmt, format=fmt),
         "Tone3000Native.inspector-capabilities.json": dict(
-            schema="dev.pulp.control/artifact-manifest@1", target="Tone3000Native", product_name=gate.NAME,
-            profile="production-stripped", endpoint_included=False),
-        stem + ".json": dict(schema="dev.pulp.control/shipping-artifact@1", target="Tone3000Native",
-                            ordinary_production=True, **controls),
+            schema="dev.pulp.control/artifact-manifest@1", schema_version=1, target="Tone3000Native",
+            product_name=gate.NAME, bundle_id=gate.BUNDLE_ID, profile="production-stripped",
+            endpoint_included=False, capabilities=[]),
+        stem + ".json": dict(schema="dev.pulp.control/shipping-artifact@1", schema_version=1,
+                            target="Tone3000Native", artifact_target="Tone3000Native_" + fmt,
+                            ordinary_production=True, capability_count=0, **controls),
         stem + "-report.json": dict(schema="dev.pulp.control/shipping-report@1", verdict="pass", **controls),
     }
     inspector = resources / "Tone3000Native.inspector-capabilities.json"
@@ -138,30 +231,102 @@ def check_generated_resources(resources, fmt):
         required.append(resources / "AppIcon.icns")
     require(all(path.is_file() and not path.is_symlink() for path in required),
             f"{fmt}: missing or incomplete control manifest set")
+    if executable is not None:
+        require(executable.is_file() and not executable.is_symlink(),
+                f"{fmt}: governed executable is missing")
+        records[report.name].update(
+            artifact=str(executable.resolve()), artifact_size_bytes=executable.stat().st_size,
+            symbol_scanner="nm", dependency_scanner="otool", architecture_scanner="lipo",
+            packaged_dependency_binaries_scanned=1)
     base = {"LICENSE", "upstream-source.json", "ModelNotices", "pulp-build-info.json"}
+    inspector_obj = shipping_obj = report_obj = None
     for path in resources.iterdir():
         if path.name in base:
             continue
         require(path.is_file() and not path.is_symlink(), f"unexpected distribution resource: {path}")
         if path.name in records:
             obj = read_record(path)
+            if path == inspector:
+                inspector_obj = obj
+            elif path == shipping:
+                shipping_obj = obj
+            elif path == report:
+                report_obj = obj
             if path == shipping:
                 require(obj.get("control_manifest_sha256") == gate.package_sha256(inspector),
                         f"{fmt}: stale control manifest digest")
             valid = all(type(obj.get(key)) is type(value) and obj[key] == value
                         for key, value in records[path.name].items())
+            if path.name == "ThirdPartyNotices.json":
+                notices = obj.get("notices")
+                sdks = obj.get("sdks")
+                valid = valid and isinstance(sdks, list) and isinstance(obj.get("sdks_without_manifest"), list)
+                valid = valid and isinstance(notices, list) and bool(notices)
+                valid = valid and all(isinstance(item, dict) and item.get("name")
+                                      and item.get("version") and item.get("license") for item in notices)
         elif path.name == "ThirdPartyNotices.txt":
-            valid = path.read_text().startswith(f"Third-party notices for {gate.NAME} ({fmt})\n")
+            text = path.read_text()
+            valid = (text.startswith(f"Third-party notices for {gate.NAME} ({fmt})\n\n")
+                     and "This software includes the third-party components listed below." in text
+                     and text.endswith("\n") and len(text) >= 128)
         elif path.name == "AppIcon.icns" and fmt != "AAX":
             data = path.read_bytes()
-            valid = len(data) > 8 and data[:4] == b"icns" and int.from_bytes(data[4:8], "big") == len(data)
+            valid = len(data) >= 16 and data[:4] == b"icns" and int.from_bytes(data[4:8], "big") == len(data)
+            offset = 8
+            seen = png = False
+            while valid and offset < len(data):
+                valid = offset + 8 <= len(data)
+                if not valid:
+                    break
+                length = int.from_bytes(data[offset + 4:offset + 8], "big")
+                valid = length > 8 and offset + length <= len(data)
+                if valid:
+                    payload = data[offset + 8:offset + length]
+                    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
+                        png = _valid_png(payload)
+                offset += length
+                seen = True
+            valid = valid and seen and png and offset == len(data)
         else:
             raise ValueError(f"unexpected distribution resource: {path}")
         require(valid, f"invalid generated resource: {path}")
+        if expected_generated is not None and path.name in expected_generated:
+            require(path.read_bytes() == expected_generated[path.name],
+                    f"{fmt}: generated resource differs from governed output")
+    require(isinstance(inspector_obj, dict) and isinstance(inspector_obj.get("capabilities"), list),
+            f"{fmt}: missing production capability declarations")
+    require(isinstance(shipping_obj, dict)
+            and type(shipping_obj.get("capability_count")) is int
+            and shipping_obj["capability_count"] == len(inspector_obj["capabilities"]),
+            f"{fmt}: inconsistent production capability count")
+    require(isinstance(report_obj, dict), f"{fmt}: missing shipping report")
+    if executable is not None:
+        require(Path(report_obj.get("artifact", "")).resolve() == executable.resolve()
+                and type(report_obj.get("artifact_size_bytes")) is int
+                and report_obj["artifact_size_bytes"] == executable.stat().st_size
+                and report_obj.get("symbol_scanner") == "nm"
+                and report_obj.get("dependency_scanner") == "otool"
+                and report_obj.get("architecture_scanner") == "lipo"
+                and type(report_obj.get("packaged_dependency_binaries_scanned")) is int
+                and report_obj["packaged_dependency_binaries_scanned"] >= 1,
+                f"{fmt}: shipping report is not bound to the governed executable")
+        inspector_digest = gate.package_sha256(inspector)
+        shipping_digest = gate.package_sha256(shipping)
+        markers = (
+            "PULP_CONTROL_PROFILE_PRODUCTION_STRIPPED_V1",
+            f"PULP_CONTROL_MANIFEST_SHA256_{inspector_digest}_V1",
+            f"PULP_CONTROL_SHIPPING_SHA256_{shipping_digest}_V1",
+            f"PULP_CONTROL_ARTIFACT_FORMAT_{_shipping_marker(control_fmt)}_V1",
+            "PULP_CONTROL_ARTIFACT_PLATFORM_DARWIN_V1",
+            "PULP_CONTROL_ARTIFACT_ARCH_ARM64_V1",
+        )
+        data = executable.read_bytes()
+        require(all(marker.encode("ascii") in data for marker in markers),
+                f"{fmt}: shipping manifest identity markers are absent from executable")
 
 
-def check_distribution_resources(resources, fmt):
-    check_generated_resources(resources, fmt)
+def check_distribution_resources(resources, fmt, executable=None, expected_generated=None):
+    check_generated_resources(resources, fmt, executable, expected_generated)
     names = os.listdir(resources)
     for label in ("LICENSE", "upstream-source.json", "ModelNotices"):
         require([name for name in names if name.casefold() == label.casefold()] == [label],
@@ -188,6 +353,54 @@ def check_au_registration(bundle):
             and unit.get("manufacturer") == "Gnrs" and unit.get("factoryFunction") == "Tone3000NativeAUFactory"
             and type(unit.get("version")) is int and unit["version"] == 4
             and unit.get("sandboxSafe") is True, "incorrect AUv2 registration")
+
+
+def check_bundle_inventory(bundle, fmt, provider_name):
+    root_entries = list(bundle.iterdir())
+    require(len(root_entries) == 1 and root_entries[0].name == "Contents"
+            and root_entries[0].is_dir() and not root_entries[0].is_symlink(),
+            f"{fmt}: unexpected bundle root inventory")
+    contents = bundle / "Contents"
+    allowed = {"Info.plist", "MacOS", "Resources"}
+    if fmt in ("AU", "VST3", "CLAP"):
+        allowed.add("PkgInfo")
+    if fmt == "AAX":
+        allowed.update(("PkgInfo", "Factory Presets"))
+    actual = {path.name for path in contents.iterdir()}
+    require(actual <= allowed, f"{fmt}: unexpected bundle inventory member")
+    if fmt in ("AU", "VST3", "CLAP"):
+        pkginfo = contents / "PkgInfo"
+        require(pkginfo.is_file() and pkginfo.read_bytes() == b"BNDL????\n",
+                f"{fmt}: missing or invalid PkgInfo")
+    if fmt == "AAX":
+        pkginfo = contents / "PkgInfo"
+        presets = contents / "Factory Presets"
+        require(pkginfo.is_file() and pkginfo.read_bytes() == b"TDMwPTul\n"
+                and presets.is_dir() and not any(presets.iterdir()),
+                "AAX: missing or invalid PkgInfo or Factory Presets")
+    macos = contents / "MacOS"
+    require({path.name for path in macos.iterdir()} == {gate.NAME, provider_name},
+            f"{fmt}: unexpected bundle code inventory")
+
+
+def governed_generated_resources(build_root, fmt):
+    control_fmt = "AUv2" if fmt == "AU" else fmt
+    names = {
+        "ThirdPartyNotices.json": build_root / "pulp-notices" / f"Tone3000Native_{fmt}" / "ThirdPartyNotices.json",
+        "ThirdPartyNotices.txt": build_root / "pulp-notices" / f"Tone3000Native_{fmt}" / "ThirdPartyNotices.txt",
+        f"Tone3000Native.{control_fmt}.control-shipping.json":
+            build_root / "pulp-control-shipping-manifests" / f"Tone3000Native.{control_fmt}.control-shipping.json",
+        "Tone3000Native.inspector-capabilities.json":
+            build_root / "pulp-inspector-manifests" / "Tone3000Native.json",
+    }
+    if fmt != "AAX":
+        names["AppIcon.icns"] = build_root / "pulp_icons" / f"Tone3000Native_{fmt}" / "AppIcon.icns"
+    result = {}
+    for name, path in names.items():
+        require(path.is_file() and not path.is_symlink(),
+                f"{fmt}: missing governed generated resource: {path}")
+        result[name] = path.read_bytes()
+    return result
 
 
 def check_build_tree(bundle, fmt):
@@ -250,6 +463,8 @@ def stage(args):
         # Close over all five copies before inspecting any of them. A later
         # format's tool invocation cannot silently change an earlier bundle.
         before = gate.expansion_identity(root)
+        original_files = {path: path.read_bytes() for path, identity in before.items()
+                          if stat.S_ISREG(identity[2])}
         records = {}
         for relative, fmt in gate.BUNDLES.items():
             copy = root / relative
@@ -268,13 +483,17 @@ def stage(args):
             gate.check_bundle_identity(copy, fmt)
             if fmt == "AU":
                 check_au_registration(copy)
-            check_distribution_resources(copy / "Contents/Resources", fmt)
-            require(hashlib.sha256(expected_code[0].read_bytes()).hexdigest() == checksums[fmt],
-                    f"{fmt}: executable differs from the governed build")
+            require(hashlib.sha256((copy / "Contents/MacOS" / gate.NAME).read_bytes()).hexdigest()
+                    == checksums[fmt], f"{fmt}: executable differs from the governed build")
+            source_executable = builds[relative] / "Contents/MacOS" / gate.NAME
+            expected_generated = governed_generated_resources(args.build, fmt)
+            check_distribution_resources(copy / "Contents/Resources", fmt, source_executable,
+                                         expected_generated)
             path = copy / "Contents/Resources/pulp-build-info.json"
             record = read_record(path)
             require(gate.provider_path(copy, fmt, record, name).read_bytes() == sdk.provider_bytes,
                     f"Vellum provider differs from verified SDK in {copy}")
+            check_bundle_inventory(copy, fmt, name)
             for code in (copy, *expected_code):
                 check_unsigned(code)
             require(before == gate.expansion_identity(root), "staged payload changed during signature checks")
@@ -292,11 +511,21 @@ def stage(args):
             serialized = (json.dumps(record, indent=2) + "\n").encode("utf-8")
             require(not gate.FORBIDDEN.search(serialized), f"forbidden marker in serialized record: {path}")
             records[path] = serialized if enriched else path.read_bytes()
-        require(before == gate.expansion_identity(root), "staged payload changed during validation")
         for path, data in records.items():
             if data != path.read_bytes():
                 write_staged_record(path, data)
-        before = gate.expansion_identity(root)
+        after_enrichment = gate.expansion_identity(root)
+        require(set(after_enrichment) == set(before), "staged payload changed during enrichment")
+        for path, original in before.items():
+            current = after_enrichment[path]
+            if path in records:
+                require(current[:4] == original[:4] and path.read_bytes() == records[path],
+                        "intended build-info enrichment changed unexpectedly")
+            else:
+                require(current == original, "payload changed during enrichment")
+                if stat.S_ISREG(current[2]):
+                    require(path.read_bytes() == original_files[path], "payload changed during enrichment")
+        before = after_enrichment
         for relative, fmt in gate.BUNDLES.items():
             contents = root / relative / "Contents"
             binaries = contents / "MacOS"

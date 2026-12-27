@@ -5,14 +5,26 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import struct
 import subprocess
 import unittest
+import zlib
 from unittest.mock import patch
 
 import stage_v004 as stage
 import test_validate_v004 as fixtures
 import validate_v004 as gate
 from test_verify_sdk_v004 import SDKFixture, write
+
+
+def fixture_icon(raw=b"\x00\xff\xff\xff\xff"):
+    def chunk(kind, payload):
+        return (struct.pack(">I", len(payload)) + kind + payload
+                + struct.pack(">I", zlib.crc32(kind + payload) & 0xffffffff))
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)) \
+          + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    return b"icns" + struct.pack(">I", 8 + 8 + len(png)) + b"ic09" \
+        + struct.pack(">I", 8 + len(png)) + png
 
 
 class StageChecks(SDKFixture):
@@ -40,21 +52,66 @@ class StageChecks(SDKFixture):
             control_fmt = "AUv2" if fmt == "AU" else fmt
             stem = f"Tone3000Native.{control_fmt}.control-shipping"
             inspector = record.parent / "Tone3000Native.inspector-capabilities.json"
-            write(inspector, dict(schema="dev.pulp.control/artifact-manifest@1", target="Tone3000Native",
-                                  product_name=gate.NAME, profile="production-stripped", endpoint_included=False))
+            write(inspector, dict(schema="dev.pulp.control/artifact-manifest@1", schema_version=1,
+                                  target="Tone3000Native", product_name=gate.NAME, bundle_id=gate.BUNDLE_ID,
+                                  profile="production-stripped", endpoint_included=False, capabilities=[]))
             write(record.parent / (stem + ".json"), dict(schema="dev.pulp.control/shipping-artifact@1",
-                     target="Tone3000Native", format=control_fmt, platform="darwin", architectures=["arm64"],
-                     profile="production-stripped",
-                     ordinary_production=True, control_manifest_sha256=hashlib.sha256(inspector.read_bytes()).hexdigest()))
+                     schema_version=1, target="Tone3000Native", artifact_target="Tone3000Native_" + fmt,
+                     format=control_fmt, platform="darwin", architectures=["arm64"], profile="production-stripped",
+                     ordinary_production=True, capability_count=0,
+                     control_manifest_sha256=hashlib.sha256(inspector.read_bytes()).hexdigest()))
+            write(record.parent / "ThirdPartyNotices.json", dict(schema="pulp.third-party-notices.v1",
+                     product=gate.NAME, target="Tone3000Native_" + fmt, format=fmt,
+                     sdks=[dict(name="Pulp", version="fixture", license="MIT")], sdks_without_manifest=[],
+                     notices=[dict(name="Fixture", version="1", license="MIT")]))
+            (record.parent / "ThirdPartyNotices.txt").write_text(
+                f"Third-party notices for {gate.NAME} ({fmt})\n\n"
+                "This software includes the third-party components listed below.\n"
+                "Fixture notice: MIT.\n")
+            if fmt != "AAX":
+                (record.parent / "AppIcon.icns").write_bytes(fixture_icon())
+                if fmt in ("AU", "VST3", "CLAP"):
+                    (build / "Contents/PkgInfo").write_bytes(b"BNDL????\n")
+            else:
+                (build / "Contents/PkgInfo").write_bytes(b"TDMwPTul\n")
+                (build / "Contents/Factory Presets").mkdir()
+            binary = build / "Contents/MacOS" / gate.NAME
+            shipping = record.parent / (stem + ".json")
+            inspector_digest = hashlib.sha256(inspector.read_bytes()).hexdigest()
+            shipping_digest = hashlib.sha256(shipping.read_bytes()).hexdigest()
+            markers = (
+                "PULP_CONTROL_PROFILE_PRODUCTION_STRIPPED_V1",
+                f"PULP_CONTROL_MANIFEST_SHA256_{inspector_digest}_V1",
+                f"PULP_CONTROL_SHIPPING_SHA256_{shipping_digest}_V1",
+                f"PULP_CONTROL_ARTIFACT_FORMAT_{control_fmt.upper()}_V1",
+                "PULP_CONTROL_ARTIFACT_PLATFORM_DARWIN_V1",
+                "PULP_CONTROL_ARTIFACT_ARCH_ARM64_V1",
+            )
+            binary.write_bytes(binary.read_bytes() + b"\0" + "\0".join(markers).encode("ascii"))
             write(record.parent / (stem + "-report.json"), dict(schema="dev.pulp.control/shipping-report@1",
                      verdict="pass", target="Tone3000Native", format=control_fmt, platform="darwin",
-                     architectures=["arm64"], profile="production-stripped"))
-            write(record.parent / "ThirdPartyNotices.json", dict(schema="pulp.third-party-notices.v1",
-                     product=gate.NAME, target="Tone3000Native_" + fmt, format=fmt))
-            (record.parent / "ThirdPartyNotices.txt").write_text(
-                f"Third-party notices for {gate.NAME} ({fmt})\n")
+                     architectures=["arm64"], profile="production-stripped", artifact=str(binary.resolve()),
+                     artifact_size_bytes=binary.stat().st_size, symbol_scanner="nm", dependency_scanner="otool",
+                     architecture_scanner="lipo", packaged_dependency_binaries_scanned=1))
+            generated = {
+                "ThirdPartyNotices.json": record.parent / "ThirdPartyNotices.json",
+                "ThirdPartyNotices.txt": record.parent / "ThirdPartyNotices.txt",
+                stem + ".json": shipping,
+                "Tone3000Native.inspector-capabilities.json": inspector,
+            }
             if fmt != "AAX":
-                (record.parent / "AppIcon.icns").write_bytes(b"icns" + (12).to_bytes(4, "big") + b"icon")
+                generated["AppIcon.icns"] = record.parent / "AppIcon.icns"
+            for name, source in generated.items():
+                if name in ("ThirdPartyNotices.json", "ThirdPartyNotices.txt"):
+                    destination = args.build / "pulp-notices" / f"Tone3000Native_{fmt}" / name
+                elif name == "AppIcon.icns":
+                    destination = args.build / "pulp_icons" / f"Tone3000Native_{fmt}" / name
+                elif name == "Tone3000Native.inspector-capabilities.json":
+                    destination = args.build / "pulp-inspector-manifests" / "Tone3000Native.json"
+                else:
+                    destination = args.build / "pulp-control-shipping-manifests" / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, destination)
             info = stage.read_record(record)
             shutil.copyfile(self.provider, build / "Contents/MacOS" / self.provider.name)
             for key in ("archive_sha256", "vellum_version", "vellum_archive_sha256"):
@@ -119,6 +176,19 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
             self.assertIn(bundle / "Contents/MacOS" / gate.NAME, checked)
             self.assertIn(bundle / "Contents/MacOS" / self.provider.name, checked)
         self.assertTrue(any("verify" in c.args for c in calls.call_args_list))
+
+    def sync_governed_resource(self, fmt, name):
+        control_fmt = "AUv2" if fmt == "AU" else fmt
+        source = self.records[fmt].parent / name
+        if name in ("ThirdPartyNotices.json", "ThirdPartyNotices.txt"):
+            target = self.args.build / "pulp-notices" / f"Tone3000Native_{fmt}" / name
+        elif name == "AppIcon.icns":
+            target = self.args.build / "pulp_icons" / f"Tone3000Native_{fmt}" / name
+        elif name == "Tone3000Native.inspector-capabilities.json":
+            target = self.args.build / "pulp-inspector-manifests" / "Tone3000Native.json"
+        else:
+            target = self.args.build / "pulp-control-shipping-manifests" / name
+        shutil.copyfile(source, target)
 
     def test_staged_copies_preserve_every_original_field_and_pass_final_provenance(self):
         before = {fmt: path.read_bytes() for fmt, path in self.records.items()}
@@ -217,6 +287,96 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
                 self.check()
             path.unlink()
             self.assertFalse(self.args.stage.exists())
+        extra = self.records["AU"].parents[1] / "Old" / "notes.txt"
+        extra.parent.mkdir()
+        extra.write_text("unrelated")
+        with self.assertRaisesRegex(ValueError, "bundle inventory"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        extra.unlink()
+        extra.parent.rmdir()
+        root_extra = self.records["AU"].parents[2] / "notes.txt"
+        root_extra.write_text("unrelated")
+        with self.assertRaisesRegex(ValueError, "(bundle root inventory|unexpected link)"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+
+    def test_shipping_report_is_bound_to_governed_executable(self):
+        report = self.records["AU"].parent / "Tone3000Native.AUv2.control-shipping-report.json"
+        value = stage.read_record(report)
+        value.update(artifact="/tmp/unrelated", artifact_size_bytes=1,
+                     symbol_scanner="unavailable", dependency_scanner="unavailable",
+                     architecture_scanner="unavailable")
+        write(report, value)
+        self.sync_governed_resource("AU", report.name)
+        with self.assertRaisesRegex(ValueError, "(governed executable|generated resource)"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+
+    def test_shipping_manifest_markers_bind_digest(self):
+        shipping = self.records["AU"].parent / "Tone3000Native.AUv2.control-shipping.json"
+        value = stage.read_record(shipping)
+        value["platform"] = "darwin"
+        value["capability_count"] = 1
+        write(shipping, value)
+        self.sync_governed_resource("AU", shipping.name)
+        with self.assertRaisesRegex(ValueError, "(markers|generated resource)"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+
+    def test_notice_and_icon_structure_is_required(self):
+        notices = self.records["AU"].parent / "ThirdPartyNotices.json"
+        value = stage.read_record(notices)
+        value["notices"] = []
+        write(notices, value)
+        self.sync_governed_resource("AU", notices.name)
+        with self.assertRaisesRegex(ValueError, "generated resource"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        value["notices"] = [dict(name="Fixture", version="1", license="MIT")]
+        write(notices, value)
+        self.sync_governed_resource("AU", notices.name)
+        icon = self.records["AU"].parent / "AppIcon.icns"
+        icon.write_bytes(b"icns" + (12).to_bytes(4, "big") + b"icon")
+        self.sync_governed_resource("AU", icon.name)
+        with self.assertRaisesRegex(ValueError, "generated resource"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        icon.write_bytes(b"icns" + (16).to_bytes(4, "big") + b"ic10" + (8).to_bytes(4, "big"))
+        self.sync_governed_resource("AU", icon.name)
+        with self.assertRaisesRegex(ValueError, "generated resource"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        icon.write_bytes(fixture_icon(b"\x00\x00\x00\x00\x00"))
+        self.sync_governed_resource("AU", icon.name)
+        with self.assertRaisesRegex(ValueError, "generated resource"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+
+    def test_bundle_root_requires_only_a_real_contents_directory(self):
+        contents = self.records["AU"].parents[2] / "Contents"
+        contents.rename(contents.with_name("Contents.real"))
+        contents.symlink_to("Contents.real", target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "(bundle root inventory|unexpected link)"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+
+    def test_enrichment_rejects_unrelated_payload_mutation(self):
+        original = stage.write_staged_record
+        changed = False
+
+        def mutate(path, data):
+            nonlocal changed
+            original(path, data)
+            if not changed:
+                changed = True
+                license_path = path.parents[0] / "LICENSE"
+                license_path.write_bytes(license_path.read_bytes() + b"changed")
+
+        with patch.object(stage, "write_staged_record", side_effect=mutate), \
+                self.assertRaisesRegex(ValueError, "payload changed during enrichment"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
 
     def test_generated_resource_set_is_required(self):
         folder = self.records["AU"].parent
@@ -239,23 +399,12 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
 
     def test_generated_resources_match_the_product_and_format(self):
         folder = self.records["AU"].parent
-        (folder / "AppIcon.icns").write_bytes(b"icns" + (12).to_bytes(4, "big") + b"icon")
-        (folder / "ThirdPartyNotices.txt").write_text(f"Third-party notices for {gate.NAME} (AU)\n")
-        write(folder / "ThirdPartyNotices.json", dict(schema="pulp.third-party-notices.v1", format="AU",
-                                                      product=gate.NAME, target="Tone3000Native_AU"))
         inspector = folder / "Tone3000Native.inspector-capabilities.json"
-        write(inspector,
-              dict(schema="dev.pulp.control/artifact-manifest@1", target="Tone3000Native",
-                   product_name=gate.NAME, profile="production-stripped", endpoint_included=False))
         stem = "Tone3000Native.AUv2.control-shipping"
         shipping = folder / (stem + ".json")
-        manifest = dict(schema="dev.pulp.control/shipping-artifact@1", target="Tone3000Native", format="AUv2",
-                        platform="darwin", architectures=["arm64"], profile="production-stripped", ordinary_production=True,
-                        control_manifest_sha256=hashlib.sha256(inspector.read_bytes()).hexdigest())
-        write(shipping, manifest)
+        manifest = stage.read_record(shipping)
         report = folder / (stem + "-report.json")
-        value = dict(schema="dev.pulp.control/shipping-report@1", format="AUv2",
-                     platform="darwin", architectures=["arm64"], profile="production-stripped", verdict="pass")
+        value = stage.read_record(report)
         for defect in (dict(format="AAX"), dict(platform="linux"), dict(architectures=["x86_64"]),
                        dict(verdict="fail")):
             write(report, {**value, **defect})
@@ -277,10 +426,10 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         write(shipping, manifest)
         original = inspector.read_bytes()
         inspector.unlink()
-        with self.assertRaisesRegex(ValueError, "control manifest"):
+        with self.assertRaisesRegex(ValueError, "(control manifest|generated resource)"):
             self.check()
         inspector.write_bytes(original + b" ")
-        with self.assertRaisesRegex(ValueError, "control manifest"):
+        with self.assertRaisesRegex(ValueError, "(control manifest|generated resource)"):
             self.check()
         inspector.write_bytes(original)
         self.check()
@@ -381,7 +530,7 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         self.assertFalse(self.args.stage.exists())
 
     def test_empty_directories_only_allowed_for_the_aax_factory_presets(self):
-        (self.records["AAX"].parents[1] / "Factory Presets").mkdir()
+        self.assertTrue((self.records["AAX"].parents[1] / "Factory Presets").is_dir())
         extra = self.records["AU"].parents[1] / "Factory Presets"
         extra.mkdir()
         with self.assertRaisesRegex(ValueError, "unexpected empty directory"):
@@ -550,6 +699,26 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
                 with self.assertRaisesRegex(ValueError, "provenance|runtime pins"):
                     self.check()
                 self.assertFalse(self.args.stage.exists())
+
+    def test_build_provenance_requires_arm64_macos_target(self):
+        record = self.records["AAX"]
+        original = record.read_bytes()
+        for section, key, value in (("product", "target", "OtherTarget"),
+                                    ("build", "archs", ["x86_64"]),
+                                    ("build", "archs", "arm64"),
+                                    ("build", "min_os", {"platform": "ios"}),
+                                    ("build", "min_os", None)):
+            info = json.loads(original)
+            if value is None:
+                del info[section][key]
+            else:
+                info[section][key] = value
+            write(record, info)
+            with self.subTest(section=section, key=key, value=value), \
+                    self.assertRaisesRegex(ValueError, "provenance"):
+                self.check()
+            self.assertFalse(self.args.stage.exists())
+        write(record, json.loads(original))
 
     def test_appledouble_links_and_markers_are_rejected(self):
         root = self.records["AU"].parent

@@ -133,8 +133,9 @@ class InstallerChecks(unittest.TestCase):
                 CFBundlePackageType={"Standalone": "APPL", "AAX": "TDMw"}.get(fmt, "BNDL"),
                 CFBundleShortVersionString="0.0.4", CFBundleExecutable=gate.NAME)))
             self.record(fmt).write_text(json.dumps({
-                "schema": "pulp.build-info.v1", "build": {"type": "Release"},
-                "product": dict(name=gate.NAME, bundle_id=gate.BUNDLE_ID, format=fmt,
+                "schema": "pulp.build-info.v1", "build": {"type": "Release", "archs": ["arm64"],
+                                "min_os": {"platform": "macos", "version": "13.4"}},
+                "product": dict(name=gate.NAME, target=gate.TARGET, bundle_id=gate.BUNDLE_ID, format=fmt,
                                 version="0.0.4", source_git_sha=self.args.source, source_git_dirty=False),
                 "pulp_sdk": dict(version=self.args.sdk, provenance_kind="release", source_git_sha=self.args.pulp,
                                  archive_sha256=self.args.sdk_archive_sha256,
