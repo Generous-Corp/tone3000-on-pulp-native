@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <string>
 #if defined(__APPLE__)
@@ -59,8 +60,13 @@ private:
     try {
       auto saved = std::make_shared<std::string>();
       status = "Restoring TONE3000 sign-in…";
-      job_ = submitLookup_([saved, read = readSaved_](auto& job) {
+      // Submission can fail after enqueueing. Only a returned handle
+      // authorizes the worker to open a prompt. Failure breaks the promise.
+      std::promise<void> submitted;
+      job_ = submitLookup_([saved, read = readSaved_, ready = submitted.get_future().share()](auto& job) {
         try {
+          ready.get();
+          if (job.is_cancelled()) return;
           auto token = read();
           if (!job.is_cancelled() && CatalogRefreshPolicy::validToken(token))
             *saved = std::move(token);
@@ -69,6 +75,7 @@ private:
         }
       });
       if (job_.valid()) {
+        submitted.set_value();
         lookup_ = std::move(saved);
         return;
       }

@@ -118,6 +118,22 @@ int main() {
                 !unavailable.update(Activity::catalogAction) && reads == 3 && requests == 1,
             "failed worker submission blocked manual Login or retried");
   }
+  // A queue can retain the work and then fail before returning a handle.
+  // Start that work only after the submitting editor is gone.
+  static pulp::runtime::BackgroundJobFunction retained;
+  {
+    CatalogSignIn failed([]() -> std::string {
+      require(false, "a retained job opened a prompt after failed submission");
+      return {};
+    }, offlineRequest, [](pulp::runtime::BackgroundJobFunction job) -> pulp::runtime::BackgroundJobHandle {
+      retained = std::move(job);
+      throw 1;
+    });
+    require(failed.update(Activity::catalogAction) && !failed.refreshing() && retained,
+            "enqueue-then-throw did not leave a usable editor");
+  }
+  auto orphan = t3k::catalogJobs().submit({}, std::move(retained));
+  orphan.wait();
   std::puts("PASS: delayed restore, editor progress, independent catalog, Login, Back, cancellation, "
             "overlapping editors, teardown, missing or invalid sign-in, worker failure");
 }
