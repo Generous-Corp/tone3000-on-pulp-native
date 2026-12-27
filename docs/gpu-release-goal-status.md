@@ -6,6 +6,10 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. The top reconciliation was refreshed at 2026-12-27 05:01 UTC, and entries below are historical observations or explicitly marked pending. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 06:42 UTC
+
+PR60 exact head `16461f1c2a995a169f6d50d7f1a1c72f6204c15` has all seven CI checks green and is ready for standing review and steward admission, still unarmed. Astra approved the exact head with no actionable findings. Receipt `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr60-16461f1c2a995a169f6d50d7f1a1c72f6204c15/review.md` is 3,280 bytes with SHA-256 `d3814bbcbd4344e03288ba481fcb62a5952d04b3fa62aabeae3d33fb7b177023`. The harness remains CPU/diagnostic evidence only until the corrected SDK and live GPU matrix pass.
+
 ## 2026-12-27 execution-loop update — 06:40 UTC
 
 PR61 exact head `0776b708804afecaf491d801743189a9d21d1927` has all seven CI checks green and an Astra APPROVE receipt with SHA-256 `a659155e757a655281850978ff242195c0f5cf76f3cc901565bafcccd547824d`. It is now ready for standing review and steward admission, still unarmed. This workflow update only points native acceptance at the official Pulp 1.316.0 archive. That SDK remains Vellum-corrected but lacks the A2 provider, so PR61 cannot authorize v0.0.4 publication.
