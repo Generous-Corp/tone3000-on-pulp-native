@@ -1,0 +1,6 @@
+archive=/Users/danielraffel/Code/tone3000-on-pulp-native/artifacts/sdk-v1.316.0-darwin-arm64-ci/expanded/pulp-sdk-darwin-arm64.tar.gz
+7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc  artifacts/sdk-v1.316.0-darwin-arm64-ci/expanded/pulp-sdk-darwin-arm64.tar.gz
+forbidden=watcher_loop PULP_RELOAD_DEV_WATCHER_ACTIVE PULP_RELOAD_LOGIC_PATH
+## pulp-sdk/lib/libpulp-format-core.a
+## pulp-sdk/lib/libpulp-gpu-audio.a
+## pulp-sdk/lib/libpulp-gpu-device.a
