@@ -158,14 +158,10 @@ def renderer_reports(log, rate, mode, instances=1):
         fields.append("gpu_blocks fallback_blocks completed_blocks recovery_reason added_latency_samples")
     lines = log.splitlines()
     if instances == 4:
-        delivered = DUE * int(gpu)
-        rows = [f"instance_gpu index={i} stages={int(gpu)} blocks={delivered} fallback=0"
-                for i in range(instances)]
-        rows.append(f"instances=4 gpu_instances={4 * int(gpu)} total_gpu_blocks={4 * delivered} "
-                    "total_fallback_blocks=0 callback_overruns=0")
-        if lines[-len(rows):] != rows:
-            raise ValueError("unexpected per-instance or aggregate delivery report")
-        lines = lines[:-len(rows)]
+        # Keep the repeated overrun count for comparison with the paced
+        # header. validate_telemetry rejects late trials and retains their logs.
+        delivery = lines[-(instances + 1):]
+        lines = lines[:-(instances + 1)]
     # Newer diagnostic renderers finish the worker before reporting counters.
     # Accept only the complete older schema or the complete settled schema.
     settled = lines[2:3] == ["diagnostics_settled=1"]
@@ -185,6 +181,14 @@ def renderer_reports(log, rate, mode, instances=1):
         if not match:
             raise ValueError(f"expected {keys}, got {line!r}")
         stats.update(zip(keys.split(), map(int, match.groups())))
+    if instances == 4:
+        delivered = DUE * int(gpu)
+        rows = [f"instance_gpu index={i} stages={int(gpu)} blocks={delivered} fallback=0"
+                for i in range(instances)]
+        rows.append(f"instances=4 gpu_instances={4 * int(gpu)} total_gpu_blocks={4 * delivered} "
+                    f"total_fallback_blocks=0 callback_overruns={stats['callback_overruns']}")
+        if delivery != rows:
+            raise ValueError("unexpected per-instance or aggregate delivery report")
     expected_pdc = PDC[rate][mode]
     expected = (rate, expected_pdc, int(gpu), 0 if gpu else DELAY)
     if tuple(stats[key] for key in latency.split()) != expected:

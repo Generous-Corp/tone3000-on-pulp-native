@@ -496,6 +496,22 @@ transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 priming_blocks
             with self.subTest(detail=bad), self.assertRaises(ValueError):
                 parse(settled + bad, 44100, "gpu", 4)
 
+    def test_instance_overruns_are_timing_failures_and_must_agree(self):
+        for mode, log, gpu in (("cpu", CPU, 0), ("gpu", GPU, 1)):
+            with self.subTest(mode=mode):
+                prefix = log.replace("callback_overruns=0", "callback_overruns=12")
+                prefix += "".join(f"instance_gpu index={i} stages={gpu} blocks={748 * gpu} fallback=0\n"
+                                  for i in range(4))
+                prefix += (f"instances=4 gpu_instances={4 * gpu} total_gpu_blocks={2992 * gpu} "
+                           "total_fallback_blocks=0 callback_overruns=")
+                stats = rates["renderer_reports"](prefix + "12", 44100, mode, 4)
+                self.assertEqual(stats["callback_overruns"], 12)
+                with self.assertRaisesRegex(ValueError, "late callback"):
+                    rates["validate_telemetry"](stats, self.ns, self.deadline)
+                for bad in ("0", "1", "012", "12 extra"):
+                    with self.subTest(aggregate=bad), self.assertRaises(ValueError):
+                        rates["renderer_reports"](prefix + bad, 44100, mode, 4)
+
     def simulate_instance(self, argv, stdout, **kwargs):
         if "--instances" not in argv:
             return self.fake(argv, stdout, **kwargs)
