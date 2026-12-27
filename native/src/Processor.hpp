@@ -222,22 +222,50 @@ public:
   bool blockHasStereoIr(std::size_t index) const;
   struct GpuStatus {
     bool requested = false;
-    bool available = true;
+    bool available = false;
     int latencySamples = 0;
     std::size_t cpuStages = 0, gpuStages = 0, gpuEligibleStages = 0;
-    std::size_t selectedGpuStages = 0, selectedCpuStages = 0;
+    std::size_t activeGpuStages = 0, primingStages = 0, fallbackStages = 0;
+    bool mixedDeliveryHistory = false;
     std::size_t workerShadowStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
     pulp::gpu_audio::GpuAudioRecoveryReason recovery{};
     std::string_view problem;
+    GpuEligibility problemModel = GpuEligibility::Empty;
 
-    bool gpuActive() const noexcept { return selectedGpuStages != 0; }
-    void addGpuStage(const pulp::gpu_audio::GpuAudioStatus& transport) noexcept {
+    // Counters alone cannot tell us which engine delivered the last block.
+    // Require both GPU selection and a GPU delivery on the same stage.
+    bool gpuActive() const noexcept { return activeGpuStages != 0; }
+
+    // Each stage supplies a static-lifetime refusal. A failed preparation
+    // explains more than a CPU-only sibling, regardless of model order.
+    void noteModel(GpuEligibility model, std::string_view failure) noexcept {
+      if (model == GpuEligibility::Eligible) {
+        ++gpuEligibleStages;
+        available |= failure.empty();
+      }
+      const bool failed = model == GpuEligibility::Eligible && !failure.empty();
+      if (!problem.empty() && (!failed || problemModel == GpuEligibility::Eligible)) return;
+      problem = failure.empty() ? gpuEligibilityText(model) : failure;
+      if (!problem.empty()) problemModel = model;
+    }
+
+    void addGpuStage(const pulp::gpu_audio::GpuAudioStatus& transport,
+                     const GpuNam::Delivery& delivery) noexcept {
       using namespace pulp::gpu_audio;
       ++gpuStages;
       workerShadowStages += transport.shadow_mode == GpuAudioShadowMode::Worker;
-      selectedGpuStages += transport.selected_engine == GpuAudioEngine::Gpu;
-      selectedCpuStages += transport.selected_engine == GpuAudioEngine::Cpu;
+      if (transport.selected_engine == GpuAudioEngine::Gpu) {
+        if (delivery.gpu_blocks) {
+          ++activeGpuStages;
+          mixedDeliveryHistory |= delivery.cpu_fallback_blocks != 0;
+        } else if (delivery.cpu_fallback_blocks) ++fallbackStages;
+        else ++primingStages;
+      } else if (transport.selected_engine == GpuAudioEngine::Cpu) {
+        ++fallbackStages;
+      }
+      gpuBlocks += delivery.gpu_blocks;
+      fallbackBlocks += delivery.cpu_fallback_blocks;
       completedBlocks += transport.produced_blocks;
       if (transport.recovery_reason != GpuAudioRecoveryReason::None)
         recovery = transport.recovery_reason;
