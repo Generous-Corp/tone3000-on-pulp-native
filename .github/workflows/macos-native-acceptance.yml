@@ -36,8 +36,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/inputs" "$GITHUB_WORKSPACE/sdk"
-          curl -fsSL --retry 2 https://github.com/Generous-Corp/pulp/releases/download/v1.302.0/pulp-sdk-darwin-arm64.tar.gz -o "$GITHUB_WORKSPACE/inputs/sdk.tar.gz"
-          echo 'bf483b39272903b562ee5218500e22972ae8028373487a32ac54e13419f8cee1  '"$GITHUB_WORKSPACE/inputs/sdk.tar.gz" | shasum -a 256 -c
+          curl -fsSL --retry 2 https://github.com/Generous-Corp/pulp/releases/download/v1.316.0/pulp-sdk-darwin-arm64.tar.gz -o "$GITHUB_WORKSPACE/inputs/sdk.tar.gz"
+          echo '7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc  '"$GITHUB_WORKSPACE/inputs/sdk.tar.gz" | shasum -a 256 -c
           tar -xzf "$GITHUB_WORKSPACE/inputs/sdk.tar.gz" -C "$GITHUB_WORKSPACE/sdk" --strip-components 1
           source=https://raw.githubusercontent.com/danielraffel/pulp-gpu-nam/4a3b12aeab7f51cd961d38a4de2af68ad83d2a70/src/models
           curl -fsSL --retry 2 "$source/wavenet_a1_standard.nam" -o "$GITHUB_WORKSPACE/inputs/model.nam"
