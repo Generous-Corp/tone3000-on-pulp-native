@@ -131,6 +131,25 @@ quiet limit of 0.0000096, 0.000001 or 0.0000018 respectively. These checks
 catch shared spikes, lost decay and polarity changes. They cannot exclude
 every shared distortion that preserves the measured features.
 
+## Scheduling evidence
+
+Use the matching renderer and checker. With `--shadow-report on`, each GPU
+stage records two observations in `shadow_snapshots`. They help explain
+differences between runs. The timing, audio and delivery checks still apply.
+
+- `render_thread_qos` samples the headless render thread once before the
+  timed loop using `qos_class_self()` on macOS. Other systems report
+  `unavailable`. All instances share this thread.
+- `worker_interactive_qos` is the Pulp transport worker's report that its
+  macOS user-interactive priority request succeeded. It can be false on
+  other platforms or if the worker joined an audio workgroup. A missing
+  SDK field yields JSON `null`. The separate CPU shadow worker has its
+  own scheduling policy.
+
+Neither observation establishes the effective priority throughout a render,
+GPU execution time or the scheduling policy of a live host. Keep runs under
+a utility or background clamp separate from normal host measurements.
+
 ## Paced callback evidence
 
 Every render uses `--pace on --deadline-telemetry FILE` and a separate

@@ -30,7 +30,8 @@ gpu_blocks=748 fallback_blocks=0 completed_blocks=749 recovery_reason=0 added_la
 
 def shadow_rows(count):
     return "".join(f"shadow index={i} stage=0 mode=worker inline_cost_total_pct=3.125 "
-                   "delivered=0 late=0 double_miss=0 input_dropped=0 resyncs=0\n" for i in range(count))
+                   "delivered=0 late=0 double_miss=0 input_dropped=0 resyncs=0 "
+                   "worker_interactive_qos=1 render_thread_qos=user_initiated\n" for i in range(count))
 
 
 # Host controls in a real direct 48 kHz seed, independent of the validator.
@@ -574,6 +575,27 @@ transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 priming_blocks
         for bad in ("", shadow_rows(3)):
             with self.assertRaises(ValueError):
                 parse(GPU + bad + suffix, 4)
+
+    def test_shadow_qos_preserves_worker_variation_and_unknown_priority(self):
+        parse = rates["shadow_reports"]
+        suffix = "instance\n" * 5
+        four = shadow_rows(4).replace("worker_interactive_qos=1", "worker_interactive_qos=0", 1)
+        _, rows = parse(GPU + four + suffix, 4)
+        self.assertEqual([r["worker_interactive_qos"] for r in rows], [False, True, True, True])
+        self.assertEqual([r["render_thread_qos"] for r in rows], ["user_initiated"] * 4)
+        for name in ("user_interactive", "default", "utility", "background",
+                     "unspecified", "unknown", "unavailable"):
+            line = shadow_rows(1).replace("user_initiated", name).replace(
+                "worker_interactive_qos=1", "worker_interactive_qos=unavailable")
+            _, rows = parse(GPU + line, 1)
+            self.assertIsNone(rows[0]["worker_interactive_qos"])
+            self.assertEqual(rows[0]["render_thread_qos"], name)
+        for before, after in (("worker_interactive_qos=0 ", ""),
+                              ("worker_interactive_qos=0", "worker_interactive_qos=2"),
+                              ("render_thread_qos=user_initiated", ""), ("user_initiated", "high"),
+                              ("user_initiated", "utility")):
+            with self.subTest(change=(before, after)), self.assertRaises(ValueError):
+                parse(GPU + four.replace(before, after, 1) + suffix, 4)
 
     def test_unhealthy_shadows_preserve_independent_delivery_and_timing_failures(self):
         # Exercise each counter and each alternative policy in a separate trial.
