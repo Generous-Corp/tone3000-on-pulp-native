@@ -63,7 +63,8 @@ class ReceiptSchema(unittest.TestCase):
                       "CPU audio · GPU preferred · Audio processing has not started",
                       "CPU audio · GPU blocks 1 · GPU blocks 0",
                       "CPU audio · GPU preferred · GPU audio supports 44.1, 48 and 96 kHz hosts",
-                      "Audio engine unknown · +384 samples"):
+                      "Audio engine unknown · +384 samples", "CPU audio · GPU audio",
+                      "CPU audio · Audio engine unknown"):
             with self.assertRaises(ValueError):
                 validate_gpu_status_observation(value, "gpu_status_message")
         for value in ("CPU audio · GPU preferred · No compatible GPU adapter",
@@ -159,12 +160,20 @@ class ReceiptSchema(unittest.TestCase):
         }
         with self.assertRaises(ValueError):
             validate_grouped_observation(contradictory, "grouped", 1)
+        failed_member = {
+            "membership": [{"id": 1, "passed": False}], "sequence": [1],
+        }
+        with self.assertRaises(ValueError):
+            validate_grouped_observation(failed_member, "grouped", 1)
 
     def test_process_identity_requires_one_positive_pid(self):
         with self.assertRaises(ValueError):
             validate_required_observation("pid=0", "plugin_process_identity", self.provenance)
         with self.assertRaises(ValueError):
             validate_required_observation("pid=123 pid=456", "plugin_process_identity", self.provenance)
+        for value in ("pid=123.5", "pid=123-456"):
+            with self.assertRaises(ValueError):
+                validate_required_observation(value, "plugin_process_identity", self.provenance)
 
 
 if __name__ == "__main__":

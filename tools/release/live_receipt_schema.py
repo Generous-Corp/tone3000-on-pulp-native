@@ -238,7 +238,11 @@ def validate_gpu_status_observation(value, name: str):
                 require(not block_counts or block_counts[0] > 0,
                         f"required observation {name} GPU audio status must report delivered GPU blocks")
         elif separator and label == "cpu audio":
+            engine_labels = {"gpu audio", "gpu ready", "gpu + cpu fallback",
+                             "cpu fallback", "audio engine unknown"}
             for segment in detail.split(" · "):
+                require(segment not in engine_labels,
+                        f"required observation {name} CPU audio status has contradictory engine detail")
                 require(not segment.startswith(("gpu blocks ", "fallback ", "cpu nam ", "+")),
                         f"required observation {name} CPU audio status has contradictory delivery detail")
         return label
@@ -280,6 +284,7 @@ def _group_identity(value, name: str, index: int) -> str:
         require(identity, f"required observation {name} entry {index} must identify an instance")
         return identity
     if isinstance(value, dict):
+        _explicit_result_fields(value, name)
         aliases = [key for key in ("instance_id", "instance", "id", "index", "name") if key in value]
         require(aliases, f"required observation {name} entry {index} must identify an instance")
         identities = [_group_identity(value[key], name, index) for key in aliases]
@@ -426,7 +431,7 @@ def validate_required_observation(value, name: str, manifest_provenance: dict,
         return value
     if name == "plugin_process_identity":
         require(isinstance(value, str), f"required observation {name} must identify a process id")
-        process_ids = re.findall(r"\bpid=(\d+)\b", value)
+        process_ids = re.findall(r"\bpid=(\d+)(?![0-9A-Za-z_.-])", value)
         require(len(process_ids) == 1 and int(process_ids[0]) > 0,
                 f"required observation {name} must identify one positive process id")
         return value
