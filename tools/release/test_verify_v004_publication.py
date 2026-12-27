@@ -122,6 +122,7 @@ class Publication(unittest.TestCase):
                         {"vellum_version": "0.2.14"}, {"vellum_archive_sha256": "2" * 64},
                         {"sdk": "1.314.0"}, {"sdk": "1.314.1"}, {"sdk": "1.316.0"},
                         {"sdk": "1.317.0"}, {"sdk": "1.318.0"},
+                        {"sdk_archive_sha256": "b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be"},
                         {"sdk_archive_sha256": "1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406"},
                         {"sdk_archive_sha256": "7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc"},
                         {"sdk_archive_sha256": "c04dbae12f9f8ef961101a8835a930eb056aee3ef7b924d7a1242ff79c8d9d2e"}):

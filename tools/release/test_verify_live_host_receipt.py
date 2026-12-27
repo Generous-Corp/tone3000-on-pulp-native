@@ -183,7 +183,7 @@ class LiveReceipt(unittest.TestCase):
         for key, value in (("sdk", "1.315.0"), ("vellum_version", "0.2.12"),
                            ("pulp", "1" * 40), ("sdk_archive_sha256", "2" * 64),
                            ("vellum_archive_sha256", "3" * 64),
-                           ("sdk_archive_sha256", next(iter(installer.HELD_SDK_ARCHIVE_SHA256))),
+                           ("sdk_archive_sha256", "b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be"),
                            ("source", "not-a-commit"), ("package_size", False), ("version", "0.0.3")):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 pin = save(self.approval_path, {**self.approval, key: value})
