@@ -1,5 +1,15 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 14:15 UTC
+
+The merged TONE3000 source head is `ceaaba76e1b1d9abdef9642caaabc36a0dfa76d6`, including the editor, matrix, and Apple-only AAX policy merges. Focused governed-build outputs passed GPU eligibility `173/173`, multi-instance lifecycle, and rig-state checks. The exact fresh A1 matrix receipt is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/merged-main-matrix-20261227T141053Z/manifest.sha256` with SHA-256 `0d4f6c058b0d9a22931fd8ae60877ce90c75b5c1938eab92aac5d26cfc49ee8b`. This is diagnostic A1 evidence only. At 48 kHz, CPU one-instance 32/64/128-frame cells recorded 1/1/0 scheduled misses, CPU four-instance cells recorded 1/0/0, and GPU four-instance cells recorded 0/0/0. All callback-overrun counters were zero. The existing 44.1/96 kHz diagnostic failures remain open, including the fourth-lane 44.1 kHz frame 4813/4814 mismatch and 14/36 signed-sum failures at 96 kHz. No cell is promoted to qualification.
+
+The exact post-staple package remains `/Users/danielraffel/agent-worktrees/tone3000-v004-components-v1317-r2/TONE3000-0.0.4-signed.pkg`, 92,548,804 bytes, SHA-256 `461e793be1ca366c8fd915b985e80a70296326fd21c163badb5f978eefa3c5f7`. `stapler validate` and Gatekeeper accepted it. The installed AUv2, VST3, CLAP and Standalone bundle inventory is recorded at `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/installed-v004-inventory-20261227T140855Z.log`, SHA-256 `1ed738f9ad745e9b79a6deb0ca4f5c50d000b4bf0b13d2ebea5cec9db656c039`. This package predates the current merged source and is not a publication input until rebuilt from the final merged head.
+
+Pulp PR14358 remains open at exact head `16e9ce26764d4b3f43a3e19bafa0d93fb0c1b6c6`, with standing `APPROVE`, clean required checks, and steward admission next. Its Full-model vectors, single-stream contract and 32 MiB ring bound are reviewed. The provider-lifetime hardening patch from PR14357 has a clean apply-check against that head at `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pulp-a2-provider-alive-apply-check.txt`, SHA-256 `c3095c32b3794c1149dfe85bcb3a197b4198c497996a243048c9668d9182a9e0`; M5s owns integrating it. No A2 realtime claim is made.
+
+The live Logic, REAPER and Pro Tools gate remains blocked by locked M5/M3/M5s screens. The read-only availability snapshot is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/host-availability-1409/m5-r3-blocker.json`, SHA-256 `e0c241d505f7080d753d9f963921648dd6f31c7ac6200a061d3ae27c6d23d21f`. It records all three hosts installed, zero visible live receipts and no TONE3000 mappings.
+
 ## 2026-12-27 at 12:58 UTC
 
 The narrow p95 estimator repair on existing PR73 is at exact head
