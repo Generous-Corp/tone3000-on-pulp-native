@@ -316,7 +316,13 @@ public:
     lastGateRelease_ = -1.0f;
     rampSamples_ = std::max(1, static_cast<int>(context.sample_rate * 0.02));
     remaining_ = 0;
-    restoreFadeSamples_ = std::max(1, static_cast<int>(context.sample_rate * 0.025));
+    // A host can change rate partway through a restore. Keep the same fade
+    // progress so the old frame count cannot produce a negative gain.
+    const int fadeSamples = std::max(1, static_cast<int>(context.sample_rate * 0.025));
+    if (restoreFadeRemaining_ > 0 && fadeSamples != restoreFadeSamples_)
+      restoreFadeRemaining_ = static_cast<int>(std::lround(
+          static_cast<double>(restoreFadeRemaining_) * fadeSamples / restoreFadeSamples_));
+    restoreFadeSamples_ = fadeSamples;
     outputGain_ = outputTarget_ = gain(outputLevel_.get());
     gate_.prepare(context.sample_rate);
     convertRate_ = ChainRate::needsConversion(context.sample_rate);
