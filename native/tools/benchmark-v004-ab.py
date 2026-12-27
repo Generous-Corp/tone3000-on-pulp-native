@@ -23,6 +23,7 @@ from pathlib import Path
 RATES = (48000,)
 BLOCKS = (128, 64)
 MODES = ("cpu", "gpu")
+INSTANCE_COUNTS = (1, 8, 16, 32, 64)
 DEFAULT_ROUNDS = 3
 
 
@@ -102,11 +103,11 @@ def input_info(path: Path) -> tuple[int, int]:
     return rate, frames
 
 
-def run_one(args, mode: str, block: int, stem: Path, source: Path, bundle: Path, state: bool) -> dict:
+def run_one(args, mode: str, block: int, instances: int, stem: Path, source: Path, bundle: Path, state: bool) -> dict:
     wav, timings, metrics, log = (stem.with_suffix(suffix) for suffix in (".wav", ".ns", ".json", ".log"))
     command = [str(args.host), str(source), str(args.input), str(wav), str(timings),
                "--vst3", str(bundle), "--block", str(block), "--settle-ms", "850",
-               "--preroll", "64", "--metrics", str(metrics)]
+               "--preroll", "64", "--instances", str(instances), "--metrics", str(metrics)]
     if state:
         command.extend(("--state", str(source)))
     if mode == "gpu":
@@ -172,24 +173,29 @@ def main() -> int:
     audio_hashes = {"upstream": [], "port": []}
     for block in BLOCKS:
         for mode in MODES:
-            # Upstream is CPU-only in v0.0.14. GPU cells therefore compare the
-            # port's GPU path to the same upstream CPU host configuration.
-            for round_index in range(args.rounds):
-                order = (("upstream", True), ("port", False), ("port", False), ("upstream", True))
-                for trial, (build, port_state) in enumerate(order, 1):
-                    bundle = args.port if build == "port" else args.upstream
-                    source = args.port_preset if build == "port" else args.upstream_state
-                    stem = args.output / f"r{round_index + 1}-b{block}-{mode}-{trial}-{build}"
-                    result = run_one(args, mode if build == "port" else "cpu", block, stem,
-                                     source, bundle, port_state)
-                    result.update(build=build, round=round_index + 1, trial=trial,
-                                  release_record=records[build])
-                    results.append(result)
-                    audio_hashes[build].append(sha256(Path(result["wav"])))
+            counts = (1, 8) if args.smoke else INSTANCE_COUNTS
+            for instances in counts:
+                # Upstream is CPU-only in v0.0.14. GPU cells therefore compare
+                # the port GPU path to the same upstream CPU host configuration.
+                for round_index in range(args.rounds):
+                    order = (("upstream", True), ("port", False),
+                             ("port", False), ("upstream", True))
+                    for trial, (build, use_state) in enumerate(order, 1):
+                        bundle = args.port if build == "port" else args.upstream
+                        source = args.port_preset if build == "port" else args.upstream_state
+                        stem = args.output / (f"r{round_index + 1}-b{block}-i{instances}-"
+                                              f"{mode}-{trial}-{build}")
+                        result = run_one(args, mode if build == "port" else "cpu",
+                                         block, instances, stem, source, bundle, use_state)
+                        result.update(build=build, instances=instances,
+                                      round=round_index + 1, trial=trial,
+                                      release_record=records[build])
+                        results.append(result)
+                        audio_hashes[build].append(sha256(Path(result["wav"])))
     summary = {"schema": "tone3000.benchmark.v1", "status": "smoke-not-a-result" if args.smoke else "complete",
                "host": str(args.host), "input": {"path": str(args.input), "sha256": sha256(args.input),
                "rate": input_rate, "frames": frames}, "rounds": args.rounds, "blocks": list(BLOCKS),
-               "modes": list(MODES), "upstream_executable": str(upstream_executable),
+               "modes": list(MODES), "instances": list(INSTANCE_COUNTS), "upstream_executable": str(upstream_executable),
                "port_executable": str(port_executable), "qos": qos, "results": results,
                "repeatability": {key: len(set(value)) == 1 for key, value in audio_hashes.items()},
                "limitations": ["Upstream v0.0.14 has no GPU trace marks and is run CPU-only.",
