@@ -1615,3 +1615,23 @@ and provenance. It must produce fresh signed, notarized, stapled and Gatekeeper-
 accepted bytes before any release review or publication. The prior package hash
 `461e793be1ca366c8fd915b985e80a70296326fd21c163badb5f978eefa3c5f7` remains a
 recovery reference only.
+
+## 2026-12-27 execution-loop update — 13:13 UTC
+
+The fresh public Pulp 1.317.0 A1 runtime matrix completed as a diagnostic run
+and failed the release gates. It recorded all 18 cells, 582 files and
+233,716 callbacks. Across the run there were 2,838 deadline misses and 793
+callback overruns, 70,312 GPU blocks and zero reported fallbacks. Repeated WAVs
+and isolated CPU controls matched, but lane 4 at 44.1 kHz exceeded the residual
+limit in all three buffer cells, with peak residuals from -92.1282 to -92.1859
+dBFS. The 96 kHz GPU first signed-sum check also failed at
+`-1.6026659762355848` versus `-1.60268`. Only the 48 kHz single-instance
+128-frame cell retained a comparison. No matrix cell qualifies v0.0.4.
+
+The verified diagnostic receipt is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/qualified-source-matrix-1304/m3/rates/diagnostic.json`,
+1,082,312 bytes, SHA-256
+`ec0118ef97cbda13f0962c68c50d7582bff37f64f40dc5123cb26df665abf44d`.
+The matrix lane is auditing the overrun classification and will open a small
+harness repair only if the finding is locally actionable. The failed runtime
+result remains diagnostic and does not claim A2 realtime support.
