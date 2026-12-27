@@ -153,6 +153,42 @@ class InstallerChecks(unittest.TestCase):
         self.assertTrue(any(c[0] == gate.WRAPTOOL and c[-1].suffix == ".aaxplugin"
                             for c in calls))
 
+    def _prepare_pace_payload(self, identifier=gate.PACE_ID):
+        bundle = self.bundles["AAX"]
+        inner = bundle / gate.PACE_BUNDLE
+        signature = inner / "Contents/Resources/Signatures/codesign.dsig"
+        signature.parent.mkdir(parents=True)
+        signature.write_bytes(b"synthetic PACE signature")
+        (inner / "Contents/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": identifier,
+            "CFBundleVersion": "6.0.1.6847",
+            "CFBundleShortVersionString": "6.0.1 GM (b6847, f802503d)",
+            "CFBundleExecutable": "__Pace_Eden",
+            "CFBundlePackageType": "BNDL",
+        }))
+        link = bundle / gate.PACE_LINK
+        link.parent.mkdir(parents=True)
+        link.symlink_to(gate.PACE_LINK_TARGET)
+        return bundle
+
+    def test_pace_metadata_is_required_when_nested_bundle_exists(self):
+        self._prepare_pace_payload()
+        with self.assertRaisesRegex(ValueError, "outer Distribution metadata reference mismatch"):
+            self.check()
+
+    def test_pace_metadata_id_must_be_the_pace_bundle_id(self):
+        self._prepare_pace_payload(identifier="com.example.unrelated")
+        document = ET.parse(self.distribution)
+        parent = next(ref for ref in document.findall("pkg-ref[bundle-version]")
+                      if ref[0][0].get("path", "").endswith(".aaxplugin"))
+        aax_path = next(path for path, fmt in gate.BUNDLES.items() if fmt == "AAX")
+        ET.SubElement(parent[0], "bundle", path=str(aax_path / gate.PACE_BUNDLE),
+                      id="com.example.unrelated", CFBundleVersion="6.0.1.6847",
+                      CFBundleShortVersionString="6.0.1 GM (b6847, f802503d)")
+        document.write(self.distribution)
+        with self.assertRaisesRegex(ValueError, "nested PACE metadata mismatch"):
+            self.check()
+
     def test_partial_pace_envelope_fails_closed(self):
         bundle = self.bundles["AAX"]
         (bundle / "Contents/Resources/__Pace_Eden").mkdir(parents=True)
@@ -202,6 +238,9 @@ class InstallerChecks(unittest.TestCase):
         subprocess.run(["pkgutil", "--expand-full", archive, expanded], check=True)
         self.assertEqual(5, len(ET.parse(expanded / "Distribution").findall("pkg-ref[bundle-version]")))
         self.assertEqual(5, len(gate.check_distribution(expanded)))
+        aax_ref = next(ref for ref in ET.parse(expanded / "Distribution").findall("pkg-ref[bundle-version]")
+                       if ref[0][0].get("path", "").endswith(".aaxplugin"))
+        self.assertEqual(2, len(aax_ref[0]), "productbuild must retain nested PACE metadata")
 
     def test_missing_au(self):
         shutil.rmtree(self.bundles["AU"])

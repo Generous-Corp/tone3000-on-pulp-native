@@ -177,10 +177,12 @@ def check_distribution(root):
             expected = {"path": str(bundle), "id": bundle_identifier(BUNDLES[bundle]),
                         "CFBundleVersion": VERSION, "CFBundleShortVersionString": VERSION}
             children = list(ref[0]) if len(ref) == 1 else []
+            nested = root / filename / "Payload" / Path(str(bundle)) / PACE_BUNDLE
+            expected_child_count = 2 if BUNDLES[bundle] == "AAX" and nested.is_dir() else 1
             require(receipt not in metadata and ref.attrib == {"id": receipt}
                     and not "".join(ref.itertext()).strip() and len(ref) == 1
                     and ref[0].tag == "bundle-version" and not ref[0].attrib
-                    and len(children) in (1, 2)
+                    and len(children) == expected_child_count
                     and children[0].tag == "bundle" and not len(children[0])
                     and children[0].attrib == expected,
                     "outer Distribution metadata reference mismatch")
@@ -188,17 +190,17 @@ def check_distribution(root):
                 require(BUNDLES[bundle] == "AAX" and children[1].tag == "bundle"
                         and not len(children[1]),
                         "outer Distribution nested PACE metadata mismatch")
-                nested = root / filename / "Payload" / Path(str(bundle)) / PACE_BUNDLE
                 try:
                     nested_info = plistlib.loads((nested / "Contents/Info.plist").read_bytes())
                 except (OSError, plistlib.InvalidFileException, TypeError):
                     nested_info = {}
                 nested_expected = {"path": str(bundle / PACE_BUNDLE),
-                                   "id": nested_info.get("CFBundleIdentifier"),
+                                   "id": PACE_ID,
                                    "CFBundleVersion": nested_info.get("CFBundleVersion"),
                                    "CFBundleShortVersionString": nested_info.get(
                                        "CFBundleShortVersionString")}
-                require(all(value is not None for value in nested_expected.values())
+                require(nested_info.get("CFBundleIdentifier") == PACE_ID
+                        and all(value is not None for value in nested_expected.values())
                         and children[1].attrib == nested_expected,
                         "outer Distribution nested PACE metadata mismatch")
             metadata.add(receipt)
