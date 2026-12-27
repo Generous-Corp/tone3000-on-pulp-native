@@ -1,9 +1,30 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 02:22 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 02:48 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
+
+## 2026-12-27 at 02:48 UTC
+
+[v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) remains the latest public release. The current main branch includes auth and eligibility repairs. A2 still selects CPU. No v0.0.4 installer is approved.
+
+- [TONE3000 PR 54](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/54) is an unarmed draft. [The reviewed head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/5f35183b701e2bdc245eaacb528c4543c0d39cd7) excludes Pulp 1.315.0 and its digest. Eight evidence records matched. Astra cleared the full diff. The 112 release tests passed without skips. Six checks passed and [native macOS](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52045106794/job/160922736057) was queued. [Pulp 1.316.0](https://github.com/Generous-Corp/pulp/pull/14322) is the prospective editor SDK. It still needs an official archive and independent scan. M5s owns delivery, including the later SDK with A2.
+- [Pulp PR 14326](https://github.com/Generous-Corp/pulp/pull/14326) carries [the private CPU reference and shader preparation](https://github.com/Generous-Corp/pulp/commit/9efb4749f9acfbc1377b2225f6e5d2f31f432c0c). [Pulp PR 14324](https://github.com/Generous-Corp/pulp/pull/14324) carries [the program descriptor](https://github.com/Generous-Corp/pulp/commit/ac1f68d58f79586ab2c2b321307440ce516abaf1). Both are draft, unarmed and Astra reviewed. Both gate runs exited zero with 30 checks deferred. Neither exposes GPU playback.
+- The reset test failed at `reset_queue_completion` before the fix. Local commit `a1268615c15122541ba6400606537b72667d3a1c` passed three M3 runs and four CTests. The immediate release probe reported worst error 1.31132e-07, bit-exact reset and position wrap, and no copies during streaming. Shared I/O part 2 and the CPU provider need integration with this change. The queue fence is on the control thread.
+- Private dispatcher `94556dfa168ba47d966b7223a316b77434b6632f` passed 297 assertions in five session cases, 516 in seven factory cases and 2,119 in 32 node cases for each of seeds 11, 37 and 823. Astra held it for identity revocation after failed quiescence and device loss, negative controls through both interfaces, and missing calibrated admission. M5 owns the first three repairs. M5s owns the last, including shared deadlines for coalesced quanta. The Apple M3 Ultra reports vendor 4203 and device ID 0. M5s is checking this identity against the native runtime.
+- The M3 functional restore diagnostic at `ef2b093316a748fedbf8ed3f4a30983b9543d3c5` on held SDK 1.309.0 passed 12 of 18 cases, including all nine 32/64/128-frame cases. Both routes missed delivery at 44.1 kHz with 256/512/1024, 48 kHz with 512/1024, and 96 kHz with 1024. The M5 run also saw double misses. Settled counters and fresh release-byte runs remain necessary. This diagnostic does not qualify realtime A2 or independent instances. Comparative performance work follows v0.0.4.
+- [Pulp PR 14279](https://github.com/Generous-Corp/pulp/pull/14279) has a local repair at `47facfe116c4621292d06eddaec0e6a16ea6272f`. The external Vellum regression returned 9.8.7 before repair and an empty value after. Astra cleared the change. TONE preflight passed 141 tests and rejected the official 1.315.0 archive. Staging passed 177 tests and synthetic five-format packaging. Further SDK checks, real package signing without Fusion, notarization, Gatekeeper, exact Logic, REAPER and Pro Tools receipts, final Astra review and publication remain open.
+
+| Record | Bytes | SHA-256 |
+|---|---:|---|
+| M3 CPU reference gates | 46,897 | `65b1e1ee95200382dca25a83dbc2eef31481664c6f8485910bdc7f7ff784d5a4` |
+| M3 reset failing control | 72 | `9b7b46264a38ff437fac3a6b12f389333d841f5f08473e7f199903257c5932e5` |
+| M3 reset after repair, each of three runs | 164 | `8525943e8037d79b29f9ce97ee9ae91bdbe13997ba3ac9e47967968b5c8347a8` |
+| M3 reset CTests | 767 | `a5884e5824bada5e87b46394327b14012a503fe1ac525ae90b38acc14bf5e43d` |
+| M3 Dawn device report | 1,357 | `90d170ff17a6ee9803de8b4a68416b7cb0513f86bd0371509a37520c81e41455` |
+| M3 functional matrix on 1.309.0 | 51,579 | `9f8eba9cfd5e4e7079b352e4c253f28fd6800c44e3eac6eca68e43d89b598c82` |
+| SDK preflight suite at `85e5995f339ba3b266600cc0354103a06d4bf34e` | 17,144 | `7add9cd2701b839d67dadd74ebce9d7817efcb14199b57def63b16cb186df3f7` |
 
 ## 2026-12-27 at 02:22 UTC
 
