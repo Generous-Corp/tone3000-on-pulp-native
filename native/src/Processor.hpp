@@ -775,9 +775,9 @@ private:
     bool simple = true;
     bool compact = true;
     bool normalizeNam = false;
-    // New instances prefer the GPU. Untagged projects predate that default
-    // and keep their original CPU state bytes until the user makes a choice.
-    bool gpuRequested = true;
+    // GPU support is built in. Only an explicit selection or a saved GPU
+    // preference opts in. Preserve tagless projects until the first choice.
+    bool gpuRequested = false;
     bool legacyCpuState = false;
     int gpuChainSamples = 0;
     uint32_t route = 0;

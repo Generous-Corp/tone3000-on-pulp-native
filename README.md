@@ -17,9 +17,9 @@ cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH
 ```
 
 The default macOS build produces Standalone, AUv2, VST3, and CLAP.
-New instances prefer the GPU for eligible 48 kHz A1 WaveNet models when
-the host runs at 44.1, 48 or 96 kHz. Use **CPU/GPU** in the editor footer
-to change the preference.
+New instances start on **CPU**. All five macOS release formats include
+GPU audio support. Select **GPU** in the editor footer for an eligible
+48 kHz A1 WaveNet model at a host rate of 44.1, 48 or 96 kHz.
 Existing projects keep their saved choice. Older projects without a saved
 GPU preference stay on CPU.
 
