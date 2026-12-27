@@ -436,6 +436,27 @@ def validate_required_observation(value, name: str, manifest_provenance: dict,
         require(fields and all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=[^\s=]+", field)
                                for field in fields),
                 f"required observation {name} must use process fields")
+        # Process identity is a positive identity observation. Reject result
+        # fields that could smuggle a failed or unverified observation through
+        # an otherwise valid-looking ``pid=...`` string.
+        success_words = {"ok", "pass", "passed", "success", "succeeded",
+                         "verified", "complete", "completed", "true", "yes", "1"}
+        result_fields = {"passed", "success", "verified", "ok", "status", "result", "state"}
+        failure_fields = {"error", "failure", "failed", "exception"}
+        failure_fragments = ("error", "fail", "exception", "timeout")
+        for field in fields:
+            key, result = field.split("=", 1)
+            normalized_key = key.casefold()
+            # Process identity is positive evidence. Explicit error/failure
+            # fields are never admissible, even when their value is a benign
+            # looking word, because a producer must omit them rather than
+            # smuggle a failed observation through this free-form grammar.
+            require(normalized_key not in failure_fields and
+                    not any(fragment in normalized_key for fragment in failure_fragments),
+                    f"required observation {name} failed")
+            if normalized_key in result_fields:
+                require(result.casefold() in success_words,
+                        f"required observation {name} failed")
         process_ids = [field[4:] for field in fields if field.startswith("pid=")]
         require(len(process_ids) == 1 and re.fullmatch(r"[0-9]+", process_ids[0]) is not None
                 and int(process_ids[0]) > 0,

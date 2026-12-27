@@ -382,6 +382,64 @@ The table identifies private records by SHA-256. None represents a distributable
 | Unbound VST3 transcript | 29,226 | `d4dfa7c8a3d71c350ea566be292b33df7e2598129fd21ccd9a5079791dad1a3b` |
 | Harness review | 2,145 | `77dabd4e8a972091cf113a6b761ec88463bd136c5240888406fa12767c550a5d` |
 
+## 2026-12-27 at 07:51 UTC
+
+PR59 successor head `380fac215670fedab32249cbb3c4e635bf8516a4` restored the
+multi-instance lifecycle executable and workflow invocation. Its fresh Astra
+review returned HOLD because the ledger entry at the time still described the
+predecessor `a87929555e3766ea0f4f9f0c260dfe3431113963` and because the live
+receipt schema and tests had been deleted from the cumulative diff. The review
+receipt is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr59-380fac2/review.txt`,
+1,874 bytes, SHA-256
+`1f5a568e2f52812880ea768a09bff69670f49290e1df2316f0dc67ba87c1580e`.
+The corresponding run log is 205,117 bytes, SHA-256
+`ab4d6ea646fa17d8c336fb4c71799d90047ea6cca878f276de3ff2e26f3c1e8b`.
+
+The repair worktree restored `tools/release/live_receipt_schema.py` and
+`tools/release/test_live_receipt_schema.py`. Its full release-validator suite
+ran 208 tests with four skips at
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-live-schema-repair-tests.log`,
+3,523 bytes, SHA-256
+`90c7dcb99073c2aa16660af509bb42dfa22ecbfb7df8af067092838d21d4b907`.
+The 380fac2 CI and Astra receipts remain historical for that exact head. The
+successor produced by this repair has no exact-head CI or Astra receipts yet.
+Until those are regenerated, all earlier PR59 snapshots are explicitly
+excluded from qualification. A2 realtime support, corrected SDK eligibility,
+signing, live-host verification and publication remain unresolved.
+
+## 2026-12-27 at 07:03 UTC
+
+PR59 exact head `64b49288deaa63cf36cfe789b67a028fd1002fde` passed all seven
+required checks and was marked ready, but the post-CI Astra review returned
+HOLD. The review found that the ICNS PNG parser accepted an IDAT-before-IHDR
+ordering and other malformed chunk layouts, and that the shipping report was
+not regenerated against the exact staged executable. A successor repair is
+being prepared in an isolated worktree. It remains draft and unarmed.
+
+The full check-runs snapshot is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-64b4928-ci-snapshot.json`,
+23,438 bytes, SHA-256
+`80a5eae1715f82fa08e3131f12b71b49ea20e2ac6abf6a6aa4a1f17b284cf1c5`. Its
+compact projection is
+`/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/tone59-0639-checks-green.json`,
+1,638 bytes, SHA-256
+`681683e92f7b2b4791cc2c189b282dec6a2165fc1a03b15c8576401279ab88a2`.
+The native macOS job log was downloaded twice and matched at
+`/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/tone59-0639-macos.log`
+and `tone59-0639-macos-repeat.log`, each 133,501 bytes, SHA-256
+`f0f6e2ff4d7e2bc1f93a72c3f41aa54e299731bbc20973c173c5aea14b87cbfa`.
+The reconciliation record is
+`/Users/danielraffel/Library/Logs/tone3000-release/v004-0129/tone59-0639-reconciliation.json`,
+1,831 bytes, SHA-256
+`eb684def15e285d2d2c9f21ec8b85b0c246cd44f96b3bf3423277764ec961f2e`.
+The post-CI Astra review is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr59-64b4928-postci/run.log`,
+2,680 bytes, SHA-256
+`796bb7fda190fa395eee0f4e7e1af5ffb5088c8b1c4a524fe3c57b7be342d731`.
+These are staging and review receipts only. They do not qualify the SDK,
+A2 realtime support, signed packaging, live hosts or public publication.
+
 ## Persistent execution-loop update — 19:16 UTC
 
 PR51 exact head `52e32376e93d8eabf1ace0af15284b730eb7f88e` remains open, draft and unarmed. CodeQL, Linux x64, Windows x64 and all three Analyze checks are successful. Native macOS acceptance remains queued as job `160754643215` in run `51992778992` with labels `self-hosted`, `macOS`, `ARM64`, `tone3000-native-gate`, no runner assigned and no start time. A bounded Shipyard read reports `blocked_on=draft` and the next action is to mark the PR ready only after author-side checks are complete.

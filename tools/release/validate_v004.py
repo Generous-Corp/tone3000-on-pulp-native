@@ -22,6 +22,7 @@ from pathlib import Path
 from xml.parsers.expat import ExpatError
 
 NAME = "TONE3000 Native Preview"
+TARGET = "Tone3000Native"
 BUNDLE_ID = "com.generouscorp.tone3000.preview"
 VERSION = "0.0.4"
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -228,10 +229,15 @@ def archive_provider(snapshot):
 
 def check_build_info(record, fmt, args, sdk_hash, vellum_hash):
     product, sdk, pins = record["product"], record["pulp_sdk"], record["runtime_pins"]["pulp"]
+    build = record["build"]
     require(record["schema"] == "pulp.build-info.v1" and product["name"] == NAME
+            and product.get("target") == TARGET
             and product["bundle_id"] == BUNDLE_ID and product["format"] == fmt
             and product["version"] == VERSION and product["source_git_sha"] == args.source
-            and product["source_git_dirty"] is False and record["build"]["type"] == "Release",
+            and product["source_git_dirty"] is False and build["type"] == "Release"
+            and type(build.get("archs")) is list and build["archs"] == ["arm64"]
+            and isinstance(build.get("min_os"), dict)
+            and build["min_os"].get("platform") == "macos",
             f"{fmt}: dirty or mismatched product provenance")
     require(sdk["provenance_kind"] == "release" and pins["source_git_dirty"] is False
             and pins["build_type"] == "Release" and sdk["version"] == pins["sdk_version"] == args.sdk
