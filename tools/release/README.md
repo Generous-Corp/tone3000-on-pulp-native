@@ -105,7 +105,12 @@ on the AAX. Only these PACE paths may use the reserved names, including
 `Signatures`. Both subtrees have a fixed inventory. The nested bundle contains
 only its Info.plist, executable, CodeResources and regular signature file.
 
-Requires Apple command line tools, Python 3 and PACE Fusion’s `wraptool`.
+Requires Apple command line tools, Python 3 and the PACE `wraptool` verifier when an AAX bundle is present.
+Fusion copy protection is optional. An AAX release that uses ordinary PACE signing
+without Fusion protection must continue through Apple signing, notarization,
+stapling and package validation without waiting for Fusion activation or account
+provisioning. If Fusion protection is explicitly enabled, record its configuration
+and receipt as a separate gate.
 Validation never installs or publishes. Verify both SDKs before building and
 retain the accepted notarization, AAX Validator and live host receipts separately.
 
