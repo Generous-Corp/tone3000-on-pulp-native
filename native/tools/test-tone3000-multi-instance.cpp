@@ -94,6 +94,10 @@ void compare(const std::vector<float>& actual, const std::vector<float>& expecte
 HostPtr restore(const std::vector<std::uint8_t>& state) {
   auto host = std::make_unique<Host>(createDeterministicTone3000);
   require(host->load_state(state), "fresh instance rejected saved state");
+  auto& processor = static_cast<t3k::Processor&>(*host->processor());
+  if (processor.blockHasTiers(0))
+    require(processor.blockSettings(0)->modelSize == 0.0f,
+            "deterministic restored control did not retain the Lite tier");
   host->prepare(48000, static_cast<int>(blockFrames), 2, 2);
   require(host->save_state() == state, "fresh instance changed saved state after prepare");
   return host;
@@ -103,6 +107,9 @@ HostPtr restoreWithGains(const std::vector<std::uint8_t>& state, float input, fl
   auto host = std::make_unique<Host>(createDeterministicTone3000);
   require(host->load_state(state), "gain control rejected saved state");
   auto& processor = static_cast<t3k::Processor&>(*host->processor());
+  if (processor.blockHasTiers(0))
+    require(processor.blockSettings(0)->modelSize == 0.0f,
+            "deterministic gain control did not retain the Lite tier");
   auto settings = processor.blockSettings(0);
   require(settings.has_value(), "gain control lost its model block");
   settings->input = input;
@@ -122,6 +129,9 @@ HostPtr makeDirect(const std::filesystem::path& model, std::size_t index, bool e
   settings->input = 0.42f + static_cast<float>(index) * 0.04f;
   settings->output = 0.58f - static_cast<float>(index) * 0.03f;
   require(processor.setBlockSettings(0, *settings), "direct control settings failed");
+  if (processor.blockHasTiers(0))
+    require(processor.blockSettings(0)->modelSize == 0.0f,
+            "deterministic direct control did not select the Lite tier");
   host->prepare(48000, static_cast<int>(blockFrames), 2, 2);
   return host;
 }
@@ -213,36 +223,72 @@ int main(int argc, char** argv) {
     std::cout << "four same-model instances matched restored controls and differed from bypass\n";
 
     // A model that emits a fixed waveform can satisfy replay and bypass checks
-    // when each lane has different gains. Identical settings with different input
-    // histories must settle to distinguishable audio, including every continuation
-    // block after the histories diverge.
+    // when each lane has different gains. Freeze isolated references for both
+    // exact input sequences before running the simultaneous probes, then compare
+    // every divergent continuation block against its own reference.
     {
+      auto referenceA = restore(instances[0].state);
+      auto referenceB = restore(instances[0].state);
+      for (std::size_t block = 0; block < warmBlocks; ++block) {
+        const auto input = makeInput(0, block);
+        compare(processBlock(*referenceB, input), processBlock(*referenceA, input),
+                "identical input histories diverged before the control");
+      }
+      Blocks expectedA, expectedB;
+      for (std::size_t block = 0; block < continuationBlocks; ++block) {
+        expectedA[block] = processBlock(*referenceA, makeInput(0, warmBlocks + block));
+        expectedB[block] = processBlock(*referenceB, makeInput(1, warmBlocks + block));
+        requireSignal(expectedA[block]);
+        requireSignal(expectedB[block]);
+        require(peakDifference(expectedA[block], expectedB[block]) > 1e-4f,
+                "same-settings reference ignored distinct input histories");
+      }
+      unload(referenceA);
+      unload(referenceB);
+
       auto inputProbeA = restore(instances[0].state);
       auto inputProbeB = restore(instances[0].state);
       for (std::size_t block = 0; block < warmBlocks; ++block) {
         const auto input = makeInput(0, block);
-        compare(processBlock(*inputProbeB, input), processBlock(*inputProbeA, input),
-                "identical input histories diverged before the control");
+        processBlock(*inputProbeA, input);
+        processBlock(*inputProbeB, input);
       }
       for (std::size_t block = 0; block < continuationBlocks; ++block) {
-        const auto outputA = processBlock(*inputProbeA, makeInput(0, warmBlocks + block));
-        const auto outputB = processBlock(*inputProbeB, makeInput(1, warmBlocks + block));
-        requireSignal(outputA);
-        requireSignal(outputB);
-        require(peakDifference(outputA, outputB) > 1e-4f,
-                "same-settings model output ignored distinct input histories");
+        compare(processBlock(*inputProbeA, makeInput(0, warmBlocks + block)), expectedA[block],
+                "input A diverged from its isolated continuation reference");
+        compare(processBlock(*inputProbeB, makeInput(1, warmBlocks + block)), expectedB[block],
+                "input B diverged from its isolated continuation reference");
       }
       unload(inputProbeA);
       unload(inputProbeB);
     }
 
     // Same-input controls that vary exactly one gain must settle to different
-    // audio. This catches a process-wide gain cache that ignores per-instance
-    // settings while still allowing the input-history control above to pass.
+    // audio. Freeze each gain configuration independently before creating the
+    // simultaneous probes so a shared last-applied gain cannot hide a mismatch.
     {
       const auto& base = static_cast<t3k::Processor&>(*instances[0].host->processor());
       const auto baseSettings = base.blockSettings(0);
       require(baseSettings.has_value(), "gain controls lost the base model block");
+      const auto renderGainReference = [&](float inputGain, float outputGain) {
+        auto host = restoreWithGains(instances[0].state, inputGain, outputGain);
+        std::vector<float> expected;
+        for (std::size_t block = 0; block <= warmBlocks; ++block)
+          expected = processBlock(*host, makeInput(0, block));
+        requireSignal(expected);
+        unload(host);
+        return expected;
+      };
+      const auto expectedBase = renderGainReference(baseSettings->input, baseSettings->output);
+      const auto expectedInput = renderGainReference(baseSettings->input + 0.1f,
+                                                     baseSettings->output);
+      const auto expectedOutput = renderGainReference(baseSettings->input,
+                                                      baseSettings->output - 0.1f);
+      require(peakDifference(expectedBase, expectedInput) > 1e-4f,
+              "isolated input gain did not change settled audio");
+      require(peakDifference(expectedBase, expectedOutput) > 1e-4f,
+              "isolated output gain did not change settled audio");
+
       auto inputReference = restoreWithGains(instances[0].state, baseSettings->input,
                                              baseSettings->output);
       auto inputChanged = restoreWithGains(instances[0].state, baseSettings->input + 0.1f,
@@ -255,13 +301,11 @@ int main(int argc, char** argv) {
         const auto changedInput = processBlock(*inputChanged, input);
         const auto changedOutput = processBlock(*outputChanged, input);
         if (block != warmBlocks) continue;
-        requireSignal(reference);
-        requireSignal(changedInput);
-        requireSignal(changedOutput);
-        require(peakDifference(reference, changedInput) > 1e-4f,
-                "per-instance input gain did not change settled audio");
-        require(peakDifference(reference, changedOutput) > 1e-4f,
-                "per-instance output gain did not change settled audio");
+        compare(reference, expectedBase, "base gain probe diverged from its isolated reference");
+        compare(changedInput, expectedInput,
+                "input gain probe diverged from its isolated reference");
+        compare(changedOutput, expectedOutput,
+                "output gain probe diverged from its isolated reference");
       }
       unload(inputReference);
       unload(inputChanged);
