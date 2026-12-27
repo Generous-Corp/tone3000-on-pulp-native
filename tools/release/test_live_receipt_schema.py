@@ -61,7 +61,9 @@ class ReceiptSchema(unittest.TestCase):
                       "GPU audio · CPU NAM 1 · CPU NAM 2",
                       "GPU audio · GPU blocks 1 · +384 samples · +1536 samples",
                       "CPU audio · GPU preferred · Audio processing has not started",
-                      "CPU audio · GPU blocks 1 · GPU blocks 0"):
+                      "CPU audio · GPU blocks 1 · GPU blocks 0",
+                      "CPU audio · GPU preferred · GPU audio supports 44.1, 48 and 96 kHz hosts",
+                      "Audio engine unknown · +384 samples"):
             with self.assertRaises(ValueError):
                 validate_gpu_status_observation(value, "gpu_status_message")
         for value in ("CPU audio · GPU preferred · No compatible GPU adapter",
@@ -90,6 +92,8 @@ class ReceiptSchema(unittest.TestCase):
                 {"eligible": False, "reason": "unavailable"},
                 {"gpu_eligible": False, "reason": "unavailable"},
                 {"gpu_eligible": True, "reason": "ok", "status": "failed"},
+                {"eligible": True, "reason": "GPU available", "eligibility_reason": "GPU unavailable"},
+                {"eligible": True, "reason": "GPU available", "eligibility_reason": 1},
         ):
             with self.assertRaises(ValueError):
                 validate_eligibility_observation(value, "eligibility")

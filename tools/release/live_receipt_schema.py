@@ -184,13 +184,16 @@ def validate_gpu_status_observation(value, name: str):
                        "could not initialize", "transport preparation failed",
                        "no compatible gpu adapter", "only a software gpu adapter",
                        "gpu backend is unavailable", "gpu audio provider could not initialize",
-                       "gpu audio does not support", "audio processing has not started")
+                       "gpu audio does not support", "gpu audio supports 44.1, 48 and 96 khz hosts",
+                       "audio processing has not started")
 
     def validate_status_text(status: str) -> str:
         normalized = status.strip().casefold()
         label, separator, detail = normalized.partition(" · ")
         require(label in labels,
                 f"required observation {name} must use a supported GPU status")
+        require(label != "audio engine unknown",
+                f"required observation {name} cannot use an indeterminate audio engine")
         require(not any(phrase in normalized for phrase in failure_phrases),
                 f"required observation {name} must use a supported GPU status")
         block_counts = []
@@ -328,7 +331,15 @@ def validate_eligibility_observation(value, name: str):
     has_gpu_eligible = "gpu_eligible" in value
     eligible = value.get("eligible")
     gpu_eligible = value.get("gpu_eligible")
-    reason = value.get("reason", value.get("eligibility_reason"))
+    reason_aliases = [value[key] for key in ("reason", "eligibility_reason") if key in value]
+    require(reason_aliases,
+            f"required observation {name} must include a reason")
+    reasons = []
+    for key in ("reason", "eligibility_reason"):
+        if key in value:
+            reasons.append(text_value(value[key], f"required observation {name}.{key}"))
+    require(len({reason.strip().casefold() for reason in reasons}) == 1,
+            f"required observation {name} has contradictory reason aliases")
     if has_eligible:
         require(type(eligible) is bool,
                 f"required observation {name} must include a boolean eligibility")
@@ -344,8 +355,6 @@ def validate_eligibility_observation(value, name: str):
                 f"required observation {name} has contradictory eligibility")
     require(has_eligible or has_gpu_eligible,
             f"required observation {name} must include a boolean eligibility")
-    require(isinstance(reason, str) and reason.strip(),
-            f"required observation {name} must include a reason")
     return value
 
 
