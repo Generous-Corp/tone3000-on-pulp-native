@@ -1,27 +1,41 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 03:41 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 03:55 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
-## 2026-12-27 at 03:47 UTC
+## 2026-12-27 at 03:55 UTC
 
-The [TONE3000 native acceptance jobs](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions) for PRs 54, 55, 56 and 57 remain queued on their exact draft heads. A read-only M3 fleet diagnosis found the runner loaded and healthy, with both macOS guest slots occupied by older Vellum work. Fair-share admission is yielding to that work. M5 and M5s have no `tone3000-native-gate` lane. This is an external capacity gate, not a source failure. No queue, runner or workflow mutation was made.
+The TONE3000 native macOS acceptance jobs for [PR 54](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52045106794/job/160922736057), [PR 55](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52047300354/job/160929833748), [PR 56](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52047852257/job/160931597247) and [PR 57](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52050382720/job/160939781663) were queued at the last check. Both M3 macOS guest slots were running older Vellum jobs. M3’s runner was healthy. Neither M5 nor M5s had a `tone3000-native-gate` lane.
 
-The Pulp [PR 14324](https://github.com/Generous-Corp/pulp/pull/14324) macOS run completed successfully and is in the merge queue at `ac1f68d58f79586ab2c2b321307440ce516abaf1`. PR 14326's macOS job is still running the exact A2 reference checkout. The official v1.316.0 Darwin arm64 SDK archive has not been published yet. The independent Vellum 0.2.13 archive is available and hash-verified. Its pinned Pulp source is `8901153de77a1ccf6147fc9acc21c53150859517`, Vellum source is `b3a316e926cab262e3c41890e8393b795f0bad4d`, shared renderer lock is `e9ea44e53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc`, and the archive SHA-256 is `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`. The exact tagged scanner and 30 fixture checks passed. This does not qualify a Pulp SDK until the official Pulp archive and SHA256SUMS exist.
+[Pulp PR 14324](https://github.com/Generous-Corp/pulp/pull/14324) entered the merge queue at [the reviewed program descriptor](https://github.com/Generous-Corp/pulp/commit/ac1f68d58f79586ab2c2b321307440ce516abaf1). The [build run](https://github.com/Generous-Corp/pulp/actions/runs/52046273144) for [Pulp PR 14326](https://github.com/Generous-Corp/pulp/pull/14326) succeeded at [the A2 reference commit](https://github.com/Generous-Corp/pulp/commit/9efb4749f9acfbc1377b2225f6e5d2f31f432c0c). Neither change establishes realtime A2 support.
 
-The private A2 CPU Part 4 repair is now `5f02a92db852bdd0dac0ffc0d8f889af6f151867` on top of the reviewed reset head. It fixes rollback of an unprepared A2 program when its provider has unrelated accepted work, and corrects the aggregate-ring boundary test to the actual accepted limits of 65,331 Lite and 32,563 Full frames. A new regression exercises a successful slot-0 submission while a second program is rejected by a foreign provider. The exact head is bundled locally and awaits fresh Astra review plus a governed M3 build. Earlier M3 reset probes and the dispatcher remain diagnostics only.
+**SDK delivery.** At 03:50 UTC the [Darwin arm64 job](https://github.com/Generous-Corp/pulp/actions/runs/52049985739/job/160938587113) for [Pulp 1.316.0](https://github.com/Generous-Corp/pulp/commit/8901153de77a1ccf6147fc9acc21c53150859517) was compiling. M5s owns delivery. Verify the official archive and `SHA256SUMS` when available. This version includes the editor repair. A later SDK must include the A2 provider and calibrated admission.
 
-The hosted VST3/CLAP receipt at private source `6aa5053319abdbcf064994a113e017173ba67b06` passed on M3 with SDK 1.302.0. It verified CPU state restore, four-instance isolation at 48 kHz and 128 frames, destruction of slot 2 with uninterrupted slots 1, 3 and 4, 44.1 kHz latency of 29 samples and 96 kHz latency of 76 samples. It does not qualify A2 realtime support, live Logic, REAPER or Pro Tools, signing, notarization or publication.
+The [Vellum 0.2.13 archive](https://github.com/Generous-Corp/vellum/releases/download/v0.2.13/vellum-sdk-0.2.13-darwin-arm64.tar.gz) matched [its pinned source](https://github.com/Generous-Corp/vellum/commit/b3a316e926cab262e3c41890e8393b795f0bad4d). The shared macOS Skia ZIP has SHA-256 `e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc`. The renderer lock has SHA-256 `213dce0e4e9324ac16adbe50419d6a4d6377ab78e4f5d8d0c1724882d85091a4`. The scan found zero forbidden markers across 27 native files. The tagged scanner could not check five symbols on a forwarding library. Independent symbol, load and byte inspection passed. All 30 SDK fixture tests and eight staging controls passed.
 
-The mandatory 44.1/48/96 kHz one/four-instance 32/64/128 matrix, corrected SDK build, live DAW receipts, signing, notarization and publication remain open. 256/512/1024 diagnostics and comparative performance work remain follow-up scope.
+**Astra reviews of private Pulp commits**
+
+- **Part 2, HOLD.** Shared I/O commit `6bb1408039343d105fe51cb6f634ffc4b3cdbc51` needs the physical history and qualification tests on that exact source. Record the binary identity, warm reuse, fresh history and position reset, zero audio transfers before and after reset, and retirement after a failed reset.
+- **Part 4, HOLD.** CPU provider commit `5f02a92db852bdd0dac0ffc0d8f889af6f151867` used the wrong Lite test boundary. Lite must accept 65,521 frames and reject 65,522. Full must accept 32,563 and reject 32,564. Tests must also prove two successful submissions across distinct slots of one arena with correct history, and immediate rollback and reuse of a second provider while the first still has accepted work. A successor requires a governed build, passing regressions and fresh review.
+- **Dispatcher, advisory approval.** Astra cleared the repair at `ebac3585456c76fe1e81c25a8af51cb190daf4b6`. M5s still owns deadline and calibration integration. TONE3000 must pass callback timing for each 128-frame model block.
+
+The hosted VST3/CLAP CPU test at private source `6aa5053319abdbcf064994a113e017173ba67b06` passed on M3 with SDK 1.302.0. It verified state restore, four-instance isolation at 48 kHz and 128 frames, destruction of slot 2 with uninterrupted slots 1, 3 and 4, 44.1 kHz latency of 29 samples and 96 kHz latency of 76 samples.
+
+The required 44.1/48/96 kHz one/four-instance 32/64/128-frame matrix, clean five-format build, signing, notarization, stapling, Gatekeeper checks, live Logic, REAPER and Pro Tools receipts on the exact shipping bytes, final review and publication remain open. Larger buffers and comparative performance work follow v0.0.4.
 
 | Evidence | Bytes | SHA-256 |
 |---|---:|---|
+| Pulp PR 14326 build result | 436 | `fab466a0e02bdd39e3a6a58de28b6b05825d0b8adafd275484b513485030ad60` |
+| Pulp 1.316.0 delivery check | 1,906 | `1894c918b31000c1f8901d850277bf5d5f584756cc77763d1b705ba926ba9af5` |
+| Pulp and Vellum input verification | 6,201 | `a7d939477112a85ff6f63eddcfacf6dbf04f5efa3020b2e9adb412002f659fff` |
 | Vellum archive | 75,520,545 | `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98` |
 | Vellum inspection | 6,103 | `58f57356e5d6b0a00e8c4ecb72f288c0ebcda79e5f98576c3ee043eacecebe35` |
-| Private A2 Part 4 bundle | 42,075 | `f2c15dd75964efbc9a882d80e6bb018f7a1e33df412a3997df6feb27e2c1a665` |
+| Part 2 hold | 2,395 | `784ccdf8095415ccb851885d7d904ed2c0728f87fd82af03ea2c58c342967e97` |
+| Held private Part 4 bundle | 42,075 | `f2c15dd75964efbc9a882d80e6bb018f7a1e33df412a3997df6feb27e2c1a665` |
+| Part 4 hold | 2,301 | `72e00edd9d322894c3e694a5493ddffb661c5a78ff31e25c12540dfc3626b1bb` |
+| Dispatcher advisory review | 1,345 | `5bf0a754bca8f881409d947b5579ae5038b311dd31cffadc2ad44f68435e5935` |
 | M3 hosted CPU receipt | 4,507 | `4e0e822192c0546acdd10c2592a9c23fd2f23b417b6fbcd88e3941770e1db208` |
 
 ## 2026-12-27 at 03:41 UTC
