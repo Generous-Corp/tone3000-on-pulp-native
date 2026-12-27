@@ -99,6 +99,7 @@ jobs:
             'build-formats/VST3/TONE3000 Format Test.vst3'
 
           python -B native/tools/test-render-restore.py "$renderer" fixtures/model.nam
+          python -B native/tools/test-nonwave-cpu-render.py "$renderer"
           python ci/prepare-render-input.py fixtures/input.wav
           mkdir -p reference candidate
           python -c 'from pathlib import Path; Path("reference/1.wav").write_bytes(bytes.fromhex(Path("ci/reference-arm64.hex").read_text()))'

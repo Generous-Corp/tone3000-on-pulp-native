@@ -87,6 +87,7 @@ jobs:
           "$build/tone3000-check-rig-state" "$T3K_INPUTS_ROOT/model.nam" "$T3K_INPUTS_ROOT/cabinet.wav" \
             "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" \
             "$build/VST3/TONE3000 Native Preview.vst3"
+          python3 -B "$project/native/tools/test-nonwave-cpu-render.py" "$build/tone3000-render-model"
           python3 "$project/native/tools/test-render-model-multi-vst3.py" \
             --renderer "$build/tone3000-render-model" \
             --vst3 "$build/VST3/TONE3000 Native Preview.vst3"
