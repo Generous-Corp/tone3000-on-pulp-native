@@ -1,6 +1,6 @@
 # TONE3000 GPU release status
 
-## Evidence through 22:22 UTC on 2026-12-27
+## Evidence through 22:27 UTC on 2026-12-27
 
 **Unsigned staging passed for all five macOS formats.** The public version
 remains [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3).
@@ -64,10 +64,12 @@ preference on CPU with 42 and 76 samples of rate-conversion delay. The
 48 kHz restore comparison measured zero peak difference. This narrower
 policy has no release approval. The A1 tests do not establish realtime A2.
 
-The updated private A2 probe reported zero peak error for all 12 CPU
-fallback cases, including four sibling-tier cases. It delivered zero GPU
-blocks. The reviewed private source and the older binary log have no
-independent build receipt tying them together.
+The updated private A2 probe reported zero peak error for 12 CPU fallback
+cases. Eight reported `no_record` and four reported `unreadable_record`.
+The separate sibling isolation control reported a peak difference of
+0.236467. A fresh build from clean private source reproduced both test
+executable hashes and all 12 cases. Each reported zero GPU blocks. The
+private SDK is excluded from the release.
 
 ### Independent A2 CPU instances
 
@@ -113,6 +115,8 @@ headless results concern CPU processing only.
 | Three-rate restore | 474 | `0ecb6be24c169a23d80347d636c1f4681ccd1c34d533ea82324a7f43c7ce7bbe` |
 | Four-instance CPU test | 1,409 | `4af2b39cfa188339f150e8655027c5535f3959f62ca314805dd941438c9d5a9d` |
 | Six buffer sizes on CPU | 7,445 | `1aced71334156aadf4856015ed767323032ad9e56179be98c1459c620dd19c94` |
+| Private A2 rebuild | 997 | `67dfcf2ec411aecb0e65758999d729b5c333faac076f7afe86a7a05cc0eac2d7` |
+| Private A2 rerun | 2,836 | `93c6ea6b782f0064107903692ee4416ff51ad2631b55f30c4077c361aa8b28de` |
 
 ### Remaining work
 
