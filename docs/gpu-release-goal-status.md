@@ -1,9 +1,20 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 01:45 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 02:00 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
+
+## 2026-12-27 at 02:00 UTC
+
+[Eligibility PR 53](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/53) [merged at 01:46:46 UTC](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/da104b00690e18766ed66da6386883024a14f1e4).
+The reviewed and merged trees both resolve to `47c00f680a2beb77db58376fad0b70d90246b08e`. This version still routes A2 to CPU.
+
+- [Vellum 0.2.13](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.13) includes [the first editor repair](https://github.com/Generous-Corp/vellum/pull/1606) and [the reopen repair](https://github.com/Generous-Corp/vellum/pull/1627). The Darwin arm64 archive is 75,520,545 bytes with SHA-256 `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`. The private M3 VST3 diagnostic passed ten Metal reopens and 61 frame checks with no retained layers at final close. Three of 30,342 blocks exceeded budget with realtime scheduling off. The receipt is 141,614 bytes with SHA-256 `b83134a0e2e29a1397f995e4075fad68eaaa3dc56f57a3e0295939e2ef07941d`. Live hosts still require new evidence from the shipped package.
+- [Pulp 1.314.1](https://github.com/Generous-Corp/pulp/releases/tag/v1.314.1) remains held. The [macOS SDK issue](https://github.com/Generous-Corp/pulp/issues/14167) remains open. The M5s release owner has been notified. No replacement archive has been verified.
+- Astra cleared the private A2 reference and identified repairs to the slot and epoch contract, capability error ordering and the CPU program's stream ownership. M3 is testing Dawn resource ownership. M5 owns fresh state after reprime and separate reuse of warm providers.
+- The repaired functional VST3 harness at local commit `78000d2f6261c452eece77374c971592987e3780` passed 72 Python tests. The transcript is 8,734 bytes with SHA-256 `f14d894e8325557766018911ab6d4555eace242c22d30030fb2dfc59d1727d74`. The new native matrix and full review are pending.
+- The live receipt verifier at local commit `672f440221afe3f62ec43805a6442ba632fe3b1b` passed 134 release tests with two skipped. Full-diff Astra review held it for missing observations, host and executable identity, fixture validation and other gaps. Receipt tests cannot substitute for observations inside the DAWs.
 
 ## 2026-12-27 at 01:45 UTC
 
