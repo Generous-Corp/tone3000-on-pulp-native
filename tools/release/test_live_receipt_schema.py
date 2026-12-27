@@ -53,7 +53,12 @@ class ReceiptSchema(unittest.TestCase):
 
         for value in ("GPU audio could not start", "GPU audio is disabled by configuration",
                       "GPU audio · GPU audio could not start", "GPU audio · GPU blocks -1",
-                      "GPU audio · GPU blocks nonsense"):
+                      "GPU audio · GPU blocks nonsense", "GPU audio · GPU blocks 0",
+                      "GPU ready · GPU blocks 12", "GPU audio · GPU blocks 1 · GPU blocks 0"):
+            with self.assertRaises(ValueError):
+                validate_gpu_status_observation(value, "gpu_status_message")
+        for value in ("CPU audio · GPU preferred · No compatible GPU adapter",
+                      "CPU audio · GPU preferred · Only a software GPU adapter is available"):
             with self.assertRaises(ValueError):
                 validate_gpu_status_observation(value, "gpu_status_message")
 
@@ -76,6 +81,7 @@ class ReceiptSchema(unittest.TestCase):
         for value in (
                 {"gpu_eligible": None, "reason": "bad"},
                 {"eligible": False, "reason": "unavailable"},
+                {"gpu_eligible": False, "reason": "unavailable"},
                 {"gpu_eligible": True, "reason": "ok", "status": "failed"},
         ):
             with self.assertRaises(ValueError):
@@ -137,6 +143,17 @@ class ReceiptSchema(unittest.TestCase):
         }
         with self.assertRaises(ValueError):
             validate_grouped_observation(malformed, "grouped", 1)
+        contradictory = {
+            "membership": [{"instance_id": 1, "id": 2}], "sequence": [1],
+        }
+        with self.assertRaises(ValueError):
+            validate_grouped_observation(contradictory, "grouped", 1)
+
+    def test_process_identity_requires_one_positive_pid(self):
+        with self.assertRaises(ValueError):
+            validate_required_observation("pid=0", "plugin_process_identity", self.provenance)
+        with self.assertRaises(ValueError):
+            validate_required_observation("pid=123 pid=456", "plugin_process_identity", self.provenance)
 
 
 if __name__ == "__main__":

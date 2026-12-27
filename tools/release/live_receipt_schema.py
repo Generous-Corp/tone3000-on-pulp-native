@@ -181,7 +181,10 @@ def validate_gpu_status_observation(value, name: str):
               "gpu + cpu fallback", "audio engine unknown"}
     failure_phrases = ("failed", "error", "invalid", "could not start",
                        "disabled by configuration", "unavailable",
-                       "could not initialize", "transport preparation failed")
+                       "could not initialize", "transport preparation failed",
+                       "no compatible gpu adapter", "only a software gpu adapter",
+                       "gpu backend is unavailable", "gpu audio provider could not initialize",
+                       "gpu audio does not support")
 
     def validate_status_text(status: str) -> str:
         normalized = status.strip().casefold()
@@ -190,6 +193,7 @@ def validate_gpu_status_observation(value, name: str):
                 f"required observation {name} must use a supported GPU status")
         require(not any(phrase in normalized for phrase in failure_phrases),
                 f"required observation {name} must use a supported GPU status")
+        block_counts = []
         if separator and label in {"gpu audio", "gpu ready", "gpu + cpu fallback", "cpu fallback",
                                    "audio engine unknown"}:
             segments = detail.split(" · ")
@@ -198,6 +202,7 @@ def validate_gpu_status_observation(value, name: str):
                     counter = segment.removeprefix("gpu blocks ")
                     require(counter.isdigit(),
                             f"required observation {name} must use non-negative GPU block counts")
+                    block_counts.append(int(counter))
                 elif segment.startswith("fallback "):
                     counter = segment.removeprefix("fallback ")
                     require(counter.isdigit(),
@@ -210,6 +215,14 @@ def validate_gpu_status_observation(value, name: str):
                     pass
                 else:
                     raise ValueError(f"required observation {name} has unsupported status detail")
+            require(len(block_counts) == 1 or all(item == block_counts[0] for item in block_counts),
+                    f"required observation {name} has contradictory GPU block counts")
+            if label == "gpu ready":
+                require(block_counts and block_counts[0] == 0,
+                        f"required observation {name} GPU ready status must report zero GPU blocks")
+            elif label == "gpu audio":
+                require(not block_counts or block_counts[0] > 0,
+                        f"required observation {name} GPU audio status must report delivered GPU blocks")
         return label
 
     if isinstance(value, str):
@@ -249,9 +262,12 @@ def _group_identity(value, name: str, index: int) -> str:
         require(identity, f"required observation {name} entry {index} must identify an instance")
         return identity
     if isinstance(value, dict):
-        for key in ("instance_id", "instance", "id", "index", "name"):
-            if key in value:
-                return _group_identity(value[key], name, index)
+        aliases = [key for key in ("instance_id", "instance", "id", "index", "name") if key in value]
+        require(aliases, f"required observation {name} entry {index} must identify an instance")
+        identities = [_group_identity(value[key], name, index) for key in aliases]
+        require(all(identity == identities[0] for identity in identities[1:]),
+                f"required observation {name} entry {index} has contradictory identity aliases")
+        return identities[0]
     raise ValueError(f"required observation {name} entry {index} must identify an instance")
 
 
@@ -301,18 +317,18 @@ def validate_eligibility_observation(value, name: str):
     if has_eligible:
         require(type(eligible) is bool,
                 f"required observation {name} must include a boolean eligibility")
+        require(eligible,
+                f"required observation {name} reports an ineligible fallback")
     if has_gpu_eligible:
         require(type(gpu_eligible) is bool,
                 f"required observation {name} must include a boolean GPU eligibility")
+        require(gpu_eligible,
+                f"required observation {name} reports an ineligible GPU path")
     if has_eligible and has_gpu_eligible:
         require(eligible == gpu_eligible,
                 f"required observation {name} has contradictory eligibility")
-    if has_eligible:
-        require(eligible,
-                f"required observation {name} reports an ineligible fallback")
-    else:
-        require(has_gpu_eligible,
-                f"required observation {name} must include a boolean eligibility")
+    require(has_eligible or has_gpu_eligible,
+            f"required observation {name} must include a boolean eligibility")
     require(isinstance(reason, str) and reason.strip(),
             f"required observation {name} must include a reason")
     return value
@@ -385,8 +401,10 @@ def validate_required_observation(value, name: str, manifest_provenance: dict,
                     f"required observation {name}.process_id must be positive")
         return value
     if name == "plugin_process_identity":
-        require(isinstance(value, str) and re.search(r"\bpid=\d+\b", value),
-                f"required observation {name} must identify a process id")
+        require(isinstance(value, str), f"required observation {name} must identify a process id")
+        process_ids = re.findall(r"\bpid=(\d+)\b", value)
+        require(len(process_ids) == 1 and int(process_ids[0]) > 0,
+                f"required observation {name} must identify one positive process id")
         return value
     if name in {"plugin_bundle_sha256", "loaded_module_sha256", "fixture_sha256", "rendered_output_sha256"}:
         return digest_value(value, name)
