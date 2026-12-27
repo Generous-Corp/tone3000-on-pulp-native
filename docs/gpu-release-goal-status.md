@@ -1,10 +1,28 @@
 # TONE3000 GPU release status
 
-## Evidence through 23:05 UTC on 2026-12-27
+## Evidence through 23:47 UTC on 2026-12-27
 
-**Five macOS formats passed a private signing rehearsal.** The public version
+**The five-format private installer passed signature and payload verification.** The public version
 remains [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3).
 The measured builds below are private diagnostics. A2 GPU playback is unqualified.
+
+### Scope and ownership
+
+v0.0.4 requires realtime A2 Lite and Full on verified Mac configurations.
+The product matrix covers one and four independent instances at 44.1, 48 and
+96 kHz with 32, 64 and 128 frames. Record each outcome. Only offer GPU
+processing for a matching Mac model, GPU, macOS build, SDK and provider
+revision with passing evidence for the selected tier and host configuration.
+An untested or failed combination must use CPU and explain why. A missing
+audio block fails that GPU case, including a miss by both the GPU and its
+CPU substitute. New rigs start on CPU with GPU support built in.
+
+M5s owns the provider, official SDK and the M1 Max measurement window.
+M5 owns consumer integration, the independent product matrix, packaging,
+live tests and its own calibration window. The M3 Ultra is a backup after
+the merge queue clears. No official A2 calibration result is recorded here.
+The next SDK must be verified by tag, source revision, archive and provider
+hashes, and a clean marker scan.
 
 ### Package rehearsal
 
@@ -54,6 +72,19 @@ The Avid validator passed description validation, load and unload, parameters,
 data model and fast random parameter traversal. An independent check found
 one complete result for each of the five tests. The AAX tree remained
 `a595185d9b72470c6cb334b1c58d40fdb137149870c877c302dbc45da05777b2`.
+The original run used a DTT-only adapter for missing disk information on
+two HFS test volumes. The same five tests then passed with stock disk tools
+after unmounting those idle test images. The AAX executable, bundle tree and
+vendor tool hashes matched across runs. The installer receipt references the
+first run. The stock rerun is independent supplemental evidence.
+
+The combined installer passed Developer ID Installer certificate and team
+checks with a trusted timestamp. Before and after signing, all 195 raw payload
+entries matched the bills of materials with no AppleDouble members. All five
+expanded bundles retained their verified trees. Negative tests rejected
+19 changes to the Avid and signing records, substitution of another signed
+bundle, a change during payload verification and a different certificate.
+
 These results cover the signed rehearsal only. The build predates the A2
 session work. It has no approval for distribution, notarization receipt or
 live Pro Tools result.
@@ -69,6 +100,11 @@ each landed with the reviewed commit as the second parent. The
 covers 18 live observations per format. All 90 still need to be collected on
 the approved release. Keep macOS first and continue checking shared changes
 on Linux and Windows. Platform CI cannot establish live host support.
+
+The [CPU evidence update](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c3062c67c41b9d2ff2a40e2d1e43583e31c0ce87),
+[sample-rate change during a restore fade](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3855ce4184231b4da4bc78d104611793d2802393) and
+[strict silent-track check](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c25f5be6c28152ab3663a86f57e358736595cfbd) also landed with their reviewed
+commits as second parents. They postdate the rehearsal source.
 
 ### Runtime evidence and limits
 
@@ -108,6 +144,12 @@ The separate sibling isolation control reported a peak difference of
 0.236467. A fresh build from clean private source reproduced both test
 executable hashes and all 12 cases. Each reported zero GPU blocks. The
 private SDK is excluded from the release.
+
+A subsequent private diagnostic checked 72 combinations of setup metadata
+with missing or unreadable records. The 12 audio comparisons used only the
+48 kHz, 128-frame model quantum. They matched the CPU references with zero
+GPU blocks. No valid machine record was applied. This covers refusal paths
+only. The setup rows do not exercise the three host rates.
 
 ### Independent A2 CPU instances
 
@@ -159,12 +201,16 @@ headless results concern CPU processing only.
 | Avid result inventory | 2,676 | `179a0ea91d0a18b867d47e27429f5d1c9a2d4b12bc04f646f8f8aa932aeb249c` |
 | Temporary signing helper | 3,764 | `afec074d01f33ed732772808d42f31e3c37071c1712fa70a53001d97dd617f82` |
 | Avid runner | 6,033 | `1e799a67acb3f6102b2f0b2d67987d6e57217d4cd8fbfd190cc0779078a52682` |
+| Stock Avid result inventory | 2,676 | `1d7fe0c8adfd9c925e022021637921eb04d6f3e9afed8030fb70f16f97cd01f6` |
+| Stock Avid runner | 6,082 | `8127b8da32d2e48138139cb5411719b6d346759f1884cf6130bb37adf3bd7999` |
+| Pre-signing package inspection | 1,424 | `d36221e17ba6502551212cdb3cac35679e5ac2f3429b35ad42a36f4c8e2ec131` |
+| Private signed installer | 92,821,325 | `4db1b8615cec465f1be38ba692c0c64fad78cf6b8a20c68f78d53eb5b559d971` |
+| Private installer receipt | 3,905 | `3a86a2c6d49e45bca3a1b00b3014483e8ac0f25e803135a75046f8c002d5d71e` |
+| Private A2 refusal record | 3,501 | `cabffb3d9228c2499272837b2f698603ed5021bd31daf4d3ad61c2a6c9ee151a` |
 
 ### Remaining work
 
-M5s owns the remaining A2 provider, official SDK and calibration. M5 owns
-consumer integration, independent instance checks, release packaging and
-live verification. Rebuild from the reviewed, merged release source. Require
+Rebuild from reviewed, merged release source and the official A2 SDK. Require
 the full runtime matrix, PACE sign-only AAX validation, strict Apple signatures,
 notarization, stapling, Gatekeeper and matching installed binaries in Logic,
 REAPER and Pro Tools. Include editor, audio, sign-in, reopen and logout evidence
