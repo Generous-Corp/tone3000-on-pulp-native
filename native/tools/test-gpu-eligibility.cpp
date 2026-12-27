@@ -349,6 +349,7 @@ int main(int argc, char** argv) {
       if (models.size() != 2 || models.at(0).at("max_value") != 0.5 ||
           models.at(1).at("max_value") != 1.0) return 2;
       testPair(root, raw, 0.5);
+      testStandaloneA2(root);
       check(root.at("sample_rate") == A2Model::sampleRate,
             "real A2 fixture parser host-rate classification is 48 kHz");
       const auto restoredText = Json::parse(raw).dump();
