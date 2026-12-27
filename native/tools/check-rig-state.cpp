@@ -19,6 +19,7 @@ static_assert([] {
 #include "src/PresetFolder.hpp"
 #include "src/Processor.hpp"
 #include "src/GpuStatusText.hpp"
+#include "A2Fixture.hpp"
 
 #include <pulp/state/properties_file.hpp>
 #include <pulp/format/headless.hpp>
@@ -180,6 +181,69 @@ std::vector<float> renderBlocks(Process process, unsigned tailFrames = 0) {
 
 std::vector<float> render(pulp::format::HeadlessHost& host, unsigned tailFrames = 0) {
   return renderBlocks([&](auto& out, const auto& in) { host.process(out, in); }, tailFrames);
+}
+
+// A parsed A2 tier and a generic GPU preference do not establish a prepared
+// NeuralA2 program. Exercise the actual processor and its saved preference.
+void checkA2GpuPreference() {
+  auto root = t3k::fixtures::a2Container();
+  for (auto& entry : root["config"]["submodels"]) {
+    auto& model = entry["model"];
+    const auto channels = model["config"]["layers"][0]["channels"].get<std::size_t>();
+    // Supply a bounded signal through the first layer's input mix-in and the
+    // last head tap. Distinct gains expose selecting the wrong tier on restore.
+    std::vector<float> weights(model["weights"].size());
+    weights.at(2 * channels + 6 * channels * channels) = channels == 3 ? 0.5f : 1.0f;
+    weights.at(weights.size() - 2 - 16 * channels + 15) = 1.0f;
+    weights.back() = 1.0f;
+    model["weights"] = weights;
+  }
+  const auto bytes = root.dump();
+  pulp::format::HeadlessHost source(createTone3000);
+  auto& processor = static_cast<t3k::Processor&>(*source.processor());
+  processor.loadCatalogAsset({bytes.begin(), bytes.end()}, true, false);
+  require(processor.blockHasTiers(0), "A2 fixture did not expose Lite and Full");
+  for (const int rate : {44100, 48000, 96000}) {
+    // Restore the compact model before prepare, and an edited serial block
+    // into an already prepared host to cover the per-block gain ramp.
+    for (const bool edited : {false, true}) {
+      std::vector<float> lite;
+      for (const float size : {0.0f, 1.0f}) {
+        auto settings = processor.blockSettings(0).value();
+        settings.modelSize = size;
+        settings.output = edited ? 0.45f : 0.5f;
+        require(processor.setBlockSettings(0, settings), "Could not select A2 tier");
+        const auto restored = [&](bool requested) {
+          processor.setGpuRequested(requested);
+          pulp::format::HeadlessHost host(createTone3000);
+          if (edited) host.prepare(rate, renderBlockFrames, 2, 2);
+          require(host.load_state(source.save_state()), "Could not restore A2 state");
+          if (!edited) host.prepare(rate, renderBlockFrames, 2, 2);
+          const auto& rig = static_cast<t3k::Processor&>(*host.processor());
+          const auto samples = render(host);
+          const auto status = rig.gpuStatus();
+          require(rig.blockSettings(0).value() == settings && status.requested == requested &&
+                      !status.available && !status.gpuEligibleStages && status.cpuStages == 1 &&
+                      !status.gpuStages && !status.gpuBlocks && !status.fallbackBlocks &&
+                      !status.latencySamples && !status.gpuActive(),
+                  "A2 restore lost the selected tier or reported GPU processing");
+          if (pulp::gpu_audio::forced_unavailable_reason() == pulp::gpu_audio::GpuAudioUnavailableReason::None)
+            require(status.problem == t3k::gpuEligibilityText(t3k::GpuEligibility::A2),
+                    "A2 restore lost its CPU eligibility reason");
+          return samples;
+        };
+        const auto cpu = restored(false);
+        require(std::ranges::all_of(cpu, [](float x) { return std::isfinite(x); }) &&
+                    std::ranges::any_of(cpu, [](float x) { return std::abs(x) > 1e-6f; }) &&
+                    restored(true) == cpu,
+                "A2 GPU preference changed CPU audio or produced invalid output");
+        if (size == 0.0f) lite = cpu;
+        else require(cpu != lite, "A2 Lite and Full rendered the same signal");
+      }
+    }
+    std::cout << rate << " Hz: A2 Lite/Full CPU restore matched with GPU preference off and on"
+              << " (compact and edited serial)\n";
+  }
 }
 
 void checkGpuEligibility(const std::filesystem::path& model) {
@@ -924,7 +988,10 @@ int main(int argc, char** argv) {
                     std::string_view(argv[1]) == "--verify-gpu-opt-out")) {
     try {
       if (std::string_view(argv[1]) == "--verify-gpu-opt-out") checkGpuOptOut(argv[2]);
-      else checkGpuEligibility(argv[2]);
+      else {
+        checkA2GpuPreference();
+        checkGpuEligibility(argv[2]);
+      }
       return 0;
     } catch (const std::exception& error) {
       std::cerr << error.what() << '\n';
@@ -1350,6 +1417,7 @@ int main(int argc, char** argv) {
   try {
     checkCatalogGrant();
     std::cout << "Catalog device login dropped prior state and same-session refresh handled rotation.\n";
+    checkA2GpuPreference();
     {
       pulp::format::HeadlessHost eqHost(createTone3000);
       auto& eqProcessor = static_cast<t3k::Processor&>(*eqHost.processor());

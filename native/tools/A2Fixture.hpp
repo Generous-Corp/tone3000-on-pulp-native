@@ -1,0 +1,40 @@
+#pragma once
+
+#include <json.hpp>
+#include <cstddef>
+#include <vector>
+
+namespace t3k::fixtures {
+using Json = nlohmann::json;
+
+inline Json a2WaveNet(int channels) {
+  Json layer = {
+      {"input_size", 1}, {"condition_size", 1}, {"channels", channels}, {"bottleneck", channels},
+      {"groups_input", 1}, {"groups_input_mixin", 1},
+      {"kernel_sizes", {6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 15, 15, 6, 6, 6, 6, 6, 6, 6}},
+      {"dilations", {1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 17, 41, 101, 239, 1, 13, 1, 3, 7, 17, 41, 101, 239}},
+      {"activation", Json(23, Json{{"type", "LeakyReLU"}, {"negative_slope", 0.01}})},
+      {"gating_mode", Json(23, "none")}, {"secondary_activation", Json(23, nullptr)},
+      {"layer1x1", {{"active", true}, {"groups", 1}}},
+      {"head1x1", {{"active", false}, {"out_channels", channels}, {"groups", 1}}},
+      {"head", {{"out_channels", 1}, {"kernel_size", 16}, {"head_dilation", 1}, {"bias", true}}},
+      {"conv_pre_film", false}, {"activation_post_film", {{"active", false}, {"shift", true}}},
+      {"slimmable", nullptr}};
+  std::vector<float> weights(channels == 3 ? 1871 : 12146);
+  for (std::size_t i = 0; i < weights.size(); ++i)
+    weights[i] = (channels == 3 ? -1.0f : 1.0f) * (i + 1) / 16384.0f;
+  return {{"architecture", "WaveNet"}, {"version", "0.7.0"}, {"sample_rate", 48000.0},
+          {"metadata", {{"loudness", -18.5}, {"input_level_dbu", nullptr}}},
+          {"config", {{"in_channels", 1}, {"out_channels", 1}, {"head_scale", 0.02},
+                      {"condition_dsp", nullptr}, {"head", nullptr}, {"layers", Json::array({layer})}}},
+          {"weights", weights}};
+}
+
+inline Json a2Container() {
+  return {{"architecture", "SlimmableContainer"}, {"version", "0.7.0"}, {"sample_rate", 48000},
+          {"metadata", {{"output_level_dbu", 3.0}}}, {"weights", Json::array()},
+          {"config", {{"submodels", Json::array({{{"max_value", 0.375}, {"model", a2WaveNet(3)}},
+                                                 {{"max_value", 1.0}, {"model", a2WaveNet(8)}}})}}}};
+}
+
+} // namespace t3k::fixtures

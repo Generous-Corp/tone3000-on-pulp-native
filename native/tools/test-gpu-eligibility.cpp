@@ -1,4 +1,5 @@
 #include "../src/GpuEligibility.hpp"
+#include "A2Fixture.hpp"
 
 #include <iostream>
 #include <iterator>
@@ -22,36 +23,6 @@ void check(bool passed, std::string_view name) {
 
 std::span<const uint8_t> bytes(std::string_view text) {
   return {reinterpret_cast<const uint8_t*>(text.data()), text.size()};
-}
-
-Json waveNet(int channels) {
-  Json layer = {
-      {"input_size", 1}, {"condition_size", 1}, {"channels", channels}, {"bottleneck", channels},
-      {"groups_input", 1}, {"groups_input_mixin", 1},
-      {"kernel_sizes", {6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 15, 15, 6, 6, 6, 6, 6, 6, 6}},
-      {"dilations", {1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 17, 41, 101, 239, 1, 13, 1, 3, 7, 17, 41, 101, 239}},
-      {"activation", Json(23, Json{{"type", "LeakyReLU"}, {"negative_slope", 0.01}})},
-      {"gating_mode", Json(23, "none")}, {"secondary_activation", Json(23, nullptr)},
-      {"layer1x1", {{"active", true}, {"groups", 1}}},
-      {"head1x1", {{"active", false}, {"out_channels", channels}, {"groups", 1}}},
-      {"head", {{"out_channels", 1}, {"kernel_size", 16}, {"head_dilation", 1}, {"bias", true}}},
-      {"conv_pre_film", false}, {"activation_post_film", {{"active", false}, {"shift", true}}},
-      {"slimmable", nullptr}};
-  std::vector<float> weights(channels == 3 ? 1871 : 12146);
-  for (std::size_t i = 0; i < weights.size(); ++i)
-    weights[i] = (channels == 3 ? -1.0f : 1.0f) * (i + 1) / 16384.0f;
-  return {{"architecture", "WaveNet"}, {"version", "0.7.0"}, {"sample_rate", 48000.0},
-          {"metadata", {{"loudness", -18.5}, {"input_level_dbu", nullptr}}},
-          {"config", {{"in_channels", 1}, {"out_channels", 1}, {"head_scale", 0.02},
-                      {"condition_dsp", nullptr}, {"head", nullptr}, {"layers", Json::array({layer})}}},
-          {"weights", weights}};
-}
-
-Json container() {
-  return {{"architecture", "SlimmableContainer"}, {"version", "0.7.0"}, {"sample_rate", 48000},
-          {"metadata", {{"output_level_dbu", 3.0}}}, {"weights", Json::array()},
-          {"config", {{"submodels", Json::array({{{"max_value", 0.375}, {"model", waveNet(3)}},
-                                                 {{"max_value", 1.0}, {"model", waveNet(8)}}})}}}};
 }
 
 void testPair(const Json& root, std::string_view text, double boundary) {
@@ -369,7 +340,7 @@ int main(int argc, char** argv) {
               GpuEligibility::UnsupportedShape, "empty container placeholder");
   eligibility(R"({"architecture":"LSTM","version":"0.5.1"})", GpuEligibility::NonWaveNet, "LSTM");
   eligibility("invalid", GpuEligibility::UnsupportedShape, "invalid JSON");
-  const auto root = container();
+  const auto root = t3k::fixtures::a2Container();
   testSelection(root);
   testRateAndSerializedImportDiagnostics(root);
   testRejections(root);
