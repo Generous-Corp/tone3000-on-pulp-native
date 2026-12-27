@@ -95,6 +95,12 @@ void checkCatalogGrant() {
           "A device grant must store its own refresh token");
   require(Policy::acceptGrant(false, "invalid value", current) == Storage::erase && current.empty(),
           "A malformed replacement must not revive the previous account");
+  require(Policy::persistentEraseSucceeded(false, false),
+          "A missing saved token is already erased");
+  require(Policy::persistentEraseSucceeded(true, true),
+          "A successfully deleted saved token is erased");
+  require(!Policy::persistentEraseSucceeded(true, false),
+          "A failed saved-token deletion must block account-switch completion");
 }
 
 constexpr unsigned renderBlockFrames = 128;

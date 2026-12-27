@@ -37,7 +37,7 @@ public:
     cancel();
     accessToken.clear();
     refreshToken.clear();
-    eraseSavedRefreshToken();
+    if (!eraseSavedRefreshToken()) status = "Could not clear TONE3000 sign-in";
   }
 
   void start() {
@@ -123,7 +123,13 @@ public:
       accessToken = std::move(token);
       tokenExpires_ = now + seconds("expires_in", 3600);
       const auto storage = CatalogRefreshPolicy::acceptGrant(refreshing_, text("refresh_token"), refreshToken);
-      if (storage == CatalogRefreshPolicy::Storage::erase) eraseSavedRefreshToken();
+      if (storage == CatalogRefreshPolicy::Storage::erase && !eraseSavedRefreshToken()) {
+        accessToken.clear();
+        refreshToken.clear();
+        cancel();
+        status = "Could not finish TONE3000 sign-in";
+        return true;
+      }
 #if defined(__APPLE__)
       if (storage == CatalogRefreshPolicy::Storage::write) {
         SecKeychainItemRef item = nullptr;
@@ -176,14 +182,19 @@ public:
 private:
   static constexpr char service_[] = "com.generouscorp.tone3000.oauth";
   static constexpr char account_[] = "catalog";
-  static void eraseSavedRefreshToken() {
+  static bool eraseSavedRefreshToken() {
 #if defined(__APPLE__)
     SecKeychainItemRef item = nullptr;
-    if (SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
-        sizeof(account_) - 1, account_, nullptr, nullptr, &item) == errSecSuccess) {
-      SecKeychainItemDelete(item);
-      CFRelease(item);
-    }
+    const auto lookup = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+        sizeof(account_) - 1, account_, nullptr, nullptr, &item);
+    if (lookup == errSecItemNotFound) return true;
+    if (lookup != errSecSuccess) return false;
+    const auto deletion = SecKeychainItemDelete(item);
+    CFRelease(item);
+    return CatalogRefreshPolicy::persistentEraseSucceeded(
+        true, deletion == errSecSuccess || deletion == errSecItemNotFound);
+#else
+    return true;
 #endif
   }
 

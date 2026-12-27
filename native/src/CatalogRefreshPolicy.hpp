@@ -19,6 +19,10 @@ public:
            std::string_view::npos;
   }
 
+  static constexpr bool persistentEraseSucceeded(bool itemFound, bool deleteSucceeded) noexcept {
+    return !itemFound || deleteSucceeded;
+  }
+
   // Only a refresh of this session may omit a replacement and retain its
   // previous token. A successful device grant can switch accounts.
   [[nodiscard]] static Storage acceptGrant(bool refreshing, std::string replacement,
