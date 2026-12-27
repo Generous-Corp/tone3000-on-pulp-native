@@ -1,9 +1,31 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 03:13 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 03:41 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
+
+## 2026-12-27 at 03:41 UTC
+
+[Pulp 1.316.0](https://github.com/Generous-Corp/pulp/commit/8901153de77a1ccf6147fc9acc21c53150859517) contains the reload fix. The [Darwin arm64 SDK job](https://github.com/Generous-Corp/pulp/actions/runs/52049985739/job/160938587113) was queued at 03:31 UTC. The [Vellum 0.2.13 archive](https://github.com/Generous-Corp/vellum/releases/download/v0.2.13/vellum-sdk-0.2.13-darwin-arm64.tar.gz) matched the lock at [its source revision](https://github.com/Generous-Corp/vellum/commit/b3a316e926cab262e3c41890e8393b795f0bad4d). The scan found no forbidden markers among 27 native files. The forwarding library was checked separately. Verify the Pulp archive independently when published. A later SDK must include the A2 provider and calibration before v0.0.4 ships.
+
+- [Pulp PR 14324](https://github.com/Generous-Corp/pulp/pull/14324) entered the merge queue at the [reviewed commit](https://github.com/Generous-Corp/pulp/commit/ac1f68d58f79586ab2c2b321307440ce516abaf1). [PR 14326](https://github.com/Generous-Corp/pulp/pull/14326) and [PR 14279](https://github.com/Generous-Corp/pulp/pull/14279) await checks. Neither draft is armed.
+- At private reset head `867dd6ad4ba4d3e353ac95ded63b358edb9f6a34`, Astra confirmed the single reset budget. The previous implementation failed the timeout control. Three M3 probes returned worst error 1.31132e-07, bit-exact reset and wrap, zero copies in the measured stream and completed retirement. Four CTests passed.
+- At private dispatcher head `ebac3585456c76fe1e81c25a8af51cb190daf4b6`, M3 passed 3,554 transport, 637 A2 session, 1,550 model-factory and 2,240 node assertions per seed for seeds 11, 37 and 823. The factory assertion count changed with the new loss tests. The earlier Astra verdict covers only its predecessor. The dispatcher still needs M5s deadline and calibration integration.
+- [TONE3000 PR 57](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/57) is a draft. Its [first head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/5fa7c052da4ec557a604e55572289d867a9222fb) passed M3 with Pulp 1.302.0. A second review requested isolated references and a control with identical settings and different input histories. The separate VST3 test at private `6aa5053319abdbcf064994a113e017173ba67b06` passed on M3 at 48 kHz and 128 frames with SDK 1.302.0. After destroying the second slot, the other three matched their uninterrupted CPU references for 32 more blocks. All 13 reported file hashes matched. These diagnostics do not qualify realtime GPU playback or live DAWs.
+
+The required 44.1, 48 and 96 kHz, 32/64/128-frame one- and four-instance runs, live Logic, REAPER and Pro Tools verification, signing and publication remain open. Larger buffers, comparative benchmarks and performance tuning follow v0.0.4.
+
+| Evidence | Bytes | SHA-256 |
+|---|---:|---|
+| Vellum 0.2.13 Darwin arm64 archive | 75,520,545 | `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98` |
+| Vellum file inspection | 6,103 | `58f57356e5d6b0a00e8c4ecb72f288c0ebcda79e5f98576c3ee043eacecebe35` |
+| Reset timeout negative control | 75 | `beceab3e98ee1fc1bfe671286752fedc64df36dbd26f82100d554263407f19fe` |
+| Each of three M3 reset probes | 164 | `8525943e8037d79b29f9ce97ee9ae91bdbe13997ba3ac9e47967968b5c8347a8` |
+| Reset CTests | 767 | `26f720d498366fb888e9581e6a6169bbee1c343395cc15132eefa51a685009a2` |
+| Dispatcher test results | 3,752 | `756b6899df3875b94c33fc685c1555095a8346b16474bbe92381cd207a93ce2d` |
+| Dispatcher source bundle | 64,008 | `25ae3c5bc33c6e28b954d7b66691e44d3478d4f96eafaa04e17bbc18544c3ff4` |
+| VST3 and CLAP hosted CPU receipt | 4,507 | `4e0e822192c0546acdd10c2592a9c23fd2f23b417b6fbcd88e3941770e1db208` |
 
 ## 2026-12-27 at 03:13 UTC
 
