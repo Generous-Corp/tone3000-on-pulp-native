@@ -15,10 +15,9 @@ configuration.
 
 Sign embedded code with Developer ID Application first, then apply the PACE
 signature to the AAX bundle. Preserve the PACE signature while staging and
-packaging. The release validator runs the vendor's read-only
-`wraptool verify --in "$AAX_BUNDLE"` check on the PACE envelope. This verifies
-an existing signature and does not create Fusion protection. Also retain the
-authorized PACE signing receipt, AAX Validator result, and
+packaging. Retain the vendor's read-only PACE verification result with the
+signing receipt. This verifies the existing signature and does not create Fusion
+protection. Also retain the AAX Validator result and
 `codesign --verify --deep --strict --verbose=2` output. Keep the PACE-verified
 AAX digest in the installer receipt. The expected no-Fusion state
 is `pace_verified: true`, `copy_protected: false`, and a verifier status that
@@ -35,10 +34,10 @@ signing and installer notarization still apply to the macOS package as a whole.
 Only enable Fusion when the product owner has explicitly selected copy
 protection and supplied the authorized Fusion configuration. In that separate
 path, record the Fusion tool version and configuration identity, preserve the
-wrapped signature without stripping or re-signing it, and retain the vendor's
-wrapped-bundle verification before packaging and on the expanded installer
-payload. A Fusion-wrapped receipt is not required for the default TONE3000
-product.
+wrapped signature without stripping or re-signing it, and require the
+read-only `wraptool verify --in "$AAX_BUNDLE"` check before packaging and on the
+expanded installer payload. A Fusion-wrapped receipt is not required for the
+default TONE3000 product.
 
 ## Installer and host verification
 

@@ -86,7 +86,7 @@ chosen. It does not make held-SDK diagnostics publishable.
 | Fusion is treated as a default release prerequisite | Product and checklist docs state `copy_protected: false` is the default and forbid creating a Fusion envelope | A generic “AAX signing” label does not distinguish PACE signing from Fusion wrapping |
 | Apple-only AAX is promoted to retail evidence | The release validator's `--inspect-only` path emits no retail receipt, and publication requires a nonzero `pace_verified_aax_sha256` | Installer notarization and `codesign` prove Apple identity, not the PACE requirement used by Pro Tools |
 | A PACE signature is stripped or changed after signing | Preserve the PACE-verified AAX digest through packaging and compare it with the installed Pro Tools bundle | A package checksum alone cannot identify a changed nested AAX |
-| A Fusion envelope is created when the product does not use it | Explicit Fusion opt-in documentation, while the default path uses only the read-only vendor verifier | A wrapping operation changes product configuration; verification of the existing PACE envelope does not |
+| A Fusion envelope is created when the product does not use it | Explicit Fusion opt-in documentation, while the default path retains only the read-only PACE verifier result | A wrapping operation changes product configuration; verification of the existing signature does not |
 
 ## Evidence
 
@@ -146,9 +146,10 @@ diagnostics from retail evidence.
 and steward admission remain pending.
 **Did it work?:** Documentation diff is present. Astra's exact-head review
 identified the need to retain read-only vendor verification for the default PACE
-envelope and caught a truncated Avid receipt digest. Both findings were fixed,
-and `python3 -B tools/release/test_v004_checklist.py` passes all 4 tests on the
-repair head.
+envelope, caught a truncated Avid receipt digest, and then required the
+checklist to keep default sign-only and explicit Fusion-wrapped paths separate.
+All findings were fixed, and `python3 -B tools/release/test_v004_checklist.py`
+passes all 4 tests on the repair head.
 **Still open:** A corrected, independently scanned SDK, a real release package,
 PACE credentials, notarization, Gatekeeper, live Logic/REAPER/Pro Tools proof,
 Astra review and publication remain release gates. This documentation change
