@@ -17,11 +17,15 @@ import validate_v004 as gate
 from test_verify_sdk_v004 import SDKFixture, write
 
 
-def fixture_png(raw=b"\x00\xff\xff\xff\xff"):
+def fixture_png(raw=None, size=1):
+    if raw is None:
+        raw = (b"\x00" + b"\xff\xff\xff\xff" * size) * size
+    elif size != 1 and len(raw) == 5:
+        raw = (bytes((raw[0],)) + raw[1:] * size) * size
     def chunk(kind, payload):
         return (struct.pack(">I", len(payload)) + kind + payload
                 + struct.pack(">I", zlib.crc32(kind + payload) & 0xffffffff))
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)) \
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)) \
           + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
@@ -45,7 +49,7 @@ def fixture_argb(size):
 
 
 def fixture_icon(raw=b"\x00\xff\xff\xff\xff", tag=b"ic09"):
-    return fixture_icns([(tag, fixture_png(raw))])
+    return fixture_icns([(tag, fixture_png(raw, stage.ICNS_PNG_SIZES.get(tag, 512)))])
 
 
 class StageChecks(SDKFixture):
@@ -406,18 +410,23 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         with self.assertRaisesRegex(ValueError, "generated resource"):
             self.check()
         self.assertFalse(self.args.stage.exists())
-        icon.write_bytes(fixture_icns([(b"ic09", fixture_png()), (b"ic04", fixture_argb(16)),
+        icon.write_bytes(fixture_icns([(b"ic09", fixture_png(size=512)), (b"ic04", fixture_argb(16)),
                                        (b"ic05", fixture_argb(32)), (b"info", plistlib.dumps({}))]))
         self.sync_governed_resource("AU", icon.name)
         self.check()
         shutil.rmtree(self.args.stage)
-        icon.write_bytes(fixture_icns([(b"ic09", fixture_png()), (b"ic04", fixture_argb(16)[:-1]),
+        icon.write_bytes(fixture_icns([(b"ic09", fixture_png())]))
+        self.sync_governed_resource("AU", icon.name)
+        with self.assertRaisesRegex(ValueError, "generated resource"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        icon.write_bytes(fixture_icns([(b"ic09", fixture_png(size=512)), (b"ic04", fixture_argb(16)[:-1]),
                                        (b"info", plistlib.dumps({}))]))
         self.sync_governed_resource("AU", icon.name)
         with self.assertRaisesRegex(ValueError, "generated resource"):
             self.check()
         self.assertFalse(self.args.stage.exists())
-        icon.write_bytes(fixture_icns([(b"ic09", fixture_png()), (b"is32", fixture_argb(16)),
+        icon.write_bytes(fixture_icns([(b"ic09", fixture_png(size=512)), (b"is32", fixture_argb(16)),
                                        (b"info", plistlib.dumps({}))]))
         self.sync_governed_resource("AU", icon.name)
         with self.assertRaisesRegex(ValueError, "generated resource"):

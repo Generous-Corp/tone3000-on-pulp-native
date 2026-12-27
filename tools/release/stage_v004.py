@@ -33,6 +33,11 @@ ICNS_PNG_TYPES = {
     b"ic07", b"ic08", b"ic09", b"ic10", b"ic11", b"ic12", b"ic13", b"ic14",
     b"icp4", b"icp5", b"icp6",
 }
+ICNS_PNG_SIZES = {
+    b"icp4": 16, b"icp5": 32, b"icp6": 64,
+    b"ic11": 32, b"ic12": 64, b"ic07": 128,
+    b"ic08": 256, b"ic13": 256, b"ic09": 512, b"ic14": 512, b"ic10": 1024,
+}
 ICNS_LEGACY_TYPES = {b"ic04", b"ic05"}
 ICNS_INFO_TYPES = {b"info"}
 
@@ -166,7 +171,7 @@ def _valid_argb(payload, size):
     return offset == len(payload)
 
 
-def _valid_png(data):
+def _valid_png(data, expected_size=None):
     signature = b"\x89PNG\r\n\x1a\n"
     if not data.startswith(signature):
         return False
@@ -204,7 +209,9 @@ def _valid_png(data):
     width, height, bit_depth, color_type, compression, filter_method, interlace = struct.unpack(
         ">IIBBBBB", header)
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type)
-    if (width == 0 or height == 0 or channels is None or bit_depth not in (8, 16)
+    if (width == 0 or height == 0 or (expected_size is not None
+                                     and (width != expected_size or height != expected_size))
+            or channels is None or bit_depth not in (8, 16)
             or compression != 0 or filter_method != 0 or interlace != 0):
         return False
     bytes_per_sample = bit_depth // 8
@@ -350,7 +357,8 @@ def check_generated_resources(resources, fmt, executable=None, expected_generate
                     valid = tag in ICNS_PNG_TYPES | ICNS_LEGACY_TYPES | ICNS_INFO_TYPES
                     if valid and tag in ICNS_PNG_TYPES:
                         seen_png = True
-                        valid = payload.startswith(b"\x89PNG\r\n\x1a\n") and _valid_png(payload)
+                        valid = (payload.startswith(b"\x89PNG\r\n\x1a\n")
+                                 and _valid_png(payload, ICNS_PNG_SIZES[tag]))
                         png = png and valid
                     elif valid and tag in ICNS_INFO_TYPES:
                         try:
