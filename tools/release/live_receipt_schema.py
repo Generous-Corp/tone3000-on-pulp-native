@@ -190,10 +190,26 @@ def validate_gpu_status_observation(value, name: str):
                 f"required observation {name} must use a supported GPU status")
         require(not any(phrase in normalized for phrase in failure_phrases),
                 f"required observation {name} must use a supported GPU status")
-        if label in {"gpu audio", "gpu ready", "gpu + cpu fallback", "cpu fallback",
-                     "audio engine unknown"} and separator:
-            require(detail.startswith("gpu blocks "),
-                    f"required observation {name} must include GPU block delivery detail")
+        if separator and label in {"gpu audio", "gpu ready", "gpu + cpu fallback", "cpu fallback",
+                                   "audio engine unknown"}:
+            segments = detail.split(" · ")
+            for segment in segments:
+                if segment.startswith("gpu blocks "):
+                    counter = segment.removeprefix("gpu blocks ")
+                    require(counter.isdigit(),
+                            f"required observation {name} must use non-negative GPU block counts")
+                elif segment.startswith("fallback "):
+                    counter = segment.removeprefix("fallback ")
+                    require(counter.isdigit(),
+                            f"required observation {name} must use non-negative fallback counts")
+                elif segment.startswith("cpu nam "):
+                    count = segment.removeprefix("cpu nam ")
+                    require(count.isdigit(),
+                            f"required observation {name} must use non-negative CPU stage counts")
+                elif re.fullmatch(r"\+[0-9]+ samples", segment):
+                    pass
+                else:
+                    raise ValueError(f"required observation {name} has unsupported status detail")
         return label
 
     if isinstance(value, str):
@@ -242,33 +258,35 @@ def _group_identity(value, name: str, index: int) -> str:
 def validate_grouped_observation(value, name: str, instance_count: int | None = None):
     require(isinstance(value, dict), f"required observation {name} must include membership and sequence")
     _explicit_result_fields(value, name)
-    membership_aliases = [value[key] for key in ("membership", "members", "groups", "instance_membership")
-                          if key in value]
-    sequence_aliases = [value[key] for key in ("sequence", "output_sequence", "order")
-                        if key in value]
-    require(membership_aliases and all(item == membership_aliases[0] for item in membership_aliases[1:]),
-            f"required observation {name} has contradictory membership aliases")
-    require(sequence_aliases and all(item == sequence_aliases[0] for item in sequence_aliases[1:]),
-            f"required observation {name} has contradictory sequence aliases")
-    membership = membership_aliases[0]
-    sequence = sequence_aliases[0]
-    require(isinstance(membership, (list, tuple)) and len(membership) > 0,
-            f"required observation {name} must include non-empty membership")
-    require(isinstance(sequence, (list, tuple)) and len(sequence) > 0,
-            f"required observation {name} must include non-empty sequence")
     require(type(instance_count) is int and instance_count > 0,
             f"required observation {name} requires a positive instance count")
-    require(len(membership) == instance_count and len(sequence) == instance_count,
-            f"required observation {name} must cover all reported instances")
-    membership_ids = {_group_identity(item, name, index) for index, item in enumerate(membership)}
-    sequence_ids = {_group_identity(item, name, index) for index, item in enumerate(sequence)}
-    require(len(membership_ids) == instance_count and len(sequence_ids) == instance_count,
-            f"required observation {name} must identify each instance exactly once")
+    def alias_ids(alias, alias_name):
+        require(isinstance(alias, (list, tuple)) and len(alias) == instance_count,
+                f"required observation {name} {alias_name} must cover all reported instances")
+        ids = [_group_identity(item, name, index) for index, item in enumerate(alias)]
+        require(len(set(ids)) == instance_count,
+                f"required observation {name} {alias_name} must identify each instance exactly once")
+        if all(identity.isdigit() for identity in ids):
+            require(set(ids) == {str(index) for index in range(1, instance_count + 1)},
+                    f"required observation {name} {alias_name} does not cover instance IDs 1..{instance_count}")
+        return ids
+
+    membership_aliases = [(key, value[key]) for key in ("membership", "members", "groups", "instance_membership")
+                          if key in value]
+    sequence_aliases = [(key, value[key]) for key in ("sequence", "output_sequence", "order")
+                        if key in value]
+    require(membership_aliases, f"required observation {name} must include non-empty membership")
+    require(sequence_aliases, f"required observation {name} must include non-empty sequence")
+    membership_ids = alias_ids(membership_aliases[0][1], membership_aliases[0][0])
+    for alias_name, alias in membership_aliases[1:]:
+        require(alias_ids(alias, alias_name) == membership_ids,
+                f"required observation {name} has contradictory membership aliases")
+    sequence_ids = alias_ids(sequence_aliases[0][1], sequence_aliases[0][0])
+    for alias_name, alias in sequence_aliases[1:]:
+        require(alias_ids(alias, alias_name) == sequence_ids,
+                f"required observation {name} has contradictory sequence aliases")
     require(sequence_ids == membership_ids,
             f"required observation {name} sequence does not cover grouped membership")
-    if all(type(item) is int for item in membership):
-        require(membership_ids == {str(index) for index in range(1, instance_count + 1)},
-                f"required observation {name} membership does not cover instance IDs 1..{instance_count}")
     return value
 
 
@@ -353,14 +371,18 @@ def validate_required_observation(value, name: str, manifest_provenance: dict,
         return observation_value(value, name, strict=True)
     if name in {"host_version_and_build", "plugin_format_and_path", "loaded_module_identity"}:
         require(isinstance(value, dict), f"required observation {name} must be an object")
-        required_identity_fields = {
-            "host_version_and_build": ("path", "bundle_id", "version", "build"),
-            "plugin_format_and_path": ("format", "path"),
-            "loaded_module_identity": ("module_path", "bundle_path", "bundle_sha256", "process_id"),
-        }[name]
-        for key in required_identity_fields:
-            require(key in value and present(value[key]),
-                    f"required observation {name} must include {key}")
+        if name == "host_version_and_build":
+            for key in ("path", "bundle_id", "version", "build"):
+                text_value(value.get(key), f"required observation {name}.{key}")
+        elif name == "plugin_format_and_path":
+            text_value(value.get("format"), f"required observation {name}.format")
+            text_value(value.get("path"), f"required observation {name}.path")
+        else:
+            text_value(value.get("module_path"), f"required observation {name}.module_path")
+            text_value(value.get("bundle_path"), f"required observation {name}.bundle_path")
+            digest_value(value.get("bundle_sha256"), f"required observation {name}.bundle_sha256")
+            require(type(value.get("process_id")) is int and value["process_id"] > 0,
+                    f"required observation {name}.process_id must be positive")
         return value
     if name == "plugin_process_identity":
         require(isinstance(value, str) and re.search(r"\bpid=\d+\b", value),

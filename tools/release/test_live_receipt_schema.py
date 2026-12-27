@@ -38,6 +38,8 @@ class ReceiptSchema(unittest.TestCase):
     def test_gpu_status_requires_path_consistency_and_no_failure(self):
         self.assertEqual(validate_gpu_status_observation("GPU audio · GPU blocks 1", "gpu_status_message"),
                          "GPU audio · GPU blocks 1")
+        self.assertEqual(validate_gpu_status_observation("GPU audio · +384 samples", "gpu_status_message"),
+                         "GPU audio · +384 samples")
         self.assertEqual(validate_gpu_status_observation(
             {"path": "GPU", "message": "GPU audio"}, "gpu_status_message")["path"], "GPU")
         for value in (
@@ -50,7 +52,8 @@ class ReceiptSchema(unittest.TestCase):
                 validate_gpu_status_observation(value, "gpu_status_message")
 
         for value in ("GPU audio could not start", "GPU audio is disabled by configuration",
-                      "GPU audio · GPU audio could not start"):
+                      "GPU audio · GPU audio could not start", "GPU audio · GPU blocks -1",
+                      "GPU audio · GPU blocks nonsense"):
             with self.assertRaises(ValueError):
                 validate_gpu_status_observation(value, "gpu_status_message")
 
@@ -120,8 +123,20 @@ class ReceiptSchema(unittest.TestCase):
 
     def test_identity_observations_require_fields(self):
         for name in ("host_version_and_build", "plugin_format_and_path", "loaded_module_identity"):
-            with self.assertRaisesRegex(ValueError, "must include"):
+            with self.assertRaisesRegex(ValueError, "must include|must be"):
                 validate_required_observation({}, name, self.provenance)
+        malformed = {
+            "module_path": True, "bundle_path": 0, "bundle_sha256": "invalid", "process_id": -1,
+        }
+        with self.assertRaises(ValueError):
+            validate_required_observation(malformed, "loaded_module_identity", self.provenance)
+
+    def test_every_group_alias_is_structurally_validated(self):
+        malformed = {
+            "membership": [1], "members": [True], "sequence": [1],
+        }
+        with self.assertRaises(ValueError):
+            validate_grouped_observation(malformed, "grouped", 1)
 
 
 if __name__ == "__main__":
