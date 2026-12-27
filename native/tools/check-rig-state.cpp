@@ -1729,6 +1729,15 @@ int main(int argc, char** argv) {
   try {
     checkCatalogGrant();
     std::cout << "Catalog device login dropped prior state and same-session refresh handled rotation.\n";
+    {
+      // The legacy round trip opts in on a prepared rig. Exercise the saved
+      // choice on every desktop CI runner without acquiring a GPU adapter.
+      using namespace pulp::gpu_audio;
+      ScopedGpuAudioForce unavailable(GpuAudioForce::Unavailable);
+      require(forced_unavailable_reason() != GpuAudioUnavailableReason::None,
+              "GPU acquisition was not disabled for preference checks");
+      checkGpuPreferenceState(argv[1]);
+    }
     checkA2GpuPreference();
     {
       pulp::format::HeadlessHost eqHost(createTone3000);
