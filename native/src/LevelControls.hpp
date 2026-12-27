@@ -556,7 +556,7 @@ public:
     } else {
       const auto resultStatus = result->totalPages > 1
           ? "Results · Page " + std::to_string(catalogPage_) + " of " + std::to_string(result->totalPages)
-          : "");
+          : "";
       catalogStatus_->set_text(catalogPersistenceWarning_.empty() ? resultStatus
           : catalogPersistenceWarning_ + (resultStatus.empty() ? "" : " · " + resultStatus));
     }
