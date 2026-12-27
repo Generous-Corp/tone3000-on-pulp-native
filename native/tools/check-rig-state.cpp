@@ -342,6 +342,7 @@ void checkGpuEligibility(const std::filesystem::path& model) {
   {
     pulp::format::HeadlessHost mixed(createTone3000);
     auto& pair = static_cast<t3k::Processor&>(*mixed.processor());
+    pair.setGpuRequested(false);  // Start on CPU before testing the opt-in and retry paths.
     constexpr std::string_view linear = R"({"version":"0.5.0","architecture":"Linear","sample_rate":48000,
         "config":{"receptive_field":1,"bias":false},"weights":[1.0]})";
     pair.loadCatalogAsset({linear.begin(), linear.end()}, true, false);
