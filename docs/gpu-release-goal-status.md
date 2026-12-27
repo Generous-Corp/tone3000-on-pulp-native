@@ -1,6 +1,6 @@
 # TONE3000 GPU release status
 
-## 2026-12-27 at 17:19 UTC
+## 2026-12-27 at 17:23 UTC
 
 **v0.0.4 remains unpublished.** The [previous ledger](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/85)
 [merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/fa9bd7b8e3dc19249a2f07a80899409e295beb12)
@@ -14,11 +14,21 @@ The [precision repair](https://github.com/Generous-Corp/pulp/pull/14362)
 measured a raw peak residual of −92.43 dBFS on 1.317.0 and −101.11 dBFS
 with a local shader overlay. This comparison does not qualify either SDK.
 
+The [direct A1 run](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/14de993f2715f8b194100c93fa3ef5c3e3fb6f20)
+with the official 1.316.0 arm64 SDK failed at 96 kHz. Peak residual was
+0.0013545552155846963 at frame 21,023 with 10,824 samples outside
+tolerance. GPU mode recorded 745 GPU blocks, three fallbacks and eight
+scheduled misses. The CPU run also finished late. The host failed the
+load and thermal checks. This result cannot isolate shader accuracy
+or establish realtime performance.
+
 ### A2 restore and provider diagnostics
 
 The [CPU restore change](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/86)
 received [standing approval](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/86#issuecomment-8125761211)
-on [this head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/8822e87d2ac0c820c0f95cbf8dda362d9381cda8).
+on [this head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/8822e87d2ac0c820c0f95cbf8dda362d9381cda8)
+and [merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/9b0ebcbcf0205e7215529939b1a2e4af183b0a31).
+The seven changed files matched the approved revision.
 Pulp 1.308.0 headless tests passed all 36 cells for the
 [pinned A2 fixture](https://github.com/tone-3000/tone3000-plugin/blob/39e00606870ef0532c8020a029fde9e1d922106f/test/files/a2-amp-test.nam).
 Lite and Full ran at 44.1, 48 and 96 kHz with 32 through 1,024 frames
@@ -30,7 +40,7 @@ budget. Those tests establish waveform behavior only.
 On M5 Max, a private Pulp integration build passed 4,860 assertions in 42
 cases. Its short synthetic GPU run covered one and four streams at all
 three rates with 32, 64 and 128 frames. Lite passed 18 cells. Full passed 17
-and refused nine quanta at 96 kHz, 128 frames and four streams.
+and recorded nine missed quanta at 96 kHz, 128 frames and four streams.
 Neither run produced an accepted calibration record. A public API consumer
 correctly reported `no_record`. No realtime A2 claim follows from this
 build or the older blocking readback probe.
@@ -53,7 +63,8 @@ the 460 px minimum footer width.
 M5 owns the GPU preference for new instances, legacy state compatibility,
 the registered catalog build and the final runtime and host checks.
 M5s owns the Pulp provider, SDK source stamp and official SDK release.
-The previous installer used a catalog test identifier and predates
+The [r3 installer source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/626220dd9cab0906cefc018c0b8a5246c021c8bf)
+used a catalog test identifier in all five formats and predates
 [the editor startup fix](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/79).
 Rebuild five formats together on M5. Verify the dependency trace, clean
 payload, signatures, notarization, staple, Gatekeeper and loaded bytes
@@ -72,6 +83,12 @@ Receipts relative to `~/Library/Logs/tone3000-release/recovered-1227/`
 | `lead-1647/mixed/7321ddeb7dc365c2f5e226df178d81eda9ae05dc-proof.log` | 7,041 | `681d5f0c65ec57e70333a6fcbdcf76cadcd6c6e2006df6340cc378251696dc72` |
 | `lead-1647/mixed/7321ddeb7dc365c2f5e226df178d81eda9ae05dc-footer.log` | 554 | `f8b80059224dab45f0665379bad35c7fd83175e692f859411a214fbb473667a6` |
 | `lead-1647/mixed/7321ddeb7dc365c2f5e226df178d81eda9ae05dc-astra.md` | 1,379 | `213345d1899cc1f2239a4bb3787406a555ff457d6c01d82bcd424ba601a7e99c` |
+| `lead-1705/ledger/a1-shaders.json` | 603 | `131166ca8b5861137ec527c6c0589acc85414b6a644c5ed4c682e99968f35e84` |
+| `a1-v316-direct-1721-receipt.md` | 2,316 | `1d5a62d199e91cd94fc16147c5d42322e924fce4c09f65e1762e26a3e960602d` |
+| `a1-v316-direct-1721/diagnostic.json` | 174,127 | `6aa66187048dbaf586194ca3fa601bd6f58560fefab31d705e06869b224616d2` |
+| `a1-v316-host-gate-1722.json` | 544 | `5d04aa042f79d6a070917d08d5f1da57fbe8fc90d3cf012437010b49a7c3d4f3` |
+| `ledger-provenance-1411/r3-validator.json` | 536 | `fda08884d58b78ffc8aeadd0d39b107f8b9c18f17e9b47e68e85419607bf6b9d` |
+| `ledger-provenance-1411/r3-fixture.log` | 1,460 | `619b0ecffbf40f42e563baafcdaba5a2504d264801c708f612c418ea0a527337` |
 
 ## 2026-12-27 at 16:31 UTC
 
