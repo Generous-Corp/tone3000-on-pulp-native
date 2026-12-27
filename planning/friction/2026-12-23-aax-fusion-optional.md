@@ -147,7 +147,8 @@ and steward admission remain pending.
 **Did it work?:** Documentation diff is present. Astra's exact-head review
 identified the need to retain read-only vendor verification for the default PACE
 envelope, caught a truncated Avid receipt digest, and then required the
-checklist to keep default sign-only and explicit Fusion-wrapped paths separate.
+checklist to keep default sign-only and explicit Fusion-wrapped paths separate,
+with read-only PACE verification required for both staged and expanded payloads.
 All findings were fixed, and `python3 -B tools/release/test_v004_checklist.py`
 passes all 4 tests on the repair head.
 **Still open:** A corrected, independently scanned SDK, a real release package,

@@ -92,8 +92,9 @@ is missing, incomplete or tied to a different candidate.**
   signing environment. Fusion copy protection is optional.
 - [ ] For the default no-Fusion TONE3000 product, record the authorized PACE
   sign-only receipt with `pace_verified: true` and `copy_protected: false`.
-  Retain the vendor's read-only PACE verification result. Do not invoke Fusion
-  setup or create a copy-protection envelope.
+  Run and retain the vendor's read-only PACE verification result on both the
+  staged bundle and the expanded installer payload. Do not invoke Fusion setup
+  or create a copy-protection envelope.
 - [ ] For a PACE-wrapped AAX (explicit Fusion opt-in only), record the PACE tool
   version and final hash. Preserve the signature without stripping or re-signing.
   Require the read-only `wraptool verify --in "$AAX_BUNDLE"` check before

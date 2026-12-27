@@ -15,9 +15,10 @@ configuration.
 
 Sign embedded code with Developer ID Application first, then apply the PACE
 signature to the AAX bundle. Preserve the PACE signature while staging and
-packaging. Retain the vendor's read-only PACE verification result with the
-signing receipt. This verifies the existing signature and does not create Fusion
-protection. Also retain the AAX Validator result and
+packaging. Run and retain the vendor's read-only PACE verification result on
+both the staged bundle and the expanded installer payload. This verifies the
+existing signature and does not create Fusion protection. Also retain the AAX
+Validator result and
 `codesign --verify --deep --strict --verbose=2` output. Keep the PACE-verified
 AAX digest in the installer receipt. The expected no-Fusion state
 is `pace_verified: true`, `copy_protected: false`, and a verifier status that
