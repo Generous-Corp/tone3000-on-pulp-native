@@ -43,7 +43,7 @@ struct FakeClock {
 
 void ordinaryWaits() {
   const Time start{3ms};
-  for (auto budget : {0ns, 1ns, -1ns}) {
+  for (auto budget : {0ns, -1ns}) {
     FakeClock clock;
     clock.pace(start, budget);
     check(clock.reads == 0 && clock.waits == std::vector<Time>{start},
@@ -59,6 +59,12 @@ void ordinaryWaits() {
 }
 
 void oddTicks() {
+  // Half a single tick truncates to zero. No midpoint can be represented.
+  FakeClock oneTick;
+  oneTick.pace(Time(11ns), 1ns);
+  check(oneTick.reads == 0 && oneTick.waits == std::vector<Time>{Time(11ns)},
+        "a one-tick budget uses only the original absolute target");
+
   // Half of five ticks is two. The first half of an eleven-tick wait
   // truncates to five. Keep the odd remainder for the next step.
   FakeClock clock;
@@ -123,8 +129,12 @@ void stalledOrLate() {
   FakeClock frozen;
   frozen.frozen = true;
   frozen.pace(start, 2ns);
-  check(frozen.reads == 6 && frozen.waits.size() == 7 && frozen.waits.back() == start,
-        "even a stalled clock reaches the normal wait after six steps");
+  // An injected clock can violate sleep_until's contract. Even if every
+  // early wake still reports time zero, the final wait must be unconditional.
+  std::vector<Time> stalledTargets(6, Time(5ms));
+  stalledTargets.push_back(start);
+  check(frozen.reads == 6 && frozen.waits == stalledTargets,
+        "a frozen clock retries its original midpoint at most six times");
 
   FakeClock late;
   late.oversleep = 6ms;
