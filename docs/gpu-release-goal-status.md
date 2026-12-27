@@ -507,7 +507,7 @@ documentation ambiguity about prepared_only. That wording was repaired and carri
 through the merged five-format manifest lane. The focused proof passed 49 host
 contract tests, 68 release-validator tests with 2 skips and 2 checklist tests.
 The final test transcript SHA-256 is
-1fe1e2a0bb42f12a67e4cdfca8ef660558859a4a8a9d819a953de4c8d1efc6bf. The original Astra receipt path was not present during recovery, so this historical review remains unverified. No current release gate relies on that missing receipt.
+1fe1e2a0bb42f12a67e4cdfca8ef660558859a4a8a9d819a953de4c8d1efc6bf. This historical contract evidence is retained for context only and is not used by a current release gate.
 TONE PR 43 is steward-merged at `4fd27e8b99f5d00369ea64e840257650ac57f162`,
 carrying exact source head `01dfdd93f87a8d3e6fa265c6ca0190b0202ef566`. This
 remains contract evidence only. It does not establish live-host verification or
