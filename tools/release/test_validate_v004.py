@@ -106,7 +106,32 @@ class InstallerChecks(unittest.TestCase):
         self.assertEqual(5, sum(c[0] == "lsbom" for c in calls))
         self.assertIn(("xcrun", "stapler", "validate", self.args.package.resolve()), calls)
         self.assertIn(("spctl", "--assess", "--type", "install", self.args.package.resolve()), calls)
-        self.assertTrue(any(c[0] == gate.WRAPTOOL and c[-1].suffix == ".aaxplugin" for c in calls))
+        self.assertFalse(any(c[0] == gate.WRAPTOOL for c in calls),
+                         "unwrapped AAX must not require optional Fusion")
+
+    def test_pace_envelope_is_verified_when_present(self):
+        bundle = self.bundles["AAX"]
+        inner = bundle / "Contents/__Pace_Eden.bundle"
+        signature = inner / "Contents/Resources/Signatures/codesign.dsig"
+        signature.parent.mkdir(parents=True)
+        signature.write_bytes(b"synthetic PACE signature")
+        link = bundle / "Contents/Resources/__Pace_Eden/Signatures/codesign.dsig"
+        link.parent.mkdir(parents=True)
+        link.symlink_to("../../../__Pace_Eden.bundle/Contents/Resources/Signatures/codesign.dsig")
+        with patch.object(gate, "run", return_value="") as calls, patch("builtins.print"):
+            gate.check_bundle(bundle, "AAX", self.args, self.args.sdk_archive_sha256,
+                              self.args.vellum_archive_sha256)
+        observed = [call.args for call in calls.call_args_list]
+        self.assertTrue(any(c[0] == gate.WRAPTOOL and c[-1] == bundle for c in observed))
+        self.assertTrue(any(c[0] == "codesign" and c[-1] == inner for c in observed))
+
+    def test_partial_pace_envelope_fails_closed(self):
+        bundle = self.bundles["AAX"]
+        (bundle / "Contents/Resources/__Pace_Eden").mkdir(parents=True)
+        with patch.object(gate, "run", return_value=""), self.assertRaisesRegex(
+                ValueError, "incomplete PACE/Fusion envelope"):
+            gate.check_bundle(bundle, "AAX", self.args, self.args.sdk_archive_sha256,
+                              self.args.vellum_archive_sha256)
 
     @unittest.skipUnless(all(shutil.which(tool) for tool in ("pkgbuild", "productbuild", "pkgutil")),
                          "requires macOS installer tools")
@@ -373,9 +398,29 @@ class InstallerChecks(unittest.TestCase):
                     self.check()
 
     def test_failed_verification_stops_release(self):
-        for tool in ("pkgutil", "lsbom", "codesign", gate.WRAPTOOL, "xcrun", "spctl"):
+        for tool in ("pkgutil", "lsbom", "codesign", "xcrun", "spctl"):
             with self.subTest(tool=tool), self.assertRaises(subprocess.CalledProcessError):
                 self.check(fail=tool)
+
+    def test_pace_verification_failure_stops_release(self):
+        bundle = self.bundles["AAX"]
+        inner = bundle / "Contents/__Pace_Eden.bundle"
+        signature = inner / "Contents/Resources/Signatures/codesign.dsig"
+        signature.parent.mkdir(parents=True)
+        signature.write_bytes(b"synthetic PACE signature")
+        link = bundle / "Contents/Resources/__Pace_Eden/Signatures/codesign.dsig"
+        link.parent.mkdir(parents=True)
+        link.symlink_to("../../../__Pace_Eden.bundle/Contents/Resources/Signatures/codesign.dsig")
+
+        def fail_wraptool(*cmd):
+            if cmd[0] == gate.WRAPTOOL:
+                raise subprocess.CalledProcessError(1, cmd)
+            return ""
+
+        with patch.object(gate, "run", side_effect=fail_wraptool), self.assertRaises(
+                subprocess.CalledProcessError):
+            gate.check_bundle(bundle, "AAX", self.args, self.args.sdk_archive_sha256,
+                              self.args.vellum_archive_sha256)
 
 
 if __name__ == "__main__":

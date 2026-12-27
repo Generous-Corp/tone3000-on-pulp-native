@@ -25,9 +25,12 @@ tools/release/validate-v004.sh "$PKG" --source "$SOURCE_SHA" \
 The validator hashes each archive and compares the result to its approved
 digest and to every bundle's build-info record. It checks every component BOM,
 the five product identities and install paths, source provenance, binary
-development markers, strict Developer ID signatures, PACE signature on AAX,
-installer ticket, and Gatekeeper assessments of the package and standalone app.
-It requires Apple command line tools, Python 3 and PACE Fusion's `wraptool`.
+development markers, strict Developer ID signatures, installer ticket, and
+Gatekeeper assessments of the package and standalone app. PACE Fusion wrapping
+is optional. When an AAX bundle contains a PACE envelope, the validator checks
+its nested signature and runs Fusion's `wraptool verify`. An Apple-signed AAX
+without that optional envelope is accepted and reported as Apple-only. A partial
+PACE envelope fails closed. Apple command line tools and Python 3 are required.
 It does not install or publish. Independently verify the approved SDK archive
 and Vellum version before building. Retain the accepted notarization receipt,
 AAX Validator result and live host receipts separately.

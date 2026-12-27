@@ -101,7 +101,24 @@ def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash):
                    'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
     run("codesign", "--verify", "--deep", "--strict", "--verbose=2", "-R=" + requirement, bundle)
     if fmt == "AAX":
-        run(WRAPTOOL, "verify", "--in", bundle)
+        # Fusion/PACE is an optional copy-protection envelope. An Apple-signed
+        # AAX bundle without that envelope remains a valid ordinary AAX release.
+        # If any PACE path is present, require the complete envelope and verify it
+        # rather than silently accepting a partial or malformed wrapper.
+        pace_bundle = bundle / Path("Contents/__Pace_Eden.bundle")
+        pace_root = bundle / Path("Contents/Resources/__Pace_Eden")
+        pace_link = pace_root / "Signatures/codesign.dsig"
+        pace_present = pace_bundle.exists() or pace_root.exists() or pace_link.is_symlink()
+        if pace_present:
+            pace_signature = pace_bundle / "Contents/Resources/Signatures/codesign.dsig"
+            require(pace_bundle.is_dir() and pace_signature.is_file()
+                    and pace_link.is_symlink(),
+                    "AAX: incomplete PACE/Fusion envelope")
+            run("codesign", "--verify", "--strict", "--verbose=2",
+                "-R=" + requirement, pace_bundle)
+            run(WRAPTOOL, "verify", "--in", bundle)
+        else:
+            print("INFO: AAX has no PACE/Fusion envelope; Apple-only AAX accepted")
     if fmt == "Standalone":
         run("spctl", "--assess", "--type", "execute", bundle)
 
