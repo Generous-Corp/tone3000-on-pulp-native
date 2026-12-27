@@ -418,7 +418,8 @@ handoff = build_handoff(root, sdk_source_sha=sys.argv[2], platform=sys.argv[3], 
         pinned = sdk.read_record(lock)
         pinned["vellum"]["sdk"][sdk.PLATFORM]["manifest_digest"] = "invalid"
         write(lock, pinned)
-        write(self.vellum, dict(sdk.read_record(self.vellum), manifest_sha256="invalid"))
+        write(self.vellum, dict(sdk.read_record(self.vellum), manifest_sha256="invalid",
+                                lock_sdk_manifest_digest="invalid"))
         self.pack_sdk()
         with self.assertRaisesRegex(ValueError, "Pulp release lock"):
             self.check()
