@@ -69,12 +69,17 @@ std::vector<float> processBlock(Host& host, const std::vector<float>& input) {
   return output;
 }
 
-void compare(const std::vector<float>& actual, const std::vector<float>& expected,
-             const char* message) {
-  require(actual.size() == expected.size(), message);
+float peakDifference(const std::vector<float>& actual, const std::vector<float>& expected) {
+  require(actual.size() == expected.size(), "different output lengths");
   float peak = 0.0f;
   for (std::size_t index = 0; index < actual.size(); ++index)
     peak = std::max(peak, std::abs(actual[index] - expected[index]));
+  return peak;
+}
+
+void compare(const std::vector<float>& actual, const std::vector<float>& expected,
+             const char* message) {
+  const auto peak = peakDifference(actual, expected);
   if (peak > 1e-6f)
     throw std::runtime_error(std::string(message) + " peak=" + std::to_string(peak));
 }
@@ -87,12 +92,13 @@ HostPtr restore(const std::vector<std::uint8_t>& state) {
   return host;
 }
 
-HostPtr makeDirect(const std::filesystem::path& model, std::size_t index) {
+HostPtr makeDirect(const std::filesystem::path& model, std::size_t index, bool enabled = true) {
   auto host = std::make_unique<Host>(createTone3000);
   auto& processor = static_cast<t3k::Processor&>(*host->processor());
   processor.loadModel(model);
   auto settings = processor.blockSettings(0);
   require(settings.has_value(), "direct control did not create a block");
+  settings->enabled = enabled;
   settings->input = 0.42f + static_cast<float>(index) * 0.04f;
   settings->output = 0.58f - static_cast<float>(index) * 0.03f;
   require(processor.setBlockSettings(0, *settings), "direct control settings failed");
@@ -125,11 +131,13 @@ int main(int argc, char** argv) {
     require(std::filesystem::is_regular_file(model), "model path is not a regular file");
 
     std::array<Instance, instanceCount> instances;
-    std::array<HostPtr, instanceCount> controls;
-    std::array<std::vector<float>, instanceCount> firstRestored;
+    std::array<HostPtr, instanceCount> controls, bypass;
+    using Blocks = std::array<std::vector<float>, continuationBlocks>;
+    std::array<Blocks, instanceCount> settled, continuation;
     for (std::size_t i = 0; i < instanceCount; ++i) {
       auto& lane = instances[i];
       lane.host = makeDirect(model, i);
+      bypass[i] = makeDirect(model, i, false);
       lane.model = modelIdentity(*lane.host);
       lane.state = lane.host->save_state();
       require(!lane.state.empty(), "instance did not save state");
@@ -142,35 +150,52 @@ int main(int argc, char** argv) {
       }
     }
 
+    const auto requireSignal = [](const std::vector<float>& samples) {
+      require(std::any_of(samples.begin(), samples.end(),
+                          [](float sample) { return std::abs(sample) > 1e-5f; }),
+              "silent reference cannot prove model continuity");
+    };
     for (std::size_t block = 0; block < warmBlocks + continuationBlocks; ++block) {
       for (std::size_t i = 0; i < instanceCount; ++i) {
         const auto input = makeInput(i, block);
-        const auto original = processBlock(*instances[i].host, input);
-        auto restored = processBlock(*controls[i], input);
-        if (block == 0) firstRestored[i] = restored;
-        if (block >= warmBlocks) {
-          compare(restored, original, "restored audio diverged from its direct source");
-          require(std::any_of(original.begin(), original.end(),
-                              [](float sample) { return std::abs(sample) > 1e-5f; }),
-                  "silent control cannot prove state restore");
-        }
+        auto original = processBlock(*instances[i].host, input);
+        const auto restored = processBlock(*controls[i], input);
+        const auto dry = processBlock(*bypass[i], input);
+        if (block < warmBlocks) continue;
+        requireSignal(original);
+        requireSignal(dry);
+        require(peakDifference(original, dry) > 1e-4f, "render indistinguishable from NAM bypass");
+        compare(restored, original, "restored audio diverged from its direct source");
+        settled[i][block - warmBlocks] = std::move(original);
       }
     }
     for (std::size_t i = 0; i < instanceCount; ++i)
       for (std::size_t j = 0; j < i; ++j)
-        require(firstRestored[i] != firstRestored[j], "distinct inputs produced identical audio");
-    std::cout << "four same-model instances matched their restored controls after startup\n";
+        require(peakDifference(settled[i][0], settled[j][0]) > 1e-4f,
+                "distinct instances produced identical audio");
+    std::cout << "four same-model instances matched restored controls and differed from bypass\n";
 
+    // Freeze the expected continuation before any host teardown can affect a reference.
+    constexpr auto nextBlock = warmBlocks + continuationBlocks;
+    for (std::size_t i = 0; i < instanceCount; ++i) {
+      for (std::size_t block = 0; block < continuationBlocks; ++block) {
+        const auto input = makeInput(i, nextBlock + block);
+        auto expected = processBlock(*controls[i], input);
+        requireSignal(expected);
+        require(peakDifference(expected, processBlock(*bypass[i], input)) > 1e-4f,
+                "continuation indistinguishable from NAM bypass");
+        continuation[i][block] = std::move(expected);
+      }
+    }
     unload(instances[1].host);
     require(instances[1].model.expired(), "instance 2 retained its original model");
-    for (std::size_t block = warmBlocks + continuationBlocks;
-         block < warmBlocks + 2 * continuationBlocks; ++block) {
+    for (std::size_t block = 0; block < continuationBlocks; ++block) {
       for (std::size_t i = 0; i < instanceCount; ++i) {
         if (i == 1) continue;
         require(!instances[i].model.expired(), "unloading a sibling released this model");
-        const auto input = makeInput(i, block);
-        compare(processBlock(*instances[i].host, input), processBlock(*controls[i], input),
-                "surviving instance changed after sibling unload");
+        const auto audio = processBlock(*instances[i].host, makeInput(i, nextBlock + block));
+        requireSignal(audio);
+        compare(audio, continuation[i][block], "surviving instance changed after sibling unload");
       }
     }
     std::cout << "instance 2 released its model and instances 1, 3 and 4 continued independently\n";
@@ -178,14 +203,21 @@ int main(int argc, char** argv) {
     for (auto& instance : instances)
       if (instance.host) unload(instance.host);
     for (auto& control : controls) unload(control);
-    for (std::size_t i = 0; i < instanceCount; ++i) {
-      require(instances[i].model.expired(), "model survived complete teardown");
-      instances[i].host = restore(instances[i].state);
-      compare(processBlock(*instances[i].host, makeInput(i, 0)), firstRestored[i],
-              "recreated instance differs from its first restored render");
+    for (auto& dry : bypass) unload(dry);
+    for (const auto& instance : instances)
+      require(instance.model.expired(), "model survived complete teardown");
+    for (auto& instance : instances) instance.host = restore(instance.state);
+    for (std::size_t block = 0; block < nextBlock + continuationBlocks; ++block) {
+      for (std::size_t i = 0; i < instanceCount; ++i) {
+        const auto actual = processBlock(*instances[i].host, makeInput(i, block));
+        if (block < warmBlocks) continue;
+        const auto& expected = block < nextBlock ? settled[i][block - warmBlocks]
+                                                 : continuation[i][block - nextBlock];
+        compare(actual, expected, "recreated instance differs after settling");
+      }
     }
     for (auto& instance : instances) unload(instance.host);
-    std::cout << "all four model lifetimes ended before recreation and again after replay\n";
+    std::cout << "all four recreated models matched the settled and continuation audio\n";
     std::cout << "TONE3000 multi-instance isolation and continuation passed\n";
     return 0;
   } catch (const std::exception& error) {
