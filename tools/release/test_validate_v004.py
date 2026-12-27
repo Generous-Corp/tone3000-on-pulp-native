@@ -64,9 +64,26 @@ class ReleasePinChecks(unittest.TestCase):
                                     sdk_archive_sha256="3" * 64, vellum_version="0.2.13",
                                     vellum_archive_sha256="4" * 64)
 
-    def test_no_successor_is_approved_yet(self):
-        # Replace with the independently verified identity at SDK admission.
-        self.assertIsNone(gate.APPROVED_SDK)
+    def test_only_published_arm64_sdk_and_locked_vellum_match(self):
+        expected = gate.ReleaseSDK(
+            "1.319.0", "e3d16c0cebd363d1f00bffdcb79ac0c023924c36",
+            "345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac",
+            "0.2.13", "9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98",
+        )
+        self.assertEqual(gate.APPROVED_SDK, expected)
+        args = SimpleNamespace(source=self.args.source, **expected._asdict())
+        gate.verify_archive_pins(args)
+        for field, value in (
+            ("sdk", "1.319.1"),
+            ("pulp", "36ac46b74d0ca2d5ef48b8d9753e62a4de76c99f"),  # Annotated tag object
+            ("sdk_archive_sha256", "4c2e0f7113d41afaca517ac20f946986d1435ff9061848fd56e9365fd5a94cb0"),  # CI ZIP
+            ("sdk_archive_sha256", "364467c64a596d545b5c8c3ca9906d5d05e55a882ee3a45658d89a8d324f56aa"),  # CLI
+            ("vellum_version", "0.2.14"),
+            ("vellum_archive_sha256", "79860fa1d7b0374f761690a20fd4faad02076189cec6d501306adaafa72dc788"),  # Manifest
+        ):
+            changed = SimpleNamespace(**{**vars(args), field: value})
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "approved SDK"):
+                gate.verify_archive_pins(changed)
 
     def test_arbitrary_well_formed_pins_do_not_authorize_a_release(self):
         with self.assertRaisesRegex(ValueError, "approved SDK"):

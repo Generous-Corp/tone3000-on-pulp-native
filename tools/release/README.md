@@ -12,6 +12,22 @@ The same check runs before build, staging, installer validation, live receipt
 verification and publication. Retain the tagged verifier and marker checks
 even when the pins match.
 
+**Pulp 1.319.0 for v0.0.4**
+
+Use the [published macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/download/v1.319.0/pulp-sdk-darwin-arm64.tar.gz)
+from [Pulp 1.319.0](https://github.com/Generous-Corp/pulp/releases/tag/v1.319.0).
+The [official checksum](https://github.com/Generous-Corp/pulp/releases/download/v1.319.0/SHA256SUMS)
+for the 197,230,139-byte archive is
+`345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac`.
+The [tagged source](https://github.com/Generous-Corp/pulp/commit/e3d16c0cebd363d1f00bffdcb79ac0c023924c36)
+[locks Vellum 0.2.13](https://github.com/Generous-Corp/pulp/blob/e3d16c0cebd363d1f00bffdcb79ac0c023924c36/pulp.lock#L3-L11)
+to [this commit](https://github.com/Generous-Corp/vellum/commit/b3a316e926cab262e3c41890e8393b795f0bad4d)
+and [arm64 archive](https://github.com/Generous-Corp/vellum/releases/download/v0.2.13/vellum-sdk-0.2.13-darwin-arm64.tar.gz)
+with SHA-256 `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`.
+
+Keep the immutable release metadata and download receipts. A matching digest
+identifies the bytes only. CI and draft artifacts remain ineligible sources.
+
 **Held Pulp SDK versions**
 
 1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0, 1.314.1, 1.315.0, 1.316.0, 1.317.0, 1.318.0

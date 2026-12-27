@@ -722,7 +722,13 @@ class ReleaseSDK(NamedTuple):
 
 # Only the independently verified official darwin-arm64 release may be pinned
 # here. CLI arguments and rehashed receipts cannot authorize a replacement.
-APPROVED_SDK = None
+APPROVED_SDK = ReleaseSDK(
+    sdk="1.319.0",
+    pulp="e3d16c0cebd363d1f00bffdcb79ac0c023924c36",
+    sdk_archive_sha256="345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac",
+    vellum_version="0.2.13",
+    vellum_archive_sha256="9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98",
+)
 
 
 def verify_archive_pins(args):
