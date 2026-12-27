@@ -6,6 +6,9 @@ GPU, CPU processes. The outer pair is the CPU A/A control, the inner pair is
 the GPU A/A control, and the first CPU/GPU pair is used for the aligned output
 residual. Callback p95 and deadline misses come from the renderer's timing file
 and paced stdout. WAV SHA-256 values make repeatability explicit.
+The harness removes `PULP_TRACE_PATH` from each renderer process so a
+diagnostic Perfetto capture cannot affect the matrix timings. Run the
+renderer separately to collect a trace.
 
 The required cells are one and four independent instances at 32, 64 and 128
 frames. The input must be the pinned A1 `.nam` fixture and the pinned stereo WAV at

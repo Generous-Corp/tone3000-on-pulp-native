@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import re
 import runpy
 import tempfile
@@ -119,9 +120,14 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
     pre_bind_identity = executable_identity(host)
     if pre_bind_identity != bound_host_identity:
         raise SystemExit(f"renderer executable changed before bind: {host}")
+    # A paced renderer starts Perfetto when it sees a trace destination.
+    # Diagnostic captures belong in a separate run from these timings.
+    environment = os.environ.copy()
+    environment.pop("PULP_TRACE_PATH", None)
     with stem.with_suffix(".log").open("w") as log:
         try:
-            subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300)
+            subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True,
+                           timeout=300, env=environment)
         finally:
             post_bind_identity = executable_identity(host)
             if post_bind_identity != pre_bind_identity:
