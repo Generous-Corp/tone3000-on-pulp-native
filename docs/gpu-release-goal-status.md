@@ -6,6 +6,10 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. The top reconciliation was refreshed at 2026-12-27 05:01 UTC, and entries below are historical observations or explicitly marked pending. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 06:34 UTC
+
+PR59 advanced to exact head `f1d7e1c22c5e7201908c7ddb08051d45a64900d6` with the ICNS, notice-consistency, staged-executable binding and bounded PNG validation repairs. The isolated focused stage suite ran 44 tests with one documented native-BOM skip in 18.883 seconds. Transcript `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-f1d7e1c/stage-suite.log` is 8,000 bytes with SHA-256 `f6fb6dce0cce2f00dbf56a1d1cb2086d6c6453387fbcdefec17d756cc0970902`. Linux and static analysis are green, Windows is running and native macOS acceptance is queued. Fresh Astra exact-head review remains required after all checks settle. The PR stays draft and unarmed.
+
 ## 2026-12-27 execution-loop update — 06:31 UTC
 
 The corrected ledger successor is `ea82cf1`, pushed as draft and unarmed. The Astra review receipt for the prior exact head is verified at 19,458 bytes with SHA-256 `873e75de5163b5cef91508fb53eee49dc803c3dfd330a810a76b5e5444ec8b4d`. It found and the successor fixed only the 0.461 versus 0.476-second transcript mismatch. Fresh CI and exact-head review are required for `ea82cf1`.
