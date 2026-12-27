@@ -1,9 +1,15 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 04:00 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 04:03 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
+
+## 2026-12-27 at 04:03 UTC
+
+[TONE3000 PR 57](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/57) was marked ready for review at [the repaired lifecycle test](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f6c27c8d7a8e4127b00d4d65f902bd6a10588a8e). All six non-macOS checks passed. [Native macOS acceptance](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52053608845/job/160950167444) was queued and the standing `review-verdict` was pending.
+
+The [Pulp 1.316.0 workflow](https://github.com/Generous-Corp/pulp/actions/runs/52049985739) listed Darwin arm64 and x64 SDK artifacts for diagnostics only. GitHub reported 196,005,676 bytes and SHA-256 `bb6c11b1f0b20f0b4d6e5293524b92b9942c3e5a58949feddec3d0f91c121a0e` for the arm64 CI ZIP. Verify the official SDK tarball independently against the published `SHA256SUMS` and run the marker scan before use. A2 still requires a later SDK.
 
 ## 2026-12-27 at 04:00 UTC
 
