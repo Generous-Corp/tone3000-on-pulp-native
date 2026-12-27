@@ -134,6 +134,21 @@ class InstallerChecks(unittest.TestCase):
         link = bundle / gate.PACE_LINK
         link.parent.mkdir(parents=True)
         link.symlink_to(gate.PACE_LINK_TARGET)
+        (inner / "Contents/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": gate.PACE_ID,
+            "CFBundleVersion": "6.0.1.6847",
+            "CFBundleShortVersionString": "6.0.1 GM (b6847, f802503d)",
+            "CFBundleExecutable": "__Pace_Eden",
+            "CFBundlePackageType": "BNDL",
+        }))
+        document = ET.parse(self.distribution)
+        parent = next(ref for ref in document.findall("pkg-ref[bundle-version]")
+                      if ref[0][0].get("path", "").endswith(".aaxplugin"))
+        aax_path = next(path for path, fmt in gate.BUNDLES.items() if fmt == "AAX")
+        ET.SubElement(parent[0], "bundle", path=str(aax_path / gate.PACE_BUNDLE),
+                      id=gate.PACE_ID, CFBundleVersion="6.0.1.6847",
+                      CFBundleShortVersionString="6.0.1 GM (b6847, f802503d)")
+        document.write(self.distribution)
         calls = self.check()
         self.assertTrue(any(c[0] == gate.WRAPTOOL and c[-1].suffix == ".aaxplugin"
                             for c in calls))
@@ -149,7 +164,23 @@ class InstallerChecks(unittest.TestCase):
     @unittest.skipUnless(all(shutil.which(tool) for tool in ("pkgbuild", "productbuild", "pkgutil")),
                          "requires macOS installer tools")
     def test_native_productbuild_manifest_with_synthetic_payloads(self):
-        # Exercise Apple's actual metadata and URL encoding. No signing or installation.
+        # Exercise Apple's actual metadata and URL encoding, including the optional
+        # nested PACE bundle that productbuild adds to the AAX metadata.
+        aax = self.bundles["AAX"]
+        inner = aax / gate.PACE_BUNDLE
+        signature = inner / "Contents/Resources/Signatures/codesign.dsig"
+        signature.parent.mkdir(parents=True)
+        signature.write_bytes(b"synthetic PACE signature")
+        (inner / "Contents/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": gate.PACE_ID,
+            "CFBundleVersion": "6.0.1.6847",
+            "CFBundleShortVersionString": "6.0.1 GM (b6847, f802503d)",
+            "CFBundleExecutable": "__Pace_Eden",
+            "CFBundlePackageType": "BNDL",
+        }))
+        link = aax / gate.PACE_LINK
+        link.parent.mkdir(parents=True)
+        link.symlink_to(gate.PACE_LINK_TARGET)
         document = ET.parse(self.distribution)
         root = document.getroot()
         root.set("minSpecVersion", "2")
