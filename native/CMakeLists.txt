@@ -108,6 +108,13 @@ else()
             T3K_CATALOG_CLIENT_ID="${T3K_CATALOG_CLIENT_ID}")
         if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
             target_link_libraries(tone3000-controls INTERFACE curl "-framework Security")
+
+            add_executable(tone3000-test-catalog-restore EXCLUDE_FROM_ALL tools/test-catalog-restore.cpp)
+            target_compile_features(tone3000-test-catalog-restore PRIVATE cxx_std_23)
+            target_compile_definitions(tone3000-test-catalog-restore PRIVATE T3K_CATALOG_CLIENT_ID="offline-test")
+            target_include_directories(tone3000-test-catalog-restore PRIVATE
+                src "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
+            target_link_libraries(tone3000-test-catalog-restore PRIVATE Pulp::runtime curl "-framework Security")
         endif()
 
         set(_formats VST3 CLAP Standalone)

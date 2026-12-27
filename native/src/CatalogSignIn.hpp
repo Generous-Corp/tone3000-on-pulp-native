@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <memory>
 #include <string>
 #if defined(__APPLE__)
 #include <Security/Security.h>
@@ -22,21 +23,50 @@ public:
     return CatalogRefreshPolicy::signOutStatus(erased);
   }
 
+  CatalogSignIn() = default;
+  CatalogSignIn(std::string (*readSaved)(), decltype(&catalogRequest) request)
+      : readSaved_(readSaved), request_(request) {}
+  CatalogSignIn(const CatalogSignIn&) = delete;
+  CatalogSignIn& operator=(const CatalogSignIn&) = delete;
   ~CatalogSignIn() { cancel(); }
 
 private:
-  void restore() {
+  static std::string readSavedRefreshToken() {
 #if defined(__APPLE__)
     UInt32 length = 0;
     void* data = nullptr;
     if (SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
                                        sizeof(account_) - 1, account_, &length, &data, nullptr) == errSecSuccess) {
-      std::string token(static_cast<const char*>(data), length);
-      SecKeychainItemFreeContent(nullptr, data);
-      if (CatalogRefreshPolicy::validToken(token)) refreshToken = std::move(token);
+      const auto freeData = [](void* p) { SecKeychainItemFreeContent(nullptr, p); };
+      std::unique_ptr<void, decltype(freeData)> stored(data, freeData);
+      if (data && length <= 8192) return std::string(static_cast<const char*>(data), length);
     }
 #endif
+    return {};
   }
+
+  // An OS approval dialog can outlive this editor. Keep it off the editor
+  // thread and leave the catalog worker available to other instances.
+  void beginLookup() {
+    static pulp::runtime::BackgroundJobService lookups;
+    auto saved = std::make_shared<std::string>();
+    job_ = lookups.submit({.name = "TONE3000 saved sign-in"},
+        [saved, read = readSaved_](auto& job) {
+          try {
+            auto token = read();
+            if (!job.is_cancelled() && CatalogRefreshPolicy::validToken(token))
+              *saved = std::move(token);
+          } catch (...) {
+            // An unavailable store should still allow a manual sign-in.
+          }
+        });
+    lookup_ = std::move(saved);
+    status = "Restoring TONE3000 sign-in…";
+  }
+
+  std::shared_ptr<std::string> lookup_;
+  std::string (*readSaved_)() = readSavedRefreshToken;
+  decltype(&catalogRequest) request_ = catalogRequest;
 
 public:
   [[nodiscard]] bool signOut() {
@@ -59,6 +89,8 @@ public:
   void cancel() {
     refreshing_ = false;
     job_.cancel();
+    if (lookup_) status.clear();
+    lookup_.reset();
     response_.reset();
     deviceCode_.clear();
     code.clear();
@@ -67,7 +99,19 @@ public:
   }
 
   bool update(CatalogRefreshPolicy::Activity activity) {
-    if (refreshPolicy_.beginRestore(activity, !clientId.empty())) restore();
+    if (refreshPolicy_.beginRestore(activity, !clientId.empty())) {
+      beginLookup();
+      return true;
+    }
+    if (lookup_) {
+      if (!job_.is_finished()) return false;
+      refreshToken = std::move(*lookup_);
+      lookup_.reset();
+      if (refreshToken.empty()) {
+        status.clear();
+        return true;
+      }
+    }
     const auto now = Clock::now();
     if (!accessToken.empty() && now >= tokenExpires_) {
       accessToken.clear();
@@ -189,7 +233,7 @@ public:
   }
 
   bool requesting() const { return response_ && deviceCode_.empty(); }
-  bool refreshing() const { return refreshing_; }
+  bool refreshing() const { return lookup_ || refreshing_; }
 
   std::string status;
   std::string code;
@@ -252,9 +296,9 @@ private:
   void submit(std::string_view route, std::string form) {
     response_ = std::make_shared<pulp::runtime::HttpResponse>();
     job_ = catalogJobs().submit({.name = "TONE3000 sign-in"},
-        [reply = response_, route, form = std::move(form)](auto& job) {
+        [reply = response_, request = request_, route, form = std::move(form)](auto& job) {
           try {
-            *reply = catalogRequest(job, route, form);
+            *reply = request(job, route, std::move(form), {});
           } catch (const std::exception&) {
             reply->error = "Request failed";
           }

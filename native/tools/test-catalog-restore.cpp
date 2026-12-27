@@ -1,0 +1,107 @@
+#include "CatalogSignIn.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <semaphore>
+#include <thread>
+
+namespace {
+using namespace std::chrono_literals;
+using t3k::CatalogSignIn;
+using Activity = t3k::CatalogRefreshPolicy::Activity;
+
+void require(bool ok, const char* why) {
+  if (ok) return;
+  std::fprintf(stderr, "FAIL: %s\n", why);
+  std::_Exit(1); // A failed assertion can leave the test worker deliberately parked.
+}
+
+const auto editorThread = std::this_thread::get_id();
+std::binary_semaphore entered{0}, releaseRead{0};
+std::atomic<int> reads{0}, requests{0};
+
+std::string delayedRead() {
+  require(std::this_thread::get_id() != editorThread, "saved sign-in read blocked the editor");
+  ++reads;
+  entered.release();
+  require(releaseRead.try_acquire_for(10s), "saved sign-in read was never released");
+  return "sample-saved";
+}
+
+pulp::runtime::HttpResponse offlineRequest(pulp::runtime::BackgroundJobContext&,
+                                           std::string_view route, std::string form,
+                                           std::string_view) {
+  require(route == "/api/v1/oauth/token" &&
+              form == "grant_type=refresh_token&refresh_token=sample-saved&client_id=offline-test",
+          "unexpected request or duplicate Login");
+  ++requests;
+  // A refresh with no replacement keeps the saved value without touching storage.
+  return {.status_code = 200, .body = R"({"access_token":"sample-session"})"};
+}
+
+void settle(CatalogSignIn& auth) {
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  bool changed = false;
+  while (auth.refreshing() && std::chrono::steady_clock::now() < deadline) {
+    changed = auth.update(Activity::idle) || changed;
+    std::this_thread::sleep_for(1ms);
+  }
+  require(changed && !auth.refreshing(), "editor never observed restore completion");
+}
+} // namespace
+
+int main() {
+  CatalogSignIn auth(delayedRead, offlineRequest);
+  t3k::CatalogLoginIntent login;
+  require(!auth.update(Activity::idle) && reads == 0, "idle triggered a read");
+  require(auth.update(Activity::catalogAction) && auth.refreshing(), "catalog did not start restore");
+  require(entered.try_acquire_for(10s), "reader was not started");
+  login.request();
+  login.request();
+  require(!login.take(auth.refreshing(), false) && !login.canRetry(auth, true),
+          "Login overtook the saved sign-in lookup");
+  for (int frame = 0; frame < 100; ++frame)
+    require(!auth.update(Activity::catalogAction) && auth.refreshing(), "duplicate read");
+  login.dismiss(auth);
+  require(auth.refreshing(), "Back cancelled the saved sign-in lookup");
+  std::binary_semaphore networkRan{0};
+  auto network = t3k::catalogJobs().submit({}, [&](auto&) { networkRan.release(); });
+  require(networkRan.try_acquire_for(10s), "system prompt starved catalog traffic");
+  network.wait();
+  login.request();
+  releaseRead.release();
+  settle(auth);
+  require(!login.take(auth.refreshing(), !auth.accessToken.empty()) &&
+              auth.accessToken == "sample-session" && reads == 1 && requests == 1,
+          "saved sign-in did not win over Login");
+
+  CatalogSignIn cancelled(delayedRead, offlineRequest);
+  cancelled.update(Activity::catalogAction);
+  require(entered.try_acquire_for(10s), "second editor shared the previous lookup");
+  cancelled.cancel();
+  releaseRead.release();
+  {
+    CatalogSignIn closing(delayedRead, offlineRequest);
+    closing.update(Activity::catalogAction);
+    require(entered.try_acquire_for(10s), "closing editor did not start a read");
+  }
+  releaseRead.release();
+  for (auto reader : {+[] { return std::string{}; }, +[] { return std::string{"bad value"}; },
+                      +[]() -> std::string { throw 1; }}) {
+    CatalogSignIn other(reader, offlineRequest);
+    require(other.update(Activity::catalogAction) && other.refreshing(), "missing restore status");
+    login.request();
+    settle(other);
+    require(other.status.empty() && other.refreshToken.empty() && other.accessToken.empty() &&
+                !other.update(Activity::catalogAction), "denied lookup left stale state or retried");
+    require(login.take(other.refreshing(), false) && !login.take(false, false),
+            "queued Login was lost or repeated");
+  }
+  require(!cancelled.update(Activity::catalogAction) && !cancelled.refreshing() &&
+              cancelled.accessToken.empty() && cancelled.refreshToken.empty() && requests == 1 &&
+              reads == 3, "cancelled lookup revived an old session");
+  std::puts("PASS: delayed restore, editor progress, independent catalog, Login, Back, cancellation, "
+            "editor teardown, invalid and missing saved sign-in");
+}
