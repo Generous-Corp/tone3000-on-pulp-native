@@ -1,6 +1,6 @@
 # TONE3000 GPU release status
 
-## 2026-12-27 at 22:00 UTC
+## Evidence through 22:13 UTC on 2026-12-27
 
 **Unsigned staging passed for all five macOS formats.** The public version
 remains [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3).
@@ -16,7 +16,7 @@ The governed arm64 build completed all 196 steps with the official
 and [Vellum 0.2.13](https://github.com/Generous-Corp/vellum/commit/b3a316e926cab262e3c41890e8393b795f0bad4d)
 inputs. The SDK archive hashes are recorded below under **Official archives and functional checks**.
 The marker scan passed for 117 SDK libraries, five executables and five provider copies.
-The dependency check traced 100 objects, 34 imported archives and three generated
+The dependency check traced 100 objects, 34 imported libraries and three generated
 libraries. All 75 notice and receipt files matched source bytes and mode 0644.
 
 All ten functional groups passed, including 207 eligibility checks, 44 A2 import
@@ -46,16 +46,31 @@ four counts and a worst residual of −98.16 dBFS. All three runs failed the loa
 and thermal checks. Late callback starts and the changed 44.1 kHz impulse
 alignment also require investigation. No timing or reliability claim follows.
 
-The [scheduling diagnostic](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/109)
-recorded worker and render-thread priority for one and four instances at 48 kHz
+The [merged scheduling diagnostic](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/774bd92a52c3c707c023a3f81f56d21baf699859)
+recorded the worker startup result and render-thread priority for one and four instances at 48 kHz
 and 128 frames. Load and thermal conditions again excluded performance claims.
 [The Pulp A2 session change](https://github.com/Generous-Corp/pulp/pull/14380)
 merged. A separate private SDK probe used one or four CPU lanes with missing
 or unreadable calibration and both model tiers. All eight runs reported zero
-GPU blocks and zero measured error against delayed CPU controls. That SDK
-checks counts below four as four. The probe neither qualifies a host cell nor
-uses the official SDK above. Selected-tier identity and fallback assertions
-are under review.
+GPU blocks and zero measured error against delayed CPU controls. This did
+not measure GPU performance or qualify a one-instance calibration cell.
+
+### Private follow-up
+
+A separate, unmerged A1 experiment used the same official SDK with CPU
+selected for new rigs and GPU enabled at build time. The ten functional
+groups and unsigned staging passed. A three-stage request reported 1,440
+samples at 44.1 kHz and 1,536 at 48 kHz. At 88.2 and 96 kHz it kept the
+preference on CPU with 42 and 76 samples of rate-conversion delay. The
+48 kHz restore comparison measured zero peak difference. This narrower
+policy has no release approval. The A1 tests do not establish realtime A2.
+
+The updated private A2 probe identifies the chosen tier by index, topology
+and weights, retaining the file digest separately. It compared every CPU
+sample against an isolated reference. All 12 cases matched, including four
+cases with two distinct Lite tiers in one file. The private SDK delivered
+zero GPU blocks. Its calibration concerns timing and cannot certify audio
+identity. Keep this probe separate from official builds.
 
 ### Local receipts
 
@@ -73,6 +88,14 @@ are under review.
 | Lead 4 | 120,314 | `397366c1c8bdc28776181ba4033467cefe76d7f7e01c3d8df2b9a73a26f5369a` |
 | A1 scheduling smoke test | 5,816 | `30068b3803ee35d1a9e89a057f18df2f17901e9a6f38b5dc3484ba06e54029ce` |
 | Private A2 fallback | 1,872 | `c26a7a58a5f77841196c9f9a16433dec732b697612a2225757a654f3787a5be5` |
+| Build and run metadata | 4,899 | `df0657e39e080acd1a740befff5a084c552a28ef7192795221122a6a8a8684e2` |
+| Private opt-in build | 1,769 | `c9879d25e69d2c9a44cfd06796c3631a4cfdddbeacfd6a4ab24567c881466518` |
+| Opt-in functional groups | 3,490 | `7228e44f25691e85aed60a4d36aae08748db094c2d2bf233b1e4c71e9322db10` |
+| Opt-in rate decisions | 316 | `823cd74e571657a2a417acf10a6c795716c603584be11c5f31e19691bd561ed6` |
+| Opt-in restore | 819 | `10fb89924a87f99fa4ea946265e8e0f051e4c2228ba9b66994b925f2f3ddc7cd` |
+| Opt-in staging | 2,294 | `df89d15c5d975679b7aee97d4c905d854613e688a3d11b68f122b44ee0c80432` |
+| Opt-in payload | 1,629 | `af01bd643794969fb939cfc7b62ca95cc4bc72788d49d0e94ccddd748d6bf7b8` |
+| Revised A2 CPU probe | 2,836 | `26f7a4e3bfbf7fee7fdb74985b9c3e6f78e51b65f68f7d88fdda17a78e866195` |
 
 ### Remaining work
 
