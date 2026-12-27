@@ -1234,6 +1234,7 @@ int main(int argc, char** argv) {
     try {
       // The host adds one conversion delay to the serial GPU delay. Check
       // each boundary independently so equal and opposite errors cannot cancel.
+      // Only the five restored-rig rows below go to check-gpu-rates.py.
       for (const auto [rate, conversion, added] : {
                std::array{44100, 29, 353}, std::array{48000, 0, 384},
                std::array{96000, 76, 768}, std::array{88200, 42, 0}}) {
@@ -1247,8 +1248,6 @@ int main(int argc, char** argv) {
                 status.gpuStages == (added ? 1u : 0u) && status.cpuStages == (added ? 0u : 1u) &&
                 rig.latency_samples() == conversion + added,
                 "A new single A1 did not report the expected backend and PDC");
-        std::cout << rate << " Hz: single A1 conversion " << conversion << ", GPU "
-                  << status.latencySamples << ", PDC " << rig.latency_samples() << '\n';
         {
           using namespace pulp::gpu_audio;
           ScopedGpuAudioForce force(GpuAudioForce::Unavailable);
@@ -1348,7 +1347,12 @@ int main(int argc, char** argv) {
         pulp::format::HeadlessHost catalog(createTone3000), local(createTone3000);
         auto& catalogProcessor = static_cast<t3k::Processor&>(*catalog.processor());
         auto& localProcessor = static_cast<t3k::Processor&>(*local.processor());
-        if (!nam) {
+        if (nam) {
+          // Unpaced equality checks need deterministic CPU renders. The paced
+          // GPU tests measure actual delivery and fallback separately.
+          catalogProcessor.setGpuRequested(false);
+          localProcessor.setGpuRequested(false);
+        } else {
           require(catalog.load_state(downloadedNamState), "Could not seed the previously downloaded NAM");
           require(local.load_state(localNamState), "Could not seed the matching local NAM");
         }
@@ -1361,6 +1365,8 @@ int main(int argc, char** argv) {
                 "Catalog replay produced the wrong chain order");
         catalog.prepare(48000, 128, 2, 2);
         local.prepare(48000, 128, 2, 2);
+        require(!catalogProcessor.gpuStatus().requested && !localProcessor.gpuStatus().requested,
+                "Unpaced catalog replay requires the CPU on both rigs");
         const auto expected = render(local);
         require(render(catalog) == expected, "The downloaded model did not render like the local file");
 
@@ -1375,10 +1381,13 @@ int main(int argc, char** argv) {
         pulp::format::HeadlessHost restoredLocal(createTone3000);
         require(restoredLocal.load_state(local.save_state()), "Could not restore the local rig");
         restoredLocal.prepare(48000, 128, 2, 2);
+        const auto& restoredProcessor = static_cast<t3k::Processor&>(*restored.processor());
+        const auto& restoredLocalProcessor = static_cast<t3k::Processor&>(*restoredLocal.processor());
+        require(!restoredProcessor.gpuStatus().requested && !restoredLocalProcessor.gpuStatus().requested,
+                "Restoring the catalog replay lost the CPU preference");
         const auto tailFrames = restored.processor()->descriptor().tail_samples;
         require(render(restored, tailFrames) == render(restoredLocal, tailFrames),
                 "The restored download did not match the restored local render");
-        const auto& restoredProcessor = static_cast<t3k::Processor&>(*restored.processor());
         const auto names = restoredProcessor.blockNames(nam ? 0 : 1);
         require(names.toneId == 7 && names.modelId == 41, "Catalog provenance was lost on restore");
 
