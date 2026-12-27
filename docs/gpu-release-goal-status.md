@@ -1,6 +1,6 @@
 # TONE3000 GPU release status
 
-## 2026-12-27 at 18:29 UTC
+## 2026-12-27 at 18:35 UTC
 
 **The login repair merged. v0.0.4 is unpublished.** The installed r3
 rehearsal has a test catalog client and lacks a retail AAX signature.
@@ -21,17 +21,19 @@ All seven CI checks passed. The offline callback test improved from
 11/18 to 18/18. Back now preserves a pending account restore. Repeated
 clicks cannot replace an active request or a displayed code.
 
-The previous public application's catalog identifier matched the signed
-v0.0.3 Standalone. It differed from the installed r3 fixture. A private
+The documented build setting matched the signed v0.0.3 Standalone. It differed from the installed r3 fixture. A private
 Standalone build of the reviewed login head used the earlier public
 identifier. The signed executable was 7,001,488 bytes with SHA-256
 `21dc6fe14c8b07730dfc2a3ca9c76b5725c3717b73d556b1bb805bdd367ef712`.
-On M5, the release lead observed that the catalog restored the saved account. The editor loaded a Fender
-Twin Reverb A2 capture and a Mesa Oversized 4x12 V30 cabinet IR. The footer
+On M5, the release lead saw the catalog restore the saved account. The
+editor loaded a Fender Twin Reverb A2 capture and a Mesa Oversized 4x12 V30 cabinet IR. The footer
 reported CPU for A2. After quitting and launching again, the editor showed
 both blocks and the catalog showed Sign Out. Both process observations
 matched the signed executable and provider by path, device, inode, size and
 SHA-256. This was **diagnostic only** on held 1.318.0 and Vellum 0.2.13.
+The SDK provider and the copy before signing matched byte for byte. All
+file-backed Mach-O section digests matched after signing. The signed app
+contained the same public client literal as the signed v0.0.3 Standalone.
 A separate native test of the merged login code on the same held SDK
 received a fresh code and a valid HTTPS verification URL in a 450 ms run.
 The test suppressed duplicate requests, dismissed the code and ignored a
@@ -47,11 +49,29 @@ Apple signature verification passed. The
 [AAX receipt change](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/93)
 passed Astra review and seven CI checks on
 [the submitted revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/d5a5759a640a7ad20bacaf1331a6215cd2210a27).
+The [merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b1b09f333fe43dd02f63bbea629ad2685e8eaf36)
+matched the reconstructed merge tree and the reviewed stable patch ID.
 The macOS suite ended with OK after 239 tests in 148.869 seconds.
 The integrity mismatch line is the expected rejection of a stale GPU receipt.
 This change requires a verified AAX digital signature and binds the signed bundle
 tree to the installer receipt. Fusion copy protection remains off.
 The new signature and a successful retail insert are still outstanding.
+
+### Private five-format diagnostic
+
+The [login merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b42b8e394d8ad64b28524d52c18221466fcb1b72)
+built for arm64 in all five formats on held 1.318.0. Each executable contained
+the previous public client. The [staging guard](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/94)
+is under review. Eligibility passed 205/205 cases. The A2 parser passed 44/44
+checks with the [paired fixture](https://github.com/tone-3000/tone3000-plugin/blob/39e00606870ef0532c8020a029fde9e1d922106f/test/files/a2-amp-test.nam)
+after the first invocation omitted its required stdin input. The fixture SHA-256 is
+`0c09c293df07f6e0871b4215f6bfc788f57509bf08b0b5a5ed2bbac04fc70967`.
+The processor tests matched A2 Lite and Full CPU restores at 44.1, 48 and
+96 kHz with the GPU preference both on and off. In the four-instance
+lifecycle test, unloading the model in instance two let the other three
+continue. The hosted CLAP, VST3 and AU state checks reproduced identical
+output samples. These tests establish neither deadline performance nor live DAW
+verification. No output of this build is eligible for publication.
 
 M5 owns rebuilding all five formats from merged source with the working
 catalog configuration, measuring the one/four-instance matrix at all three
@@ -76,6 +96,14 @@ summarizes the CI runs, Git history, callback results and host log extract.
 | `retail-aax/d5a5759a640a7ad20bacaf1331a6215cd2210a27-forward.md` | 1,295 | `4c61e400a02b01e84f8a00eee59853660ad7bcc76287a10cf135212e1e25a1dd` |
 | `ledger-1810/combined-evidence.json` | 4,375 | `bb701ddb423f4f9baa336dcaee1a41861b6fc877d136ee1e290dcf8221955e96` |
 | `login/issue-code/receipt.json` | 860 | `577517ddce46814d05ab71f687ecc3a0438061b810b8e396211f8d35db8f5ec7` |
+| `ledger-1810/diagnostic-binding.json` | 2,497 | `0be7665d998d80a027a1e10be82d92d3c8fa27435e538178f78137fc377bef92` |
+| `diagnostic-five/built.json` | 1,276 | `d4ebbd2b4826e74bc721462815250cb5c4cb5e98c53c63ae8089eacfb2b3f9c6` |
+| `diagnostic-five/eligibility.log` | 38 | `33955cbabfc90ec667ec773d5d2a7bdc3178075a708dbb39c4b44e18a2a6e809` |
+| `diagnostic-five/eligibility-a2-fixture.log` | 104 | `ccf7fa5be498fd6aafb32fcdcfbdccae0c6bdd442f580694ff711618e7f450bb` |
+| `diagnostic-five/eligibility-real.log` | 474 | `0ecb6be24c169a23d80347d636c1f4681ccd1c34d533ea82324a7f43c7ce7bbe` |
+| `diagnostic-five/lifecycle.log` | 283 | `c64e1cdd14867de1ec6cc0610476e6c28ddfab03eb571c8b618b791b07d2178b` |
+| `diagnostic-five/rig.log` | 1,587 | `11eeee4f25ab8d8bbe9985fe04453859315ad5e0e1a01d053d2dc38b223ff0af` |
+| `diagnostic-five/vst3.log` | 133 | `a4b97b75b71fbc0ff84312a5c5a7a9ec2dfa4c3027f80e651b381813261a9f7c` |
 
 ## 2026-12-27 at 17:33 UTC
 
