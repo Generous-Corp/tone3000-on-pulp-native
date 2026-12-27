@@ -16,10 +16,10 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status,
     if (!status.problem.empty()) text += " · " + std::string(status.problem);
     return text;
   }
-  const char* backend = status.gpuBlocks == 0 ? "GPU ready" : "GPU audio";
-  if (status.selectedCpuStages)
+  const char* backend = status.gpuActive() ? "GPU audio" : "GPU ready";
+  if (status.fallbackStages)
     backend = status.gpuActive() ? "GPU + CPU fallback" : "CPU fallback";
-  else if (status.selectedGpuStages != status.gpuStages)
+  else if (status.activeGpuStages + status.primingStages != status.gpuStages)
     backend = "Audio engine unknown";
   auto text = std::string(backend);
   if (detail == GpuStatusDetail::Full)

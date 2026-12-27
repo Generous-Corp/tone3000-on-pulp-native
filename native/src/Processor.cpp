@@ -242,15 +242,19 @@ Processor::GpuStatus Processor::gpuStatus() const {
   std::lock_guard lock(rigMutex_);
   GpuStatus status{.requested = rig_->gpuRequested, .latencySamples = gpuHostLatency()};
   bool bypassedEligible = false;
+  std::string_view preparationFailure;
   for (const auto& block : rig_->blocks) {
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
       if (!block.settings.enabled) {
         bypassedEligible |= (*model)->stage.gpuEligibility() == GpuEligibility::Eligible;
         continue;
       }
-      status.noteModel((*model)->stage.gpuEligibility(), (*model)->stage.gpuProblem());
-      if ((*model)->stage.latencySamples() > 0)
-        status.addGpuStage((*model)->stage.gpuTransportStatus(), (*model)->stage.gpuDelivery());
+      const auto& stage = (*model)->stage;
+      status.noteModel(stage.gpuEligibility(), stage.gpuProblem());
+      if (stage.gpuEligibility() == GpuEligibility::Eligible && preparationFailure.empty())
+        preparationFailure = stage.gpuProblem();
+      if (stage.latencySamples() > 0)
+        status.addGpuStage(stage.gpuTransportStatus(), stage.gpuDelivery());
       else ++status.cpuStages;
     }
   }
@@ -265,7 +269,11 @@ Processor::GpuStatus Processor::gpuStatus() const {
     else if (!supportsGpuHostRate(rigRate_)) status.problem = "GPU audio supports 44.1, 48 and 96 kHz hosts";
     else if (forcedOff)
       status.problem = "GPU audio is disabled by configuration";
-    else if (status.requested && status.problem.empty()) status.problem = "GPU audio could not start";
+    else if (!preparationFailure.empty()) {
+      // A CPU-only sibling does not explain why the eligible stage failed.
+      status.problem = preparationFailure;
+      status.problemModel = GpuEligibility::Eligible;
+    } else if (status.requested && status.problem.empty()) status.problem = "GPU audio could not start";
   }
   status.available = status.available && !rig_->route && rigPrepared_ && supportsGpuHostRate(rigRate_) &&
       !forcedOff && (!status.requested || status.gpuStages > 0);

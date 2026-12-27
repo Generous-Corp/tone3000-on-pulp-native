@@ -224,6 +224,17 @@ void checkGpuEligibility(const std::filesystem::path& model) {
       require(!pair.gpuStatus().available && !pair.gpuStatus().gpuStages,
               "A failed mixed rig offered GPU audio");
     }
+    const auto refused = pair.gpuStatus();
+    require(!refused.available && refused.problem == "GPU audio is disabled by configuration" &&
+            describeGpuStatus(refused) == "CPU audio · GPU preferred · GPU audio is disabled by configuration",
+            "A CPU-only sibling concealed the retained A1 provider failure");
+    {
+      ScopedGpuAudioForce force(GpuAudioForce::Software);
+      require(force.engaged(), "Could not force a software GPU in the mixed rig");
+      mixed.prepare(48000, 128, 2, 2);
+    }
+    require(pair.gpuStatus().problem == "Only a software GPU adapter is available",
+            "A CPU-only sibling concealed the new provider failure after retry");
     mixed.prepare(88200, 128, 2, 2);
     require(!pair.gpuStatus().available, "Mixed rig bypassed host-rate eligibility");
   }
@@ -357,7 +368,7 @@ void checkGpuEligibility(const std::filesystem::path& model) {
           "Cumulative fallback history replaced an unknown engine selection");
   status = {.requested = true, .latencySamples = 384};
   status.addGpuStage(selected, {});
-  require(describeGpuStatus(status).starts_with("GPU ready ·"),
+  require(!status.gpuActive() && describeGpuStatus(status).starts_with("GPU ready ·"),
           "A priming GPU claimed audible delivery");
   status = {.requested = true, .latencySamples = 384};
   status.addGpuStage(selected, fallback);
@@ -373,10 +384,22 @@ void checkGpuEligibility(const std::filesystem::path& model) {
     const t3k::GpuNam::Delivery older{.gpu_blocks = 100};
     status.addGpuStage(selected, olderFirst ? older : fallback);
     status.addGpuStage(selected, olderFirst ? fallback : older);
-    require(status.gpuActive() && status.selectedGpuStages == 1 && status.selectedCpuStages == 1 &&
+    require(status.gpuActive() && status.activeGpuStages == 1 && status.fallbackStages == 1 &&
             status.gpuBlocks == 100 && status.fallbackBlocks == 3 &&
             describeGpuStatus(status).starts_with("GPU + CPU fallback ·"),
             "Older GPU deliveries hid the other stage's CPU-only startup");
+    for (const auto engine : {GpuAudioEngine::Gpu, GpuAudioEngine::Cpu}) {
+      status = {.requested = true, .latencySamples = 768};
+      const auto addFallback = [&] {
+        const t3k::GpuNam::Delivery past{.gpu_blocks = 100, .cpu_fallback_blocks = 3};
+        status.addGpuStage({.selected_engine = engine}, engine == GpuAudioEngine::Gpu ? fallback : past);
+      };
+      if (olderFirst) addFallback();
+      status.addGpuStage(selected, {});
+      if (!olderFirst) addFallback();
+      require(!status.gpuActive() && describeGpuStatus(status).starts_with("CPU fallback ·"),
+              "A priming sibling falsely reported GPU delivery alongside fallback");
+    }
   }
   std::cout << "A1 bypass/restore, retry, CPU waveform continuity and backend selection passed.\n";
 }

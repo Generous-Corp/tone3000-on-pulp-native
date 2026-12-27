@@ -225,14 +225,16 @@ public:
     bool available = false;
     int latencySamples = 0;
     std::size_t cpuStages = 0, gpuStages = 0, gpuEligibleStages = 0;
-    std::size_t selectedGpuStages = 0, selectedCpuStages = 0;
+    std::size_t activeGpuStages = 0, primingStages = 0, fallbackStages = 0;
     std::size_t workerShadowStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
     pulp::gpu_audio::GpuAudioRecoveryReason recovery{};
     std::string_view problem;
     GpuEligibility problemModel = GpuEligibility::Empty;
 
-    bool gpuActive() const noexcept { return selectedGpuStages != 0; }
+    // Counters alone cannot tell us which engine delivered the last block.
+    // Require both GPU selection and a GPU delivery on the same stage.
+    bool gpuActive() const noexcept { return activeGpuStages != 0; }
 
     // Each stage supplies a static-lifetime refusal. Retain the first one for
     // display, but let every eligible model contribute to the choice.
@@ -251,12 +253,13 @@ public:
       using namespace pulp::gpu_audio;
       ++gpuStages;
       workerShadowStages += transport.shadow_mode == GpuAudioShadowMode::Worker;
-      // A newly prepared stage can deliver only CPU fallback while its
-      // siblings have older GPU deliveries. Classify it before summing.
-      const bool gpu = transport.selected_engine == GpuAudioEngine::Gpu;
-      const bool startingOnCpu = gpu && !delivery.gpu_blocks && delivery.cpu_fallback_blocks;
-      selectedGpuStages += gpu && !startingOnCpu;
-      selectedCpuStages += transport.selected_engine == GpuAudioEngine::Cpu || startingOnCpu;
+      if (transport.selected_engine == GpuAudioEngine::Gpu) {
+        if (delivery.gpu_blocks) ++activeGpuStages;
+        else if (delivery.cpu_fallback_blocks) ++fallbackStages;
+        else ++primingStages;
+      } else if (transport.selected_engine == GpuAudioEngine::Cpu) {
+        ++fallbackStages;
+      }
       gpuBlocks += delivery.gpu_blocks;
       fallbackBlocks += delivery.cpu_fallback_blocks;
       completedBlocks += transport.produced_blocks;
