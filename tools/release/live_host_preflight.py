@@ -1,158 +1,160 @@
 #!/usr/bin/env python3
-"""Prepare a fail-closed 15-minute live-host verification checklist.
+"""Check one approved installed format before its manual live-host session.
 
-This command inventories a shipped bundle, the pinned WAV fixture, and the
-installed Logic, REAPER, and Pro Tools identities. It never launches a host,
-loads a plug-in, signs in, captures audio, or marks a live receipt verified.
-The output is a preflight plan that an operator must complete with the existing
-live receipt verifier after observing each host.
+This read-only command never launches a host, loads a plug-in, signs in, records
+audio or creates a live receipt. Every cell still needs independent observation.
 """
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
-import importlib.util
+import hashlib
 import json
+import os
 from pathlib import Path
-import sys
-from types import SimpleNamespace
+import plistlib
+import re
+import stat
+import subprocess
+from xml.parsers.expat import ExpatError
+
+import validate_v004 as installer
+import verify_live_host_receipt as gate
+from live_receipt_schema import digest_value, object_value, observation_value, require, text_value
 
 
-ROOT = Path(__file__).resolve().parents[2]
-PREPARE_PATH = ROOT / "native" / "tools" / "prepare-live-host-verification.py"
-SPEC = importlib.util.spec_from_file_location("prepare_live_host_verification", PREPARE_PATH)
-if SPEC is None or SPEC.loader is None:  # pragma: no cover - installation failure
-    raise RuntimeError(f"could not load {PREPARE_PATH}")
-prepare = importlib.util.module_from_spec(SPEC)
-sys.path.insert(0, str(PREPARE_PATH.parent))
-try:
-    SPEC.loader.exec_module(prepare)
-finally:
-    sys.path.pop(0)
-
-FORMATS = ("Standalone", "AU", "VST3", "CLAP", "AAX")
-HOST_NAMES = ("logic", "reaper", "pro_tools")
-MANUAL_CHECKLIST = (
-    ("identity", "Confirm the preflight bundle path, bundle hash, loaded module path and module hash match the installed payload."),
-    ("host", "Record the exact host bundle identifier, version and build for the current host."),
-    ("signed_out", "Start signed out and capture the catalog sign-in state without recording account data or tokens."),
-    ("sign_in", "Complete sign-in with the operator-owned account and record only the successful observation."),
-    ("catalog_load", "Load one catalog tone and record the model change and load result."),
-    ("audio_one", "Render one instance at 44.1, 48 and 96 kHz at 32, 64 and 128 frames, recording output and path."),
-    ("audio_four", "Render four independent instances at the same rates and buffers, recording membership, order and output."),
-    ("deadline", "Record callback deadline and fallback results, including explicit eligibility and reason."),
-    ("editor", "Open, close and reopen the editor, keeping editor evidence separate from audio evidence."),
-    ("restart", "Quit and reopen the host, then verify session persistence and state restore."),
-    ("logout", "Explicitly sign out, restart the host once, and record the signed-out result."),
-    ("receipt", "Write one receipt with every required field, exact timestamp, fixture hash and loaded-module identity."),
+CHECKLIST = (
+    "Match the running host or helper PID, process start, module path, device, inode and SHA-256.",
+    "Verify signed-out start, sign-in, catalog load, model changes and state after a fresh host restart.",
+    "Record measured latency, full tail, output SHA-256, group membership and output order.",
+    "Record the actual engine, eligibility, reason, deadlines, fallback and exact GPU status.",
+    "Check editor open, close and reopen separately from audio. Record any dialog or error.",
+    "Verify explicit logout after a fresh restart. Keep account data out of receipts.",
+    "Pin a separate completed observation for this format, rate, block size and instance count.",
 )
 
 
-def parser() -> argparse.ArgumentParser:
-    result = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    result.add_argument("--plugin", type=Path, required=True, help="exact shipped app or plug-in bundle")
-    result.add_argument("--fixture", type=Path, required=True, help="pinned stereo WAV fixture")
-    result.add_argument("--source-commit", required=True, type=prepare.exact_commit)
-    result.add_argument("--pulp-version", required=True, type=prepare.release_version)
-    result.add_argument("--pulp-source-commit", required=True, type=prepare.exact_commit)
-    result.add_argument("--pulp-sdk-archive-sha256", required=True, type=prepare.exact_sha256)
-    result.add_argument("--vellum-version", required=True, type=prepare.release_version)
-    result.add_argument("--vellum-archive-sha256", required=True, type=prepare.exact_sha256)
-    result.add_argument("--logic-path", type=Path, default=prepare.HOSTS["logic"])
-    result.add_argument("--reaper-path", type=Path, default=prepare.HOSTS["reaper"])
-    result.add_argument("--pro-tools-path", type=Path, default=prepare.HOSTS["pro_tools"])
-    result.add_argument("--output", type=Path, help="optional new JSON report path")
-    return result
+def check_signature(bundle, team, authority):
+    require(re.fullmatch(rf"Developer ID Application: [^\n]+ \({team}\)", authority),
+            "expected the approved Developer ID Application team")
+    requirement = (f'anchor apple generic and certificate leaf[subject.OU] = "{team}" '
+                   'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R=" + requirement,
+                    str(bundle)], check=True, capture_output=True, timeout=60)
+    display = subprocess.run(["/usr/bin/codesign", "-dvv", str(bundle)], check=True,
+                             capture_output=True, text=True, timeout=10)
+    leaf = next((line for line in display.stderr.splitlines() if line.startswith("Authority=")), None)
+    require(leaf == "Authority=" + authority, "installed signing identity differs from inventory")
 
 
-def _fingerprints(args):
-    selection = prepare.HOST_FORMATS.get(args.plugin.suffix.lower())
-    if not selection or args.plugin.is_symlink() or not args.plugin.is_dir():
-        raise ValueError("--plugin must be a Standalone, AU, VST3, CLAP or AAX directory bundle")
-    if args.fixture.is_symlink() or not args.fixture.is_file():
-        raise ValueError("--fixture must be a regular non-symlink WAV file")
-    plugin_key = prepare.path_key(args.plugin)
-    plugin_sha = prepare.sha256(args.plugin, bundle_key=plugin_key)
-    fixture_sha = prepare.fixture_fingerprint(args.fixture)
-    return selection[1], {
-        "--plugin": (args.plugin, plugin_key, plugin_sha),
-        "--fixture": (args.fixture, prepare.path_key(args.fixture), fixture_sha),
+def check_host(manifest, fmt):
+    name = gate.HOSTS[fmt]
+    row = object_value(manifest["hosts"][name], name)
+    require(row.get("present") is True and "error" not in row, f"{name} host missing or malformed")
+    identity = {key: text_value(row.get(key), key) for key in gate.HOST_FIELDS}
+    path = Path(identity["path"])
+    require(path.is_absolute() and ".." not in path.parts and path.suffix == ".app",
+            "expected an absolute host app path")
+    info = plistlib.loads(gate.read_regular_file(path / "Contents/Info.plist"),
+                          dict_type=installer.PlistDictionary)
+    require(info["CFBundleIdentifier"] == identity["bundle_id"] == gate.HOST_IDS[name]
+            and info["CFBundleShortVersionString"] == identity["version"]
+            and info["CFBundleVersion"] == identity["build"], f"{name} host identity changed")
+    if fmt == "Standalone":
+        require(identity["path"] == manifest["plugin"]["path"], "standalone must be its own host")
+    return identity
+
+
+def check_fixture(row):
+    observation_value(row, "fixture")
+    path = Path(text_value(row.get("path"), "fixture path"))
+    require(all(row.get(k) is True for k in ("present", "readable", "valid_pinned_stereo_48k"))
+            and path.is_absolute() and path.is_file() and row.get("channels") == 2
+            and row.get("sample_rate_hz") == 48000
+            and row.get("expected_sha256") == row.get("sha256") == gate.PINNED_FIXTURE_SHA256
+            and gate.bundle_sha256(path) == gate.PINNED_FIXTURE_SHA256,
+            "expected the pinned stereo 48 kHz fixture")
+
+
+def check_inputs(args):
+    approved = gate.read_installer(args.installer_receipt, args.installer_receipt_sha256)
+    pin = digest_value(args.manifest_sha256, "manifest SHA-256")
+    manifest = object_value(gate.read_json(args.manifest, pin), "manifest")
+    claims = object_value(manifest["claims"], "inventory claims")
+    require(manifest.get("status") == "prepared_only"
+            and set(claims) == {"live_host_verification", "realtime_a2"}
+            and all(value is False for value in claims.values()), "expected a prepared inventory only")
+    created = text_value(manifest.get("created_utc"), "manifest creation time")
+    timestamp = gate.timestamp_value(created.removesuffix("+00:00") + "Z" if created.endswith("+00:00") else created)
+    require(timestamp <= datetime.now(timezone.utc) + gate.MAX_FUTURE_SKEW, "inventory is in the future")
+    gate.check_matrix(object_value(manifest["matrix"], "matrix"))
+    source = object_value(manifest["provenance"], "provenance")
+    observation_value(source, "provenance")
+    expected = dict(source_commit=approved.source, pulp_version=approved.sdk, pulp_source_commit=approved.pulp,
+                    pulp_sdk_archive_sha256=approved.sdk_archive_sha256, vellum_version=approved.vellum_version,
+                    vellum_archive_sha256=approved.vellum_archive_sha256)
+    require(all(source.get(k) == v for k, v in expected.items()), "provenance differs from approved installer")
+    authority = text_value(source.get("codesign_identity"), "signing inventory")
+    plugin = object_value(manifest["plugin"], "plug-in")
+    observation_value(plugin, "plug-in")
+    fmt = text_value(plugin.get("format"), "format")
+    require(fmt in gate.INSTALLED, "unsupported format")
+    bundle = gate.INSTALLED[fmt]
+    payload = digest_value(args.payload_bundle_sha256, "approved payload bundle SHA-256")
+    require(plugin.get("exists") is True and plugin.get("path") == str(bundle),
+            "unexpected installed bundle path")
+    if fmt == "AAX":
+        require(payload == approved.pace_verified_aax_sha256, "AAX differs from PACE-verified payload")
+    require(plugin.get("sha256") == payload == gate.bundle_sha256(bundle),
+            "installed bundle, inventory and approved payload must match")
+    module = bundle / "Contents/MacOS" / installer.NAME
+    entry = module.lstat()
+    require(stat.S_ISREG(entry.st_mode) and entry.st_mode & 0o111 and entry.st_size > 0,
+            "expected a regular executable")
+    module_sha = hashlib.sha256(gate.read_regular_file(module, entry)).hexdigest()
+    installer.check_bundle_identity(bundle, fmt)
+    record = gate.read_json(bundle / "Contents/Resources/pulp-build-info.json")
+    installer.check_build_info(record, fmt, approved, approved.sdk_archive_sha256, approved.vellum_archive_sha256)
+    check_signature(bundle, approved.team, authority)
+    check_fixture(object_value(manifest["fixture"], "fixture"))
+    host = check_host(manifest, fmt)
+    require(gate.bundle_sha256(bundle) == payload and os.path.samestat(module.lstat(), entry),
+            "bundle changed during preflight")
+    return {
+        "status": "ready_for_manual_observation",
+        "installer_receipt_sha256": args.installer_receipt_sha256, "manifest_sha256": pin,
+        "package_sha256": approved.package_sha256, "provenance": expected,
+        "format": fmt, "host": gate.HOSTS[fmt], "host_identity": host,
+        "fixture_sha256": gate.PINNED_FIXTURE_SHA256,
+        "installed_bundle": {"path": str(bundle), "sha256": payload, "codesign_identity": authority},
+        "installed_module": {"path": str(module), "sha256": module_sha,
+                             "device": entry.st_dev, "inode": entry.st_ino},
+        "manual_checklist": [{"instruction": step, "result": "pending"} for step in CHECKLIST],
+        "cells": [{"sample_rate": rate, "block_size": block, "instance_count": instances, "result": "pending"}
+                  for name, rate, block, instances in sorted(gate.CELLS) if name == fmt],
+        "required_receipt_fields": sorted(gate.REQUIRED_RECEIPT_FIELDS),
+        "required_collection_size": len(gate.CELLS),
     }
 
 
-def _inventory_args(args):
-    return SimpleNamespace(
-        plugin=args.plugin, fixture=args.fixture,
-        source_commit=args.source_commit, pulp_version=args.pulp_version,
-        pulp_source_commit=args.pulp_source_commit,
-        pulp_sdk_archive_sha256=args.pulp_sdk_archive_sha256,
-        vellum_version=args.vellum_version,
-        vellum_archive_sha256=args.vellum_archive_sha256,
-        logic_path=args.logic_path, reaper_path=args.reaper_path,
-        pro_tools_path=args.pro_tools_path,
-    )
-
-
-def build_preflight(args, now=None):
-    fmt, fingerprints = _fingerprints(args)
-    manifest = prepare.inventory(_inventory_args(args), fmt, fingerprints)
-    hosts = manifest["hosts"]
-    blockers = []
-    for host in HOST_NAMES:
-        identity = hosts[host]
-        if not identity.get("present") or identity.get("error"):
-            blockers.append(f"{host} host is not an installed readable bundle")
-        if not all(identity.get(key) for key in ("bundle_id", "version", "build")):
-            blockers.append(f"{host} host identity is incomplete")
-    authority = manifest["provenance"].get("codesign_identity")
-    if not authority:
-        blockers.append("plugin has no readable Developer ID signing authority")
-    fixture = manifest["fixture"]
-    if not fixture.get("valid_pinned_stereo_48k"):
-        blockers.append("fixture is not the pinned readable stereo 48 kHz WAV")
-    report = {
-        "schema": "tone3000.live-host-preflight.v1",
-        "status": "blocked" if blockers else "ready_for_manual_observation",
-        "claims": {"live_host_verification": False, "realtime_a2": False},
-        "manual_observations_required": True,
-        "limitations": [
-            "This report inventories inputs only. It does not launch a host, load a plug-in, sign in, render audio, inspect an editor, or verify realtime behavior.",
-            "A successful preflight is not a live-host receipt and cannot establish A2 realtime support.",
-            "Run the existing live receipt verifier after the operator records every required observation.",
-        ],
-        "preflight_timestamp_utc": now or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "plugin": manifest["plugin"],
-        "fixture": fixture,
-        "hosts": hosts,
-        "provenance": manifest["provenance"],
-        "matrix": manifest["matrix"],
-        "required_formats": list(FORMATS),
-        "manual_checklist_15_minutes": [
-            {"id": key, "instruction": instruction, "result": "pending"}
-            for key, instruction in MANUAL_CHECKLIST
-        ],
-        "blockers": blockers,
-    }
-    return report
-
-
-def write_output(path: Path, report):
-    if path.exists() or path.is_symlink():
-        raise ValueError(f"--output must be a new regular file: {path}")
-    with path.open("x", encoding="utf-8") as handle:
-        json.dump(report, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-
-
-def main(argv=None) -> int:
-    args = parser().parse_args(argv)
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--installer-receipt", type=Path, required=True)
+    parser.add_argument("--installer-receipt-sha256", required=True)
+    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--payload-bundle-sha256", required=True,
+                        help="independent signed bundle fingerprint from the approved expanded package")
+    args = parser.parse_args(argv)
     try:
-        report = build_preflight(args)
-        if args.output:
-            write_output(args.output, report)
-    except (OSError, ValueError, TypeError, RuntimeError) as error:
-        print(f"FAIL: {error}", file=sys.stderr)
-        return 2
+        report = check_inputs(args)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError,
+            ExpatError, plistlib.InvalidFileException, EOFError, subprocess.SubprocessError) as error:
+        report = {"status": "blocked", "reason": str(error)}
+    report.update(schema="tone3000.live-host-preflight.v1",
+                  preflight_timestamp_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                  claims={"live_host_verification": False, "realtime_a2": False},
+                  manual_observations_required=True)
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0 if report["status"] == "ready_for_manual_observation" else 2
 
