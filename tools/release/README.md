@@ -74,13 +74,13 @@ the separate tagged Pulp scanner for demangled symbols and dependencies. Retain
 the independent pre-build SDK provenance and scan receipts.
 
 It checks all five identities, component BOMs, provenance, development markers,
-strict Developer ID signatures, AAX PACE verification, the installer ticket, and
+strict Developer ID signatures, the installer ticket, and
 Gatekeeper assessments of the package and app. Each bundle must declare exactly
 one provider matching the approved darwin-arm64 Vellum archive. The validator
 checks the Mach-O signature layout and size fields, compares the other bytes,
 and verifies the provider’s Developer ID. Keep signed file hashes for host checks.
 
-Each product and the nested PACE bundle must have a regular file named
+Each product and any nested PACE bundle must have a regular file named
 `Contents/Info.plist`, with no differently cased copy. The validator checks
 the same bytes with macOS `plutil` and a parser that rejects duplicate keys
 in XML and binary plists. Bundle identity fields must have no platform or
@@ -95,23 +95,30 @@ Payload. Each component upgrades its fixed bundle path. No scripts, relocation,
 custom distribution resources or unrelated paths are allowed. Both Distribution
 and PackageInfo reject DTDs, processing instructions and namespaces. Reject setuid
 and setgid bits on the installer, payload files and directories. Each BOM must
-specify root:wheel ownership. Require mode 0755 for directories and 0555 or 0755
+specify root:wheel ownership. Keep the full `pkgbuild` BOM. A path-only
+`mkbom -s` manifest lacks the required modes. Require 0755 for directories and 0555 or 0755
 for each product and PACE executable. Other regular files may also use 0444 or
 0644. These modes preserve access for ordinary users after root installation. Only the AAX
 `Contents/Factory Presets` directory may be empty.
 
-The PACE v1 AAX bundle `Contents/__Pace_Eden.bundle` must match its Distribution
-record and pass strict verification with the same Developer ID team. The only
+An Apple-signed AAX without copy protection requires no Fusion tools. The
+validator reports this on stderr and still checks the AAX and its provider
+against the expected Developer ID team. An incomplete or undeclared PACE
+envelope fails validation.
+
+For wrapped AAX, the PACE v1 bundle `Contents/__Pace_Eden.bundle` must match
+its Distribution record and pass strict verification with the same Developer ID team. The only
 permitted link is `Contents/Resources/__Pace_Eden/Signatures/codesign.dsig`
 to the regular signature file inside that signed bundle. Both entries must
 appear in the BOM with matching modes, path spelling and link text. Regular
 payload files cannot have extra hardlinks. PackageInfo, Distribution and
-the embedded PACE plist must agree. The validator still runs `wraptool verify`
-on the AAX. Only these PACE paths may use the reserved names, including
-`Signatures`. Both subtrees have a fixed inventory. The nested bundle contains
+the embedded PACE plist must agree. The validator also requires a successful
+`wraptool verify` on the wrapped AAX. Only these PACE paths may use the
+reserved names, including `Signatures`. Both subtrees have a fixed inventory. The nested bundle contains
 only its Info.plist, executable, CodeResources and regular signature file.
 
-Requires Apple command line tools, Python 3 and PACE Fusion’s `wraptool`.
+Requires Apple command line tools and Python 3. Only wrapped AAX requires
+PACE Fusion’s `wraptool`.
 Validation never installs or publishes. Verify both SDKs before building and
 retain the accepted notarization, AAX Validator and live host receipts separately.
 

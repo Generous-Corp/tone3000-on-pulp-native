@@ -351,7 +351,7 @@ def provider_path(bundle, fmt, record, name):
     return library
 
 
-def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, invoke):
+def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, invoke, *, wrapped):
     check_bundle_identity(bundle, fmt)
     record = json.loads((bundle / "Contents/Resources/pulp-build-info.json").read_bytes(),
                         object_pairs_hook=unique_fields)
@@ -366,9 +366,11 @@ def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, invoke):
     invoke("codesign", "--verify", "--strict", "--verbose=2", "-R=" + requirement, library)
     invoke("codesign", "--verify", "--deep", "--strict", "--verbose=2", "-R=" + requirement, bundle)
     if fmt == "AAX":
-        if (bundle / PACE_BUNDLE).is_dir():
+        if wrapped:
             invoke("codesign", "--verify", "--strict", "--verbose=2", "-R=" + requirement, bundle / PACE_BUNDLE)
-        invoke(WRAPTOOL, "verify", "--in", bundle)
+            invoke(WRAPTOOL, "verify", "--in", bundle)
+        else:
+            print("INFO: AAX is Apple-signed only (no PACE envelope)", file=sys.stderr)
     if fmt == "Standalone":
         invoke("spctl", "--assess", "--type", "execute", bundle)
 
@@ -659,7 +661,7 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
             if relative in BUNDLES:
                 require(relative == expected_bundle, f"wrong component for {relative}")
                 require(path.is_dir() and relative not in found, f"duplicate or invalid {relative}")
-                found[relative] = path
+                found[relative] = (path, pace is not None)
             elif expected_bundle not in relative.parents:
                 # Only the directories needed to reach this component's own bundle may sit outside it.
                 require(path.is_dir() and relative in expected_bundle.parents,
@@ -680,7 +682,8 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
     missing = [fmt for path, fmt in BUNDLES.items() if path not in found]
     require(not missing, f"missing formats: {missing}")
     for path, fmt in BUNDLES.items():
-        check_bundle(found[path], fmt, args, sdk_hash, vellum_hash, provider, inspect)
+        bundle, wrapped = found[path]
+        check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, inspect, wrapped=wrapped)
         print(f"PASS: {fmt} payload, provenance and signature", file=sys.stderr)
     unchanged()
 
