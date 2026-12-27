@@ -57,7 +57,7 @@ The same receipt records `publishable: false` and held SDK 1.318.0.
 The paired Avid receipt
 `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/lead-1705/diagnostic-five/pulp-sign-only/avid-signed/result.json`
 has SHA-256
-`6469ded300e2ef13254b8b257ac467cc9088038f6e27afbf0e58b391c97ef5` and records
+`6469ded300e2ef13254b8b257ac467cc9088038fbe6e27afbf0e58b391c97ef5` and records
 five passing Avid tests. The Pro Tools insert receipt
 `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/lead-1705/diagnostic-five/host-aax/insert.json`
 has SHA-256
@@ -86,7 +86,7 @@ chosen. It does not make held-SDK diagnostics publishable.
 | Fusion is treated as a default release prerequisite | Product and checklist docs state `copy_protected: false` is the default and forbid creating a Fusion envelope | A generic “AAX signing” label does not distinguish PACE signing from Fusion wrapping |
 | Apple-only AAX is promoted to retail evidence | The release validator's `--inspect-only` path emits no retail receipt, and publication requires a nonzero `pace_verified_aax_sha256` | Installer notarization and `codesign` prove Apple identity, not the PACE requirement used by Pro Tools |
 | A PACE signature is stripped or changed after signing | Preserve the PACE-verified AAX digest through packaging and compare it with the installed Pro Tools bundle | A package checksum alone cannot identify a changed nested AAX |
-| A Fusion envelope is expected when the product does not use it | Explicit Fusion opt-in documentation and a separate wrapped checklist item | Running `wraptool` by habit creates an undeclared product configuration and does not prove the default path |
+| A Fusion envelope is created when the product does not use it | Explicit Fusion opt-in documentation, while the default path uses only the read-only vendor verifier | A wrapping operation changes product configuration; verification of the existing PACE envelope does not |
 
 ## Evidence
 
@@ -144,9 +144,11 @@ explicit Fusion decision, and to distinguish Apple-only inspection and held-SDK
 diagnostics from retail evidence.
 **Landed in:** Isolated worktree branch `docs/t3k-aax-fusion-friction-1911`; PR
 and steward admission remain pending.
-**Did it work?:** Documentation diff is present and the exact diagnostic receipts
-above were re-hashed before writing this report. Focused checklist tests remain
-to be run on this head.
+**Did it work?:** Documentation diff is present. Astra's exact-head review
+identified the need to retain read-only vendor verification for the default PACE
+envelope and caught a truncated Avid receipt digest. Both findings were fixed,
+and `python3 -B tools/release/test_v004_checklist.py` passes all 4 tests on the
+repair head.
 **Still open:** A corrected, independently scanned SDK, a real release package,
 PACE credentials, notarization, Gatekeeper, live Logic/REAPER/Pro Tools proof,
 Astra review and publication remain release gates. This documentation change
