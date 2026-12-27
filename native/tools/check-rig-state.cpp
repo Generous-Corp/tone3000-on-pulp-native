@@ -83,6 +83,31 @@ void require(bool ok, const char* description) {
 
 void checkCatalogGrant() {
   using Policy = t3k::CatalogRefreshPolicy;
+  using Activity = Policy::Activity;
+  Policy editor;
+  for (int frame = 0; frame < 120; ++frame)
+    require(!editor.beginRestore(Activity::idle, true), "Editor idle requested saved sign-in");
+  require(!editor.beginRestore(Activity::catalogAction, false),
+          "Catalog without a client ID requested saved sign-in");
+  require(editor.beginRestore(Activity::catalogAction, true), "First catalog action skipped restore");
+  require(!editor.beginRestore(Activity::catalogAction, true), "Catalog repeated the saved sign-in lookup");
+  Policy otherEditor;
+  require(otherEditor.beginRestore(Activity::catalogAction, true), "Editors shared a restore flag");
+  Policy explicitAccountChange;
+  explicitAccountChange.discardRestore();
+  require(!explicitAccountChange.beginRestore(Activity::catalogAction, true),
+          "A deferred lookup could resurrect the previous account");
+  t3k::CatalogLoginIntent login;
+  require(!login.take(false, false), "An idle editor started a login");
+  login.request();
+  require(!login.take(true, false) && login.take(false, false) && !login.take(false, false),
+          "Login during a failed restore must start exactly one device sign-in");
+  login.request();
+  require(!login.take(true, false) && !login.take(false, true) && !login.take(false, false),
+          "A completed restore must consume the old Login click");
+  login.request();
+  login.cancel();
+  require(!login.take(false, false), "Closing the catalog must cancel deferred login");
   using Storage = Policy::Storage;
   std::string current = "prior";
   require(Policy::acceptGrant(true, {}, current) == Storage::unchanged && current == "prior",
