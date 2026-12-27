@@ -113,7 +113,8 @@ class Publication(unittest.TestCase):
         self.assertEqual(self.check(self.release, [], reject=True), 0)
 
     def test_even_repinned_held_sdk_rejected_before_api_access(self):
-        for changes in ({"sdk": "1.314.0"}, {"sdk": "1.314.1"},
+        for changes in ({"sdk": "1.314.0"}, {"sdk": "1.314.1"}, {"sdk": "1.316.0"},
+                        {"sdk_archive_sha256": "7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc"},
                         {"sdk_archive_sha256": "c04dbae12f9f8ef961101a8835a930eb056aee3ef7b924d7a1242ff79c8d9d2e"}):
             with self.subTest(changes=changes):
                 self.receipt.write_text(json.dumps(dict(self.record, **changes)))
