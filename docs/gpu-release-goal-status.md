@@ -36,10 +36,21 @@ with SHA-256
 `3a93b8dcecdc200e63c6b996b369b4ffcfb70b4232f678a8547224466945f603`.
 Pulp PR14365
 (`a976bbd014ff8d8b0a6eb4b10b3ef63ee7b0c51b`) adds the private Dawn A2 program
-and is still under CI and standing review. Its tests call the provider directly
+and is still under CI and standing review. A fresh Astra review of that exact
+head returned HOLD with follow-up tests required for reset/error-scope timeout
+paths, multiple outstanding blocks and causal failure propagation, and stale
+wrapper lifetime across model replacement. The review receipt is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr14365-a976bb/astra-review.md`
+with SHA-256
+`1e8ea4e01ff8d8b0a6eb4b10b3ef63ee7b0c51b`. Its tests call the provider directly
 and drain after submission, so this evidence does not establish public
-realtime support. The release must wait for the merged Dawn integration, the A1
-repair, a corrected SDK archive with a clean marker scan, and the independent
+realtime support. The public Pulp program API still returns
+`CapabilityProgramKindUnavailable` for `NeuralA2`, and TONE eligibility still
+labels A2 as CPU audio. A separate consumer proving slice is in progress on
+`test/t3k-a2-consumer-boundary-1636`; it will remain fail-closed until the Pulp
+public session and provider integration exist. The release must wait for the
+merged Dawn integration, the A1 repair, a corrected SDK archive with a clean
+marker scan, and the independent
 44.1/48/96 kHz one/four-instance matrix. The full gate contract, including
 32/64/128-frame cells, exact-package review, stapling, Gatekeeper and
 publication checks, is in the [v0.0.4 release checklist](release-v0.0.4-checklist.md).
