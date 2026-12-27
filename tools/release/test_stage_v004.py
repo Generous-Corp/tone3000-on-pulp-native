@@ -850,6 +850,12 @@ file(WRITE "${REPORT}" "${REPORT_JSON}")
             self.check()
         self.assertFalse(self.args.stage.exists())
 
+    def test_unapproved_release_never_creates_a_stage(self):
+        self.args.pulp = "7" * 40
+        with self.assertRaisesRegex(ValueError, "approved SDK"):
+            self.check()
+        self.assertFalse(os.path.lexists(self.args.stage))
+
     def test_last_rejected_bundle_leaves_no_staging_directory(self):
         record = self.records["AAX"]
         original = record.read_bytes()

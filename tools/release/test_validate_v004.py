@@ -64,6 +64,10 @@ class ReleasePinChecks(unittest.TestCase):
                                     sdk_archive_sha256="3" * 64, vellum_version="0.2.13",
                                     vellum_archive_sha256="4" * 64)
 
+    def test_no_successor_is_approved_yet(self):
+        # Replace with the independently verified identity at SDK admission.
+        self.assertIsNone(gate.APPROVED_SDK)
+
     def test_arbitrary_well_formed_pins_do_not_authorize_a_release(self):
         with self.assertRaisesRegex(ValueError, "approved SDK"):
             gate.verify_archive_pins(self.args)
