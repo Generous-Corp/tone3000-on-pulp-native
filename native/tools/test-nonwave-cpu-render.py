@@ -5,8 +5,6 @@ The fixtures are intentionally tiny and synthesized in memory. This proves only
 that the native CPU path loads and isolates these formats. It does not claim
 catalog, GPU, realtime, or host support.
 """
-from __future__ import annotations
-
 import argparse
 import hashlib
 import json
@@ -16,6 +14,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+from typing import Optional
 
 
 SAMPLE_RATES = (44100, 48000, 96000)
@@ -108,8 +107,8 @@ def read_float_wav(path: Path, sample_rate: int = 48000) -> tuple[bytes, tuple[f
 
 
 def run(renderer: Path, model: Path, audio: Path, output: Path, *, instances=1,
-        timing: Path | None = None, lanes: Path | None = None, gpu=False,
-        save_state: Path | None = None, restore_state: Path | None = None):
+        timing: Optional[Path] = None, lanes: Optional[Path] = None, gpu=False,
+        save_state: Optional[Path] = None, restore_state: Optional[Path] = None):
     source = model if restore_state is None else Path("missing-positional-model.nam")
     command = [str(renderer), str(source), str(audio), str(output)]
     if timing is not None:
