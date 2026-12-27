@@ -16,21 +16,32 @@ jobs:
   acceptance:
     name: TONE3000 native macOS acceptance
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # PR-controlled source is built only on GitHub-hosted macOS, never an unverified self-hosted runner.
-    runs-on: macos-14
+    # The dedicated runner label and preflight identity check are the trust boundary for this PR-controlled build.
+    runs-on: [self-hosted, macOS, ARM64, tone3000-native-gate]
     timeout-minutes: 120
     steps:
+      - name: Verify dedicated runner identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_NAME" in
+            studio-tone3000-native-gate-*) ;;
+            *) echo "refusing unrecognized runner: $RUNNER_NAME" >&2; exit 1 ;;
+          esac
+          [[ "$RUNNER_OS" == "macOS" ]]
+          [[ "$RUNNER_ARCH" == "ARM64" ]]
+          printf "runner=%s os=%s arch=%s\n" "$RUNNER_NAME" "$RUNNER_OS" "$RUNNER_ARCH"
       - name: Check out TONE3000
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          path: project
+          path: project-${{ github.run_id }}-${{ github.run_attempt }}
           persist-credentials: false
       - name: Check out the governed Pulp build wrapper
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Generous-Corp/pulp
           ref: 1487d1267a81a45ff4fc7db1db696f97362166e6
-          path: pulp-infra
+          path: pulp-infra-${{ github.run_id }}-${{ github.run_attempt }}
           persist-credentials: false
       - name: Verify released SDK and fixtures
         shell: bash
@@ -52,13 +63,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S "$GITHUB_WORKSPACE/project/native" -B "$GITHUB_WORKSPACE/project/build-acceptance" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_PREFIX_PATH="$T3K_SDK_ROOT"
-          "$GITHUB_WORKSPACE/pulp-infra/tools/ci/governed-build.sh" cmake --build "$GITHUB_WORKSPACE/project/build-acceptance" --target Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle
+          cmake -S "$GITHUB_WORKSPACE/project-${{ github.run_id }}-${{ github.run_attempt }}/native" -B "$GITHUB_WORKSPACE/project-${{ github.run_id }}-${{ github.run_attempt }}/build-acceptance" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_PREFIX_PATH="$T3K_SDK_ROOT"
+          "$GITHUB_WORKSPACE/pulp-infra-${{ github.run_id }}-${{ github.run_attempt }}/tools/ci/governed-build.sh" cmake --build "$GITHUB_WORKSPACE/project-${{ github.run_id }}-${{ github.run_attempt }}/build-acceptance" --target Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle
       - name: Check hosted audio and state restore
         shell: bash
         run: |
           set -euo pipefail
-          build="$GITHUB_WORKSPACE/project/build-acceptance"
+          build="$GITHUB_WORKSPACE/project-${{ github.run_id }}-${{ github.run_attempt }}/build-acceptance"
           "$build/tone3000-test-gpu-eligibility"
           "$build/tone3000-test-multi-instance-lifecycle" "$T3K_INPUTS_ROOT/model.nam"
           "$build/tone3000-check-rig-state" "$T3K_INPUTS_ROOT/model.nam" "$T3K_INPUTS_ROOT/cabinet.wav" "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" "$build/VST3/TONE3000 Native Preview.vst3"
+
+      - name: Remove per-run checkout and inputs
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf -- "$GITHUB_WORKSPACE/project-${{ github.run_id }}-${{ github.run_attempt }}"
+          rm -rf -- "$GITHUB_WORKSPACE/pulp-infra-${{ github.run_id }}-${{ github.run_attempt }}"
+          [[ -z "${T3K_INPUTS_ROOT:-}" ]] || rm -rf -- "$T3K_INPUTS_ROOT"
+          [[ -z "${T3K_SDK_ROOT:-}" ]] || rm -rf -- "$T3K_SDK_ROOT"
