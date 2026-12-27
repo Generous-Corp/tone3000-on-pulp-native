@@ -461,8 +461,7 @@ public:
         }
       }
     }
-    if (catalogAuth_.update()) {
-      refreshCatalogSignIn();
+    if (refreshCatalogAuth()) {
       if (signIn_ && signIn_->visible() && !catalogAuth_.accessToken.empty()) {
         showCatalogSignIn(false);
         requestCatalog(catalogQuery_, 1);
@@ -549,13 +548,17 @@ public:
     }
     catalogScroll_->setRows((result->tones.size() + 1) / 2, 136);
     if (!result->error.empty()) {
-      catalogStatus_->set_text(result->error);
+      catalogStatus_->set_text(catalogPersistenceWarning_.empty() ? result->error
+          : catalogPersistenceWarning_ + " · " + result->error);
     } else if (result->tones.empty()) {
-      catalogStatus_->set_text("No tones match. Try fewer filters.");
+      catalogStatus_->set_text(catalogPersistenceWarning_.empty() ? "No tones match. Try fewer filters."
+          : catalogPersistenceWarning_ + " · No tones match. Try fewer filters.");
     } else {
-      catalogStatus_->set_text(result->totalPages > 1
+      const auto resultStatus = result->totalPages > 1
           ? "Results · Page " + std::to_string(catalogPage_) + " of " + std::to_string(result->totalPages)
-          : "");
+          : "";
+      catalogStatus_->set_text(catalogPersistenceWarning_.empty() ? resultStatus
+          : catalogPersistenceWarning_ + (resultStatus.empty() ? "" : " · " + resultStatus));
     }
     catalogStatus_->set_visible(!catalogStatus_->text().empty());
     const bool paginate = !catalogAuth_.accessToken.empty() &&
@@ -922,7 +925,7 @@ private:
   void showAccountMenu() {
     MainScreen::MenuRows rows{{"Settings", [this] { showSettings(true); }}};
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      if (catalogAuth_.update()) refreshCatalogSignIn();
+      refreshCatalogAuth();
       rows.emplace_back(catalogAuth_.accessToken.empty() ? "Login" : "Logout", [this] {
         if (catalogAuth_.accessToken.empty()) openCatalog();
         toggleCatalogSignIn();
@@ -938,8 +941,14 @@ private:
       showCatalogSignIn(true);
       return;
     }
-    catalogAuth_.signOut();
-    catalogAuth_.status = "Signed out";
+    const bool signedOut = catalogAuth_.signOut();
+    if (signedOut) {
+      catalogAuth_.status = CatalogSignIn::signOutStatus(true);
+      catalogPersistenceWarning_.clear();
+    } else {
+      catalogPersistenceWarning_ = catalogAuth_.status;
+      showMainNotice(catalogAuth_.status);
+    }
     catalogSearch_->set_text("");
     if (catalog_->visible()) requestCatalog({}, 1);
     refreshCatalogSignIn();
@@ -958,7 +967,7 @@ private:
       return;
     }
     catalogPurpose_ = purpose;
-    if (catalogAuth_.update()) refreshCatalogSignIn();
+    refreshCatalogAuth();
     catalogFromMain_ = main_->visible();
     main_->set_visible(false);
     updateMetering();
@@ -984,7 +993,7 @@ private:
   }
 
   void requestCatalog(std::string query, int page) {
-    if (catalogAuth_.update()) refreshCatalogSignIn();
+    refreshCatalogAuth();
     cancelCatalogRequest();
     if (!query.empty() && catalogAuth_.accessToken.empty()) {
       catalogStatus_->set_visible(true);
@@ -1006,7 +1015,7 @@ private:
   }
 
   void requestCatalogPage(int page) {
-    if (catalogAuth_.update()) refreshCatalogSignIn();
+    refreshCatalogAuth();
     cancelCatalogRequest();
     refreshCatalogFilters();
     clearCatalogCards();
@@ -1016,8 +1025,8 @@ private:
     catalogNext_->set_visible(false);
     catalogPrevious_->set_enabled(false);
     catalogNext_->set_enabled(false);
-    catalogStatus_->set_text(catalogAuth_.accessToken.empty()
-        ? "Loading trending tones…" : "Searching TONE3000…");
+    catalogStatus_->set_text(!catalogPersistenceWarning_.empty() ? catalogPersistenceWarning_ :
+        catalogAuth_.accessToken.empty() ? "Loading trending tones…" : "Searching TONE3000…");
     catalogResult_ = std::make_shared<CatalogResult>();
     catalogJob_ = catalogJobs().submit({.name = "TONE3000 catalog"},
         [result = catalogResult_, token = catalogAuth_.accessToken, query = catalogQuery_,
@@ -1058,7 +1067,7 @@ private:
 
   void downloadCatalogModel(const CatalogTone& tone) {
     if (catalogDownload_) return;
-    if (catalogAuth_.update()) refreshCatalogSignIn();
+    refreshCatalogAuth();
     if (catalogAuth_.accessToken.empty()) {
       catalogStatus_->set_visible(true);
       catalogStatus_->set_text("Sign in to download tones");
@@ -1112,7 +1121,7 @@ private:
     pendingBlockInfo_.reset();
     blockInfoToneId_ = processor_.blockNames(selected_).toneId;
     if (blockInfoToneId_ <= 0) return;
-    if (catalogAuth_.update()) refreshCatalogSignIn();
+    refreshCatalogAuth();
     if (catalogAuth_.accessToken.empty()) {
       main_->setBlockInfo("Sign in to TONE3000 to see tone details.", true);
       return;
@@ -1156,7 +1165,7 @@ private:
   }
 
   bool canChangeCatalogModel() {
-    if (catalogAuth_.update()) refreshCatalogSignIn();
+    refreshCatalogAuth();
     if (!catalogAuth_.accessToken.empty()) return true;
     showMainNotice("Sign in to switch catalog models");
     return false;
@@ -1326,6 +1335,22 @@ private:
     signInCards_->set_visible(!catalogAuth_.code.empty());
     signInRetry_->set_visible(catalogAuth_.accessToken.empty() && catalogAuth_.code.empty() &&
                               !catalogAuth_.requesting());
+  }
+
+  bool refreshCatalogAuth() {
+    if (!catalogAuth_.update()) return false;
+    refreshCatalogSignIn();
+    if (catalogAuth_.status == "Signed in to TONE3000")
+      catalogPersistenceWarning_.clear();
+    if (catalogAuth_.status == "Signed in, but could not save TONE3000 sign-in") {
+      catalogPersistenceWarning_ = catalogAuth_.status;
+      showMainNotice(catalogAuth_.status);
+      if (catalog_->visible()) {
+        catalogStatus_->set_visible(true);
+        catalogStatus_->set_text(catalogAuth_.status);
+      }
+    }
+    return true;
   }
 
   void addAboutView() {
@@ -1726,6 +1751,7 @@ private:
   FixedRowScroll* catalogScroll_ = nullptr;
   vellum::view::View* catalogTones_ = nullptr;
   vellum::view::Label* catalogStatus_ = nullptr;
+  std::string catalogPersistenceWarning_;
   vellum::view::Label* catalogAuthStatus_ = nullptr;
   vellum::view::View* catalogSearchRow_ = nullptr;
   std::vector<CatalogGearChip*> catalogGearChips_;

@@ -36,6 +36,7 @@ static_assert([] {
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <thread>
 
@@ -78,6 +79,47 @@ namespace {
 
 void require(bool ok, const char* description) {
   if (!ok) throw std::runtime_error(description);
+}
+
+void checkCatalogGrant() {
+  using Policy = t3k::CatalogRefreshPolicy;
+  using Storage = Policy::Storage;
+  std::string current = "prior";
+  require(Policy::acceptGrant(true, {}, current) == Storage::unchanged && current == "prior",
+          "A non-rotating refresh must preserve this session without rewriting the saved token");
+  require(Policy::acceptGrant(true, "rotated", current) == Storage::write && current == "rotated",
+          "A rotating refresh must replace the previous token");
+  require(Policy::acceptGrant(false, {}, current) == Storage::erase && current.empty(),
+          "An access-only device grant must discard the previous account in memory and storage");
+  require(Policy::acceptGrant(false, "replacement", current) == Storage::write && current == "replacement",
+          "A device grant must store its own refresh token");
+  require(Policy::acceptGrant(false, "invalid value", current) == Storage::erase && current.empty(),
+          "A malformed replacement must not revive the previous account");
+  require(Policy::persistentEraseSucceeded(false, false),
+          "A missing saved token is already erased");
+  require(Policy::persistentEraseSucceeded(true, true),
+          "A successfully deleted saved token is erased");
+  require(!Policy::persistentEraseSucceeded(true, false),
+          "A failed saved-token deletion must block account-switch completion");
+  require(Policy::grantPersistenceOutcome(false, Storage::erase, true) ==
+              Policy::GrantPersistenceOutcome::complete,
+          "A successful account-switch erase may complete");
+  require(Policy::grantPersistenceOutcome(false, Storage::erase, false) ==
+              Policy::GrantPersistenceOutcome::reject,
+          "A failed account-switch erase must reject completion");
+  require(Policy::grantPersistenceOutcome(false, Storage::write, false) ==
+              Policy::GrantPersistenceOutcome::reject,
+          "A failed account-switch write must reject completion");
+  require(Policy::grantPersistenceOutcome(true, Storage::write, false) ==
+              Policy::GrantPersistenceOutcome::retainSession,
+          "A failed refresh write must retain the current in-memory session");
+  require(Policy::grantPersistenceOutcome(true, Storage::unchanged, false) ==
+              Policy::GrantPersistenceOutcome::complete,
+          "A refresh without token rotation needs no persistent write");
+  require(Policy::signOutStatus(true) == "Signed out",
+          "Successful explicit logout must report signed out");
+  require(Policy::signOutStatus(false) == "Could not clear TONE3000 sign-in",
+          "Failed explicit logout must expose the persistent erase failure");
 }
 
 constexpr unsigned renderBlockFrames = 128;
@@ -1281,6 +1323,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   try {
+    checkCatalogGrant();
+    std::cout << "Catalog device login dropped prior state and same-session refresh handled rotation.\n";
     {
       pulp::format::HeadlessHost eqHost(createTone3000);
       auto& eqProcessor = static_cast<t3k::Processor&>(*eqHost.processor());

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <chrono>
+#include <string>
+#include <string_view>
+#include <utility>
 
 namespace t3k {
 
@@ -8,6 +11,44 @@ namespace t3k {
 // editor's frame clock into a token endpoint retry loop.
 class CatalogRefreshPolicy {
 public:
+  enum class Storage { unchanged, write, erase };
+  enum class GrantPersistenceOutcome { complete, retainSession, reject };
+
+  static constexpr std::string_view signOutStatus(bool erased) noexcept {
+    return erased ? "Signed out" : "Could not clear TONE3000 sign-in";
+  }
+
+  static constexpr bool validToken(std::string_view token) noexcept {
+    return !token.empty() && token.size() <= 8192 &&
+           token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") ==
+           std::string_view::npos;
+  }
+
+  static constexpr bool persistentEraseSucceeded(bool itemFound, bool deleteSucceeded) noexcept {
+    return !itemFound || deleteSucceeded;
+  }
+
+  static constexpr GrantPersistenceOutcome grantPersistenceOutcome(
+      bool refreshing, Storage storage, bool persistentOperationSucceeded) noexcept {
+    if (persistentOperationSucceeded || storage == Storage::unchanged)
+      return GrantPersistenceOutcome::complete;
+    return refreshing && storage == Storage::write ? GrantPersistenceOutcome::retainSession
+                                                    : GrantPersistenceOutcome::reject;
+  }
+
+  // Only a refresh of this session may omit a replacement and retain its
+  // previous token. A successful device grant can switch accounts.
+  [[nodiscard]] static Storage acceptGrant(bool refreshing, std::string replacement,
+                                           std::string& current) {
+    if (validToken(replacement)) {
+      current = std::move(replacement);
+      return Storage::write;
+    }
+    if (refreshing) return Storage::unchanged;
+    current.clear();
+    return Storage::erase;
+  }
+
   using Clock = std::chrono::steady_clock;
   constexpr bool canRefresh(Clock::time_point now, bool needsAccessToken,
                             bool hasRefreshToken, bool noDeviceCode,
