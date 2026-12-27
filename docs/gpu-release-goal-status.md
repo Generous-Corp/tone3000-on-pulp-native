@@ -1,5 +1,33 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 12:42 UTC
+
+The exact v0.0.4 package remains notarized, stapled and Gatekeeper-accepted.
+Post-staple package SHA-256 is `461e793be1ca366c8fd915b985e80a70296326fd21c163badb5f978eefa3c5f7`.
+Apple notarization submission `202841e3-a85c-4a07-827f-a50504eddca6` was
+Accepted. The package was installed on M5 from the exact post-staple bytes.
+Deep-strict codesign passed for AUv2, VST3, CLAP and AAX, and CLAP validation
+passed 16 non-skipped tests with zero failures. AUVal and AudioComponentFindNext
+found no third-party units on that host, so Logic AU registration is still open.
+No live Logic, REAPER or Pro Tools load/render receipt exists.
+
+Release validator PR76 is draft and unarmed at exact head
+`de8087aa26d31b2254c8b3fd553dcd2d94338f67`. The repair makes PACE/Fusion
+wrapping optional for Apple-signed AAX, fails closed on partial wrappers, allows
+only the expected in-payload signature link, and validates productbuild's nested
+PACE metadata against the nested Info.plist. The exact-head 29-test suite passes.
+Fresh Astra review is running on this head. The exact stapled-package validator
+receipt for the preceding repair passed all five formats and recorded the
+Apple-only AAX policy at
+`~/Library/Logs/tone3000-release/recovered-1227/validate-v004-v1317-pace-optional-f047c1d.log`
+with SHA-256 `08ec32bd3a94ae7adbaad2ac761cdb04e9045d9bcce409a7739687bb155c5e22`.
+
+The public v1.317.0 SDK is marker-clean but its public contract still rejects
+NeuralA2 capability binding. Private blocking-readback and diagnostic matrix
+runs remain excluded from A2 realtime claims. Required 44.1/48/96 kHz
+one/four-instance qualification, Vellum editor fix verification, visible DAW
+receipts and public v0.0.4 publication remain open.
+
 ## 2026-12-27 at 11:37 UTC
 
 **TONE3000 v0.0.4 remains on hold.** [Pulp v1.317.0](https://github.com/Generous-Corp/pulp/releases/tag/v1.317.0)
