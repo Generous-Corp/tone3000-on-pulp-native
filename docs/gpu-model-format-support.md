@@ -54,6 +54,17 @@ and reject 44.1 and 96 kHz. Separate host tests must exercise 48 kHz models at
 all three host rates. These parser and rate-classification checks do not
 establish GPU execution or a live-host receipt.
 
+The headless rig test now restores a synthetic 48 kHz A2 model at 44.1, 48
+and 96 kHz. For Lite and Full it compares CPU audio sample for sample with
+the saved GPU preference off and on, including the initial fade and an
+edited block's gain ramp. Each case requires zero GPU stages and zero
+added GPU latency. Pulp v1.318.0's
+[program validation](https://github.com/Generous-Corp/pulp/blob/27cac10bc3b2db6323a75b931d91a511b0e99b31/core/gpu_audio/include/pulp/gpu_audio/gpu_audio_program.hpp#L227-L230)
+rejects the NeuralA2 kind, and its
+[public neural model request](https://github.com/Generous-Corp/pulp/blob/27cac10bc3b2db6323a75b931d91a511b0e99b31/core/gpu_audio/include/pulp/gpu_audio/gpu_neural_model.hpp#L65-L80)
+has only a WaveNet session setting. A2 GPU playback still needs a public
+provider contract and a compatible consumer.
+
 ### TONE3000 source and test evidence
 
 The A2 implementation checks the root and child sample rates and returns the

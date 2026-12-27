@@ -751,6 +751,7 @@ private:
     // and keep their original CPU state bytes until the user makes a choice.
     bool gpuRequested = true;
     bool legacyCpuState = false;
+    int gpuChainSamples = 0;
     uint32_t route = 0;
     float mergeOffset = .5f;
     LanePan pan;
@@ -758,12 +759,13 @@ private:
     uint64_t restoreGeneration = 0;
 
     void summarize();
+    void updateGpuDelay() noexcept;
   };
 
-  // The headless delayed CPU reference models serial GPU startup, including
-  // the absence of undelayed taps. Ordinary CPU and routed restores still fade.
+  // Only a prepared GPU delay or its headless reference needs to suppress
+  // undelayed taps. A saved preference alone leaves the CPU restore fade intact.
   bool useSerialGpuStartup(const Rig& rig) const noexcept {
-    return !rig.route && (rig.gpuRequested || !referenceDelay_.empty());
+    return !rig.route && (rig.gpuChainSamples > 0 || !referenceDelay_.empty());
   }
 
   struct RigRead {
