@@ -1,5 +1,72 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 18:23 UTC
+
+**The login repair merged. v0.0.4 is unpublished.** The installed r3
+rehearsal has a test catalog client and lacks a retail AAX signature.
+Do not distribute it. The [new-build defaults](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7c3a857caacd5f408dd780650d1207c9e03fb978)
+prefer GPU on new rigs and retain legacy choices on restore. A2 uses
+CPU. The [SDK hold](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/904f3d20ef33fe2c76e2ea2d2fe61a0da4568987)
+includes 1.318.0. A [Pulp version bump](https://github.com/Generous-Corp/pulp/commit/e3d16c0cebd363d1f00bffdcb79ac0c023924c36)
+merged. Admission still requires the published archive, matching source
+and Vellum pins, shipping checks, marker scan and runtime evidence.
+
+### Catalog sign-in
+
+[The retry repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/92)
+[merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b42b8e394d8ad64b28524d52c18221466fcb1b72)
+with the same stable patch ID as the [reviewed head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/06dc0a696fd07b36f10f8594eedbf652b60c46a9).
+All seven CI checks passed. The offline callback test improved from
+11/18 to 18/18. Back now preserves a pending account restore. Repeated
+clicks cannot replace an active request or a displayed code.
+
+The previous public application's catalog identifier matched the signed
+v0.0.3 Standalone. It differed from the installed r3 fixture. A private
+Standalone build of the reviewed login head used the earlier public
+identifier. The signed executable was 7,001,488 bytes with SHA-256
+`21dc6fe14c8b07730dfc2a3ca9c76b5725c3717b73d556b1bb805bdd367ef712`.
+On M5, the catalog restored the saved account. The editor loaded a Fender
+Twin Reverb A2 capture and a Mesa Oversized 4x12 V30 cabinet IR. The footer
+reported CPU for A2. After quitting and launching again, the editor showed
+both blocks and the catalog showed Sign Out. Both process observations
+matched the signed executable and provider by path, device, inode, size and
+SHA-256. This was **diagnostic only** on held 1.318.0 and Vellum 0.2.13.
+Fresh enrollment, explicit logout and final installed-host checks remain open.
+
+### Retail AAX
+
+The Pro Tools scan recorded `EdenDsigDataMissing` and error `-7054`.
+The affected executable was 6,062,592 bytes with SHA-256
+`3d642e8b790e462c7d0d9e99d49fecf664247d694de14132891fea2a01776b7a`.
+Apple signature verification passed. The
+[AAX receipt change](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/93)
+passed Astra review, all seven CI checks and 239 local macOS tests on
+[the submitted revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/d5a5759a640a7ad20bacaf1331a6215cd2210a27).
+It requires a verified AAX digital signature and binds the signed bundle
+tree to the installer receipt. Fusion copy protection remains off.
+The new signature and a successful retail insert are still outstanding.
+
+M5 owns rebuilding all five formats from merged source with the working
+catalog configuration, measuring the one/four-instance matrix at all three
+rates, signing and testing the exact installer in Logic, REAPER and Pro Tools.
+M5s owns Pulp, Vellum and SDK release coordination. Keep A2 GPU claims
+out of this release. The blocking-readback diagnostic cannot qualify it.
+
+Private evidence below is relative to the M5 release log directory
+`recovered-1227/lead-1705/`. The process receipts establish loaded image
+identity. UI results above are direct observations.
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `login/merge-verified.txt` | 656 | `28a53f986b65920c7d5404726b54a6c34d77a30d5cfd8defdd4931fc6df40d6e` |
+| `login/standalone/control.json` | 506 | `1ad991bad968ef5660f802541bea400a6e8dfd78fd235d69d4f5058bfb912e5b` |
+| `login/standalone/private-app.json` | 471 | `0f78b7e5de229bac03e617a5ea12445e5082176407557519806d1ece8aaa876f` |
+| `login/standalone/process-77915.json` | 1,028 | `32eff15d7968f2724c509b072e37fa3486c36b204d11be4c1cee45c7ccfd60c0` |
+| `login/standalone/process-4006.json` | 1,027 | `f7d236522d8271910534bac445e790455e0ce08f058f96802455fc26f4435bf2` |
+| `incident-1753/control-check.txt` | 399 | `2b597a0f662878edb8da9d4b5307d90d1e9fc45925f5cb3f32a17c62f2652163` |
+| `retail-aax/d5a5759a640a7ad20bacaf1331a6215cd2210a27-macos-1.318.0.log` | 26,233 | `e39fb9ad1fda189e1c0417dc0fa03a3d1769860bd3951aa2868eb1edb0f3cb67` |
+| `retail-aax/d5a5759a640a7ad20bacaf1331a6215cd2210a27-forward.md` | 1,295 | `4c61e400a02b01e84f8a00eee59853660ad7bcc76287a10cf135212e1e25a1dd` |
+
 ## 2026-12-27 at 17:33 UTC
 
 **v0.0.4 remains unpublished.** The [previous ledger](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/85)
