@@ -30,6 +30,20 @@ def fixture_icns(chunks):
     return b"icns" + struct.pack(">I", 8 + len(body)) + body
 
 
+def fixture_argb(size):
+    payload = bytearray(b"ARGB")
+    for _ in range(4):
+        remaining = size * size
+        while remaining:
+            run = min(130, remaining)
+            if run >= 3:
+                payload.extend((run + 125, 0))
+            else:
+                payload.extend((run - 1, *([0] * run)))
+            remaining -= run
+    return bytes(payload)
+
+
 def fixture_icon(raw=b"\x00\xff\xff\xff\xff", tag=b"ic09"):
     return fixture_icns([(tag, fixture_png(raw))])
 
@@ -388,6 +402,23 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
             self.check()
         self.assertFalse(self.args.stage.exists())
         icon.write_bytes(fixture_icns([(b"ic10", fixture_png()[:-12]), (b"ic11", fixture_png())]))
+        self.sync_governed_resource("AU", icon.name)
+        with self.assertRaisesRegex(ValueError, "generated resource"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        icon.write_bytes(fixture_icns([(b"ic09", fixture_png()), (b"ic04", fixture_argb(16)),
+                                       (b"ic05", fixture_argb(32)), (b"info", plistlib.dumps({}))]))
+        self.sync_governed_resource("AU", icon.name)
+        self.check()
+        shutil.rmtree(self.args.stage)
+        icon.write_bytes(fixture_icns([(b"ic09", fixture_png()), (b"ic04", fixture_argb(16)[:-1]),
+                                       (b"info", plistlib.dumps({}))]))
+        self.sync_governed_resource("AU", icon.name)
+        with self.assertRaisesRegex(ValueError, "generated resource"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        icon.write_bytes(fixture_icns([(b"ic09", fixture_png()), (b"is32", fixture_argb(16)),
+                                       (b"info", plistlib.dumps({}))]))
         self.sync_governed_resource("AU", icon.name)
         with self.assertRaisesRegex(ValueError, "generated resource"):
             self.check()

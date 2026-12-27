@@ -33,8 +33,7 @@ ICNS_PNG_TYPES = {
     b"ic07", b"ic08", b"ic09", b"ic10", b"ic11", b"ic12", b"ic13", b"ic14",
     b"icp4", b"icp5", b"icp6",
 }
-ICNS_LEGACY_TYPES = {b"ic04", b"ic05", b"is32", b"il32", b"ih32", b"it32",
-                     b"s8mk", b"l8mk", b"h8mk", b"t8mk"}
+ICNS_LEGACY_TYPES = {b"ic04", b"ic05"}
 ICNS_INFO_TYPES = {b"info"}
 
 
@@ -139,6 +138,32 @@ def _third_party_notices_text(notices):
 
 def _shipping_marker(value):
     return value.upper().replace("-", "_").replace(".", "_")
+
+
+def _valid_argb(payload, size):
+    if not payload.startswith(b"ARGB"):
+        return False
+    expected = size * size
+    offset = 4
+    for _ in range(4):
+        decoded = 0
+        while decoded < expected and offset < len(payload):
+            control = payload[offset]
+            offset += 1
+            if control >= 128:
+                run = control - 125
+                if offset >= len(payload):
+                    return False
+                offset += 1
+            else:
+                run = control + 1
+                offset += run
+            if run <= 0 or decoded + run > expected:
+                return False
+            decoded += run
+        if decoded != expected:
+            return False
+    return offset == len(payload)
 
 
 def _valid_png(data):
@@ -332,6 +357,8 @@ def check_generated_resources(resources, fmt, executable=None, expected_generate
                             valid = isinstance(plistlib.loads(payload), dict)
                         except (plistlib.InvalidFileException, ValueError, TypeError):
                             valid = False
+                    elif valid and tag in ICNS_LEGACY_TYPES:
+                        valid = _valid_argb(payload, 16 if tag == b"ic04" else 32)
                 offset += length
                 seen = True
             valid = valid and seen and seen_png and png and offset == len(data)
