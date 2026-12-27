@@ -1683,3 +1683,43 @@ The [validator repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/
 has a clean-session transcript at `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119/drain-1303/pr76-clean-full.log`,
 25,192 bytes, SHA-256 `fdfe36ffe2d9c9b13864514320cbe7ba957707be79081a75f584b6eca6c99f94`.
 No host or publication receipt is implied.
+
+## 2026-12-27 at 13:38 UTC, reconciled through 13:41 UTC
+
+**Release held.** [Validator PR 76](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/76)
+[merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/21b9f52c68671560c303b58a9d63abd972ab8303)
+at 13:35:44 UTC. Its second parent and all three changed files match the
+[reviewed revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/cde2830e163ef5dabccd2af9d0f2451c380de1af).
+The merged validator reproduced the r3 receipt byte for byte. All 230 macOS
+release tests passed without skips in 102.848 seconds.
+
+| Open work at this checkpoint | Evidence and limits |
+|---|---|
+| [Matrix PR 77](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/77) | The [diagnostic repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/9fead264d567e4a03276e1ae43b1a5516fffac5a) preserves the four-instance overrun failures. The failed matrix still disqualifies r3. |
+| [Checklist PR 78](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/78) | The [two proposed files](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3f4ec0fea6f7f534343c3c7777260867a86a9102) and merged validator passed 10 focused tests in 12.716 seconds. Seven CI checks and the integrated Astra advisory passed. Standing review requested. |
+| [Editor PR 79](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/79) | The [catalog sign-in change](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/75a1a5c7f17c777b4f36daca506f7570f852a496) defers the saved-session lookup. Verify editor startup and rendering on the final build. |
+| [Pulp PR 14357](https://github.com/Generous-Corp/pulp/pull/14357) | The [CPU A2 declaration repair](https://github.com/Generous-Corp/pulp/commit/3b1d3dbcb29d155ade7ceaca4100774054a2df65) and [realtime admission guard](https://github.com/Generous-Corp/pulp/commit/67b90a0a6db85ed11590346c711b1659f8578c54) await admission. The [review verdict](https://github.com/Generous-Corp/pulp/actions/runs/52116637606/job/161151658869) failed. Neither CPU fallback nor blocking readback qualifies A2 GPU execution. |
+
+M5 recorded the four installed plug-in executables at 13:28 UTC. At 13:40 UTC
+all five installed executables and their five Vellum providers matched the r3
+manifest by path, size, SHA-256 and CDHash. Strict signature checks passed.
+The four recorded inodes were unchanged. These checks establish installed
+identity only. Receipts are under
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/drain-1119`.
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `native-r3-1313/m5-installed-r3-receipt.json` | 1,651 | `b55cd798d6f9cb5353ffd78291646cf4b284cb4118781e73038c77afc746d3b6` |
+| `drain-1303/installed-r3-all-1340.json` | 5,364 | `d4fbe679bf2065181b2a8830ce1da108289ac8b72899bbac6d0d94be7643e907` |
+| `drain-1303/pr76-merged-validator.json` | 536 | `fda08884d58b78ffc8aeadd0d39b107f8b9c18f17e9b47e68e85419607bf6b9d` |
+| `drain-1303/pr76-merged-clean-suite.log` | 25,192 | `b8ae546a4714efecf7e226f3b862aceb238aad1b72eb10eb31352200d8e8be06` |
+| `drain-1303/checklist-merged76-focused.log` | 996 | `0f8a6d3fb674d7d11c501aa1b7e67157ca377e190c53b5c0883c87535d20d23f` |
+
+The M5s provider team owns the A2 GPU path and calibration. A clean SDK with
+that path, eligibility checks and independent one- and four-instance runs at
+44.1/48/96 kHz with 32/64/128 frames remain required. The r3 AAX carries only
+Apple signatures. Retail Pro Tools acceptance depends on access to a
+configured PACE signing host and a live test of the resulting payload. Fusion
+copy protection is optional. Rebuild, sign, notarize, staple and revalidate any changed payload,
+then verify those exact bytes in Logic, REAPER and Pro Tools before final
+Astra review and public publication.
