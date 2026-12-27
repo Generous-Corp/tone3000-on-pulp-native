@@ -2,6 +2,7 @@
 
 #include <json.hpp>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace t3k::fixtures {
@@ -35,6 +36,24 @@ inline Json a2Container() {
           {"metadata", {{"output_level_dbu", 3.0}}}, {"weights", Json::array()},
           {"config", {{"submodels", Json::array({{{"max_value", 0.375}, {"model", a2WaveNet(3)}},
                                                  {{"max_value", 1.0}, {"model", a2WaveNet(8)}}})}}}};
+}
+
+// Keep one small, signal-bearing fixture for processor restore and independent
+// instance tests. It is generated in memory and must never be distributed as a
+// model asset or treated as a release receipt.
+inline std::vector<std::uint8_t> a2SignalBytes() {
+  auto root = a2Container();
+  for (auto& entry : root["config"]["submodels"]) {
+    auto& model = entry["model"];
+    const auto channels = model["config"]["layers"][0]["channels"].get<std::size_t>();
+    std::vector<float> weights(model["weights"].size());
+    weights.at(2 * channels + 6 * channels * channels) = channels == 3 ? 0.5f : 1.0f;
+    weights.at(weights.size() - 2 - 16 * channels + 15) = 1.0f;
+    weights.back() = 1.0f;
+    model["weights"] = std::move(weights);
+  }
+  const auto text = root.dump();
+  return {text.begin(), text.end()};
 }
 
 } // namespace t3k::fixtures

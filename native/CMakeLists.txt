@@ -264,6 +264,11 @@ target_link_libraries(tone3000-check-rig-state PRIVATE Tone3000Native::Processor
 add_executable(tone3000-test-multi-instance-lifecycle EXCLUDE_FROM_ALL
     tools/test-tone3000-multi-instance.cpp)
 target_link_libraries(tone3000-test-multi-instance-lifecycle PRIVATE Tone3000Native::Processor)
+add_executable(tone3000-test-a2-multi-instance EXCLUDE_FROM_ALL
+    tools/test-a2-multi-instance.cpp)
+target_link_libraries(tone3000-test-a2-multi-instance PRIVATE Tone3000Native::Processor)
+target_include_directories(tone3000-test-a2-multi-instance PRIVATE
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
 if(ANDROID)
     target_sources(tone3000-check-rig-state PRIVATE
         "${T3K_PULP_SOURCE_DIR}/core/platform/src/android/file_provider.cpp")

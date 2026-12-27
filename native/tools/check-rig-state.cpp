@@ -302,22 +302,10 @@ void checkGpuPreferenceState(const std::filesystem::path& model) {
 // A parsed A2 tier and a generic GPU preference do not establish a prepared
 // NeuralA2 program. Exercise the actual processor and its saved preference.
 void checkA2GpuPreference() {
-  auto root = t3k::fixtures::a2Container();
-  for (auto& entry : root["config"]["submodels"]) {
-    auto& model = entry["model"];
-    const auto channels = model["config"]["layers"][0]["channels"].get<std::size_t>();
-    // Supply a bounded signal through the first layer's input mix-in and the
-    // last head tap. Distinct gains expose selecting the wrong tier on restore.
-    std::vector<float> weights(model["weights"].size());
-    weights.at(2 * channels + 6 * channels * channels) = channels == 3 ? 0.5f : 1.0f;
-    weights.at(weights.size() - 2 - 16 * channels + 15) = 1.0f;
-    weights.back() = 1.0f;
-    model["weights"] = weights;
-  }
-  const auto bytes = root.dump();
+  const auto signalBytes = t3k::fixtures::a2SignalBytes();
   pulp::format::HeadlessHost source(createTone3000);
   auto& processor = static_cast<t3k::Processor&>(*source.processor());
-  processor.loadCatalogAsset({bytes.begin(), bytes.end()}, true, false);
+  processor.loadCatalogAsset(signalBytes, true, false);
   require(processor.blockHasTiers(0), "A2 fixture did not expose Lite and Full");
   require(!processor.gpuStatus().requested, "A new A2 rig selected the GPU");
   for (const int rate : {44100, 48000, 96000}) {

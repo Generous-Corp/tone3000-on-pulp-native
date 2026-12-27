@@ -74,7 +74,7 @@ jobs:
           "$infra/tools/ci/governed-build.sh" cmake --build "$build" --target \
             Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP \
             tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle \
-            tone3000-render-model tone3000-test-catalog-restore
+            tone3000-render-model tone3000-test-catalog-restore tone3000-test-a2-multi-instance
       - name: Check hosted audio and state restore
         shell: bash
         run: |
@@ -88,6 +88,7 @@ jobs:
             "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" \
             "$build/VST3/TONE3000 Native Preview.vst3"
           python3 -B "$project/native/tools/test-nonwave-cpu-render.py" "$build/tone3000-render-model"
+          "$build/tone3000-test-a2-multi-instance"
           python3 "$project/native/tools/test-render-model-multi-vst3.py" \
             --renderer "$build/tone3000-render-model" \
             --vst3 "$build/VST3/TONE3000 Native Preview.vst3"
