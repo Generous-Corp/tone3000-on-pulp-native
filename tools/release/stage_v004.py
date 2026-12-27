@@ -1,0 +1,310 @@
+"""Stage fresh, unsigned TONE3000 bundles with verified Pulp and Vellum archive identities."""
+
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+import plistlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
+import validate_v004 as gate
+from validate_v004 import require
+from verify_sdk_v004 import SOURCE, add_sdk_arguments, read_record, verify as verify_sdk
+
+# 32/64-bit thin and universal Mach-O headers, in both byte orders.
+MACH_HEADERS = {magic.to_bytes(4, order)
+                for magic in (0xfeedface, 0xfeedfacf, 0xcafebabe, 0xcafebabf)
+                for order in ("big", "little")}
+
+
+DISTRIBUTION_RESOURCES = {
+    "LICENSE": "native/LICENSE",
+    "upstream-source.json": "upstream-source.json",
+    "ModelNotices/NeuralAmpModelerCore.txt": "plugin/NeuralAmpModelerCore/LICENSE",
+    "ModelNotices/NAM-A2-License.txt": "plugin/nam-a2-engine/LICENSE",
+    "ModelNotices/NAM-A2-Notice.txt": "plugin/nam-a2-engine/NOTICE",
+    "ModelNotices/QRCodeGenerator.txt": "native/vendor/qrcodegen/LICENSE.txt",
+    **{f"ModelNotices/{name}.txt": f"native/licenses/{name}.txt"
+       for name in ("nlohmann-json", "audio-dsp-tools-resampling", "lucide", "RobotoMono")},
+    **{f"ModelNotices/Eigen-COPYING.{name}.txt": f"plugin/NeuralAmpModelerCore/Dependencies/eigen/COPYING.{name}"
+       for name in ("APACHE", "BSD", "MINPACK", "MPL2", "README")},
+}
+
+
+def verify_build_configuration(args):
+    expected = {
+        "CMAKE_HOME_DIRECTORY": str(SOURCE / "native"),
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "Pulp_DIR": str(args.sdk_prefix / "lib/cmake/Pulp"),
+        "T3K_BUILD_VERSION": gate.VERSION,
+        "T3K_REQUIRE_CATALOG_SIGN_IN": "ON",
+        "T3K_AAX_PREVIEW": "ON",
+        "T3K_MACOS_AUV3": "OFF",
+        "T3K_PROCESSOR_ONLY": "OFF",
+        "T3K_FORMAT_TEST_ONLY": "OFF",
+        "PULP_ENABLE_AAX": "ON",
+    }
+    lines = (args.build / "CMakeCache.txt").read_text().splitlines()
+    clients = [line for line in lines if line.startswith("T3K_CATALOG_CLIENT_ID:")]
+    require(len(clients) == 1 and re.fullmatch(r"T3K_CATALOG_CLIENT_ID:STRING=[A-Za-z0-9._~-]+", clients[0]),
+            "missing, duplicate or invalid CMake setting: T3K_CATALOG_CLIENT_ID")
+    for name, value in expected.items():
+        actual = [line for line in lines if line.startswith(name + ":")]
+        require(len(actual) == 1 and actual[0].partition("=")[2] == value,
+                f"missing, duplicate or mismatched CMake setting: {name}")
+        # Installed PulpConfig.cmake uses if(PULP_ENABLE_AAX) without an
+        # option() declaration. -DPULP_ENABLE_AAX=ON remains UNINITIALIZED.
+        if name == "PULP_ENABLE_AAX":
+            require(actual[0] in ("PULP_ENABLE_AAX:BOOL=ON", "PULP_ENABLE_AAX:UNINITIALIZED=ON"),
+                    "invalid CMake setting: PULP_ENABLE_AAX")
+        if name.startswith("T3K_") and value in ("ON", "OFF"):
+            require(actual[0] == f"{name}:BOOL={value}", f"unused or untyped CMake setting: {name}")
+
+
+def governed_checksums(args, builds):
+    """Use a checksums file saved by the governed build, before staging or signing."""
+    record = args.build_checksums.read_bytes()
+    require(hashlib.sha256(record).hexdigest() == args.build_checksums_sha256,
+            "governed build receipt digest mismatch")
+    remaining = {str((bundle / "Contents/MacOS" / gate.NAME).relative_to(args.build)): gate.BUNDLES[relative]
+                 for relative, bundle in builds.items()}
+    digests = {}
+    for line in record.decode("utf-8").splitlines():
+        digest, _, path = line.partition("  ")
+        require(gate.HEX64.fullmatch(digest) and path in remaining,
+                "invalid, duplicate or unexpected file in governed build receipt")
+        digests[remaining.pop(path)] = digest
+    require(not remaining, "missing executable in governed build receipt")
+    return digests
+
+
+def check_unsigned(bundle):
+    # The Apple linker can supply an ad-hoc signature even before release signing.
+    result = subprocess.run(["codesign", "--display", "--verbose=4", bundle],
+                            capture_output=True, text=True)
+    require((result.returncode == 0 and "Signature=adhoc" in result.stderr.splitlines())
+            or (result.returncode == 1 and "code object is not signed at all" in result.stderr),
+            f"expected an unsigned or linker-signed build before PACE and Developer ID signing: {bundle}")
+
+
+def preflight_bom(root):
+    """Exercise native packaging before spending a signing or notarization attempt."""
+    package = root.parent / "preflight.pkg"
+    component = root.parent / "expanded"
+    gate.run("pkgbuild", "--root", root, "--identifier", gate.BUNDLE_ID + ".preflight",
+             "--version", gate.VERSION, "--install-location", "/", package)
+    gate.run("pkgutil", "--expand", package, component)
+    paths = gate.check_bom(component, root, gate.run)
+    gate.check_bom_types(component, root, paths, gate.run)
+    print(f"PASS: unsigned preflight BOM matched {len(paths)} staged paths, zero AppleDouble members")
+
+
+def check_generated_resources(resources, fmt):
+    # PulpControlShipping, PulpThirdPartyNotices and pulp_app_icon contribute
+    # these files in addition to the checked-in notices and build information.
+    control_fmt = "AUv2" if fmt == "AU" else fmt
+    stem = f"Tone3000Native.{control_fmt}.control-shipping"
+    controls = dict(format=control_fmt, profile="production-stripped")
+    records = {
+        "ThirdPartyNotices.json": dict(schema="pulp.third-party-notices.v1", product=gate.NAME,
+                                       target="Tone3000Native_" + fmt, format=fmt),
+        "Tone3000Native.inspector-capabilities.json": dict(
+            schema="dev.pulp.control/artifact-manifest@1", target="Tone3000Native", product_name=gate.NAME,
+            profile="production-stripped", endpoint_included=False),
+        stem + ".json": dict(schema="dev.pulp.control/shipping-artifact@1", target="Tone3000Native",
+                            ordinary_production=True, **controls),
+        stem + "-report.json": dict(schema="dev.pulp.control/shipping-report@1", verdict="pass", **controls),
+    }
+    base = {"LICENSE", "upstream-source.json", "ModelNotices", "pulp-build-info.json"}
+    for path in resources.iterdir():
+        if path.name in base:
+            continue
+        require(path.is_file() and not path.is_symlink(), f"unexpected distribution resource: {path}")
+        if path.name in records:
+            obj = read_record(path)
+            valid = all(type(obj.get(key)) is type(value) and obj[key] == value
+                        for key, value in records[path.name].items())
+        elif path.name == "ThirdPartyNotices.txt":
+            valid = path.read_text().startswith(f"Third-party notices for {gate.NAME} ({fmt})\n")
+        elif path.name == "AppIcon.icns" and fmt != "AAX":
+            data = path.read_bytes()
+            valid = len(data) > 8 and data[:4] == b"icns" and int.from_bytes(data[4:8], "big") == len(data)
+        else:
+            raise ValueError(f"unexpected distribution resource: {path}")
+        require(valid, f"invalid generated resource: {path}")
+
+
+def check_distribution_resources(resources, fmt):
+    check_generated_resources(resources, fmt)
+    names = os.listdir(resources)
+    for label in ("LICENSE", "upstream-source.json", "ModelNotices"):
+        require([name for name in names if name.casefold() == label.casefold()] == [label],
+                f"missing or ambiguous distribution resource: {label}")
+    notices = resources / "ModelNotices"
+    expected = {Path(name).name for name in DISTRIBUTION_RESOURCES if name.startswith("ModelNotices/")}
+    require(not notices.is_symlink() and notices.is_dir() and set(os.listdir(notices)) == expected,
+            "missing or unexpected distribution resource in ModelNotices")
+    for name, original in DISTRIBUTION_RESOURCES.items():
+        target = resources / name
+        require(not target.is_symlink() and target.is_file() and target.read_bytes() == (SOURCE / original).read_bytes(),
+                f"missing or changed distribution resource: {name}")
+
+
+def check_au_registration(bundle):
+    info = gate.read_info_plist(bundle / "Contents/Info.plist")
+    require(not any(key.startswith(("AudioComponents-", "AudioComponents~")) for key in info),
+            "unexpected qualified AUv2 registration")
+    units = info.get("AudioComponents")
+    require(info.get("CFBundlePackageType") == "BNDL" and isinstance(units, list)
+            and len(units) == 1 and isinstance(units[0], dict), "expected one AUv2 registration")
+    unit = units[0]
+    require(unit.get("type") == "aufx" and unit.get("subtype") == "TnPv"
+            and unit.get("manufacturer") == "Gnrs" and unit.get("factoryFunction") == "Tone3000NativeAUFactory"
+            and type(unit.get("version")) is int and unit["version"] == 4
+            and unit.get("sandboxSafe") is True, "incorrect AUv2 registration")
+
+
+def check_build_tree(bundle, fmt):
+    for path in (bundle, *bundle.rglob("*")):
+        info = path.lstat()
+        require(not path.name.startswith("._") and not path.is_symlink(),
+                f"unexpected link or AppleDouble member: {path}")
+        if stat.S_ISDIR(info.st_mode):
+            require(any(path.iterdir()) or (fmt == "AAX" and path == bundle / "Contents/Factory Presets"),
+                    f"unexpected empty directory: {path}")
+            allowed = (0o755,)
+        else:
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, f"expected regular file: {path}")
+            allowed = (0o444, 0o555, 0o644, 0o755)
+        require(stat.S_IMODE(info.st_mode) in allowed, f"unsupported build mode: {path}")
+
+
+def publish_stage(root, destination):
+    # Darwin renamex_np with RENAME_EXCL and RENAME_NOFOLLOW_ANY. A late empty
+    # destination must never be overwritten, even between a check and rename.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renamex_np(os.fsencode(root), os.fsencode(destination), 0x04 | 0x10):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(destination))
+
+
+def write_staged_record(path, data):
+    mode = stat.S_IMODE(path.stat().st_mode)
+    path.chmod(mode | stat.S_IWUSR)
+    try:
+        path.write_bytes(data)
+    finally:
+        path.chmod(mode)
+
+
+def stage(args):
+    destination = args.stage.parent.resolve(strict=True) / args.stage.name
+    require(not os.path.lexists(destination), f"staging output already exists: {destination}")
+    builds = {path: (args.build if fmt == "Standalone" else args.build / fmt) / path.name
+              for path, fmt in gate.BUNDLES.items()}
+    for original in (SOURCE, args.build, args.pulp_source, args.sdk_prefix, *builds.values()):
+        # Compare identities because macOS may resolve alternate letter casing to the same directory.
+        require(not any(parent.samefile(original) for parent in destination.parents),
+                f"staging output may not change an input tree: {original}")
+    verify_build_configuration(args)
+    checksums = governed_checksums(args, builds)
+    sdk = verify_sdk(args)
+    name = sdk.provider_name
+    # Move the copies into place only after all five records have passed.
+    with tempfile.TemporaryDirectory(prefix=".tone3000-stage-", dir=destination.parent) as scratch:
+        root = Path(scratch) / "payload"
+        for relative, fmt in gate.BUNDLES.items():
+            bundle = builds[relative]
+            require(bundle.is_dir() and not bundle.is_symlink(), f"missing build bundle: {bundle}")
+            check_build_tree(bundle, fmt)
+            shutil.copytree(bundle, root / relative, symlinks=True)
+        # Close over all five copies before inspecting any of them. A later
+        # format's tool invocation cannot silently change an earlier bundle.
+        before = gate.expansion_identity(root)
+        records = {}
+        for relative, fmt in gate.BUNDLES.items():
+            copy = root / relative
+            binaries = copy / "Contents/MacOS"
+            expected_code = (binaries / gate.NAME, binaries / name)
+            for path in copy.rglob("*"):
+                require(not path.is_symlink() and not path.name.startswith("._"),
+                        f"unexpected link or AppleDouble member: {path}")
+                require(path.name.casefold() not in gate.PACE_NAMES, f"unexpected PACE material: {path}")
+                if path.is_file():
+                    data = path.read_bytes()
+                    require(not gate.FORBIDDEN.search(data), f"forbidden marker: {path}")
+                    if path not in expected_code:
+                        require(binaries not in path.parents and (path.stat().st_mode & 0o111) == 0
+                                and data[:4] not in MACH_HEADERS, f"unexpected nested code: {path}")
+            gate.check_bundle_identity(copy, fmt)
+            if fmt == "AU":
+                check_au_registration(copy)
+            check_distribution_resources(copy / "Contents/Resources", fmt)
+            require(hashlib.sha256(expected_code[0].read_bytes()).hexdigest() == checksums[fmt],
+                    f"{fmt}: executable differs from the governed build")
+            path = copy / "Contents/Resources/pulp-build-info.json"
+            record = read_record(path)
+            require(gate.provider_path(copy, fmt, record, name).read_bytes() == sdk.provider_bytes,
+                    f"Vellum provider differs from verified SDK in {copy}")
+            for code in (copy, *expected_code):
+                check_unsigned(code)
+            require(before == gate.expansion_identity(root), "staged payload changed during signature checks")
+            require(json.dumps(record["runtime_pins"], sort_keys=True) == json.dumps(sdk.runtime_pins, sort_keys=True),
+                    f"{fmt}: runtime pins differ from verified SDK")
+            # Older SDKs omit these fields. Newer ones emit null for unknown identities.
+            enriched = False
+            for key, value in (("archive_sha256", sdk.sdk_hash),
+                               ("vellum_version", args.vellum_version),
+                               ("vellum_archive_sha256", sdk.vellum_hash)):
+                if record["pulp_sdk"].get(key) is None:
+                    record["pulp_sdk"][key] = value
+                    enriched = True
+            gate.check_build_info(record, fmt, args, sdk.sdk_hash, sdk.vellum_hash)
+            serialized = (json.dumps(record, indent=2) + "\n").encode("utf-8")
+            require(not gate.FORBIDDEN.search(serialized), f"forbidden marker in serialized record: {path}")
+            records[path] = serialized if enriched else path.read_bytes()
+        require(before == gate.expansion_identity(root), "staged payload changed during validation")
+        for path, data in records.items():
+            if data != path.read_bytes():
+                write_staged_record(path, data)
+        before = gate.expansion_identity(root)
+        for relative, fmt in gate.BUNDLES.items():
+            contents = root / relative / "Contents"
+            binaries = contents / "MacOS"
+            path = contents / "Resources/pulp-build-info.json"
+            require(gate.package_sha256(binaries / gate.NAME) == checksums[fmt]
+                    and (binaries / name).read_bytes() == sdk.provider_bytes
+                    and path.read_bytes() == records[path], f"{fmt}: staged payload changed before BOM preflight")
+        preflight_bom(root)
+        after = gate.expansion_identity(root)
+        # pkgbuild and pkgutil create their own siblings of the payload.
+        del before[root.parent], after[root.parent]
+        require(before == after, "staged payload changed during BOM preflight")
+        publish_stage(root, destination)
+    print(f"Staged {len(gate.BUNDLES)} bundles for signing: {destination}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    add_sdk_arguments(parser)
+    parser.add_argument("--build", type=Path, required=True, help="fresh governed Release build")
+    parser.add_argument("--build-checksums", type=Path, required=True, help="governed build executable checksums")
+    parser.add_argument("--build-checksums-sha256", required=True, help="independently retained checksum file digest")
+    parser.add_argument("--stage", type=Path, required=True, help="new output directory")
+    try:
+        stage(parser.parse_args())
+    except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException,
+            tarfile.TarError, EOFError, subprocess.CalledProcessError) as error:
+        sys.exit(f"FAIL: {error}")
