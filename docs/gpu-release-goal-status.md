@@ -6,6 +6,10 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. The top reconciliation was refreshed at 2026-12-27 05:01 UTC, and entries below are historical observations or explicitly marked pending. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 06:45 UTC
+
+The duplicate 06:41 PR59 ledger section was removed in commit `12e0405`. The focused checklist rerun passed 3 tests in 11.116 seconds. Transcript `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr58-ledger-cleanup/checklist.log` is 102 bytes with SHA-256 `00acbcaafd2ae16001b37ec4322167b2730e74ae11ae93e410822a1c0e3ad6c3`. The ledger remains a documentation-only PR and all release claims stay gated.
+
 ## 2026-12-27 execution-loop update — 06:42 UTC
 
 PR60 exact head `16461f1c2a995a169f6d50d7f1a1c72f6204c15` has all seven CI checks green and is ready for standing review and steward admission, still unarmed. Astra approved the exact head with no actionable findings. Receipt `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr60-16461f1c2a995a169f6d50d7f1a1c72f6204c15/review.md` is 3,280 bytes with SHA-256 `d3814bbcbd4344e03288ba481fcb62a5952d04b3fa62aabeae3d33fb7b177023`. The harness remains CPU/diagnostic evidence only until the corrected SDK and live GPU matrix pass.
