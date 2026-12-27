@@ -6,6 +6,41 @@ This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 All timestamps in this ledger are UTC observations. Each dated entry records what was known at that time. GitHub event timestamps and the host UTC clock are authoritative if a review runtime reports an earlier local calendar date.
 
+## 2026-12-27 execution-loop update — 10:37 UTC
+
+Pulp main is now `8b1b9422ff330b27eef47efd45978b03c2195ce4` after the reviewed
+version bump, and tag `v1.317.0` exists at
+`a2e093e428c9e41537122fc71660c978b89bbfb7`. The official Pulp release workflow
+`52092450528` is still building its six platform SDK archives. No v1.317.0
+GitHub release or checksum manifest was published at this observation, so no
+TONE build has consumed it. Source-only A2 evidence is the pinned header
+`pulp-v1317-a2-calibration-record.hpp`, 4,463 bytes, SHA-256
+`4ff8d07f315990d489ff45969f609bb5845096f827dfb88525041dbed69f7469`.
+The JSON receipt is 386 bytes, SHA-256
+`bacfe314a0884faedcab86c79c044932512a3efe1b9a997d1a078efb0a9587f2`.
+
+TONE PR67 is ready, green on all seven checks and has an exact-head standing
+`verdict: APPROVE head:92e547628d687bce7499e14725ec36488040fa5c`; it remains
+open for steward admission. PR68 is at repaired head
+`14de993f2715f8b194100c93fa3ef5c3e3fb6f20`, with all non-native checks green,
+fresh Astra APPROVE and native macOS acceptance queued. PR70 remains the held
+SDK denylist repair. PR71 is the model-format documentation repair, PR72 is
+the Perfetto trace-isolation repair and PR73 is the Python factory-driver
+repair. These three remain draft and unarmed while their native checks settle.
+
+The clean merged-main release harness passed 94 validation tests with two
+documented skips, 3 checklist tests, 21 live-receipt schema tests, 30 SDK
+validator tests with one documented skip and 6 publication tests. Transcript
+`release-harness-current-main.log` is 4,114 bytes, SHA-256
+`8b66442aa7ab8c928f1e4976931d92ce7ca2d85cbf10b2287d102733bf65db77`.
+This is harness evidence only. It does not qualify the new SDK, GPU/A2
+realtime, package, signing, notarization, live DAW behavior or publication.
+
+The required one/four-instance 32/64/128 matrix, corrected SDK preflight,
+five-format package, signing, notarization, stapling, Gatekeeper, live Logic,
+REAPER and Pro Tools receipts, final Astra release review and public v0.0.4
+publication remain open.
+
 ## 2026-12-27 SDK scans and merged changes — 09:43 UTC
 
 **Pulp v1.316.0 remains on hold for v0.0.4.** The [SDK audit](release-evidence/pulp-1.316.0-arm64.md) found no named A2 provider symbols in the GPU archives it inspected. We still need the reviewed provider, a qualifying SDK and independent realtime measurements.
