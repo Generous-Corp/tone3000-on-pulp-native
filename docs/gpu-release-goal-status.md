@@ -5,37 +5,31 @@ showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/release
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
 
-## 2026-12-27 at 07:41 UTC
+## 2026-12-27 at 07:51 UTC
 
-PR59 exact head `a87929555e3766ea0f4f9f0c260dfe3431113963` passed all seven
-required checks, including native macOS. The exact check-runs snapshot is
-`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-a879295-ci-snapshot.json`,
-23,438 bytes, SHA-256
-`f45bc756274dbd6f8136ebc87da7af9c6c2638c039dbd78cd9961f863b63391e`.
-The compact projection is
-`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-a879295-checks.json`,
-1,451 bytes, SHA-256
-`b03592fe52eb68218bf66c1809db0a19d5203d13b006afc7ff7d896b8ddb1dde`.
-The reconciliation record is
-`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-a879295-reconciliation.json`,
-595 bytes, SHA-256
-`a9a5820fddf7aa2a32dd981c5069ce8d0b5afa1a29f9882840dba546e6313e38`.
-The repaired worktree's full release-validator transcript ran 189 tests with
-four skips at
-`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-successor-release-tests.log`,
-3,504 bytes, SHA-256
-`b415dd9284958e83619624f39c51ff161dff117704b29f43c0a4080b5909ed3f`.
+PR59 successor head `380fac215670fedab32249cbb3c4e635bf8516a4` restored the
+multi-instance lifecycle executable and workflow invocation. Its fresh Astra
+review returned HOLD because the ledger entry at the time still described the
+predecessor `a87929555e3766ea0f4f9f0c260dfe3431113963` and because the live
+receipt schema and tests had been deleted from the cumulative diff. The review
+receipt is
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr59-380fac2/review.txt`,
+1,874 bytes, SHA-256
+`1f5a568e2f52812880ea768a09bff69670f49290e1df2316f0dc67ba87c1580e`.
+The corresponding run log is 205,117 bytes, SHA-256
+`ab4d6ea646fa17d8c336fb4c71799d90047ea6cca878f276de3ff2e26f3c1e8b`.
 
-Fresh exact-head Astra review receipt
-`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/astra-pr59-a879295/review.txt`
-is 1,989 bytes, SHA-256
-`3e9ad4206773eea74b6347555b9b47a74594abf2bfeb732f72676ee681f01340` and
-returned HOLD. It found that the ledger still attributed predecessor
-`64b49288deaa63cf36cfe789b67a028fd1002fde` receipts to the successor and that
-the macOS lifecycle executable/test had been removed from the workflow and
-CMake target graph. The predecessor receipts remain historical only. This
-successor repair restores the lifecycle target and test invocation and keeps
-the A2 realtime, SDK, signing, live-host and publication gates unresolved.
+The repair worktree restored `tools/release/live_receipt_schema.py` and
+`tools/release/test_live_receipt_schema.py`. Its full release-validator suite
+ran 208 tests with four skips at
+`/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/pr59-live-schema-repair-tests.log`,
+3,523 bytes, SHA-256
+`90c7dcb99073c2aa16660af509bb42dfa22ecbfb7df8af067092838d21d4b907`.
+The 380fac2 CI and Astra receipts remain historical for that exact head. The
+successor produced by this repair has no exact-head CI or Astra receipts yet.
+Until those are regenerated, all earlier PR59 snapshots are explicitly
+excluded from qualification. A2 realtime support, corrected SDK eligibility,
+signing, live-host verification and publication remain unresolved.
 
 ## 2026-12-27 at 07:03 UTC
 
