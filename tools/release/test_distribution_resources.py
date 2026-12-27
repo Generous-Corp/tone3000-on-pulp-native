@@ -28,17 +28,20 @@ class DistributionResourcesTest(unittest.TestCase):
 set(T3K_NAM_SOURCE_ROOT "${{CMAKE_CURRENT_SOURCE_DIR}}/../plugin")
 set(T3K_UPSTREAM_RECEIPT "${{CMAKE_CURRENT_SOURCE_DIR}}/../upstream-source.json")
 include("{HELPER.as_posix()}")
-file(WRITE outputs.txt "${{_receipts}};${{_notices}}")
+file(WRITE receipts.txt "${{_receipts}}")
+file(WRITE notices.txt "${{_notices}}")
 """)
             destination = native / "Tone3000Distribution"
             for attempt in range(2):
                 if attempt:
                     (native / "LICENSE").write_bytes(b"updated notice")
                 subprocess.run(["cmake", "-P", run], cwd=native, check=True, umask=0o077)
-                outputs = (native / "outputs.txt").read_text().split(";")
-                expected = [destination / name for name in DISTRIBUTION_RESOURCES]
-                self.assertCountEqual([Path(s).resolve() for s in outputs],
-                                      [p.resolve() for p in expected])
+                for filename, folder_name in (("receipts.txt", "."), ("notices.txt", "ModelNotices")):
+                    outputs = (native / filename).read_text().split(";")
+                    expected = [destination / name for name in DISTRIBUTION_RESOURCES
+                                if Path(name).parent == Path(folder_name)]
+                    self.assertCountEqual([Path(s).resolve() for s in outputs],
+                                          [p.resolve() for p in expected])
                 for name, source in DISTRIBUTION_RESOURCES.items():
                     with self.subTest(name=name, attempt=attempt):
                         original, copy = root / source, destination / name
