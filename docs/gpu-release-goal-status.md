@@ -1,6 +1,6 @@
 # TONE3000 GPU release status
 
-## 2026-12-27 at 17:28 UTC
+## 2026-12-27 at 17:33 UTC
 
 **v0.0.4 remains unpublished.** The [previous ledger](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/85)
 [merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/fa9bd7b8e3dc19249a2f07a80899409e295beb12)
@@ -17,7 +17,7 @@ with a local shader overlay over 8,088 samples. The
 [program release quarantine](https://github.com/Generous-Corp/pulp/commit/61fb90ee92020e699fc6c4f24136b39e788553ae)
 and [private Dawn A2 path](https://github.com/Generous-Corp/pulp/commit/1388386d4fabfccb100d4903001892f3262ed91f)
 merged. The [version workflow](https://github.com/Generous-Corp/pulp/actions/runs/52144546208)
-started. The official SDK version and archive checksum remain unconfirmed.
+succeeded. The official SDK version and archive checksum remain unconfirmed.
 
 The [direct A1 run](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/14de993f2715f8b194100c93fa3ef5c3e3fb6f20)
 with the official 1.316.0 arm64 SDK failed at 96 kHz. Peak residual was
@@ -70,15 +70,16 @@ diagnostic passed 173 eligibility cases, 57 rate tests, 29 hosted parser
 tests, CPU continuity, opt-out, restore and the four-instance lifecycle.
 The widest summary in 740 Vellum measurements was 452.197 px, within
 the 460 px minimum footer width. All seven CI checks passed on this
-revision. The change is ready for the standing reviewer.
+revision. Shipyard reported approval and assigned admission to the steward.
 
 ### Release work
 
 M5 owns the GPU preference for new instances, legacy state compatibility,
 the registered catalog build and the final runtime and host checks.
 M5s owns the Pulp provider, SDK source stamp and official SDK release.
+The r3 receipt reports a catalog fixture and holds all five formats.
 The [r3 installer source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/626220dd9cab0906cefc018c0b8a5246c021c8bf)
-used a catalog test identifier in all five formats and predates
+predates
 [the editor startup fix](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/79).
 Rebuild five formats together on M5. Verify the dependency trace, clean
 payload, signatures, notarization, staple, Gatekeeper and loaded bytes
@@ -88,6 +89,9 @@ Receipts relative to `~/Library/Logs/tone3000-release/recovered-1227/`
 
 | Receipt | Bytes | SHA-256 |
 |---|---:|---|
+| `lead-1705/ledger/version-workflow-1733.json` | 344 | `4387ec1057429c9828313aeb1417d11fd121499b7689f21dbe393eacb19d6a78` |
+| `lead-1705/87-ready-wait.json` | 1,605 | `5668ce972e7b384b12e97025034038517b110e502db741b238375e600709059d` |
+| `lead-1705/87-ci-1727.json` | 23,422 | `d58f7800c2e54106fc6954158f1ca53b1cb0632ecb60569b4bf9f7e7c7b478a6` |
 | `lead-1705/a1-pr.json` | 19,931 | `edcb965fa4270dc13f73c00a7505d1222aea22d366fd032ae7180e5db8e484e3` |
 | `sdk-release-verify-1626/consumer-1636/format-1711/round3/format-a2-proof.json` | 13,043 | `209d530976b1126de10eee40554660b28b8c1cbbabc67033208951602fbf1dad` |
 | `sdk-release-verify-1626/consumer-1636/format-1711/round3/payload.sha256` | 145,188 | `fbf7c698541e69eb08ab3ed4cde5b0b28c0006d15bc58751faa8400795a0e34a` |
