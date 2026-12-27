@@ -134,6 +134,26 @@ int main(int argc, char** argv) {
     std::array<HostPtr, instanceCount> controls, bypass;
     using Blocks = std::array<std::vector<float>, continuationBlocks>;
     std::array<Blocks, instanceCount> settled, continuation;
+    const auto requireSignal = [](const std::vector<float>& samples) {
+      require(std::any_of(samples.begin(), samples.end(),
+                          [](float sample) { return std::abs(sample) > 1e-5f; }),
+              "silent reference cannot prove model continuity");
+    };
+
+    // Freeze each lane's expected settled output in an isolated host before any
+    // concurrent instances exist. This catches shared gain or model state that
+    // could make every concurrently rendered lane agree with the same corruption.
+    for (std::size_t i = 0; i < instanceCount; ++i) {
+      auto isolated = makeDirect(model, i);
+      for (std::size_t block = 0; block < warmBlocks + continuationBlocks; ++block) {
+        auto output = processBlock(*isolated, makeInput(i, block));
+        if (block < warmBlocks) continue;
+        requireSignal(output);
+        settled[i][block - warmBlocks] = std::move(output);
+      }
+      unload(isolated);
+    }
+
     for (std::size_t i = 0; i < instanceCount; ++i) {
       auto& lane = instances[i];
       lane.host = makeDirect(model, i);
@@ -150,11 +170,6 @@ int main(int argc, char** argv) {
       }
     }
 
-    const auto requireSignal = [](const std::vector<float>& samples) {
-      require(std::any_of(samples.begin(), samples.end(),
-                          [](float sample) { return std::abs(sample) > 1e-5f; }),
-              "silent reference cannot prove model continuity");
-    };
     for (std::size_t block = 0; block < warmBlocks + continuationBlocks; ++block) {
       for (std::size_t i = 0; i < instanceCount; ++i) {
         const auto input = makeInput(i, block);
@@ -165,8 +180,10 @@ int main(int argc, char** argv) {
         requireSignal(original);
         requireSignal(dry);
         require(peakDifference(original, dry) > 1e-4f, "render indistinguishable from NAM bypass");
-        compare(restored, original, "restored audio diverged from its direct source");
-        settled[i][block - warmBlocks] = std::move(original);
+        compare(original, settled[i][block - warmBlocks],
+                "direct audio diverged from its isolated reference");
+        compare(restored, settled[i][block - warmBlocks],
+                "restored audio diverged from its isolated reference");
       }
     }
     for (std::size_t i = 0; i < instanceCount; ++i)
@@ -174,6 +191,29 @@ int main(int argc, char** argv) {
         require(peakDifference(settled[i][0], settled[j][0]) > 1e-4f,
                 "distinct instances produced identical audio");
     std::cout << "four same-model instances matched restored controls and differed from bypass\n";
+
+    // A model that emits a fixed waveform can satisfy replay and bypass checks
+    // when each lane has different gains. Identical settings with different input
+    // histories must still settle to distinguishable audio.
+    {
+      auto inputProbeA = restore(instances[0].state);
+      auto inputProbeB = restore(instances[0].state);
+      for (std::size_t block = 0; block <= warmBlocks; ++block) {
+        const auto inputA = makeInput(0, block);
+        const auto inputB = makeInput(1, block);
+        require(peakDifference(inputA, inputB) > 1e-4f,
+                "input sensitivity control generated identical histories");
+        const auto outputA = processBlock(*inputProbeA, inputA);
+        const auto outputB = processBlock(*inputProbeB, inputB);
+        if (block != warmBlocks) continue;
+        requireSignal(outputA);
+        requireSignal(outputB);
+        require(peakDifference(outputA, outputB) > 1e-4f,
+                "same-settings model output ignored distinct input histories");
+      }
+      unload(inputProbeA);
+      unload(inputProbeB);
+    }
 
     // Freeze the expected continuation before any host teardown can affect a reference.
     constexpr auto nextBlock = warmBlocks + continuationBlocks;
