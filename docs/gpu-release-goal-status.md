@@ -1,5 +1,78 @@
 # TONE3000 GPU release status
 
+## 2026-12-27 at 17:19 UTC
+
+**v0.0.4 remains unpublished.** The [previous ledger](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/85)
+[merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/fa9bd7b8e3dc19249a2f07a80899409e295beb12)
+with its [reviewed file](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/29431796e531820ace484325cfe64f52c7ac7b9d)
+unchanged. The release coordinator relayed a CPU A2 scope for v0.0.4.
+GPU A2 remains separate. Keep the [SDK holds](../tools/release/README.md)
+in place pending an eligible official archive. The [A1 shader](https://github.com/Generous-Corp/pulp/blob/8901153de77a1ccf6147fc9acc21c53150859517/core/render/src/wavenet_layer_wgsl.hpp)
+in 1.316.0 matches [1.317.0](https://github.com/Generous-Corp/pulp/blob/8b1b9422ff330b27eef47efd45978b03c2195ce4/core/render/src/wavenet_layer_wgsl.hpp)
+byte for byte. SHA-256 is `7383170e9c34135107e641a547ecfc981f1c86aa057a4b6f6a0438ff76665b64`.
+The [precision repair](https://github.com/Generous-Corp/pulp/pull/14362)
+measured a raw peak residual of −92.43 dBFS on 1.317.0 and −101.11 dBFS
+with a local shader overlay. This comparison does not qualify either SDK.
+
+### A2 restore and provider diagnostics
+
+The [CPU restore change](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/86)
+received [standing approval](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/86#issuecomment-8125761211)
+on [this head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/8822e87d2ac0c820c0f95cbf8dda362d9381cda8).
+Pulp 1.308.0 headless tests passed all 36 cells for the
+[pinned A2 fixture](https://github.com/tone-3000/tone3000-plugin/blob/39e00606870ef0532c8020a029fde9e1d922106f/test/files/a2-amp-test.nam).
+Lite and Full ran at 44.1, 48 and 96 kHz with 32 through 1,024 frames
+in powers of two. Four serially driven instances with distinct inputs
+matched 144 single-instance controls. Of 6,048 full callbacks in a
+separate diagnostic run, 98 finished late and eight exceeded the duration
+budget. Those tests establish waveform behavior only.
+
+On M5 Max, a private Pulp integration build passed 4,860 assertions in 42
+cases. Its short synthetic GPU run covered one and four streams at all
+three rates with 32, 64 and 128 frames. Lite passed 18 cells. Full passed 17
+and refused nine quanta at 96 kHz, 128 frames and four streams.
+Neither run produced an accepted calibration record. A public API consumer
+correctly reported `no_record`. No realtime A2 claim follows from this
+build or the older blocking readback probe.
+
+### Mixed rigs
+
+The [mixed-rig status change](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/87)
+opened in draft at [the reviewed revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7321ddeb7dc365c2f5e226df178d81eda9ae05dc).
+Astra passed the complete change after repairs for model-specific availability,
+fallback, priming and the active software adapter refusal. An A1 stage with
+both GPU and fallback deliveries now reports selection only. Cumulative
+totals cannot establish the most recent delivery. The Pulp 1.308.0
+diagnostic passed 173 eligibility cases, 57 rate tests, 29 hosted parser
+tests, CPU continuity, opt-out, restore and the four-instance lifecycle.
+The widest summary in 740 Vellum measurements was 452.197 px, within
+the 460 px minimum footer width.
+
+### Release work
+
+M5 owns the GPU preference for new instances, legacy state compatibility,
+the registered catalog build and the final runtime and host checks.
+M5s owns the Pulp provider, SDK source stamp and official SDK release.
+The previous installer used a catalog test identifier and predates
+[the editor startup fix](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/79).
+Rebuild five formats together on M5. Verify the dependency trace, clean
+payload, signatures, notarization, staple, Gatekeeper and loaded bytes
+in Logic, REAPER and Pro Tools before release. Fusion is off.
+
+Receipts relative to `~/Library/Logs/tone3000-release/recovered-1227/`
+
+| Receipt | Bytes | SHA-256 |
+|---|---:|---|
+| `sdk-release-verify-1626/consumer-1636/8822e87d2ac0c820c0f95cbf8dda362d9381cda8/cpu-matrix-proof.json` | 4,692 | `b644693990f7cb5890d8f48f765427ec13e981b840aff9574c161aabf79b08f3` |
+| `sdk-release-verify-1626/consumer-1636/8822e87d2ac0c820c0f95cbf8dda362d9381cda8/strict-wav-validation.json` | 283 | `5c0885c5ed5f65b5065a7355f9014e9843f7a98137559cfe40e609adb4e06d86` |
+| `m5s-a2-bundle-build/a2-tests.log` | 87 | `909a6bdfa062b2b1ca01af0a8273ffed35dcf4baceb30d7c47362e1d19e434ea` |
+| `m5s-a2-bundle-build/smoke-report-20261227T1706Z.json` | 9,179 | `53b2c1fbb80167cae24a509d1597af4f657e67a96254371fb817c4c885fd9f77` |
+| `m5s-a2-bundle-build/full-smoke-20261227T171200Z.json` | 9,212 | `daa1ab3aeb709492e7be65bc3da78abc703eb9c5bd2d81ee9cc3fb997fcfaa1d` |
+| `m5s-a2-bundle-build/public-no-calibration-consumer/run.log` | 56 | `df274e9b3d1495c0163bf5eaac423bab3efedbd9173c66c8dceec0e94e44d5ce` |
+| `lead-1647/mixed/7321ddeb7dc365c2f5e226df178d81eda9ae05dc-proof.log` | 7,041 | `681d5f0c65ec57e70333a6fcbdcf76cadcd6c6e2006df6340cc378251696dc72` |
+| `lead-1647/mixed/7321ddeb7dc365c2f5e226df178d81eda9ae05dc-footer.log` | 554 | `f8b80059224dab45f0665379bad35c7fd83175e692f859411a214fbb473667a6` |
+| `lead-1647/mixed/7321ddeb7dc365c2f5e226df178d81eda9ae05dc-astra.md` | 1,379 | `213345d1899cc1f2239a4bb3787406a555ff457d6c01d82bcd424ba601a7e99c` |
+
 ## 2026-12-27 at 16:31 UTC
 
 **The release loop is active on the merged TONE baseline, but v0.0.4 is not
