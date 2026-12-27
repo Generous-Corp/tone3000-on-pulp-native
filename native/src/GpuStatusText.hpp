@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GpuEligibility.hpp"
 #include "Processor.hpp"
 
 #include <string>
@@ -15,17 +16,40 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status,
     if (!status.problem.empty()) text += " · " + std::string(status.problem);
     return text;
   }
-  const char* backend = status.gpuBlocks == 0 ? "GPU ready" : "GPU audio";
-  // Delivery counters are cumulative. The transport names its selected engine.
-  if (status.selectedCpuStages)
-    backend = status.gpuActive() ? "GPU + CPU fallback" : "CPU fallback";
-  else if (status.selectedGpuStages != status.gpuStages)
+  // A delivery snapshot gives totals, not the order of GPU and CPU blocks.
+  // In a mixed history only the selected engine is known.
+  const char* backend = "GPU ready";
+  if (status.activeGpuStages + status.primingStages + status.fallbackStages != status.gpuStages)
     backend = "Audio engine unknown";
+  else if (status.mixedDeliveryHistory)
+    backend = status.fallbackStages ? "GPU selected + CPU fallback" : "GPU selected";
+  else if (status.fallbackStages)
+    backend = status.gpuActive() ? "GPU + CPU fallback" : "CPU fallback";
+  else if (status.gpuActive())
+    backend = "GPU audio";
   auto text = std::string(backend);
   if (detail == GpuStatusDetail::Full)
     text += " · GPU blocks " + std::to_string(status.gpuBlocks) +
             " · Fallback " + std::to_string(status.fallbackBlocks);
-  if (status.cpuStages > 0) text += " · CPU NAM " + std::to_string(status.cpuStages);
+  if (status.cpuStages > 0) {
+    text += " · CPU NAM " + std::to_string(status.cpuStages);
+    // A delayed stage can coexist with a model that never started a GPU session.
+    if (!status.problem.empty()) {
+      auto reason = status.problem;
+      if (detail == GpuStatusDetail::Summary) {
+        switch (status.problemModel) {
+          case GpuEligibility::A2: reason = "A2 on CPU"; break;
+          case GpuEligibility::UnsupportedRate: reason = "Needs 48 kHz model"; break;
+          case GpuEligibility::NonWaveNet:
+          case GpuEligibility::UnsupportedShape: reason = "Unsupported model"; break;
+          case GpuEligibility::Empty:
+          case GpuEligibility::Eligible: reason = "Model GPU failed"; break;
+        }
+      }
+      text += " · ";
+      text += reason;
+    }
+  }
   text += " · +" + std::to_string(status.latencySamples) + " samples";
   return text;
 }
