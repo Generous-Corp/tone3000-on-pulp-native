@@ -254,6 +254,9 @@ target_include_directories(tone3000-test-gpu-eligibility PRIVATE
 
 add_executable(tone3000-check-rig-state EXCLUDE_FROM_ALL tools/check-rig-state.cpp)
 target_link_libraries(tone3000-check-rig-state PRIVATE Tone3000Native::Processor)
+add_executable(tone3000-test-multi-instance-lifecycle EXCLUDE_FROM_ALL
+    tools/test-tone3000-multi-instance.cpp)
+target_link_libraries(tone3000-test-multi-instance-lifecycle PRIVATE Tone3000Native::Processor)
 if(ANDROID)
     target_sources(tone3000-check-rig-state PRIVATE
         "${T3K_PULP_SOURCE_DIR}/core/platform/src/android/file_provider.cpp")
