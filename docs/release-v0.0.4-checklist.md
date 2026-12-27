@@ -85,7 +85,9 @@ is missing, incomplete or tied to a different candidate.**
 - [ ] Sign nested code first. Sign the standalone app, AUv2, VST3, CLAP and AAX
   with Developer ID Application. Record the AAX hash and run AAX Validator.
 - [ ] Validate an Apple-only AAX without Fusion for internal package checks.
-  A passing installer does not establish retail Pro Tools acceptance.
+  Use `--inspect-only` for that rehearsal. It issues no release receipt.
+  Before installation, require a version 2 receipt with the verified AAX bundle
+  SHA-256. A passing installer does not establish retail Pro Tools acceptance.
   [Retail AAX signing](aax-copy-protection.md) requires an authorized PACE
   signing environment. Fusion copy protection is optional.
 - [ ] For a PACE-wrapped AAX, record the PACE tool version and final hash.

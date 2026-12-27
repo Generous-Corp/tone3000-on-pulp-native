@@ -59,8 +59,8 @@ def read_json(path: Path, pin=None):
 def read_installer(path, pin):
     digest_value(pin, "installer receipt SHA-256")
     record = object_value(read_json(path, pin), "installer receipt")
-    require(record.get("schema") == "tone3000.installer-validation.v1"
-            and record.get("version") == installer.VERSION
+    installer.require_retail_aax(record)
+    require(record.get("version") == installer.VERSION
             and type(record.get("package_size")) is int and record["package_size"] > 0
             and re.fullmatch("[A-Z0-9]{10}", record["team"]), "invalid installer receipt")
     digest_value(record["package_sha256"], "package SHA-256")
@@ -209,6 +209,9 @@ def check_installed(approved, manifest, receipt, fmt):
     require(observed["path"] == str(INSTALLED[fmt]),
             "unexpected installed bundle path")
     digest = plugin.get("sha256")
+    if fmt == "AAX":
+        require(digest == approved.pace_verified_aax_sha256,
+                "AAX bundle differs from the PACE-verified installer payload")
     require(digest == receipt["plugin_bundle_sha256"] == loaded["bundle_sha256"] == bundle_sha256(bundle),
             "installed bundle SHA-256 mismatch")
     contents = bundle / "Contents"

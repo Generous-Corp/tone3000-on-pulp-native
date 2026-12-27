@@ -23,6 +23,7 @@ from typing import NamedTuple
 from xml.parsers.expat import ExpatError
 
 NAME = "TONE3000 Native Preview"
+INSTALLER_SCHEMA = "tone3000.installer-validation.v2"
 TARGET = "Tone3000Native"
 BUNDLE_ID = "com.generouscorp.tone3000.preview"
 VERSION = "0.0.4"
@@ -627,6 +628,17 @@ def expansion_identity(root):
     return result
 
 
+def bundle_sha256(bundle):
+    # Use the same fingerprint as the host recorder. Only package validation
+    # needs the native tools directory, not the standalone SDK preflight.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "native" / "tools"))
+    try:
+        from tone3000_bundle_hash import sha256
+    finally:
+        sys.path.pop(0)
+    return sha256(bundle)
+
+
 def check_payloads(root, args, sdk_hash, vellum_hash, provider):
     expected = expansion_identity(root)
 
@@ -687,11 +699,17 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
             check_pace_metadata(payload / expected_bundle, expected_bundle, pace, paths)
     missing = [fmt for path, fmt in BUNDLES.items() if path not in found]
     require(not missing, f"missing formats: {missing}")
+    verified_aax = None
     for path, fmt in BUNDLES.items():
         bundle, wrapped = found[path]
         check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, inspect, wrapped=wrapped)
-        print(f"PASS: {fmt} payload, provenance and signature", file=sys.stderr)
+        if fmt == "AAX" and wrapped:
+            # The nested and outer signatures have passed. Bind the entire
+            # signed tree, including the signature link, to the host check.
+            verified_aax = bundle_sha256(bundle)
+        print(f"PASS: {fmt} payload, provenance and Apple signature", file=sys.stderr)
     unchanged()
+    return verified_aax
 
 
 class ReleaseSDK(NamedTuple):
@@ -798,7 +816,15 @@ def private_directory_identity(path):
     return info.st_dev, info.st_ino, info.st_ctime_ns
 
 
-def validate(args):
+def require_retail_aax(record):
+    digest = record.get("pace_verified_aax_sha256")
+    require(record.get("schema") == INSTALLER_SCHEMA and isinstance(digest, str)
+            and HEX64.fullmatch(digest) and digest != "0" * 64,
+            "retail Pro Tools requires a PACE-signed AAX bundle verified in this installer. "
+            "Fusion copy protection is unnecessary. Use --inspect-only for internal checks.")
+
+
+def validate(args, *, inspect_only=False):
     require(re.fullmatch("[A-Z0-9]{10}", args.team), "invalid Developer ID team")
     sdk_hash, vellum_hash, (name, image) = verify_archives(args)
     provider = name, provider_digest(image)
@@ -830,15 +856,21 @@ def validate(args):
         installer("xcrun", "stapler", "validate", pkg)
         installer("spctl", "--assess", "--type", "install", pkg)
         installer("pkgutil", "--expand-full", pkg, root)
-        check_payloads(root, args, sdk_hash, vellum_hash, provider)
+        verified_aax = check_payloads(root, args, sdk_hash, vellum_hash, provider)
         assert_pinned()
         require(package_sha256(pkg) == digest, "package snapshot changed during validation")
         assert_pinned()
         require(package_identity(args.package.lstat()) == original, "package changed during validation")
-    return {"schema": "tone3000.installer-validation.v1", "version": VERSION, "source": args.source,
-            "package_size": snapshot[2], "package_sha256": digest, "pulp": args.pulp, "sdk": args.sdk,
-            "sdk_archive_sha256": sdk_hash, "vellum_version": args.vellum_version,
-            "vellum_archive_sha256": vellum_hash, "team": args.team}
+    if inspect_only:
+        print("Internal inspection only. No release receipt issued.", file=sys.stderr)
+        return None
+    receipt = {"schema": INSTALLER_SCHEMA, "version": VERSION, "source": args.source,
+               "package_size": snapshot[2], "package_sha256": digest, "pulp": args.pulp, "sdk": args.sdk,
+               "sdk_archive_sha256": sdk_hash, "vellum_version": args.vellum_version,
+               "vellum_archive_sha256": vellum_hash, "team": args.team,
+               "pace_verified_aax_sha256": verified_aax}
+    require_retail_aax(receipt)
+    return receipt
 
 
 def add_provenance_arguments(parser):
@@ -860,12 +892,16 @@ def main(argv=None):
     parser.add_argument("--package-sha256", required=True, help="pinned post-staple installer SHA-256")
     add_provenance_arguments(parser)
     parser.add_argument("--team", required=True, help="expected Apple Developer ID team")
+    parser.add_argument("--inspect-only", action="store_true",
+                        help="inspect an internal package, including Apple-only AAX, without a release receipt")
     try:
-        receipt = validate(parser.parse_args(argv))
+        args = parser.parse_args(argv)
+        receipt = validate(args, inspect_only=args.inspect_only)
     except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException,
             ET.ParseError, tarfile.TarError, EOFError, subprocess.CalledProcessError) as error:
         sys.exit(f"FAIL: {error}")
-    print(json.dumps(receipt, sort_keys=True))
+    if receipt is not None:
+        print(json.dumps(receipt, sort_keys=True))
 
 
 if __name__ == "__main__":

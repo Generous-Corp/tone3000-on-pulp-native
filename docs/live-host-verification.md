@@ -56,8 +56,10 @@ the inventory tests.
 Use the approved installer validation receipt from the
 [release checklist](release-v0.0.4-checklist.md#live-host-receipts). Keep the
 installer receipt, source and archive pins, and the signed payload fingerprints
-from the governed build. The installer receipt carries one package digest and
-no per-format bundle digests. Before approving **each** manifest, compare
+from the governed build. The v2 receipt pins the package and the entire
+PACE-verified AAX bundle. The Pro Tools verifier compares the installed
+tree with `pace_verified_aax_sha256`. Internal inspection issues no receipt.
+Before approving **each** manifest, compare
 `plugin.sha256` with the corresponding signed bundle in the expanded approved
 package and record both fingerprints. Stop on any difference. The
 [shared fingerprint function](../native/tools/tone3000_bundle_hash.py) applies

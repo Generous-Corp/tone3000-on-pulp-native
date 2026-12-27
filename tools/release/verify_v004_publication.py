@@ -9,7 +9,7 @@ import sys
 from types import SimpleNamespace
 from urllib.parse import quote
 
-from validate_v004 import HEX64, VERSION, require, unique_fields, verify_archive_pins
+from validate_v004 import HEX64, VERSION, require, require_retail_aax, unique_fields, verify_archive_pins
 
 REPO = "repos/Generous-Corp/tone3000-on-pulp-native"
 API = "https://api.github.com/" + REPO
@@ -54,10 +54,10 @@ def verify(args):
     data = args.receipt.read_bytes()
     require(hashlib.sha256(data).hexdigest() == args.receipt_sha256, "installer receipt SHA-256 mismatch")
     receipt = json.loads(data, object_pairs_hook=unique_fields)
-    require(isinstance(receipt, dict) and receipt["schema"] == "tone3000.installer-validation.v1"
-            and receipt["version"] == VERSION and positive(receipt["package_size"])
+    require(isinstance(receipt, dict) and receipt["version"] == VERSION and positive(receipt["package_size"])
             and HEX64.fullmatch(receipt["package_sha256"]) and re.fullmatch("[A-Z0-9]{10}", receipt["team"]),
             "invalid installer receipt")
+    require_retail_aax(receipt)
     verify_archive_pins(SimpleNamespace(**receipt))
     source = receipt["source"]
     release_id = args.release_id

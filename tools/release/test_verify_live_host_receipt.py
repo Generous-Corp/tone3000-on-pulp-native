@@ -40,7 +40,8 @@ class LiveReceipt(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        self.approval = dict(schema="tone3000.installer-validation.v1", version="0.0.4",
+        self.approval = dict(schema="tone3000.installer-validation.v2", version="0.0.4",
+                             pace_verified_aax_sha256="1" * 64,
                              team="A" * 10, package_sha256="a" * 64, package_size=1000,
                              source="c" * 40, sdk="9.9.9", pulp="d" * 40, sdk_archive_sha256="e" * 64,
                              vellum_version="0.2.13", vellum_archive_sha256="f" * 64)
@@ -192,6 +193,22 @@ class LiveReceipt(unittest.TestCase):
             for invalid in (None, 1, "0" * 64):
                 with self.subTest(key=key, pin=invalid), self.assertRaises(ValueError):
                     gate.verify(self.approved, {**self.entry(self.manifest, self.receipt), key: invalid})
+
+    def test_apple_only_or_old_approval_cannot_admit_host_evidence(self):
+        legacy = {**self.approval, "schema": "tone3000.installer-validation.v1"}
+        missing = self.approval.copy()
+        missing.pop("pace_verified_aax_sha256", None)
+        for record in (legacy, missing, {**self.approval, "pace_verified_aax_sha256": "0" * 64}):
+            pin = save(self.approval_path, record)
+            with self.assertRaises(ValueError):
+                gate.read_installer(self.approval_path, pin)
+
+    def test_aax_matches_installer_even_if_local_receipt_and_manifest_agree(self):
+        manifest = self.inventory("AAX")
+        observation = self.observation(manifest, 48000, 128, 1)
+        self.approved.pace_verified_aax_sha256 = "a" * 64
+        with self.assertRaisesRegex(ValueError, "AAX bundle"):
+            gate.verify(self.approved, self.entry(manifest, observation))
 
     def test_every_receipt_field_required(self):
         for key in gate.REQUIRED_RECEIPT_FIELDS:
@@ -345,7 +362,10 @@ class LiveReceipt(unittest.TestCase):
                 gate.read_json(path)
 
     def collection(self):
-        manifests = {"VST3": self.manifest}
+        manifests = {"VST3": self.manifest, "AAX": self.inventory("AAX")}
+        self.approval["pace_verified_aax_sha256"] = manifests["AAX"]["plugin"]["sha256"]
+        self.pin = save(self.approval_path, self.approval)
+        self.approved = gate.read_installer(self.approval_path, self.pin)
         entries = []
         for i, (fmt, rate, block, count) in enumerate(sorted(gate.CELLS)):
             if fmt not in manifests:

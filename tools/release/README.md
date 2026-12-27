@@ -77,7 +77,10 @@ tools/release/validate-v004.sh "$PKG" --package-sha256 "$STAPLED_PACKAGE_SHA256"
 
 Pin `STAPLED_PACKAGE_SHA256` after stapling. The validator hashes a private
 read-only copy and uses it for all installer checks. On success stdout carries
-one JSON receipt with the checked package SHA-256, byte count and provenance.
+one `tone3000.installer-validation.v2` receipt with the checked package SHA-256,
+byte count, provenance and SHA-256 of the PACE-verified AAX bundle. Both the
+live host and publication checks reject older receipts. The Pro Tools check
+also compares the installed bundle to that exact signed payload.
 Use an isolated release account. The validator ignores the process temp root for
 installer checks and verifies the private directory and file identities around
 each Apple installer command. It also compares the expanded tree’s file and
@@ -130,29 +133,27 @@ for each product and PACE executable. Other regular files may also use 0444 or
 0644. These modes preserve access for ordinary users after root installation. Only the AAX
 `Contents/Factory Presets` directory may be empty.
 
-An Apple-signed AAX without copy protection requires no Fusion tools. The
-validator reports this on stderr and still checks the AAX and its provider
-against the expected Developer ID team. An incomplete or undeclared PACE
-envelope fails validation.
-Fusion copy protection is optional. An AAX release that uses ordinary PACE signing
-without Fusion protection must continue through Apple signing, notarization,
-stapling and package validation without waiting for Fusion activation or account
-provisioning. If Fusion protection is explicitly enabled, record its configuration
-and receipt as a separate gate.
+TONE3000 uses an AAX digital signature without Fusion copy protection. For
+an internal Apple-only rehearsal, add `--inspect-only`. This checks the Apple
+signature and all installer and payload requirements, including any declared
+PACE envelope. It never emits a release receipt. The default command refuses
+an Apple-only AAX before installation or publication. A missing signature
+produced `EdenDsigDataMissing` and error `-7054` in retail Pro Tools, even
+though macOS accepted the installer.
 
-For wrapped AAX, the PACE v1 bundle `Contents/__Pace_Eden.bundle` must match
+For PACE-signed AAX, the PACE v1 bundle `Contents/__Pace_Eden.bundle` must match
 its Distribution record and pass strict verification with the same Developer ID team. The only
 permitted link is `Contents/Resources/__Pace_Eden/Signatures/codesign.dsig`
 to the regular signature file inside that signed bundle. Both entries must
 appear in the BOM with matching modes, path spelling and link text. Regular
 payload files cannot have extra hardlinks. PackageInfo, Distribution and
 the embedded PACE plist must agree. The validator also requires a successful
-`wraptool verify` on the wrapped AAX. Only these PACE paths may use the
+`wraptool verify` on the signed AAX. Only these PACE paths may use the
 reserved names, including `Signatures`. Both subtrees have a fixed inventory. The nested bundle contains
 only its Info.plist, executable, CodeResources and regular signature file.
 
-Requires Apple command line tools and Python 3. Only wrapped AAX requires
-PACE Fusion’s `wraptool`.
+Requires Apple command line tools and Python 3. Verification of the PACE
+digital signature uses the vendor verifier. No protection configuration is required.
 Validation never installs or publishes. Verify both SDKs before building and
 retain the accepted notarization, AAX Validator and live host receipts separately.
 
