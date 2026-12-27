@@ -205,13 +205,16 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         (folder / "ThirdPartyNotices.txt").write_text(f"Third-party notices for {gate.NAME} (AU)\n")
         write(folder / "ThirdPartyNotices.json", dict(schema="pulp.third-party-notices.v1", format="AU",
                                                       product=gate.NAME, target="Tone3000Native_AU"))
-        write(folder / "Tone3000Native.inspector-capabilities.json",
+        inspector = folder / "Tone3000Native.inspector-capabilities.json"
+        write(inspector,
               dict(schema="dev.pulp.control/artifact-manifest@1", target="Tone3000Native",
                    product_name=gate.NAME, profile="production-stripped", endpoint_included=False))
         stem = "Tone3000Native.AUv2.control-shipping"
-        write(folder / (stem + ".json"),
-              dict(schema="dev.pulp.control/shipping-artifact@1", target="Tone3000Native", format="AUv2",
-                   profile="production-stripped", ordinary_production=True))
+        shipping = folder / (stem + ".json")
+        manifest = dict(schema="dev.pulp.control/shipping-artifact@1", target="Tone3000Native", format="AUv2",
+                        profile="production-stripped", ordinary_production=True,
+                        control_manifest_sha256=hashlib.sha256(inspector.read_bytes()).hexdigest())
+        write(shipping, manifest)
         report = folder / (stem + "-report.json")
         value = dict(schema="dev.pulp.control/shipping-report@1", format="AUv2",
                      profile="production-stripped", verdict="pass")
@@ -221,6 +224,20 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
                 self.check()
             self.assertFalse(self.args.stage.exists())
         write(report, value)
+        for digest in ("0" * 64, None):
+            write(shipping, dict(manifest, control_manifest_sha256=digest))
+            with self.subTest(digest=digest), self.assertRaisesRegex(ValueError, "control manifest"):
+                self.check()
+            self.assertFalse(self.args.stage.exists())
+        write(shipping, manifest)
+        original = inspector.read_bytes()
+        inspector.unlink()
+        with self.assertRaisesRegex(ValueError, "control manifest"):
+            self.check()
+        inspector.write_bytes(original + b" ")
+        with self.assertRaisesRegex(ValueError, "control manifest"):
+            self.check()
+        inspector.write_bytes(original)
         self.check()
 
     def test_catalog_sign_in_requires_a_single_valid_client_id(self):

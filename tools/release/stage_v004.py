@@ -127,6 +127,12 @@ def check_generated_resources(resources, fmt):
                             ordinary_production=True, **controls),
         stem + "-report.json": dict(schema="dev.pulp.control/shipping-report@1", verdict="pass", **controls),
     }
+    inspector = resources / "Tone3000Native.inspector-capabilities.json"
+    shipping = resources / (stem + ".json")
+    report = resources / (stem + "-report.json")
+    if any(path.exists() for path in (inspector, shipping, report)):
+        require(all(path.is_file() and not path.is_symlink() for path in (inspector, shipping, report)),
+                f"{fmt}: incomplete control manifest set")
     base = {"LICENSE", "upstream-source.json", "ModelNotices", "pulp-build-info.json"}
     for path in resources.iterdir():
         if path.name in base:
@@ -134,6 +140,9 @@ def check_generated_resources(resources, fmt):
         require(path.is_file() and not path.is_symlink(), f"unexpected distribution resource: {path}")
         if path.name in records:
             obj = read_record(path)
+            if path == shipping:
+                require(obj.get("control_manifest_sha256") == gate.package_sha256(inspector),
+                        f"{fmt}: stale control manifest digest")
             valid = all(type(obj.get(key)) is type(value) and obj[key] == value
                         for key, value in records[path.name].items())
         elif path.name == "ThirdPartyNotices.txt":
