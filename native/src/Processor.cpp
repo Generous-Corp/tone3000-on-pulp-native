@@ -250,13 +250,12 @@ Processor::GpuStatus Processor::gpuStatus() const {
       }
       status.noteModel((*model)->stage.gpuEligibility(), (*model)->stage.gpuProblem());
       if ((*model)->stage.latencySamples() > 0)
-        status.addGpuStage((*model)->stage.gpuTransportStatus());
+        status.addGpuStage((*model)->stage.gpuTransportStatus(), (*model)->stage.gpuDelivery());
       else ++status.cpuStages;
-      const auto delivery = (*model)->stage.gpuDelivery();
-      status.gpuBlocks += delivery.gpu_blocks;
-      status.fallbackBlocks += delivery.cpu_fallback_blocks;
     }
   }
+  const bool forcedOff = pulp::gpu_audio::forced_unavailable_reason() !=
+                         pulp::gpu_audio::GpuAudioUnavailableReason::None;
   if (status.latencySamples == 0) {
     if (rig_->route) status.problem = "Branched rigs use CPU audio";
     else if (status.cpuStages == 0)
@@ -264,12 +263,12 @@ Processor::GpuStatus Processor::gpuStatus() const {
                                         : gpuEligibilityText(GpuEligibility::Empty);
     else if (!rigPrepared_) status.problem = "Audio processing has not started";
     else if (!supportsGpuHostRate(rigRate_)) status.problem = "GPU audio supports 44.1, 48 and 96 kHz hosts";
-    else if (pulp::gpu_audio::forced_unavailable_reason() != pulp::gpu_audio::GpuAudioUnavailableReason::None)
+    else if (forcedOff)
       status.problem = "GPU audio is disabled by configuration";
     else if (status.requested && status.problem.empty()) status.problem = "GPU audio could not start";
   }
-  status.available = !rig_->route && rigPrepared_ && supportsGpuHostRate(rigRate_) &&
-      status.gpuEligibleStages > 0 && status.problem.empty();
+  status.available = status.available && !rig_->route && rigPrepared_ && supportsGpuHostRate(rigRate_) &&
+      !forcedOff && (!status.requested || status.gpuStages > 0);
   return status;
 }
 

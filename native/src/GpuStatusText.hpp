@@ -17,14 +17,10 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status,
     return text;
   }
   const char* backend = status.gpuBlocks == 0 ? "GPU ready" : "GPU audio";
-  // Prefer current engine selection over cumulative counts, except during
-  // startup when fallback is the only audio that has reached the callback.
   if (status.selectedCpuStages)
     backend = status.gpuActive() ? "GPU + CPU fallback" : "CPU fallback";
   else if (status.selectedGpuStages != status.gpuStages)
     backend = "Audio engine unknown";
-  else if (status.fallbackOnly())
-    backend = "CPU fallback";
   auto text = std::string(backend);
   if (detail == GpuStatusDetail::Full)
     text += " · GPU blocks " + std::to_string(status.gpuBlocks) +
@@ -41,7 +37,7 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status,
           case GpuEligibility::NonWaveNet:
           case GpuEligibility::UnsupportedShape: reason = "Unsupported model"; break;
           case GpuEligibility::Empty:
-          case GpuEligibility::Eligible: reason = "GPU unavailable"; break;
+          case GpuEligibility::Eligible: reason = "Model GPU failed"; break;
         }
       }
       text += " · ";

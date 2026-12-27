@@ -222,7 +222,7 @@ public:
   bool blockHasStereoIr(std::size_t index) const;
   struct GpuStatus {
     bool requested = false;
-    bool available = true;
+    bool available = false;
     int latencySamples = 0;
     std::size_t cpuStages = 0, gpuStages = 0, gpuEligibleStages = 0;
     std::size_t selectedGpuStages = 0, selectedCpuStages = 0;
@@ -232,24 +232,33 @@ public:
     std::string_view problem;
     GpuEligibility problemModel = GpuEligibility::Empty;
 
-    // Selection can precede the first delivery. Distinguish priming from
-    // a transport that has only delivered fallback audio so far.
-    bool fallbackOnly() const noexcept { return gpuBlocks == 0 && fallbackBlocks != 0; }
-    bool gpuActive() const noexcept { return selectedGpuStages != 0 && !fallbackOnly(); }
+    bool gpuActive() const noexcept { return selectedGpuStages != 0; }
 
+    // Each stage supplies a static-lifetime refusal. Retain the first one for
+    // display, but let every eligible model contribute to the choice.
     void noteModel(GpuEligibility model, std::string_view failure) noexcept {
-      if (model == GpuEligibility::Eligible) ++gpuEligibleStages;
+      if (model == GpuEligibility::Eligible) {
+        ++gpuEligibleStages;
+        available |= failure.empty();
+      }
       if (!problem.empty()) return;
       problem = failure.empty() ? gpuEligibilityText(model) : failure;
       if (!problem.empty()) problemModel = model;
     }
 
-    void addGpuStage(const pulp::gpu_audio::GpuAudioStatus& transport) noexcept {
+    void addGpuStage(const pulp::gpu_audio::GpuAudioStatus& transport,
+                     const GpuNam::Delivery& delivery) noexcept {
       using namespace pulp::gpu_audio;
       ++gpuStages;
       workerShadowStages += transport.shadow_mode == GpuAudioShadowMode::Worker;
-      selectedGpuStages += transport.selected_engine == GpuAudioEngine::Gpu;
-      selectedCpuStages += transport.selected_engine == GpuAudioEngine::Cpu;
+      // A newly prepared stage can deliver only CPU fallback while its
+      // siblings have older GPU deliveries. Classify it before summing.
+      const bool gpu = transport.selected_engine == GpuAudioEngine::Gpu;
+      const bool startingOnCpu = gpu && !delivery.gpu_blocks && delivery.cpu_fallback_blocks;
+      selectedGpuStages += gpu && !startingOnCpu;
+      selectedCpuStages += transport.selected_engine == GpuAudioEngine::Cpu || startingOnCpu;
+      gpuBlocks += delivery.gpu_blocks;
+      fallbackBlocks += delivery.cpu_fallback_blocks;
       completedBlocks += transport.produced_blocks;
       if (transport.recovery_reason != GpuAudioRecoveryReason::None)
         recovery = transport.recovery_reason;
