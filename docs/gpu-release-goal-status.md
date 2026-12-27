@@ -1,9 +1,9 @@
 # TONE3000 GPU release status
 
-## 2026-12-27 at 14:15 UTC
+## 2026-12-27 at 14:18 UTC
 
 **v0.0.4 remains on hold.** [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3)
-was the latest public release at 14:12 UTC. The steward merged
+was the latest public release at 14:18:02 UTC. The steward merged
 [the previous ledger](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/75)
 into [main](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/763880eb88336b2257da26cb04ddca1632bf4ada)
 at 14:11:50 UTC. Its second parent matches the
@@ -21,13 +21,18 @@ and predates the [editor fix](https://github.com/Generous-Corp/tone3000-on-pulp-
 The [merged validator](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/ceaaba76e1b1d9abdef9642caaabc36a0dfa76d6/tools/release/validate_v004.py#L489-L519)
 rejected it with `BOM mode or link mismatch: .` even with the original source pin.
 The packaging helper used `mkbom -s`, which left all 187 mode fields at zero.
-The five installed bundle fingerprints matched the old payload on M5.
+On M5, all five installed bundles matched the old payload using the
+[shared SHA-256 fingerprint function](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/763880eb88336b2257da26cb04ddca1632bf4ada/native/tools/tone3000_bundle_hash.py).
 
 A separate, unsigned packaging experiment used the same signed bundles from
 a clean extraction. Keeping the full `pkgbuild` bills of materials preserved
 all 187 entries across five components with zero AppleDouble entries. The
-merged payload checks accepted all five bundles for the original source
-and rejected them for the newer source. This test covered packaging only.
+merged payload checks accepted all five bundles for the original source.
+The newer source check stopped at Standalone with a provenance mismatch.
+Separate checks of each build record rejected the
+[newer source pin](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ceaaba76e1b1d9abdef9642caaabc36a0dfa76d6)
+for all five formats. Eight native packaging and staging tests passed.
+The unsigned control remains excluded from release.
 Rebuild all five formats with the approved source and SDK, retain native
 bills of materials, then sign, notarize, staple and validate the new installer.
 
@@ -56,7 +61,9 @@ Local receipts under `~/Library/Logs/tone3000-release/recovered-1227/`
 | `merged-main-1358-native-tests-v2.log` | 1,456 | `724c44147a51d6eb8422573d772e19de6e54a2111a33d1fc267bcb048ef420a4` |
 | `merged-main-matrix-20261227T141053Z/manifest.sha256` | 2,840 | `0d4f6c058b0d9a22931fd8ae60877ce90c75b5c1938eab92aac5d26cfc49ee8b` |
 | `ledger-provenance-1411/previous-installer.log` | 511 | `1d3ef0ad760b1e760351fd7b14b8c78f10ae464768e53e2e4eadc6486a190664` |
-| `ledger-provenance-1411/installed-compare.log` | 841 | `b1045f17091abceab44a764726f04b370306ac557a80df94de692fa76e00fa4d` |
+| `ledger-provenance-1411/latest-public.json` | 951 | `f5b0a07f78d73da57b307af8ab440ced5b104ef1b24215acccfd9e0a2c7df00f` |
+| `ledger-provenance-1411/identity-controls.log` | 1,136 | `0df5008f602d3b39041ba1ab6403184b23fc324686cae2fe2732a6616eaacc10` |
+| `ledger-provenance-1411/ssh-bom-tests.log` | 918 | `96a164b80b29fde4462ab7d177ead2731e8888d86d2c603e1bdd9064f927c138` |
 | `ledger-provenance-1411/control-r1.log` | 13,047 | `2a721e45a4995302a81526c526e5aae15df3cc616bcbef70dfe55f72d1f41d80` |
 
 ## 2026-12-27 at 12:58 UTC
