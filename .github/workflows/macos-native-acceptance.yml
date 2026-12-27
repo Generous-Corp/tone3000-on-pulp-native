@@ -35,22 +35,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/inputs" "$GITHUB_WORKSPACE/sdk"
-          curl -fsSL --retry 2 https://github.com/Generous-Corp/pulp/releases/download/v1.316.0/pulp-sdk-darwin-arm64.tar.gz -o "$GITHUB_WORKSPACE/inputs/sdk.tar.gz"
-          echo '7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc  '"$GITHUB_WORKSPACE/inputs/sdk.tar.gz" | shasum -a 256 -c
-          tar -xzf "$GITHUB_WORKSPACE/inputs/sdk.tar.gz" -C "$GITHUB_WORKSPACE/sdk" --strip-components 1
+          inputs_root="$(mktemp -d "$RUNNER_TEMP/tone3000-native-inputs.XXXXXX")"
+          sdk_root="$(mktemp -d "$RUNNER_TEMP/tone3000-pulp-sdk.XXXXXX")"
+          printf 'T3K_INPUTS_ROOT=%s\n' "$inputs_root" >> "$GITHUB_ENV"
+          printf 'T3K_SDK_ROOT=%s\n' "$sdk_root" >> "$GITHUB_ENV"
+          curl -fsSL --retry 2 https://github.com/Generous-Corp/pulp/releases/download/v1.316.0/pulp-sdk-darwin-arm64.tar.gz -o "$inputs_root/sdk.tar.gz"
+          echo '7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc  '"$inputs_root/sdk.tar.gz" | shasum -a 256 -c
+          tar -xzf "$inputs_root/sdk.tar.gz" -C "$sdk_root" --strip-components 1
           source=https://raw.githubusercontent.com/danielraffel/pulp-gpu-nam/4a3b12aeab7f51cd961d38a4de2af68ad83d2a70/src/models
-          curl -fsSL --retry 2 "$source/wavenet_a1_standard.nam" -o "$GITHUB_WORKSPACE/inputs/model.nam"
-          curl -fsSL --retry 2 "$source/cabinet.wav" -o "$GITHUB_WORKSPACE/inputs/cabinet.wav"
-          echo 'ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1  '"$GITHUB_WORKSPACE/inputs/model.nam" | shasum -a 256 -c
-          echo '85931647992bb5035d9c29e5da1b4f410402b801b171923bc015bb4a0cde9da6  '"$GITHUB_WORKSPACE/inputs/cabinet.wav" | shasum -a 256 -c
+          curl -fsSL --retry 2 "$source/wavenet_a1_standard.nam" -o "$inputs_root/model.nam"
+          curl -fsSL --retry 2 "$source/cabinet.wav" -o "$inputs_root/cabinet.wav"
+          echo 'ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1  '"$inputs_root/model.nam" | shasum -a 256 -c
+          echo '85931647992bb5035d9c29e5da1b4f410402b801b171923bc015bb4a0cde9da6  '"$inputs_root/cabinet.wav" | shasum -a 256 -c
       - name: Build local plugin formats
-        env:
-          T3K_CATALOG_CLIENT_ID: ${{ secrets.T3K_CATALOG_CLIENT_ID }}
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S "$GITHUB_WORKSPACE/project/native" -B "$GITHUB_WORKSPACE/project/build-acceptance" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/sdk"
+          cmake -S "$GITHUB_WORKSPACE/project/native" -B "$GITHUB_WORKSPACE/project/build-acceptance" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_PREFIX_PATH="$T3K_SDK_ROOT"
           "$GITHUB_WORKSPACE/pulp-infra/tools/ci/governed-build.sh" cmake --build "$GITHUB_WORKSPACE/project/build-acceptance" --target Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle
       - name: Check hosted audio and state restore
         shell: bash
@@ -58,5 +59,5 @@ jobs:
           set -euo pipefail
           build="$GITHUB_WORKSPACE/project/build-acceptance"
           "$build/tone3000-test-gpu-eligibility"
-          "$build/tone3000-test-multi-instance-lifecycle" "$GITHUB_WORKSPACE/inputs/model.nam"
-          "$build/tone3000-check-rig-state" "$GITHUB_WORKSPACE/inputs/model.nam" "$GITHUB_WORKSPACE/inputs/cabinet.wav" "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" "$build/VST3/TONE3000 Native Preview.vst3"
+          "$build/tone3000-test-multi-instance-lifecycle" "$T3K_INPUTS_ROOT/model.nam"
+          "$build/tone3000-check-rig-state" "$T3K_INPUTS_ROOT/model.nam" "$T3K_INPUTS_ROOT/cabinet.wav" "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" "$build/VST3/TONE3000 Native Preview.vst3"
