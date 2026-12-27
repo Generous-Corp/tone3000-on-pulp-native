@@ -67,7 +67,8 @@ class SDKFixture(unittest.TestCase):
         if command[0] == "git":
             if "--show-toplevel" in command:
                 return str(command[2])
-            if command[3] == "status":
+            if "status" in command:
+                self.assertEqual(command[3:5], ("--no-optional-locks", "status"))
                 self.assertIn("--ignored=matching", command)
                 self.assertIn("--untracked-files=normal", command)
                 self.assertIn("--ignore-submodules=none", command)
@@ -276,6 +277,17 @@ handoff = build_handoff(root, sdk_source_sha=sys.argv[2], platform=sys.argv[3], 
 
         with patch.object(sdk, "verify_sources", side_effect=substitute), \
                 self.assertRaisesRegex(ValueError, "(invalid|changed) SDK file"):
+            self.check()
+
+    def test_unrelated_sibling_creation_does_not_invalidate_the_sdk(self):
+        verify_release = sdk.verify_sdk_release
+
+        def concurrent_output(args, vellum_hash):
+            (args.sdk_prefix.parent / "other-build").mkdir()
+            (args.sdk_prefix.parent / "other.log").write_text("unrelated")
+            return verify_release(args, vellum_hash)
+
+        with patch.object(sdk, "verify_sdk_release", side_effect=concurrent_output):
             self.check()
 
     def test_rejects_mutation_or_identical_replacement_during_tagged_verification(self):

@@ -41,8 +41,8 @@ def verify_sources(args):
         top = gate.run("git", "-C", root, "rev-parse", "--show-toplevel").rstrip("\n")
         require(root.samefile(top) and not root.is_symlink(), f"expected checkout root: {root}")
         require(gate.run("git", "-C", root, "rev-parse", "HEAD").strip() == commit
-                and not gate.run("git", "-C", root, "status", "--porcelain", "--ignored=matching",
-                                 "--untracked-files=normal", "--ignore-submodules=none"),
+                and not gate.run("git", "-C", root, "--no-optional-locks", "status", "--porcelain",
+                                 "--ignored=matching", "--untracked-files=normal", "--ignore-submodules=none"),
                 f"source must be clean at {commit}: {root}")
         # Status can skip edits to assume-unchanged (lowercase) and skip-worktree (S) paths.
         index = gate.run("git", "-C", root, "ls-files", "-v", "-z")
@@ -131,6 +131,14 @@ def verify_sdk_release(args, vellum_hash):
     return pins
 
 
+def sdk_identity(prefix):
+    entries = gate.expansion_identity(prefix)
+    # Pin the containing directory by device and inode. Sibling logs and builds
+    # can change its other fields without touching the verified SDK tree.
+    entries[prefix.parent] = entries[prefix.parent][:2]
+    return entries
+
+
 def verify(args):
     with tempfile.TemporaryFile() as snapshot:
         sdk_hash, vellum_hash, (name, image) = gate.verify_archives(args, snapshot)
@@ -139,7 +147,7 @@ def verify(args):
         verify_sources(args)
         prefix = args.sdk_prefix
         require(prefix.is_dir() and not prefix.is_symlink(), "expected a regular Pulp SDK prefix")
-        before = gate.expansion_identity(prefix)
+        before = sdk_identity(prefix)
         snapshot.seek(0)
         verify_sdk_tree(prefix, snapshot)
         pins = verify_sdk_release(args, vellum_hash)
@@ -149,7 +157,7 @@ def verify(args):
         # and reject replaced or edited-then-restored entries, even with identical bytes.
         snapshot.seek(0)
         verify_sdk_tree(prefix, snapshot)
-        require(before == gate.expansion_identity(prefix), "SDK prefix changed during verification")
+        require(before == sdk_identity(prefix), "SDK prefix changed during verification")
     return VerifiedSDK(sdk_hash, vellum_hash, name, image, pins)
 
 
