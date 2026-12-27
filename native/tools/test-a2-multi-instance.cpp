@@ -123,6 +123,35 @@ void compare(const std::vector<float>& actual, const std::vector<float>& expecte
     throw std::runtime_error(message);
 }
 
+std::vector<float> renderSettled(const std::vector<std::uint8_t>& bytes, float modelSize, int rate) {
+  auto host = seed(bytes, modelSize);
+  host->prepare(rate, static_cast<int>(blockFrames), 2, 2);
+  std::vector<float> settled;
+  for (std::size_t block = 0; block <= warmBlocks + continuationBlocks; ++block)
+    settled = process(*host, input(0, block));
+  host->release();
+  return settled;
+}
+
+void checkFixtureMutationSensitivity(float modelSize) {
+  constexpr int rate = 48000;
+  const auto baseline = renderSettled(fixtureBytes(), modelSize, rate);
+  const auto withoutDelayedTap = renderSettled(t3k::fixtures::a2SignalBytes(0.0f, 0.0f, 1.0f),
+                                               modelSize, rate);
+  const auto scaledHead = renderSettled(t3k::fixtures::a2SignalBytes(0.25f, 1.0f, 1.5f),
+                                        modelSize, rate);
+  const auto delayedDifference = peakDifference(baseline, withoutDelayedTap);
+  const auto scaleDifference = peakDifference(baseline, scaledHead);
+  require(delayedDifference > 1e-6f,
+          "A2 fixture delayed-tap mutation did not change settled continuation");
+  require(scaleDifference > 1e-5f,
+          "A2 fixture scale mutation did not materially change settled continuation");
+  std::cout << "48000 Hz A2 " << (modelSize == 0.0f ? "Lite" : "Full")
+            << ": fixture mutation sensitivity passed"
+            << " (zero_delayed_tap_peak=" << delayedDifference
+            << ", scaled_head_peak=" << scaleDifference << ")\n";
+}
+
 void runTierAtRate(const std::vector<std::uint8_t>& bytes, float modelSize, int rate) {
   auto source = seed(bytes, modelSize);
   const auto state = source->save_state();
@@ -282,6 +311,8 @@ int main() {
       runTierAtRate(bytes, 0.0f, rate);
       runTierAtRate(bytes, 1.0f, rate);
     }
+    checkFixtureMutationSensitivity(0.0f);
+    checkFixtureMutationSensitivity(1.0f);
     std::cout << "A2 Lite/Full four-instance CPU matrix passed at 44.1/48/96 kHz\n";
     return 0;
   } catch (const std::exception& error) {

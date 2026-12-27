@@ -41,7 +41,9 @@ inline Json a2Container() {
 // Keep one small, signal-bearing fixture for processor restore and independent
 // instance tests. It is generated in memory and must never be distributed as a
 // model asset or treated as a release receipt.
-inline std::vector<std::uint8_t> a2SignalBytes() {
+inline std::vector<std::uint8_t> a2SignalBytes(float delayedTap = 0.25f,
+                                               float headTap = 1.0f,
+                                               float headScale = 1.0f) {
   auto root = a2Container();
   for (auto& entry : root["config"]["submodels"]) {
     auto& model = entry["model"];
@@ -52,10 +54,10 @@ inline std::vector<std::uint8_t> a2SignalBytes() {
     // detect accidental history sharing between sibling processors.
     // The stream starts with the C-value rechannel matrix, so layer-0
     // convolution weights begin at offset C (3 for Lite, 8 for Full).
-    weights.at(channels + 0 * channels * channels + 0 * channels + 0) = 0.25f;
+    weights.at(channels + 0 * channels * channels + 0 * channels + 0) = delayedTap;
     weights.at(2 * channels + 6 * channels * channels) = channels == 3 ? 0.5f : 1.0f;
-    weights.at(weights.size() - 2 - 16 * channels + 15) = 1.0f;
-    weights.back() = 1.0f;
+    weights.at(weights.size() - 2 - 16 * channels + 15) = headTap;
+    weights.back() = headScale;
     model["weights"] = std::move(weights);
   }
   const auto text = root.dump();
