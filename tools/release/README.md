@@ -7,7 +7,13 @@ Never derive them from the inputs under test.
 
 **Held Pulp SDK versions**
 
-1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0, 1.314.1, 1.315.0
+1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0, 1.314.1, 1.315.0, 1.316.0
+
+The [1.316.0 macOS arm64 SDK](../../docs/release-evidence/pulp-1.316.0-arm64.md)
+predates the required A2 provider integration. Its library marker scan passed,
+but the inspected GPU archives lack the named A2 provider symbols. The release
+validator rejects this version and the official archive digest even under a
+different version. CI compatibility checks do not qualify it for distribution.
 
 The [1.315.0 macOS arm64 SDK](../../docs/release-evidence/pulp-1.315.0-arm64.md)
 also contains development reload markers in `libpulp-format-core.a`. The

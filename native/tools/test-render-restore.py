@@ -2,6 +2,7 @@
 """Exercise real headless state restore. This does not qualify GPU delivery."""
 import argparse
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -52,9 +53,9 @@ def main():
         gpu = root / "gpu.state"
         delay = ["--reference-chain-delay", "384"]
 
-        def run(label, *options, output=None, reject=None, trace=None):
+        def run(label, *options, output=None, reject=None, trace=None, source=model):
             destination = output or root / (label + ".wav")
-            cmd = [renderer, model, audio, destination, *options]
+            cmd = [renderer, source, audio, destination, *options]
             env = os.environ.copy()
             env.pop("PULP_TRACE_PATH", None)
             if trace is not None:
@@ -74,6 +75,22 @@ def main():
             return samples, result.stdout
 
         original, _ = run("direct", "--save-state", cpu)
+        # The GPU descriptor has no condition DSP. A zero-gain Linear model
+        # on that branch changes the A1 waveform without changing its weights.
+        conditioned = root / "conditioned.nam"
+        document = json.loads(model.read_bytes())
+        document["sample_rate"] = 48000
+        document["config"]["condition_dsp"] = {
+            "architecture": "Linear", "version": "0.5.0", "sample_rate": 48000,
+            "config": {"receptive_field": 1, "bias": False}, "weights": [0.0]}
+        conditioned.write_text(json.dumps(document))
+        control, _ = run("condition-cpu", "--pace", "on", source=conditioned)
+        preferred, log = run("condition-gpu", "--gpu", "on", source=conditioned)
+        require(control != original and preferred == control,
+                "GPU preference dropped the A1 condition DSP or changed its CPU output")
+        require("total_latency_samples=0 gpu_stages=0 " in log and "gpu_blocks=0 fallback_blocks=0 " in log,
+                "conditioned A1 must stay on CPU with zero added latency")
+        print("A1 condition DSP preserved on CPU with GPU preferred")
         aligned, _ = run("reference", *delay)
         requested, _ = run("gpu-seed", "--gpu", "on", "--save-state", gpu)
         # A gain change exercises the per-block startup taps on the noncompact path.
