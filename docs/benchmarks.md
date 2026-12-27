@@ -140,12 +140,16 @@ hardware GPU with the Standard A1 fixture above. This intentionally holds
 both workers. A missing result counts as a dropout immediately, even if the
 plug-in conceals it. One dropout in any instance fails the GPU run.
 `fallback_blocks` counts actual CPU shadow substitutions. Failed receipts
-also show `dropout_blocks` and subsequent `protected_cpu_blocks`.
+also show `dropout_blocks` and completed `protected_cpu_blocks`. A partial
+reserve block counts only after all 128 samples have been rendered.
 
 Each prepared GPU stage has an independent, prewarmed CPU model that stays
 idle during normal playback. The first double miss stops new GPU submissions
 across that plug-in instance. The affected stage renders the due input on CPU
-immediately. Each sibling switches on its next due 128-frame model block.
+as the host consumes it. Each sibling switches on its next due model block.
+Each stage processes at most the current slice's input frame count on the
+reserve, splitting at 128-frame boundaries without replaying prior inputs.
+This bounds the work in frames. Callback deadlines require separate testing.
 An earlier serial stage may have rendered up to 256 frames ahead and have
 another 128 frames queued. Already playing stages therefore switch within
 384 frames at 48 kHz. Stages still starting up retain their usual padding.

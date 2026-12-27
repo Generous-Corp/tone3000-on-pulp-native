@@ -36,6 +36,7 @@ static_assert([] {
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -69,14 +70,31 @@ struct NamStageTestAccess {
     return reinterpret_cast<std::uintptr_t>(stage.model_.get());
   }
   static void prepare(NamStage& stage, std::span<const uint8_t> bytes,
-                      GpuNam::ShadowPolicy policy, NamShadowObserver& observer) {
-    stage.prepareImpl(48000, GpuNam::blockSize, 0.0f, bytes, policy, false, &observer);
+                      GpuNam::ShadowPolicy policy, NamShadowObserver& observer, int maxFrames) {
+    stage.prepareImpl(48000, maxFrames, 0.0f, bytes, policy, false, &observer);
+  }
+  struct ReserveProbe final : nam::DSP {
+    explicit ReserveProbe(std::unique_ptr<nam::DSP> dsp)
+        : nam::DSP(1, 1, 48000), inner(std::move(dsp)) {}
+    void process(NAM_SAMPLE** in, NAM_SAMPLE** out, int count) override {
+      ++calls;
+      samples += count;
+      maxSlice = std::max(maxSlice, static_cast<unsigned>(count));
+      inner->process(in, out, count);
+      if (injectNonfinite) out[0][0] = std::numeric_limits<NAM_SAMPLE>::quiet_NaN();
+    }
+    std::unique_ptr<nam::DSP> inner;
+    unsigned calls = 0, samples = 0, maxSlice = 0;
+    bool injectNonfinite = false;
+  };
+  static ReserveProbe& observeReserve(NamStage& stage) {
+    auto& reserve = stage.gpu_->reserve_;
+    reserve = std::make_unique<ReserveProbe>(std::move(reserve));
+    return static_cast<ReserveProbe&>(*reserve);
   }
   static void pump(NamStage& stage) noexcept { stage.gpu_->transport_.pump(); }
   static auto shadowStatus(const NamStage& stage) noexcept { return stage.gpu_->status_snapshot(); }
-  static bool reserveStarted(const NamStage& stage) noexcept {
-    return stage.gpu_->path_ == GpuNam::Path::Protected;
-  }
+  static bool reserveSelected(const NamStage& stage) noexcept { return stage.gpu_->usingReserve(); }
   static bool checkAccessor(NamStage& stage) noexcept {
     // Compile the newer SDK branch even when running against the older SDK.
     struct Counter {
@@ -642,10 +660,10 @@ struct ShadowProbe final : t3k::NamShadowObserver {
   bool validAtStart = false, validAtEnd = false;
 
   void prepare(t3k::NamStage& target, std::span<const uint8_t> bytes,
-               t3k::GpuNam::ShadowPolicy policy) {
+               t3k::GpuNam::ShadowPolicy policy, int maxFrames = t3k::GpuNam::blockSize) {
     stage = &target;
     oldModel = Access::model(target);
-    Access::prepare(target, bytes, policy, *this);
+    Access::prepare(target, bytes, policy, *this, maxFrames);
     capturing.store(true); // Exclude prepare-time measurements and prewarming.
   }
 
@@ -699,102 +717,144 @@ void waitForShadow(auto ready) {
 
 void checkDoubleMissSignal(const std::vector<uint8_t>& bytes, unsigned frames, bool impulse) {
   using Access = t3k::NamStageTestAccess;
-  constexpr unsigned quantum = t3k::GpuNam::blockSize;
-  constexpr unsigned latency = t3k::GpuNam::latency / quantum;
-  constexpr unsigned held = 7;
-  constexpr unsigned firstGap = held + latency;
-  constexpr unsigned strike = (held + 4) * quantum + 37;
+  constexpr unsigned q = t3k::GpuNam::blockSize, delay = t3k::GpuNam::latency;
+  constexpr unsigned held = 7, firstGap = held * q + delay;
+  constexpr unsigned strike = (held + 4) * q + 37;
   const auto signal = [impulse](unsigned sample) {
     if (impulse) return sample == strike ? .25f : 0.0f;
     return .08f * std::sin(sample * .025f);
   };
-  ShadowProbe probe;
+  const auto delayed = [&](unsigned i) { return i < delay ? 0.0f : signal(i - delay); };
+
+  // Keep a fixed-quantum full-history control. For the reserve use an
+  // independent prewarmed DSP with the same slice widths. Different matrix
+  // shapes can shift the quiet output enough to mimic an early impulse.
   t3k::GpuRigProtection protection, control;
-  t3k::NamStage stage, history, fresh;
-  for (auto* cpu : {&history, &fresh}) {
+  t3k::NamStage history, fresh, silent;
+  for (auto* cpu : {&history, &fresh, &silent}) {
+    if (cpu == &silent && !impulse) continue;
     cpu->load(bytes);
-    cpu->prepare(48000, quantum);
+    cpu->prepare(48000, q);
   }
   const auto historySamples = static_cast<unsigned>(Access::prewarm(history));
-  const unsigned end = firstGap + (historySamples + quantum - 1) / quantum + 16;
+  const unsigned end = firstGap + ((historySamples + q - 1) / q + 16) * q;
+  std::vector<float> full(end), cold(end), quiet(end);
+  const auto renderCpu = [&](t3k::NamStage& cpu, std::vector<float>& values,
+                             unsigned start, unsigned stop, bool silence = false) {
+    while (start < stop) {
+      const unsigned size = std::min(q - start % q, stop - start);
+      for (unsigned i = 0; i < size; ++i) cpu.input()[i] = silence ? 0.0f : delayed(start + i);
+      std::copy_n(cpu.process(size, control), size, values.data() + start);
+      start += size;
+    }
+  };
+  renderCpu(history, full, delay, end);
+  ShadowProbe probe;
+  t3k::NamStage stage;
   stage.load(bytes);
-  probe.prepare(stage, bytes, t3k::GpuNam::ShadowPolicy::Worker);
-  require(stage.latencySamples() == t3k::GpuNam::latency &&
+  probe.prepare(stage, bytes, t3k::GpuNam::ShadowPolicy::Worker, 256);
+  require(stage.latencySamples() == delay &&
               Access::shadowStatus(stage).shadow_mode == pulp::gpu_audio::GpuAudioShadowMode::Worker,
           "Expected a hardware GPU and a dedicated CPU shadow worker");
-  std::array<float, quantum> silence{};
+  auto& reserve = Access::observeReserve(stage);
   float last = 0, join = 0, transition = 0, after = 0, peakError = 0, edge = 0;
-  unsigned firstResponse = 0, lastMismatch = 0;
-  for (unsigned block = 0; block < end; ++block) {
-    if (block == held) probe.hold.store(true);
-    if (block == firstGap + 3) {
+  unsigned firstResponse = 0, lastMismatch = 0, maxCalls = 0, maxWork = 0;
+  float alignmentError = 0;
+  unsigned worstFrame = 0;
+  bool resumed = false;
+  for (unsigned start = 0; start < end;) {
+    // At 127 frames the miss lands inside a callback. Later, a 256-frame
+    // call starting off the quantum boundary requires exactly three slices.
+    const unsigned size = frames == 127 && start >= firstGap + 5 * q ? 256u : frames;
+    const unsigned count = std::min(size, end - start);
+    const unsigned stop = start + count;
+    if (start / q == held) probe.hold.store(true);
+    if (!resumed && start >= firstGap + 3 * q) {
       probe.resume();
       waitForShadow([&] { return probe.completed.load(); });
-      Access::pump(stage); // Late GPU and CPU work cannot re-arm the rig.
+      Access::pump(stage);
+      resumed = true;
     }
-    const auto delayed = [block, &signal](unsigned index) {
-      return block < latency ? 0.0f : signal((block - latency) * quantum + index);
-    };
-    for (unsigned i = 0; i < quantum; ++i) history.input()[i] = fresh.input()[i] = delayed(i);
-    const auto* full = block < latency ? nullptr : history.process(quantum, control);
-    const auto* cold = block < firstGap ? nullptr : fresh.process(quantum, control);
-    if (block == firstGap) edge = last;
-    for (unsigned offset = 0; offset < quantum; offset += frames) {
-      for (unsigned i = 0; i < frames; ++i) stage.input()[i] = signal(block * quantum + offset + i);
-      const auto* output = stage.process(frames, protection);
-      for (unsigned i = 0; i < frames; ++i) {
-        const unsigned index = offset + i;
-        const float actual = static_cast<float>(output[i]);
-        const float reference = full ? static_cast<float>(full[index]) : 0.0f;
-        require(std::isfinite(actual) && stage.delayDry(signal(block * quantum + index)) == delayed(index),
-                "Nonfinite output or shifted dry delay during protection");
-        const auto error = std::abs(actual - reference);
-        if (block < firstGap) {
-          require(error < 1e-6f, "The shadow disagreed with a full-history CPU before protection");
-          if (block == firstGap - 1) silence[index] = actual;
-        } else {
-          const unsigned age = (block - firstGap) * quantum + index;
-          const float wet = static_cast<float>(cold[index]);
-          const float t = static_cast<float>(index) / (quantum - 1);
-          const float aligned = age < quantum ? std::lerp(edge, wet, t * t * (3.0f - 2.0f * t)) : wet;
-          require(std::abs(actual - aligned) < 1e-6f, "Reserve output lost the model timeline");
-          if (!age) join = std::abs(actual - last);
-          if (age < quantum) transition = std::max(transition, std::abs(actual - last));
-          if (age >= historySamples) after = std::max(after, error);
-          if (error > 1e-6f) lastMismatch = age + 1;
-          peakError = std::max(peakError, error);
-          if (impulse && !firstResponse && std::abs(actual - silence[index]) > 1e-6f)
-            firstResponse = block * quantum + index;
+    for (unsigned i = 0; i < count; ++i) stage.input()[i] = signal(start + i);
+    const auto calls = reserve.calls, samples = reserve.samples;
+    const auto* output = stage.process(count, protection);
+    const auto due = std::max(start, firstGap);
+    renderCpu(fresh, cold, due, stop);
+    if (impulse) renderCpu(silent, quiet, due, stop, true);
+    const auto expectedWork = stop > due ? stop - due : 0u;
+    const auto expectedCalls = expectedWork ? 1 + (stop - 1) / q - due / q : 0u;
+    maxWork = std::max(maxWork, reserve.samples - samples);
+    maxCalls = std::max(maxCalls, reserve.calls - calls);
+    if (reserve.samples - samples != expectedWork || reserve.calls - calls != expectedCalls) {
+      std::cerr << "frames=" << count << " start=" << start << " expected_work=" << expectedWork
+                << " actual_work=" << reserve.samples - samples << " calls=" << reserve.calls - calls << '\n';
+      throw std::runtime_error("Reserve did work outside the due callback slice");
+    }
+    for (unsigned i = 0; i < count; ++i) {
+      const auto index = start + i;
+      const float actual = static_cast<float>(output[i]);
+      require(std::isfinite(actual) && stage.delayDry(signal(index)) == delayed(index),
+              "Nonfinite output or shifted dry delay during protection");
+      const auto error = std::abs(actual - full[index]);
+      if (index < firstGap) {
+        require(error < 1e-6f, "The shadow disagreed with a full-history CPU before protection");
+      } else {
+        const unsigned age = index - firstGap;
+        if (!age) {
+          edge = last;
+          join = std::abs(actual - last);
         }
-        last = actual;
+        const float t = static_cast<float>(age) / (q - 1);
+        const auto joined = [&](float sample) {
+          return age < q ? std::lerp(edge, sample, t * t * (3 - 2 * t)) : sample;
+        };
+        const float aligned = joined(cold[index]);
+        if (std::abs(actual - aligned) > alignmentError) {
+          alignmentError = std::abs(actual - aligned);
+          worstFrame = index;
+        }
+        if (age < q) transition = std::max(transition, std::abs(actual - last));
+        if (age >= historySamples) after = std::max(after, error);
+        if (error > 1e-6f) lastMismatch = age + 1;
+        peakError = std::max(peakError, error);
+        if (impulse && !firstResponse && std::abs(actual - joined(quiet[index])) > 1e-6f)
+          firstResponse = index;
       }
+      last = actual;
     }
-    if (block < held) waitForShadow([&] { return probe.processed.load() > block; });
-    if (block == held) waitForShadow([&] { return probe.entered.load(); });
+    const auto submitted = stop / q;
+    if (submitted <= held) waitForShadow([&] { return probe.processed.load() >= submitted; });
+    if (submitted == held + 1) waitForShadow([&] { return probe.entered.load(); });
     const auto shadow = Access::shadowStatus(stage);
     const auto status = stage.gpuTransportStatus();
     const auto delivery = stage.gpuDelivery();
-    const bool tripped = block + 1 >= firstGap;
-    const auto substitutions = block + 2 < latency ? 0u : std::min(held, block + 2 - latency);
+    const bool tripped = stop >= firstGap;
+    const auto substitutions = stop + q < delay ? 0u : std::min(held, (stop + q - delay) / q);
+    const auto protectedBlocks = stop > firstGap + q ? (stop - firstGap - q) / q : 0u;
     require(!delivery.gpu_blocks && delivery.cpu_fallback_blocks == substitutions &&
                 status.fallback_blocks == substitutions && status.shadow_double_miss_blocks == tripped &&
                 shadow.shadow_delivered_blocks == substitutions && shadow.shadow_double_miss_blocks == tripped &&
-                protection.dropouts.load() == tripped && Access::reserveStarted(stage) == tripped &&
-                protection.protectedCpuBlocks.load() == (tripped ? block + 1 - firstGap : 0u),
+                protection.dropouts.load() == tripped && Access::reserveSelected(stage) == tripped &&
+                protection.protectedCpuBlocks.load() == protectedBlocks,
             "Early reserve use, missed dropout, false CPU receipt or automatic GPU return");
+    start = stop;
   }
   std::cout << "frames=" << frames << " signal=" << (impulse ? "impulse" : "sine")
             << " shadow=" << stage.gpuDelivery().cpu_fallback_blocks << " dropouts=" << protection.dropouts.load()
             << " protected_cpu=" << protection.protectedCpuBlocks.load()
+            << " max_callback_work=" << maxWork << " max_calls=" << maxCalls << " max_slice=" << reserve.maxSlice
             << " join=" << join << " fade_max_step=" << transition << " peak_history_error=" << peakError
             << " converged_samples=" << lastMismatch << " history_samples=" << historySamples
-            << " settled_peak_error=" << after;
+            << " settled_peak_error=" << after << " aligned_peak_error=" << alignmentError
+            << " aligned_worst_frame=" << worstFrame;
   if (impulse) std::cout << " impulse_input=" << strike << " response=" << firstResponse;
   std::cout << '\n';
+  require(alignmentError < 1e-6f, "Reserve output lost the model timeline");
+  require(maxCalls == (frames == 127 ? 3u : 1u) && maxWork == (frames == 127 ? 256u : frames) &&
+              reserve.maxSlice <= q, "Did not exercise the maximum reserve work per callback");
   require(!probe.timedOut.load() && after <= 1e-6f && join == 0.0f && peakError < .2f && transition < .1f,
           "Timed-out worker, discontinuity or failure to recover full CPU history");
-  require(!impulse || firstResponse == strike + t3k::GpuNam::latency,
-          "A delayed impulse arrived at the wrong position");
+  require(!impulse || firstResponse == strike + delay, "A delayed impulse arrived at the wrong position");
 }
 
 void checkDoubleMissRig(const std::vector<uint8_t>& bytes, unsigned stages, unsigned culprit) {
@@ -859,7 +919,7 @@ void checkDoubleMissRig(const std::vector<uint8_t>& bytes, unsigned stages, unsi
   while (block < stages * latency) require(render() == 0, "A downstream reserve lost startup padding");
   for (unsigned i = 0; i < 5; ++i) require(render() > 1e-6f, "Silent rig under protection");
   for (unsigned i = 0; i < stages; ++i)
-    require(Access::reserveStarted(Access::stage(processor, i)), "A sibling never reached delayed CPU");
+    require(Access::reserveSelected(Access::stage(processor, i)), "A sibling never reached delayed CPU");
   auto settings = processor.blockSettings(0).value();
   settings.output = .45f;
   require(processor.setBlockSettings(0, settings) && render() > 1e-6f, "A gain edit interrupted the rig");
@@ -907,7 +967,7 @@ void checkSilentShadow(const std::vector<uint8_t>& bytes) {
     waitForShadow([&] { return probe.processed.load() > block; });
   }
   require(!protection.dropouts.load() && !protection.protectedCpuBlocks.load() &&
-              !t3k::NamStageTestAccess::reserveStarted(stage) && stage.gpuDelivery().cpu_fallback_blocks == 6,
+              !t3k::NamStageTestAccess::reserveSelected(stage) && stage.gpuDelivery().cpu_fallback_blocks == 6,
           "A valid silent shadow output activated the reserve");
   // During an invalid position the node may pop a valid worker result,
   // which the transport then discards. Do not count that result as heard.
@@ -928,24 +988,38 @@ void checkRejectedView(const std::vector<uint8_t>& bytes) {
   probe.prepare(stage, bytes, t3k::GpuNam::ShadowPolicy::Worker);
   require(stage.latencySamples() == t3k::GpuNam::latency && Access::checkAccessor(stage),
           "The callback counter did not identify the first double miss");
+  auto& reserve = Access::observeReserve(stage);
   Access::rejectShortView(stage, protection);
   require(protection.dropouts.load() == 1 && !stage.gpuDelivery().cpu_fallback_blocks &&
-              !protection.protectedCpuBlocks.load(), "A rejected callback was not counted as a dropout");
+              !protection.protectedCpuBlocks.load() && !reserve.calls,
+          "A rejected startup callback was not counted before priming returned");
   for (unsigned i = 0; i < 7; ++i) {
     std::fill_n(stage.input(), quantum, .08f);
     stage.process(quantum, protection);
+    require(reserve.calls == (i < 2 ? 0u : i - 1), "A reserve processed startup padding");
   }
-  require(protection.dropouts.load() == 1 && protection.protectedCpuBlocks.load() == 6 &&
+  require(protection.dropouts.load() == 1 && protection.protectedCpuBlocks.load() == 5 &&
               !stage.gpuDelivery().gpu_blocks && !stage.gpuDelivery().cpu_fallback_blocks,
           "A rejected view did not preserve startup delay and latch protection");
-  std::cout << "Rejected callback counted as one dropout and latched delayed CPU.\n";
+  reserve.injectNonfinite = true;
+  for (int half = 0; half < 2; ++half) {
+    const auto* output = stage.process(quantum / 2, protection);
+    require(protection.dropouts.load() == 2 && protection.protectedCpuBlocks.load() == 5 &&
+                std::all_of(output, output + quantum / 2, [](auto x) { return x == 0.0; }),
+            "A failed reserve slice escaped or double-counted its quantum");
+  }
+  reserve.injectNonfinite = false;
+  stage.process(quantum, protection);
+  require(protection.dropouts.load() == 2 && protection.protectedCpuBlocks.load() == 6,
+          "A later healthy CPU block did not resume on the protected timeline");
+  std::cout << "Rejected priming and two failed reserve slices counted as two distinct dropouts.\n";
 }
 
 void checkGpuDoubleMiss(const std::filesystem::path& model) {
   std::ifstream file(model, std::ios::binary);
   const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(file), {}};
   require(!bytes.empty(), "Missing GPU double miss fixture");
-  for (const unsigned frames : {32u, 64u, 128u}) {
+  for (const unsigned frames : {32u, 64u, 128u, 127u}) {
     checkDoubleMissSignal(bytes, frames, false);
     checkDoubleMissSignal(bytes, frames, true);
   }

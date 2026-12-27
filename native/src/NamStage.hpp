@@ -106,8 +106,7 @@ public:
   const NAM_SAMPLE* process(std::size_t frames, GpuRigProtection& protection) {
     if (gpu_) {
       startupPadding_ -= std::min(startupPadding_, frames);
-      for (std::size_t i = 0; i < frames; ++i)
-        output_[i] = gpu_->processSample(static_cast<float>(input_[i]), protection);
+      gpu_->processBlock(input_.data(), output_.data(), frames, protection);
       return output_.data();
     }
     NAM_SAMPLE* inputs[] = {input_.data()};

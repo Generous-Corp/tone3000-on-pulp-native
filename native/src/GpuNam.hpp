@@ -244,17 +244,33 @@ private:
   }
 
 public:
-  // Each transport invocation emits the next quantum. The adapter consumes
-  // that quantum on subsequent samples, independently of the host block size.
-  float processSample(float sample, GpuRigProtection& protection) noexcept {
-    const float output = wet_[position_];
-    inputs_[write_][position_++] = sample;
-    if (position_ == quantum) {
-      const float* in[]{inputs_[write_].data()};
-      processQuantum({in, 1, quantum}, protection, output);
-      position_ = 0;
+  // Every input quantum replaces the oldest one in the delay line. On a
+  // protected stage consume its due samples before overwriting them. Each
+  // callback renders at most its own frame count on the reserve, even when
+  // a quantum boundary or a dropout falls inside the callback.
+  void processBlock(const NAM_SAMPLE* input, NAM_SAMPLE* output, std::size_t frames,
+                    GpuRigProtection& protection) noexcept {
+    for (std::size_t offset = 0; offset < frames;) {
+      const auto count = std::min(quantum - position_, frames - offset);
+      auto* slot = inputs_[write_].data() + position_;
+      if (usingReserve()) {
+        if (!renderReserve(slot, output + offset, count)) {
+          std::fill_n(output + offset, count, 0.0f);
+          if (!dropout_) protection.dropouts.fetch_add(1, std::memory_order_relaxed);
+          dropout_ = true;
+        }
+      } else {
+        std::copy_n(wet_.data() + position_, count, output + offset);
+      }
+      std::copy_n(input + offset, count, slot);
+      offset += count;
+      position_ += count;
+      if (position_ == quantum) {
+        const float* in[]{inputs_[write_].data()};
+        processQuantum({in, 1, quantum}, protection, static_cast<float>(output[offset - 1]));
+        position_ = 0;
+      }
     }
-    return output;
   }
 
   float delayDry(float sample) noexcept {
@@ -282,6 +298,9 @@ public:
   }
 
 private:
+  enum class Path { Priming, Live, Transition, Protected };
+  bool usingReserve() const noexcept { return path_ == Path::Transition || path_ == Path::Protected; }
+
   bool missedDelivery(const auto& node) noexcept {
     const auto delivery = transport_.delivery_snapshot();
     if (delivery.invalid_blocks || delivery.silence_blocks) return true;
@@ -300,6 +319,14 @@ private:
   void processQuantum(const pulp::audio::BufferView<const float>& input,
                       GpuRigProtection& protection, float lastSample) noexcept {
     write_ = (write_ + 1) % inputs_.size();
+    if (usingReserve()) {
+      // Count only completed, healthy reserve quanta. The first missed
+      // position is a dropout even if the reserve conceals all its samples.
+      if (!dropout_) protection.protectedCpuBlocks.fetch_add(1, std::memory_order_relaxed);
+      dropout_ = false;
+      path_ = Path::Protected;
+      return;
+    }
     const bool tripped = protection.dropouts.load(std::memory_order_relaxed) != 0;
     if (!tripped) {
       float* out[]{wet_.data()};
@@ -310,6 +337,8 @@ private:
         else path_ = Path::Live;
         return;
       }
+      // Even a rejected startup view is a dropout. Ordinary lead padding
+      // above is not. Publish the failure before checking the startup delay.
       protection.dropouts.store(1, std::memory_order_relaxed);
     }
     if (priming_) {
@@ -317,40 +346,31 @@ private:
       wet_.fill(0.0f);
       return;
     }
-    // Count the triggering position solely as a dropout, even when concealed.
-    if (!renderReserve(lastSample)) {
-      wet_.fill(0.0f);
-      if (tripped) protection.dropouts.fetch_add(1, std::memory_order_relaxed);
-    } else if (tripped) {
-      protection.protectedCpuBlocks.fetch_add(1, std::memory_order_relaxed);
-    }
-    path_ = Path::Protected;
+    dropout_ = !tripped;
+    transitionStart_ = lastSample;
+    path_ = path_ == Path::Live ? Path::Transition : Path::Protected;
   }
 
-  bool renderReserve(float lastSample) noexcept {
-    // The oldest input is due now, exactly lead quanta behind the write.
-    // The adapter adds its usual one-quantum delay. No history replay or
-    // duplicate healthy inference. Fade over the first prewarmed block, since
-    // the reserve does not have the stalled worker's recent model history.
-    for (std::size_t i = 0; i < quantum; ++i) {
-      const float sample = inputs_[write_][i];
-      reserveInput_[i] = std::isfinite(sample) ? sample : 0.0f;
-    }
+  bool renderReserve(const float* due, NAM_SAMPLE* output, std::size_t count) noexcept {
+    for (std::size_t i = 0; i < count; ++i)
+      reserveInput_[i] = std::isfinite(due[i]) ? due[i] : 0.0f;
     NAM_SAMPLE* source[]{reserveInput_.data()};
-    NAM_SAMPLE* target[]{reserveOutput_.data()};
+    NAM_SAMPLE* target[]{output};
     try {
-      reserve_->process(source, target, quantum);
+      reserve_->process(source, target, static_cast<int>(count));
     } catch (...) {
       return false;
     }
-    for (std::size_t i = 0; i < quantum; ++i) {
-      const float sample = static_cast<float>(reserveOutput_[i]);
+    // Prewarming lacks live history. Join the last live output once over
+    // one quantum. A stage starting up has no earlier signal to join.
+    for (std::size_t i = 0; i < count; ++i) {
+      const float sample = static_cast<float>(output[i]);
       if (!std::isfinite(sample)) return false;
-      if (path_ == Path::Live) {
-        const float t = static_cast<float>(i) / (quantum - 1);
-        wet_[i] = std::lerp(lastSample, sample, t * t * (3.0f - 2.0f * t));
+      if (path_ == Path::Transition) {
+        const float t = static_cast<float>(position_ + i) / (quantum - 1);
+        output[i] = std::lerp(transitionStart_, sample, t * t * (3.0f - 2.0f * t));
       } else {
-        wet_[i] = sample;
+        output[i] = sample;
       }
     }
     return true;
@@ -361,12 +381,13 @@ private:
         GpuNeuralRealtimeNode(std::move(config)) {}
 
   std::unique_ptr<nam::DSP> reserve_;
-  std::array<NAM_SAMPLE, quantum> reserveInput_{}, reserveOutput_{};
+  std::array<NAM_SAMPLE, quantum> reserveInput_{};
   std::array<std::array<float, quantum>, lead + 1> inputs_{};
   std::array<float, quantum> wet_{};
   std::size_t write_ = 0, priming_ = lead;
-  enum class Path { Priming, Live, Protected };
   Path path_ = Path::Priming;
+  float transitionStart_ = 0.0f;
+  bool dropout_ = false;
   uint64_t priorFallbacks_ = 0;
   std::array<float, latency> dry_{};
   std::size_t position_ = 0, dryPosition_ = 0;
