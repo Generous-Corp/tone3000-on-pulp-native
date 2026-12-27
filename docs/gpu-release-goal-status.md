@@ -1,9 +1,17 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 04:03 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 04:05 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
+
+## 2026-12-27 at 04:05 UTC
+
+**Part 4 on hold.** Astra reviewed the full 11-file change at `0b4061ed94a9a9aaa17b4e72ae21b7dda809b479` against `6bb1408039343d105fe51cb6f634ffc4b3cdbc51`. The earlier approval covered only the rollback and history repair. Astra found a P2 ownership bug. An unprepared CPU A2 program can accept a replacement provider constructed at the same address as the original.
+
+The repair agent is adding a provider lifetime token check and a reconstruction test that must reject the stale program, verify immediate rollback and accept a fresh program. The TONE3000 consumer draft review is paused with no edits. Realtime A2 remains unverified.
+
+The integrated Astra transcript is 143,140 bytes with SHA-256 `8ea4d66b819571f09dcfa7c314243a97f6da6aeec24a05ac7c76188d8d0f63fa`.
 
 ## 2026-12-27 at 04:03 UTC
 
