@@ -1,9 +1,38 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-26 19:16 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 01:45 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
+
+## 2026-12-27 at 01:45 UTC
+
+The release goal is the [five-format macOS plan](https://github.com/danielraffel/pulp-planning/blob/2f3c1869fab83c534d6ca333565af91bd286cba7/architecture/2026-12-24-tone3000-gpu-release-goal.md).
+This checkpoint supersedes the older open-PR snapshots below. The working base is
+[TONE3000 main after PR 52](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f6599ae702f5dd0fc7c43ce904fdd8bbe356aa1f).
+
+| Work | Verified result | Next owner and action |
+|---|---|---|
+| Eligibility | [PR 53](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/53) moved to ready for review after [its head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f9624cd7e6823568d2818384f91c39dfa99a1a3f) passed all seven checks including [native macOS](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52034157648). Astra cleared the repaired diff. Pulp 1.305.2, 1.308.0 and 1.309.0 each passed 132 checks and 12 real-fixture import checks. A2 remains on CPU in this change. | Standing reviewer and steward handle admission. Verify the merged tree and repeat the UX checks with the shipping SDK. |
+| Shipping guard | [Pulp PR 14294](https://github.com/Generous-Corp/pulp/pull/14294) [merged at 01:42:55 UTC](https://github.com/Generous-Corp/pulp/commit/890748783c437b3c8e6ef38bba61d424b7d02260). All 22 changed paths matched [the reviewed source](https://github.com/Generous-Corp/pulp/commit/1e53d172b3c090bd98bdb725c139d42cda44a9c8). | M5s owns [the macOS SDK issue](https://github.com/Generous-Corp/pulp/issues/14167), the official release and Vellum. Recheck the matched pair, provenance and markers on receipt. |
+| A2 | [Pulp PR 14187](https://github.com/Generous-Corp/pulp/pull/14187) remains a draft during the split. Local reference repair `4cd4ab992e9dccdde85777d09fdd0dda5a9f7b8a` covers the oldest tap across a block, independent histories, reset and the shader layout. The new test initially failed 28 checks. Each of seeds 11, 37 and 823 then passed 2,443 assertions in six cases. The group passed 185 cases with one skip. A separate Metal pipeline creation test rejected malformed WGSL and accepted 14 variants across Lite and Full, including a partial tile. | M5 handles tests and draft PRs with M5s coordinating the split. Finish the capability error ordering and guide repair, slot contract, provider lifecycle and measured runtime qualification. Neither compilation nor the private blocking probe proves realtime delivery. |
+| Host harness | A local VST3 run covered all 18 combinations of 44.1, 48 and 96 kHz with 32, 64, 128, 256, 512 and 1024 frames. Astra held `48e51a7e86af49fefe4c6f5131998c907341c32a` because the transcript omitted binary identity, timing values needed validation and the model comparison excluded the tail. | TONE owns remediation and a fresh governed run. The earlier transcript cannot qualify release bytes. |
+| Distribution | Pulp 1.314.1 for Darwin arm64 is held. The 197,087,308-byte archive has SHA-256 `c04dbae12f9f8ef961101a8835a930eb056aee3ef7b924d7a1242ff79c8d9d2e`. Its scan found reload markers. The private source installation is ineligible for distribution even though its AAX scanner passed. | M5 must rebuild Standalone, AUv2, VST3, CLAP and AAX with the corrected official SDK. Preserve [PACE signing without Fusion](aax-copy-protection.md), then verify the package, notarization, stapling, Gatekeeper, exact installed modules in Logic, REAPER and Pro Tools, final Astra review and public download checksum. |
+
+A performance comparison against other projects can follow v0.0.4. Release qualification still requires the one- and four-instance timing, isolation, fallback and audio checks on the actual shipping path.
+
+### Diagnostic receipt digests
+
+The table identifies private records by SHA-256. None represents a distributable installer.
+
+| Record | Bytes | SHA-256 |
+|---|---:|---|
+| Eligibility review | 2,129 | `89374f7aca5d1b08d0d440d6dcd00e097320e2349322c198ecf2bf90608b9ccc` |
+| Held archive scan | 732,971 | `a09dad01886eb9e279faf3a66b6da225e5c12cbbc15b400a6550028ddb636bbc` |
+| A2 group, seed 37 | 6,702 | `b627190e9995365366a4a7ff9db7d48f652fb98292aa874b07f1fd320be7ae93` |
+| Dawn shader check | 1,768 | `86f6e15e7681e38629b7d940a9c533a742ae4ea974f0a748d5d6c8a1463ae41d` |
+| Unbound VST3 transcript | 29,226 | `d4dfa7c8a3d71c350ea566be292b33df7e2598129fd21ccd9a5079791dad1a3b` |
+| Harness review | 2,145 | `77dabd4e8a972091cf113a6b761ec88463bd136c5240888406fa12767c550a5d` |
 
 ## Persistent execution-loop update — 19:16 UTC
 
