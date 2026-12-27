@@ -75,7 +75,7 @@ jobs:
           "$infra/tools/ci/governed-build.sh" cmake --build "$build" --target \
             Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP \
             tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle \
-            tone3000-render-model tone3000-test-catalog-restore
+            tone3000-render-model tone3000-test-render-pacing tone3000-test-catalog-restore
       - name: Check hosted audio and state restore
         shell: bash
         run: |
@@ -83,6 +83,7 @@ jobs:
           project="$GITHUB_WORKSPACE/project-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           build="$project/build-acceptance"
           "$build/tone3000-test-gpu-eligibility"
+          "$build/tone3000-test-render-pacing"
           "$build/tone3000-test-catalog-restore"
           "$build/tone3000-test-multi-instance-lifecycle" "$T3K_INPUTS_ROOT/model.nam"
           "$build/tone3000-check-rig-state" "$T3K_INPUTS_ROOT/model.nam" "$T3K_INPUTS_ROOT/cabinet.wav" \

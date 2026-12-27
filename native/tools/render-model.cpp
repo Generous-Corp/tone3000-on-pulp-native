@@ -1,4 +1,5 @@
 #include "src/Processor.hpp"
+#include "RenderPacing.hpp"
 
 #include <pulp/audio/audio_file.hpp>
 #include <pulp/format/headless.hpp>
@@ -511,9 +512,13 @@ int main(int argc, char** argv) {
       // Pack 32 callbacks together after the GPU has reached steady state.
       // Return to the original clock immediately afterward.
       const auto scheduledStart = frameTime(frame, renderStart);
-      if (paced && (!deadlineBurst || callback <= burstStart || callback >= burstEnd))
-        std::this_thread::sleep_until(scheduledStart);
       const auto frames = std::min<std::size_t>(block, input->num_frames() - frame);
+      if (paced && (!deadlineBurst || callback <= burstStart || callback >= burstEnd)) {
+        const auto tailBudget = frames < block ? frameTime(frame + frames, renderStart) - scheduledStart
+                                               : Clock::duration::zero();
+        t3k::render::waitForCallback(scheduledStart, tailBudget, [] { return Clock::now(); },
+                                     [](auto target) { std::this_thread::sleep_until(target); });
+      }
       const float* in[] = {input->channels[0].data() + frame, input->channels[1].data() + frame};
       float* out[] = {output.channels[0].data() + frame, output.channels[1].data() + frame};
       const pulp::audio::BufferView<const float> inputView(in, 2, frames);
