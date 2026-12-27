@@ -160,12 +160,19 @@ def shadow_reports(log, instances):
             rf"shadow index={index} stage=0 mode=(worker|inline|none) "
             r"inline_cost_total_pct=([0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?) "
             r"delivered=([0-9]+) late=([0-9]+) double_miss=([0-9]+) "
-            r"input_dropped=([0-9]+) resyncs=([0-9]+)", line)
+            r"input_dropped=([0-9]+) resyncs=([0-9]+) "
+            r"worker_interactive_qos=(?P<worker>0|1|unavailable) "
+            r"render_thread_qos=(?P<render>user_interactive|user_initiated|default|utility|background|"
+            r"unspecified|unknown|unavailable)", line)
         if not match or not math.isfinite(float(match[2])):
             raise ValueError(f"malformed or missing shadow report for instance {index}")
         counters = dict(zip(("delivered", "late", "double_miss", "input_dropped", "resyncs"),
-                            map(int, match.groups()[2:])))
+                            map(int, match.groups()[2:7])))
+        worker_qos = {"0": False, "1": True, "unavailable": None}[match["worker"]]
+        if snapshots and match["render"] != snapshots[0]["render_thread_qos"]:
+            raise ValueError("inconsistent render thread QoS in one callback loop")
         snapshots.append(dict(index=index, mode=match[1], inline_cost_total_pct=float(match[2]),
+                              worker_interactive_qos=worker_qos, render_thread_qos=match["render"],
                               **counters))
     return "\n".join(lines[:start] + lines[end:]), snapshots
 

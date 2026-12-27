@@ -23,6 +23,7 @@
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #include <mach/mach.h>
+#include <sys/qos.h>
 #include <sys/resource.h>
 #endif
 
@@ -32,7 +33,32 @@ namespace t3k {
 // release clears the shadow counters. These are snapshots, not a worker drain.
 // In particular a double miss may be counted as fallback by the transport.
 struct RenderShadowReport {
-  static void write(const Processor& processor, std::size_t instance) {
+  // The transport worker and the shadow CPU worker are separate threads.
+  // This flag reports the startup request on the transport worker only.
+  template <typename Stats>
+  static const char* transportQos(const Stats& stats) noexcept {
+    if constexpr (requires { stats.worker_interactive_qos; })
+      return stats.worker_interactive_qos ? "1" : "0";
+    return "unavailable";
+  }
+
+  static const char* renderQos() noexcept {
+#if defined(__APPLE__)
+    switch (qos_class_self()) {
+      case QOS_CLASS_USER_INTERACTIVE: return "user_interactive";
+      case QOS_CLASS_USER_INITIATED: return "user_initiated";
+      case QOS_CLASS_DEFAULT: return "default";
+      case QOS_CLASS_UTILITY: return "utility";
+      case QOS_CLASS_BACKGROUND: return "background";
+      case QOS_CLASS_UNSPECIFIED: return "unspecified";
+      default: return "unknown";
+    }
+#else
+    return "unavailable";
+#endif
+  }
+
+  static void write(const Processor& processor, std::size_t instance, const char* renderThreadQos) {
     using Mode = pulp::gpu_audio::GpuAudioShadowMode;
     std::ostringstream report;
     report.imbue(std::locale::classic());
@@ -46,6 +72,7 @@ struct RenderShadowReport {
         const auto& node = *(*model)->stage.gpu_;
         const auto status = node.status_snapshot();
         const auto shadow = node.shadow_status();
+        const auto transport = node.transport_.stats();
         const auto mode = status.shadow_mode == Mode::Worker ? "worker" :
                           status.shadow_mode == Mode::Inline ? "inline" : "none";
         report << "shadow index=" << instance << " stage=" << i << " mode=" << mode
@@ -54,7 +81,9 @@ struct RenderShadowReport {
                << " late=" << status.shadow_late_blocks
                << " double_miss=" << status.shadow_double_miss_blocks
                << " input_dropped=" << shadow.shadow_input_dropped
-               << " resyncs=" << shadow.shadow_resyncs << '\n';
+               << " resyncs=" << shadow.shadow_resyncs
+               << " worker_interactive_qos=" << transportQos(transport)
+               << " render_thread_qos=" << renderThreadQos << '\n';
       }
     }
     std::cout << report.str();
@@ -503,6 +532,8 @@ int main(int argc, char** argv) {
                                  : pulp::format::ProcessMode::Offline;
     context.render_speed_hint = paced ? pulp::format::RenderSpeedHint::Realtime
                                       : pulp::format::RenderSpeedHint::FasterThanRealtime;
+    // Sample this thread once outside the timed loop. No change to priority.
+    const auto* renderThreadQos = shadowReport ? t3k::RenderShadowReport::renderQos() : "unavailable";
     const auto renderStart = Clock::now();
     std::size_t callbackOverruns = 0, scheduledDeadlineMisses = 0;
     Clock::duration maxCallbackStartDelay{}, maxCompletionLateness{};
@@ -628,9 +659,10 @@ int main(int argc, char** argv) {
       }
     }
     if (host && shadowReport) {
-      t3k::RenderShadowReport::write(static_cast<const t3k::Processor&>(*host->processor()), 0);
+      t3k::RenderShadowReport::write(static_cast<const t3k::Processor&>(*host->processor()), 0, renderThreadQos);
       for (std::size_t i = 0; i < extraHosts.size(); ++i)
-        t3k::RenderShadowReport::write(static_cast<const t3k::Processor&>(*extraHosts[i]->processor()), i + 1);
+        t3k::RenderShadowReport::write(static_cast<const t3k::Processor&>(*extraHosts[i]->processor()),
+                                      i + 1, renderThreadQos);
     }
     if (host && instanceCount > 1) {
       std::size_t gpuInstances = 0;
