@@ -59,10 +59,10 @@ def telemetry(log, timing, deadline, rate, mode):
     return rates["validate_telemetry"](stats, timing, deadline)
 
 
-def write_timings(timing, deadline, rate):
+def write_timings(timing, deadline, rate, block=128):
     rows = []
-    for frame in range(0, 2 * rate, 128):
-        end = min(frame + 128, 2 * rate)
+    for frame in range(0, 2 * rate, block):
+        end = min(frame + block, 2 * rate)
         budget = int(end / rate * 1e9) - int(frame / rate * 1e9)
         rows.append(f"12000 1 {budget} {budget - 12001}\n")
     timing.write_text("12000\n" * len(rows))
@@ -444,10 +444,144 @@ class RateTest(unittest.TestCase):
             stdout.write(log.replace("=382 ", f"={baseline + added} ").replace("=353", f"={added}").encode())
         return subprocess.CompletedProcess(argv, 0)
 
-    def exercise(self, fake):
+    def exercise(self, fake, instance_matrix=False):
         with patch.dict(rates["helpers"], EXPECTED_A1_SHA256=rates["sha256"](self.model)), \
                 patch("subprocess.run", side_effect=fake):
-            rates["run"](self.ns, Path(__file__), self.model, self.output)
+            rates["run"](self.ns, Path(__file__), self.model, self.output, instance_matrix)
+
+    def test_instance_reports_reject_incomplete_settled_and_secondary_rows(self):
+        transport = ("transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 priming_blocks=2 "
+                     "invalid_blocks=0 shadow_delivered_blocks=0 shadow_late_blocks=0 shadow_double_miss_blocks=0\n")
+        settled = GPU.replace("host_rate=", "diagnostics_settled=1\nhost_rate=") + transport
+        suffix = "".join(f"instance_gpu index={i} stages=1 blocks=748 fallback=0\n" for i in range(4))
+        suffix += "instances=4 gpu_instances=4 total_gpu_blocks=2992 total_fallback_blocks=0 callback_overruns=0\n"
+        parse = rates["renderer_reports"]
+        self.assertTrue(parse(settled + suffix, 44100, "gpu", 4)["diagnostics_settled"])
+        self.assertFalse(parse(GPU + suffix, 44100, "gpu", 4)["diagnostics_settled"])
+        for bad in (settled + transport, settled.replace(transport, ""), GPU + transport,
+                    settled.replace("settled=1", "settled=0"), settled.replace("priming_blocks=2", "priming_blocks=1"),
+                    settled.replace("double_miss_blocks=0", "double_miss_blocks=1")):
+            with self.subTest(detail=bad), self.assertRaises(ValueError):
+                parse(bad + suffix, 44100, "gpu", 4)
+        for bad in (suffix.replace("index=1", "index=2"), suffix[:-4],
+                    suffix.replace("blocks=748", "blocks=747", 1), suffix.replace("2992", "2991"),
+                    suffix.replace("fallback=0", "fallback=1"), suffix + suffix):
+            with self.subTest(detail=bad), self.assertRaises(ValueError):
+                parse(settled + bad, 44100, "gpu", 4)
+
+    def simulate_instance(self, argv, stdout, **kwargs):
+        if "--instances" not in argv:
+            return self.fake(argv, stdout, **kwargs)
+        self.assertNotIn("PULP_TRACE_PATH", kwargs["env"])
+        audio = Path(argv[2])
+        rate, _, lane = audio.stem.split("-")
+        rate, lane = int(rate), int(lane)
+        block = int(argv[argv.index("--block") + 1])
+        count = int(argv[argv.index("--instances") + 1])
+        self.assertEqual(argv[argv.index("--pace") + 1], "on")
+        self.assertEqual(audio.parent, self.output / "inputs")
+        gpu = int("--gpu" in argv)
+        self.assertEqual(Path(argv[1]).read_bytes(), b"test model")
+        self.assertEqual(argv[-2:] if count == 1 else argv[-4:-2],
+                         ["--gpu", "on"] if gpu else ["--reference-chain-delay", "384"])
+        gain = (1, .875, .75, .625)[lane - 1]
+        self.assertEqual(struct.unpack_from("<ff", audio.read_bytes(), 44 + 8 * (rate - 1)),
+                         (11000 * gain / 32768, 5500 * gain / 32768))
+        wav(Path(argv[3]), rate, scale=gain)
+        write_timings(Path(argv[4]), Path(argv[argv.index("--deadline-telemetry") + 1]), rate, block)
+        cpu, delayed = LATENCY[rate]
+        log = (GPU if gpu else CPU).replace("44100", str(rate)).replace("=29 ", f"={cpu} ")
+        log = log.replace("=382 ", f"={delayed} ").replace("=353", f"={delayed - cpu}")
+        if count == 4:
+            self.assertEqual(lane, 1)
+            prefix = argv[argv.index("--lane-output-prefix") + 1]
+            for i, gain in enumerate((.875, .75, .625), 2):
+                wav(Path(f"{prefix}-{i}.wav"), rate, scale=gain)
+            log += "".join(f"instance_gpu index={i} stages={gpu} blocks={748 * gpu} fallback=0\n"
+                           for i in range(4))
+            log += (f"instances=4 gpu_instances={4 * gpu} total_gpu_blocks={2992 * gpu} "
+                    "total_fallback_blocks=0 callback_overruns=0\n")
+        stdout.write(log.encode())
+        return subprocess.CompletedProcess(argv, 0)
+
+    def test_matrix_all_18_cells_and_bound_isolated_controls(self):
+        self.exercise(self.simulate_instance, instance_matrix=True)
+        report = json.loads((self.output / "summary.json").read_text())
+        self.assertTrue(report["instance_matrix_requested"])
+        self.assertFalse(report["diagnostics_settled"])
+        self.assertEqual(report["fixture"], "A1")
+        self.assertEqual(len(report["runs"]), 9 + 9 * (8 + 3))
+        for rate in (44100, 48000, 96000):
+            matrix = report["rates"][str(rate)]["instance_matrix"]
+            self.assertEqual(set(matrix), {"32", "64", "128"})
+            for size, cells in matrix.items():
+                self.assertEqual(set(cells), {"1", "4"})
+                for count, cell in cells.items():
+                    runs = cell["renders"]
+                    self.assertEqual([run["mode"] for run in runs], ["cpu", "gpu", "gpu", "cpu"])
+                    self.assertEqual(len(cell["comparison"]), int(count))
+                    self.assertEqual(len(cell["isolated"]), 4 if count == "4" else 0)
+                    for run in runs + cell["isolated"]:
+                        telemetry = run["telemetry"]
+                        self.assertEqual(telemetry["callback_count"], math.ceil(2 * rate / int(size)))
+                        self.assertEqual(telemetry["callback_p95_ns"], 12000)
+                        self.assertTrue(telemetry["telemetry_valid"])
+                        self.assertEqual([report["sha256"][name] for name in run["wav"]], run["sha256"])
+
+    def test_failed_trials_do_not_hide_other_cells_or_publish_a_summary(self):
+        def fail(argv, stdout, **kwargs):
+            outcome = self.simulate_instance(argv, stdout, **kwargs)
+            if "--instances" not in argv:
+                return outcome
+            name = Path(argv[3]).stem
+            if name == "44100-32-isolated-2":
+                stdout.seek(0)
+                stdout.truncate()
+                stdout.write(CPU.replace("host_rate=", "diagnostics_settled=1\nhost_rate=").encode())
+            if name == "44100-32-4inst-gpu-3":
+                timing = Path(argv[4])
+                timing.write_text(timing.read_text().replace("12000", "0", 1))
+            if name == "48000-64-4inst-gpu-2":
+                (self.output / f"{name}-lane-4.wav").unlink()
+            if name == "96000-128-4inst-cpu-4":
+                with (self.output / f"{name}-lane-4.wav").open("ab") as stream:
+                    stream.write(b"x")
+            return outcome
+
+        with self.assertRaisesRegex(ValueError, "inconsistent callback deadline"):
+            self.exercise(fail, instance_matrix=True)
+        self.assertFalse((self.output / "summary.json").exists())
+        report = json.loads((self.output / "diagnostic.json").read_text())
+        self.assertEqual(report["status"], "diagnostic-only")
+        self.assertEqual(len(report["runs"]), 108)
+        self.assertIn("renderer switched diagnostic schemas", str(report["errors"]))
+        self.assertIn("48000-64-4inst-gpu-2-lane-4.wav", str(report["errors"]))
+        self.assertIn("96000-128-4inst: cpu lane A/A mismatch", str(report["errors"]))
+
+    def test_isolated_controls_catch_consistent_swaps_and_shared_corruption(self):
+        paths = [self.cpu.parent / f"lane-{i}.wav" for i in range(4)]
+        for index, path in enumerate(paths):
+            wav(path, scale=1 - index / 8)
+        hashes = list(map(rates["sha256"], paths))
+        controls = [dict(name=str(i), mode="cpu", sha256=[h]) for i, h in enumerate(hashes)]
+        runs = [dict(mode=mode, wav=list(paths), sha256=list(hashes),
+                     telemetry=reports(44100)[mode == "gpu"]) for mode in ("cpu", "gpu", "gpu", "cpu")]
+        compare = rates["compare_instances"]
+        for run in runs:
+            for field in ("wav", "sha256"):
+                run[field][1], run[field][2] = run[field][2], run[field][1]
+        with self.assertRaisesRegex(ValueError, "isolated lane 2"):
+            compare(44100, 4, runs, controls)
+        runs[2]["sha256"][-1] = "wrong repeat"
+        with self.assertRaisesRegex(ValueError, "gpu lane A/A"):
+            compare(44100, 4, runs, controls)
+        with self.assertRaisesRegex(ValueError, "missing"):
+            compare(44100, 4, runs, controls[:-1])
+        wav(self.cpu, shift=1)
+        for run in runs:
+            run.update(wav=[self.cpu], sha256=[rates["sha256"](self.cpu)])
+        with self.assertRaisesRegex(ValueError, "position"):
+            compare(44100, 1, runs, [])
 
     def test_complete_evidence(self):
         self.exercise(self.fake)
