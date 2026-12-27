@@ -1,9 +1,31 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 02:48 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 03:13 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
+
+## 2026-12-27 at 03:13 UTC
+
+[TONE3000 v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) is still public. The SDK with [the editor and watcher fixes](https://github.com/Generous-Corp/pulp/pull/14322) is in the merge queue. M5s owns SDK publication. It will take a later SDK to include the full A2 provider. For this release, A2 GPU selection requires calibration for the measured Mac model, GPU, macOS build, Pulp and Dawn versions. Use CPU if any required evidence is missing or stale.
+
+- [Pulp PR 14279](https://github.com/Generous-Corp/pulp/pull/14279) now carries [the reviewed repair](https://github.com/Generous-Corp/pulp/commit/47facfe116c4621292d06eddaec0e6a16ea6272f). The [repair note](https://github.com/Generous-Corp/pulp/pull/14279#issuecomment-8110572629) records the red and green external Vellum regression. Local gates exited zero with 32 checks deferred. [PR 14324](https://github.com/Generous-Corp/pulp/pull/14324) and [PR 14326](https://github.com/Generous-Corp/pulp/pull/14326) still needed macOS checks at reconciliation.
+- [TONE3000 PR 54](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/54), [PR 55](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/55) and [PR 56](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/56) are unarmed drafts awaiting native macOS CI. Astra reviewed the [SDK preflight](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/2d2c20ec3d8e5a86e7b003480bfcb6f1eff97e20) and [host evidence schema](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c681158e369e6e8cedc54be29e8244294a38a3fb). Their local suites passed 143 and 123 tests respectively. Live host receipts remain outstanding.
+- Private M3 dispatcher commit `44d68e084aa0589115a1f98d1f7961195c0450e3` passed 637 assertions in five A2 session cases, 1,524 in seven factory cases and 2,133 in 33 node cases at each of seeds 11, 37 and 823. The cases include backend revocation and corrupted streams through both interfaces. The two physical adapter flags were enabled. Astra re-review and M5s deadline and calibration work remain open. These are correctness results only.
+- Private reset test head `db29b4d8f955050958cb2a0ad176251bbe5fc2d1` adds late, cancelled and failed callback tests. M5 integrated it into shared I/O at `94e2373b315ae3886fb827c943141da7ded48719` and the A2 CPU program at `4473bf67c2dbd9df0c1acd84a79d6e6b7f3f7791`. Exact validation is in progress. A separate M5 concurrency rerun at the earlier part 2 head failed its overlap minimum with 25 observed reset overlaps out of 1,000 required. Keep the original threshold.
+- The repaired headless test at `a025663aa24abc4de7fa6f17c0b41a922ea769c9` matched direct and restored output on four hosts. It observed release of instance two, uninterrupted audio on the other three and release of all four models before recreation. This used the held 1.309.0 SDK for CPU diagnostics. The separate VST3 worker acknowledged the hosted test.
+- At private `9fab7b1004362b4b1c79b4d42b2fdb6de5216dc3`, the M3 restore diagnostic on held 1.309.0 failed all 18 cells. The 44.1 kHz, 32-frame run timed out. The other 17 reported simultaneous delivery misses. Contention was present. A rerun with governed capacity and the final SDK is required. Keep the nine 32/64/128-frame combinations mandatory. The 256/512/1024-frame extension and comparative performance work follow v0.0.4.
+
+| Evidence | Bytes | SHA-256 |
+|---|---:|---|
+| Pulp provenance gates | 47,169 | `98eaa5fd9ee7b71e14fdbebe18dbe24f3b0ca69da0a68b506ef6374a2eec8e74` |
+| SDK preflight tests | 17,349 | `8fa823181fd57246a35ec8aca9560068c57262bddf1184f01dae3efdcd1a608d` |
+| Host schema tests | 15,431 | `61917ca00eba4306777f86b4d9de05ea12d9dfbc74571b06af31df20ddcef991` |
+| M3 dispatcher build and tests | 3,235 | `0c207a5d2b73beb12b11c4d72d2c73e2120dabe88939cbbc9cdace0885997c6f` |
+| M3 dispatcher bundle | 26,472 | `ff83601b8fb485947486450a98bf08bb84dc7bdbf0c906a232a51c50105b68d1` |
+| Four-instance CPU diagnostic executable | 4,457,544 | `93cb794e553ade2ad863580b0401df349ed96cca0b9e4903417b297745aed019` |
+| Four-instance CPU transcript | 281 | `cada8824803d317b3639b91ee314703d09a211747c991ba74770050c8acb2365` |
+| Failed M3 restore diagnostic | 51,812 | `cddb505d2fe3f725d2228b21e125e4ef4724a94a9fe79b4f27c1e108e7ddc1d8` |
 
 ## 2026-12-27 at 02:48 UTC
 
