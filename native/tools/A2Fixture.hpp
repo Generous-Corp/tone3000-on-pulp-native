@@ -50,7 +50,9 @@ inline std::vector<std::uint8_t> a2SignalBytes() {
     // Keep a delayed first-layer tap active so an instance's prior callback
     // history is observable.  The multi-instance test relies on this to
     // detect accidental history sharing between sibling processors.
-    weights.at(3 + 0 * channels * channels + 0 * channels + 0) = 0.25f;
+    // The stream starts with the C-value rechannel matrix, so layer-0
+    // convolution weights begin at offset C (3 for Lite, 8 for Full).
+    weights.at(channels + 0 * channels * channels + 0 * channels + 0) = 0.25f;
     weights.at(2 * channels + 6 * channels * channels) = channels == 3 ? 0.5f : 1.0f;
     weights.at(weights.size() - 2 - 16 * channels + 15) = 1.0f;
     weights.back() = 1.0f;
