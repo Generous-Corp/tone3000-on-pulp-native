@@ -230,8 +230,20 @@ public:
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
     pulp::gpu_audio::GpuAudioRecoveryReason recovery{};
     std::string_view problem;
+    GpuEligibility problemModel = GpuEligibility::Empty;
 
-    bool gpuActive() const noexcept { return selectedGpuStages != 0; }
+    // Selection can precede the first delivery. Distinguish priming from
+    // a transport that has only delivered fallback audio so far.
+    bool fallbackOnly() const noexcept { return gpuBlocks == 0 && fallbackBlocks != 0; }
+    bool gpuActive() const noexcept { return selectedGpuStages != 0 && !fallbackOnly(); }
+
+    void noteModel(GpuEligibility model, std::string_view failure) noexcept {
+      if (model == GpuEligibility::Eligible) ++gpuEligibleStages;
+      if (!problem.empty()) return;
+      problem = failure.empty() ? gpuEligibilityText(model) : failure;
+      if (!problem.empty()) problemModel = model;
+    }
+
     void addGpuStage(const pulp::gpu_audio::GpuAudioStatus& transport) noexcept {
       using namespace pulp::gpu_audio;
       ++gpuStages;

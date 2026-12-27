@@ -294,6 +294,49 @@ void checkGpuEligibility(const std::filesystem::path& model) {
           describeGpuStatus(status, t3k::GpuStatusDetail::Summary) ==
               "GPU + CPU fallback · CPU NAM 1 · +1536 samples",
           "A compact footer lost the engine, CPU stages or latency, or changed the full counters");
+  using t3k::GpuEligibility;
+  status.noteModel(GpuEligibility::A2, {});
+  status.noteModel(GpuEligibility::Eligible, {});
+  require(status.gpuEligibleStages == 1 && status.problem == t3k::gpuEligibilityText(GpuEligibility::A2) &&
+          describeGpuStatus(status).find(status.problem) != std::string::npos &&
+          describeGpuStatus(status, t3k::GpuStatusDetail::Summary) ==
+              "GPU + CPU fallback · CPU NAM 1 · A2 on CPU · +1536 samples",
+          "A CPU-only A2 stage lost its reason beside an active GPU stage");
+  status = {.requested = true, .latencySamples = 384, .cpuStages = 1, .gpuBlocks = 1};
+  status.addGpuStage({.selected_engine = GpuAudioEngine::Gpu});
+  status.noteModel(GpuEligibility::Eligible, {});
+  status.noteModel(GpuEligibility::Eligible, "GPU model preparation failed");
+  require(status.gpuEligibleStages == 2 && status.problem == "GPU model preparation failed" &&
+          describeGpuStatus(status).find(status.problem) != std::string::npos &&
+          describeGpuStatus(status, t3k::GpuStatusDetail::Summary).find("GPU unavailable") != std::string::npos,
+          "A provider failure was lost beside an active GPU stage");
+  for (auto modelReason : {GpuEligibility::NonWaveNet, GpuEligibility::UnsupportedShape,
+                           GpuEligibility::UnsupportedRate}) {
+    status = {.requested = true, .latencySamples = 384, .cpuStages = 1, .gpuBlocks = 1};
+    status.addGpuStage({.selected_engine = GpuAudioEngine::Gpu});
+    status.noteModel(GpuEligibility::Eligible, {});
+    status.noteModel(modelReason, t3k::gpuEligibilityText(modelReason));
+    const char* reason = modelReason == GpuEligibility::UnsupportedRate
+        ? "Needs 48 kHz model" : "Unsupported model";
+    require(describeGpuStatus(status).find(t3k::gpuEligibilityText(modelReason)) != std::string::npos &&
+            describeGpuStatus(status, t3k::GpuStatusDetail::Summary).find(reason) != std::string::npos,
+            "Mixed rig lost the model's CPU reason");
+  }
+  status = {.requested = true, .latencySamples = 384, .fallbackBlocks = 3};
+  status.addGpuStage({.selected_engine = GpuAudioEngine::Unknown});
+  require(!status.gpuActive() && describeGpuStatus(status).starts_with("Audio engine unknown ·"),
+          "Cumulative fallback history replaced an unknown engine selection");
+  status = {.requested = true, .latencySamples = 384};
+  status.addGpuStage({.selected_engine = GpuAudioEngine::Gpu});
+  require(describeGpuStatus(status).starts_with("GPU ready ·"),
+          "A priming GPU claimed audible delivery");
+  status.fallbackBlocks = 3;
+  require(!status.gpuActive() && describeGpuStatus(status).starts_with("CPU fallback ·") &&
+          describeGpuStatus(status, t3k::GpuStatusDetail::Summary) == "CPU fallback · +384 samples",
+          "Only CPU blocks were delivered but the footer did not report fallback");
+  status.gpuBlocks = 1;
+  require(status.gpuActive() && describeGpuStatus(status).starts_with("GPU audio ·"),
+          "An earlier fallback hid the selected GPU after delivery resumed");
   std::cout << "A1 bypass/restore, retry, CPU waveform continuity and backend selection passed.\n";
 }
 

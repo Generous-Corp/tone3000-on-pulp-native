@@ -248,12 +248,7 @@ Processor::GpuStatus Processor::gpuStatus() const {
         bypassedEligible |= (*model)->stage.gpuEligibility() == GpuEligibility::Eligible;
         continue;
       }
-      if (status.problem.empty()) {
-        status.problem = (*model)->stage.gpuProblem();
-        if (status.problem.empty() && (*model)->stage.gpuEligibility() != GpuEligibility::Eligible)
-          status.problem = gpuEligibilityText((*model)->stage.gpuEligibility());
-      }
-      if ((*model)->stage.gpuEligibility() == GpuEligibility::Eligible) ++status.gpuEligibleStages;
+      status.noteModel((*model)->stage.gpuEligibility(), (*model)->stage.gpuProblem());
       if ((*model)->stage.latencySamples() > 0)
         status.addGpuStage((*model)->stage.gpuTransportStatus());
       else ++status.cpuStages;
