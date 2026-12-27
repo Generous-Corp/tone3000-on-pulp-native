@@ -1469,7 +1469,9 @@ private:
   void updateMainGpuStatus(const Processor::GpuStatus& status) {
     gpu_->set_on(status.requested);
     gpu_->set_enabled(status.available || status.requested);
-    main_->setGpuPreference(status.requested && status.gpuActive(), describeGpuStatus(status),
+    // Keep both selectors on the saved preference, even while the status
+    // text reports priming or CPU fallback.
+    main_->setGpuPreference(status.requested, describeGpuStatus(status),
                             describeGpuStatus(status, GpuStatusDetail::Summary), status.available);
   }
 
