@@ -32,7 +32,8 @@ The matching [Vellum 0.2.13 source](https://github.com/Generous-Corp/vellum/comm
 has an SDK archive of 75,520,545 bytes with SHA-256
 `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`.
 
-The first official-archive diagnostic used the CPU-default merge above.
+The first official-archive diagnostic used
+[the CPU-default revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/de14461d6ddbbc4aae03afa4e9323fe52c09ca03).
 All 117 SDK libraries, five executables and five bundled providers passed
 the forbidden-marker check. Ten functional groups passed, including 205
 eligibility cases, 44 A2 import cases, Lite and Full CPU restores at all
