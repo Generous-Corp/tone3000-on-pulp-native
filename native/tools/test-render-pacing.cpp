@@ -58,6 +58,30 @@ void ordinaryWaits() {
   }
 }
 
+void oddTicks() {
+  // Half of five ticks is two. The first half of an eleven-tick wait
+  // truncates to five. Keep the odd remainder for the next step.
+  FakeClock clock;
+  clock.pace(Time(11ns), 5ns);
+  check(clock.waits == std::vector<Time>{Time(5ns), Time(8ns), Time(9ns), Time(11ns)},
+        "integer midpoints round down and stop at the half-budget boundary");
+
+  using Coarse = std::chrono::time_point<std::chrono::steady_clock, std::chrono::milliseconds>;
+  for (auto budget : {1ms, 5ms}) {
+    Coarse current{};
+    std::vector<Coarse> waits;
+    t3k::render::waitForCallback(Coarse(11ms), budget, [&] { return current; },
+                                [&](Coarse wake) {
+                                  current = wake;
+                                  waits.push_back(wake);
+                                });
+    const auto expected = budget == 1ms ? std::vector<Coarse>{Coarse(11ms)}
+                                        : std::vector<Coarse>{Coarse(5ms), Coarse(8ms),
+                                                              Coarse(9ms), Coarse(11ms)};
+    check(waits == expected, "a coarse clock uses its own tick size");
+  }
+}
+
 void shortTail() {
   // Same endpoint rounding as a two-second 44.1 kHz render.
   const auto frameTime = [](int frame) {
@@ -113,6 +137,7 @@ void stalledOrLate() {
 
 int main() {
   ordinaryWaits();
+  oddTicks();
   shortTail();
   stalledOrLate();
   std::cout << checks << " checks, " << failures << " failures\n";

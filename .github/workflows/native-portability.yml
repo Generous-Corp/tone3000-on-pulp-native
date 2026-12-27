@@ -76,7 +76,7 @@ jobs:
           sdk="$RUNNER_TEMP/pulp-sdk"
           cmake -S native -B build-processor "${generator[@]}" \
             -DCMAKE_PREFIX_PATH="$sdk" -DT3K_PROCESSOR_ONLY=ON
-          cmake --build build-processor --config Release --parallel 2 --target tone3000-render-model
+          cmake --build build-processor --config Release --parallel 2 --target tone3000-render-model tone3000-test-render-pacing
           cmake -S native -B build-formats "${generator[@]}" \
             -DCMAKE_PREFIX_PATH="$sdk" -DT3K_FORMAT_TEST_ONLY=ON
           cmake --build build-formats --config Release --parallel 2 --target \
@@ -88,11 +88,14 @@ jobs:
             sdk_lib=$(cygpath -u "$RUNNER_TEMP/pulp-sdk/lib")
             export PATH="$sdk_lib:$PATH"
             renderer=build-processor/Release/tone3000-render-model.exe
+            pacing=build-processor/Release/tone3000-test-render-pacing.exe
             check=build-formats/Release/tone3000-check-rig-state.exe
           else
             renderer=build-processor/tone3000-render-model
+            pacing=build-processor/tone3000-test-render-pacing
             check=build-formats/tone3000-check-rig-state
           fi
+          "$pacing"
           clap=$(find build-formats -type f -name 'TONE3000 Format Test.clap')
           test -f "$clap"
           "$check" fixtures/model.nam fixtures/cabinet.wav "$PWD/$clap" \
