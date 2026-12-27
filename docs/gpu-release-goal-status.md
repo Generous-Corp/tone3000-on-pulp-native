@@ -1,9 +1,26 @@
 # TONE3000 GPU release status
 
 **v0.0.4 is on hold.** The [public release list](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases)
-showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 02:00 UTC.
+showed [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3) as latest, release ID 495037724, published 2026-12-23 18:25:53 UTC. The listed installer was 97,271,215 bytes, SHA-256 `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`. The last reconciliation was 2026-12-27 02:22 UTC.
 This ledger records a snapshot. Check the linked PRs for subsequent heads,
 CI and the standing review before using any source for a build.
+
+## 2026-12-27 at 02:22 UTC
+
+The latest public installer remains v0.0.3. TONE3000 had no open pull requests at the 02:20 check. [The merged eligibility change](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/53) keeps A2 on CPU.
+
+- **SDK.** [Pulp 1.315.0](https://github.com/Generous-Corp/pulp/releases/tag/v1.315.0) is held. Its [tagged source](https://github.com/Generous-Corp/pulp/commit/d1478eee1fe2e5ae0e811dd082ed7aeb89227c7f) excludes [the watcher repair](https://github.com/Generous-Corp/pulp/commit/890748783c437b3c8e6ef38bba61d424b7d02260). GitHub lists the Darwin arm64 SDK at 197,183,768 bytes with SHA-256 `a49b7645b0ebf109bb6705f8f8c0464b12b09167841e4f5a80410cbd5f62ed50`. M5s expedited [the Pulp 1.316.0 version change](https://github.com/Generous-Corp/pulp/pull/14322). It targets the watcher fix with [Vellum 0.2.13](https://github.com/Generous-Corp/vellum/releases/tag/v0.2.13). Verify the official archive, frozen inputs and marker scan before using it. This version change does not deliver the pending A2 work.
+- **Provider.** M5 owns the reference, shared I/O contract, program kind and CPU provider. M5s confirmed receipt of the first three and owns Dawn integration and admission. Ignore the earlier overlapping Dawn change. Astra cleared the revised reference `9efb4749f9acfbc1377b2225f6e5d2f31f432c0c` and program kind `ac1f68d58f79586ab2c2b321307440ce516abaf1`. The revised slot contract `ab69723b6d87cda516adb36e575e84182cea3b61` and integrated CPU provider `3cc70939722ba50497f58305c3f74e878f39df71` await review. All four commits are private. Target-Mac calibration, measured realtime admission and TONE playback remain open.
+- **Validation.** The governed M3 integration build passed 4,053 assertions in 19 cases per seed (11, 37, 823). The GPU audio group passed 89,787 assertions with 204 cases passed and one convolver case skipped. The four provider identity, conformance and WaveNet history CTests passed. These exercise integration and controls. They provide no A2 realtime evidence.
+- **Host and packaging.** The TONE partner owns independence and continued playback when one instance unloads. M5 owns the six-buffer diagnostic harness, SDK and unsigned stage verification, and live-host evidence checks. The SDK provenance reader in [Pulp PR 14279](https://github.com/Generous-Corp/pulp/pull/14279) needs compatibility with non-Vellum and development installs. Staging must independently hash the approved archives. Keep comparative performance work after v0.0.4. Shipping runtime tests, signed payload, notarization, live Logic, REAPER and Pro Tools checks, final review and publication all remain open.
+
+| Private M3 integration record | Bytes | SHA-256 |
+|---|---:|---|
+| A2 seed 11 | 172 | `6864ae3219cb5912331316aeaad3546151fbf0e16e4c2dee31fecb0f38d8284d` |
+| A2 seed 37 | 172 | `f58ef0eae3eab5927c8d0b1a79f30f14fd469575c5c12038c53b370efa02343e` |
+| A2 seed 823 | 173 | `b1cac346550285f9c2d201cfbbf30cf210f9645dd5be383eeb5e9eaf74a7ce5e` |
+| GPU audio group | 6,592 | `0421df2e4e84e6186cfdf6f30d2b6bc0f56ae535dd095ed44acf7ec960a977ff` |
+| Provider CTests | 813 | `e7fa67ca5102a62949d139c27e65033271faeea7bb5afc04bc42b0fec2cfb4e1` |
 
 ## 2026-12-27 at 02:00 UTC
 
