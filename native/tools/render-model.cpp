@@ -91,14 +91,18 @@ struct RenderShadowReport {
   // Hash once after processing. Only a paced GPU capture can report admission.
   // CPU references and isolated controls report selection separately.
   static void writeA2Evidence(const Processor& processor, std::size_t index,
-                              const Processor::GpuStatus& status, bool deadlineTelemetry,
+                              const Processor::GpuStatus& status, bool measuredRealtime,
+                              bool completeCapture, unsigned hostRate,
+                              std::size_t referenceDelay,
                               const pulp::audio::AudioFileData& laneInput,
                               const pulp::audio::AudioFileData& laneOutput,
                               bool isolatedControl) {
 #if T3K_HAS_A2_PROVIDER_API
+    if (!completeCapture) return;
     if (status.requested) {
-      if (!deadlineTelemetry || !canReportA2Admission(status)) return;
-    } else if (!canReportA2Control(status)) return;
+      if (!canReportA2Admission(status, measuredRealtime)) return;
+    } else if (!canReportA2Control(status) ||
+               !validA2ReferenceChainDelay(hostRate, referenceDelay)) return;
     std::lock_guard lock(processor.rigMutex_);
     const auto& rig = *processor.rig_;
     if (rig.route || rig.gpuRequested != status.requested || rig.blocks.size() != 1) return;
@@ -139,7 +143,8 @@ struct RenderShadowReport {
     if (status.requested) std::cout << " provider_admitted=1";
     std::cout << '\n';
 #else
-    (void)processor; (void)index; (void)status; (void)deadlineTelemetry;
+    (void)processor; (void)index; (void)status; (void)measuredRealtime;
+    (void)completeCapture; (void)hostRate; (void)referenceDelay;
     (void)laneInput; (void)laneOutput; (void)isolatedControl;
 #endif
   }
@@ -676,8 +681,8 @@ int main(int argc, char** argv) {
     pulp::audio::AudioFileData output{{
         std::vector<float>(input->num_frames()), std::vector<float>(input->num_frames())}, input->sample_rate};
     std::vector<pulp::audio::AudioFileData> laneInputs, laneOutputs;
+    bool a2Inputs = false;
     if (!laneOutputPrefix.empty()) {
-      bool a2Inputs = false;
       if (host) {
         const auto status = static_cast<const t3k::Processor&>(*host->processor()).gpuStatus();
         a2Inputs = status.a2LiteStages + status.a2FullStages != 0;
@@ -723,6 +728,15 @@ int main(int argc, char** argv) {
       }
     }
     const auto callbackCount = (input->num_frames() + block - 1) / block;
+    // Preserve ordinary hosted lane captures. Only the headless processor can
+    // prove per-instance model selection and independent A2 excitation.
+    const bool completeA2Capture =
+        t3k::supportsA2LaneAdmission(static_cast<bool>(host), instanceCount, a2Inputs) &&
+        t3k::hasAlignedA2Callbacks(input->num_frames(), block, callbackCount);
+    // Admission is a timed, non-burst measurement. A blocking or incomplete
+    // diagnostic may still render audio, but it cannot produce an A2 claim.
+    const bool measuredA2Realtime = paced && timingPath && !deadlineTelemetryPath.empty() &&
+                                    !deadlineBurst;
     if (timingPath) timings.reserve(callbackCount);
     if (!deadlineTelemetryPath.empty()) deadlineTimings.reserve(callbackCount);
 #if defined(__APPLE__)
@@ -872,7 +886,7 @@ int main(int argc, char** argv) {
     if (host) {
       const auto* processor = static_cast<t3k::Processor*>(host->processor());
       const auto status = processor->gpuStatus();
-      a2Renderer = status.a2LiteStages + status.a2FullStages != 0;
+      a2Renderer = completeA2Capture && status.a2LiteStages + status.a2FullStages != 0;
       a2Role = status.requested ? "admission"
                                 : (a2ControlRole == A2ControlRole::isolated ? "isolated" : "reference");
       if (a2Renderer)
@@ -884,8 +898,9 @@ int main(int argc, char** argv) {
       t3k::RenderShadowReport::writeA2(status);
       std::cout << '\n';
       if (instanceCount == 1)
-        t3k::RenderShadowReport::writeA2Evidence(*processor, 0, status, !deadlineTelemetryPath.empty(),
-                                                 *input, output, a2ControlRole == A2ControlRole::isolated);
+        t3k::RenderShadowReport::writeA2Evidence(
+            *processor, 0, status, measuredA2Realtime, completeA2Capture, input->sample_rate,
+            referenceChainDelay, *input, output, a2ControlRole == A2ControlRole::isolated);
       t3k::RenderShadowReport::writeEarlyCallbacks(status, 0);
       if (status.requested) {
         std::cout << "gpu_blocks=" << status.gpuBlocks << " fallback_blocks=" << status.fallbackBlocks
@@ -916,20 +931,12 @@ int main(int argc, char** argv) {
       const auto collect = [&](auto& instance) {
         const auto& processor = static_cast<const t3k::Processor&>(*instance.processor());
         const auto gpu = processor.gpuStatus();
-        if (laneOutputs.empty()) {
-          // There is no full extra-lane buffer to bind when lane output files
-          // were not requested. Fail closed by omitting the evidence event.
-          if (instanceIndex == 0)
-            t3k::RenderShadowReport::writeA2Evidence(processor, instanceIndex, gpu,
-                                                     !deadlineTelemetryPath.empty(), *input, output, false);
-        } else if (instanceIndex == 0) {
-          t3k::RenderShadowReport::writeA2Evidence(processor, instanceIndex, gpu,
-                                                   !deadlineTelemetryPath.empty(), *input, output, false);
-        } else {
-          t3k::RenderShadowReport::writeA2Evidence(processor, instanceIndex, gpu,
-                                                   !deadlineTelemetryPath.empty(),
-                                                   laneInputs[instanceIndex - 1],
-                                                   laneOutputs[instanceIndex - 1], false);
+        if (a2Renderer) {
+          const auto& source = instanceIndex ? laneInputs[instanceIndex - 1] : *input;
+          const auto& rendered = instanceIndex ? laneOutputs[instanceIndex - 1] : output;
+          t3k::RenderShadowReport::writeA2Evidence(
+              processor, instanceIndex, gpu, measuredA2Realtime, completeA2Capture,
+              input->sample_rate, referenceChainDelay, source, rendered, false);
         }
         gpuInstances += gpu.gpuActive() && !gpu.dropoutBlocks && !gpu.hasEarlyCallback();
         delivered += gpu.gpuBlocks;
@@ -991,7 +998,7 @@ int main(int argc, char** argv) {
         bytes << value << '\n';
       }
       if (!file) throw std::runtime_error("Could not write callback timings");
-      if (a2Renderer && !deadlineTelemetryPath.empty()) {
+      if (a2Renderer && measuredA2Realtime) {
         const auto serialized = bytes.str();
         const auto timingDigest = pulp::runtime::sha256_hex(
             reinterpret_cast<const std::uint8_t*>(serialized.data()), serialized.size());
@@ -1012,7 +1019,7 @@ int main(int argc, char** argv) {
         bytes << duration << ' ' << start << ' ' << budget << ' ' << slack << '\n';
       }
       if (!file) throw std::runtime_error("Could not write deadline telemetry");
-      if (a2Renderer && timingPath) {
+      if (a2Renderer && measuredA2Realtime) {
         const auto serialized = bytes.str();
         const auto deadlineDigest = pulp::runtime::sha256_hex(
             reinterpret_cast<const std::uint8_t*>(serialized.data()), serialized.size());

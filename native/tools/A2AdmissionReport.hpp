@@ -11,6 +11,34 @@
 
 namespace t3k {
 
+// The provider holds four model quanta before the first output is eligible.
+// Keep this identical to validate-a2-admission.py's STAGE_DELAY.
+inline constexpr std::size_t a2ReferenceChainDelay =
+    (a2::providerConfig.lead + 1) * static_cast<std::size_t>(GpuNam::blockSize);
+static_assert(a2ReferenceChainDelay == 512);
+
+// A2 evidence is only comparable when every measured callback has the host
+// block size. The renderer may still process a short tail for ordinary audio,
+// but that tail cannot be admitted as a full callback measurement.
+inline bool hasAlignedA2Callbacks(std::size_t totalFrames, std::size_t blockFrames,
+                                  std::size_t callbackCount) noexcept {
+  return totalFrames != 0 && blockFrames != 0 && totalFrames % blockFrames == 0 &&
+         callbackCount == totalFrames / blockFrames;
+}
+
+// The Python evidence checker accepts a raw CPU control only at 48 kHz. All
+// converted A2 controls use the matched 512-frame delay.
+inline bool validA2ReferenceChainDelay(unsigned rate, std::size_t delay) noexcept {
+  return delay == a2ReferenceChainDelay || (rate == 48000 && delay == 0);
+}
+
+// Four independent A2 lanes are currently prepared only by HeadlessHost.
+// Hosted VST3 copies therefore cannot establish the independent-lane claim.
+inline bool supportsA2LaneAdmission(bool headless, std::size_t instances,
+                                    bool independentInputs) noexcept {
+  return headless && (instances == 1 || (instances == 4 && independentInputs));
+}
+
 // Only four-instance A2 lane captures need this admission check, including
 // their CPU references. Other renders keep their existing excitation.
 inline bool validLaneExcitation(bool isA2, std::size_t instances, std::span<const float> left,
@@ -39,8 +67,10 @@ inline bool validLaneExcitation(bool isA2, std::size_t instances, std::span<cons
 
 // One evidence row describes one active model in one independent instance.
 // A preference, an accepted setup or historical GPU counts alone are insufficient.
-inline bool canReportA2Admission(const Processor::GpuStatus& status) noexcept {
-  return status.requested && status.available && status.problem.empty() && status.a2Refusal.empty() &&
+inline bool canReportA2Admission(const Processor::GpuStatus& status,
+                                 bool measuredRealtime) noexcept {
+  return measuredRealtime && status.requested && status.available && status.problem.empty() &&
+         status.a2Refusal.empty() &&
          status.a2LiteStages + status.a2FullStages == 1 && status.activeA2GpuStages == 1 &&
          status.gpuStages == 1 && status.activeGpuStages == 1 && !status.cpuStages &&
          !status.primingStages && !status.fallbackStages && !status.mixedDeliveryHistory &&

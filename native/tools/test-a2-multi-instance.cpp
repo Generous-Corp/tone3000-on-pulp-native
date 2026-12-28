@@ -520,6 +520,36 @@ void checkLaneExcitation() {
   require(!valid(), "nonfinite input passed after four valid phases");
 }
 
+void checkTelemetryContract() {
+  static_assert(t3k::a2ReferenceChainDelay == 512);
+  require(t3k::hasAlignedA2Callbacks(1024, 512, 2),
+          "aligned A2 callbacks were rejected");
+  require(!t3k::hasAlignedA2Callbacks(1025, 512, 3),
+          "incomplete final callback was accepted as a full measurement");
+  require(!t3k::hasAlignedA2Callbacks(1024, 512, 3),
+          "callback count mismatch was accepted");
+  require(!t3k::hasAlignedA2Callbacks(0, 512, 0),
+          "empty A2 telemetry was accepted");
+
+  require(t3k::validA2ReferenceChainDelay(44100, 512) &&
+              t3k::validA2ReferenceChainDelay(96000, 512) &&
+              t3k::validA2ReferenceChainDelay(48000, 0),
+          "the 512-frame A2 reference delay disagrees with the Python checker");
+  require(!t3k::validA2ReferenceChainDelay(44100, 0) &&
+              !t3k::validA2ReferenceChainDelay(48000, 256),
+          "unsupported A2 reference delay was accepted");
+
+  require(t3k::supportsA2LaneAdmission(true, 4, true),
+          "headless independent A2 lanes were rejected");
+  require(!t3k::supportsA2LaneAdmission(false, 4, true),
+          "hosted VST3 copies were accepted as independent A2 lanes");
+  require(t3k::supportsA2LaneAdmission(true, 1, false) &&
+              !t3k::supportsA2LaneAdmission(true, 4, false) &&
+              !t3k::supportsA2LaneAdmission(false, 1, true) &&
+              !t3k::supportsA2LaneAdmission(true, 2, true),
+          "A2 evidence allowed a missing lane, unsupported count or unverified host");
+}
+
 void checkAdmissionReporting() {
   // The offline receipt derives delivered blocks and latency from this setup.
   constexpr auto config = t3k::a2::providerConfig;
@@ -530,14 +560,16 @@ void checkAdmissionReporting() {
   delivered.gpuStages = delivered.activeGpuStages = delivered.activeA2GpuStages = 1;
   delivered.a2LiteStages = 1;
   delivered.gpuBlocks = delivered.completedBlocks = 8;
-  require(t3k::canReportA2Admission(delivered), "one delivered Lite stage should be reportable");
+  require(t3k::canReportA2Admission(delivered, true), "one delivered Lite stage should be reportable");
+  require(!t3k::canReportA2Admission(delivered, false),
+          "blocking or unmeasured A2 probe was reported as admission");
   delivered.a2LiteStages = 0;
   delivered.a2FullStages = 1;
-  require(t3k::canReportA2Admission(delivered), "one delivered Full stage should be reportable");
+  require(t3k::canReportA2Admission(delivered, true), "one delivered Full stage should be reportable");
   auto reject = [&](auto field, auto value) {
     auto changed = delivered;
     changed.*field = value;
-    require(!t3k::canReportA2Admission(changed), "ambiguous or inactive A2 delivery was reportable");
+    require(!t3k::canReportA2Admission(changed, true), "ambiguous or inactive A2 delivery was reportable");
   };
   reject(&Status::requested, false);
   reject(&Status::available, false);
@@ -562,7 +594,7 @@ void checkAdmissionReporting() {
   Status control{};
   control.available = true;
   control.cpuStages = control.a2LiteStages = 1;
-  require(t3k::canReportA2Control(control) && !t3k::canReportA2Admission(control) &&
+  require(t3k::canReportA2Control(control) && !t3k::canReportA2Admission(control, true) &&
               !t3k::canReportA2Control(delivered), "CPU control and GPU admission must be distinct");
   control.requested = true;
   require(!t3k::canReportA2Control(control), "a GPU request cannot be a CPU control");
@@ -576,6 +608,7 @@ void checkAdmissionReporting() {
 int main() {
   try {
     checkLaneExcitation();
+    checkTelemetryContract();
     checkAdmissionReporting();
     checkTierControls();
     const auto bytes = fixtureBytes();
