@@ -1,7 +1,10 @@
 #include "src/CatalogViews.hpp"
+#include "src/LevelControls.hpp"
 #include "src/MainScreen.hpp"
 #include "src/SettingsScreen.hpp"
+#include "A2Fixture.hpp"
 
+#include <pulp/format/headless.hpp>
 #include <pulp/runtime/trace_session.hpp>
 
 #include <vellum/canvas/skia_canvas.hpp>
@@ -13,7 +16,25 @@
 #include <fstream>
 #include <iostream>
 #include <optional>
+#include <stdexcept>
 #include <thread>
+#include <utility>
+
+namespace t3k {
+struct MainScreenTestAccess {
+  static const std::string& hint(const MainScreen& screen) { return screen.faceplateHint_; }
+};
+
+struct LevelControlsTestAccess {
+  static void failModelSwitch(LevelControls& editor) {
+    auto target = editor.processor_.catalogReplaceTarget(editor.selected_).value();
+    auto result = std::make_shared<LevelControls::PendingModelStep>(
+        LevelControls::PendingModelStep{target, {}, {}, true});
+    result->asset.error = "Could not switch the model";
+    editor.applyCatalogModelStep(std::move(result));
+  }
+};
+} // namespace t3k
 
 namespace {
 
@@ -134,10 +155,10 @@ int checkBlockOptions() {
   t3k::MainScreen::DetailState detail{
       .type = "NAM", .index = 0, .count = 1, .enabled = true,
       .hasModelTiers = true, .normalized = true};
-  root.addBlockOptions([&](bool full) {
+  root.addBlockOptions([&](bool full, t3k::MainScreen::TierInteraction) {
     detail.fullTier = full;
     root.setDetail(detail);
-  }, [&] {
+  }, [] { return t3k::MainScreen::TierInteraction{}; }, [&] {
     detail.normalized = !detail.normalized;
     root.setDetail(detail);
   });
@@ -163,8 +184,348 @@ int checkBlockOptions() {
   detail.enabled = false;
   root.setDetail(detail);
   if (click(839, 413, "Normalize block output")) return 1;
-  std::cout << "Block options reveal A2 and normalization actions and respect bypass.\n";
+  const auto checked = [&](float x, std::string_view label, std::string_view state) {
+    root.layout_children_if_needed();
+    auto* action = dynamic_cast<vellum::view::TextButton*>(root.hit_test({x, 149}));
+    return action && action->label() == label && action->access_checked() == state;
+  };
+  detail.enabled = true;
+  detail.fullTier = true;
+  root.setDetail(detail);
+  if (!checked(174, "Use A2-Lite for this block", "false") ||
+      !checked(206, "Use A2-Full for this block", "true")) return 1;
+  detail.genericTiers = detail.intermediateTier = true;
+  detail.fullTier = false;
+  root.setDetail(detail);
+  if (!checked(174, "Use minimum size for this block", "false") ||
+      !checked(206, "Use maximum size for this block", "false")) return 1;
+  detail.genericTiers = detail.intermediateTier = false;
+  root.setDetail(detail);
+  if (!checked(174, "Use A2-Lite for this block", "true") ||
+      !checked(206, "Use A2-Full for this block", "false")) return 1;
+  // Do not move the pointer while the tier labels change or disappear.
+  for (bool full : {false, true}) {
+    detail.fixedTier = false;
+    detail.showTierControls = true;
+    detail.genericTiers = true;
+    root.setDetail(detail);
+    root.layout_children_if_needed();
+    auto* hovered = dynamic_cast<vellum::view::TextButton*>(root.hit_test({full ? 206.f : 174.f, 149}));
+    if (!hovered) return 1;
+    hovered->set_hovered(true);
+    if (t3k::MainScreenTestAccess::hint(root) != (full ? "Use maximum size for this block" :
+                                                        "Use minimum size for this block")) return 1;
+    detail.genericTiers = false;
+    root.setDetail(detail);
+    if (t3k::MainScreenTestAccess::hint(root) != (full ? "Use A2-Full for this block" :
+                                                        "Use A2-Lite for this block")) return 1;
+    detail.fullTier = full;
+    detail.fixedTier = true;
+    detail.showTierControls = false;
+    root.setDetail(detail);
+    if (hovered->visible() || !t3k::MainScreenTestAccess::hint(root).empty()) {
+      std::cerr << "Fixed " << (full ? "Full" : "Lite") << " retained a hidden tier hint\n";
+      return 1;
+    }
+  }
+  detail.fixedTier = false;
+  detail.hasModelTiers = false;
+  root.setDetail(detail);
+  if (click(206, 149, "Use A2-Full for this block") || click(174, 149, "Use A2-Lite for this block")) return 1;
+  std::cout << "Block options track A2 and generic tiers, single models, normalization and bypass.\n";
   return 0;
+}
+
+class CaptureEditorContext final : public pulp::format::EditorContext {
+public:
+  explicit CaptureEditorContext(pulp::format::ParamPort& params) : params_(params) {}
+  pulp::format::ParamPort& params() override { return params_; }
+  pulp::format::VisualPort* visuals() override { return nullptr; }
+  bool request_resize(const pulp::format::EditorSize&) override { return true; }
+  bool host_action(const pulp::format::HostActionRequest&) override { return false; }
+  pulp::format::EditorHostKind host_kind() const override { return pulp::format::EditorHostKind::standalone; }
+
+private:
+  pulp::format::ParamPort& params_;
+};
+
+enum class TierCheck { restore, accessibility, gpuLite, gpuFull };
+
+int checkEditorTierActions(TierCheck mode) try {
+  using namespace t3k::fixtures;
+  using Button = vellum::view::TextButton;
+  using Role = vellum::view::View::AccessRole;
+  const auto bytes = [](const Json& root) {
+    const auto text = root.dump();
+    return std::vector<std::uint8_t>(text.begin(), text.end());
+  };
+  const auto factory = []() -> std::unique_ptr<pulp::format::Processor> {
+    return std::make_unique<t3k::Processor>(std::string{});
+  };
+  // Independent hosts prevent replacement policy from seeding the restore fixtures.
+  const auto save = [&](const Json& root, float size, bool automaticMix = false) {
+    pulp::format::HeadlessHost source(factory);
+    auto& rig = static_cast<t3k::Processor&>(*source.processor());
+    rig.loadCatalogAsset(bytes(root), true, false);
+    auto settings = rig.blockSettings(0).value();
+    if (automaticMix) settings.mix = -1.0f;
+    settings.modelSize = size;
+    if (!rig.setBlockSettings(0, settings)) throw std::runtime_error("cannot seed model size");
+    return source.save_state();
+  };
+  auto generic = a2Container();
+  for (auto& entry : generic["config"]["submodels"]) {
+    entry["model"] = {{"version", "0.5.0"}, {"architecture", "Linear"}, {"sample_rate", 48000},
+                      {"config", {{"receptive_field", 1}, {"bias", false}}},
+                      {"weights", Json::array({entry.at("max_value")})}};
+  }
+  const auto genericState = save(generic, 0.0f);
+  auto reversed = a2Container();
+  auto& children = reversed["config"]["submodels"];
+  const auto lite = children.at(0);
+  const auto full = children.at(1);
+  children = Json::array({full, lite});
+  children[0]["max_value"] = 0.375;
+  children[1]["max_value"] = 1.0;
+  const auto reversedState = save(reversed, 1.0f);
+  const auto automaticState = save(reversed, 1.0f, true);
+  if (automaticState == reversedState)
+    throw std::runtime_error("automatic and explicit mix fixtures have identical serialized state");
+  const auto reversedFullState = save(reversed, 0.25f);
+  auto single = a2Container();
+  single["config"]["submodels"] = Json::array({full});
+  const auto singleState = save(single, 0.0f);
+  auto singleLite = a2Container();
+  singleLite["config"]["submodels"] = Json::array({lite});
+  singleLite["config"]["submodels"][0]["max_value"] = 1.0;
+  const auto singleLiteState = save(singleLite, 0.0f);
+
+  pulp::format::HeadlessHost host(factory);
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  const auto restore = [&](const char* name, const auto& state) {
+    const auto generation = processor.restoreGeneration();
+    if (!host.load_state(state) || processor.restoreGeneration() != generation + 1)
+      throw std::runtime_error(std::string(name) + " restore failed or generation did not advance");
+  };
+  const bool afterGpu = mode == TierCheck::gpuLite || mode == TierCheck::gpuFull;
+  const bool startsFull = mode == TierCheck::gpuLite;
+  if (mode == TierCheck::restore) {
+    restore("generic", genericState);
+  } else {
+    restore("reversed", startsFull ? reversedFullState : reversedState);
+  }
+  if (afterGpu) {
+    const auto a1 = Json::parse(R"({"architecture":"WaveNet","version":"0.5.1","sample_rate":48000,
+      "config":{"head_scale":1.0,"layers":[{"input_size":1,"condition_size":1,"channels":1,"kernel_size":1,
+                                           "head_size":1,"head_bias":false,"activation":"Tanh","dilations":[1]}]},
+      "weights":[0,0,0,0,0,0,0,1]})");
+    processor.setGpuRequested(false);
+    processor.loadCatalogAsset(bytes(a1), true, true);
+    host.prepare(48000, 128, 2, 2);
+    if (processor.blockCount() != 2 || processor.gpuStatus().gpuEligibleStages != 1)
+      throw std::runtime_error("expected a prepared rig with an A1 GPU candidate and the A2 model");
+  }
+  pulp::format::StateStoreParamPort port(processor.state());
+  pulp::vellum::ParamPortModel params(port);
+  CaptureEditorContext context(port);
+  pulp::vellum::EditorEnv env(context, params);
+  t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest);
+  editor.set_bounds({0, 0, 1024, 614});
+  editor.editor_opened();
+  const auto button = [&](float x, float y, const char* label) {
+    editor.layout_children_if_needed();
+    auto* hit = editor.hit_test({x, y});
+    auto* action = dynamic_cast<Button*>(hit);
+    if (!action || action->label() != label || action->access_label() != label || !action->is_enabled())
+      throw std::runtime_error(std::string("expected enabled '") + label + "', hit '" +
+                               (hit ? hit->access_label() : "<nothing>") + "'");
+    return action;
+  };
+  const auto click = [](Button* action) {
+    action->on_mouse_down({8, 8});
+    action->on_mouse_up({8, 8});
+  };
+  click(button(226, 267, "NAM block 1"));
+  const auto check = [&](const char* step, bool a2, bool high, float size) {
+    const auto settings = processor.blockSettings(0);
+    if (!settings || settings->modelSize != size)
+      throw std::runtime_error(std::string(step) + " expected size " + std::to_string(size) +
+                               ", got " + (settings ? std::to_string(settings->modelSize) : "no block"));
+    if (a2) {
+      const auto child = t3k::importA2Model(bytes(reversed), settings->modelSize);
+      if (!child || child->index != (high ? 0 : 1) ||
+          child->kind != (high ? t3k::A2Model::Kind::Full : t3k::A2Model::Kind::Lite))
+        throw std::runtime_error(std::string(step) + " selected the wrong reversed child");
+    }
+    auto* low = button(174, 149, a2 ? "Use A2-Lite for this block" : "Use minimum size for this block");
+    auto* upper = button(206, 149, a2 ? "Use A2-Full for this block" : "Use maximum size for this block");
+    for (auto* action : {low, upper}) {
+      const auto expected = (action == upper) == high ? "true" : "false";
+      if (action->access_role() != Role::radio || action->access_checked() != expected)
+        throw std::runtime_error(std::string(step) + " " + action->label() + " expected radio checked=" +
+                                 expected + ", got " + action->access_checked());
+    }
+    std::cout << step << " size " << size << ", " << (high ? upper : low)->label() << " checked\n";
+    return std::pair{low, upper};
+  };
+
+  if (afterGpu) {
+    auto [liteAction, fullAction] = check("before selecting GPU", true, startsFull, startsFull ? 0.25f : 1.0f);
+    const auto generation = processor.restoreGeneration();
+    const auto before = processor.catalogReplaceTarget(0).value().identity.lock();
+    click(button(972, 595, "GPU for 48 kHz A1 · 44.1, 48 or 96 kHz host"));
+    const auto after = processor.catalogReplaceTarget(0).value().identity.lock();
+    if (!processor.gpuStatus().requested || !before || !after || before == after ||
+        processor.restoreGeneration() != generation)
+      throw std::runtime_error("GPU selection did not replace the A2 asset at the same restore generation");
+    editor.editor_idle();
+    click(startsFull ? liteAction : fullAction);
+    check(startsFull ? "first Lite click after GPU" : "first Full click after GPU",
+          true, !startsFull, startsFull ? 1.0f : 0.0f);
+    editor.editor_closing();
+    host.release();
+    return 0;
+  }
+
+  if (mode == TierCheck::accessibility) {
+    auto [liteAction, fullAction] = check("visible accessibility actions", true, false, 1.0f);
+    fullAction->on_click();
+    check("direct Full activation", true, true, 0.0f);
+    liteAction->on_click();
+    check("direct Lite activation", true, false, 1.0f);
+    auto* faceplate = fullAction->parent();
+    const auto beforeHide = host.save_state();
+    faceplate->set_visible(false);
+    fullAction->on_click();
+    faceplate->set_visible(true);
+    if (host.save_state() != beforeHide)
+      throw std::runtime_error("direct activation changed state while the faceplate was hidden");
+    restore("reversed Full before accessibility action", reversedFullState);
+    liteAction->on_click();
+    if (host.save_state() != reversedFullState)
+      throw std::runtime_error("direct activation from the stale view changed restored state");
+    editor.editor_idle();
+    liteAction->on_click();
+    check("direct Lite activation after restore refresh", true, false, 1.0f);
+    editor.editor_closing();
+    return 0;
+  }
+
+  click(check("generic restore", false, false, 0.0f).second);
+  check("maximum click", false, true, 1.0f);
+  restore("reversed Lite", reversedState);
+  editor.editor_idle();
+  click(check("reversed restore", true, false, 1.0f).second);
+  auto [low, high] = check("Full click", true, true, 0.0f);
+
+  // A stale view must not apply a click even before the first idle refresh.
+  restore("pre-idle reversed Full", reversedFullState);
+  click(low);
+  if (host.save_state() != reversedFullState)
+    throw std::runtime_error("stale pre-idle click changed restored state");
+  editor.editor_idle();
+  check("pre-idle click ignored", true, true, 0.25f);
+
+  // A restore between pointer-down and pointer-up must cancel each old tier action.
+  low->on_mouse_down({8, 8});
+  restore("reversed Full", reversedFullState);
+  editor.editor_idle();
+  low->on_mouse_up({8, 8});
+  if (host.save_state() != reversedFullState) throw std::runtime_error("stale Lite click changed restored state");
+  auto [staleLite, staleFull] = check("restored Full", true, true, 0.25f);
+  (void)staleLite;
+  staleFull->on_mouse_down({8, 8});
+  restore("reversed Lite after Full press", reversedState);
+  editor.editor_idle();
+  staleFull->on_mouse_up({8, 8});
+  if (host.save_state() != reversedState)
+    throw std::runtime_error("stale Full click changed restored state");
+  auto [keyboardLite, keyboardFull] = check("keyboard source", true, false, 1.0f);
+  keyboardFull->on_mouse_down({8, 8});
+  keyboardFull->on_mouse_cancel({8, 8});
+  keyboardFull->on_mouse_up({8, 8});
+  check("cancelled pointer release", true, false, 1.0f);
+  keyboardFull->on_mouse_down({8, 8});
+  keyboardFull->on_mouse_up({-2, 8});
+  check("release outside tier control", true, false, 1.0f);
+  keyboardFull->on_mouse_down({8, 8});
+  t3k::LevelControlsTestAccess::failModelSwitch(editor);
+  check("press before release", true, false, 1.0f);
+  keyboardFull->on_mouse_up({8, 8});
+  check("Full click across failed model switch", true, true, 0.0f);
+  keyboardLite->on_key_event({.key = vellum::view::KeyCode::enter, .is_down = true});
+  t3k::LevelControlsTestAccess::failModelSwitch(editor);
+  keyboardLite->on_key_event({.key = vellum::view::KeyCode::enter, .is_down = false});
+  check("Lite key across failed model switch", true, false, 1.0f);
+  keyboardLite->on_key_event({.key = vellum::view::KeyCode::space, .is_down = true});
+  restore("reversed Full after keyboard press", reversedFullState);
+  editor.editor_idle();
+  keyboardLite->on_key_event({.key = vellum::view::KeyCode::space, .is_down = true, .is_repeat = true});
+  keyboardLite->on_key_event({.key = vellum::view::KeyCode::space, .is_down = false});
+  if (host.save_state() != reversedFullState)
+    throw std::runtime_error("stale keyboard tier activation changed restored state");
+  click(check("stale activation ignored", true, true, 0.25f).first);
+  check("Lite click", true, false, 1.0f);
+  restore("same-size automatic mix", automaticState);
+  editor.editor_idle();
+  auto* sameSizeLite = check("same-size source", true, false, 1.0f).first;
+  const std::pair noHistory{false, false};
+  if (host.save_state() != automaticState || processor.historyAvailability() != noHistory)
+    throw std::runtime_error("automatic mix restore did not start with a clean undo history");
+  click(sameSizeLite);
+  if (host.save_state() != automaticState || processor.historyAvailability() != noHistory)
+    throw std::runtime_error("same-size tier activation changed automatic mix or created undo history");
+
+  auto [replacementLite, replacementFull] = check("replacement source", true, false, 1.0f);
+  (void)replacementFull;
+  replacementLite->on_mouse_down({8, 8});
+  const auto replacementTarget = processor.catalogReplaceTarget(0);
+  if (!replacementTarget) throw std::runtime_error("replacement target was unavailable");
+  processor.loadCatalogAsset(bytes(generic), true, false, replacementTarget);
+  const auto replacedState = host.save_state();
+  editor.editor_idle();
+  replacementLite->on_mouse_up({8, 8});
+  if (host.save_state() != replacedState)
+    throw std::runtime_error("stale tier click changed a replaced block");
+  restore("reversed after replacement", reversedState);
+  editor.editor_idle();
+
+  restore("single", singleState);
+  editor.editor_idle();
+  button(139, 149, "Bypass block"); // Detail must still be open.
+  const auto fixedFull = processor.blockTierOptions(0);
+  if (!fixedFull || !fixedFull->a2 || fixedFull->selectable || !fixedFull->high() || low->visible() || high->visible())
+    throw std::runtime_error("single Full child lost fixed quality or retained tier controls");
+  editor.layout_children_if_needed();
+  auto* fixedQuality = dynamic_cast<vellum::view::Label*>(editor.hit_test({174, 149}));
+  if (!fixedQuality || fixedQuality->text() != "A2-Full quality" ||
+      fixedQuality->access_label() != "A2-Full quality")
+    throw std::runtime_error("single Full child is missing visual or accessible quality");
+  for (float x : {174.f, 206.f}) {
+    auto* hit = editor.hit_test({x, 149});
+    if (hit && hit->access_role() == Role::radio)
+      throw std::runtime_error("single child retained action " + hit->access_label());
+  }
+  // Simulate a queued accessibility action after both buttons disappeared.
+  low->on_click();
+  high->on_click();
+  if (host.save_state() != singleState) throw std::runtime_error("hidden action modified single-child state");
+  restore("single Lite", singleLiteState);
+  editor.editor_idle();
+  const auto fixedLite = processor.blockTierOptions(0);
+  if (!fixedLite || !fixedLite->a2 || fixedLite->selectable || !fixedLite->low())
+    throw std::runtime_error("single Lite child lost fixed quality or retained tier controls");
+  editor.layout_children_if_needed();
+  fixedQuality = dynamic_cast<vellum::view::Label*>(editor.hit_test({174, 149}));
+  if (!fixedQuality || fixedQuality->text() != "A2-Lite quality" ||
+      fixedQuality->access_label() != "A2-Lite quality")
+    throw std::runtime_error("single Lite child is missing visual or accessible quality");
+  editor.editor_closing();
+  std::cout << "Single-child A2-Lite and A2-Full quality stayed visible and accessible without tier actions.\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << "Editor restore tier check failed: " << error.what() << '\n';
+  return 1;
 }
 
 int checkGallery() {
@@ -576,6 +937,17 @@ int checkBlockEqControls() {
 
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-block-options") return checkBlockOptions();
+  if (argc == 2 && std::string_view(argv[1]) == "--check-editor-restore-tier-actions")
+    return checkEditorTierActions(TierCheck::restore);
+  if (argc == 2 && std::string_view(argv[1]) == "--check-editor-tier-accessibility")
+    return checkEditorTierActions(TierCheck::accessibility);
+  if (argc == 3 && std::string_view(argv[1]) == "--check-editor-tier-after-gpu") {
+    const std::string_view tier = argv[2];
+    if (tier == "lite") return checkEditorTierActions(TierCheck::gpuLite);
+    if (tier == "full") return checkEditorTierActions(TierCheck::gpuFull);
+    std::cerr << "Usage: tone3000-capture-main --check-editor-tier-after-gpu lite|full\n";
+    return 2;
+  }
   if (argc == 3 && std::string_view(argv[1]) == "--check-settings") return checkSettings(argv[2]);
   if (argc == 2 && std::string_view(argv[1]) == "--check-gallery") return checkGallery();
   if (argc == 2 && std::string_view(argv[1]) == "--check-presets") return checkPresetControls();
@@ -622,7 +994,9 @@ int main(int argc, char** argv) {
   const bool tuner = tunerFixture != std::end(tunerFixtures);
   if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings &&
       !mono && !catalogCards && !routed) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--tuner|--settings] or --check-gallery or --check-presets\n"
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--tuner|--settings] or --check-gallery or --check-presets or --check-editor-restore-tier-actions\n"
+                 "       tone3000-capture-main --check-editor-tier-accessibility\n"
+                 "       tone3000-capture-main --check-editor-tier-after-gpu lite|full\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"
                  "       tone3000-capture-main <capture.png> --catalog-cards\n"
                  "       tone3000-capture-main <capture.png> --routed [<reference fixture images>]\n"
@@ -705,7 +1079,8 @@ int main(int argc, char** argv) {
     }, action);
     root.addBlockEqControls([](const auto&) {});
     if (blockOptions) {
-      root.addBlockOptions([](bool) {}, action);
+      root.addBlockOptions([](bool, t3k::MainScreen::TierInteraction) {},
+                           [] { return t3k::MainScreen::TierInteraction{}; }, action);
       display.showTierControls = true;
       display.fullTier = true;
       display.showNormalize = true;

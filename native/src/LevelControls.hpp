@@ -32,9 +32,11 @@ namespace t3k {
 class LevelControls final : public vellum::view::View {
   using CatalogActivity = CatalogRefreshPolicy::Activity;
 public:
-  LevelControls(pulp::vellum::EditorEnv& env, pulp::format::Processor& processor)
-      : processor_(static_cast<Processor&>(processor)),
-        presetFolder_(userPresetDirectory()), params_(env.params) {
+  enum class Context { plugin, offlineTierTest };
+  LevelControls(pulp::vellum::EditorEnv& env, pulp::format::Processor& processor,
+                Context context = Context::plugin)
+      : processor_(static_cast<Processor&>(processor)), offlineTierTest_(context == Context::offlineTierTest),
+        presetFolder_(offlineTierTest_ ? std::filesystem::path{} : userPresetDirectory()), params_(env.params) {
     PULP_TRACE_SCOPE_NAMED("lifecycle", "tone3000_editor_construct");
     flex().direction = vellum::view::FlexDirection::column;
     auto controls = std::make_unique<vellum::view::View>();
@@ -143,9 +145,14 @@ public:
     addBlockToggle(*modelOptions, "Active", enabled_, [](BlockSettings& settings, bool on) {
       settings.enabled = on;
     });
-    addBlockToggle(*modelOptions, "Full Tier", tier_, [](BlockSettings& settings, bool on) {
-      settings.modelSize = on ? 1.0f : 0.0f;
-    });
+    auto tier = std::make_unique<vellum::view::ToggleButton>();
+    tier_ = tier.get();
+    tier_->set_label("A2-Full");
+    tier_->flex().preferred_width = 110;
+    tier_->flex().preferred_height = 34;
+    // ToggleButton dispatches on press. Use the same displayed snapshot as the radios.
+    tier_->on_toggle = [this](bool high) { applyTier(high, displayedTier_); };
+    modelOptions->add_child(std::move(tier));
     addBlockToggle(*modelOptions, "Normalize", normalize_, [](BlockSettings& settings, bool on) {
       settings.normalizeModel = on;
     });
@@ -263,12 +270,10 @@ public:
           const bool copied = vellum::platform::Clipboard::set_text(link);
           showMainNotice(copied ? "Link Copied" : "Could not copy link");
         });
-    main_->addBlockOptions([this](bool full) {
-      if (auto settings = processor_.blockSettings(selected_); settings && processor_.blockHasTiers(selected_)) {
-        settings->modelSize = full ? 1.0f : 0.0f;
-        updateSelectedSettings(*settings);
-        refreshBlock();
-      }
+    main_->addBlockOptions([this](bool full, MainScreen::TierInteraction interaction) {
+      applyTier(full, std::move(interaction));
+    }, [this] {
+      return displayedTier_;
     }, [this] {
       if (auto settings = processor_.blockSettings(selected_); settings && processor_.blockIsModel(selected_)) {
         settings->normalizeModel = !settings->normalizeModel;
@@ -377,7 +382,8 @@ public:
                               processor_.hasBranchedRouting());
     main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
     add_child(std::move(main));
-    auto settings = std::make_unique<SettingsScreen>(editorPreferencesPath(), [this] { showSettings(false); },
+    auto settings = std::make_unique<SettingsScreen>(offlineTierTest_ ? std::string{} : editorPreferencesPath(),
+        [this] { showSettings(false); },
         [this](bool show) {
           showGate_ = show;
           updateGateVisibility();
@@ -387,8 +393,10 @@ public:
     updatePitchVisibility();
     settings_->set_visible(false);
     add_child(std::move(settings));
-    addAboutView();
-    addCatalogView();
+    if (!offlineTierTest_) {
+      addAboutView();
+      addCatalogView();
+    }
     refreshBlock();
   }
 
@@ -421,6 +429,8 @@ public:
   }
 
   void editor_idle() {
+    if (processor_.restoreGeneration() != lastRestoreGeneration_) refreshBlock();
+    if (offlineTierTest_) return; // Never start catalog, artwork or saved sign-in work in the harness.
     updateGateVisibility();
     updatePitchVisibility();
     refreshAlign();
@@ -580,7 +590,7 @@ public:
     modelPickerJob_.cancel();
     modelPickerRequest_.reset();
     main_->closeModelPicker();
-    if (catalog_->visible() || (signIn_ && signIn_->visible())) closeCatalog();
+    if ((catalog_ && catalog_->visible()) || (signIn_ && signIn_->visible())) closeCatalog();
     stopMetering();
   }
 
@@ -704,6 +714,8 @@ private:
   void selectGpu(bool requested) {
     try {
       processor_.setGpuRequested(requested);
+      // Switching engines can replace the asset backing the displayed tiers.
+      refreshBlock();
       mainNoticeUntil_ = {};
       main_->setNotice({});
       showGpuStatus();
@@ -1329,7 +1341,11 @@ private:
 
   void finishCatalogModelStep() {
     if (!modelStep_ || !modelStepJob_.is_finished()) return;
-    auto result = std::exchange(modelStep_, {});
+    applyCatalogModelStep(std::exchange(modelStep_, {}));
+  }
+
+  friend struct LevelControlsTestAccess;
+  void applyCatalogModelStep(std::shared_ptr<PendingModelStep> result) {
     if (result->asset.needsSignIn) expireCatalogSignIn();
     if (!detailOpen_ || selected_ != result->target.index || !main_->visible()) {
       refreshBlock();
@@ -1506,6 +1522,7 @@ private:
   }
 
   void refreshBlock() {
+    lastRestoreGeneration_ = processor_.restoreGeneration();
     refreshHistory();
     refreshAlign();
     updateMainGpuStatus(processor_.gpuStatus());
@@ -1517,7 +1534,7 @@ private:
     for (std::size_t index = 0; index < count; ++index) {
       auto names = processor_.blockNames(index);
       std::shared_ptr<CatalogArtwork> artwork;
-      if (!names.artwork.empty()) {
+      if (!offlineTierTest_ && !names.artwork.empty()) {
         auto [entry, added] = visibleArtwork.try_emplace(names.artwork);
         if (added) {
           const auto existing = chainArtwork_.find(names.artwork);
@@ -1543,6 +1560,17 @@ private:
                                       + std::to_string(selected_ + 1) + " of " + std::to_string(count)
                                 : "No blocks");
     const auto settings = processor_.blockSettings(selected_);
+    // A restore may precede the next idle event. A new press still targets
+    // the model and generation shown on screen, even in that interval.
+    MainScreen::TierInteraction target{lastRestoreGeneration_, selected_, {}};
+    const auto tiers = processor_.blockTierOptions(selected_, &target.identity);
+    // A failed asynchronous model switch refreshes the same controls. Keep
+    // the original press only while it still refers to that exact target.
+    if (!tiers || !tiers->selectable || target.generation != displayedTier_.generation ||
+        target.index != displayedTier_.index || target.identity.expired() ||
+        target.identity.lock() != displayedTier_.identity.lock())
+      main_->cancelTierActions();
+    displayedTier_ = std::move(target);
     if (!settings) detailOpen_ = false;
     if (detailOpen_) {
       auto names = processor_.blockNames(selected_);
@@ -1551,23 +1579,26 @@ private:
         if (gear.id == names.gear) gearLabel = gear.label;
       main_->setDetail(MainScreen::DetailState{
           processor_.blockIsModel(selected_) ? "NAM" : "IR", selected_, count, settings->enabled,
-          std::move(names.tone), std::move(names.model), processor_.blockHasTiers(selected_), selectedArtwork,
+          std::move(names.tone), std::move(names.model), tiers.has_value(), selectedArtwork,
           names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_, std::move(gearLabel), settings->eq, names.toneId,
-          settings->modelSize > 0.0f, settings_->fullDefault(), settings_->showsBlockSize(),
+          tiers && tiers->high(), tiers && tiers->a2 && settings_->fullDefault(),
+          tiers && tiers->selectable && (offlineTierTest_ || settings_->showsBlockSize()),
           settings_->showsBlockNormalize() && processor_.blockIsModel(selected_), settings->normalizeModel,
-          names.modelPosition, names.modelCount});
+          names.modelPosition, names.modelCount, tiers && !tiers->a2, tiers && !tiers->high() && !tiers->low(),
+          tiers && tiers->a2 && !tiers->selectable});
     } else {
       main_->setDetail({});
     }
     for (auto* knob : blockKnobs_) knob->set_visible(settings.has_value());
     enabled_->set_visible(settings.has_value());
-    tier_->set_visible(processor_.blockHasTiers(selected_));
+    tier_->set_visible(tiers && tiers->selectable);
+    if (tiers) tier_->set_label(tiers->a2 ? "A2-Full" : "Maximum size");
     normalize_->set_visible(processor_.blockIsModel(selected_));
     stereoIr_->set_visible(processor_.blockHasStereoIr(selected_));
     updateBlockMetering();
     if (!settings) return;
     enabled_->set_on(settings->enabled);
-    tier_->set_on(settings->modelSize > 0.0f);
+    tier_->set_on(tiers && tiers->high());
     normalize_->set_on(settings->normalizeModel);
     stereoIr_->set_on(settings->stereoIr);
     blockKnobs_[0]->set_value(settings->input);
@@ -1579,7 +1610,7 @@ private:
   }
 
   void addBlockToggle(vellum::view::View& row, const char* label, vellum::view::ToggleButton*& handle,
-                      void (*update)(BlockSettings&, bool)) {
+                      auto update) {
     auto toggle = std::make_unique<vellum::view::ToggleButton>();
     toggle->set_label(label);
     toggle->flex().preferred_width = 110;
@@ -1587,8 +1618,10 @@ private:
     toggle->on_toggle = [this, update](bool on) {
       try {
         if (auto settings = processor_.blockSettings(selected_)) {
+          const auto before = *settings;
           update(*settings, on);
-          processor_.setBlockSettings(selected_, *settings);
+          if (before != *settings)
+            processor_.setBlockSettings(selected_, *settings, lastRestoreGeneration_);
         }
       } catch (const std::exception& error) {
         status_->set_text(error.what());
@@ -1611,9 +1644,19 @@ private:
     row.add_child(std::move(knob));
   }
 
-  void updateSelectedSettings(BlockSettings settings) {
+  void applyTier(bool high, MainScreen::TierInteraction interaction) {
     try {
-      if (processor_.setBlockSettings(selected_, settings)) refreshHistory();
+      if (interaction.index == selected_)
+        processor_.setBlockTier({interaction.index, interaction.identity}, interaction.generation, high);
+    } catch (const std::exception& error) {
+      status_->set_text(error.what());
+    }
+    refreshBlock();
+  }
+
+  void updateSelectedSettings(BlockSettings settings, std::optional<uint64_t> generation = {}) {
+    try {
+      if (processor_.setBlockSettings(selected_, settings, generation)) refreshHistory();
     } catch (const std::exception& error) {
       status_->set_text(error.what());
       if (detailOpen_) showMainNotice(error.what());
@@ -1749,6 +1792,7 @@ private:
   }
 
   Processor& processor_;
+  const bool offlineTierTest_;
   PresetFolder presetFolder_;
   pulp::vellum::ParamPortModel& params_;
   MainScreen* main_ = nullptr;
@@ -1825,6 +1869,8 @@ private:
   vellum::view::ToggleButton* normalize_ = nullptr;
   vellum::view::ToggleButton* stereoIr_ = nullptr;
   std::size_t selected_ = 0;
+  uint64_t lastRestoreGeneration_ = 0;
+  MainScreen::TierInteraction displayedTier_;
   std::array<vellum::view::Knob*, 3> blockKnobs_{};
   std::vector<vellum::view::ParameterBinding> bindings_;
   vellum::platform::MainThreadScope dialogScope_;

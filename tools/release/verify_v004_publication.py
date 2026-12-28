@@ -58,7 +58,7 @@ def verify(args):
             and HEX64.fullmatch(receipt["package_sha256"]) and re.fullmatch("[A-Z0-9]{10}", receipt["team"]),
             "invalid installer receipt")
     require_retail_aax(receipt)
-    verify_archive_pins(SimpleNamespace(**receipt))
+    verify_archive_pins(SimpleNamespace(**receipt), release=True)
     source = receipt["source"]
     release_id = args.release_id
     require(all(map(positive, (release_id, args.package_id, args.checksum_id)))

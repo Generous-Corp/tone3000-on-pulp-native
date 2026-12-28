@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -32,6 +34,11 @@ public:
   static constexpr int coreHeight = 578;
   static constexpr int hintHeight = 36;
   static constexpr int designHeight = coreHeight + hintHeight;
+
+  class QualityLabel final : public vellum::view::Label {
+  public:
+    void paint(vellum::canvas::Canvas&) override {}
+  };
 
   MainScreen(std::function<void(std::size_t)> select, std::function<void()> account,
              std::function<void(bool)> selectGpu, std::function<void()> resetRig)
@@ -52,6 +59,10 @@ public:
     auto gallery = std::make_unique<ChainGallery>(std::move(select));
     gallery_ = gallery.get();
     add_child(std::move(gallery));
+    auto tierLabel = std::make_unique<QualityLabel>();
+    detailTierLabel_ = tierLabel.get();
+    detailTierLabel_->set_visible(false);
+    add_child(std::move(tierLabel));
   }
 
   struct DetailState {
@@ -75,6 +86,97 @@ public:
     bool normalized = false;
     int modelPosition = 0;
     int modelCount = 0;
+    bool genericTiers = false;
+    bool intermediateTier = false;
+    bool fixedTier = false;
+  };
+
+  struct TierInteraction {
+    std::uint64_t generation = 0;
+    std::size_t index = 0;
+    std::weak_ptr<const void> identity;
+  };
+
+  class TierAction final : public vellum::view::TextButton {
+  public:
+    using Begin = std::function<TierInteraction()>;
+    using Dispatch = std::function<void(TierInteraction)>;
+
+    TierAction(std::string label, Begin begin, Dispatch dispatch)
+        : TextButton(std::move(label)), begin_(std::move(begin)), dispatch_(std::move(dispatch)) {
+      on_click = [this] {
+        if (!pending_ && canActivate()) dispatch_(begin_());
+      };
+    }
+
+    void cancel() {
+      pending_.reset();
+      key_.reset();
+    }
+
+    void on_mouse_down(vellum::view::Point) override {
+      // TextButton fires on mouse-down. A tier must stay cancellable until
+      // release, so handle the gesture here and reserve on_click for direct
+      // accessibility activation. The faceplate paints the entire control.
+      cancel();
+      if (canActivate()) pending_ = begin_();
+    }
+
+    void on_mouse_up(vellum::view::Point pos) override {
+      if (key_) return;
+      const auto bounds = local_bounds();
+      if (pos.x >= 0 && pos.y >= 0 && pos.x < bounds.width && pos.y < bounds.height)
+        activate();
+      else
+        cancel();
+    }
+
+    void on_mouse_cancel(vellum::view::Point) override { cancel(); }
+
+    void on_mouse_leave() override {
+      if (!key_) cancel();
+      TextButton::on_mouse_leave();
+    }
+
+    void on_focus_changed(bool gained) override {
+      if (!gained) cancel();
+      TextButton::on_focus_changed(gained);
+    }
+
+    bool on_key_event(const vellum::view::KeyEvent& event) override {
+      if (event.key != vellum::view::KeyCode::enter && event.key != vellum::view::KeyCode::space)
+        return TextButton::on_key_event(event);
+      if (event.is_down) {
+        if (!event.is_repeat && !pending_ && canActivate()) {
+          key_ = event.key;
+          pending_ = begin_();
+        }
+      } else if (key_ == event.key) {
+        activate();
+      }
+      return true;
+    }
+
+    void paint(vellum::canvas::Canvas&) override {}
+
+  private:
+    bool canActivate() const {
+      if (!is_enabled()) return false;
+      for (const vellum::view::View* view = this; view; view = view->parent())
+        if (!view->visible()) return false;
+      return true;
+    }
+
+    void activate() {
+      auto interaction = std::move(pending_);
+      cancel();
+      if (interaction && canActivate()) dispatch_(std::move(*interaction));
+    }
+
+    Begin begin_;
+    Dispatch dispatch_;
+    std::optional<vellum::view::KeyCode> key_;
+    std::optional<TierInteraction> pending_;
   };
 
   void addTunerControls(std::function<void()> toggle, std::function<void()> mute) {
@@ -205,14 +307,29 @@ public:
     headerDismiss_->set_visible(false);
   }
 
-  void addBlockOptions(std::function<void(bool)> setTier, std::function<void()> toggleNormalize) {
-    detailLite_ = &addAction("Use A2-Lite for this block", [setTier] { setTier(false); });
-    detailFull_ = &addAction("Use A2-Full for this block", [setTier] { setTier(true); });
+  void addBlockOptions(std::function<void(bool, TierInteraction)> setTier,
+                       std::function<TierInteraction()> beginTier,
+                       std::function<void()> toggleNormalize) {
+    const auto addTier = [this, &setTier, &beginTier](const char* label, bool full) -> TierAction& {
+      auto action = std::make_unique<TierAction>(label, beginTier,
+          [setTier, full](TierInteraction interaction) { setTier(full, std::move(interaction)); });
+      bindFaceplateHint(*action, label);
+      auto* result = action.get();
+      add_child(std::move(action));
+      return *result;
+    };
+    detailLite_ = &addTier("Use A2-Lite for this block", false);
+    detailFull_ = &addTier("Use A2-Full for this block", true);
     detailNormalize_ = &addAction("Normalize block output", std::move(toggleNormalize));
     detailLite_->set_access_role(AccessRole::radio);
     detailFull_->set_access_role(AccessRole::radio);
     detailNormalize_->set_access_role(AccessRole::toggle);
     updateBlockOptionControls();
+  }
+
+  void cancelTierActions() {
+    if (detailLite_) detailLite_->cancel();
+    if (detailFull_) detailFull_->cancel();
   }
 
   void addDetailActions(std::function<void()> back, std::function<void()> bypass,
@@ -828,6 +945,7 @@ public:
       }
       if (detailLite_) position(*detailLite_, fit, 157, 137 + stretch, 34, 24);
       if (detailFull_) position(*detailFull_, fit, 191, 137 + stretch, 35, 24);
+      if (detailTierLabel_) position(*detailTierLabel_, fit, 157, 137 + stretch, 69, 24);
       if (detailNormalize_) position(*detailNormalize_, fit, 827, 402 + stretch, 24, 23);
       position(*detailReplace_, fit, 824, 130 + stretch, 34, 38);
       position(*detailRemove_, fit, 870, 130 + stretch, 31, 38);
@@ -964,6 +1082,7 @@ public:
   }
 
 private:
+  friend struct MainScreenTestAccess;
   vellum::view::Knob* addDeckKnob(const char* name) {
     auto knob = std::make_unique<FaceplateKnob>(name, 36, true);
     bindFaceplateHint(*knob, name);
@@ -1079,6 +1198,7 @@ private:
 
   void bindFaceplateHint(vellum::view::View& view, std::string label) {
     if (label.empty()) return;
+    const auto activeLabel = label;
     view.on_hover_enter = [this, label = std::move(label)] {
       faceplateHint_ = label;
       if (showInfoBar_) repaintFooter();
@@ -1087,6 +1207,10 @@ private:
       faceplateHint_.clear();
       if (showInfoBar_) repaintFooter();
     };
+    if (view.is_hovered()) {
+      faceplateHint_ = activeLabel;
+      if (showInfoBar_) repaintFooter();
+    }
   }
 
   void repaintFooter() {
@@ -1390,7 +1514,7 @@ private:
       }
       const float badgeWidth = detail_->type == "IR" ? 27 : 34;
       paintBlockBadge(canvas, detail_->type, badgeX, 292 + stretch, badgeWidth);
-      if (detail_->hasModelTiers) {
+      if (detail_->hasModelTiers && !detail_->genericTiers) {
         canvas.draw_svg(blockA2Icon, badgeX + badgeWidth + 10, 292 + stretch, 18, 18);
       }
     }
@@ -1472,21 +1596,45 @@ private:
   void updateBlockOptionControls() {
     if (!detailLite_) return;
     const bool tiers = detail_ && detail_->hasModelTiers && detail_->showTierControls;
+    if (!tiers) {
+      // Hiding a view does not send a hover-leave. Release its footer
+      // hint before relabeling these same buttons for another model.
+      cancelTierActions();
+      detailLite_->set_hovered(false);
+      detailFull_->set_hovered(false);
+    }
     detailLite_->set_visible(tiers);
     detailFull_->set_visible(tiers);
+    const bool fixed = detail_ && detail_->fixedTier;
+    detailTierLabel_->set_visible(fixed);
+    if (fixed) {
+      const auto label = detail_->fullTier ? "A2-Full quality" : "A2-Lite quality";
+      detailTierLabel_->set_text(label);
+      detailTierLabel_->set_access_label(label);
+    }
     detailNormalize_->set_visible(normalizeRailWidth() > 0);
     detailNormalize_->set_enabled(detail_ && detail_->enabled);
     detailNormalize_->View::set_enabled(detail_ && detail_->enabled);
     if (detail_) {
-      detailLite_->set_access_checked(detail_->fullTier ? "false" : "true");
-      detailFull_->set_access_checked(detail_->fullTier ? "true" : "false");
+      const auto labelTier = [this](vellum::view::TextButton& button, const char* label, bool checked) {
+        if (button.label() != label) {
+          button.set_label(label);
+          bindFaceplateHint(button, label);
+        }
+        button.set_access_checked(checked ? "true" : "false");
+      };
+      labelTier(*detailLite_, detail_->genericTiers ? "Use minimum size for this block" : "Use A2-Lite for this block",
+                !detail_->fullTier && !detail_->intermediateTier);
+      labelTier(*detailFull_, detail_->genericTiers ? "Use maximum size for this block" : "Use A2-Full for this block",
+                detail_->fullTier);
       detailNormalize_->set_access_checked(detail_->normalized ? "true" : "false");
     }
     invalidate_layout();
   }
 
   void paintBlockTier(vellum::canvas::Canvas& canvas, float stretch) const {
-    if (!detail_->hasModelTiers || (!detail_->showTierControls && detail_->fullTier == detail_->defaultFullTier))
+    if (!detail_->hasModelTiers || (!detail_->showTierControls && !detail_->fixedTier && !detail_->intermediateTier &&
+                                    detail_->fullTier == detail_->defaultFullTier))
       return;
     using vellum::canvas::Color;
     const float y = 139 + stretch;
@@ -1494,15 +1642,18 @@ private:
     canvas.save();
     canvas.set_fill_color(Color::rgba(.16f, .16f, .17f, 1));
     canvas.fill_rounded_rect(157, y, controls ? 69 : 37, 20, 4);
-    if (controls) {
+    if (controls && !detail_->intermediateTier) {
       canvas.set_fill_color(Color::rgba(.30f, .30f, .32f, 1));
       canvas.fill_rounded_rect(detail_->fullTier ? 191 : 157, y, 34, 20, 4);
     }
     canvas.set_fill_color(Color::rgba(.95f, .95f, .96f, 1));
     canvas.set_text_align(vellum::canvas::TextAlign::center);
     canvas.set_font("Arial", 11);
-    canvas.fill_text(controls || !detail_->fullTier ? "LITE" : "FULL", 174, y + 14);
-    if (controls) canvas.fill_text("FULL", 208, y + 14);
+    const char* low = detail_->genericTiers ? "MIN" : "LITE";
+    const char* high = detail_->genericTiers ? "MAX" : "FULL";
+    const char* active = detail_->intermediateTier ? "MID" : detail_->fullTier ? high : low;
+    canvas.fill_text(controls ? low : active, 174, y + 14);
+    if (controls) canvas.fill_text(high, 208, y + 14);
     canvas.restore();
   }
 
@@ -2238,9 +2389,10 @@ private:
   bool eqVisible_ = false;
   std::array<EqFader*, 6> eqGains_{};
   std::function<void(const BlockEqSettings&)> eqChange_;
-  Action* detailLite_ = nullptr;
-  Action* detailFull_ = nullptr;
+  TierAction* detailLite_ = nullptr;
+  TierAction* detailFull_ = nullptr;
   Action* detailNormalize_ = nullptr;
+  QualityLabel* detailTierLabel_ = nullptr;
   std::optional<DetailState> detail_;
   Meter inputMeter_;
   Meter blockInputMeter_;

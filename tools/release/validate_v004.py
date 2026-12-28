@@ -30,10 +30,10 @@ VERSION = "0.0.4"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 RELEASE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 # Inspected macOS arm64 SDKs from 1.313.0 through 1.315.0 contain development reload hooks.
-# 1.316.0 through 1.318.0 predate the A1 precision and program release repairs.
+# 1.316.0 through 1.320.0 predate the A1 precision and calibrated realtime A2 release gates.
 HELD_SDK_VERSIONS = {
     "1.309.0", "1.310.0", "1.311.0", "1.312.0", "1.313.0", "1.314.0",
-    "1.314.1", "1.315.0", "1.316.0", "1.317.0", "1.318.0",
+    "1.314.1", "1.315.0", "1.316.0", "1.317.0", "1.318.0", "1.319.0", "1.320.0",
 }
 HELD_SDK_ARCHIVE_SHA256 = frozenset({
     "6c792063343954555111e64afd88d8c7199a11a7bbfe3447460746793eea7532",  # 1.313.0 macOS arm64
@@ -43,6 +43,8 @@ HELD_SDK_ARCHIVE_SHA256 = frozenset({
     "7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc",  # 1.316.0 macOS arm64
     "1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406",  # 1.317.0 macOS arm64
     "b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be",  # 1.318.0 macOS arm64
+    "345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac",  # 1.319.0 macOS arm64
+    "fed648cea434423c072c1001e3a9b9f7bb7e38090e9ddc46fe4007a3ad9ec9a5",  # 1.320.0 macOS arm64, diagnostic audit
 })
 BUNDLES = {
     Path(f"Applications/{NAME}.app"): "Standalone",
@@ -720,35 +722,45 @@ class ReleaseSDK(NamedTuple):
     vellum_archive_sha256: str
 
 
-# Only the independently verified official darwin-arm64 release may be pinned
-# here. CLI arguments and rehashed receipts cannot authorize a replacement.
-APPROVED_SDK = ReleaseSDK(
-    sdk="1.319.0",
-    pulp="e3d16c0cebd363d1f00bffdcb79ac0c023924c36",
-    sdk_archive_sha256="345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac",
-    vellum_version="0.2.13",
-    vellum_archive_sha256="9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98",
-)
+# A1 reductions and calibrated realtime A2 are required for public v0.0.4.
+# Set this only after the official darwin-arm64 archive, tagged source commit,
+# Vellum lock and both archive digests have been independently verified. Until
+# then, release, live-host and publication gates must remain closed.
+APPROVED_SDK = None
+
+# Retain only independently checked historical combinations for inspection.
+# The SDK verifier runs the matching tagged source's provenance script.
+DIAGNOSTIC_SDKS = frozenset({
+    ReleaseSDK("1.319.0", "e3d16c0cebd363d1f00bffdcb79ac0c023924c36",
+               "345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac",
+               "0.2.13", "9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98"),
+    ReleaseSDK("1.320.0", "b8de4643622ad3793816bb6632b8b08e51c69f89",
+               "fed648cea434423c072c1001e3a9b9f7bb7e38090e9ddc46fe4007a3ad9ec9a5",
+               "0.2.13", "9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98"),
+})
 
 
-def verify_archive_pins(args):
+def verify_archive_pins(args, *, release=True):
     require(re.fullmatch("[0-9a-f]{40}", args.source) and re.fullmatch("[0-9a-f]{40}", args.pulp),
             "expected full source and Pulp commit IDs")
-    require(RELEASE_VERSION.fullmatch(args.sdk) and args.sdk not in HELD_SDK_VERSIONS,
-            "invalid or held Pulp SDK version")
+    require(RELEASE_VERSION.fullmatch(args.sdk), "invalid or held Pulp SDK version")
+    supplied = ReleaseSDK(args.sdk, args.pulp, args.sdk_archive_sha256,
+                          args.vellum_version, args.vellum_archive_sha256)
+    if not release and supplied in DIAGNOSTIC_SDKS:
+        return
+    require(args.sdk not in HELD_SDK_VERSIONS, "held Pulp SDK version")
     require(RELEASE_VERSION.fullmatch(args.vellum_version)
             and tuple(map(int, args.vellum_version.split("."))) >= (0, 2, 13),
             "invalid or held Vellum version")
     require(HEX64.fullmatch(args.sdk_archive_sha256) and HEX64.fullmatch(args.vellum_archive_sha256),
             "expected lowercase SHA-256 SDK and Vellum archive digests")
     require(args.sdk_archive_sha256 not in HELD_SDK_ARCHIVE_SHA256, "held Pulp SDK archive")
-    supplied = ReleaseSDK(args.sdk, args.pulp, args.sdk_archive_sha256,
-                          args.vellum_version, args.vellum_archive_sha256)
-    require(supplied == APPROVED_SDK, "expected the approved SDK and locked Vellum archives for v0.0.4")
+    require(APPROVED_SDK is not None and supplied == APPROVED_SDK,
+            "expected an approved SDK pin from an independently verified official release")
 
 
-def verify_archives(args, sdk_snapshot=None):
-    verify_archive_pins(args)
+def verify_archives(args, sdk_snapshot=None, *, release=True):
+    verify_archive_pins(args, release=release)
     with (tempfile.TemporaryFile() if sdk_snapshot is None else nullcontext(sdk_snapshot)) as snapshot:
         require(snapshot.seek(0, os.SEEK_END) == 0, "expected an empty Pulp SDK snapshot")
         sdk_hash = verified_archive_sha256("Pulp SDK", args.sdk_archive, args.sdk_archive_sha256, snapshot)
@@ -832,7 +844,7 @@ def require_retail_aax(record):
 
 def validate(args, *, inspect_only=False):
     require(re.fullmatch("[A-Z0-9]{10}", args.team), "invalid Developer ID team")
-    sdk_hash, vellum_hash, (name, image) = verify_archives(args)
+    sdk_hash, vellum_hash, (name, image) = verify_archives(args, release=not inspect_only)
     provider = name, provider_digest(image)
     ancestors = snapshot_root_identity()
     with tempfile.TemporaryDirectory(prefix="tone3000-v004-", dir=SNAPSHOT_ROOT) as directory:

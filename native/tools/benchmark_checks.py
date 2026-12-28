@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import json
 import math
+import os
 import plistlib
 import re
 import struct
@@ -43,15 +44,32 @@ def bundle_sha256(bundle: Path) -> str:
         "tone3000_bundle_hash", Path(__file__).with_name("tone3000_bundle_hash.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.sha256(bundle.resolve())
+    root = bundle.resolve()
+    # The hash covers a link's text, not the file it leads to.
+    for directory, folders, files in os.walk(root):
+        for entry in (Path(directory, name) for name in folders + files):
+            if entry.is_symlink() and not entry.resolve().is_relative_to(root):
+                raise Refused(f"{bundle}: {entry.name} links outside the bundle")
+    return module.sha256(root)
 
 
 def plugin_executable(bundle: Path) -> Path:
-    with (bundle / "Contents" / "Info.plist").open("rb") as stream:
+    """The bundle's own executable, never one that a name or a link leads to."""
+    def own(*parts: str) -> Path:
+        path = bundle
+        for part in parts:
+            path = path / part
+            if path.is_symlink():
+                raise Refused(f"{bundle}: {part} is a symlink")
+        return path
+
+    with own("Contents", "Info.plist").open("rb") as stream:
         name = plistlib.load(stream).get("CFBundleExecutable")
     if not isinstance(name, str) or not name:
         raise Refused(f"{bundle}: missing CFBundleExecutable")
-    executable = bundle / "Contents" / "MacOS" / name
+    if "/" in name or name in (".", ".."):
+        raise Refused(f"{bundle}: CFBundleExecutable is not a file name")
+    executable = own("Contents", "MacOS", name)
     if not executable.is_file():
         raise Refused(f"{bundle}: executable is missing")
     return executable
@@ -122,6 +140,7 @@ def release_record(path: Path, bundle: Path) -> dict:
         raise Refused(f"{path}: no source commit")
     if record.get("archs") != ["arm64"]:
         raise Refused(f"{path}: expected an arm64-only build")
+    plugin_executable(bundle)
     if record.get("bundle_sha256") != bundle_sha256(bundle):
         raise Refused(f"{path}: record does not describe {bundle}")
     return record
@@ -261,6 +280,8 @@ def write_wav(path: Path, frames) -> None:
 
 def residual(reference, reference_latency, other, other_latency, required: int = 0) -> dict:
     """Peak and RMS difference after removing each render's reported latency."""
+    if min(reference_latency, other_latency, required) < 0:
+        raise Refused("a latency or frame count is negative")
     count = min(len(reference) - reference_latency, len(other) - other_latency)
     if count <= 0:
         raise Refused("renders are shorter than their latency")
@@ -318,6 +339,9 @@ def parse_delivery(log: str, instances: int, quanta: int) -> dict:
     `quanta` is the number of 128-frame blocks in the input. All but the three
     that the added latency holds back must be accounted for.
     """
+    held = GPU_ADDED_LATENCY // 128
+    if instances < 1 or quanta <= held:
+        raise Refused(f"no delivery to check: {instances} instances, {quanta} input blocks")
     if re.search(r"^GPU (unavailable|NAM stages)", log, re.MULTILINE):
         raise Refused("headless GPU render left NAM stages on the CPU")
     head = re.findall(r"^gpu_blocks=(\d+) fallback_blocks=(\d+) completed_blocks=(\d+) "
@@ -349,11 +373,11 @@ def parse_delivery(log: str, instances: int, quanta: int) -> dict:
             raise Refused("GPU transport worker did not get interactive QoS")
         if fields.get("render_thread_qos") in (None, "utility", "background", "unknown"):
             raise Refused("headless render thread QoS is lowered or unknown")
-        if "double_miss" not in fields:
+        if not re.fullmatch(r"\d+", fields.get("double_miss", "")):
             raise Refused("shadow receipt lacks a double-miss count")
         blocks, fallback = counts[int(index)]
         # A dropped block is a result of the load. Each instance has to account for its own.
-        if blocks + fallback + int(fields["double_miss"]) < quanta - 3:
+        if blocks + fallback + int(fields["double_miss"]) < quanta - held:
             raise Refused("headless GPU render does not account for every block")
         double_miss += int(fields["double_miss"])
     delivered = sum(blocks for blocks, _ in counts.values())
@@ -393,13 +417,21 @@ def metric(metrics: dict, key: str) -> float:
 
 def parse_slots(log: str, instances: int, latency: int) -> float:
     """The largest difference between any extra VST3 instance and the first."""
+    if instances < 1:
+        raise Refused(f"no instance to check: {instances} instances")
     slots = re.findall(r"^vst3_slot index=(\d+) latency_samples=(\d+) max_difference=(\S+)$",
                        log, re.MULTILINE)
     if [int(index) for index, _, _ in slots] != list(range(1, instances)):
         raise Refused("renderer did not report every VST3 instance")
     if any(int(reported) != latency for _, reported, _ in slots):
         raise Refused("VST3 instances report different latencies, so they did not run the same way")
-    return max((float(difference) for _, _, difference in slots), default=0.0)
+    try:
+        differences = [float(difference) for _, _, difference in slots]
+    except ValueError as error:
+        raise Refused(f"unreadable VST3 instance difference: {error}") from error
+    if not all(math.isfinite(value) and value >= 0 for value in differences):
+        raise Refused("a VST3 instance difference is not a peak level")
+    return max(differences, default=0.0)
 
 
 def compare(first: tuple, second: tuple, what: str, required: int = 0) -> dict:
