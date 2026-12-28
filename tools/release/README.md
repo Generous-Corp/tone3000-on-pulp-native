@@ -7,30 +7,34 @@ Never derive them from the inputs under test.
 
 The release validator requires a reviewed `APPROVED_SDK` entry covering the
 Pulp version, tagged source commit, macOS arm64 SDK archive digest, Vellum
-version and locked Vellum archive digest. With no entry, validation fails.
-The same check runs before build, staging, installer validation, live receipt
-verification and publication. Retain the tagged verifier and marker checks
-even when the pins match.
+version and locked Vellum archive digest. `APPROVED_SDK` is intentionally empty
+until an independently verified official pin arrives, so release, live-host and
+publication validation currently fail closed. The same check runs before build,
+staging, installer validation, live receipt verification and publication.
+Retain the tagged verifier and marker checks even when the pins match.
 
-**Pulp 1.319.0 for v0.0.4**
+**SDK eligibility for v0.0.4**
 
-Use the [published macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/download/v1.319.0/pulp-sdk-darwin-arm64.tar.gz)
-from [Pulp 1.319.0](https://github.com/Generous-Corp/pulp/releases/tag/v1.319.0).
-The [official checksum](https://github.com/Generous-Corp/pulp/releases/download/v1.319.0/SHA256SUMS)
-for the 197,230,139-byte archive is
-`345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac`.
-The [tagged source](https://github.com/Generous-Corp/pulp/commit/e3d16c0cebd363d1f00bffdcb79ac0c023924c36)
-[locks Vellum 0.2.13](https://github.com/Generous-Corp/pulp/blob/e3d16c0cebd363d1f00bffdcb79ac0c023924c36/pulp.lock#L3-L11)
-to [this commit](https://github.com/Generous-Corp/vellum/commit/b3a316e926cab262e3c41890e8393b795f0bad4d)
-and [arm64 archive](https://github.com/Generous-Corp/vellum/releases/download/v0.2.13/vellum-sdk-0.2.13-darwin-arm64.tar.gz)
-with SHA-256 `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`.
+Public v0.0.4 requires an official SDK containing calibrated realtime A2
+and the A1 reduction fixes. Pulp `1.319.0` was the previous pin. Both
+`1.319.0` and `1.320.0` are limited to diagnostic inspection. The validator also rejects
+the recorded `1.319.0` archive digest
+`345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac` and the
+`1.320.0` archive digest
+`fed648cea434423c072c1001e3a9b9f7bb7e38090e9ddc46fe4007a3ad9ec9a5` under a
+different version. The supplied SDK audit records the latter as
+`DIAGNOSTIC ONLY`.
 
-Keep the immutable release metadata and download receipts. A matching digest
-identifies the bytes only. CI and draft artifacts remain ineligible sources.
+The standalone SDK verifier accepts `--diagnostic-only` and the installer
+validator accepts `--inspect-only`. In addition to the current approved pin,
+these modes accept only the two verified historical combinations in
+`DIAGNOSTIC_SDKS`. Each combines the exact Pulp tag commit, SDK archive and
+Vellum release. Neither produces a release receipt. Staging for signing
+always requires an approved pin. CI and draft artifacts remain ineligible.
 
 **Held Pulp SDK versions**
 
-1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0, 1.314.1, 1.315.0, 1.316.0, 1.317.0, 1.318.0
+1.309.0, 1.310.0, 1.311.0, 1.312.0, 1.313.0, 1.314.0, 1.314.1, 1.315.0, 1.316.0, 1.317.0, 1.318.0, 1.319.0, 1.320.0
 
 Pulp 1.318.0 adds the [CPU A2 reference program](https://github.com/Generous-Corp/pulp/blob/27cac10bc3b2db6323a75b931d91a511b0e99b31/core/gpu_audio/src/detail/cpu_shared_io_provider.cpp#L508-L517).
 Its [Dawn provider](https://github.com/Generous-Corp/pulp/blob/27cac10bc3b2db6323a75b931d91a511b0e99b31/core/gpu_audio/src/detail/dawn_shared_io_provider.hpp#L172-L179)
@@ -81,6 +85,16 @@ also rejects the inspected archives by digest under any version.
 The [1.312.0 lock](https://github.com/Generous-Corp/pulp/blob/dd72be54ebc01cf663e7e800e398f0de9c929684/pulp.lock#L2-L11)
 still uses Vellum 0.2.12. Require Vellum 0.2.13 or newer and verify the provider
 passes the [shipping scan](https://github.com/Generous-Corp/pulp/issues/14167).
+
+**Pin handoff when a qualifying SDK arrives**
+
+Set `APPROVED_SDK` in `validate_v004.py` to one `ReleaseSDK` with the official
+version, tagged source commit, macOS arm64 archive digest, locked Vellum
+version and Vellum archive digest. Verify the capabilities against that
+specific release, including its source and Dawn stamps. Update the five expected fields in
+`test_validate_v004.py`, add the verified archive evidence to this README, and
+retain the historical 1.319.0 and 1.320.0 evidence. Do not authorize a later
+version by changing test fixtures or by rehashing an input archive.
 
 ```sh
 tools/release/validate-v004.sh "$PKG" --package-sha256 "$STAPLED_PACKAGE_SHA256" --source "$SOURCE_SHA" \

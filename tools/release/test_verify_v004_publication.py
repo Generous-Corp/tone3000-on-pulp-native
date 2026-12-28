@@ -137,11 +137,14 @@ class Publication(unittest.TestCase):
         for changes in ({"sdk": "9.9.8"}, {"pulp": "e" * 40}, {"sdk_archive_sha256": "1" * 64},
                         {"vellum_version": "0.2.14"}, {"vellum_archive_sha256": "2" * 64},
                         {"sdk": "1.314.0"}, {"sdk": "1.314.1"}, {"sdk": "1.316.0"},
-                        {"sdk": "1.317.0"}, {"sdk": "1.318.0"},
+                        {"sdk": "1.317.0"}, {"sdk": "1.318.0"}, {"sdk": "1.319.0"},
+                        {"sdk": "1.320.0"},
                         {"sdk_archive_sha256": "b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be"},
                         {"sdk_archive_sha256": "1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406"},
                         {"sdk_archive_sha256": "7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc"},
-                        {"sdk_archive_sha256": "c04dbae12f9f8ef961101a8835a930eb056aee3ef7b924d7a1242ff79c8d9d2e"}):
+                        {"sdk_archive_sha256": "c04dbae12f9f8ef961101a8835a930eb056aee3ef7b924d7a1242ff79c8d9d2e"},
+                        {"sdk_archive_sha256": "345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac"},
+                        {"sdk_archive_sha256": "fed648cea434423c072c1001e3a9b9f7bb7e38090e9ddc46fe4007a3ad9ec9a5"}):
             with self.subTest(changes=changes):
                 self.receipt.write_text(json.dumps(dict(self.record, **changes)))
                 self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()

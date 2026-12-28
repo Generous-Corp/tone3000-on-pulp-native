@@ -139,9 +139,10 @@ def sdk_identity(prefix):
     return entries
 
 
-def verify(args):
+def verify(args, *, diagnostic_only=False):
     with tempfile.TemporaryFile() as snapshot:
-        sdk_hash, vellum_hash, (name, image) = gate.verify_archives(args, snapshot)
+        sdk_hash, vellum_hash, (name, image) = gate.verify_archives(
+            args, snapshot, release=not diagnostic_only)
         gate.provider_digest(image)
         require(not gate.FORBIDDEN.search(image), "forbidden marker in the Vellum provider")
         verify_sources(args)
@@ -171,9 +172,15 @@ def add_sdk_arguments(parser):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     add_sdk_arguments(parser)
+    parser.add_argument("--diagnostic-only", action="store_true",
+                        help="permit historic SDK inputs for local diagnostics without release authority")
+    args = parser.parse_args()
     try:
-        verify(parser.parse_args())
+        verify(args, diagnostic_only=args.diagnostic_only)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, EOFError,
             subprocess.CalledProcessError) as error:
         sys.exit(f"FAIL: {error}")
-    print("PASS: release SDK inputs and source checkouts")
+    if args.diagnostic_only:
+        print("Internal SDK inspection only. No release authority.")
+    else:
+        print("PASS: release SDK inputs and source checkouts")

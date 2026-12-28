@@ -133,6 +133,40 @@ python3 native/tools/check-gpu-parity.py cpu.wav gpu.wav gpu.log \
   --lanes cpu-lane gpu-lane
 ```
 
+### A1 emergency CPU recovery
+
+Run `tone3000-check-rig-state --verify-gpu-double-miss "$MODEL"` on a
+hardware GPU with the Standard A1 fixture above. This intentionally holds
+both workers. A missing result counts as a dropout immediately, even if the
+plug-in conceals it. One dropout in any instance fails the GPU run.
+`fallback_blocks` counts actual CPU shadow substitutions. Failed receipts
+also show `dropout_blocks` and completed `protected_cpu_blocks`. A partial
+reserve block counts only after all 128 samples have been rendered.
+
+Each prepared GPU stage has an independent, prewarmed CPU model that stays
+idle during normal playback. The first double miss stops new GPU submissions
+across that plug-in instance. The affected stage renders the due input on CPU
+as the host consumes it. Each sibling switches on its next due model block.
+Each stage processes at most the current slice's input frame count on the
+reserve, splitting at 128-frame boundaries without replaying prior inputs.
+This bounds the work in frames. Callback deadlines require separate testing.
+An earlier serial stage may have rendered up to 256 frames ahead and have
+another 128 frames queued. Already playing stages therefore switch within
+384 frames at 48 kHz. Stages still starting up retain their usual padding.
+The delay stays at 384 frames per GPU stage, including the dry mix.
+
+The reserve lacks the stalled worker's recent input history. A one-block
+fade from the last live sample softens the transition. Its output can differ
+from an uninterrupted CPU model while that history fills. The test measures
+the join, the largest transient error and the return to the full-history
+reference. Rig edits and saved-state restores preserve the CPU switch until
+the host next prepares audio. This diagnostic cannot qualify GPU delivery.
+
+Each protected A1 replacement skips provider setup and keeps its 384-sample
+delay on an independent CPU reserve. During startup the processor may still
+emit the output filter’s decaying tail. The test checks for any new signal
+during that delay. The next host prepare clears protection and retries GPU setup.
+
 ### Independent scaling benchmark
 
 GPU Audio’s ADC24 NAM presentation reports roughly 2.4× real-time throughput for 64 tracks at 128 samples per buffer on an Apple M2 Max. This chart measures throughput in GPU Audio’s scheduler. The public plugin source is a candidate for a future same-host A/B. It has no release binaries on GitHub, and its documented build refers to an Artifactory dependency. [GPU Audio plugin source](https://github.com/gpuaudio/nam_plugin/tree/e908af61a33eba8d908c6e02bd063c1b690ed6ab) [GPU Audio’s NAM presentation, slides 24–28](https://github.com/gpuaudio/gpuaudio-sdk/blob/main/Guides/NeuralAmpModeler.pdf)

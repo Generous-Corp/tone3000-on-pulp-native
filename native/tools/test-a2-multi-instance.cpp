@@ -49,7 +49,8 @@ HostPtr seed(const std::vector<std::uint8_t>& bytes, float modelSize) {
   auto host = std::make_unique<Host>(createTone3000);
   auto& processor = static_cast<t3k::Processor&>(*host->processor());
   processor.loadCatalogAsset(bytes, true, false);
-  require(processor.blockHasTiers(0), "A2 fixture did not expose Lite and Full tiers");
+  const auto options = processor.blockTierOptions(0);
+  require(options && options->a2, "A2 fixture did not expose Lite and Full tiers");
   auto settings = processor.blockSettings(0).value();
   settings.modelSize = modelSize;
   require(processor.setBlockSettings(0, settings), "Could not select A2 tier");
@@ -137,6 +138,152 @@ std::vector<float> renderSettled(const std::vector<std::uint8_t>& bytes, float m
     settled = process(*host, input(0, block, referenceFrames));
   host->release();
   return settled;
+}
+
+void checkTierControls() {
+  using namespace t3k::fixtures;
+  const auto bytes = [](const Json& root) {
+    const auto text = root.dump();
+    return std::vector<std::uint8_t>(text.begin(), text.end());
+  };
+  const auto load = [&](const Json& root) {
+    auto host = std::make_unique<Host>(createTone3000);
+    auto& rig = static_cast<t3k::Processor&>(*host->processor());
+    rig.loadCatalogAsset(bytes(root), true, false);
+    return host;
+  };
+  const auto verify = [&](const Json& root, float size, std::size_t expectedIndex,
+                          t3k::A2Model::Kind expectedKind) {
+    const auto data = bytes(root);
+    auto source = seed(data, size);
+    const auto saved = source->save_state();
+    Host reopened(createTone3000);
+    const auto generation = static_cast<t3k::Processor&>(*reopened.processor()).restoreGeneration();
+    require(reopened.load_state(saved), "Could not restore intermediate A2 size");
+    const auto& rig = static_cast<t3k::Processor&>(*reopened.processor());
+    const auto options = rig.blockTierOptions(0);
+    const auto restored = rig.blockSettings(0);
+    const bool full = expectedKind == t3k::A2Model::Kind::Full;
+    require(restored.has_value(), "Restored A2 block is missing");
+    const auto selected = t3k::importA2Model(data, restored->modelSize);
+    const auto expectedWeights = root.at("config").at("submodels").at(expectedIndex)
+                                     .at("model").at("weights").get<std::vector<float>>();
+    require(selected && selected->index == expectedIndex && selected->kind == expectedKind &&
+                selected->weights == expectedWeights && options && options->a2 &&
+                options->high() == full && options->low() != full && options->sizeFor(full) == size &&
+                restored->modelSize == size && reopened.save_state() == saved &&
+                rig.restoreGeneration() == generation + 1,
+            "Restored A2 selection disagrees with its child or altered the saved value");
+    for (const bool upper : {false, true}) {
+      const auto child = t3k::importA2Model(data, options->sizeFor(upper));
+      require(child && child->kind == (upper ? t3k::A2Model::Kind::Full : t3k::A2Model::Kind::Lite),
+              "A2 action chose the wrong importer child");
+    }
+  };
+
+  auto root = a2Container();
+  auto& children = root["config"]["submodels"];
+  const auto lite = children.at(0);
+  const auto full = children.at(1);
+  for (float size : {0.0f, 0.25f, std::nextafter(0.375f, 0.0f)})
+    verify(root, size, 0, t3k::A2Model::Kind::Lite);
+  for (float size : {0.375f, 1.0f})
+    verify(root, size, 1, t3k::A2Model::Kind::Full);
+
+  children = Json::array({full});
+  auto single = load(root);
+  const auto singleFull = static_cast<t3k::Processor&>(*single->processor()).blockTierOptions(0);
+  require(singleFull && singleFull->a2 && !singleFull->selectable && singleFull->high(),
+          "Single Full child lost its fixed quality or offers selectable tiers");
+  children = Json::array({lite});
+  children[0]["max_value"] = 1.0;
+  auto singleLite = load(root);
+  const auto singleLow = static_cast<t3k::Processor&>(*singleLite->processor()).blockTierOptions(0);
+  require(singleLow && singleLow->a2 && !singleLow->selectable && singleLow->low(),
+          "Single Lite child lost its fixed quality or offers selectable tiers");
+  children = Json::array({full, lite});
+  children[0]["max_value"] = 0.375;
+  children[1]["max_value"] = 1.0;
+  auto reversed = load(root);
+  const auto& rig = static_cast<t3k::Processor&>(*reversed->processor());
+  const auto initial = rig.blockSettings(0);
+  const auto reversedOptions = rig.blockTierOptions(0);
+  require(initial && initial->modelSize == 1.0f && reversedOptions && reversedOptions->low(),
+          "Reversed A2 must start on Lite");
+  verify(root, 0.25f, 0, t3k::A2Model::Kind::Full);
+  verify(root, 0.375f, 1, t3k::A2Model::Kind::Lite);
+
+  children = Json::array({lite, full, lite});
+  children[0]["max_value"] = 0.7;
+  children[1]["max_value"] = 0.9;
+  children[2]["max_value"] = 1.0;
+  children[2]["model"]["weights"][0] = -2.0f;
+  // 0.7f is just below the double threshold. A Full button must round up.
+  verify(root, 0.7f, 0, t3k::A2Model::Kind::Lite);
+  verify(root, std::nextafter(0.7f, 1.0f), 1, t3k::A2Model::Kind::Full);
+  verify(root, 0.95f, 2, t3k::A2Model::Kind::Lite);
+  children[1]["max_value"] = 0.70000000001;
+  auto narrow = load(root);
+  const auto ends = static_cast<t3k::Processor&>(*narrow->processor()).blockTierOptions(0);
+  require(ends && !ends->a2, "Unrepresentable A2 child must not enable Full");
+
+  struct Generic : nam::SlimmableModel {
+    void SetSlimmableSize(double) override {}
+    std::vector<double> GetSlimmableSizeBreakpoints() const override { return {0.25, 0.5}; }
+  } generic;
+  const t3k::NamTiers sizes(&generic, Json{}, t3k::GpuEligibility::NonWaveNet);
+  const auto low = sizes.at(0.0f), middle = sizes.at(0.25f), high = sizes.at(0.5f);
+  require(low && middle && high && !low->a2 && low->low() && high->high() &&
+              middle->selected == t3k::NamTierOptions::Selection::Intermediate &&
+              !middle->low() && !middle->high(),
+          "Generic size control must not label a middle child as an endpoint");
+
+  const auto replace = [&](const char* name, const Json& first, float firstSize, const Json& second,
+                           float expectedSize, std::size_t expectedIndex,
+                           t3k::A2Model::Kind expectedKind) {
+    auto host = load(first);
+    auto& processor = static_cast<t3k::Processor&>(*host->processor());
+    auto settings = processor.blockSettings(0);
+    require(settings.has_value(), "Replacement fixture did not create a block");
+    settings->modelSize = firstSize;
+    require(processor.setBlockSettings(0, *settings), "Could not seed replacement tier");
+    const auto target = processor.catalogReplaceTarget(0);
+    require(target.has_value(), "Replacement fixture did not expose a target");
+    const auto data = bytes(second);
+    processor.loadCatalogAsset(data, true, false, target);
+    const auto replaced = processor.blockSettings(0);
+    const auto options = processor.blockTierOptions(0);
+    require(replaced.has_value(), "Replacement lost the model block");
+    const auto child = t3k::importA2Model(data, replaced->modelSize);
+    const bool full = expectedKind == t3k::A2Model::Kind::Full;
+    std::cout << name << " size " << firstSize << " -> " << replaced->modelSize
+              << ", imported child " << (child ? std::to_string(child->index) : "missing")
+              << (child ? (child->kind == t3k::A2Model::Kind::Full ? " Full" : " Lite") : "")
+              << ", expected " << expectedSize << " child " << expectedIndex
+              << (full ? " Full" : " Lite") << '\n';
+    require(child && child->index == expectedIndex && child->kind == expectedKind,
+            "Replacement imported the wrong child");
+    require(replaced->modelSize == expectedSize, "Replacement stored the wrong model size");
+    require(options && options->a2 && options->high() == full && options->low() != full,
+            "Replacement tier controls disagree with the imported child");
+  };
+  auto normal = a2Container();
+  auto reversedPair = a2Container();
+  reversedPair["config"]["submodels"] = Json::array({full, lite});
+  reversedPair["config"]["submodels"][0]["max_value"] = 0.375;
+  reversedPair["config"]["submodels"][1]["max_value"] = 1.0;
+  replace("normal -> reversed", normal, 0.0f, reversedPair, 1.0f, 1, t3k::A2Model::Kind::Lite);
+  replace("reversed -> normal", reversedPair, 1.0f, normal, 0.0f, 0, t3k::A2Model::Kind::Lite);
+  replace("normal -> reversed", normal, 1.0f, reversedPair, 0.0f, 0, t3k::A2Model::Kind::Full);
+  replace("reversed -> normal", reversedPair, 0.25f, normal, 1.0f, 1, t3k::A2Model::Kind::Full);
+  auto middleFull = a2Container();
+  middleFull["config"]["submodels"] = Json::array({lite, full, lite});
+  middleFull["config"]["submodels"][0]["max_value"] = 0.25;
+  middleFull["config"]["submodels"][1]["max_value"] = 0.75;
+  middleFull["config"]["submodels"][2]["max_value"] = 1.0;
+  replace("middle -> normal", middleFull, 0.5f, normal, 0.5f, 1, t3k::A2Model::Kind::Full);
+  replace("normal -> middle", normal, 1.0f, middleFull, 0.25f, 1, t3k::A2Model::Kind::Full);
+  std::cout << "A2 tier controls passed strict thresholds, single, reversed, repeated and generic sizes.\n";
 }
 
 void checkFixtureMutationSensitivity(float modelSize) {
@@ -334,6 +481,7 @@ void runTierAtRate(const std::vector<std::uint8_t>& bytes, float modelSize, int 
 
 int main() {
   try {
+    checkTierControls();
     const auto bytes = fixtureBytes();
     for (const int rate : {44100, 48000, 96000}) {
       runTierAtRate(bytes, 0.0f, rate);

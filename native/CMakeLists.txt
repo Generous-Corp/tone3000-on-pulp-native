@@ -87,7 +87,7 @@ else()
             target_include_directories(tone3000-capture-main PRIVATE
                 "${CMAKE_CURRENT_BINARY_DIR}/generated"
                 "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
-            target_link_libraries(tone3000-capture-main PRIVATE tone3000-controls skia::skia)
+            target_link_libraries(tone3000-capture-main PRIVATE tone3000-controls skia::skia Tone3000Native_Core Pulp::host)
             target_compile_features(tone3000-capture-main PRIVATE cxx_std_23)
             target_compile_definitions(tone3000-capture-main PRIVATE PULP_PLUGIN_VERSION="${_plugin_version}")
         endif()
@@ -207,6 +207,8 @@ if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID) AND CMAKE_SYSTEM_PROCESSOR MA
         "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>:-fsigned-char>")
 endif()
 target_link_libraries(Tone3000Native_Core PUBLIC "$<LINK_LIBRARY:WHOLE_ARCHIVE,Tone3000Nam>" Pulp::gpu-audio)
+include(cmake/A2Provider.cmake)
+t3k_check_a2_provider(Tone3000Native_Core)
 if(DEFINED PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO AND NOT PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO)
     message(STATUS "TONE3000: installed Pulp SDK declares no Dawn shared-I/O WaveNet provider")
 endif()
@@ -233,6 +235,11 @@ if(NOT ANDROID AND NOT IOS)
 
     add_executable(tone3000-render-model EXCLUDE_FROM_ALL tools/render-model.cpp)
     target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pulp::host)
+    add_executable(tone3000-test-a2-callback-timing EXCLUDE_FROM_ALL tools/test-a2-callback-timing.cpp)
+    target_compile_features(tone3000-test-a2-callback-timing PRIVATE cxx_std_23)
+    target_include_directories(tone3000-test-a2-callback-timing PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src" "${T3K_RESAMPLER_INCLUDE_DIR}")
+
     if(APPLE)
         target_link_libraries(tone3000-render-model PRIVATE "-framework CoreFoundation")
     endif()
