@@ -145,6 +145,11 @@ void testMalformed(const fs::path& root) {
   const Bundle bundle{root / "Malformed.app"};
   bundle.create();
   write(bundle.resources / liteName, liteBytes);
+  struct stat original{};
+  if (::stat(bundle.binary.c_str(), &original) != 0) throw std::runtime_error("fixture identity failed");
+  const detail::ImageFile identity{static_cast<std::uint32_t>(original.st_dev), original.st_ino};
+  check(matches(detail::loadForImage(bundle.binary.native(), model, build, Kind::Lite, identity), liteBytes),
+        "malformed path control reads the exact record");
   for (const auto& path : {bundle.binary.filename().string(), bundle.binary.string() + '/',
                           bundle.binary.string() + '\0' + "ignored",
                           (bundle.root / "../Malformed.app" / "Contents/MacOS" / detail::executableName).string(),
@@ -152,7 +157,7 @@ void testMalformed(const fs::path& root) {
                           bundle.root.string() + "/./Contents/MacOS/" + detail::executableName,
                           (bundle.root / "Contents/MacOS/Helper").string(),
                           (bundle.root / "Contents/Helpers" / detail::executableName).string()})
-    expect(detail::loadForImage(path, model, build, Kind::Lite, {}), Status::Unreadable, "malformed image path");
+    expect(detail::loadForImage(path, model, build, Kind::Lite, identity), Status::Unreadable, "malformed image path");
   const Bundle invalidExtension{root / "Malformed.bundle"};
   invalidExtension.create();
   write(invalidExtension.resources / liteName, liteBytes);
