@@ -1,4 +1,5 @@
 #include "src/Processor.hpp"
+#include "A2Fixture.hpp"
 
 #include <pulp/audio/buffer.hpp>
 #include <pulp/format/headless.hpp>
@@ -15,6 +16,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -46,20 +48,30 @@ struct ModelFixture {
   std::filesystem::path path;
   std::vector<std::uint8_t> bytes;
   bool tiered = false;
+  std::optional<t3k::A2Model::Kind> fixedQuality;
   std::optional<std::size_t> liteIndex;
 
-  explicit ModelFixture(const std::filesystem::path& file) : path(file) {
+  static std::vector<std::uint8_t> read(const std::filesystem::path& file) {
     require(std::filesystem::is_regular_file(file), "model path is not a regular file");
     std::ifstream input(file, std::ios::binary);
-    bytes.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+  }
+
+  explicit ModelFixture(const std::filesystem::path& file) : ModelFixture(read(file)) { path = file; }
+
+  explicit ModelFixture(std::vector<std::uint8_t> data) : bytes(std::move(data)) {
     require(!bytes.empty(), "could not read model fixture");
-    const auto dsp = nam::get_dsp(nlohmann::json::parse(bytes));
+    const auto document = nlohmann::json::parse(bytes);
+    const auto dsp = nam::get_dsp(document);
     const auto* slim = dynamic_cast<const nam::SlimmableModel*>(dsp.get());
     if (!slim) return;
     const auto limits = slim->GetSlimmableSizeBreakpoints();
     tiered = std::any_of(limits.begin(), limits.end(), [](double x) { return x > 0 && x <= 1; });
-    if (!tiered) return;
     const auto first = t3k::importA2Model(bytes, 0.0f);
+    if (!tiered) {
+      if (first && document.at("architecture") == "SlimmableContainer") fixedQuality = first->kind;
+      return;
+    }
     if (!first) return; // Generic size endpoints.
     const auto probe = [&](float size) {
       const auto other = t3k::importA2Model(bytes, size);
@@ -79,7 +91,12 @@ struct ModelFixture {
   void check(const t3k::Processor& processor, const char* message) const {
     const auto settings = processor.blockSettings(0);
     const auto options = processor.blockTierOptions(0);
-    require(processor.blockIsModel(0) && settings && options.has_value() == tiered, message);
+    require(processor.blockIsModel(0) && settings && options.has_value() == (tiered || fixedQuality) &&
+                (options && options->selectable) == tiered, message);
+    if (fixedQuality) {
+      require(options->a2 && (*fixedQuality == t3k::A2Model::Kind::Full ? options->high() : options->low()),
+              message);
+    }
     if (tiered) {
       require(options->a2 == liteIndex.has_value() &&
                   options->selected == t3k::NamTierOptions::Selection::Low &&
@@ -204,11 +221,51 @@ void unload(HostPtr& host) {
   require(model.expired(), "host destruction retained model state");
 }
 
+int checkFixedA2(bool full) {
+  using namespace t3k::fixtures;
+  auto root = a2Container();
+  auto& children = root["config"]["submodels"];
+  auto child = children.at(full ? 1 : 0);
+  child["max_value"] = 1.0;
+  children = Json::array({std::move(child)});
+  const auto serialized = root.dump();
+  const ModelFixture model(std::vector<std::uint8_t>(serialized.begin(), serialized.end()));
+  const char* quality = full ? "A2-Full" : "A2-Lite";
+  const auto checkQuality = [&](const t3k::Processor& processor) {
+    const auto options = processor.blockTierOptions(0);
+    require(options && options->a2 && !options->selectable && (full ? options->high() : options->low()),
+            "single-child model did not report its fixed quality");
+  };
+
+  Host host(createDeterministicTone3000);
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  processor.setGpuRequested(false);
+  processor.loadCatalogAsset(model.bytes, true, false);
+  checkQuality(processor);
+  model.check(processor, "diagnostic rejected fixed A2 quality");
+  auto restored = restore(model, host.save_state());
+  checkQuality(static_cast<t3k::Processor&>(*restored->processor()));
+  unload(restored);
+  std::cout << quality << " passed the direct and restored diagnostic with fixed quality\n";
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "--check-fixed-a2") {
+    const std::string_view quality = argv[2];
+    if (quality == "lite" || quality == "full") {
+      try {
+        return checkFixedA2(quality == "full");
+      } catch (const std::exception& error) {
+        std::cerr << "Fixed A2 " << quality << " check failed: " << error.what() << '\n';
+        return 1;
+      }
+    }
+  }
   if (argc != 2) {
-    std::cerr << "Usage: " << argv[0] << " model.nam\n";
+    std::cerr << "Usage: " << argv[0] << " model.nam | --check-fixed-a2 lite|full\n";
     return 2;
   }
   try {

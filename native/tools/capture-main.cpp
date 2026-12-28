@@ -239,7 +239,9 @@ private:
   pulp::format::ParamPort& params_;
 };
 
-int checkEditorRestoreTierActions() try {
+enum class TierCheck { restore, accessibility, gpuLite, gpuFull };
+
+int checkEditorTierActions(TierCheck mode) try {
   using namespace t3k::fixtures;
   using Button = vellum::view::TextButton;
   using Role = vellum::view::View::AccessRole;
@@ -291,7 +293,24 @@ int checkEditorRestoreTierActions() try {
     if (!host.load_state(state) || processor.restoreGeneration() != generation + 1)
       throw std::runtime_error(std::string(name) + " restore failed or generation did not advance");
   };
-  restore("generic", genericState);
+  const bool afterGpu = mode == TierCheck::gpuLite || mode == TierCheck::gpuFull;
+  const bool startsFull = mode == TierCheck::gpuLite;
+  if (mode == TierCheck::restore) {
+    restore("generic", genericState);
+  } else {
+    restore("reversed", startsFull ? reversedFullState : reversedState);
+  }
+  if (afterGpu) {
+    const auto a1 = Json::parse(R"({"architecture":"WaveNet","version":"0.5.1","sample_rate":48000,
+      "config":{"head_scale":1.0,"layers":[{"input_size":1,"condition_size":1,"channels":1,"kernel_size":1,
+                                           "head_size":1,"head_bias":false,"activation":"Tanh","dilations":[1]}]},
+      "weights":[0,0,0,0,0,0,0,1]})");
+    processor.setGpuRequested(false);
+    processor.loadCatalogAsset(bytes(a1), true, true);
+    host.prepare(48000, 128, 2, 2);
+    if (processor.blockCount() != 2 || processor.gpuStatus().gpuEligibleStages != 1)
+      throw std::runtime_error("expected a prepared rig with an A1 GPU candidate and the A2 model");
+  }
   pulp::format::StateStoreParamPort port(processor.state());
   pulp::vellum::ParamPortModel params(port);
   CaptureEditorContext context(port);
@@ -335,6 +354,48 @@ int checkEditorRestoreTierActions() try {
     std::cout << step << " size " << size << ", " << (high ? upper : low)->label() << " checked\n";
     return std::pair{low, upper};
   };
+
+  if (afterGpu) {
+    auto [liteAction, fullAction] = check("before selecting GPU", true, startsFull, startsFull ? 0.25f : 1.0f);
+    const auto generation = processor.restoreGeneration();
+    const auto before = processor.catalogReplaceTarget(0).value().identity.lock();
+    click(button(972, 595, "GPU for 48 kHz A1 · 44.1, 48 or 96 kHz host"));
+    const auto after = processor.catalogReplaceTarget(0).value().identity.lock();
+    if (!processor.gpuStatus().requested || !before || !after || before == after ||
+        processor.restoreGeneration() != generation)
+      throw std::runtime_error("GPU selection did not replace the A2 asset at the same restore generation");
+    editor.editor_idle();
+    click(startsFull ? liteAction : fullAction);
+    check(startsFull ? "first Lite click after GPU" : "first Full click after GPU",
+          true, !startsFull, startsFull ? 1.0f : 0.0f);
+    editor.editor_closing();
+    host.release();
+    return 0;
+  }
+
+  if (mode == TierCheck::accessibility) {
+    auto [liteAction, fullAction] = check("visible accessibility actions", true, false, 1.0f);
+    fullAction->on_click();
+    check("direct Full activation", true, true, 0.0f);
+    liteAction->on_click();
+    check("direct Lite activation", true, false, 1.0f);
+    auto* faceplate = fullAction->parent();
+    const auto beforeHide = host.save_state();
+    faceplate->set_visible(false);
+    fullAction->on_click();
+    faceplate->set_visible(true);
+    if (host.save_state() != beforeHide)
+      throw std::runtime_error("direct activation changed state while the faceplate was hidden");
+    restore("reversed Full before accessibility action", reversedFullState);
+    liteAction->on_click();
+    if (host.save_state() != reversedFullState)
+      throw std::runtime_error("direct activation from the stale view changed restored state");
+    editor.editor_idle();
+    liteAction->on_click();
+    check("direct Lite activation after restore refresh", true, false, 1.0f);
+    editor.editor_closing();
+    return 0;
+  }
 
   click(check("generic restore", false, false, 0.0f).second);
   check("maximum click", false, true, 1.0f);
@@ -845,7 +906,16 @@ int checkBlockEqControls() {
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-block-options") return checkBlockOptions();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-restore-tier-actions")
-    return checkEditorRestoreTierActions();
+    return checkEditorTierActions(TierCheck::restore);
+  if (argc == 2 && std::string_view(argv[1]) == "--check-editor-tier-accessibility")
+    return checkEditorTierActions(TierCheck::accessibility);
+  if (argc == 3 && std::string_view(argv[1]) == "--check-editor-tier-after-gpu") {
+    const std::string_view tier = argv[2];
+    if (tier == "lite") return checkEditorTierActions(TierCheck::gpuLite);
+    if (tier == "full") return checkEditorTierActions(TierCheck::gpuFull);
+    std::cerr << "Usage: tone3000-capture-main --check-editor-tier-after-gpu lite|full\n";
+    return 2;
+  }
   if (argc == 3 && std::string_view(argv[1]) == "--check-settings") return checkSettings(argv[2]);
   if (argc == 2 && std::string_view(argv[1]) == "--check-gallery") return checkGallery();
   if (argc == 2 && std::string_view(argv[1]) == "--check-presets") return checkPresetControls();
@@ -893,6 +963,8 @@ int main(int argc, char** argv) {
   if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings &&
       !mono && !catalogCards && !routed) {
     std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--tuner|--settings] or --check-gallery or --check-presets or --check-editor-restore-tier-actions\n"
+                 "       tone3000-capture-main --check-editor-tier-accessibility\n"
+                 "       tone3000-capture-main --check-editor-tier-after-gpu lite|full\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"
                  "       tone3000-capture-main <capture.png> --catalog-cards\n"
                  "       tone3000-capture-main <capture.png> --routed [<reference fixture images>]\n"

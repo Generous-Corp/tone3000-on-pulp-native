@@ -105,7 +105,9 @@ public:
     TierAction(std::string label, Begin begin, Dispatch dispatch)
         : TextButton(std::move(label)), begin_(std::move(begin)), dispatch_(std::move(dispatch)) {
       on_click = [this] {
-        if (!key_) activate();
+        if (key_) return;
+        if (releasingPointer_ || pending_) activate();
+        else if (canActivate()) dispatch_(begin_());
       };
     }
 
@@ -121,7 +123,11 @@ public:
     }
 
     void on_mouse_up(vellum::view::Point pos) override {
+      // A refresh can leave the base button pressed after cancelling its
+      // snapshot. Its click still belongs to the original pointer press.
+      releasingPointer_ = true;
       TextButton::on_mouse_up(pos);
+      releasingPointer_ = false;
       if (!key_) cancel();
     }
 
@@ -152,14 +158,22 @@ public:
     void paint(vellum::canvas::Canvas&) override {}
 
   private:
+    bool canActivate() const {
+      if (!is_enabled()) return false;
+      for (const vellum::view::View* view = this; view; view = view->parent())
+        if (!view->visible()) return false;
+      return true;
+    }
+
     void activate() {
       auto interaction = std::move(pending_);
       cancel();
-      if (interaction && visible() && is_enabled()) dispatch_(std::move(*interaction));
+      if (interaction && canActivate()) dispatch_(std::move(*interaction));
     }
 
     Begin begin_;
     Dispatch dispatch_;
+    bool releasingPointer_ = false;
     std::optional<vellum::view::KeyCode> key_;
     std::optional<TierInteraction> pending_;
   };

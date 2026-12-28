@@ -714,6 +714,8 @@ private:
   void selectGpu(bool requested) {
     try {
       processor_.setGpuRequested(requested);
+      // Switching engines can replace the asset backing the displayed tiers.
+      refreshBlock();
       mainNoticeUntil_ = {};
       main_->setNotice({});
       showGpuStatus();
