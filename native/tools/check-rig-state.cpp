@@ -76,6 +76,11 @@ struct NamStageTestAccess {
                       GpuNam::ShadowPolicy policy, NamShadowObserver& observer, int maxFrames) {
     stage.prepareImpl(48000, maxFrames, 0.0f, bytes, policy, false, &observer);
   }
+  static void prepareWithIdentity(NamStage& stage, std::span<const uint8_t> gpuModel,
+                                  double hostRate, int maxFrames, GpuHostIdentity identity) {
+    stage.prepareImpl(48000, maxFrames, 0.0f, gpuModel, GpuNam::ShadowPolicy::Worker, false, nullptr,
+                      hostRate, {}, false, false, -1, nullptr, identity);
+  }
   struct ReserveProbe final : nam::DSP {
     explicit ReserveProbe(std::unique_ptr<nam::DSP> dsp)
         : nam::DSP(1, 1, 48000), inner(std::move(dsp)) {}
@@ -425,6 +430,51 @@ void checkA2GpuPreference() {
 
 void checkGpuEligibility(const std::filesystem::path& model) {
   using namespace pulp::gpu_audio;
+  const auto modelBytes = [&] {
+    std::ifstream input(model, std::ios::binary);
+    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(input), {});
+  }();
+  require(!modelBytes.empty(), "A1 admission fixture was unreadable");
+  {
+    using Access = t3k::NamStageTestAccess;
+    const t3k::GpuHostIdentity affected{"MacBookPro18,4", "26C62"};
+    const t3k::GpuHostIdentity other{"MacBookPro18,3", "26C62"};
+    t3k::NamStage stage;
+    stage.load(modelBytes);
+    Access::prepareWithIdentity(stage, std::span<const std::uint8_t>{}, 44100.0, 256, affected);
+    require(stage.active() && stage.latencySamples() == 0 && stage.gpuProblem() == t3k::a1GpuSafetyReason,
+            "A1 stage did not retain the injected profile refusal without GPU bytes");
+    const auto refusal = stage.gpuProblem();
+    t3k::Processor::GpuStatus stageStatus{.requested = true, .cpuStages = 1};
+    stageStatus.noteModel(stage.gpuEligibility(), stage.gpuProblem());
+    require(!stageStatus.available && describeGpuStatus(stageStatus) ==
+                "CPU audio · GPU preferred · " + std::string(t3k::a1GpuSafetyReason),
+            "A1 stage refusal did not reach the status text");
+    t3k::NamStage cpu;
+    cpu.load(modelBytes);
+    for (const double rate : {44100.0, 48000.0, 96000.0}) {
+      for (const int frames : {32, 64, 128, 256, 512, 1024}) {
+        Access::prepareWithIdentity(stage, modelBytes, rate, frames, affected);
+        Access::prepareWithIdentity(cpu, {}, rate, frames, other);
+        require(stage.active() && stage.latencySamples() == 0 && stage.gpuProblem() == refusal,
+                "Affected A1 profile started GPU delivery or retained GPU delay");
+        t3k::GpuRigProtection actual, reference;
+        for (int block = 0; block < 4; ++block) {
+          const auto size = stage.chunkSize();
+          for (std::size_t i = 0; i < size; ++i)
+            stage.input()[i] = cpu.input()[i] = (i == 0 && block == 0) ? 0.25f : 0.0f;
+          const auto* output = stage.process(size, actual);
+          const auto* expected = cpu.process(size, reference);
+          require(std::equal(output, output + size, expected),
+                  "A1 profile refusal changed ordinary CPU samples");
+        }
+      }
+    }
+    stage.load(modelBytes);
+    Access::prepareWithIdentity(stage, std::span<const std::uint8_t>{}, 44100.0, 128, other);
+    require(stage.active() && stage.latencySamples() == 0 && stage.gpuProblem().empty(),
+            "A1 stage kept a stale profile refusal after clear and reprepare");
+  }
   pulp::format::HeadlessHost host(createTone3000);
   auto& processor = static_cast<t3k::Processor&>(*host.processor());
   host.prepare(48000, 128, 2, 2);
@@ -577,6 +627,23 @@ void checkGpuEligibility(const std::filesystem::path& model) {
           describeGpuStatus(status, t3k::GpuStatusDetail::Summary) ==
               "GPU + CPU fallback · CPU NAM 1 · +1536 samples",
           "A compact footer lost the engine, CPU stages or latency, or changed the full counters");
+  for (const bool requested : {false, true}) {
+    t3k::Processor::GpuStatus guarded{.requested = requested, .cpuStages = 1};
+    guarded.noteModel(t3k::GpuEligibility::Eligible, t3k::a1GpuSafetyReason);
+    const std::string prefix = requested ? "CPU audio · GPU preferred · " : "CPU audio · ";
+    require(!guarded.available && describeGpuStatus(guarded) == prefix + std::string(t3k::a1GpuSafetyReason),
+            "A1 profile refusal was not retained in CPU and preferred status");
+  }
+  {
+    t3k::Processor::GpuStatus mixed{.requested = true, .latencySamples = 384, .cpuStages = 1};
+    mixed.addGpuStage({.selected_engine = GpuAudioEngine::Gpu}, {.gpu_blocks = 1});
+    mixed.noteModel(t3k::GpuEligibility::Eligible, t3k::a1GpuSafetyReason);
+    mixed.noteModel(t3k::GpuEligibility::A2, {});
+    require(describeGpuStatus(mixed).find(t3k::a1GpuSafetyReason) != std::string::npos &&
+                describeGpuStatus(mixed, t3k::GpuStatusDetail::Summary).find(t3k::a1GpuSafetyReason) !=
+                    std::string::npos,
+            "A1 profile refusal was lost in mixed A1-A2 status or summary");
+  }
   using t3k::GpuEligibility;
   status.noteModel(GpuEligibility::A2, {});
   status.noteModel(GpuEligibility::Eligible, {});
