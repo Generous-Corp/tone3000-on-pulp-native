@@ -1,0 +1,398 @@
+"""Generate the deterministic A2 measured-timing approval header.
+
+The manifest is the authority for timing observations.  The record mapping is
+the authority for the opaque calibration bytes, and every manifest digest must
+match one of those bytes before any C++ is emitted.
+"""
+
+from __future__ import annotations
+
+import datetime as _datetime
+import hashlib
+import json
+import re
+from typing import Any
+
+
+_BUILD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+-]*$")
+_FILENAME = re.compile(
+    r"([A-Za-z]+[0-9]+,[0-9]+)-([0-9]+[A-Z][0-9]+[a-z]?)-(lite|full)\.json$"
+)
+_SHA256 = re.compile(r"[a-f0-9]{64}$")
+_RATES = frozenset((44_100, 48_000, 96_000))
+_BLOCKS = frozenset((32, 64, 128))
+_FOUR_STREAM_CELLS = frozenset((rate, block, 4) for rate in _RATES for block in _BLOCKS)
+_ONE_STREAM_CELLS = frozenset((rate, 128, 1) for rate in _RATES)
+_EXPECTED_CELLS = _FOUR_STREAM_CELLS | _ONE_STREAM_CELLS
+_EXPECTED_TIMINGS = frozenset((rate, block) for rate in _RATES for block in _BLOCKS)
+
+
+class _DuplicateKey(ValueError):
+    pass
+
+
+def _reject_duplicate_keys(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in items:
+        if key in result:
+            raise _DuplicateKey(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value: str) -> None:
+    raise ValueError(f"non-finite JSON value: {value}")
+
+
+def _load_json(data: bytes, label: str) -> dict[str, Any]:
+    if type(data) is not bytes:
+        raise ValueError(f"{label} must be bytes")
+    try:
+        value = json.loads(
+            data.decode("utf-8"),
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_constant,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, _DuplicateKey, ValueError) as exc:
+        raise ValueError(f"{label} is not strict UTF-8 JSON: {exc}") from exc
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} root must be an object")
+    return value
+
+
+def _keys(value: Any, expected: set[str], label: str) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) != expected:
+        raise ValueError(f"{label} must contain exactly {sorted(expected)}")
+    return value
+
+
+def _text(value: Any, label: str, *, pattern: re.Pattern[str] | None = None) -> str:
+    if not isinstance(value, str) or not value or (pattern is not None and not pattern.fullmatch(value)):
+        raise ValueError(f"{label} must be a canonical nonempty string")
+    if len(value.encode("utf-8")) > 256 or "\0" in value:
+        raise ValueError(f"{label} must fit the SDK limit of 256 UTF-8 bytes without NUL")
+    return value
+
+
+def _integer(value: Any, label: str, *, positive: bool = False) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value >= (1 << 63) or (value <= 0 if positive else value < 0):
+        qualifier = "positive" if positive else "nonnegative"
+        raise ValueError(f"{label} must be a {qualifier} integer")
+    return value
+
+
+def _boolean(value: Any, label: str, expected: bool) -> bool:
+    if type(value) is not bool or value is not expected:
+        raise ValueError(f"{label} must be {str(expected).lower()}")
+    return value
+
+
+def _filename(value: Any) -> tuple[str, str, str]:
+    name = _text(value, "record filename")
+    match = _FILENAME.fullmatch(name)
+    if match is None:
+        raise ValueError(f"record filename is not canonical: {name!r}")
+    model, os_build, tier = match.groups()
+    if len(model) >= 64 or len(os_build) >= 64:
+        raise ValueError("record target name exceeds the SDK limit")
+    return model, os_build, tier
+
+
+def _digest(value: Any, label: str) -> str:
+    return _text(value, label, pattern=_SHA256)
+
+
+def _percentile(samples: list[list[int]], percent: int) -> int:
+    total = sum(pair[1] for pair in samples)
+    rank = (total * percent + 99) // 100
+    seen = 0
+    for micros, count in samples:
+        seen += count
+        if seen >= rank:
+            return micros
+    raise ValueError("delivery histogram is empty")
+
+
+def _validate_timestamp(value: Any) -> None:
+    timestamp = _text(value, "record measured_at")
+    try:
+        parsed = _datetime.datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("record measured_at must be ISO-8601") from exc
+    if parsed.tzinfo is None:
+        raise ValueError("record measured_at must include a timezone")
+
+
+def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
+    if type(raw) is not bytes or not 0 < len(raw) <= 1 << 20:
+        raise ValueError(f"record {filename} size exceeds the Pulp reader limit or is empty")
+    value = _keys(
+        _load_json(raw, f"record {filename}"),
+        {"schema", "schema_version", "synthetic", "measured_at", "sdk", "machine", "gpu", "model", "cells"},
+        f"record {filename}",
+    )
+    if _text(value["schema"], f"record {filename}.schema") != "pulp.gpu-a2-calibration":
+        raise ValueError(f"record {filename} has the wrong schema")
+    if _integer(value["schema_version"], f"record {filename}.schema_version") != 1:
+        raise ValueError(f"record {filename} has the wrong schema version")
+    _boolean(value["synthetic"], f"record {filename}.synthetic", False)
+    _validate_timestamp(value["measured_at"])
+
+    sdk = _keys(value["sdk"], {"revision", "modified", "dawn_revision", "a2_program_sha256"}, f"record {filename}.sdk")
+    revision = _text(sdk["revision"], f"record {filename}.sdk.revision")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision) or set(revision) == {"0"}:
+        raise ValueError(f"record {filename} has an invalid SDK revision")
+    _boolean(sdk["modified"], f"record {filename}.sdk.modified", False)
+    dawn_revision = _text(sdk["dawn_revision"], f"record {filename}.sdk.dawn_revision")
+    if not re.fullmatch(r"[0-9a-f]{40}", dawn_revision) or set(dawn_revision) == {"0"}:
+        raise ValueError(f"record {filename} has an invalid Dawn revision")
+    if _digest(sdk["a2_program_sha256"], f"record {filename}.sdk.a2_program_sha256") == "0" * 64:
+        raise ValueError(f"record {filename} has an empty program digest")
+
+    machine = _keys(value["machine"], {"hardware_model", "macos_build"}, f"record {filename}.machine")
+    _text(machine["hardware_model"], f"record {filename}.machine.hardware_model")
+    _text(machine["macos_build"], f"record {filename}.machine.macos_build")
+    expected_model, expected_os_build, _ = _filename(filename)
+    if machine["hardware_model"] != expected_model or machine["macos_build"] != expected_os_build:
+        raise ValueError(f"record {filename} machine identity does not match its canonical filename")
+
+    gpu = _keys(
+        value["gpu"],
+        {"name", "vendor_id", "device_id", "native_device_id", "native_authenticated", "registry_id"},
+        f"record {filename}.gpu",
+    )
+    _text(gpu["name"], f"record {filename}.gpu.name")
+    vendor_id = _integer(gpu["vendor_id"], f"record {filename}.gpu.vendor_id")
+    device_id = _integer(gpu["device_id"], f"record {filename}.gpu.device_id")
+    native_device_id = _integer(gpu["native_device_id"], f"record {filename}.gpu.native_device_id")
+    if vendor_id == 0 or vendor_id > 0xFFFFFFFF or device_id > 0xFFFFFFFF or native_device_id > 0xFFFFFFFF:
+        raise ValueError(f"record {filename} has an invalid GPU identity")
+    _boolean(gpu["native_authenticated"], f"record {filename}.gpu.native_authenticated", True)
+    if native_device_id != device_id:
+        raise ValueError(f"record {filename} has mismatched GPU device identities")
+    _text(gpu["registry_id"], f"record {filename}.gpu.registry_id")
+
+    model = _keys(value["model"], {"kind", "sample_rate", "block_size", "slots"}, f"record {filename}.model")
+    if _text(model["kind"], f"record {filename}.model.kind") != tier:
+        raise ValueError(f"record {filename} tier does not match its model identity")
+    for name, expected in (("sample_rate", 48_000), ("block_size", 128), ("slots", 3)):
+        if _integer(model[name], f"record {filename}.model.{name}") != expected:
+            raise ValueError(f"record {filename} has a noncanonical model identity")
+
+    cells = value["cells"]
+    if not isinstance(cells, list) or len(cells) != 12:
+        raise ValueError(f"record {filename} must contain exactly 12 cells")
+    seen: set[tuple[int, int, int]] = set()
+    for index, cell_value in enumerate(cells):
+        cell = _keys(
+            cell_value,
+            {"host_sample_rate", "host_block_size", "instances", "paced_callbacks", "delivery_us", "summary", "missed", "late", "invalid", "passed"},
+            f"record {filename}.cells[{index}]",
+        )
+        rate = _integer(cell["host_sample_rate"], f"record {filename}.cells[{index}].host_sample_rate")
+        block = _integer(cell["host_block_size"], f"record {filename}.cells[{index}].host_block_size")
+        instances = _integer(cell["instances"], f"record {filename}.cells[{index}].instances")
+        key = (rate, block, instances)
+        if key in seen or key not in _EXPECTED_CELLS:
+            raise ValueError(f"record {filename} has a noncanonical cell key: {key}")
+        seen.add(key)
+        if instances == 1 and block != 128:
+            raise ValueError(f"record {filename} has an unsupported single-stream cell")
+        if _integer(cell["paced_callbacks"], f"record {filename}.cells[{index}].paced_callbacks") < 10_000:
+            raise ValueError(f"record {filename} has insufficient paced callbacks")
+        for name in ("missed", "late", "invalid"):
+            if _integer(cell[name], f"record {filename}.cells[{index}].{name}") != 0:
+                raise ValueError(f"record {filename} has a failed cell")
+        _boolean(cell["passed"], f"record {filename}.cells[{index}].passed", True)
+
+        samples = cell["delivery_us"]
+        if not isinstance(samples, list) or not samples:
+            raise ValueError(f"record {filename} has an empty delivery histogram")
+        previous = 0
+        total = 0
+        normalized_samples: list[list[int]] = []
+        for sample_index, sample in enumerate(samples):
+            if not isinstance(sample, list) or len(sample) != 2:
+                raise ValueError(f"record {filename} has an invalid delivery histogram pair")
+            micros = _integer(sample[0], f"record {filename}.delivery_us[{sample_index}].time", positive=True)
+            count = _integer(sample[1], f"record {filename}.delivery_us[{sample_index}].count", positive=True)
+            if count > 0xFFFFFFFF:
+                raise ValueError(f"record {filename} histogram bin count exceeds uint32")
+            if micros <= previous:
+                raise ValueError(f"record {filename} delivery histogram is not strictly rising")
+            previous = micros
+            total += count
+            normalized_samples.append([micros, count])
+
+        summary = _keys(value=cell["summary"], expected={"quanta", "worst_us", "p95_us", "p99_us"}, label=f"record {filename}.cells[{index}].summary")
+        if _integer(summary["quanta"], "summary.quanta") != total or _integer(summary["worst_us"], "summary.worst_us") != previous:
+            raise ValueError(f"record {filename} delivery summary does not match its histogram")
+        if _integer(summary["p95_us"], "summary.p95_us") != _percentile(normalized_samples, 95):
+            raise ValueError(f"record {filename} p95 summary does not match its histogram")
+        if _integer(summary["p99_us"], "summary.p99_us") != _percentile(normalized_samples, 99):
+            raise ValueError(f"record {filename} p99 summary does not match its histogram")
+        if total < 112_500 * instances or summary["worst_us"] <= 0:
+            raise ValueError(f"record {filename} has insufficient delivery evidence")
+    if seen != _EXPECTED_CELLS:
+        raise ValueError(f"record {filename} does not cover the required 12 cells")
+    return value
+
+
+def _validate_timing(timing_value: Any, filename: str, index: int) -> tuple[int, int, int]:
+    timing = _keys(timing_value, {"sample_rate", "block_frames", "single", "four"}, f"manifest {filename}.timings[{index}]")
+    rate = _integer(timing["sample_rate"], f"manifest {filename}.timings[{index}].sample_rate")
+    block = _integer(timing["block_frames"], f"manifest {filename}.timings[{index}].block_frames")
+    if (rate, block) not in _EXPECTED_TIMINGS:
+        raise ValueError(f"manifest {filename} has a noncanonical timing key")
+    for lane_name in ("single", "four"):
+        lane = _keys(timing[lane_name], {"submission_allowance_ns", "shortest_outer_gap_ns"}, f"manifest {filename}.timings[{index}].{lane_name}")
+        _integer(lane["submission_allowance_ns"], f"manifest {filename}.{lane_name}.submission_allowance_ns", positive=True)
+        _integer(lane["shortest_outer_gap_ns"], f"manifest {filename}.{lane_name}.shortest_outer_gap_ns", positive=True)
+        # Keep the original observation. The selector caps its usable
+        # gap at the nominal period and also checks the other lane count.
+    return rate, block, index
+
+
+def _cpp_string(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _cpp_record(value: dict[str, Any], filename: str, digest: str, tier: str, timings: list[dict[str, Any]]) -> str:
+    cells = sorted(value["cells"], key=lambda cell: (cell["host_sample_rate"], cell["host_block_size"], cell["instances"]))
+    cell_lines = []
+    for cell in cells:
+        summary = cell["summary"]
+        cell_lines.append(
+            "        {{{}, {}, {}, {}, {}, {}, true}}".format(
+                cell["host_sample_rate"], cell["host_block_size"], cell["instances"],
+                summary["worst_us"], cell["paced_callbacks"], summary["quanta"],
+            )
+        )
+    timing_lines = []
+    for timing in sorted(timings, key=lambda item: (item["sample_rate"], item["block_frames"])):
+        single = timing["single"]
+        four = timing["four"]
+        timing_lines.append(
+            "        {{{}, {}, {{{}, {}}}, {{{}, {}}}}}".format(
+                timing["sample_rate"], timing["block_frames"],
+                single["submission_allowance_ns"], single["shortest_outer_gap_ns"],
+                four["submission_allowance_ns"], four["shortest_outer_gap_ns"],
+            )
+        )
+    return """    {{{}, {}, {},
+     {{{{
+{},
+     }}}},
+     {{{{
+{}
+     }}}} }}""".format(
+        _cpp_string(filename), _cpp_string(digest), _cpp_string(tier),
+        ",\n".join(cell_lines), ",\n".join(timing_lines),
+    )
+
+
+def measured_header(data: bytes, pins: dict[str, str], records: dict[str, bytes], sdk_version: str, provider_build: str) -> bytes:
+    """Validate pinned calibration evidence and return ``A2MeasuredTimingApprovals.hpp`` bytes."""
+    _text(sdk_version, "sdk_version", pattern=_BUILD_ID)
+    _text(provider_build, "provider_build", pattern=_BUILD_ID)
+    manifest = _keys(_load_json(data, "approval manifest"), {"sdk_version", "provider_build", "records"}, "approval manifest")
+    if manifest["sdk_version"] != sdk_version or manifest["provider_build"] != provider_build:
+        raise ValueError("approval manifest version does not match the supplied release pins")
+    if not isinstance(pins, dict) or not isinstance(records, dict):
+        raise ValueError("pins and records must be dictionaries")
+
+    pin_names: dict[str, tuple[str, str, str]] = {}
+    for name, digest in pins.items():
+        identity = _filename(name)
+        if name.lower() in {existing.lower() for existing in pin_names}:
+            raise ValueError(f"duplicate or case-colliding pinned filename: {name}")
+        pin_names[name] = identity
+        _digest(digest, f"pin {name}")
+    if set(records) != set(pins):
+        raise ValueError("records and pins must have the same filenames")
+    if any(type(raw) is not bytes for raw in records.values()):
+        raise ValueError("every staged record must be bytes")
+
+    validated = {}
+    revisions = set()
+    devices = {}
+    programs = {}
+    manifest_records = manifest["records"]
+    if not isinstance(manifest_records, list) or not manifest_records:
+        raise ValueError("approval manifest records must be a nonempty list")
+    entries: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+    for index, entry_value in enumerate(manifest_records):
+        entry = _keys(entry_value, {"filename", "sha256", "timings"}, f"approval manifest records[{index}]")
+        filename = _text(entry["filename"], f"approval manifest records[{index}].filename")
+        identity = _filename(filename)
+        if filename.lower() in {existing.lower() for existing in entries}:
+            raise ValueError(f"duplicate or case-colliding manifest filename: {filename}")
+        digest = _digest(entry["sha256"], f"approval manifest {filename}.sha256")
+        if filename not in pins or pins[filename] != digest:
+            raise ValueError(f"manifest and pin digest mismatch for {filename}")
+        if filename not in records or hashlib.sha256(records[filename]).hexdigest() != digest:
+            raise ValueError(f"staged record hash mismatch for {filename}")
+        timings = entry["timings"]
+        if not isinstance(timings, list) or len(timings) != 9:
+            raise ValueError(f"manifest {filename} must contain exactly 9 timings")
+        seen_timings: set[tuple[int, int]] = set()
+        for timing_index, timing in enumerate(timings):
+            rate, block, _ = _validate_timing(timing, filename, timing_index)
+            if (rate, block) in seen_timings:
+                raise ValueError(f"manifest {filename} has duplicate timing keys")
+            seen_timings.add((rate, block))
+        if seen_timings != _EXPECTED_TIMINGS:
+            raise ValueError(f"manifest {filename} does not cover all nine timing keys")
+        record = _validate_record(records[filename], identity[2], filename)
+        sdk = record["sdk"]
+        revisions.add((sdk["revision"], sdk["dawn_revision"]))
+        if len(revisions) != 1:
+            raise ValueError("calibration records disagree on SDK or Dawn revision")
+        target = identity[:2]
+        # Match Pulp same_gpu. The native registry ID lasts only until
+        # restart. Each signed-off record digest still covers that field.
+        stable_gpu = {key: value for key, value in record["gpu"].items() if key != "registry_id"}
+        if devices.setdefault(target, stable_gpu) != stable_gpu:
+            raise ValueError("calibration records disagree on the target GPU")
+        program = sdk["a2_program_sha256"]
+        if programs.setdefault(identity[2], program) != program:
+            raise ValueError("calibration records disagree on the A2 program")
+        validated[filename] = record
+        entries[filename] = (identity[2], timings)
+
+    if set(entries) != set(pins) or set(entries) != set(records):
+        raise ValueError("manifest, pins, and staged records must be bijective")
+
+    targets: dict[tuple[str, str], set[str]] = {}
+    allowances: dict[tuple[str, str], int] = {}
+    for filename, (tier, timings) in entries.items():
+        model, os_build, _ = pin_names[filename]
+        target = (model, os_build)
+        targets.setdefault(target, set()).add(tier)
+        for timing in timings:
+            for lane_name in ("single", "four"):
+                allowance = timing[lane_name]["submission_allowance_ns"]
+                previous = allowances.setdefault(target, allowance)
+                if allowance != previous:
+                    raise ValueError(f"submission allowance is not common for {model}-{os_build}")
+    if any(tiers != {"lite", "full"} for tiers in targets.values()):
+        raise ValueError("each canonical target must have both lite and full records")
+
+    header_entries = ",\n".join(
+        _cpp_record(validated[filename], filename, pins[filename], tier, timings)
+        for filename, (tier, timings) in sorted(entries.items())
+    )
+    result = """#pragma once
+
+#include \"A2TimingSelection.hpp\"
+
+namespace t3k::a2 {
+
+inline constexpr auto a2MeasuredTimingApprovals =
+    std::to_array<MeasuredTimingApproval>({
+__ENTRIES__,
+});
+
+} // namespace t3k::a2
+""".replace("__ENTRIES__", header_entries)
+    return result.encode("utf-8")
