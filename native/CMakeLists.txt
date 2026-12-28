@@ -32,6 +32,13 @@ endif()
 option(T3K_PROCESSOR_ONLY "Build the offline processor tools without the editor or plugin formats" OFF)
 option(T3K_FORMAT_TEST_ONLY "Build editor-free CLAP and VST3 modules for hosted verification" OFF)
 option(T3K_AAX_PREVIEW "Build the optional TONE3000 Native Preview AAX plug-in" OFF)
+option(T3K_A2_ADMISSION_RENDERER
+    "Build the private calibrated A2 admission renderer evidence bundle" OFF)
+if(T3K_A2_ADMISSION_RENDERER AND
+   (NOT APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR T3K_PROCESSOR_ONLY OR T3K_FORMAT_TEST_ONLY))
+    message(FATAL_ERROR
+        "T3K_A2_ADMISSION_RENDERER requires a Darwin product build with calibration resources")
+endif()
 if(T3K_PROCESSOR_ONLY AND T3K_FORMAT_TEST_ONLY)
     message(FATAL_ERROR "Choose either offline processor tools or hosted format verification")
 endif()
@@ -213,8 +220,11 @@ if(DEFINED PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO AND NOT PULP_GPU_AUDIO_HAS_DAWN_SHA
     message(STATUS "TONE3000: installed Pulp SDK declares no Dawn shared-I/O WaveNet provider")
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT T3K_FORMAT_TEST_ONLY)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     include(cmake/A2CalibrationResources.cmake)
+    if(NOT T3K_FORMAT_TEST_ONLY)
+        t3k_add_a2_admission_renderer(Tone3000Native tools/render-model.cpp "${_plugin_version}")
+    endif()
     t3k_add_a2_calibration_resources(Tone3000Native)
 endif()
 
@@ -266,6 +276,9 @@ if(NOT ANDROID AND NOT IOS)
 
     add_executable(tone3000-render-model EXCLUDE_FROM_ALL tools/render-model.cpp)
     target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pulp::host)
+    if(TARGET Tone3000Native_A2RetiredBundles)
+        add_dependencies(tone3000-render-model Tone3000Native_A2RetiredBundles)
+    endif()
     add_executable(tone3000-test-a2-callback-timing EXCLUDE_FROM_ALL tools/test-a2-callback-timing.cpp)
     target_compile_features(tone3000-test-a2-callback-timing PRIVATE cxx_std_23)
     target_include_directories(tone3000-test-a2-callback-timing PRIVATE

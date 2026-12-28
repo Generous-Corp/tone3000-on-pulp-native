@@ -17,6 +17,7 @@ from stage_a2_calibration import (
 
 TIMING_HEADER = "A2MeasuredTimingApprovals.hpp"
 MAX_MANIFEST = 4 * 1024 * 1024
+ADMISSION_EXECUTABLE_NAME = "TONE3000 Native Preview"
 
 
 IDENTITY_PREFIX = b"T3K-A2-TIMING-v1="
@@ -50,7 +51,7 @@ def timing_link_source(blob):
             b"} // namespace t3k::a2\n")
 
 
-def _linked_section(data):
+def _linked_section(data, *, expected_kind=None):
     """Return the exact arm64 Mach-O timing section, with load-command bounds."""
     error = "invalid linked A2 timing section"
     require(len(data) >= 32 and data[:4] == b"\xcf\xfa\xed\xfe",
@@ -59,6 +60,8 @@ def _linked_section(data):
     require((magic, cpu, subtype) == (0xfeedfacf, 0x0100000c, 0), error)
     require(kind in (2, 6, 8) and 0 < count <= 256 and command_size <= len(data) - 32,
             error)
+    if expected_kind is not None:
+        require(kind == expected_kind, "admission renderer must be MH_EXECUTE")
     command_end = 32 + command_size
     position = 32
     sections = []
@@ -100,7 +103,7 @@ def _linked_section(data):
     return None
 
 
-def executable_identity(source, expected, *, linked=None):
+def executable_identity(source, expected, *, linked=None, admission=False):
     """Check that exactly one approved table is mapped in the linked product."""
     with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
         if expected is None:
@@ -109,7 +112,7 @@ def executable_identity(source, expected, *, linked=None):
             require(all(data.find(tag) < 0 for tag in (IDENTITY_PREFIX, LINK_MAGIC, b"__t3k_a2_timing")),
                     "linked product retains a withdrawn timing approval")
             return
-        section = _linked_section(data)
+        section = _linked_section(data, expected_kind=2 if admission else None)
         require(linked is not None and section == linked and expected + b"\0" in section,
                 "linked product has mismatched timing approval or mismatched timing rows")
         for marker in (IDENTITY_PREFIX, LINK_MAGIC):
@@ -180,7 +183,7 @@ def stage_timing(args):
     return staged_table(args)[0]
 
 
-def check_bundle(contents, expected, *, linked=None, retired=False):
+def check_bundle(contents, expected, *, linked=None, retired=False, admission=False):
     contents = Path(contents)
     require(contents.name == "Contents", "expected bundle Contents directory")
     calibrated = os.path.lexists(contents / "Resources" / RESOURCE_NAME)
@@ -202,9 +205,14 @@ def check_bundle(contents, expected, *, linked=None, retired=False):
             if retired and not names and not calibrated:
                 return
             require(len(names) == 1, "expected exactly one bundle executable")
-            with open_file(directory, names.pop()) as (source, info):
+            name = names.pop()
+            if admission:
+                require(name == ADMISSION_EXECUTABLE_NAME,
+                        "admission renderer has unexpected executable filename")
+            with open_file(directory, name) as (source, info):
                 require(info.st_size > 0, "bundle executable is empty")
-                executable_identity(source, None if retired and not calibrated else expected, linked=linked)
+                executable_identity(source, None if retired and not calibrated else expected,
+                                    linked=linked, admission=admission)
     except FileNotFoundError:
         if not retired or (calibrated and expected is not None):
             raise
@@ -213,6 +221,7 @@ def check_bundle(contents, expected, *, linked=None, retired=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", choices=("generate", "audit", "audit-bundle", "audit-retired", "withdraw"))
+    parser.add_argument("--admission-image", action="store_true")
     for arg in ("calibration", "calibration-sha256", "timing", "timing-sha256",
                 "sdk-version", "provider-build", "output", "bundle-contents"):
         parser.add_argument("--" + arg)
@@ -221,7 +230,8 @@ def main():
         identity, linked = (None, None) if args.mode == "withdraw" else staged_table(args)
         if args.mode in ("audit-bundle", "audit-retired", "withdraw"):
             require(args.bundle_contents, "missing timing argument: bundle-contents")
-            check_bundle(args.bundle_contents, identity, linked=linked, retired=args.mode != "audit-bundle")
+            check_bundle(args.bundle_contents, identity, linked=linked,
+                         retired=args.mode != "audit-bundle", admission=args.admission_image)
     except (OSError, ValueError, RecursionError) as exc:
         parser.exit(1, f"A2 timing: {exc}\n")
 

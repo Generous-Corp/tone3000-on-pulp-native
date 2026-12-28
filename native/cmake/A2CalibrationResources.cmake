@@ -1,3 +1,80 @@
+# Check the dedicated evidence output before staging resources or following
+# paths. Multi-config generators insert one configuration directory.
+function(_t3k_verify_evidence_directory root)
+    set(evidence "${root}/A2AdmissionEvidence")
+    if(IS_SYMLINK "${evidence}")
+        message(FATAL_ERROR "Linked A2 evidence directory: ${evidence}")
+    endif()
+    file(GLOB children LIST_DIRECTORIES TRUE "${evidence}/*")
+    foreach(child IN LISTS children)
+        if(IS_SYMLINK "${child}")
+            message(FATAL_ERROR "Linked A2 evidence path: ${child}")
+        endif()
+    endforeach()
+    file(GLOB apps LIST_DIRECTORIES TRUE "${evidence}/*.app" "${evidence}/*/*.app")
+    foreach(app IN LISTS apps)
+        if(IS_SYMLINK "${app}" OR IS_SYMLINK "${app}/Contents")
+            message(FATAL_ERROR "Linked A2 evidence bundle: ${app}")
+        endif()
+        list(FIND T3K_A2_CONFIGURED_EVIDENCE "${app}/Contents" index)
+        if(index EQUAL -1)
+            message(FATAL_ERROR "Retired A2 evidence renderer in the build tree: ${app}. Use a separate clean build directory.")
+        endif()
+    endforeach()
+endfunction()
+
+if(CMAKE_SCRIPT_MODE_FILE AND DEFINED T3K_A2_EVIDENCE_ROOT)
+    _t3k_verify_evidence_directory("${T3K_A2_EVIDENCE_ROOT}")
+    return()
+endif()
+
+# The CLI, processor and format-only builds can all reuse a former evidence
+# tree. Check on configure and again if an app is restored between builds.
+function(t3k_add_a2_calibration_resources target)
+    if(CMAKE_SCRIPT_MODE_FILE)
+        return()
+    endif()
+    add_custom_target(${target}_A2EvidenceDirectory
+        COMMAND "${CMAKE_COMMAND}" "-DT3K_A2_EVIDENCE_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+            "-DT3K_A2_CONFIGURED_EVIDENCE=${T3K_A2_CONFIGURED_EVIDENCE}"
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
+        VERBATIM)
+    add_dependencies(${target}_Core ${target}_A2EvidenceDirectory)
+    if(NOT T3K_FORMAT_TEST_ONLY)
+        _t3k_attach_calibration(${target})
+        add_dependencies(${target}_A2RetiredBundles ${target}_A2EvidenceDirectory)
+    endif()
+endfunction()
+
+if(NOT CMAKE_SCRIPT_MODE_FILE)
+    # A renderer can remain enabled while a configuration is removed.
+    # Compute one inventory for configure, CLI, and bundle retirement.
+    set(T3K_A2_CONFIGURED_EVIDENCE "")
+    if(T3K_A2_ADMISSION_RENDERER)
+        set(_a2_output "${CMAKE_CURRENT_BINARY_DIR}/A2AdmissionEvidence")
+        set(_a2_image_name "TONE3000 Native Preview")
+        get_property(_a2_multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+        if(_a2_multi)
+            set(_a2_configs "${CMAKE_CONFIGURATION_TYPES}")
+        else()
+            set(_a2_configs "${CMAKE_BUILD_TYPE}")
+            list(APPEND T3K_A2_CONFIGURED_EVIDENCE "${_a2_output}/${_a2_image_name}.app/Contents")
+        endif()
+        foreach(config IN LISTS _a2_configs)
+            if(NOT config MATCHES "^[A-Za-z0-9_+-]+$")
+                message(FATAL_ERROR "Invalid A2 evidence configuration: ${config}")
+            endif()
+            if(_a2_multi)
+                list(APPEND T3K_A2_CONFIGURED_EVIDENCE "${_a2_output}/${config}/${_a2_image_name}.app/Contents")
+            endif()
+        endforeach()
+    endif()
+    _t3k_verify_evidence_directory("${CMAKE_CURRENT_BINARY_DIR}")
+    if(T3K_FORMAT_TEST_ONLY)
+        return()
+    endif()
+endif()
+
 # Retiring approvals in a reused build must not leave files in an old bundle.
 # This guard also works when the new configuration has no Python dependency.
 function(_t3k_check_retired contents)
@@ -45,6 +122,13 @@ elseif(CMAKE_SCRIPT_MODE_FILE AND DEFINED T3K_A2_BUNDLE_ROOT)
                 message(FATAL_ERROR "Linked A2 bundle path during retirement: ${_entry}")
             endif()
             if(_entry MATCHES "/Contents$" AND NOT _entry IN_LIST T3K_A2_ACTIVE)
+                # A sibling configuration can have a valid but inactive
+                # evidence app. Audit its existing records and linked image
+                # below, exactly as for the other inactive bundles.
+                if(_entry MATCHES "/A2AdmissionEvidence/([^/]+/)?[^/]+[.]app/Contents$" AND
+                   NOT _entry IN_LIST T3K_A2_CONFIGURED_EVIDENCE)
+                    message(FATAL_ERROR "Retired A2 evidence renderer in the build tree: ${_entry}. Use a separate clean build directory.")
+                endif()
                 set(_records "${_entry}/Resources/A2Calibration")
                 if(DEFINED T3K_A2_TIMING_AUDIT_HELPER)
                     execute_process(
@@ -169,10 +253,49 @@ if(_a2_enabled)
     endif()
 endif()
 
-function(t3k_add_a2_calibration_resources target)
-    if(CMAKE_SCRIPT_MODE_FILE)
-        return()
+# Keep the evidence renderer out of the format list and the default build.
+# The product and the isolated linkage test share this target definition.
+function(t3k_add_a2_admission_renderer target renderer version)
+    if(T3K_A2_ADMISSION_RENDERER)
+        if(NOT _a2_enabled OR NOT _a2_timing)
+            message(FATAL_ERROR
+                "T3K_A2_ADMISSION_RENDERER requires all production calibration and timing inputs")
+        endif()
+        string(TOUPPER "${PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO}" _a2_shared_io)
+        if(NOT _t3k_a2_api OR NOT _a2_shared_io MATCHES "^(1|ON|YES|TRUE)$")
+            message(FATAL_ERROR "A2 admission requires a calibrated provider and shared I/O")
+        endif()
+        add_executable(${target}_A2AdmissionImage EXCLUDE_FROM_ALL MACOSX_BUNDLE
+            "${renderer}")
+        target_compile_features(${target}_A2AdmissionImage PRIVATE cxx_std_23)
+        target_link_libraries(${target}_A2AdmissionImage PRIVATE
+            ${target}::Processor Pulp::host "-framework CoreFoundation")
+        target_compile_definitions(${target}_A2AdmissionImage PRIVATE T3K_A2_ADMISSION_RENDERER=1)
+        set_target_properties(${target}_A2AdmissionImage PROPERTIES
+            OUTPUT_NAME "${_a2_image_name}"
+            RUNTIME_OUTPUT_DIRECTORY "${_a2_output}"
+            MACOSX_BUNDLE_BUNDLE_NAME "TONE3000 Native Preview"
+            MACOSX_BUNDLE_GUI_IDENTIFIER "com.generouscorp.tone3000.a2admission"
+            MACOSX_BUNDLE_BUNDLE_VERSION "${version}"
+            MACOSX_BUNDLE_SHORT_VERSION_STRING "${version}")
+        # CMAKE_RUNTIME_OUTPUT_DIRECTORY_<CONFIG> initializes a property
+        # that takes precedence over RUNTIME_OUTPUT_DIRECTORY. Constrain
+        # the private image even when a parent overrides its own outputs.
+        foreach(config IN LISTS _a2_configs)
+            string(TOUPPER "${config}" key)
+            set(directory "${_a2_output}")
+            if(_a2_multi)
+                string(APPEND directory "/${config}")
+            endif()
+            set_target_properties(${target}_A2AdmissionImage PROPERTIES
+                "RUNTIME_OUTPUT_DIRECTORY_${key}" "${directory}"
+                "OUTPUT_NAME_${key}" "${_a2_image_name}"
+                "${key}_POSTFIX" "")
+        endforeach()
     endif()
+endfunction()
+
+function(_t3k_attach_calibration target)
     # A fresh configure can discard every cached option while retaining
     # earlier bundles. Always verify absence on the Python-free path.
     if(CMAKE_CURRENT_BINARY_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -206,6 +329,13 @@ function(t3k_add_a2_calibration_resources target)
                 list(APPEND active "$<TARGET_BUNDLE_CONTENT_DIR:${target}_${format}>")
             endif()
         endforeach()
+        # The admission renderer is a private evidence bundle. Keep it in the
+        # active set so production retirement scans do not classify its
+        # approved inputs as an omitted shipping product. It is intentionally
+        # absent from _formats and never receives distribution resources.
+        if(TARGET ${target}_A2AdmissionImage)
+            list(APPEND active "$<TARGET_BUNDLE_CONTENT_DIR:${target}_A2AdmissionImage>")
+        endif()
         if(_a2_timing)
             set(_a2_timing_retirement_args
                 "-DT3K_A2_TIMING_AUDIT_HELPER=${_a2_timing_helper}"
@@ -224,49 +354,71 @@ function(t3k_add_a2_calibration_resources target)
         endif()
         add_custom_target(${target}_A2RetiredBundles
             COMMAND "${CMAKE_COMMAND}" "-DT3K_A2_BUNDLE_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+                "-DT3K_A2_CONFIGURED_EVIDENCE=${T3K_A2_CONFIGURED_EVIDENCE}"
                 "-DT3K_A2_ACTIVE=${active}" "-DT3K_A2_AUDIT_HELPER=${_a2_helper}"
                 "-DT3K_A2_PYTHON=${Python3_EXECUTABLE}" "-DT3K_A2_STAGE=${_a2_stage}"
                 "-DT3K_A2_PINS=${_a2_pins}" ${_a2_timing_retirement_args}
                 -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
             VERBATIM)
     endif()
+    if(TARGET ${target}_Core)
+        add_dependencies(${target}_Core ${target}_A2RetiredBundles)
+    endif()
+    set(_a2_bundle_targets)
     foreach(format IN ITEMS Standalone AU CLAP VST3 AAX AUv3 AUv3Host)
-        set(bundle "${target}_${format}")
-        if(TARGET ${bundle})
-            if(_a2_enabled)
-                # The helper owns all record writes, including replacements.
-                # CMake's normal resource copy runs before target audits and
-                # can follow a reused bundle's linked resource directory.
-                set(args "--output=${_a2_stage}"
-                    "--bundle-contents=$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>"
-                    ${_a2_pins})
-                set(install_command "${Python3_EXECUTABLE}" -B "${_a2_helper}" populate ${args})
-                set(audit_command "${Python3_EXECUTABLE}" -B "${_a2_helper}" audit ${args})
+        if(TARGET ${target}_${format})
+            list(APPEND _a2_bundle_targets "${target}_${format}")
+        endif()
+    endforeach()
+    if(TARGET ${target}_A2AdmissionImage)
+        list(APPEND _a2_bundle_targets "${target}_A2AdmissionImage")
+    endif()
+    foreach(bundle IN LISTS _a2_bundle_targets)
+        if(_a2_enabled)
+            # The helper owns all record writes, including replacements.
+            # CMake's normal resource copy runs before target audits and
+            # can follow a reused bundle's linked resource directory.
+            set(args "--output=${_a2_stage}"
+                "--bundle-contents=$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>"
+                ${_a2_pins})
+            set(install_command "${Python3_EXECUTABLE}" -B "${_a2_helper}" populate ${args})
+            set(audit_command "${Python3_EXECUTABLE}" -B "${_a2_helper}" audit ${args})
+        else()
+            set(audit_command "${CMAKE_COMMAND}"
+                "-DT3K_A2_OPT_OUT_BUNDLE_CONTENTS=$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>"
+                -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}")
+            set(install_command ${audit_command})
+        endif()
+        add_custom_target(${bundle}_A2CalibrationAudit
+            COMMAND ${install_command}
+            VERBATIM)
+        add_dependencies(${bundle}_A2CalibrationAudit ${target}_A2RetiredBundles)
+        add_custom_command(TARGET ${bundle} POST_BUILD
+            COMMAND ${audit_command}
+            VERBATIM)
+        add_dependencies(${bundle} ${bundle}_A2CalibrationAudit)
+        if(_a2_enabled)
+            if(_a2_timing)
+                set(_verify_timing audit-bundle ${_a2_timing_args})
             else()
-                set(audit_command "${CMAKE_COMMAND}"
-                    "-DT3K_A2_OPT_OUT_BUNDLE_CONTENTS=$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>"
-                    -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}")
-                set(install_command ${audit_command})
+                set(_verify_timing withdraw)
             endif()
-            add_custom_target(${bundle}_A2CalibrationAudit
-                COMMAND ${install_command}
-                VERBATIM)
-            add_dependencies(${bundle}_A2CalibrationAudit ${target}_A2RetiredBundles)
-            add_custom_command(TARGET ${bundle} POST_BUILD
-                COMMAND ${audit_command}
-                VERBATIM)
-            add_dependencies(${bundle} ${bundle}_A2CalibrationAudit)
-            if(_a2_enabled)
-                if(_a2_timing)
-                    set(_verify_timing audit-bundle ${_a2_timing_args})
-                else()
-                    set(_verify_timing withdraw)
-                endif()
-                # The identity is part of the compiled table. Never update
-                # product evidence before linking has succeeded.
-                add_custom_command(TARGET ${bundle} POST_BUILD
-                    COMMAND "${Python3_EXECUTABLE}" -B "${_a2_timing_helper}" ${_verify_timing}
-                        "--bundle-contents=$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>"
+            # The identity is part of the compiled table. Never update
+            # product evidence before linking has succeeded.
+            set(_verify_admission)
+            if(bundle STREQUAL "${target}_A2AdmissionImage")
+                set(_verify_admission "--admission-image")
+            endif()
+            set(verify_image "${Python3_EXECUTABLE}" -B "${_a2_timing_helper}" ${_verify_timing}
+                "--bundle-contents=$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>" ${_verify_admission})
+            add_custom_command(TARGET ${bundle} POST_BUILD COMMAND ${verify_image} VERBATIM)
+            if(bundle STREQUAL "${target}_A2AdmissionImage")
+                # The public build target runs even on a no-op link. Restored
+                # evidence must match the compiled timing table on every use.
+                add_custom_target(${target}_A2Admission
+                    COMMAND ${audit_command}
+                    COMMAND ${verify_image}
+                    DEPENDS ${bundle}
                     VERBATIM)
             endif()
         endif()
