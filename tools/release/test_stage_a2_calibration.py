@@ -19,7 +19,7 @@ from stage_a2_timing import check_bundle
 ADMISSION_EXECUTABLE_NAME = "TONE3000 Native Preview"
 SCRIPT = Path(__file__).with_name("stage_a2_calibration.py").resolve()
 CMAKE_MODULE = SCRIPT.parents[2] / "native/cmake/A2CalibrationResources.cmake"
-SDK = "1.2.3"
+SDK = "1.321.0"
 PROVIDER = "fixture-provider.456"
 LITE = "Mac123,4-25A100a-lite.json"
 FULL = "Mac123,4-25A100a-full.json"
@@ -400,6 +400,25 @@ class StagingTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("requires a manifest, its independent SHA-256", result.stderr)
         self.assertFalse((self.root / "Tone3000A2Calibration").exists())
+
+    def test_cmake_release_approvals_require_approved_sdk(self):
+        options = (
+            f"-DT3K_A2_CALIBRATION_MANIFEST={self.manifest}",
+            f"-DT3K_A2_CALIBRATION_MANIFEST_SHA256={self.manifest_hash}",
+            f"-DT3K_A2_CALIBRATION_PROVIDER_BUILD={PROVIDER}",
+        )
+        held = self.cmake(
+            'set(Pulp_VERSION "1.320.0")\n'
+            f'include("{CMAKE_MODULE}")', *options,
+        )
+        self.assertNotEqual(held.returncode, 0)
+        self.assertIn("require Pulp_VERSION 1.321.0", held.stderr)
+
+        generic = self.cmake(
+            'set(Pulp_VERSION "1.2.3")\n'
+            f'include("{CMAKE_MODULE}")',
+        )
+        self.assertEqual(generic.returncode, 0, generic.stderr)
 
     def test_cmake_opt_out_rejects_a_stale_bundle_without_python(self):
         args = ["cmake", f"-DT3K_A2_OPT_OUT_BUNDLE_CONTENTS={self.bundle}", "-P", CMAKE_MODULE]

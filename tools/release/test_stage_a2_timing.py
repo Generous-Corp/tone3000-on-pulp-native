@@ -18,7 +18,9 @@ import stage_a2_calibration as records
 import stage_a2_timing as timing
 import a2_release_timing as release_timing
 from a2_measured_timing import measured_header, timing_link_blob
-from test_a2_measured_timing import _json, _manifest, SDK, PROVIDER, LITE
+from test_a2_measured_timing import _json, _manifest, PROVIDER, LITE
+
+SDK = "1.321.0"
 
 
 def digest(path):
@@ -369,6 +371,16 @@ class TimingStaging(unittest.TestCase):
             else:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue((self.root / "Tone3000A2Calibration" / timing.TIMING_HEADER).is_file())
+
+        short = dict(self.options)
+        short["T3K_A2_TIMING_MANIFEST_SHA256"] = short["T3K_A2_TIMING_MANIFEST_SHA256"][:-1]
+        result = subprocess.run(
+            ["cmake", f"-DPython3_EXECUTABLE={sys.executable}",
+             *(f"-D{k}={v}" for k, v in short.items()), "-P", script],
+            cwd=self.root, capture_output=True, text=True, timeout=30,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("exactly 64 lowercase hexadecimal characters", result.stderr)
 
     def test_governed_incremental_build_checks_the_table_and_can_retire_it(self):
         wrapper = os.environ.get("T3K_GOVERNED_BUILD") or shutil.which("governed-build.sh")
