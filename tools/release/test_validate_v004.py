@@ -180,34 +180,27 @@ def calibrated_fixture(root, args, provider, dawn, *, pulp=None, record_dawn=Non
                                      args.a2_timing_manifest_sha256, marker)
 
 
-class A2CalibrationEvidence(unittest.TestCase):
-    """Receipt and extracted-resource checks use synthetic calibration data only."""
+class CalibrationFixture:
+    """Populate synthetic products and pin the corresponding staging receipt."""
 
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
-        self.args = SimpleNamespace(source="1" * 40, sdk="9.9.9", pulp="2" * 40,
-                                    vellum_version="0.2.13", a2_calibration_receipt=None,
-                                    a2_calibration_receipt_sha256=None)
-        self.sdk_hash = "3" * 64
-        self.vellum_hash = "4" * 64
+    def prepare_calibration(self, bundles):
         self.dawn = "6b" * 20
-        self.records, self.linked = calibrated_fixture(self.root, self.args, "provider-1", self.dawn)
-        self.filename = next(iter(self.records))
-        self.bundles = {}
-        for path, fmt in gate.BUNDLES.items():
-            bundle = self.root / fmt / ("bundle.app" if fmt == "Standalone" else "bundle." + fmt.lower())
+        self.records, linked = calibrated_fixture(self.root.resolve(), self.args, "provider-1", self.dawn)
+        for fmt, bundle in bundles.items():
             resources = bundle / "Contents/Resources/A2Calibration"
             resources.mkdir(parents=True)
             for name, data in self.records.items():
                 (resources / name).write_bytes(data)
-            (resources.parent / "pulp-build-info.json").write_bytes(
-                _json({"runtime_pins": {"dawn": {"commit": self.dawn}}}))
+            info = resources.parent / "pulp-build-info.json"
+            record = json.loads(info.read_bytes()) if info.exists() else {"runtime_pins": {}}
+            record["runtime_pins"]["dawn"] = {"commit": self.dawn}
+            info.write_bytes(_json(record))
             binary = bundle / "Contents/MacOS" / gate.NAME
-            binary.parent.mkdir()
-            binary.write_bytes(arm64_macho(self.linked))
-            self.bundles[path] = (bundle, False)
+            binary.parent.mkdir(exist_ok=True)
+            image = bytearray(arm64_macho(linked))
+            if fmt == "Standalone":
+                struct.pack_into("<I", image, 12, 2)  # MH_EXECUTE instead of MH_BUNDLE
+            binary.write_bytes(image)
 
     def receipt_bytes(self, *, formats=None):
         inputs = json.loads(self.args.a2_calibration_manifest.read_bytes())["records"]
@@ -223,17 +216,40 @@ class A2CalibrationEvidence(unittest.TestCase):
             "manifest_sha256": self.args.a2_calibration_manifest_sha256,
             "timing_manifest_sha256": self.args.a2_timing_manifest_sha256, "dawn_revision": self.dawn,
             "source_commit": self.args.source, "pulp_commit": self.args.pulp,
-            "vellum_version": self.args.vellum_version, "sdk_archive_sha256": self.sdk_hash,
-            "vellum_archive_sha256": self.vellum_hash, "interpretation": gate.A2_CALIBRATION_INTERPRETATION,
+            "vellum_version": self.args.vellum_version, "sdk_archive_sha256": self.args.sdk_archive_sha256,
+            "vellum_archive_sha256": self.args.vellum_archive_sha256,
+            "interpretation": gate.A2_CALIBRATION_INTERPRETATION,
             "records": inputs, "formats": formats,
         }, sort_keys=True, indent=2) + "\n").encode()
 
-    def pin_receipt(self, data=None):
+    def write_receipt(self, data=None):
         data = self.receipt_bytes() if data is None else data
-        path = self.root / "staging-receipt.json"
+        path = self.root.resolve() / "staging-receipt.json"
         path.write_bytes(data)
         self.args.a2_calibration_receipt = path
         self.args.a2_calibration_receipt_sha256 = hashlib.sha256(data).hexdigest()
+
+
+class A2CalibrationEvidence(CalibrationFixture, unittest.TestCase):
+    """Receipt and extracted-resource checks use synthetic calibration data only."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.sdk_hash = "3" * 64
+        self.vellum_hash = "4" * 64
+        self.args = SimpleNamespace(source="1" * 40, sdk="9.9.9", pulp="2" * 40,
+                                    sdk_archive_sha256=self.sdk_hash, vellum_archive_sha256=self.vellum_hash,
+                                    vellum_version="0.2.13", a2_calibration_receipt=None,
+                                    a2_calibration_receipt_sha256=None)
+        bundles = {fmt: self.root / path for path, fmt in gate.BUNDLES.items()}
+        self.prepare_calibration(bundles)
+        self.filename = next(iter(self.records))
+        self.bundles = {path: (bundles[fmt], False) for path, fmt in gate.BUNDLES.items()}
+
+    def pin_receipt(self, data=None):
+        self.write_receipt(data)
         return gate._read_a2_calibration_receipt(self.args, self.sdk_hash, self.vellum_hash)
 
     def test_exact_five_bundle_receipt_and_resources_pass(self):
@@ -330,7 +346,8 @@ class A2CalibrationEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "hash mismatch"):
             gate._check_a2_calibration_evidence(receipt, self.bundles)
 
-class InstallerChecks(unittest.TestCase):
+
+class InstallerChecks(CalibrationFixture, unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -478,11 +495,21 @@ class InstallerChecks(unittest.TestCase):
                 gate.main(argv)
         return [call.args for call in calls.call_args_list]
 
-    def test_cli_emits_exactly_one_receipt_on_success_and_none_on_failure(self):
+    def add_release_evidence(self):
+        self.prepare_calibration(self.bundles)
+        self.write_receipt()
+        return self.add_pace_signature()
+
+    def cli_args(self):
         argv = [str(self.args.package)]
         for key, value in vars(self.args).items():
-            if key != "package":
+            # The staging receipt binds the calibration manifest. Only timing is a separate input.
+            if key not in ("package", "a2_calibration_manifest", "a2_calibration_manifest_sha256"):
                 argv.extend(["--" + key.replace("_", "-"), str(value)])
+        return argv
+
+    def test_apple_only_cli_requires_inspection(self):
+        argv = self.cli_args()
         # A signed installer and valid Apple signature did not prevent Pro Tools
         # from rejecting the Apple-only rehearsal with EdenDsigDataMissing.
         with redirect_stdout(io.StringIO()) as output:
@@ -493,10 +520,48 @@ class InstallerChecks(unittest.TestCase):
             calls = self.check(argv=[*argv, "--inspect-only"])
             self.assertEqual(output.getvalue(), "")
             self.assertFalse(any(c[0] == gate.WRAPTOOL for c in calls))
+
+    def test_uncalibrated_pace_cli_and_api_cannot_issue_a_release_receipt(self):
+        self.add_pace_signature()
+        for interface, argv, error in (("CLI", self.cli_args(), SystemExit), ("API", None, ValueError)):
+            with self.subTest(interface=interface), redirect_stdout(io.StringIO()) as output:
+                with self.assertRaisesRegex(error, "pinned A2 calibration.*timing"):
+                    self.check(argv=argv)
+                self.assertEqual(output.getvalue(), "")
+                self.assertFalse(hasattr(self, "receipt"))
+
+    def test_uncalibrated_pace_inspection_verifies_signature_without_receipt(self):
         self.add_pace_signature()
         with redirect_stdout(io.StringIO()) as output:
+            cli = self.check(argv=[*self.cli_args(), "--inspect-only"])
+            api = self.check(inspect_only=True)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIsNone(self.receipt)
+        for calls in (cli, api):
+            self.assertEqual(1, sum(cmd[:2] == (gate.WRAPTOOL, "verify") for cmd in calls))
+
+    def test_calibrated_cli_requires_each_independent_input(self):
+        self.add_release_evidence()
+        argv = self.cli_args()
+        for flag, reason in (
+            ("--a2-calibration-receipt", "must be supplied together"),
+            ("--a2-calibration-receipt-sha256", "must be supplied together"),
+            ("--a2-calibration-provider-build", "independent provider-build pin"),
+            ("--a2-timing-manifest", "independently approved timing manifest"),
+            ("--a2-timing-manifest-sha256", "independently approved timing manifest"),
+        ):
+            with self.subTest(missing=flag), redirect_stdout(io.StringIO()) as output:
+                index = argv.index(flag)
+                with self.assertRaisesRegex(SystemExit, reason):
+                    self.check(argv=argv[:index] + argv[index + 2:])
+                self.assertEqual(output.getvalue(), "")
+
+    def test_cli_emits_exactly_one_receipt_on_success_and_none_on_failure(self):
+        self.add_release_evidence()
+        argv = self.cli_args()
+        with redirect_stdout(io.StringIO()) as output:
             self.check(argv=argv)
-        receipt = json.loads(output.getvalue())
+        receipt = json.loads(output.getvalue(), object_pairs_hook=gate.unique_fields)
         self.assertEqual(receipt, {
             "schema": "tone3000.installer-validation.v2", "version": "0.0.4",
             "pace_verified_aax_sha256": gate.bundle_sha256(self.bundles["AAX"]),
@@ -504,6 +569,8 @@ class InstallerChecks(unittest.TestCase):
             "package_sha256": self.args.package_sha256, "pulp": self.args.pulp, "sdk": self.args.sdk,
             "sdk_archive_sha256": self.args.sdk_archive_sha256, "vellum_version": self.args.vellum_version,
             "vellum_archive_sha256": self.args.vellum_archive_sha256, "team": self.args.team,
+            "a2_calibration_receipt_sha256": self.args.a2_calibration_receipt_sha256,
+            "a2_timing_manifest_sha256": self.args.a2_timing_manifest_sha256,
         })
         with redirect_stdout(io.StringIO()) as output:
             self.check(argv=[*argv, "--inspect-only"])
@@ -515,6 +582,24 @@ class InstallerChecks(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "FAIL:"):
                     self.check(argv=argv, fail=fail)
                 self.assertEqual(output.getvalue(), "")
+
+    def test_calibrated_cli_rejects_changed_resources_or_linked_timing_in_each_payload(self):
+        self.add_release_evidence()
+        argv = self.cli_args()
+        for fmt, bundle in self.bundles.items():
+            record = bundle / "Contents/Resources/A2Calibration" / next(iter(self.records))
+            binary = bundle / "Contents/MacOS" / gate.NAME
+            for path, reason in ((record, "A2 calibration record hash mismatch"),
+                                 (binary, "mismatched timing")):
+                with self.subTest(fmt=fmt, file=path.name), redirect_stdout(io.StringIO()) as output:
+                    original = path.read_bytes()
+                    try:
+                        path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+                        with self.assertRaisesRegex(SystemExit, reason):
+                            self.check(argv=argv)
+                        self.assertEqual(output.getvalue(), "")
+                    finally:
+                        path.write_bytes(original)
 
     def test_apple_only_cannot_issue_a_release_receipt_via_the_api(self):
         with self.assertRaisesRegex(ValueError, "retail Pro Tools"):
@@ -614,7 +699,7 @@ class InstallerChecks(unittest.TestCase):
         return link, path
 
     def test_pace_link_and_nested_signature_are_checked_only_in_aax(self):
-        self.add_pace_signature()
+        self.add_release_evidence()
         calls = self.check()
         inner = [c for c in calls if c[0] == "codesign" and c[-1].name == "__Pace_Eden.bundle"]
         self.assertEqual(1, len(inner))
@@ -790,7 +875,7 @@ class InstallerChecks(unittest.TestCase):
                 entry.chmod(original)
 
     def test_root_owned_payload_requires_ordinary_user_access(self):
-        self.add_pace_signature()
+        self.add_release_evidence()
         app = self.bundles["Standalone"]
         binary = app / "Contents/MacOS" / gate.NAME
         provider = binary.parent / PROVIDER
@@ -815,7 +900,7 @@ class InstallerChecks(unittest.TestCase):
                 self.check(bom_owner=owner)
 
     def test_matching_bom_cannot_authorize_setuid_or_setgid(self):
-        _, target = self.add_pace_signature()
+        _, target = self.add_release_evidence()
         payload = self.root / "expanded" / f"{gate.NAME}.aax.pkg" / "Payload"
         binary = self.bundles["AAX"] / "Contents/MacOS" / gate.NAME
         # Some filesystems clear these bits on chmod. Supply the same mode to
@@ -1034,7 +1119,7 @@ class InstallerChecks(unittest.TestCase):
                     path.rmdir()
 
     def test_only_expected_empty_factory_preset_directory_is_allowed(self):
-        self.add_pace_signature()
+        self.add_release_evidence()
         (self.bundles["AAX"] / "Contents/Factory Presets").mkdir()
         self.check()
         for fmt, relative in (("AU", "Contents/Factory Presets"), ("AAX", "Contents/Resources/Empty")):
@@ -1266,7 +1351,7 @@ class InstallerChecks(unittest.TestCase):
         self.assertFalse(seen[0].exists())
 
     def test_publication_uses_the_validator_digest_even_after_replacement(self):
-        self.add_pace_signature()
+        self.add_release_evidence()
         self.check()
         approved = self.receipt["package_sha256"]
         self.args.package = self.root / "downloaded draft.pkg"
@@ -1289,10 +1374,7 @@ class InstallerChecks(unittest.TestCase):
 
     def test_expansion_substitutions_leave_no_receipt(self):
         self.add_pace_signature()
-        argv = [str(self.args.package)]
-        for key, value in vars(self.args).items():
-            if key != "package":
-                argv.extend(["--" + key.replace("_", "-"), str(value)])
+        argv = self.cli_args()
         for part in ("parent", "expanded", "bom", "provider", "pace", "app"):
             replaced = []
             def substitute(cmd):
@@ -1328,7 +1410,7 @@ class InstallerChecks(unittest.TestCase):
                 self.assertEqual(output.getvalue(), "")
 
     def test_installer_ignores_process_selected_temp_root(self):
-        self.add_pace_signature()
+        self.add_release_evidence()
         override = self.root / "replaceable-parent"
         override.mkdir(mode=0o777)
         with patch.object(tempfile, "tempdir", str(override)):
@@ -1546,7 +1628,7 @@ class InstallerChecks(unittest.TestCase):
             self.check()
 
     def test_info_plist_rejects_ambiguous_xml_and_binary_keys(self):
-        self.add_pace_signature()
+        self.add_release_evidence()
         for contents in (self.bundles["AU"] / "Contents",
                          self.bundles["AAX"] / gate.PACE_BUNDLE / "Contents"):
             info = contents / "Info.plist"
@@ -1575,7 +1657,7 @@ class InstallerChecks(unittest.TestCase):
             gate.read_info_plist(info)
 
     def test_pace_short_version_must_match_native_xml(self):
-        self.add_pace_signature()
+        self.add_release_evidence()
         info = self.bundles["AAX"] / gate.PACE_BUNDLE / "Contents/Info.plist"
         version = plistlib.loads(info.read_bytes())["CFBundleShortVersionString"].encode()
         package = self.root / "expanded" / f"{gate.NAME}.aax.pkg" / "PackageInfo"
@@ -1651,7 +1733,7 @@ class InstallerChecks(unittest.TestCase):
                         gate.read_info_plist(info)
 
     def test_package_type_required_for_each_product_and_pace(self):
-        self.add_pace_signature()
+        self.add_release_evidence()
         bundles = dict(self.bundles, PACE=self.bundles["AAX"] / gate.PACE_BUNDLE)
         for fmt, bundle in bundles.items():
             check = self.check if fmt == "PACE" else partial(gate.check_bundle_identity, bundle, fmt)
@@ -1672,7 +1754,7 @@ class InstallerChecks(unittest.TestCase):
             info.write_bytes(original)
 
     def test_info_plist_rejects_qualified_product_and_pace_identities(self):
-        self.add_pace_signature()
+        self.add_release_evidence()
         for contents in (self.bundles["AU"] / "Contents",
                          self.bundles["AAX"] / gate.PACE_BUNDLE / "Contents"):
             info = contents / "Info.plist"
@@ -1880,7 +1962,7 @@ class InstallerChecks(unittest.TestCase):
                     gate.verify_archives(self.args)
 
     def test_sdk_scan_uses_the_pulp_snapshot_that_was_hashed(self):
-        self.add_pace_signature()
+        self.add_release_evidence()
         verify = gate.verified_archive_sha256
 
         def replace_after_hashing(name, path, *args):

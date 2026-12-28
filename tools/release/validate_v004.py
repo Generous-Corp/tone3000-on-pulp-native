@@ -1123,10 +1123,13 @@ def validate(args, *, inspect_only=False):
                "sdk_archive_sha256": sdk_hash, "vellum_version": args.vellum_version,
                "vellum_archive_sha256": vellum_hash, "team": args.team,
                "pace_verified_aax_sha256": verified_aax}
-    if a2_receipt is not None:
-        receipt["a2_calibration_receipt_sha256"] = a2_receipt["sha256"]
-        receipt["a2_timing_manifest_sha256"] = a2_receipt["approved"]["timing_manifest_sha256"]
     require_retail_aax(receipt)
+    # Allow uncalibrated inspections and preserve package and PACE diagnostics.
+    require(a2_receipt is not None,
+            "Release requires a pinned A2 calibration staging receipt and timing manifest. "
+            "Use --inspect-only for uncalibrated rehearsals.")
+    receipt["a2_calibration_receipt_sha256"] = a2_receipt["sha256"]
+    receipt["a2_timing_manifest_sha256"] = a2_receipt["approved"]["timing_manifest_sha256"]
     return receipt
 
 
