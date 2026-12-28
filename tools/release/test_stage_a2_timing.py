@@ -163,10 +163,21 @@ class TimingStaging(unittest.TestCase):
             output=str(self.stage), bundle_contents=str(contents), pin=pins), populate=True)
         binary = contents / "MacOS" / "Fixture"
         binary.parent.mkdir()
+        # Pulp places the shared Vellum provider next to the executable.
+        (binary.parent / "libvellum-skia-dawn-provider-arm64.dylib").write_bytes(b"helper")
         marker = self.invoke()
         binary.write_bytes(b"test" + marker + b"\0")
         timing.check_bundle(contents, marker)
         timing.check_bundle(contents, marker, retired=True)
+        extra = binary.parent / "libvellum-skia-dawn-provider-other.dylib"
+        extra.write_bytes(b"second provider")
+        with self.assertRaisesRegex(ValueError, "ambiguous Vellum provider"):
+            timing.check_bundle(contents, marker)
+        extra.unlink()
+        extra.symlink_to(binary)
+        with self.assertRaisesRegex(ValueError, "ambiguous Vellum provider"):
+            timing.check_bundle(contents, marker)
+        extra.unlink()
         with self.assertRaisesRegex(ValueError, "withdrawn"):
             timing.check_bundle(contents, None, retired=True)
         rotated = Path(self.args.timing).read_bytes() + b"\n"
@@ -220,6 +231,8 @@ class TimingStaging(unittest.TestCase):
             'if(APPLE)\n'
             '  add_executable(Fixture_Standalone MACOSX_BUNDLE entry.cpp)\n'
             '  target_link_libraries(Fixture_Standalone PRIVATE Fixture_Core)\n'
+            '  add_custom_command(TARGET Fixture_Standalone POST_BUILD COMMAND '
+            '"${CMAKE_COMMAND}" -E touch "$<TARGET_FILE_DIR:Fixture_Standalone>/libvellum-skia-dawn-provider-test.dylib")\n'
             '  target_link_options(Fixture_Standalone PRIVATE -Wl,-dead_strip)\n'
             '  if(BUILD_AAX)\n'
             '    add_library(Fixture_AAX MODULE entry.cpp)\n'

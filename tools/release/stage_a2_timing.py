@@ -1,6 +1,7 @@
 """Bind a separately approved timing manifest to the staged A2 calibration bytes."""
 
 import argparse
+from fnmatch import fnmatchcase
 import hashlib
 import mmap
 import os
@@ -109,11 +110,20 @@ def check_bundle(contents, expected, *, retired=False):
     # existing executable. Reject any surviving identity after withdrawal.
     try:
         with open_directory(contents / "MacOS") as directory:
-            names = os.listdir(directory)
+            names = set(os.listdir(directory))
+            # Shipping bundles carry the Vellum provider beside their main
+            # image. The release verifier pins that library separately.
+            providers = {name for name in names
+                         if fnmatchcase(name, "libvellum-skia-dawn-provider-*.dylib")}
+            require(len(providers) <= 1, "ambiguous Vellum provider inventory")
+            for name in providers:
+                with open_file(directory, name):
+                    pass
+            names -= providers
             if retired and not names and not calibrated:
                 return
             require(len(names) == 1, "expected exactly one bundle executable")
-            with open_file(directory, names[0]) as (source, info):
+            with open_file(directory, names.pop()) as (source, info):
                 require(info.st_size > 0, "bundle executable is empty")
                 executable_identity(source, None if retired and not calibrated else expected)
     except FileNotFoundError:
