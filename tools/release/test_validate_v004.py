@@ -46,8 +46,7 @@ class ReleaseGuidance(unittest.TestCase):
         checklist = (docs.parents[1] / "docs/release-v0.0.4-checklist.md").read_text()
         self.assertIn("](../tools/release/README.md)", checklist)
 
-    def test_release_floor_and_historical_archives_are_explicitly_blocked(self):
-        self.assertEqual(gate.RELEASE_SDK_MIN_VERSION, (1, 321, 0))
+    def test_historical_archives_are_explicitly_blocked(self):
         self.assertIsNone(gate.APPROVED_SDK)
         self.assertIn("1.319.0", gate.HELD_SDK_VERSIONS)
         self.assertIn("1.320.0", gate.HELD_SDK_VERSIONS)
@@ -101,6 +100,19 @@ class ReleasePinChecks(unittest.TestCase):
                 changed = SimpleNamespace(**{**vars(args), field: value})
                 with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "approved SDK"):
                     gate.verify_archive_pins(changed)
+
+    def test_patch_release_requires_only_the_independently_approved_exact_pin(self):
+        # Synthetic patch number tests the comparison. The real registry stays empty.
+        pin = gate.ReleaseSDK("1.320.1", "2" * 40, "3" * 64, "0.2.13", "4" * 64)
+        args = SimpleNamespace(source=self.args.source, **pin._asdict())
+        with self.assertRaises(ValueError):
+            gate.verify_archive_pins(args)
+        with patch.object(gate, "APPROVED_SDK", pin):
+            gate.verify_archive_pins(args)
+            for diagnostic in gate.DIAGNOSTIC_SDKS:
+                args.sdk_archive_sha256 = diagnostic.sdk_archive_sha256
+                with self.assertRaisesRegex(ValueError, "held Pulp SDK archive"):
+                    gate.verify_archive_pins(args)
 
     def test_arbitrary_well_formed_pins_do_not_authorize_a_release(self):
         with self.assertRaisesRegex(ValueError, "approved SDK"):

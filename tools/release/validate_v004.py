@@ -723,10 +723,6 @@ class ReleaseSDK(NamedTuple):
 
 
 # A1 reductions and calibrated realtime A2 are required for public v0.0.4.
-# Keep this floor independent from the exact approval below so an old SDK cannot
-# qualify after relabeling. A later SDK still needs an independently verified pin.
-RELEASE_SDK_MIN_VERSION = (1, 321, 0)
-
 # Set this only after the official darwin-arm64 archive, tagged source commit,
 # Vellum lock and both archive digests have been independently verified. Until
 # then, release, live-host and publication gates must remain closed.
@@ -744,10 +740,6 @@ DIAGNOSTIC_SDKS = frozenset({
 })
 
 
-def _sdk_version_tuple(version):
-    return tuple(map(int, version.split(".")))
-
-
 def verify_archive_pins(args, *, release=True):
     require(re.fullmatch("[0-9a-f]{40}", args.source) and re.fullmatch("[0-9a-f]{40}", args.pulp),
             "expected full source and Pulp commit IDs")
@@ -757,8 +749,6 @@ def verify_archive_pins(args, *, release=True):
     if not release and supplied in DIAGNOSTIC_SDKS:
         return
     require(args.sdk not in HELD_SDK_VERSIONS, "held Pulp SDK version")
-    require(_sdk_version_tuple(args.sdk) >= RELEASE_SDK_MIN_VERSION,
-            "Pulp SDK is diagnostic-only for v0.0.4 public release")
     require(RELEASE_VERSION.fullmatch(args.vellum_version)
             and tuple(map(int, args.vellum_version.split("."))) >= (0, 2, 13),
             "invalid or held Vellum version")

@@ -15,10 +15,9 @@ Retain the tagged verifier and marker checks even when the pins match.
 
 **SDK eligibility for v0.0.4**
 
-Public v0.0.4 requires Pulp SDK `1.321.0` or newer because calibrated realtime
-A2 and the A1 reductions are release requirements. Pulp `1.319.0` is the
-previous public pin and Pulp `1.320.0` is diagnostic-only. Neither version, nor
-any older version, can qualify for public release. The validator also rejects
+Public v0.0.4 requires an official SDK containing calibrated realtime A2
+and the A1 reduction fixes. Pulp `1.319.0` was the previous pin. Both
+`1.319.0` and `1.320.0` are limited to diagnostic inspection. The validator also rejects
 the recorded `1.319.0` archive digest
 `345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac` and the
 `1.320.0` archive digest
@@ -91,8 +90,8 @@ passes the [shipping scan](https://github.com/Generous-Corp/pulp/issues/14167).
 
 Set `APPROVED_SDK` in `validate_v004.py` to one `ReleaseSDK` with the official
 version, tagged source commit, macOS arm64 archive digest, locked Vellum
-version and Vellum archive digest. Keep `RELEASE_SDK_MIN_VERSION` at or above
-`(1, 321, 0)`. Update the expected five fields in
+version and Vellum archive digest. Verify the capabilities against that
+specific release, including its source and Dawn stamps. Update the five expected fields in
 `test_validate_v004.py`, add the verified archive evidence to this README, and
 retain the historical 1.319.0 and 1.320.0 evidence. Do not authorize a later
 version by changing test fixtures or by rehashing an input archive.
