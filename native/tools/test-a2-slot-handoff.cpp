@@ -883,6 +883,49 @@ void checkObservedFifth(const Bytes& bytes) {
   slots.simulateAll = false;
 }
 
+// A failed promotion still owns its delayed CPU position. A new fifth
+// provider must not consume that position while the user edits the tier.
+void checkObservedFailedFifth(const Bytes& bytes) {
+  check(!slots.live, "Leaked slot before failed promotion case");
+  slots.simulateAll = true;
+  slots.failStart = true;
+  slots.beforeFailedStart = [] { slots.failStart = false; };
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  for (int i = 0; i < 5; ++i) p.loadCatalogAsset(bytes, true, true);
+  p.setGpuRequested(true);
+  const auto attempts = slots.attempts;
+  host.prepare(48000, 4096, 2, 2);
+  check(p.latency_samples() == 4 * delay && !Access::stage(p, 4).latencySamples(),
+        "A fifth reserve entered the initial observed delay map");
+  for (int i = 0; i < 4; ++i) processHostBlock(host, 64);
+  Access::awaitIdle(p);
+  slots.beforeFailedStart = {};
+  check(slots.attempts == attempts + 4 && slots.live == 3 &&
+        Access::stage(p, 0).a2ReserveOnly() &&
+        Access::stage(p, 0).a2PreparationReason() == "provider_unavailable" &&
+        Access::stage(p, 4).a2PreparationReason() == "stream_capacity" &&
+        !Access::stage(p, 4).latencySamples() && p.latency_samples() == 4 * delay,
+        "Fifth model took the failed provider's delayed position");
+  for (int i = 0; i < 2 * delay / 64; ++i) processHostBlock(host, 64);
+  check(Access::stage(p, 0).startupPadding() == 0, "Refused reserve did not become audible");
+  const auto change = [&](int i) {
+    const auto target = p.catalogReplaceTarget(i).value();
+    check(p.setBlockTier(target, p.restoreGeneration(), true), "Tier edit refused");
+  };
+  change(4);
+  check(slots.attempts == attempts + 4 && !Access::stage(p, 4).latencySamples() &&
+        Access::stage(p, 0).a2ReserveOnly() && p.latency_samples() == 4 * delay,
+        "Fifth tier change stole an occupied reserve");
+  change(0);
+  Access::awaitIdle(p);
+  check(slots.live == 4 && slots.attempts == attempts + 5 &&
+        Access::stage(p, 0).a2Prepared() && Access::stage(p, 0).startupPadding() == 0 &&
+        !Access::stage(p, 4).latencySamples() && p.latency_samples() == 4 * delay,
+        "Retry of a playing reserve changed latency, capacity or history");
+  slots.simulateAll = false;
+}
+
 void checkObservedRefusedPreset(const Bytes& bytes, const std::filesystem::path& preset) {
   check(!slots.live, "Leaked slot before refused-preset case");
   slots.noRecord = false;
@@ -1701,7 +1744,10 @@ int main(int argc, char** argv) {
       checkObservedIdle(bytes);
     }
     if (which.empty() || which == "stale-tier") checkObservedStaleTier(bytes);
-    if (which.empty() || which == "fifth") checkObservedFifth(bytes);
+    if (which.empty() || which == "fifth") {
+      checkObservedFifth(bytes);
+      checkObservedFailedFifth(bytes);
+    }
     if (which.empty() || which == "refused-preset") checkObservedRefusedPreset(bytes, argv[1]);
     if (which.empty() || which == "ineligible") checkObservedIneligible(bytes);
     if (which.empty()) t3k::NamStageTestAccess::checkMoveOrder(bytes);
