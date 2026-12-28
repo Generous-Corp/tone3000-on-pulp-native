@@ -1,5 +1,6 @@
 #include "src/Processor.hpp"
 #include "A2Fixture.hpp"
+#include "A2AdmissionReport.hpp"
 
 #include <pulp/audio/buffer.hpp>
 #include <pulp/format/headless.hpp>
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -477,10 +479,104 @@ void runTierAtRate(const std::vector<std::uint8_t>& bytes, float modelSize, int 
   }
 }
 
+void checkLaneExcitation() {
+  std::array<float, 512> left{}, right{};
+  const auto valid = [&] { return t3k::validLaneExcitation(true, instanceCount, left, right); };
+  require(!valid(), "silent A2 input passed the rank check");
+  for (std::size_t frame = 0; frame < left.size(); frame += 128)
+    left[frame] = right[frame] = 0.5f;
+  require(!valid(), "rank-one stereo impulses every 128 frames passed the rank check");
+  require(t3k::validLaneExcitation(false, instanceCount, left, right), "A1 benchmark input was restricted");
+  require(t3k::validLaneExcitation(true, 1, left, right), "isolated A2 input was restricted");
+  require(t3k::validLaneExcitation(true, 2, left, right), "ordinary two-instance render was restricted");
+
+  // Each phase can occur in a different callback. A stereo impulse that
+  // cancels in mono cannot supply the missing direction.
+  left.fill(0.0f);
+  right.fill(0.0f);
+  constexpr std::array<std::size_t, 4> frames{0, 129, 258, 387};
+  for (const auto frame : frames) left[frame] = right[frame] = -0.5f;
+  require(valid(), "resolvable sparse input in all four phases was rejected");
+  for (const auto frame : frames) {
+    right[frame] = 0.5f;
+    require(!valid(), "stereo cancellation counted as a Walsh phase");
+    right[frame] = -0.5f;
+  }
+
+  // Adjacent Float32 amplitudes bracketing 10^(-95/20) / (5/64).
+  left[387] = right[387] = 0x1.dd5a6ep-13f;
+  require(!valid(), "sub-threshold modulation passed at full scale");
+  left[387] = right[387] = 0x1.dd5a70p-13f;
+  require(valid(), "resolvable modulation just above the floor was rejected");
+  right[387] = 0.0f;
+  require(!valid(), "one-sided impulse bypassed the mono averaging factor");
+  right[387] = left[387];
+  left[4] = 2.0f;
+  right[4] = -2.0f;
+  require(!valid(), "the hotter stereo peak did not raise the modulation floor");
+  left[387] = right[387] = 0x1.dd5a70p-12f;
+  require(valid(), "resolvable modulation above the peak-relative floor was rejected");
+  right.back() = std::numeric_limits<float>::quiet_NaN();
+  require(!valid(), "nonfinite input passed after four valid phases");
+}
+
+void checkAdmissionReporting() {
+  // The offline receipt derives delivered blocks and latency from this setup.
+  constexpr auto config = t3k::a2::providerConfig;
+  static_assert(config.lead == 3 && config.slots == 3 && config.maxInflight == 3 && config.ring == 8);
+  using Status = t3k::Processor::GpuStatus;
+  Status delivered{};
+  delivered.requested = delivered.available = true;
+  delivered.gpuStages = delivered.activeGpuStages = delivered.activeA2GpuStages = 1;
+  delivered.a2LiteStages = 1;
+  delivered.gpuBlocks = delivered.completedBlocks = 8;
+  require(t3k::canReportA2Admission(delivered), "one delivered Lite stage should be reportable");
+  delivered.a2LiteStages = 0;
+  delivered.a2FullStages = 1;
+  require(t3k::canReportA2Admission(delivered), "one delivered Full stage should be reportable");
+  auto reject = [&](auto field, auto value) {
+    auto changed = delivered;
+    changed.*field = value;
+    require(!t3k::canReportA2Admission(changed), "ambiguous or inactive A2 delivery was reportable");
+  };
+  reject(&Status::requested, false);
+  reject(&Status::available, false);
+  reject(&Status::a2Refusal, "delivery_stopped");
+  reject(&Status::problem, "A2 GPU in use");
+  reject(&Status::activeA2GpuStages, 0);
+  reject(&Status::activeGpuStages, 0);
+  reject(&Status::gpuStages, 2);
+  reject(&Status::a2LiteStages, 1);
+  reject(&Status::a2FullStages, 2);
+  reject(&Status::cpuStages, 1);
+  reject(&Status::primingStages, 1);
+  reject(&Status::fallbackStages, 1);
+  reject(&Status::mixedDeliveryHistory, true);
+  reject(&Status::gpuBlocks, 0);
+  reject(&Status::completedBlocks, 7);
+  reject(&Status::completedBlocks, delivered.gpuBlocks + t3k::a2::providerConfig.lead + 1);
+  reject(&Status::fallbackBlocks, 1);
+  reject(&Status::dropoutBlocks, 1);
+  reject(&Status::protectedCpuBlocks, 1);
+
+  Status control{};
+  control.available = true;
+  control.cpuStages = control.a2LiteStages = 1;
+  require(t3k::canReportA2Control(control) && !t3k::canReportA2Admission(control) &&
+              !t3k::canReportA2Control(delivered), "CPU control and GPU admission must be distinct");
+  control.requested = true;
+  require(!t3k::canReportA2Control(control), "a GPU request cannot be a CPU control");
+  control.requested = false;
+  control.a2Refusal = "no_record";
+  require(!t3k::canReportA2Control(control), "uncalibrated diagnostic reported as a control");
+}
+
 } // namespace
 
 int main() {
   try {
+    checkLaneExcitation();
+    checkAdmissionReporting();
     checkTierControls();
     const auto bytes = fixtureBytes();
     for (const int rate : {44100, 48000, 96000}) {

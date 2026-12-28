@@ -1,4 +1,5 @@
 #include "src/Processor.hpp"
+#include "A2AdmissionReport.hpp"
 #include "RenderPacing.hpp"
 #include "RenderThreadReport.hpp"
 
@@ -10,6 +11,8 @@
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -22,6 +25,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
@@ -32,16 +36,121 @@
 
 namespace t3k {
 
+// Canonical frame-major payload used by admission receipts. Keep this outside
+// the timed render loop and encode each Float32 bit pattern explicitly as
+// little-endian bytes, including signed zero.
+std::string canonicalInterleavedSha256(const pulp::audio::AudioFileData& audio) {
+  static_assert(std::numeric_limits<float>::is_iec559);
+  if (audio.channels.empty()) return {};
+  const auto frames = audio.channels.front().size();
+  for (const auto& channel : audio.channels)
+    if (channel.size() != frames) return {};
+  std::vector<std::uint8_t> payload;
+  payload.reserve(frames * audio.channels.size() * sizeof(float));
+  for (std::size_t frame = 0; frame < frames; ++frame)
+    for (const auto& channel : audio.channels) {
+      std::uint32_t bits = 0;
+      static_assert(sizeof(bits) == sizeof(channel[frame]));
+      std::memcpy(&bits, &channel[frame], sizeof(bits));
+      payload.push_back(static_cast<std::uint8_t>(bits));
+      payload.push_back(static_cast<std::uint8_t>(bits >> 8));
+      payload.push_back(static_cast<std::uint8_t>(bits >> 16));
+      payload.push_back(static_cast<std::uint8_t>(bits >> 24));
+    }
+  return pulp::runtime::sha256_hex(payload.data(), payload.size());
+}
+
 // Headless renderer only. Read the node after the last callback and before
 // release clears the shadow counters. These are snapshots, not a worker drain.
 // In particular a double miss may be counted as fallback by the transport.
 struct RenderShadowReport {
+  static void writeA2Header(unsigned rate, std::size_t block, unsigned instances,
+                            std::string_view role) {
+    std::cout << "a2_renderer_header role=" << role
+              << " host_rate=" << rate
+              << " host_block_frames=" << block
+              << " instance_count=" << instances << '\n';
+  }
+
   // Preserve the successful receipt format. A tripped run must fail even
   // the older strict delivery readers that do not know about protection.
   static void writeProtection(const Processor::GpuStatus& status) {
-    if (status.dropoutBlocks)
+    if (status.dropoutBlocks || status.protectedCpuBlocks)
       std::cout << " dropout_blocks=" << status.dropoutBlocks
                 << " protected_cpu_blocks=" << status.protectedCpuBlocks;
+  }
+
+  static void writeA2(const Processor::GpuStatus& status) {
+    if (status.a2LiteStages + status.a2FullStages == 0) return;
+    std::cout << " a2_lite_stages=" << status.a2LiteStages
+              << " a2_full_stages=" << status.a2FullStages
+              << " active_a2_gpu_stages=" << status.activeA2GpuStages
+              << " a2_refusal=" << (status.a2Refusal.empty() ? "none" : status.a2Refusal);
+  }
+
+  // Hash once after processing. Only a paced GPU capture can report admission.
+  // CPU references and isolated controls report selection separately.
+  static void writeA2Evidence(const Processor& processor, std::size_t index,
+                              const Processor::GpuStatus& status, bool deadlineTelemetry,
+                              const pulp::audio::AudioFileData& laneInput,
+                              const pulp::audio::AudioFileData& laneOutput,
+                              bool isolatedControl) {
+#if T3K_HAS_A2_PROVIDER_API
+    if (status.requested) {
+      if (!deadlineTelemetry || !canReportA2Admission(status)) return;
+    } else if (!canReportA2Control(status)) return;
+    std::lock_guard lock(processor.rigMutex_);
+    const auto& rig = *processor.rig_;
+    if (rig.route || rig.gpuRequested != status.requested || rig.blocks.size() != 1) return;
+    const auto& block = rig.blocks.front();
+    const auto model = std::get_if<Processor::ModelAsset>(&block.asset);
+    if (!block.settings.enabled || !model || !*model || !(*model)->bytes) return;
+    const auto& stage = (*model)->stage;
+    if (!stage.active() || stage.gpuEligibility() != GpuEligibility::A2 ||
+        static_cast<bool>(stage.gpu_) != status.requested) return;
+    const auto a2Status = stage.a2Status();
+    if (!a2Status.tier || a2Status.providerActive != status.requested ||
+        !a2Status.eligible || !a2Status.reason.empty()) return;
+    const bool lite = a2Status.tier->kind == A2Model::Kind::Lite;
+    if (status.a2LiteStages != static_cast<std::size_t>(lite)) return;
+    const auto inputSha = canonicalInterleavedSha256(laneInput);
+    const auto outputSha = canonicalInterleavedSha256(laneOutput);
+    if (inputSha.empty() || outputSha.empty()) return;
+    // The artifact digest alone is shared by all children of a container.
+    const auto& bytes = *(*model)->bytes;
+    if (bytes.empty()) return;
+    if (status.requested) {
+      const auto id = stage.a2_.admissionId();
+      const auto approved = a2::approvedDigest(id);
+      if (id.empty() || approved.empty()) return;
+      std::cout << "a2_admission index=" << index
+                << " input_sha256=" << inputSha
+                << " output_sha256=" << outputSha
+                << " record_filename=" << id << " record_sha256=" << approved;
+    } else {
+      std::cout << "a2_control index=" << index
+                << " role=" << (isolatedControl ? "isolated" : "reference")
+                << " input_sha256=" << inputSha
+                << " output_sha256=" << outputSha;
+    }
+    std::cout << " serialized_model_sha256=" << pulp::runtime::sha256_hex(bytes.data(), bytes.size())
+              << " tier=" << (lite ? "Lite" : "Full")
+              << " selected_child_index=" << a2Status.tier->index;
+    if (status.requested) std::cout << " provider_admitted=1";
+    std::cout << '\n';
+#else
+    (void)processor; (void)index; (void)status; (void)deadlineTelemetry;
+    (void)laneInput; (void)laneOutput; (void)isolatedControl;
+#endif
+  }
+
+  static void writeEarlyCallbacks(const Processor::GpuStatus& status, std::size_t instance) {
+    for (std::size_t i = 0; i < status.a2EarlyCallbacks.size(); ++i) {
+      const auto gap = status.a2EarlyCallbacks[i];
+      if (gap.required_ns)
+        std::cout << "a2_early_callback index=" << instance << " stage=" << i
+                  << " observed_ns=" << gap.observed_ns << " required_ns=" << gap.required_ns << '\n';
+    }
   }
 
   // The transport worker and the shadow CPU worker are separate threads.
@@ -159,6 +268,24 @@ bool gateOff = false;
 unsigned referenceChainDelay = 0;
 std::vector<std::pair<bool, std::filesystem::path>> appendedBlocks;
 std::vector<std::pair<std::size_t, t3k::BlockSettings>> blockSettings;
+enum class A2ControlRole { automatic, isolated, reference };
+A2ControlRole a2ControlRole = A2ControlRole::automatic;
+
+// Four A2 lanes require signal in all four Walsh phases (see validLaneExcitation).
+// Keep the Float32 scale identical to the receipt verifier's.
+float laneExcitationScale(std::size_t lane, std::size_t frame, std::size_t instances, bool a2) {
+  if (lane == 0) return 1.0f;
+  const float base = 1.0f - static_cast<float>(lane) / (2.0f * static_cast<float>(instances));
+  if (!a2) return base;
+  auto bits = static_cast<unsigned>(lane & (frame & 63u));
+  bool odd = false;
+  while (bits) {
+    odd = !odd;
+    bits &= bits - 1;
+  }
+  const float modulation = 1.0f + (odd ? -0.125f : 0.125f);
+  return base * modulation;
+}
 
 std::unique_ptr<pulp::format::Processor> createModelProcessor() {
   auto processor = t3k::Processor::makeDelayReference(referenceChainDelay);
@@ -200,6 +327,7 @@ int main(int argc, char** argv) {
                  " [--metrics <file.json>] [--save-state <file>] [--gpu on] [--pace on]"
                  " [--reference-chain-delay <frames>] [--deadline-burst on] [--instances <1..64>]"
                  " [--lane-output-prefix <path>] [--deadline-telemetry <path>] [--shadow-report on]"
+                 " [--a2-control-role <isolated|reference>]"
                  " [--thread-report <file.json>]\n";
     return 2;
   }
@@ -290,6 +418,13 @@ int main(int argc, char** argv) {
         laneOutputPrefix = argv[option + 1];
       } else if (name == "--deadline-telemetry") {
         deadlineTelemetryPath = argv[option + 1];
+      } else if (name == "--a2-control-role") {
+        if (a2ControlRole != A2ControlRole::automatic)
+          throw std::runtime_error("Duplicate --a2-control-role");
+        const std::string_view role(argv[option + 1]);
+        if (role == "isolated") a2ControlRole = A2ControlRole::isolated;
+        else if (role == "reference") a2ControlRole = A2ControlRole::reference;
+        else throw std::runtime_error("Unsupported --a2-control-role, expected isolated or reference");
       } else if (name == "--instances") {
         const std::string_view number(argv[option + 1]);
         const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), instanceCount);
@@ -383,12 +518,18 @@ int main(int argc, char** argv) {
         (gpuRequested || !statePath.empty() || !cabinetPath.empty() ||
          !appendedBlocks.empty() || !blockSettings.empty()))
       throw std::runtime_error("A preset already supplies the rig, controls and GPU preference");
+    if (a2ControlRole != A2ControlRole::automatic && gpuRequested)
+      throw std::runtime_error("Explicit A2 control role conflicts with requested GPU delivery");
+    if (a2ControlRole != A2ControlRole::automatic && !vst3Path.empty())
+      throw std::runtime_error("Explicit A2 control roles require a headless model or preset");
     if ((!statePath.empty() || settleMs != 0 || prerollBlocks != 0) && vst3Path.empty())
       throw std::runtime_error("--state, --settle-ms, and --preroll require --vst3");
     if (instanceCount > 1 && (!saveStatePath.empty() || deadlineBurst || !timingPath))
       throw std::runtime_error("Multiple instances require a timing output and do not support state export or deadline bursts");
     if (!laneOutputPrefix.empty() && instanceCount == 1)
       throw std::runtime_error("--lane-output-prefix requires multiple instances");
+    if (a2ControlRole == A2ControlRole::isolated && instanceCount != 1)
+      throw std::runtime_error("--a2-control-role isolated requires one instance");
     constexpr std::size_t burstStart = 128;
     constexpr std::size_t burstEnd = burstStart + 32;
     if (deadlineBurst && ((!gpuRequested && statePath.empty()) ||
@@ -502,6 +643,9 @@ int main(int argc, char** argv) {
         restored = host->save_state();
         if (restored.empty()) throw std::runtime_error("Could not serialize restored state");
       }
+      if (a2ControlRole != A2ControlRole::automatic &&
+          static_cast<const t3k::Processor&>(*host->processor()).gpuStatus().requested)
+        throw std::runtime_error("Explicit A2 control role conflicts with restored GPU delivery");
       host->prepare(input->sample_rate, static_cast<int>(block), 2, 2);
       if (!restored.empty() || !saveStatePath.empty()) {
         const auto state = host->save_state();
@@ -533,13 +677,22 @@ int main(int argc, char** argv) {
         std::vector<float>(input->num_frames()), std::vector<float>(input->num_frames())}, input->sample_rate};
     std::vector<pulp::audio::AudioFileData> laneInputs, laneOutputs;
     if (!laneOutputPrefix.empty()) {
+      bool a2Inputs = false;
+      if (host) {
+        const auto status = static_cast<const t3k::Processor&>(*host->processor()).gpuStatus();
+        a2Inputs = status.a2LiteStages + status.a2FullStages != 0;
+      }
+      if (!t3k::validLaneExcitation(a2Inputs, instanceCount, input->channels[0], input->channels[1]))
+        throw std::runtime_error("Insufficient four-lane A2 input rank: weak or missing Walsh phase after mono fold-down");
       laneInputs.reserve(instanceCount - 1);
       laneOutputs.reserve(instanceCount - 1);
       for (std::size_t index = 0; index < instanceCount - 1; ++index) {
         auto& lane = laneInputs.emplace_back(*input);
-        const float gain = 1.0f - static_cast<float>(index + 1) / (2.0f * instanceCount);
-        for (auto& channel : lane.channels)
-          for (auto& sample : channel) sample *= gain;
+        const auto laneIndex = index + 1;
+        for (std::size_t frame = 0; frame < lane.num_frames(); ++frame) {
+          const float scale = laneExcitationScale(laneIndex, frame, instanceCount, a2Inputs);
+          for (auto& channel : lane.channels) channel[frame] *= scale;
+        }
         laneOutputs.push_back(output);
       }
     }
@@ -705,6 +858,8 @@ int main(int argc, char** argv) {
       if (!file) throw std::runtime_error("Could not write process metrics");
     }
 #endif
+    bool a2Renderer = false;
+    std::string_view a2Role = "reference";
     if (paced) {
       const auto ns = [](Clock::duration elapsed) {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
@@ -717,10 +872,21 @@ int main(int argc, char** argv) {
     if (host) {
       const auto* processor = static_cast<t3k::Processor*>(host->processor());
       const auto status = processor->gpuStatus();
+      a2Renderer = status.a2LiteStages + status.a2FullStages != 0;
+      a2Role = status.requested ? "admission"
+                                : (a2ControlRole == A2ControlRole::isolated ? "isolated" : "reference");
+      if (a2Renderer)
+        t3k::RenderShadowReport::writeA2Header(input->sample_rate, block, instanceCount, a2Role);
       std::cout << "host_rate=" << input->sample_rate
                 << " total_latency_samples=" << processor->latency_samples()
                 << " gpu_stages=" << status.gpuStages
-                << " reference_chain_delay=" << referenceChainDelay << '\n';
+                << " reference_chain_delay=" << referenceChainDelay;
+      t3k::RenderShadowReport::writeA2(status);
+      std::cout << '\n';
+      if (instanceCount == 1)
+        t3k::RenderShadowReport::writeA2Evidence(*processor, 0, status, !deadlineTelemetryPath.empty(),
+                                                 *input, output, a2ControlRole == A2ControlRole::isolated);
+      t3k::RenderShadowReport::writeEarlyCallbacks(status, 0);
       if (status.requested) {
         std::cout << "gpu_blocks=" << status.gpuBlocks << " fallback_blocks=" << status.fallbackBlocks
                   << " completed_blocks=" << status.completedBlocks
@@ -748,18 +914,39 @@ int main(int argc, char** argv) {
       uint64_t dropouts = 0, protectedCpu = 0;
       std::size_t instanceIndex = 0;
       const auto collect = [&](auto& instance) {
-        const auto gpu = static_cast<t3k::Processor*>(instance.processor())->gpuStatus();
-        gpuInstances += gpu.gpuStages > 0 && !gpu.dropoutBlocks;
+        const auto& processor = static_cast<const t3k::Processor&>(*instance.processor());
+        const auto gpu = processor.gpuStatus();
+        if (laneOutputs.empty()) {
+          // There is no full extra-lane buffer to bind when lane output files
+          // were not requested. Fail closed by omitting the evidence event.
+          if (instanceIndex == 0)
+            t3k::RenderShadowReport::writeA2Evidence(processor, instanceIndex, gpu,
+                                                     !deadlineTelemetryPath.empty(), *input, output, false);
+        } else if (instanceIndex == 0) {
+          t3k::RenderShadowReport::writeA2Evidence(processor, instanceIndex, gpu,
+                                                   !deadlineTelemetryPath.empty(), *input, output, false);
+        } else {
+          t3k::RenderShadowReport::writeA2Evidence(processor, instanceIndex, gpu,
+                                                   !deadlineTelemetryPath.empty(),
+                                                   laneInputs[instanceIndex - 1],
+                                                   laneOutputs[instanceIndex - 1], false);
+        }
+        gpuInstances += gpu.gpuActive() && !gpu.dropoutBlocks && !gpu.hasEarlyCallback();
         delivered += gpu.gpuBlocks;
         fallback += gpu.fallbackBlocks;
         dropouts += gpu.dropoutBlocks;
         protectedCpu += gpu.protectedCpuBlocks;
-        std::cout << "instance_gpu index=" << instanceIndex++
+        std::cout << "instance_gpu index=" << instanceIndex
                   << " stages=" << gpu.gpuStages
                   << " blocks=" << gpu.gpuBlocks
                   << " fallback=" << gpu.fallbackBlocks;
+        if (gpu.a2LiteStages + gpu.a2FullStages)
+          std::cout << " completed_blocks=" << gpu.completedBlocks;
         t3k::RenderShadowReport::writeProtection(gpu);
+        t3k::RenderShadowReport::writeA2(gpu);
         std::cout << '\n';
+        if (instanceIndex) t3k::RenderShadowReport::writeEarlyCallbacks(gpu, instanceIndex);
+        ++instanceIndex;
       };
       collect(*host);
       for (auto& extra : extraHosts) collect(*extra);
@@ -796,20 +983,41 @@ int main(int argc, char** argv) {
         throw std::runtime_error("Could not write lane render: " + path);
     }
     if (timingPath) {
+      std::ostringstream bytes;
       std::ofstream file(timingPath);
-      for (const auto elapsed : timings)
-        file << std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count() << '\n';
+      for (const auto elapsed : timings) {
+        const auto value = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+        file << value << '\n';
+        bytes << value << '\n';
+      }
       if (!file) throw std::runtime_error("Could not write callback timings");
+      if (a2Renderer && !deadlineTelemetryPath.empty()) {
+        const auto serialized = bytes.str();
+        const auto timingDigest = pulp::runtime::sha256_hex(
+            reinterpret_cast<const std::uint8_t*>(serialized.data()), serialized.size());
+        std::cout << "a2_timing_trace role=" << a2Role
+                  << " callback_count=" << timings.size()
+                  << " timing_sha256=" << timingDigest;
+      }
     }
     if (!deadlineTelemetryPath.empty()) {
+      std::ostringstream bytes;
       std::ofstream file(deadlineTelemetryPath);
       for (const auto& timing : deadlineTimings) {
-        file << std::chrono::duration_cast<std::chrono::nanoseconds>(timing.duration).count() << ' '
-             << std::chrono::duration_cast<std::chrono::nanoseconds>(timing.startDelay).count() << ' '
-             << std::chrono::duration_cast<std::chrono::nanoseconds>(timing.budget).count() << ' '
-             << std::chrono::duration_cast<std::chrono::nanoseconds>(timing.slack).count() << '\n';
+        const auto duration = std::chrono::duration_cast<std::chrono::nanoseconds>(timing.duration).count();
+        const auto start = std::chrono::duration_cast<std::chrono::nanoseconds>(timing.startDelay).count();
+        const auto budget = std::chrono::duration_cast<std::chrono::nanoseconds>(timing.budget).count();
+        const auto slack = std::chrono::duration_cast<std::chrono::nanoseconds>(timing.slack).count();
+        file << duration << ' ' << start << ' ' << budget << ' ' << slack << '\n';
+        bytes << duration << ' ' << start << ' ' << budget << ' ' << slack << '\n';
       }
       if (!file) throw std::runtime_error("Could not write deadline telemetry");
+      if (a2Renderer && timingPath) {
+        const auto serialized = bytes.str();
+        const auto deadlineDigest = pulp::runtime::sha256_hex(
+            reinterpret_cast<const std::uint8_t*>(serialized.data()), serialized.size());
+        std::cout << " deadline_sha256=" << deadlineDigest << '\n';
+      }
     }
     return 0;
   } catch (const std::exception& error) {
