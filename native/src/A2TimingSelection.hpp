@@ -111,6 +111,7 @@ enum class TimingSelectionReason : std::uint8_t {
   inconsistent_approval,
   deadline_too_tight,
   failed_cell,
+  unstable_full_tier,
 };
 
 struct SelectedMeasuredTiming {
@@ -134,6 +135,7 @@ constexpr std::string_view timingSelectionReasonName(TimingSelectionReason reaso
     case TimingSelectionReason::inconsistent_approval: return "timing_approval_inconsistent";
     case TimingSelectionReason::deadline_too_tight: return "deadline_too_tight";
     case TimingSelectionReason::failed_cell: return "failed_cell";
+    case TimingSelectionReason::unstable_full_tier: return "unstable_full_tier";
   }
   return "timing_approval_inconsistent";
 }
@@ -191,9 +193,17 @@ constexpr bool completeLane(const MeasuredLaneTiming& lane) noexcept {
   return lane.submission_allowance_ns && lane.shortest_outer_gap_ns;
 }
 
+// Full deadline misses moved between settings across two undisturbed
+// runs. A digest change cannot qualify this hardware and OS combination.
+constexpr bool unstableFullTier(std::string_view recordId) noexcept {
+  return recordId == "MacBookPro18,4-26C62-full.json";
+}
+
 constexpr SelectedMeasuredTiming selectMeasuredTiming(
     const MeasuredTimingApproval* approval, std::string_view recordId, std::string_view sha256,
     std::string_view tierId, double rate, std::uint32_t frames, std::uint32_t lead = 3) noexcept {
+  if (unstableFullTier(recordId) && tierId == "full")
+    return {.reason = TimingSelectionReason::unstable_full_tier};
   if (!approval) return {};
   if (recordId.empty() || sha256.empty() || (tierId != "lite" && tierId != "full") ||
       approval->recordId != recordId || approval->sha256 != sha256 || approval->tierId != tierId)
@@ -247,13 +257,6 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
     if (!pair) return {.reason = TimingSelectionReason::incomplete_approval};
 
   // Both fixed-size tables now cover every key exactly once.
-  // Full 101 on this Mac missed a deadline before its record was refused.
-  // All instances use the four-stream observation, even a single plugin.
-  // Keep this independent of the later record digest and its pass flags.
-  if (recordId == "MacBookPro18,4-26C62-full.json" && tierId == "full" &&
-      hostRate == 48'000 && frames == 64)
-    return {.reason = TimingSelectionReason::failed_cell};
-
   const auto shape = a2TimingShapeIndex(hostRate, frames);
   const auto singleIndex = a2TimingShapeCellCount + a2TimingRateIndex(hostRate);
   if (failed[shape] || failed[singleIndex])

@@ -182,11 +182,9 @@ def _check_failed_counts(rate: int, block: int, lanes: int, callbacks: int,
     raise ValueError("failed cell delivery count outside paced callback bounds")
 
 
-def _selector_pair_is_eligible(filename: str, tier: str, rate: int, block: int) -> bool:
-    # Native selection permanently denies this exact historical Full record
-    # cell, even when its staged observation itself is marked passed.
-    return not (filename == "MacBookPro18,4-26C62-full.json" and tier == "full" and
-                rate == 48_000 and block == 64)
+# Retain the signed-off inputs for provenance but emit no timing approval
+# for this target. Full missed deadlines at different settings across runs.
+_EVIDENCE_ONLY = "MacBookPro18,4-26C62-full.json"
 
 
 def _validate_timestamp(value: Any) -> None:
@@ -321,9 +319,9 @@ def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
         raise ValueError(f"record {filename} does not cover the required 12 cells")
     # Both lane counts depend on the rate baseline and the exact four-stream
     # cell. A passing observation alone cannot qualify a shape in this record.
-    if not any((rate, 128, 1) in passed_keys and (rate, block, 4) in passed_keys and
-               _selector_pair_is_eligible(filename, tier, rate, block)
-               for rate, block in _EXPECTED_TIMINGS):
+    if filename != _EVIDENCE_ONLY and not any(
+            (rate, 128, 1) in passed_keys and (rate, block, 4) in passed_keys
+            for rate, block in _EXPECTED_TIMINGS):
         raise ValueError(f"record {filename} has no eligible rate/block pair")
     return value
 
@@ -436,6 +434,8 @@ def timing_link_blob(data: bytes, records: dict[str, bytes], sdk_version: str,
         timings = entry["timings"]
         _validate_timings(timings, filename, identity_parts[:2], allowances)
         record = _validate_record(records[filename], identity_parts[2], filename)
+        if filename == _EVIDENCE_ONLY:
+            continue
         cells = sorted(record["cells"],
                        key=lambda cell: (cell["host_sample_rate"], cell["host_block_size"], cell["instances"]))
         cell_bytes = b"".join(LINK_CELL.pack(
@@ -453,6 +453,8 @@ def timing_link_blob(data: bytes, records: dict[str, bytes], sdk_version: str,
         rows.append((filename, LINK_RECORD_PREFIX.pack(filename.encode("utf-8"), bytes.fromhex(digest),
                                                        tier + b"\0" * (8 - len(tier))) +
                      cell_bytes + timing_bytes))
+    if not rows:
+        raise ValueError("no eligible timing approvals")
     if set(records) != names:
         raise ValueError("manifest and staged records must be bijective")
     identity_field = identity + b"\0" * (LINK_IDENTITY_SIZE - len(identity))
@@ -566,7 +568,7 @@ def measured_header(data: bytes, pins: dict[str, str], records: dict[str, bytes]
 
     header_entries = ",\n".join(
         _cpp_record(validated[filename], filename, pins[filename], tier, timings)
-        for filename, (tier, timings) in sorted(entries.items())
+        for filename, (tier, timings) in sorted(entries.items()) if filename != _EVIDENCE_ONLY
     )
     result = """#pragma once
 

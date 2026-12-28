@@ -54,11 +54,16 @@ and bytes. A missing, duplicate or contradictory cell invalidates the record.
 Both instance counts require a passing one-stream 128-frame baseline at
 that rate and a passing four-stream observation at that exact buffer size.
 A failed baseline excludes its whole rate. A failed four-stream observation
-excludes only that rate and buffer size. Full on MacBookPro18,4 build 26C62
-also excludes 48 kHz at 64 frames because an earlier undisturbed run missed
-its deadline there. A newer record cannot erase that result. Each record
-needs at least one remaining usable pair. Both `lite` and `full` records
-are required for each target. The GPU registry ID may change after restart. Both tiers must still
+normally excludes just that rate and buffer size. Each approved record
+needs at least one remaining usable pair.
+
+On MacBookPro18,4 build 26C62, A2 Full uses CPU at every setting because
+two undisturbed runs missed deadlines at different rates and buffer sizes.
+A new passing digest cannot reopen the tier. Validate the original Full
+record and timing inputs as evidence, then omit that target's Full row
+from both the generated approvals and linked table. Keep Lite eligible
+under its own checks. Both `lite` and `full` input records are required for
+each target. The GPU registry ID may change after restart. Both tiers must still
 match on GPU name, vendor, device and authenticated native device ID. Pulp
 limits a record to 1 MiB, text fields to 256 UTF-8 bytes and each histogram
 count to a positive unsigned 32-bit integer. Manifest entries, pins, and staged bytes must form one exact bijection.
