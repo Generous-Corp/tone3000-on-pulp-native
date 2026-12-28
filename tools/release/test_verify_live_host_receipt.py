@@ -18,6 +18,7 @@ import wave
 
 import validate_v004 as installer
 import verify_live_host_receipt as gate
+from test_validate_v004 import CalibrationFixture, calibration_targets
 from live_receipt_schema import A1_MODEL_SHA256, A1_PDC
 
 PREPARE = Path(__file__).resolve().parents[2] / "native/tools/prepare-live-host-verification.py"
@@ -35,7 +36,7 @@ def save(path, value):
     return digest(path)
 
 
-class LiveReceipt(unittest.TestCase):
+class LiveReceipt(CalibrationFixture, unittest.TestCase):
     A2_PAIR = ["Mac123,4-25A100a-lite.json", "Mac123,4-25A100a-full.json"]
 
     def setUp(self):
@@ -339,20 +340,35 @@ class LiveReceipt(unittest.TestCase):
             with self.subTest(field=key, value=value), self.assertRaises(ValueError):
                 gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, key: value}))
 
-    def test_a2_is_an_attributed_live_claim_only(self):
-        binding = self.receipt.pop("a1_gpu_binding")
-        self.receipt["claims"]["realtime_a2"] = True
-        with self.assertRaises(ValueError):
-            self.check()
-        self.receipt.update(a2_realtime_basis="live_host_observation", a2_execution_mode="live_realtime_host",
-                            render_source="live_realtime_host", model_sha256="1" * 64, a2_model_variant="A2Lite")
-        self.assertTrue(self.check()["realtime_a2_claim"])
-        for key, value in (("model_sha256", None), ("a2_model_variant", "A1"), ("a1_gpu_binding", binding),
-                           ("gpu_status_message", "GPU audio · GPU blocks 3 · Fallback 1"),
-                           ("gpu_status_message", "GPU audio"), ("a2_execution_mode", "blocking_readback"),
-                           ("a2_realtime_basis", "diagnostic"), ("render_source", "probe")):
-            with self.subTest(field=key), self.assertRaises(ValueError):
-                gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, key: value}))
+    def test_a2_metadata_requires_a_verified_tier(self):
+        for field in ("a2_model_id", "a2_calibration_record", "a2_calibration_record_sha256"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "explicit A2"):
+                gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, field: "stale"}))
+        self.receipt.pop("a1_gpu_binding")
+        self.receipt.update(GPU_or_CPU_path="CPU", gpu_status_message="CPU audio",
+                            fallback_eligibility_and_reason={"eligible": True, "gpu_eligible": False,
+                                                             "reason": "CPU selected"})
+        for field in ("a2_model_id", "a2_calibration_record", "model_sha256"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, field: "1" * 64}))
+
+    def test_single_a2_requires_verified_calibration_and_exact_child(self):
+        first = self.collection("A2Full")[0]
+        args = [part for key, val in first.items() for part in ("--" + key.replace("_", "-"), val)]
+        with self.assertRaisesRegex(SystemExit, "verified tier"):
+            self.cli(*args)
+        with self.assertRaisesRegex(SystemExit, "explicit tier"):
+            self.cli(*args, *self.calibration_args())
+        self.assertTrue(self.cli(*args, "--a2-tier", "A2Full", *self.calibration_args())["realtime_a2_claim"])
+        receipt = json.loads(Path(first["receipt"]).read_bytes())
+        for field, value in (("a2_model_id", None), ("model_sha256", "1" * 64),
+                             ("a2_model_id", gate.A2_MODEL_IDS["A2Lite"]),
+                             ("a2_calibration_record_sha256", "f" * 64), ("a2_model_variant", "A1"),
+                             ("a2_execution_mode", "blocking_readback"), ("render_source", "probe"),
+                             ("a2_realtime_basis", "diagnostic")):
+            first["receipt_sha256"] = save(Path(first["receipt"]), {**receipt, field: value})
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                gate.verify(self.approved, first, a2_tier="A2Full", evidence=self.args)
 
     def test_contradictory_failure_or_probe_fields_cannot_become_live_evidence(self):
         for key, value in (
@@ -446,26 +462,38 @@ class LiveReceipt(unittest.TestCase):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "single-link"):
                 gate.read_json(path)
 
-    def collection(self, tier=None):
+    def calibration_args(self):
+        return ("--a2-calibration-receipt", str(self.args.a2_calibration_receipt),
+                "--a2-timing-manifest", str(self.args.a2_timing_manifest),
+                "--a2-calibration-provider-build", self.args.a2_calibration_provider_build)
+
+    def collection(self, tier=None, inputs=None):
         if not hasattr(self, "manifests"):
-            self.manifests = {"VST3": self.manifest, "AAX": self.inventory("AAX")}
+            self.manifests = {fmt: self.manifest if fmt == "VST3" else self.inventory(fmt)
+                              for fmt in gate.HOSTS}
         manifests = self.manifests
+        if tier is not None and not hasattr(self, "records"):
+            self.args = SimpleNamespace(**self.approval)
+            self.prepare_calibration(gate.INSTALLED, inputs)
+            self.write_receipt()
+            for fmt, manifest in manifests.items():
+                manifest["plugin"]["sha256"] = gate.bundle_sha256(gate.INSTALLED[fmt])
+            self.approval.update(a2_release_pair=self.A2_PAIR,
+                                 a2_calibration_receipt_sha256=self.args.a2_calibration_receipt_sha256,
+                                 a2_timing_manifest_sha256=self.args.a2_timing_manifest_sha256)
         self.approval["pace_verified_aax_sha256"] = manifests["AAX"]["plugin"]["sha256"]
-        if tier is not None:
-            self.approval["a2_release_pair"] = self.A2_PAIR
         self.pin = save(self.approval_path, self.approval)
         self.approved = gate.read_installer(self.approval_path, self.pin)
         entries = []
         for i, (fmt, rate, block, count) in enumerate(sorted(gate.CELLS)):
-            if fmt not in manifests:
-                manifests[fmt] = self.inventory(fmt)
             receipt = self.observation(manifests[fmt], rate, block, count)
             if tier is not None:
                 receipt.pop("a1_gpu_binding")
                 receipt["claims"]["realtime_a2"] = True
+                record = self.A2_PAIR[0 if tier == "A2Lite" else 1]
                 receipt.update(model_sha256=gate.A2_MODEL_SHA256, a2_model_variant=tier,
-                               a2_model_id=gate.A2_MODEL_IDS[tier],
-                               a2_calibration_record=self.A2_PAIR[0 if tier == "A2Lite" else 1],
+                               a2_model_id=gate.A2_MODEL_IDS[tier], a2_calibration_record=record,
+                               a2_calibration_record_sha256=hashlib.sha256(self.records[record]).hexdigest(),
                                a2_realtime_basis="live_host_observation",
                                a2_execution_mode="live_realtime_host",
                                render_source="live_realtime_host",
@@ -495,7 +523,7 @@ class LiveReceipt(unittest.TestCase):
                 path = self.root / (tier + "-collection.json")
                 pin = save(path, entries)
                 result = self.cli("--collection", str(path), "--collection-sha256", pin,
-                                  "--a2-tier", tier)
+                                  "--a2-tier", tier, *self.calibration_args())
                 self.assertEqual(result["a2_coverage_check"], "passed")
                 self.assertEqual(result["a2_tier"], tier)
                 self.assertEqual(result["a2_release_pair"], {"A2Lite": self.A2_PAIR[0],
@@ -514,6 +542,7 @@ class LiveReceipt(unittest.TestCase):
             ("a2_model_id", gate.A2_MODEL_IDS["A2Full"], "model is not bound"),
             ("a2_model_id", None, "model is not bound"),
             ("a2_calibration_record", self.A2_PAIR[1], "model is not bound"),
+            ("a2_calibration_record_sha256", "1" * 64, "model is not bound"),
             ("a1_gpu_binding", self.a1_binding(48000, 1), "A1 binding"),
             ("gpu_status_message", "GPU audio · GPU blocks 0 · Fallback 0", "GPU blocks"),
             ("gpu_status_message", "GPU audio · GPU blocks 1 · Fallback 0 · CPU NAM 1 · +768 samples",
@@ -530,7 +559,7 @@ class LiveReceipt(unittest.TestCase):
                 receipt[key] = value
                 item = self.entry(json.loads(Path(item["manifest"]).read_bytes()), receipt, "bad-" + key)
                 with self.assertRaisesRegex(ValueError, message):
-                    gate.verify_collection(self.approved, [item] + entries[1:], a2_tier="A2Lite")
+                    gate.verify_collection(self.approved, [item] + entries[1:], a2_tier="A2Lite", evidence=self.args)
 
     def test_a2_tier_collection_requires_exact_installer_pair_and_collection_selector(self):
         entries = self.collection("A2Lite")
@@ -539,12 +568,12 @@ class LiveReceipt(unittest.TestCase):
                      ["MacBookPro18,4-26C62-lite.json", "MacBookPro18,4-26C62-full.json"]):
             with self.subTest(pair=pair), self.assertRaisesRegex(ValueError, "one model and OS build"):
                 self.approved.a2_release_pair = pair
-                gate.verify_collection(self.approved, entries, a2_tier="A2Lite")
-        with self.assertRaisesRegex(SystemExit, "requires --collection"):
+                gate.verify_collection(self.approved, entries, a2_tier="A2Lite", evidence=self.args)
+        with self.assertRaisesRegex(SystemExit, "requires calibration"):
             self.cli("--a2-tier", "A2Lite")
         ordinary = self.collection()
         with self.assertRaisesRegex(ValueError, "explicit realtime"):
-            gate.verify_collection(self.approved, ordinary, a2_tier="A2Lite")
+            gate.verify_collection(self.approved, ordinary, a2_tier="A2Lite", evidence=self.args)
         first = ordinary[0]
         receipt = json.loads(Path(first["receipt"]).read_bytes())
         receipt.pop("a1_gpu_binding")
@@ -553,7 +582,33 @@ class LiveReceipt(unittest.TestCase):
                                                         "reason": "CPU selected"})
         first["receipt_sha256"] = save(Path(first["receipt"]), receipt)
         with self.assertRaisesRegex(ValueError, "explicit realtime"):
-            gate.verify_collection(self.approved, ordinary, a2_tier="A2Lite")
+            gate.verify_collection(self.approved, ordinary, a2_tier="A2Lite", evidence=self.args)
+
+    def test_calibration_and_timing_are_rechecked_across_installed_formats(self):
+        first = self.collection("A2Lite")[0]
+        module = gate.INSTALLED["VST3"] / "Contents/MacOS" / installer.NAME
+        resource = gate.INSTALLED["AU"] / "Contents/Resources/A2Calibration" / self.A2_PAIR[0]
+        for target, data, reason in (
+                (resource, self.records[self.A2_PAIR[1]], "record hash mismatch"),
+                (self.args.a2_calibration_receipt, b"{}", "receipt SHA-256 mismatch"),
+                (self.args.a2_timing_manifest, b"{}", "timing manifest SHA-256 mismatch"),
+                (module, b"incorrect image", None)):
+            original = target.read_bytes()
+            try:
+                target.write_bytes(data)
+                with self.subTest(target=target), self.assertRaisesRegex(ValueError, reason or "."):
+                    gate.verify(self.approved, first, a2_tier="A2Lite", evidence=self.args)
+            finally:
+                target.write_bytes(original)
+        self.approved.a2_release_pair = ["Mac9,6-25A100a-lite.json", "Mac9,6-25A100a-full.json"]
+        with self.assertRaisesRegex(ValueError, "does not qualify"):
+            gate.verify(self.approved, first, a2_tier="A2Lite", evidence=self.args)
+
+    def test_incomplete_calibration_cannot_supply_a_live_pair(self):
+        inputs = calibration_targets(("Mac123,4", "25A100a", "full"))
+        first = self.collection("A2Lite", inputs)[0]
+        with self.assertRaisesRegex(ValueError, "does not qualify"):
+            gate.verify(self.approved, first, a2_tier="A2Lite", evidence=self.args)
 
     def test_mixed_provenance_rejected_even_when_manifest_and_receipt_agree(self):
         entries = self.collection()

@@ -180,13 +180,15 @@ def check_observations(manifest, receipt, provenance):
                 and receipt.get("render_source") == "live_realtime_host",
                 "A2 claims require a live GPU host observation")
     else:
-        require("a2_execution_mode" not in receipt and "a2_realtime_basis" not in receipt,
-                "A2 realtime evidence requires an explicit A2 claim")
+        require(not any(key.startswith("a2_") for key in receipt),
+                "A2 evidence requires an explicit A2 claim")
+        require(selected == "gpu" or "model_sha256" not in receipt,
+                "CPU observations cannot carry a GPU model digest")
 
     # A missing binding cannot turn an old GPU observation into a pass.
     a1_fields = {key for key in receipt if key.startswith("a1_")}
     if selected == "gpu" and not claims["realtime_a2"]:
-        require(a1_fields == {"a1_gpu_binding"} and "a2_model_variant" not in receipt,
+        require(a1_fields == {"a1_gpu_binding"},
                 "expected one A1 GPU binding and no A2 claim")
         binding = validate_a1_gpu_binding(receipt["a1_gpu_binding"], receipt["sample_rate"],
                                           receipt["gpu_status_message"], receipt["impulse_latency_frames"])
@@ -264,7 +266,40 @@ def check_installed(approved, manifest, receipt, fmt):
     require(int(fields["pid"]) == loaded["process_id"], "loaded module PID mismatch")
 
 
-def verify(approved, item, *, a2_binding=None):
+def _a2_binding(approved, tier, evidence):
+    """Recheck the installer pins against the five installed products once per invocation."""
+    if tier is None:
+        require(evidence is None, "A2 calibration arguments require an explicit tier")
+        return None
+    require(tier in A2_MODEL_IDS, "unsupported A2 tier")
+    pair = getattr(approved, "a2_release_pair", None)
+    require(isinstance(pair, list) and len(pair) == 2 and all(isinstance(name, str) for name in pair)
+            and pair == a2_release_timing.supported_pair(pair),
+            "expected an approved, ordered Lite/Full pair for one model and OS build")
+    require(evidence is not None, "A2 tier requires calibration receipt, provider build and timing manifest")
+    args = SimpleNamespace(
+        source=approved.source, sdk=approved.sdk, pulp=approved.pulp, vellum_version=approved.vellum_version,
+        a2_calibration_receipt=evidence.a2_calibration_receipt,
+        a2_calibration_provider_build=evidence.a2_calibration_provider_build,
+        a2_timing_manifest=evidence.a2_timing_manifest,
+        a2_calibration_receipt_sha256=digest_value(getattr(approved, "a2_calibration_receipt_sha256", None),
+                                                   "installer A2 calibration receipt SHA-256"),
+        a2_timing_manifest_sha256=digest_value(getattr(approved, "a2_timing_manifest_sha256", None),
+                                               "installer A2 timing manifest SHA-256"))
+    checked = installer._read_a2_calibration_receipt(
+        args, approved.sdk_archive_sha256, approved.vellum_archive_sha256)
+    found = {path: (INSTALLED[fmt], False) for path, fmt in installer.BUNDLES.items()}
+    verified = installer._check_a2_calibration_evidence(checked, found)
+    require(verified == pair, "installed calibration does not qualify the approved A2 pair")
+    name = verified[0 if tier == "A2Lite" else 1]
+    return tier, name, dict(checked["records"].values())[name]
+
+
+def verify(approved, item, *, a2_tier=None, evidence=None):
+    return _verify(approved, item, _a2_binding(approved, a2_tier, evidence))
+
+
+def _verify(approved, item, a2_binding):
     """Check one manifest/receipt pair and its immutable content pins."""
     def pinned(name):
         path = Path(text_value(item.get(name), name))
@@ -274,12 +309,13 @@ def verify(approved, item, *, a2_binding=None):
     manifest, receipt = pinned("manifest"), pinned("receipt")
     provenance = check_provenance(approved, manifest, receipt)
     selected = check_observations(manifest, receipt, provenance)
+    require(receipt["claims"]["realtime_a2"] is (a2_binding is not None),
+            "A2 coverage requires an explicit realtime A2 claim and a verified tier")
     if a2_binding is not None:
-        tier, calibration = a2_binding
-        require(receipt["claims"]["realtime_a2"] is True,
-                "A2 coverage requires an explicit realtime A2 claim")
+        tier, calibration, digest = a2_binding
         require(receipt.get("a2_model_variant") == tier
                 and receipt.get("a2_calibration_record") == calibration
+                and receipt.get("a2_calibration_record_sha256") == digest
                 and receipt.get("model_sha256") == A2_MODEL_SHA256
                 and receipt.get("a2_model_id") == A2_MODEL_IDS[tier],
                 "A2 model is not bound to the requested reference child and calibration")
@@ -299,23 +335,14 @@ def verify(approved, item, *, a2_binding=None):
     }
 
 
-def verify_collection(approved, entries, *, a2_tier=None):
+def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
     """Require every release cell exactly once, independent of supplied matrices."""
     require(isinstance(entries, list) and len(entries) == len(CELLS),
             f"expected exactly {len(CELLS)} release cells")
-    binding = None
-    if a2_tier is not None:
-        require(a2_tier in A2_MODEL_IDS, "unsupported A2 tier")
-        pair = getattr(approved, "a2_release_pair", None)
-        require(isinstance(pair, list) and len(pair) == 2
-                and all(isinstance(name, str) for name in pair)
-                and pair == a2_release_timing.supported_pair(pair),
-                "expected an approved, ordered Lite/Full pair for one model and OS build")
-        records = dict(zip(("A2Lite", "A2Full"), pair))
-        binding = (a2_tier, records[a2_tier])
+    binding = _a2_binding(approved, a2_tier, evidence)
     observed, manifests, hosts, results = set(), {}, {}, []
     for item in entries:
-        result = verify(approved, object_value(item, "collection entry"), a2_binding=binding)
+        result = _verify(approved, object_value(item, "collection entry"), binding)
         fmt, host = result["format"], result["host"]
         require(manifests.setdefault(fmt, result["manifest_sha256"]) == result["manifest_sha256"],
                 "multiple inventories for one format")
@@ -328,7 +355,9 @@ def verify_collection(approved, entries, *, a2_tier=None):
     require(observed == CELLS, "incomplete release matrix")
     result = {"mechanical_collection_check": "passed", "coverage_count": len(observed), "receipts": results}
     if binding is not None:
-        result.update(a2_coverage_check="passed", a2_tier=a2_tier, a2_release_pair=records,
+        result.update(a2_coverage_check="passed", a2_tier=a2_tier,
+                      a2_release_pair=dict(zip(("A2Lite", "A2Full"), approved.a2_release_pair)),
+                      a2_calibration_record_sha256=binding[2],
                       a2_model_sha256=A2_MODEL_SHA256, a2_model_id=A2_MODEL_IDS[a2_tier],
                       a2_evidence="live_host_receipts")
     return result
@@ -341,6 +370,9 @@ def main(argv=None):
     parser.add_argument("--collection", type=Path)
     parser.add_argument("--collection-sha256")
     parser.add_argument("--a2-tier", choices=tuple(A2_MODEL_IDS))
+    parser.add_argument("--a2-calibration-receipt", type=Path)
+    parser.add_argument("--a2-calibration-provider-build")
+    parser.add_argument("--a2-timing-manifest", type=Path)
     for key in ("manifest", "receipt"):
         parser.add_argument("--" + key)
         parser.add_argument("--" + key + "-sha256")
@@ -348,16 +380,17 @@ def main(argv=None):
     try:
         approved = read_installer(args.installer_receipt, args.installer_receipt_sha256)
         item = {k: getattr(args, k) for k in ("manifest", "manifest_sha256", "receipt", "receipt_sha256")}
+        evidence = args if any(value is not None for value in (
+            args.a2_calibration_receipt, args.a2_calibration_provider_build, args.a2_timing_manifest)) else None
         if args.collection is not None:
             require(all(v is None for v in item.values()), "cannot mix collection and single-cell options")
             pin = digest_value(args.collection_sha256, "collection SHA-256")
             entries = read_json(args.collection, pin)
-            result = verify_collection(approved, entries, a2_tier=args.a2_tier)
+            result = verify_collection(approved, entries, a2_tier=args.a2_tier, evidence=evidence)
             result["collection_sha256"] = pin
         else:
-            require(args.collection_sha256 is None and args.a2_tier is None,
-                    "a collection pin or A2 tier requires --collection")
-            result = verify(approved, item)
+            require(args.collection_sha256 is None, "a collection pin requires --collection")
+            result = verify(approved, item, a2_tier=args.a2_tier, evidence=evidence)
         result.update(installer_receipt_sha256=args.installer_receipt_sha256, package_sha256=approved.package_sha256)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError,
             OverflowError, ExpatError, plistlib.InvalidFileException, EOFError) as error:
