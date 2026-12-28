@@ -7,6 +7,7 @@ import plistlib
 import shutil
 import struct
 import subprocess
+import tempfile
 import unittest
 import zlib
 from unittest.mock import patch
@@ -132,6 +133,23 @@ class CatalogClientChecks(unittest.TestCase):
         for image in (original[:-1], original[:-1] + b"x", original.replace(b"__cstring", b"__missing")):
             with self.assertRaisesRegex(ValueError, "string section"):
                 stage.check_catalog_client(image, "Standalone", client)
+
+
+class PreflightBOMChecks(unittest.TestCase):
+    def test_only_appledouble_members_get_fresh_staging_advice(self):
+        advice = "expanded: AppleDouble member. On macOS, rerun staging from scratch with /usr/bin/python3."
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "payload"
+            root.mkdir()
+            for listing, expected in ((".\n./Library/._hidden\n", advice),
+                                      ("", "expanded: empty manifest"),
+                                      (".\n./extra._file\n", "expanded: manifest and payload differ")):
+                with self.subTest(listing=listing), \
+                        patch.object(gate, "run", side_effect=["", "", listing]) as run:
+                    with self.assertRaises(ValueError) as caught:
+                        stage.preflight_bom(root)
+                    self.assertEqual(str(caught.exception), expected)
+                    self.assertEqual(run.call_count, 3)
 
 
 class StageChecks(SDKFixture):
@@ -677,7 +695,7 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         item = root / "example"
         item.write_bytes(b"test")
         gate.run("xattr", "-w", "com.generouscorp.test", "data", item)
-        with self.assertRaisesRegex(ValueError, "AppleDouble"):
+        with self.assertRaisesRegex(ValueError, "AppleDouble member.*from scratch with /usr/bin/python3"):
             stage.preflight_bom(root)
 
     def test_both_cmake_aax_settings_are_required(self):

@@ -174,7 +174,8 @@ def preflight_bom(root):
     gate.run("pkgbuild", "--root", root, "--identifier", gate.BUNDLE_ID + ".preflight",
              "--version", gate.VERSION, "--install-location", "/", package)
     gate.run("pkgutil", "--expand", package, component)
-    paths = gate.check_bom(component, root, gate.run)
+    paths = gate.check_bom(component, root, gate.run,
+                           appledouble_hint=". On macOS, rerun staging from scratch with /usr/bin/python3.")
     gate.check_bom_types(component, root, paths, gate.run)
     print(f"PASS: unsigned preflight BOM matched {len(paths)} staged paths, zero AppleDouble members")
 
