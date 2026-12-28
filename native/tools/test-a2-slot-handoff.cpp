@@ -86,17 +86,28 @@ struct NamStageTestAccess {
     a2::ObservedBlock observed;
     for (int i = 0; i < 4; ++i) observed.observe(64, true);
     const auto first = observed.current();
+    // Preempt process() after changing the observation, before RigRead.
+    // There may be no later audio-side access until the CAS has finished.
+    const bool stale = published.promote(&after, [&] {
+      const bool checked = observed.current() == first;
+      observed.observe(64, false);
+      return checked;
+    });
+    check(!stale && published.load(true) == &before,
+          "A reset before RigRead allowed stale installation");
+    for (int i = 0; i < 4; ++i) observed.observe(64, true);
+    const auto second = observed.current();
     bool keptOld = false;
     const bool exchanged = published.promote(&after, [&] {
-      const bool checked = observed.current() == first;
+      const bool checked = observed.current() == second;
       // Force an audio reset after the final successful token read.
       // It must cancel the actual pointer exchange, even on same-size return.
       keptOld = published.load(!observed.observe(64, false)) == &before;
       for (int i = 0; i < 4; ++i) observed.observe(64, true);
       return checked;
     });
-    check(first && keptOld && !exchanged && published.load(false) == &before &&
-          observed.current() && observed.current() != first,
+    check(first && first != second && keptOld && !exchanged && published.load(false) == &before &&
+          observed.current() && observed.current() != second,
           "A reset between token check and installation published a stale rig");
     check(!published.promote(&after, [&] { return observed.current() == first; }) &&
           published.load(false) == &before, "A superseded token changed the rig");
