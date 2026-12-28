@@ -43,6 +43,18 @@ build)` filename target. Each supplied outer gap remains a per-lane measured
 value. Keep an observation longer than one host period intact. The selector
 bounds the usable value by the nominal interval and both lane counts.
 
+If either worker trial misses a deadline, retain that key with only
+`sample_rate`, `block_frames` and `worker_unavailable_sha256`. The last field
+is the nonzero lowercase SHA-256 of the independently reviewed worker
+manifest, common to every such entry on the target. The original manifest
+must retain all 36 attempted trials, complete lanes and intact raw evidence.
+Only a measured deadline miss can use this form. An unrun, blocked or
+malformed trial invalidates the submission. Omit both lane objects on the
+excluded key. Both instance counts stay on CPU for this tier and shape.
+The independently pinned manifest covers these exclusions. The linked v3
+section stores the 32-byte worker digest on excluded keys and zeroes on
+measured keys. At least one pair must survive all exclusions per record.
+
 The staged bytes must be the producer's non-synthetic calibration JSON. The
 generator checks the canonical filename and tier, authenticated GPU identity,
 and all 12 required cells. A passing cell needs at least 10,000 paced

@@ -21,6 +21,7 @@ ADMISSION_EXECUTABLE_NAME = "TONE3000 Native Preview"
 
 
 IDENTITY_PREFIX = b"T3K-A2-TIMING-v1="
+LINK_PREFIX = b"T3K-A2-TIMING-LINK-v"
 LINK_SECTION = "__DATA_CONST,__t3k_a2_timing"
 
 
@@ -109,13 +110,13 @@ def executable_identity(source, expected, *, linked=None, admission=False):
         if expected is None:
             # Retirement also visits unrelated nested helpers. A universal
             # helper is fine only when no slice has timing evidence.
-            require(all(data.find(tag) < 0 for tag in (IDENTITY_PREFIX, LINK_MAGIC, b"__t3k_a2_timing")),
+            require(all(data.find(tag) < 0 for tag in (IDENTITY_PREFIX, LINK_PREFIX, b"__t3k_a2_timing")),
                     "linked product retains a withdrawn timing approval")
             return
         section = _linked_section(data, expected_kind=2 if admission else None)
         require(linked is not None and section == linked and expected + b"\0" in section,
                 "linked product has mismatched timing approval or mismatched timing rows")
-        for marker in (IDENTITY_PREFIX, LINK_MAGIC):
+        for marker in (IDENTITY_PREFIX, LINK_PREFIX):
             first = data.find(marker)
             require(first >= 0 and data.find(marker, first + 1) < 0,
                     "linked product has an ambiguous timing approval")
