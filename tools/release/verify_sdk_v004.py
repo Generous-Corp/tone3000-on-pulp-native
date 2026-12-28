@@ -14,6 +14,7 @@ from typing import NamedTuple
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
+import a2_sdk_stamps
 import validate_v004 as gate
 from validate_v004 import require
 
@@ -124,9 +125,9 @@ def verify_sdk_release(args, vellum_hash):
             and bundled["archive_sha256"] == bundled.get("lock_sdk_digest") == sdk["digest"] == vellum_hash,
             "Vellum archive does not match the Pulp release lock and bundled record")
     pins = read_record(prefix / "share/pulp/runtime-pins.json")
-    pulp = pins["pulp"]
-    require(pulp["sdk_version"] == args.sdk and pulp["source_git_sha"] == args.pulp
-            and pulp["source_git_dirty"] is False and pulp["build_type"] == "Release",
+    pulp = pins.get("pulp")
+    require(isinstance(pulp, dict) and pulp.get("sdk_version") == args.sdk and pulp.get("source_git_sha") == args.pulp
+            and pulp.get("source_git_dirty") is False and pulp.get("build_type") == "Release",
             "runtime pins differ from approved Pulp release")
     return pins
 
@@ -154,7 +155,16 @@ def verify(args, *, diagnostic_only=False):
         pins = verify_sdk_release(args, vellum_hash)
         sdk = prefix / "share/pulp/vellum-sdk" / args.vellum_version / "sdk/lib"
         require((sdk / name).read_bytes() == image, "Pulp SDK provider differs from Vellum archive")
-        # The tagged verifier reopens files by name. Recheck against the frozen archive
+        # Only exact historical pins predate the stamp requirement. Diagnostic
+        # inspection of an approved release still checks both symbols.
+        historical = diagnostic_only and gate.ReleaseSDK(
+            args.sdk, args.pulp, sdk_hash, args.vellum_version, vellum_hash) in gate.DIAGNOSTIC_SDKS
+        if not historical:
+            dawn = pins.get("dawn")
+            require(isinstance(dawn, dict) and isinstance(dawn.get("commit"), str),
+                    "expected runtime pins with dawn.commit")
+            a2_sdk_stamps.verify_archive(prefix / "lib/libpulp-gpu-audio.a", args.pulp, dawn["commit"])
+        # Both verifiers reopen files by name. Recheck against the frozen archive
         # and reject replaced or edited-then-restored entries, even with identical bytes.
         snapshot.seek(0)
         verify_sdk_tree(prefix, snapshot)

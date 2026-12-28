@@ -11,6 +11,7 @@ import unittest
 import zlib
 from unittest.mock import patch
 
+import a2_sdk_stamps as stamps
 import stage_v004 as stage
 import test_validate_v004 as fixtures
 import validate_v004 as gate
@@ -212,6 +213,7 @@ class StageChecks(SDKFixture):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, destination)
             info = stage.read_record(record)
+            info["runtime_pins"] = stage.read_record(self.pins)
             shutil.copyfile(self.provider, build / "Contents/MacOS" / self.provider.name)
             for key in ("archive_sha256", "vellum_version", "vellum_archive_sha256"):
                 del info["pulp_sdk"][key]
@@ -861,6 +863,27 @@ file(WRITE "${REPORT}" "${REPORT_JSON}")
         with self.assertRaisesRegex(ValueError, "official release SDK"):
             self.check()
         self.assertFalse(self.args.stage.exists())
+
+    def test_staging_rejects_stale_gpu_stamps_even_with_diagnostic_attribute(self):
+        self.args.diagnostic_only = True
+        for source, dawn, symbol in (("3" * 40, self.dawn, stamps.SOURCE_SYMBOL),
+                                     (self.args.pulp, "4" * 40, stamps.DAWN_SYMBOL)):
+            self.setup_stamps(self.archive, source, dawn)
+            self.pack_sdk()
+            with self.subTest(symbol=symbol), \
+                    patch.object(stage.shutil, "copytree", side_effect=AssertionError("premature bundle copy")), \
+                    self.assertRaisesRegex(stamps.VerificationError, symbol):
+                self.check()
+            self.assertFalse(os.path.lexists(self.args.stage))
+
+    def test_staging_cannot_select_a_historical_diagnostic_pin(self):
+        self.args.diagnostic_only = True
+        historical = gate.APPROVED_SDK
+        with patch.object(gate, "DIAGNOSTIC_SDKS", frozenset({historical})), \
+                patch.object(gate, "APPROVED_SDK", None), self.assertRaisesRegex(ValueError, "approved SDK"):
+            self.check()
+        self.apple_calls.assert_not_called()
+        self.assertFalse(os.path.lexists(self.args.stage))
 
     def test_output_cannot_be_inside_an_input(self):
         for folder in (self.args.sdk_prefix, self.args.pulp_source, self.records["AU"].parent):

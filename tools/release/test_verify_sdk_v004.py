@@ -10,6 +10,8 @@ import tarfile
 import unittest
 from unittest.mock import patch
 
+import a2_sdk_stamps as stamps
+import test_a2_sdk_stamps as stamp_fixtures
 import test_validate_v004 as fixtures
 import validate_v004 as gate
 import verify_sdk_v004 as sdk
@@ -20,7 +22,7 @@ def write(path, record):
     path.write_text(json.dumps(record))
 
 
-class SDKFixture(unittest.TestCase):
+class SDKFixture(stamp_fixtures.StampFixture):
     def setUp(self):
         fixture = fixtures.InstallerChecks()
         self.fixture = fixture
@@ -39,7 +41,9 @@ class SDKFixture(unittest.TestCase):
                                                capabilities=dict(shared_provider=True, shared_convolver=True,
                                                                  exact_provider_proof=False)),
                                 source_git_sha=args.pulp, sdk_version=args.sdk, ui_from_vellum=True))
-        write(self.pins, sdk.read_record(fixture.record("AU"))["runtime_pins"])
+        pins = sdk.read_record(fixture.record("AU"))["runtime_pins"]
+        pins["dawn"] = {"commit": "6b" * 20}
+        write(self.pins, pins)
         write(self.vellum, dict(schema="pulp.vellum-sdk-provenance.v1", source="pinned-release",
                                 verified=True, tag="v0.2.13", version="0.2.13", manifest_sha256="6" * 64,
                                 archive_sha256=args.vellum_archive_sha256, bundled=".", lock_tag="v0.2.13",
@@ -53,6 +57,11 @@ class SDKFixture(unittest.TestCase):
             library = args.sdk_prefix / relative
             library.parent.mkdir(parents=True, exist_ok=True)
             library.write_bytes(image)
+        self.setup_stamps(args.sdk_prefix / "lib/libpulp-gpu-audio.a", args.pulp, pins["dawn"]["commit"])
+        # Exercise the real symbol reader, substituting only the Apple tool output.
+        apple = patch.object(stamps, "_run", side_effect=self.apple)
+        self.apple_calls = apple.start()
+        self.addCleanup(apple.stop)
         self.pack_sdk()
         self.dirty = False
         self.tag = args.pulp
@@ -95,12 +104,98 @@ class SDKChecks(SDKFixture):
         return verified
 
     def test_accepts_clean_sources_and_exact_provider_and_pins(self):
-        verified = self.check()
+        with patch.object(stamps, "verify_archive", wraps=stamps.verify_archive) as verify:
+            verified = self.check()
+        verify.assert_called_once_with(self.args.sdk_prefix / "lib/libpulp-gpu-audio.a",
+                                       self.args.pulp, sdk.read_record(self.pins)["dawn"]["commit"])
         self.assertEqual(verified.sdk_hash, self.args.sdk_archive_sha256)
         self.assertEqual(verified.vellum_hash, self.args.vellum_archive_sha256)
         self.assertEqual(verified.provider_name, self.provider.name)
         self.assertEqual(verified.provider_bytes, self.provider.read_bytes())
         self.assertEqual(verified.runtime_pins, sdk.read_record(self.pins))
+
+    def test_rejects_stale_source_even_with_matching_archive_digest(self):
+        self.setup_stamps(self.archive, "3" * 40, self.dawn)
+        self.pack_sdk()
+        with self.assertRaisesRegex(stamps.VerificationError, stamps.SOURCE_SYMBOL):
+            self.check()
+
+    def test_dawn_stamp_must_match_the_verified_runtime_pin(self):
+        pins = sdk.read_record(self.pins)
+        pins["dawn"]["commit"] = "4" * 40
+        write(self.pins, pins)
+        self.pack_sdk()
+        for diagnostic in (False, True):
+            with self.subTest(diagnostic=diagnostic), \
+                    self.assertRaisesRegex(stamps.VerificationError, stamps.DAWN_SYMBOL):
+                self.check(diagnostic_only=diagnostic)
+
+    def test_requires_both_stamp_symbols_even_when_text_is_present(self):
+        original = self.nm.splitlines(keepends=True)
+        for symbol in (stamps.SOURCE_SYMBOL, stamps.DAWN_SYMBOL):
+            self.nm = "".join(line for line in original if symbol not in line)
+            with self.subTest(symbol=symbol), self.assertRaisesRegex(stamps.VerificationError, symbol):
+                self.check()
+
+    def test_requires_runtime_source_and_dawn_commit(self):
+        original = sdk.read_record(self.pins)
+        missing_source = dict(original["pulp"])
+        del missing_source["source_git_sha"]
+        invalid = [{"pulp": original["pulp"]}, {"dawn": original["dawn"]}, dict(original, pulp=missing_source)]
+        invalid.extend(dict(original, dawn=value) for value in (
+            None, [], {}, {"commit": None}, {"commit": 123}, {"commit": "bad"}, {"commit": "0" * 40}))
+        for pins in invalid:
+            write(self.pins, pins)
+            self.pack_sdk()
+            with self.subTest(pins=pins), self.assertRaisesRegex(ValueError, "runtime pins|Dawn SHA"):
+                self.check()
+        self.apple_calls.assert_not_called()
+
+    def test_stamp_check_follows_tree_and_tagged_verification(self):
+        self.archive.write_bytes(self.archive.read_bytes() + b"extra")
+        with self.assertRaisesRegex(ValueError, "invalid SDK file"):
+            self.check()
+        self.apple_calls.assert_not_called()
+        self.pack_sdk()
+
+        def reject(*command):
+            if "verify" in command:
+                raise subprocess.CalledProcessError(1, command)
+            return self.fake_sdk_run(*command)
+
+        with patch.object(gate, "run", side_effect=reject), patch("builtins.print"), \
+                self.assertRaises(subprocess.CalledProcessError):
+            sdk.verify(self.args)
+        self.apple_calls.assert_not_called()
+
+    def test_rejects_identical_archive_replacement_during_stamp_check(self):
+        def replace(command):
+            if "-gU" in command:
+                replacement = self.fixture.root / "replacement.a"
+                shutil.copy2(self.archive, replacement)
+                replacement.replace(self.archive)
+            return self.apple(command)
+
+        self.apple_calls.side_effect = replace
+        with self.assertRaisesRegex(ValueError, "SDK prefix changed"):
+            self.check()
+
+    def test_only_exact_historical_diagnostics_can_inspect_an_unstamped_sdk(self):
+        self.archive.write_bytes(self.fixture.sdk_libraries["lib/libpulp-gpu-audio.a"])
+        pins = sdk.read_record(self.pins)
+        del pins["dawn"]
+        write(self.pins, pins)
+        self.pack_sdk()
+        historical = gate.APPROVED_SDK
+        with patch.object(gate, "DIAGNOSTIC_SDKS", frozenset({historical})), \
+                patch.object(gate, "APPROVED_SDK", None):
+            self.check(diagnostic_only=True)
+            with self.assertRaisesRegex(ValueError, "approved SDK"):
+                self.check()
+            self.args.pulp = "7" * 40
+            with self.assertRaisesRegex(ValueError, "approved SDK"):
+                self.check(diagnostic_only=True)
+        self.apple_calls.assert_not_called()
 
     def test_diagnostic_only_selects_local_pin_mode(self):
         with patch.object(gate, "verify_archives", wraps=gate.verify_archives) as verify:

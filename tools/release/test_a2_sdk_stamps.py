@@ -8,12 +8,10 @@ from unittest.mock import patch
 import a2_sdk_stamps as stamps
 
 
-class StampTests(unittest.TestCase):
-    def setUp(self):
-        root = tempfile.TemporaryDirectory()
-        self.addCleanup(root.cleanup)
-        self.archive = Path(root.name) / "libpulp-gpu-audio.a"
-        self.source, self.dawn = "a1" * 20, "6b" * 20
+class StampFixture(unittest.TestCase):
+    def setup_stamps(self, archive, source, dawn):
+        self.archive = archive
+        self.source, self.dawn = source, dawn
         self.members = {"source.o": f"pulp source stamp: revision={self.source} state=clean;".encode(),
                         "dawn.o": f"pulp dawn revision: {self.dawn};".encode()}
         self.nm = "".join(
@@ -33,6 +31,7 @@ class StampTests(unittest.TestCase):
 
     def apple(self, command):
         if Path(command[0]).name == "nm":
+            self.assertEqual(command[-1], str(self.archive))
             return self.nm
         self.assertEqual(Path(command[0]).name, "otool")
         member = command[-1].split("(")[-1].rstrip(")")
@@ -49,6 +48,13 @@ class StampTests(unittest.TestCase):
             words.extend(f"{b:02x}" for b in row[len(row) // 4 * 4:])
             lines.append(f"{i + self.dump_address:016x} " + " ".join(words))
         return "\n".join(lines) + "\n"
+
+
+class StampTests(StampFixture):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.setup_stamps(Path(root.name) / "libpulp-gpu-audio.a", "a1" * 20, "6b" * 20)
 
     def verify(self):
         with patch.object(stamps, "_run", side_effect=self.apple):
