@@ -34,6 +34,11 @@
 #include <sys/resource.h>
 #endif
 
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace t3k {
 
 // Canonical frame-major payload used by admission receipts. Keep this outside
@@ -244,6 +249,17 @@ bool sameOutput(const std::filesystem::path& a, const std::filesystem::path& b) 
   return a.filename() == b.filename();
 #endif
 }
+
+#if !defined(_WIN32)
+// A redirect opens the file before launch. Compare file identity so a
+// differently named hard link cannot invalidate the renderer's receipts.
+bool sameOpenOutput(const std::filesystem::path& destination, int descriptor) {
+  struct stat pathStatus {}, descriptorStatus {};
+  return ::fstat(descriptor, &descriptorStatus) == 0 && S_ISREG(descriptorStatus.st_mode) &&
+         ::stat(destination.c_str(), &pathStatus) == 0 &&
+         pathStatus.st_dev == descriptorStatus.st_dev && pathStatus.st_ino == descriptorStatus.st_ino;
+}
+#endif
 
 #if defined(__APPLE__)
 struct ProcessSample {
@@ -502,6 +518,15 @@ int main(int argc, char** argv) {
       for (unsigned index = 1; index < instanceCount; ++index)
         destinations.push_back(laneOutputPrefix.string() + "-" + std::to_string(index + 1) + ".wav");
     if (!threadReportPath.empty()) destinations.push_back(threadReportPath);
+#if !defined(_WIN32)
+    // Reporting a refusal to a redirected stderr would itself change the
+    // destination. Refuse silently if that diagnostic channel is unsafe.
+    for (const auto& destination : destinations)
+      if (sameOpenOutput(destination, STDERR_FILENO)) return 2;
+    for (const auto& destination : destinations)
+      if (sameOpenOutput(destination, STDOUT_FILENO))
+        throw std::runtime_error("Conflicting output destinations");
+#endif
     for (const auto& destination : destinations)
       if (std::filesystem::is_symlink(destination) && !std::filesystem::exists(destination))
         throw std::runtime_error("Conflicting output: dangling symlink");
@@ -660,14 +685,22 @@ int main(int argc, char** argv) {
     }
     pulp::audio::AudioFileData output{{
         std::vector<float>(input->num_frames()), std::vector<float>(input->num_frames())}, input->sample_rate};
+    const auto callbackCount = (input->num_frames() + block - 1) / block;
     std::vector<pulp::audio::AudioFileData> laneInputs, laneOutputs;
     bool a2Inputs = false;
+    if (host && !laneOutputPrefix.empty()) {
+      const auto status = static_cast<const t3k::Processor&>(*host->processor()).gpuStatus();
+      a2Inputs = status.a2LiteStages + status.a2FullStages != 0;
+    }
+    // Establish capture eligibility before preparing lane inputs. A partial
+    // tail remains an ordinary render and cannot trigger Walsh excitation or
+    // the four-phase rank gate.
+    const bool completeA2Capture =
+        t3k::supportsA2LaneAdmission(static_cast<bool>(host), instanceCount, a2Inputs) &&
+        t3k::hasAlignedA2Callbacks(input->num_frames(), block, callbackCount);
     if (!laneOutputPrefix.empty()) {
-      if (host) {
-        const auto status = static_cast<const t3k::Processor&>(*host->processor()).gpuStatus();
-        a2Inputs = status.a2LiteStages + status.a2FullStages != 0;
-      }
-      if (!t3k::validLaneExcitation(a2Inputs, instanceCount, input->channels[0], input->channels[1]))
+      if (!t3k::validLaneExcitation(completeA2Capture, instanceCount,
+                                    input->channels[0], input->channels[1]))
         throw std::runtime_error("Insufficient four-lane A2 input rank: weak or missing Walsh phase after mono fold-down");
       laneInputs.reserve(instanceCount - 1);
       laneOutputs.reserve(instanceCount - 1);
@@ -675,7 +708,8 @@ int main(int argc, char** argv) {
         auto& lane = laneInputs.emplace_back(*input);
         const auto laneIndex = index + 1;
         for (std::size_t frame = 0; frame < lane.num_frames(); ++frame) {
-          const float scale = t3k::a2LaneExcitationScale(laneIndex, frame, instanceCount, a2Inputs);
+          const float scale = t3k::a2LaneExcitationScale(laneIndex, frame, instanceCount,
+                                                         completeA2Capture);
           for (auto& channel : lane.channels) channel[frame] *= scale;
         }
         laneOutputs.push_back(output);
@@ -707,12 +741,6 @@ int main(int argc, char** argv) {
           extra->process(outView, inView, midiIn, midiOut, parameters, static_cast<int>(block));
       }
     }
-    const auto callbackCount = (input->num_frames() + block - 1) / block;
-    // Preserve ordinary hosted lane captures. Only the headless processor can
-    // prove per-instance model selection and independent A2 excitation.
-    const bool completeA2Capture =
-        t3k::supportsA2LaneAdmission(static_cast<bool>(host), instanceCount, a2Inputs) &&
-        t3k::hasAlignedA2Callbacks(input->num_frames(), block, callbackCount);
     // Admission is a timed, non-burst measurement. A blocking or incomplete
     // diagnostic may still render audio, but it cannot produce an A2 claim.
     const bool measuredA2Realtime = paced && timingPath && !deadlineTelemetryPath.empty() &&
