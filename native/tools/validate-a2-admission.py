@@ -43,7 +43,7 @@ and its output. Four lanes require resolvable mono signal in all four frame
 phases modulo four. In each phase the weakest modulation (5/64 of the
 mono peak) must exceed -95 dB relative to full scale or the input peak,
 whichever is greater. Supply each option once, listing lane files in order.
-Use --reference-chain-delay 512 per stage (summed) on CPU and controls
+Use --reference-chain-delay 768 per stage (summed) on CPU and controls
 for converted rates or tails that would extend beyond an undelayed render.
 At 48 kHz a raw CPU reference is accepted only with zero suffix padding
 for the entire shift. Choose a fresh report path for each validation.
@@ -73,7 +73,7 @@ MAX_EVIDENCE_BYTES = 64 << 20
 RANK_WINDOW = 32
 MODEL_RATE = 48000
 QUANTUM = 128
-LEAD = 3
+LEAD = 5  # a2LeadBlocks in native/src/A2CallbackTiming.hpp
 STAGE_DELAY = (LEAD + 1) * QUANTUM
 ACTIVE_A2_STAGES_PER_LANE = 1
 CONVERSION = {44100: 29, 48000: 0, 96000: 76}
@@ -895,7 +895,7 @@ def startup_silence_frames(rate: int) -> int:
         return STAGE_DELAY
     # ChainRate uses Lanczos A=12. ResamplingContainer::Reset pushes
     # GetNumSamplesRequiredFor(1) silent samples into the return converter
-    # before Processor's 512 delayed model frames. ReadSamples at host f
+    # before Processor's STAGE_DELAY delayed model frames. ReadSamples at host f
     # reaches at most floor(f * MODEL_RATE / rate) + A - 1. The input FIR
     # at 96 kHz and the round-trip peak latency don't extend this guarantee.
     radius = 12

@@ -108,6 +108,12 @@ struct PreparedCallbackTiming {
   }
 };
 
+// Model blocks between a submission and the callback that needs its result.
+// The provider setup, the timing window, the release tools and the evidence
+// checker all use this one lead. The calibration record does not contain it:
+// a record only fixes the slots, so the same record covers any lead.
+inline constexpr std::uint32_t a2LeadBlocks = 5;
+
 // Nominal envelope only. The model runs at 48 kHz in quanta of 128 samples.
 // Use the minimum
 // distance between host callbacks that produce a quantum, even if most gaps
@@ -144,7 +150,7 @@ constexpr PreparedCallbackTiming measuredCallbackTiming(double rate, std::uint32
                                                          MeasuredTiming observed) noexcept {
   auto cell = prepareCallbackTiming(rate, frames, modelRate);
   if (!cell || !observed.worst_delivery_us || !observed.submission_allowance_ns ||
-      !observed.shortest_host_gap_ns || lead != 3) return {};
+      !observed.shortest_host_gap_ns || lead != a2LeadBlocks) return {};
   const auto high = std::min(cell.steady_callback_gap_ns, observed.shortest_host_gap_ns);
   const auto brought = frames * 48000u;
   const auto needed = cell.host_sample_rate * model_quantum_frames;

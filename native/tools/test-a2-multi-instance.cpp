@@ -541,7 +541,7 @@ void checkTelemetryContract() {
               suffix(2, 9) == " total_dropout_blocks=2 total_protected_cpu_blocks=9",
           "aggregate delivery counters changed");
 
-  static_assert(t3k::a2ReferenceChainDelay == 512);
+  static_assert(t3k::a2ReferenceChainDelay == 768);
   require(t3k::hasAlignedA2Callbacks(1024, 512, 2),
           "aligned A2 callbacks were rejected");
   require(!t3k::hasAlignedA2Callbacks(1025, 512, 3),
@@ -551,10 +551,10 @@ void checkTelemetryContract() {
   require(!t3k::hasAlignedA2Callbacks(0, 512, 0),
           "empty A2 telemetry was accepted");
 
-  require(t3k::validA2ReferenceChainDelay(44100, 512) &&
-              t3k::validA2ReferenceChainDelay(96000, 512) &&
+  require(t3k::validA2ReferenceChainDelay(44100, 768) &&
+              t3k::validA2ReferenceChainDelay(96000, 768) &&
               t3k::validA2ReferenceChainDelay(48000, 0),
-          "the 512-frame A2 reference delay disagrees with the Python checker");
+          "the 768-frame A2 reference delay disagrees with the Python checker");
   require(!t3k::validA2ReferenceChainDelay(44100, 0) &&
               !t3k::validA2ReferenceChainDelay(48000, 256),
           "unsupported A2 reference delay was accepted");
@@ -577,7 +577,7 @@ void checkTelemetryContract() {
 void checkAdmissionReporting() {
   // The offline receipt derives delivered blocks and latency from this setup.
   constexpr auto config = t3k::a2::providerConfig;
-  static_assert(config.lead == 3 && config.slots == 3 && config.maxInflight == 3 && config.ring == 8);
+  static_assert(config.lead == 5 && config.slots == 3 && config.maxInflight == 3 && config.ring == 8);
   using Status = t3k::Processor::GpuStatus;
   Status delivered{};
   delivered.requested = delivered.available = true;

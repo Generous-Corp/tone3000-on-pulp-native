@@ -50,11 +50,11 @@ CELL_INPUTS = ("manifest", "manifest_sha256", "receipt", "receipt_sha256",
 SIGNIN_CLAIM = re.compile(r"catalog_auth|log_?(in|out)|sign(ed)?_?(in|out)(?!g)", re.IGNORECASE)
 # The fixed qualification fixture contains both children. The file digest
 # alone cannot identify which child the operator selected.
-# One A2 stage per independent instance. Three lead quanta plus one
+# One A2 stage per independent instance. Five lead quanta plus one
 # adapter quantum. Match validate-a2-admission.py, excluding rate conversion.
-A2_STAGE_DELAY = (3 + 1) * 128
+A2_STAGE_DELAY = (5 + 1) * 128
 A2_ADDED_LATENCY = {rate: (A2_STAGE_DELAY * rate + 24000) // 48000 for rate in RATES}
-A2_TOTAL_PDC = {44100: 499, 48000: 512, 96000: 1100}
+A2_TOTAL_PDC = {44100: 735, 48000: 768, 96000: 1612}
 A2_MODEL_SHA256 = "0c09c293df07f6e0871b4215f6bfc788f57509bf08b0b5a5ed2bbac04fc70967"
 A2_MODEL_IDS = {
     "A2Lite": "tone3000-a2-lite-0-c6b2af108df838d35ae5ef9702a6392844ae75668b917c211663fece0418d77f",

@@ -113,16 +113,17 @@ struct MeasuredTimingPair {
 
 The generator requires at least one pair per emitted record with both
 calibration dependencies passing, no worker exclusion and a nonempty
-window under steps 1–3. It preserves the measured values for other pairs.
+window. Step 4 applies the selected gap at runtime. The generator preserves
+the measured values for other pairs.
 
 1. Take the slower delivery of the single-stream calibration at this rate and
    the four-stream calibration at this exact rate and block size. At the
    requested shape take the larger worker allowance and the smaller outer
    gap across the two handoff runs.
 2. Reserve 20% on GPU delivery. The required time in nanoseconds is
-   `worst_delivery_us * 1200 + submission_allowance_ns`. At a lead of three
+   `worst_delivery_us * 1200 + submission_allowance_ns`. At a lead of five
    128-frame model quanta, the number of outer callbacks until due is
-   `floor(3 * 128 * sample_rate / (48000 * block_frames))`.
+   `floor(5 * 128 * sample_rate / (48000 * block_frames))`.
 3. Choose the integer midpoint strictly above the required time divided by
    that count (rounded up) and strictly below the lesser of the measured
    outer gap and the floored host period. Refuse an empty window.

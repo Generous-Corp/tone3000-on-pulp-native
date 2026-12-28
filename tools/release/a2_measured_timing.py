@@ -27,6 +27,7 @@ _ONE_STREAM_CELLS = frozenset((rate, 128, 1) for rate in _RATES)
 _EXPECTED_CELLS = _FOUR_STREAM_CELLS | _ONE_STREAM_CELLS
 _EXPECTED_TIMINGS = frozenset((rate, block) for rate in _RATES for block in _BLOCKS)
 _CALIBRATION_WARMUP = 375
+LEAD_BLOCKS = 5  # a2LeadBlocks in native/src/A2CallbackTiming.hpp
 _CALIBRATION_QUANTA_PER_LANE = 112_500
 
 LINK_MAGIC = b"T3K-A2-TIMING-LINK-v3"
@@ -420,7 +421,7 @@ def _has_selectable_timing_pair(record: dict[str, Any], timings: list[dict[str, 
         )
         brought = block * 48_000
         needed = rate * 128
-        callbacks = 3 * needed // brought
+        callbacks = LEAD_BLOCKS * needed // brought
         high = min(1_000_000_000 * block // rate, shortest_outer_gap_ns)
         available = callbacks * high
         if (submission_allowance_ns >= available or
@@ -479,7 +480,10 @@ def _validated_approvals(data: bytes, records: dict[str, bytes], sdk_version: st
     """Check all staged records before either output can omit evidence-only rows."""
     _text(sdk_version, "sdk_version", pattern=_BUILD_ID)
     _text(provider_build, "provider_build", pattern=_BUILD_ID)
-    manifest = _keys(_load_json(data, "approval manifest"), {"sdk_version", "provider_build", "records"}, "approval manifest")
+    manifest = _keys(_load_json(data, "approval manifest"),
+                     {"sdk_version", "provider_build", "lead_blocks", "records"}, "approval manifest")
+    if _integer(manifest["lead_blocks"], "lead_blocks", positive=True) != LEAD_BLOCKS:
+        raise ValueError("approval manifest lead_blocks does not match the A2 provider")
     if manifest["sdk_version"] != sdk_version or manifest["provider_build"] != provider_build:
         raise ValueError("approval manifest version does not match the supplied release pins")
     if not isinstance(records, dict) or any(type(raw) is not bytes for raw in records.values()):
@@ -648,11 +652,12 @@ def measured_header(data: bytes, pins: dict[str, str], records: dict[str, bytes]
 
 namespace t3k::a2 {
 
+static_assert(a2LeadBlocks == __LEAD__);
 inline constexpr auto a2MeasuredTimingApprovals =
     std::to_array<MeasuredTimingApproval>({
 __ENTRIES__,
 });
 
 } // namespace t3k::a2
-""".replace("__ENTRIES__", header_entries)
+""".replace("__LEAD__", str(LEAD_BLOCKS)).replace("__ENTRIES__", header_entries)
     return result.encode("utf-8")
