@@ -100,6 +100,7 @@ def check_refusals(renderer: Path) -> None:
             ([*timing, root / "lane-4.wav", "--instances", "4", "--lane-output-prefix", root / "lane"],
              "Conflicting output"),
             ([*timing, audio], "Cannot overwrite"),
+            ([*model, "--vst3", first, "--deadline-telemetry", second], "Cannot overwrite"),
         )
         if sys.platform != "win32":
             dangling = root / "dangling"
@@ -169,6 +170,7 @@ def check_refusals(renderer: Path) -> None:
             ([model_input, audio, root / "redirect-input.wav"], input_alias, {}),
             ([model_input, audio, root / "redirect-input.wav", "--restore-headless-state", load_state], load_state, {}),
             ([model_input, audio, root / "redirect-input.wav", "--cabinet", invalid_audio], invalid_audio, {}),
+            ([model_input, audio, root / "redirect-input.wav", "--append-ir", invalid_audio], invalid_audio, {}),
             ([model_input, audio, root / "redirect-input.wav", "--append-model", fake_vst3], fake_vst3, {}),
             ([model_input, audio, root / "redirect-input.wav"], audio, {}),
             ([model_input, audio, root / "redirect-input.wav"], model_input, {}),
@@ -206,7 +208,7 @@ def check_refusals(renderer: Path) -> None:
 
         hard_target = root / "hard-timing.ns"
         hard_alias = root / "hard-timing-alias.ns"
-        hard_target.write_text("keep this receipt\n")
+        hard_target.write_bytes(b"keep this receipt\n")
         os.link(hard_target, hard_alias)
         hard_arguments = redirect_base + [hard_target]
         expect_redirect(hard_arguments, hard_alias, "stdout")
