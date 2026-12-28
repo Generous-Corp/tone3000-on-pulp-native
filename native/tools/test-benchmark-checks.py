@@ -378,6 +378,7 @@ class ReceiptTest(unittest.TestCase):
             "lowered or unknown": PROBE_ONE.replace("render_thread_qos=user_interactive",
                                                     "render_thread_qos=utility"),
             "double-miss": PROBE_ONE.replace("double_miss=0 ", ""),
+            "lacks a double-miss": PROBE_ONE.replace("double_miss=0", "double_miss=-1"),
             "delivered no blocks": PROBE_ONE.replace("gpu_blocks=748", "gpu_blocks=0"),
             "every block": PROBE_ONE.replace("gpu_blocks=748", "gpu_blocks=10"),
             "on the CPU": PROBE_ONE + "GPU NAM stages=1 CPU NAM stages=1: shape\n",
@@ -412,6 +413,83 @@ class ReceiptTest(unittest.TestCase):
         for metrics in ({}, {"plugin_load_us": 0}, {"plugin_load_us": True}):
             with self.subTest(metrics=metrics), self.assertRaisesRegex(BENCH.Refused, "metric"):
                 BENCH.metric(metrics, "plugin_load_us")
+
+
+class BundleIdentityTest(Scratch):
+    def plist(self, bundle, name):
+        (bundle / "Contents/Info.plist").write_text(
+            '<plist version="1.0"><dict><key>CFBundleExecutable</key>'
+            f"<string>{name}</string></dict></plist>")
+
+    def move_out(self, bundle, relative):
+        """Move a part of the bundle outside it and leave a link in its place."""
+        outside = self.root / f"outside-{bundle.name}"
+        (bundle / relative).rename(outside)
+        (bundle / relative).symlink_to(outside)
+
+    def test_the_executable_is_one_file_name(self):
+        (self.root / "other").write_bytes(b"other binary")
+        for index, name in enumerate((str(self.root / "other"), "../../../other", "..", "sub/x")):
+            with self.subTest(name=name):
+                bundle = self.bundle(f"{index}.vst3")
+                (bundle / "Contents/MacOS/sub").mkdir()
+                (bundle / "Contents/MacOS/sub/x").write_bytes(b"other binary")
+                self.plist(bundle, name)
+                with self.assertRaisesRegex(BENCH.Refused, "not a file name"):
+                    BENCH.plugin_executable(bundle)
+
+    def test_no_part_on_the_way_to_the_executable_is_a_link(self):
+        for index, part in enumerate(("Contents", "Contents/Info.plist", "Contents/MacOS",
+                                      "Contents/MacOS/x")):
+            with self.subTest(part=part):
+                bundle = self.bundle(f"{index}.vst3")
+                self.move_out(bundle, part)
+                with self.assertRaisesRegex(BENCH.Refused, "is a symlink"):
+                    BENCH.plugin_executable(bundle)
+
+    def test_a_record_does_not_cover_what_a_link_leads_to(self):
+        bundle = self.bundle()
+        record = self.root / "record.json"
+        record.write_text(json.dumps({
+            "build_type": "Release", "source_git_dirty": False, "source_git_sha": "0" * 40,
+            "archs": ["arm64"], "bundle_sha256": BENCH.bundle_sha256(bundle)}))
+        (bundle / "Contents/MacOS/inside").symlink_to("x")
+        BENCH.bundle_sha256(bundle)
+        (bundle / "Contents/Resources").symlink_to(self.root)
+        with self.assertRaisesRegex(BENCH.Refused, "links outside"):
+            BENCH.bundle_sha256(bundle)
+        (bundle / "Contents/Resources").unlink()
+        (bundle / "Contents/MacOS/inside").unlink()
+        self.move_out(bundle, "Contents/MacOS/x")
+        with patch.object(BENCH, "bundle_sha256", return_value=json.loads(
+                record.read_text())["bundle_sha256"]), \
+                self.assertRaisesRegex(BENCH.Refused, "is a symlink"):
+            BENCH.release_record(record, bundle)
+
+
+class CountTest(unittest.TestCase):
+    def test_refuses_a_run_with_nothing_to_account_for(self):
+        for instances, quanta in ((0, 100), (-1, 100), (1, 0), (1, 3), (1, -1)):
+            with self.subTest(instances=instances, quanta=quanta), \
+                    self.assertRaisesRegex(BENCH.Refused, "no delivery to check"):
+                BENCH.parse_delivery("", instances, quanta)
+        for instances in (0, -1):
+            with self.subTest(instances=instances), \
+                    self.assertRaisesRegex(BENCH.Refused, "no instance to check"):
+                BENCH.parse_slots("", instances, 0)
+
+    def test_refuses_a_difference_that_is_not_a_peak_level(self):
+        for value in ("nan", "inf", "-1", "x"):
+            log = f"vst3_slot index=1 latency_samples=0 max_difference={value}\n"
+            with self.subTest(value=value), self.assertRaisesRegex(BENCH.Refused, "difference"):
+                BENCH.parse_slots(log, 2, 0)
+
+    def test_refuses_negative_latencies_and_frame_counts(self):
+        frames = tone()
+        for latencies, required in (((-1, 0), 0), ((0, -1), 0), ((0, 0), -1)):
+            with self.subTest(latencies=latencies, required=required), \
+                    self.assertRaisesRegex(BENCH.Refused, "negative"):
+                BENCH.residual(frames, latencies[0], frames, latencies[1], required)
 
 
 class CheckRefusalTest(Scratch):
