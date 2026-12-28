@@ -65,15 +65,20 @@ struct PreparedCallbackTiming {
 
   constexpr explicit operator bool() const noexcept { return valid; }
 
-  // Some SDKs have timed A2 transport but predate the steady gap field.
+  // Older SDKs can still exercise the nominal dispatch diagnostics. Measured
+  // admission requires a writable steady gap as well as the submitting gap.
   template <class Setup>
-  constexpr void applyTo(Setup& setup) const noexcept {
+  constexpr bool applyTo(Setup& setup) const noexcept {
     setup.host_sample_rate = host_sample_rate;
     setup.host_block_size = host_block_frames;
     setup.min_callback_gap_ns = min_callback_gap_ns;
     setup.max_blocks_per_callback = max_blocks_per_callback;
-    if constexpr (requires { setup.steady_callback_gap_ns = steady_callback_gap_ns; })
+    if constexpr (requires { setup.steady_callback_gap_ns = steady_callback_gap_ns; }) {
       setup.steady_callback_gap_ns = steady_callback_gap_ns;
+      return valid && setup.steady_callback_gap_ns == steady_callback_gap_ns &&
+             setup.min_callback_gap_ns == min_callback_gap_ns;
+    }
+    return false;
   }
 
   // accumulated_model_frames is the model-frame count before this callback

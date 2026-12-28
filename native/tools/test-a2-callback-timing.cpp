@@ -1,4 +1,6 @@
 #include "A2CallbackTiming.hpp"
+#include "A2GpuStatus.hpp"
+#include "A2TimingSelection.hpp"
 #include "ChainRate.hpp"
 
 #include <algorithm>
@@ -36,6 +38,177 @@ void require(bool condition, const char* message) {
   if (!condition) throw std::runtime_error(message);
 }
 
+// Synthetic unit data only. Follow the producer's interleaved calibration
+// order, and deliberately put the separate handoff pairs in reverse order.
+t3k::a2::MeasuredTimingApproval syntheticTimingApproval() {
+  using namespace t3k::a2;
+  MeasuredTimingApproval approval{.recordId = "record", .sha256 = "digest", .tierId = "lite"};
+  const auto cell = [](std::uint32_t rate, std::uint32_t frames, std::uint32_t instances,
+                       std::uint64_t delivery) {
+    return MeasuredTimingCell{rate, frames, instances, delivery, 10'000, 112'500ULL * instances, true};
+  };
+  approval.cells = {
+      cell(48'000, 128, 4, 5), cell(48'000, 128, 1, 1), cell(48'000, 64, 4, 4),
+      cell(44'100, 128, 4, 4), cell(44'100, 128, 1, 8), cell(44'100, 64, 4, 9),
+      cell(48'000, 32, 4, 3),  cell(44'100, 32, 4, 5), cell(96'000, 128, 4, 8),
+      cell(96'000, 128, 1, 7), cell(96'000, 64, 4, 6), cell(96'000, 32, 4, 5)};
+  for (std::size_t i = 0; i < expected_cells.size(); ++i) {
+    const auto& shape = expected_cells[i];
+    MeasuredTimingPair pair{shape.rate, shape.host_frames,
+                            {7 + i, 2'100'000 - i * 100'000},
+                            {6 + i, 2'000'000 - i * 100'000}};
+    if (i % 2) std::swap(pair.single, pair.four);
+    approval.timings[expected_cells.size() - 1 - i] = pair;
+  }
+  return approval;
+}
+
+void checkMeasuredTimingSelector() {
+  using namespace t3k::a2;
+  using Reason = TimingSelectionReason;
+  const auto approval = syntheticTimingApproval();
+  const std::array approvals{approval};
+  constexpr std::array<unsigned, 9> worst{8, 9, 8, 3, 4, 5, 7, 7, 8};
+  constexpr std::array<unsigned, 9> callbacksUntilDue{11, 5, 2, 12, 6, 3, 24, 12, 6};
+  for (std::size_t i = 0; i < expected_cells.size(); ++i) {
+    const auto& shape = expected_cells[i];
+    const auto selected = selectApprovedTiming(approvals, "record", "digest", "lite",
+                                                shape.rate, shape.host_frames, 3);
+    require(selected && selected.reason == Reason::selected,
+            "complete measured timing approval was rejected");
+    const auto& timing = selected.timing;
+    const std::uint64_t allowance = 7 + i, shortest = 2'000'000 - i * 100'000;
+    require(selected.worst_delivery_us == worst[i] && selected.submission_allowance_ns == allowance &&
+                selected.shortest_outer_gap_ns == shortest && timing.host_block_frames == shape.host_frames &&
+                timing.host_sample_rate == shape.rate && timing.max_blocks_per_callback == shape.maximum_blocks,
+            "timing selector did not combine the measured envelopes");
+
+    // The window is for each outer callback. Dispatches can be many callbacks apart.
+    const auto required = worst[i] * 1'200 + allowance;
+    const auto due = callbacksUntilDue[i];
+    const auto low = (required + due - 1) / due;
+    const auto high = std::min<std::uint64_t>(shortest, 1'000'000'000ULL * shape.host_frames / shape.rate);
+    const auto steady = timing.steady_callback_gap_ns;
+    require(low < steady && steady < high && due * steady > required &&
+                steady == low + (high - low) / 2 &&
+                timing.min_callback_gap_ns == steady * shape.callbacks_per_gap,
+            "timing selector did not preserve a strict measured window");
+  }
+}
+
+void checkTimingApprovalIdentity() {
+  using namespace t3k::a2;
+  using Reason = TimingSelectionReason;
+  const auto approval = syntheticTimingApproval();
+  auto full = approval;
+  full.recordId = "second";
+  full.tierId = "full";
+  const std::array both{approval, full};
+  const auto lookup = [&](std::string_view id, std::string_view digest, std::string_view kind) {
+    return selectApprovedTiming(both, id, digest, kind, 48'000, 128, 3);
+  };
+  require(lookup("second", "digest", "full").valid,
+          "Full timing was not selected by kind");
+  require(selectApprovedTiming({}, "record", "digest", "lite", 44'100, 32, 3).reason ==
+              Reason::missing_approval &&
+              lookup("absent", "digest", "lite").reason == Reason::missing_approval,
+          "missing measured approval was accepted");
+  require(lookup("record", "other", "lite").reason == Reason::identity_mismatch &&
+              lookup("record", "digest", "full").reason == Reason::identity_mismatch &&
+              selectMeasuredTiming(&approval, "other", "digest", "lite", 44'100, 32).reason ==
+                  Reason::identity_mismatch,
+          "record, digest or kind mismatch was accepted");
+  const std::array duplicate{approval, approval};
+  require(selectApprovedTiming(duplicate, "record", "digest", "lite", 44'100, 32, 3).reason ==
+              Reason::inconsistent_approval, "ambiguous timing approval was accepted");
+  auto perModel = approval;
+  perModel.tierId = "tone3000-a2-lite-0-download";
+  require(selectMeasuredTiming(&perModel, "record", "digest", perModel.tierId, 44'100, 32).reason ==
+              Reason::identity_mismatch, "per-download timing was accepted");
+  require(selectMeasuredTiming(&approval, "record", "digest", "lite", 88'200, 32).reason ==
+              Reason::unsupported_profile &&
+              selectMeasuredTiming(&approval, "record", "digest", "lite", 48'000.5, 32).reason ==
+              Reason::unsupported_profile &&
+              selectMeasuredTiming(&approval, "record", "digest", "lite", 44'100, 32, 2).reason ==
+              Reason::unsupported_profile, "unsupported host profile or lead was accepted");
+
+  for (const auto why : {Reason::missing_approval, Reason::identity_mismatch, Reason::incomplete_approval,
+                         Reason::inconsistent_approval, Reason::unsupported_profile, Reason::deadline_too_tight}) {
+    const auto explanation = t3k::explainA2Gpu(timingSelectionReasonName(why));
+    require(!explanation.summary.empty() && explanation.summary != t3k::explainA2Gpu("unknown").summary &&
+                explanation.detail.find("Using CPU") != std::string_view::npos,
+            "timing refusal lost its CPU status");
+  }
+  require(timingSelectionReasonName(Reason::identity_mismatch) == "timing_approval_mismatch" &&
+              timingSelectionReasonName(Reason::missing_approval) == "no_timing_approval",
+          "missing and mismatched timing evidence must remain distinct");
+}
+
+void checkTimingEvidence() {
+  using namespace t3k::a2;
+  using Reason = TimingSelectionReason;
+  const auto approval = syntheticTimingApproval();
+  // Corruption anywhere invalidates the matrix, even outside the requested rate.
+  const auto reason = [](const MeasuredTimingApproval& candidate) {
+    return selectMeasuredTiming(&candidate, "record", "digest", "lite", 44'100, 32).reason;
+  };
+  auto bad = approval;
+  bad.cells[9] = bad.cells[1];
+  require(reason(bad) == Reason::incomplete_approval, "duplicate single-stream rate was accepted");
+  bad = approval;
+  bad.cells.back() = bad.cells[10];
+  require(reason(bad) == Reason::incomplete_approval, "duplicate four-stream shape was accepted");
+  bad = approval;
+  bad.cells[9].block_frames = 64;
+  require(reason(bad) == Reason::inconsistent_approval, "report-only single replaced a record cell");
+  bad = approval;
+  bad.cells[9].block_frames = 0;
+  require(reason(bad) == Reason::unsupported_profile, "invented rate envelope was accepted");
+  bad = approval;
+  bad.cells[9].instances = 2;
+  require(reason(bad) == Reason::inconsistent_approval, "unmeasured stream count was accepted");
+  bad = approval;
+  bad.cells[9].passed = false;
+  require(reason(bad) == Reason::incomplete_approval, "failed single-stream cell was accepted");
+  bad = approval;
+  --bad.cells[9].paced_callbacks;
+  require(reason(bad) == Reason::incomplete_approval, "short calibration run was accepted");
+  bad = approval;
+  --bad.cells[10].paced_quanta;
+  require(reason(bad) == Reason::incomplete_approval, "too few quanta per stream were accepted");
+  bad = approval;
+  bad.cells[10].worst_delivery_us = 0;
+  require(reason(bad) == Reason::incomplete_approval, "missing calibration delivery was accepted");
+  bad = approval;
+  bad.timings.front() = bad.timings[1];
+  require(reason(bad) == Reason::incomplete_approval, "duplicate handoff shape was accepted");
+  for (bool single : {false, true}) {
+    bad = approval;
+    auto& lane = single ? bad.timings.front().single : bad.timings.front().four;
+    lane.submission_allowance_ns = 0;
+    require(reason(bad) == Reason::incomplete_approval, "missing worker allowance was accepted");
+    bad = approval;
+    lane.shortest_outer_gap_ns = 0;
+    require(reason(bad) == Reason::incomplete_approval, "missing outer gap was accepted");
+  }
+
+  bad = approval;
+  bad.cells[5].worst_delivery_us = UINT64_MAX;
+  require(selectMeasuredTiming(&bad, "record", "digest", "lite", 44'100, 64).reason ==
+              Reason::deadline_too_tight, "over-budget measured timing was accepted");
+  // 48 kHz/128 has three callbacks to cover 5 us + 20% and 12 ns of handoff.
+  // A 2,005 ns ceiling leaves no integer strictly above the 2,004 ns floor.
+  bad = approval;
+  auto& gap = bad.timings[3].single.shortest_outer_gap_ns;
+  gap = 2'005;
+  require(selectMeasuredTiming(&bad, "record", "digest", "lite", 48'000, 128).reason ==
+              Reason::deadline_too_tight, "an empty strict window was accepted");
+  ++gap;
+  const auto narrow = selectMeasuredTiming(&bad, "record", "digest", "lite", 48'000, 128);
+  require(narrow && narrow.timing.steady_callback_gap_ns == 2'005,
+          "the only gap inside a strict measured window was lost");
+}
+
 std::uint64_t floorCallbackGap(const CellExpectation& cell) {
   return static_cast<std::uint64_t>(cell.host_frames) * cell.callbacks_per_gap *
          1'000'000'000ULL / cell.rate;
@@ -54,8 +227,11 @@ struct SteadySetup : EarlierSetup {
 void checkSetup(const CellExpectation& cell, const t3k::a2::PreparedCallbackTiming& prepared) {
   EarlierSetup earlier;
   SteadySetup steady;
-  prepared.applyTo(earlier);
-  prepared.applyTo(steady);
+  struct ReadOnlySetup : EarlierSetup {
+    const std::uint64_t steady_callback_gap_ns = 0;
+  } readOnly;
+  require(!prepared.applyTo(earlier) && !prepared.applyTo(readOnly) && prepared.applyTo(steady),
+          "measured setup must require a writable steady gap");
   const auto period = 1'000'000'000ULL * cell.host_frames / cell.rate;
   require(prepared.steady_callback_gap_ns == period && steady.steady_callback_gap_ns == period,
           "steady gap must be one floored host period");
@@ -449,6 +625,9 @@ void checkCell(const CellExpectation& cell) {
 
 int main() try {
   checkRejectedInputs();
+  checkMeasuredTimingSelector();
+  checkTimingApprovalIdentity();
+  checkTimingEvidence();
   checkScheduleStops();
   checkMixedSlices();
   for (const auto& cell : expected_cells) {
