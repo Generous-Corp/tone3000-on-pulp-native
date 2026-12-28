@@ -1008,6 +1008,26 @@ void checkRetainedCpuHistory(const Bytes& bytes) {
         "Undo mutated the DSP of the playing rig");
 }
 
+void checkSmallerCpuHistory(const Bytes& bytes) {
+  check(!slots.live, "Leaked slot before shrinking the restored chain");
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  for (int i = 0; i < 6; ++i) p.loadCatalogAsset(bytes, true, true);
+  check(p.moveBlock(5, 0), "Cannot move the sixth model ahead of its siblings");
+  p.setGpuRequested(true);
+  host.prepare(48000, 4096, 2, 2);
+  check(p.undoChain() && p.blockCount() == 6 && p.latency_samples() == 4 * delay &&
+        Access::stage(p, 5).latencySamples() == delay && !Access::stage(p, 3).latencySamples(),
+        "Undo failed to preserve the moved owner's delay");
+  Access::Read held(p);
+  auto& original = Access::stage(p, 3);
+  check(p.undoChain() && p.blockCount() == 5 && p.latency_samples() == 4 * delay &&
+        Access::stage(p, 3).latencySamples() == delay && !Access::stage(p, 4).latencySamples(),
+        "Removing the sixth owner failed to prepare the newly reserved fourth model");
+  check(!original.latencySamples() && &original != &Access::stage(p, 3),
+        "Shrinking history modified the playing DSP");
+}
+
 void checkObservedUndoFifth(const Bytes& bytes) {
   check(!slots.live, "Leaked slot before observed undo");
   Host host(makeObservedProcessor);
@@ -1964,7 +1984,10 @@ int main(int argc, char** argv) {
       checkObservedFailedFifth(bytes);
     }
     if (which.empty() || which == "history-reserve") checkObservedHistoryReservationAccounting(bytes, argv[1]);
-    if (which.empty() || which == "history-cpu") checkRetainedCpuHistory(bytes);
+    if (which.empty() || which == "history-cpu") {
+      checkRetainedCpuHistory(bytes);
+      checkSmallerCpuHistory(bytes);
+    }
     if (which.empty() || which == "fifth-undo") checkObservedUndoFifth(bytes);
     if (which.empty() || which == "fifth-preset") checkObservedReenableFifth(bytes, argv[1], false);
     if (which.empty() || which == "fifth-guard") checkObservedReenableFifth(bytes, argv[1], true);
