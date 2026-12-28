@@ -24,6 +24,16 @@ namespace t3k {
 struct MainScreenTestAccess {
   static const std::string& hint(const MainScreen& screen) { return screen.faceplateHint_; }
 };
+
+struct LevelControlsTestAccess {
+  static void failModelSwitch(LevelControls& editor) {
+    auto target = editor.processor_.catalogReplaceTarget(editor.selected_).value();
+    auto result = std::make_shared<LevelControls::PendingModelStep>(
+        LevelControls::PendingModelStep{target, {}, {}, true});
+    result->asset.error = "Could not switch the model";
+    editor.applyCatalogModelStep(std::move(result));
+  }
+};
 } // namespace t3k
 
 namespace {
@@ -427,7 +437,22 @@ int checkEditorTierActions(TierCheck mode) try {
   if (host.save_state() != reversedState)
     throw std::runtime_error("stale Full click changed restored state");
   auto [keyboardLite, keyboardFull] = check("keyboard source", true, false, 1.0f);
-  (void)keyboardFull;
+  keyboardFull->on_mouse_down({8, 8});
+  keyboardFull->on_mouse_cancel({8, 8});
+  keyboardFull->on_mouse_up({8, 8});
+  check("cancelled pointer release", true, false, 1.0f);
+  keyboardFull->on_mouse_down({8, 8});
+  keyboardFull->on_mouse_up({-2, 8});
+  check("release outside tier control", true, false, 1.0f);
+  keyboardFull->on_mouse_down({8, 8});
+  t3k::LevelControlsTestAccess::failModelSwitch(editor);
+  check("press before release", true, false, 1.0f);
+  keyboardFull->on_mouse_up({8, 8});
+  check("Full click across failed model switch", true, true, 0.0f);
+  keyboardLite->on_key_event({.key = vellum::view::KeyCode::enter, .is_down = true});
+  t3k::LevelControlsTestAccess::failModelSwitch(editor);
+  keyboardLite->on_key_event({.key = vellum::view::KeyCode::enter, .is_down = false});
+  check("Lite key across failed model switch", true, false, 1.0f);
   keyboardLite->on_key_event({.key = vellum::view::KeyCode::space, .is_down = true});
   restore("reversed Full after keyboard press", reversedFullState);
   editor.editor_idle();

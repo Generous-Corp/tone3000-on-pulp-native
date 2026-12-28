@@ -1341,7 +1341,11 @@ private:
 
   void finishCatalogModelStep() {
     if (!modelStep_ || !modelStepJob_.is_finished()) return;
-    auto result = std::exchange(modelStep_, {});
+    applyCatalogModelStep(std::exchange(modelStep_, {}));
+  }
+
+  friend struct LevelControlsTestAccess;
+  void applyCatalogModelStep(std::shared_ptr<PendingModelStep> result) {
     if (result->asset.needsSignIn) expireCatalogSignIn();
     if (!detailOpen_ || selected_ != result->target.index || !main_->visible()) {
       refreshBlock();
@@ -1518,7 +1522,6 @@ private:
   }
 
   void refreshBlock() {
-    main_->cancelTierActions();
     lastRestoreGeneration_ = processor_.restoreGeneration();
     refreshHistory();
     refreshAlign();
@@ -1559,8 +1562,15 @@ private:
     const auto settings = processor_.blockSettings(selected_);
     // A restore may precede the next idle event. A new press still targets
     // the model and generation shown on screen, even in that interval.
-    displayedTier_ = {lastRestoreGeneration_, selected_, {}};
-    const auto tiers = processor_.blockTierOptions(selected_, &displayedTier_.identity);
+    MainScreen::TierInteraction target{lastRestoreGeneration_, selected_, {}};
+    const auto tiers = processor_.blockTierOptions(selected_, &target.identity);
+    // A failed asynchronous model switch refreshes the same controls. Keep
+    // the original press only while it still refers to that exact target.
+    if (!tiers || !tiers->selectable || target.generation != displayedTier_.generation ||
+        target.index != displayedTier_.index || target.identity.expired() ||
+        target.identity.lock() != displayedTier_.identity.lock())
+      main_->cancelTierActions();
+    displayedTier_ = std::move(target);
     if (!settings) detailOpen_ = false;
     if (detailOpen_) {
       auto names = processor_.blockNames(selected_);

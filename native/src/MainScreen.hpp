@@ -105,9 +105,7 @@ public:
     TierAction(std::string label, Begin begin, Dispatch dispatch)
         : TextButton(std::move(label)), begin_(std::move(begin)), dispatch_(std::move(dispatch)) {
       on_click = [this] {
-        if (key_) return;
-        if (releasingPointer_ || pending_) activate();
-        else if (canActivate()) dispatch_(begin_());
+        if (!pending_ && canActivate()) dispatch_(begin_());
       };
     }
 
@@ -116,24 +114,28 @@ public:
       key_.reset();
     }
 
-    void on_mouse_down(vellum::view::Point pos) override {
+    void on_mouse_down(vellum::view::Point) override {
+      // TextButton fires on mouse-down. A tier must stay cancellable until
+      // release, so handle the gesture here and reserve on_click for direct
+      // accessibility activation. The faceplate paints the entire control.
       cancel();
-      if (visible() && is_enabled()) pending_ = begin_();
-      TextButton::on_mouse_down(pos);
+      if (canActivate()) pending_ = begin_();
     }
 
     void on_mouse_up(vellum::view::Point pos) override {
-      // A refresh can leave the base button pressed after cancelling its
-      // snapshot. Its click still belongs to the original pointer press.
-      releasingPointer_ = true;
-      TextButton::on_mouse_up(pos);
-      releasingPointer_ = false;
-      if (!key_) cancel();
+      if (key_) return;
+      const auto bounds = local_bounds();
+      if (pos.x >= 0 && pos.y >= 0 && pos.x < bounds.width && pos.y < bounds.height)
+        activate();
+      else
+        cancel();
     }
 
-    void on_mouse_cancel(vellum::view::Point pos) override {
-      cancel();
-      TextButton::on_mouse_cancel(pos);
+    void on_mouse_cancel(vellum::view::Point) override { cancel(); }
+
+    void on_mouse_leave() override {
+      if (!key_) cancel();
+      TextButton::on_mouse_leave();
     }
 
     void on_focus_changed(bool gained) override {
@@ -145,7 +147,7 @@ public:
       if (event.key != vellum::view::KeyCode::enter && event.key != vellum::view::KeyCode::space)
         return TextButton::on_key_event(event);
       if (event.is_down) {
-        if (!event.is_repeat && !pending_ && visible() && is_enabled()) {
+        if (!event.is_repeat && !pending_ && canActivate()) {
           key_ = event.key;
           pending_ = begin_();
         }
@@ -173,7 +175,6 @@ public:
 
     Begin begin_;
     Dispatch dispatch_;
-    bool releasingPointer_ = false;
     std::optional<vellum::view::KeyCode> key_;
     std::optional<TierInteraction> pending_;
   };
