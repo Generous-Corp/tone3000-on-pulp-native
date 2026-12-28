@@ -158,6 +158,35 @@ constexpr std::size_t a2TimingShapeIndex(std::uint32_t rate, std::uint32_t frame
   return a2TimingRateIndex(rate) * 3 + a2TimingBlockIndex(frames);
 }
 
+// Pulp counts callbacks across the whole lane group, but deliveries per
+// stream. A refused callback is not counted. Only the last three submissions
+// per stream can still be outstanding when the producer stops.
+constexpr bool a2TimingFailedObservationRepresentable(const MeasuredTimingCell& cell) noexcept {
+  constexpr std::uint64_t budget = a2TimingMinimumPacedQuantaPerLane;
+  constexpr std::uint64_t warmup = 375;
+  constexpr std::uint64_t slots = 3;
+  const auto callbacks = cell.paced_callbacks;
+  const auto deliveries = cell.paced_quanta;
+  if ((deliveries == 0) != (cell.worst_delivery_us == 0) || callbacks > budget)
+    return false;
+
+  // Only 44.1 kHz at 128 frames can submit two model quanta in a callback.
+  // Count the actual converter phase, including the final partial quantum.
+  const auto brought = static_cast<std::uint64_t>(cell.block_frames) * 48'000;
+  const auto needed = static_cast<std::uint64_t>(cell.sample_rate) * model_quantum_frames;
+  const auto perLane = [&](std::uint64_t count) constexpr {
+    if (!count || brought <= needed) return std::min(budget, count);
+    const auto first = ((warmup + 1) * needed - 1) / brought;
+    return std::min(budget, (first + count) * brought / needed - warmup);
+  };
+  if (callbacks && perLane(callbacks - 1) == budget) return false;
+  const auto submitted = perLane(callbacks) * cell.instances;
+  const auto next = perLane(callbacks + 1) * cell.instances;
+  // An uncounted terminal callback must have at least one refusal.
+  const auto maximum = next > submitted ? next - 1 : submitted;
+  return deliveries <= maximum && deliveries + slots * cell.instances >= submitted;
+}
+
 constexpr bool completeLane(const MeasuredLaneTiming& lane) noexcept {
   return lane.submission_allowance_ns && lane.shortest_outer_gap_ns;
 }
@@ -191,9 +220,7 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
       return {.reason = TimingSelectionReason::incomplete_approval};
     seen[index] = true;
     failed[index] = !cell.passed;
-    // Failed observations may stop early or have no successful return.
-    // Zero quanta and a zero worst time must agree even on excluded cells.
-    if (!cell.passed && ((cell.paced_quanta == 0) != (cell.worst_delivery_us == 0)))
+    if (!cell.passed && !a2TimingFailedObservationRepresentable(cell))
       return {.reason = TimingSelectionReason::inconsistent_approval};
     if (cell.passed &&
         (!cell.worst_delivery_us || cell.paced_callbacks < a2TimingMinimumPacedCallbacks ||
