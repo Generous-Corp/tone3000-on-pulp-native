@@ -363,6 +363,17 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
                 else:
                     self.assert_rejected(*self.inputs(_json(record)), "bounds")
 
+    def test_partial_first_callback_keeps_warmup_in_silent_lanes(self):
+        for index, n, callbacks, missed, invalid in (
+                (5, 3, 0, 4, 9), (5, 3, 0, 10, 0), (7, 0, 1, 4, 0)):
+            record = _record("lite")
+            cell = record["cells"][index]
+            worst = 5 if n else 0
+            cell.update(passed=False, paced_callbacks=callbacks, missed=missed, invalid=invalid,
+                        delivery_us=[[5, n]] if n else [],
+                        summary=dict(quanta=n, worst_us=worst, p95_us=worst, p99_us=worst))
+            self.repinned(_json(record))
+
     def test_undelivered_warmup_can_still_be_in_flight(self):
         record = _record("lite")
         cell = next(cell for cell in record["cells"]
