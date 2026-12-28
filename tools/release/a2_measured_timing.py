@@ -126,32 +126,53 @@ def _percentile(samples: list[list[int]], percent: int) -> int:
     return 0
 
 
-def _measured_quanta_after_callbacks(rate: int, block: int, callbacks: int) -> int:
-    """Return measured model quanta after ``callbacks`` post-warmup callbacks.
-
-    The callback clock starts at the producer's 375-quantum warmup phase.
-    Keep the arithmetic integral so the conversion phase is deterministic at
-    every supported host rate and block, including callbacks that close no
-    measured quantum.
-    """
-    brought = block * 48_000
-    needed = rate * 128
-    return (_CALIBRATION_WARMUP * needed + callbacks * brought) // needed - _CALIBRATION_WARMUP
-
-
 def _failed_submission_window(rate: int, block: int, callbacks: int) -> tuple[int, int]:
-    """Return successful submissions and terminal capacity per lane.
+    """Return the counted quanta per stream and the uncounted terminal capacity."""
+    limit = _CALIBRATION_QUANTA_PER_LANE
+    brought, needed = block * 48_000, rate * 128
+    if brought <= needed:
+        # Only callbacks that submit at least one measured quantum count.
+        if callbacks > limit:
+            raise ValueError("failed cell exceeds paced callback bounds")
+        return callbacks, int(callbacks < limit)
+    first = ((_CALIBRATION_WARMUP + 1) * needed - 1) // brought
+    last = ((_CALIBRATION_WARMUP + limit) * needed - 1) // brought
+    if callbacks > last - first + 1:
+        raise ValueError("failed cell exceeds paced callback bounds")
 
-    ``paced_callbacks`` excludes the callback that refused the run.  The
-    terminal callback therefore starts at the phase after the observed
-    callbacks, and its capacity is limited by the remaining measurement
-    budget.
-    """
-    submitted = _measured_quanta_after_callbacks(rate, block, callbacks)
-    following = _measured_quanta_after_callbacks(rate, block, callbacks + 1)
-    terminal = max(0, following - submitted)
-    terminal = min(terminal, max(0, _CALIBRATION_QUANTA_PER_LANE - submitted))
-    return submitted, terminal
+    def after(count: int) -> int:
+        return min(limit, (first + count) * brought // needed - _CALIBRATION_WARMUP) if count else 0
+
+    measured = after(callbacks)
+    return measured, after(callbacks + 1) - measured
+
+
+def _check_failed_counts(rate: int, block: int, lanes: int, callbacks: int,
+                         deliveries: int, missed: int, late: int, invalid: int) -> None:
+    # All streams share one callback counter. The producer stops at its first
+    # error and drains at most three outstanding submissions per stream.
+    sent, terminal = _failed_submission_window(rate, block, callbacks)
+    counted = sent * lanes
+    slots = 3 * lanes
+    if (not (missed or late or invalid) or late > min(slots, deliveries) or
+            missed + late > slots + 1 or invalid > slots):
+        raise ValueError("failed cell counters exceed observation bounds")
+
+    # During the transition to measured work, warmup results are absent from
+    # the histogram but a missing or incorrect warmup result can still count.
+    warm = max(0, 3 - sent) * lanes
+    attempts = deliveries + missed
+    unbinned = max(0, invalid - deliveries)
+    if not callbacks and not deliveries and missed + invalid <= slots + 1:
+        return
+    # The record omits the refusal flag. Permit either a drain with no
+    # refusal, or an uncounted terminal callback with at least one refusal.
+    drained = deliveries <= counted and counted <= attempts <= counted + warm - unbinned
+    refused = (missed and terminal and attempts > counted and
+               deliveries < counted + terminal * lanes and
+               attempts + unbinned <= counted + terminal * lanes + min(warm, 2 * lanes))
+    if (deliveries + slots < counted or unbinned > warm or not (drained or refused)):
+        raise ValueError("failed cell delivery count outside paced callback bounds")
 
 
 def _selector_pair_is_eligible(filename: str, tier: str, rate: int, block: int) -> bool:
@@ -288,15 +309,7 @@ def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
                 raise ValueError(f"{label} has insufficient delivery evidence")
             passed_keys.add(key)
         else:
-            submitted, terminal = _failed_submission_window(rate, block, callbacks)
-            attempts = total + missed
-            warmup = (not callbacks and not total and
-                      missed + invalid <= _CALIBRATION_WARMUP * instances)
-            if not warmup and not (submitted * instances <= attempts <=
-                                   (submitted + terminal) * instances):
-                raise ValueError(f"{label} delivery count outside paced callback bounds")
-            if total > _CALIBRATION_QUANTA_PER_LANE * instances or late > total or (not warmup and invalid > total):
-                raise ValueError(f"{label} failed cell counters exceed observation bounds")
+            _check_failed_counts(rate, block, instances, callbacks, total, missed, late, invalid)
     if seen != _EXPECTED_CELLS:
         raise ValueError(f"record {filename} does not cover the required 12 cells")
     # Both lane counts depend on the rate baseline and the exact four-stream

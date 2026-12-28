@@ -200,7 +200,7 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
 
     def test_full_length_failure_stays_false_only_on_its_host_and_tier(self):
         record = _record("full")
-        record["cells"][5].update(paced_callbacks=225_000, passed=False, invalid=1)
+        record["cells"][5].update(paced_callbacks=112_500, passed=False, invalid=1)
         manifest, pins, records = self.inputs(_json(record), FULL)
         for entry in list(manifest["records"]):
             name = entry["filename"].replace(MODEL, "Mac9,6")
@@ -210,7 +210,7 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
             pins[name] = hashlib.sha256(records[name]).hexdigest()
             manifest["records"].append(dict(entry, filename=name, sha256=pins[name]))
         header = self.generate(_json(manifest), pins, records)
-        self.assertEqual(header.count(b"{48000, 64, 4, 9, 225000, 450000, false}"), 1)
+        self.assertEqual(header.count(b"{48000, 64, 4, 9, 112500, 450000, false}"), 1)
         self.assertEqual(header.count(b"{48000, 64, 4, 9, 10000, 450000, true}"), 3)
 
     def test_each_record_needs_a_passed_baseline_and_exact_four_at_the_same_rate(self):
@@ -358,7 +358,7 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
             (dict(late=1 << 63), "integer"), (dict(paced_callbacks=True), "integer"),
             (dict(late=-1), "integer"), (dict(invalid=1.5), "integer"),
             (dict(paced_callbacks=0), "delivery count"), (dict(paced_callbacks=401), "delivery count"),
-            (dict(paced_callbacks=1), "delivery count"), (dict(missed=101), "delivery count"),
+            (dict(paced_callbacks=1), "delivery count"), (dict(missed=101), "bounds"),
             (dict(late=401), "bounds"), (dict(invalid=401), "bounds"),
             (dict(delivery_us=[]), "summary"),
             (dict(delivery_us=[[0, 400]]), "positive integer"),
