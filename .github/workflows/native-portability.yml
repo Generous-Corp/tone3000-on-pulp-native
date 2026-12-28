@@ -103,6 +103,7 @@ jobs:
             'build-formats/VST3/TONE3000 Format Test.vst3'
 
           python -B native/tools/test-render-restore.py "$renderer" fixtures/model.nam
+          python -B native/tools/test-render-model-multi-vst3.py --renderer "$renderer"
           python -B native/tools/test-nonwave-cpu-render.py "$renderer"
           if [[ "$RUNNER_OS" == Windows ]]; then
             a2_matrix=build-processor/Release/tone3000-test-a2-multi-instance.exe
