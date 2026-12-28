@@ -23,6 +23,12 @@
 #if defined(__APPLE__)
 namespace t3k {
 struct A2GpuLeaseTestAccess {
+  static bool resolvesAccount() noexcept {
+    char buffer[16384];
+    const auto* home = A2GpuLease::accountHome(buffer);
+    return home && *home == '/';
+  }
+
   static A2GpuLease acquire(const std::string& root) noexcept {
     return A2GpuLease::acquireInHome(root.c_str());
   }
@@ -54,7 +60,9 @@ std::string makeTempDirectory() {
   auto pattern = (fs::canonical(fs::temp_directory_path()) / "t3k-a2-gpu-lease.XXXXXX").string();
   const char* path = mkdtemp(pattern.data());
   if (path == nullptr) throw std::runtime_error("mkdtemp failed");
-  fs::create_directories(fs::path(path) / "Library/Application Support");
+  require(::mkdir((fs::path(path) / "Library").c_str(), 0700) == 0 &&
+          ::mkdir((fs::path(path) / "Library/Application Support").c_str(), 0700) == 0,
+          "creation of private lease directories failed");
   return path;
 }
 
@@ -143,6 +151,12 @@ void testIndependentChildCapacity(const std::string& root) {
 
 void testSymlinkAndUnavailableRefuse(const std::string& root) {
   const auto folder = root + "/Library/Application Support";
+  const auto container = root + "/Library/Containers/MacHost/Data";
+  std::filesystem::create_directories(container + "/Library/Application Support");
+  const auto sandboxed = t3k::A2GpuLeaseTestAccess::acquire(container);
+  require(!sandboxed && sandboxed.reason() == t3k::A2GpuLeaseReason::unavailable &&
+          !std::filesystem::exists(lockPath(container, 0)), "a host container created a second pool");
+  std::filesystem::remove_all(root + "/Library/Containers");
   require(chmod(folder.c_str(), 0777) == 0, "mode fixture failed");
   auto openFolder = t3k::A2GpuLeaseTestAccess::acquire(root);
   require(!openFolder && openFolder.reason() == t3k::A2GpuLeaseReason::unavailable,
@@ -198,6 +212,8 @@ int main() {
   try {
     testApiShape();
 #if defined(__APPLE__)
+    // Exercise the real account lookup but never create locks in the user's home.
+    require(t3k::A2GpuLeaseTestAccess::resolvesAccount(), "macOS account has no home");
     const auto root = makeTempDirectory();
     try {
       testSameProcessCapacityAndMove(root);
@@ -210,7 +226,7 @@ int main() {
       throw;
     }
     removeDirectory(root);
-    std::cout << "A2 GPU lease tests passed: same-process capacity, move lifetime, child process capacity, crash release, symlink refusal, unavailable refusal\n";
+    std::cout << "A2 GPU lease tests passed: account lookup, same-process capacity, move lifetime, child process capacity, crash release, sandbox, symlink and unavailable refusal\n";
 #else
     const auto lease = t3k::A2GpuLease::acquire();
     require(!lease && lease.reason() == t3k::A2GpuLeaseReason::unavailable,

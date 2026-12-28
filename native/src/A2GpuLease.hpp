@@ -23,6 +23,9 @@ enum class A2GpuLeaseReason : std::uint8_t { acquired, capacity_full, unavailabl
 /// A2 stream. Acquire off the audio thread and keep it until the node stops.
 /// Never unlink slot files. The kernel releases the lock on last close, even
 /// when a host exits without running destructors.
+/// A sandbox that hides or redirects the user's Application Support directory
+/// cannot participate in this pool. Report unavailable and keep that stream
+/// on CPU, even if the host has its own writable container or cache.
 class A2GpuLease final {
 public:
   static constexpr std::size_t capacity = 4;
@@ -51,15 +54,9 @@ public:
 
   static A2GpuLease acquire() noexcept {
 #if defined(__APPLE__)
-    // Do not derive a second pool from a host's HOME or temporary directory.
-    const auto uid = ::getuid();
-    if (uid != ::geteuid()) return {};
     char buffer[16384];
-    struct passwd account {};
-    struct passwd* result = nullptr;
-    if (::getpwuid_r(uid, &account, buffer, sizeof(buffer), &result) != 0 ||
-        !result || result->pw_uid != uid || !result->pw_dir) return {};
-    return acquireInHome(result->pw_dir);
+    const auto home = accountHome(buffer);
+    return home ? acquireInHome(home) : A2GpuLease{};
 #else
     return {};
 #endif
@@ -87,6 +84,17 @@ private:
           (info.st_mode & (S_IWGRP | S_IWOTH)) == 0;
     }
   };
+
+  // No pool may be derived from a host's HOME or temporary directory.
+  static const char* accountHome(char (&buffer)[16384]) noexcept {
+    const auto uid = ::getuid();
+    if (uid != ::geteuid()) return nullptr;
+    struct passwd account {};
+    struct passwd* result = nullptr;
+    if (::getpwuid_r(uid, &account, buffer, sizeof(buffer), &result) != 0 ||
+        !result || result->pw_uid != uid) return nullptr;
+    return result->pw_dir;
+  }
 
   static A2GpuLease acquireInHome(const char* home) noexcept {
     const std::string_view path(home);
