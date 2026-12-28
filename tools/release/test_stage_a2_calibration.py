@@ -590,10 +590,23 @@ class StagingTest(unittest.TestCase):
         self.assertIn("stale calibration", result.stdout + result.stderr)
         stale_record.write_bytes(PAYLOADS[LITE])
         stale_image = debug / "MacOS/TONE3000 Native Preview"
-        stale_image.write_bytes(stale_image.read_bytes().replace(marker, b"X" * len(marker)))
+        original_debug = stale_image.read_bytes()
+        stale_image.write_bytes(original_debug.replace(marker, b"X" * len(marker)))
         result = build_targets(target)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("stale timing approval", result.stdout + result.stderr)
+        stale_image.write_bytes(original_debug)
+        single = dict(generator="Ninja Multi-Config", CMAKE_CONFIGURATION_TYPES="Release",
+                      PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON")
+        with self.subTest(mode="retired-debug-configure"):
+            configure("Retired A2 evidence renderer", **single)
+        parked = fixture / "inactive-debug"
+        debug.parent.rename(parked)
+        configure(**single)
+        parked.rename(debug.parent)
+        result = build_targets("tone3000-render-model")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Retired A2 evidence renderer", result.stdout + result.stderr)
 
     @unittest.skipUnless(sys.platform == "darwin", "requires a Darwin CMake generator")
     def test_real_darwin_bundles_audit_after_clean_and_incremental_population(self):
