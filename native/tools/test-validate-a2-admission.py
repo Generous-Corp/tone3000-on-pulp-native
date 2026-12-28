@@ -717,6 +717,19 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                 with self.subTest(missing=number), self.assertRaises(ValueError):
                     M["parse_calibration_record"](json.dumps(data).encode(), c.approved, "Lite", 48000, 128, lanes)
 
+    def test_earlier_full_deadline_miss_survives_a_later_passing_record(self):
+        for lanes in (1, 4):
+            c = self.fixture(instances=lanes, tier="Full", block=64)
+            data = json.loads(c.paths["record"].read_bytes())
+            data["machine"].update(hardware_model="MacBookPro18,4", macos_build="26C62")
+            approved = dict(c.approved, hw_model="MacBookPro18,4", os_build="26C62")
+            args = (json.dumps(data).encode(), approved, "Full", 48000)
+            self.assertTrue(all(cell["passed"] for cell in data["cells"]))
+            with self.subTest(lanes=lanes), self.assertRaisesRegex(ValueError, "earlier calibration"):
+                M["parse_calibration_record"](*args, 64, lanes)
+            for block in (32, 128):
+                M["parse_calibration_record"](*args, block, lanes)
+
     def test_nominal_ceiling_uses_both_rounding_orders(self):
         for rate, periods in ((48000, 4), (96000, 8)):
             with self.subTest(rate=rate):
