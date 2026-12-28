@@ -46,6 +46,16 @@ class ReleaseGuidance(unittest.TestCase):
         checklist = (docs.parents[1] / "docs/release-v0.0.4-checklist.md").read_text()
         self.assertIn("](../tools/release/README.md)", checklist)
 
+    def test_release_floor_and_historical_archives_are_explicitly_blocked(self):
+        self.assertEqual(gate.RELEASE_SDK_MIN_VERSION, (1, 321, 0))
+        self.assertIsNone(gate.APPROVED_SDK)
+        self.assertIn("1.319.0", gate.HELD_SDK_VERSIONS)
+        self.assertIn("1.320.0", gate.HELD_SDK_VERSIONS)
+        self.assertIn("345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac",
+                      gate.HELD_SDK_ARCHIVE_SHA256)
+        self.assertIn("fed648cea434423c072c1001e3a9b9f7bb7e38090e9ddc46fe4007a3ad9ec9a5",
+                      gate.HELD_SDK_ARCHIVE_SHA256)
+
     def test_sdk_comparison_names_the_member_inside_the_ci_zip(self):
         docs = Path(__file__).resolve().parent
         readme = (docs / "README.md").read_text()
@@ -65,29 +75,53 @@ class ReleasePinChecks(unittest.TestCase):
                                     vellum_archive_sha256="4" * 64)
 
     def test_only_published_arm64_sdk_and_locked_vellum_match(self):
-        expected = gate.ReleaseSDK(
-            "1.319.0", "e3d16c0cebd363d1f00bffdcb79ac0c023924c36",
-            "345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac",
-            "0.2.13", "9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98",
-        )
-        self.assertEqual(gate.APPROVED_SDK, expected)
+        self.assertIsNone(gate.APPROVED_SDK)
+        args = SimpleNamespace(source=self.args.source, sdk="1.319.0",
+                               pulp="e3d16c0cebd363d1f00bffdcb79ac0c023924c36",
+                               sdk_archive_sha256="345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac",
+                               vellum_version="0.2.13",
+                               vellum_archive_sha256="9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98")
+        with self.assertRaisesRegex(ValueError, "held Pulp SDK"):
+            gate.verify_archive_pins(args)
+        gate.verify_archive_pins(args, release=False)
+
+        expected = gate.ReleaseSDK("1.321.0", "2" * 40, "3" * 64,
+                                   "0.2.13", "4" * 64)
         args = SimpleNamespace(source=self.args.source, **expected._asdict())
-        gate.verify_archive_pins(args)
-        for field, value in (
-            ("sdk", "1.319.1"),
-            ("pulp", "36ac46b74d0ca2d5ef48b8d9753e62a4de76c99f"),  # Annotated tag object
-            ("sdk_archive_sha256", "4c2e0f7113d41afaca517ac20f946986d1435ff9061848fd56e9365fd5a94cb0"),  # CI ZIP
-            ("sdk_archive_sha256", "364467c64a596d545b5c8c3ca9906d5d05e55a882ee3a45658d89a8d324f56aa"),  # CLI
-            ("vellum_version", "0.2.14"),
-            ("vellum_archive_sha256", "79860fa1d7b0374f761690a20fd4faad02076189cec6d501306adaafa72dc788"),  # Manifest
-        ):
-            changed = SimpleNamespace(**{**vars(args), field: value})
-            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "approved SDK"):
-                gate.verify_archive_pins(changed)
+        with patch.object(gate, "APPROVED_SDK", expected):
+            gate.verify_archive_pins(args)
+            for field, value in (
+                ("sdk", "1.321.1"),
+                ("pulp", "36ac46b74d0ca2d5ef48b8d9753e62a4de76c99f"),  # Annotated tag object
+                ("sdk_archive_sha256", "4c2e0f7113d41afaca517ac20f946986d1435ff9061848fd56e9365fd5a94cb0"),  # CI ZIP
+                ("sdk_archive_sha256", "364467c64a596d545b5c8c3ca9906d5d05e55a882ee3a45658d89a8d324f56aa"),  # CLI
+                ("vellum_version", "0.2.14"),
+                ("vellum_archive_sha256", "79860fa1d7b0374f761690a20fd4faad02076189cec6d501306adaafa72dc788"),  # Manifest
+            ):
+                changed = SimpleNamespace(**{**vars(args), field: value})
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "approved SDK"):
+                    gate.verify_archive_pins(changed)
 
     def test_arbitrary_well_formed_pins_do_not_authorize_a_release(self):
         with self.assertRaisesRegex(ValueError, "approved SDK"):
             gate.verify_archive_pins(self.args)
+
+    def test_diagnostic_mode_accepts_a_historic_input_without_release_authority(self):
+        args = SimpleNamespace(source=self.args.source, sdk="1.320.0",
+                               pulp="b8de4643622ad3793816bb6632b8b08e51c69f89",
+                               sdk_archive_sha256="fed648cea434423c072c1001e3a9b9f7bb7e38090e9ddc46fe4007a3ad9ec9a5",
+                               vellum_version="0.2.13",
+                               vellum_archive_sha256="9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98")
+        gate.verify_archive_pins(args, release=False)
+        with self.assertRaisesRegex(ValueError, "held Pulp SDK"):
+            gate.verify_archive_pins(args)
+        for key in ("sdk", "pulp", "sdk_archive_sha256", "vellum_version", "vellum_archive_sha256"):
+            value = "0.2.14" if key == "vellum_version" else getattr(self.args, key)
+            changed = SimpleNamespace(**{**vars(args), key: value})
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                gate.verify_archive_pins(changed, release=False)
+        with self.assertRaises(ValueError):
+            gate.verify_archive_pins(self.args, release=False)
 
     def test_each_approved_release_field_is_required(self):
         approved = gate.ReleaseSDK("9.9.9", "2" * 40, "3" * 64, "0.2.13", "4" * 64)
@@ -1607,6 +1641,8 @@ class InstallerChecks(unittest.TestCase):
                 ("1.316.0", "0.2.13", "held Pulp SDK"),
                 ("1.317.0", "0.2.13", "held Pulp SDK"),
                 ("1.318.0", "0.2.13", "held Pulp SDK"),
+                ("1.319.0", "0.2.13", "held Pulp SDK"),
+                ("1.320.0", "0.2.13", "held Pulp SDK"),
                 ("01.0311.0", "0.2.13", "held Pulp SDK"),
                 ("9.9.9", "0.2.12", "held Vellum"),
                 ("9.9.9", "0.02.012", "held Vellum")):
@@ -1630,7 +1666,9 @@ class InstallerChecks(unittest.TestCase):
                 "a49b7645b0ebf109bb6705f8f8c0464b12b09167841e4f5a80410cbd5f62ed50",
                 "7c5a5f2c3a2ff05ebe037586f76ac967ba5624e168456e5e8f1df4ea12ca3fdc",
                 "1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406",
-                "b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be"):
+                "b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be",
+                "345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac",
+                "fed648cea434423c072c1001e3a9b9f7bb7e38090e9ddc46fe4007a3ad9ec9a5"):
             with self.subTest(digest=digest):
                 self.args.sdk_archive_sha256 = digest
                 with self.assertRaisesRegex(ValueError, "held Pulp SDK archive"):
