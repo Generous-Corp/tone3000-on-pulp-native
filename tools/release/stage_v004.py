@@ -21,9 +21,17 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
+import a2_release_timing as timing_gate
 import validate_v004 as gate
 from validate_v004 import require
 from verify_sdk_v004 import SOURCE, add_sdk_arguments, read_record, verify as verify_sdk
+from stage_a2_calibration import (BUILD_ID as A2_BUILD_ID,
+                                  RESOURCE_NAME as A2_RESOURCE_NAME,
+                                  SHA256 as A2_SHA256,
+                                  approval_pins as a2_approval_pins,
+                                  check_resources as a2_check_resources,
+                                  open_directory as a2_open_directory,
+                                  open_file as a2_open_file)
 
 # All five rehearsal formats contained this test client. A match blocks release.
 CATALOG_FIXTURE_SHA256 = "8c39d93572ea4a8dbcbf4cf2c433b5435a5e384fe15dbebc48543062396cd405"
@@ -368,7 +376,7 @@ def check_shipping_report(resources, fmt, executable, report_executable, checker
 
 
 def check_generated_resources(resources, fmt, executable=None, expected_generated=None,
-                             report_executable=None, shipping_checker=None):
+                             report_executable=None, shipping_checker=None, a2_pins=None):
     # PulpControlShipping, PulpThirdPartyNotices and pulp_app_icon contribute
     # these files in addition to the checked-in notices and build information.
     control_fmt = "AUv2" if fmt == "AU" else fmt
@@ -411,7 +419,13 @@ def check_generated_resources(resources, fmt, executable=None, expected_generate
     for path in resources.iterdir():
         if path.name in base:
             continue
-        require(path.is_file() and not path.is_symlink(), f"unexpected distribution resource: {path}")
+        if path.name == A2_RESOURCE_NAME and a2_pins is not None:
+            require(path.is_dir() and not path.is_symlink(),
+                    f"{fmt}: invalid {A2_RESOURCE_NAME} directory")
+            valid = True
+        else:
+            require(path.is_file() and not path.is_symlink(), f"unexpected distribution resource: {path}")
+            valid = None
         if path.name in records:
             obj = read_record(path)
             if path == inspector:
@@ -474,7 +488,7 @@ def check_generated_resources(resources, fmt, executable=None, expected_generate
                 offset += length
                 seen = True
             valid = valid and seen and seen_png and png and offset == len(data)
-        else:
+        elif path.name != A2_RESOURCE_NAME or a2_pins is None:
             raise ValueError(f"unexpected distribution resource: {path}")
         require(valid, f"invalid generated resource: {path}")
         if expected_generated is not None and path.name in expected_generated:
@@ -519,9 +533,9 @@ def check_generated_resources(resources, fmt, executable=None, expected_generate
 
 
 def check_distribution_resources(resources, fmt, executable=None, expected_generated=None,
-                                 report_executable=None, shipping_checker=None):
+                                 report_executable=None, shipping_checker=None, a2_pins=None):
     check_generated_resources(resources, fmt, executable, expected_generated, report_executable,
-                              shipping_checker)
+                              shipping_checker, a2_pins)
     names = os.listdir(resources)
     for label in ("LICENSE", "upstream-source.json", "ModelNotices"):
         require([name for name in names if name.casefold() == label.casefold()] == [label],
@@ -534,6 +548,94 @@ def check_distribution_resources(resources, fmt, executable=None, expected_gener
         target = resources / name
         require(not target.is_symlink() and target.is_file() and target.read_bytes() == (SOURCE / original).read_bytes(),
                 f"missing or changed distribution resource: {name}")
+
+
+def read_a2_pins(args):
+    """Read and independently authenticate the optional A2 approval manifest."""
+    fields = ("a2_calibration_manifest", "a2_calibration_manifest_sha256",
+              "a2_calibration_provider_build")
+    supplied = [getattr(args, field, "") for field in fields]
+    if not any(supplied):
+        return None, None
+    require(all(supplied), "A2 calibration requires manifest, manifest SHA-256, and provider build")
+    manifest_input = Path(supplied[0])
+    require(manifest_input.is_absolute() and manifest_input.name not in ("", ".", ".."),
+            "A2 calibration manifest must be an absolute file path")
+    require(A2_SHA256.fullmatch(supplied[1]),
+            "A2 calibration requires a lowercase manifest SHA-256")
+    require(A2_BUILD_ID.fullmatch(supplied[2]),
+            "A2 calibration requires a valid provider build pin")
+    require(manifest_input.is_file() and not manifest_input.is_symlink(),
+            f"A2 calibration manifest is not a regular file: {manifest_input}")
+    manifest = manifest_input.resolve(strict=True)
+    info = manifest.stat()
+    require(info.st_nlink == 1, f"A2 calibration manifest is aliased: {manifest}")
+    with a2_open_directory(str(manifest.parent)) as parent:
+        with a2_open_file(parent, manifest.name) as (source, info):
+            require(info.st_nlink == 1, f"A2 calibration manifest is aliased: {manifest}")
+            data = source.read()
+    digest = hashlib.sha256(data).hexdigest()
+    require(digest == supplied[1], "A2 calibration manifest SHA-256 mismatch")
+    pins = a2_approval_pins(data, args.sdk, supplied[2])
+    provenance = {
+        "manifest_name": manifest.name,
+        "manifest_sha256": digest,
+        "sdk_version": args.sdk,
+        "provider_build": supplied[2],
+        "records": [{"filename": name, "sha256": pins[name]} for name in sorted(pins)],
+    }
+    return pins, provenance
+
+
+def check_a2_resources(resources, fmt, pins):
+    """Validate opaque A2 records and return their deterministic inventory."""
+    path = resources / A2_RESOURCE_NAME
+    require(path.name == A2_RESOURCE_NAME and path.is_dir() and not path.is_symlink(),
+            f"{fmt}: missing or invalid {A2_RESOURCE_NAME} directory")
+    for name in os.listdir(path):
+        target = path / name
+        require(not target.is_symlink(), f"{fmt}: aliased A2 calibration record: {name}")
+    a2_check_resources(path, pins, complete=True, check_hashes=True)
+    inventory = []
+    records = {}
+    names = os.listdir(path)
+    require(len(names) == len(set(names)), f"{fmt}: ambiguous {A2_RESOURCE_NAME} inventory")
+    for name in sorted(pins):
+        target = path / name
+        require(target.is_file() and not target.is_symlink(),
+                f"{fmt}: missing or aliased A2 calibration record: {name}")
+        info = target.stat()
+        require(info.st_nlink == 1, f"{fmt}: aliased A2 calibration record: {name}")
+        data = target.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        require(digest == pins[name], f"{fmt}: record SHA-256 mismatch in {path}: {name}")
+        records[name] = data
+        inventory.append({"filename": name, "sha256": digest, "size_bytes": len(data)})
+    return inventory, records
+
+
+def a2_calibration_receipt(args, sdk, provenance, inventories):
+    """Bind the verified observations to the five staged inventories."""
+    receipt = {
+        "schema": gate.A2_CALIBRATION_RECEIPT_SCHEMA,
+        "timing_manifest_sha256": args.a2_timing_manifest_sha256,
+        "dawn_revision": sdk.runtime_pins["dawn"]["commit"],
+        "sdk_version": provenance["sdk_version"],
+        "provider_build": provenance["provider_build"],
+        "manifest_name": provenance["manifest_name"],
+        "manifest_sha256": provenance["manifest_sha256"],
+        "source_commit": args.source,
+        "pulp_commit": args.pulp,
+        "vellum_version": args.vellum_version,
+        "sdk_archive_sha256": sdk.sdk_hash,
+        "vellum_archive_sha256": sdk.vellum_hash,
+        "interpretation": gate.A2_CALIBRATION_INTERPRETATION,
+        "records": provenance["records"],
+        "formats": [{"format": fmt, "resource_path": f"{relative}/Contents/Resources/{A2_RESOURCE_NAME}",
+                     "records": inventories[fmt]}
+                    for relative, fmt in gate.BUNDLES.items()],
+    }
+    return (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
 def check_au_registration(bundle):
@@ -634,6 +736,12 @@ def write_staged_record(path, data):
 def stage(args):
     destination = args.stage.parent.resolve(strict=True) / args.stage.name
     require(not os.path.lexists(destination), f"staging output already exists: {destination}")
+    a2_pins, a2_provenance = read_a2_pins(args)
+    timing = timing_gate.approved_timing(args, a2_pins is not None)
+    receipt_destination = destination.with_name(destination.name + ".a2-calibration-receipt.json")
+    if a2_pins is not None:
+        require(not os.path.lexists(receipt_destination),
+                f"A2 calibration receipt already exists: {receipt_destination}")
     builds = {path: (args.build if fmt == "Standalone" else args.build / fmt) / path.name
               for path, fmt in gate.BUNDLES.items()}
     for original in (SOURCE, args.build, args.pulp_source, args.sdk_prefix, *builds.values()):
@@ -647,6 +755,7 @@ def stage(args):
     require(shipping_checker.is_file() and not shipping_checker.is_symlink(),
             f"missing shipping artifact checker: {shipping_checker}")
     name = sdk.provider_name
+    a2_inventories = {}
     # Move the copies into place only after all five records have passed.
     with tempfile.TemporaryDirectory(prefix=".tone3000-stage-", dir=destination.parent) as scratch:
         root = Path(scratch) / "payload"
@@ -690,7 +799,13 @@ def stage(args):
             check_distribution_resources(copy / "Contents/Resources", fmt,
                                          copy / "Contents/MacOS" / gate.NAME,
                                          expected_generated, report_executable=source_executable,
-                                         shipping_checker=shipping_checker)
+                                         shipping_checker=shipping_checker, a2_pins=a2_pins)
+            if a2_pins is not None:
+                a2_inventories[fmt], raw = check_a2_resources(copy / "Contents/Resources", fmt, a2_pins)
+                timing_gate.verify_linked_table(
+                    copy / "Contents/MacOS" / gate.NAME, timing, a2_provenance["manifest_sha256"],
+                    args.sdk, args.a2_calibration_provider_build, a2_pins, raw, args.pulp,
+                    sdk.runtime_pins["dawn"]["commit"])
             path = copy / "Contents/Resources/pulp-build-info.json"
             record = read_record(path)
             require(gate.provider_path(copy, fmt, record, name).read_bytes() == sdk.provider_bytes,
@@ -740,17 +855,47 @@ def stage(args):
         # pkgbuild and pkgutil create their own siblings of the payload.
         del before[root.parent], after[root.parent]
         require(before == after, "staged payload changed during BOM preflight")
+        receipt = None
+        # Keep temporary material inside our private scratch tree. Both
+        # publications are exclusive, even if another preparation races us.
+        receipt_temporary = Path(scratch) / "staging-receipt.json"
+        if a2_pins is not None:
+            receipt = a2_calibration_receipt(args, sdk, a2_provenance, a2_inventories)
+            with receipt_temporary.open("xb") as stream:
+                stream.write(receipt)
+            require(receipt_temporary.read_bytes() == receipt,
+                    "A2 calibration receipt changed during temporary write")
+        payload = root.stat()
         publish_stage(root, destination)
+        if receipt is not None:
+            try:
+                publish_stage(receipt_temporary, receipt_destination)
+            except OSError:
+                # Only recover our own payload. Never remove somebody
+                # else's destination if the directory has been replaced.
+                if os.path.lexists(destination) and os.path.samestat(payload, destination.lstat()):
+                    publish_stage(destination, root)
+                raise
+    if receipt is not None:
+        require(receipt_destination.read_bytes() == receipt, "A2 calibration receipt changed during write")
+        print(f"A2 calibration receipt: {receipt_destination} ({hashlib.sha256(receipt).hexdigest()})")
     print(f"Staged {len(gate.BUNDLES)} bundles for signing: {destination}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     add_sdk_arguments(parser)
+    timing_gate.add_arguments(parser)
     parser.add_argument("--build", type=Path, required=True, help="fresh governed Release build")
     parser.add_argument("--build-checksums", type=Path, required=True, help="governed build executable checksums")
     parser.add_argument("--build-checksums-sha256", required=True, help="independently retained checksum file digest")
     parser.add_argument("--stage", type=Path, required=True, help="new output directory")
+    parser.add_argument("--a2-calibration-manifest", type=Path,
+                        help="absolute approved A2 calibration manifest")
+    parser.add_argument("--a2-calibration-manifest-sha256",
+                        help="independently retained SHA-256 of the A2 manifest")
+    parser.add_argument("--a2-calibration-provider-build",
+                        help="approved A2 provider build ID")
     try:
         stage(parser.parse_args())
     except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException,
