@@ -54,6 +54,11 @@ input changed, stop and reconcile the change before recording more observations.
 
 ## Finish the collection
 
+Check [loop playback in Logic Pro and REAPER](live-host-verification.md#loop-playback-in-logic-pro-and-reaper)
+for AUv2, VST3 and CLAP. Record the full status line during playback,
+after a split buffer, after transport stop and start, and after a confirmed
+fresh preparation. Keep the fallback check separate from the GPU run.
+
 Record each remaining combination of 44.1, 48 and 96 kHz, 32, 64 and 128 frames
 and one or four instances. Retain one immutable manifest per format and a
 separate receipt per cell. Never copy observations between cells. Use the same
