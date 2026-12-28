@@ -111,6 +111,7 @@ enum class TimingSelectionReason : std::uint8_t {
   inconsistent_approval,
   deadline_too_tight,
   failed_cell,
+  unstable_full_tier,
 };
 
 struct SelectedMeasuredTiming {
@@ -134,6 +135,7 @@ constexpr std::string_view timingSelectionReasonName(TimingSelectionReason reaso
     case TimingSelectionReason::inconsistent_approval: return "timing_approval_inconsistent";
     case TimingSelectionReason::deadline_too_tight: return "deadline_too_tight";
     case TimingSelectionReason::failed_cell: return "failed_cell";
+    case TimingSelectionReason::unstable_full_tier: return "unstable_full_tier";
   }
   return "timing_approval_inconsistent";
 }
@@ -158,13 +160,67 @@ constexpr std::size_t a2TimingShapeIndex(std::uint32_t rate, std::uint32_t frame
   return a2TimingRateIndex(rate) * 3 + a2TimingBlockIndex(frames);
 }
 
+// Call only after validating the rate, block and nonzero lane count.
+// All lanes share the same converter phase and submission callbacks.
+constexpr bool a2TimingPassingCountsMatch(const MeasuredTimingCell& cell) noexcept {
+  if (!cell.instances || cell.paced_quanta % cell.instances) return false;
+  const auto measured = cell.paced_quanta / cell.instances;
+  if (measured < a2TimingMinimumPacedQuantaPerLane) return false;
+  if (cell.sample_rate != 44'100 || cell.block_frames != 128)
+    return cell.paced_callbacks == measured;
+
+  // 147 host callbacks carry 160 model quanta. Split off whole periods
+  // before adding warmup to avoid overflow for any 64-bit delivery total.
+  constexpr std::uint64_t warmup = 375;
+  constexpr auto first = ((warmup + 1) * 147 - 1) / 160;
+  const auto last = (measured / 160) * 147 + ((warmup + measured % 160) * 147 - 1) / 160;
+  return cell.paced_callbacks == last - first + 1;
+}
+
+// Pulp counts callbacks across the whole lane group, but deliveries per
+// stream. A refused callback is not counted. Only the last three submissions
+// per stream can still be outstanding when the producer stops.
+constexpr bool a2TimingFailedObservationRepresentable(const MeasuredTimingCell& cell) noexcept {
+  constexpr std::uint64_t budget = a2TimingMinimumPacedQuantaPerLane;
+  constexpr std::uint64_t warmup = 375;
+  constexpr std::uint64_t slots = 3;
+  const auto callbacks = cell.paced_callbacks;
+  const auto deliveries = cell.paced_quanta;
+  if ((deliveries == 0) != (cell.worst_delivery_us == 0) || callbacks > budget)
+    return false;
+
+  // Only 44.1 kHz at 128 frames can submit two model quanta in a callback.
+  // Count the actual converter phase, including the final partial quantum.
+  const auto brought = static_cast<std::uint64_t>(cell.block_frames) * 48'000;
+  const auto needed = static_cast<std::uint64_t>(cell.sample_rate) * model_quantum_frames;
+  const auto perLane = [&](std::uint64_t count) constexpr {
+    if (!count || brought <= needed) return std::min(budget, count);
+    const auto first = ((warmup + 1) * needed - 1) / brought;
+    return std::min(budget, (first + count) * brought / needed - warmup);
+  };
+  if (callbacks && perLane(callbacks - 1) == budget) return false;
+  const auto submitted = perLane(callbacks) * cell.instances;
+  const auto next = perLane(callbacks + 1) * cell.instances;
+  // An uncounted terminal callback must have at least one refusal.
+  const auto maximum = next > submitted ? next - 1 : submitted;
+  return deliveries <= maximum && deliveries + slots * cell.instances >= submitted;
+}
+
 constexpr bool completeLane(const MeasuredLaneTiming& lane) noexcept {
   return lane.submission_allowance_ns && lane.shortest_outer_gap_ns;
+}
+
+// Full deadline misses moved between settings across two undisturbed
+// runs. A digest change cannot qualify this hardware and OS combination.
+constexpr bool unstableFullTier(std::string_view recordId) noexcept {
+  return recordId == "MacBookPro18,4-26C62-full.json";
 }
 
 constexpr SelectedMeasuredTiming selectMeasuredTiming(
     const MeasuredTimingApproval* approval, std::string_view recordId, std::string_view sha256,
     std::string_view tierId, double rate, std::uint32_t frames, std::uint32_t lead = 3) noexcept {
+  if (unstableFullTier(recordId) && tierId == "full")
+    return {.reason = TimingSelectionReason::unstable_full_tier};
   if (!approval) return {};
   if (recordId.empty() || sha256.empty() || (tierId != "lite" && tierId != "full") ||
       approval->recordId != recordId || approval->sha256 != sha256 || approval->tierId != tierId)
@@ -177,9 +233,9 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
   // Nine exact four-stream keys followed by three single-stream rate keys.
   // Index by key because the producer interleaves the two sets in its record.
   std::array<std::uint64_t, a2TimingApprovalCellCount> delivery{};
+  std::array<bool, a2TimingApprovalCellCount> seen{};
+  std::array<bool, a2TimingApprovalCellCount> failed{};
   for (const auto& cell : approval->cells) {
-    if (!cell.passed || !cell.worst_delivery_us || cell.paced_callbacks < a2TimingMinimumPacedCallbacks)
-      return {.reason = TimingSelectionReason::incomplete_approval};
     if (!a2TimingRate(cell.sample_rate) || !a2TimingBlock(cell.block_frames))
       return {.reason = TimingSelectionReason::unsupported_profile};
     const bool single = cell.instances == a2TimingLaneSingle;
@@ -187,10 +243,21 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
       return {.reason = TimingSelectionReason::inconsistent_approval};
     const auto index = single ? a2TimingShapeCellCount + a2TimingRateIndex(cell.sample_rate)
                               : a2TimingShapeIndex(cell.sample_rate, cell.block_frames);
-    if (delivery[index] || cell.paced_quanta / cell.instances < a2TimingMinimumPacedQuantaPerLane)
+    if (seen[index])
+      return {.reason = TimingSelectionReason::incomplete_approval};
+    seen[index] = true;
+    failed[index] = !cell.passed;
+    if (!cell.passed && !a2TimingFailedObservationRepresentable(cell))
+      return {.reason = TimingSelectionReason::inconsistent_approval};
+    if (cell.passed &&
+        (!cell.worst_delivery_us || cell.paced_callbacks < a2TimingMinimumPacedCallbacks ||
+         !a2TimingPassingCountsMatch(cell)))
       return {.reason = TimingSelectionReason::incomplete_approval};
     delivery[index] = cell.worst_delivery_us;
   }
+
+  for (const auto present : seen)
+    if (!present) return {.reason = TimingSelectionReason::incomplete_approval};
 
   std::array<const MeasuredTimingPair*, a2TimingShapeCellCount> pairs{};
   for (const auto& pair : approval->timings) {
@@ -203,17 +270,16 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
     pairs[index] = &pair;
   }
 
-  // Both fixed-size tables now cover every key exactly once.
-  // Full 101 on this Mac missed a deadline before its record was refused.
-  // All instances use the four-stream observation, even a single plugin.
-  // Keep this independent of the later record digest and its pass flags.
-  if (recordId == "MacBookPro18,4-26C62-full.json" && tierId == "full" &&
-      hostRate == 48'000 && frames == 64)
-    return {.reason = TimingSelectionReason::failed_cell};
+  for (const auto* pair : pairs)
+    if (!pair) return {.reason = TimingSelectionReason::incomplete_approval};
 
+  // Both fixed-size tables now cover every key exactly once.
   const auto shape = a2TimingShapeIndex(hostRate, frames);
+  const auto singleIndex = a2TimingShapeCellCount + a2TimingRateIndex(hostRate);
+  if (failed[shape] || failed[singleIndex])
+    return {.reason = TimingSelectionReason::failed_cell};
   const auto& selected = *pairs[shape];
-  const auto singleAtRate = delivery[a2TimingShapeCellCount + a2TimingRateIndex(hostRate)];
+  const auto singleAtRate = delivery[singleIndex];
   const auto worstDelivery = std::max(delivery[shape], singleAtRate);
   const auto submissionAllowance =
       std::max(selected.single.submission_allowance_ns, selected.four.submission_allowance_ns);
