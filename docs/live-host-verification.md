@@ -111,6 +111,37 @@ both `a2_execution_mode` and `render_source` as `live_realtime_host`. Use
 the full GPU audio status showing positive GPU blocks and zero fallback.
 Never derive this claim from a private, diagnostic or blocking-readback probe.
 
+## Loop playback in Logic Pro and REAPER
+
+Use the installed AUv2 in Logic Pro and separate VST3 and CLAP sessions
+in REAPER. Check both A2 Lite and Full. Start with one enabled model.
+Keep these observations alongside the corresponding cell receipt, with
+its host, format, rate, block size, model hash and loaded module hash.
+Do not mix a forced fallback into the uninterrupted GPU measurement.
+
+1. Start on CPU, select GPU and record the full Audio Stats line once
+   GPU blocks advance with zero fallback. A selected toggle or a ready
+   message alone cannot establish GPU delivery.
+2. Enable cycle or repeat playback. Cross several loop boundaries, then
+   move one boundary off the buffer grid and add automation there. Capture
+   the actual callback sizes and any new preparation, the status before
+   and after each crossing, latency and audio continuity. A boundary need
+   not split a callback. If no split was observed, leave that case open.
+3. With steady callbacks and no other refusal, GPU blocks must continue
+   advancing. If a short or oversized callback stops A2 delivery, the
+   status line must identify CPU fallback and the reason. Check Audio
+   Stats for the full message. Previously counted GPU blocks must not
+   be presented as current delivery. Record dropouts as failures.
+4. Stop and restart transport. Without a new preparation the affected
+   node must stay on CPU. If the host prepared it again, record that
+   event separately. Repeat after a confirmed fresh preparation with
+   fixed buffers. Count recovery only when new GPU blocks advance and
+   there is no fallback in the new observation.
+
+Keep the exact text, callback trace and rendered audio hashes with the
+observation. If preparation or callback size cannot be established, mark
+it unknown. A loop test does not replace any required runtime cell.
+
 ## Check the receipts on the installed machine
 
 ```sh
