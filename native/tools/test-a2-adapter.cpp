@@ -1,6 +1,7 @@
 #include "src/A2Host.hpp"
 #include "src/ChainRate.hpp"
 #include "src/GpuStatusText.hpp"
+#include "src/NamStage.hpp"
 #include "A2Fixture.hpp"
 #if T3K_HAS_A2_PROVIDER_API
 #include "A2UncalibratedFixture.hpp"
@@ -54,6 +55,52 @@ static_assert(requires(const GpuNeuralRealtimeNode& node) {
   { node.shadow_status() } noexcept;
   node.shadow_status().shadow_input_dropped;
 });
+// Every status with every recovery reason, for each way delivery can have
+// stopped. Only a host interruption of a healthy provider allows a new start.
+// A late block is counted. Anything else stays on the CPU, also a reason this
+// build does not know and a report whose two recovery reads disagree.
+void idleClassification() {
+  using Action = NamStage::IdleAction;
+  using enum GpuA2Refusal;
+  using Recovery = GpuAudioRecoveryReason;
+  const auto decide = [](Recovery before, GpuA2Status status, Recovery after, bool host, bool local) {
+    return NamStage::idleAction({before, status, after}, host, local);
+  };
+  for (int value = 0; value < 256; ++value) {
+    const auto reason = static_cast<GpuA2Refusal>(value);
+    const GpuA2Status status{true, reason == None, reason};
+    for (int second = 0; second < 256; ++second) {
+      const auto recovery = static_cast<Recovery>(second);
+      for (const bool host : {false, true}) {
+        for (const bool local : {false, true}) {
+          auto expected = Action::keep;
+          if (reason == None && recovery == Recovery::None && (host || !local)) expected = Action::park;
+          if (reason == DeadlineMissed && recovery == Recovery::ProviderFailure) expected = Action::late;
+          if (reason == NoCallbackTiming && recovery == Recovery::ProviderFailure && host) expected = Action::park;
+          if (reason == DeliveryStopped && recovery == Recovery::OfflineFence && host) expected = Action::park;
+          check(decide(recovery, status, recovery, host, local) == expected,
+                "A provider stop has the wrong idle recovery");
+          for (int first = 0; first < 10; ++first)
+            check(first == second || decide(static_cast<Recovery>(first), status, recovery, host, local) == Action::keep,
+                  "A provider that stopped between two reads can restart");
+        }
+      }
+    }
+  }
+  // A transport fault before or after the host stop. The SDK shows the same
+  // refusal for each of them, and only the first cause stays.
+  for (const auto fault : {Recovery::InputSaturated, Recovery::SequenceGap, Recovery::InvalidCallback})
+    for (const bool host : {false, true})
+      check(decide(fault, {true, false, DeliveryStopped}, fault, host, true) == Action::keep,
+            "A transport fault can restart after a host stop");
+  check(decide(Recovery::ProviderLost, {true, false, ProviderUnavailable}, Recovery::ProviderLost, true, true) == Action::keep &&
+        decide(Recovery::ProviderFailure, {true, false, DeadlineMissed}, Recovery::ProviderLost, true, true) == Action::keep,
+        "A lost provider can restart after a host stop");
+  check(decide(Recovery::None, {true, false, None}, Recovery::None, true, true) == Action::keep &&
+        decide(Recovery::None, {false, true, None}, Recovery::None, true, true) == Action::keep,
+        "An inactive provider was taken for a running one");
+}
+
 std::unique_ptr<nam::DSP> selected(const Bytes& bytes) {
   auto cpu = nam::get_dsp(Json::parse(bytes));
   cpu->Reset(48000, q);
@@ -1523,6 +1570,7 @@ int main() try {
   const auto document = Json::parse(bytes);
   rateAdapterTiming(bytes, document.at("config").at("submodels").front().at("model"));
 #if T3K_HAS_A2_PROVIDER_API
+  idleClassification();
   std::cout << "PASS CPU-only adapter and timed transport observer. No GPU admission.\n";
 #else
   std::cout << "PASS CPU reserve and callback schedule. Timed A2 transport disabled in this build.\n";

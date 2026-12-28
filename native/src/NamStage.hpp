@@ -203,6 +203,59 @@ public:
     return gpu_ && !a2_.admitted() && gpu_->reserveOnly_;
   }
   bool a2Prepared() const noexcept { return gpu_ && a2_.admitted(); }
+  // Recover only a known host interruption. A generic stop can also mean a
+  // real provider failure. A late block is identified, but stays on the CPU.
+  enum class IdleAction { keep, park, late };
+#if T3K_HAS_A2_PROVIDER_API
+  // What the provider reports. Its worker can stop between two reads, so the
+  // recovery reason is read before and after the status.
+  struct A2Report {
+    pulp::gpu_audio::GpuAudioRecoveryReason before;
+    pulp::gpu_audio::GpuA2Status status;
+    pulp::gpu_audio::GpuAudioRecoveryReason after;
+  };
+  // The only decision about a new start. `stoppedByHost` means that the
+  // provider still ran when this adapter stopped it for the callback schedule.
+  // The SDK reports most transport faults as DeliveryStopped as well, so the
+  // recovery reason has to name an offline render. The other harmless stop is
+  // a block without callback timing, which this adapter sends after a stop.
+  // A report that does not agree with itself keeps the CPU.
+  static IdleAction idleAction(const A2Report& report, bool stoppedByHost, bool stoppedLocally) noexcept {
+    using Reason = pulp::gpu_audio::GpuA2Refusal;
+    using Recovery = pulp::gpu_audio::GpuAudioRecoveryReason;
+    if (report.before != report.after) return IdleAction::keep;
+    const auto refusal = report.status.refusal;
+    switch (report.after) {
+      case Recovery::None:
+        return GpuNam::a2Running(report.status) && (!stoppedLocally || stoppedByHost)
+            ? IdleAction::park : IdleAction::keep;
+      case Recovery::ProviderFailure:
+        if (refusal == Reason::DeadlineMissed) return IdleAction::late;
+        return stoppedByHost && refusal == Reason::NoCallbackTiming ? IdleAction::park : IdleAction::keep;
+      case Recovery::OfflineFence:
+        return stoppedByHost && refusal == Reason::DeliveryStopped ? IdleAction::park : IdleAction::keep;
+      default:
+        return IdleAction::keep;
+    }
+  }
+#endif
+  IdleAction idleAction() const noexcept {
+    if (!a2Prepared()) return IdleAction::keep;
+#if T3K_HAS_A2_PROVIDER_API
+    // Read the raw SDK status. a2Status() also maps a local stop to
+    // DeliveryStopped, which would hide a pre-existing provider fault.
+    const auto before = gpu_->recovery_reason();
+    const auto status = gpu_->a2_status();
+    const A2Report report{before, status, gpu_->recovery_reason()};
+    const bool host = gpu_->a2StoppedByHost_.load(std::memory_order_acquire);
+    return idleAction(report, host, gpu_->a2Protected_.load());
+#elif defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    if (gpu_->a2DeliveryActiveForTest() ||
+        (gpu_->a2StoppedByHost_.load() && gpu_->testProviderActive_.load(std::memory_order_relaxed)))
+      return IdleAction::park;
+#endif
+    return IdleAction::keep;
+  }
   std::string_view a2PreparationReason() const noexcept { return a2_.preparationReason(); }
   // Quiescent host release. Join workers before returning their lease, and
   // keep the loaded model and tier metadata for the next prepare().
@@ -222,6 +275,16 @@ public:
     gpu_->continueTier(*previous.gpu_);
   }
 
+  bool continueA2Idle(const NamStage& previous) {
+    if (!a2ReserveOnly() || !previous.a2Prepared() || previous.latencySamples() != latencySamples())
+      return false;
+    const auto& history = previous.gpu_->delay_->history->resume;
+    if (!history) return false;
+    history->replay(*gpu_->delay_->reserve);
+    gpu_->continueTier(*previous.gpu_);
+    return true;
+  }
+
   // A capacity retry is always for the same model and tier.
   bool continueA2Reserve(const NamStage& previous) noexcept {
     if (!a2Prepared() || previous.a2Prepared() || !previous.gpu_ || !previous.gpu_->reserveOnly_ ||
@@ -230,8 +293,10 @@ public:
     return true;
   }
   void beginA2Callback(std::uint64_t start, std::size_t frames, bool realtime,
-                       bool currentObservation = true) noexcept {
-    if (a2Prepared()) a2_.beginCallback(*gpu_, start, frames, realtime, currentObservation);
+                       bool currentObservation = true, bool resumed = false) noexcept {
+    if (!a2Prepared()) return;
+    // A long pause hands over to the reserve.
+    a2_.beginCallback(*gpu_, start, frames, realtime, currentObservation && !resumed);
   }
   auto gpuTransportStatus() const noexcept {
     return gpu_ ? gpu_->transportStatus() : pulp::gpu_audio::GpuAudioStatus{};
