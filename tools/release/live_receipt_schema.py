@@ -333,7 +333,8 @@ def _group_identity(value, name: str, index: int) -> str:
     raise ValueError(f"required observation {name} entry {index} must identify an instance")
 
 
-def validate_grouped_observation(value, name: str, instance_count: int | None = None):
+def grouped_identities(value, name: str, instance_count: int | None = None):
+    """Return normalized instance IDs in the validated playback order."""
     require(isinstance(value, dict), f"required observation {name} must include membership and sequence")
     _explicit_result_fields(value, name)
     require(type(instance_count) is int and instance_count > 0,
@@ -368,6 +369,11 @@ def validate_grouped_observation(value, name: str, instance_count: int | None = 
                 f"required observation {name} has contradictory sequence aliases")
     require(sequence_ids == membership_ids,
             f"required observation {name} sequence does not cover grouped membership")
+    return membership_ids
+
+
+def validate_grouped_observation(value, name: str, instance_count: int | None = None):
+    grouped_identities(value, name, instance_count)
     return value
 
 

@@ -26,11 +26,12 @@ from live_receipt_schema import (
     BLOCK_SIZES, INSTANCE_COUNTS, MAX_FUTURE_SKEW, MAX_RECEIPT_AGE,
     PINNED_FIXTURE_SHA256, RATES, REQUIRED_RECEIPT_FIELDS,
     digest_value, object_value, observation_value, path_name, require, text_value, timestamp_value,
-    validate_a1_gpu_binding, validate_required_observation,
+    grouped_identities, validate_a1_gpu_binding, validate_required_observation,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "native" / "tools"))
 try:
+    from a2_nam_identity import MAX_NAM_BYTES, selected_model_identity
     from tone3000_bundle_hash import read_regular_file, sha256 as bundle_sha256
 finally:
     sys.path.pop(0)
@@ -70,10 +71,21 @@ def read_json(path: Path, pin=None):
     return result
 
 
+def read_a2_nam(path: Path, pin: str) -> bytes:
+    """Read one independently pinned serialized A2 NAM at the evidence boundary."""
+    require(path.is_absolute() and path.resolve(strict=True) == path, "expected a physical A2 NAM path")
+    require(pin == A2_MODEL_SHA256, "A2 model is not bound to the pinned reference NAM")
+    entry = path.lstat()
+    require(stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1 and entry.st_size <= MAX_NAM_BYTES,
+            f"expected a bounded single-link regular A2 NAM at {path}")
+    return read_regular_file(path, entry)
+
+
 def read_installer(path, pin):
     digest_value(pin, "installer receipt SHA-256")
     record = object_value(read_json(path, pin), "installer receipt")
     installer.require_retail_aax(record)
+    installer.require_retail_bundle_inventory(record)
     require(record.get("version") == installer.VERSION
             and type(record.get("package_size")) is int and record["package_size"] > 0
             and re.fullmatch("[A-Z0-9]{10}", record["team"]), "invalid installer receipt")
@@ -241,6 +253,8 @@ def check_installed(approved, manifest, receipt, fmt):
     require(observed["path"] == str(INSTALLED[fmt]),
             "unexpected installed bundle path")
     digest = plugin.get("sha256")
+    require(digest == approved.bundle_sha256_by_format[fmt],
+            f"{fmt} bundle differs from the pinned installer payload")
     if fmt == "AAX":
         require(digest == approved.pace_verified_aax_sha256,
                 "AAX bundle differs from the PACE-verified installer payload")
@@ -301,6 +315,75 @@ def _a2_binding(approved, tier, evidence):
     return tier, name, dict(checked["records"].values())[name]
 
 
+def _a2_rows(receipt, key, count):
+    rows = receipt.get(key)
+    require(isinstance(rows, list) and len(rows) == count,
+            f"A2 evidence requires one ordered {key} row per active instance")
+    return rows
+
+
+def _verify_a2_receipt(receipt, tier):
+    """Bind each observed lane to the reference child, status and playback order."""
+    nam = object_value(receipt.get("a2_nam"), "a2_nam")
+    require(set(nam) == {"path", "sha256"}, "expected one A2 NAM path and digest")
+    path = Path(text_value(nam["path"], "A2 NAM path"))
+    pin = digest_value(nam["sha256"], "A2 NAM SHA-256")
+    require(pin == receipt["model_sha256"] == A2_MODEL_SHA256,
+            "A2 model is not bound to the pinned reference NAM")
+    count = receipt["instance_count"]
+    field = "grouped_instance_membership_and_sequence"
+    groups = grouped_identities(receipt[field], field, count)
+    bindings = _a2_rows(receipt, "a2_instance_bindings", count)
+    lanes = _a2_rows(receipt, "a2_lane_evidence", count)
+    expected_id = A2_MODEL_IDS[tier]
+    child = 0 if tier == "A2Lite" else 1
+    identity = selected_model_identity(read_a2_nam(path, pin), expected_sha256=pin,
+                                       expected_child_index=child, expected_tier=tier.removeprefix("A2"),
+                                       expected_model_id=expected_id)
+    require(receipt.get("a2_model_id") == identity.model_id and receipt.get("a2_model_variant") == tier,
+            "A2 model is not bound to the verified serialized child")
+    added = A2_ADDED_LATENCY[receipt["sample_rate"]]
+    outputs, excitations = set(), set()
+    for index, group in enumerate(groups):
+        binding = object_value(bindings[index], "A2 instance binding")
+        lane = object_value(lanes[index], "A2 lane evidence")
+        for row in (binding, lane):
+            require(type(row.get("index")) is int and row["index"] == index and
+                    row.get("group_identity") == group, f"A2 lane {index} is not bound to its group")
+        require(set(binding) == {"index", "group_identity", "serialized_model_sha256",
+                                 "selected_child_index", "model_id", "active_a2_gpu_stages"} and
+                type(binding.get("active_a2_gpu_stages")) is int and binding["active_a2_gpu_stages"] == 1,
+                "A2 evidence requires one stage per instance, never a serial chain")
+        require(binding["model_id"] == expected_id and binding["serialized_model_sha256"] == pin and
+                type(binding["selected_child_index"]) is int and binding["selected_child_index"] == child,
+                "A2 instances cannot mix serialized child selections")
+        require(set(lane) == {"index", "group_identity", "output_sha256", "excitation_sha256", "gpu_status",
+                              "added_latency_samples", "fallback_blocks", "gpu_blocks", "deadline_met"},
+                "expected exact A2 lane fields")
+        output = digest_value(lane["output_sha256"], "A2 lane output")
+        excitation = digest_value(lane["excitation_sha256"], "A2 lane excitation")
+        require("0" * 64 not in (output, excitation) and output != excitation,
+                "expected nonzero distinct A2 input and output digests")
+        require(type(lane["added_latency_samples"]) is int and lane["added_latency_samples"] == added,
+                f"A2 lane {index} has a mismatched GPU delay")
+        require(type(lane["fallback_blocks"]) is int and lane["fallback_blocks"] == 0,
+                f"A2 lane {index} reports fallback delivery")
+        blocks = lane["gpu_blocks"]
+        require(type(blocks) is int and blocks > 0 and
+                lane["gpu_status"] == f"GPU audio · GPU blocks {blocks} · Fallback 0 · +{added} samples",
+                f"A2 lane {index} needs matching GPU blocks and status")
+        require(lane["deadline_met"] is True, f"A2 lane {index} missed its deadline")
+        outputs.add(output)
+        excitations.add(excitation)
+    require(len(outputs) == len(excitations) == count and outputs.isdisjoint(excitations),
+            "A2 instances require distinct lane output and excitation digests")
+    status = receipt["gpu_status_message"]
+    if isinstance(status, dict):
+        status = status.get("message", status.get("status"))
+    require(lanes[0]["gpu_status"] == status, "A2 primary lane status does not match the observation")
+    return identity
+
+
 def verify(approved, item, *, a2_tier=None, evidence=None):
     return _verify(approved, item, _a2_binding(approved, a2_tier, evidence))
 
@@ -319,11 +402,12 @@ def _verify(approved, item, a2_binding):
             "A2 coverage requires an explicit realtime A2 claim and a verified tier")
     if a2_binding is not None:
         tier, calibration, digest = a2_binding
+        identity = _verify_a2_receipt(receipt, tier)
         require(receipt.get("a2_model_variant") == tier
                 and receipt.get("a2_calibration_record") == calibration
                 and receipt.get("a2_calibration_record_sha256") == digest
                 and receipt.get("model_sha256") == A2_MODEL_SHA256
-                and receipt.get("a2_model_id") == A2_MODEL_IDS[tier],
+                and receipt.get("a2_model_id") == identity.model_id == A2_MODEL_IDS[tier],
                 "A2 model is not bound to the requested reference child and calibration")
     fmt = text_value(receipt.get("format"), "format")
     require(fmt in HOSTS, "unsupported format")

@@ -47,7 +47,8 @@ class LiveHostPreflight(unittest.TestCase):
         self.manifest["plugin"]["sha256"] = self.payload
         if fmt == "AAX":
             self.sample.approval["pace_verified_aax_sha256"] = self.payload
-            self.sample.pin = samples.save(self.sample.approval_path, self.sample.approval)
+        self.sample.approval["bundle_sha256_by_format"][fmt] = self.payload
+        self.sample.pin = samples.save(self.sample.approval_path, self.sample.approval)
 
     def run_preflight(self, *, blocked=False, manifest=None, **override):
         pin = samples.save(self.manifest_path, self.manifest if manifest is None else manifest)
@@ -139,6 +140,12 @@ class LiveHostPreflight(unittest.TestCase):
         self.manifest["created_utc"] = "2099-12-31T23:59:59Z"
         self.run_preflight(blocked=True)
 
+    def test_preflight_rejects_local_vst3_if_installer_has_different_bytes(self):
+        self.sample.approval["bundle_sha256_by_format"]["VST3"] = "8" * 64
+        self.sample.pin = samples.save(self.sample.approval_path, self.sample.approval)
+        result = self.run_preflight(blocked=True)
+        self.assertIn("pinned installer payload", result["reason"])
+
     def test_pace_digest_and_held_sdk(self):
         self.select("AAX")
         for key, invalid in (("pace_verified_aax_sha256", "2" * 64), ("sdk", "1.315.0")):
@@ -170,6 +177,8 @@ class LiveHostPreflight(unittest.TestCase):
         record["product"]["source_git_dirty"] = True
         samples.save(path, record)
         self.payload = self.manifest["plugin"]["sha256"] = preflight.gate.bundle_sha256(self.bundle)
+        self.sample.approval["bundle_sha256_by_format"]["VST3"] = self.payload
+        self.sample.pin = samples.save(self.sample.approval_path, self.sample.approval)
         self.assertIn("dirty", self.run_preflight(blocked=True)["reason"])
 
 

@@ -17,7 +17,7 @@ from a2_measured_timing import measured_header
 from a2_release_timing import release_pair
 from stage_a2_calibration import MAX_RECORD_BYTES, checked_pins, open_directory, open_file
 from validate_v004 import (BUNDLES, HEX64, VERSION, _read_a2_calibration_receipt, require,
-                           require_retail_aax, unique_fields, verify_archive_pins)
+                           require_retail_aax, require_retail_bundle_inventory, unique_fields, verify_archive_pins)
 
 REPO = "repos/Generous-Corp/tone3000-on-pulp-native"
 API = "https://api.github.com/" + REPO
@@ -111,6 +111,7 @@ def verify(args):
             and HEX64.fullmatch(receipt["package_sha256"]) and re.fullmatch("[A-Z0-9]{10}", receipt["team"]),
             "invalid installer receipt")
     require_retail_aax(receipt)
+    require_retail_bundle_inventory(receipt)
     verify_archive_pins(SimpleNamespace(**receipt), release=True)
     # Recheck both independent pins here so a legacy installer receipt
     # cannot qualify an uncalibrated rehearsal for publication.

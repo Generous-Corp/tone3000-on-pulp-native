@@ -56,9 +56,10 @@ the inventory tests.
 Use the approved installer validation receipt from the
 [release checklist](release-v0.0.4-checklist.md#live-host-receipts). Keep the
 installer receipt, source and archive pins, and the signed payload fingerprints
-from the governed build. The v2 receipt pins the package and the entire
-PACE-verified AAX bundle. The Pro Tools verifier compares the installed
-tree with `pace_verified_aax_sha256`. Internal inspection issues no receipt.
+from the governed build. The v2 receipt must include the package hash and
+`bundle_sha256_by_format` for Standalone, AU, VST3, CLAP and AAX. Validation
+computes these fingerprints from the expanded installer. AAX must also
+match `pace_verified_aax_sha256`. Internal inspection issues no receipt.
 Before approving **each** manifest, compare
 `plugin.sha256` with the corresponding signed bundle in the expanded approved
 package and record both fingerprints. Stop on any difference. The
@@ -156,8 +157,27 @@ the corresponding `a2_calibration_record` filename from the approved
 installer's `a2_release_pair`. Record the SHA-256 of the installed file
 as `a2_calibration_record_sha256`. The filename identifies hardware, OS build
 and tier. The NAM digest identifies the file and the model ID identifies
-the selected child. The verifier compares these observations to fixed
-reference identities. It cannot observe the host's selection.
+the selected child. Include `a2_nam` with the absolute physical `path` to
+the reference file and its `sha256`. Keep the file available privately.
+The verifier reads the bytes and computes the selected child identity.
+
+Record the following two arrays in the order of the validated group membership.
+Each row needs the zero-based `index` and the normalized `group_identity` string.
+Use one row per independent instance, including for a single instance.
+
+- `a2_instance_bindings` records `serialized_model_sha256`, `selected_child_index`,
+  `model_id` and `active_a2_gpu_stages`. Each instance must have exactly one
+  active GPU stage for the selected child.
+- `a2_lane_evidence` records `excitation_sha256`, `output_sha256`, `gpu_status`,
+  `added_latency_samples`, `fallback_blocks`, `gpu_blocks` and `deadline_met`.
+  Use distinct inputs and retain their recordings and the corresponding outputs.
+  Record the exact Audio Stats line and counts for each instance. The first
+  instance supplies the top-level `gpu_status_message`. A missed deadline or
+  fallback rejects the cell.
+
+The operator still has to check the model selection in each open instance
+and compare the recorded audio to the saved digests. The verifier cannot
+observe the host's controls or rerender the session.
 
 | Variant | Child index | Calibration record |
 | --- | --- | --- |
