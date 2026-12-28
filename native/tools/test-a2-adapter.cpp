@@ -853,6 +853,232 @@ void stopWithHealthySchedule(const Bytes& bytes, const Json& tier, bool offline)
         "a stopped live stage offered the GPU more work or left the shadow early");
 }
 
+// A shadow that lost an input has no full history. A stop must not play it,
+// also in an offline render, which the SDK leaves out of its delivery counts.
+constexpr unsigned exactAgain = 50 + stageDelay / q + 1;
+void stopWithLostShadowInput(const Bytes& bytes, const Json& tier, bool offline) {
+  constexpr unsigned live = 70;
+  for (const unsigned age : {0u, 20u, exactAgain - 1, exactAgain}) {
+    HostCell cell(bytes, modelRate, q);
+    GpuRigProtection protection;
+    DelayedReference reference(tier);
+    reference.tolerance = 1.7e-5f;
+    for (unsigned block = 0; block <= live; ++block) {
+      const auto stamp = 900'000'000ULL + block * 3'000'000ULL;
+      const bool stopped = block == live;
+      cell.beginCallback(stamp, q, !(stopped && offline));
+      if (stopped && !offline) NamStageTestAccess::simulatePriorActivation(*cell.adapter);
+      if (block == live - age) NamStageTestAccess::loseShadowInput(*cell.adapter);
+      if (stopped) {
+        std::array<NAM_SAMPLE, q> input{}, output{};
+        for (unsigned i = 0; i < q; ++i) input[i] = signal(block * q + i, 0);
+        cell.adapter->processBlock(input.data(), output.data(), q, protection, cell.timing(q, q));
+        reference.compare(input.data(), output.data(), q);
+      } else {
+        NamStageTestAccess::nextFromGpu(*cell.adapter);
+        std::array<float, q> samples{};
+        for (unsigned i = 0; i < q; ++i) samples[i] = signal(block * q + i, 0);
+        runStage(cell, samples, q, stamp, protection, false, &reference);
+      }
+    }
+    const bool stale = age < exactAgain;
+    check(cell.trace.offlineBlocks == offline && cell.trace.shadowBlocks == 1 &&
+              protection.dropouts.load() == stale &&
+              NamStageTestAccess::renderingReserve(*cell.adapter) == stale,
+          stale ? "a stop played a shadow without its history" : "a stop refused a shadow that was exact again");
+  }
+}
+
+// One late GPU block at every point of the shadow's recovery, with no stop.
+// Without its history the shadow is a miss, and the reserve bridges it. An A1
+// stage then plays its GPU again until the reserve is exact. An A2 stage has no
+// GPU left after a miss, only that shadow. Unless the next block completes its
+// history, the stage stays on the reserve.
+void missWithLostShadowInput(const Bytes& bytes, const Json& tier, bool a1) {
+  constexpr unsigned miss = 70, history = 50;
+  for (unsigned age = 0; age <= exactAgain; ++age) {
+    HostCell cell(bytes, modelRate, q);
+    if (a1) NamStageTestAccess::asA1(*cell.adapter, history);
+    GpuRigProtection protection;
+    DelayedReference reference(tier);
+    const bool stale = age < exactAgain;
+    // The late block is heard one block after it was due from the transport.
+    const bool stays = stale && !a1 && age + 1 < exactAgain;
+    const unsigned wrong = !stale ? 0 : stays ? history : 2;
+    for (unsigned block = 0; block < miss + history + 10; ++block) {
+      if (block == miss - age) NamStageTestAccess::loseShadowInput(*cell.adapter);
+      if (block != miss && (a1 || !stale || block < miss)) NamStageTestAccess::nextFromGpu(*cell.adapter);
+      const auto stamp = 900'000'000ULL + block * 3'000'000ULL;
+      cell.beginCallback(stamp, q, true);
+      Audio input{}, output{};
+      for (unsigned i = 0; i < q; ++i) input[i] = signal(block * q + i, 0);
+      cell.adapter->processBlock(input.data(), output.data(), q, protection, cell.timing(q, q));
+      reference.tolerance = block > miss && block <= miss + wrong ? 1.0f : 1.7e-5f;
+      reference.compare(input.data(), output.data(), q);
+      const bool reserve = stale && block >= miss + (stays ? 1 : history);
+      check(protection.dropouts.load() == (stale && block >= miss) &&
+                NamStageTestAccess::renderingReserve(*cell.adapter) == reserve,
+            stale ? "a late GPU block was replaced by a shadow without its history"
+                  : "a late GPU block stopped a stage whose shadow was exact");
+    }
+  }
+}
+
+// An A1 stage that is still warming plays its GPU. A late block there, with a
+// shadow without its history, starts another wrong stretch on the reserve. It
+// is one more dropout, for all its blocks, whatever the count was before.
+void lateAgainWhileWarming(const Bytes& bytes, const Json& tier, bool sibling, unsigned later) {
+  constexpr unsigned lost = 60, stop = 62, history = 50;
+  HostCell cell(bytes, modelRate, q);
+  NamStageTestAccess::asA1(*cell.adapter, history);
+  GpuRigProtection protection;
+  DelayedReference reference(tier);
+  const unsigned before = sibling ? 2 : 1;
+  const unsigned late = stop + later;
+  unsigned wrongBlocks = 0;
+  for (unsigned block = 0; block < stop + history + 70; ++block) {
+    if (block == lost) NamStageTestAccess::loseShadowInput(*cell.adapter);
+    // The rig stops for two blocks missed elsewhere, or for this stage's own.
+    if (block == stop && sibling) protection.dropouts.store(before);
+    if (block != late && (sibling || block != stop)) NamStageTestAccess::nextFromGpu(*cell.adapter);
+    Audio input{}, output{};
+    for (unsigned i = 0; i < q; ++i) input[i] = signal(block * q + i, 0);
+    cell.adapter->processBlock(input.data(), output.data(), q, protection);
+    const bool bridged = !sibling && block > stop && block <= stop + 2;
+    const bool onReserve = block > late && block <= stop + history;
+    reference.tolerance = bridged || onReserve ? 1.0f : 1.7e-5f;
+    const auto position = reference.position;
+    reference.compare(input.data(), output.data(), q);
+    float error = 0;
+    for (unsigned i = 0; i < q; ++i) error = std::max(error, std::abs(static_cast<float>(output[i]) - reference.wet[position + i]));
+    wrongBlocks += onReserve && error > 1.7e-5f;
+    const unsigned expected = block < stop ? 0 : before + (block >= late);
+    check(protection.dropouts.load() == expected, "a second wrong stretch was not counted once");
+    check(NamStageTestAccess::renderingReserve(*cell.adapter) == (block >= late),
+          "a warming stage played a shadow without its history");
+  }
+  check(wrongBlocks > 1, "the second stretch was not longer than one block");
+}
+
+// A dropout elsewhere in the rig must not change what an A1 stage plays.
+void siblingStopsA1(const Bytes& bytes, const Json& tier) {
+  HostCell cell(bytes, modelRate, q);
+  NamStageTestAccess::asA1(*cell.adapter, 50);
+  GpuRigProtection protection;
+  DelayedReference reference(tier);
+  reference.tolerance = 1.7e-5f;  // -95 dBFS
+  constexpr unsigned live = 60;
+  for (unsigned block = 0; block < live + callbacksPastWarming; ++block) {
+    if (block == live) protection.dropouts.store(1);
+    Audio in{}, out{};
+    for (unsigned i = 0; i < q; ++i) in[i] = signal(block * q + i, 0);
+    cell.adapter->processBlock(in.data(), out.data(), q, protection);
+    reference.compare(in.data(), out.data(), q);
+    check(NamStageTestAccess::renderingReserve(*cell.adapter) == (block >= live + 50),
+          "an A1 stage left its transport before the reserve had its history");
+  }
+  check(reference.peak > 1.e-6f && protection.dropouts.load() == 1 &&
+            protection.protectedCpuBlocks.load() == callbacksPastWarming - 51,
+        "wrong A1 status after a dropout elsewhere");
+  NamStageTestAccess::checkMissCount(*cell.adapter);
+}
+
+// Both model families have no feedback. Once a full history of clean input has
+// passed, nothing of an earlier NaN may be left in a reserve.
+void poisonClears(nam::DSP& poisoned, nam::DSP& clean, unsigned history) {
+  Audio in{};
+  in.fill(std::numeric_limits<NAM_SAMPLE>::quiet_NaN());
+  const auto bad = render(poisoned, in);
+  check(!std::isfinite(bad[q - 1]), "the reserve fixture was not poisoned");
+  for (unsigned i = 0; i < q; ++i) in[i] = 0;
+  render(clean, in);
+  bool lasted = false;
+  for (unsigned block = 0; block < history + 10; ++block) {
+    for (unsigned i = 0; i < q; ++i) in[i] = signal(block * q + i, 0);
+    const auto a = render(poisoned, in), b = render(clean, in);
+    lasted |= !block && !std::isfinite(a[0]);
+    if (block >= history) check(a == b, "a poisoned reserve kept its fault after a full history");
+  }
+  check(lasted, "the reserve forgot the fault at once");
+}
+
+// The history an A1 model needs follows its layers. One block less must show.
+void a1History() {
+  Json layer = {{"input_size", 1}, {"condition_size", 1}, {"channels", 2}, {"kernel_size", 3},
+                {"head_size", 1}, {"head_bias", false}, {"activation", "Tanh"}, {"gated", false},
+                {"dilations", {1, 64, 512, 130}}};
+  auto second = layer;
+  second["dilations"] = {2, 300};
+  second["head_bias"] = true;
+  second["head_size"] = 1;
+  layer["head_size"] = 2;
+  second["input_size"] = 2;
+  Json model = {{"version", "0.5.4"}, {"architecture", "WaveNet"}, {"sample_rate", 48000},
+                {"config", {{"layers", {layer, second}}, {"head", nullptr}, {"head_scale", 1.0}}}};
+  Json weights = Json::array();
+  Bytes bytes;
+  // The SDK checks the weight count, so grow the list until it accepts.
+  std::uint32_t seed = 1;
+  do {
+    seed = seed * 1664525u + 1013904223u;
+    weights.push_back(0.9f * (static_cast<float>(seed >> 8) / 8388608.0f - 1.0f));
+    model["weights"] = weights;
+    model["weights"].push_back(1.0f);
+    const auto text = model.dump();
+    bytes.assign(text.begin(), text.end());
+    check(weights.size() < 1000, "no weight count was accepted");
+  } while (describeGpuModel(bytes).eligibility != GpuEligibility::Eligible);
+  // 2 * (1 + 64 + 512 + 130 + 2 + 300) = 2018 samples.
+  const auto blocks = NamStageTestAccess::warmBlocks(bytes);
+  check(blocks == 16 && NamStageTestAccess::warmBlocks(1, {1}) == 1, "wrong A1 history length");
+  const auto error = [&](unsigned warm) {
+    auto full = nam::get_dsp(model), cold = nam::get_dsp(model);
+    full->ResetAndPrewarm(modelRate, q);
+    cold->ResetAndPrewarm(modelRate, q);
+    constexpr unsigned start = 40;
+    float worst = 0;
+    for (unsigned block = 0; block <= start + warm; ++block) {
+      Audio in{};
+      for (unsigned i = 0; i < q; ++i) in[i] = signal(block * q + i, 0);
+      const auto a = render(*full, in);
+      if (block < start) continue;
+      const auto b = render(*cold, in);
+      if (block == start + warm)
+        for (unsigned i = 0; i < q; ++i) worst = std::max(worst, static_cast<float>(std::abs(a[i] - b[i])));
+    }
+    return worst;
+  };
+  auto poisoned = nam::get_dsp(model), clean = nam::get_dsp(model);
+  poisoned->ResetAndPrewarm(modelRate, q);
+  clean->ResetAndPrewarm(modelRate, q);
+  poisonClears(*poisoned, *clean, static_cast<unsigned>(blocks));
+  const auto enough = error(static_cast<unsigned>(blocks)), less = error(static_cast<unsigned>(blocks) - 1);
+  std::cout << "a1_history_blocks=" << blocks << " error=" << enough << " one_block_less=" << less << '\n';
+  check(enough < 1.e-7f && less > 1.e-6f, "the A1 history length does not match the model");
+}
+
+// A stopped stage must not report a CPU provider that still names a GPU epoch.
+void stoppedStatus() {
+  GpuAudioStatus live{};
+  live.selected_engine = GpuAudioEngine::Gpu;
+  live.provider = GpuAudioProvider::Metal;
+  live.provider_state = GpuAudioProviderState::Ready;
+  live.sample_rate = modelRate;
+  live.block_size = q;
+  live.epoch = 7;
+  live.delivery_epoch_active = true;
+  live.gpu_kernel_available = true;
+  check(validate_gpu_audio_status(live).accepted(), "invalid live status control");
+  for (const auto state : {GpuAudioProviderState::Ready, GpuAudioProviderState::Degraded,
+                           GpuAudioProviderState::Unavailable}) {
+    auto stopped = live;
+    stopped.provider_state = state;
+    GpuNam::reportCpu(stopped);
+    check(validate_gpu_audio_status(stopped).accepted(),
+          "a stopped stage reported a status that the SDK rejects");
+  }
+}
+
 void earlyCallbackTelemetry(const Bytes& bytes) {
   constexpr unsigned frames = 32;
   constexpr auto steady = 1'000'000'000ULL * frames / modelRate;
@@ -1005,6 +1231,17 @@ void rateAdapterTiming(const Bytes& bytes, const Json& tier) {
   const auto history = t3k::fixtures::a2HistoryBytes();
   const auto historyTier = Json::parse(history).at("config").at("submodels").front().at("model");
   stopWithHealthySchedule(history, historyTier, false);
+  for (const bool offline : {false, true}) stopWithLostShadowInput(history, historyTier, offline);
+  for (const bool a1 : {false, true}) missWithLostShadowInput(history, historyTier, a1);
+  for (const bool sibling : {false, true})
+    for (const unsigned later : {2u, 9u}) lateAgainWhileWarming(history, historyTier, sibling, later);
+  stoppedStatus();
+  siblingStopsA1(history, historyTier);
+  auto poisoned = nam::get_dsp(historyTier), clean = nam::get_dsp(historyTier);
+  poisoned->ResetAndPrewarm(modelRate, q);
+  clean->ResetAndPrewarm(modelRate, q);
+  poisonClears(*poisoned, *clean, 50);
+  a1History();
   stopWithHealthySchedule(history, historyTier, true);
   earlyCallbackTelemetry(bytes);
   delayedTwoPlusTwo(bytes);
