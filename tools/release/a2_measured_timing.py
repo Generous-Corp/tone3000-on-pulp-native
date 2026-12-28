@@ -11,6 +11,7 @@ import datetime as _datetime
 import hashlib
 import json
 import re
+import struct
 from typing import Any
 
 
@@ -25,6 +26,15 @@ _FOUR_STREAM_CELLS = frozenset((rate, block, 4) for rate in _RATES for block in 
 _ONE_STREAM_CELLS = frozenset((rate, 128, 1) for rate in _RATES)
 _EXPECTED_CELLS = _FOUR_STREAM_CELLS | _ONE_STREAM_CELLS
 _EXPECTED_TIMINGS = frozenset((rate, block) for rate in _RATES for block in _BLOCKS)
+
+LINK_MAGIC = b"T3K-A2-TIMING-LINK-v2"
+LINK_MAGIC_SIZE = 32
+LINK_IDENTITY_SIZE = 256
+LINK_RECORD_NAME_SIZE = 128
+LINK_HEADER = struct.Struct("<32sIIII")
+LINK_RECORD_PREFIX = struct.Struct("<128s32s8s")
+LINK_CELL = struct.Struct("<IIIIQQQB7x")
+LINK_TIMING = struct.Struct("<IIQQQQ")
 
 
 class _DuplicateKey(ValueError):
@@ -289,6 +299,116 @@ def _cpp_record(value: dict[str, Any], filename: str, digest: str, tier: str, ti
         _cpp_string(filename), _cpp_string(digest), _cpp_string(tier),
         ",\n".join(cell_lines), ",\n".join(timing_lines),
     )
+
+
+def timing_link_blob(data: bytes, records: dict[str, bytes], sdk_version: str,
+                    provider_build: str, calibration_sha256: str,
+                    timing_sha256: str, identity: bytes) -> bytes:
+    """Serialize the numeric rows that must survive into every Darwin image.
+
+    This format deliberately contains no C++ pointers or ABI-dependent objects.
+    The generated C++ table and this section are emitted from the same validated
+    manifest, while the release verifier compares the section with a fresh
+    serialization of the independent inputs.
+    """
+    _text(sdk_version, "sdk_version", pattern=_BUILD_ID)
+    _text(provider_build, "provider_build", pattern=_BUILD_ID)
+    manifest = _keys(_load_json(data, "approval manifest"),
+                     {"sdk_version", "provider_build", "records"}, "approval manifest")
+    if manifest["sdk_version"] != sdk_version or manifest["provider_build"] != provider_build:
+        raise ValueError("approval manifest version does not match the supplied release pins")
+    if not _SHA256.fullmatch(calibration_sha256) or not _SHA256.fullmatch(timing_sha256):
+        raise ValueError("expected independent approval hashes")
+    if type(identity) is not bytes or len(identity) >= LINK_IDENTITY_SIZE:
+        raise ValueError("timing identity exceeds linked-section capacity")
+    entries = manifest["records"]
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("approval manifest records must be a nonempty list")
+
+    # Validate the same record contract used by measured_header before copying
+    # any values into the linked representation.
+    rows = []
+    names = set()
+    for entry_value in entries:
+        entry = _keys(entry_value, {"filename", "sha256", "timings"}, "approval manifest record")
+        filename = _text(entry["filename"], "approval manifest filename")
+        if filename in names or filename.lower() in {name.lower() for name in names}:
+            raise ValueError(f"duplicate or case-colliding manifest filename: {filename}")
+        names.add(filename)
+        identity_parts = _filename(filename)
+        digest = _digest(entry["sha256"], f"approval manifest {filename}.sha256")
+        if filename not in records or hashlib.sha256(records[filename]).hexdigest() != digest:
+            raise ValueError(f"staged record hash mismatch for {filename}")
+        if not isinstance(entry["timings"], list) or len(entry["timings"]) != 9:
+            raise ValueError(f"manifest {filename} must contain exactly 9 timings")
+        seen = set()
+        timings = []
+        for index, timing in enumerate(entry["timings"]):
+            rate, block, _ = _validate_timing(timing, filename, index)
+            if (rate, block) in seen:
+                raise ValueError(f"manifest {filename} has duplicate timing keys")
+            seen.add((rate, block))
+            timings.append(timing)
+        if seen != _EXPECTED_TIMINGS:
+            raise ValueError(f"manifest {filename} does not cover all nine timing keys")
+        record = _validate_record(records[filename], identity_parts[2], filename)
+        cells = sorted(record["cells"],
+                       key=lambda cell: (cell["host_sample_rate"], cell["host_block_size"], cell["instances"]))
+        cell_bytes = b"".join(LINK_CELL.pack(
+            cell["host_sample_rate"], cell["host_block_size"], cell["instances"], 0,
+            cell["summary"]["worst_us"], cell["paced_callbacks"], cell["summary"]["quanta"],
+            1 if cell["passed"] else 0) for cell in cells)
+        timing_bytes = b"".join(LINK_TIMING.pack(
+            timing["sample_rate"], timing["block_frames"],
+            timing["single"]["submission_allowance_ns"], timing["single"]["shortest_outer_gap_ns"],
+            timing["four"]["submission_allowance_ns"], timing["four"]["shortest_outer_gap_ns"])
+            for timing in sorted(timings, key=lambda item: (item["sample_rate"], item["block_frames"])))
+        tier = identity_parts[2].encode("ascii")
+        if len(filename.encode("utf-8")) >= LINK_RECORD_NAME_SIZE:
+            raise ValueError("record filename exceeds linked-section capacity")
+        rows.append((filename, LINK_RECORD_PREFIX.pack(filename.encode("utf-8"), bytes.fromhex(digest),
+                                                       tier + b"\0" * (8 - len(tier))) +
+                     cell_bytes + timing_bytes))
+    if set(records) != names:
+        raise ValueError("manifest and staged records must be bijective")
+    identity_field = identity + b"\0" * (LINK_IDENTITY_SIZE - len(identity))
+    header = LINK_HEADER.pack(LINK_MAGIC.ljust(LINK_MAGIC_SIZE, b"\0"), 2, len(rows),
+                              LINK_RECORD_PREFIX.size + 12 * LINK_CELL.size + 9 * LINK_TIMING.size,
+                              len(identity))
+    return (header + bytes.fromhex(calibration_sha256) + bytes.fromhex(timing_sha256) +
+            identity_field + b"".join(row for _, row in sorted(rows)))
+
+
+def timing_link_checksum(blob: bytes) -> int:
+    """Return the FNV-1a checksum of the linked numeric rows."""
+    header_size = LINK_HEADER.size + 32 + 32 + LINK_IDENTITY_SIZE
+    record_size = LINK_RECORD_PREFIX.size + 12 * LINK_CELL.size + 9 * LINK_TIMING.size
+    if len(blob) < header_size:
+        raise ValueError("linked timing blob is truncated")
+    _, version, count, declared_size, _ = LINK_HEADER.unpack_from(blob)
+    if not (version == 2 and declared_size == record_size and
+            len(blob) == header_size + count * record_size):
+        raise ValueError("invalid linked timing blob shape")
+    value = 14695981039346656037
+    for record_offset in range(header_size, len(blob), record_size):
+        name, digest, tier = LINK_RECORD_PREFIX.unpack_from(blob, record_offset)
+        # C++ MeasuredTimingApproval stores the lowercase hexadecimal text.
+        for field in (name.split(b"\0", 1)[0], digest.hex().encode("ascii"), tier.split(b"\0", 1)[0]):
+            for byte in field:
+                value = ((value ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+        numeric = record_offset + LINK_RECORD_PREFIX.size
+        for offset in range(numeric, numeric + 12 * LINK_CELL.size, LINK_CELL.size):
+            rate, block, instances, _, worst, callbacks, quanta, passed = LINK_CELL.unpack_from(blob, offset)
+            fields = struct.pack("<IIIQQQB", rate, block, instances, worst, callbacks, quanta, passed)
+            for byte in fields:
+                value = ((value ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+        for offset in range(numeric + 12 * LINK_CELL.size,
+                            numeric + 12 * LINK_CELL.size + 9 * LINK_TIMING.size,
+                            LINK_TIMING.size):
+            fields = LINK_TIMING.pack(*LINK_TIMING.unpack_from(blob, offset))
+            for byte in fields:
+                value = ((value ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return value
 
 
 def measured_header(data: bytes, pins: dict[str, str], records: dict[str, bytes], sdk_version: str, provider_build: str) -> bytes:
