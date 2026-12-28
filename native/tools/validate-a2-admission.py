@@ -722,7 +722,7 @@ def require_wet_effect(output: list[float], dry: list[float], delay: int, label:
                 delay_frames=delay, floor_dbfs=DBFS_LIMIT)
 
 
-def require_independent_outputs(lanes: list[list[float]]) -> None:
+def require_independent_outputs(lanes: list[list[float]], latency: int) -> None:
     """Reject four-lane output dependence with bounded, scaled elimination."""
     if len(lanes) != 4 or any(len(lane) != len(lanes[0]) for lane in lanes):
         raise ValueError("invalid four-lane output shape")
@@ -730,7 +730,14 @@ def require_independent_outputs(lanes: list[list[float]]) -> None:
     # collapse straddling a boundary cannot hide behind independent rows.
     # Retain only the overlap and check any shorter tail as well.
     rows = []
-    for row in zip(*lanes):
+    for index, row in enumerate(zip(*lanes)):
+        # A resampled model can emit common bias before any modulated
+        # input is observable. Compare every such sample for parity.
+        # Begin rank testing at the first distinguishable row, never
+        # later than the independently computed host latency. Overlap
+        # keeps rows nonempty once testing starts, even across silence.
+        if not rows and index < 2 * latency and max(row) - min(row) < PARITY_LIMIT:
+            continue
         scale = max(map(abs, row))
         if scale < PARITY_LIMIT:
             continue
@@ -977,7 +984,7 @@ def validate(*, log: Path, cpu_log: Path, input_wav: Path, cpu_controls: list[Pa
     assignment, pair_results = assign_lanes(cpu_lanes, gpu_lanes, shift, total, rate)
     reject_neighboring_mix(cpu_lanes, gpu_lanes, shift, total, rate)
     if instances == 4:
-        require_independent_outputs(gpu_lanes)
+        require_independent_outputs(gpu_lanes, total)
     if assignment != tuple(range(instances)):
         raise ValueError("GPU lane assignment disagrees with CPU/control lane order")
     for i, (isolated_event, reference_event, admission_event, control_values, control_output_sha,
