@@ -1053,8 +1053,7 @@ int main(int argc, char** argv) {
       std::cout << "instances=" << instanceCount << " gpu_instances=" << gpuInstances
                 << " total_gpu_blocks=" << delivered << " total_fallback_blocks=" << fallback
                 << " callback_overruns=" << callbackOverruns;
-      if (dropouts)
-        std::cout << " total_dropout_blocks=" << dropouts << " total_protected_cpu_blocks=" << protectedCpu;
+      t3k::writeAggregateProtection(std::cout, dropouts, protectedCpu);
       std::cout << '\n';
       for (auto& extra : extraHosts) extra->release();
     }
