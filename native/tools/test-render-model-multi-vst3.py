@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import struct
 import subprocess
@@ -111,13 +112,123 @@ def check_refusals(renderer: Path) -> None:
                 raise AssertionError(f"expected refusal '{reason}': {result.stdout} {result.stderr}")
         if first.read_bytes() != b"keep both sidecars" or any(p.exists() for p in outputs[1:]):
             raise AssertionError("a refused render changed an output")
+        if sys.platform != "win32":
+            # Shell redirection opens the regular file before the renderer
+            # starts. Exercise every sidecar family and both descriptors,
+            # including a hard link whose path spelling differs.
+            redirect_base = [root / "absent.nam", audio, root / "redirect.wav"]
+            redirect_cases = (
+                (redirect_base + [root / "redirect.timings"], root / "redirect.timings", True),
+                (redirect_base, root / "redirect.wav", False),
+                (redirect_base + ["--pace", "on", "--deadline-telemetry", root / "redirect.deadlines"],
+                 root / "redirect.deadlines", False),
+                (redirect_base + [root / "redirect.timings", "--instances", "4",
+                                 "--lane-output-prefix", root / "redirect-lane"],
+                 root / "redirect-lane-2.wav", False),
+                (redirect_base + ["--save-state", root / "redirect.state"], root / "redirect.state", False),
+            )
+
+            def expect_redirect(arguments, redirected: Path, stream: str, append: bool) -> None:
+                mode = "a" if append else "w"
+                before = redirected.read_bytes() if append and redirected.exists() else b""
+                with redirected.open(mode) as stream_file:
+                    kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+                    kwargs[stream] = stream_file
+                    result = subprocess.run([renderer, *arguments], text=True, check=False,
+                                            timeout=60, **kwargs)
+                if result.returncode == 0:
+                    raise AssertionError(f"expected {stream} alias refusal: {result.stdout} {result.stderr}")
+                if stream == "stdout" and "Conflicting output" not in result.stderr:
+                    raise AssertionError(f"stdout alias lost the explicit refusal: {result.stderr}")
+                if redirected.read_bytes() != before:
+                    raise AssertionError(f"{stream} alias wrote into the refused destination")
+
+            for arguments, destination, append in redirect_cases:
+                expect_redirect(arguments, destination, "stdout", append=append)
+                expect_redirect(arguments, destination, "stderr", append=append)
+
+            hard_target = root / "hard-timing.ns"
+            hard_alias = root / "hard-timing-alias.ns"
+            hard_target.write_text("keep this receipt\n")
+            os.link(hard_target, hard_alias)
+            hard_arguments = redirect_base + [hard_target]
+            expect_redirect(hard_arguments, hard_alias, "stdout", append=True)
+            expect_redirect(hard_arguments, hard_alias, "stderr", append=True)
+            if hard_target.read_bytes() != b"keep this receipt\n":
+                raise AssertionError("redirection altered an existing timing receipt")
+            print(f"PASS: {2 * (len(redirect_cases) + 1)} redirected outputs refused without writes")
     print(f"PASS: {len(cases)} invocations refused")
+
+
+def write_float_stereo(path: Path, frames: list[tuple[float, float]]) -> None:
+    payload = b"".join(struct.pack("<ff", left, right) for left, right in frames)
+    fmt = struct.pack("<4sIHHIIHH", b"fmt ", 16, 3, 2, 48000, 48000 * 8, 8, 32)
+    data = struct.pack("<4sI", b"data", len(payload)) + payload
+    path.write_bytes(struct.pack("<4sI4s", b"RIFF", 4 + len(fmt) + len(data), b"WAVE") + fmt + data)
+
+
+def read_float_stereo(path: Path) -> tuple[float, ...]:
+    data = path.read_bytes()
+    if len(data) < 44 or data[:4] != b"RIFF" or data[8:12] != b"WAVE" or data[20:22] != b"\x03\x00":
+        raise AssertionError(f"{path.name}: expected a stereo Float32 WAV")
+    payload = data[44:]
+    if len(payload) % 8:
+        raise AssertionError(f"{path.name}: malformed stereo Float32 payload")
+    return struct.unpack(f"<{len(payload) // 4}f", payload)
+
+
+def check_partial_a2_lanes(renderer: Path, model: Path) -> None:
+    """A partial CPU A2 capture keeps ordinary lane gains and accepts an impulse."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        frames = [(0.0, 0.0)] * 4097
+        frames[2] = (0.25, 0.25)
+        audio = root / "partial-impulse.wav"
+        write_float_stereo(audio, frames)
+        output = root / "partial.wav"
+        timings = root / "partial.timings"
+        prefix = root / "partial-lane"
+        command = [renderer, model, audio, output, timings, "--gate", "off", "--block", "128",
+                   "--instances", "4", "--lane-output-prefix", prefix]
+        result = subprocess.run(command, text=True, capture_output=True, check=False, timeout=60)
+        if result.returncode:
+            raise AssertionError(f"partial A2 impulse was rejected: {result.stdout} {result.stderr}")
+        if len(timings.read_text().splitlines()) != 33:
+            raise AssertionError("partial A2 capture did not record its final callback")
+
+        for lane, gain in enumerate((0.875, 0.75, 0.625), 2):
+            scaled = root / f"scaled-{lane}.wav"
+            write_float_stereo(scaled, [(left * gain, right * gain) for left, right in frames])
+            baseline = root / f"baseline-{lane}.wav"
+            baseline_result = subprocess.run(
+                [renderer, model, scaled, baseline, "--gate", "off", "--block", "128"],
+                text=True, capture_output=True, check=False, timeout=60)
+            if baseline_result.returncode:
+                raise AssertionError(f"lane {lane} baseline failed: {baseline_result.stderr}")
+            actual = read_float_stereo(root / f"partial-lane-{lane}.wav")
+            expected = read_float_stereo(baseline)
+            if len(actual) != 2 * len(frames) or len(expected) != len(actual):
+                raise AssertionError(f"lane {lane} changed its frame count")
+            if not all(math.isfinite(sample) for sample in actual + expected) or not any(expected):
+                raise AssertionError(f"lane {lane} did not produce a finite non-silent comparison")
+            error = max(abs(left - right) for left, right in zip(actual, expected))
+            if error > 1e-6:
+                raise AssertionError(f"lane {lane} used Walsh modulation in an ordinary partial capture: {error}")
+        # Four identical inputs have no extra lane buffers. They must
+        # remain an ordinary render even with a whole number of callbacks.
+        write_float_stereo(audio, frames[:-1])
+        common = subprocess.run(command[:-2], text=True, capture_output=True, check=False, timeout=60)
+        if common.returncode or "a2_renderer_header" in common.stdout:
+            raise AssertionError(f"shared inputs treated as independent lanes: {common.stderr}")
+    print("PASS: partial A2 impulse and ordinary four-instance shared inputs")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--renderer", type=Path, required=True)
     parser.add_argument("--vst3", type=Path, help="TONE3000 bundle for the four-slot runtime regression")
+    parser.add_argument("--a2-model", type=Path,
+                        help="optional local A2 .nam fixture for the partial-lane regression")
     args = parser.parse_args()
     source = Path(__file__).with_name("render-model.cpp").read_text()
     if source.index("const ProcessSample after = ") > source.index("t3k::render::threadReport()"):
@@ -139,6 +250,10 @@ def main() -> int:
         check_slots(args.renderer.resolve(strict=True), args.vst3.resolve(strict=True))
     else:
         print("SKIP: pass --vst3 to exercise four real VST3 slots")
+    if args.a2_model:
+        check_partial_a2_lanes(args.renderer.resolve(strict=True), args.a2_model.resolve(strict=True))
+    else:
+        print("SKIP: pass --a2-model to exercise the partial A2 CPU lane regression")
     return 0
 
 
