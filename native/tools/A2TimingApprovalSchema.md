@@ -60,9 +60,18 @@ struct MeasuredTimingCell {
 | 4 | 44100, 48000, 96000 | 32, 64, 128 | 9 |
 | 1 | 44100, 48000, 96000 | 128 | 3 |
 
-Each key occurs exactly once in any order. Each cell must pass, have positive
-worst delivery time, and cover at least 10,000 paced callbacks and 112,500
-paced quanta per instance. The optional `--all-single` observations at 32 and
+Each key occurs exactly once in any order. A passing cell has positive worst
+delivery time and covers at least 10,000 paced callbacks and 112,500 paced
+quanta per instance. Preserve failed observations in full, including short
+runs and zero successful deliveries. For either instance count, a failed
+128-frame single-stream baseline disables that whole rate. A four-stream
+failure normally disables its exact rate and block size. A2 Full on
+MacBookPro18,4 build 26C62 always uses CPU. Two undisturbed runs missed
+deadlines at different settings. Keep the original Full evidence in the
+input manifest, with no Full row for that target in either output table.
+Lite is assessed separately.
+
+Reject incomplete or contradictory tables before inspecting eligibility. The optional `--all-single` observations at 32 and
 64 frames belong only to the producer report. Never add them to the table or
 synthesize a zero-frame row.
 

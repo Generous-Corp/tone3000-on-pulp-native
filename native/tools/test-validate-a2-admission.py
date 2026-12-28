@@ -854,18 +854,25 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                 record = self.failed_calibration_record(c, index, **args)
                 M["parse_calibration_record"](record, c.approved, "Lite", 96000, 32, 4)
 
-    def test_earlier_full_deadline_miss_survives_a_later_passing_record(self):
+    def test_full_hold_covers_every_shape_on_the_exact_host_only(self):
         for lanes in (1, 4):
-            c = self.fixture(instances=lanes, tier="Full", block=64)
-            data = json.loads(c.paths["record"].read_bytes())
-            data["machine"].update(hardware_model="MacBookPro18,4", macos_build="26C62")
-            approved = dict(c.approved, hw_model="MacBookPro18,4", os_build="26C62")
-            args = (json.dumps(data).encode(), approved, "Full", 48000)
-            self.assertTrue(all(cell["passed"] for cell in data["cells"]))
-            with self.subTest(lanes=lanes), self.assertRaisesRegex(ValueError, "earlier calibration"):
-                M["parse_calibration_record"](*args, 64, lanes)
-            for block in (32, 128):
-                M["parse_calibration_record"](*args, block, lanes)
+            for tier in ("Lite", "Full"):
+                c = self.fixture(instances=lanes, tier=tier, block=64)
+                data = json.loads(c.paths["record"].read_bytes())
+                self.assertTrue(all(cell["passed"] for cell in data["cells"]))
+                for host, build in (("MacBookPro18,4", "26C62"), ("MacBookPro18,4", "26C63"), ("Mac17,7", "26C62")):
+                    data["machine"].update(hardware_model=host, macos_build=build)
+                    approved = dict(c.approved, hw_model=host, os_build=build)
+                    raw = json.dumps(data).encode()
+                    for rate in (44100, 48000, 96000):
+                        for block in (32, 64, 128):
+                            args = raw, approved, tier, rate, block, lanes
+                            with self.subTest(host=host, build=build, tier=tier, rate=rate, block=block, lanes=lanes):
+                                if (host, build, tier) == ("MacBookPro18,4", "26C62", "Full"):
+                                    with self.assertRaisesRegex(ValueError, "unstable Full tier"):
+                                        M["parse_calibration_record"](*args)
+                                else:
+                                    M["parse_calibration_record"](*args)
 
     def test_nominal_ceiling_uses_both_rounding_orders(self):
         for rate, periods in ((48000, 4), (96000, 8)):

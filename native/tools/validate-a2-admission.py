@@ -496,17 +496,15 @@ def parse_calibration_record(data: bytes, approved: dict, tier: str, rate: int,
     # A2Host always prepares for the process capacity, even with one lane.
     # Single-stream delivery can be slower. The provider also requires the
     # single-stream calibration at this rate regardless of the current block.
+    if (machine["hardware_model"], machine["macos_build"], model["kind"]) == (
+            "MacBookPro18,4", "26C62", "full"):
+        raise ValueError("unstable Full tier on this hardware and OS build")
     if (rate, 128, 1) in failed_cells:
         raise ValueError("failed calibration single-stream baseline for this rate")
     if (rate, block, CALIBRATION_CAPACITY) in failed_cells:
         raise ValueError("failed calibration four-stream cell for this rate and block")
     if instances not in (1, CALIBRATION_CAPACITY) or (rate, block, CALIBRATION_CAPACITY) not in qualified:
         raise ValueError("calibration does not cover the approved host cell")
-    # Match A2TimingSelection.hpp. Full 101 missed a deadline on this
-    # target. A later successful record cannot qualify either lane count.
-    if (machine["hardware_model"], machine["macos_build"], model["kind"], rate, block) == (
-            "MacBookPro18,4", "26C62", "full", 48000, 64):
-        raise ValueError("earlier calibration failed for this host cell")
     single = qualified[rate, 128, 1]
     four = qualified[rate, block, CALIBRATION_CAPACITY]
     required = max(single, four) * RESERVE_NS_PER_US
