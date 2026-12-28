@@ -503,7 +503,7 @@ Processor::GpuStatus Processor::gpuStatus() const {
       const auto& stage = (*model)->stage;
       const bool isA2 = stage.gpuEligibility() == GpuEligibility::A2;
       auto a2Status = isA2 ? stage.a2Status() : a2::StageStatus{};
-      if (isA2 && observeHost_ &&
+      if (isA2 && observeHost_ && !stage.a2Prepared() &&
           (!rig_->gpuRequested || block.waitingForShape() ||
            (block.a2Cells.measured && observedBlock_.current()))) {
         const auto cell = block.a2Cells.select(observedBlock_.current(), a2Status);

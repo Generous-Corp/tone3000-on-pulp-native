@@ -795,14 +795,23 @@ void checkObservedHost(const Bytes& bytes) {
     check(p.gpuStatus().available && !p.gpuStatus().requested && !slots.live,
           "CPU mode did not expose a valid observed cell before GPU selection");
     slots.simulateNext = true;
+    // Cache a known refusal before starting the valid 32/64-frame provider.
+    slots.refuse128 = frames != 128;
     p.setGpuRequested(true);
     check(slots.live == 1 && slots.attempts == attempts + 2, "Fresh explicit opt-in lost the observed size");
     checkMatchingCallbacks(host, frames);
     const auto beforeOffline = Access::submitted(Access::stage(p, 0));
     processHostBlock(host, frames, true);
     processHostBlock(host, 128, true);
-    check(p.gpuStatus().a2Refusal == "delivery_stopped" && Access::submitted(Access::stage(p, 0)) == beforeOffline,
-          "Offline render used a realtime provider");
+    check(Access::submitted(Access::stage(p, 0)) == beforeOffline, "Offline render used a realtime provider");
+    check(p.gpuStatus().a2Refusal == "delivery_stopped" && !p.serviceA2Control(),
+          "Offline render lost the provider stop latch");
+    // A different measured row must not hide or restart a stopped provider.
+    for (int i = 0; i < 4; ++i) processHostBlock(host, 128);
+    check(p.gpuStatus().a2Refusal == "delivery_stopped" && !p.serviceA2Control() &&
+          Access::submitted(Access::stage(p, 0)) == beforeOffline,
+          "A new callback size changed stopped delivery");
+    slots.refuse128 = false;
   }
 }
 
