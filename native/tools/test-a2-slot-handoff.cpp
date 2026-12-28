@@ -49,7 +49,7 @@ struct Stream final : t3k::NamShadowObserver {
 struct Slots {
   std::array<Stream, t3k::A2GpuLease::capacity> streams{};
   unsigned live = 0, starts = 0, full = 0, attempts = 0, stops = 0;
-  bool noRecord = false, failStart = false;
+  bool noRecord = false, failStart = false, refuse128 = false;
   std::function<void()> beforeFailedStart, duringStart;
   bool simulateNext = false, simulateAll = false;
 } slots;
@@ -81,6 +81,9 @@ struct NamStageTestAccess {
   }
   static bool isolated(const Processor& p) { return p.preferencesPath_.empty(); }
   static auto observation(const Processor& p) { return p.observedBlock_.current(); }
+  static const auto& cells(const Processor& p, size_t i) {
+    return p.rig_->blocks.at(i).a2Cells;
+  }
   static void pace(Processor& p, int frames) {
     // Round up so every simulated 48 kHz callback meets its nominal gap.
     p.testA2CallbackClock_.fetch_add((1'000'000'000ULL * frames + 47999) / 48000,
@@ -196,6 +199,7 @@ std::unique_ptr<GpuNam> a2::Host::prepare(double rate, int frames, float, nam::D
   const auto prepared = prepareCallbackTiming(rate, frames, cpu.GetExpectedSampleRate());
   schedule_ = CallbackSchedule(prepared);
   check(status_.tier && prepared && config.valid(), "Invalid fixture preparation");
+  if (slots.refuse128 && frames == 128) return refuse("deadline_too_tight");
   if (bytes.empty()) {
     if (slots.noRecord) return refuse("no_record");
     status_.eligible = true;
@@ -797,6 +801,173 @@ void checkObservedHost(const Bytes& bytes) {
     check(p.gpuStatus().a2Refusal == "delivery_stopped" && Access::submitted(Access::stage(p, 0)) == beforeOffline,
           "Offline render used a realtime provider");
   }
+}
+
+void checkObservedStaleTier(const Bytes& bytes) {
+  check(!slots.live, "Leaked slot before stale-tier case");
+  slots.failStart = false;
+  slots.refuse128 = false;
+  slots.simulateAll = false;
+  slots.simulateNext = false;
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  p.loadCatalogAsset(bytes, true, false);
+  p.setGpuRequested(true);
+  host.prepare(48000, 4096, 2, 2);
+  int position = 0;
+  for (int i = 0; i < 4; ++i) {
+    processHostBlock(host, 64, false, false, position);
+    position += 64;
+  }
+  slots.simulateNext = true;
+  for (int i = 0; i < 2; ++i) {
+    processHostBlock(host, 64, false, false, position);
+    position += 64;
+  }
+  Access::awaitIdle(p);
+  checkMatchingCallbacks(host, 64);
+  position += 60 * t3k::GpuNam::blockSize;
+  auto& playing = Access::stage(p, 0);
+  check(t3k::a2::ObservedBlock::frames(Access::observation(p)) == 64 &&
+        slots.live == 1 && playing.a2Prepared() && playing.a2ProviderActive() &&
+        Access::liveEngine(playing) &&
+        playing.startupPadding() == 0 && p.latency_samples() == delay,
+        "Could not warm the observed Lite stream before the stale tier edit");
+  const auto starts = slots.starts, stops = slots.stops;
+  slots.duringStart = [&] {
+    processHostBlock(host, 256, false, false, position);
+    position += 256;
+  };
+  const auto target = p.catalogReplaceTarget(0).value();
+  check(p.setBlockTier(target, p.restoreGeneration(), true), "Observed stale tier edit refused");
+  slots.duringStart = {};
+  auto& replacement = Access::stage(p, 0);
+  check(slots.starts == starts + 1 && slots.stops == stops + 2 && !slots.live &&
+        replacement.a2PreparationReason() == "waiting_host_shape" &&
+        replacement.startupPadding() == 0 && replacement.latencySamples() == delay &&
+        p.latency_samples() == delay &&
+        p.gpuStatus().a2Refusal == "waiting_host_shape" &&
+        Access::observation(p) == 0 && Access::observing(p),
+        "Stale callback shape discarded the playing tier handoff");
+  slots.simulateNext = false;
+}
+
+void checkObservedFifth(const Bytes& bytes) {
+  check(!slots.live, "Leaked slot before fifth case");
+  slots.failStart = false;
+  slots.refuse128 = false;
+  slots.simulateNext = false;
+  slots.simulateAll = true;
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  for (int i = 0; i < 5; ++i) p.loadCatalogAsset(bytes, true, true);
+  p.setGpuRequested(true);
+  const auto attempts = slots.attempts, starts = slots.starts, full = slots.full;
+  host.prepare(48000, 4096, 2, 2);
+  int position = 0;
+  for (int i = 0; i < 4; ++i) {
+    processHostBlock(host, 64, false, false, position);
+    position += 64;
+  }
+  Access::awaitIdle(p);
+  check(t3k::a2::ObservedBlock::frames(Access::observation(p)) == 64 &&
+        slots.attempts == attempts + 4 && slots.starts == starts + 4 && slots.full == full &&
+        slots.live == 4 && p.latency_samples() == 4 * delay &&
+        p.gpuStatus().a2Refusal == "stream_capacity" &&
+        Access::stage(p, 4).latencySamples() == 0 &&
+        !Access::stage(p, 4).a2Prepared(),
+        "Observed admission added a fifth delay or lost the capacity refusal");
+  for (int i = 0; i < 4; ++i)
+    check(Access::stage(p, i).a2Prepared() && Access::stage(p, i).a2ProviderActive(),
+          "Observed four-stream admission did not start every eligible provider");
+  slots.simulateAll = false;
+}
+
+void checkObservedRefusedPreset(const Bytes& bytes, const std::filesystem::path& preset) {
+  check(!slots.live, "Leaked slot before refused-preset case");
+  slots.noRecord = false;
+  slots.refuse128 = false;
+  slots.simulateAll = false;
+  slots.simulateNext = false;
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  p.loadCatalogAsset(bytes, true, false);
+  p.setGpuRequested(true);
+  host.prepare(48000, 4096, 2, 2);
+  check(!std::filesystem::exists(preset), "Supply a new path for the refused preset fixture");
+  p.savePreset(preset);
+  int position = 0;
+  slots.failStart = true;
+  for (int i = 0; i < 4; ++i) {
+    processHostBlock(host, 64, false, false, position);
+    position += 64;
+  }
+  Access::awaitIdle(p);
+  slots.failStart = false;
+  auto& refused = Access::stage(p, 0);
+  check(slots.live == 0 && refused.latencySamples() == delay && !refused.a2Prepared() &&
+        p.latency_samples() == delay && p.gpuStatus().a2Refusal == "provider_unavailable" &&
+        !Access::observing(p),
+        "Failed observed promotion lost its delayed reserve or refusal");
+  for (int i = 0; i < 10; ++i) {
+    processHostBlock(host, 64, false, false, position);
+    position += 64;
+  }
+  const auto attempts = slots.attempts, starts = slots.starts;
+  const auto identity = p.catalogReplaceTarget(0)->identity;
+  p.loadPreset(preset);
+  std::filesystem::remove(preset);
+  auto& retained = Access::stage(p, 0);
+  check(!identity.expired() && identity.lock() == p.catalogReplaceTarget(0)->identity.lock() &&
+        slots.attempts == attempts && slots.starts == starts && !slots.live &&
+        !retained.a2Prepared() && retained.startupPadding() == 0 &&
+        p.gpuStatus().a2Refusal == "provider_unavailable" && p.latency_samples() == delay,
+        "Identical preset restarted a playing reserve or lost its refusal");
+  processHostBlock(host, 64, false, false, position);
+}
+
+void checkObservedIneligible(const Bytes& bytes) {
+  check(!slots.live, "Leaked slot before ineligible case");
+  slots.failStart = false;
+  slots.noRecord = false;
+  slots.simulateNext = false;
+  slots.simulateAll = false;
+  slots.refuse128 = true;
+  const auto starts = slots.starts;
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  p.loadCatalogAsset(bytes, true, false);
+  host.prepare(48000, 4096, 2, 2);
+  p.setGpuRequested(true); // Restore the saved GPU preference after host preparation.
+  check(p.latency_samples() == delay && p.gpuStatus().a2Refusal == "waiting_host_shape" &&
+        Access::cells(p, 0).cells[1].eligible &&
+        Access::cells(p, 0).cells[2].reason == "deadline_too_tight" &&
+        !Access::cells(p, 0).cells[2].eligible,
+        "Observed preparation did not retain the eligible and refused cells");
+  int position = 0;
+  {
+    auto held = Access::holdControl(p);
+    for (int i = 0; i < 4; ++i) {
+      processHostBlock(host, 128, false, false, position);
+      position += 128;
+    }
+  }
+  check(t3k::a2::ObservedBlock::frames(Access::observation(p)) == 128 &&
+        !p.serviceA2Control() && slots.starts == starts &&
+        p.gpuStatus().a2Refusal == "deadline_too_tight" && Access::observing(p),
+        "Confirmed shape did not surface its refusal while observing");
+  slots.simulateNext = true;
+  for (int i = 0; i < 4; ++i) {
+    processHostBlock(host, 64, false, false, position);
+    position += 64;
+  }
+  Access::awaitIdle(p);
+  check(t3k::a2::ObservedBlock::frames(Access::observation(p)) == 64 && slots.starts == starts + 1 &&
+        slots.live == 1 && Access::stage(p, 0).a2Prepared() &&
+        Access::stage(p, 0).a2ProviderActive() && p.gpuStatus().a2Refusal.empty(),
+        "Observation did not retain and later promote an eligible shape");
+  slots.refuse128 = false;
+  slots.simulateNext = false;
 }
 
 void checkObservedPreset(const Bytes& bytes, const std::filesystem::path& preset) {
@@ -1407,11 +1578,13 @@ void checkFailures(const Bytes& bytes) {
 int main(int argc, char** argv) {
   try {
     check(argc == 2 || argc == 3,
-          "Supply a new preset path and optionally held, history, loss, toggle, tier, preset, preset-reserve, control-history, concurrent, process-clock or observed");
+          "Supply a new preset path and optionally held, history, loss, toggle, tier, preset, preset-reserve, control-history, concurrent, process-clock, observed, stale-tier, fifth, refused-preset or ineligible");
     const std::string_view which = argc == 3 ? argv[2] : "";
     check(which.empty() || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
           which == "tier" || which == "preset" || which == "preset-reserve" ||
-          which == "control-history" || which == "concurrent" || which == "process-clock" || which == "observed",
+          which == "control-history" || which == "concurrent" || which == "process-clock" ||
+          which == "observed" || which == "stale-tier" || which == "fifth" ||
+          which == "refused-preset" || which == "ineligible",
           "Unknown handoff case");
     const auto bytes = t3k::fixtures::a2SignalBytes();
     if (which.empty() || which == "tier") {
@@ -1433,6 +1606,10 @@ int main(int argc, char** argv) {
       checkObservedOptInRace(bytes);
       checkObservedIdle(bytes);
     }
+    if (which.empty() || which == "stale-tier") checkObservedStaleTier(bytes);
+    if (which.empty() || which == "fifth") checkObservedFifth(bytes);
+    if (which.empty() || which == "refused-preset") checkObservedRefusedPreset(bytes, argv[1]);
+    if (which.empty() || which == "ineligible") checkObservedIneligible(bytes);
     if (which.empty()) t3k::NamStageTestAccess::checkMoveOrder(bytes);
     if (which.empty() || which == "loss") {
       checkProviderLoss(bytes, true);
