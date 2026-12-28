@@ -213,12 +213,13 @@ if(DEFINED PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO AND NOT PULP_GPU_AUDIO_HAS_DAWN_SHA
     message(STATUS "TONE3000: installed Pulp SDK declares no Dawn shared-I/O WaveNet provider")
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT T3K_FORMAT_TEST_ONLY)
+    include(cmake/A2CalibrationResources.cmake)
+    t3k_add_a2_calibration_resources(Tone3000Native)
+endif()
+
 if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
     include(cmake/DistributionResources.cmake)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-        include(cmake/A2CalibrationResources.cmake)
-        t3k_add_a2_calibration_resources(Tone3000Native)
-    endif()
     set_source_files_properties(${_receipts} PROPERTIES
         HEADER_FILE_ONLY TRUE
         MACOSX_PACKAGE_LOCATION Resources)
