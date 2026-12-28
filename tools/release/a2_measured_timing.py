@@ -26,6 +26,8 @@ _FOUR_STREAM_CELLS = frozenset((rate, block, 4) for rate in _RATES for block in 
 _ONE_STREAM_CELLS = frozenset((rate, 128, 1) for rate in _RATES)
 _EXPECTED_CELLS = _FOUR_STREAM_CELLS | _ONE_STREAM_CELLS
 _EXPECTED_TIMINGS = frozenset((rate, block) for rate in _RATES for block in _BLOCKS)
+_CALIBRATION_WARMUP = 375
+_CALIBRATION_QUANTA_PER_LANE = 112_500
 
 LINK_MAGIC = b"T3K-A2-TIMING-LINK-v2"
 LINK_MAGIC_SIZE = 32
@@ -122,6 +124,41 @@ def _percentile(samples: list[list[int]], percent: int) -> int:
             return micros
     # A failed run can stop before the first successful delivery.
     return 0
+
+
+def _measured_quanta_after_callbacks(rate: int, block: int, callbacks: int) -> int:
+    """Return measured model quanta after ``callbacks`` post-warmup callbacks.
+
+    The callback clock starts at the producer's 375-quantum warmup phase.
+    Keep the arithmetic integral so the conversion phase is deterministic at
+    every supported host rate and block, including callbacks that close no
+    measured quantum.
+    """
+    brought = block * 48_000
+    needed = rate * 128
+    return (_CALIBRATION_WARMUP * needed + callbacks * brought) // needed - _CALIBRATION_WARMUP
+
+
+def _failed_submission_window(rate: int, block: int, callbacks: int) -> tuple[int, int]:
+    """Return successful submissions and terminal capacity per lane.
+
+    ``paced_callbacks`` excludes the callback that refused the run.  The
+    terminal callback therefore starts at the phase after the observed
+    callbacks, and its capacity is limited by the remaining measurement
+    budget.
+    """
+    submitted = _measured_quanta_after_callbacks(rate, block, callbacks)
+    following = _measured_quanta_after_callbacks(rate, block, callbacks + 1)
+    terminal = max(0, following - submitted)
+    terminal = min(terminal, max(0, _CALIBRATION_QUANTA_PER_LANE - submitted))
+    return submitted, terminal
+
+
+def _selector_pair_is_eligible(filename: str, tier: str, rate: int, block: int) -> bool:
+    # Native selection permanently denies this exact historical Full record
+    # cell, even when its staged observation itself is marked passed.
+    return not (filename == "MacBookPro18,4-26C62-full.json" and tier == "full" and
+                rate == 48_000 and block == 64)
 
 
 def _validate_timestamp(value: Any) -> None:
@@ -247,32 +284,25 @@ def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
         if cell["passed"]:
             if callbacks < 10_000:
                 raise ValueError(f"{label} has insufficient paced callbacks")
-            if total < 112_500 * instances:
+            if total < _CALIBRATION_QUANTA_PER_LANE * instances:
                 raise ValueError(f"{label} has insufficient delivery evidence")
             passed_keys.add(key)
         else:
-            # A failure can end a callback after submitting only some lanes.
-            # The producer excludes the terminal callback on refusal. At
-            # 44.1 kHz / 128 it can submit two 48 kHz quanta in one callback.
-            double = (rate, block) == (44_100, 128)
-            submitted = callbacks
-            if double and callbacks:
-                first = (376 * rate - 1) // 48_000
-                submitted = min(112_500, (first + callbacks) * 48_000 // rate - 375)
-            if callbacks > (103_359 if double else 112_500) or (not callbacks and total > instances * 2):
-                raise ValueError(f"{label} invalid paced_callbacks for failed cell")
+            submitted, terminal = _failed_submission_window(rate, block, callbacks)
             attempts = total + missed
-            partial = (2 if double else 1) if missed else 0
-            warmup = not callbacks and not total and missed + invalid <= 375 * instances
-            if not warmup and not (submitted * instances <= attempts <= (submitted + partial) * instances):
+            warmup = (not callbacks and not total and
+                      missed + invalid <= _CALIBRATION_WARMUP * instances)
+            if not warmup and not (submitted * instances <= attempts <=
+                                   (submitted + terminal) * instances):
                 raise ValueError(f"{label} delivery count outside paced callback bounds")
-            if total > 112_500 * instances or late > total or (not warmup and invalid > total):
+            if total > _CALIBRATION_QUANTA_PER_LANE * instances or late > total or (not warmup and invalid > total):
                 raise ValueError(f"{label} failed cell counters exceed observation bounds")
     if seen != _EXPECTED_CELLS:
         raise ValueError(f"record {filename} does not cover the required 12 cells")
     # Both lane counts depend on the rate baseline and the exact four-stream
     # cell. A passing observation alone cannot qualify a shape in this record.
-    if not any((rate, 128, 1) in passed_keys and (rate, block, 4) in passed_keys
+    if not any((rate, 128, 1) in passed_keys and (rate, block, 4) in passed_keys and
+               _selector_pair_is_eligible(filename, tier, rate, block)
                for rate, block in _EXPECTED_TIMINGS):
         raise ValueError(f"record {filename} has no eligible rate/block pair")
     return value
