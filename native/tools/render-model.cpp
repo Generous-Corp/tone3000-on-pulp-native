@@ -260,6 +260,21 @@ bool sameOutput(const std::filesystem::path& a, const std::filesystem::path& b) 
 #endif
 }
 
+// Until the option list is complete a regular-file diagnostic could
+// overwrite an input, a generated lane, or a member of a plug-in bundle.
+bool diagnosticStreamIsSafe(int descriptor) noexcept {
+#if defined(_WIN32)
+  if (descriptor < 0) return false;
+  const auto handle = _get_osfhandle(descriptor);
+  if (handle == -1 || handle == -2) return false;
+  const auto type = GetFileType(reinterpret_cast<HANDLE>(handle));
+  return type == FILE_TYPE_CHAR || type == FILE_TYPE_PIPE;
+#else
+  struct stat status {};
+  return ::fstat(descriptor, &status) == 0 && !S_ISREG(status.st_mode);
+#endif
+}
+
 // A redirect opens the file before launch. Compare file identity so a
 // differently named hard link cannot invalidate the renderer's receipts.
 bool sameOpenOutput(const std::filesystem::path& destination, int descriptor) {
@@ -365,7 +380,16 @@ void loadPresetInput(pulp::format::HeadlessHost& host) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+  const int stderrDescriptor = _fileno(stderr);
+  const int stdoutDescriptor = _fileno(stdout);
+#else
+  const int stderrDescriptor = STDERR_FILENO;
+  const int stdoutDescriptor = STDOUT_FILENO;
+#endif
+  bool canDiagnose = diagnosticStreamIsSafe(stderrDescriptor);
   if (argc < 4) {
+    if (!canDiagnose && (argc > 1 || std::getenv("PULP_TRACE_PATH"))) return 2;
     std::cerr << "Usage: " << argv[0]
               << " <file.nam|file.tonepreset> <input.wav> <output.wav> [timings.txt]"
                  " [--restore-headless-state <file> (uses saved rig instead of positional model)]"
@@ -518,19 +542,23 @@ int main(int argc, char** argv) {
     std::vector<std::filesystem::path> inputs{
         argv[1], argv[2], statePath, cabinetPath, restoreHeadless, vst3Path};
     for (const auto& [model, path] : appendedBlocks) inputs.push_back(path);
+    // A directory bundle is consumed as a unit. Protect each existing
+    // file by identity too, since a hard link can live outside the bundle.
+    const bool bundle = !vst3Path.empty() && std::filesystem::is_directory(vst3Path);
+    if (bundle) {
+      for (const auto& member : std::filesystem::recursive_directory_iterator(vst3Path)) {
+        if (member.is_symlink() && member.is_directory() && !pathInside(member.path(), vst3Path))
+          throw std::runtime_error("VST3 bundle directory points outside the bundle");
+        if (member.is_regular_file()) inputs.push_back(member.path());
+      }
+    }
     std::vector<std::filesystem::path> protectedPaths = destinations;
     protectedPaths.insert(protectedPaths.end(), inputs.begin(), inputs.end());
-#if defined(_WIN32)
-    const int stderrDescriptor = _fileno(stderr);
-    const int stdoutDescriptor = _fileno(stdout);
-#else
-    const int stderrDescriptor = STDERR_FILENO;
-    const int stdoutDescriptor = STDOUT_FILENO;
-#endif
     // Reporting a refusal to a redirected stderr would itself change the
     // destination. Refuse silently if that diagnostic channel is unsafe.
     for (const auto& path : protectedPaths)
       if (!path.empty() && sameOpenOutput(path, stderrDescriptor)) return 2;
+    canDiagnose = true;
     for (const auto& path : protectedPaths)
       if (!path.empty() && sameOpenOutput(path, stdoutDescriptor))
         throw std::runtime_error("Conflicting output destinations");
@@ -543,7 +571,7 @@ int main(int argc, char** argv) {
           throw std::runtime_error(destinations[right] == threadReportPath
               ? "Conflicting output: the thread report names another file"
               : "Conflicting output destinations");
-    if (!vst3Path.empty() && std::filesystem::is_directory(vst3Path))
+    if (bundle)
       for (const auto& destination : destinations)
         if (pathInside(destination, vst3Path))
           throw std::runtime_error("Conflicting output: destination is inside the VST3 bundle");
@@ -1057,7 +1085,7 @@ int main(int argc, char** argv) {
     const bool bufferA2Timing = t3k::shouldBufferA2Timing(a2Renderer, measuredA2Realtime);
     if (timingPath) {
       std::ostringstream bytes;
-      std::ofstream file(timingPath);
+      std::ofstream file(timingPath, std::ios::binary);
       for (const auto elapsed : timings) {
         const auto value = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
         file << value << '\n';
@@ -1078,7 +1106,7 @@ int main(int argc, char** argv) {
     }
     if (!deadlineTelemetryPath.empty()) {
       std::ostringstream bytes;
-      std::ofstream file(deadlineTelemetryPath);
+      std::ofstream file(deadlineTelemetryPath, std::ios::binary);
       for (const auto& timing : deadlineTimings) {
         const auto duration = std::chrono::duration_cast<std::chrono::nanoseconds>(timing.duration).count();
         const auto start = std::chrono::duration_cast<std::chrono::nanoseconds>(timing.startDelay).count();
@@ -1101,7 +1129,7 @@ int main(int argc, char** argv) {
     }
     return 0;
   } catch (const std::exception& error) {
-    std::cerr << error.what() << '\n';
+    if (canDiagnose) std::cerr << error.what() << '\n';
     return 1;
   }
 }
