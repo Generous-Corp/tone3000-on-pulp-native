@@ -1,11 +1,15 @@
 """Stage opaque, operator-approved A2 calibration bytes for macOS bundles.
 
+After an interrupted stage, discard the generated Tone3000A2Calibration
+directory and affected generated bundles, then reconfigure with the same pins.
+Keep the approved input directory intact.
+
 The pinned manifest has sdk_version, provider_build, and records fields.
 Each record is an object with filename and sha256 fields. Files are exact-name
 siblings of the manifest. The approval and payload validation happen upstream.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 import fcntl
 import hashlib
 import json
@@ -14,7 +18,7 @@ from pathlib import Path
 import re
 import stat
 import sys
-import tempfile
+import secrets
 
 
 MAX_RECORD_BYTES = 64 * 1024 * 1024
@@ -59,18 +63,25 @@ def approval_pins(data, sdk_version, provider_build):
     records = manifest["records"]
     require(isinstance(records, list) and records, "expected a nonempty list of approved records")
 
-    pins = {}
-    names = set()
-    tiers = {}
+    entries = []
     for record in records:
         require(isinstance(record, dict) and record.keys() == {"filename", "sha256"},
                 "expected only filename and sha256 for each approved record")
-        filename, digest = record["filename"], record["sha256"]
+        entries.append((record["filename"], record["sha256"]))
+    return checked_pins(entries)
+
+
+def checked_pins(entries):
+    pins = {}
+    names = set()
+    tiers = {}
+    for filename, digest in entries:
         model, os_build, tier = parse_pin(filename, digest)
         require(filename.lower() not in names, f"duplicate or case-colliding record: {filename}")
         names.add(filename.lower())
         pins[filename] = digest
         tiers.setdefault((model, os_build), set()).add(tier)
+    require(pins, "expected a nonempty set of approved records")
     for (model, os_build), pair in tiers.items():
         require(pair == {"lite", "full"}, f"expected both Lite and Full for {model}-{os_build}")
     return dict(sorted(pins.items()))
@@ -165,24 +176,104 @@ inline constexpr std::array<A2CalibrationApproval, {len(pins)}> a2CalibrationApp
 """
 
 
-def existing_stage_pins(output):
-    resources = output / RESOURCE_NAME
-    header = output / HEADER_NAME
-    present = [os.path.lexists(path) for path in (resources, header)]
-    if not any(present):
-        return None
-    require(all(present), "generated A2 stage is incomplete")
-    with open_directory(output) as directory, open_file(directory, HEADER_NAME) as (source, _):
-        try:
+@contextmanager
+def subdirectory(parent, name):
+    """Create or open a child of the directory we validated, never a link."""
+    require(name not in ("", ".", "..") and "/" not in name, "invalid generated directory")
+    try:
+        os.mkdir(name, 0o755, dir_fd=parent)
+    except FileExistsError:
+        created = False
+    else:
+        created = True
+    child = os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
+    try:
+        check_exact_name(child, name)
+        if created:
+            os.fchmod(child, 0o755)
+        yield child
+    finally:
+        os.close(child)
+
+
+@contextmanager
+def bundle_directory(stage_parent, relative):
+    with ExitStack() as scope:
+        current = stage_parent
+        for part in (*relative.parts, "Resources"):
+            current = scope.enter_context(subdirectory(current, part))
+        yield current
+
+
+@contextmanager
+def replacement(parent, name):
+    """Write and rename within a pinned directory, without modifying old inodes."""
+    temporary = ".a2-" + secrets.token_hex(16)
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=parent)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            yield output
+            output.flush()
+            os.fchmod(output.fileno(), 0o644)
+        os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+    except BaseException:
+        with suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=parent)
+        raise
+
+
+def previous_generation(parent, name):
+    try:
+        with open_file(parent, name) as (source, info):
+            require(info.st_size <= MAX_RECORD_BYTES, "generated A2 lookup is too large")
             text = source.read().decode("utf-8")
-        except UnicodeDecodeError as error:
-            raise ValueError("generated A2 lookup header is invalid") from error
-    entries = re.findall(r'^    \{"([^\"]+)", "([a-f0-9]{64})"\},$', text, re.MULTILINE)
-    previous = dict(sorted(entries))
-    require(previous and lookup_header(previous) == text, "generated A2 lookup header is invalid")
-    for name, digest in previous.items():
-        parse_pin(name, digest)
+    except FileNotFoundError:
+        return None
+    except UnicodeDecodeError as error:
+        raise ValueError("generated A2 lookup header is invalid") from error
+    entries = re.findall(r'^    \{"([^"]+)", "([a-f0-9]{64})"\},$', text, re.MULTILINE)
+    previous = checked_pins(entries)
+    require(lookup_header(previous) == text, "generated A2 lookup header is invalid")
     return previous
+
+
+def verify_sources(directory, pins):
+    for name, digest in pins.items():
+        with open_file(directory, name) as (source, info):
+            require(record_digest(source, info.st_size, name) == digest,
+                    f"record SHA-256 mismatch: {name}")
+
+
+def install_generation(inputs, destination, metadata, receipt, pins, *, bundle=False):
+    # A previous generation is authority only for retiring its own intact
+    # files. Never repair unexpected or tampered files as part of an update.
+    previous = previous_generation(metadata, receipt)
+    present = RESOURCE_NAME in os.listdir(destination)
+    if not bundle and bool(previous) != present:
+        raise ValueError("generated A2 stage is incomplete. Remove the generated stage and reconfigure")
+    with subdirectory(destination, RESOURCE_NAME) as resources:
+        if present:
+            expected = previous or pins
+            names = set(os.listdir(resources))
+            require(names <= expected.keys(), f"unexpected entries in {RESOURCE_NAME}: {sorted(names - expected.keys())}")
+            require(names == expected.keys(), "missing approved records in generated A2 directory")
+            verify_sources(resources, expected)
+            if previous == pins:
+                return
+        for name, digest in pins.items():
+            if present and previous and previous.get(name) == digest:
+                continue
+            with open_file(inputs, name) as (source, info), replacement(resources, name) as copy:
+                require(record_digest(source, info.st_size, name, copy) == digest,
+                        f"record SHA-256 mismatch: {name}")
+        if present and previous:
+            for name in previous.keys() - pins.keys():
+                os.unlink(name, dir_fd=resources)
+        require(set(os.listdir(resources)) == pins.keys(), "unexpected entries after staging")
+        verify_sources(resources, pins)
+        with replacement(metadata, receipt) as generated:
+            generated.write(lookup_header(pins).encode("utf-8"))
 
 
 def stage(args):
@@ -196,71 +287,39 @@ def stage(args):
             data = source.read()
         require(hashlib.sha256(data).hexdigest() == args.manifest_sha256, "manifest SHA-256 mismatch")
         pins = approval_pins(data, args.sdk_version, args.provider_build)
-
-        # Check all approved bytes in private scratch before updating the build tree.
-        # Only the generated stage directory may be enumerated.
-        with open_directory(output.parent):
-            output.mkdir(mode=0o755, exist_ok=True)
-        with open_directory(output) as stage_dir, tempfile.TemporaryDirectory(prefix=".a2-", dir=output) as scratch:
-            resources = output / RESOURCE_NAME
-            previous_pins = existing_stage_pins(output)
-            check_resources(resources, pins, check_hashes=False)
-            if previous_pins == pins:
-                check_resources(resources, pins, complete=True, check_hashes=True)
-            header = output / HEADER_NAME
-            if os.path.lexists(header):
-                with open_directory(output) as directory, open_file(directory, HEADER_NAME):
-                    pass
-
-            for name, digest in pins.items():
-                with open_file(inputs, name) as (source, info), (Path(scratch) / name).open("wb") as copy:
-                    require(record_digest(source, info.st_size, name, copy) == digest,
-                            f"record SHA-256 mismatch: {name}")
-
-            generated = Path(scratch) / HEADER_NAME
-            generated.write_text(lookup_header(pins), encoding="utf-8")
-            resources.mkdir(mode=0o755, exist_ok=True)
-            with open_directory(resources) as directory:
-                os.fchmod(directory, 0o755)
-            targets = [resources / name for name in pins]
-            for target in [*targets, header]:
-                copy = Path(scratch) / target.name
-                copy.chmod(0o644)
-                if not unchanged(copy, target):
-                    copy.replace(target)
-            os.fchmod(stage_dir, 0o755)
-            check_resources(resources, pins, complete=True, check_hashes=True)
-
-    # Only safe, canonical names and hex hashes reach CMake's list handling.
+        verify_sources(inputs, pins)
+        with open_directory(output.parent) as parent, subdirectory(parent, output.name) as stage_dir:
+            install_generation(inputs, stage_dir, stage_dir, HEADER_NAME, pins)
+    # Reopen through the public path for the independent consumer check.
+    audit_stage(output, pins)
     for name, digest in pins.items():
         print(f"{name}:{digest}")
 
 
-def unchanged(copy, target):
-    try:
-        with open_directory(target.parent) as parent, open_file(parent, target.name) as (current, info):
-            if stat.S_IMODE(info.st_mode) != 0o644 or info.st_size != copy.stat().st_size:
-                return False
-            with copy.open("rb") as proposed:
-                for block in iter(lambda: proposed.read(1024 * 1024), b""):
-                    if block != current.read(len(block)):
-                        return False
-                return not current.read(1)
-    except FileNotFoundError:
-        return False
-
-
-def audit(args):
-    pins = {}
-    for entry in args.pin:
-        name, _, digest = entry.partition(":")
-        parse_pin(name, digest)
-        pins[name] = digest
-    output = Path(args.output)
-    require(existing_stage_pins(output) == pins, "generated A2 lookup does not match approved records")
+def audit_stage(output, pins):
+    with open_directory(output) as directory:
+        require(previous_generation(directory, HEADER_NAME) == pins,
+                "generated A2 lookup does not match approved records")
     check_resources(output / RESOURCE_NAME, pins, complete=True)
-    bundle_resources = Path(args.bundle_contents) / "Resources" / RESOURCE_NAME
-    check_resources(bundle_resources, pins, complete=True)
+
+
+def audit(args, *, populate=False):
+    pins = checked_pins(entry.split(":", 1) if ":" in entry else (entry, "") for entry in args.pin)
+    output = Path(args.output)
+    contents = Path(args.bundle_contents)
+    audit_stage(output, pins)
+    if populate:
+        # Only this build's product directories can receive generated data.
+        relative = contents.relative_to(output.parent)
+        require(len(relative.parts) >= 2 and relative.name == "Contents" and ".." not in relative.parts
+                and not contents.is_relative_to(output), "invalid A2 bundle output directory")
+        receipt = hashlib.sha256(os.fsencode(relative)).hexdigest() + ".pins"
+        with open_directory(output.parent) as root, open_directory(output) as stage_dir, \
+                open_directory(output / RESOURCE_NAME) as source, \
+                subdirectory(stage_dir, "BundlePins") as metadata, \
+                bundle_directory(root, relative) as resources:
+            install_generation(source, resources, metadata, receipt, pins, bundle=True)
+    check_resources(contents / "Resources" / RESOURCE_NAME, pins, complete=True)
 
 
 def main():
@@ -272,16 +331,17 @@ def main():
     prepare.add_argument("--sdk-version", required=True)
     prepare.add_argument("--provider-build", required=True)
     prepare.add_argument("--output", required=True)
-    check = commands.add_parser("audit", allow_abbrev=False)
-    check.add_argument("--output", required=True)
-    check.add_argument("--bundle-contents", required=True)
-    check.add_argument("pin", nargs="+")
+    for mode in ("populate", "audit"):
+        check = commands.add_parser(mode, allow_abbrev=False)
+        check.add_argument("--output", required=True)
+        check.add_argument("--bundle-contents", required=True)
+        check.add_argument("pin", nargs="+")
     args = parser.parse_args()
     try:
         if args.command == "stage":
             stage(args)
         else:
-            audit(args)
+            audit(args, populate=args.command == "populate")
     except (OSError, ValueError, RecursionError) as error:
         parser.exit(1, f"A2 calibration: {error}\n")
 

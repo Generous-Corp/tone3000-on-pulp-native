@@ -265,6 +265,74 @@ class StagingTest(unittest.TestCase):
         (self.records_dir / FULL).unlink()
         self.command([*audit, *pins], "missing approved records")
 
+    def test_audit_rejects_malformed_pin_sets_before_lookup(self):
+        pins = self.command(self.stage_args()).splitlines()
+        audit = ["audit", f"--output={self.output}", f"--bundle-contents={self.bundle}"]
+        shutil.copytree(self.records_dir, self.bundle / "Resources" / RESOURCE_NAME)
+        for bad, error in (
+            ([*pins, pins[0]], "duplicate or case-colliding"),
+            ([*pins, pins[0].replace("Mac", "MAC")], "duplicate or case-colliding"),
+            (pins[:1], "expected both Lite and Full"),
+            ([pins[0].split(":")[0] + ":" + "0" * 64, *pins], "duplicate or case-colliding"),
+        ):
+            with self.subTest(bad=bad):
+                self.command([*audit, *bad], error)
+
+    def test_withdraw_pair_in_stage_and_bundle(self):
+        extra = {name.replace("123,4", "222,1"): data + b"second" for name, data in PAYLOADS.items()}
+        large = deepcopy(self.approvals)
+        for name, data in extra.items():
+            (self.inputs / name).write_bytes(data)
+            large["records"].append({"filename": name, "sha256": sha256(data)})
+        pins = self.command(self.stage_args(**{"manifest-sha256": self.write_manifest(large)})).splitlines()
+        bundle = [f"--output={self.output}", f"--bundle-contents={self.bundle}"]
+        self.command(["populate", *bundle, *pins])
+        self.write_manifest(self.approvals)
+        pins = self.command(self.stage_args()).splitlines()
+        self.command(["populate", *bundle, *pins])
+        self.command(["audit", *bundle, *pins])
+        for directory in (self.records_dir, self.bundle / "Resources" / RESOURCE_NAME):
+            self.assertEqual(set(os.listdir(directory)), set(PAYLOADS))
+        for name in extra:
+            self.assertTrue((self.inputs / name).is_file())
+
+    def test_retire_pair_from_valid_previous_stage(self):
+        large = deepcopy(self.approvals)
+        for name, data in PAYLOADS.items():
+            name = name.replace("123,4", "555,5")
+            (self.inputs / name).write_bytes(data)
+            large["records"].append({"filename": name, "sha256": sha256(data)})
+        self.command(self.stage_args(**{"manifest-sha256": self.write_manifest(large)}))
+        self.write_manifest(self.approvals)
+        self.command(self.stage_args())
+        self.assertEqual(set(os.listdir(self.records_dir)), set(PAYLOADS))
+
+    def test_retired_bundle_inventory_survives_missing_index(self):
+        target = self.root / "retired/Removed.aaxplugin/Contents/Resources" / RESOURCE_NAME
+        target.mkdir(parents=True)
+        (target / LITE).write_bytes(PAYLOADS[LITE])
+        args = ["cmake", f"-DT3K_A2_BUNDLE_ROOT={self.root}",
+                f"-DT3K_A2_BUNDLE_INDEX={self.root}/missing", "-P", CMAKE_MODULE]
+        result = subprocess.run(args, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Removed.aaxplugin", result.stderr)
+        self.assertEqual((target / LITE).read_bytes(), PAYLOADS[LITE])
+
+    def test_population_refuses_linked_destination_before_any_copy(self):
+        pins = self.command(self.stage_args()).splitlines()
+        otherwise_empty = self.root / "untouched"
+        otherwise_empty.mkdir()
+        self.bundle.mkdir(parents=True)
+        resources = self.bundle / "Resources"
+        for location in (resources, resources / RESOURCE_NAME):
+            with self.subTest(location=location):
+                location.parent.mkdir(exist_ok=True)
+                location.symlink_to(otherwise_empty, target_is_directory=True)
+                self.command(["populate", f"--output={self.output}",
+                              f"--bundle-contents={self.bundle}", *pins], "A2 calibration:")
+                self.assertEqual(list(otherwise_empty.iterdir()), [])
+                location.unlink()
+
     def cmake(self, content, *params):
         script = self.root / "fixture.cmake"
         script.write_text(f'cmake_minimum_required(VERSION 3.24)\n{content}\n')
@@ -452,6 +520,34 @@ class StagingTest(unittest.TestCase):
         self.assertIn("record SHA-256 mismatch", result.stdout + result.stderr)
         extension.write_bytes(PAYLOADS[FULL])
 
+        # A pre-existing link must fail before any calibration copy,
+        # even when the normal build graph is up to date.
+        resource_dir = bundle_resource("Standalone")
+        original = resource_dir.rename(fixture / "good resources")
+        outside = fixture / "empty external directory"
+        outside.mkdir()
+        resource_dir.symlink_to(outside, target_is_directory=True)
+        result = build_all(expected=1, targets=("Tone3000Native_Standalone",))
+        self.assertIn("A2 calibration:", result.stdout + result.stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+        resource_dir.unlink()
+        original.rename(resource_dir)
+
+        # Every format has its own previous generation. One can skip a
+        # reconfigure and still retire its own approved pair later.
+        larger = dict(PAYLOADS)
+        for name, data in PAYLOADS.items():
+            new_name = name.replace("123,4", "222,2")
+            larger[new_name] = data + b"second"
+            (inputs / new_name).write_bytes(larger[new_name])
+        configure(write_manifest_for(larger))
+        build_all(targets=release)
+        self.assertEqual(set(os.listdir(resource_dir)), set(larger))
+        configure(write_manifest_for(PAYLOADS))
+        build_all()
+        for format_name in extensions:
+            bundle_resource(format_name)
+
         changed = dict(PAYLOADS)
         changed[FULL] = b"legitimate pin update"
         (inputs / FULL).write_bytes(changed[FULL])
@@ -506,6 +602,10 @@ class StagingTest(unittest.TestCase):
         stale = build_all(expected=1, targets=("Tone3000Native_Standalone",))
         self.assertIn("Stale A2 calibration directory after opt-out", stale.stdout + stale.stderr)
 
+        # Discard all staging metadata, including any old index.
+        # The stale AAX product remains outside every current target.
+        shutil.rmtree(build / "Tone3000A2Calibration")
+        self.assertFalse((build / "Tone3000A2BundlePaths").exists())
         # CMake --fresh drops cached pins but retains the built bundles.
         fresh = subprocess.run(
             ["cmake", "--fresh", "-S", fixture, "-B", build, "-G", "Ninja",

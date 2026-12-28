@@ -10,19 +10,25 @@ endfunction()
 if(CMAKE_SCRIPT_MODE_FILE AND DEFINED T3K_A2_OPT_OUT_BUNDLE_CONTENTS)
     _t3k_check_retired("${T3K_A2_OPT_OUT_BUNDLE_CONTENTS}")
     return()
-elseif(CMAKE_SCRIPT_MODE_FILE AND DEFINED T3K_A2_BUNDLE_INDEX)
-    # Entries are data, never CMake scripts. A target can disappear on
-    # reconfigure, along with the generator expression for its bundle.
-    file(GLOB _entries LIST_DIRECTORIES FALSE "${T3K_A2_BUNDLE_INDEX}/*.path")
+elseif(CMAKE_SCRIPT_MODE_FILE AND DEFINED T3K_A2_BUNDLE_ROOT)
+    # Scan the dedicated binary tree, including products whose targets
+    # disappeared. A clean configure may have erased all cached metadata.
+    cmake_policy(SET CMP0009 NEW)
+    if(NOT IS_ABSOLUTE "${T3K_A2_BUNDLE_ROOT}" OR
+       NOT IS_DIRECTORY "${T3K_A2_BUNDLE_ROOT}" OR IS_SYMLINK "${T3K_A2_BUNDLE_ROOT}" OR
+       T3K_A2_BUNDLE_ROOT STREQUAL "/")
+        message(FATAL_ERROR "Invalid A2 build root")
+    endif()
+    file(GLOB_RECURSE _entries LIST_DIRECTORIES TRUE "${T3K_A2_BUNDLE_ROOT}/*")
     foreach(_entry IN LISTS _entries)
-        if(IS_SYMLINK "${_entry}")
-            message(FATAL_ERROR "Invalid A2 bundle path entry: ${_entry}")
+        if(_entry MATCHES "/Contents$" OR _entry MATCHES "[.](app|aaxplugin|appex|vst3|clap|component)$")
+            if(IS_SYMLINK "${_entry}")
+                message(FATAL_ERROR "Linked A2 bundle path during retirement: ${_entry}")
+            endif()
+            if(_entry MATCHES "/Contents$")
+                _t3k_check_retired("${_entry}")
+            endif()
         endif()
-        file(READ "${_entry}" _contents)
-        if(NOT IS_ABSOLUTE "${_contents}" OR NOT _contents MATCHES "/Contents$")
-            message(FATAL_ERROR "Invalid A2 bundle path entry: ${_entry}")
-        endif()
-        _t3k_check_retired("${_contents}")
     endforeach()
     return()
 endif()
@@ -84,63 +90,39 @@ function(t3k_add_a2_calibration_resources target)
     endif()
     # A fresh configure can discard every cached option while retaining
     # earlier bundles. Always verify absence on the Python-free path.
-    set(_index "${CMAKE_CURRENT_BINARY_DIR}/Tone3000A2BundlePaths")
+    if(CMAKE_CURRENT_BINARY_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+        message(FATAL_ERROR "Use a dedicated build directory for TONE3000 bundles")
+    endif()
     if(NOT _a2_enabled)
         add_custom_target(${target}_A2RetiredBundles
-            COMMAND "${CMAKE_COMMAND}" "-DT3K_A2_BUNDLE_INDEX=${_index}"
+            COMMAND "${CMAKE_COMMAND}" "-DT3K_A2_BUNDLE_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
                 -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
             VERBATIM)
     else()
-        # file(GENERATE) replaces the target/configuration entry at the
-        # end of this configure. Retain each earlier destination once, even
-        # if a still-enabled format changes output name or directory.
-        file(GLOB previous LIST_DIRECTORIES FALSE "${_index}/${target}_*.path")
-        foreach(entry IN LISTS previous)
-            if(IS_SYMLINK "${entry}")
-                message(FATAL_ERROR "Invalid A2 bundle path entry: ${entry}")
-            endif()
-            file(SHA256 "${entry}" digest)
-            set(history "${_index}/previous-${digest}.path")
-            if(IS_SYMLINK "${history}")
-                message(FATAL_ERROR "Invalid A2 bundle path entry: ${history}")
-            endif()
-            file(COPY_FILE "${entry}" "${history}" ONLY_IF_DIFFERENT)
-        endforeach()
         target_include_directories(${target}_Core PUBLIC "${_a2_stage}")
         target_compile_definitions(${target}_Core PUBLIC T3K_HAS_A2_CALIBRATION_APPROVALS=1)
-        set_source_files_properties(${_a2_resources} PROPERTIES
-            HEADER_FILE_ONLY TRUE
-            MACOSX_PACKAGE_LOCATION Resources/A2Calibration)
     endif()
     foreach(format IN ITEMS Standalone AU CLAP VST3 AAX AUv3 AUv3Host)
         set(bundle "${target}_${format}")
         if(TARGET ${bundle})
-            set(bundle_records)
             if(_a2_enabled)
-                # Preserve actual Pulp output paths outside CMakeFiles so
-                # --fresh and disabled AAX or AUv3 targets cannot hide them.
-                file(GENERATE OUTPUT "${_index}/${bundle}-$<CONFIG>.path"
-                    CONTENT "$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>")
-                target_sources(${bundle} PRIVATE ${_a2_resources})
-                foreach(resource IN LISTS _a2_resources)
-                    cmake_path(GET resource FILENAME name)
-                    list(APPEND bundle_records "$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>/Resources/A2Calibration/${name}")
-                endforeach()
-                set(audit_command "${Python3_EXECUTABLE}" -B "${_a2_helper}" audit
-                    "--output=${_a2_stage}"
+                # The helper owns all record writes, including replacements.
+                # CMake's normal resource copy runs before target audits and
+                # can follow a reused bundle's linked resource directory.
+                set(args "--output=${_a2_stage}"
                     "--bundle-contents=$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>"
                     ${_a2_pins})
+                set(install_command "${Python3_EXECUTABLE}" -B "${_a2_helper}" populate ${args})
+                set(audit_command "${Python3_EXECUTABLE}" -B "${_a2_helper}" audit ${args})
             else()
                 add_dependencies(${bundle} ${target}_A2RetiredBundles)
                 set(audit_command "${CMAKE_COMMAND}"
                     "-DT3K_A2_OPT_OUT_BUNDLE_CONTENTS=$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>"
                     -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}")
+                set(install_command ${audit_command})
             endif()
-            # Depend on CMake's bundle copies so the audit sees the new bytes.
-            # Keep it on the bundle path even for explicit incremental targets.
             add_custom_target(${bundle}_A2CalibrationAudit
-                COMMAND ${audit_command}
-                DEPENDS ${bundle_records}
+                COMMAND ${install_command}
                 VERBATIM)
             add_dependencies(${bundle} ${bundle}_A2CalibrationAudit)
             add_custom_command(TARGET ${bundle} POST_BUILD
