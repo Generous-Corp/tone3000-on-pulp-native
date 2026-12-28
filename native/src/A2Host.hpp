@@ -3,6 +3,7 @@
 #include "A2CallbackTiming.hpp"
 #include "A2GpuStatus.hpp"
 #include "A2TimingSelection.hpp"
+#include "A2Worker.hpp"
 #include "GpuNam.hpp"
 #include "NamTiers.hpp"
 #if T3K_HAS_A2_PROVIDER_API
@@ -64,6 +65,7 @@ struct StageStatus {
   bool eligible = false;
   bool providerActive = false;
   EarlyCallback earlyCallback{};
+  A2WorkerMode worker = A2WorkerMode::none; // Kept after a stop.
 
   void noteScheduleStop(EarlyCallback gap) noexcept {
     providerActive = eligible = false;
@@ -126,6 +128,7 @@ public:
   StageStatus status(const GpuNam* gpu) const noexcept {
     auto result = status_;
 #if T3K_HAS_A2_PROVIDER_API
+    if (gpu) result.worker = gpu->a2WorkerMode();
     if (result.providerActive && gpu) {
       const auto actual = gpu->a2Status();
       if (!GpuNam::a2Running(actual)) {
@@ -227,9 +230,13 @@ public:
 
   // Only the audio thread writes the time stamp. All stages in the rig share
   // the outer callback's stamp even if the converter splits an input block.
-  void beginCallback(GpuNam& gpu, std::uint64_t start, std::size_t frames, bool realtime) noexcept {
+  void beginCallback(GpuNam& gpu, std::uint64_t start, std::size_t frames, bool realtime,
+                     bool currentObservation = true) noexcept {
+    // A stale observation can stop delivery during live playback. Only
+    // an offline host may wait for the worker, even after delivery stops.
     gpu.setOffline(!realtime);
-    if (!schedule_.stopped() && !schedule_.beginCallback(start, frames, realtime)) stopDelivery(gpu);
+    if (!schedule_.stopped() && !schedule_.beginCallback(start, frames, realtime && currentObservation))
+      stopDelivery(gpu);
   }
 
   NamBlockTiming timing(GpuNam& gpu, std::size_t count, std::size_t remaining) noexcept {

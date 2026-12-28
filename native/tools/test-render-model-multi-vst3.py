@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import struct
 import subprocess
 import sys
@@ -311,14 +312,24 @@ def check_partial_a2_lanes(renderer: Path, model: Path) -> None:
         paced = subprocess.run([renderer, model, audio, output, timings, "--pace", "on", "--gate", "off",
                                 "--block", "128", "--deadline-telemetry", deadline],
                                text=True, capture_output=True, check=False, timeout=60)
-        if paced.returncode:
-            raise AssertionError(f"could not capture timing bytes: {paced.stderr}")
+        if (paced.returncode or "a2_renderer_header role=reference" not in paced.stdout or
+                "a2_worker " in paced.stderr):
+            raise AssertionError(f"single A2 reference failed (exit {paced.returncode}): {paced.stderr}")
         for path, label in ((timings, "timing_sha256"), (deadline, "deadline_sha256")):
             payload = path.read_bytes()
             if (b"\r" in payload or len(payload.splitlines()) != 32 or
                     f"{label}={hashlib.sha256(payload).hexdigest()}" not in paced.stdout):
                 raise AssertionError(f"{label} did not cover the exact 32 lines on disk: {paced.stdout}")
-    print("PASS: partial A2 impulse, shared inputs and byte-exact timing digests")
+        # Unlike the shared input case, this takes every per-lane report path.
+        # Worker reporting must not read a host after release, even on CPU.
+        rng = random.Random(302)
+        write_float_stereo(audio, [(x, 0.77*x) for x in
+                                   (rng.uniform(-0.3, 0.3) for _ in range(4096))])
+        multi = subprocess.run(command, text=True, capture_output=True, check=False, timeout=60)
+        if (multi.returncode or "a2_renderer_header role=reference" not in multi.stdout or
+                multi.stdout.count("instance_gpu index=") != 4 or "a2_worker " in multi.stderr):
+            raise AssertionError(f"four A2 references failed (exit {multi.returncode}): {multi.stderr}")
+    print("PASS: partial A2 impulse, shared inputs, timing digests and single/four A2 teardown")
 
 
 def main() -> int:

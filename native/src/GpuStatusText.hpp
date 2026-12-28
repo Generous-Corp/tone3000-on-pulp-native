@@ -47,6 +47,8 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status,
   if (detail == GpuStatusDetail::Full)
     text += " · GPU blocks " + std::to_string(status.gpuBlocks) +
             " · Fallback " + std::to_string(status.fallbackBlocks);
+  if (detail == GpuStatusDetail::Full && status.a2FallbackWorkers)
+    text += " · A2 worker without real-time priority";
   if (status.cpuStages > 0 || !status.a2Refusal.empty()) {
     if (status.cpuStages > 0) text += " · CPU NAM " + std::to_string(status.cpuStages);
     // A delayed stage can coexist with a model that never started a GPU session.

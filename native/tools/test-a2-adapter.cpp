@@ -9,14 +9,17 @@
 #include <NAM/slimmable.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <span>
 #include <stdexcept>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -61,6 +64,7 @@ std::unique_ptr<nam::DSP> selected(const Bytes& bytes) {
 struct Trace final : NamShadowObserver {
   std::array<GpuAudioCallbackTiming, 1024> timing{};
   unsigned blocks{}, shadowBlocks{}, offlineBlocks{};
+  std::atomic<bool>* offlineEntered = nullptr;
   bool beforeProcess() noexcept override { return true; }
   void afterProcess() noexcept override {}
   void startingTeardown() noexcept override {}
@@ -71,6 +75,7 @@ struct Trace final : NamShadowObserver {
   }
   // The SDK refuses a block without timing before any GPU submission.
   void beforeA2ShadowBlock(const NamBlockTiming& block, bool offline) noexcept override {
+    if (offline && offlineEntered) offlineEntered->store(true, std::memory_order_release);
     ++shadowBlocks;
     offlineBlocks += offline;
     timedAfterStop |= block.callback_start_ns != 0;
@@ -103,6 +108,12 @@ struct NamStageTestAccess {
   }
 
   static constexpr unsigned historyBlocks = GpuNam::historyBlocks;
+  static bool sdkWorkerRuns(const GpuNam& node) { return node.transport_.stats().worker_interactive_qos; }
+  static bool ownWorkerRuns(const GpuNam& node) { return node.worker_.active(); }
+  static bool workerStep(GpuNam& node) { return node.workerStep(); }
+  static void yieldWorker(GpuNam& node) { node.yieldWorker(); }
+  static std::unique_lock<std::mutex> holdWorkerTurn(GpuNam& node) { return std::unique_lock(node.workerTurn_); }
+
   // An A1 stage uses the same transport without callback timing.
   static void asA1(GpuNam& node, std::size_t warmBlocks) {
     node.a2_ = false;
@@ -144,7 +155,8 @@ struct NamStageTestAccess {
 
   // Keep a refused CPU model for observation, with no GPU worker or record.
   static std::unique_ptr<GpuNam> cpuOnly(const Bytes& bytes, nam::DSP& cpu, Trace& trace,
-                                          pulp::gpu_audio::GpuA2HostSetup setup) {
+                                          pulp::gpu_audio::GpuA2HostSetup setup,
+                                          A2Worker::Policy worker = nullptr) {
     using namespace pulp::gpu_audio;
     constexpr auto runtime = a2::providerConfig;
     auto state = GpuNam::makeCpuState(cpu, &trace);
@@ -168,7 +180,8 @@ struct NamStageTestAccess {
               node->a2Status().refusal == GpuA2Refusal::NoRecord,
           "diagnostic node must remain an uncalibrated CPU model");
     check(node->prepareReserve(Json::parse(bytes), index) &&
-              node->startTransport(runtime.lead, runtime.ring, false),
+              (worker ? node->startA2Transport(runtime.lead, runtime.ring, worker)
+                      : node->startTransport(runtime.lead, runtime.ring, false)),
           "could not prepare diagnostic delay path");
     return node;
   }
@@ -281,7 +294,8 @@ struct HostCell {
   std::uint64_t expectedGap{};
   std::uint32_t expectedMaxBlocks{};
 
-  HostCell(const Bytes& bytes, unsigned rate, unsigned frames) {
+  HostCell(const Bytes& bytes, unsigned rate, unsigned frames,
+           [[maybe_unused]] A2Worker::Policy worker = nullptr) {
     const auto prepared = a2::prepareCallbackTiming(rate, frames);
     const auto numerator = static_cast<std::uint64_t>(frames) * modelRate;
     const auto denominator = static_cast<std::uint64_t>(rate) * q;
@@ -313,7 +327,7 @@ struct HostCell {
     prepared.applyTo(setup);
 #endif
     setup.instances = 4;
-    adapter = NamStageTestAccess::cpuOnly(bytes, *cpu, trace, setup);
+    adapter = NamStageTestAccess::cpuOnly(bytes, *cpu, trace, setup, worker);
 #else
     check(!host.admitted() && host.status(nullptr).reason == "sdk_unavailable",
           "diagnostic SDK claimed A2 admission");
@@ -829,23 +843,169 @@ void refusedAfterActivation(const Bytes& bytes, const Json& tier) {
             << cell.trace.blocks << " reserve_blocks=" << protection.protectedCpuBlocks.load() << '\n';
 }
 
+// Either thread drives the same transport. The model is refused, so this
+// proves selection, audio and teardown, not GPU delivery.
+void workerSelection(const Bytes& bytes, const Json& tier) {
+  const auto run = [&](A2Worker::Policy policy) {
+    Trace trace;
+    auto cpu = selected(bytes);
+    GpuA2HostSetup setup{};
+    a2::prepareCallbackTiming(modelRate, q).applyTo(setup);
+    setup.instances = 4;
+    auto adapter = NamStageTestAccess::cpuOnly(bytes, *cpu, trace, setup, policy);
+    const auto mode = adapter->a2WorkerMode();
+    // The SDK worker reports its class from its own thread.
+    for (unsigned i = 0; i < 1000 && mode == A2WorkerMode::sdk_fallback &&
+                         !NamStageTestAccess::sdkWorkerRuns(*adapter); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(NamStageTestAccess::ownWorkerRuns(*adapter) == (mode == A2WorkerMode::realtime) &&
+              NamStageTestAccess::sdkWorkerRuns(*adapter) == (mode == A2WorkerMode::sdk_fallback),
+          "A2 transport had no worker or two");
+    DelayedReference reference(tier);
+    GpuRigProtection protection;
+    for (unsigned block = 0; block < 40; ++block) {
+      std::array<NAM_SAMPLE, q> input{}, output{};
+      for (unsigned i = 0; i < q; ++i) input[i] = signal(block * q + i, 0);
+      adapter->processBlock(input.data(), output.data(), q, protection,
+                            {900'000'000ULL + block * 2'666'667ULL, 2'666'666, 0, 1});
+      reference.compare(input.data(), output.data(), q);
+    }
+    check(reference.peak > 0, "worker selection test had no wet audio");
+    check(adapter->latencySamples() == stageDelay, "worker selection changed A2 latency");
+    return mode;
+  };
+  check(run([](std::uint64_t) noexcept { return false; }) == A2WorkerMode::sdk_fallback,
+        "refused time constraint did not select the SDK worker");
+#if defined(__APPLE__)
+  check(run(A2Worker::setTimeConstraint) == A2WorkerMode::realtime, "time constraint was not granted");
+#endif
+  std::cout << "a2_worker_selection=2 simulated_refusal=1\n";
+}
+
+#if defined(__APPLE__)
+// Our worker beside real 44.1 kHz callbacks, with none, one or two blocks each.
+void workerAtHostRate(const Bytes& bytes, const Json& tier, unsigned frames) {
+  constexpr unsigned rate = 44100;
+  ChainRate chain;
+  chain.prepare(rate, static_cast<int>(frames));
+  RateSchedule schedule{rate, frames};
+  GpuRigProtection protection;
+  HostCell cell(bytes, rate, frames, A2Worker::setTimeConstraint);
+  DelayedReference reference(tier);
+  std::array<unsigned, 3> mix{};
+  for (unsigned i = 0; i < 300; ++i) {
+    const auto before = cell.trace.blocks;
+    runHostCallback(cell, chain, schedule, frames, protection, true, false, &reference);
+    ++mix.at(cell.trace.blocks - before);
+  }
+  check(cell.adapter->a2WorkerMode() == A2WorkerMode::realtime && NamStageTestAccess::ownWorkerRuns(*cell.adapter) &&
+            reference.peak > 1.e-6f && !protection.dropouts.load(),
+        "the A2 worker changed a resampled stream");
+  check(frames == 128 ? mix[2] > 20 && !mix[0] : mix[0] > 100 && !mix[2], "the 44.1 kHz callback mix was not exercised");
+  std::cout << "a2_worker_rate=44100 frames=" << frames << " callbacks_with_0_1_2_blocks=" << mix[0] << '/'
+            << mix[1] << '/' << mix[2] << '\n';
+}
+
+// The worker must stay out of the transport from the start of an offline
+// render until a realtime block has run.
+void workerYields(const Bytes& bytes) {
+  HostCell cell(bytes, modelRate, q, A2Worker::setTimeConstraint);
+  GpuRigProtection protection;
+  auto& node = *cell.adapter;
+  check(NamStageTestAccess::workerStep(node), "a realtime worker step was refused");
+  std::atomic<bool> yielded{false};
+  auto turn = NamStageTestAccess::holdWorkerTurn(node);
+  std::thread offline([&] {
+    NamStageTestAccess::yieldWorker(node);
+    yielded = true;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  const bool waited = !yielded;
+  turn.unlock();
+  offline.join();
+  check(waited, "an offline render did not wait for the worker step in progress");
+  check(!NamStageTestAccess::workerStep(node) && !NamStageTestAccess::workerStep(node),
+        "the worker entered an offline render");
+  Audio input{}, output{};
+  node.processBlock(input.data(), output.data(), q, protection, {900'000'000ULL, 2'666'666, 0, 1});
+  check(NamStageTestAccess::workerStep(node), "the worker did not return after a realtime block");
+}
+#endif
+
 // Stop a live stage while its schedule still supplies valid deadlines, then
 // check that none of them reaches the transport. An offline render must drive
 // the shadow synchronously, because it can outrun the shadow worker.
-void stopWithHealthySchedule(const Bytes& bytes, const Json& tier, bool offline) {
-  HostCell cell(bytes, modelRate, q);
+// The A2 worker must leave the transport alone for exactly those blocks.
+void stopWithHealthySchedule(const Bytes& bytes, const Json& tier, unsigned offlineBlocks,
+                             A2Worker::Policy worker = nullptr) {
+  HostCell cell(bytes, modelRate, q, worker);
   GpuRigProtection protection;
   DelayedReference reference(tier);
   reference.tolerance = 1.7e-5f;  // -95 dBFS
   constexpr unsigned live = 12;
+  if (worker && cell.adapter->a2WorkerMode() == A2WorkerMode::sdk_fallback) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    while (!NamStageTestAccess::sdkWorkerRuns(*cell.adapter) && std::chrono::steady_clock::now() < until)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
   for (unsigned block = 0; block < live + callbacksPastWarming; ++block) {
     const auto stamp = 900'000'000ULL + block * 3'000'000ULL;
     const bool stopped = block >= live;
-    cell.beginCallback(stamp, q, !(stopped && offline));
-    if (block == live && !offline) NamStageTestAccess::simulatePriorActivation(*cell.adapter);
+    const bool offline = stopped && block - live < offlineBlocks;
+    if (worker && block == live && !offline)
+      cell.host.beginCallback(*cell.adapter, stamp, q, true, false);
+    else
+      cell.beginCallback(stamp, q, !offline);
+    if (block == live && !offline && !worker) NamStageTestAccess::simulatePriorActivation(*cell.adapter);
     std::array<float, q> samples{};
     for (unsigned i = 0; i < q; ++i) samples[i] = signal(block * q + i, 0);
-    runStage(cell, samples, q, stamp, protection, stopped, &reference);
+    if (worker && block == live) {
+      // Hold the real worker turn. A live stop must finish before we release
+      // it, whereas an offline render must wait for exclusive access. The
+      // observer handshake proves that the render reached the shadow hook,
+      // rather than merely timing a thread that had not entered the adapter.
+      std::atomic<bool> offlineEntered{false}, done{false};
+      cell.trace.offlineEntered = &offlineEntered;
+      auto turn = NamStageTestAccess::holdWorkerTurn(*cell.adapter);
+      std::exception_ptr failure;
+      std::thread render([&] {
+        try {
+          runStage(cell, samples, q, stamp, protection, stopped, &reference);
+        } catch (...) {
+          failure = std::current_exception();
+        }
+        done = true;
+      });
+      const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      while (!done && !offlineEntered.load(std::memory_order_acquire) &&
+             std::chrono::steady_clock::now() < limit)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      // The hook is immediately before yieldWorker(). Only start checking
+      // exclusion once the offline callback has actually reached it.
+      const bool entered = offlineEntered.load(std::memory_order_acquire);
+      if (offline && entered) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      const bool completedWhileHeld = done;
+      turn.unlock();
+      render.join();
+      cell.trace.offlineEntered = nullptr;
+      if (failure) std::rethrow_exception(failure);
+      if (offline)
+        check(entered && !completedWhileHeld, "an offline render did not wait for an active worker step");
+      else
+        check(!entered && completedWhileHeld, "a live stop waited on the A2 worker");
+    } else {
+      runStage(cell, samples, q, stamp, protection, stopped, &reference);
+    }
+    if (worker) {
+      // After the warming period nothing uses the transport, so it stays as it was.
+      const bool lastOffline = stopped && std::min(block - live, 49u) < offlineBlocks;
+      const auto mode = cell.adapter->a2WorkerMode();
+      const bool ownsWorker = mode == A2WorkerMode::realtime;
+      check(NamStageTestAccess::ownWorkerRuns(*cell.adapter) == ownsWorker &&
+                NamStageTestAccess::sdkWorkerRuns(*cell.adapter) == (mode == A2WorkerMode::sdk_fallback) &&
+                (!ownsWorker || NamStageTestAccess::workerStep(*cell.adapter) != lastOffline),
+            "the A2 worker entered an offline render or lost its selected worker mode");
+    }
     const auto status = cell.adapter->transportStatus();
     const auto verdict = validate_gpu_audio_status(status);
     if (!verdict.accepted()) std::cerr << "block " << block << " error " << static_cast<int>(verdict.error) << '\n';
@@ -853,7 +1013,7 @@ void stopWithHealthySchedule(const Bytes& bytes, const Json& tier, bool offline)
     check(block <= live || status.shadow_delivered_blocks != 0, "the status check saw no shadow counts");
   }
   check(cell.trace.blocks == live && cell.trace.shadowBlocks == 50 && !cell.trace.timedAfterStop &&
-            cell.trace.offlineBlocks == (offline ? 50u : 0u) &&
+            cell.trace.offlineBlocks == std::min(offlineBlocks, 50u) &&
             cell.reserveAfterStop(protection, 0) && reference.peak > 1.e-6f,
         "a stopped live stage offered the GPU more work or left the shadow early");
 }
@@ -939,12 +1099,15 @@ struct RecoveryReference {
 // Without its history the shadow is a miss, and the reserve bridges it. An A1
 // stage then plays its GPU again until the reserve is exact. An A2 stage has no
 // GPU left after a miss, only that shadow. Unless the next block completes its
-// history, the stage stays on the reserve.
-void missWithLostShadowInput(const Bytes& bytes, const Json& tier, bool a1) {
+// history, the stage stays on the reserve. The A2 worker keeps its transport
+// after a bridged block and leaves it alone while the host renders offline.
+void missWithLostShadowInput(const Bytes& bytes, const Json& tier, bool a1,
+                             A2Worker::Policy worker = nullptr) {
   using Source = RecoveryReference::Source;
   constexpr unsigned miss = 70;
+  unsigned bridged = 0;
   for (unsigned age = 0; age <= exactAgain; ++age) {
-    HostCell cell(bytes, modelRate, q);
+    HostCell cell(bytes, modelRate, q, worker);
     if (a1) NamStageTestAccess::asA1(*cell.adapter, recoveryBlocks);
     GpuRigProtection protection;
     RecoveryReference reference(tier);
@@ -955,10 +1118,15 @@ void missWithLostShadowInput(const Bytes& bytes, const Json& tier, bool a1) {
       if (block == miss - age) NamStageTestAccess::loseShadowInput(*cell.adapter);
       if (block != miss && (a1 || !stale || block < miss)) NamStageTestAccess::nextFromGpu(*cell.adapter);
       const auto stamp = 900'000'000ULL + block * 3'000'000ULL;
-      cell.beginCallback(stamp, q, true);
+      const bool offline = worker && stale && !stays && block >= miss + 5 && block < miss + 15;
+      cell.beginCallback(stamp, q, !offline);
       Audio input{}, output{};
       for (unsigned i = 0; i < q; ++i) input[i] = signal(block * q + i, 0);
       cell.adapter->processBlock(input.data(), output.data(), q, protection, cell.timing(q, q));
+      if (worker)
+        check(NamStageTestAccess::workerStep(*cell.adapter) != offline &&
+                  NamStageTestAccess::ownWorkerRuns(*cell.adapter),
+              "the A2 worker left a bridged stage or entered its offline render");
       auto source = Source::full;
       if (stale && block == miss + 1) source = Source::fadeIn;
       else if (stays && block > miss + 1 && block <= miss + recoveryBlocks) source = Source::reserve;
@@ -970,7 +1138,10 @@ void missWithLostShadowInput(const Bytes& bytes, const Json& tier, bool a1) {
             stale ? "a late GPU block was replaced by a shadow without its history"
                   : "a late GPU block stopped a stage whose shadow was exact");
     }
+    bridged += stale && !stays;
+    check(!worker || cell.trace.offlineBlocks == (stale && !stays ? 10u : 0u), "wrong offline part after a bridge");
   }
+  check(bridged != 0, "no stage returned to its transport after a bridge");
 }
 
 // An A1 stage that is still warming plays its GPU. A late block there, with a
@@ -1125,6 +1296,22 @@ void stoppedStatus() {
     GpuNam::reportCpu(stopped);
     check(validate_gpu_audio_status(stopped).accepted(),
           "a stopped stage reported a status that the SDK rejects");
+    // The transport's health read can lose to its writer. The node still
+    // owns the actual shadow and the lifetime counts in that case.
+    GpuAudioStatus node{};
+    node.shadow_mode = GpuAudioShadowMode::Worker;
+    node.shadow_late_blocks = 2;
+    node.shadow_double_miss_blocks = 1;
+    node.shadow_delivered_blocks = 19;
+    stopped.shadow_delivered_blocks = 7;
+    check(validate_gpu_audio_status(stopped).error == GpuAudioStatusError::ShadowCountsWithoutShadow,
+          "missing shadow-mode control did not reproduce the invalid snapshot");
+    GpuNam::reportShadow(stopped, node, 7);
+    check(validate_gpu_audio_status(stopped).accepted() &&
+          stopped.shadow_mode == GpuAudioShadowMode::Worker && stopped.shadow_late_blocks == 2 &&
+          stopped.shadow_double_miss_blocks == 1 && stopped.shadow_delivered_blocks == 7 &&
+          stopped.fallback_blocks == 7 && stopped.provider == GpuAudioProvider::Cpu &&
+          !stopped.delivery_epoch_active, "incoherent shadow status after a missed mirror read");
   }
 }
 
@@ -1277,10 +1464,16 @@ void rateAdapterTiming(const Bytes& bytes, const Json& tier) {
         "schedule oracle accepted an adjacent double or a held quantum");
 #if T3K_HAS_A2_PROVIDER_API
   refusedAfterActivation(bytes, tier);
+  workerSelection(bytes, tier);
+#if defined(__APPLE__)
+  workerAtHostRate(bytes, tier, 128);
+  workerAtHostRate(bytes, tier, 64);
+  workerYields(bytes);
+#endif
   // A cold reserve must be audible, so use the model with a long history.
   const auto history = t3k::fixtures::a2HistoryBytes();
   const auto historyTier = Json::parse(history).at("config").at("submodels").front().at("model");
-  stopWithHealthySchedule(history, historyTier, false);
+  stopWithHealthySchedule(history, historyTier, 0);
   for (const bool offline : {false, true}) stopWithLostShadowInput(history, historyTier, offline);
   for (const bool a1 : {false, true}) missWithLostShadowInput(history, historyTier, a1);
   for (const bool sibling : {false, true})
@@ -1292,7 +1485,17 @@ void rateAdapterTiming(const Bytes& bytes, const Json& tier) {
   clean->ResetAndPrewarm(modelRate, q);
   poisonClears(*poisoned, *clean, NamStageTestAccess::historyBlocks);
   a1History();
-  stopWithHealthySchedule(history, historyTier, true);
+  constexpr unsigned throughout = 1000;
+  stopWithHealthySchedule(history, historyTier, throughout);
+#if defined(__APPLE__)
+  for (const auto offlineBlocks : {0u, 10u, throughout})
+    stopWithHealthySchedule(history, historyTier, offlineBlocks, A2Worker::setTimeConstraint);
+  missWithLostShadowInput(history, historyTier, false, A2Worker::setTimeConstraint);
+#endif
+  // Exercise the SDK-owned worker when the real-time policy is denied. The
+  // same bounded shadow handshake and delayed-audio oracle must still hold.
+  stopWithHealthySchedule(history, historyTier, 10,
+                         [](std::uint64_t) noexcept { return false; });
   earlyCallbackTelemetry(bytes);
   delayedTwoPlusTwo(bytes);
 #endif

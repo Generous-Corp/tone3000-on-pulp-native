@@ -95,6 +95,15 @@ struct RenderShadowReport {
                 << " protected_cpu_blocks=" << status.protectedCpuBlocks;
   }
 
+  // Use the same post-render snapshot as the delivery counters. The hosts
+  // are released before file output, so reporting must never revisit them.
+  static void writeA2Worker(std::size_t index, const Processor::GpuStatus& status) {
+    if (status.a2RealtimeWorkers + status.a2FallbackWorkers)
+      std::cerr << "a2_worker index=" << index << " lead_blocks=" << t3k::a2::providerConfig.lead
+                << " realtime=" << status.a2RealtimeWorkers
+                << " sdk_fallback=" << status.a2FallbackWorkers << '\n';
+  }
+
   static void writeA2(const Processor::GpuStatus& status) {
     if (status.a2LiteStages + status.a2FullStages == 0) return;
     std::cout << " a2_lite_stages=" << status.a2LiteStages
@@ -994,6 +1003,8 @@ int main(int argc, char** argv) {
         t3k::RenderShadowReport::writeA2Evidence(
             *processor, 0, status, measuredA2Realtime, completeA2Capture, input->sample_rate,
             referenceChainDelay, *input, output, a2ControlRole == A2ControlRole::isolated);
+      if (a2Renderer && instanceCount == 1)
+        t3k::RenderShadowReport::writeA2Worker(0, status);
       t3k::RenderShadowReport::writeEarlyCallbacks(status, 0);
       if (status.requested) {
         std::cout << "gpu_blocks=" << status.gpuBlocks << " fallback_blocks=" << status.fallbackBlocks
@@ -1025,6 +1036,7 @@ int main(int argc, char** argv) {
         const auto& processor = static_cast<const t3k::Processor&>(*instance.processor());
         const auto gpu = processor.gpuStatus();
         if (a2Renderer) {
+          t3k::RenderShadowReport::writeA2Worker(instanceIndex, gpu);
           const auto& source = instanceIndex ? laneInputs[instanceIndex - 1] : *input;
           const auto& rendered = instanceIndex ? laneOutputs[instanceIndex - 1] : output;
           t3k::RenderShadowReport::writeA2Evidence(
