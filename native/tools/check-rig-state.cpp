@@ -1265,6 +1265,60 @@ void checkRestoreFade() {
   }
 }
 
+void checkRestoreFadeRateChanges() {
+  using pulp::format::HeadlessHost;
+  pulp::audio::Buffer<float> silence(2, renderBlockFrames), scratch(2, renderBlockFrames);
+  silence.clear();
+  const auto in = std::as_const(silence).view();
+  auto out = scratch.view();
+  for (const int rate : {44100, 48000, 96000}) {
+    HeadlessHost clean(createTone3000);
+    clean.state().set_value(t3k::gateEnabledId, 0.0f);
+    clean.state().set_value(t3k::toneEnabledId, 0.0f);
+    const auto state = clean.save_state();
+    clean.prepare(rate, renderBlockFrames, 2, 2);
+    const auto reference = render(clean);
+    require(std::ranges::any_of(std::span(reference).first(renderBlockFrames),
+                                [](float sample) { return std::abs(sample) > .01f; }),
+            "Restore fade reference was silent during startup");
+    for (const int previousRate : {96000, 48000, 44100}) {
+      // Exercise no restore, a pending restore, a partial fade, and a completed fade.
+      for (const auto& [restore, blocks] : {std::pair{false, 1}, std::pair{true, 0},
+                                           std::pair{true, 1}, std::pair{true, 20}}) {
+        HeadlessHost host(createTone3000);
+        host.state().set_value(t3k::gateEnabledId, 0.0f);
+        host.state().set_value(t3k::toneEnabledId, 0.0f);
+        if (restore) require(host.load_state(state), "Could not restore the fade fixture");
+        host.prepare(previousRate, renderBlockFrames, 2, 2);
+        for (int block = 0; block < blocks; ++block) host.process(out, in);
+        host.prepare(rate, renderBlockFrames, 2, 2);
+        const auto audio = render(host);
+        // A 25 ms fade spans floor(rate / 40) frames. Changing rates can
+        // quantize its progress by at most half a frame at the new rate.
+        const double fadeFrames = rate / 40;
+        const double progress = restore
+            ? static_cast<double>(blocks * renderBlockFrames) / (previousRate / 40) : 1.0;
+        const double rounding = previousRate != rate && progress > 0 && progress < 1
+            ? 0.5 / fadeFrames : 0.0;
+        double peakError = 0.0;
+        for (std::size_t i = 0; i < audio.size(); ++i) {
+          const auto frame = i / (2 * renderBlockFrames) * renderBlockFrames + i % renderBlockFrames;
+          const double gain = std::min(1.0, progress + (frame + 1) / fadeFrames);
+          const double error = std::abs(audio[i] - reference[i] * gain);
+          require(std::isfinite(error), "Nonfinite audio after re-preparing the processor");
+          peakError = std::max(peakError, error - std::abs(reference[i]) * rounding);
+        }
+        if (peakError > 1e-6) {
+          std::cerr << previousRate << " to " << rate << " Hz, prior blocks=" << blocks
+                    << ", restore=" << restore << ", peak error beyond rounding=" << peakError << '\n';
+          throw std::runtime_error("Re-preparing the processor interrupted the restore fade");
+        }
+      }
+    }
+  }
+  std::cout << "Restore fade preserved across all 44.1, 48 and 96 kHz rate pairs.\n";
+}
+
 void checkPreset(const std::filesystem::path& directory, const t3k::Processor& source,
                  const std::vector<float>& expected) {
   const auto path = directory / "rig.tonepreset";
@@ -2224,6 +2278,16 @@ int main(int argc, char** argv) {
       require(!eqProcessor.setBlockSettings(0, settings), "Accepted an invalid EQ band");
       std::cout << "Block EQ passed pre/post processing, partial NAM and IR mix, bypass and state restore.\n";
     }
+    if (argc >= 4) {
+      // Hosted CI supplies a stateful NAM. Leave the model/cabinet-only
+      // checks independent of that fixture's history. The legacy round trip
+      // opts in on a prepared rig, so block GPU acquisition just for it.
+      using namespace pulp::gpu_audio;
+      ScopedGpuAudioForce unavailable(GpuAudioForce::Unavailable);
+      require(forced_unavailable_reason() != GpuAudioUnavailableReason::None,
+              "GPU acquisition was not disabled for preference checks");
+      checkGpuPreferenceState(argv[1]);
+    }
     pulp::format::HeadlessHost reference(createTone3000);
     auto& processor = static_cast<t3k::Processor&>(*reference.processor());
     // Exercise the production default in the hosted acceptance tests.
@@ -2325,6 +2389,7 @@ int main(int argc, char** argv) {
     }
     checkChainHistory(argv[1], argv[2]);
     checkRestoreFade();
+    checkRestoreFadeRateChanges();
     const auto state = reference.save_state();
     pulp::format::HeadlessHost restoredReference(createTone3000);
     require(restoredReference.load_state(state), "Could not restore the reference rig");
