@@ -79,6 +79,14 @@ struct LaggingShadow {
 struct Stream final : t3k::NamShadowObserver {
   bool taken = false;
   unsigned submitted = 0, missAt = 0, dropAt = 0, shadowAt = 0;
+  unsigned shadowOnly = 0;
+  bool timedShadow = false;
+  void beforeA2ShadowBlock([[maybe_unused]] const t3k::NamBlockTiming& timing, bool) noexcept override {
+    ++shadowOnly;
+#if T3K_HAS_A2_PROVIDER_API
+    timedShadow |= timing.callback_start_ns != 0;
+#endif
+  }
   std::uint64_t missMask = 1;  // Bit n misses submission missAt + n.
   std::atomic<bool>* revokeAfterSubmit = nullptr;
   std::unique_ptr<LaggingShadow> lagging;
@@ -254,6 +262,8 @@ struct NamStageTestAccess {
     check(free != slots.streams.end(), "No free simulated transport");
     free->taken = true;
     free->submitted = free->missAt = free->dropAt = free->shadowAt = 0;
+    free->shadowOnly = 0;
+    free->timedShadow = false;
     free->missMask = 1;
     free->revokeAfterSubmit = nullptr;
     free->lagging.reset();
@@ -284,6 +294,13 @@ struct NamStageTestAccess {
   }
   static constexpr int historyBlocks = GpuNam::historyBlocks;
   static unsigned submitted(NamStage& stage) { return stream(stage).submitted; }
+  // A stopped stage can feed the CPU shadow until its reserve has full
+  // history. Those untimed quanta must never be offered to the GPU.
+  static bool shadowContinuedWithoutGpu(NamStage& stage, unsigned prior) {
+    const auto& s = stream(stage);
+    return protectedDelivery(stage) && !stage.a2ProviderActive() && !s.timedShadow &&
+           s.shadowOnly > 0 && s.submitted == prior + s.shadowOnly;
+  }
   static void loseBetweenQuanta(NamStage& stage, GpuRigProtection& protection) {
     std::array<NAM_SAMPLE, 2 * GpuNam::blockSize> input{}, output{};
     auto& streamState = stream(stage);
@@ -930,7 +947,7 @@ void checkObservedHost(const Bytes& bytes) {
     check(p.gpuStatus().a2Refusal == "delivery_stopped",
           "A split callback kept the previous measured shape");
     processHostBlock(host, ceiling);
-    check(slots.attempts == attempts + 1 && Access::submitted(Access::stage(p, 0)) == submitted,
+    check(slots.attempts == attempts + 1 && Access::shadowContinuedWithoutGpu(Access::stage(p, 0), submitted),
           "A size change rearmed a stopped provider");
     p.setGpuRequested(false);
     host.prepare(48000, ceiling, 2, 2);
@@ -947,13 +964,13 @@ void checkObservedHost(const Bytes& bytes) {
     const auto beforeOffline = Access::submitted(Access::stage(p, 0));
     processHostBlock(host, frames, true);
     processHostBlock(host, 128, true);
-    check(Access::submitted(Access::stage(p, 0)) == beforeOffline, "Offline render used a realtime provider");
+    check(Access::shadowContinuedWithoutGpu(Access::stage(p, 0), beforeOffline), "Offline render used a realtime provider");
     check(p.gpuStatus().a2Refusal == "delivery_stopped" && !p.serviceA2Control(),
           "Offline render lost the provider stop latch");
     // A different measured row must not hide or restart a stopped provider.
     for (int i = 0; i < 4; ++i) processHostBlock(host, 128);
     check(p.gpuStatus().a2Refusal == "delivery_stopped" && !p.serviceA2Control() &&
-          Access::submitted(Access::stage(p, 0)) == beforeOffline,
+          Access::shadowContinuedWithoutGpu(Access::stage(p, 0), beforeOffline),
           "A new callback size changed stopped delivery");
     slots.refuse128 = false;
   }
@@ -1583,7 +1600,7 @@ void checkObservedOptInRace(const Bytes& bytes) {
   const auto submitted = Access::submitted(Access::stage(p, 0));
   processHostBlock(host, 32, false, true);
   for (int i = 0; i < 4; ++i) processHostBlock(host, 32);
-  check(p.gpuStatus().a2Refusal == "delivery_stopped" && Access::submitted(Access::stage(p, 0)) == submitted,
+  check(p.gpuStatus().a2Refusal == "delivery_stopped" && Access::shadowContinuedWithoutGpu(Access::stage(p, 0), submitted),
         "A same-size reset continued a previous delivery generation");
 }
 

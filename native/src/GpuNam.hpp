@@ -716,6 +716,7 @@ private:
   bool stageBlock(const pulp::audio::BufferView<const float>& input,
                   [[maybe_unused]] const NamBlockTiming& timing) noexcept {
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    if (path_ == Path::Warming) state_->observer->beforeA2ShadowBlock(timing, rendersOffline());
     return submitTestA2Block(*state_, input.channel_ptr(0), wet_.data());
 #else
     if (path_ == Path::Handoff && !priming_) {
