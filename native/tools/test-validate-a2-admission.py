@@ -805,6 +805,11 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                 (0, dict(empty=True, missed=0)),
                 (0, dict(empty=True, missed=1, late=8)),
                 (0, dict(empty=True, missed=376)),
+                (6, dict(callbacks=1081, quanta=4324, missed=1, late=13)),
+                (6, dict(callbacks=1081, quanta=4324, missed=1, invalid=13)),
+                (6, dict(callbacks=1081, quanta=4312, missed=13, late=1)),
+                (6, dict(callbacks=1081, quanta=4311, missed=13)),
+                (4, dict(callbacks=1, quanta=1, missed=5)),
                 (0, dict(callbacks=1, quanta=2, missed=1)),
                 (4, dict(callbacks=1, quanta=1, missed=0, late=2)),
                 (6, dict(callbacks=1, quanta=3, missed=0, invalid=4)),
@@ -820,6 +825,9 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                 (0, dict(empty=True, missed=0, invalid=1)),
                 (0, dict(callbacks=1, quanta=1, missed=1)),
                 (6, dict(callbacks=0, quanta=2, missed=1)),
+                (4, dict(callbacks=1, quanta=1, missed=3)),
+                (4, dict(callbacks=1, quanta=1, missed=0, invalid=2)),
+                (6, dict(callbacks=1081, quanta=4312, missed=13)),
                 (6, dict(callbacks=1081, quanta=4324, missed=1, late=8))):
             with self.subTest(index=index, **args):
                 record = self.failed_calibration_record(c, index, **args)
