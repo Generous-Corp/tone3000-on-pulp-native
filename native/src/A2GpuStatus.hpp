@@ -48,7 +48,7 @@ constexpr A2GpuExplanation explainA2Gpu(std::string_view reason) noexcept {
   if (reason == "too_few_samples")
     return {"A2 GPU calibration is incomplete. Using CPU.", "A2 test incomplete"};
   if (reason == "failed_cell")
-    return {"A2 GPU calibration failed for this setup. Using CPU.", "A2 test failed"};
+    return {"A2 GPU did not pass testing at this sample rate and buffer size. Using CPU.", "A2 test failed"};
   if (reason == "no_callback_timing")
     return {"A2 GPU needs measured host callback timing. Using CPU.", "No A2 timing"};
   if (reason == "no_timing_approval")

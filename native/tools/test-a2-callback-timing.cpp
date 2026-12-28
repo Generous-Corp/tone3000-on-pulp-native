@@ -117,7 +117,8 @@ void checkPriorFullFailure() {
         require(!result && timingSelectionReasonName(result.reason) == "failed_cell",
                 "later Full record reopened the earlier 48 kHz / 64-frame failure");
         const auto message = t3k::explainA2Gpu(timingSelectionReasonName(result.reason));
-        require(message.detail.find("Using CPU") != std::string_view::npos,
+        require(message.detail.find("sample rate and buffer size") != std::string_view::npos &&
+                    message.detail.find("Using CPU") != std::string_view::npos,
                 "prior measurement refusal did not explain CPU fallback");
       } else {
         require(result.valid, "a prior measurement blocked an unrelated rate or buffer size");
