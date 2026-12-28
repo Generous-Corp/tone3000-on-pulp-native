@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <span>
@@ -42,6 +43,11 @@ Audio render(nam::DSP& cpu, Audio input) {
 
 #if T3K_HAS_A2_PROVIDER_API
 using namespace pulp::gpu_audio;
+// Without this counter the adapter would take every shadow for complete.
+static_assert(requires(const GpuNeuralRealtimeNode& node) {
+  { node.shadow_status() } noexcept;
+  node.shadow_status().shadow_input_dropped;
+});
 std::unique_ptr<nam::DSP> selected(const Bytes& bytes) {
   auto cpu = nam::get_dsp(Json::parse(bytes));
   cpu->Reset(48000, q);
@@ -51,7 +57,7 @@ std::unique_ptr<nam::DSP> selected(const Bytes& bytes) {
 
 struct Trace final : NamShadowObserver {
   std::array<GpuAudioCallbackTiming, 1024> timing{};
-  unsigned blocks{};
+  unsigned blocks{}, shadowBlocks{}, offlineBlocks{};
   bool beforeProcess() noexcept override { return true; }
   void afterProcess() noexcept override {}
   void startingTeardown() noexcept override {}
@@ -60,6 +66,13 @@ struct Trace final : NamShadowObserver {
     if (blocks < timing.size()) timing[blocks] = block;
     ++blocks;
   }
+  // The SDK refuses a block without timing before any GPU submission.
+  void beforeA2ShadowBlock(const NamBlockTiming& block, bool offline) noexcept override {
+    ++shadowBlocks;
+    offlineBlocks += offline;
+    timedAfterStop |= block.callback_start_ns != 0;
+  }
+  bool timedAfterStop = false;
 };
 #else
 // No timed overload exists. Record the schedule separately from the real
@@ -84,6 +97,45 @@ struct NamStageTestAccess {
     check(!node.a2Activated_ && !node.a2Protected_.load() && !node.reserveOnly_,
           "Refused diagnostic already activated or protected");
     node.a2Activated_ = true;
+  }
+
+  // An A1 stage uses the same transport without callback timing.
+  static void asA1(GpuNam& node, std::size_t warmBlocks) {
+    node.a2_ = false;
+    node.warmBlocks_ = warmBlocks;
+  }
+  static std::size_t warmBlocks(std::span<const std::uint8_t> bytes) {
+    return GpuNam::historyBlocksOf(describeGpuModel(bytes));
+  }
+  static std::size_t warmBlocks(std::uint32_t kernel, std::vector<std::uint32_t> dilations) {
+    GpuWaveNetModel model;
+    model.dilations.push_back(std::move(dilations));
+    model.layers.push_back({.kernel = kernel, .dilations = model.dilations.back()});
+    return GpuNam::historyBlocksOf(model);
+  }
+  // The SDK counts misses since prepare. Only a new one is a missed block.
+  static void checkMissCount(GpuNam& node) {
+    struct Counter {
+      std::uint64_t value = 0;
+      std::uint64_t shadow_double_miss_blocks() const noexcept { return value; }
+    } counter;
+    const bool clean = node.missedDelivery(counter);
+    counter.value = 1;
+    const bool first = node.missedDelivery(counter), next = node.missedDelivery(counter);
+    counter.value = 2;
+    check(!clean && first && !next && node.missedDelivery(counter), "an old double miss counted as a new one");
+    node.trackShadow(1, false);
+    const bool gpuStale = node.staleShadow_;
+    node.trackShadow(1, true);
+    check(!gpuStale && node.staleShadow_, "a GPU block counted as a restarted shadow, or a shadow block did not");
+  }
+
+  // The next block then sees a different count, like after a full shadow queue.
+  static void loseShadowInput(GpuNam& node) { ++node.priorShadowDrops_; }
+  // This refused model has no GPU, so the shadow plays every block. Let the next
+  // one count as the GPU's. Both have the same samples.
+  static void nextFromGpu(GpuNam& node) {
+    node.priorShadowPlayed_ = node.transport_.delivery_snapshot().cpu_fallback_blocks + 1;
   }
 
   // Keep a refused CPU model for observation, with no GPU worker or record.
@@ -324,7 +376,7 @@ struct DelayedReference {
   void compare(const NAM_SAMPLE* input, const NAM_SAMPLE* output, std::size_t count) {
     for (std::size_t i = 0; i < count; ++i) {
       const auto sample = static_cast<float>(output[i]);
-      check(sample == wet[position], "serial CPU wet output lost its delayed DSP history");
+      check(std::abs(sample - wet[position]) <= tolerance, "serial CPU wet output lost its delayed DSP history");
       peak = std::max(peak, std::abs(sample));
       pending[position % q] = input[i];
       if (++position % q == 0) {
@@ -339,7 +391,12 @@ struct DelayedReference {
   Audio pending{};
   std::size_t position{};
   float peak{};
+  // After a stop the reserve renders partial blocks, so matrix shapes differ.
+  float tolerance{};
 };
+
+// The CPU shadow plays on until the reserve has seen one full history.
+constexpr unsigned callbacksPastWarming = 70;
 
 void runStage(HostCell& cell, std::span<float> samples, unsigned sliceFrames, std::uint64_t stamp,
               GpuRigProtection& protection, bool stopped, DelayedReference* reference = nullptr) {
@@ -383,7 +440,8 @@ void runStage(HostCell& cell, std::span<float> samples, unsigned sliceFrames, st
 }
 
 ChainWork runHostCallback(HostCell& cell, ChainRate& chain, RateSchedule& schedule, unsigned actual,
-                          GpuRigProtection& protection, bool realtime, bool stopped) {
+                          GpuRigProtection& protection, bool realtime, bool stopped,
+                          DelayedReference* reference = nullptr) {
   const auto stamp = schedule.stamp();
   const auto timelineBefore = schedule.modelFrames;
   const auto inputBefore = cell.inputFrames;
@@ -392,7 +450,7 @@ ChainWork runHostCallback(HostCell& cell, ChainRate& chain, RateSchedule& schedu
   check(cell.adapter->pendingFrames() == phase, "adapter lost the incoming rate phase");
   cell.beginCallback(stamp, actual, realtime);
   const auto work = processChain(chain, schedule, actual, [&](std::span<float> samples) {
-    runStage(cell, samples, schedule.prepared, stamp, protection, stopped);
+    runStage(cell, samples, schedule.prepared, stamp, protection, stopped, reference);
   });
   const auto expected = schedule.modelFrames - timelineBefore;
   check(cell.inputFrames - inputBefore == expected &&
@@ -525,29 +583,35 @@ void coincidentDeadlines(const Bytes& bytes, const Json& tier, unsigned rate, un
             << " earliest_read_callbacks=" << shortest << " preparations=3\n";
 }
 
-void stoppedHostCallback(const Bytes& bytes, unsigned actual, bool realtime, unsigned expectedCrossings) {
+void stoppedHostCallback(const Bytes& bytes, const Json& tier, unsigned actual, bool realtime, unsigned expectedCrossings) {
   constexpr unsigned rate = 44100, prepared = 128;
   ChainRate chain;
   chain.prepare(rate, prepared);
   RateSchedule schedule{rate, prepared};
   GpuRigProtection protection;
   auto cell = std::make_unique<HostCell>(bytes, rate, prepared);
+  DelayedReference reference(tier);
+  reference.tolerance = 1.e-6f;
   // Make all stop cases enter with live history and a partial quantum.
   for (unsigned i = 0; i < 6; ++i)
-    runHostCallback(*cell, chain, schedule, prepared, protection, true, false);
+    runHostCallback(*cell, chain, schedule, prepared, protection, true, false, &reference);
   const auto pending = cell->adapter->pendingFrames();
   check(pending > 0 && pending < q && cell->trace.blocks > stageDelay / q,
         "stop fixture did not reach a live partial quantum");
   const auto before = cell->trace.blocks;
-  const auto work = runHostCallback(*cell, chain, schedule, actual, protection, realtime, true);
+  const auto work = runHostCallback(*cell, chain, schedule, actual, protection, realtime, true, &reference);
   const auto crossed = (pending + work.modelFrames) / q;
   check(crossed == expectedCrossings &&
             work.resamplerCalls == (actual + prepared - 1) / prepared,
         "stop fixture missed an immediate quantum crossing or conversion slice");
-  for (unsigned i = 0; i < 10; ++i)
-    runHostCallback(*cell, chain, schedule, prepared, protection, true, true);
+  for (unsigned i = 0; i < callbacksPastWarming; ++i)
+    runHostCallback(*cell, chain, schedule, prepared, protection, true, true, &reference);
   check(cell->trace.blocks == before && cell->reserveAfterStop(protection, 0),
         "stopped adapter resumed on steady callbacks or lost the reserve path");
+#if T3K_HAS_A2_PROVIDER_API
+  check(cell->trace.shadowBlocks == 50 && !cell->trace.timedAfterStop,
+        "a stopped stage offered the GPU more work or missed the 50-block history");
+#endif
 
   // Keep the converter's phase. Only a newly prepared adapter may submit.
   cell = std::make_unique<HostCell>(bytes, rate, prepared);
@@ -601,7 +665,7 @@ void serialHostTiming(const Bytes& bytes, const Json& tier) {
       if (secondEnabled) {
         trimmedFrames += padding;
         runStage(*downstream, samples.subspan(padding), prepared, stamp, protection,
-                 downstreamStopped, downstreamStopped ? nullptr : downstreamReference.get());
+                 downstreamStopped, downstreamReference.get());
       }
     });
     const auto available = firstEnabled && upstreamBefore < stageDelay
@@ -644,11 +708,12 @@ void serialHostTiming(const Bytes& bytes, const Json& tier) {
   upstream = std::make_unique<HostCell>(bytes, rate, prepared);
   upstreamReference = std::make_unique<DelayedReference>(tier);
   downstreamStopped = true;
+  downstreamReference->tolerance = 1.e-6f;
   const auto protectedBefore = protection.protectedCpuBlocks.load();
   step(true, true);
   check(downstream->adapter->pendingFrames() == retained && upstreamReference->peak == 0.0f,
         "fresh upstream leaked its old wet tail or reset downstream phase");
-  for (unsigned i = 0; i < 11; ++i) step(true, true);
+  for (unsigned i = 0; i < callbacksPastWarming; ++i) step(true, true);
   check(trimmedFrames == 2 * stageDelay && upstreamReference->peak > 1.e-6f &&
             downstream->reserveAfterStop(protection, protectedBefore),
         "serial restart lost upstream wet signal or downstream CPU protection");
@@ -757,6 +822,35 @@ void refusedAfterActivation(const Bytes& bytes, const Json& tier) {
         "Activated adapter ignored SDK refusal or lost delayed CPU audio");
   std::cout << "sdk_refusal=no_record simulated_prior_activation=1 diagnostic_submissions="
             << cell.trace.blocks << " reserve_blocks=" << protection.protectedCpuBlocks.load() << '\n';
+}
+
+// Stop a live stage while its schedule still supplies valid deadlines, then
+// check that none of them reaches the transport. An offline render must drive
+// the shadow synchronously, because it can outrun the shadow worker.
+void stopWithHealthySchedule(const Bytes& bytes, const Json& tier, bool offline) {
+  HostCell cell(bytes, modelRate, q);
+  GpuRigProtection protection;
+  DelayedReference reference(tier);
+  reference.tolerance = 1.7e-5f;  // -95 dBFS
+  constexpr unsigned live = 12;
+  for (unsigned block = 0; block < live + callbacksPastWarming; ++block) {
+    const auto stamp = 900'000'000ULL + block * 3'000'000ULL;
+    const bool stopped = block >= live;
+    cell.beginCallback(stamp, q, !(stopped && offline));
+    if (block == live && !offline) NamStageTestAccess::simulatePriorActivation(*cell.adapter);
+    std::array<float, q> samples{};
+    for (unsigned i = 0; i < q; ++i) samples[i] = signal(block * q + i, 0);
+    runStage(cell, samples, q, stamp, protection, stopped, &reference);
+    const auto status = cell.adapter->transportStatus();
+    const auto verdict = validate_gpu_audio_status(status);
+    if (!verdict.accepted()) std::cerr << "block " << block << " error " << static_cast<int>(verdict.error) << '\n';
+    check(verdict.accepted(), "the SDK rejects a stopped stage's status");
+    check(block <= live || status.shadow_delivered_blocks != 0, "the status check saw no shadow counts");
+  }
+  check(cell.trace.blocks == live && cell.trace.shadowBlocks == 50 && !cell.trace.timedAfterStop &&
+            cell.trace.offlineBlocks == (offline ? 50u : 0u) &&
+            cell.reserveAfterStop(protection, 0) && reference.peak > 1.e-6f,
+        "a stopped live stage offered the GPU more work or left the shadow early");
 }
 
 void earlyCallbackTelemetry(const Bytes& bytes) {
@@ -907,6 +1001,11 @@ void rateAdapterTiming(const Bytes& bytes, const Json& tier) {
         "schedule oracle accepted an adjacent double or a held quantum");
 #if T3K_HAS_A2_PROVIDER_API
   refusedAfterActivation(bytes, tier);
+  // A cold reserve must be audible, so use the model with a long history.
+  const auto history = t3k::fixtures::a2HistoryBytes();
+  const auto historyTier = Json::parse(history).at("config").at("submodels").front().at("model");
+  stopWithHealthySchedule(history, historyTier, false);
+  stopWithHealthySchedule(history, historyTier, true);
   earlyCallbackTelemetry(bytes);
   delayedTwoPlusTwo(bytes);
 #endif
@@ -918,10 +1017,10 @@ void rateAdapterTiming(const Bytes& bytes, const Json& tier) {
       ++cells;
     }
   }
-  stoppedHostCallback(bytes, 16, true, 0);
-  stoppedHostCallback(bytes, 127, true, 1);
-  stoppedHostCallback(bytes, 321, true, 3);
-  stoppedHostCallback(bytes, 128, false, 1);
+  stoppedHostCallback(bytes, tier, 16, true, 0);
+  stoppedHostCallback(bytes, tier, 127, true, 1);
+  stoppedHostCallback(bytes, tier, 321, true, 3);
+  stoppedHostCallback(bytes, tier, 128, false, 1);
   serialHostTiming(bytes, tier);
   trimmedSerialStartup(bytes, tier, 32);
   trimmedSerialStartup(bytes, tier, 64);

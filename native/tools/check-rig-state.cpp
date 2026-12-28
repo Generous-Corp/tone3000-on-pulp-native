@@ -94,6 +94,9 @@ struct NamStageTestAccess {
   }
   static void pump(NamStage& stage) noexcept { stage.gpu_->transport_.pump(); }
   static auto shadowStatus(const NamStage& stage) noexcept { return stage.gpu_->status_snapshot(); }
+  static constexpr unsigned shadowQueue = GpuNam::capacity;
+  static std::uint64_t shadowInputDrops(const NamStage& stage) noexcept { return stage.gpu_->shadow_status().shadow_input_dropped; }
+  static unsigned warmBlocks(const NamStage& stage) noexcept { return static_cast<unsigned>(stage.gpu_->warmBlocks_); }
   static bool reserveSelected(const NamStage& stage) noexcept { return stage.gpu_->usingReserve(); }
   static bool reserveOnly(const NamStage& stage) noexcept {
     return stage.gpu_ && stage.gpu_->reserveOnly_ && !stage.gpu_->state_->dsp;
@@ -114,7 +117,11 @@ struct NamStageTestAccess {
       uint64_t count;
       uint64_t shadow_double_miss_blocks() const noexcept { return count; }
     };
-    return !stage.gpu_->missedDelivery(Counter{0}) && stage.gpu_->missedDelivery(Counter{1});
+    auto& gpu = *stage.gpu_;
+    const bool found = !gpu.missedDelivery(Counter{0}) && gpu.missedDelivery(Counter{1});
+    // The real counters only grow. Do not leave a count that they never had.
+    gpu.priorDoubleMisses_ = gpu.priorMisses_ = 0;
+    return found;
   }
   static void rejectShortView(NamStage& stage, GpuRigProtection& protection) noexcept {
     auto& gpu = *stage.gpu_;
@@ -752,15 +759,20 @@ void checkDoubleMissSignal(const std::vector<uint8_t>& bytes, unsigned frames, b
   // independent prewarmed DSP with the same slice widths. Different matrix
   // shapes can shift the quiet output enough to mimic an early impulse.
   t3k::GpuRigProtection protection, control;
-  t3k::NamStage history, fresh, silent;
-  for (auto* cpu : {&history, &fresh, &silent}) {
+  // The settled reserve is compared at its own slice widths for the same reason.
+  t3k::NamStage history, sliced, fresh, silent;
+  for (auto* cpu : {&history, &sliced, &fresh, &silent}) {
     if (cpu == &silent && !impulse) continue;
     cpu->load(bytes);
     cpu->prepare(48000, q);
   }
   const auto historySamples = static_cast<unsigned>(Access::prewarm(history));
-  const unsigned end = firstGap + ((historySamples + q - 1) / q + 16) * q;
-  std::vector<float> full(end), cold(end), quiet(end);
+  // Four blocks are late. The reserve fades in on the first and out again on
+  // the block after them. The shadow then plays until the reserve is exact.
+  constexpr unsigned lateBlocks = 4;
+  const unsigned warm = (historySamples + q - 1) / q;
+  const unsigned end = firstGap + (warm + 16) * q;
+  std::vector<float> full(end), settled(end), cold(end), quiet(end);
   const auto renderCpu = [&](t3k::NamStage& cpu, std::vector<float>& values,
                              unsigned start, unsigned stop, bool silence = false) {
     while (start < stop) {
@@ -778,6 +790,7 @@ void checkDoubleMissSignal(const std::vector<uint8_t>& bytes, unsigned frames, b
   require(stage.latencySamples() == delay &&
               Access::shadowStatus(stage).shadow_mode == pulp::gpu_audio::GpuAudioShadowMode::Worker,
           "Expected a hardware GPU and a dedicated CPU shadow worker");
+  require(Access::warmBlocks(stage) == warm, "The reserve warms for another time than its history");
   auto& reserve = Access::observeReserve(stage);
   float last = 0, join = 0, transition = 0, after = 0, peakError = 0, edge = 0;
   unsigned firstResponse = 0, lastMismatch = 0, maxCalls = 0, maxWork = 0;
@@ -791,9 +804,9 @@ void checkDoubleMissSignal(const std::vector<uint8_t>& bytes, unsigned frames, b
     const unsigned count = std::min(size, end - start);
     const unsigned stop = start + count;
     if (start / q == held) probe.hold.store(true);
-    if (!resumed && start >= firstGap + 3 * q) {
+    if (!resumed && start >= firstGap + (lateBlocks - 1) * q) {
       probe.resume();
-      waitForShadow([&] { return probe.completed.load(); });
+      waitForShadow([&] { return probe.completed.load() && probe.processed.load() >= start / q; });
       Access::pump(stage);
       resumed = true;
     }
@@ -802,6 +815,7 @@ void checkDoubleMissSignal(const std::vector<uint8_t>& bytes, unsigned frames, b
     const auto* output = stage.process(count, protection);
     const auto due = std::max(start, firstGap);
     renderCpu(fresh, cold, due, stop);
+    renderCpu(sliced, settled, std::max(start, delay), stop);
     if (impulse) renderCpu(silent, quiet, due, stop, true);
     const auto expectedWork = stop > due ? stop - due : 0u;
     const auto expectedCalls = expectedWork ? 1 + (stop - 1) / q - due / q : 0u;
@@ -827,19 +841,23 @@ void checkDoubleMissSignal(const std::vector<uint8_t>& bytes, unsigned frames, b
           join = std::abs(actual - last);
         }
         const float t = static_cast<float>(age) / (q - 1);
-        const auto joined = [&](float sample) {
-          return age < q ? std::lerp(edge, sample, t * t * (3 - 2 * t)) : sample;
+        const auto joined = [&](float reserved, float shadow) {
+          if (age < q) return std::lerp(edge, reserved, t * t * (3 - 2 * t));
+          if (age < lateBlocks * q || age >= warm * q) return reserved;
+          if (age >= (lateBlocks + 1) * q) return shadow;
+          const float out = static_cast<float>(age % q) / (q - 1);
+          return std::lerp(reserved, shadow, out * out * (3 - 2 * out));
         };
-        const float aligned = joined(cold[index]);
+        const float aligned = joined(cold[index], full[index]);
         if (std::abs(actual - aligned) > alignmentError) {
           alignmentError = std::abs(actual - aligned);
           worstFrame = index;
         }
         if (age < q) transition = std::max(transition, std::abs(actual - last));
-        if (age >= historySamples) after = std::max(after, error);
+        if (age >= warm * q) after = std::max(after, std::abs(actual - settled[index]));
         if (error > 1e-6f) lastMismatch = age + 1;
         peakError = std::max(peakError, error);
-        if (impulse && !firstResponse && std::abs(actual - joined(quiet[index])) > 1e-6f)
+        if (impulse && !firstResponse && std::abs(actual - joined(quiet[index], quiet[index])) > 1e-6f)
           firstResponse = index;
       }
       last = actual;
@@ -847,16 +865,20 @@ void checkDoubleMissSignal(const std::vector<uint8_t>& bytes, unsigned frames, b
     const auto submitted = stop / q;
     if (submitted <= held) waitForShadow([&] { return probe.processed.load() >= submitted; });
     if (submitted == held + 1) waitForShadow([&] { return probe.entered.load(); });
+    if (resumed) waitForShadow([&] { return probe.processed.load() >= std::min(submitted, held + delay / q + warm - 1); });
     const auto shadow = Access::shadowStatus(stage);
     const auto status = stage.gpuTransportStatus();
     const auto delivery = stage.gpuDelivery();
-    const bool tripped = stop >= firstGap;
-    const auto substitutions = stop + q < delay ? 0u : std::min(held, (stop + q - delay) / q);
-    const auto protectedBlocks = stop > firstGap + q ? (stop - firstGap - q) / q : 0u;
+    // Quantum boundaries since the first late block was found.
+    const auto found = stop < firstGap ? 0u : (stop - firstGap) / q + 1;
+    const auto misses = std::min(found, lateBlocks);
+    const auto substitutions = (stop + q < delay ? 0u : std::min(held, (stop + q - delay) / q)) +
+                               std::min(found - misses, warm - lateBlocks);
+    const auto protectedBlocks = found - std::min(found, warm + 1);
     require(!delivery.gpu_blocks && delivery.cpu_fallback_blocks == substitutions &&
-                status.fallback_blocks == substitutions && status.shadow_double_miss_blocks == tripped &&
-                shadow.shadow_delivered_blocks == substitutions && shadow.shadow_double_miss_blocks == tripped &&
-                protection.dropouts.load() == tripped && Access::reserveSelected(stage) == tripped &&
+                status.fallback_blocks == substitutions && status.shadow_double_miss_blocks == misses &&
+                shadow.shadow_delivered_blocks == substitutions && shadow.shadow_double_miss_blocks == misses &&
+                protection.dropouts.load() == misses && Access::reserveSelected(stage) == (found > warm) &&
                 protection.protectedCpuBlocks.load() == protectedBlocks,
             "Early reserve use, missed dropout, false CPU receipt or automatic GPU return");
     start = stop;
@@ -877,6 +899,64 @@ void checkDoubleMissSignal(const std::vector<uint8_t>& bytes, unsigned frames, b
   require(!probe.timedOut.load() && after <= 1e-6f && join == 0.0f && peakError < .2f && transition < .1f,
           "Timed-out worker, discontinuity or failure to recover full CPU history");
   require(!impulse || firstResponse == strike + delay, "A delayed impulse arrived at the wrong position");
+}
+
+// The GPU plays on while the shadow worker is held until the SDK's own queue
+// drops inputs. One late GPU block then gets a shadow without its history, long
+// after the worker has caught up. Only the SDK's drop counter can tell. The
+// stage must report it, bridge it on the reserve and play its GPU again.
+void checkRealShadowDrops(const std::vector<uint8_t>& bytes) {
+  using Access = t3k::NamStageTestAccess;
+  constexpr unsigned q = t3k::GpuNam::blockSize, delay = t3k::GpuNam::latency, lead = delay / q - 1;
+  constexpr unsigned hold = 40, drops = 8, full = hold + Access::shadowQueue;
+  constexpr unsigned back = full + drops, late = back + 6;
+  t3k::GpuRigProtection protection, control;
+  t3k::NamStage history, stage;
+  history.load(bytes);
+  history.prepare(48000, q);
+  ShadowProbe probe;
+  stage.load(bytes);
+  probe.prepare(stage, bytes, t3k::GpuNam::ShadowPolicy::Worker);
+  require(stage.latencySamples() == delay, "Expected a hardware GPU");
+  const unsigned warm = Access::warmBlocks(stage);
+  require(late < back + warm, "The shadow was complete again before the late block");
+  const auto signal = [](unsigned i) { return .08f * std::sin(i * .025f); };
+  float exact = 0, bridged = 0;
+  for (unsigned block = 0; block < late + warm + 10; ++block) {
+    if (block == hold) probe.hold.store(true);
+    if (block == back) {
+      require(Access::shadowInputDrops(stage) == drops, "The SDK's shadow queue did not overflow");
+      probe.resume();
+      waitForShadow([&] { return probe.processed.load() == full; });
+    }
+    for (unsigned i = 0; i < q; ++i) {
+      stage.input()[i] = signal(block * q + i);
+      history.input()[i] = block * q + i < delay ? 0.0f : signal(block * q + i - delay);
+    }
+    const auto* output = stage.process(q, protection);
+    const auto* expected = block * q < delay ? nullptr : history.process(q, control);
+    float error = 0;
+    for (unsigned i = 0; i < q; ++i)
+      error = std::max(error, std::abs(static_cast<float>(output[i] - (expected ? expected[i] : 0))));
+    auto& peak = block == late + 1 || block == late + 2 ? bridged : exact;
+    peak = std::max(peak, error);
+    if (block < late + warm) {
+      // Finish this block on both processors before the next callback, except
+      // for the GPU block that is due at the late position.
+      const bool lost = block >= late;
+      if (block < late - lead || lost)
+        waitForShadow([&] { Access::pump(stage); return stage.gpuTransportStatus().produced_blocks >= block + 1 - lost; });
+      if (block < hold || block >= back)
+        waitForShadow([&] { return probe.processed.load() == block + 1 - (block < hold ? 0 : drops); });
+    }
+    const auto delivery = stage.gpuDelivery();
+    require(protection.dropouts.load() == (block >= late) && delivery.cpu_fallback_blocks == (block >= late) &&
+                Access::shadowInputDrops(stage) == (block < full ? 0 : std::min(drops, block + 1 - full)),
+            "A shadow that lost real inputs was played as exact, or a dropout was counted twice");
+  }
+  std::cout << "real_shadow_drops=" << drops << " dropouts=" << protection.dropouts.load() << " gpu=" << stage.gpuDelivery().gpu_blocks
+            << " exact_error=" << exact << " bridged_error=" << bridged << '\n';
+  require(!probe.timedOut.load() && exact < 2e-5f && Access::reserveSelected(stage), "A block outside the bridge was not exact");
 }
 
 void checkDoubleMissRig(const std::vector<uint8_t>& bytes, unsigned stages, unsigned culprit) {
@@ -918,8 +998,8 @@ void checkDoubleMissRig(const std::vector<uint8_t>& bytes, unsigned stages, unsi
     return peak;
   };
   // In serial playback each downstream stage waits for real upstream inputs.
-  // A healthy inline sibling before the failing stage must stop immediately
-  // after the latter misses. A sibling after it must never submit.
+  // A healthy inline sibling before the failing stage keeps its own shadow
+  // until its reserve is exact. A sibling after it must never submit.
   const unsigned trip = (culprit + 1) * latency;
   while (block < trip) {
     require(render() == 0, "Protection changed startup padding");
@@ -939,7 +1019,13 @@ void checkDoubleMissRig(const std::vector<uint8_t>& bytes, unsigned stages, unsi
   held.resume();
   waitForShadow([&] { return held.completed.load(); });
   while (block < stages * latency) require(render() == 0, "A downstream reserve lost startup padding");
-  for (unsigned i = 0; i < 5; ++i) require(render() > 1e-6f, "Silent rig under protection");
+  const unsigned warm = culprit ? Access::warmBlocks(Access::stage(processor, 0)) : 0;
+  for (unsigned i = 0; i < warm + 5; ++i) {
+    require(render() > 1e-6f, "Silent rig under protection");
+    if (culprit)
+      require(Access::reserveSelected(Access::stage(processor, 0)) == (i >= warm),
+              "A healthy sibling left its shadow before the reserve was exact, or stayed too long");
+  }
   for (unsigned i = 0; i < stages; ++i)
     require(Access::reserveSelected(Access::stage(processor, i)), "A sibling never reached delayed CPU");
   auto settings = processor.blockSettings(0).value();
@@ -948,7 +1034,7 @@ void checkDoubleMissRig(const std::vector<uint8_t>& bytes, unsigned stages, unsi
   const auto edited = processor.gpuStatus();
   require(!held.timedOut.load() && edited.dropoutBlocks == 1 && edited.latencySamples == delay &&
               edited.protectedCpuBlocks >= 5 * stages && !edited.gpuBlocks &&
-              edited.fallbackBlocks == lost.fallbackBlocks && !edited.gpuActive() && !edited.available,
+              edited.fallbackBlocks == lost.fallbackBlocks + warm && !edited.gpuActive() && !edited.available,
           "An edit rearmed GPU dispatch, lost the latch or changed the delay");
   {
     using namespace pulp::gpu_audio;
@@ -1098,6 +1184,7 @@ void checkGpuDoubleMiss(const std::filesystem::path& model) {
     checkDoubleMissSignal(bytes, frames, false);
     checkDoubleMissSignal(bytes, frames, true);
   }
+  checkRealShadowDrops(bytes);
   checkSilentShadow(bytes);
   checkDoubleMissRig(bytes, 1, 0);
   checkRejectedView(bytes);

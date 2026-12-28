@@ -67,4 +67,23 @@ inline std::vector<std::uint8_t> a2SignalBytes(float delayedTap = 0.25f,
   return {text.begin(), text.end()};
 }
 
+// Every layer carries signal, so a reserve that starts cold differs audibly
+// for many blocks. The model above settles within its first one.
+inline std::vector<std::uint8_t> a2HistoryBytes(float spread = 0.5f) {
+  auto root = a2Container();
+  for (auto& entry : root["config"]["submodels"]) {
+    auto& model = entry["model"];
+    std::vector<float> weights(model["weights"].size());
+    std::uint32_t seed = 7;
+    for (auto& weight : weights) {
+      seed = seed * 1664525u + 1013904223u;
+      weight = spread * (static_cast<float>(seed >> 8) / 8388608.0f - 1.0f);
+    }
+    weights.back() = 0.02f;
+    model["weights"] = std::move(weights);
+  }
+  const auto text = root.dump();
+  return {text.begin(), text.end()};
+}
+
 } // namespace t3k::fixtures

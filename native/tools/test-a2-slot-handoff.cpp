@@ -16,8 +16,12 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <filesystem>
 #include <functional>
+#include <limits>
+#include <map>
+#include <memory>
 #include <optional>
 #include <iostream>
 #include <stdexcept>
@@ -35,10 +39,49 @@ void check(bool ok, const char* detail) {
   if (!ok) throw std::runtime_error(detail);
 }
 
+// A shadow worker with the SDK's bounded queue. It handles inputs in order,
+// restarts after a gap, and can be held or slowed. Results keep their sequence.
+struct LaggingShadow {
+  using Block = std::array<float, t3k::GpuNam::blockSize>;
+  std::unique_ptr<nam::DSP> dsp;
+  std::deque<std::pair<unsigned, Block>> inputs;
+  std::map<unsigned, Block> results;
+  unsigned expected = 0, holdAt = 0, resumeAt = 0, perBlock = 1, drops = 0, lastDrop = 0, resyncs = 0, lastResync = 0;
+  bool gpu = true;
+
+  void push(unsigned sequence, const float* input) {
+    if (inputs.size() == t3k::a2::providerConfig.ring) {
+      ++drops;
+      lastDrop = sequence;
+    } else {
+      std::copy_n(input, t3k::GpuNam::blockSize, inputs.emplace_back(sequence, Block{}).second.data());
+    }
+    if (sequence >= holdAt && sequence < resumeAt) return;
+    for (unsigned done = 0; done < perBlock && !inputs.empty(); ++done, inputs.pop_front()) {
+      const auto& [at, block] = inputs.front();
+      if (at != expected) {
+        dsp->ResetAndPrewarm(48000, t3k::GpuNam::blockSize);
+        ++resyncs;
+        lastResync = sequence;
+      }
+      expected = at + 1;
+      std::array<NAM_SAMPLE, t3k::GpuNam::blockSize> in{}, out{};
+      std::ranges::copy(block, in.begin());
+      NAM_SAMPLE* source[]{in.data()};
+      NAM_SAMPLE* target[]{out.data()};
+      dsp->process(source, target, t3k::GpuNam::blockSize);
+      auto& result = results[at];
+      std::ranges::transform(out, result.begin(), [](auto x) { return static_cast<float>(x); });
+    }
+  }
+};
+
 struct Stream final : t3k::NamShadowObserver {
   bool taken = false;
-  unsigned submitted = 0;
+  unsigned submitted = 0, missAt = 0, dropAt = 0, shadowAt = 0;
+  std::uint64_t missMask = 1;  // Bit n misses submission missAt + n.
   std::atomic<bool>* revokeAfterSubmit = nullptr;
+  std::unique_ptr<LaggingShadow> lagging;
   std::array<std::array<float, t3k::GpuNam::blockSize>, t3k::a2::providerConfig.lead> queue{};
   bool beforeProcess() noexcept override { return false; }
   void afterProcess() noexcept override {}
@@ -63,13 +106,40 @@ void Stream::finishedTeardown() noexcept {
 
 namespace t3k {
 // Each admitted node has its own transport history, independent of the reserve.
-void submitTestA2Block(NamCpuKernelState& state, const float* input, float* wet) noexcept {
+bool submitTestA2Block(NamCpuKernelState& state, const float* input, float* wet) noexcept {
   auto& stream = *static_cast<Stream*>(state.observer);
   auto& slot = stream.queue[stream.submitted++ % stream.queue.size()];
   std::copy(slot.begin(), slot.end(), wet);
   processNamCpu(&state, input, slot.data(), GpuNam::blockSize);
   if (auto* active = std::exchange(stream.revokeAfterSubmit, nullptr))
     active->store(false, std::memory_order_relaxed);
+  const auto after = stream.submitted - stream.missAt;
+  bool missed = stream.missAt && stream.submitted >= stream.missAt && after < 64 && (stream.missMask >> after & 1);
+  if (stream.lagging) {
+    const auto sequence = stream.submitted - 1;
+    stream.lagging->push(sequence, input);
+    if (!stream.lagging->gpu) {
+      const auto result = stream.lagging->results.find(sequence - a2::providerConfig.lead);
+      missed = result == stream.lagging->results.end();
+      if (!missed) std::ranges::copy(result->second, wet);
+    }
+  }
+  if (!missed) return true;
+  // A missed block leaves nothing playable. Any use of it is loud.
+  std::fill_n(wet, GpuNam::blockSize, 1000.0f);
+  return false;
+}
+
+std::uint64_t testShadowInputDrops(const NamCpuKernelState& state) noexcept {
+  const auto& stream = *static_cast<const Stream*>(state.observer);
+  if (stream.lagging) return stream.lagging->drops;
+  return stream.dropAt && stream.submitted >= stream.dropAt;
+}
+
+bool testShadowPlayed(const NamCpuKernelState& state) noexcept {
+  const auto& stream = *static_cast<const Stream*>(state.observer);
+  if (stream.lagging) return !stream.lagging->gpu;
+  return stream.shadowAt && stream.submitted == stream.shadowAt;
 }
 
 struct NamStageTestAccess {
@@ -183,8 +253,10 @@ struct NamStageTestAccess {
     const auto free = std::ranges::find(slots.streams, false, &Stream::taken);
     check(free != slots.streams.end(), "No free simulated transport");
     free->taken = true;
-    free->submitted = 0;
+    free->submitted = free->missAt = free->dropAt = free->shadowAt = 0;
+    free->missMask = 1;
     free->revokeAfterSubmit = nullptr;
+    free->lagging.reset();
     free->queue = {};
     auto node = GpuNam::delayedCpu(bytes, lead, child, &*free);
     if (node && (slots.simulateAll || std::exchange(slots.simulateNext, false))) {
@@ -210,6 +282,7 @@ struct NamStageTestAccess {
   static Stream& stream(NamStage& stage) {
     return *static_cast<Stream*>(stage.gpu_->observerForTest());
   }
+  static constexpr int historyBlocks = GpuNam::historyBlocks;
   static unsigned submitted(NamStage& stage) { return stream(stage).submitted; }
   static void loseBetweenQuanta(NamStage& stage, GpuRigProtection& protection) {
     std::array<NAM_SAMPLE, 2 * GpuNam::blockSize> input{}, output{};
@@ -218,6 +291,34 @@ struct NamStageTestAccess {
     stage.gpu_->processBlock(input.data(), output.data(), input.size(), protection);
     check(!streamState.revokeAfterSubmit && submitted(stage) == 1 && protectedDelivery(stage),
           "Second quantum submitted after provider loss in the same adapter call");
+  }
+  // A failure loses that slice, or leaves it half done in the inner state.
+  enum class Fault { throws, throwsLate, nan };
+  struct FailingReserve final : nam::DSP {
+    explicit FailingReserve(std::unique_ptr<nam::DSP> dsp) : nam::DSP(1, 1, 48000), inner(std::move(dsp)) {}
+    void process(NAM_SAMPLE** in, NAM_SAMPLE** out, int count) override {
+      if (fault == Fault::nan && poisoned) {
+        std::fill_n(out[0], count, std::numeric_limits<NAM_SAMPLE>::quiet_NaN());
+        return;
+      }
+      if (std::exchange(fail, false)) {
+        poisoned = true;
+        if (fault == Fault::throwsLate) {
+          std::fill_n(in[0], count, NAM_SAMPLE{100});
+          inner->process(in, out, count);
+        }
+        if (fault != Fault::nan) throw std::runtime_error("reserve fixture");
+      }
+      inner->process(in, out, count);
+    }
+    std::unique_ptr<nam::DSP> inner;
+    bool fail = false, poisoned = false;
+    Fault fault = Fault::throws;
+  };
+  static FailingReserve& failingReserve(NamStage& stage) {
+    auto& reserve = stage.gpu_->delay_->reserve;
+    reserve = std::make_unique<FailingReserve>(std::move(reserve));
+    return static_cast<FailingReserve&>(*reserve);
   }
   static NamStage& stage(Processor& p, size_t i) {
     return std::get<Processor::ModelAsset>(p.rig_->blocks.at(i).asset)->stage;
@@ -479,9 +580,11 @@ void checkProviderLoss(const Bytes& bytes, bool live) {
   const int loss = (live ? delay : 0) + q + frames;
   const int boundary = loss + frames;
   const int reserve = std::max(delay, boundary);
-  float last = 0;
   bool heard = false;
-  for (int pos = 0; pos < reserve + 3 * q; pos += frames) {
+  // A stopped provider does not stop the shadow. It plays until the reserve
+  // has the full input history, so no sample may differ from the CPU model.
+  const int warm = live ? Access::historyBlocks : 0;
+  for (int pos = 0; pos < reserve + (warm + 3) * q; pos += frames) {
     if (pos == loss) {
       check(stage.a2Prepared() && stage.a2ProviderActive() && Access::liveEngine(stage) == live &&
             Access::submitted(stage) == static_cast<unsigned>(pos / q), "Healthy priming or live transport stopped early");
@@ -501,7 +604,6 @@ void checkProviderLoss(const Bytes& bytes, bool live) {
       stage.input()[i] = signal(pos + i);
       if (pos >= delay) due[i] = signal(pos + i - delay);
     }
-    if (live && pos == reserve) reference->ResetAndPrewarm(48000, q);
     if (pos >= delay) {
       NAM_SAMPLE* in[]{due.data()};
       NAM_SAMPLE* out[]{expected.data()};
@@ -509,22 +611,20 @@ void checkProviderLoss(const Bytes& bytes, bool live) {
     }
     const auto* wet = stage.process(frames, protection, frames);
     if (pos >= loss) {
-      check(Access::submitted(stage) == static_cast<unsigned>(loss / q), "Submitted after independent A2 provider loss");
       if (pos == loss) Access::setProviderActive(stage, true);
       check(Access::protectedDelivery(stage) && !stage.a2ProviderActive() && stage.a2Prepared() &&
             !stage.a2Status().earlyCallback.required_ns, "A2 provider stop was not sticky");
     }
     for (int i = 0; i < frames; ++i) {
-      float target = static_cast<float>(expected[i]);
-      if (live && pos >= reserve && pos < reserve + q) {
-        const float t = static_cast<float>(pos + i - reserve) / (q - 1);
-        target = std::lerp(last, target, t * t * (3.0f - 2.0f * t));
-      }
+      const float target = static_cast<float>(expected[i]);
       check(stage.delayDry(signal(pos + i)) == due[i] && std::abs(wet[i] - target) < 1e-6,
             "Provider loss changed delayed dry, staged wet or reserve audio");
       if (pos >= reserve + q) heard |= std::abs(wet[i]) > 1e-6;
     }
-    if (pos == loss) last = static_cast<float>(wet[frames - 1]);
+    const int submissions = live ? std::min((pos + frames) / q, loss / q + warm) : loss / q;
+    if (pos >= loss)
+      check(Access::submitted(stage) == static_cast<unsigned>(submissions),
+            "Wrong submissions after independent A2 provider loss");
   }
   check(heard && slots.starts == starts && slots.live == 1 && p.latency_samples() == delay &&
         stage.latencySamples() == delay && !protection.dropouts.load() &&

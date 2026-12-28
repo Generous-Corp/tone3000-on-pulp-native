@@ -227,6 +227,7 @@ public:
   // Only the audio thread writes the time stamp. All stages in the rig share
   // the outer callback's stamp even if the converter splits an input block.
   void beginCallback(GpuNam& gpu, std::uint64_t start, std::size_t frames, bool realtime) noexcept {
+    gpu.setOffline(!realtime);
     if (!schedule_.stopped() && !schedule_.beginCallback(start, frames, realtime)) stopDelivery(gpu);
   }
 
