@@ -1081,29 +1081,8 @@ bool Processor::stepHistory(bool redo) {
   next->mergeOffset = snapshot.mergeOffset;
   next->pan = snapshot.pan;
   next->blocks.reserve(snapshot.blocks.size());
-  // Before preparation or opt-in there was no delay map. Only those
-  // snapshots may borrow a positional delay from the current rig.
   const bool gpu = next->gpuRequested && !next->route;
-  const bool inheritDelay = !snapshot.hasA2DelayMap && snapshot.blocks.size() == rig_->blocks.size();
-  std::bitset<maxBlocks> needsPreparation;
-  for (std::size_t index = 0; index < snapshot.blocks.size(); ++index) {
-    const auto& saved = snapshot.blocks[index];
-    const auto unchanged = std::find_if(rig_->blocks.begin(), rig_->blocks.end(), [&](const Block& block) {
-      const bool exact = block.settings == saved.settings;
-      const bool compatible = gpu && block.a2Delay && block.settings.enabled && index < rig_->blocks.size() &&
-          &block == &rig_->blocks[index] && compatibleControlEdit(block.settings, saved.settings);
-      return next->route == rig_->route && (exact || compatible) && block.lane == saved.lane &&
-             (!snapshot.hasA2DelayMap || !gpu || block.a2Delay == saved.a2Delay) &&
-             std::visit([&](const auto& asset) { return asset->bytes == saved.bytes; }, block.asset);
-    });
-    if (unchanged != rig_->blocks.end()) {
-      next->blocks.push_back(*unchanged);
-      next->blocks.back().settings = saved.settings;
-      next->blocks.back().names = saved.names;
-      if (unchanged->settings.eq != saved.settings.eq)
-        inheritControlEq(next->blocks.back(), *unchanged);
-      continue;
-    }
+  const auto restoreBlock = [&](const SavedBlock& saved) {
     const auto load = [&]<typename Stage>() -> BlockAsset {
       auto asset = std::make_shared<Asset<Stage>>();
       asset->bytes = saved.bytes;
@@ -1114,51 +1093,90 @@ bool Processor::stepHistory(bool redo) {
     Block block{saved.model ? load.template operator()<NamStage>() : load.template operator()<CabinetStage>(),
                 saved.settings, saved.names};
     block.lane = saved.lane;
-    block.a2Delay = gpu && block.isA2() && saved.a2Delay;
+    block.a2Delay = gpu && snapshot.hasA2DelayMap && saved.a2Delay && block.isA2();
+    return block;
+  };
+  std::bitset<maxBlocks> reused;
+  std::bitset<maxBlocks> needsPreparation;
+  for (std::size_t index = 0; index < snapshot.blocks.size(); ++index) {
+    const auto& saved = snapshot.blocks[index];
+    const auto unchanged = std::find_if(rig_->blocks.begin(), rig_->blocks.end(), [&](const Block& block) {
+      if (reused[&block - rig_->blocks.data()]) return false;
+      const bool exact = block.settings == saved.settings;
+      const bool compatible = gpu && block.a2Delay && block.settings.enabled && index < rig_->blocks.size() &&
+          &block == &rig_->blocks[index] && compatibleControlEdit(block.settings, saved.settings);
+      return next->route == rig_->route && (exact || compatible) && block.lane == saved.lane &&
+             (!snapshot.hasA2DelayMap || !gpu || block.a2Delay == saved.a2Delay) &&
+             std::visit([&](const auto& asset) { return asset->bytes == saved.bytes; }, block.asset);
+    });
+    if (unchanged != rig_->blocks.end()) {
+      reused.set(unchanged - rig_->blocks.begin());
+      next->blocks.push_back(*unchanged);
+      next->blocks.back().settings = saved.settings;
+      next->blocks.back().names = saved.names;
+      if (unchanged->settings.eq != saved.settings.eq)
+        inheritControlEq(next->blocks.back(), *unchanged);
+      continue;
+    }
+    next->blocks.push_back(restoreBlock(saved));
     needsPreparation.set(index, rigPrepared_);
-    next->blocks.push_back(std::move(block));
   }
-  // Undo may insert a block before retained siblings. Match their shared
-  // asset identities first so a newly restored block cannot consume a delay
-  // position that belongs to a later sibling. Explicit delay maps remain
-  // authoritative; only pre-preparation history borrows the current map.
-  auto remaining = std::ranges::count_if(rig_->blocks, [](const Block& block) {
-    return block.settings.enabled && block.a2Delay;
-  });
-  if (gpu && !snapshot.hasA2DelayMap && !inheritDelay) {
-    std::vector<bool> matched(rig_->blocks.size());
-    for (auto& block : next->blocks) {
-      if (!block.settings.enabled || !block.isA2()) continue;
-      const auto bytes = std::visit([](const auto& asset) { return asset->bytes; }, block.asset);
+  // Resolve the entire missing map before prepareBlock counts siblings.
+  // A reused delayed stage already owns its position, even after a move.
+  const auto delayed = [](const Block& block) {
+    return block.settings.enabled && block.a2Delay && block.isA2();
+  };
+  if (gpu && rigPrepared_ && !snapshot.hasA2DelayMap) {
+    std::bitset<maxBlocks> positions;
+    for (std::size_t i = 0; i < rig_->blocks.size(); ++i)
+      positions.set(i, delayed(rig_->blocks[i]));
+    auto unmatched = positions & ~reused;
+    std::bitset<maxBlocks> candidates;
+    const auto reserve = [&](std::size_t index) {
+      auto& block = next->blocks[index];
+      if (!needsPreparation[index]) {
+        // Never prepare a shared, previously undelayed CPU stage in place.
+        block = restoreBlock(snapshot.blocks[index]);
+        needsPreparation.set(index);
+      }
+      block.a2Delay = true;
+      candidates.reset(index);
+    };
+    // Match each shared asset once, including tier changes that need fresh DSP.
+    for (std::size_t index = 0; index < next->blocks.size(); ++index) {
+      const auto& block = next->blocks[index];
+      if (!block.settings.enabled || block.a2Delay || !block.isA2()) continue;
+      candidates.set(index);
       for (std::size_t previous = 0; previous < rig_->blocks.size(); ++previous) {
         const auto& old = rig_->blocks[previous];
-        if (matched[previous] || !old.settings.enabled || !old.a2Delay || old.lane != block.lane)
-          continue;
-        const auto oldBytes = std::visit([](const auto& asset) { return asset->bytes; }, old.asset);
-        if (oldBytes == bytes) {
-          block.a2Delay = true;
-          matched[previous] = true;
-          --remaining;
-          break;
-        }
+        if (!unmatched[previous] || old.lane != block.lane ||
+            std::get<ModelAsset>(old.asset)->bytes != snapshot.blocks[index].bytes) continue;
+        reserve(index);
+        unmatched.reset(previous);
+        break;
       }
     }
-    for (auto& block : next->blocks) {
-      if (!remaining || !block.settings.enabled || block.a2Delay || !block.isA2()) continue;
-      block.a2Delay = true;
-      --remaining;
+    // Keep unmatched slots in place first. If displaced, prefer another
+    // originally delayed position before falling back to chain order.
+    auto remaining = unmatched.count();
+    for (const auto& slots : {unmatched, positions, candidates}) {
+      for (std::size_t i = 0; remaining && i < next->blocks.size(); ++i) {
+        if (!slots[i] || !candidates[i]) continue;
+        reserve(i);
+        --remaining;
+      }
     }
   }
-  // Reserve any still-unmatched positions only after retained siblings are
-  // accounted for, and before preparation observes capacity.
   for (std::size_t index = 0; index < next->blocks.size(); ++index) {
     if (!needsPreparation[index]) continue;
     auto& block = next->blocks[index];
     const bool a2 = gpu && block.isA2();
-    if (a2 && inheritDelay && index < rig_->blocks.size()) block.a2Delay = rig_->blocks[index].a2Delay;
     // A saved CPU-only A2 must not take a free slot ahead of a later owner.
     const bool savedCpu = a2 && snapshot.hasA2DelayMap && !snapshot.blocks[index].a2Delay;
-    prepareBlock(*next, block, gpu && !savedCpu,
+    // Without host observation prepareBlock checks leases only, missing CPU reserves.
+    const bool full = a2 && !observeHost_ && !block.a2Delay &&
+        std::ranges::count_if(next->blocks, delayed) >= a2::a2TimingLaneCapacity;
+    prepareBlock(*next, block, gpu && !savedCpu && !full,
                  index < rig_->blocks.size() ? &rig_->blocks[index] : nullptr);
   }
   retainHistory(destination, captureChain());
