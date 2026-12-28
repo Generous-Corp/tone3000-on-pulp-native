@@ -163,12 +163,6 @@ public:
     gpu_->continueDelay(*previous.gpu_);
     return true;
   }
-  // Control-only diagnostics on a delayed reserve. The callback consults
-  // only admission, which remains false. Keep the playing reserve intact.
-  void noteA2RetryFailure(std::string_view reason) noexcept {
-    a2_.refuse(reason);
-    gpuProblem_ = explainA2Gpu(reason).detail;
-  }
   void beginA2Callback(std::uint64_t start, std::size_t frames, bool realtime) noexcept {
     if (a2Prepared()) a2_.beginCallback(*gpu_, start, frames, realtime);
   }

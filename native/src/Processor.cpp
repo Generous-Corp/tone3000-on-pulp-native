@@ -275,7 +275,7 @@ void Processor::retryA2(const std::bitset<maxBlocks>& pending) noexcept {
     for (std::size_t i = 0; i < next->blocks.size(); ++i) {
       if (!pending[i]) continue;
       auto& block = next->blocks[i];
-      auto& previous = *std::get<ModelAsset>(block.asset);
+      const auto& previous = *std::get<ModelAsset>(block.asset);
       auto asset = std::make_shared<Asset<NamStage>>();
       asset->bytes = previous.bytes;
       // A deferred promotion keeps the same logical model displayed by the
@@ -286,10 +286,18 @@ void Processor::retryA2(const std::bitset<maxBlocks>& pending) noexcept {
       asset->stage.prepare(ChainRate::processingRate(rigRate_), rigFrames_, block.settings.modelSize,
                            *asset->bytes, rigRate_, a2::providerConfig);
       if (!asset->stage.a2Prepared()) {
-        previous.stage.noteA2RetryFailure(asset->stage.a2PreparationReason());
+        // A reader may have entered while the provider was starting.
+        // Keep the original DSP and its running delay intact. Only the
+        // unpublished copy can carry a different refusal to the editor.
+        const auto reason = asset->stage.a2PreparationReason();
+        if (!reason.empty() && reason != previous.stage.a2PreparationReason()) {
+          block.a2RetryFailure = reason;
+          changed = true;
+        }
         continue;
       }
       if (!asset->stage.continueA2Reserve(previous.stage)) continue;
+      block.a2RetryFailure = {};
       block.asset = std::move(asset);
       changed = true;
     }
@@ -364,7 +372,11 @@ Processor::GpuStatus Processor::gpuStatus() const {
       }
       const auto& stage = (*model)->stage;
       const bool isA2 = stage.gpuEligibility() == GpuEligibility::A2;
-      const auto a2Status = isA2 ? stage.a2Status() : a2::StageStatus{};
+      auto a2Status = isA2 ? stage.a2Status() : a2::StageStatus{};
+      if (a2Status.reason == "stream_capacity" && !block.a2RetryFailure.empty()) {
+        a2Status.reason = block.a2RetryFailure;
+        a2Status.explanation = explainA2Gpu(a2Status.reason);
+      }
       if (isA2) status.noteA2(a2Status, index);
       if (!isA2 || (!a2Status.eligible && a2Status.reason.empty()))
         status.noteModel(stage.gpuEligibility(), stage.gpuProblem());
@@ -438,6 +450,7 @@ void Processor::setGpuRequested(bool requested) {
 }
 
 void Processor::prepareBlock(Block& block, bool gpuRequested) const {
+  block.a2RetryFailure = {};
   if (!block.settings.enabled) return;
   const auto rate = ChainRate::processingRate(rigRate_);
   block.eq.reset();

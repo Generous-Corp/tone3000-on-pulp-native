@@ -837,6 +837,9 @@ private:
     ChainLane lane = ChainLane::left;
     // Control metadata only. Bypass remembers the delay, never the node.
     bool a2Delay = false;
+    // Publish a failed promotion with the rig, never through the playing
+    // reserve. Refusal names are static and are cleared on preparation.
+    std::string_view a2RetryFailure{};
 
     bool isA2() const noexcept {
       const auto model = std::get_if<ModelAsset>(&asset);
