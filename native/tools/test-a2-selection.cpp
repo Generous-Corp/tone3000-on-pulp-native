@@ -23,7 +23,7 @@ struct Breakpoints final : nam::SlimmableModel {
   std::vector<double> GetSlimmableSizeBreakpoints() const override { return values; }
 };
 
-void verify(const Json& root, bool printIds = false) {
+void verify(const Json& root, std::span<const uint8_t> original = {}) {
   const bool container = root.at("architecture") == "SlimmableContainer";
   Breakpoints limits;
   std::vector<float> sizes{0.0f, 0.5f, 1.0f};
@@ -38,8 +38,9 @@ void verify(const Json& root, bool printIds = false) {
       }
     }
   }
-  const auto text = root.dump();
-  const std::span bytes(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+  const auto text = original.empty() ? root.dump() : std::string{};
+  const auto bytes = original.empty() ? std::span(reinterpret_cast<const uint8_t*>(text.data()), text.size())
+                                      : original;
   require(inspectGpuEligibility(bytes) == GpuEligibility::A2, "invalid fixture");
   NamTiers tiers(container ? &limits : nullptr, root, GpuEligibility::A2);
   for (const auto size : sizes) {
@@ -48,7 +49,7 @@ void verify(const Json& root, bool printIds = false) {
     require(selected && actual && selected->index == actual->index && selected->kind == actual->kind,
             "tier and imported weights disagree");
     const auto id = a2TierId(*actual);
-    if (printIds && (size == 0 || size == 1)) std::cout << size << " " << id << '\n';
+    if (!original.empty() && (size == 0 || size == 1)) std::cout << size << " " << id << '\n';
     actual->weights.at(0) = std::nextafter(actual->weights.at(0), std::numeric_limits<float>::infinity());
     require(id != a2TierId(*actual), "one binary32 step lost");
     if (!container) require(!tiers.at(size), "fixed standalone model acquired a selector");
@@ -84,7 +85,7 @@ int main(int argc, char** argv) try {
     require(input.good(), "missing model file");
     const std::vector<uint8_t> raw(std::istreambuf_iterator<char>{input}, {});
     require(inspectGpuEligibility(raw) == GpuEligibility::A2, "invalid input model");
-    verify(Json::parse(raw), true);
+    verify(Json::parse(raw), raw);
   } else require(argc == 1, "expected optional A2 model filename");
   std::cout << "A2 selection and model identity passed\n";
   return 0;
