@@ -799,6 +799,19 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "failed calibration four-stream"):
             M["parse_calibration_record"](record, c.approved, "Lite", 44100, 128, 4)
 
+    def test_failure_during_second_quantum_of_sixth_44100_callback(self):
+        c = self.fixture(rate=44100)
+        # Five counted callbacks sent five quanta. The sixth can submit
+        # the sixth and refuse the seventh, leaving the counter at five.
+        for deliveries in (6, 7):
+            data = self.failed_calibration_record(c, 0, callbacks=5, quanta=deliveries, missed=1)
+            args = (data, c.approved, "Lite", 96000, 32, 4)
+            if deliveries == 6:
+                M["parse_calibration_record"](*args)
+            else:
+                with self.assertRaisesRegex(ValueError, "delivery count"):
+                    M["parse_calibration_record"](*args)
+
     def test_reject_impossible_negative_counts_even_for_unrelated_shapes(self):
         c = self.fixture()
         for index, args in (
@@ -808,6 +821,8 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                 (6, dict(callbacks=1081, quanta=4324, missed=1, late=13)),
                 (6, dict(callbacks=1081, quanta=4324, missed=1, invalid=13)),
                 (6, dict(callbacks=1081, quanta=4312, missed=13, late=1)),
+                (6, dict(callbacks=1081, quanta=4312, missed=13, invalid=12)),
+                (6, dict(callbacks=1081, quanta=4312, missed=12, invalid=1)),
                 (6, dict(callbacks=1081, quanta=4311, missed=13)),
                 (4, dict(callbacks=1, quanta=1, missed=5)),
                 (0, dict(callbacks=1, quanta=2, missed=1)),
@@ -828,6 +843,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                 (4, dict(callbacks=1, quanta=1, missed=3)),
                 (4, dict(callbacks=1, quanta=1, missed=0, invalid=2)),
                 (6, dict(callbacks=1081, quanta=4312, missed=13)),
+                (6, dict(callbacks=1081, quanta=4324, missed=1, invalid=12, late=12)),
                 (6, dict(callbacks=1081, quanta=4324, missed=1, late=8))):
             with self.subTest(index=index, **args):
                 record = self.failed_calibration_record(c, index, **args)

@@ -364,8 +364,11 @@ def _check_failed_counts(rate: int, block: int, lanes: int, callbacks: int,
     terminal = end - sent
     counted = sent * lanes
     slots = CALIBRATION_SLOTS * lanes
-    if (not (missed or late or invalid) or late > min(slots, deliveries) or
-            missed + late > slots + 1 or invalid > slots):
+    # A return may be wrong and late, but it cannot also be missing.
+    # Only a refused submission can consume a count outside the slots.
+    outstanding = missed + max(invalid, late)
+    if (not outstanding or late > deliveries or outstanding > slots + 1
+            or max(late, invalid) > slots):
         raise ValueError("failed cell counters exceed observation bounds")
 
     # During the transition to measured work, warmup results are absent from
@@ -377,7 +380,8 @@ def _check_failed_counts(rate: int, block: int, lanes: int, callbacks: int,
         return
     # The record omits the refusal flag. Permit either a drain with no
     # refusal, or an uncounted terminal callback with at least one refusal.
-    drained = deliveries <= counted and counted <= attempts <= counted + warm - unbinned
+    drained = (outstanding <= slots and deliveries <= counted and
+               counted <= attempts <= counted + warm - unbinned)
     refused = (missed and terminal and attempts > counted and
                deliveries < counted + terminal * lanes and
                attempts + unbinned <= counted + terminal * lanes + min(warm, 2 * lanes))
