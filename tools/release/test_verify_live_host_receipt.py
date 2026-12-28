@@ -396,7 +396,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
     def test_no_nested_object_can_hold_a_second_result(self):
         extra = {"catalog_session_persisted": False}
         for field, value in self.receipt.items():
-            if isinstance(value, dict) and field != "provenance":
+            if isinstance(value, dict) and field not in ("provenance", "tier_observations"):
                 with self.subTest(field=field), self.assertRaises(ValueError):
                     gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, field: {**value, **extra}}))
         for changes, message in (

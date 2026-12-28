@@ -288,7 +288,7 @@ def check_signin(approved, manifest, receipt, record, pin, fmt):
         unknown = sorted(set(receipt) - ORDINARY_RECEIPT_FIELDS)
         require(not unknown, f"unexpected receipt fields: {', '.join(unknown)}")
         for name, value in receipt.items():
-            if name != "provenance":
+            if name not in ("provenance", "tier_observations"):  # live_tiers closes its own
                 _closed(value, CELL_SHAPES.get(name), name)
         stated = object_value(manifest.get("provenance"), "provenance")
         require(all(key in stated and stated[key] == value for key, value in receipt["provenance"].items()),
