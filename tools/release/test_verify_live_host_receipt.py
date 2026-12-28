@@ -433,7 +433,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         for instances in (1, 4):
             result = self.tiers(instances=instances)
             self.assertFalse(result["realtime_a2_claim"])
-            self.assertEqual(len(result["tier_screenshot_sha256"]), 2 * (1 + 4 * instances))
+            self.assertEqual(len(result["status_screenshot_sha256"]), 2 * 4 * instances)
 
     def test_a_restart_may_read_gpu_selected_and_a_recording_may_stand_for_the_listener(self):
         def change(tiers, _):
@@ -486,6 +486,10 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                      "residual_dbfs": -101, "tolerance_dbfs": -95}
             for row in tiers.values():
                 row["audio"] = audio
+        def itself(tiers, _):
+            tiers["A2Full"]["audio"] = {"method": "cpu_reference", "capture": self.shot("one"),
+                                        "reference": self.shot("one"), "residual_dbfs": -101, "tolerance_dbfs": -95}
+        self.refuse("one file with itself", itself)
         self.refuse("A2Full reuses a screenshot", button)
         self.refuse("A2Full reuses a screenshot", moment)
         self.refuse("same recording", recording)
@@ -564,9 +568,14 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             gate.verify_collection(self.approved, rewrite(7, old))
         first = json.loads(Path(entries[0]["receipt"]).read_bytes())
 
-        def copy(receipt):
+        def same_button(receipt):
             receipt["tier_observations"]["A2Lite"]["instances"][0]["tier_screenshot"] = (
                 first["tier_observations"]["A2Lite"]["instances"][0]["tier_screenshot"])
+        gate.verify_collection(self.approved, rewrite(1, same_button))
+
+        def copy(receipt):
+            receipt["tier_observations"]["A2Lite"]["instances"][0]["play_end"]["screenshot"] = (
+                first["tier_observations"]["A2Lite"]["instances"][0]["play_end"]["screenshot"])
         with self.assertRaisesRegex(ValueError, "copied between release cells"):
             gate.verify_collection(self.approved, rewrite(1, copy))
 

@@ -54,7 +54,8 @@ SIGNIN_CLAIM = re.compile(r"catalogauth|log(ged|s)?(in|out)|sign(ed|s)?(in|out)(
 ORDINARY_RECEIPT_FIELDS = REQUIRED_RECEIPT_FIELDS.difference(SIGNIN_FIELDS) | {
     "schema", "status", "claims", "prepared_only", "diagnostic_only", "blocking_readback",
     "diagnostic_probe", "private_probe", "host", "format", "package_sha256", "provenance",
-    "render_source", "model_sha256", "reported_pdc_samples", "a1_gpu_binding", "signin_record_sha256"}
+    "render_source", "model_sha256", "reported_pdc_samples", "a1_gpu_binding", "signin_record_sha256",
+    "tier_observations"}
 # The fixed qualification fixture contains both children. The file digest
 # alone cannot identify which child the operator selected.
 # One A2 stage per independent instance. Five lead quanta plus one
@@ -494,7 +495,7 @@ def _verify(approved, item, a2_binding):
         "manifest_sha256": item["manifest_sha256"], "receipt_sha256": item["receipt_sha256"],
         "signin_record_sha256": item["signin_record_sha256"],
         **({"a2_capture_sha256": item["a2_capture_sha256"]} if a2_binding is not None else {}),
-        **({"tier_screenshot_sha256": sorted(screenshots)} if screenshots is not None else {}),
+        **({"status_screenshot_sha256": sorted(screenshots)} if screenshots is not None else {}),
         "host": HOSTS[fmt], "host_identity": host_identity, "format": fmt,
         "sample_rate": receipt["sample_rate"], "block_size": receipt["block_size"],
         "instance_count": receipt["instance_count"], "selected_path": selected,
@@ -523,9 +524,9 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
         require(cell not in observed, "duplicate release cell")
         observed.add(cell)
         if binding is None:
-            screenshots = set(result.get("tier_screenshot_sha256", ()))
+            screenshots = set(result.get("status_screenshot_sha256", ()))
             require(screenshots, "a release cell lacks its A2Lite and A2Full observations")
-            require(not shown & screenshots, "a tier screenshot is copied between release cells")
+            require(not shown & screenshots, "a status screenshot is copied between release cells")
             shown |= screenshots
         results.append(result)
     require(observed == CELLS, "incomplete release matrix")

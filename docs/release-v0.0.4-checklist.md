@@ -222,6 +222,16 @@ audio checks at 44.1, 48 and 96 kHz.
 
 ## Publication gate
 
+- [ ] Run the live-host collection check without `--a2-tier` and save its output.
+  It requires all 90 cells with both A2 tiers. No publication tool runs it.
+
+  ```sh
+  python3 -B tools/release/verify_live_host_receipt.py \
+    --installer-receipt "$APPROVED_RECEIPT" \
+    --installer-receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
+    --collection "$LIVE_COLLECTION" --collection-sha256 "$LIVE_COLLECTION_SHA256"
+  ```
+
 - [ ] Astra adversarial review covers the exact release commit and final package hash.
   Repair every actionable finding and rerun affected checks.
 - [ ] Confirm CI, exact-head review, SDK scan, matrix, host receipts, signatures,

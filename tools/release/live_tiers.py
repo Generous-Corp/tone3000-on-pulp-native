@@ -58,17 +58,18 @@ def _audio(value, tier, host):
             and residual <= tolerance <= MAX_TOLERANCE_DBFS,
             f"{tier} differs from the CPU reference beyond the stated tolerance")
     capture = _file(value["capture"], f"{tier} capture")
-    _file(value["reference"], f"{tier} reference")
+    require(capture != _file(value["reference"], f"{tier} reference"),
+            f"{tier} compares one file with itself")
     return capture
 
 
 def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, model_ids: dict):
-    """Refuse a missing, failed, copied or swapped tier. Return the cell's screenshot digests."""
+    """Refuse a missing, failed, copied or swapped tier. Return the status screenshot digests."""
     tiers = object_value(receipt.get("tier_observations"), "tier_observations")
     require(set(tiers) == set(TIERS), "a release cell needs exactly the A2Lite and A2Full observations")
     host, count = receipt["host"], receipt["instance_count"]
     previous_end, latest = created - MAX_FUTURE_SKEW, timestamp_value(receipt["receipt_timestamp_utc"])
-    screenshots, captures, last_text = set(), [], None
+    screenshots, buttons, captures, last_text = set(), set(), [], None
     for tier in TIERS:
         row = object_value(tiers[tier], tier)
         require(row.get("result") == "gpu",
@@ -111,10 +112,13 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
         for digests in shown.values():
             require(not screenshots & digests, f"{tier} reuses a screenshot")
             screenshots |= digests
+        buttons |= shown["tier_screenshot"]
         captures.append(_audio(row["audio"], tier, host))
     require(captures[0] is None or captures[0] != captures[1], "Lite and Full name the same recording")
     status = receipt["gpu_status_message"]
     if isinstance(status, dict):
         status = status.get("message", status.get("status"))
     require(status == last_text, "the cell status differs from its A2Full play_end status")
-    return screenshots
+    # Two honest cells can show byte-identical crops of one selected button, so
+    # only status screenshots, which carry counters, are compared across cells.
+    return screenshots - buttons

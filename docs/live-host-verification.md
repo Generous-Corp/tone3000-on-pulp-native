@@ -382,6 +382,9 @@ playing sample reads `GPU audio`. After the restart `GPU selected` is also
 accepted, because an earlier fallback changes the label. Counts of late stops
 are not shown by the plug-in and are not recorded.
 
+Two cells cannot share a status screenshot. Tier button crops can look the
+same in two cells and are compared only between the tiers of one cell.
+
 A recording host can replace the listener with `method` `cpu_reference`, a
 `capture` and a `reference` file, the peak `residual_dbfs` and the
 `tolerance_dbfs`, which is −95 dBFS or lower. The checker pins the two files
