@@ -211,7 +211,7 @@ void checkFailedCellDependencies() {
     auto failedFour = approval;
     auto& four = findCell(failedFour, shape.rate, shape.host_frames, 4);
     four.worst_delivery_us = 0;
-    four.paced_callbacks = 1;
+    four.paced_callbacks = 0;
     four.paced_quanta = 0;
     four.passed = false;
     require(select(failedFour, shape.rate, shape.host_frames).reason == Reason::failed_cell,
@@ -222,8 +222,15 @@ void checkFailedCellDependencies() {
   }
 
   auto multiple = approval;
-  findCell(multiple, 48'000, 64, 4).passed = false;
-  findCell(multiple, 96'000, 128, 1).passed = false;
+  for (const auto [rate, frames, instances] : {
+           std::array<std::uint32_t, 3>{48'000, 64, 4},
+           std::array<std::uint32_t, 3>{96'000, 128, 1}}) {
+    auto& failed = findCell(multiple, rate, frames, instances);
+    failed.passed = false;
+    failed.worst_delivery_us = 0;
+    failed.paced_callbacks = 0;
+    failed.paced_quanta = 0;
+  }
   for (const auto& shape : expected_cells) {
     const bool excluded = shape.rate == 96'000 ||
                           (shape.rate == 48'000 && shape.host_frames == 64);
@@ -232,6 +239,8 @@ void checkFailedCellDependencies() {
             "two independent failures changed the wrong set of shapes");
   }
   findCell(multiple, 48'000, 64, 4).worst_delivery_us = 0;
+  findCell(multiple, 48'000, 64, 4).paced_callbacks = 0;
+  findCell(multiple, 48'000, 64, 4).paced_quanta = 1;
   require(select(multiple, 44'100, 128).reason == Reason::inconsistent_approval,
           "contradictory failed delivery fields escaped the structural audit");
 
@@ -251,6 +260,92 @@ void checkFailedCellDependencies() {
     require(select(failedSingle, unrelatedRate, 32).valid,
             "an unrelated failed single-stream rate blocked a measured shape");
   }
+}
+
+void checkFailedObservationBounds() {
+  using namespace t3k::a2;
+  using Reason = TimingSelectionReason;
+  const auto approval = syntheticTimingApproval();
+  const auto select = [](const MeasuredTimingApproval& candidate, std::uint32_t rate,
+                         std::uint32_t frames) {
+    return selectMeasuredTiming(&candidate, "record", "digest", "lite", rate, frames);
+  };
+
+  // A failed unrelated cell still has to describe a reachable observation.
+  // Zero measured callbacks cannot account for a full four-lane delivery.
+  auto impossible = approval;
+  auto& unrelated = findCell(impossible, 48'000, 64, 4);
+  unrelated.passed = false;
+  unrelated.worst_delivery_us = 9;
+  unrelated.paced_callbacks = 0;
+  unrelated.paced_quanta = 450'000;
+  require(select(impossible, 44'100, 32).reason == Reason::inconsistent_approval,
+          "an unrelated impossible failed count was ignored by selection");
+
+  // Failed runs may stop before any measured return or after their first
+  // measured submission. Both zero and early partial observations remain
+  // representable.
+  auto zero = approval;
+  auto& zeroCell = findCell(zero, 48'000, 64, 4);
+  zeroCell.passed = false;
+  zeroCell.worst_delivery_us = 0;
+  zeroCell.paced_callbacks = 0;
+  zeroCell.paced_quanta = 0;
+  require(select(zero, 44'100, 32).valid, "a valid zero failed observation blocked selection");
+  auto early = approval;
+  auto& earlyCell = findCell(early, 48'000, 64, 4);
+  earlyCell.passed = false;
+  earlyCell.worst_delivery_us = 9;
+  earlyCell.paced_callbacks = 1;
+  earlyCell.paced_quanta = 1;
+  require(select(early, 44'100, 32).valid, "a valid early failed observation blocked selection");
+  earlyCell.paced_callbacks = 0;
+  earlyCell.paced_quanta = 3;
+  require(select(early, 44'100, 32).valid, "partial first four-stream refusal was lost");
+  earlyCell.paced_quanta = 4;
+  require(!select(early, 44'100, 32), "refused terminal submission counted a full callback");
+  earlyCell.paced_callbacks = 1'081;
+  earlyCell.paced_quanta = 4'324;
+  require(select(early, 44'100, 32).valid, "observed four-stream failure was lost");
+  earlyCell.paced_quanta -= 13;
+  require(!select(early, 44'100, 32), "more than three missing deliveries per stream");
+  auto earlyDouble = approval;
+  auto& earlyDoubleCell = findCell(earlyDouble, 44'100, 128, 4);
+  earlyDoubleCell.passed = false;
+  earlyDoubleCell.worst_delivery_us = 9;
+  earlyDoubleCell.paced_callbacks = 6;
+  earlyDoubleCell.paced_quanta = 28;
+  require(select(earlyDouble, 44'100, 32).valid,
+          "a valid two-quantum callback phase was rejected");
+
+  earlyDoubleCell.paced_callbacks = 5;
+  earlyDoubleCell.paced_quanta = 27;
+  require(select(earlyDouble, 44'100, 32).valid, "partial two-quantum refusal was lost");
+  ++earlyDoubleCell.paced_quanta;
+  require(!select(earlyDouble, 44'100, 32), "uncounted complete double callback accepted");
+  earlyDoubleCell.paced_callbacks = 1;
+  earlyDoubleCell.paced_quanta = 8;
+  require(!select(earlyDouble, 44'100, 32), "double submission assumed at a single phase");
+
+  // At 44.1 kHz / 128 frames the measured phase can submit two quanta in a
+  // callback. The 375-quantum warmup and 112,500 measured-quanta budget cap
+  // four lanes at 103,359 shared callbacks. A refused terminal callback is
+  // not counted, and a total-quanta overshoot is never representable.
+  auto terminal = approval;
+  auto& terminalCell = findCell(terminal, 44'100, 128, 4);
+  terminalCell.passed = false;
+  terminalCell.worst_delivery_us = 9;
+  terminalCell.paced_callbacks = 103'359;
+  terminalCell.paced_quanta = 450'000;
+  require(select(terminal, 44'100, 32).valid,
+          "a valid partially completed terminal capacity blocked selection");
+  ++terminalCell.paced_callbacks;
+  require(select(terminal, 44'100, 32).reason == Reason::inconsistent_approval,
+          "an impossible 44.1 kHz / 128-frame terminal capacity was accepted");
+  terminalCell.paced_callbacks = 103'359;
+  ++terminalCell.paced_quanta;
+  require(select(terminal, 44'100, 32).reason == Reason::inconsistent_approval,
+          "a failed observation exceeded the total measurement budget");
 }
 
 void checkTimingEvidence() {
@@ -277,11 +372,18 @@ void checkTimingEvidence() {
   bad.cells[9].instances = 2;
   require(reason(bad) == Reason::inconsistent_approval, "unmeasured stream count was accepted");
   bad = approval;
-  findCell(bad, 96'000, 128, 1).passed = false;
+  auto& unrelatedBaseline = findCell(bad, 96'000, 128, 1);
+  unrelatedBaseline.passed = false;
+  unrelatedBaseline.worst_delivery_us = 0;
+  unrelatedBaseline.paced_callbacks = 0;
+  unrelatedBaseline.paced_quanta = 0;
   require(reason(bad) == Reason::selected, "unrelated failed baseline blocked 44.1 kHz");
   bad = approval;
   auto& baseline = findCell(bad, 44'100, 128, 1);
   baseline.passed = false;
+  baseline.worst_delivery_us = 8;
+  baseline.paced_callbacks = 1;
+  baseline.paced_quanta = 1;
   require(reason(bad) == Reason::failed_cell, "failed single-stream cell was accepted");
   baseline.worst_delivery_us = 0;
   baseline.paced_callbacks = 0;
@@ -787,6 +889,7 @@ int main() try {
   checkTimingApprovalIdentity();
   checkPriorFullFailure();
   checkFailedCellDependencies();
+  checkFailedObservationBounds();
   checkTimingEvidence();
   checkScheduleStops();
   checkInheritedPendingHandoff();
