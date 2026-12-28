@@ -113,6 +113,126 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
             PROVIDER,
         )
 
+    def repinned(self, raw):
+        # Change the staged bytes, manifest and independent pin together so a
+        # stale SHA cannot mask a missing semantic check.
+        digest = hashlib.sha256(raw).hexdigest()
+        manifest = json.loads(self.manifest)
+        manifest["records"][0]["sha256"] = digest
+        return self.generate(_json(manifest), {**self.pins, LITE: digest}, {**self.records, LITE: raw})
+
+    def test_cell_set_and_pass_criteria(self):
+        for key, value, reason in (
+            ("host_sample_rate", 88_200, "noncanonical cell"),
+            ("host_block_size", 256, "noncanonical cell"),
+            ("instances", 1, "noncanonical cell"),
+            ("paced_callbacks", 9_999, "insufficient paced callbacks"),
+            ("passed", False, "passed must be true"),
+            ("missed", 1, "failed cell"), ("late", 1, "failed cell"), ("invalid", 1, "failed cell"),
+        ):
+            record = _record("lite")
+            record["cells"][0][key] = value
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, reason):
+                self.repinned(_json(record))
+        record = _record("lite")
+        removed = record["cells"].pop()
+        with self.assertRaisesRegex(ValueError, "exactly 12"):
+            self.repinned(_json(record))
+        record["cells"].append(record["cells"][0])
+        with self.assertRaisesRegex(ValueError, "noncanonical cell"):
+            self.repinned(_json(record))
+        record["cells"][-1] = removed
+        self.assertEqual(self.repinned(_json(record)), self.generate())
+
+    def test_quanta_floor_scales_with_lane_count(self):
+        for index in (0, 3):  # Four streams and one stream.
+            record = _record("lite")
+            cell = record["cells"][index]
+            total = cell["instances"] * 112_500
+            for count in (total - 1, total):
+                cell["delivery_us"] = [[5, count]]
+                cell["summary"] = dict(quanta=count, worst_us=5, p95_us=5, p99_us=5)
+                with self.subTest(lanes=cell["instances"], count=count):
+                    if count == total:
+                        self.repinned(_json(record))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "insufficient delivery"):
+                            self.repinned(_json(record))
+
+    def test_histogram_order_and_independent_percentiles(self):
+        record = _record("lite")
+        cell = record["cells"][0]
+        # Exactly 95% through 5 us, 99% through 7 us and a separate tail.
+        samples = [[5, 427_500], [7, 18_000], [9, 4_500]]
+        cell["delivery_us"] = samples
+        cell["summary"] = dict(quanta=450_000, p95_us=5, p99_us=7, worst_us=9)
+        self.repinned(_json(record))
+        for key, wrong in (("quanta", 450_001), ("worst_us", 7), ("p95_us", 7), ("p99_us", 5)):
+            original = cell["summary"][key]
+            cell["summary"][key] = wrong
+            reason = "delivery summary" if key in ("quanta", "worst_us") else key[:3] + " summary"
+            with self.subTest(field=key), self.assertRaisesRegex(ValueError, reason):
+                self.repinned(_json(record))
+            cell["summary"][key] = original
+        for bad, reason in (([], "empty delivery"), ([[5]], "histogram pair"),
+                            ([[5, 400_000], [5, 27_500], *samples[1:]], "strictly rising"),
+                            ([samples[1], samples[0], samples[2]], "strictly rising")):
+            cell["delivery_us"] = bad
+            with self.subTest(histogram=bad), self.assertRaisesRegex(ValueError, reason):
+                self.repinned(_json(record))
+
+    def test_release_labels_and_record_identity(self):
+        for key, wrong in (("sdk_version", "1.321.0"), ("provider_build", "other.1")):
+            manifest = json.loads(self.manifest)
+            manifest[key] = wrong
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "release pins"):
+                self.generate(_json(manifest))
+        for section, field, value, reason in (
+            ("sdk", "modified", True, "modified must be false"),
+            ("sdk", "a2_program_sha256", "0" * 64, "empty program digest"),
+            ("machine", "hardware_model", "Mac9,6", "machine identity"),
+            ("machine", "macos_build", "25A101", "machine identity"),
+            ("gpu", "native_device_id", 1235, "mismatched GPU device"),
+            ("model", "kind", "full", "tier does not match"),
+            ("model", "sample_rate", 44_100, "noncanonical model"),
+            ("model", "block_size", 64, "noncanonical model"),
+            ("model", "slots", 2, "noncanonical model"),
+        ):
+            record = _record("lite")
+            record[section][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, reason):
+                self.repinned(_json(record))
+
+    def test_same_tier_program_must_agree_across_targets(self):
+        for divergent in (False, True):
+            records = dict(self.records)
+            manifest = json.loads(self.manifest)
+            for entry in list(manifest["records"]):
+                record = json.loads(self.records[entry["filename"]])
+                record["machine"]["hardware_model"] = "Mac9,6"
+                if divergent and entry["filename"] == LITE:
+                    record["sdk"]["a2_program_sha256"] = "d" * 64
+                name = entry["filename"].replace(MODEL, "Mac9,6")
+                records[name] = _json(record)
+                manifest["records"].append(dict(entry, filename=name,
+                                                sha256=hashlib.sha256(records[name]).hexdigest()))
+            pins = {name: hashlib.sha256(raw).hexdigest() for name, raw in records.items()}
+            if divergent:
+                with self.assertRaisesRegex(ValueError, "disagree on the A2 program"):
+                    self.generate(_json(manifest), pins, records)
+            else:
+                self.assertIn(b"Mac9,6", self.generate(_json(manifest), pins, records))
+
+    def test_rejects_duplicate_members_and_invalid_measurement_time(self):
+        # Both copies have the same value so accepting the last key is observable.
+        with self.assertRaisesRegex(ValueError, "duplicate JSON key: sdk_version"):
+            self.generate(b'{"sdk_version":' + _json(SDK) + b',' + self.manifest[1:])
+        with self.assertRaisesRegex(ValueError, "duplicate JSON key: synthetic"):
+            self.repinned(b'{"synthetic":false,' + self.records[LITE][1:])
+        for timestamp, reason in (("wrong", "ISO-8601"), ("2026-12-27T12:34:56", "timezone")):
+            with self.subTest(timestamp=timestamp), self.assertRaisesRegex(ValueError, reason):
+                self.repinned(_json(dict(_record("lite"), measured_at=timestamp)))
+
     def test_registry_id_changes_at_restart_but_stable_device_identity_is_required(self):
         def compare(**changes):
             record = json.loads(self.records[FULL])
@@ -134,7 +254,12 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
 
     def test_emits_sorted_records_cells_and_timings_deterministically(self):
         first = self.generate()
-        second = self.generate(self.manifest)
+        permuted = json.loads(self.manifest)
+        for index, entry in enumerate(permuted["records"]):
+            rows = entry["timings"]
+            entry["timings"] = rows[::-1] if index == 0 else rows[3:] + rows[:3]
+        permuted["records"].reverse()
+        second = self.generate(_json(permuted))
         self.assertEqual(first, second)
         text = first.decode("utf-8")
         self.assertIn('#include "A2TimingSelection.hpp"', text)
