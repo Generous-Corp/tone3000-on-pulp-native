@@ -1,6 +1,6 @@
 # TONE3000 GPU release status
 
-## Evidence through 23:54 UTC on 2026-12-27
+## Evidence through 00:01 UTC on 2026-12-28
 
 **The five-format private installer passed signature and payload verification.** The public version
 remains [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3).
@@ -23,6 +23,13 @@ its own calibration window. The M1 Max and M3 Ultra are candidates for
 additional measurements. No official A2 calibration result is recorded here.
 The next SDK must be verified by tag, source revision, archive and provider
 hashes, and a clean marker scan.
+
+The current integration plan keeps Lite and Full calibration records in the
+signed plug-in and application bundles. Pulp checks a record against the
+running system. TONE3000 must supply host timing and count concurrent GPU
+streams across hosts. A fifth stream, unavailable count or missing timing
+must leave the new request on CPU. This contract still needs verification
+against the official SDK.
 
 ### Package rehearsal
 
@@ -74,7 +81,7 @@ one complete result for each of the five tests. The AAX tree remained
 `a595185d9b72470c6cb334b1c58d40fdb137149870c877c302dbc45da05777b2`.
 The original run used a disk information adapter confined to DTT. The
 same five tests then passed with stock disk tools after unmounting two
-idle test images. The AAX executable, bundle tree and
+idle test images, `T3KTest` and `T3KRAM`. The AAX executable, bundle tree and
 vendor tool hashes matched across runs. The installer receipt references the
 first run. The stock rerun is independent supplemental evidence.
 
@@ -104,7 +111,9 @@ on Linux and Windows. Platform CI cannot establish live host support.
 The [CPU evidence update](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c3062c67c41b9d2ff2a40e2d1e43583e31c0ce87),
 [sample-rate change during a restore fade](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3855ce4184231b4da4bc78d104611793d2802393) and
 [strict silent-track check](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c25f5be6c28152ab3663a86f57e358736595cfbd) also landed with their reviewed
-commits as second parents. They postdate the rehearsal source.
+commits as second parents. The [CPU default and saved GPU preference checks](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/1f7185baf15b956f7e7eaa64096a35b2a757ee83)
+landed with the reviewed commit as second parent. These changes postdate the
+rehearsal source.
 
 ### Runtime evidence and limits
 
@@ -145,7 +154,8 @@ The separate sibling isolation control reported a peak difference of
 executable hashes and all 12 cases. Each reported zero GPU blocks. The
 private SDK is excluded from the release.
 
-A subsequent private diagnostic checked 72 combinations of setup metadata
+A subsequent private diagnostic passed 232 eligibility cases and 44 import
+checks. It checked 72 combinations of setup metadata
 with missing or unreadable records. The 12 audio comparisons used only the
 48 kHz, 128-frame model quantum. They matched the CPU references with zero
 GPU blocks. No valid machine record was applied. This covers refusal paths
@@ -206,7 +216,7 @@ headless results concern CPU processing only.
 | Pre-signing package inspection | 1,424 | `d36221e17ba6502551212cdb3cac35679e5ac2f3429b35ad42a36f4c8e2ec131` |
 | Private signed installer | 92,821,325 | `4db1b8615cec465f1be38ba692c0c64fad78cf6b8a20c68f78d53eb5b559d971` |
 | Private installer receipt | 3,905 | `3a86a2c6d49e45bca3a1b00b3014483e8ac0f25e803135a75046f8c002d5d71e` |
-| Private A2 refusal record | 3,501 | `cabffb3d9228c2499272837b2f698603ed5021bd31daf4d3ad61c2a6c9ee151a` |
+| Private A2 refusal record | 3,586 | `ea491318a1074ce2779f4a570191cc4a98a1e670244fcd77b6819a4d746d2e62` |
 
 ### Remaining work
 
