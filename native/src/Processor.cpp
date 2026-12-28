@@ -190,6 +190,17 @@ void Processor::Rig::summarize() {
 }
 
 void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::optional<HistoryKey> key) {
+  // A direct opt-in or multi-model edit can span a shape change, even
+  // away and back to the same size. Discard only unpublished starts. A
+  // reused playing node still owns its original schedule and stop latch.
+  if (observeHost_ && rigPrepared_ && rig->gpuRequested && !rig->route) {
+    for (auto& block : rig->blocks) {
+      if (!block.a2Observation || !block.a2Delay || !block.settings.enabled ||
+          (block.a2Observation == observedBlock_.current() && !gpuProtection_.dropouts.load()) ||
+          std::ranges::find(rig_->blocks, block.asset, &Block::asset) != rig_->blocks.end()) continue;
+      prepareBlock(block, true, nullptr, true);
+    }
+  }
   rig->summarize();
   rig->updateGpuDelay();
   // A timeout defers the one capacity retry. Follow the exact reserve
@@ -237,12 +248,10 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
   updateTail();
   updateLatency();
   // Carried retries alone must not add a wait to unrelated control edits.
-  if (!reclaimRetired(releasing || newPending)) {
-    deferredA2_ = pending;
-    return;
-  }
-  deferredA2_.reset();
-  if (pending.any()) retryA2(pending);
+  deferredA2_ = pending;
+  if (reclaimRetired(releasing || newPending) && pending.any() &&
+      retryA2(pending, observedBlock_.current())) deferredA2_.reset();
+  scheduleA2Observation();
 }
 
 void Processor::exchangeRig(std::unique_ptr<Rig> rig) {
@@ -265,10 +274,13 @@ bool Processor::reclaimRetired(bool wait) {
   return true;
 }
 
-void Processor::retryA2(const std::bitset<maxBlocks>& pending) noexcept {
+bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock::Token shape) noexcept {
   // The logical edit is already committed. Never prepare the published
   // reserve in place, copy its audio cursors, or record another undo step.
-  if (!rig_->gpuRequested || rig_->route || gpuProtection_.dropouts.load(std::memory_order_relaxed)) return;
+  // Only a missing or superseded observation leaves a capacity retry owed.
+  const auto stale = [&] { return observeHost_ && (!shape || shape != observedBlock_.current()); };
+  if (!rig_->gpuRequested || rig_->route || gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
+  if (stale()) return false;
   try {
     auto next = std::make_unique<Rig>(*rig_);
     bool changed = false;
@@ -282,9 +294,11 @@ void Processor::retryA2(const std::bitset<maxBlocks>& pending) noexcept {
       // editor. Its DSP asset is new, while its UI identity remains stable.
       asset->identity = previous.identity;
       asset->stage.load(*asset->bytes);
-      if (gpuProtection_.dropouts.load(std::memory_order_relaxed)) return;
+      if (gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
+      if (stale()) return false;
       asset->stage.prepare(ChainRate::processingRate(rigRate_), rigFrames_, block.settings.modelSize,
-                           *asset->bytes, rigRate_, a2::providerConfig);
+                           *asset->bytes, rigRate_, a2::providerConfig, false, false,
+                           observeHost_ ? a2::ObservedBlock::frames(shape) : rigFrames_);
       if (!asset->stage.a2Prepared()) {
         // A reader may have entered while the provider was starting.
         // Keep the original DSP and its running delay intact. Only the
@@ -298,29 +312,125 @@ void Processor::retryA2(const std::bitset<maxBlocks>& pending) noexcept {
       }
       if (!asset->stage.continueA2Reserve(previous.stage)) continue;
       block.a2RetryFailure = {};
+      block.a2Observation = shape;
+      block.a2Cells = {};
       block.asset = std::move(asset);
       changed = true;
     }
-    if (!changed || gpuProtection_.dropouts.load(std::memory_order_relaxed)) return;
+    if (stale()) return false;
+    if (!changed) return true;
     next->summarize(); // Rebind the cached compact pointers to the fresh assets.
     next->updateGpuDelay();
-    if (next->gpuChainSamples != rig_->gpuChainSamples) return;
+    if (next->gpuChainSamples != rig_->gpuChainSamples ||
+        gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
+    if (stale()) return false;
     exchangeRig(std::move(next));
     reclaimRetired(false);
   } catch (...) {
     // A failed optional promotion leaves the delayed CPU rig authoritative.
   }
+  return true;
+}
+
+Processor::~Processor() { stopA2Observation(); }
+
+void Processor::release() {
+  // No rendering during release. Stop any pending promotion before host
+  // deactivation and invalidate observations from this activation.
+  {
+    std::lock_guard lock(rigMutex_);
+    rigPrepared_ = false;
+    deferredA2_.reset();
+    observedBlock_.reset();
+    retired_.clear();
+    for (auto& block : rig_->blocks) {
+      if (!block.isA2()) continue;
+      std::get<ModelAsset>(block.asset)->stage.releaseA2();
+      block.a2Delay = false;
+      block.a2Observation = 0;
+      block.a2RetryFailure = {};
+      block.a2Cells = {};
+    }
+    rig_->updateGpuDelay();
+    updateLatency();
+  }
+  stopA2Observation();
+}
+
+void Processor::stopA2Observation() noexcept {
+  {
+    std::lock_guard guard(observationMutex_);
+    observationStop_ = true;
+    observationPending_ = false;
+  }
+  observationWake_.notify_one();
+  if (observationThread_.joinable()) observationThread_.join();
+}
+
+// Control side only, under rigMutex_. Native AU and VST3 do not promise
+// non-realtime maintenance ticks. A restored GPU preference must also
+// work when no editor opens. The audio writer never signals or waits.
+void Processor::scheduleA2Observation() noexcept {
+  if (!observeHost_) return;
+  // A CPU selection or dropout cancels promotion, but a retired rig may
+  // still own the last reference to a provider or a delayed CPU reserve.
+  const bool promote = rig_->gpuRequested && !rig_->route && !gpuProtection_.dropouts.load();
+  if (!promote) deferredA2_.reset();
+  const bool needed = rigPrepared_ && (
+      (promote && (deferredA2_.any() || std::ranges::any_of(rig_->blocks, &Block::waitingForShape))) ||
+      std::ranges::any_of(retired_, [](const auto& rig) {
+        return std::ranges::any_of(rig->blocks, &Block::a2Delay);
+      }));
+  std::lock_guard guard(observationMutex_);
+  if (needed == observationPending_ && (!needed || observationThread_.joinable())) return;
+  observationPending_ = needed;
+  if (needed && !observationThread_.joinable()) {
+    observationStop_ = false;
+    try {
+      observationThread_ = std::thread([this] {
+        std::unique_lock worker(observationMutex_);
+        while (!observationStop_) {
+          observationWake_.wait(worker, [this] { return observationPending_ || observationStop_; });
+          a2::ObservationBackoff idle;
+          while (observationPending_ && !observationStop_) {
+            if (observationWake_.wait_for(worker, idle.next(),
+                  [this] { return observationStop_ || !observationPending_; })) break;
+            worker.unlock();
+            // Even without a confirmed shape, reclaim retired leases and
+            // notice protection that tripped since the last control edit.
+            serviceA2Control();
+            worker.lock();
+          }
+        }
+      });
+    } catch (...) {
+      // Keep the aligned CPU reserve. Editor idle can still service it.
+      return;
+    }
+  }
+  observationWake_.notify_all();
 }
 
 bool Processor::serviceA2Control() {
-  // A UI idle tick must not wait for a control edit or a live reader.
-  // Reap retired leases even if the last edit cancelled the promotion.
+  // Never wait for a control edit or a retired reader.
   std::unique_lock lock(rigMutex_, std::try_to_lock);
-  if (!lock || !reclaimRetired(false) || deferredA2_.none()) return false;
-  const auto pending = deferredA2_;
-  deferredA2_.reset();
-  retryA2(pending);
-  return true;
+  if (!lock || !rigPrepared_ || !reclaimRetired(false)) return false;
+  const auto shape = observedBlock_.current();
+  if (observeHost_ && (!shape || gpuProtection_.dropouts.load(std::memory_order_relaxed))) {
+    scheduleA2Observation();
+    return false;
+  }
+  auto pending = deferredA2_;
+  if (observeHost_ && rig_->gpuRequested && !rig_->route) {
+    for (std::size_t i = 0; i < rig_->blocks.size(); ++i) {
+      const auto& block = rig_->blocks[i];
+      if (block.waitingForShape() && block.a2Cells.select(shape, {}).eligible) pending.set(i);
+    }
+  }
+  const bool serviced = pending.any() && retryA2(pending, shape);
+  if (serviced) deferredA2_.reset();
+  scheduleA2Observation();
+  return serviced;
 }
 
 void Processor::updateTail() {
@@ -373,7 +483,10 @@ Processor::GpuStatus Processor::gpuStatus() const {
       const auto& stage = (*model)->stage;
       const bool isA2 = stage.gpuEligibility() == GpuEligibility::A2;
       auto a2Status = isA2 ? stage.a2Status() : a2::StageStatus{};
-      if (a2Status.reason == "stream_capacity" && !block.a2RetryFailure.empty()) {
+      if (isA2 && !rig_->gpuRequested && observeHost_)
+        a2Status = block.a2Cells.select(observedBlock_.current(), a2Status);
+      if ((a2Status.reason == "stream_capacity" || a2Status.reason == "waiting_host_shape") &&
+          !block.a2RetryFailure.empty()) {
         a2Status.reason = block.a2RetryFailure;
         a2Status.explanation = explainA2Gpu(a2Status.reason);
       }
@@ -449,8 +562,11 @@ void Processor::setGpuRequested(bool requested) {
   flag_state_dirty();
 }
 
-void Processor::prepareBlock(Block& block, bool gpuRequested, const Block* previous) const {
+void Processor::prepareBlock(Block& block, bool gpuRequested, const Block* previous,
+                             bool waitForShape) const {
   block.a2RetryFailure = {};
+  block.a2Observation = waitForShape ? 0 : observedBlock_.current();
+  block.a2Cells = {};
   if (!block.settings.enabled) return;
   const auto rate = ChainRate::processingRate(rigRate_);
   block.eq.reset();
@@ -467,7 +583,8 @@ void Processor::prepareBlock(Block& block, bool gpuRequested, const Block* previ
         ? std::span<const uint8_t>(*(*model)->bytes) : std::span<const uint8_t>{};
     (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel, rigRate_,
                             a2::providerConfig, gpuProtection_.dropouts.load(std::memory_order_relaxed) != 0,
-                            block.a2Delay);
+                            block.a2Delay, observeHost_ ? a2::ObservedBlock::frames(block.a2Observation) : rigFrames_,
+                            observeHost_ ? &block.a2Cells : nullptr);
     block.a2Delay = (*model)->stage.gpuEligibility() == GpuEligibility::A2 &&
                     (*model)->stage.latencySamples() > 0;
     // A fresh delay would suppress whole renders on retained downstream
@@ -523,10 +640,12 @@ void Processor::prepareRestoredRig(Rig& rig, bool preset) const {
       // A prepared node can retain its delay and lease after delivery
       // stops. Let the existing reserve and retry path replace that node.
       if (old && previous.settings == block.settings && !gpuProtection_.dropouts.load(std::memory_order_relaxed) &&
-          ((*old)->stage.a2ProviderActive() || (*old)->stage.a2ReserveOnly()) &&
+          ((*old)->stage.a2ProviderActive() || (*old)->stage.a2ReserveOnly() || previous.waitingForShape()) &&
           *(*old)->bytes == *model->bytes) {
         block.asset = *old;
         block.a2RetryFailure = previous.a2RetryFailure;
+        block.a2Observation = previous.a2Observation;
+        block.a2Cells = previous.a2Cells;
         block.eq = previous.eq;
         block.eqHistory = previous.eqHistory;
         continue;
@@ -538,6 +657,7 @@ void Processor::prepareRestoredRig(Rig& rig, bool preset) const {
 
 void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   std::lock_guard lock(rigMutex_);
+  observedBlock_.reset();
   rigRate_ = rate;
   rigFrames_ = frames;
   conversionLatency_ = conversionLatency;
@@ -550,6 +670,7 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   }
   rig_->updateGpuDelay();
   rigPrepared_ = true;
+  scheduleA2Observation();
   updateTail();
   updateLatency();
 }

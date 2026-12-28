@@ -21,6 +21,8 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <condition_variable>
+#include <thread>
 #include <cmath>
 #include <filesystem>
 #include <memory>
@@ -144,9 +146,14 @@ public:
   explicit Processor(std::string preferencesPath = editorPreferencesPath())
       : preferencesPath_(std::move(preferencesPath)) {}
 
+  ~Processor() override;
+  void release() override;
+
   // Headless parity reference. Delay the CPU stream before the return converter.
   static std::unique_ptr<Processor> makeDelayReference(std::size_t chainFrames) {
     auto processor = std::make_unique<Processor>();
+    // This controlled renderer supplies a fixed block and its own pacing.
+    processor->observeHost_ = false;
     processor->referenceDelay_.resize(chainFrames);
     return processor;
   }
@@ -444,6 +451,10 @@ public:
                const pulp::audio::BufferView<const float>& input,
                pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
                const pulp::format::ProcessContext& context) override {
+    const auto observed = observeHost_ ? observedBlock_.observe(
+        output.num_samples(), context.is_realtime() && !context.reset_requested &&
+        !context.transport_jump && context.num_samples == static_cast<int>(output.num_samples()) &&
+        context.num_samples <= rigFrames_) : 0;
     const bool meterAudio = meterReaders_.load(std::memory_order_relaxed) != 0;
     RigRead read(*this);
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
@@ -469,7 +480,8 @@ public:
         if (!block.settings.enabled) continue;
         if (const auto model = std::get_if<ModelAsset>(&block.asset))
           (*model)->stage.beginA2Callback(stamp > 0 ? static_cast<uint64_t>(stamp) : 0,
-                                         output.num_samples(), context.is_realtime());
+                                         output.num_samples(), context.is_realtime() &&
+                                         (!observeHost_ || (observed && observed == block.a2Observation)));
       }
     }
     if (read.rig->restoreGeneration != lastRestoreGeneration_) {
@@ -862,6 +874,13 @@ private:
     // Publish a failed promotion with the rig, never through the playing
     // reserve. Refusal names are static and are cleared on preparation.
     std::string_view a2RetryFailure{};
+    a2::ObservedBlock::Token a2Observation = 0;
+    a2::HostCells a2Cells{};
+
+    bool waitingForShape() const noexcept {
+      return settings.enabled && a2Delay && a2RetryFailure.empty() && isA2() &&
+             std::get<ModelAsset>(asset)->stage.a2PreparationReason() == "waiting_host_shape";
+    }
 
     bool isA2() const noexcept {
       const auto model = std::get_if<ModelAsset>(&asset);
@@ -914,7 +933,8 @@ private:
 
   void prepareRig(double rate, int frames, int conversionLatency);
   void prepareRestoredRig(Rig& rig, bool preset) const;
-  void prepareBlock(Block& block, bool gpuRequested, const Block* previous = nullptr) const;
+  void prepareBlock(Block& block, bool gpuRequested, const Block* previous = nullptr,
+                    bool waitForShape = false) const;
   void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
                  std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});
   void installBlock(BlockAsset asset, bool append, const std::optional<CatalogReplaceTarget>& replace,
@@ -943,7 +963,9 @@ private:
                   std::optional<HistoryKey> key = {});
   void exchangeRig(std::unique_ptr<Rig> rig);
   bool reclaimRetired(bool wait);
-  void retryA2(const std::bitset<maxBlocks>& pending) noexcept;
+  bool retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock::Token shape) noexcept;
+  void scheduleA2Observation() noexcept;
+  void stopA2Observation() noexcept;
   static std::optional<HistoryKey> continuousEditKey(std::size_t index, const BlockSettings& before,
                                                      const BlockSettings& after);
   bool restoreRigState(std::span<const uint8_t> bytes, RigChange change);
@@ -981,6 +1003,17 @@ private:
   int rigFrames_ = 128;
   int conversionLatency_ = 0;
   bool rigPrepared_ = false;
+#if (defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS) && T3K_HAS_A2_MEASURED_TIMING_APPROVALS) || \
+    (defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF)
+  bool observeHost_ = true;
+#else
+  bool observeHost_ = false;
+#endif
+  a2::ObservedBlock observedBlock_;
+  std::mutex observationMutex_;
+  std::condition_variable observationWake_;
+  bool observationPending_ = false, observationStop_ = false;
+  std::thread observationThread_;
   bool convertRate_ = false;
   std::string preferencesPath_;
   ChainRate chainRate_;

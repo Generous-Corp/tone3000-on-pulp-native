@@ -1,6 +1,6 @@
 #pragma once
 
-#include "A2Host.hpp"
+#include "A2ObservedBlock.hpp"
 #include "GpuNam.hpp"
 #include "NamTiers.hpp"
 
@@ -70,9 +70,9 @@ public:
   void prepare(double rate, int maxFrames, float modelSize = 0.0f,
                std::span<const uint8_t> gpuModel = {}, double hostRate = 0.0,
                A2RuntimeConfig runtime = {}, bool preserveGpuDelay = false,
-               bool replacingDelayedA2 = false) {
+               bool replacingDelayedA2 = false, int hostFrames = -1, a2::HostCells* cells = nullptr) {
     prepareImpl(rate, maxFrames, modelSize, gpuModel, GpuNam::ShadowPolicy::Worker, true, nullptr,
-                hostRate, runtime, preserveGpuDelay, replacingDelayedA2);
+                hostRate, runtime, preserveGpuDelay, replacingDelayedA2, hostFrames, cells);
   }
 
 private:
@@ -82,7 +82,8 @@ private:
                    GpuNam::ShadowPolicy shadowPolicy, bool runTransportWorker,
                    NamShadowObserver* observer, [[maybe_unused]] double hostRate = 0.0,
                    [[maybe_unused]] A2RuntimeConfig runtime = {}, bool preserveGpuDelay = false,
-                   [[maybe_unused]] bool replacingDelayedA2 = false) {
+                   [[maybe_unused]] bool replacingDelayedA2 = false,
+                   [[maybe_unused]] int hostFrames = -1, [[maybe_unused]] a2::HostCells* cells = nullptr) {
     gpu_.reset();
     a2_.clear();
     gpuProblem_ = {};
@@ -103,8 +104,27 @@ private:
         slimmable->SetSlimmableSize(modelSize);
       if (preserveGpuDelay && !gpuModel.empty())
         a2_.refuse("delivery_stopped");
-      else
-        gpu_ = a2_.prepare(hostRate, maxFrames, modelSize, *model_, gpuModel, runtime, observer);
+      else if (cells && (gpuModel.empty() || !hostFrames)) {
+        // Check eligible configurations without starting a provider. A saved
+        // GPU preference keeps the eventual latency from the first sample.
+        std::string_view problem = "host_cell_not_measured";
+        for (std::size_t i = 0; i < cells->cells.size(); ++i) {
+          const int size = a2::ObservedBlock::sizes[i];
+          a2::Host candidate;
+          candidate.select(tier);
+          if (size > maxFrames) candidate.refuse("host_cell_not_measured");
+          else {
+            candidate.prepare(hostRate, size, modelSize, *model_, {}, runtime, nullptr);
+            problem = candidate.preparationReason();
+          }
+          cells->cells[i] = candidate.status(nullptr);
+          cells->any |= cells->cells[i].eligible;
+        }
+        a2_.refuse(cells->any ? "waiting_host_shape" : problem);
+        replacingDelayedA2 |= cells->any && !gpuModel.empty();
+      } else
+        gpu_ = a2_.prepare(hostRate, hostFrames < 0 ? maxFrames : hostFrames, modelSize,
+                           *model_, gpuModel, runtime, observer);
       // The guard inhibits every provider start. Carry delay only for a
       // previously delayed slot, including on calibration/admission failure.
       if (!gpu_ && !gpuModel.empty() && replacingDelayedA2) {
@@ -160,6 +180,16 @@ public:
   }
   bool a2Prepared() const noexcept { return gpu_ && a2_.admitted(); }
   std::string_view a2PreparationReason() const noexcept { return a2_.preparationReason(); }
+  // Quiescent host release. Join workers before returning their lease, and
+  // keep the loaded model and tier metadata for the next prepare().
+  void releaseA2() noexcept {
+    if (gpuEligibility_ != GpuEligibility::A2) return;
+    gpu_.reset();
+    a2_.clear();
+    gpuProblem_ = {};
+    active_ = false;
+  }
+
   // Control thread only, before publication. Carry the single audio writer's
   // delay without reading its cursors or retaining the old provider.
   void continueA2Tier(const NamStage& previous) {

@@ -40,6 +40,9 @@ constexpr A2GpuExplanation explainA2Gpu(std::string_view reason) noexcept {
     return {"A2 GPU calibration does not match this macOS build. Using CPU.", "A2 macOS mismatch"};
   if (reason == "wrong_gpu")
     return {"A2 GPU calibration does not match this GPU. Using CPU.", "A2 GPU changed"};
+  if (reason == "waiting_host_shape")
+    return {"Waiting for steady 32, 64 or 128-frame audio callbacks. Using CPU.",
+            "Waiting for A2 buffer size"};
   if (reason == "host_cell_not_measured")
     return {"This sample rate or buffer size has not been tested for A2 GPU. Using CPU.",
             "A2 setup untested"};
