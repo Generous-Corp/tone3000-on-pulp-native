@@ -10,7 +10,8 @@ The manifest has exactly these members.
 
 ```json
 {
-  "sdk_version": "1.320.0",
+  "sdk_version": "1.321.0",
+  "lead_blocks": 5,
   "provider_build": "provider-build.7",
   "records": [
     {
@@ -34,6 +35,11 @@ The manifest has exactly these members.
   ]
 }
 ```
+
+Copy the integer `lead_blocks` from the reviewed worker measurements. The
+generator rejects a missing or different lead, and the compiled table checks
+it against the runtime. Preserve the original calibration records unchanged.
+A matching lead alone cannot establish source or measurement identity.
 
 Each record has exactly nine timing objects covering 44100, 48000, and 96000
 Hz at 32, 64, and 128 frames. `single` and `four` contain only the two

@@ -113,7 +113,8 @@ struct MeasuredTimingPair {
 
 The generator requires at least one pair per emitted record with both
 calibration dependencies passing, no worker exclusion and a nonempty
-window under steps 1–3. It preserves the measured values for other pairs.
+window. Step 4 applies the selected gap at runtime. The generator preserves
+the measured values for other pairs.
 
 1. Take the slower delivery of the single-stream calibration at this rate and
    the four-stream calibration at this exact rate and block size. At the

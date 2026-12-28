@@ -110,6 +110,7 @@ def _manifest(timing_overrides=None):
     return raw_records, {
         "sdk_version": SDK,
         "provider_build": PROVIDER,
+        "lead_blocks": 5,
         "records": [
             {"filename": name, "sha256": hashlib.sha256(raw).hexdigest(), "timings": copy.deepcopy(timings)}
             for name, raw in raw_records.items()
@@ -162,6 +163,17 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
         entry["timings"][index] = {
             "sample_rate": pair["sample_rate"], "block_frames": pair["block_frames"],
             "worker_unavailable_sha256": digest}
+
+    def test_worker_lead_is_mandatory_and_matches_runtime(self):
+        for value in (None, 3, 4, 6, True, 5.0, "5"):
+            with self.subTest(lead=value):
+                manifest = json.loads(self.manifest)
+                if value is None:
+                    del manifest["lead_blocks"]
+                else:
+                    manifest["lead_blocks"] = value
+                self.assert_rejected(manifest, self.pins, self.records, "lead_blocks")
+        self.assertIn(b"static_assert(a2LeadBlocks == 5);", self.generate())
 
     def test_explicit_worker_exclusion_binds_digest_to_one_tier_and_shape(self):
         manifest = json.loads(self.manifest)

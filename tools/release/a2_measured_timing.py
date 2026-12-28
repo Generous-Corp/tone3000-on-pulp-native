@@ -480,7 +480,10 @@ def _validated_approvals(data: bytes, records: dict[str, bytes], sdk_version: st
     """Check all staged records before either output can omit evidence-only rows."""
     _text(sdk_version, "sdk_version", pattern=_BUILD_ID)
     _text(provider_build, "provider_build", pattern=_BUILD_ID)
-    manifest = _keys(_load_json(data, "approval manifest"), {"sdk_version", "provider_build", "records"}, "approval manifest")
+    manifest = _keys(_load_json(data, "approval manifest"),
+                     {"sdk_version", "provider_build", "lead_blocks", "records"}, "approval manifest")
+    if _integer(manifest["lead_blocks"], "lead_blocks", positive=True) != LEAD_BLOCKS:
+        raise ValueError("approval manifest lead_blocks does not match the A2 provider")
     if manifest["sdk_version"] != sdk_version or manifest["provider_build"] != provider_build:
         raise ValueError("approval manifest version does not match the supplied release pins")
     if not isinstance(records, dict) or any(type(raw) is not bytes for raw in records.values()):
@@ -649,11 +652,12 @@ def measured_header(data: bytes, pins: dict[str, str], records: dict[str, bytes]
 
 namespace t3k::a2 {
 
+static_assert(a2LeadBlocks == __LEAD__);
 inline constexpr auto a2MeasuredTimingApprovals =
     std::to_array<MeasuredTimingApproval>({
 __ENTRIES__,
 });
 
 } // namespace t3k::a2
-""".replace("__ENTRIES__", header_entries)
+""".replace("__LEAD__", str(LEAD_BLOCKS)).replace("__ENTRIES__", header_entries)
     return result.encode("utf-8")
