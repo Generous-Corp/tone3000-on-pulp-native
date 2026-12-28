@@ -1,5 +1,6 @@
 #pragma once
 
+#include "A2CalibrationResources.hpp"
 #include <json.hpp>
 #include <pulp/gpu_audio/gpu_wavenet.hpp>
 #if __has_include(<pulp/gpu_audio/gpu_model_eligibility.hpp>)
@@ -21,7 +22,33 @@ namespace t3k {
 
 enum class GpuEligibility { Empty, NonWaveNet, A2, UnsupportedShape, UnsupportedRate, Eligible };
 
-// Load-time data only. A2 remains CPU-only and has no A1 session descriptor.
+struct GpuHostIdentity {
+  std::string_view machineModel;
+  std::string_view osBuild;
+};
+
+inline constexpr std::string_view a1GpuSafetyReason =
+    "A1 uses CPU to prevent audio gaps on this Mac";
+
+// Delivery failures moved between buffer sizes and affected single streams.
+// Keep the exclusion local to the measured machine model and OS build.
+inline constexpr std::string_view a1GpuRefusal(GpuHostIdentity host) noexcept {
+  if (host.machineModel == "MacBookPro18,4" && host.osBuild == "26C62")
+    return a1GpuSafetyReason;
+  return {};
+}
+
+inline std::string_view currentA1GpuRefusal() noexcept {
+#if defined(__APPLE__) && TARGET_OS_OSX
+  a2_calibration_detail::HostText model{}, build{};
+  return a1GpuRefusal({a2_calibration_detail::sysctlText("hw.model", model),
+                       a2_calibration_detail::sysctlText("kern.osversion", build)});
+#else
+  return {};
+#endif
+}
+
+// Load-time data only. A2 uses its own provider and has no A1 session descriptor.
 struct A2Model {
   enum class Kind { Lite, Full };
   static constexpr Kind kindFromValidatedChannels(uint32_t channels) noexcept {

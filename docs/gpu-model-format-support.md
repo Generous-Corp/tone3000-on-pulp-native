@@ -50,6 +50,15 @@ sends `architecture=2`. The [local eligibility check](https://github.com/Generou
 inspects the file itself. A successful local render cannot tell us which
 models the service will return.
 
+### A1 on MacBookPro18,4 with macOS build 26C62
+
+[Version 0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/50bc021bc25b8461c84fa4c5fc9e2536145d7bda/native/src/Processor.cpp#L281-L308)
+offered GPU audio for compatible A1 models at 48 kHz. On this specific Mac
+and OS build, v0.0.4 uses CPU audio for A1 at every buffer size. Tests found
+audio gaps even with a single instance. The saved GPU preference stays intact
+and the CPU path adds no GPU delay. Other Mac and OS combinations keep their
+existing A1 behavior.
+
 ### A2 WaveNet
 
 The [A2 importer](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/b4770f322e9453bbed64928b0fc9b4783b1ed0c2/native/src/GpuEligibility.hpp#L149-L210)

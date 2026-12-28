@@ -114,6 +114,15 @@ class ReceiptSchema(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "contradictory path aliases"):
             validate_path_observation({"path": "GPU", "selected_path": "CPU"}, "GPU_or_CPU_path")
 
+    def test_a1_delivery_refusal_requires_cpu_status(self):
+        for prefix in ("CPU audio", "CPU audio · GPU preferred"):
+            detail = prefix + " · A1 uses CPU to prevent audio gaps on this Mac"
+            self.assertEqual(validate_gpu_status_observation(detail, "gpu_status_message"), detail)
+            with self.assertRaisesRegex(ValueError, "contradicts"):
+                validate_gpu_status_observation({"path": "GPU", "message": detail}, "gpu_status_message")
+            with self.assertRaisesRegex(ValueError, "unsupported detail"):
+                validate_gpu_status_observation(detail + " · GPU blocks 1", "gpu_status_message")
+
     def test_gpu_status_requires_path_consistency_and_no_failure(self):
         self.assertEqual(validate_gpu_status_observation("GPU audio · GPU blocks 1", "gpu_status_message"),
                          "GPU audio · GPU blocks 1")

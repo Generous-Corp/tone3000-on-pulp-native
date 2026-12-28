@@ -249,6 +249,7 @@ def validate_gpu_status_observation(value, name: str):
                 "enable a bypassed a1 wavenet model", "branched rigs use cpu audio",
                 "a2 and other slimmable models use cpu audio", "this nam architecture uses cpu audio",
                 "gpu audio supports compatible a1 wavenet models", "gpu models must use 48 khz",
+                "a1 uses cpu to prevent audio gaps on this mac",
             }
             require(all(segment in allowed_cpu_details for segment in segments),
                     f"required observation {name} CPU audio status has unsupported detail")

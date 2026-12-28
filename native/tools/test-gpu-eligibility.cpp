@@ -21,6 +21,15 @@ void check(bool passed, std::string_view name) {
   }
 }
 
+void testA1GpuAdmission() {
+  check(t3k::a1GpuRefusal({"MacBookPro18,4", "26C62"}) == t3k::a1GpuSafetyReason,
+        "A1 safety profile must explain the CPU fallback");
+  check(t3k::a1GpuRefusal({"MacBookPro18,3", "26C62"}).empty(),
+        "A1 safety profile is machine-specific");
+  check(t3k::a1GpuRefusal({"MacBookPro18,4", "26C63"}).empty(),
+        "A1 safety profile is OS-build-specific");
+}
+
 std::span<const uint8_t> bytes(std::string_view text) {
   return {reinterpret_cast<const uint8_t*>(text.data()), text.size()};
 }
@@ -310,6 +319,7 @@ void testRejections(const Json& root) {
 } // namespace
 
 int main(int argc, char** argv) {
+  testA1GpuAdmission();
   // Accept local Lite/Full pairs over stdin without redistributing capture weights.
   if (argc != 1) {
     if (argc != 2 || std::string_view(argv[1]) != "--a2-pair") return 2;
