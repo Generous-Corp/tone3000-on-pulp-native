@@ -3,9 +3,11 @@ import argparse
 import contextlib
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -14,11 +16,43 @@ from unittest import mock
 
 import stage_a2_calibration as records
 import stage_a2_timing as timing
+import a2_release_timing as release_timing
+from a2_measured_timing import measured_header, timing_link_blob
 from test_a2_measured_timing import _json, _manifest, SDK, PROVIDER, LITE
 
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def arm64_macho(section=None, suffix=b""):
+    """Minimal thin arm64 Mach-O fixture with an optional DATA_CONST section."""
+    commands = b""
+    payload = b""
+    if section is not None:
+        offset = 32 + 152
+        payload = section
+        segment = struct.pack(
+            "<II16sQQQQiiII",
+            0x19, 152, b"__DATA_CONST\0".ljust(16, b"\0"),
+            0x100000000, ((offset + len(payload) + 0xFFF) // 0x1000) * 0x1000,
+            0, offset + len(payload), 3, 3, 1, 0,
+        )
+        section_command = struct.pack(
+            "<16s16sQQIIIIIIII",
+            b"__t3k_a2_timing\0".ljust(16, b"\0"), b"__DATA_CONST\0".ljust(16, b"\0"),
+            0x100000000 + offset, len(payload), offset, 3, 0, 0, 0, 0, 0, 0,
+        )
+        commands = segment + section_command
+    else:
+        commands = struct.pack(
+            "<II16sQQQQiiII",
+            0x19, 72, b"__DATA_CONST\0".ljust(16, b"\0"),
+            0x100000000, 0, 0, 0, 3, 3, 0, 0,
+        )
+    header = struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, 8,
+                         1, len(commands), 0, 0)
+    return header + commands + payload + suffix
 
 
 def fixtures(directory, sdk=SDK, provider=PROVIDER):
@@ -66,6 +100,27 @@ class TimingStaging(unittest.TestCase):
         args.update(mode=mode, **changed)
         return timing.stage_timing(argparse.Namespace(**args))
 
+    def linked_fixture(self):
+        self.invoke("generate")
+        pins = records.approval_pins(Path(self.args.calibration).read_bytes(), SDK, PROVIDER)
+        staged = {name: (self.stage / records.RESOURCE_NAME / name).read_bytes()
+                  for name in pins}
+        timing_bytes = Path(self.args.timing).read_bytes()
+        table = measured_header(timing_bytes, pins, staged, SDK, PROVIDER)
+        identity = timing.timing_identity(self.args.calibration_sha256,
+                                          self.args.timing_sha256, table)
+        linked = timing_link_blob(timing_bytes, staged, SDK, PROVIDER,
+                                  self.args.calibration_sha256, self.args.timing_sha256, identity)
+        first = json.loads(next(iter(staged.values())))
+        return pins, staged, timing_bytes, identity, linked, first["sdk"]["revision"], first["sdk"]["dawn_revision"]
+
+    def verify_image(self, image, timing_bytes, timing_hash, pins, staged, pulp, dawn):
+        binary = self.root / "Fixture"
+        binary.write_bytes(image)
+        release_timing.verify_linked_table(
+            binary, timing_bytes, self.args.calibration_sha256, SDK, PROVIDER,
+            pins, staged, pulp, dawn)
+
     def test_reproducible_table_and_read_only_audit(self):
         with self.assertRaises(FileNotFoundError):
             self.invoke()
@@ -90,6 +145,66 @@ class TimingStaging(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.invoke("generate", **bad)
         self.assertFalse(self.table.exists())
+
+    def test_darwin_image_requires_the_actual_linked_section(self):
+        pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
+        self.verify_image(arm64_macho(linked), timing_bytes, self.args.timing_sha256,
+                          pins, staged, pulp, dawn)
+
+    def test_marker_only_does_not_prove_a_linked_table(self):
+        pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
+        with self.assertRaisesRegex(ValueError, "mismatched timing rows"):
+            self.verify_image(arm64_macho(None, identity + b"\0"), timing_bytes,
+                              self.args.timing_sha256, pins, staged, pulp, dawn)
+
+    def test_raw_marker_wrong_segment_and_overlapping_signature_are_rejected(self):
+        pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
+        real = arm64_macho(linked)
+        def modified(offset, fmt, value):
+            data = bytearray(real)
+            struct.pack_into(fmt, data, offset, value)
+            return data
+
+        # A signature range starting inside the last few bytes must not
+        # make those bytes eligible as linked timing data.
+        signed = bytearray(real[:184] + struct.pack("<4I", 0x1d, 16, len(real) + 8, 8) + linked)
+        struct.pack_into("<II", signed, 16, 2, 168)
+        struct.pack_into("<Q", signed, 80, len(signed))
+        struct.pack_into("<Q", signed, 136, 0x100000000 + 200)
+        struct.pack_into("<I", signed, 152, 200)
+        for label, image in {
+            "arbitrary bytes": b"fixture" + identity + b"\0",
+            "unmapped duplicate": real + identity + b"\0",
+            "wrong segment": modified(40, "<16s", b"__TEXT"),
+            "wrong section type": modified(168, "<I", 1),
+            "incorrect mapping": modified(136, "<Q", 0x100000000 + 185),
+            "overlapping signature": signed,
+        }.items():
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.verify_image(image, timing_bytes, self.args.timing_sha256, pins, staged, pulp, dawn)
+
+    def test_withdrawal_rejects_a_stranded_marker_without_a_section(self):
+        *_, identity, linked, pulp, dawn = self.linked_fixture()
+        binary = self.root / "stranded"
+        binary.write_bytes(arm64_macho(None, identity + b"\0"))
+        with binary.open("rb") as source, self.assertRaisesRegex(ValueError, "withdrawn"):
+            timing.executable_identity(source, None)
+
+    def test_re_pinned_manifest_rejects_stale_numeric_rows(self):
+        pins, staged, old_timing, identity, linked, pulp, dawn = self.linked_fixture()
+        changed = json.loads(old_timing)
+        changed["records"][0]["timings"][0]["single"]["shortest_outer_gap_ns"] += 1
+        new_timing = _json(changed)
+        new_hash = hashlib.sha256(new_timing).hexdigest()
+        with self.assertRaisesRegex(ValueError, "mismatched timing rows"):
+            self.verify_image(arm64_macho(linked), new_timing, new_hash,
+                              pins, staged, pulp, dawn)
+
+    def test_missing_linked_section_is_rejected(self):
+        pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
+        with self.assertRaisesRegex(ValueError, "mismatched timing rows"):
+            self.verify_image(arm64_macho(), timing_bytes, self.args.timing_sha256,
+                              pins, staged, pulp, dawn)
 
     def test_input_replacement_and_record_changes_are_detected(self):
         self.invoke("generate")
@@ -165,10 +280,16 @@ class TimingStaging(unittest.TestCase):
         binary.parent.mkdir()
         # Pulp places the shared Vellum provider next to the executable.
         (binary.parent / "libvellum-skia-dawn-provider-arm64.dylib").write_bytes(b"helper")
-        marker = self.invoke()
-        binary.write_bytes(b"test" + marker + b"\0")
-        timing.check_bundle(contents, marker)
-        timing.check_bundle(contents, marker, retired=True)
+        _, _, _, marker, linked, _, _ = self.linked_fixture()
+        binary.write_bytes(arm64_macho(linked))
+        timing.check_bundle(contents, marker, linked=linked)
+        timing.check_bundle(contents, marker, linked=linked, retired=True)
+        argv = ["stage_a2_timing.py", "audit-retired", "--bundle-contents", str(contents)]
+        for key, value in vars(self.args).items():
+            if key != "mode":
+                argv.extend(["--" + key.replace("_", "-"), value])
+        with mock.patch.object(sys, "argv", argv):
+            timing.main()
         extra = binary.parent / "libvellum-skia-dawn-provider-other.dylib"
         extra.write_bytes(b"second provider")
         with self.assertRaisesRegex(ValueError, "ambiguous Vellum provider"):
@@ -182,17 +303,17 @@ class TimingStaging(unittest.TestCase):
             timing.check_bundle(contents, None, retired=True)
         rotated = Path(self.args.timing).read_bytes() + b"\n"
         Path(self.args.timing).write_bytes(rotated)
-        updated = self.invoke("generate", timing_sha256=hashlib.sha256(rotated).hexdigest())
+        self.args.timing_sha256 = hashlib.sha256(rotated).hexdigest()
+        _, _, _, updated, new_link, _, _ = self.linked_fixture()
         self.assertNotEqual(updated, marker)
-        # A newly generated header cannot update an executable left by a
-        # failed build. Also reject a retained identity alongside a new one.
-        for image in (binary.read_bytes(), b"test", updated + b"\0" + marker + b"\0"):
+        # A failed rebuild may leave either a stale image or an old marker.
+        for image in (binary.read_bytes(), arm64_macho(), arm64_macho(new_link, marker + b"\0")):
             binary.write_bytes(image)
             for retired in (True, False):
                 with self.subTest(retired=retired), self.assertRaisesRegex(ValueError, "timing approval"):
-                    timing.check_bundle(contents, updated, retired=retired)
-        binary.write_bytes(updated + b"\0")
-        timing.check_bundle(contents, updated)
+                    timing.check_bundle(contents, updated, linked=new_link, retired=retired)
+        binary.write_bytes(arm64_macho(new_link))
+        timing.check_bundle(contents, updated, linked=new_link)
         binary.unlink()
         with self.assertRaisesRegex(ValueError, "exactly one"):
             timing.check_bundle(contents, updated, retired=True)
@@ -278,6 +399,9 @@ class TimingStaging(unittest.TestCase):
         if darwin:
             product = output / "Fixture_Standalone.app" / "Contents" / "MacOS" / "Fixture_Standalone"
             self.assertIn(timing.IDENTITY_PREFIX, product.read_bytes())
+            configure(dict(self.options, BUILD_AAX="OFF"))
+            retained = build()
+            self.assertEqual(retained.returncode, 0, retained.stdout + retained.stderr)
             configure(dict(withdrawn, BUILD_AAX="OFF"))
             stale = build()
             self.assertNotEqual(stale.returncode, 0)

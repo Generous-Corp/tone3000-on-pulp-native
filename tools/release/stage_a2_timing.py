@@ -6,8 +6,9 @@ import hashlib
 import mmap
 import os
 from pathlib import Path
+import struct
 
-from a2_measured_timing import measured_header
+from a2_measured_timing import LINK_MAGIC, measured_header, timing_link_blob, timing_link_checksum
 from stage_a2_calibration import (
     HEADER_NAME, MAX_RECORD_BYTES, RESOURCE_NAME, SHA256, approval_pins,
     audit_stage, lookup_header, open_directory, open_file,
@@ -19,6 +20,12 @@ MAX_MANIFEST = 4 * 1024 * 1024
 
 
 IDENTITY_PREFIX = b"T3K-A2-TIMING-v1="
+LINK_SECTION = "__DATA_CONST,__t3k_a2_timing"
+
+
+def _cpp_bytes(data):
+    values = ", ".join(f"0x{value:02x}" for value in data)
+    return "{" + values + "}"
 
 
 def timing_identity(calibration_sha256, timing_sha256, table):
@@ -29,18 +36,84 @@ def timing_identity(calibration_sha256, timing_sha256, table):
                               hashlib.sha256(table).hexdigest()).encode("ascii")
 
 
-def executable_identity(source, expected):
-    """Check the linked product itself, including after a signing pass."""
+def timing_link_source(blob):
+    checksum = timing_link_checksum(blob)
+    return (b"\nnamespace t3k::a2 {\n"
+            b"#if defined(__APPLE__)\n"
+            b"__attribute__((used, section(\"" + LINK_SECTION.encode("ascii") + b"\")))\n"
+            b"#endif\n"
+            b"inline constexpr unsigned char a2TimingLinkedTable[] = " +
+            _cpp_bytes(blob).encode("ascii") + b";\n"
+            b"static_assert(a2TimingTableChecksum(a2MeasuredTimingApprovals) == " +
+            f"0x{checksum:016x}ULL".encode("ascii") +
+            b", \"generated timing rows disagree with linked rows\");\n"
+            b"} // namespace t3k::a2\n")
+
+
+def _linked_section(data):
+    """Return the exact arm64 Mach-O timing section, with load-command bounds."""
+    error = "invalid linked A2 timing section"
+    require(len(data) >= 32 and data[:4] == b"\xcf\xfa\xed\xfe",
+            "expected a thin arm64 Mach-O timing approval image")
+    magic, cpu, subtype, kind, count, command_size, _, _ = struct.unpack_from("<8I", data)
+    require((magic, cpu, subtype) == (0xfeedfacf, 0x0100000c, 0), error)
+    require(kind in (2, 6, 8) and 0 < count <= 256 and command_size <= len(data) - 32,
+            error)
+    command_end = 32 + command_size
+    position = 32
+    sections = []
+    signature_offset = None
+    for _ in range(count):
+        require(position + 8 <= command_end, error)
+        command, size = struct.unpack_from("<II", data, position)
+        require(size >= 8 and size % 8 == 0 and position + size <= command_end, error)
+        if command == 0x19:  # LC_SEGMENT_64
+            require(size >= 72, error)
+            segment = data[position + 8:position + 24].split(b"\0", 1)[0]
+            vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<QQQQ", data, position + 24)
+            nsects = struct.unpack_from("<I", data, position + 64)[0]
+            require(size == 72 + nsects * 80 and fileoff + filesize <= len(data), error)
+            for index in range(nsects):
+                section = position + 72 + index * 80
+                name = data[section:section + 16].split(b"\0", 1)[0]
+                section_segment = data[section + 16:section + 32].split(b"\0", 1)[0]
+                if name != b"__t3k_a2_timing":
+                    continue
+                address, length, offset = struct.unpack_from("<QQI", data, section + 32)
+                flags = struct.unpack_from("<I", data, section + 64)[0]
+                require(segment == section_segment == b"__DATA_CONST" and flags & 0xff == 0, error)
+                require(length > 0 and address >= vmaddr and address + length <= vmaddr + vmsize
+                        and offset >= max(command_end, fileoff) and offset + length <= fileoff + filesize
+                        and address - vmaddr == offset - fileoff, error)
+                sections.append((offset, offset + length))
+        elif command == 0x1d:  # LC_CODE_SIGNATURE
+            require(size == 16 and signature_offset is None, error)
+            signature_offset, signature_size = struct.unpack_from("<II", data, position + 8)
+            require(signature_offset >= command_end and signature_size > 0 and
+                    signature_offset + signature_size <= len(data), error)
+        position += size
+    require(position == command_end and len(sections) <= 1, error)
+    if sections:
+        start, end = sections[0]
+        require(signature_offset is None or end <= signature_offset, error)
+        return data[start:end]
+    return None
+
+
+def executable_identity(source, expected, *, linked=None):
+    """Check that exactly one approved table is mapped in the linked product."""
     with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
-        pos = data.find(IDENTITY_PREFIX)
+        section = _linked_section(data)
         if expected is None:
-            require(pos < 0, "linked product retains a withdrawn timing approval")
+            require(section is None and data.find(IDENTITY_PREFIX) < 0 and data.find(LINK_MAGIC) < 0,
+                    "linked product retains a withdrawn timing approval")
             return
-        require(pos >= 0, "linked product is missing its timing approval")
-        while pos >= 0:
-            require(data[pos:pos + len(expected) + 1] == expected + b"\0",
-                    "linked product has a mismatched timing approval")
-            pos = data.find(IDENTITY_PREFIX, pos + len(IDENTITY_PREFIX))
+        require(linked is not None and section == linked and expected + b"\0" in section,
+                "linked product has mismatched timing approval or mismatched timing rows")
+        for marker in (IDENTITY_PREFIX, LINK_MAGIC):
+            first = data.find(marker)
+            require(first >= 0 and data.find(marker, first + 1) < 0,
+                    "linked product has an ambiguous timing approval")
 
 
 def read_checked(parent, name, limit, digest=None):
@@ -62,7 +135,7 @@ def manifest(path, digest, output):
         return read_checked(directory, name, MAX_MANIFEST, digest)
 
 
-def stage_timing(args):
+def staged_table(args):
     for name in ("calibration", "calibration_sha256", "timing", "timing_sha256",
                  "sdk_version", "provider_build", "output"):
         require(getattr(args, name, None) not in (None, ""), f"missing timing argument: {name}")
@@ -76,12 +149,12 @@ def stage_timing(args):
                    for name, pin in pins.items()}
     generated = measured_header(timing, pins, records, args.sdk_version, args.provider_build)
     identity = timing_identity(args.calibration_sha256, args.timing_sha256, generated)
-    # Attach the identity to the table the consumer actually includes. Clang
-    # retains this declaration through dead stripping. A pre-link receipt
-    # cannot attest that a changed table reached the old product on disk.
-    generated += (b'\nnamespace t3k::a2 {\n'
-                  b'[[gnu::used]] inline constexpr char measuredTimingIdentity[] = "' +
-                  identity + b'";\n}\n')
+    linked = timing_link_blob(timing, records, args.sdk_version, args.provider_build,
+                              args.calibration_sha256, args.timing_sha256, identity)
+    # The link record is a pointer-free serialization of the numeric rows. It
+    # is placed beside the generated table so the production anchor compiles
+    # the actual approved values into a dedicated Darwin data section.
+    generated += timing_link_source(linked)
     require(0 < len(generated) <= MAX_MANIFEST, "invalid generated timing table size")
     with open_directory(output) as directory:
         require(read_checked(directory, HEADER_NAME, MAX_RECORD_BYTES) == lookup_header(pins).encode(),
@@ -98,10 +171,14 @@ def stage_timing(args):
                 "generated A2 timing header differs from approved measurements")
     audit_stage(output, pins)
 
-    return identity
+    return identity, linked
 
 
-def check_bundle(contents, expected, *, retired=False):
+def stage_timing(args):
+    return staged_table(args)[0]
+
+
+def check_bundle(contents, expected, *, linked=None, retired=False):
     contents = Path(contents)
     require(contents.name == "Contents", "expected bundle Contents directory")
     calibrated = os.path.lexists(contents / "Resources" / RESOURCE_NAME)
@@ -125,7 +202,7 @@ def check_bundle(contents, expected, *, retired=False):
             require(len(names) == 1, "expected exactly one bundle executable")
             with open_file(directory, names.pop()) as (source, info):
                 require(info.st_size > 0, "bundle executable is empty")
-                executable_identity(source, None if retired and not calibrated else expected)
+                executable_identity(source, None if retired and not calibrated else expected, linked=linked)
     except FileNotFoundError:
         if not retired or (calibrated and expected is not None):
             raise
@@ -139,10 +216,10 @@ def main():
         parser.add_argument("--" + arg)
     try:
         args = parser.parse_args()
-        identity = None if args.mode == "withdraw" else stage_timing(args)
+        identity, linked = (None, None) if args.mode == "withdraw" else staged_table(args)
         if args.mode in ("audit-bundle", "audit-retired", "withdraw"):
             require(args.bundle_contents, "missing timing argument: bundle-contents")
-            check_bundle(args.bundle_contents, identity, retired=args.mode != "audit-bundle")
+            check_bundle(args.bundle_contents, identity, linked=linked, retired=args.mode != "audit-bundle")
     except (OSError, ValueError, RecursionError) as exc:
         parser.exit(1, f"A2 timing: {exc}\n")
 

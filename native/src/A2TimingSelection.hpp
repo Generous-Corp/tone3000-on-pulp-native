@@ -21,6 +21,22 @@ inline constexpr std::uint32_t a2TimingLaneCapacity = 4;
 inline constexpr std::uint64_t a2TimingMinimumPacedCallbacks = 10'000;
 inline constexpr std::uint64_t a2TimingMinimumPacedQuantaPerLane = 112'500;
 
+constexpr std::uint64_t a2TimingFnvByte(std::uint64_t value, std::uint8_t byte) noexcept {
+  return (value ^ byte) * 1'099'511'628'211ULL;
+}
+
+constexpr std::uint64_t a2TimingFnvU32(std::uint64_t value, std::uint32_t field) noexcept {
+  for (unsigned shift = 0; shift < 32; shift += 8)
+    value = a2TimingFnvByte(value, static_cast<std::uint8_t>(field >> shift));
+  return value;
+}
+
+constexpr std::uint64_t a2TimingFnvU64(std::uint64_t value, std::uint64_t field) noexcept {
+  for (unsigned shift = 0; shift < 64; shift += 8)
+    value = a2TimingFnvByte(value, static_cast<std::uint8_t>(field >> shift));
+  return value;
+}
+
 // One row per producer record cell. Paced quanta count all instances together.
 struct MeasuredTimingCell {
   std::uint32_t sample_rate = 0;
@@ -53,6 +69,38 @@ struct MeasuredTimingApproval {
   std::array<MeasuredTimingCell, a2TimingApprovalCellCount> cells{};
   std::array<MeasuredTimingPair, a2TimingShapeCellCount> timings{};
 };
+
+constexpr std::uint64_t a2TimingTableChecksum(
+    std::span<const MeasuredTimingApproval> approvals) noexcept {
+  auto value = 14'695'981'039'346'656'037ULL;
+  const auto appendText = [&value](std::string_view text) constexpr {
+    for (const auto character : text)
+      value = a2TimingFnvByte(value, static_cast<std::uint8_t>(character));
+  };
+  for (const auto& approval : approvals) {
+    appendText(approval.recordId);
+    appendText(approval.sha256);
+    appendText(approval.tierId);
+    for (const auto& cell : approval.cells) {
+      value = a2TimingFnvU32(value, cell.sample_rate);
+      value = a2TimingFnvU32(value, cell.block_frames);
+      value = a2TimingFnvU32(value, cell.instances);
+      value = a2TimingFnvU64(value, cell.worst_delivery_us);
+      value = a2TimingFnvU64(value, cell.paced_callbacks);
+      value = a2TimingFnvU64(value, cell.paced_quanta);
+      value = a2TimingFnvByte(value, cell.passed ? 1 : 0);
+    }
+    for (const auto& timing : approval.timings) {
+      value = a2TimingFnvU32(value, timing.sample_rate);
+      value = a2TimingFnvU32(value, timing.block_frames);
+      value = a2TimingFnvU64(value, timing.single.submission_allowance_ns);
+      value = a2TimingFnvU64(value, timing.single.shortest_outer_gap_ns);
+      value = a2TimingFnvU64(value, timing.four.submission_allowance_ns);
+      value = a2TimingFnvU64(value, timing.four.shortest_outer_gap_ns);
+    }
+  }
+  return value;
+}
 
 enum class TimingSelectionReason : std::uint8_t {
   selected,

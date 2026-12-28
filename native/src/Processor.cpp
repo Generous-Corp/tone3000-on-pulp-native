@@ -1,4 +1,7 @@
 #include "Processor.hpp"
+#if defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS)
+#include T3K_A2_MEASURED_TIMING_HEADER
+#endif
 #include <pulp/gpu_audio/gpu_audio_availability.hpp>
 
 #include <pulp/state/properties_file.hpp>
@@ -14,6 +17,13 @@
 
 namespace t3k {
 namespace {
+
+#if defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS)
+// This live core translation unit anchors the generated section in every
+// format image, including links that use dead stripping.
+[[gnu::used]] const volatile void* const a2TimingLinkAnchor =
+    &t3k::a2::a2TimingLinkedTable;
+#endif
 
 bool supportsGpuHostRate(double rate) noexcept {
   return rate == 44100.0 || rate == ChainRate::baseRate || rate == 96000.0;
