@@ -51,7 +51,7 @@ class ReleaseGuidance(unittest.TestCase):
         self.assertIn("](../tools/release/README.md)", checklist)
 
     def test_historical_archives_are_explicitly_blocked(self):
-        self.assertIsNone(gate.APPROVED_SDK)
+        self.assertNotIn(gate.APPROVED_SDK, gate.DIAGNOSTIC_SDKS)
         self.assertIn("1.319.0", gate.HELD_SDK_VERSIONS)
         self.assertIn("1.320.0", gate.HELD_SDK_VERSIONS)
         self.assertIn("345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac",
@@ -78,7 +78,6 @@ class ReleasePinChecks(unittest.TestCase):
                                     vellum_archive_sha256="4" * 64)
 
     def test_only_published_arm64_sdk_and_locked_vellum_match(self):
-        self.assertIsNone(gate.APPROVED_SDK)
         args = SimpleNamespace(source=self.args.source, sdk="1.319.0",
                                pulp="e3d16c0cebd363d1f00bffdcb79ac0c023924c36",
                                sdk_archive_sha256="345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac",
@@ -88,25 +87,28 @@ class ReleasePinChecks(unittest.TestCase):
             gate.verify_archive_pins(args)
         gate.verify_archive_pins(args, release=False)
 
-        expected = gate.ReleaseSDK("1.321.0", "2" * 40, "3" * 64,
-                                   "0.2.13", "4" * 64)
+        expected = gate.ReleaseSDK(
+            "1.321.0", "235132f6f963a7aed8a2f1f8505a7eb780dca90f",
+            "6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624",
+            "0.2.13", "9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98")
+        self.assertEqual(gate.APPROVED_SDK, expected)
         args = SimpleNamespace(source=self.args.source, **expected._asdict())
-        with patch.object(gate, "APPROVED_SDK", expected):
-            gate.verify_archive_pins(args)
+        for release in (True, False):
+            gate.verify_archive_pins(args, release=release)
             for field, value in (
                 ("sdk", "1.321.1"),
-                ("pulp", "36ac46b74d0ca2d5ef48b8d9753e62a4de76c99f"),  # Annotated tag object
-                ("sdk_archive_sha256", "4c2e0f7113d41afaca517ac20f946986d1435ff9061848fd56e9365fd5a94cb0"),  # CI ZIP
-                ("sdk_archive_sha256", "364467c64a596d545b5c8c3ca9906d5d05e55a882ee3a45658d89a8d324f56aa"),  # CLI
+                ("pulp", "38700d1ee66eaea2cb483c7a79b034e94f4a33b4"),  # Annotated tag object
+                ("sdk_archive_sha256", "988b344217172e17dd9a079d639489471544353f15f7c41c0d7c07d2bee94c8c"),  # CI ZIP
+                ("sdk_archive_sha256", "8f899d4df77bf684b1cd0924e3963d40de69b62fb28e596af34099b7c21f11eb"),  # CLI
                 ("vellum_version", "0.2.14"),
                 ("vellum_archive_sha256", "79860fa1d7b0374f761690a20fd4faad02076189cec6d501306adaafa72dc788"),  # Manifest
             ):
                 changed = SimpleNamespace(**{**vars(args), field: value})
-                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "approved SDK"):
-                    gate.verify_archive_pins(changed)
+                with self.subTest(field=field, value=value, release=release), self.assertRaisesRegex(ValueError, "approved SDK"):
+                    gate.verify_archive_pins(changed, release=release)
 
     def test_patch_release_requires_only_the_independently_approved_exact_pin(self):
-        # Synthetic patch number tests the comparison. The real registry stays empty.
+        # Use a synthetic patch version for this isolated comparison.
         pin = gate.ReleaseSDK("1.320.1", "2" * 40, "3" * 64, "0.2.13", "4" * 64)
         args = SimpleNamespace(source=self.args.source, **pin._asdict())
         with self.assertRaises(ValueError):
