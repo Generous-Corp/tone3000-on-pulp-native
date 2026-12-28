@@ -40,6 +40,10 @@ class Publication(CalibrationFixture, unittest.TestCase):
             **installer.APPROVED_SDK._asdict(),
         }
         self.args = SimpleNamespace(**self.record)
+        # The live cells have their own tests; test_verify_live_host_receipt runs this step for real.
+        live = patch.object(gate, "verify_live_cells", return_value="9" * 64)
+        self.live = live.start()
+        self.addCleanup(live.stop)
         self.prepare_evidence()
         self.tag = tag_row()
         root = "https://api.github.com/repos/Generous-Corp/tone3000-on-pulp-native/releases"
@@ -78,6 +82,7 @@ class Publication(CalibrationFixture, unittest.TestCase):
                 "--a2-calibration-dir", str(self.directory),
                 "--a2-timing-manifest", str(self.args.a2_timing_manifest),
                 "--a2-calibration-receipt-sha256", calibration, "--a2-timing-manifest-sha256", timing,
+                "--live-collection", str(self.root / "live.json"), "--live-collection-sha256", "9" * 64,
                 "--release-id", "34", "--package-id", "35", "--checksum-id", "36"]
 
     def check(self, release, refs, phase="draft", reject=False, calibration=None, timing=None):
@@ -109,6 +114,10 @@ class Publication(CalibrationFixture, unittest.TestCase):
             with self.subTest(phase=phase):
                 self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
                                             [self.tag], phase, reject=reason), 0)
+
+    def test_a_live_collection_that_does_not_pass_stops_before_github(self):
+        self.live.side_effect = ValueError("incomplete release matrix")
+        self.assert_local_failure("incomplete release matrix")
 
     def test_evidence_options_required_exactly_once(self):
         with patch.object(gate, "verify", side_effect=AssertionError), redirect_stderr(io.StringIO()):

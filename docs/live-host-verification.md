@@ -331,8 +331,8 @@ record with exactly these fields.
 | `catalog_auth_persisted` | `true` or `{"passed":true}` |
 | `explicit_logout` | `true` or `{"passed":true}` |
 
-Prepare the format's one manifest before signing in. The record must be later
-than the manifest of every cell that names it, so a manifest prepared again
+Prepare the format's one manifest before signing in. The record must be dated at or after
+the manifest of every cell that names it, so a manifest prepared again
 after the sign-in refuses that record.
 
 Keep account names, codes, URLs, tokens and client identifiers out of it. Pin
@@ -400,6 +400,27 @@ The `--a2-tier` collections below remain in the checker and are not part of the
 v0.0.4 release: they need callback traces from a real host, which no tool in
 this repository records. A receipt with only an A1 binding or a CPU path can
 still be checked alone, but it does not count in the release collection.
+
+### Required cells and the four Standalone copies
+
+`tools/release/live_required_cells.tsv` lists the required cells: all 90, each
+with both tiers. A change to the live matrix is a change to that file. Its
+`gpu_instances` column says how many instances must run A2 on the GPU.
+
+Only one program at a time can run A2 on the GPU, and it can run at most four A2
+blocks. A Standalone cell with four instances is therefore four copies of the
+app. In each sample exactly one copy runs on the GPU, and the other three play
+on the CPU and show that another app is using A2 GPU audio. Which copy holds the
+GPU is not fixed, but it stays the same between the two samples of a play
+window. Each instance records the `process_id` of its copy. Listen to all four.
+These cells do not prove four GPU instances. In the DAW formats, four instances
+are four GPU instances in one host process. Run one host at a time.
+
+For Standalone, stop and restart audio in the app's own settings. Change no
+system audio device.
+
+The [publication check](release-v0.0.4-checklist.md#publication-gate) reruns the
+release collection and refuses to publish without it.
 
 ## Check the receipts on the installed machine
 

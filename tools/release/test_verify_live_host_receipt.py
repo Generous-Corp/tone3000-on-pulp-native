@@ -18,6 +18,7 @@ import wave
 
 import validate_v004 as installer
 import verify_live_host_receipt as gate
+import verify_v004_publication as publication
 from test_validate_v004 import CalibrationFixture, calibration_targets
 from live_receipt_schema import A1_MODEL_SHA256, A1_PDC, STRICT_OBSERVATIONS
 
@@ -410,9 +411,27 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                  "unexpected fields in host_version_and_build"),
                 ({"reported_pdc_samples": extra}, "unexpected fields in reported_pdc_samples"),
                 ({"load_result": {"passed": True, **extra}}, "unexpected fields in load_result"),
-                ({"provenance": {**self.receipt["provenance"], **extra}}, "provenance states something")):
+                ({"provenance": {**self.receipt["provenance"], **extra}}, "unexpected fields in provenance")):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, **changes}))
+
+    def test_provenance_is_closed_in_the_manifest_too(self):
+        extra = {"catalog_session_persisted": "no"}
+        manifest = {**self.manifest, "provenance": {**self.manifest["provenance"], **extra}}
+        receipt = {**self.receipt, "provenance": {**self.receipt["provenance"], **extra}}
+        with self.assertRaisesRegex(ValueError, "unexpected fields in provenance"):
+            gate.verify(self.approved, self.entry(manifest, receipt))
+
+    def test_an_a2_cell_holds_no_second_result_either(self):
+        entries = self.collection("A2Lite", cells={("VST3", 48000, 128, 1)})
+        item = entries[0]
+        receipt = json.loads(Path(item["receipt"]).read_bytes())
+        extra = {"catalog_session_persisted": False}
+        for field in ("host_version_and_build", "sdk_pulp_vellum_archive_digests"):
+            changed = {**receipt, field: {**receipt[field], **extra}}
+            entry = dict(item, receipt_sha256=save(Path(item["receipt"]), changed))
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, f"unexpected fields in {field}"):
+                gate.verify(self.approved, entry, a2_tier="A2Lite", evidence=self.args)
 
     def test_refuses_a_record_made_before_the_manifest(self):
         created = datetime.fromisoformat(self.manifest["created_utc"])
@@ -617,8 +636,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
 
     def test_the_required_cells_are_the_reviewed_table(self):
         self.assertEqual(len(gate.CELLS), 90)
-        self.assertEqual({gpu for key, gpu in gate.CELLS.items() if key[0] == "Standalone" and key[3] == 4}, {1})
-        self.assertEqual({gpu - key[3] for key, gpu in gate.CELLS.items() if key[0] != "Standalone"}, {0})
+        self.assertEqual({gpu for key, gpu in gate.GPU_INSTANCES.items() if key[0] == "Standalone" and key[3] == 4}, {1})
+        self.assertEqual({gpu - key[3] for key, gpu in gate.GPU_INSTANCES.items() if key[0] != "Standalone"}, {0})
         lines = gate.CELL_TABLE.read_text().splitlines()
 
         def table(rows):
@@ -1081,6 +1100,26 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         for reduced in (entries[:2], entries[:-1], entries + entries[:1], [entries[0]] + entries[:-1]):
             with self.subTest(count=len(reduced)), self.assertRaisesRegex(ValueError, "cells|duplicate"):
                 gate.verify_collection(self.approved, reduced)
+
+    def test_publication_takes_only_the_passing_collection_of_this_package(self):
+        path = self.root / "live.json"
+        pin = save(path, self.collection())
+        args = SimpleNamespace(receipt=self.approval_path, receipt_sha256=self.pin,
+                               live_collection=path, live_collection_sha256=pin)
+        self.assertEqual(publication.verify_live_cells(args), pin)
+        for change, message in ((dict(live_collection_sha256="a" * 64), "SHA-256 mismatch"),
+                                (dict(live_collection_sha256=None), "")):
+            with self.subTest(change=change), self.assertRaisesRegex((ValueError, TypeError), message):
+                publication.verify_live_cells(SimpleNamespace(**{**vars(args), **change}))
+        for key, value, message in (("package_sha256", "b" * 64, "package SHA-256"),
+                                    ("source", "9" * 40, "provenance source_commit")):
+            args.receipt_sha256 = save(self.approval_path, {**self.approval, key: value})
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, message):
+                publication.verify_live_cells(args)
+        args.receipt_sha256 = save(self.approval_path, self.approval)
+        args.live_collection_sha256 = save(path, json.loads(path.read_bytes())[:-1])
+        with self.assertRaisesRegex(ValueError, "release cells"):
+            publication.verify_live_cells(args)
 
     def test_a2_tier_collection_covers_each_tier_with_the_same_installer_pair(self):
         for tier in ("A2Lite", "A2Full"):

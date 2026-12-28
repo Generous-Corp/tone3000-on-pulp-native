@@ -28,7 +28,7 @@ from live_receipt_schema import (
     PINNED_FIXTURE_SHA256, RATES, REQUIRED_RECEIPT_FIELDS, SIGNIN_FIELDS, SIGNIN_RECORD_FIELDS,
     SIGNIN_SCHEMA,
     digest_value, object_value, observation_value, path_name, require, text_value, timestamp_value,
-    grouped_identities, validate_a1_gpu_binding, validate_required_observation, STRICT_OBSERVATIONS,
+    grouped_identities, REQUIRED_PROVENANCE, validate_a1_gpu_binding, validate_required_observation, STRICT_OBSERVATIONS,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "native" / "tools"))
@@ -64,7 +64,8 @@ def read_cell_table(path: Path) -> dict:
     return cells
 
 
-CELLS = read_cell_table(CELL_TABLE)
+GPU_INSTANCES = read_cell_table(CELL_TABLE)
+CELLS = set(GPU_INSTANCES)
 HOST_IDS = {"standalone": installer.BUNDLE_ID, "logic": "com.apple.logic10",
             "reaper": "com.cockos.reaper", "pro_tools": "com.avid.ProTools"}
 HOST_FIELDS = ("path", "bundle_id", "version", "build")
@@ -132,6 +133,9 @@ def read_installer(path, pin):
     return approved
 
 
+PROVENANCE_FIELDS = {*REQUIRED_PROVENANCE, "codesign_identity"}
+
+
 def check_provenance(approved, manifest, receipt):
     expected = dict(source_commit=approved.source, pulp_version=approved.sdk,
                     pulp_source_commit=approved.pulp, pulp_sdk_archive_sha256=approved.sdk_archive_sha256,
@@ -140,6 +144,8 @@ def check_provenance(approved, manifest, receipt):
             "receipt package SHA-256 differs from approved installer")
     for row in (manifest, receipt):
         provenance = object_value(row.get("provenance"), "provenance")
+        require(set(provenance) <= PROVENANCE_FIELDS and all(item is None or type(item) is str for item in provenance.values()),
+                "unexpected fields in provenance")
         observation_value(provenance, "provenance")
         for key, value in expected.items():
             require(provenance.get(key) == value, f"provenance {key} differs from approved installer")
@@ -268,7 +274,7 @@ def _keys(value):
             yield from _keys(item)
 
 
-# The only objects an ordinary cell may hold, each with its only keys. None is a
+# The only objects a cell may hold, each with its only keys. None is a
 # plain value and a dict is a further closed object. Every other field is plain.
 _PASSED = {"passed": None}
 CELL_SHAPES = {
@@ -309,12 +315,15 @@ def check_signin(approved, manifest, receipt, record, pin, fmt):
     if not receipt["claims"]["realtime_a2"]:
         unknown = sorted(set(receipt) - ORDINARY_RECEIPT_FIELDS)
         require(not unknown, f"unexpected receipt fields: {', '.join(unknown)}")
-        for name, value in receipt.items():
-            if name not in ("provenance", "tier_observations"):  # live_tiers closes its own
-                _closed(value, CELL_SHAPES.get(name), name)
-        stated = object_value(manifest.get("provenance"), "provenance")
-        require(all(key in stated and stated[key] == value for key, value in receipt["provenance"].items()),
-                "receipt provenance states something the manifest does not")
+    for name, value in receipt.items():
+        # provenance is closed in check_provenance, tier_observations in live_tiers, and
+        # the A2 rows where they are checked.
+        if name not in ("provenance", "tier_observations") and not (
+                receipt["claims"]["realtime_a2"] and name.startswith("a2_")):
+            _closed(value, CELL_SHAPES.get(name), name)
+    stated = object_value(manifest.get("provenance"), "provenance")
+    require(all(key in stated and stated[key] == value for key, value in receipt["provenance"].items()),
+            "receipt provenance states something the manifest does not")
     require(receipt.get("signin_record_sha256") == pin, "cell names another sign-in record")
     require(set(record) == SIGNIN_RECORD_FIELDS, "expected exact sign-in record fields")
     require(record["schema"] == SIGNIN_SCHEMA and record["status"] == "verified",
@@ -525,7 +534,7 @@ def _verify(approved, item, a2_binding):
         screenshots = check_tiers(receipt, created=timestamp_value(created),
                                   added=A2_ADDED_LATENCY[receipt["sample_rate"]],
                                   model_sha256=A2_MODEL_SHA256, model_ids=A2_MODEL_IDS,
-                                  gpu_instances=CELLS.get((receipt["format"], receipt["sample_rate"],
+                                  gpu_instances=GPU_INSTANCES.get((receipt["format"], receipt["sample_rate"],
                                                            receipt["block_size"], receipt["instance_count"]),
                                                           receipt["instance_count"]))
     if a2_binding is not None:
@@ -593,7 +602,7 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
             require(not shown & screenshots, "a status screenshot is copied between release cells")
             shown |= screenshots
         results.append(result)
-    require(observed == set(CELLS), "incomplete release matrix")
+    require(observed == CELLS, "incomplete release matrix")
     result = {"mechanical_collection_check": "passed", "coverage_count": len(observed), "receipts": results}
     if binding is not None:
         result.update(a2_coverage_check="passed", a2_tier=a2_tier,

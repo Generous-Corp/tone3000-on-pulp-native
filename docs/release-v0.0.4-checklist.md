@@ -222,16 +222,11 @@ audio checks at 44.1, 48 and 96 kHz.
 
 ## Publication gate
 
-- [ ] Run the live-host collection check without `--a2-tier` and save its output.
-  It requires all 90 cells with both A2 tiers. No publication tool runs it.
-
-  ```sh
-  python3 -B tools/release/verify_live_host_receipt.py \
-    --installer-receipt "$APPROVED_RECEIPT" \
-    --installer-receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
-    --collection "$LIVE_COLLECTION" --collection-sha256 "$LIVE_COLLECTION_SHA256"
-  ```
-
+- [ ] Assemble the live-host collection of every cell in
+  `tools/release/live_required_cells.tsv` and pin its SHA-256 as
+  `LIVE_COLLECTION_SHA256`. The publication check below runs the collection
+  check itself and refuses to pass without it. Run it on the Mac where the
+  package and hosts are installed.
 - [ ] Astra adversarial review covers the exact release commit and final package hash.
   Repair every actionable finding and rerun affected checks.
 - [ ] Confirm CI, exact-head review, SDK scan, matrix, host receipts, signatures,
@@ -266,6 +261,8 @@ python3 -B tools/release/verify_v004_publication.py --phase "$PHASE" \
   --a2-calibration-dir "$APPROVED_A2_CALIBRATION_DIR" \
   --a2-timing-manifest "$APPROVED_A2_TIMING_MANIFEST" \
   --a2-timing-manifest-sha256 "$APPROVED_A2_TIMING_MANIFEST_SHA256" \
+  --live-collection "$LIVE_COLLECTION" \
+  --live-collection-sha256 "$LIVE_COLLECTION_SHA256" \
   --release-id "$RELEASE_ID" --package-id "$PACKAGE_ASSET_ID" \
   --checksum-id "$CHECKSUM_ASSET_ID"
 ```
