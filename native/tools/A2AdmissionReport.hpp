@@ -7,6 +7,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <ostream>
 #include <span>
 
 namespace t3k {
@@ -16,6 +18,13 @@ namespace t3k {
 inline constexpr std::size_t a2ReferenceChainDelay =
     (a2::providerConfig.lead + 1) * static_cast<std::size_t>(GpuNam::blockSize);
 static_assert(a2ReferenceChainDelay == 512);
+
+// Delivery may stop before any audio is dropped. Preserve the empty suffix
+// for a clean render, and report both totals whenever either is nonzero.
+inline void writeAggregateProtection(std::ostream& out, std::uint64_t dropouts, std::uint64_t protectedCpu) {
+  if (dropouts || protectedCpu)
+    out << " total_dropout_blocks=" << dropouts << " total_protected_cpu_blocks=" << protectedCpu;
+}
 
 // A2 evidence is only comparable when every measured callback has the host
 // block size. The renderer may still process a short tail for ordinary audio,

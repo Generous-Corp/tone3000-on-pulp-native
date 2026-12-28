@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -528,6 +529,18 @@ void checkLaneExcitation() {
 }
 
 void checkTelemetryContract() {
+  const auto suffix = [](std::uint64_t dropouts, std::uint64_t protectedCpu) {
+    std::ostringstream out;
+    t3k::writeAggregateProtection(out, dropouts, protectedCpu);
+    return out.str();
+  };
+  require(suffix(0, 0).empty(), "clean aggregate receipt changed");
+  require(suffix(0, 7) == " total_dropout_blocks=0 total_protected_cpu_blocks=7",
+          "protected CPU delivery without a dropout was hidden");
+  require(suffix(1, 0) == " total_dropout_blocks=1 total_protected_cpu_blocks=0" &&
+              suffix(2, 9) == " total_dropout_blocks=2 total_protected_cpu_blocks=9",
+          "aggregate delivery counters changed");
+
   static_assert(t3k::a2ReferenceChainDelay == 512);
   require(t3k::hasAlignedA2Callbacks(1024, 512, 2),
           "aligned A2 callbacks were rejected");
