@@ -293,6 +293,22 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
                 else:
                     self.assert_rejected(*self.inputs(_json(record)), "bounds")
 
+    def test_missing_and_invalid_deliveries_share_the_inflight_slots(self):
+        # The same returned quantum may be both invalid and late.
+        for n, missed, invalid, late, ok in (
+                (4312, 13, 12, 0, False), (4312, 12, 1, 0, False),
+                (4312, 13, 0, 0, True), (4324, 1, 12, 12, True)):
+            record = _record("lite")
+            cell = record["cells"][5]
+            cell.update(passed=False, paced_callbacks=1081, missed=missed, late=late,
+                        invalid=invalid, delivery_us=[[14276, n]],
+                        summary=dict(quanta=n, worst_us=14276, p95_us=14276, p99_us=14276))
+            with self.subTest(n=n, missed=missed, invalid=invalid, late=late):
+                if ok:
+                    self.repinned(_json(record))
+                else:
+                    self.assert_rejected(*self.inputs(_json(record)), "bounds")
+
     def test_undelivered_warmup_can_still_be_in_flight(self):
         record = _record("lite")
         cell = next(cell for cell in record["cells"]
