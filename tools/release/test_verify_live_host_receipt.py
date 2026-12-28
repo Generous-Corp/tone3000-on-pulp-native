@@ -42,7 +42,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         self.approval = dict(schema="tone3000.installer-validation.v2", version="0.0.4",
                              pace_verified_aax_sha256="1" * 64,

@@ -79,8 +79,8 @@ addition to every entry in the manifest's `matrix.required_receipts`.
 
 - Set `schema` to `tone3000.live-host-receipt.v1`, `status` to `verified`,
   and `claims` to `{"live_host_verification": true, "realtime_a2": false}`
-  for an ordinary host observation. Omit `a2_execution_mode` and
-  `a2_realtime_basis` in that case. Set `prepared_only`, `diagnostic_only`,
+  for an ordinary host observation. Omit all `a2_*` fields in that
+  case. Omit `model_sha256` for CPU observations. Set `prepared_only`, `diagnostic_only`,
   `blocking_readback`, `diagnostic_probe` and `private_probe` to boolean false.
 - Copy `package_sha256` from the approved installer receipt. Record
   `provenance` with the same six release identities as the manifest.
@@ -142,13 +142,14 @@ both `a2_execution_mode` and `render_source` as `live_realtime_host`. Use
 the full GPU audio status showing positive GPU blocks and zero fallback.
 Never derive this claim from a private, diagnostic or blocking-readback probe.
 
-For the tier collections below, load the pinned 48 kHz A2 reference NAM
+For every A2 observation, including a single cell, load the pinned 48 kHz A2 reference NAM
 and check its `model_sha256` against
 `0c09c293df07f6e0871b4215f6bfc788f57509bf08b0b5a5ed2bbac04fc70967`.
 Confirm the selected child in each instance. Record its `a2_model_id`
 from the [NAM identity reader](../native/tools/a2_nam_identity.py) and
 the corresponding `a2_calibration_record` filename from the approved
-installer's `a2_release_pair`. The filename identifies hardware, OS build
+installer's `a2_release_pair`. Record the SHA-256 of the installed file
+as `a2_calibration_record_sha256`. The filename identifies hardware, OS build
 and tier. The NAM digest identifies the file and the model ID identifies
 the selected child. The verifier compares these observations to fixed
 reference identities. It cannot observe the host's selection.
@@ -224,7 +225,13 @@ alone establishes neither realtime support nor release readiness.
 
 The ordinary collection above checks matrix coverage without requiring an
 A2 observation. To verify one complete live A2 tier, use the same approved
-installer and collection shape with the explicit tier selector.
+installer and collection shape with the explicit tier selector. For one
+A2 cell, use the same four A2 options with the single-cell command. Use
+absolute paths and the independent provider build from release approval.
+The installer receipt pins the calibration receipt and timing manifest.
+The verifier checks those bytes, every installed calibration resource and
+the linked timing table in all five executables before accepting either
+tier. A name match alone is insufficient.
 
 ```sh
 python3 -B tools/release/verify_live_host_receipt.py \
@@ -232,6 +239,9 @@ python3 -B tools/release/verify_live_host_receipt.py \
   --installer-receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
   --collection "$A2_LITE_COLLECTION" \
   --collection-sha256 "$A2_LITE_COLLECTION_SHA256" \
+  --a2-calibration-receipt "$A2_CALIBRATION_RECEIPT" \
+  --a2-calibration-provider-build "$A2_PROVIDER_BUILD" \
+  --a2-timing-manifest "$A2_TIMING_MANIFEST" \
   --a2-tier A2Lite
 
 python3 -B tools/release/verify_live_host_receipt.py \
@@ -239,6 +249,9 @@ python3 -B tools/release/verify_live_host_receipt.py \
   --installer-receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
   --collection "$A2_FULL_COLLECTION" \
   --collection-sha256 "$A2_FULL_COLLECTION_SHA256" \
+  --a2-calibration-receipt "$A2_CALIBRATION_RECEIPT" \
+  --a2-calibration-provider-build "$A2_PROVIDER_BUILD" \
+  --a2-timing-manifest "$A2_TIMING_MANIFEST" \
   --a2-tier A2Full
 ```
 
