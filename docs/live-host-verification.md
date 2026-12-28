@@ -140,6 +140,11 @@ A realtime A2 claim requires a separate live GPU observation. If setting
 (`A2Lite` or `A2Full`), `a2_realtime_basis` (`live_host_observation`), and
 both `a2_execution_mode` and `render_source` as `live_realtime_host`. Use
 the full GPU audio status showing positive GPU blocks and zero fallback.
+Use one active A2 stage per instance. Its three lead blocks and one adapter
+block add 512 samples at the 48 kHz model rate. Audio Stats must show
++470 at 44.1 kHz, +512 at 48 kHz or +1024 at 96 kHz in each instance.
+Four parallel instances have the same delay as one. Measure the impulse
+peak and host compensation separately.
 Never derive this claim from a private, diagnostic or blocking-readback probe.
 
 For every A2 observation, including a single cell, load the pinned 48 kHz A2 reference NAM

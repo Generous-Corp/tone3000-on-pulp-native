@@ -44,6 +44,10 @@ HOST_IDS = {"standalone": installer.BUNDLE_ID, "logic": "com.apple.logic10",
 HOST_FIELDS = ("path", "bundle_id", "version", "build")
 # The fixed qualification fixture contains both children. The file digest
 # alone cannot identify which child the operator selected.
+# One A2 stage per independent instance. Three lead quanta plus one
+# adapter quantum. Match validate-a2-admission.py, excluding rate conversion.
+A2_STAGE_DELAY = (3 + 1) * 128
+A2_ADDED_LATENCY = {rate: (A2_STAGE_DELAY * rate + 24000) // 48000 for rate in RATES}
 A2_MODEL_SHA256 = "0c09c293df07f6e0871b4215f6bfc788f57509bf08b0b5a5ed2bbac04fc70967"
 A2_MODEL_IDS = {
     "A2Lite": "tone3000-a2-lite-0-c6b2af108df838d35ae5ef9702a6392844ae75668b917c211663fece0418d77f",
@@ -179,6 +183,8 @@ def check_observations(manifest, receipt, provenance):
                 and receipt.get("a2_execution_mode") == "live_realtime_host"
                 and receipt.get("render_source") == "live_realtime_host",
                 "A2 claims require a live GPU host observation")
+        added = A2_ADDED_LATENCY[receipt["sample_rate"]]
+        require(status.endswith(f" · +{added} samples"), "incorrect A2 added latency for host rate")
     else:
         require(not any(key.startswith("a2_") for key in receipt),
                 "A2 evidence requires an explicit A2 claim")

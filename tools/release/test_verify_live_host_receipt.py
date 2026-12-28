@@ -491,13 +491,14 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 receipt.pop("a1_gpu_binding")
                 receipt["claims"]["realtime_a2"] = True
                 record = self.A2_PAIR[0 if tier == "A2Lite" else 1]
+                added = {44100: 470, 48000: 512, 96000: 1024}[rate]
                 receipt.update(model_sha256=gate.A2_MODEL_SHA256, a2_model_variant=tier,
                                a2_model_id=gate.A2_MODEL_IDS[tier], a2_calibration_record=record,
                                a2_calibration_record_sha256=hashlib.sha256(self.records[record]).hexdigest(),
                                a2_realtime_basis="live_host_observation",
                                a2_execution_mode="live_realtime_host",
                                render_source="live_realtime_host",
-                               gpu_status_message="GPU audio · GPU blocks 32 · Fallback 0 · +768 samples")
+                               gpu_status_message=f"GPU audio · GPU blocks 32 · Fallback 0 · +{added} samples")
             entries.append(self.entry(manifests[fmt], receipt, str(i)))
         return entries
 
@@ -532,6 +533,25 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 self.assertEqual(result["a2_model_sha256"], gate.A2_MODEL_SHA256)
                 self.assertEqual(result["a2_model_id"], gate.A2_MODEL_IDS[tier])
                 self.assertEqual(result["coverage_count"], 90)
+
+    def test_a2_rejects_a1_arbitrary_and_other_rate_latency(self):
+        for tier in ("A2Lite", "A2Full"):
+            entries = self.collection(tier)
+            for rate, wrong in ((44100, (353, 1, 512)), (48000, (384, 1, 1024)), (96000, (768, 1, 470))):
+                first = next(i for i, item in enumerate(entries)
+                             if json.loads(Path(item["receipt"]).read_bytes())["sample_rate"] == rate)
+                ordered = entries[first:] + entries[:first]
+                path = Path(ordered[0]["receipt"])
+                original = json.loads(path.read_bytes())
+                for delay in wrong:
+                    changed = {**original, "gpu_status_message":
+                               f"GPU audio · GPU blocks 32 · Fallback 0 · +{delay} samples"}
+                    ordered[0]["receipt_sha256"] = save(path, changed)
+                    for check, value in ((gate.verify, ordered[0]), (gate.verify_collection, ordered)):
+                        with self.subTest(tier=tier, rate=rate, delay=delay, check=check.__name__), \
+                                self.assertRaisesRegex(ValueError, "A2 added latency"):
+                            check(self.approved, value, a2_tier=tier, evidence=self.args)
+                ordered[0]["receipt_sha256"] = save(path, original)
 
     def test_a2_tier_collection_rejects_relabeling_fallback_and_prepared_evidence(self):
         entries = self.collection("A2Lite")
