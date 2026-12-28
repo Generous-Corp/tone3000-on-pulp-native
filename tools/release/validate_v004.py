@@ -654,11 +654,12 @@ def check_package_info(component, receipt, path, pace):
             f"{component.name}: PackageInfo bundle mismatch")
 
 
-def check_bom(component, payload, invoke):
+def check_bom(component, payload, invoke, *, appledouble_hint=""):
     # Expansion silently consumes AppleDouble metadata. Inspect every component's BOM.
     members = invoke("lsbom", "-s", component / "Bom").splitlines()
-    require(members and not any(re.search(r"(^|/)\._", path) for path in members),
-            f"{component.name}: empty manifest or AppleDouble member")
+    require(members, f"{component.name}: empty manifest")
+    require(not any(re.search(r"(^|/)\._", path) for path in members),
+            f"{component.name}: AppleDouble member{appledouble_hint}")
     require(payload.is_dir() and not payload.is_symlink(), f"missing payload in {component.name}")
     paths = list(payload.rglob("*"))
     require(sorted(Path(p) for p in members if p != ".") == sorted(p.relative_to(payload) for p in paths),

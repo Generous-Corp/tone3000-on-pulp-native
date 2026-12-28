@@ -40,6 +40,12 @@ section metadata and a matching member and section dump. Preflight rechecks
 the prefix against the same snapshot and checks for file replacements.
 [Staging](stage_v004.py) repeats this verification before copying any bundles.
 
+If the temporary preflight BOM contains AppleDouble paths (`._*`), rerun
+staging from scratch on macOS with `/usr/bin/python3`. In one M3 comparison,
+files created under Homebrew Python carried `com.apple.provenance` and produced
+AppleDouble entries. Other metadata can also produce these entries. An empty
+BOM is a separate failure. Keep all native checks and leave attributes intact.
+
 **SDK eligibility for v0.0.4**
 
 Public v0.0.4 requires an official SDK containing calibrated realtime A2
