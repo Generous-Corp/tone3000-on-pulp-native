@@ -126,6 +126,18 @@ def _percentile(samples: list[list[int]], percent: int) -> int:
     return 0
 
 
+def _measured_callbacks(rate: int, block: int, quanta: int) -> int:
+    # Pulp counts callbacks with submissions, shared by all lanes. At
+    # 44.1 kHz / 128, the first and last measured submissions can share
+    # a callback with another quantum, including one from warmup.
+    brought, needed = block * 48_000, rate * 128
+    if brought <= needed:
+        return quanta
+    first = ((_CALIBRATION_WARMUP + 1) * needed - 1) // brought
+    last = ((_CALIBRATION_WARMUP + quanta) * needed - 1) // brought
+    return last - first + 1
+
+
 def _failed_submission_window(rate: int, block: int, callbacks: int) -> tuple[int, int]:
     """Return the counted quanta per stream and the uncounted terminal capacity."""
     limit = _CALIBRATION_QUANTA_PER_LANE
@@ -312,6 +324,11 @@ def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
                 raise ValueError(f"{label} has insufficient paced callbacks")
             if total < _CALIBRATION_QUANTA_PER_LANE * instances:
                 raise ValueError(f"{label} has insufficient delivery evidence")
+            measured, remainder = divmod(total, instances)
+            if remainder:
+                raise ValueError(f"{label} delivery total is not divisible by the stream count")
+            if callbacks != _measured_callbacks(rate, block, measured):
+                raise ValueError(f"{label} paced callback count disagrees with the measured quanta")
             passed_keys.add(key)
         else:
             _check_failed_counts(rate, block, instances, callbacks, total, missed, late, invalid)

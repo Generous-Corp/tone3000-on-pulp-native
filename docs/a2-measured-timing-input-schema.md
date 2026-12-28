@@ -51,6 +51,12 @@ strictly rising bins and reproduce its exact summary. A failed run can end
 early, even before the first successful delivery. Keep the original counters
 and bytes. A missing, duplicate or contradictory cell invalidates the record.
 
+Passing delivery totals must divide evenly across the streams. The paced
+callback count includes a callback once if it submitted at least one
+measured quantum. At 44.1 kHz and 128 frames, 112,500 measured quanta per
+stream require 103,359 such callbacks after the 375-quantum warmup. The
+other eight settings each require 112,500.
+
 Both instance counts require a passing one-stream 128-frame baseline at
 that rate and a passing four-stream observation at that exact buffer size.
 A failed baseline excludes its whole rate. A failed four-stream observation

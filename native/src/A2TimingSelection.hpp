@@ -160,6 +160,23 @@ constexpr std::size_t a2TimingShapeIndex(std::uint32_t rate, std::uint32_t frame
   return a2TimingRateIndex(rate) * 3 + a2TimingBlockIndex(frames);
 }
 
+// Call only after validating the rate, block and nonzero lane count.
+// All lanes share the same converter phase and submission callbacks.
+constexpr bool a2TimingPassingCountsMatch(const MeasuredTimingCell& cell) noexcept {
+  if (!cell.instances || cell.paced_quanta % cell.instances) return false;
+  const auto measured = cell.paced_quanta / cell.instances;
+  if (measured < a2TimingMinimumPacedQuantaPerLane) return false;
+  if (cell.sample_rate != 44'100 || cell.block_frames != 128)
+    return cell.paced_callbacks == measured;
+
+  // 147 host callbacks carry 160 model quanta. Split off whole periods
+  // before adding warmup to avoid overflow for any 64-bit delivery total.
+  constexpr std::uint64_t warmup = 375;
+  constexpr auto first = ((warmup + 1) * 147 - 1) / 160;
+  const auto last = (measured / 160) * 147 + ((warmup + measured % 160) * 147 - 1) / 160;
+  return cell.paced_callbacks == last - first + 1;
+}
+
 // Pulp counts callbacks across the whole lane group, but deliveries per
 // stream. A refused callback is not counted. Only the last three submissions
 // per stream can still be outstanding when the producer stops.
@@ -234,7 +251,7 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
       return {.reason = TimingSelectionReason::inconsistent_approval};
     if (cell.passed &&
         (!cell.worst_delivery_us || cell.paced_callbacks < a2TimingMinimumPacedCallbacks ||
-         cell.paced_quanta / cell.instances < a2TimingMinimumPacedQuantaPerLane))
+         !a2TimingPassingCountsMatch(cell)))
       return {.reason = TimingSelectionReason::incomplete_approval};
     delivery[index] = cell.worst_delivery_us;
   }
