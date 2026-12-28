@@ -15,6 +15,8 @@
 #include <atomic>
 #include <cmath>
 #include <filesystem>
+#include <functional>
+#include <optional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -33,6 +35,7 @@ void check(bool ok, const char* detail) {
 struct Slots final : t3k::NamShadowObserver {
   unsigned live = 0, starts = 0, full = 0, attempts = 0, stops = 0;
   bool noRecord = false, failStart = false;
+  std::function<void()> beforeFailedStart;
   bool simulateNext = false;
   unsigned submitted = 0;
   std::atomic<bool>* revokeAfterSubmit = nullptr;
@@ -143,7 +146,10 @@ std::unique_ptr<GpuNam> a2::Host::prepare(double rate, int frames, float, nam::D
   ++slots.starts;
   auto node = NamStageTestAccess::standIn(bytes, config.lead, status_.tier->index, cpu);
   check(bool(node), "Could not construct CPU stand-in");
-  if (slots.failStart) return refuse("provider_unavailable");
+  if (slots.failStart) {
+    if (slots.beforeFailedStart) slots.beforeFailedStart();
+    return refuse("provider_unavailable");
+  }
   status_.providerActive = status_.eligible = true;
   return node;
 }
@@ -699,13 +705,37 @@ void checkFailures(const Bytes& bytes) {
     Host host(makeProcessor);
     auto& p = four(host, bytes);
     const auto starts = slots.starts;
+    // A callback can enter after retirement quiesces but before the
+    // replacement provider has finished preparing on the control thread.
+    std::optional<Access::Read> reading;
+    const t3k::NamStage* playing = nullptr;
+    slots.beforeFailedStart = [&] {
+      reading.emplace(p);
+      playing = &Access::stage(p, 3);
+      check(playing->a2PreparationReason() == "stream_capacity", "Missing published reserve");
+    };
     slots.failStart = true;
     tier(p, true);
     slots.failStart = false;
+    slots.beforeFailedStart = {};
+    check(reading && playing && playing->a2PreparationReason() == "stream_capacity" &&
+          playing->a2Status().reason == "stream_capacity" && !playing->a2Prepared(),
+          "Failed retry mutated a reserve already visible to a reader");
+    check(Access::Read(p).rig != reading->rig && &Access::stage(p, 3) == playing,
+          "Retry status must be published without replacing the playing delay");
+    reading.reset();
     check(slots.starts == starts + 1 && slots.live == 3 &&
-          Access::stage(p, 3).a2Status().reason == "provider_unavailable",
+          p.gpuStatus().a2Refusal == "provider_unavailable",
           "Failed retry leaked, repeated a start or hid the final refusal");
     checkReserve(p, bytes, 1);
+    auto settings = p.blockSettings(3).value();
+    settings.input = 0.4f;
+    check(p.setBlockSettings(3, settings) && p.gpuStatus().a2Refusal == "provider_unavailable" &&
+          slots.starts == starts + 1, "A settings edit forgot the refusal or retried a failed provider");
+    enable(p, false);
+    enable(p, true);
+    check(p.gpuStatus().a2Refusal.empty() && Access::stage(p, 3).a2Prepared() &&
+          slots.live == 4, "A fresh provider inherited a previous retry failure");
   }
   {
     Host host(makeProcessor);
