@@ -53,8 +53,52 @@ class Checklist(unittest.TestCase):
                     self.assertNotIn("--a2-calibration-receipt-sha256", result.stdout)
                 elif name == "verify_sdk_v004":
                     self.assertNotIn("--a2-timing-manifest-sha256", result.stdout)
-        self.assertEqual(CHECKLIST.read_text().count(
-            '--a2-timing-manifest-sha256 "$APPROVED_A2_TIMING_MANIFEST_SHA256"'), 2)
+
+    def test_publication_reuses_approved_evidence(self):
+        validation, publication = CHECKLIST.read_text().split("## Publication gate")
+        for option, variable in (("calibration-receipt", "RECEIPT"),
+                                 ("calibration-receipt-sha256", "RECEIPT_SHA256"),
+                                 ("calibration-provider-build", "PROVIDER_BUILD"),
+                                 ("timing-manifest", "TIMING_MANIFEST"),
+                                 ("timing-manifest-sha256", "TIMING_MANIFEST_SHA256")):
+            argument = f'--a2-{option} "$APPROVED_A2_{variable}"'
+            self.assertEqual(validation.count(argument), 1)
+            self.assertEqual(publication.count(argument), 1)
+        self.assertEqual(publication.count('--a2-calibration-dir "$APPROVED_A2_CALIBRATION_DIR"'), 1)
+
+    def test_publication_command_arguments_and_exit_status(self):
+        publication = CHECKLIST.read_text().split("## Publication gate", 1)[1]
+        command, = re.findall(r"^```sh\n(.*?)^```$", publication, re.M | re.S)
+        # Only the recording stub is on PATH. The checkout is absent from cwd.
+        recorder = self.root / "python3"
+        recorder.write_text('#!/bin/sh\nprintf "%s\\0" "$@" >> recorded\nexit "$RC"\n')
+        recorder.chmod(0o755)
+        recorded = self.root / "recorded"
+        arguments = (
+            ("--receipt", "APPROVED_RECEIPT", "/approved files/installer receipt.json"),
+            ("--receipt-sha256", "APPROVED_RECEIPT_SHA256", "a" * 64),
+            ("--a2-calibration-receipt", "APPROVED_A2_RECEIPT", "/approved files/staging receipt.json"),
+            ("--a2-calibration-receipt-sha256", "APPROVED_A2_RECEIPT_SHA256", "b" * 64),
+            ("--a2-calibration-provider-build", "APPROVED_A2_PROVIDER_BUILD", "provider build 1"),
+            ("--a2-calibration-dir", "APPROVED_A2_CALIBRATION_DIR", "/approved files/A2 Calibration"),
+            ("--a2-timing-manifest", "APPROVED_A2_TIMING_MANIFEST", "/approved files/timing manifest.json"),
+            ("--a2-timing-manifest-sha256", "APPROVED_A2_TIMING_MANIFEST_SHA256", "c" * 64),
+            ("--release-id", "RELEASE_ID", "34"),
+            ("--package-id", "PACKAGE_ASSET_ID", "35"),
+            ("--checksum-id", "CHECKSUM_ASSET_ID", "36"),
+        )
+        env = {"PATH": str(self.root), **{name: value for _, name, value in arguments}}
+        for phase in ("draft", "public"):
+            expected = ["-B", "tools/release/verify_v004_publication.py", "--phase", phase]
+            expected.extend(arg for flag, _, value in arguments for arg in (flag, value))
+            for code in (0, 37):
+                with self.subTest(phase=phase, code=code):
+                    recorded.unlink(missing_ok=True)
+                    result = subprocess.run(["/bin/sh", "-c", command], cwd=self.root,
+                                            env=dict(env, PHASE=phase, RC=str(code)),
+                                            capture_output=True, timeout=15)
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertEqual(recorded.read_bytes(), ("\0".join(expected) + "\0").encode())
 
     def test_requires_separate_build_evidence(self):
         text = CHECKLIST.read_text()

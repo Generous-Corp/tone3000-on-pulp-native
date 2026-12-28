@@ -1,5 +1,5 @@
 """Synthetic exact-release checks. No GitHub writes or publication evidence."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 import hashlib
 import io
@@ -7,11 +7,14 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import validate_v004 as installer
 import verify_v004_publication as gate
+from test_stage_a2_timing import DAWN
+from test_validate_v004 import CalibrationFixture, MODEL, OS_BUILD, calibrated_fixture, calibration_targets
 
 
 def tag_row(name="v0.0.4", kind="commit", sha="a" * 40):
@@ -20,26 +23,23 @@ def tag_row(name="v0.0.4", kind="commit", sha="a" * 40):
             "object": {"type": kind, "sha": sha, "url": f"{api}/{kind}s/{sha}"}}
 
 
-class Publication(unittest.TestCase):
+class Publication(CalibrationFixture, unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
-        self.receipt = Path(work.name) / "approved.json"
+        self.root = Path(work.name).resolve()
+        self.receipt = self.root / "approved.json"
+        self.directory = self.root / "A2Calibration"
+        self.directory.mkdir()
         self.record = {
             "schema": "tone3000.installer-validation.v2", "version": "0.0.4", "team": "D" * 10,
-            "pace_verified_aax_sha256": "1" * 64, "a2_calibration_receipt_sha256": "2" * 64,
-            "a2_timing_manifest_sha256": "4" * 64,
+            "pace_verified_aax_sha256": "1" * 64,
             "a2_release_pair": ["Mac123,4-25A100a-lite.json", "Mac123,4-25A100a-full.json"],
-            "package_sha256": "f" * 64, "package_size": 23456, "source": "a" * 40, "pulp": "b" * 40,
-            "sdk": "9.9.9", "sdk_archive_sha256": "c" * 64, "vellum_version": "0.2.13",
-            "vellum_archive_sha256": "d" * 64,
+            "package_sha256": "f" * 64, "package_size": 23456, "source": "a" * 40,
+            **installer.APPROVED_SDK._asdict(),
         }
-        pin = installer.ReleaseSDK("9.9.9", "b" * 40, "c" * 64, "0.2.13", "d" * 64)
-        approval = patch.object(installer, "APPROVED_SDK", pin)
-        approval.start()
-        self.addCleanup(approval.stop)
-        self.receipt.write_text(json.dumps(self.record))
-        self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+        self.args = SimpleNamespace(**self.record)
+        self.prepare_evidence()
         self.tag = tag_row()
         root = "https://api.github.com/repos/Generous-Corp/tone3000-on-pulp-native/releases"
         checksum = b"f" * 64 + b"  TONE3000-0.0.4.pkg\n"
@@ -54,14 +54,41 @@ class Publication(unittest.TestCase):
             ],
         }
 
-    def check(self, release, refs, phase="draft", reject=False, calibration="2" * 64, timing="4" * 64):
-        argv = ["--phase", phase, "--receipt", str(self.receipt), "--receipt-sha256", self.pin,
+    def prepare_evidence(self, *, dawn=DAWN, inputs=None):
+        self.dawn = dawn
+        self.records, _ = calibrated_fixture(self.root, self.args, "provider-1", dawn, inputs=inputs)
+        self.pin_evidence()
+
+    def pin_evidence(self, staging=None):
+        for name, data in self.records.items():
+            (self.directory / name).write_bytes(data)
+        timing = self.args.a2_timing_manifest.read_bytes()
+        self.args.a2_timing_manifest_sha256 = hashlib.sha256(timing).hexdigest()
+        self.write_receipt(staging)
+        self.record.update(a2_calibration_receipt_sha256=self.args.a2_calibration_receipt_sha256,
+                           a2_timing_manifest_sha256=self.args.a2_timing_manifest_sha256)
+        self.receipt.write_text(json.dumps(self.record))
+        self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+
+    def arguments(self, phase, calibration, timing):
+        return ["--phase", phase, "--receipt", str(self.receipt), "--receipt-sha256", self.pin,
+                "--a2-calibration-receipt", str(self.args.a2_calibration_receipt),
+                "--a2-calibration-provider-build", self.args.a2_calibration_provider_build,
+                "--a2-calibration-dir", str(self.directory),
+                "--a2-timing-manifest", str(self.args.a2_timing_manifest),
                 "--a2-calibration-receipt-sha256", calibration, "--a2-timing-manifest-sha256", timing,
                 "--release-id", "34", "--package-id", "35", "--checksum-id", "36"]
+
+    def check(self, release, refs, phase="draft", reject=False, calibration=None, timing=None):
+        if calibration is None:
+            calibration = self.args.a2_calibration_receipt_sha256
+        if timing is None:
+            timing = self.args.a2_timing_manifest_sha256
+        argv = self.arguments(phase, calibration, timing)
         replies = [json.dumps(refs), json.dumps(release)]
         with patch.object(subprocess, "check_output", side_effect=replies) as api, redirect_stdout(io.StringIO()) as out:
             if reject:
-                with self.assertRaisesRegex(SystemExit, "FAIL:"):
+                with self.assertRaisesRegex(SystemExit, "FAIL:" if reject is True else reject):
                     gate.main(argv)
                 self.assertEqual(out.getvalue(), "")
                 return api.call_count
@@ -76,10 +103,111 @@ class Publication(unittest.TestCase):
         self.assertEqual(result["a2_timing_manifest_sha256"], timing)
         self.assertEqual({item[0] for item in result["assets"].values()}, {35, 36})
 
+    def assert_local_failure(self, reason):
+        for phase in ("draft", "public"):
+            with self.subTest(phase=phase):
+                self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
+                                            [self.tag], phase, reject=reason), 0)
+
+    def test_evidence_options_required_exactly_once(self):
+        with patch.object(gate, "verify", side_effect=AssertionError), redirect_stderr(io.StringIO()):
+            for phase, other_phase in (("draft", "public"), ("public", "draft")):
+                argv = self.arguments(phase, self.args.a2_calibration_receipt_sha256,
+                                      self.args.a2_timing_manifest_sha256)
+                for i in range(0, len(argv), 2):
+                    flag, value = argv[i:i + 2]
+                    other = "99" if flag.endswith("-id") else "e" * 64
+                    if flag == "--phase":
+                        other = other_phase
+                    cases = {"missing": argv[:i] + argv[i + 2:], "repeated": argv + [flag, value],
+                             "conflict first": [flag, other] + argv, "conflict last": argv + [flag, other]}
+                    for case, invalid in cases.items():
+                        with self.subTest(phase=phase, option=flag, case=case):
+                            with self.assertRaises(SystemExit) as error:
+                                gate.main(invalid)
+                            self.assertEqual(error.exception.code, 2)
+
+    def test_repinned_coordinated_dawn_substitution_stops_before_github(self):
+        # Regenerate both records, both manifests and both receipts with the
+        # substitute stamp while keeping the official SDK and source unchanged.
+        self.prepare_evidence(dawn="e" * 40)
+        self.assert_local_failure("approved SDK.*Dawn")
+
+    def test_dawn_stamp_does_not_carry_over_to_another_sdk_or_source(self):
+        approved = installer.APPROVED_SDK
+        for changed in (approved._replace(sdk="9.9.9"), approved._replace(pulp="b" * 40)):
+            with self.subTest(sdk=changed.sdk, pulp=changed.pulp), patch.object(installer, "APPROVED_SDK", changed):
+                self.record.update(changed._asdict())
+                self.args = SimpleNamespace(**self.record)
+                self.prepare_evidence()
+                self.assert_local_failure("approved SDK.*Dawn")
+
+    def test_repinned_full_worker_exclusions_and_unusable_gap(self):
+        path = self.args.a2_timing_manifest
+        original = path.read_bytes()
+        for index in (*range(9), "all", "gap"):
+            with self.subTest(shape=index):
+                manifest = json.loads(original)
+                full = manifest["records"][1]
+                self.assertEqual(full["filename"], self.record["a2_release_pair"][1])
+                rows = full["timings"]
+                if index == "gap":
+                    rows[0]["four"]["shortest_outer_gap_ns"] = 1
+                else:
+                    for row in (rows if index == "all" else [rows[index]]):
+                        del row["single"], row["four"]
+                        row["worker_unavailable_sha256"] = "e" * 64
+                path.write_text(json.dumps(manifest))
+                self.pin_evidence()
+                self.assert_local_failure("no selectable timing window" if index == "all" else "Lite/Full pair")
+
+    def test_failed_original_cell_cannot_ship(self):
+        self.prepare_evidence(inputs=calibration_targets((MODEL, OS_BUILD, "full")))
+        self.assert_local_failure("Lite/Full pair")
+
+    def test_repinned_timing_must_match_staging_record_pins(self):
+        path = self.args.a2_timing_manifest
+        manifest = json.loads(path.read_bytes())
+        manifest["records"][1]["sha256"] = "e" * 64
+        path.write_text(json.dumps(manifest))
+        self.pin_evidence()
+        self.assert_local_failure("manifest and pin digest mismatch")
+
+    def test_changed_evidence_bytes(self):
+        for path, reason in ((self.args.a2_calibration_receipt, "receipt SHA-256 mismatch"),
+                             (self.args.a2_timing_manifest, "manifest SHA-256 mismatch"),
+                             (self.directory / self.record["a2_release_pair"][1], "record hash mismatch")):
+            with self.subTest(path=path):
+                data = path.read_bytes()
+                # Keep the record size unchanged so the digest must catch it.
+                path.write_bytes(data[::-1])
+                self.assert_local_failure(reason)
+                path.write_bytes(data)
+
+    def test_duplicate_missing_or_inconsistent_calibration(self):
+        for case, reason in (("duplicate", "duplicate A2 calibration record"), ("size", "inventory mismatch"),
+                             ("dawn", "Pulp and Dawn revisions"), ("sdk", "receipt provenance")):
+            with self.subTest(case=case):
+                staging = json.loads(self.receipt_bytes())
+                if case == "duplicate":
+                    staging["records"].append(staging["records"][0])
+                elif case == "size":
+                    staging["formats"][-1]["records"][0]["size_bytes"] += 1
+                elif case == "dawn":
+                    staging["dawn_revision"] = "e" * 40
+                else:
+                    staging["sdk_version"] = "9.9.8"
+                self.pin_evidence(json.dumps(staging).encode())
+                self.assert_local_failure(reason)
+        self.pin_evidence()
+        (self.directory / self.record["a2_release_pair"][1]).unlink()
+        self.assert_local_failure("inventory mismatch")
+
     def test_stale_or_ineligible_pair_stops_before_github(self):
         lite, full = self.record["a2_release_pair"]
         for pair in (None, [lite], [full, full], [lite, "Mac123,4-25A101-full.json"],
                      [lite, "Mac9,6-25A100a-full.json"], ["bad-lite.json", "bad-full.json"],
+                     ["Mac9,6-25A100a-lite.json", "Mac9,6-25A100a-full.json"],
                      ["MacBookPro18,4-26C62-lite.json", "MacBookPro18,4-26C62-full.json"]):
             record = dict(self.record, a2_release_pair=pair)
             if pair is None:
@@ -102,18 +230,19 @@ class Publication(unittest.TestCase):
                                             [self.tag], phase=phase, reject=True), 0)
 
     def test_calibration_mismatch_or_invalid_pin_stops_before_github(self):
+        approved = self.args.a2_calibration_receipt_sha256
         for digest in ("", "0" * 64, "A" * 64, "2" * 63, "3" * 64, True, None):
             record = dict(self.record, a2_calibration_receipt_sha256=digest)
             self.receipt.write_text(json.dumps(record))
             self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
             for phase in ("draft", "public"):
-                for expected in (["2" * 64, digest] if isinstance(digest, str) and digest != "3" * 64
-                                 else ["2" * 64]):
+                for expected in ([approved, digest] if isinstance(digest, str) else [approved]):
                     with self.subTest(digest=digest, phase=phase, expected=expected):
                         self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
                                                     [self.tag], phase, True, expected), 0)
 
     def test_missing_invalid_or_different_timing_pin_stops_before_github(self):
+        approved = self.args.a2_timing_manifest_sha256
         for digest in ("", "0" * 64, "A" * 64, "4" * 63, "3" * 64, True, None):
             record = dict(self.record, a2_timing_manifest_sha256=digest)
             if digest is None:
@@ -121,21 +250,17 @@ class Publication(unittest.TestCase):
             self.receipt.write_text(json.dumps(record))
             self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
             for phase in ("draft", "public"):
-                for pin in (["4" * 64, digest] if isinstance(digest, str) and digest != "3" * 64
-                            else ["4" * 64]):
+                for pin in ([approved, digest] if isinstance(digest, str) else [approved]):
                     with self.subTest(digest=digest, phase=phase, pin=pin):
                         self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
                                                     [self.tag], phase, reject=True, timing=pin), 0)
 
     def test_pinned_rehearsal_sdk_cannot_qualify_by_adding_a_digest(self):
-        rehearsal = installer.ReleaseSDK("1.319.0", "b" * 40, "c" * 64, "0.2.13", "d" * 64)
+        rehearsal = installer.APPROVED_SDK._replace(sdk="1.319.0")
         self.receipt.write_text(json.dumps(dict(self.record, sdk="1.319.0")))
         self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
         with patch.object(installer, "APPROVED_SDK", rehearsal):
-            for phase in ("draft", "public"):
-                with self.subTest(phase=phase):
-                    self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
-                                                [self.tag], phase, True), 0)
+            self.assert_local_failure("held Pulp SDK version")
 
     def test_legacy_or_unverified_aax_stops_before_github(self):
         for invalid in ({"schema": "tone3000.installer-validation.v1"},
@@ -194,6 +319,12 @@ class Publication(unittest.TestCase):
         self.assertEqual(self.check(public, [self.tag, aliased], phase="public", reject=True), 1)
         self.assertEqual(self.check(self.release, [neighbor, neighbor], reject=True), 1)
         self.assertEqual(self.check(public, [neighbor, neighbor, self.tag], phase="public", reject=True), 1)
+
+    def test_excessive_receipt_nesting_fails_cleanly_before_api_access(self):
+        raw = b"[" * 10000 + b"0" + b"]" * 10000
+        self.receipt.write_bytes(raw)
+        self.pin = hashlib.sha256(raw).hexdigest()
+        self.assert_local_failure("FAIL: .*nesting")
 
     def test_otherwise_valid_receipt_change_rejected_before_api_access(self):
         self.receipt.write_text(json.dumps(dict(self.record, team="E" * 10)))
