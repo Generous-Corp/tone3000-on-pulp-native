@@ -299,6 +299,14 @@ target_include_directories(tone3000-test-a2-reserve PRIVATE
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/eigen"
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
 
+add_executable(tone3000-test-a2-adapter EXCLUDE_FROM_ALL tools/test-a2-adapter.cpp)
+target_link_libraries(tone3000-test-a2-adapter PRIVATE Tone3000Native::Processor)
+target_include_directories(tone3000-test-a2-adapter PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore"
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/eigen"
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
+
 add_executable(tone3000-check-rig-state EXCLUDE_FROM_ALL tools/check-rig-state.cpp)
 target_link_libraries(tone3000-check-rig-state PRIVATE Tone3000Native::Processor)
 add_executable(tone3000-test-multi-instance-lifecycle EXCLUDE_FROM_ALL
