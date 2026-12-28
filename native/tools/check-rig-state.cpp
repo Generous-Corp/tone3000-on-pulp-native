@@ -521,6 +521,7 @@ void checkGpuEligibility(const std::filesystem::path& model) {
                   status.problem == t3k::a1GpuSafetyReason,
               "Excluded A1 did not keep its CPU-only status");
     };
+    const auto cpuSaved = host.save_state();
     processor.setGpuRequested(true);
     requireCpu(processor);
     const auto preferred = host.save_state();
@@ -536,13 +537,18 @@ void checkGpuEligibility(const std::filesystem::path& model) {
     for (const int rate : {44100, 48000, 96000}) {
       pulp::format::HeadlessHost restored(createTone3000), reference(createTone3000);
       require(restored.load_state(preferred), "Could not restore the excluded-host GPU preference");
-      static_cast<t3k::Processor&>(*reference.processor()).loadModel(model);
+      // Both instances must take the same restore path, including its startup fade.
+      require(reference.load_state(cpuSaved), "Could not restore the CPU reference");
+      const auto& cpuRig = static_cast<const t3k::Processor&>(*reference.processor());
       for (const int frames : {32, 64, 128, 256, 512, 1024}) {
         restored.prepare(rate, frames, 2, 2);
         reference.prepare(rate, frames, 2, 2);
         const auto& rig = static_cast<const t3k::Processor&>(*restored.processor());
         requireCpu(rig);
-        require(rig.latency_samples() == reference.processor()->latency_samples(),
+        const auto cpuStatus = cpuRig.gpuStatus();
+        require(!cpuStatus.requested && !cpuStatus.gpuStages && cpuStatus.cpuStages == 1,
+                "The restored reference did not stay on CPU");
+        require(rig.latency_samples() == cpuRig.latency_samples(),
                 "Excluded A1 added GPU latency to the CPU path");
         pulp::audio::Buffer<float> input(2, frames), actual(2, frames), expected(2, frames);
         for (int channel : {0, 1}) {
