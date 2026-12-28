@@ -461,7 +461,8 @@ class ActiveA2AdmissionTests(unittest.TestCase):
     def test_lane_collapse_after_a_long_independent_prefix(self):
         # Cover a collapse wholly inside the capture, one after a long
         # independent prefix and a final half-window of stereo samples.
-        for start, end in ((2304, 2816), (4096, 4608), (4576, 4608), (4533, 4565)):
+        for start, end in ((2304, 2816), (4096, 4608), (4576, 4608), (4533, 4565),
+                           (4533, 4547), (4576, 4587), (1103, 1107), (2237, 2238)):
             with self.subTest(start=start):
                 c = self.fixture(instances=4, frames=5120, quanta=40,
                                  excitation=[(frame, .25, .125) for frame in range(4608)])
