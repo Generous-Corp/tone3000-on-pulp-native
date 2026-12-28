@@ -97,3 +97,11 @@ jobs:
           python3 "$project/native/tools/test-render-model-multi-vst3.py" \
             --renderer "$build/tone3000-render-model" \
             --vst3 "$build/VST3/TONE3000 Native Preview.vst3"
+      - name: Verify calibration lookup in loaded app and plugin images
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$GITHUB_WORKSPACE/project-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/build-acceptance"
+          infra="$GITHUB_WORKSPACE/pulp-infra-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          "$infra/tools/ci/governed-build.sh" cmake --build "$build" --target tone3000-test-a2-calibration-resources
+          "$build/tone3000-test-a2-calibration-resources" "$build/tone3000-a2-resource-fixture.so"
