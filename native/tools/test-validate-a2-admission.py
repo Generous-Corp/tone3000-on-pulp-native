@@ -458,6 +458,26 @@ class ActiveA2AdmissionTests(unittest.TestCase):
             with self.subTest(begin=begin), self.assertRaisesRegex(ValueError, "independent"):
                 c.check()
 
+    def test_pair_duplication_shorter_than_a_rank_window(self):
+        c = self.fixture(instances=4, frames=1664, quanta=13,
+                         excitation=[(frame, .25, .125) for frame in range(256)])
+        for duration in (1, 4):
+            start = 44 + (512 + 109) * 8
+            end = start + duration * 8
+            for files in (c.cpu, c.controls, c.gpu):
+                data = bytearray(files[2].read_bytes())
+                data[start:end] = files[1].read_bytes()[start:end]
+                files[2].write_bytes(data)
+            refresh_output_event(c, 2, cpu=True)
+            refresh_output_event(c, 2, control=True)
+            refresh_output_event(c, 2, gpu=True)
+            c.pin_files()
+            if duration == 1:
+                c.check()
+            else:
+                with self.assertRaisesRegex(ValueError, "independent"):
+                    c.check()
+
     def test_lane_collapse_after_a_long_independent_prefix(self):
         # Cover a collapse wholly inside the capture, one after a long
         # independent prefix and a final half-window of stereo samples.

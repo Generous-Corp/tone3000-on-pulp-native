@@ -722,6 +722,32 @@ def require_wet_effect(output: list[float], dry: list[float], delay: int, label:
                 delay_frames=delay, floor_dbfs=DBFS_LIMIT)
 
 
+def require_distinct_excited_frames(lanes: list[list[float]], dry: list[float], latency: int) -> None:
+    """Also check exact copies shorter than a rank window on the driven signal."""
+    # At every phase the four Float32 lane gains differ by at least 1/64.
+    # Resolve the weakest difference after mono fold-down. A lone shared
+    # stereo sample between two controls can be a crossing or quantization.
+    # A full four-phase run, or one frame shared by all four, cannot show
+    # independent delivery. Silence outside the stimulus remains valid.
+    previous = {}
+    for offset in range(0, len(dry) - 2 * latency, 2):
+        if abs(dry[offset] + dry[offset + 1]) <= 128 * PARITY_LIMIT:
+            previous.clear()
+            continue
+        start = offset + 2 * latency
+        values = [(lane[start], lane[start + 1]) for lane in lanes]
+        count = len(set(values))
+        if count == 1:
+            raise ValueError("not independent: identical excited frame in all four output lanes")
+        if count == 4:
+            previous.clear()
+            continue
+        previous = {(i, j): previous.get((i, j), 0) + 1
+                    for i, j in itertools.combinations(range(4), 2) if values[i] == values[j]}
+        if any(run >= 4 for run in previous.values()):
+            raise ValueError("not independent: copied output lanes across a full Walsh cycle")
+
+
 def require_independent_outputs(lanes: list[list[float]], latency: int) -> None:
     """Reject four-lane output dependence with bounded, scaled elimination."""
     if len(lanes) != 4 or any(len(lane) != len(lanes[0]) for lane in lanes):
@@ -985,6 +1011,7 @@ def validate(*, log: Path, cpu_log: Path, input_wav: Path, cpu_controls: list[Pa
     reject_neighboring_mix(cpu_lanes, gpu_lanes, shift, total, rate)
     if instances == 4:
         require_independent_outputs(gpu_lanes, total)
+        require_distinct_excited_frames(gpu_lanes, values, total)
     if assignment != tuple(range(instances)):
         raise ValueError("GPU lane assignment disagrees with CPU/control lane order")
     for i, (isolated_event, reference_event, admission_event, control_values, control_output_sha,
