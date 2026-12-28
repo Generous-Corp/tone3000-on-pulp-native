@@ -48,7 +48,13 @@ HOST_IDS = {"standalone": installer.BUNDLE_ID, "logic": "com.apple.logic10",
 HOST_FIELDS = ("path", "bundle_id", "version", "build")
 CELL_INPUTS = ("manifest", "manifest_sha256", "receipt", "receipt_sha256",
                "signin_record", "signin_record_sha256", "a2_capture", "a2_capture_sha256")
-SIGNIN_CLAIM = re.compile(r"catalog_auth|log_?(in|out)|sign(ed)?_?(in|out)(?!g)", re.IGNORECASE)
+# Matched against a key with its separators removed, so no spelling slips past.
+SIGNIN_CLAIM = re.compile(r"catalogauth|log(ged|s)?(in|out)|sign(ed|s)?(in|out)(?!g)")
+# Everything an ordinary cell may state. A2 tier cells have their own closed set.
+ORDINARY_RECEIPT_FIELDS = REQUIRED_RECEIPT_FIELDS.difference(SIGNIN_FIELDS) | {
+    "schema", "status", "claims", "prepared_only", "diagnostic_only", "blocking_readback",
+    "diagnostic_probe", "private_probe", "host", "format", "package_sha256", "provenance",
+    "render_source", "model_sha256", "reported_pdc_samples", "a1_gpu_binding", "signin_record_sha256"}
 # The fixed qualification fixture contains both children. The file digest
 # alone cannot identify which child the operator selected.
 # One A2 stage per independent instance. Five lead quanta plus one
@@ -228,10 +234,25 @@ def check_observations(manifest, receipt, provenance):
     return selected
 
 
+def _keys(value):
+    """Every object key in a JSON value, at any depth."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _keys(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _keys(item)
+
+
 def check_signin(approved, manifest, receipt, record, pin, fmt):
     """Bind a cell to the one sign-in observation of its format, build and source."""
-    claimed = sorted(key for key in receipt if key != "signin_record_sha256" and SIGNIN_CLAIM.search(key))
+    claimed = sorted({key for key in _keys(receipt) if key != "signin_record_sha256"
+                      and SIGNIN_CLAIM.search(re.sub(r"[^a-z0-9]", "", key.casefold()))})
     require(not claimed, f"a cell cannot carry sign-in observations: {', '.join(claimed)}")
+    if not receipt["claims"]["realtime_a2"]:
+        unknown = sorted(set(receipt) - ORDINARY_RECEIPT_FIELDS)
+        require(not unknown, f"unexpected receipt fields: {', '.join(unknown)}")
     require(receipt.get("signin_record_sha256") == pin, "cell names another sign-in record")
     require(set(record) == SIGNIN_RECORD_FIELDS, "expected exact sign-in record fields")
     require(record["schema"] == SIGNIN_SCHEMA and record["status"] == "verified",
@@ -242,7 +263,10 @@ def check_signin(approved, manifest, receipt, record, pin, fmt):
             "sign-in record is for another installed bundle")
     require(record["source_commit"] == approved.source, "sign-in record is for another source commit")
     for field in SIGNIN_FIELDS:
-        validate_required_observation(record[field], field, {})
+        value = record[field]
+        require(value is True or (isinstance(value, dict) and set(value) == {"passed"}
+                                  and value["passed"] is True),
+                f"sign-in record {field} must be true or {{\"passed\":true}}")
     recorded = timestamp_value(record["recorded_timestamp_utc"])
     created = timestamp_value(re.sub(r"\+00:00$", "Z", text_value(manifest.get("created_utc"), "manifest creation time")))
     now = datetime.now(timezone.utc)

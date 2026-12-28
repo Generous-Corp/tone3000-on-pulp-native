@@ -382,6 +382,22 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "cannot carry sign-in"):
                 gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, key: True}))
 
+    def test_refuses_a_hidden_or_nested_sign_in_claim_and_unknown_cell_fields(self):
+        host = self.receipt["host_version_and_build"]
+        for changes, message in (
+                ({"sign-in": True}, "cannot carry sign-in"), ({"Logged In": True}, "cannot carry sign-in"),
+                ({"host_version_and_build": {**host, "explicit_logout": True}}, "cannot carry sign-in"),
+                ({"model_changes": {"passed": True, "rows": [{"signed-out": True}]}}, "cannot carry sign-in"),
+                ({"account_note": "x"}, "unexpected receipt fields")):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
+                gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, **changes}))
+
+    def test_a_record_observation_is_exactly_true_or_passed(self):
+        gate.verify(self.approved, self.signed(explicit_logout={"passed": True}))
+        for value in ({"passed": True, "persisted": False}, {"passed": 1}, "passed", 1, {"ok": True}):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "must be true or"):
+                gate.verify(self.approved, self.signed(catalog_auth_persisted=value))
+
     def test_refuses_a_changed_record(self):
         item = self.entry(self.manifest, self.receipt)
         path = Path(item["signin_record"])
@@ -397,7 +413,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         manifest = json.loads(Path(entries[1]["manifest"]).read_bytes())
         receipt = json.loads(Path(entries[1]["receipt"]).read_bytes())
         path = self.root / "second-signin.json"
-        pin = save(path, {**self.signin_record(manifest), "explicit_logout": "passed"})
+        pin = save(path, {**self.signin_record(manifest), "explicit_logout": {"passed": True}})
         entries[1] = self.entry(manifest, {**receipt, "signin_record_sha256": pin}, "-second")
         entries[1].update(signin_record=str(path), signin_record_sha256=pin)
         with self.assertRaisesRegex(ValueError, "multiple sign-in records"):
