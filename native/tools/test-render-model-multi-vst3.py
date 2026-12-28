@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -206,6 +207,33 @@ def check_refusals(renderer: Path) -> None:
         if bundle_output.read_bytes() != b"keep bundle content\n":
             raise AssertionError("bundle refusal altered its protected contents")
 
+        bundle_alias = root / "outside-bundle.wav"
+        os.link(bundle_output, bundle_alias)
+        bundle_args = [*redirect_base, "--vst3", bundle, "--default-state", "on"]
+        for stream in ("stdout", "stderr"):
+            expect_redirect(bundle_args, bundle_output, stream)
+            expect_redirect(bundle_args, bundle_alias, stream)
+        result = subprocess.run([renderer, *bundle_args, "--save-state", bundle_alias],
+                                text=True, capture_output=True, check=False, timeout=60)
+        if result.returncode == 0 or "Cannot overwrite" not in result.stderr:
+            raise AssertionError(f"VST3 member hard link was missed: {result.stderr}")
+        if bundle_output.read_bytes() != b"keep bundle content\n":
+            raise AssertionError("VST3 member was modified through an alias")
+
+        # A failed parse cannot authorize diagnostics on a redirected file.
+        invalid = ["--a2-control-role", "invalid"]
+        for arguments, destination in (
+            ([model_input, audio], audio),
+            ([*redirect_base, *invalid], audio),
+            ([*redirect_base, *invalid, "--save-state", saved], saved),
+            ([*redirect_base, "--a2-control-role", "isolated", "--a2-control-role", "reference"], redirect_base[2]),
+            ([*redirect_base, "--instances", "4", "--lane-output-prefix", root / "redirect-lane",
+              "--missing-value"], root / "redirect-lane-3.wav"),
+            ([*bundle_args, *invalid], bundle_alias),
+        ):
+            expect_redirect(arguments, destination, "stderr")
+        print("PASS: invalid options, redirected diagnostics and VST3 members preserved")
+
         hard_target = root / "hard-timing.ns"
         hard_alias = root / "hard-timing-alias.ns"
         hard_target.write_bytes(b"keep this receipt\n")
@@ -279,7 +307,18 @@ def check_partial_a2_lanes(renderer: Path, model: Path) -> None:
         common = subprocess.run(command[:-2], text=True, capture_output=True, check=False, timeout=60)
         if common.returncode or "a2_renderer_header" in common.stdout:
             raise AssertionError(f"shared inputs treated as independent lanes: {common.stderr}")
-    print("PASS: partial A2 impulse and ordinary four-instance shared inputs")
+        deadline = root / "paced.deadline"
+        paced = subprocess.run([renderer, model, audio, output, timings, "--pace", "on", "--gate", "off",
+                                "--block", "128", "--deadline-telemetry", deadline],
+                               text=True, capture_output=True, check=False, timeout=60)
+        if paced.returncode:
+            raise AssertionError(f"could not capture timing bytes: {paced.stderr}")
+        for path, label in ((timings, "timing_sha256"), (deadline, "deadline_sha256")):
+            payload = path.read_bytes()
+            if (b"\r" in payload or len(payload.splitlines()) != 32 or
+                    f"{label}={hashlib.sha256(payload).hexdigest()}" not in paced.stdout):
+                raise AssertionError(f"{label} did not cover the exact 32 lines on disk: {paced.stdout}")
+    print("PASS: partial A2 impulse, shared inputs and byte-exact timing digests")
 
 
 def main() -> int:

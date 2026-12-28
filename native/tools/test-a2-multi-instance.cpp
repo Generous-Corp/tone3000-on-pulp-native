@@ -588,6 +588,10 @@ void checkAdmissionReporting() {
   reject(&Status::requested, false);
   reject(&Status::available, false);
   reject(&Status::a2Refusal, "delivery_stopped");
+  auto early = delivered;
+  early.a2Refusal = "early_callback";
+  require(early.hasEarlyCallback() && !t3k::canReportA2Admission(early, true),
+          "an early callback remained eligible for an admission receipt");
   reject(&Status::problem, "A2 GPU in use");
   reject(&Status::activeA2GpuStages, 0);
   reject(&Status::activeGpuStages, 0);
