@@ -216,9 +216,13 @@ public:
   bool undoChain();
   bool redoChain();
   std::size_t blockCount() const;
+  uint64_t restoreGeneration() const;
   std::optional<BlockSettings> blockSettings(std::size_t index) const;
   bool blockIsModel(std::size_t index) const;
-  bool blockHasTiers(std::size_t index) const;
+  std::optional<NamTierOptions> blockTierOptions(
+      std::size_t index, std::weak_ptr<const void>* displayedModel = nullptr) const;
+  bool setBlockTier(const CatalogReplaceTarget& target, uint64_t expectedRestoreGeneration, bool high);
+  bool blockHasTiers(std::size_t index) const { return blockTierOptions(index).has_value(); }
   bool blockHasStereoIr(std::size_t index) const;
   struct GpuStatus {
     bool requested = false;
@@ -229,6 +233,7 @@ public:
     bool mixedDeliveryHistory = false;
     std::size_t workerShadowStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
+    uint64_t dropoutBlocks = 0, protectedCpuBlocks = 0;
     pulp::gpu_audio::GpuAudioRecoveryReason recovery{};
     std::string_view problem;
     GpuEligibility problemModel = GpuEligibility::Empty;
@@ -273,7 +278,8 @@ public:
   };
   GpuStatus gpuStatus() const;
   void setGpuRequested(bool requested);
-  bool setBlockSettings(std::size_t index, BlockSettings settings);
+  bool setBlockSettings(std::size_t index, BlockSettings settings,
+                        std::optional<uint64_t> expectedRestoreGeneration = {});
   void savePreset(const std::filesystem::path& file) const;
   PresetValues loadPreset(const std::filesystem::path& file);
   std::vector<uint8_t> serialize_plugin_state() const override;
@@ -607,7 +613,7 @@ public:
           auto* modelInput = nam->input();
           for (std::size_t i = 0; i < count; ++i) modelInput[i] = source(offset + i);
           if (meterNam) namPeaks.input = std::max(namPeaks.input, peakOf(modelInput, count));
-          const auto* modelOutput = nam->process(count);
+          const auto* modelOutput = nam->process(count, gpuProtection_);
           if (meterNam) namPeaks.output = std::max(namPeaks.output, peakOf(modelOutput, count));
           for (std::size_t i = 0; i < count; ++i) {
             const auto wet = static_cast<float>(modelOutput[i]) * normalization;
@@ -672,6 +678,7 @@ public:
 
 private:
   friend struct RenderShadowReport;
+  friend struct NamStageTestAccess;
   void updatePitch() noexcept {
     const auto& [power, amount, step, tonality, windowControl, mix] = pitchControls_;
     const bool enabled = power.get() >= .5f;
@@ -839,6 +846,7 @@ private:
 
   using HistoryKey = std::pair<std::size_t, std::size_t>;
 
+  bool setBlockSettingsLocked(std::size_t index, BlockSettings settings);
   void publishRig(std::unique_ptr<Rig> rig, RigChange change = RigChange::transient,
                   std::optional<HistoryKey> key = {});
   static std::optional<HistoryKey> continuousEditKey(std::size_t index, const BlockSettings& before,
@@ -868,6 +876,7 @@ private:
   std::atomic<unsigned> readers_{0};
   std::atomic<int> tailSamples_{0};
   std::atomic<int> latency_{0};
+  GpuRigProtection gpuProtection_;
   double rigRate_ = 48000.0;
   int rigFrames_ = 128;
   int conversionLatency_ = 0;

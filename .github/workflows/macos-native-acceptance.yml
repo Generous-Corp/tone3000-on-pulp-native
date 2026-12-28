@@ -74,7 +74,7 @@ jobs:
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.4 -DPulp_DIR="$T3K_SDK_ROOT/lib/cmake/Pulp"
           "$infra/tools/ci/governed-build.sh" cmake --build "$build" --target \
             Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP \
-            tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle \
+            tone3000-test-a2-callback-timing tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle \
             tone3000-test-a2-calibration-resources tone3000-render-model tone3000-test-render-pacing tone3000-test-catalog-restore \
             tone3000-test-a2-multi-instance
       - name: Check hosted audio and state restore
@@ -84,6 +84,7 @@ jobs:
           project="$GITHUB_WORKSPACE/project-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           build="$project/build-acceptance"
           "$build/tone3000-test-gpu-eligibility"
+          "$build/tone3000-test-a2-callback-timing"
           "$build/tone3000-test-render-pacing"
           "$build/tone3000-test-a2-calibration-resources" "$build/tone3000-a2-resource-fixture.so"
           "$build/tone3000-test-catalog-restore"

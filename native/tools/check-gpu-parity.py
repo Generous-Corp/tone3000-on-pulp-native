@@ -66,6 +66,15 @@ def dbfs(value):
     return 20 * math.log10(value) if value else -math.inf
 
 
+def reject_dropouts(log):
+    # A dropout in any lane fails the run, even when a concealed waveform
+    # matches, the caller skipped that interval or requested true fallbacks.
+    for key, count in re.findall(r"\b((?:total_)?(?:dropout_blocks|protected_cpu_blocks)|"
+                                 r"double_miss|shadow_double_miss_blocks)=([0-9]+)\b", log):
+        if int(count):
+            raise ValueError(f"GPU dropout or protected CPU delivery: {key}={count}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cpu_wave", type=Path)
@@ -84,6 +93,7 @@ def main():
         parser.error("stage count must be positive and skip frames must be nonnegative")
     try:
         log = args.gpu_log.read_text()
+        reject_dropouts(log)
         stats = re.findall(
             r"^gpu_blocks=(\d+) fallback_blocks=(\d+) completed_blocks=\d+ "
             r"recovery_reason=\d+ added_latency_samples=(\d+)$",

@@ -1,6 +1,8 @@
 #include "src/Processor.hpp"
 #include "RenderPacing.hpp"
+#include "RenderThreadReport.hpp"
 
+#include <cmath>
 #include <pulp/audio/audio_file.hpp>
 #include <pulp/format/headless.hpp>
 #include <pulp/host/plugin_slot.hpp>
@@ -34,6 +36,14 @@ namespace t3k {
 // release clears the shadow counters. These are snapshots, not a worker drain.
 // In particular a double miss may be counted as fallback by the transport.
 struct RenderShadowReport {
+  // Preserve the successful receipt format. A tripped run must fail even
+  // the older strict delivery readers that do not know about protection.
+  static void writeProtection(const Processor::GpuStatus& status) {
+    if (status.dropoutBlocks)
+      std::cout << " dropout_blocks=" << status.dropoutBlocks
+                << " protected_cpu_blocks=" << status.protectedCpuBlocks;
+  }
+
   // The transport worker and the shadow CPU worker are separate threads.
   // This flag reports the startup request on the transport worker only.
   template <typename Stats>
@@ -78,7 +88,7 @@ struct RenderShadowReport {
                           status.shadow_mode == Mode::Inline ? "inline" : "none";
         report << "shadow index=" << instance << " stage=" << i << " mode=" << mode
                << " inline_cost_total_pct=" << shadow.inline_cost_total_pct
-               << " delivered=" << status.shadow_delivered_blocks
+               << " delivered=" << node.delivery().cpu_fallback_blocks
                << " late=" << status.shadow_late_blocks
                << " double_miss=" << status.shadow_double_miss_blocks
                << " input_dropped=" << shadow.shadow_input_dropped
@@ -145,6 +155,7 @@ ProcessSample sampleProcess() {
 
 std::filesystem::path modelPath, cabinetPath;
 bool gpuRequested = false;
+bool gateOff = false;
 unsigned referenceChainDelay = 0;
 std::vector<std::pair<bool, std::filesystem::path>> appendedBlocks;
 std::vector<std::pair<std::size_t, t3k::BlockSettings>> blockSettings;
@@ -166,6 +177,7 @@ std::unique_ptr<pulp::format::Processor> createModelProcessor() {
 }
 
 void loadPresetInput(pulp::format::HeadlessHost& host) {
+  if (gateOff) host.state().set_value(t3k::gateEnabledId, 0.0f);
   if (modelPath.extension() != ".tonepreset") return;
   auto& processor = static_cast<t3k::Processor&>(*host.processor());
   const auto values = processor.loadPreset(modelPath);
@@ -180,20 +192,22 @@ int main(int argc, char** argv) {
     std::cerr << "Usage: " << argv[0]
               << " <file.nam|file.tonepreset> <input.wav> <output.wav> [timings.txt]"
                  " [--restore-headless-state <file> (uses saved rig instead of positional model)]"
-                 " [--cabinet <file.wav>] [--block <frames>]"
+                 " [--cabinet <file.wav>] [--block <frames>] [--gate off]"
                  " [--append-model <file.nam> | --append-ir <file.wav>]..."
                  " [--block-settings <index,input,output,mix[,size,normalize]>]"
                  " [--vst3 <bundle> [--state <component-state-file> | --default-state on]"
                  " [--settle-ms <ms>] [--preroll <blocks>]]"
                  " [--metrics <file.json>] [--save-state <file>] [--gpu on] [--pace on]"
                  " [--reference-chain-delay <frames>] [--deadline-burst on] [--instances <1..64>]"
-                 " [--lane-output-prefix <path>] [--deadline-telemetry <path>] [--shadow-report on]\n";
+                 " [--lane-output-prefix <path>] [--deadline-telemetry <path>] [--shadow-report on]"
+                 " [--thread-report <file.json>]\n";
     return 2;
   }
 
   try {
     modelPath = argv[1];
     std::filesystem::path vst3Path, statePath, saveStatePath, laneOutputPrefix, deadlineTelemetryPath;
+    std::filesystem::path threadReportPath;
     std::size_t block = 128;
     unsigned instanceCount = 1;
     unsigned settleMs = 0;
@@ -227,6 +241,10 @@ int main(int argc, char** argv) {
         if (std::string_view(argv[option + 1]) != "on")
           throw std::runtime_error("Expected --deadline-burst on");
         deadlineBurst = true;
+      } else if (name == "--gate") {
+        if (std::string_view(argv[option + 1]) != "off")
+          throw std::runtime_error("Expected --gate off");
+        gateOff = true;
       } else if (name == "--cabinet") {
         cabinetPath = argv[option + 1];
       } else if (name == "--append-model" || name == "--append-ir") {
@@ -264,6 +282,8 @@ int main(int argc, char** argv) {
         defaultState = true;
       } else if (name == "--save-state") {
         saveStatePath = argv[option + 1];
+      } else if (name == "--thread-report") {
+        threadReportPath = argv[option + 1];
       } else if (name == "--metrics") {
         metricsPath = argv[option + 1];
       } else if (name == "--lane-output-prefix") {
@@ -320,6 +340,7 @@ int main(int argc, char** argv) {
                std::filesystem::path(argv[3]), saveStatePath, deadlineTelemetryPath,
                std::filesystem::path(timingPath ? timingPath : ""),
                std::filesystem::path(metricsPath ? metricsPath : ""),
+               threadReportPath,
                std::filesystem::path(trace ? trace : "")}) {
         if (destination.empty()) continue;
         if (std::filesystem::exists(destination)) {
@@ -334,6 +355,24 @@ int main(int argc, char** argv) {
             throw std::runtime_error("Conflicting output destinations");
         outputs.push_back(destination);
       }
+    }
+    if (gateOff && (modelPath.extension() == ".tonepreset" || !statePath.empty() || defaultState ||
+                    !restoreHeadless.empty()))
+      throw std::runtime_error("--gate off applies only to a rig built from a model");
+    if (!threadReportPath.empty()) {
+      // The report is opened for writing, so it may name no input and no other output.
+      const char* trace = std::getenv("PULP_TRACE_PATH");
+      std::vector<std::filesystem::path> others{
+          argv[1], argv[2], argv[3], statePath, cabinetPath, restoreHeadless, saveStatePath,
+          deadlineTelemetryPath, std::filesystem::path(timingPath ? timingPath : ""),
+          std::filesystem::path(metricsPath ? metricsPath : ""),
+          std::filesystem::path(trace ? trace : "")};
+      for (const auto& [model, path] : appendedBlocks) others.push_back(path);
+      if (std::filesystem::is_symlink(threadReportPath) && !std::filesystem::exists(threadReportPath))
+        throw std::runtime_error("Conflicting output: dangling symlink");
+      for (const auto& other : others)
+        if (!other.empty() && sameOutput(other, threadReportPath))
+          throw std::runtime_error("Conflicting output: the thread report names another file");
     }
     if (gpuRequested && !statePath.empty())
       throw std::runtime_error("--state already supplies the saved GPU preference");
@@ -357,6 +396,7 @@ int main(int argc, char** argv) {
       throw std::runtime_error("--deadline-burst requires --gpu on or a saved GPU state and more than 160 blocks");
 #if !defined(__APPLE__)
     if (metricsPath) throw std::runtime_error("--metrics requires macOS");
+    if (!threadReportPath.empty()) throw std::runtime_error("--thread-report requires macOS");
 #endif
     auto saveState = [&](const std::vector<uint8_t>& state) {
       if (saveStatePath.empty()) return;
@@ -481,6 +521,14 @@ int main(int argc, char** argv) {
     if (pluginCount + headlessCount != instanceCount || (pluginCount && headlessCount))
       throw std::runtime_error("Unexpected mix or count of prepared renderer instances");
     pulp::audio::Buffer<float> instanceScratch(2, block);
+    // Each extra VST3 slot keeps its own block, compared with slot 0 after the timed call.
+    std::vector<pulp::audio::Buffer<float>> slotOutputs;
+    std::vector<float> slotDifference;
+    if (laneOutputPrefix.empty()) {
+      slotOutputs.reserve(extraPlugins.size());
+      for (std::size_t index = 0; index < extraPlugins.size(); ++index) slotOutputs.emplace_back(2, block);
+      slotDifference.assign(extraPlugins.size(), 0.0f);
+    }
     pulp::audio::AudioFileData output{{
         std::vector<float>(input->num_frames()), std::vector<float>(input->num_frames())}, input->sample_rate};
     std::vector<pulp::audio::AudioFileData> laneInputs, laneOutputs;
@@ -569,8 +617,14 @@ int main(int argc, char** argv) {
           float* scratch[] = {instanceScratch.channel(0).data(), instanceScratch.channel(1).data()};
           pulp::audio::BufferView<float> scratchView(scratch, 2, frames);
           if (laneOutputs.empty()) {
-            for (std::size_t index = 0; index < instanceCount - 1; ++index)
-              processExtra(index, scratchView, inputView);
+            for (std::size_t index = 0; index < instanceCount - 1; ++index) {
+              if (slotOutputs.empty()) {
+                processExtra(index, scratchView, inputView);
+                continue;
+              }
+              float* own[] = {slotOutputs[index].channel(0).data(), slotOutputs[index].channel(1).data()};
+              processExtra(index, pulp::audio::BufferView<float>(own, 2, frames), inputView);
+            }
           } else {
             for (std::size_t index = 0; index < instanceCount - 1; ++index) {
               const auto& laneIn = laneInputs[index].channels;
@@ -608,10 +662,26 @@ int main(int argc, char** argv) {
       } else {
         render();
       }
+      for (std::size_t index = 0; index < slotOutputs.size(); ++index)
+        for (std::size_t channel = 0; channel < 2; ++channel) {
+          const float* slot = slotOutputs[index].channel(channel).data();
+          for (std::size_t sample = 0; sample < frames; ++sample) {
+            const float difference = std::abs(slot[sample] - output.channels[channel][frame + sample]);
+            if (!(difference <= slotDifference[index]))
+              slotDifference[index] = std::isfinite(difference) ? difference : 1e9f;
+          }
+        }
     }
 #if defined(__APPLE__)
+    // Sampled first, so writing the thread report is not charged to the render.
+    const ProcessSample after = metricsPath ? sampleProcess() : ProcessSample{};
+    // After the timed loop and before release, so plug-in threads still exist.
+    if (!threadReportPath.empty()) {
+      std::ofstream file(threadReportPath);
+      file << t3k::render::threadReport();
+      if (!file) throw std::runtime_error("Could not write the thread report");
+    }
     if (metricsPath) {
-      const auto after = sampleProcess();
       std::ofstream file(metricsPath);
       file << "{\n";
       if (plugin) {
@@ -655,7 +725,9 @@ int main(int argc, char** argv) {
         std::cout << "gpu_blocks=" << status.gpuBlocks << " fallback_blocks=" << status.fallbackBlocks
                   << " completed_blocks=" << status.completedBlocks
                   << " recovery_reason=" << static_cast<int>(status.recovery)
-                  << " added_latency_samples=" << status.latencySamples << '\n';
+                  << " added_latency_samples=" << status.latencySamples;
+        t3k::RenderShadowReport::writeProtection(status);
+        std::cout << '\n';
         if (status.latencySamples == 0 && !status.problem.empty())
           std::cout << "GPU unavailable: " << status.problem << '\n';
         if (status.gpuStages > 0 && status.cpuStages > 0)
@@ -673,26 +745,39 @@ int main(int argc, char** argv) {
       std::size_t gpuInstances = 0;
       uint64_t delivered = 0;
       uint64_t fallback = 0;
+      uint64_t dropouts = 0, protectedCpu = 0;
       std::size_t instanceIndex = 0;
       const auto collect = [&](auto& instance) {
         const auto gpu = static_cast<t3k::Processor*>(instance.processor())->gpuStatus();
-        gpuInstances += gpu.gpuStages > 0;
+        gpuInstances += gpu.gpuStages > 0 && !gpu.dropoutBlocks;
         delivered += gpu.gpuBlocks;
         fallback += gpu.fallbackBlocks;
+        dropouts += gpu.dropoutBlocks;
+        protectedCpu += gpu.protectedCpuBlocks;
         std::cout << "instance_gpu index=" << instanceIndex++
                   << " stages=" << gpu.gpuStages
                   << " blocks=" << gpu.gpuBlocks
-                  << " fallback=" << gpu.fallbackBlocks << '\n';
+                  << " fallback=" << gpu.fallbackBlocks;
+        t3k::RenderShadowReport::writeProtection(gpu);
+        std::cout << '\n';
       };
       collect(*host);
       for (auto& extra : extraHosts) collect(*extra);
       std::cout << "instances=" << instanceCount << " gpu_instances=" << gpuInstances
                 << " total_gpu_blocks=" << delivered << " total_fallback_blocks=" << fallback
-                << " callback_overruns=" << callbackOverruns << '\n';
+                << " callback_overruns=" << callbackOverruns;
+      if (dropouts)
+        std::cout << " total_dropout_blocks=" << dropouts << " total_protected_cpu_blocks=" << protectedCpu;
+      std::cout << '\n';
       for (auto& extra : extraHosts) extra->release();
     }
-    if (plugin && instanceCount > 1)
+    if (plugin && instanceCount > 1) {
       std::cout << "vst3_instances=" << pluginCount << " callback_overruns=" << callbackOverruns << '\n';
+      for (std::size_t index = 0; index < slotDifference.size(); ++index)
+        std::cout << "vst3_slot index=" << index + 1
+                  << " latency_samples=" << extraPlugins[index]->latency_samples()
+                  << " max_difference=" << slotDifference[index] << '\n';
+    }
     for (auto& extra : extraPlugins) extra->release();
     if (plugin) {
       plugin->release();
