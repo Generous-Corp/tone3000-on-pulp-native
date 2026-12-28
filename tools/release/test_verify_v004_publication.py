@@ -27,7 +27,8 @@ class Publication(unittest.TestCase):
         self.receipt = Path(work.name) / "approved.json"
         self.record = {
             "schema": "tone3000.installer-validation.v2", "version": "0.0.4", "team": "D" * 10,
-            "pace_verified_aax_sha256": "1" * 64,
+            "pace_verified_aax_sha256": "1" * 64, "a2_calibration_receipt_sha256": "2" * 64,
+            "a2_timing_manifest_sha256": "4" * 64,
             "package_sha256": "f" * 64, "package_size": 23456, "source": "a" * 40, "pulp": "b" * 40,
             "sdk": "9.9.9", "sdk_archive_sha256": "c" * 64, "vellum_version": "0.2.13",
             "vellum_archive_sha256": "d" * 64,
@@ -52,8 +53,9 @@ class Publication(unittest.TestCase):
             ],
         }
 
-    def check(self, release, refs, phase="draft", reject=False):
+    def check(self, release, refs, phase="draft", reject=False, calibration="2" * 64, timing="4" * 64):
         argv = ["--phase", phase, "--receipt", str(self.receipt), "--receipt-sha256", self.pin,
+                "--a2-calibration-receipt-sha256", calibration, "--a2-timing-manifest-sha256", timing,
                 "--release-id", "34", "--package-id", "35", "--checksum-id", "36"]
         replies = [json.dumps(refs), json.dumps(release)]
         with patch.object(subprocess, "check_output", side_effect=replies) as api, redirect_stdout(io.StringIO()) as out:
@@ -69,7 +71,55 @@ class Publication(unittest.TestCase):
                          [["ghread", "api", f"{repo}/git/matching-refs/tags/v0.0.4"],
                           ["ghread", "api", f"{repo}/releases/34"]])
         self.assertEqual((result["phase"], result["release_id"], result["receipt_sha256"]), (phase, 34, self.pin))
+        self.assertEqual(result["a2_calibration_receipt_sha256"], calibration)
+        self.assertEqual(result["a2_timing_manifest_sha256"], timing)
         self.assertEqual({item[0] for item in result["assets"].values()}, {35, 36})
+
+    def test_rehearsal_without_calibration_stops_before_github(self):
+        record = self.record.copy()
+        record.pop("a2_calibration_receipt_sha256", None)
+        self.receipt.write_text(json.dumps(record))
+        self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+        for phase in ("draft", "public"):
+            with self.subTest(phase=phase):
+                self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
+                                            [self.tag], phase=phase, reject=True), 0)
+
+    def test_calibration_mismatch_or_invalid_pin_stops_before_github(self):
+        for digest in ("", "0" * 64, "A" * 64, "2" * 63, "3" * 64, True, None):
+            record = dict(self.record, a2_calibration_receipt_sha256=digest)
+            self.receipt.write_text(json.dumps(record))
+            self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+            for phase in ("draft", "public"):
+                for expected in (["2" * 64, digest] if isinstance(digest, str) and digest != "3" * 64
+                                 else ["2" * 64]):
+                    with self.subTest(digest=digest, phase=phase, expected=expected):
+                        self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
+                                                    [self.tag], phase, True, expected), 0)
+
+    def test_missing_invalid_or_different_timing_pin_stops_before_github(self):
+        for digest in ("", "0" * 64, "A" * 64, "4" * 63, "3" * 64, True, None):
+            record = dict(self.record, a2_timing_manifest_sha256=digest)
+            if digest is None:
+                del record["a2_timing_manifest_sha256"]
+            self.receipt.write_text(json.dumps(record))
+            self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+            for phase in ("draft", "public"):
+                for pin in (["4" * 64, digest] if isinstance(digest, str) and digest != "3" * 64
+                            else ["4" * 64]):
+                    with self.subTest(digest=digest, phase=phase, pin=pin):
+                        self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
+                                                    [self.tag], phase, reject=True, timing=pin), 0)
+
+    def test_pinned_rehearsal_sdk_cannot_qualify_by_adding_a_digest(self):
+        rehearsal = installer.ReleaseSDK("1.319.0", "b" * 40, "c" * 64, "0.2.13", "d" * 64)
+        self.receipt.write_text(json.dumps(dict(self.record, sdk="1.319.0")))
+        self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+        with patch.object(installer, "APPROVED_SDK", rehearsal):
+            for phase in ("draft", "public"):
+                with self.subTest(phase=phase):
+                    self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
+                                                [self.tag], phase, True), 0)
 
     def test_legacy_or_unverified_aax_stops_before_github(self):
         for invalid in ({"schema": "tone3000.installer-validation.v1"},
