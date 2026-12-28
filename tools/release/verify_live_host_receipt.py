@@ -24,7 +24,7 @@ from live_receipt_schema import (
     BLOCK_SIZES, INSTANCE_COUNTS, MAX_FUTURE_SKEW, MAX_RECEIPT_AGE,
     PINNED_FIXTURE_SHA256, RATES, REQUIRED_RECEIPT_FIELDS,
     digest_value, object_value, observation_value, path_name, require, text_value, timestamp_value,
-    validate_required_observation,
+    validate_a1_gpu_binding, validate_required_observation,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "native" / "tools"))
@@ -171,6 +171,21 @@ def check_observations(manifest, receipt, provenance):
     else:
         require("a2_execution_mode" not in receipt and "a2_realtime_basis" not in receipt,
                 "A2 realtime evidence requires an explicit A2 claim")
+
+    # A missing binding cannot turn an old GPU observation into a pass.
+    a1_fields = {key for key in receipt if key.startswith("a1_")}
+    if selected == "gpu" and not claims["realtime_a2"]:
+        require(a1_fields == {"a1_gpu_binding"} and "a2_model_variant" not in receipt,
+                "expected one A1 GPU binding and no A2 claim")
+        binding = validate_a1_gpu_binding(receipt["a1_gpu_binding"], receipt["sample_rate"],
+                                          receipt["gpu_status_message"], receipt["impulse_latency_frames"])
+        require(receipt.get("model_sha256", binding["model_sha256"]) == binding["model_sha256"],
+                "receipt model contradicts the A1 binding")
+        require(label == "gpu audio" and re.fullmatch(
+            r"GPU audio · GPU blocks [1-9][0-9]* · Fallback 0 · \+[1-9][0-9]* samples", status),
+            "expected uninterrupted A1 GPU delivery")
+    else:
+        require(not a1_fields, "A1 binding requires GPU delivery without an A2 claim")
     return selected
 
 
