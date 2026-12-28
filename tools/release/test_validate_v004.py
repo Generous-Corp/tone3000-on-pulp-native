@@ -20,7 +20,7 @@ from unittest.mock import patch
 from urllib.parse import quote, unquote
 
 import validate_v004 as gate
-from test_a2_measured_timing import _manifest, _json
+from test_a2_measured_timing import FULL, LITE, MODEL, OS_BUILD, _fail, _manifest, _json
 from a2_measured_timing import measured_header, timing_link_blob
 from test_stage_a2_timing import arm64_macho
 from stage_a2_timing import timing_identity
@@ -164,10 +164,29 @@ class ReleasePinChecks(unittest.TestCase):
                     gate.verify_archive_pins(changed)
 
 
-def calibrated_fixture(root, args, provider, dawn, *, pulp=None, record_dawn=None):
+def calibration_targets(*targets):
+    """Build complete inputs before pinning, optionally failing one original cell per target."""
+    records = {}
+    timing = {"records": []}
+    for model, build, failed_tier in targets:
+        originals, manifest = _manifest()
+        for item in manifest["records"]:
+            record = json.loads(originals[item["filename"]])
+            tier = record["model"]["kind"]
+            record["machine"].update(hardware_model=model, macos_build=build)
+            if tier == failed_tier:
+                # Exercise both a one-stream baseline and a four-stream cell.
+                _fail(record["cells"][7 if tier == "lite" else 5], invalid=1)
+            item["filename"] = f"{model}-{build}-{tier}.json"
+            records[item["filename"]] = _json(record)
+            timing["records"].append(item)
+    return records, timing
+
+
+def calibrated_fixture(root, args, provider, dawn, *, pulp=None, record_dawn=None, inputs=None):
     """Produce synthetic Lite and Full records and their compiled identity for isolated tests."""
     root.mkdir(exist_ok=True)
-    records, timing = _manifest()
+    records, timing = inputs or _manifest()
     timing.update(sdk_version=args.sdk, provider_build=provider)
     pins = {}
     for item in timing["records"]:
@@ -205,9 +224,10 @@ def withdrawn_timing_cases(root, args):
 class CalibrationFixture:
     """Populate synthetic products and pin the corresponding staging receipt."""
 
-    def prepare_calibration(self, bundles):
+    def prepare_calibration(self, bundles, inputs=None):
         self.dawn = "6b" * 20
-        self.records, linked = calibrated_fixture(self.root.resolve(), self.args, "provider-1", self.dawn)
+        self.records, linked = calibrated_fixture(self.root.resolve(), self.args, "provider-1", self.dawn,
+                                                  inputs=inputs)
         for fmt, bundle in bundles.items():
             resources = bundle / "Contents/Resources/A2Calibration"
             resources.mkdir(parents=True)
@@ -277,6 +297,32 @@ class A2CalibrationEvidence(CalibrationFixture, unittest.TestCase):
     def test_exact_five_bundle_receipt_and_resources_pass(self):
         receipt = self.pin_receipt()
         gate._check_a2_calibration_evidence(receipt, self.bundles)
+
+    def test_each_tier_needs_both_measured_lanes_on_every_shape(self):
+        # An explicit worker exclusion is valid for diagnostics. No excluded
+        # shape can stand in for a complete release measurement.
+        timing = self.args.a2_timing_manifest.read_bytes()
+        for index in (0, 1):
+            for change in ({"worker_unavailable_sha256": "a" * 64}, {"single": None}, {"four": None},
+                           {"single": dict(submission_allowance_ns=0, shortest_outer_gap_ns=1)},
+                           {"four": dict(submission_allowance_ns=1, shortest_outer_gap_ns=True)}):
+                with self.subTest(index=index, change=change):
+                    manifest = json.loads(timing)
+                    manifest["records"][index]["timings"][-1].update(change)
+                    self.assertIsNone(gate.timing_gate.release_pair(_json(manifest), self.records))
+
+    def test_release_margin_matches_strict_native_gap_boundary(self):
+        # 9 us plus the 20% reserve and 1200 ns reach 12000 ns over
+        # three host callbacks. Native selection needs two ns of room.
+        for lane in ("single", "four"):
+            for gap in (4000, 4001, 4002):
+                manifest = json.loads(self.args.a2_timing_manifest.read_bytes())
+                rows = manifest["records"][1]["timings"]
+                shape = next(s for s in rows if (s["sample_rate"], s["block_frames"]) == (48000, 128))
+                shape[lane]["shortest_outer_gap_ns"] = gap
+                with self.subTest(lane=lane, gap=gap):
+                    self.assertEqual(gate.timing_gate.release_pair(_json(manifest), self.records),
+                                     [LITE, FULL] if gap == 4002 else None)
 
     def test_each_extracted_executable_must_match_the_reviewed_table(self):
         receipt = self.pin_receipt()
@@ -517,8 +563,8 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
                 gate.main(argv)
         return [call.args for call in calls.call_args_list]
 
-    def add_release_evidence(self):
-        self.prepare_calibration(self.bundles)
+    def add_release_evidence(self, inputs=None):
+        self.prepare_calibration(self.bundles, inputs)
         self.write_receipt()
         return self.add_pace_signature()
 
@@ -590,6 +636,58 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
                     self.check(argv=argv[:index] + argv[index + 2:])
                 self.assertEqual(output.getvalue(), "")
 
+    def assert_inspection_only(self, *targets):
+        self.add_release_evidence(calibration_targets(*targets))
+        with redirect_stdout(io.StringIO()) as output:
+            with self.assertRaisesRegex(SystemExit, "supported A2 Lite/Full pair"):
+                self.check(argv=self.cli_args())
+            with self.assertRaisesRegex(ValueError, "supported A2 Lite/Full pair"):
+                self.check()
+            self.check(argv=[*self.cli_args(), "--inspect-only"])
+            self.check(inspect_only=True)
+        self.assertIsNone(self.receipt)
+        self.assertEqual(output.getvalue(), "")
+
+    def test_all_passing_evidence_only_full_cannot_complete_pair(self):
+        self.assert_inspection_only(("MacBookPro18,4", "26C62", None))
+
+    def test_one_failed_original_cell_prevents_release(self):
+        self.assert_inspection_only((MODEL, OS_BUILD, "full"))
+
+    def test_complete_tiers_cannot_be_combined_across_builds_or_models(self):
+        self.assert_inspection_only((MODEL, OS_BUILD, "lite"), (MODEL, "25A101", "full"),
+                                    ("Mac9,6", OS_BUILD, "full"))
+
+    def test_positive_worker_timing_that_native_selector_refuses_cannot_ship(self):
+        records, timing = calibration_targets((MODEL, OS_BUILD, None))
+        # Positive, well-formed measurements can still miss the delivery
+        # budget. All calibration cells pass. No receipt can be issued.
+        timing["records"][1]["timings"][0]["four"]["shortest_outer_gap_ns"] = 1
+        self.add_release_evidence((records, timing))
+        with self.assertRaisesRegex(ValueError, "supported A2 Lite/Full pair"):
+            self.check()
+        self.check(inspect_only=True)
+        self.assertIsNone(self.receipt)
+
+    def test_complete_calibration_cannot_cover_an_excluded_worker_shape(self):
+        for index in (0, 1):
+            with self.subTest(tier=index):
+                records, timing = calibration_targets((MODEL, OS_BUILD, None))
+                shape = timing["records"][index]["timings"][-1]
+                del shape["single"], shape["four"]
+                shape["worker_unavailable_sha256"] = "a" * 64
+                self.add_release_evidence((records, timing))
+                with self.assertRaisesRegex(ValueError, "supported A2 Lite/Full pair"):
+                    self.check()
+                self.check(inspect_only=True)
+                self.assertIsNone(self.receipt)
+
+    def test_supported_pair_qualifies_alongside_evidence_only_full(self):
+        self.add_release_evidence(calibration_targets(("MacBookPro18,4", "26C62", None),
+                                                      (MODEL, OS_BUILD, None)))
+        self.check()
+        self.assertEqual(self.receipt["a2_release_pair"], [LITE, FULL])
+
     def test_cli_emits_exactly_one_receipt_on_success_and_none_on_failure(self):
         self.add_release_evidence()
         argv = self.cli_args()
@@ -605,6 +703,7 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
             "vellum_archive_sha256": self.args.vellum_archive_sha256, "team": self.args.team,
             "a2_calibration_receipt_sha256": self.args.a2_calibration_receipt_sha256,
             "a2_timing_manifest_sha256": self.args.a2_timing_manifest_sha256,
+            "a2_release_pair": [LITE, FULL],
         })
         with redirect_stdout(io.StringIO()) as output:
             self.check(argv=[*argv, "--inspect-only"])

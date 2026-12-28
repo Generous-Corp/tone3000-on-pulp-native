@@ -12,6 +12,7 @@ from urllib.parse import quote
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
+from a2_release_timing import supported_pair
 from validate_v004 import HEX64, VERSION, require, require_retail_aax, unique_fields, verify_archive_pins
 
 REPO = "repos/Generous-Corp/tone3000-on-pulp-native"
@@ -72,6 +73,10 @@ def verify(args):
     require(isinstance(timing, str) and HEX64.fullmatch(timing) and timing != "0" * 64 and
             receipt.get("a2_timing_manifest_sha256") == timing,
             "missing or mismatched A2 timing manifest SHA-256")
+    # Older pinned receipts could include both digests but link only Lite.
+    pair = receipt.get("a2_release_pair")
+    require(isinstance(pair, list) and len(pair) == 2 and supported_pair(pair) == pair,
+            "missing or invalid supported A2 Lite/Full pair in installer receipt")
     source = receipt["source"]
     release_id = args.release_id
     require(all(map(positive, (release_id, args.package_id, args.checksum_id)))
