@@ -286,6 +286,11 @@ target_include_directories(tone3000-test-a2-selection PRIVATE
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore"
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
 
+add_executable(tone3000-test-a2-request EXCLUDE_FROM_ALL tools/test-a2-request.cpp)
+target_link_libraries(tone3000-test-a2-request PRIVATE Tone3000Native::Processor)
+target_include_directories(tone3000-test-a2-request PRIVATE
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
+
 add_executable(tone3000-check-rig-state EXCLUDE_FROM_ALL tools/check-rig-state.cpp)
 target_link_libraries(tone3000-check-rig-state PRIVATE Tone3000Native::Processor)
 add_executable(tone3000-test-multi-instance-lifecycle EXCLUDE_FROM_ALL
