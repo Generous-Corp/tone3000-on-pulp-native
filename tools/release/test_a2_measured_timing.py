@@ -208,6 +208,59 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
         self.exclude(entry, 4)
         self.assert_rejected(manifest, pins, records, "no eligible rate/block pair")
 
+    def test_last_worker_pair_needs_a_strict_integer_window(self):
+        # 9 us plus reserve and allowance requires 12,000 ns. At 48 kHz/64
+        # that spans six callbacks. At 44.1 kHz/32 it spans eleven.
+        for index, low in ((4, 2000), (0, 1091)):
+            for lane in ("single", "four"):
+                with self.subTest(index=index, lane=lane):
+                    manifest = json.loads(self.manifest)
+                    entry = manifest["records"][0]
+                    for i in range(9):
+                        if i != index:
+                            self.exclude(entry, i)
+                    measured = entry["timings"][index][lane]
+                    for gap in (1, low + 1):
+                        measured["shortest_outer_gap_ns"] = gap
+                        self.assert_rejected(manifest, self.pins, self.records, "no eligible rate/block pair")
+                    measured["shortest_outer_gap_ns"] = low + 2
+                    data = _json(manifest)
+                    header = self.generate(data)
+                    self.assertEqual(header.count(b"{}, {}, {"), 8)
+                    blob = timing_link_blob(data, self.records, SDK, PROVIDER, "a" * 64,
+                                            hashlib.sha256(data).hexdigest(), b"id")
+                    self.assertEqual(blob.count(bytes.fromhex("bc" * 32)), 8)
+                    self.exclude(entry, index)
+                    self.assert_rejected(manifest, self.pins, self.records, "no eligible rate/block pair")
+
+    def test_tight_measurements_are_preserved_only_with_a_usable_neighbor(self):
+        manifest = json.loads(self.manifest)
+        pairs = manifest["records"][1]["timings"]
+        for pair in pairs:
+            pair["four"]["shortest_outer_gap_ns"] = 1
+        self.assert_rejected(manifest, self.pins, self.records, "no eligible rate/block pair")
+        pairs[-1]["four"]["shortest_outer_gap_ns"] = 40_000
+        data = _json(manifest)
+        self.assertEqual(self.generate(data).count(b"{1200, 50000}, {1200, 1}"), 8)
+        blob = timing_link_blob(data, self.records, SDK, PROVIDER, "a" * 64,
+                                hashlib.sha256(data).hexdigest(), b"id")
+        self.assertEqual(blob.count(struct.pack("<QQQQ32s", 1200, 50000, 1200, 1, bytes(32))), 8)
+
+    def test_last_pair_caps_both_delivery_dependencies_at_the_host_period(self):
+        for index in (5, 7):  # Exact four-stream cell or 128-frame baseline at 48 kHz.
+            record = _record("lite")
+            cell = record["cells"][index]
+            cell["delivery_us"][-1][0] = cell["summary"]["worst_us"] = 6666
+            manifest, pins, records = self.inputs(_json(record))
+            entry = manifest["records"][0]
+            for i in range(9):
+                if i != 4:
+                    self.exclude(entry, i)
+            # 8,000,400 ns fits the observed gaps but exceeds six host periods.
+            for lane in ("single", "four"):
+                entry["timings"][4][lane]["shortest_outer_gap_ns"] = 2_000_000
+            self.assert_rejected(manifest, pins, records, "no eligible rate/block pair")
+
     def test_failed_four_preserves_record_identity_and_linked_observations(self):
         record = _record("full")
         failed = record["cells"][5]
@@ -430,8 +483,21 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
                 self.assertIn(b"MacBookPro18,4-26C62-lite.json", output)
                 self.assertNotIn(b"MacBookPro18,4-26C62-full.json", output)
             self.assertEqual(struct.unpack_from("<I", linked, 36)[0], 1)
-            # Omission must happen after checking the original evidence.
+            # No positive worker observations are needed for this held tier.
             full = manifest["records"][1]
+            full["timings"] = list(full["timings"])  # Fixture shares the original list with Lite.
+            for i in range(9):
+                self.exclude(full, i)
+            excluded = _json(manifest)
+            self.assertEqual(self.generate(excluded, pins, records), header)
+            held = timing_link_blob(excluded, records, SDK, PROVIDER, "a" * 64,
+                                    hashlib.sha256(excluded).hexdigest(), b"id")
+            self.assertEqual(timing_link_checksum(held), timing_link_checksum(linked))
+            self.assertNotIn(full["filename"].encode(), held)
+            # Omission must happen after checking the original evidence.
+            self.exclude(full, 0, "0" * 64)
+            self.assert_rejected(manifest, pins, records, "worker_unavailable_sha256")
+            self.exclude(full, 0)
             broken = json.loads(records[full["filename"]])
             broken["cells"].pop()
             raw = records[full["filename"]] = _json(broken)

@@ -204,7 +204,7 @@ void checkWorkerExclusions() {
   const auto select = [&](const MeasuredTimingPair& pair) {
     return selectMeasuredTiming(&approval, "record", "digest", "lite", pair.sample_rate, pair.block_frames);
   };
-  auto& excluded = approval.timings[3];
+  auto& excluded = approval.timings[4]; // 48 kHz / 64, distinct from the 128-frame baseline
   auto& other = approval.timings[2];
   excluded.four = {};
   excluded.single = {};
@@ -213,8 +213,22 @@ void checkWorkerExclusions() {
   const auto result = select(excluded);
   require(!result && result.reason == Reason::worker_deadline_missed && select(other).valid,
           "Worker exclusion was lost or leaked to another shape");
-  require(t3k::explainA2Gpu(timingSelectionReasonName(result.reason)).detail.find("Using CPU") !=
-              std::string_view::npos, "Missing CPU explanation for failed worker timing");
+  const auto explanation = t3k::explainA2Gpu(timingSelectionReasonName(result.reason));
+  require(explanation.detail.find("Using CPU") != std::string_view::npos &&
+              explanation.summary == "A2 worker test failed" &&
+              explanation.summary != t3k::explainA2Gpu("deadline_missed").summary,
+          "Worker qualification failure must be distinct from a live audio deadline miss");
+  for (const auto instances : {1u, 4u}) {
+    auto& cell = findCell(approval, excluded.sample_rate,
+                          instances == 1 ? 128 : excluded.block_frames, instances);
+    cell.passed = false;
+    const auto overlap = select(excluded);
+    require(!overlap && overlap.reason == Reason::worker_deadline_missed,
+            "A failed calibration dependency masked the worker exclusion");
+    require(select(approval.timings[3]).reason == (instances == 1 ? Reason::failed_cell : Reason::selected),
+            "Worker denial changed eligibility at another block size");
+    cell.passed = true;
+  }
   const auto checksum = a2TimingTableChecksum(std::span(&approval, 1));
   excluded.workerUnavailableSha256.front() = 42;
   require(checksum != a2TimingTableChecksum(std::span(&approval, 1)),

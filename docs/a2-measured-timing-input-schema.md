@@ -53,7 +53,7 @@ malformed trial invalidates the submission. Omit both lane objects on the
 excluded key. Both instance counts stay on CPU for this tier and shape.
 The independently pinned manifest covers these exclusions. The linked v3
 section stores the 32-byte worker digest on excluded keys and zeroes on
-measured keys. At least one pair must survive all exclusions per record.
+measured keys.
 
 The staged bytes must be the producer's non-synthetic calibration JSON. The
 generator checks the canonical filename and tier, authenticated GPU identity,
@@ -73,13 +73,17 @@ Both instance counts require a passing one-stream 128-frame baseline at
 that rate and a passing four-stream observation at that exact buffer size.
 A failed baseline excludes its whole rate. A failed four-stream observation
 normally excludes just that rate and buffer size. Each approved record
-needs at least one remaining usable pair.
+needs at least one unexcluded pair that passes both dependencies and has
+an integer strictly inside the selector's [timing window](../native/tools/A2TimingApprovalSchema.md#selection-and-eligibility).
+If none survives, generation fails. A tight window alone is not evidence
+of a worker deadline miss.
 
 On MacBookPro18,4 build 26C62, A2 Full uses CPU at every setting because
 two undisturbed runs missed deadlines at different rates and buffer sizes.
 A new passing digest cannot reopen the tier. Validate the original Full
-record and timing inputs as evidence, then omit that target's Full row
-from both the generated approvals and linked table. Keep Lite eligible
+record and timing inputs as evidence even if all nine keys are worker
+exclusions. Omit that target's Full row from both the generated approvals
+and linked table. Keep Lite eligible
 under its own checks. Both `lite` and `full` input records are required for
 each target. The GPU registry ID may change after restart. Both tiers must still
 match on GPU name, vendor, device and authenticated native device ID. Pulp

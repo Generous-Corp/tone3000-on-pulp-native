@@ -510,10 +510,16 @@ class StagingTest(unittest.TestCase):
         # explicit evidence target must still validate the linked bytes.
         image = private / "MacOS" / ADMISSION_EXECUTABLE_NAME
         original = image.read_bytes()
-        marker = b"T3K-A2-TIMING-LINK-v2"
-        self.assertEqual(original.count(marker), 1)
+
+        def corrupt_timing_marker(data):
+            marker = b"T3K-A2-TIMING-LINK-v3"
+            self.assertEqual(data.count(marker), 1)
+            corrupted = data.replace(marker, b"X" * len(marker))
+            self.assertNotEqual(corrupted, data)
+            return corrupted
+
         with self.subTest(mode="incremental"):
-            image.write_bytes(original.replace(marker, b"X" * len(marker)))
+            image.write_bytes(corrupt_timing_marker(original))
             result = build_targets("Tone3000Native_A2Admission")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("mismatched timing", result.stdout + result.stderr)
@@ -615,7 +621,7 @@ class StagingTest(unittest.TestCase):
         stale_record.write_bytes(PAYLOADS[LITE])
         stale_image = debug / "MacOS" / ADMISSION_EXECUTABLE_NAME
         original_debug = stale_image.read_bytes()
-        stale_image.write_bytes(original_debug.replace(marker, b"X" * len(marker)))
+        stale_image.write_bytes(corrupt_timing_marker(original_debug))
         result = build_targets(target)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("stale timing approval", result.stdout + result.stderr)

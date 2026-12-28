@@ -209,8 +209,28 @@ def _validate_timestamp(value: Any) -> None:
         raise ValueError("record measured_at must include a timezone")
 
 
+def _usable_pair(timing: dict[str, Any], passed_worst_us: dict[tuple[int, int, int], int]) -> bool:
+    """Mirror selectMeasuredTiming and measuredCallbackTiming for validated inputs."""
+    if "worker_unavailable_sha256" in timing:
+        return False
+    rate, block = timing["sample_rate"], timing["block_frames"]
+    baseline = passed_worst_us.get((rate, 128, 1))
+    exact = passed_worst_us.get((rate, block, 4))
+    if baseline is None or exact is None:
+        return False
+
+    single, four = timing["single"], timing["four"]
+    high = min(1_000_000_000 * block // rate,
+               single["shortest_outer_gap_ns"], four["shortest_outer_gap_ns"])
+    allowance = max(single["submission_allowance_ns"], four["submission_allowance_ns"])
+    callbacks = 3 * 128 * rate // (48_000 * block)
+    required = max(baseline, exact) * 1200 + allowance
+    low = (required + callbacks - 1) // callbacks
+    return low + 1 < high
+
+
 def _validate_record(raw: bytes, tier: str, filename: str,
-                     unavailable: set[tuple[int, int]]) -> dict[str, Any]:
+                     timings: list[dict[str, Any]]) -> dict[str, Any]:
     if type(raw) is not bytes or not 0 < len(raw) <= 1 << 20:
         raise ValueError(f"record {filename} size exceeds the Pulp reader limit or is empty")
     value = _keys(
@@ -270,7 +290,7 @@ def _validate_record(raw: bytes, tier: str, filename: str,
     if not isinstance(cells, list) or len(cells) != 12:
         raise ValueError(f"record {filename} must contain exactly 12 cells")
     seen: set[tuple[int, int, int]] = set()
-    passed_keys: set[tuple[int, int, int]] = set()
+    passed_worst_us: dict[tuple[int, int, int], int] = {}
     for index, cell_value in enumerate(cells):
         cell = _keys(
             cell_value,
@@ -330,26 +350,21 @@ def _validate_record(raw: bytes, tier: str, filename: str,
                 raise ValueError(f"{label} delivery total is not divisible by the stream count")
             if callbacks != _measured_callbacks(rate, block, measured):
                 raise ValueError(f"{label} paced callback count disagrees with the measured quanta")
-            passed_keys.add(key)
+            passed_worst_us[key] = summary["worst_us"]
         else:
             _check_failed_counts(rate, block, instances, callbacks, total, missed, late, invalid)
     if seen != _EXPECTED_CELLS:
         raise ValueError(f"record {filename} does not cover the required 12 cells")
-    # Both lane counts depend on the rate baseline and the exact four-stream
-    # cell. A passing observation alone cannot qualify a shape in this record.
-    if filename != _EVIDENCE_ONLY and not any(
-            (rate, 128, 1) in passed_keys and (rate, block, 4) in passed_keys
-            and (rate, block) not in unavailable for rate, block in _EXPECTED_TIMINGS):
+    if filename != _EVIDENCE_ONLY and not any(_usable_pair(pair, passed_worst_us) for pair in timings):
         raise ValueError(f"record {filename} has no eligible rate/block pair")
     return value
 
 
 def _validate_timings(timings: Any, filename: str, target: tuple[str, str],
                       allowances: dict[tuple[str, str], int],
-                      worker_pins: dict[tuple[str, str], str]) -> set[tuple[int, int]]:
+                      worker_pins: dict[tuple[str, str], str]) -> None:
     # Only the independent worker evidence assembler may supply an exclusion.
     # One approved manifest covers all 36 trials for a given target.
-    unavailable: set[tuple[int, int]] = set()
     if not isinstance(timings, list) or len(timings) != 9:
         raise ValueError(f"manifest {filename} must contain exactly 9 timings")
     seen: set[tuple[int, int]] = set()
@@ -371,7 +386,6 @@ def _validate_timings(timings: Any, filename: str, target: tuple[str, str],
                 raise ValueError(f"{label}.worker_unavailable_sha256 must be nonzero")
             if worker_pins.setdefault(target, digest) != digest:
                 raise ValueError(f"conflicting worker manifest digests for {target[0]}-{target[1]}")
-            unavailable.add((rate, block))
             continue
         for name in ("single", "four"):
             lane = _keys(timing[name], {"submission_allowance_ns", "shortest_outer_gap_ns"}, f"{label}.{name}")
@@ -382,7 +396,6 @@ def _validate_timings(timings: Any, filename: str, target: tuple[str, str],
             _integer(lane["shortest_outer_gap_ns"], f"{label}.{name}.shortest_outer_gap_ns", positive=True)
     if seen != _EXPECTED_TIMINGS:
         raise ValueError(f"manifest {filename} does not cover all nine timing keys")
-    return unavailable
 
 
 def _timing_row(timing: dict[str, Any]) -> tuple[int, int, int, int, int, int, bytes]:
@@ -471,8 +484,8 @@ def timing_link_blob(data: bytes, records: dict[str, bytes], sdk_version: str,
         if filename not in records or hashlib.sha256(records[filename]).hexdigest() != digest:
             raise ValueError(f"staged record hash mismatch for {filename}")
         timings = entry["timings"]
-        unavailable = _validate_timings(timings, filename, identity_parts[:2], allowances, worker_pins)
-        record = _validate_record(records[filename], identity_parts[2], filename, unavailable)
+        _validate_timings(timings, filename, identity_parts[:2], allowances, worker_pins)
+        record = _validate_record(records[filename], identity_parts[2], filename, timings)
         if filename == _EVIDENCE_ONLY:
             continue
         cells = sorted(record["cells"],
@@ -581,8 +594,8 @@ def measured_header(data: bytes, pins: dict[str, str], records: dict[str, bytes]
         timings = entry["timings"]
         target = identity[:2]
         targets.setdefault(target, set()).add(identity[2])
-        unavailable = _validate_timings(timings, filename, target, allowances, worker_pins)
-        record = _validate_record(records[filename], identity[2], filename, unavailable)
+        _validate_timings(timings, filename, target, allowances, worker_pins)
+        record = _validate_record(records[filename], identity[2], filename, timings)
         sdk = record["sdk"]
         revisions.add((sdk["revision"], sdk["dawn_revision"]))
         if len(revisions) != 1:

@@ -68,8 +68,8 @@ constexpr A2GpuExplanation explainA2Gpu(std::string_view reason) noexcept {
     return {"This A2 timing profile is outside the measured host matrix. Using CPU.",
             "A2 timing unsupported"};
   if (reason == "worker_deadline_missed")
-    return {"The A2 GPU worker missed a deadline at this sample rate and buffer size. Using CPU.",
-            "A2 deadline missed"};
+    return {"The A2 GPU worker missed a deadline during testing at this sample rate and buffer size. Using CPU.",
+            "A2 worker test failed"};
   if (reason == "deadline_too_tight")
     return {"A2 GPU calibration does not meet this audio deadline. Using CPU.", "A2 time limit"};
   if (reason == "provider_unavailable")

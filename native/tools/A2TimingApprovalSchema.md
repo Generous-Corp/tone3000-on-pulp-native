@@ -81,8 +81,10 @@ Use separate short handoff runs at each of the nine rate and block combinations.
 Each key occurs exactly once in any order. A positive pair supplies both
 measurements in nanoseconds for both stream counts. If either trial has a
 reviewed worker deadline miss, the pair instead carries the nonzero digest
-of the worker manifest and empty lanes. The selector returns
-`worker_deadline_missed` at both instance counts for this tier and shape.
+of the worker manifest and empty lanes. After validating both tables, the
+selector returns `worker_deadline_missed` at both instance counts for this
+tier and shape, even if its four-stream cell or single-stream baseline also
+failed. On other shapes, failed dependencies still give `failed_cell`.
 Every exclusion on the target must refer to the same manifest. The digest
 is part of the linked v3 section and the compile-time table checksum.
 The calibration sample minimums apply only to `cells`. Leave the approval
@@ -104,6 +106,10 @@ struct MeasuredTimingPair {
 ```
 
 ## Selection and eligibility
+
+The generator requires at least one pair per emitted record with both
+calibration dependencies passing, no worker exclusion and a nonempty
+window under steps 1–3. It preserves the measured values for other pairs.
 
 1. Take the slower delivery of the single-stream calibration at this rate and
    the four-stream calibration at this exact rate and block size. At the

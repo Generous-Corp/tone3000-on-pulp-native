@@ -294,11 +294,11 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
   // Both fixed-size tables now cover every key exactly once.
   const auto shape = a2TimingShapeIndex(hostRate, frames);
   const auto singleIndex = a2TimingShapeCellCount + a2TimingRateIndex(hostRate);
-  if (failed[shape] || failed[singleIndex])
-    return {.reason = TimingSelectionReason::failed_cell};
   const auto& selected = *pairs[shape];
   if (excluded(selected))
     return {.reason = TimingSelectionReason::worker_deadline_missed};
+  if (failed[shape] || failed[singleIndex])
+    return {.reason = TimingSelectionReason::failed_cell};
   const auto singleAtRate = delivery[singleIndex];
   const auto worstDelivery = std::max(delivery[shape], singleAtRate);
   const auto submissionAllowance =
