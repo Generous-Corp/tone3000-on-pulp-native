@@ -11,6 +11,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -34,7 +35,16 @@
 #include <sys/resource.h>
 #endif
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <io.h>
+#else
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -250,16 +260,50 @@ bool sameOutput(const std::filesystem::path& a, const std::filesystem::path& b) 
 #endif
 }
 
-#if !defined(_WIN32)
 // A redirect opens the file before launch. Compare file identity so a
 // differently named hard link cannot invalidate the renderer's receipts.
 bool sameOpenOutput(const std::filesystem::path& destination, int descriptor) {
+#if defined(_WIN32)
+  if (descriptor < 0) return false;
+  const auto native = _get_osfhandle(descriptor);
+  if (native == -1 || native == -2) return false;
+  const auto descriptorHandle = reinterpret_cast<HANDLE>(native);
+  BY_HANDLE_FILE_INFORMATION descriptorInfo{};
+  if (!GetFileInformationByHandle(descriptorHandle, &descriptorInfo) ||
+      (descriptorInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+    return false;
+  const auto pathHandle = CreateFileW(destination.c_str(), 0,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (pathHandle == INVALID_HANDLE_VALUE) return false;
+  BY_HANDLE_FILE_INFORMATION pathInfo{};
+  const bool readable = GetFileInformationByHandle(pathHandle, &pathInfo) != 0;
+  CloseHandle(pathHandle);
+  return readable && !(pathInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+         pathInfo.dwVolumeSerialNumber == descriptorInfo.dwVolumeSerialNumber &&
+         pathInfo.nFileIndexHigh == descriptorInfo.nFileIndexHigh &&
+         pathInfo.nFileIndexLow == descriptorInfo.nFileIndexLow;
+#else
   struct stat pathStatus {}, descriptorStatus {};
   return ::fstat(descriptor, &descriptorStatus) == 0 && S_ISREG(descriptorStatus.st_mode) &&
          ::stat(destination.c_str(), &pathStatus) == 0 &&
          pathStatus.st_dev == descriptorStatus.st_dev && pathStatus.st_ino == descriptorStatus.st_ino;
-}
 #endif
+}
+
+bool pathInside(const std::filesystem::path& candidate, const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  // Check directory identity, including aliases on case-insensitive
+  // volumes. Resolve existing symlinks even when the leaf is new.
+  auto parent = fs::weakly_canonical(fs::absolute(candidate)).parent_path();
+  while (!parent.empty()) {
+    if (fs::exists(parent) && fs::equivalent(parent, root)) return true;
+    const auto next = parent.parent_path();
+    if (next == parent) break;
+    parent = next;
+  }
+  return false;
+}
 
 #if defined(__APPLE__)
 struct ProcessSample {
@@ -457,6 +501,59 @@ int main(int argc, char** argv) {
         throw std::runtime_error("Unknown option: " + std::string(name));
       }
     }
+    // Reject every destination alias before reading an input, loading a
+    // processor, or starting tracing. This includes generated lane WAVs,
+    // timing sidecars, and files opened by shell redirection.
+    const char* trace = std::getenv("PULP_TRACE_PATH");
+    std::vector<std::filesystem::path> destinations{argv[3]};
+    if (timingPath) destinations.emplace_back(timingPath);
+    if (!deadlineTelemetryPath.empty()) destinations.push_back(deadlineTelemetryPath);
+    if (!saveStatePath.empty()) destinations.push_back(saveStatePath);
+    if (metricsPath) destinations.emplace_back(metricsPath);
+    if (trace && *trace) destinations.emplace_back(trace);
+    if (!laneOutputPrefix.empty())
+      for (unsigned index = 1; index < instanceCount; ++index)
+        destinations.push_back(laneOutputPrefix.string() + "-" + std::to_string(index + 1) + ".wav");
+    if (!threadReportPath.empty()) destinations.push_back(threadReportPath);
+    std::vector<std::filesystem::path> inputs{
+        argv[1], argv[2], statePath, cabinetPath, restoreHeadless, vst3Path};
+    for (const auto& [model, path] : appendedBlocks) inputs.push_back(path);
+    std::vector<std::filesystem::path> protectedPaths = destinations;
+    protectedPaths.insert(protectedPaths.end(), inputs.begin(), inputs.end());
+#if defined(_WIN32)
+    const int stderrDescriptor = _fileno(stderr);
+    const int stdoutDescriptor = _fileno(stdout);
+#else
+    const int stderrDescriptor = STDERR_FILENO;
+    const int stdoutDescriptor = STDOUT_FILENO;
+#endif
+    // Reporting a refusal to a redirected stderr would itself change the
+    // destination. Refuse silently if that diagnostic channel is unsafe.
+    for (const auto& path : protectedPaths)
+      if (!path.empty() && sameOpenOutput(path, stderrDescriptor)) return 2;
+    for (const auto& path : protectedPaths)
+      if (!path.empty() && sameOpenOutput(path, stdoutDescriptor))
+        throw std::runtime_error("Conflicting output destinations");
+    for (const auto& destination : destinations)
+      if (std::filesystem::is_symlink(destination) && !std::filesystem::exists(destination))
+        throw std::runtime_error("Conflicting output: dangling symlink");
+    for (std::size_t left = 0; left < destinations.size(); ++left)
+      for (std::size_t right = left + 1; right < destinations.size(); ++right)
+        if (sameOutput(destinations[left], destinations[right]))
+          throw std::runtime_error(destinations[right] == threadReportPath
+              ? "Conflicting output: the thread report names another file"
+              : "Conflicting output destinations");
+    if (!vst3Path.empty() && std::filesystem::is_directory(vst3Path))
+      for (const auto& destination : destinations)
+        if (pathInside(destination, vst3Path))
+          throw std::runtime_error("Conflicting output: destination is inside the VST3 bundle");
+    for (const auto& destination : destinations)
+      for (const auto& inputPath : inputs)
+        if (!inputPath.empty() && sameOutput(destination, inputPath))
+          throw std::runtime_error(destination == threadReportPath
+              ? "Conflicting output: the thread report names another file"
+              : "Cannot overwrite a render input");
+
     auto input = pulp::audio::read_audio_file(argv[2]);
     if (!input || input->empty() || input->num_channels() != 2 ||
         (input->sample_rate != t3k::ChainRate::baseRate && !t3k::ChainRate::needsConversion(input->sample_rate)))
@@ -505,46 +602,6 @@ int main(int argc, char** argv) {
     if (deadlineBurst && ((!gpuRequested && statePath.empty()) ||
                           input->num_frames() <= burstEnd * block))
       throw std::runtime_error("--deadline-burst requires --gpu on or a saved GPU state and more than 160 blocks");
-    // Reject every destination alias before loading a processor or starting
-    // tracing. This includes generated lane WAVs and both timing sidecars.
-    const char* trace = std::getenv("PULP_TRACE_PATH");
-    std::vector<std::filesystem::path> destinations{argv[3]};
-    if (timingPath) destinations.emplace_back(timingPath);
-    if (!deadlineTelemetryPath.empty()) destinations.push_back(deadlineTelemetryPath);
-    if (!saveStatePath.empty()) destinations.push_back(saveStatePath);
-    if (metricsPath) destinations.emplace_back(metricsPath);
-    if (trace && *trace) destinations.emplace_back(trace);
-    if (!laneOutputPrefix.empty())
-      for (unsigned index = 1; index < instanceCount; ++index)
-        destinations.push_back(laneOutputPrefix.string() + "-" + std::to_string(index + 1) + ".wav");
-    if (!threadReportPath.empty()) destinations.push_back(threadReportPath);
-#if !defined(_WIN32)
-    // Reporting a refusal to a redirected stderr would itself change the
-    // destination. Refuse silently if that diagnostic channel is unsafe.
-    for (const auto& destination : destinations)
-      if (sameOpenOutput(destination, STDERR_FILENO)) return 2;
-    for (const auto& destination : destinations)
-      if (sameOpenOutput(destination, STDOUT_FILENO))
-        throw std::runtime_error("Conflicting output destinations");
-#endif
-    for (const auto& destination : destinations)
-      if (std::filesystem::is_symlink(destination) && !std::filesystem::exists(destination))
-        throw std::runtime_error("Conflicting output: dangling symlink");
-    for (std::size_t left = 0; left < destinations.size(); ++left)
-      for (std::size_t right = left + 1; right < destinations.size(); ++right)
-        if (sameOutput(destinations[left], destinations[right]))
-          throw std::runtime_error(destinations[right] == threadReportPath
-              ? "Conflicting output: the thread report names another file"
-              : "Conflicting output destinations");
-    std::vector<std::filesystem::path> inputs{
-        argv[1], argv[2], statePath, cabinetPath, restoreHeadless};
-    for (const auto& [model, path] : appendedBlocks) inputs.push_back(path);
-    for (const auto& destination : destinations)
-      for (const auto& inputPath : inputs)
-        if (!inputPath.empty() && sameOutput(destination, inputPath))
-          throw std::runtime_error(destination == threadReportPath
-              ? "Conflicting output: the thread report names another file"
-              : "Cannot overwrite a render input");
 #if !defined(__APPLE__)
     if (metricsPath) throw std::runtime_error("--metrics requires macOS");
     if (!threadReportPath.empty()) throw std::runtime_error("--thread-report requires macOS");

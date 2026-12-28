@@ -112,51 +112,108 @@ def check_refusals(renderer: Path) -> None:
                 raise AssertionError(f"expected refusal '{reason}': {result.stdout} {result.stderr}")
         if first.read_bytes() != b"keep both sidecars" or any(p.exists() for p in outputs[1:]):
             raise AssertionError("a refused render changed an output")
-        if sys.platform != "win32":
-            # Shell redirection opens the regular file before the renderer
-            # starts. Exercise every sidecar family and both descriptors,
-            # including a hard link whose path spelling differs.
-            redirect_base = [root / "absent.nam", audio, root / "redirect.wav"]
-            redirect_cases = (
-                (redirect_base + [root / "redirect.timings"], root / "redirect.timings", True),
-                (redirect_base, root / "redirect.wav", False),
-                (redirect_base + ["--pace", "on", "--deadline-telemetry", root / "redirect.deadlines"],
-                 root / "redirect.deadlines", False),
-                (redirect_base + [root / "redirect.timings", "--instances", "4",
-                                 "--lane-output-prefix", root / "redirect-lane"],
-                 root / "redirect-lane-2.wav", False),
-                (redirect_base + ["--save-state", root / "redirect.state"], root / "redirect.state", False),
-            )
+        # Shell redirection opens the regular file before the renderer starts.
+        # Keep a sentinel and use append-only descriptors so the test detects
+        # writes made by a refused invocation without introducing truncation.
+        redirect_base = [root / "absent.nam", audio, root / "redirect.wav"]
+        redirect_cases = (
+            (redirect_base + [root / "redirect.timings"], root / "redirect.timings", {}),
+            (redirect_base, root / "redirect.wav", {}),
+            (redirect_base + ["--pace", "on", "--deadline-telemetry", root / "redirect.deadlines"],
+             root / "redirect.deadlines", {}),
+            (redirect_base + [root / "redirect.timings", "--instances", "4",
+                             "--lane-output-prefix", root / "redirect-lane"],
+             root / "redirect-lane-2.wav", {}),
+            (redirect_base + ["--save-state", root / "redirect.state"], root / "redirect.state", {}),
+            (redirect_base + ["--metrics", root / "redirect.metrics"], root / "redirect.metrics", {}),
+            (redirect_base + ["--thread-report", root / "redirect.threads"], root / "redirect.threads", {}),
+            (redirect_base + ["--pace", "on"], root / "redirect.trace", {"PULP_TRACE_PATH": str(root / "redirect.trace")}),
+        )
 
-            def expect_redirect(arguments, redirected: Path, stream: str, append: bool) -> None:
-                mode = "a" if append else "w"
-                before = redirected.read_bytes() if append and redirected.exists() else b""
-                with redirected.open(mode) as stream_file:
-                    kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
-                    kwargs[stream] = stream_file
-                    result = subprocess.run([renderer, *arguments], text=True, check=False,
-                                            timeout=60, **kwargs)
-                if result.returncode == 0:
-                    raise AssertionError(f"expected {stream} alias refusal: {result.stdout} {result.stderr}")
-                if stream == "stdout" and "Conflicting output" not in result.stderr:
-                    raise AssertionError(f"stdout alias lost the explicit refusal: {result.stderr}")
-                if redirected.read_bytes() != before:
-                    raise AssertionError(f"{stream} alias wrote into the refused destination")
+        def expect_redirect(arguments, redirected: Path, stream: str, extra_env: dict[str, str] | None = None) -> None:
+            if not redirected.exists():
+                redirected.write_bytes(b"keep redirected content\n")
+            before = redirected.read_bytes()
+            environment = os.environ.copy()
+            environment.pop("PULP_TRACE_PATH", None)
+            if extra_env:
+                environment.update(extra_env)
+            with redirected.open("ab") as stream_file:
+                kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+                kwargs[stream] = stream_file
+                result = subprocess.run([renderer, *arguments], text=True, check=False,
+                                        timeout=60, env=environment, **kwargs)
+            if result.returncode == 0:
+                raise AssertionError(f"expected {stream} alias refusal: {result.stdout} {result.stderr}")
+            if stream == "stdout" and "Conflicting output" not in result.stderr:
+                raise AssertionError(f"stdout alias lost the explicit refusal: {result.stderr}")
+            if redirected.read_bytes() != before:
+                raise AssertionError(f"{stream} alias wrote into the refused destination")
 
-            for arguments, destination, append in redirect_cases:
-                expect_redirect(arguments, destination, "stdout", append=append)
-                expect_redirect(arguments, destination, "stderr", append=append)
+        for arguments, destination, environment in redirect_cases:
+            expect_redirect(arguments, destination, "stdout", extra_env=environment)
+            expect_redirect(arguments, destination, "stderr", extra_env=environment)
 
-            hard_target = root / "hard-timing.ns"
-            hard_alias = root / "hard-timing-alias.ns"
-            hard_target.write_text("keep this receipt\n")
-            os.link(hard_target, hard_alias)
-            hard_arguments = redirect_base + [hard_target]
-            expect_redirect(hard_arguments, hard_alias, "stdout", append=True)
-            expect_redirect(hard_arguments, hard_alias, "stderr", append=True)
-            if hard_target.read_bytes() != b"keep this receipt\n":
-                raise AssertionError("redirection altered an existing timing receipt")
-            print(f"PASS: {2 * (len(redirect_cases) + 1)} redirected outputs refused without writes")
+        model_input = root / "redirect-model.nam"
+        model_input.write_bytes(b"model input sentinel\n")
+        fake_vst3 = root / "redirect-plugin.vst3"
+        fake_vst3.write_bytes(b"vst3 input sentinel\n")
+        load_state = root / "redirect-load.state"
+        load_state.write_bytes(b"load state sentinel\n")
+        invalid_audio = root / "invalid.wav"
+        invalid_audio.write_bytes(b"must be refused before decoding")
+        input_alias = root / "redirect-model-alias.nam"
+        os.link(model_input, input_alias)
+        input_redirect_cases = (
+            ([model_input, invalid_audio, root / "invalid-output.wav"], invalid_audio, {}),
+            ([model_input, audio, root / "redirect-input.wav"], input_alias, {}),
+            ([model_input, audio, root / "redirect-input.wav", "--restore-headless-state", load_state], load_state, {}),
+            ([model_input, audio, root / "redirect-input.wav", "--cabinet", invalid_audio], invalid_audio, {}),
+            ([model_input, audio, root / "redirect-input.wav", "--append-model", fake_vst3], fake_vst3, {}),
+            ([model_input, audio, root / "redirect-input.wav"], audio, {}),
+            ([model_input, audio, root / "redirect-input.wav"], model_input, {}),
+            ([model_input, audio, root / "redirect-input.wav", "--vst3", fake_vst3,
+              "--state", load_state], load_state, {}),
+            ([model_input, audio, root / "redirect-input.wav", "--vst3", fake_vst3,
+              "--state", load_state], fake_vst3, {}),
+        )
+        for arguments, source, environment in input_redirect_cases:
+            expect_redirect(arguments, source, "stdout", extra_env=environment)
+            expect_redirect(arguments, source, "stderr", extra_env=environment)
+
+        vst_flags = ["--vst3", fake_vst3, "--default-state", "on"]
+        for args in ([model_input, audio, fake_vst3, *vst_flags],
+                     [*redirect_base, fake_vst3, *vst_flags],
+                     [*redirect_base, *vst_flags, "--save-state", fake_vst3]):
+            result = subprocess.run([renderer, *args], text=True, capture_output=True, check=False, timeout=60)
+            if result.returncode == 0 or "Cannot overwrite" not in result.stderr:
+                raise AssertionError(f"VST3 input collision did not stop the render: {result.stderr}")
+            if fake_vst3.read_bytes() != b"vst3 input sentinel\n":
+                raise AssertionError("VST3 input was modified")
+
+        bundle = root / "consumed.vst3"
+        bundle_contents = bundle / "Contents"
+        bundle_contents.mkdir(parents=True)
+        bundle_output = bundle_contents / "blocked.wav"
+        bundle_output.write_bytes(b"keep bundle content\n")
+        bundle_result = subprocess.run(
+            [renderer, model_input, audio, bundle_output, "--vst3", bundle, "--default-state", "on"],
+            text=True, capture_output=True, check=False, timeout=60)
+        if bundle_result.returncode == 0 or "inside the VST3 bundle" not in bundle_result.stderr:
+            raise AssertionError(f"expected output inside VST3 bundle refusal: {bundle_result.stdout} {bundle_result.stderr}")
+        if bundle_output.read_bytes() != b"keep bundle content\n":
+            raise AssertionError("bundle refusal altered its protected contents")
+
+        hard_target = root / "hard-timing.ns"
+        hard_alias = root / "hard-timing-alias.ns"
+        hard_target.write_text("keep this receipt\n")
+        os.link(hard_target, hard_alias)
+        hard_arguments = redirect_base + [hard_target]
+        expect_redirect(hard_arguments, hard_alias, "stdout")
+        expect_redirect(hard_arguments, hard_alias, "stderr")
+        if hard_target.read_bytes() != b"keep this receipt\n":
+            raise AssertionError("redirection altered an existing timing receipt")
+        print(f"PASS: {2 * (len(redirect_cases) + len(input_redirect_cases) + 1)} redirected paths refused without writes")
     print(f"PASS: {len(cases)} invocations refused")
 
 
