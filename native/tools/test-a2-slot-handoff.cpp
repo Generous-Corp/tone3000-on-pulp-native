@@ -659,6 +659,344 @@ void checkProviderLoss(const Bytes& bytes, bool live) {
             << " delayed_cpu_samples=" << delay << " retry_submissions=" << Access::submitted(retry) << '\n';
 }
 
+// Observe a complete reserve history and delay, plus several live callbacks.
+// A longer transport lead must not shrink the interval checked after recovery.
+constexpr int delayBlocks = delay / t3k::GpuNam::blockSize;
+constexpr int recoveryWindow = Access::historyBlocks + delayBlocks + 16;
+
+// Miss blocks at and after a stop. Compare every sample with one CPU model
+// that never stopped, and with a reserve that starts cold at the first stop.
+// Each letter of the plan is one block from there on: F the full history,
+// I fades to the reserve, H holds it, O fades back. After the plan only the
+// full history may play. A final R means the shadow lost an input at the
+// stop, so the reserve plays on without a second fade. After First::stale the
+// shadow delivers the first block, but it lost an input 20 blocks before.
+enum class First { provider, sibling, miss, stale };
+void checkMisses(const Bytes& bytes, First first, std::string_view plan, bool reserveFails = false) {
+  Host host(makeProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  p.loadCatalogAsset(bytes, true, false);
+  p.setGpuRequested(true);
+  slots.simulateNext = true;
+  constexpr int q = t3k::GpuNam::blockSize, frames = q / 2;
+  host.prepare(48000, frames, 2, 2);
+  auto& stage = Access::stage(p, 0);
+  auto& protection = Access::protection(p);
+  const auto root = t3k::fixtures::Json::parse(bytes);
+  auto full = nam::get_dsp(root.at("config").at("submodels").at(0).at("model"));
+  auto cold = nam::get_dsp(root.at("config").at("submodels").at(0).at("model"));
+  full->ResetAndPrewarm(48000, q);
+  cold->ResetAndPrewarm(48000, q);
+  const auto signal = [](int i) { return 0.125f * std::sin(0.051f * (i + 1)); };
+  // The stop is found while the previous block completes.
+  constexpr int start = Access::historyBlocks + delayBlocks + 6;
+  unsigned misses = first == First::sibling;
+  auto& stream = Access::stream(stage);
+  stream.missAt = start;
+  stream.missMask = 0;
+  for (std::size_t i = 0; i < plan.size(); ++i)
+    if (plan[i] == 'I' || plan[i] == 'H') {
+      if (first != First::stale) stream.missMask |= 1ull << i;
+      ++misses;
+    }
+  const bool lost = plan.back() == 'R';
+  if (lost) stream.dropAt = first == First::stale ? start - 20 : start;
+  if (first == First::stale) stream.shadowAt = start;
+  int wrongBlocks = 0;
+  auto* reserve = reserveFails ? &Access::failingReserve(stage) : nullptr;
+  float last = 0;
+  for (int block = 0; block < start + Access::historyBlocks + recoveryWindow; ++block) {
+    if (block == start - 1 && first == First::provider) Access::setProviderActive(stage, false);
+    if (block == start - 1 && first == First::sibling) protection.dropouts.store(1);
+    std::array<NAM_SAMPLE, q> due{}, whole{}, warm{}, wet{};
+    const int pos = block * q;
+    for (int i = 0; i < q; ++i) if (pos >= delay) due[i] = signal(pos + i - delay);
+    NAM_SAMPLE* in[]{due.data()};
+    NAM_SAMPLE* a[]{whole.data()};
+    NAM_SAMPLE* b[]{warm.data()};
+    if (pos >= delay) full->process(in, a, q);
+    if (block >= start) cold->process(in, b, q);
+    if (reserve && block == start) reserve->fail = true;
+    for (int offset = 0; offset < q; offset += frames) {
+      for (int i = 0; i < frames; ++i) stage.input()[i] = signal(pos + offset + i);
+      std::copy_n(Access::untimed(stage, frames, protection), frames, wet.data() + offset);
+    }
+    const auto step = block >= start && block - start < static_cast<int>(plan.size()) ? plan[block - start] : lost && block >= start ? 'R' : 'F';
+    for (int i = 0; i < q; ++i) {
+      const float t = static_cast<float>(i) / (q - 1), fade = t * t * (3.0f - 2.0f * t);
+      const auto w = static_cast<float>(whole[i]), c = static_cast<float>(warm[i]);
+      auto target = step == 'I' ? std::lerp(last, c, fade) : step == 'H' || step == 'R' ? c : step == 'O' ? std::lerp(c, w, fade) : w;
+      // The failed slice is silent. The lost samples change the later reserve.
+      if (reserve && block == start && i < frames) target = 0;
+      const bool known = !reserve || step == 'F' || (block == start && i < frames);
+      check(!known || std::abs(wet[i] - target) < (step == 'F' ? 1.7e-5f : 1e-6f), "A missed block was not bridged");
+      check(std::abs(wet[i]) < 1.0f, "A missed block was heard");
+    }
+    last = static_cast<float>(wet[q - 1]);
+    bool wrong = false;
+    for (int i = 0; i < q; ++i) wrong |= std::abs(wet[i] - static_cast<float>(whole[i])) > 1.7e-5f;
+    wrongBlocks += wrong;
+  }
+  std::cout << "bridge_plan=" << plan << " stale=" << (first == First::stale) << " wrong_blocks=" << wrongBlocks << '\n';
+  check(wrongBlocks <= (lost ? static_cast<int>(Access::historyBlocks) : static_cast<int>(plan.size())),
+        "The bridge lasted longer than the reserve needs for its history");
+  check(protection.dropouts.load() == misses, "Wrong dropout count");
+  const auto shadow = lost ? plan.size() : Access::historyBlocks + (reserveFails ? 1u : 0u);
+  check(Access::submitted(stage) == start - 1 + shadow &&
+        protection.protectedCpuBlocks.load() > 0 && Access::protectedDelivery(stage),
+        "The shadow was not released after the reserve had its history");
+}
+
+// Hold or slow the shadow worker until its queue drops inputs, and stop the
+// GPU at every point of the recovery, let it miss one block, or both, as an A2
+// provider does. Whatever plays must be the full history, or the dropout must be
+// reported before that callback and the reserve must become exact in time.
+enum class Loss { stop, miss, missThenStop };
+void checkDelayedResync(const Bytes& bytes, unsigned held, unsigned perBlock, Loss loss) {
+  constexpr int q = t3k::GpuNam::blockSize;
+  constexpr unsigned hold = Access::historyBlocks + delayBlocks + 6;
+  bool late = false, exact = false, reported = false;
+  for (unsigned stop = hold + 1; stop < hold + 2 * held + recoveryWindow; ++stop) {
+    Host host(makeProcessor);
+    auto& p = static_cast<Processor&>(*host.processor());
+    p.loadCatalogAsset(bytes, true, false);
+    p.setGpuRequested(true);
+    slots.simulateNext = true;
+    host.prepare(48000, q, 2, 2);
+    auto& stage = Access::stage(p, 0);
+    auto& protection = Access::protection(p);
+    const auto tier = t3k::fixtures::Json::parse(bytes).at("config").at("submodels").at(0).at("model");
+    auto full = nam::get_dsp(tier);
+    full->ResetAndPrewarm(48000, q);
+    auto& stream = Access::stream(stage);
+    stream.lagging = std::make_unique<LaggingShadow>();
+    auto& shadow = *stream.lagging;
+    shadow.dsp = nam::get_dsp(tier);
+    shadow.dsp->ResetAndPrewarm(48000, q);
+    shadow.holdAt = hold;
+    shadow.resumeAt = hold + held;
+    shadow.perBlock = perBlock;
+    const auto signal = [](int i) { return 0.125f * std::sin(0.051f * (i + 1)); };
+    for (unsigned block = 0; block < stop + recoveryWindow; ++block) {
+      if (block == stop + (loss == Loss::missThenStop) && loss != Loss::miss) Access::setProviderActive(stage, false);
+      shadow.gpu = loss == Loss::miss ? block != stop : block < stop;
+      const int pos = static_cast<int>(block) * q;
+      std::array<NAM_SAMPLE, q> due{}, expected{};
+      for (int i = 0; i < q; ++i) {
+        stage.input()[i] = signal(pos + i);
+        if (pos >= delay) due[i] = signal(pos + i - delay);
+      }
+      NAM_SAMPLE* in[]{due.data()};
+      NAM_SAMPLE* out[]{expected.data()};
+      if (pos >= delay) full->process(in, out, q);
+      // This callback plays what the previous one staged.
+      const bool coveredByDropout = protection.dropouts.load() && block <= stop + Access::historyBlocks + 2;
+      const auto* wet = Access::untimed(stage, q, protection);
+      bool wrong = false;
+      for (int i = 0; i < q; ++i) wrong |= !(std::abs(wet[i] - expected[i]) < 1.7e-5f);
+      check(!wrong || coveredByDropout, "A shadow played without its history after a delayed resync");
+    }
+    late |= shadow.resyncs && shadow.lastResync > shadow.lastDrop + 1;
+    if (protection.dropouts.load()) reported = true;
+    else exact = true;
+  }
+  // A shadow that never catches up can still cover one block right after the hold.
+  check(late && reported && exact == (perBlock > 1 || loss == Loss::miss), "The delayed resync was not exercised");
+}
+
+// The missed block itself must never be heard, even while the delay line is
+// still padding. The reserve then starts on the first due sample.
+void checkMissDuringStartup(const Bytes& bytes, unsigned missAt, bool afterEdit) {
+  Host host(makeProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  p.loadCatalogAsset(bytes, true, false);
+  p.setGpuRequested(true);
+  slots.simulateNext = true;
+  constexpr int q = t3k::GpuNam::blockSize;
+  host.prepare(48000, q, 2, 2);
+  auto& protection = Access::protection(p);
+  const auto signal = [](int i) { return 0.125f * std::sin(0.051f * (i + 1)); };
+  const auto root = t3k::fixtures::Json::parse(bytes);
+  auto control = nam::get_dsp(root.at("config").at("submodels").at(afterEdit ? 1 : 0).at("model"));
+  control->ResetAndPrewarm(48000, q);
+  if (!afterEdit) Access::stream(Access::stage(p, 0)).missAt = missAt;
+  for (int block = 0; block < delayBlocks + 8; ++block) {
+    if (afterEdit && block == 1) {
+      slots.simulateNext = true;
+      check(p.setBlockTier(p.catalogReplaceTarget(0).value(), p.restoreGeneration(), true), "Tier edit rejected");
+      check(Access::stage(p, 0).startupPadding() == delay - q, "Tier edit restarted the padding");
+      Access::stream(Access::stage(p, 0)).missAt = missAt;
+    }
+    auto& stage = Access::stage(p, 0);
+    const int pos = block * q;
+    std::array<NAM_SAMPLE, q> due{}, expected{};
+    for (int i = 0; i < q; ++i) {
+      stage.input()[i] = signal(pos + i);
+      if (pos >= delay) due[i] = signal(pos + i - delay);
+    }
+    NAM_SAMPLE* in[]{due.data()};
+    NAM_SAMPLE* out[]{expected.data()};
+    if (pos >= delay) control->process(in, out, q);
+    const auto* wet = Access::untimed(stage, q, protection);
+    for (int i = 0; i < q; ++i)
+      check(std::abs(wet[i] - expected[i]) < 1e-6, "A block missed during startup was heard");
+  }
+  check(protection.dropouts.load() == 1, "A miss during startup was not reported");
+}
+
+// A shadow that lost an input restarts without history. Do not play it after
+// a stop: fade to the reserve and report a dropout. Once the shadow has a full
+// history again, or if only the reserve still plays, the loss has no effect.
+void checkLostShadowInput(const Bytes& bytes, int dropBeforeStop, bool faded) {
+  Host host(makeProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  p.loadCatalogAsset(bytes, true, false);
+  p.setGpuRequested(true);
+  slots.simulateNext = true;
+  constexpr int q = t3k::GpuNam::blockSize;
+  host.prepare(48000, q, 2, 2);
+  auto& stage = Access::stage(p, 0);
+  auto& protection = Access::protection(p);
+  constexpr int stop = recoveryWindow + 10;
+  Access::stream(stage).dropAt = static_cast<unsigned>(stop + 1 - dropBeforeStop);
+  for (int block = 0; block < stop + recoveryWindow; ++block) {
+    if (block == stop) Access::setProviderActive(stage, false);
+    for (int i = 0; i < q; ++i) stage.input()[i] = 0.125f * std::sin(0.051f * (block * q + i + 1));
+    Access::untimed(stage, q, protection);
+    const int seen = dropBeforeStop >= 0 ? stop : stop - dropBeforeStop;
+    check(protection.dropouts.load() == (faded && block >= seen), "Lost shadow input was not reported at the stop");
+  }
+  const int shadow = !faded ? Access::historyBlocks : dropBeforeStop >= 0 ? 1 : 1 - dropBeforeStop;
+  check(Access::submitted(stage) == static_cast<unsigned>(stop + shadow),
+        "A shadow without history played on, or an exact one was abandoned");
+}
+
+// A new tier discards its first blocks and then takes over from the reserve.
+// It must not start on a shadow without its history. A discarded one is unheard.
+void checkLostShadowInputInHandoff(const Bytes& bytes, unsigned discarded) {
+  Host host(makeProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  p.loadCatalogAsset(bytes, true, false);
+  p.setGpuRequested(true);
+  slots.simulateNext = true;
+  constexpr int q = t3k::GpuNam::blockSize;
+  constexpr unsigned edit = 12, first = Access::historyBlocks + t3k::a2::providerConfig.lead + 1;
+  host.prepare(48000, q, 2, 2);
+  auto& protection = Access::protection(p);
+  auto control = nam::get_dsp(t3k::fixtures::Json::parse(bytes).at("config").at("submodels").at(1).at("model"));
+  control->ResetAndPrewarm(48000, q);
+  const auto signal = [](int i) { return 0.125f * std::sin(0.051f * (i + 1)); };
+  for (unsigned block = 0; block < edit + first + 10; ++block) {
+    if (block == edit) {
+      slots.simulateNext = true;
+      check(p.setBlockTier(p.catalogReplaceTarget(0).value(), p.restoreGeneration(), true), "Tier edit rejected");
+      auto& stream = Access::stream(Access::stage(p, 0));
+      stream.dropAt = first - 10;
+      stream.shadowAt = first - discarded;
+    }
+    auto& stage = Access::stage(p, 0);
+    const int pos = static_cast<int>(block) * q;
+    std::array<NAM_SAMPLE, q> due{}, expected{};
+    for (int i = 0; i < q; ++i) {
+      stage.input()[i] = signal(pos + i);
+      if (pos >= delay) due[i] = signal(pos + i - delay);
+    }
+    NAM_SAMPLE* in[]{due.data()};
+    NAM_SAMPLE* out[]{expected.data()};
+    if (block >= edit) control->process(in, out, q);
+    const auto* wet = Access::untimed(stage, q, protection);
+    for (int i = 0; i < q && block >= edit; ++i)
+      check(std::abs(wet[i] - expected[i]) < 1.7e-5f, "A handoff left the reserve for a wrong signal");
+  }
+  check(protection.dropouts.load() == !discarded && Access::liveEngine(Access::stage(p, 0)) == !!discarded,
+        "A handoff started on a shadow without its history, or a discarded one stopped it");
+}
+
+// Every stop of a live stage must stay on the full-history CPU signal. Then
+// interrupt the warming period by a second stop, a tier edit or a prepare.
+enum class Stop { provider, early, offline, sibling };
+enum class Then { nothing, early, offline, sibling, reserveFails, reserveHalfDone, reserveStaysNan, tier, prepare };
+void checkExactStop(const Bytes& bytes, Stop stop, Then then) {
+  Host host(makeProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  p.loadCatalogAsset(bytes, true, false);
+  p.setGpuRequested(true);
+  constexpr int q = t3k::GpuNam::blockSize, frames = 32;
+  const auto root = t3k::fixtures::Json::parse(bytes);
+  const auto signal = [](int i) { return 0.125f * std::sin(0.051f * (i + 1)); };
+  const auto run = [&](int stopAt, int end) {
+    auto& stage = Access::stage(p, 0);
+    auto& protection = Access::protection(p);
+    auto control = nam::get_dsp(root.at("config").at("submodels").at(0).at("model"));
+    control->ResetAndPrewarm(48000, q);
+    float worst = 0;
+    std::uint64_t stamp = 900'000'000;
+    auto* reserve = then == Then::reserveFails || then == Then::reserveHalfDone || then == Then::reserveStaysNan
+                        ? &Access::failingReserve(stage) : nullptr;
+    if (then == Then::reserveHalfDone) reserve->fault = Access::Fault::throwsLate;
+    if (then == Then::reserveStaysNan) reserve->fault = Access::Fault::nan;
+    for (int pos = 0; pos < end; pos += frames) {
+      const bool now = pos == stopAt;
+      if (now && stop == Stop::provider) Access::setProviderActive(stage, false);
+      if (now && stop == Stop::sibling) protection.dropouts.store(1);
+      const bool later = stopAt >= 0 && pos == stopAt + 10 * q;
+      // The provider claims to be healthy again at each later stop.
+      if (later) Access::setProviderActive(stage, true);
+      if (later && then == Then::sibling) protection.dropouts.store(1);
+      // Drop a slice of the last warming block, too late to be forgotten.
+      if (reserve && pos == stopAt + Access::historyBlocks * q) reserve->fail = true;
+      stamp += (now && stop == Stop::early) || (later && then == Then::early) ? 1000 : 700'000;
+      const bool offline = stopAt >= 0 && ((stop == Stop::offline && pos >= stopAt) ||
+                                          (then == Then::offline && pos >= stopAt + 10 * q));
+      stage.beginA2Callback(stamp, frames, !offline);
+      std::array<NAM_SAMPLE, frames> due{}, expected{};
+      for (int i = 0; i < frames; ++i) {
+        stage.input()[i] = signal(pos + i);
+        if (pos >= delay) due[i] = signal(pos + i - delay);
+      }
+      NAM_SAMPLE* in[]{due.data()};
+      NAM_SAMPLE* out[]{expected.data()};
+      if (pos >= delay) control->process(in, out, frames);
+      const auto* wet = stage.process(frames, protection, frames);
+      for (int i = 0; i < frames; ++i) worst = std::max(worst, static_cast<float>(std::abs(wet[i] - expected[i])));
+    }
+    return worst;
+  };
+  slots.simulateNext = true;
+  host.prepare(48000, frames, 2, 2);
+  const int stopAt = delay + 3 * q + frames;
+  const bool whole = then != Then::tier && then != Then::prepare;
+  const bool fails = then == Then::reserveFails || then == Then::reserveHalfDone;
+  const bool never = then == Then::reserveStaysNan;
+  constexpr int completeRun = Access::historyBlocks + recoveryWindow;
+  const auto worst = run(stopAt, stopAt + (whole ? completeRun : 10) * q);
+  // -95 dBFS over the whole stream, including both switches.
+  check(worst < 1.7e-5f, "A GPU stop changed the audio");
+  check(Access::protectedDelivery(Access::stage(p, 0)) && !Access::stage(p, 0).a2ProviderActive() &&
+        Access::protection(p).dropouts.load() == (stop == Stop::sibling || then == Then::sibling), "Wrong status after a GPU stop");
+  if (whole) {
+    const int shadowBlocks = never ? completeRun : (fails ? 2 : 1) * Access::historyBlocks;
+    check(Access::submitted(Access::stage(p, 0)) == static_cast<unsigned>(stopAt / q + shadowBlocks),
+          "The shadow was not released after the reserve had its history");
+  } else if (then == Then::prepare) {
+    slots.simulateNext = true;
+    host.prepare(48000, frames, 2, 2);
+    check(Access::stage(p, 0).a2ProviderActive() && !Access::protection(p).dropouts.load() &&
+          run(-1, delay + 20 * q) < 1.7e-5f, "Prepare during warming did not start a clean stream");
+  } else {
+    check(p.setBlockTier(p.catalogReplaceTarget(0).value(), p.restoreGeneration(), true) &&
+          p.latency_samples() == delay && Access::stage(p, 0).startupPadding() == 0,
+          "Tier edit during warming lost the running delay");
+    auto& edited = Access::stage(p, 0);
+    for (int block = 0; block < recoveryWindow; ++block) {
+      for (int i = 0; i < q; ++i) edited.input()[i] = signal(block * q + i);
+      const auto* wet = Access::untimed(edited, q, Access::protection(p));
+      check(std::all_of(wet, wet + q, [](auto x) { return std::isfinite(x); }), "Nonfinite tier edit");
+    }
+    check(!Access::protection(p).dropouts.load(), "Tier edit during warming reported a dropout");
+  }
+}
+
 void checkEarlyHistory(const Bytes& bytes) {
   Host host(makeProcessor);
   auto& p = static_cast<Processor&>(*host.processor());
@@ -2166,6 +2504,7 @@ int main(int argc, char** argv) {
           which == "refused-preset" || which == "ineligible",
           "Unknown handoff case");
     const auto bytes = t3k::fixtures::a2SignalBytes();
+    const auto history = t3k::fixtures::a2HistoryBytes();
     if (which.empty() || which == "tier") {
       checkPlaying(bytes, 4, 0);
       checkPlaying(bytes, 2, 0);
@@ -2209,8 +2548,42 @@ int main(int argc, char** argv) {
     if (which.empty() || which == "ineligible") checkObservedRefusedThenChanges(bytes);
     if (which.empty()) t3k::NamStageTestAccess::checkMoveOrder(bytes);
     if (which.empty() || which == "loss") {
+      for (const auto stop : {Stop::provider, Stop::early, Stop::offline, Stop::sibling})
+        checkExactStop(history, stop, Then::nothing);
+      for (const auto then : {Then::early, Then::offline, Then::sibling, Then::reserveFails, Then::reserveHalfDone,
+                              Then::reserveStaysNan, Then::tier,
+                              Then::prepare})
+        checkExactStop(history, Stop::provider, then);
       checkProviderLoss(bytes, true);
       checkProviderLoss(bytes, false);
+      checkMisses(history, First::miss, "IO");
+      checkMisses(history, First::miss, "IHHO");
+      checkMisses(history, First::miss, "IOFFFFFFFFIHO");
+      checkMisses(history, First::miss, "IOIO");
+      checkMisses(history, First::provider, "IO");
+      checkMisses(history, First::provider, "FFFFFFFIO");
+      checkMisses(history, First::sibling, "FFFFFFFFFFFFFFFFFFFFIO");
+      checkMisses(history, First::miss, "IO", true);
+      checkMisses(history, First::miss, "IHR");
+      checkMisses(history, First::stale, "IR");
+      constexpr unsigned lead = t3k::a2::providerConfig.lead;
+      for (unsigned at = 1; at <= lead; ++at) {
+        checkMissDuringStartup(bytes, at, false);
+        if (at < lead) checkMissDuringStartup(bytes, at, true);
+      }
+      for (const auto loss : {Loss::stop, Loss::miss, Loss::missThenStop}) {
+        checkDelayedResync(history, 20, 2, loss);
+        checkDelayedResync(history, 20, 1, loss);
+      }
+      checkLostShadowInputInHandoff(history, 0);
+      checkLostShadowInputInHandoff(history, 1);
+      // The shadow is exact again after its history and one whole delay line.
+      constexpr int recovered = Access::historyBlocks + static_cast<int>(lead) + 2;
+      checkLostShadowInput(bytes, recovered, false);
+      checkLostShadowInput(bytes, recovered - 1, true);
+      checkLostShadowInput(bytes, 0, true);
+      checkLostShadowInput(bytes, -20, true);
+      checkLostShadowInput(bytes, -recovered - 5, false);
     }
     if (which.empty() || which == "held") {
       checkHeldReader(bytes, false);
