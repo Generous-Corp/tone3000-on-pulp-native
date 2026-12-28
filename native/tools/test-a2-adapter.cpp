@@ -1,0 +1,925 @@
+#include "src/A2Host.hpp"
+#include "src/ChainRate.hpp"
+#include "A2Fixture.hpp"
+
+#include <NAM/slimmable.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <numeric>
+#include <span>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace {
+using namespace t3k;
+using Json = nlohmann::json;
+using Bytes = std::vector<std::uint8_t>;
+constexpr unsigned q = A2Model::blockSize;
+using Audio = std::array<NAM_SAMPLE, q>;
+
+void check(bool condition, const char* message) {
+  if (!condition) throw std::runtime_error(message);
+}
+
+float signal(unsigned sample, unsigned lane) {
+  return .08f * std::sin((sample + 13) * (.017f + lane * .003f));
+}
+
+Audio render(nam::DSP& cpu, Audio input) {
+  Audio output{};
+  NAM_SAMPLE* in[]{input.data()};
+  NAM_SAMPLE* out[]{output.data()};
+  cpu.process(in, out, q);
+  return output;
+}
+
+#if T3K_HAS_A2_PROVIDER_API
+using namespace pulp::gpu_audio;
+std::unique_ptr<nam::DSP> selected(const Bytes& bytes) {
+  auto cpu = nam::get_dsp(Json::parse(bytes));
+  cpu->Reset(48000, q);
+  dynamic_cast<nam::SlimmableModel&>(*cpu).SetSlimmableSize(0);
+  return cpu;
+}
+
+struct Trace final : NamShadowObserver {
+  std::array<GpuAudioCallbackTiming, 1024> timing{};
+  unsigned blocks{};
+  bool beforeProcess() noexcept override { return true; }
+  void afterProcess() noexcept override {}
+  void startingTeardown() noexcept override {}
+  void finishedTeardown() noexcept override {}
+  void beforeA2Block(const NamBlockTiming& block) noexcept override {
+    if (blocks < timing.size()) timing[blocks] = block;
+    ++blocks;
+  }
+};
+#else
+// No timed overload exists. Record the schedule separately from the real
+// reserve DSP. These records are never counted as transport submissions.
+struct Trace {
+  std::array<a2::CallbackTiming, 1024> timing{};
+  unsigned blocks{};
+};
+#endif
+} // namespace
+
+namespace t3k {
+struct NamStageTestAccess {
+  static bool renderingReserve(const GpuNam& adapter) noexcept {
+    return adapter.usingReserve() && adapter.reserveOnly_ == !T3K_HAS_A2_PROVIDER_API;
+  }
+
+#if T3K_HAS_A2_PROVIDER_API
+  // Inject only the historical activation. Leave the real SDK refusal,
+  // transport, schedule and adapter protection untouched.
+  static void simulatePriorActivation(GpuNam& node) {
+    check(!node.a2Activated_ && !node.a2Protected_.load() && !node.reserveOnly_,
+          "Refused diagnostic already activated or protected");
+    node.a2Activated_ = true;
+  }
+
+  // Keep a refused CPU model for observation, with no GPU worker or record.
+  static std::unique_ptr<GpuNam> cpuOnly(const Bytes& bytes, nam::DSP& cpu, Trace& trace,
+                                          pulp::gpu_audio::GpuA2HostSetup setup) {
+    using namespace pulp::gpu_audio;
+    constexpr auto runtime = a2::providerConfig;
+    auto state = GpuNam::makeCpuState(cpu, &trace);
+    const auto kernel = GpuNam::makeKernel(*state);
+    std::size_t index = SIZE_MAX;
+    auto result = makeA2Request(bytes, 0, kernel, setup, {}, runtime.slots,
+                                runtime.maxInflight, &index);
+    check(result && index == 0, "CPU diagnostic did not select Lite");
+    GpuNeuralRealtimeNode::Config config;
+    config.family = NeuralFamily::Custom;
+    config.model = std::move(result.model);
+    config.channels = 1;
+    config.lead_blocks = runtime.lead;
+    config.capacity = runtime.ring;
+    config.max_inflight = runtime.maxInflight;
+    config.shadow_policy = GpuNam::ShadowPolicy::Inline;
+    auto node = std::unique_ptr<GpuNam>(new GpuNam(std::move(config), std::move(state)));
+    node->a2_ = true;
+    check(node->prepare() && !node->gpu_kernel_available() && node->cpu_fallback_prepared() &&
+              node->a2Status().requested && !node->a2Status().gpu_active &&
+              node->a2Status().refusal == GpuA2Refusal::NoRecord,
+          "diagnostic node must remain an uncalibrated CPU model");
+    check(node->prepareReserve(Json::parse(bytes), index) &&
+              node->startTransport(runtime.lead, runtime.ring, false),
+          "could not prepare diagnostic delay path");
+    return node;
+  }
+#else
+  static std::unique_ptr<GpuNam> reserve(const Bytes& bytes) {
+    return GpuNam::delayedCpu(bytes, a2::providerConfig.lead, 0, nullptr);
+  }
+#endif
+};
+} // namespace t3k
+
+namespace {
+constexpr unsigned modelRate = 48000;
+constexpr unsigned stageDelay = (a2::providerConfig.lead + 1) * q;
+
+// Independent frame clock for the pinned Lanczos converter. Its radius of
+// 12 requires a strict 13-frame lookahead. Reset prefills the output
+// resampler, then primes the input resampler to supply those model samples.
+// The cumulative ceiling counts eligible model instants; each input slice
+// can pop at most its own rate-converted ceiling per render invocation.
+struct RateSchedule {
+  unsigned rate, prepared;
+  std::uint64_t hostSamples{}, modelFrames{};
+
+  std::uint64_t stamp() const {
+    return 900'000'000ULL + hostSamples * 1'000'000'000ULL / rate;
+  }
+
+  std::uint64_t advance(unsigned frames) {
+    const auto before = modelFrames;
+    if (rate == modelRate) {
+      hostSamples += frames;
+      modelFrames += frames;
+      return frames;
+    }
+    constexpr unsigned lookahead = 13;
+    const auto primedModel = lookahead + 1 + modelRate / rate;
+    const auto usablePrefill = 1 + primedModel * rate / modelRate;
+    for (unsigned offset = 0; offset < frames; offset += prepared) {
+      const auto slice = std::min(prepared, frames - offset);
+      hostSamples += slice;
+      const auto eligible = ((hostSamples + usablePrefill) * modelRate + rate - 1) / rate - primedModel;
+      const auto limit = (slice * modelRate + rate - 1) / rate;
+      // The container requests a refill only when even the second model
+      // instant is eligible, then pops up to the limit including the first.
+      while (eligible >= modelFrames + 2)
+        modelFrames += std::min<std::uint64_t>(eligible - modelFrames, limit);
+    }
+    return modelFrames - before;
+  }
+};
+
+struct ChainWork {
+  std::size_t modelFrames{};
+  unsigned resamplerCalls{};
+};
+
+template <typename Render>
+ChainWork processChain(ChainRate& chain, RateSchedule& schedule, unsigned frames, Render&& render) {
+  const auto start = static_cast<unsigned>(schedule.hostSamples);
+  const auto expectedFrames = schedule.advance(frames);
+  ChainWork work;
+  const auto input = [&](std::size_t i) { return signal(start + i, 1); };
+  if (ChainRate::needsConversion(schedule.rate)) {
+    chain.process(frames, input,
+        [&](const float* in, float* wet, float* right, std::size_t count) {
+          ++work.resamplerCalls;
+          work.modelFrames += count;
+          std::copy_n(in, count, wet);
+          render(std::span<float>{wet, count});
+          std::copy_n(wet, count, right);
+        },
+        [](std::size_t, float, float) {});
+  } else {
+    std::array<float, 256> buffer{};
+    for (std::size_t offset = 0; offset < frames; offset += buffer.size()) {
+      const auto count = std::min<std::size_t>(buffer.size(), frames - offset);
+      for (std::size_t i = 0; i < count; ++i) buffer[i] = input(offset + i);
+      render(std::span<float>{buffer}.first(count));
+      work.modelFrames += count;
+    }
+  }
+  if (work.modelFrames != expectedFrames) {
+    std::cerr << "rate=" << schedule.rate << " prepared=" << schedule.prepared
+              << " host_start=" << start << " frames=" << frames
+              << " expected_model_frames=" << expectedFrames << " actual=" << work.modelFrames << '\n';
+    throw std::runtime_error("chain lost or invented model frames");
+  }
+  return work;
+}
+
+std::pair<unsigned, unsigned> reducedPeriod(unsigned rate, unsigned frames) {
+  const auto numerator = frames * modelRate;
+  const auto denominator = rate * q;
+  const auto divisor = std::gcd(numerator, denominator);
+  return {denominator / divisor, numerator / divisor};
+}
+
+struct HostCell {
+  a2::Host host;
+  Trace trace;
+#if T3K_HAS_A2_PROVIDER_API
+  std::unique_ptr<nam::DSP> cpu;
+#else
+  a2::CallbackSchedule schedule;
+#endif
+  std::unique_ptr<GpuNam> adapter;
+  std::size_t inputFrames{};
+  std::size_t startupPadding{};
+  std::uint64_t expectedGap{};
+  std::uint32_t expectedMaxBlocks{};
+
+  HostCell(const Bytes& bytes, unsigned rate, unsigned frames) {
+    const auto prepared = a2::prepareCallbackTiming(rate, frames);
+    const auto numerator = static_cast<std::uint64_t>(frames) * modelRate;
+    const auto denominator = static_cast<std::uint64_t>(rate) * q;
+    const auto callbacks = std::max<std::uint64_t>(1, denominator / numerator);
+    expectedGap = 1'000'000'000ULL * callbacks * frames / rate;
+    expectedMaxBlocks = static_cast<std::uint32_t>((numerator + denominator - 1) / denominator);
+    check(prepared && prepared.steady_callback_gap_ns == 1'000'000'000ULL * frames / rate &&
+              prepared.min_callback_gap_ns == expectedGap &&
+              prepared.max_blocks_per_callback == expectedMaxBlocks,
+          "wrong nominal period, dispatch gap or callback limit");
+    host.select(a2::SelectedTier{A2Model::Kind::Lite, 0});
+#if T3K_HAS_A2_PROVIDER_API
+    cpu = selected(bytes);
+    for (const auto request : {std::span<const std::uint8_t>{}, std::span<const std::uint8_t>{bytes}}) {
+      const auto refused = host.prepare(rate, static_cast<int>(frames), 0, *cpu,
+                                        request, a2::providerConfig, &trace);
+      const auto status = host.status(nullptr);
+      check(!refused && !status.eligible && !status.providerActive && status.reason == "no_record" &&
+                status.explanation.detail == explainA2Gpu("no_record").detail &&
+                host.admissionId().empty() && status.tier && status.tier->kind == A2Model::Kind::Lite,
+            "Host::prepare did not retain the absent-calibration refusal");
+    }
+    GpuA2HostSetup setup{};
+#if defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS) && T3K_HAS_A2_MEASURED_TIMING_APPROVALS
+    // Exercise the actual SDK layout even when the test binary has no resources.
+    check(prepared.applyTo(setup), "SDK cannot retain both A2 callback gaps");
+#else
+    prepared.applyTo(setup);
+#endif
+    setup.instances = 4;
+    adapter = NamStageTestAccess::cpuOnly(bytes, *cpu, trace, setup);
+#else
+    check(!host.admitted() && host.status(nullptr).reason == "sdk_unavailable",
+          "diagnostic SDK claimed A2 admission");
+    schedule = a2::CallbackSchedule(prepared);
+    adapter = NamStageTestAccess::reserve(bytes);
+    check(adapter != nullptr, "could not prepare delayed CPU reserve");
+#endif
+    startupPadding = adapter->latencySamples();
+    check(startupPadding == stageDelay, "CPU diagnostic did not use the A2 lead and adapter delay");
+  }
+
+  bool reserveAfterStop(const GpuRigProtection& protection, std::uint64_t before) const {
+    if (!NamStageTestAccess::renderingReserve(*adapter)) return false;
+#if T3K_HAS_A2_PROVIDER_API
+    return protection.protectedCpuBlocks.load() > before;
+#else
+    // There is no timed transport in this build. Its delayed reserve must
+    // continue playing without counting a simulated provider dropout.
+    return schedule.stopped() && protection.protectedCpuBlocks.load() == before;
+#endif
+  }
+
+  void beginCallback(std::uint64_t stamp, unsigned frames, bool realtime) {
+#if T3K_HAS_A2_PROVIDER_API
+    host.beginCallback(*adapter, stamp, frames, realtime);
+#else
+    schedule.beginCallback(stamp, frames, realtime);
+#endif
+  }
+
+  NamBlockTiming timing(std::size_t count, std::size_t remaining) {
+#if T3K_HAS_A2_PROVIDER_API
+    return host.timing(*adapter, count, remaining);
+#else
+    const auto block = schedule.slice(adapter->pendingFrames(), count, remaining).next();
+    if (block.valid) {
+      check(trace.blocks < trace.timing.size(), "schedule trace full");
+      trace.timing[trace.blocks++] = block;
+    }
+    return {};
+#endif
+  }
+};
+
+struct SubmissionBound {
+  std::int64_t delta{}, minimum{}, maximum{};
+  bool accept(unsigned rate, unsigned frames, unsigned blocks) {
+    const auto unit = static_cast<std::int64_t>(rate) * q;
+    delta += unit * blocks - static_cast<std::int64_t>(frames) * modelRate;
+    minimum = std::min(minimum, delta);
+    maximum = std::max(maximum, delta);
+    // Every prefix must admit the same initial phase. Check both holding
+    // back and catching up, including every zero-block callback.
+    return maximum - minimum < unit;
+  }
+};
+
+// Verify the adapter's wet timeline directly against a separate, prewarmed
+// NAM DSP, with the expected fixed delay in model frames.
+struct DelayedReference {
+  explicit DelayedReference(const Json& tier) : cpu(nam::get_dsp(tier)), wet(stageDelay) {
+    cpu->ResetAndPrewarm(modelRate, q);
+  }
+
+  void compare(const NAM_SAMPLE* input, const NAM_SAMPLE* output, std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto sample = static_cast<float>(output[i]);
+      check(sample == wet[position], "serial CPU wet output lost its delayed DSP history");
+      peak = std::max(peak, std::abs(sample));
+      pending[position % q] = input[i];
+      if (++position % q == 0) {
+        const auto block = render(*cpu, pending);
+        wet.insert(wet.end(), block.begin(), block.end());
+      }
+    }
+  }
+
+  std::unique_ptr<nam::DSP> cpu;
+  std::vector<float> wet;
+  Audio pending{};
+  std::size_t position{};
+  float peak{};
+};
+
+void runStage(HostCell& cell, std::span<float> samples, unsigned sliceFrames, std::uint64_t stamp,
+              GpuRigProtection& protection, bool stopped, DelayedReference* reference = nullptr) {
+  const auto before = cell.trace.blocks;
+  const auto due = (cell.inputFrames % q + samples.size()) / q;
+  cell.startupPadding -= std::min(cell.startupPadding, samples.size());
+  for (std::size_t offset = 0; offset < samples.size(); offset += sliceFrames) {
+    const auto n = std::min<std::size_t>(sliceFrames, samples.size() - offset);
+    Audio in{}, out{};
+    std::copy_n(samples.data() + offset, n, in.data());
+    const auto pending = cell.inputFrames % q;
+    const auto start = cell.trace.blocks;
+    const auto timing = cell.timing(n, samples.size() - offset);
+    cell.adapter->processBlock(in.data(), out.data(), n, protection, timing);
+    cell.inputFrames += n;
+    check(cell.trace.blocks - start == (stopped ? 0u : (pending + n) / q),
+          "adapter held, invented or failed to suppress a complete quantum in its stage slice");
+    check(cell.adapter->pendingFrames() == cell.inputFrames % q,
+          "adapter carried the wrong partial model block");
+    check(std::all_of(out.begin(), out.begin() + n, [](auto x) { return std::isfinite(x); }),
+          "adapter returned non-finite wet audio");
+    if (reference) reference->compare(in.data(), out.data(), n);
+    std::copy_n(out.data(), n, samples.data() + offset);
+  }
+  const auto submitted = cell.trace.blocks - before;
+  check(submitted == (stopped ? 0u : due), "adapter submission count differed from the slice train");
+  check(cell.trace.blocks <= cell.trace.timing.size(), "observer capacity exceeded");
+  for (unsigned i = 0; i < submitted; ++i) {
+    const auto& seen = cell.trace.timing[before + i];
+    if (seen.callback_start_ns != stamp || seen.min_callback_gap_ns != cell.expectedGap ||
+        seen.max_blocks_per_callback != cell.expectedMaxBlocks || seen.blocks_after != submitted - i - 1) {
+      std::cerr << "stamp/gap/limit/after expected=" << stamp << '/' << cell.expectedGap << '/'
+                << cell.expectedMaxBlocks << '/' << submitted - i - 1
+                << " actual=" << seen.callback_start_ns << '/' << seen.min_callback_gap_ns << '/'
+                << seen.max_blocks_per_callback << '/' << seen.blocks_after << '\n';
+      throw std::runtime_error("per-quantum outer timestamp, callback limit or countdown changed");
+    }
+  }
+  check(!cell.adapter->delivery().gpu_blocks && !protection.dropouts.load(),
+        "CPU timing diagnostic reported a GPU delivery or dropout");
+}
+
+ChainWork runHostCallback(HostCell& cell, ChainRate& chain, RateSchedule& schedule, unsigned actual,
+                          GpuRigProtection& protection, bool realtime, bool stopped) {
+  const auto stamp = schedule.stamp();
+  const auto timelineBefore = schedule.modelFrames;
+  const auto inputBefore = cell.inputFrames;
+  const auto before = cell.trace.blocks;
+  const auto phase = inputBefore % q;
+  check(cell.adapter->pendingFrames() == phase, "adapter lost the incoming rate phase");
+  cell.beginCallback(stamp, actual, realtime);
+  const auto work = processChain(chain, schedule, actual, [&](std::span<float> samples) {
+    runStage(cell, samples, schedule.prepared, stamp, protection, stopped);
+  });
+  const auto expected = schedule.modelFrames - timelineBefore;
+  check(cell.inputFrames - inputBefore == expected &&
+            cell.adapter->pendingFrames() == (inputBefore + expected) % q &&
+            cell.trace.blocks - before == (stopped ? 0u : (phase + expected) / q),
+        "host dispatch or remainder disagreed with the independent rate clock");
+  return work;
+}
+
+void rateCell(const Bytes& bytes, unsigned rate, unsigned frames) {
+  const auto [periodCallbacks, periodBlocks] = reducedPeriod(rate, frames);
+  ChainRate chain;
+  chain.prepare(rate, static_cast<int>(frames));
+  RateSchedule schedule{rate, frames};
+  HostCell cell(bytes, rate, frames);
+  GpuRigProtection protection;
+  SubmissionBound bound;
+  unsigned resamplerCalls = 0;
+  unsigned doubleCallbacks = 0;
+  const auto step = [&] {
+    const auto before = cell.trace.blocks;
+    const auto work = runHostCallback(cell, chain, schedule, frames, protection, true, false);
+    const auto observed = cell.trace.blocks - before;
+    check(bound.accept(rate, frames, observed), "adapter exceeded a contiguous callback-window bound");
+    check(work.resamplerCalls == (ChainRate::needsConversion(rate) ? 1u : 0u),
+          "steady callback had an unexpected number of resampler invocations");
+    resamplerCalls += work.resamplerCalls;
+    if (observed == 2) ++doubleCallbacks;
+  };
+  // Two startup callbacks establish the pinned converter's steady phase.
+  // Measure two complete reduced periods without resetting either phase.
+  step();
+  step();
+  const auto carried = schedule.modelFrames % q;
+  const auto startupDoubles = doubleCallbacks;
+  for (unsigned period = 0; period < 2; ++period) {
+    const auto before = cell.trace.blocks;
+    const auto framesBefore = cell.inputFrames;
+    for (unsigned i = 0; i < periodCallbacks; ++i) step();
+    check(cell.trace.blocks - before == periodBlocks &&
+              cell.inputFrames - framesBefore == periodBlocks * q &&
+              cell.adapter->pendingFrames() == carried,
+          "complete steady period lost blocks, model frames or carried phase");
+  }
+  const auto expectedDoubles = periodBlocks > periodCallbacks ? 2 * (periodBlocks - periodCallbacks) : 0u;
+  check(doubleCallbacks - startupDoubles == expectedDoubles, "steady train lost or invented a double dispatch");
+  std::cout << "rate_cell=" << rate << " frames=" << frames << " callbacks=" << 2 + 2 * periodCallbacks
+            << " blocks=" << cell.trace.blocks << " model_frames=" << cell.inputFrames
+            << " steady_period=" << periodCallbacks << "/" << periodBlocks << " periods=2"
+            << " carried_phase=" << carried << " steady_double_callbacks=" << doubleCallbacks - startupDoubles
+            << " resampler_calls=" << resamplerCalls << '\n';
+}
+
+// The transport consumes result k when k + lead is submitted. Playback comes
+// one quantum later. Compare those outer callback boundaries on four
+// independent streams. No provider deadlines are measured.
+void coincidentDeadlines(const Bytes& bytes, const Json& tier, unsigned rate, unsigned frames) {
+  constexpr unsigned lanes = 4, lead = a2::providerConfig.lead;
+  std::array<ChainRate, lanes> chains;
+  std::array<GpuRigProtection, lanes> guards;
+  RateSchedule clock{rate, frames};
+  const auto [period, blocks] = reducedPeriod(rate, frames);
+  const auto shortest = lead * period / blocks;
+  const auto calls = period + (lead + 2) * ((period + blocks - 1) / blocks) + 1;
+  // Cold start, replace the adapters at a live converter phase, then reset
+  // both. A new node has no outstanding deadlines or carried model frames.
+  for (unsigned epoch = 0; epoch < 3; ++epoch) {
+    if (epoch != 1) {
+      for (auto& chain : chains) chain.prepare(rate, static_cast<int>(frames));
+      clock = {rate, frames};
+    }
+    const auto origin = clock.modelFrames;
+    if (epoch == 1 && period != 1)
+      check(origin % q != 0, "warm replacement did not discard a partial quantum");
+    std::array<std::unique_ptr<HostCell>, lanes> cells;
+    std::array<std::unique_ptr<DelayedReference>, lanes> references;
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      cells[lane] = std::make_unique<HostCell>(bytes, rate, frames);
+      references[lane] = std::make_unique<DelayedReference>(tier);
+      guards[lane].reset();
+    }
+    SubmissionBound bound;
+    std::vector<unsigned> arrivals;
+    unsigned minimum = UINT32_MAX, doubleDeadlines = 0;
+    for (unsigned call = 0; call < calls; ++call) {
+      const auto stamp = clock.stamp();
+      const auto before = arrivals.size();
+      const auto previous = clock;
+      clock.advance(frames);
+      const auto due = (clock.modelFrames - origin) / q;
+      check(bound.accept(rate, frames, static_cast<unsigned>(due - before)),
+            "reset changed the block clock within one preparation");
+      for (unsigned lane = 0; lane < lanes; ++lane) {
+        auto schedule = previous;
+        auto& cell = *cells[lane];
+        cell.beginCallback(stamp, frames, true);
+        processChain(chains[lane], schedule, frames, [&](std::span<float> samples) {
+          for (auto& sample : samples) sample *= static_cast<float>(lane + 1);
+          // Force different stage splits within the same outer callback.
+          runStage(cell, samples, std::min(frames, 17u + lane * 37u), stamp,
+                   guards[lane], false, references[lane].get());
+        });
+        check(cell.trace.blocks == due && cell.inputFrames == clock.modelFrames - origin,
+              "one instance submitted outside the last-sample callback");
+        for (auto i = before; i < due; ++i) {
+          const auto& seen = cell.trace.timing[i];
+          check(seen.callback_start_ns == stamp && seen.blocks_after == due - i - 1,
+                "coincident reads acquired different stamps or countdowns");
+          if (i >= lead) {
+            const auto submitted = cell.trace.timing[i - lead].callback_start_ns;
+            const auto distance = call - arrivals[i - lead];
+            check(seen.callback_start_ns - submitted >=
+                      1'000'000'000ULL * distance * frames / rate,
+                  "coincident read shortened a lane's nominal lead");
+          }
+        }
+      }
+      if (before >= lead && due == before + 2) ++doubleDeadlines;
+      for (auto i = before; i < due; ++i) {
+        if (i >= lead) minimum = std::min(minimum, call - arrivals[i - lead]);
+        arrivals.push_back(call);
+      }
+    }
+    check(minimum == shortest && (doubleDeadlines != 0) == (blocks > period),
+          "four-stream earliest read or double deadline disagreed with the nominal clock");
+    for (const auto& reference : references)
+      check(reference->peak > 1.e-6f, "four-stream reset never reached live wet audio");
+  }
+  std::cout << "coincident_instances=4 rate=" << rate << " frames=" << frames
+            << " earliest_read_callbacks=" << shortest << " preparations=3\n";
+}
+
+void stoppedHostCallback(const Bytes& bytes, unsigned actual, bool realtime, unsigned expectedCrossings) {
+  constexpr unsigned rate = 44100, prepared = 128;
+  ChainRate chain;
+  chain.prepare(rate, prepared);
+  RateSchedule schedule{rate, prepared};
+  GpuRigProtection protection;
+  auto cell = std::make_unique<HostCell>(bytes, rate, prepared);
+  // Make all stop cases enter with live history and a partial quantum.
+  for (unsigned i = 0; i < 6; ++i)
+    runHostCallback(*cell, chain, schedule, prepared, protection, true, false);
+  const auto pending = cell->adapter->pendingFrames();
+  check(pending > 0 && pending < q && cell->trace.blocks > stageDelay / q,
+        "stop fixture did not reach a live partial quantum");
+  const auto before = cell->trace.blocks;
+  const auto work = runHostCallback(*cell, chain, schedule, actual, protection, realtime, true);
+  const auto crossed = (pending + work.modelFrames) / q;
+  check(crossed == expectedCrossings &&
+            work.resamplerCalls == (actual + prepared - 1) / prepared,
+        "stop fixture missed an immediate quantum crossing or conversion slice");
+  for (unsigned i = 0; i < 10; ++i)
+    runHostCallback(*cell, chain, schedule, prepared, protection, true, true);
+  check(cell->trace.blocks == before && cell->reserveAfterStop(protection, 0),
+        "stopped adapter resumed on steady callbacks or lost the reserve path");
+
+  // Keep the converter's phase. Only a newly prepared adapter may submit.
+  cell = std::make_unique<HostCell>(bytes, rate, prepared);
+  const auto stamp = schedule.stamp();
+  cell->beginCallback(stamp, prepared, true);
+  const auto fresh = processChain(chain, schedule, prepared, [&](std::span<float> samples) {
+    runStage(*cell, samples, prepared, stamp, protection, false);
+  });
+  check(fresh.modelFrames >= q && cell->trace.blocks == fresh.modelFrames / q &&
+            cell->adapter->pendingFrames() == fresh.modelFrames % q,
+        "fresh adapter did not resume with its own phase");
+  std::cout << "stopped_host_callback=" << actual << " realtime=" << realtime
+            << " pending=" << pending << " crossed=" << crossed << " resampler_calls=" << work.resamplerCalls
+            << " blocks_at_stop=0 steady_resumptions=0 fresh_blocks=" << cell->trace.blocks
+            << '\n';
+}
+
+// Compose the callback schedule, two independent CPU-only GpuNam
+// adapters and one continuously running ChainRate. The harness supplies
+// enabled-stage selection and replacement. With no calibration Host refuses
+// admission, so this cannot drive the Processor's admitted NamStage path or
+// exercise its live rig publication, gain ramps, or plugin-host scheduling.
+void serialHostTiming(const Bytes& bytes, const Json& tier) {
+  constexpr unsigned rate = 44100, prepared = 128;
+  ChainRate chain;
+  chain.prepare(rate, prepared);
+  RateSchedule schedule{rate, prepared};
+  GpuRigProtection protection;
+  auto upstream = std::make_unique<HostCell>(bytes, rate, prepared);
+  auto downstream = std::make_unique<HostCell>(bytes, rate, prepared);
+  auto upstreamReference = std::make_unique<DelayedReference>(tier);
+  auto downstreamReference = std::make_unique<DelayedReference>(tier);
+  unsigned converterCalls = 0;
+  std::size_t trimmedFrames = 0;
+  bool downstreamStopped = false;
+
+  const auto step = [&](bool firstEnabled, bool secondEnabled) {
+    const auto stamp = schedule.stamp();
+    const auto upstreamBefore = upstream->inputFrames;
+    const auto downstreamBefore = downstream->inputFrames;
+    const auto firstSubmissions = upstream->trace.blocks;
+    const auto secondSubmissions = downstream->trace.blocks;
+    if (firstEnabled) upstream->beginCallback(stamp, prepared, true);
+    if (secondEnabled) downstream->beginCallback(stamp, prepared, true);
+    const auto work = processChain(chain, schedule, prepared, [&](std::span<float> samples) {
+      std::size_t padding = 0;
+      if (firstEnabled) {
+        padding = std::min(upstream->startupPadding, samples.size());
+        runStage(*upstream, samples, prepared, stamp, protection, false, upstreamReference.get());
+      }
+      if (secondEnabled) {
+        trimmedFrames += padding;
+        runStage(*downstream, samples.subspan(padding), prepared, stamp, protection,
+                 downstreamStopped, downstreamStopped ? nullptr : downstreamReference.get());
+      }
+    });
+    const auto available = firstEnabled && upstreamBefore < stageDelay
+        ? work.modelFrames - std::min(work.modelFrames, stageDelay - upstreamBefore)
+        : work.modelFrames;
+    const auto expectedFirst = upstreamBefore + (firstEnabled ? work.modelFrames : 0);
+    const auto expectedSecond = downstreamBefore + (secondEnabled ? available : 0);
+    check(upstream->inputFrames == expectedFirst && downstream->inputFrames == expectedSecond &&
+              upstream->adapter->pendingFrames() == expectedFirst % q &&
+              downstream->adapter->pendingFrames() == expectedSecond % q &&
+              upstream->trace.blocks - firstSubmissions == expectedFirst / q - upstreamBefore / q &&
+              downstream->trace.blocks - secondSubmissions ==
+                  (downstreamStopped ? 0 : expectedSecond / q - downstreamBefore / q),
+          "serial startup or bypass moved a stage's frame or dispatch timeline");
+    check(work.resamplerCalls == 1, "serial edit interrupted conversion");
+    converterCalls += work.resamplerCalls;
+  };
+
+  for (unsigned i = 0; i < 12; ++i) step(true, true);
+  check(trimmedFrames == stageDelay && upstreamReference->peak > 1.e-6f &&
+            downstreamReference->peak > 1.e-6f && downstream->adapter->pendingFrames() > 0,
+        "serial fixture did not reach two live stages after upstream delay");
+
+  // Bypass downstream with upstream and conversion still advancing. A
+  // fresh downstream starts from zero even though its source is already live.
+  for (unsigned i = 0; i < 5; ++i) step(true, false);
+  downstream = std::make_unique<HostCell>(bytes, rate, prepared);
+  downstreamReference = std::make_unique<DelayedReference>(tier);
+  step(true, true);
+  check(downstream->trace.blocks == 1 && downstreamReference->peak == 0.0f,
+        "fresh downstream inherited pending samples or the old wet tail");
+  for (unsigned i = 0; i < 11; ++i) step(true, true);
+
+  // Bypass upstream so the retained downstream receives converted dry input.
+  // Upstream replacement interrupts an already live downstream clock.
+  // Keep the partial quantum but never resume transport across that gap.
+  for (unsigned i = 0; i < 5; ++i) step(false, true);
+  const auto retained = downstream->adapter->pendingFrames();
+  check(retained > 0 && downstreamReference->peak > 1.e-6f, "retained downstream fixture was idle");
+  upstream = std::make_unique<HostCell>(bytes, rate, prepared);
+  upstreamReference = std::make_unique<DelayedReference>(tier);
+  downstreamStopped = true;
+  const auto protectedBefore = protection.protectedCpuBlocks.load();
+  step(true, true);
+  check(downstream->adapter->pendingFrames() == retained && upstreamReference->peak == 0.0f,
+        "fresh upstream leaked its old wet tail or reset downstream phase");
+  for (unsigned i = 0; i < 11; ++i) step(true, true);
+  check(trimmedFrames == 2 * stageDelay && upstreamReference->peak > 1.e-6f &&
+            downstream->reserveAfterStop(protection, protectedBefore),
+        "serial restart lost upstream wet signal or downstream CPU protection");
+  std::cout << "serial_cpu_nodes=2 shared_outer_stamp=1 real_wet_delay=" << stageDelay
+            << " trimmed_model_frames=" << trimmedFrames << " fresh_reenable=2 retained_phase=" << retained
+            << " resampler_calls=" << converterCalls << " processor_integration=0\n";
+}
+
+// Reproduce two serial delayed stages before an A2 stage at the small 44.1 kHz
+// host cells. The first 768 model frames belong to upstream startup padding.
+// The converter must be allowed to produce leading zero-dispatch callbacks and
+// a trimmed first observed render before the A2 phase becomes constrained.
+void trimmedSerialStartup(const Bytes& bytes, const Json& tier, unsigned frames) {
+  constexpr unsigned rate = 44100, upstreamPadding = 768;
+  ChainRate chain;
+  chain.prepare(rate, static_cast<int>(frames));
+  RateSchedule schedule{rate, frames};
+  HostCell cell(bytes, rate, frames);
+  GpuRigProtection protection;
+  DelayedReference reference(tier);
+  const auto [periodCallbacks, periodBlocks] = reducedPeriod(rate, frames);
+  std::size_t padding = upstreamPadding;
+  unsigned zeroDispatchCallbacks = 0;
+  unsigned firstTotal = 0, firstTrim = 0, firstDelivered = 0;
+  bool sawFirst = false;
+
+  for (unsigned callback = 0; callback < 4 * periodCallbacks + 32; ++callback) {
+    const auto stamp = schedule.stamp();
+    cell.beginCallback(stamp, frames, true);
+    const auto work = processChain(chain, schedule, frames, [&](std::span<float> samples) {
+      const auto trim = std::min(padding, samples.size());
+      if (!sawFirst && trim < samples.size()) {
+        sawFirst = true;
+        firstTotal = static_cast<unsigned>(samples.size());
+        firstTrim = static_cast<unsigned>(trim);
+        firstDelivered = static_cast<unsigned>(samples.size() - trim);
+      }
+      padding -= trim;
+      if (trim == samples.size()) {
+        ++zeroDispatchCallbacks;
+        return;
+      }
+      runStage(cell, samples.subspan(trim), frames, stamp, protection, false, &reference);
+    });
+    check(work.resamplerCalls == 1, "trimmed startup interrupted the real converter");
+  }
+
+  const auto expectedTotal = frames == 32 ? 35u : 70u;
+  const auto expectedDelivered = frames == 32 ? 34u : 69u;
+  check(padding == 0 && zeroDispatchCallbacks > 0 && sawFirst,
+        "trimmed startup did not reach a visible render after leading empty callbacks");
+  check(firstTotal == expectedTotal && firstTrim == 1 && firstDelivered == expectedDelivered,
+        "trimmed startup changed the pinned first observed converter render");
+  check(cell.trace.blocks >= 4 * periodBlocks,
+        "trimmed startup did not run through multiple converter phase periods");
+  std::cout << "trimmed_serial_startup rate=" << rate << " frames=" << frames
+            << " upstream_padding=" << upstreamPadding << " zero_dispatch_callbacks="
+            << zeroDispatchCallbacks << " first_render=" << firstTotal << "-" << firstTrim
+            << "=" << firstDelivered << " phase_periods=4\n";
+}
+
+void stoppedStageStatus() {
+  static_assert(std::is_nothrow_move_constructible_v<a2::Host> &&
+                std::is_nothrow_move_assignable_v<a2::Host>);
+  // Unit input only. Even an active provider snapshot must yield to the
+  // local stop. This check also runs without the timed provider SDK.
+  constexpr auto cell = a2::prepareCallbackTiming(modelRate, 32);
+  for (bool realtime : {false, true}) {
+    a2::CallbackSchedule schedule(cell);
+    check(schedule.beginCallback(1, 32, true) &&
+              !schedule.beginCallback(cell.steady_callback_gap_ns, 32, realtime),
+          "expected offline or early schedule stop");
+    a2::StageStatus stage{.eligible = true, .providerActive = true};
+    stage.noteScheduleStop(schedule.earlyCallback());
+    check(!stage.eligible && !stage.providerActive, "provider activity masked a schedule stop");
+    if (realtime) {
+      check(stage.reason == "early_callback" && stage.explanation.summary == "A2 callback too early" &&
+                stage.explanation.detail.find("Using CPU") != std::string_view::npos,
+            "early callback lost its CPU explanation");
+    } else {
+      check(stage.reason == "delivery_stopped" && !stage.earlyCallback.observed_ns &&
+                !stage.earlyCallback.required_ns, "offline stop invented a short gap");
+    }
+  }
+}
+
+#if T3K_HAS_A2_PROVIDER_API
+void refusedAfterActivation(const Bytes& bytes, const Json& tier) {
+  HostCell cell(bytes, modelRate, q);
+  GpuRigProtection protection;
+  DelayedReference reference(tier);
+  // A deliberately refused CPU transport can submit for timing diagnostics.
+  // The same SDK status after activation must stop before the next submit,
+  // even during lead padding. No status reader or schedule stop is needed.
+  for (unsigned block = 0; block < 8; ++block) {
+    const auto stamp = 900'000'000ULL + block * 3'000'000ULL;
+    cell.beginCallback(stamp, q, true);
+    if (block == 1) NamStageTestAccess::simulatePriorActivation(*cell.adapter);
+    std::array<float, q> samples{};
+    for (unsigned i = 0; i < q; ++i) samples[i] = signal(block * q + i, 0);
+    runStage(cell, samples, q, stamp, protection, block >= 1, &reference);
+  }
+  check(cell.trace.blocks == 1 && cell.adapter->a2Status().refusal == GpuA2Refusal::NoRecord &&
+            cell.reserveAfterStop(protection, 0) && reference.peak > 1.e-6f &&
+            cell.adapter->latencySamples() == stageDelay,
+        "Activated adapter ignored SDK refusal or lost delayed CPU audio");
+  std::cout << "sdk_refusal=no_record simulated_prior_activation=1 diagnostic_submissions="
+            << cell.trace.blocks << " reserve_blocks=" << protection.protectedCpuBlocks.load() << '\n';
+}
+
+void earlyCallbackTelemetry(const Bytes& bytes) {
+  constexpr unsigned frames = 32;
+  constexpr auto steady = 1'000'000'000ULL * frames / modelRate;
+  constexpr auto dispatch = 1'000'000'000ULL * q / modelRate;
+  constexpr auto first = 900'000'000ULL;
+  HostCell cell(bytes, modelRate, frames);
+  const auto snapshot = [&] { return cell.host.status(cell.adapter.get()); };
+  const auto initial = snapshot();
+  GpuRigProtection protection;
+  std::array<float, frames> samples{};
+  const auto renderSlice = [&](std::uint64_t stamp, bool stopped) {
+    runStage(cell, samples, frames, stamp, protection, stopped);
+  };
+  cell.beginCallback(first, frames, true);
+  renderSlice(first, false);
+  cell.beginCallback(first + steady, frames, true);
+  renderSlice(first + steady, false);
+  check(snapshot().reason == initial.reason && !snapshot().earlyCallback.required_ns,
+        "exact outer gap stopped the adapter");
+
+  // The third callback cannot complete a quantum. Inspect before any slice.
+  const auto early = first + 2 * steady - 1;
+  cell.beginCallback(early, frames, true);
+  const auto empty = snapshot();
+  check(!empty.providerActive && !empty.eligible && empty.reason == "early_callback" &&
+            empty.earlyCallback.observed_ns == steady - 1 && empty.earlyCallback.required_ns == steady,
+        "short empty callback lost its exact gap");
+  renderSlice(early, true);
+  cell.beginCallback(early + steady, frames, true);
+  renderSlice(early + steady, true);
+  check(!cell.trace.blocks && snapshot().earlyCallback.observed_ns == steady - 1,
+        "later slices resumed submission or replaced the first short gap");
+
+  a2::Host moved(std::move(cell.host));
+  check(!snapshot().earlyCallback.required_ns && moved.status(cell.adapter.get()).tier &&
+            moved.status(cell.adapter.get()).earlyCallback.required_ns == steady,
+        "stage move lost or duplicated the short gap");
+  cell.host = std::move(moved);
+  check(snapshot().earlyCallback.observed_ns == steady - 1 &&
+            !moved.status(nullptr).earlyCallback.required_ns, "stage assignment lost the stop");
+  cell.adapter.reset();
+  const auto refused = cell.host.prepare(modelRate, frames, 0, *cell.cpu, {}, a2::providerConfig, &cell.trace);
+  const auto reset = snapshot();
+  check(!refused && reset.reason == "no_record" && !reset.earlyCallback.observed_ns &&
+            !reset.earlyCallback.required_ns, "new preparation inherited the prior gap");
+
+  // At 48 kHz four floored 32-frame periods fall 2 ns short of the
+  // dispatch bound. Reach it exactly once, then miss it by just 1 ns.
+  HostCell due(bytes, modelRate, frames);
+  auto stamp = first;
+  for (unsigned i = 0; i < 12; ++i) {
+    if (i == 7) stamp += dispatch - 4 * steady;
+    if (i == 11) stamp += dispatch - 4 * steady - 1;
+    due.beginCallback(stamp, frames, true);
+    check(!due.host.status(due.adapter.get()).earlyCallback.required_ns,
+          "valid outer gap failed before dispatch");
+    runStage(due, samples, frames, stamp, protection, i == 11);
+    stamp += steady;
+  }
+  const auto shortDispatch = due.host.status(due.adapter.get());
+  check(due.trace.blocks == 2 && shortDispatch.reason == "early_callback" &&
+            shortDispatch.earlyCallback.observed_ns == dispatch - 1 &&
+            shortDispatch.earlyCallback.required_ns == dispatch,
+        "dispatch did not accept equality and report the first short submission gap");
+  due.adapter.reset();
+  due.host.clear();
+  check(!due.host.status(nullptr).earlyCallback.required_ns, "cleared host retained its stop");
+}
+
+void delayedTwoPlusTwo(const Bytes& bytes) {
+  struct ObservedPair {
+    Trace trace;
+    std::array<unsigned, 2> deltas{};
+  };
+  GpuA2HostSetup setup{};
+  // Intentionally irregular negative control, so make no steady promise.
+  setup.host_sample_rate = 44100;
+  setup.host_block_size = 128;
+  setup.min_callback_gap_ns = 128'000'000'000ULL / 44100;
+  setup.max_blocks_per_callback = 2;
+  setup.instances = 4;
+  const auto run = [&](GpuAudioCallbackTiming first, GpuAudioCallbackTiming second) {
+    ObservedPair observed;
+    auto cpu = selected(bytes);
+    auto adapter = NamStageTestAccess::cpuOnly(bytes, *cpu, observed.trace, setup);
+    GpuRigProtection protection;
+    std::array<NAM_SAMPLE, 2 * q> input{}, output{};
+    adapter->processBlock(input.data(), output.data(), 2 * q, protection, first);
+    observed.deltas[0] = observed.trace.blocks;
+    adapter->processBlock(input.data(), output.data(), 2 * q, protection, second);
+    observed.deltas[1] = observed.trace.blocks - observed.deltas[0];
+    return observed;
+  };
+
+  // Two distinct double callbacks would each look locally legitimate,
+  // yet this adjacent pair exceeds the 44.1 kHz two-callback bound.
+  constexpr auto gap = 128'000'000'000ULL / 44100;
+  constexpr auto next = 700'000'000ULL + gap;
+  const auto adjacent = run({700'000'000, gap, 1, 2}, {next, gap, 1, 2});
+  check(adjacent.deltas == std::array{2u, 2u}, "negative control did not submit two double callbacks");
+  const auto& timing = adjacent.trace.timing;
+  check(timing[0].callback_start_ns == 700'000'000 && timing[0].blocks_after == 1 &&
+            timing[1].callback_start_ns == 700'000'000 && timing[1].blocks_after == 0 &&
+            timing[2].callback_start_ns == next && timing[2].blocks_after == 1 &&
+            timing[3].callback_start_ns == next && timing[3].blocks_after == 0,
+        "adjacent delayed double callbacks lost distinct timestamps");
+
+  SubmissionBound bound;
+  check(bound.accept(44100, 128, adjacent.deltas[0]) && !bound.accept(44100, 128, adjacent.deltas[1]),
+        "window checker accepted catch-up across distinct double callbacks");
+  const auto repeated = run({700'000'000, gap, 1, 2}, {700'000'000, gap, 1, 2});
+  check(repeated.trace.blocks == 4 && !repeated.trace.timing[2].callback_start_ns &&
+            !repeated.trace.timing[3].callback_start_ns,
+        "repeated timestamp revived a prior delayed deadline");
+  std::cout << "delayed_callback_observer_deltas=" << adjacent.deltas[0] << '+' << adjacent.deltas[1]
+            << " diagnostic_window_rejected=1 repeated_timestamp_deadline_refused=1\n";
+}
+
+#endif
+
+void rateAdapterTiming(const Bytes& bytes, const Json& tier) {
+  stoppedStageStatus();
+  // Also exercise the independent bound when the SDK has no timed overload.
+  SubmissionBound catchUp, held;
+  check(catchUp.accept(44100, 128, 2) && !catchUp.accept(44100, 128, 2) &&
+            held.accept(48000, 64, 0) && !held.accept(48000, 64, 0),
+        "schedule oracle accepted an adjacent double or a held quantum");
+#if T3K_HAS_A2_PROVIDER_API
+  refusedAfterActivation(bytes, tier);
+  earlyCallbackTelemetry(bytes);
+  delayedTwoPlusTwo(bytes);
+#endif
+  unsigned cells = 0;
+  for (const auto rate : {44100u, 48000u, 96000u}) {
+    for (const auto frames : {32u, 64u, 128u}) {
+      rateCell(bytes, rate, frames);
+      coincidentDeadlines(bytes, tier, rate, frames);
+      ++cells;
+    }
+  }
+  stoppedHostCallback(bytes, 16, true, 0);
+  stoppedHostCallback(bytes, 127, true, 1);
+  stoppedHostCallback(bytes, 321, true, 3);
+  stoppedHostCallback(bytes, 128, false, 1);
+  serialHostTiming(bytes, tier);
+  trimmedSerialStartup(bytes, tier, 32);
+  trimmedSerialStartup(bytes, tier, 64);
+  std::cout << "rate_adapter_cells=" << cells << " cpu_only_host_timing=1\n";
+}
+} // namespace
+
+int main() try {
+  const auto bytes = t3k::fixtures::a2SignalBytes();
+  const auto document = Json::parse(bytes);
+  rateAdapterTiming(bytes, document.at("config").at("submodels").front().at("model"));
+#if T3K_HAS_A2_PROVIDER_API
+  std::cout << "PASS CPU-only adapter and timed transport observer. No GPU admission.\n";
+#else
+  std::cout << "PASS CPU reserve and callback schedule. SDK has no timed A2 transport.\n";
+#endif
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}

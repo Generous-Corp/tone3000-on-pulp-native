@@ -453,6 +453,43 @@ void checkScheduleStops() {
   }
 }
 
+// A promoted reserve keeps its converter phase. At 48 kHz / 64 frames the
+// first callback can therefore arrive with half a model quantum already
+// pending. This is the audio-thread observation after the control-thread
+// reserve handoff, without resetting the live delay state.
+void checkInheritedPendingHandoff() {
+  using namespace t3k::a2;
+  const auto prepared = prepareCallbackTiming(48000, 64);
+  CallbackSchedule clock(prepared);
+  constexpr std::uint64_t first = 1'000'000'000ULL;
+
+  CallbackSchedule fresh(prepared);
+  require(fresh.beginCallback(first, 64, true) && !fresh.slice(64, 64, 64).valid() && fresh.stopped(),
+          "ordinary preparation adopted a spurious inherited phase");
+  for (const auto pending : {std::size_t{128}, std::size_t{129}, std::size_t(-1)}) {
+    CallbackSchedule malformed(prepared);
+    require(malformed.beginCallback(first, 64, true) &&
+                !malformed.slice(pending, 64, 64, true).valid() && malformed.stopped(),
+            "inherited a whole or overflowing quantum");
+  }
+  require(clock.beginCallback(first, 64, true), "inherited-phase callback was rejected");
+  const auto firstBlock = clock.slice(64, 64, 64, true).next();
+  require(!clock.stopped() && firstBlock.valid &&
+              firstBlock.callback_start_ns == first && firstBlock.blocks_after == 0 &&
+              firstBlock.min_callback_gap_ns == prepared.min_callback_gap_ns,
+          "inherited pending phase lost its callback timing");
+
+  require(clock.beginCallback(first + prepared.steady_callback_gap_ns, 64, true),
+          "steady callback after inherited phase was rejected");
+  require(!clock.slice(0, 64, 64).valid() && !clock.stopped(),
+          "inherited phase did not advance to the next callback");
+
+  require(clock.beginCallback(first + 2 * prepared.steady_callback_gap_ns, 64, true),
+          "callback before pending mismatch was rejected");
+  require(!clock.slice(1, 64, 64, true).valid() && clock.stopped(),
+          "subsequent pending mismatch was accepted after handoff");
+}
+
 // One retained converter can feed up to 15 preceding delayed stages. A1
 // contributes three quanta, A2 four. Replay each possible total against the
 // converter's actual output, including 768 frames at 44.1 kHz / 32 and 64.
@@ -635,6 +672,7 @@ int main() try {
   checkTimingApprovalIdentity();
   checkTimingEvidence();
   checkScheduleStops();
+  checkInheritedPendingHandoff();
   checkMixedSlices();
   for (const auto& cell : expected_cells) {
     checkMeasuredBounds(cell);

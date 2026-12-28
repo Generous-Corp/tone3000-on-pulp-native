@@ -190,9 +190,14 @@ public:
 
   // The cursor yields exactly the blocks closed by this slice. Each timing
   // still counts down to the end of the entire outer callback.
-  CallbackTimingCursor slice(std::size_t pending, std::size_t count, std::size_t remaining) noexcept {
-    if (stopped_ || !start_ || !count || count > remaining ||
-        remaining > cell_.maximum_model_frames || pending != pending_ ||
+  CallbackTimingCursor slice(std::size_t pending, std::size_t count, std::size_t remaining,
+                             bool continuingReserve = false) noexcept {
+    // A promoted CPU reserve can reveal a nonzero converter phase on its first
+    // audio-thread slice. Adopt that inherited phase once, then enforce the
+    // usual continuity check for every later slice.
+    const bool inheritedPhase = continuingReserve && !started_ && !sliced_;
+    if (stopped_ || !start_ || !count || count > remaining || pending >= model_quantum_frames ||
+        remaining > cell_.maximum_model_frames || (!inheritedPhase && pending != pending_) ||
         (sliced_ ? remaining != remaining_ : !acceptPhase(pending, remaining))) {
       stopped_ = true;
       return {};

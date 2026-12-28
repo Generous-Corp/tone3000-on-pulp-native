@@ -462,6 +462,8 @@ public:
 
   [[nodiscard]] int latencySamples() const noexcept { return static_cast<int>(delay_->dry.size()); }
   [[nodiscard]] std::size_t startupPadding() const noexcept { return delay_->padding; }
+  // Audio thread only. A replacement can inherit an in-progress quantum.
+  [[nodiscard]] bool continuingReserve() const noexcept { return path_ == Path::Handoff; }
   [[nodiscard]] std::size_t pendingFrames() const noexcept { return delay_->position; }
   [[nodiscard]] std::size_t blocksDue(std::size_t frames) const noexcept {
     return frames / quantum + (pendingFrames() + frames % quantum) / quantum;
