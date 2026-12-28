@@ -234,14 +234,16 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
       if (block.a2Cells.select(controlShape(), {}).eligible) vacancies.set(i);
     }
   }
-  // A direct opt-in or multi-model edit can span a shape change, even
-  // away and back to the same size. Discard only unpublished starts. A
-  // reused playing node still owns its original schedule and stop latch.
+  // A direct opt-in or multi-model edit can span a shape change or a
+  // deadline stop. Discard only unpublished starts. A reused playing
+  // node still owns its original schedule and stop latch.
   if (observeHost_ && rigPrepared_ && rig->gpuRequested && !rig->route) {
+    accountA2LateStops();
     for (std::size_t i = 0; i < rig->blocks.size(); ++i) {
       auto& block = rig->blocks[i];
       if (!block.a2Observation || !block.a2Delay || !block.settings.enabled ||
-          (block.a2Observation == controlShape() && !gpuProtection_.dropouts.load()) ||
+          (block.a2Observation == controlShape() && !gpuProtection_.dropouts.load() &&
+           a2LateStops_ < a2LateLimit) ||
           std::ranges::find(rig_->blocks, block.asset, &Block::asset) != rig_->blocks.end()) continue;
       // Discard only the unplayed provider. A tier edit must still
       // inherit the original live slot's delay and compatible EQ history.
@@ -309,6 +311,27 @@ void Processor::exchangeRig(std::unique_ptr<Rig> rig) {
   published_.store(rig_.get());
 }
 
+// Under rigMutex_. Charge the source on observation, even if its park
+// loses publication or an edit replaces it without ever trying to park.
+NamStage::IdleAction Processor::observeA2Stop(const Block& block) noexcept {
+  if (!block.settings.enabled || !block.a2Delay) return NamStage::IdleAction::keep;
+  auto& source = *std::get<ModelAsset>(block.asset);
+  const auto action = source.stage.idleAction();
+  if (action == NamStage::IdleAction::late && !std::exchange(source.a2LateCounted, true))
+    ++a2LateStops_;
+  return action;
+}
+
+void Processor::accountA2LateStops() noexcept {
+  if (!observeHost_ || a2LateStops_ >= a2LateLimit) return;
+  const auto account = [this](const Rig& rig) {
+    if (rig.hasA2Gpu)
+      for (const auto& block : rig.blocks) observeA2Stop(block);
+  };
+  account(*rig_);
+  for (const auto& rig : retired_) account(*rig);
+}
+
 bool Processor::reclaimRetired(bool wait) {
   if (retired_.empty()) return true;
   // RigRead increments before loading published_. After one zero following
@@ -319,6 +342,23 @@ bool Processor::reclaimRetired(bool wait) {
     if (!wait || std::chrono::steady_clock::now() >= deadline) return false;
     std::this_thread::sleep_for(std::chrono::microseconds(100));
   }
+  // The last reader or a completion still in flight can report a late block
+  // after the edit began. Join the workers that only retired rigs own before
+  // the last count, and before their status goes away.
+  if (observeHost_)
+    for (const auto& rig : retired_)
+      for (const auto& block : rig->blocks)
+        if (block.a2Delay && std::ranges::find(rig_->blocks, block.asset, &Block::asset) == rig_->blocks.end())
+          std::get<ModelAsset>(block.asset)->stage.stopA2Worker();
+  accountA2LateStops();
+  // If that was the last allowed late block, a provider which this edit had
+  // already published must not play on. Its next callback goes to the CPU.
+  if (observeHost_ && rig_->hasA2Gpu)
+    for (const auto& block : rig_->blocks) {
+      if (!block.settings.enabled || !block.a2Delay) continue;
+      auto& asset = *std::get<ModelAsset>(block.asset);
+      if (!std::exchange(asset.a2Settled, true) && a2LateStops_ >= a2LateLimit) asset.stage.stopA2AtLimit();
+    }
   retired_.clear();
   return true;
 }
@@ -328,7 +368,8 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
   // reserve in place, copy its audio cursors, or record another undo step.
   // Only a missing or superseded observation leaves a capacity retry owed.
   const auto stale = [&] { return observeHost_ && (!shape || shape != controlShape()); };
-  if (!rig_->gpuRequested || rig_->route || gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
+  if (!rig_->gpuRequested || rig_->route || a2LateStops_ >= a2LateLimit ||
+      gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
   if (stale()) return false;
   try {
     auto next = std::make_unique<Rig>(*rig_);
@@ -350,7 +391,8 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
       // editor. Its DSP asset is new, while its UI identity remains stable.
       asset->identity = previous.identity;
       asset->stage.load(*asset->bytes);
-      if (gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
+      accountA2LateStops();
+      if (a2LateStops_ >= a2LateLimit || gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
       if (stale()) return false;
       asset->stage.prepare(ChainRate::processingRate(rigRate_), rigFrames_, block.settings.modelSize,
                            *asset->bytes, rigRate_, a2::providerConfig, false, block.a2Delay,
@@ -384,7 +426,9 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
       // Finish all potentially throwing work before the pointer exchange.
       retired_.reserve(retired_.size() + 1);
       if (!published_.promote(next.get(), [&] {
-            return !stale() && !gpuProtection_.dropouts.load(std::memory_order_relaxed);
+            accountA2LateStops();
+            return a2LateStops_ < a2LateLimit && !stale() &&
+                   !gpuProtection_.dropouts.load(std::memory_order_relaxed);
           })) return false;
       retired_.push_back(std::move(rig_));
       rig_ = std::move(next);
@@ -440,7 +484,8 @@ void Processor::scheduleA2Observation() noexcept {
   if (!observeHost_) return;
   // A CPU selection or dropout cancels promotion, but a retired rig may
   // still own the last reference to a provider or a delayed CPU reserve.
-  const bool promote = rig_->gpuRequested && !rig_->route && !gpuProtection_.dropouts.load();
+  const bool enabled = rig_->gpuRequested && !rig_->route && !gpuProtection_.dropouts.load();
+  const bool promote = enabled && a2LateStops_ < a2LateLimit;
   if (!promote) deferredA2_.reset();
   const bool needed = rigPrepared_ && (
       (promote && (deferredA2_.any() || std::ranges::any_of(rig_->blocks, &Block::waitingForShape))) ||
@@ -448,7 +493,8 @@ void Processor::scheduleA2Observation() noexcept {
         return std::ranges::any_of(rig->blocks, &Block::a2Delay);
       }));
   std::lock_guard guard(observationMutex_);
-  const bool watch = rigPrepared_ && promote && (rig_->hasA2Gpu || (a2ParkedAt_ && needed));
+  // The last stopped provider still needs to park after admission closes.
+  const bool watch = rigPrepared_ && enabled && (rig_->hasA2Gpu || (a2ParkedAt_ && needed));
   if (watch && !observationWatch_) {
     a2IdleSince_ = std::chrono::steady_clock::now();
     a2LastCount_ = a2Callbacks_.load();
@@ -489,18 +535,23 @@ void Processor::scheduleA2Observation() noexcept {
   observationWake_.notify_all();
 }
 
-// Build an idle reserve from past inputs. Never carry the outgoing worker
-// or lease. Only a host interruption allows a new start.
-bool Processor::parkA2(std::uint64_t callbacks) noexcept {
+// Build an idle reserve from past inputs or carry the playing reserve
+// forward unchanged. Never carry the outgoing worker or lease.
+bool Processor::parkA2(std::uint64_t callbacks, bool playing) noexcept {
   // The ticket is sampled before this check. Reject an existing writer
   // before reading history. Any later one changes the ticket, including
   // a writer which wraps the ring and leaves its cursor unchanged.
-  if (readers_.load()) return false;
+  if (!playing && readers_.load()) return false;
   try {
     auto next = std::make_unique<Rig>(*rig_);
-    const auto leaves = [](const Block& block) {
-      return block.settings.enabled && block.a2Delay &&
-             std::get<ModelAsset>(block.asset)->stage.idleAction() == NamStage::IdleAction::park;
+    accountA2LateStops();
+    // A block leaves its provider for one of two reasons, see
+    // canReleaseWhilePlaying(). An idle host only prepares a new start.
+    const auto leaves = [&](const Block& block) {
+      if (!block.settings.enabled || !block.a2Delay) return false;
+      const auto& stage = std::get<ModelAsset>(block.asset)->stage;
+      return playing ? stage.canReleaseWhilePlaying(a2LateStops_ >= a2LateLimit)
+                     : stage.idleAction() != NamStage::IdleAction::keep;
     };
     std::bitset<maxBlocks> leaving;
     for (std::size_t i = 0; i < next->blocks.size(); ++i) {
@@ -514,10 +565,14 @@ bool Processor::parkA2(std::uint64_t callbacks) noexcept {
       asset->stage.load(*asset->bytes);
       block.asset = asset;
       prepareBlock(*next, block, true, nullptr, true);
-      if (!block.waitingForShape() || !asset->stage.continueA2Idle(old.stage)) return false;
+      if ((!block.waitingForShape() && block.a2RetryFailure != "deadline_limit") ||
+          !asset->stage.continueA2Idle(old.stage, playing)) return false;
       inheritControlEq(block, rig_->blocks[i]);
     }
     if (leaving.none()) return false;
+    if (a2LateStops_ >= a2LateLimit)
+      for (auto& block : next->blocks)
+        if (block.waitingForShape()) block.a2RetryFailure = "deadline_limit";
     next->summarize();
     next->updateGpuDelay();
     retired_.reserve(retired_.size() + 1);
@@ -525,18 +580,27 @@ bool Processor::parkA2(std::uint64_t callbacks) noexcept {
     if (testBeforeParkPublish_) testBeforeParkPublish_(testParkContext_);
 #endif
     if (!published_.promote(next.get(), [&] {
+          accountA2LateStops();
           for (std::size_t i = 0; i < rig_->blocks.size(); ++i)
             if (leaving[i] && !leaves(rig_->blocks[i])) return false;
           if (gpuProtection_.dropouts.load()) return false;
+          // A running delay transfers intact, with no replay snapshot.
+          if (playing) return true;
           if (readers_.load() || a2Callbacks_.load() != callbacks) return false;
           // The quiet bit remains set until the CAS. A reader that gets the
           // old rig clears it and vetoes the swap. If the CAS wins, the
           // reader gets the new reserve at exactly the replayed position.
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+          testParkPoint(TestParkPoint::claimed);
+#endif
           return true;
-        }, true)) return false;
+        }, !playing)) return false;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    testParkPoint(TestParkPoint::published);
+#endif
     retired_.push_back(std::move(rig_));
     rig_ = std::move(next);
-    a2ParkedAt_ = callbacks;
+    a2ParkedAt_ = playing ? a2Callbacks_.load() : callbacks;
     reclaimRetired(false);
     return true;
   } catch (...) {
@@ -554,10 +618,19 @@ bool Processor::serviceA2ControlAt(std::chrono::steady_clock::time_point now) {
   if (!lock || !rigPrepared_ || !reclaimRetired(false)) return false;
   if (observeHost_ && rig_->hasA2Gpu && rig_->gpuRequested && !rig_->route &&
       !gpuProtection_.dropouts.load()) {
+    accountA2LateStops();
     const auto count = a2Callbacks_.load();
     if (count != a2LastCount_) {
       a2LastCount_ = count;
       a2IdleSince_ = now;
+      const bool leaving = std::ranges::any_of(rig_->blocks, [this](const Block& block) {
+        return block.settings.enabled && block.a2Delay &&
+               std::get<ModelAsset>(block.asset)->stage.canReleaseWhilePlaying(a2LateStops_ >= a2LateLimit);
+      });
+      if (leaving && parkA2(count, true)) {
+        scheduleA2Observation();
+        return true;
+      }
     } else if (count && now - a2IdleSince_ >= a2IdleLimit) {
       a2IdleSince_ = now;
       if (parkA2(count)) {
@@ -572,7 +645,7 @@ bool Processor::serviceA2ControlAt(std::chrono::steady_clock::time_point now) {
     return false;
   }
   auto pending = deferredA2_;
-  if (observeHost_ && rig_->gpuRequested && !rig_->route) {
+  if (observeHost_ && rig_->gpuRequested && !rig_->route && a2LateStops_ < a2LateLimit) {
     for (std::size_t i = 0; i < rig_->blocks.size(); ++i) {
       const auto& block = rig_->blocks[i];
       if (block.waitingForShape() && block.a2Cells.select(shape, {}).eligible) pending.set(i);
@@ -642,9 +715,11 @@ Processor::GpuStatus Processor::gpuStatus() const {
         // an eligible cell. A known refusal is immediately actionable.
         if (!rig_->gpuRequested || !cell.eligible) a2Status = cell;
       }
+      const auto failure = rig_->gpuRequested && !rig_->route && a2LateStops_ >= a2LateLimit
+          ? std::string_view("deadline_limit") : block.a2RetryFailure;
       if ((a2Status.reason == "stream_capacity" || a2Status.reason == "waiting_host_shape") &&
-          !block.a2RetryFailure.empty()) {
-        a2Status.reason = block.a2RetryFailure;
+          !failure.empty()) {
+        a2Status.reason = failure;
         a2Status.explanation = explainA2Gpu(a2Status.reason);
       }
       if (isA2) status.noteA2(a2Status, index);
@@ -720,9 +795,14 @@ void Processor::setGpuRequested(bool requested) {
 }
 
 void Processor::prepareBlock(const Rig& owner, Block& block, bool gpuRequested, const Block* previous,
-                             bool waitForShape) const {
+                             bool waitForShape) {
   block.a2RetryFailure = {};
-  block.a2Observation = waitForShape ? 0 : controlShape();
+  // Direct edits can start a provider before publishing the replacement.
+  // Only fresh host preparation rebuilds the current rig in place.
+  if (&owner != rig_.get() && gpuRequested && block.isA2() && !waitForShape) accountA2LateStops();
+  const bool limit = gpuRequested && block.isA2() && a2LateStops_ >= a2LateLimit;
+  block.a2Observation = waitForShape || limit ? 0 : controlShape();
+  if (limit) block.a2RetryFailure = "deadline_limit";
   block.a2Cells = {};
   if (!block.settings.enabled) return;
   const auto rate = ChainRate::processingRate(rigRate_);
@@ -743,6 +823,7 @@ void Processor::prepareBlock(const Rig& owner, Block& block, bool gpuRequested, 
       // even before its provider can acquire a lease. Count only siblings.
       block.a2Cells.hasCapacity = owner.hasA2Position(block);
     }
+    (*model)->a2LateCounted = (*model)->a2Settled = false;
     (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel, rigRate_,
                             a2::providerConfig, gpuProtection_.dropouts.load(std::memory_order_relaxed) != 0,
                             block.a2Delay, observeHost_ ? a2::ObservedBlock::frames(block.a2Observation) : rigFrames_,
@@ -778,7 +859,7 @@ void Processor::inheritControlEq(Block& block, const Block& previous) const {
     block.eqHistory = std::make_shared<BlockEq::History>();
 }
 
-void Processor::prepareRestoredRig(Rig& rig, bool preset) const {
+void Processor::prepareRestoredRig(Rig& rig, bool preset) {
   const bool gpu = rig.gpuRequested && !rig.route;
   // Match existing slots first. Re-enabling an earlier bypassed model
   // must not consume a later active sibling's delay. An inserted IR can
@@ -847,6 +928,7 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   gpuProtection_.reset();
   deferredA2_.reset();
   reclaimRetired(false);
+  a2LateStops_ = 0;
   // A fresh host preparation has no playing positions to preserve.
   for (auto& block : rig_->blocks) block.a2Delay = false;
   for (auto& block : rig_->blocks)
