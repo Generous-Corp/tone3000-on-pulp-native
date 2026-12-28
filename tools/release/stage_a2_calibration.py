@@ -249,7 +249,16 @@ def install_generation(inputs, destination, metadata, receipt, pins, *, bundle=F
     # A previous generation is authority only for retiring its own intact
     # files. Never repair unexpected or tampered files as part of an update.
     previous = previous_generation(metadata, receipt)
-    present = RESOURCE_NAME in os.listdir(destination)
+    if previous:
+        retired = {name.lower() for name in previous.keys() - pins.keys()}
+        require(not any(name.lower() in retired for name in pins),
+                "case-only A2 record rename requires a clean build")
+    try:
+        os.stat(RESOURCE_NAME, dir_fd=destination, follow_symlinks=False)
+    except FileNotFoundError:
+        present = False
+    else:
+        present = True
     if not bundle and bool(previous) != present:
         raise ValueError("generated A2 stage is incomplete. Remove the generated stage and reconfigure")
     with subdirectory(destination, RESOURCE_NAME) as resources:

@@ -14,6 +14,7 @@ elseif(CMAKE_SCRIPT_MODE_FILE AND DEFINED T3K_A2_BUNDLE_ROOT)
     # Scan the dedicated binary tree, including products whose targets
     # disappeared. A clean configure may have erased all cached metadata.
     cmake_policy(SET CMP0009 NEW)
+    cmake_policy(SET CMP0057 NEW)
     if(NOT IS_ABSOLUTE "${T3K_A2_BUNDLE_ROOT}" OR
        NOT IS_DIRECTORY "${T3K_A2_BUNDLE_ROOT}" OR IS_SYMLINK "${T3K_A2_BUNDLE_ROOT}" OR
        T3K_A2_BUNDLE_ROOT STREQUAL "/")
@@ -25,8 +26,21 @@ elseif(CMAKE_SCRIPT_MODE_FILE AND DEFINED T3K_A2_BUNDLE_ROOT)
             if(IS_SYMLINK "${_entry}")
                 message(FATAL_ERROR "Linked A2 bundle path during retirement: ${_entry}")
             endif()
-            if(_entry MATCHES "/Contents$")
-                _t3k_check_retired("${_entry}")
+            if(_entry MATCHES "/Contents$" AND NOT _entry IN_LIST T3K_A2_ACTIVE)
+                set(_records "${_entry}/Resources/A2Calibration")
+                if(NOT DEFINED T3K_A2_AUDIT_HELPER)
+                    _t3k_check_retired("${_entry}")
+                elseif(EXISTS "${_records}" OR IS_SYMLINK "${_records}")
+                    # A renamed or disabled product must still match the new
+                    # generation. Do not change a bundle we no longer build.
+                    execute_process(
+                        COMMAND "${T3K_A2_PYTHON}" -B "${T3K_A2_AUDIT_HELPER}" audit
+                            "--output=${T3K_A2_STAGE}" "--bundle-contents=${_entry}" ${T3K_A2_PINS}
+                        RESULT_VARIABLE _status)
+                    if(NOT _status STREQUAL "0")
+                        message(FATAL_ERROR "Retired A2 bundle has stale calibration: ${_entry}. Remove this generated bundle or rebuild its target.")
+                    endif()
+                endif()
             endif()
         endif()
     endforeach()
@@ -101,6 +115,18 @@ function(t3k_add_a2_calibration_resources target)
     else()
         target_include_directories(${target}_Core PUBLIC "${_a2_stage}")
         target_compile_definitions(${target}_Core PUBLIC T3K_HAS_A2_CALIBRATION_APPROVALS=1)
+        set(active)
+        foreach(format IN ITEMS Standalone AU CLAP VST3 AAX AUv3 AUv3Host)
+            if(TARGET ${target}_${format})
+                list(APPEND active "$<TARGET_BUNDLE_CONTENT_DIR:${target}_${format}>")
+            endif()
+        endforeach()
+        add_custom_target(${target}_A2RetiredBundles
+            COMMAND "${CMAKE_COMMAND}" "-DT3K_A2_BUNDLE_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+                "-DT3K_A2_ACTIVE=${active}" "-DT3K_A2_AUDIT_HELPER=${_a2_helper}"
+                "-DT3K_A2_PYTHON=${Python3_EXECUTABLE}" "-DT3K_A2_STAGE=${_a2_stage}"
+                "-DT3K_A2_PINS=${_a2_pins}" -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
+            VERBATIM)
     endif()
     foreach(format IN ITEMS Standalone AU CLAP VST3 AAX AUv3 AUv3Host)
         set(bundle "${target}_${format}")
@@ -115,7 +141,6 @@ function(t3k_add_a2_calibration_resources target)
                 set(install_command "${Python3_EXECUTABLE}" -B "${_a2_helper}" populate ${args})
                 set(audit_command "${Python3_EXECUTABLE}" -B "${_a2_helper}" audit ${args})
             else()
-                add_dependencies(${bundle} ${target}_A2RetiredBundles)
                 set(audit_command "${CMAKE_COMMAND}"
                     "-DT3K_A2_OPT_OUT_BUNDLE_CONTENTS=$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>"
                     -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}")
@@ -124,6 +149,7 @@ function(t3k_add_a2_calibration_resources target)
             add_custom_target(${bundle}_A2CalibrationAudit
                 COMMAND ${install_command}
                 VERBATIM)
+            add_dependencies(${bundle}_A2CalibrationAudit ${target}_A2RetiredBundles)
             add_dependencies(${bundle} ${bundle}_A2CalibrationAudit)
             add_custom_command(TARGET ${bundle} POST_BUILD
                 COMMAND ${audit_command}
