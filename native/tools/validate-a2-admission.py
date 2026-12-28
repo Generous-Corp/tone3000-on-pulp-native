@@ -338,6 +338,53 @@ def measured_callbacks(rate: int, block: int, measured: int) -> int:
     return submission(CALIBRATION_WARMUP + measured) - submission(CALIBRATION_WARMUP + 1) + 1
 
 
+def failed_submission_bounds(rate: int, block: int, callbacks: int) -> tuple[int, int]:
+    """Count complete submissions and the last possibly refused callback per lane."""
+    limit = CALIBRATION_MIN_QUANTA_PER_INSTANCE
+    if callbacks > measured_callbacks(rate, block, limit):
+        raise ValueError("failed calibration exceeds producer callback count")
+    brought, needed = block * MODEL_RATE, rate * QUANTUM
+    if brought <= needed:
+        return callbacks, min(limit, callbacks + 1)
+    # At 44.1 kHz / 128 the exact phase determines whether the *next*
+    # callback can submit a second quantum. Warmup never enters the histogram.
+    first = ((CALIBRATION_WARMUP + 1) * needed - 1) // brought
+
+    def submitted(count: int) -> int:
+        return min(limit, (first + count) * brought // needed - CALIBRATION_WARMUP) if count else 0
+
+    return submitted(callbacks), submitted(callbacks + 1)
+
+
+def _check_failed_counts(rate: int, block: int, lanes: int, callbacks: int,
+                         deliveries: int, missed: int, late: int, invalid: int) -> None:
+    # All streams share one callback counter. The producer stops at its first
+    # error and drains at most three outstanding submissions per stream.
+    sent, end = failed_submission_bounds(rate, block, callbacks)
+    terminal = end - sent
+    counted = sent * lanes
+    slots = CALIBRATION_SLOTS * lanes
+    if (not (missed or late or invalid) or late > min(slots, deliveries) or
+            missed + late > slots + 1 or invalid > slots):
+        raise ValueError("failed cell counters exceed observation bounds")
+
+    # During the transition to measured work, warmup results are absent from
+    # the histogram but a missing or incorrect warmup result can still count.
+    warm = max(0, CALIBRATION_SLOTS - sent) * lanes
+    attempts = deliveries + missed
+    unbinned = max(0, invalid - deliveries)
+    if not callbacks and not deliveries and missed + invalid <= slots + 1:
+        return
+    # The record omits the refusal flag. Permit either a drain with no
+    # refusal, or an uncounted terminal callback with at least one refusal.
+    drained = deliveries <= counted and counted <= attempts <= counted + warm - unbinned
+    refused = (missed and terminal and attempts > counted and
+               deliveries < counted + terminal * lanes and
+               attempts + unbinned <= counted + terminal * lanes + min(warm, 2 * lanes))
+    if (deliveries + slots < counted or unbinned > warm or not (drained or refused)):
+        raise ValueError("failed cell delivery count outside paced callback bounds")
+
+
 def parse_calibration_record(data: bytes, approved: dict, tier: str, rate: int,
                              block: int, instances: int) -> dict:
     """Mirror Pulp's strict A2 record reader and its admission identity gates."""
@@ -386,6 +433,7 @@ def parse_calibration_record(data: bytes, approved: dict, tier: str, rate: int,
     if not isinstance(cells, list) or len(cells) != len(CALIBRATION_CELLS):
         raise ValueError("invalid calibration cells")
     qualified = {}
+    failed_cells = set()
     for cell in cells:
         cell = _required_object(cell, {"host_sample_rate", "host_block_size", "instances", "paced_callbacks",
                                        "delivery_us", "summary", "missed", "late", "invalid", "passed"},
@@ -393,11 +441,11 @@ def parse_calibration_record(data: bytes, approved: dict, tier: str, rate: int,
         host = (_uint(cell["host_sample_rate"], "calibration host rate", positive=True),
                 _uint(cell["host_block_size"], "calibration host block", positive=True),
                 _uint(cell["instances"], "calibration instances", positive=True))
-        if host in qualified or host not in CALIBRATION_CELLS:
+        if host in qualified or host in failed_cells or host not in CALIBRATION_CELLS:
             raise ValueError("unexpected or duplicate calibration cell")
         _uint(cell["paced_callbacks"], "calibration callback count")
         samples = cell["delivery_us"]
-        if not isinstance(samples, list) or not samples:
+        if not isinstance(samples, list):
             raise ValueError("invalid calibration delivery samples")
         counts = []
         total_quanta = 0
@@ -414,24 +462,37 @@ def parse_calibration_record(data: bytes, approved: dict, tier: str, rate: int,
             total_quanta += count
         summary = _required_object(cell["summary"], {"quanta", "worst_us", "p95_us", "p99_us"},
                                    "calibration summary")
-        expected_summary = (total_quanta, counts[-1][0], _percentile(counts, total_quanta, 95),
-                            _percentile(counts, total_quanta, 99))
-        if tuple(_uint(summary[key], f"calibration summary {key}") for key in
-                 ("quanta", "worst_us", "p95_us", "p99_us")) != expected_summary:
-            raise ValueError("calibration summary disagrees with delivery samples")
+        summary_values = tuple(_uint(summary[key], f"calibration summary {key}") for key in
+                               ("quanta", "worst_us", "p95_us", "p99_us"))
         missed, late, invalid = (_uint(cell[key], f"calibration {key}") for key in ("missed", "late", "invalid"))
-        if cell["passed"] is not True or missed or late or invalid:
+        if type(cell["passed"]) is not bool:
             raise ValueError("invalid calibration pass state")
-        measured, remainder = divmod(total_quanta, host[2])
-        if (remainder or measured < CALIBRATION_MIN_QUANTA_PER_INSTANCE or
-                cell["paced_callbacks"] < CALIBRATION_MIN_CALLBACKS or
-                cell["paced_callbacks"] != measured_callbacks(host[0], host[1], measured)):
-            raise ValueError("calibration host cell is not independently qualified")
-        qualified[host] = summary["worst_us"]
+        expected_summary = ((total_quanta, counts[-1][0], _percentile(counts, total_quanta, 95),
+                             _percentile(counts, total_quanta, 99)) if counts else (0, 0, 0, 0))
+        if summary_values != expected_summary:
+            raise ValueError("calibration summary disagrees with delivery samples")
+        if cell["passed"] == bool(missed or late or invalid):
+            raise ValueError("invalid calibration pass state")
+        callbacks = cell["paced_callbacks"]
+        if cell["passed"]:
+            measured, remainder = divmod(total_quanta, host[2])
+            if (remainder or measured < CALIBRATION_MIN_QUANTA_PER_INSTANCE or
+                    callbacks < CALIBRATION_MIN_CALLBACKS or
+                    callbacks != measured_callbacks(host[0], host[1], measured)):
+                raise ValueError("calibration host cell is not independently qualified")
+            qualified[host] = summary["worst_us"]
+            continue
+
+        _check_failed_counts(*host, callbacks, total_quanta, missed, late, invalid)
+        failed_cells.add(host)
 
     # A2Host always prepares for the process capacity, even with one lane.
     # Single-stream delivery can be slower. The provider also requires the
     # single-stream calibration at this rate regardless of the current block.
+    if (rate, 128, 1) in failed_cells:
+        raise ValueError("failed calibration single-stream baseline for this rate")
+    if (rate, block, CALIBRATION_CAPACITY) in failed_cells:
+        raise ValueError("failed calibration four-stream cell for this rate and block")
     if instances not in (1, CALIBRATION_CAPACITY) or (rate, block, CALIBRATION_CAPACITY) not in qualified:
         raise ValueError("calibration does not cover the approved host cell")
     # Match A2TimingSelection.hpp. Full 101 missed a deadline on this
