@@ -318,6 +318,41 @@ class TimingStaging(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly one"):
             timing.check_bundle(contents, updated, retired=True)
 
+    def test_unrelated_universal_helper_is_retired_only_without_timing_evidence(self):
+        _, _, _, identity, linked, _, _ = self.linked_fixture()
+        contents = self.root / "Nested Helper.app" / "Contents"
+        binary = contents / "MacOS" / "Helper"
+        binary.parent.mkdir(parents=True)
+        # A helper is outside the calibrated product set. It may have a fat
+        # header, but a marker in any slice still indicates stale evidence.
+        helper = bytes.fromhex("cafebabe00000002") + arm64_macho()
+        binary.write_bytes(helper)
+        timing.check_bundle(contents, identity, linked=linked, retired=True)
+        with self.assertRaisesRegex(ValueError, "arm64 Mach-O"):
+            timing.check_bundle(contents, identity, linked=linked)
+        for marker in (timing.IDENTITY_PREFIX, timing.LINK_MAGIC, b"__t3k_a2_timing"):
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "withdrawn"):
+                binary.write_bytes(helper + marker)
+                timing.check_bundle(contents, identity, linked=linked, retired=True)
+
+    def test_python_free_opt_out_detects_timing_without_resource_directory(self):
+        module = Path(__file__).resolve().parents[2] / "native/cmake/A2CalibrationResources.cmake"
+        contents = self.root / "reused build" / "Retired.aaxplugin" / "Contents"
+        binary = contents / "MacOS" / "Fixture"
+        binary.parent.mkdir(parents=True)
+        for flag, path in (("T3K_A2_OPT_OUT_BUNDLE_CONTENTS", contents),
+                           ("T3K_A2_BUNDLE_ROOT", self.root / "reused build")):
+            for marker in (b"", timing.IDENTITY_PREFIX, timing.LINK_MAGIC, b"__t3k_a2_timing"):
+                binary.write_bytes(b"\0\xff" + b"x" * 8192 + marker + b"\0")
+                cmd = ["cmake", f"-D{flag}={path}", "-P", str(module)]
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                with self.subTest(flag=flag, marker=marker):
+                    if marker:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("withdrawn timing approval", result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_cmake_requires_paired_timing_inputs(self):
         script = self.root / "check.cmake"
         module = Path(__file__).resolve().parents[2] / "native/cmake/A2CalibrationResources.cmake"
@@ -415,6 +450,23 @@ class TimingStaging(unittest.TestCase):
         configure(self.options)
         restored = build()
         self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
+        if darwin:
+            # Remove only the staged records. The now-disabled AAX still
+            # has an approved table after a full opt-out.
+            configure(dict(self.options, BUILD_AAX="ON"))
+            enabled = build("Fixture_AAX")
+            self.assertEqual(enabled.returncode, 0, enabled.stdout + enabled.stderr)
+            for suffix in ("Standalone.app", "AAX.aaxplugin"):
+                contents = output / ("Fixture_" + suffix) / "Contents"
+                shutil.rmtree(contents / "Resources" / records.RESOURCE_NAME)
+            product.unlink()  # Only the omitted AAX can account for a rejection.
+            configure(dict({name: "" for name in self.options}, BUILD_AAX="OFF"))
+            stale = build()
+            self.assertNotEqual(stale.returncode, 0, stale.stdout + stale.stderr)
+            self.assertIn("withdrawn timing approval", stale.stdout + stale.stderr)
+            shutil.rmtree(output / "Fixture_AAX.aaxplugin")
+            clean = build()
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
 
 
 if __name__ == "__main__":
