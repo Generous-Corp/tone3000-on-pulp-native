@@ -198,7 +198,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         return {"schema": "tone3000.live-signin-record.v1", "status": "verified",
                 "format": fmt, "host": gate.HOSTS[fmt],
                 "plugin_bundle_sha256": manifest["plugin"]["sha256"],
-                "source_commit": self.approval["source"], "recorded_timestamp_utc": self.now,
+                "source_commit": self.approval["source"],
+                "recorded_timestamp_utc": manifest["created_utc"].replace("+00:00", "Z"),
                 "catalog_auth_persisted": True, "explicit_logout": True}
 
     def signin(self, manifest):
@@ -391,6 +392,27 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 ({"account_note": "x"}, "unexpected receipt fields")):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
                 gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, **changes}))
+
+    def test_no_nested_object_can_hold_a_second_result(self):
+        extra = {"catalog_session_persisted": False}
+        for field, value in self.receipt.items():
+            if isinstance(value, dict) and field != "provenance":
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, field: {**value, **extra}}))
+        for changes, message in (
+                ({"host_version_and_build": {**self.receipt["host_version_and_build"], **extra}},
+                 "unexpected fields in host_version_and_build"),
+                ({"reported_pdc_samples": extra}, "unexpected fields in reported_pdc_samples"),
+                ({"load_result": {"passed": True, **extra}}, "unexpected fields in load_result"),
+                ({"provenance": {**self.receipt["provenance"], **extra}}, "provenance states something")):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, **changes}))
+
+    def test_refuses_a_record_made_before_the_manifest(self):
+        created = datetime.fromisoformat(self.manifest["created_utc"])
+        early = (created - timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
+        with self.assertRaisesRegex(ValueError, "outside prepared observation window"):
+            gate.verify(self.approved, self.signed(recorded_timestamp_utc=early))
 
     def test_a_record_observation_is_exactly_true_or_passed(self):
         gate.verify(self.approved, self.signed(explicit_logout={"passed": True}))
