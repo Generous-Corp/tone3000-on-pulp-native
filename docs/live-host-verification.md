@@ -327,19 +327,20 @@ record with exactly these fields.
 | `format`, `host` | The pair from `matrix.host_formats` |
 | `plugin_bundle_sha256` | The installed bundle, as in the manifest's `plugin.sha256` |
 | `source_commit` | The approved source commit |
+| `manifest_sha256` | SHA-256 of the format's approved prepared manifest |
 | `recorded_timestamp_utc` | UTC ending in `Z`, after the manifest was prepared |
 | `catalog_auth_persisted` | `true` or `{"passed":true}` |
 | `explicit_logout` | `true` or `{"passed":true}` |
 
-Prepare the format's one manifest before signing in. The record must be dated at or after
-the manifest of every cell that names it, so a manifest prepared again
-after the sign-in refuses that record.
+Prepare the format's one manifest before signing in. The record names that
+manifest by SHA-256 and must be dated at or after it, so a manifest prepared
+again, for example for another host build, needs a new sign-in observation.
 
 Keep account names, codes, URLs, tokens and client identifiers out of it. Pin
 its SHA-256 like a receipt. The manifest's `required_receipts` still names the
 two sign-in fields, and this record supplies them for every cell of the format.
 The verifier refuses a cell without the record, a record of another format,
-host, installed bundle or source commit, a changed record, a cell that states
+host, installed bundle, source commit or manifest, a changed record, a cell that states
 sign-in or logout itself, and a collection with two records for one format.
 An observation of one format says nothing about another.
 

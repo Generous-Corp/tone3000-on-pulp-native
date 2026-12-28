@@ -133,7 +133,7 @@ def check_inputs(args):
         "manual_checklist": [{"instruction": step, "result": "pending"} for step in CHECKLIST],
         "cells": [{"sample_rate": rate, "block_size": block, "instance_count": instances, "result": "pending"}
                   for name, rate, block, instances in sorted(gate.CELLS) if name == fmt],
-        "required_receipt_fields": sorted(gate.REQUIRED_RECEIPT_FIELDS),
+        "required_receipt_fields": sorted(gate.CELL_RECEIPT_FIELDS),
         "required_collection_size": len(gate.CELLS),
     }
 

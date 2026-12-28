@@ -199,13 +199,15 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 "format": fmt, "host": gate.HOSTS[fmt],
                 "plugin_bundle_sha256": manifest["plugin"]["sha256"],
                 "source_commit": self.approval["source"],
+                "manifest_sha256": hashlib.sha256(json.dumps(manifest, allow_nan=False).encode()).hexdigest(),
                 "recorded_timestamp_utc": manifest["created_utc"].replace("+00:00", "Z"),
                 "catalog_auth_persisted": True, "explicit_logout": True}
 
     def signin(self, manifest):
         """The format's one record: the same bytes for every cell of one installed bundle."""
-        path = self.root / f"signin-{manifest['plugin']['format']}.json"
-        return str(path), save(path, self.signin_record(manifest))
+        record = self.signin_record(manifest)
+        path = self.root / f"signin-{manifest['plugin']['format']}-{record['manifest_sha256'][:16]}.json"
+        return str(path), save(path, record)
 
     def entry(self, manifest, receipt, suffix=""):
         pair = {}
@@ -319,6 +321,50 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
     def test_a_complete_sign_in_record_is_accepted_once_per_format(self):
         result = gate.verify(self.approved, self.signed())
         self.assertEqual(result["signin_record_sha256"], digest(self.root / "changed-signin.json"))
+
+    def test_a_record_cannot_serve_a_cell_of_another_prepared_manifest(self):
+        build = self.receipt["host_version_and_build"]["build"]
+        earlier = {**self.manifest, "note": f"same format, bundle and source, host before build {build}"}
+        record = self.signin_record(earlier)
+        with self.assertRaisesRegex(ValueError, "another prepared manifest"):
+            gate.verify(self.approved, self.signed(manifest_sha256=record["manifest_sha256"]))
+
+    def test_the_reported_pdc_must_agree_with_the_a1_binding(self):
+        total = self.receipt["a1_gpu_binding"]["reported_pdc_samples"]
+        gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, "reported_pdc_samples": total}))
+        for wrong, message in ((total + 128, "contradicts the A1 binding"), (str(total), "whole number"),
+                               (True, "whole number")):
+            with self.subTest(value=wrong), self.assertRaisesRegex(ValueError, message):
+                gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, "reported_pdc_samples": wrong}))
+
+    def test_an_ordinary_entry_holds_only_its_files_and_digests(self):
+        entry = self.entry(self.manifest, self.receipt)
+        for extra in ({"explicit_logout": False}, {"note": "x"}):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "unexpected cell input fields"):
+                gate.verify(self.approved, {**entry, **extra})
+
+    def test_every_accepted_observation_spelling_passes_the_closed_shapes(self):
+        group = self.receipt["grouped_instance_membership_and_sequence"]
+        members = group["membership"]
+        deadline = self.receipt["grouped_deadline_and_fallback"]
+        eligibility = self.receipt["fallback_eligibility_and_reason"]
+        for field, value in (
+                ("load_result", {"verified": True}),
+                ("GPU_or_CPU_path", {"selected_path": "GPU"}),
+                ("grouped_instance_membership_and_sequence", {"members": members, "output_sequence": members}),
+                ("grouped_instance_membership_and_sequence",
+                 {"groups": [{"instance_id": item, "passed": True} for item in members], "order": members}),
+                ("grouped_deadline_and_fallback",
+                 {"within_deadline": True, "fallback_result": {"success": True}, "status": "passed",
+                  "deadline_met": deadline.get("deadline_met", True)}),
+                ("fallback_eligibility_and_reason",
+                 {**{k: v for k, v in eligibility.items() if k != "reason"},
+                  "eligibility_reason": eligibility["reason"], "verified": True})):
+            with self.subTest(field=field, value=value):
+                gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, field: value}))
+                wrong = {**value, "catalog_session_persisted": False}
+                with self.assertRaisesRegex(ValueError, f"unexpected fields in {field}"):
+                    gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, field: wrong}))
 
     def test_refuses_a_missing_sign_in_record(self):
         item = self.entry(self.manifest, self.receipt)
@@ -1239,6 +1285,10 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         manifest = json.loads(m.read_bytes())
         manifest["created_utc"] = self.now
         entries[1]["manifest_sha256"] = save(m, manifest)
+        entries[1]["signin_record"], entries[1]["signin_record_sha256"] = self.signin(manifest)
+        receipt = json.loads(Path(entries[1]["receipt"]).read_bytes())
+        receipt["signin_record_sha256"] = entries[1]["signin_record_sha256"]
+        entries[1]["receipt_sha256"] = save(Path(entries[1]["receipt"]), receipt)
         with self.assertRaisesRegex(ValueError, "multiple inventories"):
             gate.verify_collection(self.approved, entries)
 
