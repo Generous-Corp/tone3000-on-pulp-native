@@ -167,7 +167,7 @@ class ReleasePinChecks(unittest.TestCase):
 def calibration_targets(*targets):
     """Build complete inputs before pinning, optionally failing one original cell per target."""
     records = {}
-    timing = {"records": []}
+    timing = {"lead_blocks": 5, "records": []}
     for model, build, failed_tier in targets:
         originals, manifest = _manifest()
         for item in manifest["records"]:
