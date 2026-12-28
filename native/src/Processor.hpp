@@ -229,6 +229,7 @@ public:
     bool mixedDeliveryHistory = false;
     std::size_t workerShadowStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
+    uint64_t dropoutBlocks = 0, protectedCpuBlocks = 0;
     pulp::gpu_audio::GpuAudioRecoveryReason recovery{};
     std::string_view problem;
     GpuEligibility problemModel = GpuEligibility::Empty;
@@ -607,7 +608,7 @@ public:
           auto* modelInput = nam->input();
           for (std::size_t i = 0; i < count; ++i) modelInput[i] = source(offset + i);
           if (meterNam) namPeaks.input = std::max(namPeaks.input, peakOf(modelInput, count));
-          const auto* modelOutput = nam->process(count);
+          const auto* modelOutput = nam->process(count, gpuProtection_);
           if (meterNam) namPeaks.output = std::max(namPeaks.output, peakOf(modelOutput, count));
           for (std::size_t i = 0; i < count; ++i) {
             const auto wet = static_cast<float>(modelOutput[i]) * normalization;
@@ -672,6 +673,7 @@ public:
 
 private:
   friend struct RenderShadowReport;
+  friend struct NamStageTestAccess;
   void updatePitch() noexcept {
     const auto& [power, amount, step, tonality, windowControl, mix] = pitchControls_;
     const bool enabled = power.get() >= .5f;
@@ -868,6 +870,7 @@ private:
   std::atomic<unsigned> readers_{0};
   std::atomic<int> tailSamples_{0};
   std::atomic<int> latency_{0};
+  GpuRigProtection gpuProtection_;
   double rigRate_ = 48000.0;
   int rigFrames_ = 128;
   int conversionLatency_ = 0;

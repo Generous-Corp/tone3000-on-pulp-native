@@ -505,6 +505,18 @@ transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 priming_blocks
             with self.subTest(detail=bad), self.assertRaises(ValueError):
                 parse(settled + bad, 44100, "gpu", 4)
 
+    def test_protected_audio_disqualifies_any_lane_including_with_valid_gpu_totals(self):
+        reject = rates["parity"]["reject_dropouts"]
+        reject(GPU + shadow_rows(1))
+        for row in ("dropout_blocks=1 protected_cpu_blocks=0", "shadow_double_miss_blocks=1",
+                    "shadow index=2 double_miss=1", "instance_gpu index=3 protected_cpu_blocks=2",
+                    "total_dropout_blocks=1 total_protected_cpu_blocks=3"):
+            log = GPU + row + "\n"
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "GPU dropout"):
+                reject(log)
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "GPU dropout"):
+                rates["renderer_reports"](log, 44100, "gpu")
+
     def test_instance_overruns_are_timing_failures_and_must_agree(self):
         for mode, log, gpu in (("cpu", CPU, 0), ("gpu", GPU, 1)):
             with self.subTest(mode=mode):
@@ -652,6 +664,76 @@ transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 priming_blocks
                 self.assertEqual(len(snapshots), int(count[0]))
                 key, value = change.split("=")
                 self.assertEqual(str(snapshots[-1][key]), value)
+
+    def test_protection_rows_keep_actual_counters_and_independent_deadlines(self):
+        primary = "44100-32-1inst-gpu-2"
+        secondary = "48000-64-4inst-gpu-3"
+        aggregate = "96000-128-4inst-gpu-2"
+
+        def tripped(argv, stdout, **kwargs):
+            result = self.simulate_instance(argv, stdout, **kwargs)
+            if "--instances" not in argv:
+                return result
+            name = Path(argv[3]).stem
+            if name not in (primary, secondary, aggregate):
+                return result
+            stdout.flush()
+            path = Path(stdout.name)
+            text = path.read_text()
+            if name == primary:
+                text = text.replace("gpu_blocks=748 fallback_blocks=0", "gpu_blocks=17 fallback_blocks=1")
+                text = text.replace("added_latency_samples=353",
+                                    "added_latency_samples=353 dropout_blocks=1 protected_cpu_blocks=730")
+            else:
+                if name == secondary:
+                    text = text.replace("index=2 stages=1 blocks=748 fallback=0",
+                                        "index=2 stages=1 blocks=23 fallback=2 "
+                                        "dropout_blocks=1 protected_cpu_blocks=722")
+                    text = text.replace("gpu_instances=4 total_gpu_blocks=2992 total_fallback_blocks=0",
+                                        "gpu_instances=3 total_gpu_blocks=2267 total_fallback_blocks=2")
+                text = text.rstrip("\n") + " total_dropout_blocks=1 total_protected_cpu_blocks=722\n"
+            if name != aggregate:
+                deadline = Path(argv[argv.index("--deadline-telemetry") + 1])
+                rows = deadline.read_text().splitlines(keepends=True)
+                budget = int(rows[0].split()[2])
+                rows[0] = f"12000 {budget} {budget} -12000\n"
+                deadline.write_text("".join(rows))
+            path.write_text(text)
+            return result
+
+        with self.assertRaisesRegex(ValueError, "GPU dropout"):
+            self.exercise(tripped, instance_matrix=True)
+        self.assertFalse((self.output / "summary.json").exists())
+        report = json.loads((self.output / "diagnostic.json").read_text())
+        for name in (primary, secondary, aggregate):
+            with self.subTest(name=name):
+                rate, block, count, _, attempt = name.split("-")
+                cell = report["rates"][rate]["instance_matrix"][block][count[0]]
+                self.assertIsNone(cell["comparison"])
+                stats = cell["renders"][int(attempt) - 1]["telemetry"]
+                self.assertFalse(stats["telemetry_valid"])
+                self.assertFalse(stats["delivery_valid"])
+                self.assertEqual(stats["timing_valid"], name == aggregate)
+                self.assertTrue(any(e.startswith(f"{name}: invalid GPU delivery") for e in report["errors"]))
+                if name != aggregate:
+                    self.assertIn(f"{name}: late callback at block 0", report["errors"])
+                if name == primary:
+                    self.assertEqual((stats["gpu_blocks"], stats["dropout_blocks"],
+                                      stats["protected_cpu_blocks"]), (17, 1, 730))
+                else:
+                    self.assertEqual(stats["aggregate_delivery"]["total_protected_cpu_blocks"], 722)
+                    if name == secondary:
+                        self.assertEqual(stats["instance_delivery"][2], dict(
+                            index=2, stages=1, blocks=23, fallback=2, dropout_blocks=1, protected_cpu_blocks=722))
+                        self.assertEqual(stats["aggregate_delivery"]["total_gpu_blocks"], 2267)
+                    else:
+                        self.assertGreater(stats["callback_count"], 0)
+
+    def test_protection_pair_is_strict_even_for_diagnostics(self):
+        for suffix in ("dropout_blocks=1", "protected_cpu_blocks=2", "dropout_blocks=0 protected_cpu_blocks=2 extra=1",
+                       "dropout_blocks=1 dropout_blocks=1 protected_cpu_blocks=2", "dropout_blocks=-1 protected_cpu_blocks=0"):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                rates["parse_renderer_reports"](GPU.rstrip() + " " + suffix, 44100, "gpu", 1)
 
     def test_matrix_all_18_cells_and_bound_isolated_controls(self):
         self.exercise(self.simulate_instance, instance_matrix=True)

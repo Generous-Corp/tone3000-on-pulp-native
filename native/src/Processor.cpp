@@ -277,6 +277,13 @@ Processor::GpuStatus Processor::gpuStatus() const {
   }
   status.available = status.available && !rig_->route && rigPrepared_ && supportsGpuHostRate(rigRate_) &&
       forced == GpuAudioUnavailableReason::None && (!status.requested || status.gpuStages > 0);
+  status.dropoutBlocks = gpuProtection_.dropouts.load(std::memory_order_relaxed);
+  if (status.dropoutBlocks) {
+    status.protectedCpuBlocks = gpuProtection_.protectedCpuBlocks.load(std::memory_order_relaxed);
+    status.activeGpuStages = status.primingStages = 0;
+    status.fallbackStages = status.gpuStages;
+    status.available = false;
+  }
   return status;
 }
 
@@ -322,7 +329,8 @@ void Processor::prepareBlock(Block& block, bool gpuRequested) const {
   if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
     const auto gpuModel = gpuRequested && supportsGpuHostRate(rigRate_)
         ? std::span<const uint8_t>(*(*model)->bytes) : std::span<const uint8_t>{};
-    (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel);
+    (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel,
+                            gpuProtection_.dropouts.load(std::memory_order_relaxed) != 0);
   } else {
     const auto& ir = std::get<IrAsset>(block.asset);
     ir->stage.prepare(rate, block.settings.stereoIr);
@@ -334,6 +342,7 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   rigRate_ = rate;
   rigFrames_ = frames;
   conversionLatency_ = conversionLatency;
+  gpuProtection_.reset();
   for (auto& block : rig_->blocks) prepareBlock(block, rig_->gpuRequested && !rig_->route);
   rig_->updateGpuDelay();
   rigPrepared_ = true;
@@ -855,7 +864,7 @@ void Processor::renderSerial(const Rig& rig, std::span<float> primary, std::span
         const auto count = std::min(nam.chunkSize(), frames - offset);
         for (std::size_t i = 0; i < count; ++i)
           nam.input()[i] = drive(primary[offset + i], 0, offset + i);
-        const auto* samples = nam.process(count);
+        const auto* samples = nam.process(count, gpuProtection_);
         for (std::size_t i = 0; i < count; ++i) {
           auto& dry = primary[offset + i];
           const auto frame = offset + i;
