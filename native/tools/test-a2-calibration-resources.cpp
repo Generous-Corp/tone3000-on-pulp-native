@@ -70,7 +70,7 @@ void check(bool passed, std::string_view label) {
 }
 
 void expect(const t3k::A2CalibrationResource& result, Status status, std::string_view label) {
-  check(result.status == status && result.bytes.empty(), label);
+  check(result.status == status && result.bytes.empty() && result.recordId.empty(), label);
 }
 
 class TempDirectory {
@@ -121,8 +121,10 @@ void testExactKey(const fs::path& root) {
     bundle.create();
     write(bundle.resources / liteName, liteBytes);
     write(bundle.resources / fullName, fullBytes);
-    check(matches(bundle.load(), liteBytes), std::string(extension) + " exact Lite bytes");
-    check(matches(bundle.load(Kind::Full), fullBytes), std::string(extension) + " exact Full bytes");
+    const auto lite = bundle.load();
+    const auto full = bundle.load(Kind::Full);
+    check(matches(lite, liteBytes) && lite.recordId == liteName, std::string(extension) + " exact Lite bytes and ID");
+    check(matches(full, fullBytes) && full.recordId == fullName, std::string(extension) + " exact Full bytes and ID");
     expect(bundle.load(Kind::Lite, "Mac16,2"), Status::Absent, "different hardware");
     expect(bundle.load(Kind::Lite, "Mac16,1", "26A101"), Status::Absent, "different OS build");
     fs::remove(bundle.resources / liteName);
@@ -266,6 +268,10 @@ void testLoadedImages(const fs::path& root, const fs::path& self, const fs::path
   const auto os = detail::sysctlText("kern.osversion", buildStorage);
   if (!detail::validModel(hw) || !detail::validBuild(os)) throw std::runtime_error("unsupported test host identity");
   const auto key = std::string(hw) + '-' + std::string(os) + "-lite.json";
+  check(t3k::currentA2RecordId(Kind::Lite) == key, "running Lite ID agrees with this Mac");
+  check(t3k::currentA2RecordId(Kind::Full) == std::string(hw) + '-' + std::string(os) + "-full.json",
+        "running Full ID agrees with this Mac");
+  check(t3k::currentA2RecordId(static_cast<Kind>(99)).empty(), "invalid tier never has an ID");
   const Bundle host{root / "Host.app"}, plugin{root / "Plugin.vst3"};
   for (const auto* bundle : {&host, &plugin}) {
     fs::create_directories(bundle->resources);
@@ -348,7 +354,8 @@ int main(int argc, char** argv) {
 int main() {
   for (const auto kind : {Kind::Lite, Kind::Full}) {
     const auto result = loadA2CalibrationResource(kind);
-    if (result.status != Status::Unreadable || !result.bytes.empty()) return 1;
+    if (result.status != Status::Unreadable || !result.bytes.empty() || !result.recordId.empty() ||
+        !t3k::currentA2RecordId(kind).empty()) return 1;
   }
   std::cout << "Non-Apple calibration resource fallback passed for both tiers\n";
 }

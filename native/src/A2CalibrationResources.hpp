@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -18,7 +19,6 @@
 #include <libproc.h>
 #include <new>
 #include <optional>
-#include <string>
 #include <string_view>
 #include <sys/attr.h>
 #include <sys/stat.h>
@@ -35,6 +35,7 @@ enum class A2CalibrationResourceStatus { Loaded, Absent, Unreadable };
 struct A2CalibrationResource {
   A2CalibrationResourceStatus status = A2CalibrationResourceStatus::Unreadable;
   std::vector<std::byte> bytes;
+  std::string recordId{};
 };
 
 #if defined(__APPLE__) && TARGET_OS_OSX
@@ -217,6 +218,18 @@ inline std::optional<ImageFile> loadedImageFile(const void* header) noexcept {
   return ImageFile{file.vst_dev, file.vst_ino};
 }
 
+inline std::string recordId(std::string_view model, std::string_view build, A2CalibrationKind kind) {
+  if (!validModel(model) || !validBuild(build)) return {};
+  std::string name(model);
+  name += '-';
+  name += build;
+  switch (kind) {
+    case A2CalibrationKind::Lite: return name + "-lite.json";
+    case A2CalibrationKind::Full: return name + "-full.json";
+    default: return {};
+  }
+}
+
 // Image and host identity come from the OS in production. Fixtures exercise
 // this implementation with synthetic identities and temporary bundles.
 static inline A2CalibrationResource loadForImage(std::string_view image, std::string_view model,
@@ -224,17 +237,9 @@ static inline A2CalibrationResource loadForImage(std::string_view image, std::st
                                                  ImageFile mapped) noexcept {
   try {
     const auto path = bundlePath(image);
-    if (path.empty() || !validModel(model) || !validBuild(build)) return {};
-    const char* tier;
-    switch (kind) {
-      case A2CalibrationKind::Lite: tier = "-lite.json"; break;
-      case A2CalibrationKind::Full: tier = "-full.json"; break;
-      default: return {};
-    }
-    std::string name(model);
-    name += '-';
-    name += build;
-    name += tier;
+    if (path.empty()) return {};
+    auto name = recordId(model, build, kind);
+    if (name.empty()) return {};
 
     const auto directory = openResourceDirectory(path);
     if (directory.status == Status::Unreadable ||
@@ -273,7 +278,7 @@ static inline A2CalibrationResource loadForImage(std::string_view image, std::st
         ::fstatat(current.fd.get(), name.c_str(), &entry, AT_SYMLINK_NOFOLLOW) != 0 ||
         ::fstat(file.get(), &after) != 0 || !sameFile(opened, entry) || !sameFile(opened, after) ||
         exactName(file.get(), name) != true) return {};
-    return {Status::Loaded, std::move(bytes)};
+    return {Status::Loaded, std::move(bytes), std::move(name)};
   } catch (const std::bad_alloc&) {
     return {};
   }
@@ -281,6 +286,20 @@ static inline A2CalibrationResource loadForImage(std::string_view image, std::st
 
 } // namespace a2_calibration_detail
 #endif
+
+// The CPU-default editor only needs to know whether this build includes a
+// matching approval. Do not open a record or start a device during that check.
+static inline std::string currentA2RecordId(A2CalibrationKind kind) {
+#if defined(__APPLE__) && TARGET_OS_OSX
+  namespace detail = a2_calibration_detail;
+  detail::HostText model{}, build{};
+  return detail::recordId(detail::sysctlText("hw.model", model),
+                          detail::sysctlText("kern.osversion", build), kind);
+#else
+  (void)kind;
+  return {};
+#endif
+}
 
 // Preparation-thread I/O. Absent means there is no exact resource at the
 // canonical location. Unreadable also covers invalid identity and unsupported
