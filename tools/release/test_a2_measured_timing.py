@@ -66,7 +66,7 @@ def _cell(rate, block, instances):
         "host_sample_rate": rate,
         "host_block_size": block,
         "instances": instances,
-        "paced_callbacks": 10_000,
+        "paced_callbacks": 103_359 if (rate, block) == (44_100, 128) else 112_500,
         "delivery_us": samples,
         "summary": {"quanta": quanta, "worst_us": 9, "p95_us": 5, "p99_us": 5},
         "missed": 0,
@@ -170,8 +170,8 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
         self.assertIn(f'{{"{FULL}", "{digest.hex()}", "full"'.encode(), header)
         self.assertEqual(header.count(b", false}"), 1)
         self.assertIn(f"{{48000, 64, 4, 31, {failed_callbacks}, {failed_quanta}, false}}".encode(), header)
-        self.assertEqual(header.count(b"{48000, 64, 4, 9, 10000, 450000, true}"), 1)
-        self.assertEqual(header.count(b"{48000, 128, 1, 9, 10000, 112500, true}"), 2)
+        self.assertEqual(header.count(b"{48000, 64, 4, 9, 112500, 450000, true}"), 1)
+        self.assertEqual(header.count(b"{48000, 128, 1, 9, 112500, 112500, true}"), 2)
         self.assertEqual(header.count(b"{48000, 64, {1200, 50000}, {1200, 40000}}"), 2)
 
         # Decode the existing v2 layout independently of the generator constants.
@@ -211,7 +211,7 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
             manifest["records"].append(dict(entry, filename=name, sha256=pins[name]))
         header = self.generate(_json(manifest), pins, records)
         self.assertEqual(header.count(b"{48000, 64, 4, 9, 112500, 450000, false}"), 1)
-        self.assertEqual(header.count(b"{48000, 64, 4, 9, 10000, 450000, true}"), 3)
+        self.assertEqual(header.count(b"{48000, 64, 4, 9, 112500, 450000, true}"), 3)
 
     def test_each_record_needs_a_passed_baseline_and_exact_four_at_the_same_rate(self):
         record = _record("lite")
@@ -440,6 +440,31 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
         timings.pop(4)
         self.assert_rejected(manifest, pins, records, "exactly 9")
 
+    def test_passing_observations_have_exact_per_stream_callback_counts(self):
+        for index, original in enumerate(_record("lite")["cells"]):
+            for callbacks in (10_000, original["paced_callbacks"] - 1, original["paced_callbacks"] + 1):
+                record = _record("lite")
+                record["cells"][index]["paced_callbacks"] = callbacks
+                with self.subTest(index=index, callbacks=callbacks):
+                    self.assert_rejected(*self.inputs(_json(record)), "paced callback count")
+            if original["instances"] == 4:
+                record = _record("lite")
+                cell = record["cells"][index]
+                cell["delivery_us"][0][1] += 1
+                cell["summary"]["quanta"] += 1
+                with self.subTest(index=index):
+                    self.assert_rejected(*self.inputs(_json(record)), "not divisible")
+
+    def test_passing_longer_run_tracks_converter_phase(self):
+        record = _record("lite")
+        cell = next(c for c in record["cells"] if c["host_sample_rate"] == 44_100
+                    and c["instances"] == 1)
+        # 160 more model quanta consume precisely 147 host callbacks.
+        cell["delivery_us"][0][1] += 160
+        cell["summary"]["quanta"] += 160
+        cell["paced_callbacks"] += 147
+        self.repinned(_json(record))
+
     def test_cell_set_and_pass_criteria(self):
         for key, value, reason in (
             ("host_sample_rate", 88_200, "noncanonical cell"),
@@ -584,7 +609,7 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
         self.assertIn('#include "A2TimingSelection.hpp"', text)
         self.assertIn("a2MeasuredTimingApprovals", text)
         self.assertLess(text.index(FULL), text.index(LITE))
-        self.assertEqual(text.count("{44100, 32, 4, 9, 10000, 450000, true}"), 2)
+        self.assertEqual(text.count("{44100, 32, 4, 9, 112500, 450000, true}"), 2)
         self.assertEqual(text.count("{44100, 32, {1200, 50000}, {1200, 40000}}"), 2)
 
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("clang++"), "Apple Clang required")

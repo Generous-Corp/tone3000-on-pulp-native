@@ -45,7 +45,8 @@ t3k::a2::MeasuredTimingApproval syntheticTimingApproval() {
   MeasuredTimingApproval approval{.recordId = "record", .sha256 = "digest", .tierId = "lite"};
   const auto cell = [](std::uint32_t rate, std::uint32_t frames, std::uint32_t instances,
                        std::uint64_t delivery) {
-    return MeasuredTimingCell{rate, frames, instances, delivery, 10'000, 112'500ULL * instances, true};
+    const auto callbacks = rate == 44'100 && frames == 128 ? 103'359ULL : 112'500ULL;
+    return MeasuredTimingCell{rate, frames, instances, delivery, callbacks, 112'500ULL * instances, true};
   };
   approval.cells = {
       cell(48'000, 128, 4, 5), cell(48'000, 128, 1, 1), cell(48'000, 64, 4, 4),
@@ -272,6 +273,26 @@ void checkFailedObservationBounds() {
                          std::uint32_t frames) {
     return selectMeasuredTiming(&candidate, "record", "digest", "lite", rate, frames);
   };
+
+  // A malformed passing count anywhere invalidates the entire approval.
+  for (std::size_t i = 0; i < approval.cells.size(); ++i) {
+    auto shortRun = approval;
+    --shortRun.cells[i].paced_callbacks;
+    require(!select(shortRun, 48'000, 32).valid, "short passing callback count accepted");
+    auto longRun = approval;
+    ++longRun.cells[i].paced_callbacks;
+    require(!select(longRun, 48'000, 32).valid, "long passing callback count accepted");
+    if (approval.cells[i].instances == 4) {
+      auto uneven = approval;
+      ++uneven.cells[i].paced_quanta;
+      require(!select(uneven, 48'000, 32).valid, "uneven four-stream total accepted");
+    }
+  }
+  auto longer = approval;
+  auto& extended = findCell(longer, 44'100, 128, 1);
+  extended.paced_callbacks += 147;
+  extended.paced_quanta += 160;
+  require(select(longer, 44'100, 128).valid, "longer in-phase observation rejected");
 
   // A failed unrelated cell still has to describe a reachable observation.
   // Zero measured callbacks cannot account for a full four-lane delivery.
