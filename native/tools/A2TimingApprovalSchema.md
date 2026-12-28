@@ -78,9 +78,20 @@ synthesize a zero-frame row.
 ## Worker handoff pairs
 
 Use separate short handoff runs at each of the nine rate and block combinations.
-Each key occurs exactly once in any order. Each stream count must supply both
-positive measurements in nanoseconds. The calibration sample minimums apply
-only to `cells`. Leave the approval out if any required observation is absent.
+Each key occurs exactly once in any order. A positive pair supplies both
+measurements in nanoseconds for both stream counts. A held Full tier
+takes precedence over the table. On MacBookPro18,4 build 26C62, Full
+returns `unstable_full_tier` even if a caller supplies an excluded pair.
+For emitted tiers, if either trial has a
+reviewed worker deadline miss, the pair instead carries the nonzero digest
+of the worker manifest and empty lanes. After validating both tables, the
+selector returns `worker_deadline_missed` at both instance counts for this
+tier and shape, even if its four-stream cell or single-stream baseline also
+failed. On other shapes, failed dependencies still give `failed_cell`.
+Every exclusion on the target must refer to the same manifest. The digest
+is part of the linked v3 section and the compile-time table checksum.
+The calibration sample minimums apply only to `cells`. Leave the approval
+out if any required observation is absent.
 
 ```cpp
 struct MeasuredLaneTiming {
@@ -93,10 +104,15 @@ struct MeasuredTimingPair {
   std::uint32_t block_frames;
   MeasuredLaneTiming single; // one stream
   MeasuredLaneTiming four;   // four simultaneous streams
+  std::array<std::uint8_t, 32> workerUnavailableSha256{};
 };
 ```
 
 ## Selection and eligibility
+
+The generator requires at least one pair per emitted record with both
+calibration dependencies passing, no worker exclusion and a nonempty
+window under steps 1–3. It preserves the measured values for other pairs.
 
 1. Take the slower delivery of the single-stream calibration at this rate and
    the four-stream calibration at this exact rate and block size. At the

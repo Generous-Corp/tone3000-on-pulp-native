@@ -200,6 +200,67 @@ t3k::a2::MeasuredTimingCell& findCell(t3k::a2::MeasuredTimingApproval& candidate
   throw std::runtime_error("synthetic approval is missing a calibration key");
 }
 
+void checkWorkerExclusions() {
+  using namespace t3k::a2;
+  using Reason = TimingSelectionReason;
+  auto approval = syntheticTimingApproval();
+  const auto select = [&](const MeasuredTimingPair& pair) {
+    return selectMeasuredTiming(&approval, "record", "digest", "lite", pair.sample_rate, pair.block_frames);
+  };
+  auto& excluded = approval.timings[4]; // 48 kHz / 64, distinct from the 128-frame baseline
+  auto& other = approval.timings[2];
+  excluded.four = {};
+  excluded.single = {};
+  require(select(other).reason == Reason::incomplete_approval, "Zero timings passed without evidence");
+  excluded.workerUnavailableSha256.back() = 1;
+  const auto result = select(excluded);
+  require(!result && result.reason == Reason::worker_deadline_missed && select(other).valid,
+          "Worker exclusion was lost or leaked to another shape");
+  auto held = approval;
+  held.recordId = "MacBookPro18,4-26C62-full.json";
+  held.tierId = "full";
+  const auto denied = selectMeasuredTiming(&held, held.recordId, held.sha256, held.tierId,
+                                           excluded.sample_rate, excluded.block_frames);
+  require(!denied && denied.reason == Reason::unstable_full_tier,
+          "A worker exclusion masked the held Full tier");
+  const std::array approvals{held};
+  const auto lookup = selectApprovedTiming(approvals, held.recordId, held.sha256, held.tierId,
+                                           excluded.sample_rate, excluded.block_frames, 3);
+  require(!lookup && lookup.reason == denied.reason,
+          "The linked approval lookup lost the held Full refusal");
+  const auto explanation = t3k::explainA2Gpu(timingSelectionReasonName(result.reason));
+  require(explanation.detail.find("Using CPU") != std::string_view::npos &&
+              explanation.summary == "A2 worker test failed" &&
+              explanation.summary != t3k::explainA2Gpu("deadline_missed").summary,
+          "Worker qualification failure must be distinct from a live audio deadline miss");
+  for (const auto instances : {1u, 4u}) {
+    auto& cell = findCell(approval, excluded.sample_rate,
+                          instances == 1 ? 128 : excluded.block_frames, instances);
+    cell.passed = false;
+    const auto overlap = select(excluded);
+    require(!overlap && overlap.reason == Reason::worker_deadline_missed,
+            "A failed calibration dependency masked the worker exclusion");
+    require(select(approval.timings[3]).reason == (instances == 1 ? Reason::failed_cell : Reason::selected),
+            "Worker denial changed eligibility at another block size");
+    cell.passed = true;
+  }
+  const auto checksum = a2TimingTableChecksum(std::span(&approval, 1));
+  excluded.workerUnavailableSha256.front() = 42;
+  require(checksum != a2TimingTableChecksum(std::span(&approval, 1)),
+          "Worker evidence is absent from the linked checksum");
+  excluded.single.shortest_outer_gap_ns = 1;
+  require(select(other).reason == Reason::inconsistent_approval, "Mixed worker measurements were accepted");
+  excluded.single = {};
+  other.single = {};
+  other.four = {};
+  other.workerUnavailableSha256.front() = 1;
+  require(select(excluded).reason == Reason::inconsistent_approval,
+          "Conflicting worker manifests admitted");
+  other.workerUnavailableSha256 = excluded.workerUnavailableSha256;
+  require(select(other).reason == Reason::worker_deadline_missed && select(approval.timings[0]).valid,
+          "Different exclusions from one worker run did not compose");
+}
+
 void checkFailedCellDependencies() {
   using namespace t3k::a2;
   using Reason = TimingSelectionReason;
@@ -915,6 +976,7 @@ int main() try {
   checkTimingApprovalIdentity();
   checkPriorFullFailure();
   checkFailedCellDependencies();
+  checkWorkerExclusions();
   checkFailedObservationBounds();
   checkTimingEvidence();
   checkScheduleStops();

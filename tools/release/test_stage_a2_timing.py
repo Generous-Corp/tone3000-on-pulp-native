@@ -30,12 +30,12 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def arm64_macho(section=None, suffix=b""):
+def arm64_macho(section=None, suffix=b"", *, prefix=b""):
     """Minimal thin arm64 Mach-O fixture with an optional DATA_CONST section."""
     commands = b""
     payload = b""
     if section is not None:
-        offset = 32 + 152
+        offset = 32 + 152 + len(prefix)
         payload = section
         segment = struct.pack(
             "<II16sQQQQiiII",
@@ -57,7 +57,7 @@ def arm64_macho(section=None, suffix=b""):
         )
     header = struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, 8,
                          1, len(commands), 0, 0)
-    return header + commands + payload + suffix
+    return header + commands + prefix + payload + suffix
 
 
 def fixtures(directory, sdk=SDK, provider=PROVIDER, *,
@@ -192,6 +192,28 @@ class TimingStaging(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mismatched timing rows"):
             self.verify_image(arm64_macho(None, identity + b"\0"), timing_bytes,
                               self.args.timing_sha256, pins, staged, pulp, dawn)
+
+    def test_worker_digest_bytes_are_not_independent_approval_markers(self):
+        path = Path(self.args.timing)
+        table = json.loads(path.read_bytes())
+        entry = table["records"][0]["timings"][0]
+        for marker in (timing.IDENTITY_PREFIX, timing.LINK_PREFIX):
+            with self.subTest(marker=marker):
+                # Only this opaque 32-byte digest contains the second prefix.
+                raw = marker.ljust(32, b"!")
+                entry.pop("single", None)
+                entry.pop("four", None)
+                entry["worker_unavailable_sha256"] = raw.hex()
+                path.write_bytes(_json(table))
+                self.args.timing_sha256 = digest(path)
+                pins, staged, data, _, linked, pulp, dawn = self.linked_fixture()
+                self.assertIn(raw, linked)
+                self.assertEqual(linked.count(marker), 2)
+                self.verify_image(arm64_macho(linked), data, self.args.timing_sha256,
+                                  pins, staged, pulp, dawn)
+                for image in (arm64_macho(linked, marker), arm64_macho(linked, prefix=marker)):
+                    with self.assertRaisesRegex(ValueError, "ambiguous"):
+                        self.verify_image(image, data, self.args.timing_sha256, pins, staged, pulp, dawn)
 
     def test_raw_marker_wrong_segment_and_overlapping_signature_are_rejected(self):
         pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
@@ -366,7 +388,7 @@ class TimingStaging(unittest.TestCase):
         timing.check_bundle(contents, identity, linked=linked, retired=True)
         with self.assertRaisesRegex(ValueError, "arm64 Mach-O"):
             timing.check_bundle(contents, identity, linked=linked)
-        for marker in (timing.IDENTITY_PREFIX, timing.LINK_MAGIC, b"__t3k_a2_timing"):
+        for marker in (timing.IDENTITY_PREFIX, b"T3K-A2-TIMING-LINK-v2", timing.LINK_MAGIC, b"__t3k_a2_timing"):
             with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "withdrawn"):
                 binary.write_bytes(helper + marker)
                 timing.check_bundle(contents, identity, linked=linked, retired=True)
@@ -378,7 +400,7 @@ class TimingStaging(unittest.TestCase):
         binary.parent.mkdir(parents=True)
         for flag, path in (("T3K_A2_OPT_OUT_BUNDLE_CONTENTS", contents),
                            ("T3K_A2_BUNDLE_ROOT", self.root / "reused build")):
-            for marker in (b"", timing.IDENTITY_PREFIX, timing.LINK_MAGIC, b"__t3k_a2_timing"):
+            for marker in (b"", timing.IDENTITY_PREFIX, b"T3K-A2-TIMING-LINK-v2", timing.LINK_MAGIC, b"__t3k_a2_timing"):
                 binary.write_bytes(b"\0\xff" + b"x" * 8192 + marker + b"\0")
                 cmd = ["cmake", f"-D{flag}={path}", "-P", str(module)]
                 result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
@@ -442,6 +464,15 @@ class TimingStaging(unittest.TestCase):
         if not wrapper:
             self.skipTest("set T3K_GOVERNED_BUILD for the incremental CMake check")
         module = Path(__file__).resolve().parents[2] / "native/cmake/A2CalibrationResources.cmake"
+        # Compile an actual exclusion and a positive tier for the same key.
+        # The header's static assertion binds both to the linked image.
+        manifest_path = Path(self.args.timing)
+        manifest = json.loads(manifest_path.read_bytes())
+        first_record = min(manifest["records"], key=lambda row: row["filename"])
+        first_record["timings"][0] = dict(sample_rate=44100, block_frames=32,
+                                          worker_unavailable_sha256="bc" * 32)
+        manifest_path.write_bytes(_json(manifest))
+        self.options["T3K_A2_TIMING_MANIFEST_SHA256"] = digest(manifest_path)
         generated = self.root / "generated"
         generated.mkdir()
         (generated / timing.TIMING_HEADER).write_text("#error shadow timing table won the search order\n")
@@ -471,7 +502,9 @@ class TimingStaging(unittest.TestCase):
             '#if defined(EXPECT_TIMING) != defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS)\n'
             '#error timing macro mismatch\n#endif\n#ifdef EXPECT_TIMING\n'
             '#include T3K_A2_MEASURED_TIMING_HEADER\n'
-            'static_assert(t3k::a2::a2MeasuredTimingApprovals.size() == 2);\n#endif\n'
+            'static_assert(t3k::a2::a2MeasuredTimingApprovals.size() == 2);\n'
+            'static_assert(t3k::a2::a2MeasuredTimingApprovals[0].timings[0].workerUnavailableSha256[31] == 0xbc);\n'
+            'static_assert(t3k::a2::a2MeasuredTimingApprovals[1].timings[0].workerUnavailableSha256[31] == 0);\n#endif\n'
             'int fixture() { return 0; }\n')
         (self.root / "entry.cpp").write_text(
             'int fixture(); int main() { return fixture(); }\n')

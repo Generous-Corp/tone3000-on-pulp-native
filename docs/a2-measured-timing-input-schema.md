@@ -43,6 +43,26 @@ build)` filename target. Each supplied outer gap remains a per-lane measured
 value. Keep an observation longer than one host period intact. The selector
 bounds the usable value by the nominal interval and both lane counts.
 
+If either worker trial misses a deadline, retain that key with only
+`sample_rate`, `block_frames` and `worker_unavailable_sha256`. The last field
+is the nonzero lowercase SHA-256 of the independently reviewed worker
+manifest, common to every such entry on the target. The original manifest
+must retain all 36 attempted trials, complete lanes and intact raw evidence.
+Only a measured deadline miss can use this form. An unrun, blocked or
+malformed trial invalidates the submission. Omit both lane objects on the
+excluded key. Both instance counts stay on CPU for this tier and shape.
+Before supplying the timing input, the evidence producer and independent
+reviewer must hash the retained worker manifest, verify the 36 raw trials,
+match each exclusion to the missed deadline, and retain a separate review
+receipt naming the reviewer, the reviewed worker manifest SHA-256, and
+the exact timing input SHA-256. Reject a missing review or a mismatched
+pin before using that input. The
+header generator and staging tool receive only the timing input and
+calibration data. They check digest syntax and consistency only. The linked
+v3 section stores the 32-byte worker digest on excluded keys and zeroes on
+measured keys. A matching table checksum cannot attest to that upstream
+review or authorize release.
+
 The staged bytes must be the producer's non-synthetic calibration JSON. The
 generator checks the canonical filename and tier, authenticated GPU identity,
 and all 12 required cells. A passing cell needs at least 10,000 paced
@@ -61,13 +81,17 @@ Both instance counts require a passing one-stream 128-frame baseline at
 that rate and a passing four-stream observation at that exact buffer size.
 A failed baseline excludes its whole rate. A failed four-stream observation
 normally excludes just that rate and buffer size. Each approved record
-needs at least one remaining usable pair.
+needs at least one unexcluded pair that passes both dependencies and has
+an integer strictly inside the selector's [timing window](../native/tools/A2TimingApprovalSchema.md#selection-and-eligibility).
+If none survives, generation fails. A tight window alone is not evidence
+of a worker deadline miss.
 
 On MacBookPro18,4 build 26C62, A2 Full uses CPU at every setting because
 two undisturbed runs missed deadlines at different rates and buffer sizes.
 A new passing digest cannot reopen the tier. Validate the original Full
-record and timing inputs as evidence, then omit that target's Full row
-from both the generated approvals and linked table. Keep Lite eligible
+record and timing inputs as evidence even if all nine keys are worker
+exclusions. Omit that target's Full row from both the generated approvals
+and linked table. Keep Lite eligible
 under its own checks. Both `lite` and `full` input records are required for
 each target. The GPU registry ID may change after restart. Both tiers must still
 match on GPU name, vendor, device and authenticated native device ID. Pulp

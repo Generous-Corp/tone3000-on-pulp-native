@@ -14,6 +14,7 @@ from a2_measured_timing import (
     _failed_submission_window,
     measured_header,
     timing_link_blob,
+    timing_link_checksum,
 )
 from stage_a2_timing import timing_identity
 
@@ -154,6 +155,122 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, reason):
             timing_link_blob(data, records, SDK, PROVIDER, "a" * 64, hashlib.sha256(data).hexdigest(), b"id")
 
+    @staticmethod
+    def exclude(entry, index, digest="bc" * 32):
+        pair = entry["timings"][index]
+        entry["timings"][index] = {
+            "sample_rate": pair["sample_rate"], "block_frames": pair["block_frames"],
+            "worker_unavailable_sha256": digest}
+
+    def test_explicit_worker_exclusion_binds_digest_to_one_tier_and_shape(self):
+        manifest = json.loads(self.manifest)
+        entry = next(r for r in manifest["records"] if r["filename"] == FULL)
+        checksums = set()
+        for digest in ("bc" * 32, "de" * 32):
+            self.exclude(entry, 4, digest)
+            data = _json(manifest)
+            header = self.generate(data)
+            self.assertIn(b"{48000, 64, {}, {}, {", header)
+            self.assertEqual(header.count(b"{48000, 64, {1200, 50000}, {1200, 40000}}"), 1)
+            timing = hashlib.sha256(data).hexdigest()
+            calib = "a" * 64
+            blob = timing_link_blob(data, self.records, SDK, PROVIDER, calib, timing,
+                                    timing_identity(calib, timing, header))
+            self.assertEqual(blob.count(struct.pack("<IIQQQQ32s", 48000, 64, 0, 0, 0, 0,
+                                                    bytes.fromhex(digest))), 1)
+            checksums.add(timing_link_checksum(blob))
+        self.assertEqual(len(checksums), 2)
+
+    def test_checksum_rejects_wrong_magic_with_valid_version_and_rows(self):
+        blob = timing_link_blob(self.manifest, self.records, SDK, PROVIDER, "a" * 64,
+                                hashlib.sha256(self.manifest).hexdigest(), b"id")
+        self.assertIsInstance(timing_link_checksum(blob), int)
+        for location in (0, 31):  # first byte and padding in the 32-byte magic
+            changed = bytearray(blob)
+            changed[location] ^= 1
+            with self.subTest(location=location), self.assertRaisesRegex(ValueError, "invalid linked timing blob"):
+                timing_link_checksum(bytes(changed))
+
+    def test_worker_unavailable_rejects_absent_or_contradictory_proof(self):
+        for digest in ("", "0" * 64, "A" * 64, "1" * 63, 5, None):
+            manifest = json.loads(self.manifest)
+            self.exclude(manifest["records"][0], 4, digest)
+            self.assert_rejected(manifest, self.pins, self.records, "worker_unavailable_sha256")
+        for key in ("single", "four", "extra"):
+            manifest = json.loads(self.manifest)
+            entry = manifest["records"][0]
+            original = entry["timings"][4]
+            self.exclude(entry, 4)
+            entry["timings"][4][key] = original.get(key, True)
+            self.assert_rejected(manifest, self.pins, self.records, "timings")
+        manifest = json.loads(self.manifest)
+        for entry, digest in zip(manifest["records"], ("a" * 64, "b" * 64)):
+            self.exclude(entry, 0, digest)
+        self.assert_rejected(manifest, self.pins, self.records, "worker manifest")
+
+    def test_worker_exclusion_cannot_hide_the_last_good_calibration_pair(self):
+        record = _record("lite")
+        for cell in record["cells"]:
+            if cell["instances"] == 4 and (cell["host_sample_rate"], cell["host_block_size"]) != (48000, 64):
+                _fail(cell, invalid=1)
+        manifest, pins, records = self.inputs(_json(record))
+        entry = next(r for r in manifest["records"] if r["filename"] == LITE)
+        self.exclude(entry, 4)
+        self.assert_rejected(manifest, pins, records, "no selectable timing window")
+
+    def test_last_worker_pair_needs_a_strict_integer_window(self):
+        # 9 us plus reserve and allowance requires 12,000 ns. At 48 kHz/64
+        # that spans six callbacks. At 44.1 kHz/32 it spans eleven.
+        for index, low in ((4, 2000), (0, 1091)):
+            for lane in ("single", "four"):
+                with self.subTest(index=index, lane=lane):
+                    manifest = json.loads(self.manifest)
+                    entry = manifest["records"][0]
+                    for i in range(9):
+                        if i != index:
+                            self.exclude(entry, i)
+                    measured = entry["timings"][index][lane]
+                    for gap in (1, low + 1):
+                        measured["shortest_outer_gap_ns"] = gap
+                        self.assert_rejected(manifest, self.pins, self.records, "no selectable timing window")
+                    measured["shortest_outer_gap_ns"] = low + 2
+                    data = _json(manifest)
+                    header = self.generate(data)
+                    self.assertEqual(header.count(b"{}, {}, {"), 8)
+                    blob = timing_link_blob(data, self.records, SDK, PROVIDER, "a" * 64,
+                                            hashlib.sha256(data).hexdigest(), b"id")
+                    self.assertEqual(blob.count(bytes.fromhex("bc" * 32)), 8)
+                    self.exclude(entry, index)
+                    self.assert_rejected(manifest, self.pins, self.records, "no selectable timing window")
+
+    def test_tight_measurements_are_preserved_only_with_a_usable_neighbor(self):
+        manifest = json.loads(self.manifest)
+        pairs = manifest["records"][1]["timings"]
+        for pair in pairs:
+            pair["four"]["shortest_outer_gap_ns"] = 1
+        self.assert_rejected(manifest, self.pins, self.records, "no selectable timing window")
+        pairs[-1]["four"]["shortest_outer_gap_ns"] = 40_000
+        data = _json(manifest)
+        self.assertEqual(self.generate(data).count(b"{1200, 50000}, {1200, 1}"), 8)
+        blob = timing_link_blob(data, self.records, SDK, PROVIDER, "a" * 64,
+                                hashlib.sha256(data).hexdigest(), b"id")
+        self.assertEqual(blob.count(struct.pack("<QQQQ32s", 1200, 50000, 1200, 1, bytes(32))), 8)
+
+    def test_last_pair_caps_both_delivery_dependencies_at_the_host_period(self):
+        for index in (5, 7):  # Exact four-stream cell or 128-frame baseline at 48 kHz.
+            record = _record("lite")
+            cell = record["cells"][index]
+            cell["delivery_us"][-1][0] = cell["summary"]["worst_us"] = 6666
+            manifest, pins, records = self.inputs(_json(record))
+            entry = manifest["records"][0]
+            for i in range(9):
+                if i != 4:
+                    self.exclude(entry, i)
+            # 8,000,400 ns fits the observed gaps but exceeds six host periods.
+            for lane in ("single", "four"):
+                entry["timings"][4][lane]["shortest_outer_gap_ns"] = 2_000_000
+            self.assert_rejected(manifest, pins, records, "no selectable timing window")
+
     def test_failed_four_preserves_record_identity_and_linked_observations(self):
         record = _record("full")
         failed = record["cells"][5]
@@ -174,16 +291,16 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
         self.assertEqual(header.count(b"{48000, 128, 1, 9, 112500, 112500, true}"), 2)
         self.assertEqual(header.count(b"{48000, 64, {1200, 50000}, {1200, 40000}}"), 2)
 
-        # Decode the existing v2 layout independently of the generator constants.
+        # Decode the v3 layout independently of the generator constants.
         calibration = "a" * 64
         timing = hashlib.sha256(data).hexdigest()
         identity = timing_identity(calibration, timing, header)
         blob = timing_link_blob(data, records, sdk, PROVIDER, calibration, timing, identity)
         record_prefix = struct.Struct("<128s32s8s")
         cell = struct.Struct("<IIIIQQQB7x")
-        pair = struct.Struct("<IIQQQQ")
+        pair = struct.Struct("<IIQQQQ32s")
         stride = record_prefix.size + 12 * cell.size + 9 * pair.size
-        prefix = struct.pack("<32sIIII32s32s256s", b"T3K-A2-TIMING-LINK-v2", 2, 2, stride,
+        prefix = struct.pack("<32sIIII32s32s256s", b"T3K-A2-TIMING-LINK-v3", 3, 2, stride,
                              len(identity), bytes.fromhex(calibration), bytes.fromhex(timing), identity)
         self.assertEqual(blob[:len(prefix)], prefix)
         self.assertEqual(len(blob), len(prefix) + 2 * stride)
@@ -193,7 +310,7 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
         self.assertEqual(cell.unpack_from(blob, cells + 5 * cell.size),
                          (48000, 64, 4, 0, 31, failed_callbacks, failed_quanta, 0))
         self.assertEqual(pair.unpack_from(blob, cells + 12 * cell.size + 4 * pair.size),
-                         (48000, 64, 1200, 50000, 1200, 40000))
+                         (48000, 64, 1200, 50000, 1200, 40000, bytes(32)))
         self.assertEqual(records[FULL], raw)
         with self.assertRaisesRegex(ValueError, "hash mismatch"):
             measured_header(data, pins, {**records, FULL: raw.rstrip()}, sdk, PROVIDER)
@@ -376,8 +493,21 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
                 self.assertIn(b"MacBookPro18,4-26C62-lite.json", output)
                 self.assertNotIn(b"MacBookPro18,4-26C62-full.json", output)
             self.assertEqual(struct.unpack_from("<I", linked, 36)[0], 1)
-            # Omission must happen after checking the original evidence.
+            # No positive worker observations are needed for this held tier.
             full = manifest["records"][1]
+            full["timings"] = list(full["timings"])  # Fixture shares the original list with Lite.
+            for i in range(9):
+                self.exclude(full, i)
+            excluded = _json(manifest)
+            self.assertEqual(self.generate(excluded, pins, records), header)
+            held = timing_link_blob(excluded, records, SDK, PROVIDER, "a" * 64,
+                                    hashlib.sha256(excluded).hexdigest(), b"id")
+            self.assertEqual(timing_link_checksum(held), timing_link_checksum(linked))
+            self.assertNotIn(full["filename"].encode(), held)
+            # Omission must happen after checking the original evidence.
+            self.exclude(full, 0, "0" * 64)
+            self.assert_rejected(manifest, pins, records, "worker_unavailable_sha256")
+            self.exclude(full, 0)
             broken = json.loads(records[full["filename"]])
             broken["cells"].pop()
             raw = records[full["filename"]] = _json(broken)
