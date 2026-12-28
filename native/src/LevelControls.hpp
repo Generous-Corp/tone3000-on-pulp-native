@@ -32,9 +32,11 @@ namespace t3k {
 class LevelControls final : public vellum::view::View {
   using CatalogActivity = CatalogRefreshPolicy::Activity;
 public:
-  LevelControls(pulp::vellum::EditorEnv& env, pulp::format::Processor& processor)
-      : processor_(static_cast<Processor&>(processor)),
-        presetFolder_(userPresetDirectory()), params_(env.params) {
+  enum class Context { plugin, offlineTierTest };
+  LevelControls(pulp::vellum::EditorEnv& env, pulp::format::Processor& processor,
+                Context context = Context::plugin)
+      : processor_(static_cast<Processor&>(processor)), offlineTierTest_(context == Context::offlineTierTest),
+        presetFolder_(offlineTierTest_ ? std::filesystem::path{} : userPresetDirectory()), params_(env.params) {
     PULP_TRACE_SCOPE_NAMED("lifecycle", "tone3000_editor_construct");
     flex().direction = vellum::view::FlexDirection::column;
     auto controls = std::make_unique<vellum::view::View>();
@@ -267,9 +269,9 @@ public:
       const auto tiers = processor_.blockTierOptions(selected_);
       if (auto settings = processor_.blockSettings(selected_); settings && tiers) {
         settings->modelSize = tiers->sizeFor(full);
-        updateSelectedSettings(*settings);
-        refreshBlock();
+        updateSelectedSettings(*settings, lastRestoreGeneration_);
       }
+      refreshBlock();
     }, [this] {
       if (auto settings = processor_.blockSettings(selected_); settings && processor_.blockIsModel(selected_)) {
         settings->normalizeModel = !settings->normalizeModel;
@@ -378,7 +380,8 @@ public:
                               processor_.hasBranchedRouting());
     main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
     add_child(std::move(main));
-    auto settings = std::make_unique<SettingsScreen>(editorPreferencesPath(), [this] { showSettings(false); },
+    auto settings = std::make_unique<SettingsScreen>(offlineTierTest_ ? std::string{} : editorPreferencesPath(),
+        [this] { showSettings(false); },
         [this](bool show) {
           showGate_ = show;
           updateGateVisibility();
@@ -388,8 +391,10 @@ public:
     updatePitchVisibility();
     settings_->set_visible(false);
     add_child(std::move(settings));
-    addAboutView();
-    addCatalogView();
+    if (!offlineTierTest_) {
+      addAboutView();
+      addCatalogView();
+    }
     refreshBlock();
   }
 
@@ -422,6 +427,8 @@ public:
   }
 
   void editor_idle() {
+    if (processor_.restoreGeneration() != lastRestoreGeneration_) refreshBlock();
+    if (offlineTierTest_) return; // Never start catalog, artwork or saved sign-in work in the harness.
     updateGateVisibility();
     updatePitchVisibility();
     refreshAlign();
@@ -581,7 +588,7 @@ public:
     modelPickerJob_.cancel();
     modelPickerRequest_.reset();
     main_->closeModelPicker();
-    if (catalog_->visible() || (signIn_ && signIn_->visible())) closeCatalog();
+    if ((catalog_ && catalog_->visible()) || (signIn_ && signIn_->visible())) closeCatalog();
     stopMetering();
   }
 
@@ -1507,6 +1514,7 @@ private:
   }
 
   void refreshBlock() {
+    lastRestoreGeneration_ = processor_.restoreGeneration();
     refreshHistory();
     refreshAlign();
     updateMainGpuStatus(processor_.gpuStatus());
@@ -1518,7 +1526,7 @@ private:
     for (std::size_t index = 0; index < count; ++index) {
       auto names = processor_.blockNames(index);
       std::shared_ptr<CatalogArtwork> artwork;
-      if (!names.artwork.empty()) {
+      if (!offlineTierTest_ && !names.artwork.empty()) {
         auto [entry, added] = visibleArtwork.try_emplace(names.artwork);
         if (added) {
           const auto existing = chainArtwork_.find(names.artwork);
@@ -1555,7 +1563,8 @@ private:
           processor_.blockIsModel(selected_) ? "NAM" : "IR", selected_, count, settings->enabled,
           std::move(names.tone), std::move(names.model), tiers.has_value(), selectedArtwork,
           names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_, std::move(gearLabel), settings->eq, names.toneId,
-          tiers && tiers->high(), tiers && tiers->a2 && settings_->fullDefault(), settings_->showsBlockSize(),
+          tiers && tiers->high(), tiers && tiers->a2 && settings_->fullDefault(),
+          offlineTierTest_ || settings_->showsBlockSize(),
           settings_->showsBlockNormalize() && processor_.blockIsModel(selected_), settings->normalizeModel,
           names.modelPosition, names.modelCount, tiers && !tiers->a2, tiers && !tiers->high() && !tiers->low()});
     } else {
@@ -1591,7 +1600,7 @@ private:
       try {
         if (auto settings = processor_.blockSettings(selected_)) {
           update(*settings, on);
-          processor_.setBlockSettings(selected_, *settings);
+          processor_.setBlockSettings(selected_, *settings, lastRestoreGeneration_);
         }
       } catch (const std::exception& error) {
         status_->set_text(error.what());
@@ -1614,9 +1623,9 @@ private:
     row.add_child(std::move(knob));
   }
 
-  void updateSelectedSettings(BlockSettings settings) {
+  void updateSelectedSettings(BlockSettings settings, std::optional<uint64_t> generation = {}) {
     try {
-      if (processor_.setBlockSettings(selected_, settings)) refreshHistory();
+      if (processor_.setBlockSettings(selected_, settings, generation)) refreshHistory();
     } catch (const std::exception& error) {
       status_->set_text(error.what());
       if (detailOpen_) showMainNotice(error.what());
@@ -1752,6 +1761,7 @@ private:
   }
 
   Processor& processor_;
+  const bool offlineTierTest_;
   PresetFolder presetFolder_;
   pulp::vellum::ParamPortModel& params_;
   MainScreen* main_ = nullptr;
@@ -1828,6 +1838,7 @@ private:
   vellum::view::ToggleButton* normalize_ = nullptr;
   vellum::view::ToggleButton* stereoIr_ = nullptr;
   std::size_t selected_ = 0;
+  uint64_t lastRestoreGeneration_ = 0;
   std::array<vellum::view::Knob*, 3> blockKnobs_{};
   std::vector<vellum::view::ParameterBinding> bindings_;
   vellum::platform::MainThreadScope dialogScope_;

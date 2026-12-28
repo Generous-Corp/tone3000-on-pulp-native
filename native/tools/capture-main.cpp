@@ -1,7 +1,10 @@
 #include "src/CatalogViews.hpp"
+#include "src/LevelControls.hpp"
 #include "src/MainScreen.hpp"
 #include "src/SettingsScreen.hpp"
+#include "A2Fixture.hpp"
 
+#include <pulp/format/headless.hpp>
 #include <pulp/runtime/trace_session.hpp>
 
 #include <vellum/canvas/skia_canvas.hpp>
@@ -13,7 +16,9 @@
 #include <fstream>
 #include <iostream>
 #include <optional>
+#include <stdexcept>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -187,6 +192,150 @@ int checkBlockOptions() {
   if (click(206, 149, "Use A2-Full for this block") || click(174, 149, "Use A2-Lite for this block")) return 1;
   std::cout << "Block options track A2 and generic tiers, single models, normalization and bypass.\n";
   return 0;
+}
+
+class CaptureEditorContext final : public pulp::format::EditorContext {
+public:
+  explicit CaptureEditorContext(pulp::format::ParamPort& params) : params_(params) {}
+  pulp::format::ParamPort& params() override { return params_; }
+  pulp::format::VisualPort* visuals() override { return nullptr; }
+  bool request_resize(const pulp::format::EditorSize&) override { return true; }
+  bool host_action(const pulp::format::HostActionRequest&) override { return false; }
+  pulp::format::EditorHostKind host_kind() const override { return pulp::format::EditorHostKind::standalone; }
+
+private:
+  pulp::format::ParamPort& params_;
+};
+
+int checkEditorRestoreTierActions() try {
+  using namespace t3k::fixtures;
+  using Button = vellum::view::TextButton;
+  using Role = vellum::view::View::AccessRole;
+  const auto bytes = [](const Json& root) {
+    const auto text = root.dump();
+    return std::vector<std::uint8_t>(text.begin(), text.end());
+  };
+  const auto factory = []() -> std::unique_ptr<pulp::format::Processor> {
+    return std::make_unique<t3k::Processor>(std::string{});
+  };
+  // Independent hosts prevent replacement policy from seeding the restore fixtures.
+  const auto save = [&](const Json& root, float size) {
+    pulp::format::HeadlessHost source(factory);
+    auto& rig = static_cast<t3k::Processor&>(*source.processor());
+    rig.loadCatalogAsset(bytes(root), true, false);
+    auto settings = rig.blockSettings(0).value();
+    settings.modelSize = size;
+    if (!rig.setBlockSettings(0, settings)) throw std::runtime_error("cannot seed model size");
+    return source.save_state();
+  };
+  auto generic = a2Container();
+  for (auto& entry : generic["config"]["submodels"]) {
+    entry["model"] = {{"version", "0.5.0"}, {"architecture", "Linear"}, {"sample_rate", 48000},
+                      {"config", {{"receptive_field", 1}, {"bias", false}}},
+                      {"weights", Json::array({entry.at("max_value")})}};
+  }
+  const auto genericState = save(generic, 0.0f);
+  auto reversed = a2Container();
+  auto& children = reversed["config"]["submodels"];
+  const auto lite = children.at(0);
+  const auto full = children.at(1);
+  children = Json::array({full, lite});
+  children[0]["max_value"] = 0.375;
+  children[1]["max_value"] = 1.0;
+  const auto reversedState = save(reversed, 1.0f);
+  const auto reversedFullState = save(reversed, 0.25f);
+  auto single = a2Container();
+  single["config"]["submodels"] = Json::array({full});
+  const auto singleState = save(single, 0.0f);
+
+  pulp::format::HeadlessHost host(factory);
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  const auto restore = [&](const char* name, const auto& state) {
+    const auto generation = processor.restoreGeneration();
+    if (!host.load_state(state) || processor.restoreGeneration() != generation + 1)
+      throw std::runtime_error(std::string(name) + " restore failed or generation did not advance");
+  };
+  restore("generic", genericState);
+  pulp::format::StateStoreParamPort port(processor.state());
+  pulp::vellum::ParamPortModel params(port);
+  CaptureEditorContext context(port);
+  pulp::vellum::EditorEnv env(context, params);
+  t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest);
+  editor.set_bounds({0, 0, 1024, 614});
+  editor.editor_opened();
+  const auto button = [&](float x, float y, const char* label) {
+    editor.layout_children_if_needed();
+    auto* hit = editor.hit_test({x, y});
+    auto* action = dynamic_cast<Button*>(hit);
+    if (!action || action->label() != label || action->access_label() != label || !action->is_enabled())
+      throw std::runtime_error(std::string("expected enabled '") + label + "', hit '" +
+                               (hit ? hit->access_label() : "<nothing>") + "'");
+    return action;
+  };
+  const auto click = [](Button* action) {
+    action->on_mouse_down({8, 8});
+    action->on_mouse_up({8, 8});
+  };
+  click(button(226, 267, "NAM block 1"));
+  const auto check = [&](const char* step, bool a2, bool high, float size) {
+    const auto settings = processor.blockSettings(0);
+    if (!settings || settings->modelSize != size)
+      throw std::runtime_error(std::string(step) + " expected size " + std::to_string(size) +
+                               ", got " + (settings ? std::to_string(settings->modelSize) : "no block"));
+    if (a2) {
+      const auto child = t3k::importA2Model(bytes(reversed), settings->modelSize);
+      if (!child || child->index != (high ? 0 : 1) ||
+          child->kind != (high ? t3k::A2Model::Kind::Full : t3k::A2Model::Kind::Lite))
+        throw std::runtime_error(std::string(step) + " selected the wrong reversed child");
+    }
+    auto* low = button(174, 149, a2 ? "Use A2-Lite for this block" : "Use minimum size for this block");
+    auto* upper = button(206, 149, a2 ? "Use A2-Full for this block" : "Use maximum size for this block");
+    for (auto* action : {low, upper}) {
+      const auto expected = (action == upper) == high ? "true" : "false";
+      if (action->access_role() != Role::radio || action->access_checked() != expected)
+        throw std::runtime_error(std::string(step) + " " + action->label() + " expected radio checked=" +
+                                 expected + ", got " + action->access_checked());
+    }
+    std::cout << step << " size " << size << ", " << (high ? upper : low)->label() << " checked\n";
+    return std::pair{low, upper};
+  };
+
+  click(check("generic restore", false, false, 0.0f).second);
+  check("maximum click", false, true, 1.0f);
+  restore("reversed Lite", reversedState);
+  editor.editor_idle();
+  click(check("reversed restore", true, false, 1.0f).second);
+  auto [low, high] = check("Full click", true, true, 0.0f);
+
+  // A restore between paint and dispatch must not let the old Lite action
+  // overwrite a saved intermediate Full value before the next idle tick.
+  restore("reversed Full", reversedFullState);
+  click(low);
+  if (host.save_state() != reversedFullState) throw std::runtime_error("stale Lite click changed restored state");
+  editor.editor_idle();
+  click(check("stale click ignored", true, true, 0.25f).first);
+  check("Lite click", true, false, 1.0f);
+
+  restore("single", singleState);
+  editor.editor_idle();
+  button(139, 149, "Bypass block"); // Detail must still be open.
+  if (processor.blockTierOptions(0) || low->visible() || high->visible())
+    throw std::runtime_error("single child retained tier controls");
+  for (float x : {174.f, 206.f}) {
+    auto* hit = editor.hit_test({x, 149});
+    if (hit && hit->access_role() == Role::radio)
+      throw std::runtime_error("single child retained action " + hit->access_label());
+  }
+  // Simulate a queued accessibility action after both buttons disappeared.
+  low->on_click();
+  high->on_click();
+  if (host.save_state() != singleState) throw std::runtime_error("hidden action modified single-child state");
+  editor.editor_closing();
+  std::cout << "Single-child restore removed both tier actions with detail open.\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << "Editor restore tier check failed: " << error.what() << '\n';
+  return 1;
 }
 
 int checkGallery() {
@@ -598,6 +747,8 @@ int checkBlockEqControls() {
 
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-block-options") return checkBlockOptions();
+  if (argc == 2 && std::string_view(argv[1]) == "--check-editor-restore-tier-actions")
+    return checkEditorRestoreTierActions();
   if (argc == 3 && std::string_view(argv[1]) == "--check-settings") return checkSettings(argv[2]);
   if (argc == 2 && std::string_view(argv[1]) == "--check-gallery") return checkGallery();
   if (argc == 2 && std::string_view(argv[1]) == "--check-presets") return checkPresetControls();
@@ -644,7 +795,7 @@ int main(int argc, char** argv) {
   const bool tuner = tunerFixture != std::end(tunerFixtures);
   if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings &&
       !mono && !catalogCards && !routed) {
-    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--tuner|--settings] or --check-gallery or --check-presets\n"
+    std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--tuner|--settings] or --check-gallery or --check-presets or --check-editor-restore-tier-actions\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"
                  "       tone3000-capture-main <capture.png> --catalog-cards\n"
                  "       tone3000-capture-main <capture.png> --routed [<reference fixture images>]\n"

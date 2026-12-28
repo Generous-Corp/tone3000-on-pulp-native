@@ -400,6 +400,16 @@ void Processor::installBlock(BlockAsset asset, bool append,
     const auto& previous = destination->settings;
     if (destination->asset.index() == block.asset.index()) {
       block.settings = previous;
+      const auto previousModel = std::get_if<ModelAsset>(&destination->asset);
+      const auto replacementModel = std::get_if<ModelAsset>(&block.asset);
+      if (previousModel && replacementModel) {
+        const auto previousTier = (*previousModel)->stage.tierOptions(previous.modelSize);
+        const auto replacementTier = (*replacementModel)->stage.tierOptions(previous.modelSize);
+        if (previousTier && replacementTier && previousTier->a2 == replacementTier->a2) {
+          if (previousTier->low()) block.settings.modelSize = replacementTier->sizeFor(false);
+          if (previousTier->high()) block.settings.modelSize = replacementTier->sizeFor(true);
+        }
+      }
     } else {
       // Tier, normalization, stereo routing and default mix are asset-specific.
       block.settings.input = previous.input;
@@ -718,6 +728,11 @@ std::size_t Processor::blockCount() const {
   return rig_->blocks.size();
 }
 
+uint64_t Processor::restoreGeneration() const {
+  std::lock_guard lock(rigMutex_);
+  return rig_->restoreGeneration;
+}
+
 std::optional<BlockSettings> Processor::blockSettings(std::size_t index) const {
   std::lock_guard lock(rigMutex_);
   if (index >= rig_->blocks.size()) return std::nullopt;
@@ -750,8 +765,11 @@ bool Processor::blockHasStereoIr(std::size_t index) const {
   return ir && (*ir)->stage.hasStereoKernel();
 }
 
-bool Processor::setBlockSettings(std::size_t index, BlockSettings settings) {
+bool Processor::setBlockSettings(std::size_t index, BlockSettings settings,
+                                 std::optional<uint64_t> expectedRestoreGeneration) {
   std::lock_guard lock(rigMutex_);
+  // A host restore may have overtaken a click on the previous tier labels.
+  if (expectedRestoreGeneration && *expectedRestoreGeneration != rig_->restoreGeneration) return false;
   if (index >= rig_->blocks.size() || !validBlockSettings(settings)) return false;
   const auto& current = rig_->blocks[index];
   const auto model = std::get_if<ModelAsset>(&current.asset);
