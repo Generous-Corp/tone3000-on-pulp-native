@@ -5,6 +5,24 @@ function(_t3k_check_retired contents)
     if(EXISTS "${_a2_retired}" OR IS_SYMLINK "${_a2_retired}")
         message(FATAL_ERROR "Stale A2 calibration directory after opt-out: ${_a2_retired}. Remove the generated bundle before rebuilding.")
     endif()
+    # An omitted product can retain its table even if its resource directory
+    # has already gone. Scan each image, including all slices of helpers,
+    # without adding a Python requirement to ordinary CPU-only builds.
+    set(_macos "${contents}/MacOS")
+    if(IS_SYMLINK "${_macos}")
+        message(FATAL_ERROR "Linked executable directory during A2 retirement: ${_macos}")
+    endif()
+    file(GLOB _images LIST_DIRECTORIES FALSE "${_macos}/*")
+    foreach(_image IN LISTS _images)
+        if(IS_SYMLINK "${_image}")
+            message(FATAL_ERROR "Linked executable during A2 retirement: ${_image}")
+        endif()
+        file(STRINGS "${_image}" _stale LIMIT_COUNT 1 NO_HEX_CONVERSION
+            REGEX "T3K-A2-TIMING-v1=|T3K-A2-TIMING-LINK-v2|__t3k_a2_timing")
+        if(NOT "${_stale}" STREQUAL "")
+            message(FATAL_ERROR "Bundle retains a withdrawn timing approval after opt-out: ${_image}")
+        endif()
+    endforeach()
 endfunction()
 
 if(CMAKE_SCRIPT_MODE_FILE AND DEFINED T3K_A2_OPT_OUT_BUNDLE_CONTENTS)

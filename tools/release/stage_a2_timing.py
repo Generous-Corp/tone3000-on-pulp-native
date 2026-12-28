@@ -103,11 +103,13 @@ def _linked_section(data):
 def executable_identity(source, expected, *, linked=None):
     """Check that exactly one approved table is mapped in the linked product."""
     with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
-        section = _linked_section(data)
         if expected is None:
-            require(section is None and data.find(IDENTITY_PREFIX) < 0 and data.find(LINK_MAGIC) < 0,
+            # Retirement also visits unrelated nested helpers. A universal
+            # helper is fine only when no slice has timing evidence.
+            require(all(data.find(tag) < 0 for tag in (IDENTITY_PREFIX, LINK_MAGIC, b"__t3k_a2_timing")),
                     "linked product retains a withdrawn timing approval")
             return
+        section = _linked_section(data)
         require(linked is not None and section == linked and expected + b"\0" in section,
                 "linked product has mismatched timing approval or mismatched timing rows")
         for marker in (IDENTITY_PREFIX, LINK_MAGIC):
