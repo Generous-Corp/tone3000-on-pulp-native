@@ -102,12 +102,12 @@ private:
       // The shadow borrows this exact tier from its first prewarm onward.
       if (auto* slimmable = dynamic_cast<nam::SlimmableModel*>(model_.get()))
         slimmable->SetSlimmableSize(modelSize);
-      if (preserveGpuDelay && !gpuModel.empty())
-        a2_.refuse("delivery_stopped");
-      else if (cells && !cells->hasCapacity && !gpuModel.empty()) {
+      if (cells && !cells->hasCapacity && !gpuModel.empty()) {
         a2_.refuse("stream_capacity");
         replacingDelayedA2 = false;
-      } else if (cells && (gpuModel.empty() || !hostFrames)) {
+      } else if (preserveGpuDelay && !gpuModel.empty())
+        a2_.refuse("delivery_stopped");
+      else if (cells && (gpuModel.empty() || !hostFrames)) {
         // Check eligible configurations without starting a provider. A saved
         // GPU preference keeps the eventual latency from the first sample.
         std::string_view problem = "host_cell_not_measured";

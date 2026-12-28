@@ -929,6 +929,77 @@ void checkObservedFailedFifth(const Bytes& bytes) {
   slots.simulateAll = false;
 }
 
+void checkObservedUndoFifth(const Bytes& bytes) {
+  check(!slots.live, "Leaked slot before observed undo");
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  for (int i = 0; i < 5; ++i) p.loadCatalogAsset(bytes, true, true);
+  check(p.removeBlock(0), "Could not remove first block before preparation");
+  p.setGpuRequested(true);
+  host.prepare(48000, 4096, 2, 2);
+  check(p.latency_samples() == 4 * delay && p.undoChain() && p.blockCount() == 5,
+        "Could not restore a pre-prepare five-block snapshot");
+  check(!Access::stage(p, 0).latencySamples() && p.latency_samples() == 4 * delay,
+        "Undo took a delay from one of the four retained siblings");
+  for (int i = 1; i < 5; ++i)
+    check(Access::stage(p, i).latencySamples() == delay, "Undo displaced a delayed sibling");
+  for (int i = 0; i < 4; ++i) processHostBlock(host, 64);
+  Access::awaitIdle(p);
+  check(slots.live == 4 && p.latency_samples() == 4 * delay &&
+        !Access::stage(p, 0).a2Prepared(), "Undo overcommitted the observed shape");
+  check(p.redoChain() && p.undoChain() && p.latency_samples() == 4 * delay &&
+        !Access::stage(p, 0).latencySamples(), "The restored delay map did not survive redo");
+}
+
+void checkObservedReenableFifth(const Bytes& bytes, const std::filesystem::path& preset, bool guarded) {
+  check(!slots.live, "Leaked slot before observed re-enable");
+  slots.simulateAll = true;
+  slots.failStart = true;
+  slots.beforeFailedStart = [] { slots.failStart = false; };
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  for (int i = 0; i < 5; ++i) p.loadCatalogAsset(bytes, true, true);
+  p.setGpuRequested(true);
+  host.prepare(48000, 4096, 2, 2);
+  for (int i = 0; i < 4; ++i) processHostBlock(host, 64);
+  Access::awaitIdle(p);
+  slots.beforeFailedStart = {};
+  check(Access::retryFailure(p, 0) == "provider_unavailable" && slots.live == 3,
+        "Failed to establish the playing CPU reserve");
+  for (int i = 0; i < 2 * delay / 64; ++i) processHostBlock(host, 64);
+  auto fourth = p.blockSettings(3).value();
+  fourth.enabled = false;
+  check(p.setBlockSettings(3, fourth) && p.latency_samples() == 3 * delay, "Bypass did not release a slot");
+  check(p.setBlockTier(p.catalogReplaceTarget(4).value(), p.restoreGeneration(), true) &&
+        Access::stage(p, 4).a2Prepared() && p.latency_samples() == 4 * delay &&
+        Access::stage(p, 0).startupPadding() == 0, "Fifth did not take the free slot");
+  fourth.enabled = true;
+  if (guarded) {
+    Access::protection(p).dropouts.store(1);
+    const auto attempts = slots.attempts;
+    check(p.setBlockSettings(3, fourth) && slots.attempts == attempts &&
+          p.latency_samples() == 4 * delay && !Access::stage(p, 3).latencySamples(),
+          "Protection restored a fifth delay from a stale bypass flag");
+  } else {
+    Host author(makeObservedProcessor);
+    auto& source = static_cast<Processor&>(*author.processor());
+    check(source.deserialize_plugin_state(p.serialize_plugin_state()) &&
+          source.setBlockSettings(3, fourth) &&
+          source.setBlockTier(source.catalogReplaceTarget(0).value(), source.restoreGeneration(), true),
+          "Could not author the five-block preset");
+    check(!std::filesystem::exists(preset), "Provide a fresh preset path");
+    source.savePreset(preset);
+    p.loadPreset(preset);
+    std::filesystem::remove(preset);
+    Access::awaitIdle(p);
+    check(p.latency_samples() == 4 * delay && Access::stage(p, 0).latencySamples() == delay &&
+          Access::stage(p, 0).startupPadding() == 0 && p.blockTierOptions(0)->high() &&
+          !Access::stage(p, 3).latencySamples() && Access::stage(p, 4).a2Prepared(),
+          "Preset displaced a playing reserve in favor of a remembered bypass");
+  }
+  slots.simulateAll = false;
+}
+
 void checkObservedRefusedPreset(const Bytes& bytes, const std::filesystem::path& preset) {
   check(!slots.live, "Leaked slot before refused-preset case");
   slots.noRecord = false;
@@ -1715,13 +1786,14 @@ void checkFailures(const Bytes& bytes) {
 int main(int argc, char** argv) {
   try {
     check(argc == 2 || argc == 3,
-          "Supply a new preset path and optionally held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, stale-tier, fifth, refused-preset or ineligible");
+          "Supply a new preset path and optionally held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, stale-tier, fifth, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
     const std::string_view which = argc == 3 ? argv[2] : "";
     check(which.empty() || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
           which == "tier" || which == "preset" || which == "preset-reserve" ||
           which == "control-history" || which == "mix-preset" || which == "eq-history" ||
           which == "concurrent" || which == "process-clock" ||
           which == "observed" || which == "stale-tier" || which == "fifth" ||
+          which == "fifth-undo" || which == "fifth-preset" || which == "fifth-guard" ||
           which == "refused-preset" || which == "ineligible",
           "Unknown handoff case");
     const auto bytes = t3k::fixtures::a2SignalBytes();
@@ -1751,6 +1823,9 @@ int main(int argc, char** argv) {
       checkObservedFifth(bytes);
       checkObservedFailedFifth(bytes);
     }
+    if (which.empty() || which == "fifth-undo") checkObservedUndoFifth(bytes);
+    if (which.empty() || which == "fifth-preset") checkObservedReenableFifth(bytes, argv[1], false);
+    if (which.empty() || which == "fifth-guard") checkObservedReenableFifth(bytes, argv[1], true);
     if (which.empty() || which == "refused-preset") checkObservedRefusedPreset(bytes, argv[1]);
     if (which.empty() || which == "ineligible") checkObservedIneligible(bytes);
     if (which.empty()) t3k::NamStageTestAccess::checkMoveOrder(bytes);

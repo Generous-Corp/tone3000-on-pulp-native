@@ -657,16 +657,21 @@ void Processor::prepareRestoredRig(Rig& rig, bool preset) const {
       const auto& previous = rig_->blocks[i];
       auto& block = rig.blocks[i];
       if (!previous.a2Delay || !block.isA2()) continue;
+      // A remembered bypass no longer owns a playing position.
+      if (observeHost_ && block.settings.enabled && !previous.settings.enabled) continue;
       block.a2Delay = true;
       if (block.settings.enabled && previous.settings.enabled) --remaining;
+    }
+    // Reserve displaced positions before any new stage sees the capacity.
+    for (auto& block : rig.blocks) {
+      if (!remaining) break;
+      if (!block.settings.enabled || block.a2Delay || !block.isA2()) continue;
+      block.a2Delay = true;
+      --remaining;
     }
   }
   for (std::size_t i = 0; i < rig.blocks.size(); ++i) {
     auto& block = rig.blocks[i];
-    if (gpu && block.settings.enabled && !block.a2Delay && remaining && block.isA2()) {
-      block.a2Delay = true;
-      --remaining;
-    }
     // A control-only preset edit keeps the playing slot and its delay.
     // A host restore always starts with fresh histories.
     if (preset && block.settings.enabled && block.a2Delay && i < rig_->blocks.size()) {
@@ -1074,6 +1079,7 @@ bool Processor::stepHistory(bool redo) {
   // snapshots may borrow a positional delay from the current rig.
   const bool gpu = next->gpuRequested && !next->route;
   const bool inheritDelay = !snapshot.hasA2DelayMap && snapshot.blocks.size() == rig_->blocks.size();
+  std::bitset<maxBlocks> needsPreparation;
   for (std::size_t index = 0; index < snapshot.blocks.size(); ++index) {
     const auto& saved = snapshot.blocks[index];
     const auto unchanged = std::find_if(rig_->blocks.begin(), rig_->blocks.end(), [&](const Block& block) {
@@ -1102,15 +1108,21 @@ bool Processor::stepHistory(bool redo) {
     Block block{saved.model ? load.template operator()<NamStage>() : load.template operator()<CabinetStage>(),
                 saved.settings, saved.names};
     block.lane = saved.lane;
-    const bool a2 = gpu && block.isA2();
-    block.a2Delay = a2 &&
-        (inheritDelay ? rig_->blocks[index].a2Delay : saved.a2Delay);
-    // A saved CPU-only A2 must not take a free slot ahead of a later owner.
-    const bool savedCpu = a2 && snapshot.hasA2DelayMap && !saved.a2Delay;
-    if (rigPrepared_)
-      prepareBlock(*next, block, gpu && !savedCpu,
-                   index < rig_->blocks.size() ? &rig_->blocks[index] : nullptr);
+    block.a2Delay = gpu && block.isA2() && saved.a2Delay;
+    needsPreparation.set(index, rigPrepared_);
     next->blocks.push_back(std::move(block));
+  }
+  // Undo may restore a new stage before four retained siblings. Resolve
+  // positional hints only after those siblings are visible to prepareBlock.
+  for (std::size_t index = 0; index < next->blocks.size(); ++index) {
+    if (!needsPreparation[index]) continue;
+    auto& block = next->blocks[index];
+    const bool a2 = gpu && block.isA2();
+    if (a2 && inheritDelay) block.a2Delay = rig_->blocks[index].a2Delay;
+    // A saved CPU-only A2 must not take a free slot ahead of a later owner.
+    const bool savedCpu = a2 && snapshot.hasA2DelayMap && !snapshot.blocks[index].a2Delay;
+    prepareBlock(*next, block, gpu && !savedCpu,
+                 index < rig_->blocks.size() ? &rig_->blocks[index] : nullptr);
   }
   retainHistory(destination, captureChain());
   publishRig(std::move(next), RigChange::history);
