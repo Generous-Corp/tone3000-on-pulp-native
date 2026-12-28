@@ -35,6 +35,21 @@ class Checklist(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
 
+    def test_real_entry_points_construct_their_argument_parsers(self):
+        import sys
+        for name in ("verify_sdk_v004", "stage_v004", "validate_v004", "verify_v004_publication"):
+            with self.subTest(name=name):
+                result = subprocess.run([sys.executable, "-E", "-s", "-B", str(Path(__file__).with_name(name + ".py")),
+                                         "--help"], text=True, capture_output=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if name in ("validate_v004", "verify_v004_publication"):
+                    self.assertIn("--a2-timing-manifest-sha256", result.stdout)
+                    self.assertIn("--a2-calibration-receipt-sha256", result.stdout)
+                elif name == "verify_sdk_v004":
+                    self.assertNotIn("--a2-timing-manifest-sha256", result.stdout)
+        self.assertEqual(CHECKLIST.read_text().count(
+            '--a2-timing-manifest-sha256 "$APPROVED_A2_TIMING_MANIFEST_SHA256"'), 2)
+
     def test_requires_separate_build_evidence(self):
         text = CHECKLIST.read_text()
         self.assertIn("Stop here if the build receipt", text)
@@ -122,6 +137,11 @@ class Checklist(unittest.TestCase):
             ("--sdk-archive", "PULP_SDK_ARCHIVE"), ("--vellum-version", "VELLUM_VERSION"),
             ("--vellum-archive-sha256", "APPROVED_VELLUM_ARCHIVE_SHA256"),
             ("--vellum-archive", "VELLUM_SDK_ARCHIVE"),
+            ("--a2-calibration-receipt", "APPROVED_A2_RECEIPT"),
+            ("--a2-calibration-receipt-sha256", "APPROVED_A2_RECEIPT_SHA256"),
+            ("--a2-calibration-provider-build", "APPROVED_A2_PROVIDER_BUILD"),
+            ("--a2-timing-manifest", "APPROVED_A2_TIMING_MANIFEST"),
+            ("--a2-timing-manifest-sha256", "APPROVED_A2_TIMING_MANIFEST_SHA256"),
             ("--pulp", "PULP_SOURCE_SHA"), ("--team", "APPLE_TEAM_ID"),
         )
         env = {"PATH": "/usr/bin:/bin", "PKG": "/test dir/installer.pkg"}
@@ -131,6 +151,7 @@ class Checklist(unittest.TestCase):
             expected.extend((flag, env[variable]))
         reached = self.root / "reached-validator"
         suites = ("test_validate_v004.py", "test_verify_sdk_v004.py", "test_stage_v004.py",
+                  "test_stage_a2_calibration.py", "test_stage_a2_timing.py", "test_a2_measured_timing.py",
                   "test_verify_v004_publication.py")
         for suite in suites:
             for label, test in {**bad_cases, "pass": good}.items():
