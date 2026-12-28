@@ -229,14 +229,18 @@ public:
   }
 
   NamBlockTiming timing(GpuNam& gpu, std::size_t count, std::size_t remaining) noexcept {
-#if T3K_HAS_A2_PROVIDER_API
+#if T3K_HAS_A2_PROVIDER_API || (defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF)
     if (schedule_.stopped()) return {};
     // GpuNam consumes the first timing and decrements blocks_after for
     // each additional quantum completed in the same processBlock call.
     const auto block = schedule_.slice(gpu.pendingFrames(), count, remaining, gpu.continuingReserve()).next();
     if (schedule_.stopped()) stopDelivery(gpu);
+#if T3K_HAS_A2_PROVIDER_API
     if (block.valid) return {block.callback_start_ns, block.min_callback_gap_ns,
                              block.blocks_after, block.max_blocks_per_callback};
+#else
+    (void)block; // The simulated transport has no SDK timing payload.
+#endif
 #else
     (void)gpu; (void)count; (void)remaining;
 #endif

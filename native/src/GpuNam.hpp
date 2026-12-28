@@ -172,11 +172,19 @@ private:
 
   // One audio writer, even across rig publications. Only control copies
   // ownership. Neither a provider nor a shadow worker touches this state.
-  struct Delay {
-    std::unique_ptr<nam::DSP> reserve;
+  struct InputHistory {
     std::vector<std::array<float, quantum>> inputs;
     std::vector<float> dry;
     std::size_t write = 0, position = 0, dryPosition = 0, padding = 0;
+  };
+
+  struct Delay {
+    Delay() : history(std::make_shared<InputHistory>()) {}
+    Delay(const Delay& previous, std::unique_ptr<nam::DSP> next)
+        : history(previous.history), reserve(std::move(next)) {}
+
+    const std::shared_ptr<InputHistory> history;
+    std::unique_ptr<nam::DSP> reserve;
   };
 
   // A new A2 engine needs real input history as well as transport lead.
@@ -227,18 +235,24 @@ private:
 
   void prepareDelay(uint32_t leadBlocks) {
     priming_ = leadBlocks;
-    delay_->inputs.resize(leadBlocks + 1);
-    delay_->dry.resize(delay_->inputs.size() * quantum);
-    delay_->padding = delay_->dry.size();
+    auto& history = *delay_->history;
+    history.inputs.resize(leadBlocks + 1);
+    history.dry.resize(history.inputs.size() * quantum);
+    history.padding = history.dry.size();
   }
 
-  // Before publication, replace our unused cold reserve with the exact
-  // same tier's playing one. Never retain its rig, adapter or lease.
-  void continueDelay(const GpuNam& previous) noexcept {
-    delay_ = previous.delay_;
+  // Share only input history and phase across a tier edit. The new tier's
+  // reserve renders the due samples while its transport builds real history.
+  // A retry of that same tier also keeps its already playing reserve.
+  void continueDelay(std::shared_ptr<Delay> delay) noexcept {
+    delay_ = std::move(delay);
     path_ = Path::Handoff;
     priming_ += historyBlocks;
     deliveryReady_.store(false, std::memory_order_relaxed);
+  }
+
+  void continueTier(const GpuNam& previous) {
+    continueDelay(std::make_shared<Delay>(*previous.delay_, std::move(delay_->reserve)));
   }
 
   bool prepareReserve(const nlohmann::json& document, std::size_t index = 0) {
@@ -451,6 +465,7 @@ public:
   }
 
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  NamShadowObserver* observerForTest() const noexcept { return state_->observer; }
   void revokeA2DeliveryForTest() noexcept {
     a2Protected_.store(true, std::memory_order_relaxed);
   }
@@ -460,11 +475,11 @@ public:
   }
 #endif
 
-  [[nodiscard]] int latencySamples() const noexcept { return static_cast<int>(delay_->dry.size()); }
-  [[nodiscard]] std::size_t startupPadding() const noexcept { return delay_->padding; }
+  [[nodiscard]] int latencySamples() const noexcept { return static_cast<int>(delay_->history->dry.size()); }
+  [[nodiscard]] std::size_t startupPadding() const noexcept { return delay_->history->padding; }
   // Audio thread only. A replacement can inherit an in-progress quantum.
   [[nodiscard]] bool continuingReserve() const noexcept { return path_ == Path::Handoff; }
-  [[nodiscard]] std::size_t pendingFrames() const noexcept { return delay_->position; }
+  [[nodiscard]] std::size_t pendingFrames() const noexcept { return delay_->history->position; }
   [[nodiscard]] std::size_t blocksDue(std::size_t frames) const noexcept {
     return frames / quantum + (pendingFrames() + frames % quantum) / quantum;
   }
@@ -476,13 +491,16 @@ public:
   void processBlock(const NAM_SAMPLE* input, NAM_SAMPLE* output, std::size_t frames,
                     GpuRigProtection& protection,
                     NamBlockTiming timing = {}) noexcept {
-    auto& delay = *delay_;
+    auto& delay = *delay_->history;
     // Only here can we know whether any reader played the interim rig.
     // An immediate retry with no prior audio needs only normal priming.
     if (path_ == Path::Handoff && delay.padding == delay.dry.size()) {
       priming_ -= historyBlocks;
       path_ = Path::Priming;
       deliveryReady_.store(true, std::memory_order_release);
+    } else if (path_ == Path::Handoff && reserveOnly_ && !delay.padding) {
+      // A warm CPU-only replacement owns the very first due quantum.
+      path_ = Path::Protected;
     }
 #if T3K_HAS_A2_PROVIDER_API
     if (a2_) timing = checkedTiming(timing, blocksDue(frames));
@@ -513,7 +531,7 @@ public:
   }
 
   float delayDry(float sample) noexcept {
-    auto& delay = *delay_;
+    auto& delay = *delay_->history;
     const auto out = std::exchange(delay.dry[delay.dryPosition], sample);
     if (++delay.dryPosition == delay.dry.size()) delay.dryPosition = 0;
     return out;
@@ -663,7 +681,8 @@ private:
   void processQuantum(const pulp::audio::BufferView<const float>& input,
                       GpuRigProtection& protection, float lastSample,
                       const NamBlockTiming& timing = {}) noexcept {
-    if (++delay_->write == delay_->inputs.size()) delay_->write = 0;
+    auto& history = *delay_->history;
+    if (++history.write == history.inputs.size()) history.write = 0;
     if (usingReserve()) {
       // Count only completed, healthy reserve quanta. The first missed
       // position is a dropout even if the reserve conceals all its samples.
@@ -694,7 +713,7 @@ private:
     if (path_ == Path::Handoff) {
       // No fade or fresh startup on a refused/missed handoff. The same
       // reserve is already rendering each due sample at the right phase.
-      if (delay_->padding) {
+      if (delay_->history->padding) {
         wet_.fill(0.0f);
       } else {
         dropout_ = !tripped;
@@ -729,7 +748,7 @@ private:
       const float sample = static_cast<float>(output[i]);
       if (!std::isfinite(sample)) return false;
       if (path_ == Path::Transition) {
-        const float t = static_cast<float>(delay_->position + i) / (quantum - 1);
+        const float t = static_cast<float>(delay_->history->position + i) / (quantum - 1);
         output[i] = std::lerp(start, sample, t * t * (3.0f - 2.0f * t));
       } else {
         output[i] = sample;

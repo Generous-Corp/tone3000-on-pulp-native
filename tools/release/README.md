@@ -5,13 +5,27 @@ versions without `v`, and the expected Developer ID team. Retain both original a
 Take approved SHA-256 values from the Pulp release record and its Vellum lock file.
 Never derive them from the inputs under test.
 
-The release validator requires a reviewed `APPROVED_SDK` entry covering the
-Pulp version, tagged source commit, macOS arm64 SDK archive digest, Vellum
-version and locked Vellum archive digest. `APPROVED_SDK` is intentionally empty
-until an independently verified official pin arrives, so release, live-host and
-publication validation currently fail closed. The same check runs before build,
-staging, installer validation, live receipt verification and publication.
-Retain the tagged verifier and marker checks even when the pins match.
+The build, staging, installer, live-host and publication checks share one
+`APPROVED_SDK` entry. [Pulp 1.321.0](https://github.com/Generous-Corp/pulp/releases/tag/v1.321.0)
+[locks Vellum 0.2.13](https://github.com/Generous-Corp/pulp/blob/235132f6f963a7aed8a2f1f8505a7eb780dca90f/pulp.lock).
+Keep both the source and Dawn stamp checks and the full marker scan.
+The SDK pin alone does not qualify realtime A2 on any host.
+
+| Verified input | Bytes | SHA-256 |
+| --- | ---: | --- |
+| [Pulp arm64 SDK](https://github.com/Generous-Corp/pulp/releases/download/v1.321.0/pulp-sdk-darwin-arm64.tar.gz) | 197,282,009 | `6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624` |
+| [Vellum arm64 SDK](https://github.com/Generous-Corp/vellum/releases/download/v0.2.13/vellum-sdk-0.2.13-darwin-arm64.tar.gz) | 75,520,545 | `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98` |
+| Pulp GPU audio library | 1,670,648 | `644750a3ca9e618faa131a6153fd9f398b2d2980a0f2e1404663785028b1f080` |
+
+The published SDK matches the tarball inside
+[the arm64 workflow artifact](https://github.com/Generous-Corp/pulp/actions/runs/52243439851/artifacts/18029318778)
+and the archive used for calibration. The annotated tag resolves to
+[the Pulp source commit](https://github.com/Generous-Corp/pulp/commit/235132f6f963a7aed8a2f1f8505a7eb780dca90f).
+Its Dawn stamp is `34b40be8613254ef6e726db2c1f856707f9fbfb5`.
+The Vellum provider digest is
+`8ec77457224ea5eaab4c15b063ab595116709523f3c260a67603831483b2576c`.
+Use the release downloads as inputs. Keep any workflow copies separate
+for comparison.
 
 Before configuring the consumer build, [SDK preflight](verify_sdk_v004.py)
 compares the extracted prefix with the frozen archive and runs the tagged
@@ -62,9 +76,11 @@ even under a different name. The downloaded archive matched its
 [published SHA-256](https://github.com/Generous-Corp/pulp/releases/download/v1.318.0/SHA256SUMS)
 of `b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be`.
 
-For v0.0.4, verify A2 Lite and Full on CPU with both processing preferences.
-Only eligible A1 models may use GPU audio. A2 GPU execution requires separate
-realtime qualification before any later release can claim support.
+For v0.0.4, confirm CPU is selected by default with GPU support compiled in.
+Verify A2 Lite and Full individually on CPU and with GPU selected on calibrated
+hosts. Record eligibility, fallback reasons and independent instance results
+for every required rate and buffer size. A private diagnostic cannot qualify
+a configuration for release.
 
 The [Pulp 1.317.0 source](https://github.com/Generous-Corp/pulp/commit/8b1b9422ff330b27eef47efd45978b03c2195ce4)
 predates the [CPU A2 reference merge](https://github.com/Generous-Corp/pulp/commit/be3106b6dcdcb996bd847bd686e01db59e38f266).
@@ -101,7 +117,7 @@ The [1.312.0 lock](https://github.com/Generous-Corp/pulp/blob/dd72be54ebc01cf663
 still uses Vellum 0.2.12. Require Vellum 0.2.13 or newer and verify the provider
 passes the [shipping scan](https://github.com/Generous-Corp/pulp/issues/14167).
 
-**Pin handoff when a qualifying SDK arrives**
+**Changing the approved SDK**
 
 Set `APPROVED_SDK` in `validate_v004.py` to one `ReleaseSDK` with the official
 version, tagged source commit, macOS arm64 archive digest, locked Vellum
@@ -117,6 +133,11 @@ tools/release/validate-v004.sh "$PKG" --package-sha256 "$STAPLED_PACKAGE_SHA256"
   --sdk-archive-sha256 "$APPROVED_PULP_SDK_ARCHIVE_SHA256" \
   --vellum-version "$VELLUM_VERSION" --vellum-archive "$VELLUM_SDK_ARCHIVE" \
   --vellum-archive-sha256 "$APPROVED_VELLUM_ARCHIVE_SHA256" \
+  --a2-calibration-receipt "$APPROVED_A2_RECEIPT" \
+  --a2-calibration-receipt-sha256 "$APPROVED_A2_RECEIPT_SHA256" \
+  --a2-calibration-provider-build "$APPROVED_A2_PROVIDER_BUILD" \
+  --a2-timing-manifest "$APPROVED_A2_TIMING_MANIFEST" \
+  --a2-timing-manifest-sha256 "$APPROVED_A2_TIMING_MANIFEST_SHA256" \
   --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
 ```
 
@@ -137,7 +158,8 @@ approved digest before publication, as described in the
 The [publication checker](verify_v004_publication.py) uses `ghread` for fresh
 tag and release metadata. Run it under the release workflow’s exclusive writer
 lock immediately before and after promotion. It requires the approved receipt
-digest, release ID, both asset IDs and exact names `TONE3000-0.0.4.pkg` and
+digest, approved A2 calibration receipt and timing manifest digests,
+release ID, both asset IDs and exact names `TONE3000-0.0.4.pkg` and
 `TONE3000-0.0.4.pkg.sha256`. The checksum must contain the lowercase package
 digest, two spaces, the package name and one newline. A draft may lack a tag.
 The published tag must point directly to the approved commit. This check never

@@ -434,6 +434,11 @@ def parse_calibration_record(data: bytes, approved: dict, tier: str, rate: int,
     # single-stream calibration at this rate regardless of the current block.
     if instances not in (1, CALIBRATION_CAPACITY) or (rate, block, CALIBRATION_CAPACITY) not in qualified:
         raise ValueError("calibration does not cover the approved host cell")
+    # Match A2TimingSelection.hpp. Full 101 missed a deadline on this
+    # target. A later successful record cannot qualify either lane count.
+    if (machine["hardware_model"], machine["macos_build"], model["kind"], rate, block) == (
+            "MacBookPro18,4", "26C62", "full", 48000, 64):
+        raise ValueError("earlier calibration failed for this host cell")
     single = qualified[rate, 128, 1]
     four = qualified[rate, block, CALIBRATION_CAPACITY]
     required = max(single, four) * RESERVE_NS_PER_US

@@ -3,16 +3,20 @@ from copy import deepcopy
 import hashlib
 import json
 import os
+import plistlib
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 
 from stage_a2_calibration import HEADER_NAME, MAX_RECORD_BYTES, RESOURCE_NAME, parse_pin
+from stage_a2_timing import check_bundle
 
+ADMISSION_EXECUTABLE_NAME = "TONE3000 Native Preview"
 SCRIPT = Path(__file__).with_name("stage_a2_calibration.py").resolve()
 CMAKE_MODULE = SCRIPT.parents[2] / "native/cmake/A2CalibrationResources.cmake"
 SDK = "1.2.3"
@@ -409,6 +413,226 @@ class StagingTest(unittest.TestCase):
         self.assertIn("Stale A2 calibration directory after opt-out", result.stderr)
 
     @unittest.skipUnless(sys.platform == "darwin", "requires a Darwin CMake generator")
+    def test_darwin_admission_renderer_is_private_and_retired_after_fresh_opt_out(self):
+        """Link the private bundle and prove the old renderer stays unbundled."""
+        command = os.environ.get("T3K_GOVERNED_BUILD") or shutil.which("governed-build.sh")
+        if not command:
+            self.skipTest("Set T3K_GOVERNED_BUILD to Pulp tools/ci/governed-build.sh")
+        governed = Path(command).resolve(strict=True)
+        from test_stage_a2_timing import fixtures as timing_fixtures
+
+        fixture = Path(tempfile.mkdtemp(prefix=".a2-admission-fixture-", dir=SCRIPT.parent))
+        self.addCleanup(lambda: shutil.rmtree(fixture, ignore_errors=True))
+        inputs = fixture / "approved inputs"
+        options = timing_fixtures(inputs, sdk=SDK, provider=PROVIDER)
+        project = fixture / "CMakeLists.txt"
+        project.write_text(
+            "cmake_minimum_required(VERSION 3.24)\n"
+            "project(A2AdmissionFixture LANGUAGES CXX)\n"
+            f'set(Pulp_VERSION "{SDK}")\n'
+            f'include("{CMAKE_MODULE}")\n'
+            "option(T3K_A2_ADMISSION_RENDERER \"private renderer\" OFF)\n"
+            "add_library(Tone3000Native_Core STATIC core.cpp)\n"
+            "target_compile_features(Tone3000Native_Core PUBLIC cxx_std_23)\n"
+            "add_executable(Tone3000Native_Standalone MACOSX_BUNDLE renderer.cpp)\n"
+            "target_link_libraries(Tone3000Native_Standalone PRIVATE Tone3000Native_Core)\n"
+            "add_executable(tone3000-render-model EXCLUDE_FROM_ALL renderer.cpp)\n"
+            "target_link_libraries(tone3000-render-model PRIVATE Tone3000Native_Core)\n"
+            "add_library(Tone3000Native::Processor ALIAS Tone3000Native_Core)\n"
+            "add_library(Pulp::host INTERFACE IMPORTED)\n"
+            "option(_t3k_a2_api \"fixture provider\" ON)\n"
+            "if(NOT T3K_FORMAT_TEST_ONLY)\n"
+            "  t3k_add_a2_admission_renderer(Tone3000Native renderer.cpp 0.0.4)\n"
+            "endif()\n"
+            "t3k_add_a2_calibration_resources(Tone3000Native)\n"
+        )
+        (fixture / "core.cpp").write_text(
+            "#if defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS)\n"
+            "#include T3K_A2_MEASURED_TIMING_HEADER\n"
+            "#endif\n"
+            "int fixture_core() { return 0; }\n"
+        )
+        (fixture / "renderer.cpp").write_text("int fixture_core(); int main() { return fixture_core(); }\n")
+        build = fixture / "build"
+
+        def configure(failure=None, generator="Ninja", **extra):
+            values = {"Python3_EXECUTABLE": sys.executable, **options,
+                      "T3K_A2_ADMISSION_RENDERER": "ON", "T3K_PROCESSOR_ONLY": "OFF",
+                      "CMAKE_DISABLE_FIND_PACKAGE_Python3": "OFF",
+                      "T3K_FORMAT_TEST_ONLY": "OFF"}
+            values.update(extra)
+            result = subprocess.run(
+                ["cmake", "-S", fixture, "-B", build, "-G", generator, "-DCMAKE_BUILD_TYPE=Release",
+                 *(f"-D{name}={value}" for name, value in values.items())],
+                text=True, capture_output=True, timeout=30,
+            )
+            if failure is not None:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(failure, result.stderr)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+        def build_targets(*targets, config="Release"):
+            environment = os.environ.copy()
+            environment.update({"PULP_BUILD_JOBS": "1", "PULP_BUILD_CLASS": "background",
+                                "CMAKE_BUILD_PARALLEL_LEVEL": "1"})
+            return subprocess.run(
+                [governed, "cmake", "--build", build, "--config", config, "--target", *targets],
+                text=True, capture_output=True, timeout=120, env=environment,
+            )
+
+        configure("requires all production calibration", T3K_A2_TIMING_MANIFEST="",
+                  T3K_A2_TIMING_MANIFEST_SHA256="")
+        # Missing, disabled and unrecognized declarations must fail closed.
+        configure("requires a calibrated provider", _t3k_a2_api="ON")
+        for declaration in ("OFF", "", "unknown"):
+            configure("requires a calibrated provider", _t3k_a2_api="ON",
+                      PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO=declaration)
+        configure("requires a calibrated provider", _t3k_a2_api="OFF",
+                  PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON")
+        configure(_t3k_a2_api="ON", PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON")
+        private = build / f"A2AdmissionEvidence/{ADMISSION_EXECUTABLE_NAME}.app/Contents"
+        result = build_targets("all")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((private / "MacOS" / ADMISSION_EXECUTABLE_NAME).exists())
+        result = build_targets("Tone3000Native_A2Admission", "tone3000-render-model")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(private.is_dir())
+        info = plistlib.loads((private / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleIdentifier"], "com.generouscorp.tone3000.a2admission")
+        self.assertEqual(info["CFBundleVersion"], "0.0.4")
+        self.assertTrue((private / "MacOS" / ADMISSION_EXECUTABLE_NAME).is_file())
+        self.assertEqual(set(os.listdir(private / "Resources" / RESOURCE_NAME)), set(PAYLOADS))
+        self.assertTrue((build / "tone3000-render-model").is_file())
+        self.assertFalse((build / "tone3000-render-model.app").exists())
+
+        # Restoring a different image need not trigger the linker. The
+        # explicit evidence target must still validate the linked bytes.
+        image = private / "MacOS" / ADMISSION_EXECUTABLE_NAME
+        original = image.read_bytes()
+        marker = b"T3K-A2-TIMING-LINK-v2"
+        self.assertEqual(original.count(marker), 1)
+        with self.subTest(mode="incremental"):
+            image.write_bytes(original.replace(marker, b"X" * len(marker)))
+            result = build_targets("Tone3000Native_A2Admission")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("mismatched timing", result.stdout + result.stderr)
+        image.write_bytes(original)
+        result = build_targets("Tone3000Native_A2Admission")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        # An incrementally substituted plugin image must not satisfy the
+        # admission audit, even when all calibration and timing pins remain
+        # unchanged. Restore the real image after each isolated substitution.
+        filetype = bytearray(original)
+        struct.pack_into("<I", filetype, 12, 8)  # MH_BUNDLE instead of MH_EXECUTE
+        image.write_bytes(filetype)
+        result = build_targets("Tone3000Native_A2Admission")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("MH_EXECUTE", result.stdout + result.stderr)
+        image.write_bytes(original)
+
+        renamed = image.with_name("Tone3000Native")
+        # A missing target would relink. Exercise the filename check
+        # directly against the intact executable under the wrong name.
+        image.rename(renamed)
+        with self.assertRaisesRegex(ValueError, "unexpected executable filename"):
+            check_bundle(private, None, admission=True)
+        renamed.rename(image)
+        result = build_targets("Tone3000Native_A2Admission")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        # Reconfigure must catch a retired renderer even when the next
+        # build has no shipping bundles, no Python or a fresh cache.
+        off = {"T3K_A2_ADMISSION_RENDERER": "OFF"}
+        for mode in ({}, {"T3K_PROCESSOR_ONLY": "ON"}, {"T3K_FORMAT_TEST_ONLY": "ON"}):
+            with self.subTest(mode=mode):
+                configure("Retired A2 evidence renderer", **off, **mode)
+        shutil.rmtree(build / "Tone3000Native_Standalone.app")
+        with self.subTest(mode="fresh"):
+            fresh = subprocess.run(
+                ["cmake", "--fresh", "-S", fixture, "-B", build, "-G", "Ninja",
+                 "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE"],
+                text=True, capture_output=True, timeout=30,
+            )
+            self.assertNotEqual(fresh.returncode, 0)
+            self.assertIn("Retired A2 evidence renderer", fresh.stderr)
+
+        evidence = build / "A2AdmissionEvidence"
+        retained = fixture / "retained"
+        evidence.rename(retained)
+        for component in (evidence, evidence / "Release"):
+            component.parent.mkdir(exist_ok=True)
+            component.symlink_to(retained, target_is_directory=True)
+            with self.subTest(link=component):
+                configure("Linked A2 evidence", **off)
+            component.unlink()
+        evidence.rmdir()
+        # Exercise the CLI both before and after restoring a stale app to
+        # an already configured tree. No bundle target runs in this build.
+        for mode in ({}, {"T3K_PROCESSOR_ONLY": "ON"}, {"T3K_FORMAT_TEST_ONLY": "ON"}):
+            configure(**off, **mode)
+            clean = build_targets("tone3000-render-model")
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+            retained.rename(evidence)
+            with self.subTest(cli=mode):
+                stale = build_targets("tone3000-render-model")
+                self.assertNotEqual(stale.returncode, 0)
+                self.assertIn("Retired A2 evidence renderer", stale.stdout + stale.stderr)
+            evidence.rename(retained)
+
+
+        # Per-configuration overrides take precedence over the general output
+        # directory unless the evidence target fixes its own location.
+        build = fixture / "overridden"
+        alternate = build / "alternate"
+        name = f"{ADMISSION_EXECUTABLE_NAME}.app"
+        target = "Tone3000Native_A2Admission"
+        configure(PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON", CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=alternate)
+        result = build_targets(target)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with self.subTest(mode="override"):
+            self.assertFalse((alternate / name).exists())
+            self.assertTrue((build / "A2AdmissionEvidence" / name).is_dir())
+        with self.subTest(mode="override-off"):
+            configure("Retired A2 evidence renderer", T3K_FORMAT_TEST_ONLY="ON", **off)
+
+        # A second active configuration is valid, but stale timing or
+        # calibration bytes in its app must not escape the common scan.
+        build = fixture / "multi"
+        configure(generator="Ninja Multi-Config", PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON",
+                  CMAKE_CONFIGURATION_TYPES="Release;Debug", CMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG=build / "elsewhere")
+        for config in ("Release", "Debug", "Release"):
+            result = build_targets(target, config=config)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((build / "A2AdmissionEvidence" / config / name).is_dir())
+        debug = build / "A2AdmissionEvidence" / "Debug" / name / "Contents"
+        stale_record = debug / "Resources" / RESOURCE_NAME / LITE
+        stale_record.write_bytes(b"outdated")
+        result = build_targets(target)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("stale calibration", result.stdout + result.stderr)
+        stale_record.write_bytes(PAYLOADS[LITE])
+        stale_image = debug / "MacOS" / ADMISSION_EXECUTABLE_NAME
+        original_debug = stale_image.read_bytes()
+        stale_image.write_bytes(original_debug.replace(marker, b"X" * len(marker)))
+        result = build_targets(target)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("stale timing approval", result.stdout + result.stderr)
+        stale_image.write_bytes(original_debug)
+        single = dict(generator="Ninja Multi-Config", CMAKE_CONFIGURATION_TYPES="Release",
+                      PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON")
+        with self.subTest(mode="retired-debug-configure"):
+            configure("Retired A2 evidence renderer", **single)
+        parked = fixture / "inactive-debug"
+        debug.parent.rename(parked)
+        configure(**single)
+        parked.rename(debug.parent)
+        result = build_targets("tone3000-render-model")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Retired A2 evidence renderer", result.stdout + result.stderr)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires a Darwin CMake generator")
     def test_real_darwin_bundles_audit_after_clean_and_incremental_population(self):
         command = os.environ.get("T3K_GOVERNED_BUILD") or shutil.which("governed-build.sh")
         if not command:
@@ -446,6 +670,8 @@ class StagingTest(unittest.TestCase):
             "option(T3K_MACOS_AUV3 \"Build the optional AUv3 preview\" OFF)\n"
             "add_library(Tone3000Native_Core STATIC plugin.c)\n"
             "add_executable(Tone3000Native_Standalone MACOSX_BUNDLE main.c)\n"
+            "add_executable(tone3000-render-model EXCLUDE_FROM_ALL main.c)\n"
+            "target_link_libraries(tone3000-render-model PRIVATE Tone3000Native_Core)\n"
             "add_library(Tone3000Native_AU MODULE plugin.c)\n"
             "add_library(Tone3000Native_VST3 MODULE plugin.c)\n"
             "add_library(Tone3000Native_CLAP MODULE plugin.c)\n"
@@ -606,6 +832,12 @@ class StagingTest(unittest.TestCase):
                   T3K_A2_CALIBRATION_MANIFEST_SHA256="",
                   T3K_A2_CALIBRATION_PROVIDER_BUILD="",
                   T3K_AAX_PREVIEW="OFF", T3K_MACOS_AUV3="OFF")
+        # Processor-only and direct renderer builds must still run the
+        # retirement scanner after the calibrated mode is disabled.
+        for target in ("Tone3000Native_Core", "tone3000-render-model"):
+            retired = build_all(expected=1, targets=(target,))
+            self.assertIn("Stale A2 calibration directory after opt-out",
+                          retired.stdout + retired.stderr)
         stale = build_all(expected=1, targets=("Tone3000Native_Standalone",))
         self.assertIn("Stale A2 calibration directory after opt-out", stale.stdout + stale.stderr)
 

@@ -9,6 +9,9 @@ import sys
 from types import SimpleNamespace
 from urllib.parse import quote
 
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 from validate_v004 import HEX64, VERSION, require, require_retail_aax, unique_fields, verify_archive_pins
 
 REPO = "repos/Generous-Corp/tone3000-on-pulp-native"
@@ -59,6 +62,16 @@ def verify(args):
             "invalid installer receipt")
     require_retail_aax(receipt)
     verify_archive_pins(SimpleNamespace(**receipt), release=True)
+    # Recheck both independent pins here so a legacy installer receipt
+    # cannot qualify an uncalibrated rehearsal for publication.
+    calibration = args.a2_calibration_receipt_sha256
+    require(isinstance(calibration, str) and HEX64.fullmatch(calibration)
+            and calibration != "0" * 64 and receipt.get("a2_calibration_receipt_sha256") == calibration,
+            "missing or mismatched A2 calibration staging receipt SHA-256")
+    timing = args.a2_timing_manifest_sha256
+    require(isinstance(timing, str) and HEX64.fullmatch(timing) and timing != "0" * 64 and
+            receipt.get("a2_timing_manifest_sha256") == timing,
+            "missing or mismatched A2 timing manifest SHA-256")
     source = receipt["source"]
     release_id = args.release_id
     require(all(map(positive, (release_id, args.package_id, args.checksum_id)))
@@ -93,7 +106,8 @@ def verify(args):
                 and asset["url"] == f"{API}/releases/assets/{asset_id}" and asset["state"] == "uploaded"
                 and asset["size"] == size and asset["digest"] == f"sha256:{sha}", "release asset changed")
     return {"phase": args.phase, "release_id": release_id, "source": source, "tag": TAG,
-            "receipt_sha256": args.receipt_sha256, "assets": expected}
+            "receipt_sha256": args.receipt_sha256, "a2_calibration_receipt_sha256": calibration,
+            "a2_timing_manifest_sha256": timing, "assets": expected}
 
 
 def main(argv=None):
@@ -101,6 +115,10 @@ def main(argv=None):
     parser.add_argument("--phase", required=True, choices=("draft", "public"))
     parser.add_argument("--receipt", required=True, type=Path)
     parser.add_argument("--receipt-sha256", required=True)
+    parser.add_argument("--a2-calibration-receipt-sha256", required=True,
+                        help="independently approved digest of the five-format A2 staging receipt")
+    parser.add_argument("--a2-timing-manifest-sha256", required=True,
+                        help="independent SHA-256 of the approved A2 observations")
     parser.add_argument("--release-id", required=True, type=int)
     parser.add_argument("--package-id", required=True, type=int)
     parser.add_argument("--checksum-id", required=True, type=int)

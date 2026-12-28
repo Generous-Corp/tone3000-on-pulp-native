@@ -118,7 +118,8 @@ struct NamStageTestAccess {
   }
   static void rejectShortView(NamStage& stage, GpuRigProtection& protection) noexcept {
     auto& gpu = *stage.gpu_;
-    const float* input[]{gpu.delay_->inputs[gpu.delay_->write].data()};
+    const auto& history = *gpu.delay_->history;
+    const float* input[]{history.inputs[history.write].data()};
     gpu.processQuantum({input, 1, GpuNam::blockSize - 1}, protection, 0.0f);
   }
   static int prewarm(const NamStage& stage) { return stage.model_->GetPrewarmSamples(); }
