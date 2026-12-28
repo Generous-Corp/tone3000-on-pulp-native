@@ -642,6 +642,23 @@ void checkProviderLoss(const Bytes& bytes, bool live) {
     if (pos >= loss)
       check(Access::submitted(stage) == static_cast<unsigned>(submissions),
             "Wrong submissions after independent A2 provider loss");
+  }
+  check(heard && slots.starts == starts && slots.live == 1 && p.latency_samples() == delay &&
+        stage.latencySamples() == delay && !protection.dropouts.load() &&
+        protection.protectedCpuBlocks.load() == 3, "Provider loss changed delay, lease or accounting");
+
+  // Only fresh preparation may rearm. Revoke the new provider from inside
+  // its first submission, without another outer callback or status read.
+  slots.simulateNext = true;
+  check(p.deserialize_plugin_state(p.serialize_plugin_state()), "Could not retry stopped A2");
+  auto& retry = Access::stage(p, 0);
+  check(slots.starts == starts + 1 && slots.live == 1 && !Access::submitted(retry) &&
+        retry.a2ProviderActive() && p.latency_samples() == delay, "Fresh A2 preparation failed to rearm");
+  Access::loseBetweenQuanta(retry, protection);
+  std::cout << "simulated_provider_loss=" << (live ? "live" : "priming")
+            << " delayed_cpu_samples=" << delay << " retry_submissions=" << Access::submitted(retry) << '\n';
+}
+
 // Miss blocks at and after a stop. Compare every sample with one CPU model
 // that never stopped, and with a reserve that starts cold at the first stop.
 // Each letter of the plan is one block from there on: F the full history,
@@ -970,23 +987,6 @@ void checkExactStop(const Bytes& bytes, Stop stop, Then then) {
     }
     check(!Access::protection(p).dropouts.load(), "Tier edit during warming reported a dropout");
   }
-}
-
-  }
-  check(heard && slots.starts == starts && slots.live == 1 && p.latency_samples() == delay &&
-        stage.latencySamples() == delay && !protection.dropouts.load() &&
-        protection.protectedCpuBlocks.load() == 3, "Provider loss changed delay, lease or accounting");
-
-  // Only fresh preparation may rearm. Revoke the new provider from inside
-  // its first submission, without another outer callback or status read.
-  slots.simulateNext = true;
-  check(p.deserialize_plugin_state(p.serialize_plugin_state()), "Could not retry stopped A2");
-  auto& retry = Access::stage(p, 0);
-  check(slots.starts == starts + 1 && slots.live == 1 && !Access::submitted(retry) &&
-        retry.a2ProviderActive() && p.latency_samples() == delay, "Fresh A2 preparation failed to rearm");
-  Access::loseBetweenQuanta(retry, protection);
-  std::cout << "simulated_provider_loss=" << (live ? "live" : "priming")
-            << " delayed_cpu_samples=" << delay << " retry_submissions=" << Access::submitted(retry) << '\n';
 }
 
 void checkEarlyHistory(const Bytes& bytes) {
@@ -2479,7 +2479,6 @@ void checkFailures(const Bytes& bytes) {
           "Guarded append added a fifth delay or restarted admission");
   }
 }
-    const auto history = t3k::fixtures::a2HistoryBytes();
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2497,6 +2496,7 @@ int main(int argc, char** argv) {
           which == "refused-preset" || which == "ineligible",
           "Unknown handoff case");
     const auto bytes = t3k::fixtures::a2SignalBytes();
+    const auto history = t3k::fixtures::a2HistoryBytes();
     if (which.empty() || which == "tier") {
       checkPlaying(bytes, 4, 0);
       checkPlaying(bytes, 2, 0);
@@ -2523,14 +2523,31 @@ int main(int argc, char** argv) {
     if (which.empty() || which == "fifth") {
       checkObservedFifth(bytes);
       checkUnavailableVacancy(bytes, false);
+      checkUnavailableVacancy(bytes, true);
+      checkObservedFailedFifth(bytes);
+    }
+    if (which.empty() || which == "history-reserve") checkObservedHistoryReservationAccounting(bytes, argv[1]);
+    if (which.empty() || which == "history-cpu") {
+      checkRetainedCpuHistory(bytes);
+      checkSmallerCpuHistory(bytes);
+    }
+    if (which.empty() || which == "fifth-undo") checkObservedUndoFifth(bytes);
+    if (which.empty() || which == "fifth-preset") checkObservedReenableFifth(bytes, argv[1], false);
+    if (which.empty() || which == "fifth-guard") checkObservedReenableFifth(bytes, argv[1], true);
+    if (which.empty() || which == "refused-preset") checkObservedRefusedPreset(bytes, argv[1]);
+    if (which.empty() || which == "ineligible") checkObservedIneligible(bytes);
+    if (which.empty() || which == "ineligible") checkObservedRefusalRow(bytes);
+    if (which.empty() || which == "ineligible") checkObservedRefusedThenChanges(bytes);
+    if (which.empty()) t3k::NamStageTestAccess::checkMoveOrder(bytes);
+    if (which.empty() || which == "loss") {
       for (const auto stop : {Stop::provider, Stop::early, Stop::offline, Stop::sibling})
         checkExactStop(history, stop, Then::nothing);
       for (const auto then : {Then::early, Then::offline, Then::sibling, Then::reserveFails, Then::reserveHalfDone,
                               Then::reserveStaysNan, Then::tier,
                               Then::prepare})
         checkExactStop(history, Stop::provider, then);
-      checkUnavailableVacancy(bytes, true);
-      checkObservedFailedFifth(bytes);
+      checkProviderLoss(bytes, true);
+      checkProviderLoss(bytes, false);
       checkMisses(history, First::miss, "IO");
       checkMisses(history, First::miss, "IHHO");
       checkMisses(history, First::miss, "IOFFFFFFFFIHO");
@@ -2556,23 +2573,6 @@ int main(int argc, char** argv) {
       checkLostShadowInput(bytes, 0, true);
       checkLostShadowInput(bytes, -20, true);
       checkLostShadowInput(bytes, -60, false);
-    }
-    if (which.empty() || which == "history-reserve") checkObservedHistoryReservationAccounting(bytes, argv[1]);
-    if (which.empty() || which == "history-cpu") {
-      checkRetainedCpuHistory(bytes);
-      checkSmallerCpuHistory(bytes);
-    }
-    if (which.empty() || which == "fifth-undo") checkObservedUndoFifth(bytes);
-    if (which.empty() || which == "fifth-preset") checkObservedReenableFifth(bytes, argv[1], false);
-    if (which.empty() || which == "fifth-guard") checkObservedReenableFifth(bytes, argv[1], true);
-    if (which.empty() || which == "refused-preset") checkObservedRefusedPreset(bytes, argv[1]);
-    if (which.empty() || which == "ineligible") checkObservedIneligible(bytes);
-    if (which.empty() || which == "ineligible") checkObservedRefusalRow(bytes);
-    if (which.empty() || which == "ineligible") checkObservedRefusedThenChanges(bytes);
-    if (which.empty()) t3k::NamStageTestAccess::checkMoveOrder(bytes);
-    if (which.empty() || which == "loss") {
-      checkProviderLoss(bytes, true);
-      checkProviderLoss(bytes, false);
     }
     if (which.empty() || which == "held") {
       checkHeldReader(bytes, false);
