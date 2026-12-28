@@ -215,6 +215,10 @@ endif()
 
 if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
     include(cmake/DistributionResources.cmake)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        include(cmake/A2CalibrationResources.cmake)
+        t3k_add_a2_calibration_resources(Tone3000Native)
+    endif()
     set_source_files_properties(${_receipts} PROPERTIES
         HEADER_FILE_ONLY TRUE
         MACOSX_PACKAGE_LOCATION Resources)
