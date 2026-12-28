@@ -15,7 +15,7 @@ RECEIPT_FIELDS = CELL_FIELDS | set(REQUIRED_RECEIPT_FIELDS) | {
     "diagnostic_probe", "private_probe", "provenance", "render_source", "a2_execution_mode",
     "a2_realtime_basis", "a2_nam", "a2_instance_bindings", "a2_lane_evidence",
 }
-ZERO_COUNTERS = {"scheduled_deadline_misses", "callback_overruns", "protected_blocks", "fallback_blocks"}
+ZERO_COUNTERS = {"scheduled_deadline_misses", "callback_overruns", "protected_blocks"}
 
 
 def _passed(value):
@@ -53,15 +53,20 @@ def _match(row, expected, extra, label):
         require(type(row[key]) is type(value) and row[key] == value, f"{label} mismatch for {key}")
 
 
-def _check_trace(callbacks, count, block, rate, lane):
+def _check_trace(callbacks, count, block, rate, epoch, lane):
     label = f"A2 lane {lane} callback"
     require(isinstance(callbacks, list) and len(callbacks) == count, f"incomplete {label} trace")
+    period_numerator = block * 1_000_000_000
     for index, callback in enumerate(callbacks):
         row = object_value(callback, label)
-        _match(row, {"index": index, "frames": block}, {"start_delay_ns", "execution_ns"}, label)
+        # Round the cumulative frame offset once, never the individual periods.
+        scheduled = epoch + index * period_numerator // rate
+        _match(row, {"index": index, "frames": block, "scheduled_start_ns": scheduled},
+               {"actual_start_ns", "start_delay_ns", "execution_ns"}, f"{label} {index}")
+        start = row["actual_start_ns"]
         delay, execution = row["start_delay_ns"], row["execution_ns"]
-        require(type(delay) is int and delay >= 0 and type(execution) is int and execution > 0
-                and (delay + execution) * rate <= block * 1_000_000_000,
+        require(type(delay) is int and delay >= 0 and type(start) is int and start == scheduled + delay
+                and type(execution) is int and execution > 0 and (delay + execution) * rate <= period_numerator,
                 f"{label} {index} has invalid timing or exceeded its deadline")
 
 
@@ -70,7 +75,9 @@ def verify(capture, receipt):
     loaded = receipt["loaded_module_identity"]
     expected.update(schema="tone3000.live-a2-capture.v1", process_id=loaded["process_id"],
                     module_path=loaded["module_path"])
-    _match(capture, expected, {"callback_count", "frames", "lanes"}, "A2 capture")
+    _match(capture, expected, {"callback_count", "frames", "monotonic_epoch_ns", "lanes"}, "A2 capture")
+    epoch = capture["monotonic_epoch_ns"]
+    require(type(epoch) is int and epoch >= 0, "invalid A2 monotonic epoch")
     rate, block = receipt["sample_rate"], receipt["block_size"]
     count, frames = capture["callback_count"], capture["frames"]
     require(type(count) is int and count > 0 and type(frames) is int and frames == count * block,
@@ -85,11 +92,12 @@ def verify(capture, receipt):
         binding = receipt["a2_instance_bindings"][index]
         observed = receipt["a2_lane_evidence"][index]
         expected = {key: binding[key] for key in ("index", "group_identity", "selected_child_index", "model_id")}
-        expected.update(excitation_sha256=observed["excitation_sha256"], output_sha256=observed["output_sha256"],
-                        final_gpu_blocks=observed["gpu_blocks"])
+        expected.update({key: observed[key] for key in ("excitation_sha256", "output_sha256", "gpu_status",
+                                                       "added_latency_samples", "deadline_met", "fallback_blocks")})
+        expected["final_gpu_blocks"] = observed["gpu_blocks"]
         expected.update(dict.fromkeys(ZERO_COUNTERS, 0))
         _match(lane, expected, {"initial_gpu_blocks", "callbacks"}, f"A2 capture lane {index}")
         initial = lane["initial_gpu_blocks"]
         require(type(initial) is int and initial >= 0 and lane["final_gpu_blocks"] - initial == quanta,
                 f"A2 lane {index} GPU delivery differs from the measured window")
-        _check_trace(lane["callbacks"], count, block, rate, index)
+        _check_trace(lane["callbacks"], count, block, rate, epoch, index)

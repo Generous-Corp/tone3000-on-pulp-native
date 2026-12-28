@@ -220,7 +220,9 @@ The verifier reads the pinned bytes once and checks these exact fields.
   as `model_sha256`, `a2_model_variant`, `a2_model_id`, `a2_calibration_record`
   and `a2_calibration_record_sha256`.
 - Record `callback_count` and `frames` for one uninterrupted fixed-buffer
-  window after warmup, shared by all lanes. Use integer counts and times.
+  window after warmup, shared by all lanes. Record `monotonic_epoch_ns`,
+  the nonnegative scheduled start of the first block on a single monotonic
+  clock shared by all lanes. Use integers for all counts and times.
   Require `frames = callback_count * block_size`. Choose a window for which
   `frames * 48000 / (sample_rate * 128)` is an integer of at least two
   model quanta. For example, multiples of 147 callbacks work at 44.1 kHz
@@ -230,14 +232,24 @@ The verifier reads the pinned bytes once and checks these exact fields.
   `excitation_sha256` and `output_sha256`. Record `initial_gpu_blocks` and
   `final_gpu_blocks` at the window boundaries. The difference must equal
   the model quanta above, and the final count must match the lane's
-  `gpu_blocks` and Audio Stats. Include `scheduled_deadline_misses`,
+  `gpu_blocks` and Audio Stats. Record the exact `gpu_status` string,
+  integer `added_latency_samples` and boolean `deadline_met`. These and
+  `fallback_blocks` must match that lane's receipt values and types.
+  Include `scheduled_deadline_misses`,
   `callback_overruns`, `protected_blocks` and `fallback_blocks` for the
   window. Count every host block with protected playback, even if it
   completes no model quantum. All four counters must be zero.
 - Each lane also contains `callbacks`, one object per callback in order.
   Each object has a zero-based contiguous `index`, actual `frames` equal to
-  `block_size`, nonnegative `start_delay_ns` from the scheduled start and
-  positive `execution_ns`. Their sum must fit within one block duration.
+  `block_size` and the shared `scheduled_start_ns` for that index. Compute it
+  as `monotonic_epoch_ns + floor(index * block_size * 1000000000 / sample_rate)`.
+  Rounding each period separately causes drift, including at 44.1 kHz.
+  Record each lane's measured `actual_start_ns` on the same clock and its
+  positive elapsed `execution_ns`. Lanes may start at different offsets.
+  Each `start_delay_ns` must equal `actual_start_ns - scheduled_start_ns`
+  and be nonnegative. Require
+  `(start_delay_ns + execution_ns) * sample_rate <= block_size * 1000000000`
+  for every callback, including the last.
 
 Retain the original traces and audio for review. Missing measurements leave
 the cell unverified. A pin detects substitutions against the retained bytes.

@@ -537,18 +537,24 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             "a2_calibration_record_sha256", "reported_pdc_samples", "rendered_output_sha256")}
         loaded = receipt["loaded_module_identity"]
         block = receipt["block_size"]
+        epoch = 10_000_000_000
+        schedule = [epoch + i * block * 1_000_000_000 // receipt["sample_rate"] for i in range(callbacks)]
         capture.update(schema="tone3000.live-a2-capture.v1", process_id=loaded["process_id"],
                        module_path=loaded["module_path"], callback_count=callbacks,
-                       frames=callbacks * block, lanes=[])
+                       frames=callbacks * block, monotonic_epoch_ns=epoch, lanes=[])
         for binding, lane in zip(receipt["a2_instance_bindings"], receipt["a2_lane_evidence"]):
+            offset = binding["index"] * 20_000
             capture["lanes"].append(dict(
                 index=binding["index"], group_identity=binding["group_identity"],
                 selected_child_index=binding["selected_child_index"], model_id=binding["model_id"],
                 excitation_sha256=lane["excitation_sha256"], output_sha256=lane["output_sha256"],
                 initial_gpu_blocks=32, final_gpu_blocks=lane["gpu_blocks"], protected_blocks=0,
-                scheduled_deadline_misses=0, callback_overruns=0, fallback_blocks=0,
-                callbacks=[dict(index=i, frames=block, start_delay_ns=i, execution_ns=10000 + i)
-                           for i in range(callbacks)]))
+                gpu_status=lane["gpu_status"], added_latency_samples=lane["added_latency_samples"],
+                deadline_met=lane["deadline_met"], fallback_blocks=lane["fallback_blocks"],
+                scheduled_deadline_misses=0, callback_overruns=0,
+                callbacks=[dict(index=i, frames=block, scheduled_start_ns=start, actual_start_ns=start + offset + i,
+                                start_delay_ns=offset + i, execution_ns=10000 + i)
+                           for i, start in enumerate(schedule)]))
         return capture
 
     def collection(self, tier=None, inputs=None, *, cells=None):
@@ -770,11 +776,57 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             with self.subTest(field=key), self.assertRaisesRegex(ValueError, "A2 capture"):
                 gate.verify(self.approved, changed, a2_tier="A2Full", evidence=self.args)
 
+    def test_a2_lane_telemetry_must_match_in_value_and_type_on_both_sides(self):
+        item = self.collection("A2Lite", cells=[("VST3", 96000, 32, 4)])[0]
+        check = partial(gate.verify, self.approved, a2_tier="A2Lite", evidence=self.args)
+        for source, rows in (("receipt", "a2_lane_evidence"), ("a2_capture", "lanes")):
+            original = json.loads(Path(item[source]).read_bytes())
+            blocks = "gpu_blocks" if source == "receipt" else "final_gpu_blocks"
+            for field, value in (("gpu_status", "GPU audio"), ("added_latency_samples", 512),
+                                 ("added_latency_samples", 1024.0), ("deadline_met", False),
+                                 ("deadline_met", 1), ("fallback_blocks", False), (blocks, 34.0)):
+                changed = deepcopy(original)
+                changed[rows][3][field] = value
+                with self.subTest(source=source, field=field, value=value), self.assertRaisesRegex(ValueError, "A2"):
+                    check(self.changed_item(item, source, changed))
+
+        # A valid secondary status and count still contradict the untouched capture.
+        receipt = json.loads(Path(item["receipt"]).read_bytes())
+        receipt["a2_lane_evidence"][3].update(
+            gpu_blocks=35, gpu_status="GPU audio · GPU blocks 35 · Fallback 0 · +1024 samples")
+        with self.assertRaisesRegex(ValueError, "A2 capture lane 3 mismatch"):
+            check(self.changed_item(item, "receipt", receipt))
+
+    def test_a2_shared_rational_schedule_allows_staggered_starts_at_44100(self):
+        item = self.collection("A2Lite", cells=[("VST3", 44100, 32, 4)])[0]
+        original = json.loads(Path(item["a2_capture"]).read_bytes())
+        check = partial(gate.verify, self.approved, a2_tier="A2Lite", evidence=self.args)
+        check(item)
+        for label, first_lane, first_callback, shift in (
+                ("shared gap", 0, 73, 3_000_000_000), ("lane offset", 3, 0, 1), ("overlap", 3, 73, -1)):
+            changed = deepcopy(original)
+            for lane in changed["lanes"][first_lane:]:
+                for row in lane["callbacks"][first_callback:]:
+                    row["scheduled_start_ns"] += shift
+                    row["actual_start_ns"] += shift
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "scheduled_start_ns"):
+                check(self.changed_item(item, "a2_capture", changed))
+
+        # The second interval rounds up, but its exact budget is still 725623 whole ns.
+        row = original["lanes"][3]["callbacks"][1]
+        row["execution_ns"] = 725623 - row["start_delay_ns"]
+        check(self.changed_item(item, "a2_capture", original))
+        row["execution_ns"] += 1
+        with self.assertRaisesRegex(ValueError, "deadline"):
+            check(self.changed_item(item, "a2_capture", original))
+
     def test_a2_capture_requires_complete_measured_delivery_per_lane(self):
         item = self.collection("A2Lite", cells=[("VST3", 96000, 32, 4)])[0]
         original = json.loads(Path(item["a2_capture"]).read_bytes())
         # At 96 kHz, 32 frames allow 333333 whole nanoseconds including start delay.
-        original["lanes"][3]["callbacks"][7].update(start_delay_ns=1, execution_ns=333332)
+        row = original["lanes"][3]["callbacks"][7]
+        scheduled = row["scheduled_start_ns"]
+        row.update(actual_start_ns=scheduled + 1, start_delay_ns=1, execution_ns=333332)
         gate.verify(self.approved, self.changed_item(item, "a2_capture", original),
                     a2_tier="A2Lite", evidence=self.args)
         for label, mutate in (
@@ -786,6 +838,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 ("wrong group", lambda c, lane, trace: lane.update(group_identity="1")),
                 ("missing count", lambda c, lane, trace: lane.pop("initial_gpu_blocks")),
                 ("short delivery", lambda c, lane, trace: lane.update(initial_gpu_blocks=33)),
+                ("extra delivery", lambda c, lane, trace: lane.update(initial_gpu_blocks=31)),
                 ("misreported", lambda c, lane, trace: lane.update(final_gpu_blocks=1)),
                 ("miss", lambda c, lane, trace: lane.update(scheduled_deadline_misses=1)),
                 ("overrun", lambda c, lane, trace: lane.update(callback_overruns=1)),
@@ -798,6 +851,13 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 ("out of order", lambda c, lane, trace: trace.reverse()),
                 ("duplicate", lambda c, lane, trace: trace[7].update(index=6)),
                 ("short block", lambda c, lane, trace: trace[7].update(frames=31)),
+                ("epoch type", lambda c, lane, trace: c.update(monotonic_epoch_ns=float(c["monotonic_epoch_ns"]))),
+                ("schedule type", lambda c, lane, trace: trace[7].update(scheduled_start_ns=float(scheduled))),
+                ("start type", lambda c, lane, trace: trace[7].update(actual_start_ns=float(scheduled + 1))),
+                ("actual gap", lambda c, lane, trace: trace[7].update(actual_start_ns=scheduled + 3_000_000_001)),
+                ("wrong delay", lambda c, lane, trace: trace[7].update(start_delay_ns=0)),
+                ("delay type", lambda c, lane, trace: trace[7].update(start_delay_ns=True)),
+                ("duration type", lambda c, lane, trace: trace[7].update(execution_ns=333332.0)),
                 ("negative", lambda c, lane, trace: trace[7].update(start_delay_ns=-1)),
                 ("late", lambda c, lane, trace: trace[7].update(start_delay_ns=400000)),
                 ("over budget", lambda c, lane, trace: trace[7].update(start_delay_ns=1, execution_ns=333333)),
