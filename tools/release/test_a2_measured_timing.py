@@ -206,7 +206,7 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
         manifest, pins, records = self.inputs(_json(record))
         entry = next(r for r in manifest["records"] if r["filename"] == LITE)
         self.exclude(entry, 4)
-        self.assert_rejected(manifest, pins, records, "no eligible rate/block pair")
+        self.assert_rejected(manifest, pins, records, "no selectable timing window")
 
     def test_last_worker_pair_needs_a_strict_integer_window(self):
         # 9 us plus reserve and allowance requires 12,000 ns. At 48 kHz/64
@@ -222,7 +222,7 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
                     measured = entry["timings"][index][lane]
                     for gap in (1, low + 1):
                         measured["shortest_outer_gap_ns"] = gap
-                        self.assert_rejected(manifest, self.pins, self.records, "no eligible rate/block pair")
+                        self.assert_rejected(manifest, self.pins, self.records, "no selectable timing window")
                     measured["shortest_outer_gap_ns"] = low + 2
                     data = _json(manifest)
                     header = self.generate(data)
@@ -231,14 +231,14 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
                                             hashlib.sha256(data).hexdigest(), b"id")
                     self.assertEqual(blob.count(bytes.fromhex("bc" * 32)), 8)
                     self.exclude(entry, index)
-                    self.assert_rejected(manifest, self.pins, self.records, "no eligible rate/block pair")
+                    self.assert_rejected(manifest, self.pins, self.records, "no selectable timing window")
 
     def test_tight_measurements_are_preserved_only_with_a_usable_neighbor(self):
         manifest = json.loads(self.manifest)
         pairs = manifest["records"][1]["timings"]
         for pair in pairs:
             pair["four"]["shortest_outer_gap_ns"] = 1
-        self.assert_rejected(manifest, self.pins, self.records, "no eligible rate/block pair")
+        self.assert_rejected(manifest, self.pins, self.records, "no selectable timing window")
         pairs[-1]["four"]["shortest_outer_gap_ns"] = 40_000
         data = _json(manifest)
         self.assertEqual(self.generate(data).count(b"{1200, 50000}, {1200, 1}"), 8)
@@ -259,7 +259,7 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
             # 8,000,400 ns fits the observed gaps but exceeds six host periods.
             for lane in ("single", "four"):
                 entry["timings"][4][lane]["shortest_outer_gap_ns"] = 2_000_000
-            self.assert_rejected(manifest, pins, records, "no eligible rate/block pair")
+            self.assert_rejected(manifest, pins, records, "no selectable timing window")
 
     def test_failed_four_preserves_record_identity_and_linked_observations(self):
         record = _record("full")
@@ -866,8 +866,46 @@ static_assert(a2MeasuredTimingApprovals[1].cells[11].instances == 4);
         manifest["records"].pop()
         records = {LITE: self.records[LITE]}
         pins = {LITE: self.pins[LITE]}
-        with self.assertRaisesRegex(ValueError, "both lite and full"):
-            self.generate(manifest=_json(manifest), records=records, pins=pins)
+        self.assert_rejected(manifest, pins, records, "both lite and full")
+
+    def test_cross_target_revision_mismatch_is_rejected_by_both_outputs(self):
+        records = dict(self.records)
+        manifest = json.loads(self.manifest)
+        for entry in list(manifest["records"]):
+            record = json.loads(self.records[entry["filename"]])
+            record["machine"]["hardware_model"] = "Mac9,6"
+            if entry["filename"] == LITE:
+                record["sdk"]["revision"] = "d" * 40
+            name = entry["filename"].replace(MODEL, "Mac9,6")
+            records[name] = _json(record)
+            manifest["records"].append(dict(entry, filename=name,
+                                             sha256=hashlib.sha256(records[name]).hexdigest()))
+        pins = {name: hashlib.sha256(raw).hexdigest() for name, raw in records.items()}
+        self.assert_rejected(manifest, pins, records, "disagree on SDK or Dawn revision")
+
+    def test_runtime_outputs_require_a_strict_worker_window(self):
+        closed = json.loads(self.manifest)
+        for entry in closed["records"]:
+            for timing in entry["timings"]:
+                timing["single"]["shortest_outer_gap_ns"] = 100
+                timing["four"]["shortest_outer_gap_ns"] = 100
+        self.assert_rejected(closed, self.pins, self.records, "no selectable timing window")
+
+        # For the 48 kHz / 128-frame shape, 4,002 ns is exactly one integer
+        # above the strict-window floor and must remain selectable.
+        boundary = json.loads(self.manifest)
+        for entry in boundary["records"]:
+            for timing in entry["timings"]:
+                timing["single"]["shortest_outer_gap_ns"] = 100
+                timing["four"]["shortest_outer_gap_ns"] = 100
+            selected = next(row for row in entry["timings"]
+                            if (row["sample_rate"], row["block_frames"]) == (48_000, 128))
+            selected["single"]["shortest_outer_gap_ns"] = 4_002
+            selected["four"]["shortest_outer_gap_ns"] = 4_002
+        data = _json(boundary)
+        self.generate(data)
+        timing_link_blob(data, self.records, SDK, PROVIDER, "a" * 64,
+                         hashlib.sha256(data).hexdigest(), b"id")
 
 
 if __name__ == "__main__":

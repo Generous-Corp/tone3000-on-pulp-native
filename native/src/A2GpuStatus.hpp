@@ -50,7 +50,7 @@ constexpr A2GpuExplanation explainA2Gpu(std::string_view reason) noexcept {
   if (reason == "unstable_full_tier")
     return {"A2 Full missed audio deadlines on this Mac and macOS build. Using CPU.", "A2 Full on CPU"};
   if (reason == "failed_cell")
-    return {"A2 GPU did not pass testing at this sample rate and buffer size. Using CPU.", "A2 test failed"};
+    return {"A2 GPU calibration did not qualify this sample rate and buffer size. Using CPU.", "A2 test failed"};
   if (reason == "no_callback_timing")
     return {"A2 GPU needs measured host callback timing. Using CPU.", "No A2 timing"};
   if (reason == "no_timing_approval")

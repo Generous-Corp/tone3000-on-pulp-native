@@ -186,6 +186,9 @@ void checkTimingApprovalIdentity() {
               timingSelectionReasonName(Reason::missing_approval) == "no_timing_approval" &&
               timingSelectionReasonName(Reason::failed_cell) == "failed_cell",
           "missing and mismatched timing evidence must remain distinct");
+  const auto failedCell = t3k::explainA2Gpu("failed_cell");
+  require(failedCell.detail.find("did not qualify") != std::string_view::npos,
+          "failed-cell fallback must describe an unqualified setup");
 }
 
 t3k::a2::MeasuredTimingCell& findCell(t3k::a2::MeasuredTimingApproval& candidate,
