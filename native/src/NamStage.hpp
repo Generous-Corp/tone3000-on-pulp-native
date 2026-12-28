@@ -104,7 +104,10 @@ private:
         slimmable->SetSlimmableSize(modelSize);
       if (preserveGpuDelay && !gpuModel.empty())
         a2_.refuse("delivery_stopped");
-      else if (cells && (gpuModel.empty() || !hostFrames)) {
+      else if (cells && !cells->hasCapacity && !gpuModel.empty()) {
+        a2_.refuse("stream_capacity");
+        replacingDelayedA2 = false;
+      } else if (cells && (gpuModel.empty() || !hostFrames)) {
         // Check eligible configurations without starting a provider. A saved
         // GPU preference keeps the eventual latency from the first sample.
         std::string_view problem = "host_cell_not_measured";
@@ -175,8 +178,11 @@ public:
     return gpu_ && a2_.status(gpu_.get()).providerActive;
   }
   bool a2ReserveOnly() const noexcept {
+    // Retain an already playing reserve even after its one promotion
+    // attempt failed. Eligibility to retry is a separate decision.
     return gpu_ && !a2_.admitted() && gpu_->reserveOnly_ &&
-           a2_.preparationReason() == "stream_capacity";
+           (a2_.preparationReason() == "stream_capacity" ||
+            a2_.preparationReason() == "waiting_host_shape");
   }
   bool a2Prepared() const noexcept { return gpu_ && a2_.admitted(); }
   std::string_view a2PreparationReason() const noexcept { return a2_.preparationReason(); }

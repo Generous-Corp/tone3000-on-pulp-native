@@ -69,6 +69,9 @@ private:
 struct HostCells {
   std::array<StageStatus, ObservedBlock::sizes.size()> cells{};
   bool any = false;
+  // The rig budgets delay before the host confirms a size. Actual
+  // provider starts must still acquire their process-wide lease.
+  bool hasCapacity = true;
 
   StageStatus select(ObservedBlock::Token token, StageStatus status) const noexcept {
     if (!any) return status;

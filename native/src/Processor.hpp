@@ -933,7 +933,7 @@ private:
 
   void prepareRig(double rate, int frames, int conversionLatency);
   void prepareRestoredRig(Rig& rig, bool preset) const;
-  void prepareBlock(Block& block, bool gpuRequested, const Block* previous = nullptr,
+  void prepareBlock(const Rig& owner, Block& block, bool gpuRequested, const Block* previous = nullptr,
                     bool waitForShape = false) const;
   void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
                  std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});

@@ -194,11 +194,16 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
   // away and back to the same size. Discard only unpublished starts. A
   // reused playing node still owns its original schedule and stop latch.
   if (observeHost_ && rigPrepared_ && rig->gpuRequested && !rig->route) {
-    for (auto& block : rig->blocks) {
+    for (std::size_t i = 0; i < rig->blocks.size(); ++i) {
+      auto& block = rig->blocks[i];
       if (!block.a2Observation || !block.a2Delay || !block.settings.enabled ||
           (block.a2Observation == observedBlock_.current() && !gpuProtection_.dropouts.load()) ||
           std::ranges::find(rig_->blocks, block.asset, &Block::asset) != rig_->blocks.end()) continue;
-      prepareBlock(block, true, nullptr, true);
+      // Discard only the unplayed provider. A tier edit must still
+      // inherit the original live slot's delay and compatible EQ history.
+      const Block* previous = change != RigChange::restore && i < rig_->blocks.size()
+          ? &rig_->blocks[i] : nullptr;
+      prepareBlock(*rig, block, true, previous, true);
     }
   }
   rig->summarize();
@@ -483,8 +488,12 @@ Processor::GpuStatus Processor::gpuStatus() const {
       const auto& stage = (*model)->stage;
       const bool isA2 = stage.gpuEligibility() == GpuEligibility::A2;
       auto a2Status = isA2 ? stage.a2Status() : a2::StageStatus{};
-      if (isA2 && !rig_->gpuRequested && observeHost_)
-        a2Status = block.a2Cells.select(observedBlock_.current(), a2Status);
+      if (isA2 && observeHost_ && (!rig_->gpuRequested || block.waitingForShape())) {
+        const auto cell = block.a2Cells.select(observedBlock_.current(), a2Status);
+        // In GPU mode keep "waiting" until the worker actually promotes
+        // an eligible cell. A known refusal is immediately actionable.
+        if (!rig_->gpuRequested || !cell.eligible) a2Status = cell;
+      }
       if ((a2Status.reason == "stream_capacity" || a2Status.reason == "waiting_host_shape") &&
           !block.a2RetryFailure.empty()) {
         a2Status.reason = block.a2RetryFailure;
@@ -554,7 +563,7 @@ void Processor::setGpuRequested(bool requested) {
         next->bytes = (*model)->bytes;
         next->stage.load(*next->bytes);
         block.asset = std::move(next);
-        prepareBlock(block, requested);
+        prepareBlock(*replacement, block, requested);
       }
     }
   }
@@ -562,7 +571,7 @@ void Processor::setGpuRequested(bool requested) {
   flag_state_dirty();
 }
 
-void Processor::prepareBlock(Block& block, bool gpuRequested, const Block* previous,
+void Processor::prepareBlock(const Rig& owner, Block& block, bool gpuRequested, const Block* previous,
                              bool waitForShape) const {
   block.a2RetryFailure = {};
   block.a2Observation = waitForShape ? 0 : observedBlock_.current();
@@ -581,6 +590,14 @@ void Processor::prepareBlock(Block& block, bool gpuRequested, const Block* previ
   if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
     const auto gpuModel = gpuRequested && supportsGpuHostRate(rigRate_)
         ? std::span<const uint8_t>(*(*model)->bytes) : std::span<const uint8_t>{};
+    if (observeHost_ && !gpuModel.empty() && block.isA2()) {
+      // A delayed reserve already consumes this rig's latency budget,
+      // even before its provider can acquire a lease. Count only siblings.
+      const auto occupied = std::ranges::count_if(owner.blocks, [&](const Block& other) {
+        return &other != &block && other.settings.enabled && other.a2Delay;
+      });
+      block.a2Cells.hasCapacity = occupied < a2::a2TimingLaneCapacity;
+    }
     (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel, rigRate_,
                             a2::providerConfig, gpuProtection_.dropouts.load(std::memory_order_relaxed) != 0,
                             block.a2Delay, observeHost_ ? a2::ObservedBlock::frames(block.a2Observation) : rigFrames_,
@@ -640,7 +657,7 @@ void Processor::prepareRestoredRig(Rig& rig, bool preset) const {
       // A prepared node can retain its delay and lease after delivery
       // stops. Let the existing reserve and retry path replace that node.
       if (old && previous.settings == block.settings && !gpuProtection_.dropouts.load(std::memory_order_relaxed) &&
-          ((*old)->stage.a2ProviderActive() || (*old)->stage.a2ReserveOnly() || previous.waitingForShape()) &&
+          ((*old)->stage.a2ProviderActive() || (*old)->stage.a2ReserveOnly()) &&
           *(*old)->bytes == *model->bytes) {
         block.asset = *old;
         block.a2RetryFailure = previous.a2RetryFailure;
@@ -651,7 +668,7 @@ void Processor::prepareRestoredRig(Rig& rig, bool preset) const {
         continue;
       }
     }
-    prepareBlock(block, gpu, preset && i < rig_->blocks.size() ? &rig_->blocks[i] : nullptr);
+    prepareBlock(rig, block, gpu, preset && i < rig_->blocks.size() ? &rig_->blocks[i] : nullptr);
   }
 }
 
@@ -664,10 +681,10 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   gpuProtection_.reset();
   deferredA2_.reset();
   reclaimRetired(false);
-  for (auto& block : rig_->blocks) {
-    block.a2Delay = false;
-    prepareBlock(block, rig_->gpuRequested && !rig_->route);
-  }
+  // A fresh host preparation has no playing positions to preserve.
+  for (auto& block : rig_->blocks) block.a2Delay = false;
+  for (auto& block : rig_->blocks)
+    prepareBlock(*rig_, block, rig_->gpuRequested && !rig_->route);
   rig_->updateGpuDelay();
   rigPrepared_ = true;
   scheduleA2Observation();
@@ -753,14 +770,14 @@ void Processor::installBlock(BlockAsset asset, bool append,
   }
   if (append && destination == rig->blocks.end())
     block.lane = ChainRouting{rig->route != 0, (rig->route & mergeRoute) != 0}.appendLane();
-  if (rigPrepared_) prepareBlock(block, rig->gpuRequested && !rig->route);
   if (destination != rig->blocks.end()) {
     *destination = std::move(block);
   } else if (!append && std::holds_alternative<ModelAsset>(block.asset)) {
-    rig->blocks.insert(rig->blocks.begin(), std::move(block));
+    destination = rig->blocks.insert(rig->blocks.begin(), std::move(block));
   } else {
-    rig->blocks.push_back(std::move(block));
+    destination = rig->blocks.insert(rig->blocks.end(), std::move(block));
   }
+  if (rigPrepared_) prepareBlock(*rig, *destination, rig->gpuRequested && !rig->route);
   publishRig(std::move(rig), RigChange::edit);
   flag_state_dirty();
 }
@@ -1073,7 +1090,7 @@ bool Processor::stepHistory(bool redo) {
     // A saved CPU-only A2 must not take a free slot ahead of a later owner.
     const bool savedCpu = a2 && snapshot.hasA2DelayMap && !saved.a2Delay;
     if (rigPrepared_)
-      prepareBlock(block, gpu && !savedCpu,
+      prepareBlock(*next, block, gpu && !savedCpu,
                    index < rig_->blocks.size() ? &rig_->blocks[index] : nullptr);
     next->blocks.push_back(std::move(block));
   }
@@ -1178,7 +1195,7 @@ bool Processor::setBlockSettingsLocked(std::size_t index, BlockSettings settings
       next->stage.load(*next->bytes);
       return next;
     }, current.asset);
-    if (rigPrepared_) prepareBlock(block, rig->gpuRequested && !rig->route, &current);
+    if (rigPrepared_) prepareBlock(*rig, block, rig->gpuRequested && !rig->route, &current);
   } else if (rigPrepared_ && settings.enabled && current.settings.eq != settings.eq) {
     auto eq = std::make_shared<BlockEq>(settings.eq, ChainRate::processingRate(rigRate_));
     block.eq = eq->active() ? std::move(eq) : nullptr;
