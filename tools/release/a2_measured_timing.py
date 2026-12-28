@@ -26,6 +26,8 @@ _FOUR_STREAM_CELLS = frozenset((rate, block, 4) for rate in _RATES for block in 
 _ONE_STREAM_CELLS = frozenset((rate, 128, 1) for rate in _RATES)
 _EXPECTED_CELLS = _FOUR_STREAM_CELLS | _ONE_STREAM_CELLS
 _EXPECTED_TIMINGS = frozenset((rate, block) for rate in _RATES for block in _BLOCKS)
+_CALIBRATION_WARMUP = 375
+_CALIBRATION_QUANTA_PER_LANE = 112_500
 
 LINK_MAGIC = b"T3K-A2-TIMING-LINK-v2"
 LINK_MAGIC_SIZE = 32
@@ -122,6 +124,62 @@ def _percentile(samples: list[list[int]], percent: int) -> int:
             return micros
     # A failed run can stop before the first successful delivery.
     return 0
+
+
+def _failed_submission_window(rate: int, block: int, callbacks: int) -> tuple[int, int]:
+    """Return the counted quanta per stream and the uncounted terminal capacity."""
+    limit = _CALIBRATION_QUANTA_PER_LANE
+    brought, needed = block * 48_000, rate * 128
+    if brought <= needed:
+        # Only callbacks that submit at least one measured quantum count.
+        if callbacks > limit:
+            raise ValueError("failed cell exceeds paced callback bounds")
+        return callbacks, int(callbacks < limit)
+    first = ((_CALIBRATION_WARMUP + 1) * needed - 1) // brought
+    last = ((_CALIBRATION_WARMUP + limit) * needed - 1) // brought
+    if callbacks > last - first + 1:
+        raise ValueError("failed cell exceeds paced callback bounds")
+
+    def after(count: int) -> int:
+        return min(limit, (first + count) * brought // needed - _CALIBRATION_WARMUP) if count else 0
+
+    measured = after(callbacks)
+    return measured, after(callbacks + 1) - measured
+
+
+def _check_failed_counts(rate: int, block: int, lanes: int, callbacks: int,
+                         deliveries: int, missed: int, late: int, invalid: int) -> None:
+    # All streams share one callback counter. The producer stops at its first
+    # error and drains at most three outstanding submissions per stream.
+    sent, terminal = _failed_submission_window(rate, block, callbacks)
+    counted = sent * lanes
+    slots = 3 * lanes
+    if (not (missed or late or invalid) or late > min(slots, deliveries) or
+            missed + late > slots + 1 or invalid > slots):
+        raise ValueError("failed cell counters exceed observation bounds")
+
+    # During the transition to measured work, warmup results are absent from
+    # the histogram but a missing or incorrect warmup result can still count.
+    warm = max(0, 3 - sent) * lanes
+    attempts = deliveries + missed
+    unbinned = max(0, invalid - deliveries)
+    if not callbacks and not deliveries and missed + invalid <= slots + 1:
+        return
+    # The record omits the refusal flag. Permit either a drain with no
+    # refusal, or an uncounted terminal callback with at least one refusal.
+    drained = deliveries <= counted and counted <= attempts <= counted + warm - unbinned
+    refused = (missed and terminal and attempts > counted and
+               deliveries < counted + terminal * lanes and
+               attempts + unbinned <= counted + terminal * lanes + min(warm, 2 * lanes))
+    if (deliveries + slots < counted or unbinned > warm or not (drained or refused)):
+        raise ValueError("failed cell delivery count outside paced callback bounds")
+
+
+def _selector_pair_is_eligible(filename: str, tier: str, rate: int, block: int) -> bool:
+    # Native selection permanently denies this exact historical Full record
+    # cell, even when its staged observation itself is marked passed.
+    return not (filename == "MacBookPro18,4-26C62-full.json" and tier == "full" and
+                rate == 48_000 and block == 64)
 
 
 def _validate_timestamp(value: Any) -> None:
@@ -247,32 +305,17 @@ def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
         if cell["passed"]:
             if callbacks < 10_000:
                 raise ValueError(f"{label} has insufficient paced callbacks")
-            if total < 112_500 * instances:
+            if total < _CALIBRATION_QUANTA_PER_LANE * instances:
                 raise ValueError(f"{label} has insufficient delivery evidence")
             passed_keys.add(key)
         else:
-            # A failure can end a callback after submitting only some lanes.
-            # The producer excludes the terminal callback on refusal. At
-            # 44.1 kHz / 128 it can submit two 48 kHz quanta in one callback.
-            double = (rate, block) == (44_100, 128)
-            submitted = callbacks
-            if double and callbacks:
-                first = (376 * rate - 1) // 48_000
-                submitted = min(112_500, (first + callbacks) * 48_000 // rate - 375)
-            if callbacks > (103_359 if double else 112_500) or (not callbacks and total > instances * 2):
-                raise ValueError(f"{label} invalid paced_callbacks for failed cell")
-            attempts = total + missed
-            partial = (2 if double else 1) if missed else 0
-            warmup = not callbacks and not total and missed + invalid <= 375 * instances
-            if not warmup and not (submitted * instances <= attempts <= (submitted + partial) * instances):
-                raise ValueError(f"{label} delivery count outside paced callback bounds")
-            if total > 112_500 * instances or late > total or (not warmup and invalid > total):
-                raise ValueError(f"{label} failed cell counters exceed observation bounds")
+            _check_failed_counts(rate, block, instances, callbacks, total, missed, late, invalid)
     if seen != _EXPECTED_CELLS:
         raise ValueError(f"record {filename} does not cover the required 12 cells")
     # Both lane counts depend on the rate baseline and the exact four-stream
     # cell. A passing observation alone cannot qualify a shape in this record.
-    if not any((rate, 128, 1) in passed_keys and (rate, block, 4) in passed_keys
+    if not any((rate, 128, 1) in passed_keys and (rate, block, 4) in passed_keys and
+               _selector_pair_is_eligible(filename, tier, rate, block)
                for rate, block in _EXPECTED_TIMINGS):
         raise ValueError(f"record {filename} has no eligible rate/block pair")
     return value
