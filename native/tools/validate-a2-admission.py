@@ -371,22 +371,25 @@ def _check_failed_counts(rate: int, block: int, lanes: int, callbacks: int,
             or max(late, invalid) > slots):
         raise ValueError("failed cell counters exceed observation bounds")
 
-    # During the transition to measured work, warmup results are absent from
-    # the histogram but a missing or incorrect warmup result can still count.
-    warm = max(0, CALIBRATION_SLOTS - sent) * lanes
-    attempts = deliveries + missed
-    unbinned = max(0, invalid - deliveries)
-    if not callbacks and not deliveries and missed + invalid <= slots + 1:
+    # The record omits the refusal flag. Try an ordinary drain, then each
+    # possible prefix of the uncounted final callback (at most eight).
+    # A lane that didn't submit yet can still have all three warmup slots.
+    # Since submissions are interleaved, lane totals differ by at most one.
+    # Every measured quantum displaces one possible warmup until all slots
+    # are measured. Invalid returns not in the histogram also use warmup.
+    def possible(submitted: int, refusal: int) -> bool:
+        if outstanding - refusal > slots or submitted < deliveries:
+            return False
+        missing_warmup = missed - refusal - (submitted - deliveries)
+        unbinned_invalid = max(0, invalid - deliveries)
+        return (missing_warmup >= 0 and
+                missing_warmup + unbinned_invalid <= max(0, slots - submitted))
+
+    if possible(counted, 0):
         return
-    # The record omits the refusal flag. Permit either a drain with no
-    # refusal, or an uncounted terminal callback with at least one refusal.
-    drained = (outstanding <= slots and deliveries <= counted and
-               counted <= attempts <= counted + warm - unbinned)
-    refused = (missed and terminal and attempts > counted and
-               deliveries < counted + terminal * lanes and
-               attempts + unbinned <= counted + terminal * lanes + min(warm, 2 * lanes))
-    if (deliveries + slots < counted or unbinned > warm or not (drained or refused)):
-        raise ValueError("failed cell delivery count outside paced callback bounds")
+    if missed and any(possible(counted + prefix, 1) for prefix in range(terminal * lanes)):
+        return
+    raise ValueError("failed cell delivery count outside paced callback bounds")
 
 
 def parse_calibration_record(data: bytes, approved: dict, tier: str, rate: int,
