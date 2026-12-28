@@ -15,11 +15,12 @@ import unittest
 
 from stage_a2_calibration import HEADER_NAME, MAX_RECORD_BYTES, RESOURCE_NAME, parse_pin
 from stage_a2_timing import check_bundle
+from validate_v004 import APPROVED_SDK
 
 ADMISSION_EXECUTABLE_NAME = "TONE3000 Native Preview"
 SCRIPT = Path(__file__).with_name("stage_a2_calibration.py").resolve()
 CMAKE_MODULE = SCRIPT.parents[2] / "native/cmake/A2CalibrationResources.cmake"
-SDK = "1.321.0"
+SDK = APPROVED_SDK.sdk
 PROVIDER = "fixture-provider.456"
 LITE = "Mac123,4-25A100a-lite.json"
 FULL = "Mac123,4-25A100a-full.json"
@@ -412,7 +413,7 @@ class StagingTest(unittest.TestCase):
             f'include("{CMAKE_MODULE}")', *options,
         )
         self.assertNotEqual(held.returncode, 0)
-        self.assertIn("require Pulp_VERSION 1.321.0", held.stderr)
+        self.assertIn(f"require Pulp_VERSION {APPROVED_SDK.sdk}", held.stderr)
 
         generic = self.cmake(
             'set(Pulp_VERSION "1.2.3")\n'

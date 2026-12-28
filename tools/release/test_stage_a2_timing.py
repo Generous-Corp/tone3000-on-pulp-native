@@ -19,8 +19,11 @@ import stage_a2_timing as timing
 import a2_release_timing as release_timing
 from a2_measured_timing import measured_header, timing_link_blob
 from test_a2_measured_timing import _json, _manifest, PROVIDER, LITE
+from validate_v004 import APPROVED_SDK
 
-SDK = "1.321.0"
+SDK = APPROVED_SDK.sdk
+# Dawn is recorded alongside the Pulp source commit in the release contract.
+DAWN = "34b40be8613254ef6e726db2c1f856707f9fbfb5"
 
 
 def digest(path):
@@ -57,12 +60,19 @@ def arm64_macho(section=None, suffix=b""):
     return header + commands + payload + suffix
 
 
-def fixtures(directory, sdk=SDK, provider=PROVIDER):
+def fixtures(directory, sdk=SDK, provider=PROVIDER, *,
+             revision=APPROVED_SDK.pulp, dawn_revision=DAWN):
     directory.mkdir()
     raw, table = _manifest()
     table.update(sdk_version=sdk, provider_build=provider)
-    calibration = dict(table, records=[dict(filename=name, sha256=hashlib.sha256(data).hexdigest())
-                                       for name, data in raw.items()])
+    calibration = dict(table, records=[])
+    for item in table["records"]:
+        name = item["filename"]
+        record = json.loads(raw[name])
+        record["sdk"].update(revision=revision, dawn_revision=dawn_revision)
+        raw[name] = _json(record)
+        item["sha256"] = hashlib.sha256(raw[name]).hexdigest()
+        calibration["records"].append(dict(filename=name, sha256=item["sha256"]))
     for name, data in raw.items():
         (directory / name).write_bytes(data)
     first = directory / "calibration.json"
@@ -83,8 +93,11 @@ class TimingStaging(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix=".timing-stage-", dir=Path(__file__).resolve().parent)
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        self.options = fixtures(self.root / "approved files")
-        self.stage = self.root / "stage"
+        self.prepare_inputs(self.root)
+
+    def prepare_inputs(self, root, **revisions):
+        self.options = fixtures(root / "approved files", **revisions)
+        self.stage = root / "stage"
         self.table = self.stage / timing.TIMING_HEADER
         self.args = argparse.Namespace(
             mode="generate", output=str(self.stage), sdk_version=SDK, provider_build=PROVIDER,
@@ -152,6 +165,27 @@ class TimingStaging(unittest.TestCase):
         pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
         self.verify_image(arm64_macho(linked), timing_bytes, self.args.timing_sha256,
                           pins, staged, pulp, dawn)
+
+    def test_linked_table_requires_approved_pulp_and_recorded_dawn(self):
+        contract = Path(__file__).with_name("README.md").read_text()
+        source = f"https://github.com/Generous-Corp/pulp/commit/{APPROVED_SDK.pulp}"
+        self.assertIn(f"{source}). Its Dawn stamp is `{DAWN}`.", " ".join(contract.split()))
+
+        def verify(fixture):
+            pins, staged, timing_bytes, _, linked, _, _ = fixture
+            self.verify_image(arm64_macho(linked), timing_bytes, self.args.timing_sha256,
+                              pins, staged, APPROVED_SDK.pulp, DAWN)
+
+        verify(self.linked_fixture())
+        # Recompute both manifest hashes and linked rows for each one-bit change.
+        for field, value in (("revision", APPROVED_SDK.pulp), ("dawn_revision", DAWN)):
+            with self.subTest(field=field):
+                root = self.root / field
+                root.mkdir()
+                self.prepare_inputs(root, **{field: f"{int(value, 16) ^ 1:040x}"})
+                changed = self.linked_fixture()
+                with self.assertRaisesRegex(ValueError, "does not match the Pulp and Dawn revisions"):
+                    verify(changed)
 
     def test_marker_only_does_not_prove_a_linked_table(self):
         pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
@@ -354,6 +388,27 @@ class TimingStaging(unittest.TestCase):
                         self.assertIn("withdrawn timing approval", result.stderr)
                     else:
                         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_cmake_rejects_zero_timing_digest_before_python_or_staging(self):
+        script = self.root / "check.cmake"
+        module = Path(__file__).resolve().parents[2] / "native/cmake/A2CalibrationResources.cmake"
+        script.write_text(
+            'cmake_minimum_required(VERSION 3.24)\n'
+            'function(find_package)\n'
+            '  message(FATAL_ERROR "unexpected Python discovery")\n'
+            'endfunction()\n'
+            'function(execute_process)\n'
+            '  message(FATAL_ERROR "unexpected staging")\n'
+            'endfunction()\n'
+            f'include("{module}")\n')
+        options = dict(self.options, Pulp_VERSION=SDK, T3K_A2_TIMING_MANIFEST_SHA256="0" * 64)
+        result = subprocess.run(
+            ["cmake", *(f"-D{k}={v}" for k, v in options.items()), "-P", script],
+            cwd=self.root, capture_output=True, text=True, timeout=30,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("A2 timing SHA-256 must not be all zeros", result.stderr)
+        self.assertFalse((self.root / "Tone3000A2Calibration").exists())
 
     def test_cmake_requires_paired_timing_inputs(self):
         script = self.root / "check.cmake"
