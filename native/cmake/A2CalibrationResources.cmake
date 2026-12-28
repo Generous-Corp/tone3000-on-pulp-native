@@ -99,7 +99,11 @@ elseif(CMAKE_SCRIPT_MODE_FILE AND DEFINED T3K_A2_BUNDLE_ROOT)
                 message(FATAL_ERROR "Linked A2 bundle path during retirement: ${_entry}")
             endif()
             if(_entry MATCHES "/Contents$" AND NOT _entry IN_LIST T3K_A2_ACTIVE)
-                if(_entry MATCHES "/A2AdmissionEvidence/([^/]+/)?[^/]+[.]app/Contents$")
+                # A sibling configuration can have a valid but inactive
+                # evidence app. Audit its existing records and linked image
+                # below, exactly as for the other inactive bundles.
+                if(_entry MATCHES "/A2AdmissionEvidence/([^/]+/)?[^/]+[.]app/Contents$" AND
+                   NOT _entry IN_LIST T3K_A2_CONFIGURED_EVIDENCE)
                     message(FATAL_ERROR "Retired A2 evidence renderer in the build tree: ${_entry}. Use a separate clean build directory.")
                 endif()
                 set(_records "${_entry}/Resources/A2Calibration")
@@ -251,6 +255,31 @@ function(t3k_add_a2_admission_renderer target renderer version)
             MACOSX_BUNDLE_GUI_IDENTIFIER "com.generouscorp.tone3000.a2admission"
             MACOSX_BUNDLE_BUNDLE_VERSION "${version}"
             MACOSX_BUNDLE_SHORT_VERSION_STRING "${version}")
+        # CMAKE_RUNTIME_OUTPUT_DIRECTORY_<CONFIG> initializes a property
+        # that takes precedence over RUNTIME_OUTPUT_DIRECTORY. Constrain
+        # the private image even when a parent overrides its own outputs.
+        get_property(multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+        if(multi)
+            set(configurations "${CMAKE_CONFIGURATION_TYPES}")
+        else()
+            set(configurations "${CMAKE_BUILD_TYPE}")
+        endif()
+        set(configured_evidence)
+        foreach(config IN LISTS configurations)
+            if(NOT config MATCHES "^[A-Za-z0-9_+-]+$")
+                message(FATAL_ERROR "Invalid A2 evidence configuration: ${config}")
+            endif()
+            string(TOUPPER "${config}" key)
+            set(directory "${CMAKE_CURRENT_BINARY_DIR}/A2AdmissionEvidence")
+            if(multi)
+                string(APPEND directory "/${config}")
+            endif()
+            set_property(TARGET ${target}_A2AdmissionImage PROPERTY
+                "RUNTIME_OUTPUT_DIRECTORY_${key}" "${directory}")
+            list(APPEND configured_evidence "${directory}/TONE3000 Native Preview.app/Contents")
+        endforeach()
+        set_property(TARGET ${target}_A2AdmissionImage PROPERTY
+            T3K_A2_CONFIGURED_EVIDENCE "${configured_evidence}")
     endif()
 endfunction()
 
@@ -292,7 +321,9 @@ function(_t3k_attach_calibration target)
         # active set so production retirement scans do not classify its
         # approved inputs as an omitted shipping product. It is intentionally
         # absent from _formats and never receives distribution resources.
+        set(configured_evidence)
         if(TARGET ${target}_A2AdmissionImage)
+            get_target_property(configured_evidence ${target}_A2AdmissionImage T3K_A2_CONFIGURED_EVIDENCE)
             list(APPEND active "$<TARGET_BUNDLE_CONTENT_DIR:${target}_A2AdmissionImage>")
         endif()
         if(_a2_timing)
@@ -313,6 +344,7 @@ function(_t3k_attach_calibration target)
         endif()
         add_custom_target(${target}_A2RetiredBundles
             COMMAND "${CMAKE_COMMAND}" "-DT3K_A2_BUNDLE_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+                "-DT3K_A2_CONFIGURED_EVIDENCE=${configured_evidence}"
                 "-DT3K_A2_ACTIVE=${active}" "-DT3K_A2_AUDIT_HELPER=${_a2_helper}"
                 "-DT3K_A2_PYTHON=${Python3_EXECUTABLE}" "-DT3K_A2_STAGE=${_a2_stage}"
                 "-DT3K_A2_PINS=${_a2_pins}" ${_a2_timing_retirement_args}
