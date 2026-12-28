@@ -70,14 +70,19 @@ def _run(command: Sequence[str], fd: int) -> str:
 def _parse_nm(output: str, archive: Path) -> Dict[str, Symbol]:
     found: Dict[str, Symbol] = {}
     for line in output.splitlines():
+        # Darwin prints indirect definitions as "alias (for target)".
+        # A reference to a stamp is not a definition, but an alias *named*
+        # like a stamp must fail even beside a valid direct definition.
+        if SOURCE_SYMBOL not in line and DAWN_SYMBOL not in line:
+            continue
+        definition = re.sub(r"[ \t]+\(for [^()\s]+\)[ \t]*$", "", line)
+        names = [word for word in definition.split() if word in (SOURCE_SYMBOL, DAWN_SYMBOL)]
+        if not names:
+            continue
         match = NM_LINE_RE.match(line)
-        if not match:
-            if line.rstrip().endswith((SOURCE_SYMBOL, DAWN_SYMBOL)):
-                raise VerificationError(f"unrecognized stamp definition in {archive}")
-            continue
-        name = match.group("name")
-        if name not in (SOURCE_SYMBOL, DAWN_SYMBOL):
-            continue
+        if not match or names != [match.group("name")]:
+            raise VerificationError(f"unrecognized stamp definition in {archive}")
+        name = names[0]
         if name in found:
             raise VerificationError(f"duplicate {name} in {archive}")
         if match.group("archive") != str(archive) or not re.fullmatch(r"[A-Za-z0-9_.+-]+\.o", match.group("member")):

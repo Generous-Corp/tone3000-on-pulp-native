@@ -85,6 +85,18 @@ class StampTests(StampFixture):
             with self.subTest(case=case), self.assertRaises(stamps.VerificationError):
                 self.verify()
 
+    def test_indirect_stamp_definitions_are_not_alias_targets(self):
+        self.inventory.append("alias.o")
+        original = self.nm
+        prefix = f"{self.archive}:alias.o: (indirect) external "
+        for stamp in (stamps.SOURCE_SYMBOL, stamps.DAWN_SYMBOL):
+            with self.subTest(stamp=stamp):
+                self.nm = original + prefix + f"_unrelated (for {stamp})\n"
+                self.verify()
+                self.nm = original + prefix + f"{stamp} (for _unrelated)\n"
+                with self.assertRaisesRegex(stamps.VerificationError, "stamp definition"):
+                    self.verify()
+
     def test_rejects_foreign_objects_and_misaddressed_data(self):
         self.machine = "X86_64"
         with self.assertRaises(stamps.VerificationError):
@@ -231,6 +243,15 @@ class StampTests(StampFixture):
             with self.subTest(source=source, dawn=dawn), self.assertRaisesRegex(
                     stamps.VerificationError, "expected clean stamp"):
                 stamps.verify_archive(archive, source, dawn)
+        alias = self.archive.parent / "alias.o"
+        indirect = self.archive.parent / "indirect.a"
+        asm = f".globl {stamps.SOURCE_SYMBOL}\n{stamps.SOURCE_SYMBOL} = _other\n"
+        subprocess.run(["/usr/bin/as", "-arch", "arm64", "-o", str(alias), "-"],
+                       input=asm, text=True, check=True, timeout=60)
+        subprocess.run(["/usr/bin/ar", "-rcs", str(indirect), *objects, str(alias)],
+                       check=True, timeout=60)
+        with self.assertRaisesRegex(stamps.VerificationError, "stamp definition"):
+            stamps.verify_archive(indirect, self.source, self.dawn)
         subprocess.run(["/usr/bin/ar", "-q", str(archive), objects[0]], check=True, timeout=60)
         with self.assertRaises(stamps.VerificationError):
             stamps.verify_archive(archive, self.source, self.dawn)
