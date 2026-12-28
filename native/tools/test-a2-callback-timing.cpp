@@ -229,10 +229,13 @@ void checkWorkerExclusions() {
   require(!denied && denied.reason == Reason::unstable_full_tier,
           "A worker exclusion masked the held Full tier");
   const std::array approvals{held};
-  const auto lookup = selectApprovedTiming(approvals, held.recordId, held.sha256, held.tierId,
-                                           excluded.sample_rate, excluded.block_frames, 3);
-  require(!lookup && lookup.reason == denied.reason,
-          "The linked approval lookup lost the held Full refusal");
+  // A held tier must keep its refusal even with an obsolete worker lead.
+  for (const auto lead : {a2LeadBlocks, 3u}) {
+    const auto lookup = selectApprovedTiming(approvals, held.recordId, held.sha256, held.tierId,
+                                             excluded.sample_rate, excluded.block_frames, lead);
+    require(!lookup && lookup.reason == denied.reason,
+            "The linked approval lookup lost the held Full refusal");
+  }
   const auto explanation = t3k::explainA2Gpu(timingSelectionReasonName(result.reason));
   require(explanation.detail.find("Using CPU") != std::string_view::npos &&
               explanation.summary == "A2 worker test failed" &&

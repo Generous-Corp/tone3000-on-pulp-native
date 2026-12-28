@@ -343,6 +343,7 @@ struct NamStageTestAccess {
   static GpuRigProtection& protection(Processor& p) { return p.gpuProtection_; }
   static const NAM_SAMPLE* untimed(NamStage& stage, size_t frames, GpuRigProtection& guard) {
     // The partial-quantum adapter tests have no outer host callbacks.
+    check(frames <= stage.chunkSize(), "Untimed render exceeds the prepared buffer");
     stage.gpu_->processBlock(stage.input(), stage.output_.data(), frames, guard);
     return stage.output_.data();
   }
@@ -988,10 +989,14 @@ void checkExactStop(const Bytes& bytes, Stop stop, Then then) {
           p.latency_samples() == delay && Access::stage(p, 0).startupPadding() == 0,
           "Tier edit during warming lost the running delay");
     auto& edited = Access::stage(p, 0);
-    for (int block = 0; block < recoveryWindow; ++block) {
-      for (int i = 0; i < q; ++i) edited.input()[i] = signal(block * q + i);
-      const auto* wet = Access::untimed(edited, q, Access::protection(p));
-      check(std::all_of(wet, wet + q, [](auto x) { return std::isfinite(x); }), "Nonfinite tier edit");
+    // A tier edit preserves the 32-frame host buffer. Feed the entire
+    // recovery window in host slices, including every model quantum.
+    static_assert(q % frames == 0);
+    check(edited.chunkSize() == frames, "Tier edit changed the prepared buffer size");
+    for (int pos = 0; pos < recoveryWindow * q; pos += frames) {
+      for (int i = 0; i < frames; ++i) edited.input()[i] = signal(pos + i);
+      const auto* wet = Access::untimed(edited, frames, Access::protection(p));
+      check(std::all_of(wet, wet + frames, [](auto x) { return std::isfinite(x); }), "Nonfinite tier edit");
     }
     check(!Access::protection(p).dropouts.load(), "Tier edit during warming reported a dropout");
   }
