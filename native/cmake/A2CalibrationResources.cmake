@@ -28,6 +28,30 @@ elseif(CMAKE_SCRIPT_MODE_FILE AND DEFINED T3K_A2_BUNDLE_ROOT)
             endif()
             if(_entry MATCHES "/Contents$" AND NOT _entry IN_LIST T3K_A2_ACTIVE)
                 set(_records "${_entry}/Resources/A2Calibration")
+                if(DEFINED T3K_A2_TIMING_AUDIT_HELPER)
+                    execute_process(
+                        COMMAND "${T3K_A2_PYTHON}" -B "${T3K_A2_TIMING_AUDIT_HELPER}" audit-retired
+                            "--output=${T3K_A2_TIMING_STAGE}"
+                            "--calibration=${T3K_A2_CALIBRATION_MANIFEST}"
+                            "--calibration-sha256=${T3K_A2_CALIBRATION_MANIFEST_SHA256}"
+                            "--timing=${T3K_A2_TIMING_MANIFEST}"
+                            "--timing-sha256=${T3K_A2_TIMING_MANIFEST_SHA256}"
+                            "--sdk-version=${Pulp_VERSION}"
+                            "--provider-build=${T3K_A2_CALIBRATION_PROVIDER_BUILD}"
+                            "--bundle-contents=${_entry}"
+                        RESULT_VARIABLE _timing_status)
+                    if(NOT _timing_status STREQUAL "0")
+                        message(FATAL_ERROR "Retired A2 bundle has stale timing approval: ${_entry}. Remove this generated bundle or rebuild its target.")
+                    endif()
+                elseif(DEFINED T3K_A2_TIMING_WITHDRAWN)
+                    execute_process(
+                        COMMAND "${T3K_A2_PYTHON}" -B "${T3K_A2_TIMING_HELPER}" withdraw
+                            "--output=${T3K_A2_TIMING_STAGE}" "--bundle-contents=${_entry}"
+                        RESULT_VARIABLE _timing_status)
+                    if(NOT _timing_status STREQUAL "0")
+                        message(FATAL_ERROR "Retired A2 bundle has withdrawn timing approval: ${_entry}. Remove this generated bundle or rebuild its target.")
+                    endif()
+                endif()
                 if(NOT DEFINED T3K_A2_AUDIT_HELPER)
                     _t3k_check_retired("${_entry}")
                 elseif(EXISTS "${_records}" OR IS_SYMLINK "${_records}")
@@ -53,9 +77,22 @@ set(T3K_A2_CALIBRATION_MANIFEST "" CACHE STRING "Absolute path to the approved A
 set(T3K_A2_CALIBRATION_MANIFEST_SHA256 "" CACHE STRING "Independently supplied SHA-256 of the A2 manifest")
 set(T3K_A2_CALIBRATION_PROVIDER_BUILD "" CACHE STRING "Expected provider build ID from the verified release SDK")
 
+set(T3K_A2_TIMING_MANIFEST "" CACHE STRING "Absolute path to approved A2 worker timing observations")
+set(T3K_A2_TIMING_MANIFEST_SHA256 "" CACHE STRING "Independent SHA-256 of the approved A2 timing manifest")
+set(_a2_timing FALSE)
+if(NOT T3K_A2_TIMING_MANIFEST STREQUAL "" OR NOT T3K_A2_TIMING_MANIFEST_SHA256 STREQUAL "")
+    if(T3K_A2_TIMING_MANIFEST STREQUAL "" OR T3K_A2_TIMING_MANIFEST_SHA256 STREQUAL "" OR
+       T3K_A2_CALIBRATION_MANIFEST STREQUAL "" OR T3K_A2_TIMING_MANIFEST MATCHES "[;\r\n]" OR
+       NOT T3K_A2_TIMING_MANIFEST_SHA256 MATCHES "^[a-f0-9]+$")
+        message(FATAL_ERROR "A2 timing requires the calibration pins, a timing manifest and its independent SHA-256")
+    endif()
+    set(_a2_timing TRUE)
+endif()
+
 set(_a2_resources)
 set(_a2_pins)
 set(_a2_enabled FALSE)
+set(_a2_stage "${CMAKE_CURRENT_BINARY_DIR}/Tone3000A2Calibration")
 if(NOT T3K_A2_CALIBRATION_MANIFEST STREQUAL "" OR
    NOT T3K_A2_CALIBRATION_MANIFEST_SHA256 STREQUAL "" OR
    NOT T3K_A2_CALIBRATION_PROVIDER_BUILD STREQUAL "")
@@ -74,7 +111,8 @@ endif()
 if(_a2_enabled)
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
     set(_a2_helper "${CMAKE_CURRENT_LIST_DIR}/../../tools/release/stage_a2_calibration.py")
-    set(_a2_stage "${CMAKE_CURRENT_BINARY_DIR}/Tone3000A2Calibration")
+    set(_a2_script_dir "${CMAKE_CURRENT_LIST_DIR}/../../tools/release")
+    set(_a2_timing_helper "${_a2_script_dir}/stage_a2_timing.py")
     execute_process(
         COMMAND "${Python3_EXECUTABLE}" -B "${_a2_helper}" stage
             "--manifest=${T3K_A2_CALIBRATION_MANIFEST}"
@@ -93,6 +131,21 @@ if(_a2_enabled)
         list(APPEND _a2_inputs "${_a2_input_dir}/${_a2_name}")
         list(APPEND _a2_resources "${_a2_stage}/A2Calibration/${_a2_name}")
     endforeach()
+    if(_a2_timing)
+        set(_a2_timing_args
+            "--calibration=${T3K_A2_CALIBRATION_MANIFEST}"
+            "--calibration-sha256=${T3K_A2_CALIBRATION_MANIFEST_SHA256}"
+            "--timing=${T3K_A2_TIMING_MANIFEST}"
+            "--timing-sha256=${T3K_A2_TIMING_MANIFEST_SHA256}"
+            "--sdk-version=${Pulp_VERSION}"
+            "--provider-build=${T3K_A2_CALIBRATION_PROVIDER_BUILD}"
+            "--output=${_a2_stage}")
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" -B "${_a2_timing_helper}" generate ${_a2_timing_args}
+            COMMAND_ERROR_IS_FATAL ANY)
+        list(APPEND _a2_inputs "${_a2_timing_helper}" "${_a2_script_dir}/a2_measured_timing.py"
+            "${T3K_A2_TIMING_MANIFEST}")
+    endif()
     if(NOT CMAKE_SCRIPT_MODE_FILE)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_a2_inputs}")
     endif()
@@ -115,17 +168,45 @@ function(t3k_add_a2_calibration_resources target)
     else()
         target_include_directories(${target}_Core PUBLIC "${_a2_stage}")
         target_compile_definitions(${target}_Core PUBLIC T3K_HAS_A2_CALIBRATION_APPROVALS=1)
+        if(_a2_timing)
+            # Reconstruct and compare the table even on incremental builds.
+            add_custom_target(${target}_A2TimingAudit
+                COMMAND "${Python3_EXECUTABLE}" -B "${_a2_timing_helper}" audit ${_a2_timing_args}
+                VERBATIM)
+            add_dependencies(${target}_Core ${target}_A2TimingAudit)
+            set(_a2_timing_header "${_a2_stage}/A2MeasuredTimingApprovals.hpp")
+            target_compile_definitions(${target}_Core PUBLIC
+                T3K_HAS_A2_MEASURED_TIMING_APPROVALS=1
+                "T3K_A2_MEASURED_TIMING_HEADER=\"${_a2_timing_header}\"")
+        endif()
         set(active)
         foreach(format IN ITEMS Standalone AU CLAP VST3 AAX AUv3 AUv3Host)
             if(TARGET ${target}_${format})
                 list(APPEND active "$<TARGET_BUNDLE_CONTENT_DIR:${target}_${format}>")
             endif()
         endforeach()
+        if(_a2_timing)
+            set(_a2_timing_retirement_args
+                "-DT3K_A2_TIMING_AUDIT_HELPER=${_a2_timing_helper}"
+                "-DT3K_A2_TIMING_STAGE=${_a2_stage}"
+                "-DT3K_A2_CALIBRATION_MANIFEST=${T3K_A2_CALIBRATION_MANIFEST}"
+                "-DT3K_A2_CALIBRATION_MANIFEST_SHA256=${T3K_A2_CALIBRATION_MANIFEST_SHA256}"
+                "-DT3K_A2_TIMING_MANIFEST=${T3K_A2_TIMING_MANIFEST}"
+                "-DT3K_A2_TIMING_MANIFEST_SHA256=${T3K_A2_TIMING_MANIFEST_SHA256}"
+                "-DT3K_A2_CALIBRATION_PROVIDER_BUILD=${T3K_A2_CALIBRATION_PROVIDER_BUILD}"
+                "-DPulp_VERSION=${Pulp_VERSION}")
+        else()
+            set(_a2_timing_retirement_args
+                "-DT3K_A2_TIMING_WITHDRAWN=1"
+                "-DT3K_A2_TIMING_HELPER=${_a2_timing_helper}"
+                "-DT3K_A2_TIMING_STAGE=${_a2_stage}")
+        endif()
         add_custom_target(${target}_A2RetiredBundles
             COMMAND "${CMAKE_COMMAND}" "-DT3K_A2_BUNDLE_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
                 "-DT3K_A2_ACTIVE=${active}" "-DT3K_A2_AUDIT_HELPER=${_a2_helper}"
                 "-DT3K_A2_PYTHON=${Python3_EXECUTABLE}" "-DT3K_A2_STAGE=${_a2_stage}"
-                "-DT3K_A2_PINS=${_a2_pins}" -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
+                "-DT3K_A2_PINS=${_a2_pins}" ${_a2_timing_retirement_args}
+                -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
             VERBATIM)
     endif()
     foreach(format IN ITEMS Standalone AU CLAP VST3 AAX AUv3 AUv3Host)
@@ -150,10 +231,23 @@ function(t3k_add_a2_calibration_resources target)
                 COMMAND ${install_command}
                 VERBATIM)
             add_dependencies(${bundle}_A2CalibrationAudit ${target}_A2RetiredBundles)
-            add_dependencies(${bundle} ${bundle}_A2CalibrationAudit)
             add_custom_command(TARGET ${bundle} POST_BUILD
                 COMMAND ${audit_command}
                 VERBATIM)
+            add_dependencies(${bundle} ${bundle}_A2CalibrationAudit)
+            if(_a2_enabled)
+                if(_a2_timing)
+                    set(_verify_timing audit-bundle ${_a2_timing_args})
+                else()
+                    set(_verify_timing withdraw)
+                endif()
+                # The identity is part of the compiled table. Never update
+                # product evidence before linking has succeeded.
+                add_custom_command(TARGET ${bundle} POST_BUILD
+                    COMMAND "${Python3_EXECUTABLE}" -B "${_a2_timing_helper}" ${_verify_timing}
+                        "--bundle-contents=$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>"
+                    VERBATIM)
+            endif()
         endif()
     endforeach()
 endfunction()
