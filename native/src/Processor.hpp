@@ -451,12 +451,12 @@ public:
                const pulp::audio::BufferView<const float>& input,
                pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
                const pulp::format::ProcessContext& context) override {
-    const auto observed = observeHost_ ? observedBlock_.observe(
+    const auto observed = observeHost_ ? published_.observe(observedBlock_,
         output.num_samples(), context.is_realtime() && !context.reset_requested &&
         !context.transport_jump && context.num_samples == static_cast<int>(output.num_samples()) &&
         context.num_samples <= rigFrames_) : 0;
     const bool meterAudio = meterReaders_.load(std::memory_order_relaxed) != 0;
-    RigRead read(*this, observeHost_ && !observed);
+    RigRead read(*this);
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
     const auto injectedStamp = testA2CallbackClock_.load(std::memory_order_relaxed);
 #endif
@@ -929,27 +929,40 @@ private:
     return !rig.route && (rig.gpuChainSamples > 0 || !referenceDelay_.empty());
   }
 
-  // Cancel a pending promotion and publish its replacement on the same
-  // atomic. A callback invalidating the shape either keeps the old rig or
-  // sees the new one and stops its provider. It never waits or retries.
+  // The audio writer invalidates a confirmed shape before reading the rig.
+  // Cancel any outstanding claim on the pointer itself, and exclude claims
+  // started between that cancellation and the observation reset. No callback
+  // mutex, wait or retry. A promotion that wins first is an active provider
+  // and follows the usual stop policy when the next shape no longer matches.
   class PublishedRig {
     static constexpr std::uintptr_t pending = 1;
     static_assert(alignof(Rig) >= 2 && std::atomic<std::uintptr_t>::is_always_lock_free);
+    static_assert(std::atomic<bool>::is_always_lock_free);
     static std::uintptr_t bits(Rig* rig) noexcept { return reinterpret_cast<std::uintptr_t>(rig); }
     std::atomic<std::uintptr_t> value_;
+    std::atomic<bool> invalidating_{false};
   public:
     explicit PublishedRig(Rig* rig) noexcept : value_(bits(rig)) {}
     void store(Rig* rig) noexcept { value_.store(bits(rig)); }
-    Rig* load(bool cancel) noexcept {
-      auto value = value_.load();
-      if (cancel && (value & pending)) value = value_.fetch_and(~pending);
-      return reinterpret_cast<Rig*>(value & ~pending);
+    Rig* load() const noexcept { return reinterpret_cast<Rig*>(value_.load() & ~pending); }
+    void invalidate(auto reset) noexcept {
+      invalidating_.store(true);
+      value_.fetch_and(~pending);
+      reset();
+      invalidating_.store(false);
+    }
+    a2::ObservedBlock::Token observe(a2::ObservedBlock& host, int count, bool continuous) noexcept {
+      const auto shape = host.current();
+      if (!shape) return host.observe(count, continuous);
+      if (continuous && count == a2::ObservedBlock::frames(shape)) return shape;
+      invalidate([&] { host.observe(count, continuous); });
+      return 0;
     }
     // Control operations are serialized by rigMutex_. Only the callback
     // can clear this claim while the generation is being checked.
     bool promote(Rig* next, auto stillCurrent) noexcept {
       auto claim = value_.fetch_or(pending) | pending;
-      if (!stillCurrent()) {
+      if (invalidating_.load() || !stillCurrent()) {
         value_.fetch_and(~pending);
         return false;
       }
@@ -958,9 +971,9 @@ private:
   };
 
   struct RigRead {
-    explicit RigRead(Processor& owner, bool cancel = false) : processor(owner) {
+    explicit RigRead(Processor& owner) : processor(owner) {
       processor.readers_.fetch_add(1);
-      rig = processor.published_.load(cancel);
+      rig = processor.published_.load();
     }
     ~RigRead() { processor.readers_.fetch_sub(1); }
     RigRead(const RigRead&) = delete;
