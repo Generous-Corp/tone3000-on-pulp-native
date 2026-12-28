@@ -231,6 +231,17 @@ if(NOT ANDROID AND NOT IOS)
     add_executable(tone3000-test-render-pacing EXCLUDE_FROM_ALL tools/test-render-pacing.cpp)
     target_compile_features(tone3000-test-render-pacing PRIVATE cxx_std_23)
 
+    add_executable(tone3000-test-a2-calibration-resources EXCLUDE_FROM_ALL tools/test-a2-calibration-resources.cpp)
+    target_compile_features(tone3000-test-a2-calibration-resources PRIVATE cxx_std_23)
+    if(APPLE)
+        add_library(tone3000-a2-resource-fixture MODULE EXCLUDE_FROM_ALL
+            tools/test-a2-calibration-resources.cpp)
+        target_compile_features(tone3000-a2-resource-fixture PRIVATE cxx_std_23)
+        target_compile_definitions(tone3000-a2-resource-fixture PRIVATE T3K_A2_CALIBRATION_TEST_MODULE)
+        set_target_properties(tone3000-a2-resource-fixture PROPERTIES PREFIX "" SUFFIX ".so")
+        add_dependencies(tone3000-test-a2-calibration-resources tone3000-a2-resource-fixture)
+    endif()
+
     add_executable(tone3000-render-model EXCLUDE_FROM_ALL tools/render-model.cpp)
     target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pulp::host)
     if(APPLE)
