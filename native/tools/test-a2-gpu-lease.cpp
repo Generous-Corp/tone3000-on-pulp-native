@@ -56,6 +56,34 @@ struct Fixture {
   }
 };
 
+// Run before creating workers. umask is process-wide and production code
+// must never change it, even briefly.
+void testRestrictiveCreationMask() {
+  for (auto mask : {0200, 0400, 0600}) {
+    const Fixture f;
+    const auto saved = ::umask(mask);
+    auto first = f.acquire();
+    const auto observed = ::umask(saved);
+    require(observed == mask, "slot acquisition changed the process umask");
+    const bool created = bool(first);
+    first = {};
+    auto reopened = f.acquire();
+    require(bool(reopened), "initial umask left an unusable anchor behind");
+    require(created, "umask prevented first slot acquisition");
+    for (const auto& path : {f.pool, f.gate}) {
+      struct stat info {};
+      require(::stat(path.c_str(), &info) == 0 && (info.st_mode & 07777) == 0600,
+              "new anchors must have exact owner read/write mode");
+    }
+    reopened = {};
+    require(::chmod(f.gate.c_str(), 0400) == 0, "pre-existing anchor fixture failed");
+    f.refused(Reason::unavailable);
+    struct stat existing {};
+    require(::stat(f.gate.c_str(), &existing) == 0 && (existing.st_mode & 07777) == 0400,
+            "acquisition must leave invalid existing anchors untouched");
+  }
+}
+
 void testCapacityAndMove(const Fixture& f) {
   std::array<Lease, 4> leases;
   for (auto& lease : leases) {
@@ -357,6 +385,7 @@ int main() try {
 #if defined(__APPLE__) && TARGET_OS_OSX && defined(O_CLOFORK) && defined(FD_CLOFORK) && defined(F_OFD_SETLKWTIMEOUT)
   // Only this lookup reads the account. All writes use a disposable home.
   require(Access::resolvesAccount(), "macOS account has no home");
+  testRestrictiveCreationMask();
   const Fixture f;
   testCapacityAndMove(f);
   testIndependentChild(f);
@@ -370,7 +399,7 @@ int main() try {
   std::cout << "PASS one account owner, four nodes, foreign refusal, 2+2 refused, SIGKILL recovery,"
                " live handoff, fork descriptor reuse, replacement of either file, six-process race, PID generation,"
                " two images x eight rounds, release on unload, bounded contention, account lookup,"
-               " sandbox and file integrity\n";
+               " restricted creation masks, sandbox and file integrity\n";
 #else
   const auto lease = Lease::acquire();
   require(!lease && lease.reason() == Reason::unavailable, "unsupported platform admitted a lease");

@@ -154,8 +154,15 @@ private:
     A2GpuLease lease(A2GpuLeaseReason::acquired);
     for (std::size_t i = 0; i < names.size(); ++i) {
       auto& fd = lease.fds_[i];
-      fd = ::openat(parent, names[i],
-          O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_CLOFORK, 0600);
+      // Restrictive host masks can remove owner permissions. Only change a
+      // file this call created. Never modify the host's process-wide umask.
+      constexpr int flags = O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_CLOFORK;
+      fd = ::openat(parent, names[i], flags | O_CREAT | O_EXCL, 0600);
+      if (fd >= 0) {
+        if (::fchmod(fd, 0600) != 0) return {};
+      } else if (errno == EEXIST) {
+        fd = ::openat(parent, names[i], flags);
+      }
       if (fd < 0 || !stable(parent, support, names[i], fd)) return {};
       struct flocktimeout gate {};
       gate.fl.l_type = F_WRLCK;

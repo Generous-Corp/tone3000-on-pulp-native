@@ -32,7 +32,9 @@ The account home comes from the real UID. The code verifies its canonical
 writable-by-others directories. The two private files there are
 `.pulp-a2-gpu-owner.lock` and `.pulp-a2-gpu-streams.lock`. Each must be a
 single-link, empty, account-owned regular file with mode 0600. Leave both
-files in place. Nothing is stored in their contents.
+files in place. Nothing is stored in their contents. An exclusive creator sets
+owner read/write access on its new file descriptor even under a restrictive
+host umask. An invalid existing file is left untouched and causes CPU fallback.
 
 Darwin open-file-description locks work across independent plugin images.
 Admission takes byte zero of both files in a fixed order for up to 100 ms
