@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -12,13 +13,21 @@ from urllib.parse import quote
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
-from a2_release_timing import supported_pair
-from validate_v004 import HEX64, VERSION, require, require_retail_aax, unique_fields, verify_archive_pins
+from a2_measured_timing import measured_header
+from a2_release_timing import release_pair
+from stage_a2_calibration import MAX_RECORD_BYTES, checked_pins, open_directory, open_file
+from validate_v004 import (BUNDLES, HEX64, VERSION, _read_a2_calibration_receipt, require,
+                           require_retail_aax, unique_fields, verify_archive_pins)
 
 REPO = "repos/Generous-Corp/tone3000-on-pulp-native"
 API = "https://api.github.com/" + REPO
 TAG = "v" + VERSION
 PACKAGE = f"TONE3000-{VERSION}.pkg"
+# Source and Dawn stamps from the official SDK in the release README.
+# A new SDK must explicitly qualify its own stamp before publication.
+APPROVED_SDK_STAMPS = (
+    "1.321.0", "235132f6f963a7aed8a2f1f8505a7eb780dca90f", "34b40be8613254ef6e726db2c1f856707f9fbfb5",
+)
 
 
 def github(path):
@@ -54,6 +63,46 @@ def checked_tag(refs, tag):
     return objects.get(prefix)
 
 
+def verify_a2_pair(args, receipt):
+    # Only the pinned installer supplies release provenance. Evidence paths
+    # and independent approval pins come from the publication invocation.
+    inputs = SimpleNamespace(**vars(args))
+    for field in ("source", "pulp", "sdk", "vellum_version"):
+        setattr(inputs, field, receipt[field])
+    evidence = _read_a2_calibration_receipt(
+        inputs, receipt["sdk_archive_sha256"], receipt["vellum_archive_sha256"])
+    approval = evidence["approved"]
+    pins = checked_pins(evidence["records"].values())
+    records = {}
+    with open_directory(args.a2_calibration_dir) as directory:
+        require(sorted(os.listdir(directory)) == sorted(pins), "A2 calibration inventory mismatch")
+        for name in pins:
+            with open_file(directory, name) as (source, info):
+                require(info.st_nlink == 1 and 0 < info.st_size <= MAX_RECORD_BYTES,
+                        f"invalid A2 calibration record: {name}")
+                records[name] = source.read(info.st_size + 1)
+                require(len(records[name]) == info.st_size, f"A2 record changed while reading: {name}")
+
+    inventory = {name.casefold(): (name, digest, len(records[name])) for name, digest in pins.items()}
+    for path, fmt in BUNDLES.items():
+        require(evidence["formats"][fmt] == (str(path / "Contents/Resources/A2Calibration"), inventory),
+                f"{fmt}: A2 calibration inventory mismatch")
+
+    # measured_header checks every record hash, cell and timing key before
+    # release_pair evaluates the complete worker coverage on those same bytes.
+    timing = evidence["timing"]
+    measured_header(timing, pins, records, inputs.sdk, inputs.a2_calibration_provider_build)
+    for raw in records.values():
+        sdk = json.loads(raw)["sdk"]
+        require(sdk["revision"] == inputs.pulp and sdk["dawn_revision"] == approval["dawn_revision"],
+                "A2 calibration does not match the Pulp and Dawn revisions")
+    require((inputs.sdk, inputs.pulp, approval["dawn_revision"]) == APPROVED_SDK_STAMPS,
+            "A2 calibration does not match the approved SDK version, Pulp source and Dawn revision")
+    pair = release_pair(timing, records)
+    require(pair is not None and pair == receipt.get("a2_release_pair"),
+            "missing or mismatched supported A2 Lite/Full pair in installer receipt")
+
+
 def verify(args):
     data = args.receipt.read_bytes()
     require(hashlib.sha256(data).hexdigest() == args.receipt_sha256, "installer receipt SHA-256 mismatch")
@@ -73,10 +122,7 @@ def verify(args):
     require(isinstance(timing, str) and HEX64.fullmatch(timing) and timing != "0" * 64 and
             receipt.get("a2_timing_manifest_sha256") == timing,
             "missing or mismatched A2 timing manifest SHA-256")
-    # Older pinned receipts could include both digests but link only Lite.
-    pair = receipt.get("a2_release_pair")
-    require(isinstance(pair, list) and len(pair) == 2 and supported_pair(pair) == pair,
-            "missing or invalid supported A2 Lite/Full pair in installer receipt")
+    verify_a2_pair(args, receipt)
     source = receipt["source"]
     release_id = args.release_id
     require(all(map(positive, (release_id, args.package_id, args.checksum_id)))
@@ -115,20 +161,35 @@ def verify(args):
             "a2_timing_manifest_sha256": timing, "assets": expected}
 
 
+class EvidenceInput(argparse.Action):
+    """Reject ambiguous evidence instead of letting the last option win."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"duplicate {option_string}")
+        setattr(namespace, self.dest, values)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--phase", required=True, choices=("draft", "public"))
-    parser.add_argument("--receipt", required=True, type=Path)
-    parser.add_argument("--receipt-sha256", required=True)
-    parser.add_argument("--a2-calibration-receipt-sha256", required=True,
+    parser.add_argument("--phase", required=True, action=EvidenceInput, choices=("draft", "public"))
+    parser.add_argument("--receipt", required=True, action=EvidenceInput, type=Path)
+    parser.add_argument("--receipt-sha256", required=True, action=EvidenceInput)
+    parser.add_argument("--a2-calibration-receipt", required=True, action=EvidenceInput, type=Path)
+    parser.add_argument("--a2-calibration-receipt-sha256", required=True, action=EvidenceInput,
                         help="independently approved digest of the five-format A2 staging receipt")
-    parser.add_argument("--a2-timing-manifest-sha256", required=True,
+    parser.add_argument("--a2-calibration-provider-build", required=True, action=EvidenceInput)
+    parser.add_argument("--a2-calibration-dir", required=True, action=EvidenceInput, type=Path,
+                        help="absolute A2Calibration directory containing exactly the pinned records")
+    parser.add_argument("--a2-timing-manifest", required=True, action=EvidenceInput, type=Path)
+    parser.add_argument("--a2-timing-manifest-sha256", required=True, action=EvidenceInput,
                         help="independent SHA-256 of the approved A2 observations")
-    parser.add_argument("--release-id", required=True, type=int)
-    parser.add_argument("--package-id", required=True, type=int)
-    parser.add_argument("--checksum-id", required=True, type=int)
+    parser.add_argument("--release-id", required=True, action=EvidenceInput, type=int)
+    parser.add_argument("--package-id", required=True, action=EvidenceInput, type=int)
+    parser.add_argument("--checksum-id", required=True, action=EvidenceInput, type=int)
     try:
         result = verify(parser.parse_args(argv))
+    except RecursionError:
+        sys.exit("FAIL: JSON nesting exceeds the parser limit")
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         sys.exit(f"FAIL: {error}")
     print(json.dumps(result, sort_keys=True))

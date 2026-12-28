@@ -171,8 +171,11 @@ approved digest. Take the provider build ID from the matched SDK.
 A signed rehearsal without calibrated A2 resources cannot qualify.
 Supply the separately approved timing manifest and SHA-256 when staging and
 validating the package. Regenerate the table from the bundled records and check
-the compiled identity in all five executables. Reuse the same calibration receipt
-and timing manifest digests for the draft and public checks.
+the compiled identity in all five executables. Retain the staging receipt,
+timing manifest, their independent digests and the provider build ID for both
+publication checks. Set `APPROVED_A2_CALIBRATION_DIR` to the absolute path of
+one validated bundle’s `A2Calibration` directory containing exactly the pinned
+record files. Keep the receipt and manifest outside that directory.
 
 Retain the JSON receipt and verify `package_sha256`, `package_size` and `source`
 against the release record. Signature, ticket, Gatekeeper and payload checks
@@ -226,7 +229,9 @@ audio checks at 44.1, 48 and 96 kHz.
   pins from the release being checked.
 - [ ] Use the authorized release workflow under exclusive control of the draft,
   its assets and the tag. Immediately before promotion run the read-only check
-  below with `PHASE=draft`. Require success and save the output. The checker
+  below with `PHASE=draft`. Both phases regenerate the timing table and require
+  the same eligible Lite/Full pair as the installer receipt before reading
+  GitHub. Require success and save the output. The checker
   cannot lock GitHub. Stop if another writer could edit the release, tag or
   assets while the workflow is promoting them.
 - [ ] Promote only the recorded numeric release ID. Change only its draft
@@ -238,7 +243,11 @@ audio checks at 44.1, 48 and 96 kHz.
 ```sh
 python3 -B tools/release/verify_v004_publication.py --phase "$PHASE" \
   --receipt "$APPROVED_RECEIPT" --receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
+  --a2-calibration-receipt "$APPROVED_A2_RECEIPT" \
   --a2-calibration-receipt-sha256 "$APPROVED_A2_RECEIPT_SHA256" \
+  --a2-calibration-provider-build "$APPROVED_A2_PROVIDER_BUILD" \
+  --a2-calibration-dir "$APPROVED_A2_CALIBRATION_DIR" \
+  --a2-timing-manifest "$APPROVED_A2_TIMING_MANIFEST" \
   --a2-timing-manifest-sha256 "$APPROVED_A2_TIMING_MANIFEST_SHA256" \
   --release-id "$RELEASE_ID" --package-id "$PACKAGE_ASSET_ID" \
   --checksum-id "$CHECKSUM_ASSET_ID"
