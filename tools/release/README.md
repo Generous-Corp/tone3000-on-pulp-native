@@ -18,7 +18,10 @@ compares the extracted prefix with the frozen archive and runs the tagged
 Pulp provenance verifier. It then checks the arm64 symbols in that prefix’s
 `lib/libpulp-gpu-audio.a`. The clean source stamp must match `--pulp` and
 the Dawn stamp must match `dawn.commit` in `share/pulp/runtime-pins.json`.
-Both commits must be nonzero 40-digit hexadecimal IDs. Preflight rechecks
+Both commits must be nonzero 40-digit hexadecimal IDs. The verifier compares
+the library digest with the member of the frozen SDK tar. It runs Apple
+`ar`, `nm` and `otool` on one private copy and requires a unique archive
+member and complete section metadata for each symbol. Preflight rechecks
 the prefix against the same snapshot and checks for file replacements.
 [Staging](stage_v004.py) repeats this verification before copying any bundles.
 

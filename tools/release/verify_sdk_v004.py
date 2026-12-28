@@ -1,6 +1,7 @@
 """Check TONE3000 source and release SDK inputs before a governed macOS build."""
 
 import argparse
+import hashlib
 import json
 import stat
 import subprocess
@@ -60,6 +61,7 @@ def verify_sdk_tree(prefix, archive):
     disk = {"pulp-sdk/" + path.relative_to(prefix).as_posix(): path for path in prefix.rglob("*")}
     require(disk, "empty Pulp SDK prefix")
     disk["pulp-sdk"] = prefix
+    gpu_library = None
     with tarfile.open(fileobj=archive, mode="r|gz") as stream:
         for member in stream:
             # tarfile already strips the slash on directory names. Pop each entry only once.
@@ -73,10 +75,16 @@ def verify_sdk_tree(prefix, archive):
                 require(member.isfile() and path.is_file() and not path.is_symlink()
                         and path.stat().st_nlink == 1 and path.stat().st_size == member.size,
                         f"invalid SDK file: {member.name}")
+                is_gpu = member.name == "pulp-sdk/lib/libpulp-gpu-audio.a"
+                if is_gpu:
+                    gpu_library = hashlib.sha256()
                 with stream.extractfile(member) as src, path.open("rb") as dst:
                     for block in iter(lambda: src.read(1024 * 1024), b""):
+                        if is_gpu:
+                            gpu_library.update(block)
                         require(dst.read(len(block)) == block, f"changed SDK file: {member.name}")
     require(not disk, f"extra SDK files: {sorted(disk)[:3]}")
+    return gpu_library.hexdigest() if gpu_library else None
 
 
 def verify_sdk_release(args, vellum_hash):
@@ -151,7 +159,7 @@ def verify(args, *, diagnostic_only=False):
         require(prefix.is_dir() and not prefix.is_symlink(), "expected a regular Pulp SDK prefix")
         before = sdk_identity(prefix)
         snapshot.seek(0)
-        verify_sdk_tree(prefix, snapshot)
+        library_sha256 = verify_sdk_tree(prefix, snapshot)
         pins = verify_sdk_release(args, vellum_hash)
         sdk = prefix / "share/pulp/vellum-sdk" / args.vellum_version / "sdk/lib"
         require((sdk / name).read_bytes() == image, "Pulp SDK provider differs from Vellum archive")
@@ -163,7 +171,9 @@ def verify(args, *, diagnostic_only=False):
             dawn = pins.get("dawn")
             require(isinstance(dawn, dict) and isinstance(dawn.get("commit"), str),
                     "expected runtime pins with dawn.commit")
-            a2_sdk_stamps.verify_archive(prefix / "lib/libpulp-gpu-audio.a", args.pulp, dawn["commit"])
+            require(library_sha256, "GPU audio library missing from verified SDK archive")
+            a2_sdk_stamps.verify_archive(prefix / "lib/libpulp-gpu-audio.a", args.pulp, dawn["commit"],
+                                         expected_sha256=library_sha256)
         # Both verifiers reopen files by name. Recheck against the frozen archive
         # and reject replaced or edited-then-restored entries, even with identical bytes.
         snapshot.seek(0)

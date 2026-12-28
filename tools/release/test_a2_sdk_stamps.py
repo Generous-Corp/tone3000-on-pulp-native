@@ -1,4 +1,8 @@
-"""Synthetic Apple tool output tests. No local SDK, credentials or compiler needed."""
+"""Synthetic parser controls and a real Apple arm64 archive round trip."""
+
+import platform
+import subprocess
+import sys
 
 import tempfile
 import unittest
@@ -18,6 +22,7 @@ class StampFixture(unittest.TestCase):
             f"{self.archive}:{member}: 0000000000001a60 (__TEXT,__const) external {name}\n"
             for member, name in zip(self.members, (stamps.SOURCE_SYMBOL, stamps.DAWN_SYMBOL))
         )
+        self.inventory = ["source.o", "dawn.o"]
         self.machine = "ARM64"
         self.dump_address = 0x1a58
         self.tail = b""
@@ -30,9 +35,10 @@ class StampFixture(unittest.TestCase):
         self.archive.write_bytes(self.header + b"\0".join(self.members.values()) + self.trailing_bytes)
 
     def apple(self, command):
+        if Path(command[0]).name == "ar":
+            return "\n".join(self.inventory) + "\n"
         if Path(command[0]).name == "nm":
-            self.assertEqual(command[-1], str(self.archive))
-            return self.nm
+            return self.nm.replace(str(self.archive) + ":", command[-1] + ":")
         self.assertEqual(Path(command[0]).name, "otool")
         member = command[-1].split("(")[-1].rstrip(")")
         data = b"padding!" + self.members[member] + (b"\0" if self.terminated else b"") + self.tail
@@ -110,6 +116,68 @@ class StampTests(StampFixture):
         self.terminated = False
         with self.assertRaises(stamps.VerificationError):
             self.verify()
+
+    def test_ambiguous_and_missing_members(self):
+        for members in (["source.o", "dawn.o", "source.o"], ["dawn.o"],
+                        ["source.o", "dawn.o", "dawn.o"]):
+            with self.subTest(members=members), self.assertRaisesRegex(
+                    stamps.VerificationError, "member"):
+                self.inventory = members
+                self.verify()
+
+    def test_incomplete_extra_const_section_is_not_ignored(self):
+        valid = self.apple(("/usr/bin/otool", "-hvl", "test.a(source.o)"))
+        for field in ("addr 0x1a58", "size 0x8"):
+            with self.subTest(field=field), self.assertRaises(stamps.VerificationError):
+                stamps._const_section(
+                    valid + "Section\n sectname __const\n segname __TEXT\n " + field + "\n",
+                    "test.a(source.o)")
+
+    def test_inspection_uses_private_bytes_and_rejects_replacement(self):
+        original = self.archive.read_bytes()
+        inputs = []
+
+        def replace(command):
+            path = Path(command[-1].rsplit("(", 1)[0])
+            if not inputs:
+                other = self.archive.with_suffix(".new")
+                other.write_bytes(original)
+                other.replace(self.archive)
+            inputs.append(path)
+            return self.apple(command)
+
+        with patch.object(stamps, "_run", side_effect=replace), self.assertRaisesRegex(
+                stamps.VerificationError, "changed"):
+            stamps.verify_archive(self.archive, self.source, self.dawn)
+        self.assertGreaterEqual(len(inputs), 5)
+        self.assertEqual(len(set(inputs)), 1)
+        self.assertNotEqual(inputs[0], self.archive)
+        self.assertFalse(inputs[0].exists())
+
+    @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64",
+                         "Apple arm64 assembler and archive tools required")
+    def test_real_arm64_archive(self):
+        # Use two tiny assembler data objects so the native tools, archive
+        # member names and section offsets are exercised without an SDK.
+        objects = []
+        for name, symbol in zip(self.members, (stamps.SOURCE_SYMBOL, stamps.DAWN_SYMBOL)):
+            obj = self.archive.parent / name
+            asm = (f".section __TEXT,__const\n.quad 0\n.globl {symbol}\n"
+                   f'{symbol}:\n.asciz "{self.members[name].decode()}"\n')
+            subprocess.run(["/usr/bin/as", "-arch", "arm64", "-o", str(obj), "-"],
+                           input=asm, text=True, check=True, timeout=60)
+            objects.append(str(obj))
+        archive = self.archive.parent / "real sdk.a"
+        subprocess.run(["/usr/bin/ar", "-rcs", str(archive), *objects], check=True, timeout=60)
+        result = stamps.verify_archive(archive, self.source, self.dawn)
+        self.assertEqual((result.source_member, result.dawn_member), tuple(self.members))
+        for source, dawn in (("ab" * 20, self.dawn), (self.source, "bc" * 20)):
+            with self.subTest(source=source, dawn=dawn), self.assertRaisesRegex(
+                    stamps.VerificationError, "expected clean stamp"):
+                stamps.verify_archive(archive, source, dawn)
+        subprocess.run(["/usr/bin/ar", "-q", str(archive), objects[0]], check=True, timeout=60)
+        with self.assertRaises(stamps.VerificationError):
+            stamps.verify_archive(archive, self.source, self.dawn)
 
     def test_invalid_and_zero_shas(self):
         for sha in ("not-a-sha", "0" * 40):

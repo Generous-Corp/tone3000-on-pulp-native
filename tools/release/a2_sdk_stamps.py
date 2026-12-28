@@ -1,12 +1,16 @@
 """Verify the source and Dawn stamps in the macOS arm64 GPU audio SDK."""
 
 import argparse
+import hashlib
+import os
+import stat
+import tempfile
 import re
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Sequence, Tuple
+from typing import Dict, Optional, Sequence, Tuple
 
 
 SOURCE_SYMBOL = "_pulp_source_stamp_text"
@@ -88,10 +92,10 @@ def _parse_nm(output: str, archive: Path) -> Dict[str, Symbol]:
 
 
 def _field(block: str, name: str) -> str:
-    match = re.search(rf"^\s*{re.escape(name)}\s+(\S+)\s*$", block, re.MULTILINE)
-    if not match:
-        raise VerificationError(f"otool output has no {name} for __TEXT,__const")
-    return match.group(1)
+    values = re.findall(rf"^[ \t]*{re.escape(name)}[ \t]+(\S+)[ \t]*$", block, re.MULTILINE)
+    if len(values) != 1:
+        raise VerificationError(f"otool section requires one {name}")
+    return values[0]
 
 
 def _const_section(load_commands: str, archive_member: str) -> Tuple[int, int]:
@@ -101,11 +105,13 @@ def _const_section(load_commands: str, archive_member: str) -> Tuple[int, int]:
         raise VerificationError(f"{archive_member} is not an arm64 Mach-O member")
     sections = []
     for block in re.split(r"(?m)^Section\s*$", load_commands)[1:]:
-        try:
-            if _field(block, "segname") == "__TEXT" and _field(block, "sectname") == "__const":
-                sections.append((int(_field(block, "addr"), 16), int(_field(block, "size"), 16)))
-        except VerificationError:
+        if _field(block, "sectname") != "__const" or _field(block, "segname") != "__TEXT":
             continue
+        try:
+            address, size = (_field(block, field) for field in ("addr", "size"))
+            sections.append((int(address, 16), int(size, 16)))
+        except ValueError as exc:
+            raise VerificationError(f"{archive_member} has invalid __TEXT,__const metadata") from exc
     if len(sections) != 1 or sections[0][1] == 0:
         raise VerificationError(f"{archive_member} must have one non-empty __TEXT,__const section")
     return sections[0]
@@ -150,18 +156,44 @@ def _check_symbol(archive: Path, symbol_name: str, symbol: Symbol, expected: byt
         raise VerificationError(f"{symbol_name} does not contain the expected clean stamp in {member}")
 
 
-def verify_archive(archive: Path, source_sha: str, dawn_sha: str) -> Verification:
-    """Verify one archive against externally supplied Pulp and Dawn SHAs."""
+def _identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def verify_archive(archive: Path, source_sha: str, dawn_sha: str, *,
+                   expected_sha256: Optional[str] = None) -> Verification:
+    """Read once. All tools inspect the same private copy of the verified bytes."""
     archive = Path(archive)
-    if not archive.is_file() or archive.is_symlink():
-        raise VerificationError(f"expected a regular archive: {archive}")
     source_sha = _sha(source_sha, "Pulp source SHA")
     dawn_sha = _sha(dawn_sha, "Dawn SHA")
-    # The official darwin-arm64 library is a thin-architecture ar archive.
-    # Require unique records too, even if another member lacks a named symbol.
-    if archive.stat().st_size > 256 * 1024 * 1024:
-        raise VerificationError(f"unexpected GPU audio archive size: {archive}")
-    raw = archive.read_bytes()
+    limit = 256 * 1024 * 1024
+    try:
+        with os.fdopen(os.open(archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as fd:
+            info = os.fstat(fd.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                raise VerificationError(f"expected a regular GPU audio archive within size limit: {archive}")
+            raw = fd.read(info.st_size + 1)
+            if len(raw) != info.st_size or _identity(os.fstat(fd.fileno())) != _identity(info):
+                raise VerificationError(f"archive changed during read: {archive}")
+            if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
+                raise VerificationError(f"GPU audio library differs from verified SDK archive: {archive}")
+            with tempfile.TemporaryDirectory(prefix="pulp-stamps-") as folder:
+                snapshot = Path(folder) / "library.a"
+                snapshot.write_bytes(raw)
+                snapshot.chmod(0o400)
+                before = _identity(snapshot.lstat())
+                symbols = _inspect(snapshot, raw, source_sha, dawn_sha)
+                if before != _identity(snapshot.lstat()) or snapshot.read_bytes() != raw:
+                    raise VerificationError("private archive changed during inspection")
+            if _identity(archive.lstat()) != _identity(info):
+                raise VerificationError(f"archive changed during inspection: {archive}")
+    except OSError as exc:
+        raise VerificationError(f"cannot inspect regular archive: {archive}") from exc
+    return Verification(archive, symbols[SOURCE_SYMBOL].member, symbols[DAWN_SYMBOL].member,
+                        source_sha, dawn_sha)
+
+
+def _inspect(archive: Path, raw: bytes, source_sha: str, dawn_sha: str) -> Dict[str, Symbol]:
     if not raw.startswith(b"!<arch>\n"):
         raise VerificationError(f"expected ar archive: {archive}")
     for marker in (b"pulp source stamp:", b"pulp dawn revision:"):
@@ -173,6 +205,12 @@ def verify_archive(archive: Path, source_sha: str, dawn_sha: str) -> Verificatio
     missing = [name for name in (SOURCE_SYMBOL, DAWN_SYMBOL) if name not in symbols]
     if missing:
         raise VerificationError(f"missing required symbol(s) in {archive}: {', '.join(missing)}")
+    # Apple otool selects an archive member by name. A second object with
+    # the same name need not export a stamp and would be invisible to nm -gU.
+    members = _run(("/usr/bin/ar", "-t", str(archive))).splitlines()
+    for symbol in symbols.values():
+        if members.count(symbol.member) != 1:
+            raise VerificationError(f"missing or ambiguous archive member: {symbol.member}")
     _check_symbol(
         archive,
         SOURCE_SYMBOL,
@@ -185,8 +223,7 @@ def verify_archive(archive: Path, source_sha: str, dawn_sha: str) -> Verificatio
         symbols[DAWN_SYMBOL],
         f"pulp dawn revision: {dawn_sha};".encode("ascii"),
     )
-    return Verification(archive, symbols[SOURCE_SYMBOL].member, symbols[DAWN_SYMBOL].member,
-                        source_sha, dawn_sha)
+    return symbols
 
 
 def main(argv=None) -> int:

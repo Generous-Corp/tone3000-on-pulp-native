@@ -107,7 +107,8 @@ class SDKChecks(SDKFixture):
         with patch.object(stamps, "verify_archive", wraps=stamps.verify_archive) as verify:
             verified = self.check()
         verify.assert_called_once_with(self.args.sdk_prefix / "lib/libpulp-gpu-audio.a",
-                                       self.args.pulp, sdk.read_record(self.pins)["dawn"]["commit"])
+                                       self.args.pulp, sdk.read_record(self.pins)["dawn"]["commit"],
+                                       expected_sha256=hashlib.sha256(self.archive.read_bytes()).hexdigest())
         self.assertEqual(verified.sdk_hash, self.args.sdk_archive_sha256)
         self.assertEqual(verified.vellum_hash, self.args.vellum_archive_sha256)
         self.assertEqual(verified.provider_name, self.provider.name)
@@ -177,8 +178,20 @@ class SDKChecks(SDKFixture):
             return self.apple(command)
 
         self.apple_calls.side_effect = replace
-        with self.assertRaisesRegex(ValueError, "SDK prefix changed"):
+        with self.assertRaisesRegex(stamps.VerificationError, "archive changed"):
             self.check()
+
+    def test_inspected_bytes_match_the_frozen_sdk_tar(self):
+        inspect = stamps.verify_archive
+
+        def different_library(*args, **kwargs):
+            self.archive.write_bytes(self.archive.read_bytes() + b"unverified")
+            return inspect(*args, **kwargs)
+
+        with patch.object(stamps, "verify_archive", side_effect=different_library), \
+                self.assertRaisesRegex(stamps.VerificationError, "differs from verified SDK archive"):
+            self.check()
+        self.apple_calls.assert_not_called()
 
     def test_only_exact_historical_diagnostics_can_inspect_an_unstamped_sdk(self):
         self.archive.write_bytes(self.fixture.sdk_libraries["lib/libpulp-gpu-audio.a"])
