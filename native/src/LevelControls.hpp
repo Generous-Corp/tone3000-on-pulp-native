@@ -429,6 +429,7 @@ public:
   }
 
   void editor_idle() {
+    if (processor_.serviceA2Control()) refreshBlock();
     if (processor_.restoreGeneration() != lastRestoreGeneration_) refreshBlock();
     if (offlineTierTest_) return; // Never start catalog, artwork or saved sign-in work in the harness.
     updateGateVisibility();

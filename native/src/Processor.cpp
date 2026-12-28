@@ -13,6 +13,7 @@
 #include <array>
 #include <bit>
 #include <fstream>
+#include <thread>
 #include <type_traits>
 
 namespace t3k {
@@ -191,6 +192,26 @@ void Processor::Rig::summarize() {
 void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::optional<HistoryKey> key) {
   rig->summarize();
   rig->updateGpuDelay();
+  // A timeout defers the one capacity retry. Follow the exact reserve
+  // across moves, but never rearm a retry that already ran and failed.
+  std::bitset<maxBlocks> pending;
+  bool newPending = false;
+  for (std::size_t i = 0; i < rig->blocks.size(); ++i) {
+    const auto& block = rig->blocks[i];
+    if (!block.settings.enabled || !block.a2Delay ||
+        std::get<ModelAsset>(block.asset)->stage.a2PreparationReason() != "stream_capacity") continue;
+    const auto previous = std::ranges::find(rig_->blocks, block.asset, &Block::asset);
+    if (previous == rig_->blocks.end()) {
+      newPending = true;
+      pending.set(i);
+    } else if (deferredA2_[previous - rig_->blocks.begin()]) {
+      pending.set(i);
+    }
+  }
+  const bool releasing = rig_->hasA2Gpu && std::ranges::any_of(rig_->blocks, [&](const Block& block) {
+    return block.settings.enabled && block.a2Delay && std::get<ModelAsset>(block.asset)->stage.a2Prepared() &&
+           std::ranges::find(rig->blocks, block.asset, &Block::asset) == rig->blocks.end();
+  });
   if (change == RigChange::edit || change == RigChange::routing || change == RigChange::preset) {
     const auto now = std::chrono::steady_clock::now();
     const bool coalescing = key && key == lastHistoryKey_ && !undo_.empty() && redo_.empty() &&
@@ -209,15 +230,97 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
   const bool restored = change == RigChange::restore || change == RigChange::preset ||
                         change == RigChange::history || change == RigChange::routing;
   rig->restoreGeneration = rig_->restoreGeneration + restored;
-  retired_.push_back(std::move(rig_));
-  rig_ = std::move(rig);
-  published_.store(rig_.get());
+  exchangeRig(std::move(rig));
   if (!rig_->route || change == RigChange::restore || change == RigChange::preset)
     for (auto& solo : laneSolo_) solo.store(false);
   branchedRouting_.store(rig_->route != 0, std::memory_order_relaxed);
   updateTail();
   updateLatency();
-  if (readers_.load() == 0) retired_.clear();
+  // Carried retries alone must not add a wait to unrelated control edits.
+  if (!reclaimRetired(releasing || newPending)) {
+    deferredA2_ = pending;
+    return;
+  }
+  deferredA2_.reset();
+  if (pending.any()) retryA2(pending);
+}
+
+void Processor::exchangeRig(std::unique_ptr<Rig> rig) {
+  retired_.push_back(std::move(rig_));
+  rig_ = std::move(rig);
+  published_.store(rig_.get());
+}
+
+bool Processor::reclaimRetired(bool wait) {
+  if (retired_.empty()) return true;
+  // RigRead increments before loading published_. After one zero following
+  // exchangeRig, any new reader can only see the replacement. No callback
+  // notification, mutex or ownership work is needed.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+  while (readers_.load() != 0) {
+    if (!wait || std::chrono::steady_clock::now() >= deadline) return false;
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+  }
+  retired_.clear();
+  return true;
+}
+
+void Processor::retryA2(const std::bitset<maxBlocks>& pending) noexcept {
+  // The logical edit is already committed. Never prepare the published
+  // reserve in place, copy its audio cursors, or record another undo step.
+  if (!rig_->gpuRequested || rig_->route || gpuProtection_.dropouts.load(std::memory_order_relaxed)) return;
+  try {
+    auto next = std::make_unique<Rig>(*rig_);
+    bool changed = false;
+    for (std::size_t i = 0; i < next->blocks.size(); ++i) {
+      if (!pending[i]) continue;
+      auto& block = next->blocks[i];
+      const auto& previous = *std::get<ModelAsset>(block.asset);
+      auto asset = std::make_shared<Asset<NamStage>>();
+      asset->bytes = previous.bytes;
+      // A deferred promotion keeps the same logical model displayed by the
+      // editor. Its DSP asset is new, while its UI identity remains stable.
+      asset->identity = previous.identity;
+      asset->stage.load(*asset->bytes);
+      if (gpuProtection_.dropouts.load(std::memory_order_relaxed)) return;
+      asset->stage.prepare(ChainRate::processingRate(rigRate_), rigFrames_, block.settings.modelSize,
+                           *asset->bytes, rigRate_, a2::providerConfig);
+      if (!asset->stage.a2Prepared()) {
+        // A reader may have entered while the provider was starting.
+        // Keep the original DSP and its running delay intact. Only the
+        // unpublished copy can carry a different refusal to the editor.
+        const auto reason = asset->stage.a2PreparationReason();
+        if (!reason.empty() && reason != previous.stage.a2PreparationReason()) {
+          block.a2RetryFailure = reason;
+          changed = true;
+        }
+        continue;
+      }
+      if (!asset->stage.continueA2Reserve(previous.stage)) continue;
+      block.a2RetryFailure = {};
+      block.asset = std::move(asset);
+      changed = true;
+    }
+    if (!changed || gpuProtection_.dropouts.load(std::memory_order_relaxed)) return;
+    next->summarize(); // Rebind the cached compact pointers to the fresh assets.
+    next->updateGpuDelay();
+    if (next->gpuChainSamples != rig_->gpuChainSamples) return;
+    exchangeRig(std::move(next));
+    reclaimRetired(false);
+  } catch (...) {
+    // A failed optional promotion leaves the delayed CPU rig authoritative.
+  }
+}
+
+bool Processor::serviceA2Control() {
+  // A UI idle tick must not wait for a control edit or a live reader.
+  // Reap retired leases even if the last edit cancelled the promotion.
+  std::unique_lock lock(rigMutex_, std::try_to_lock);
+  if (!lock || !reclaimRetired(false) || deferredA2_.none()) return false;
+  const auto pending = deferredA2_;
+  deferredA2_.reset();
+  retryA2(pending);
+  return true;
 }
 
 void Processor::updateTail() {
@@ -236,10 +339,13 @@ void Processor::updateTail() {
 
 void Processor::Rig::updateGpuDelay() noexcept {
   gpuChainSamples = 0;
+  hasA2Gpu = false;
   for (const auto& block : blocks) {
     if (!block.settings.enabled) continue;
-    if (const auto model = std::get_if<ModelAsset>(&block.asset))
+    if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
       gpuChainSamples += (*model)->stage.latencySamples();
+      hasA2Gpu |= (*model)->stage.a2Prepared();
+    }
   }
 }
 
@@ -257,17 +363,27 @@ Processor::GpuStatus Processor::gpuStatus() const {
   std::lock_guard lock(rigMutex_);
   GpuStatus status{.requested = rig_->gpuRequested, .latencySamples = gpuHostLatency()};
   bool bypassedEligible = false;
-  for (const auto& block : rig_->blocks) {
+  for (std::size_t index = 0; index < rig_->blocks.size(); ++index) {
+    const auto& block = rig_->blocks[index];
     if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
       if (!block.settings.enabled) {
         bypassedEligible |= (*model)->stage.gpuEligibility() == GpuEligibility::Eligible;
         continue;
       }
       const auto& stage = (*model)->stage;
-      status.noteModel(stage.gpuEligibility(), stage.gpuProblem());
-      if (stage.latencySamples() > 0)
-        status.addGpuStage(stage.gpuTransportStatus(), stage.gpuDelivery());
-      else ++status.cpuStages;
+      const bool isA2 = stage.gpuEligibility() == GpuEligibility::A2;
+      auto a2Status = isA2 ? stage.a2Status() : a2::StageStatus{};
+      if (a2Status.reason == "stream_capacity" && !block.a2RetryFailure.empty()) {
+        a2Status.reason = block.a2RetryFailure;
+        a2Status.explanation = explainA2Gpu(a2Status.reason);
+      }
+      if (isA2) status.noteA2(a2Status, index);
+      if (!isA2 || (!a2Status.eligible && a2Status.reason.empty()))
+        status.noteModel(stage.gpuEligibility(), stage.gpuProblem());
+      if (stage.latencySamples() > 0) {
+        const auto transport = stage.gpuTransportStatus();
+        status.addGpuStage(transport, stage.gpuDelivery(), isA2 ? &a2Status : nullptr);
+      } else ++status.cpuStages;
     }
   }
   using pulp::gpu_audio::GpuAudioUnavailableReason;
@@ -288,8 +404,9 @@ Processor::GpuStatus Processor::gpuStatus() const {
   status.available = status.available && !rig_->route && rigPrepared_ && supportsGpuHostRate(rigRate_) &&
       forced == GpuAudioUnavailableReason::None && (!status.requested || status.gpuStages > 0);
   status.dropoutBlocks = gpuProtection_.dropouts.load(std::memory_order_relaxed);
+  status.protectedCpuBlocks = gpuProtection_.protectedCpuBlocks.load(std::memory_order_relaxed);
   if (status.dropoutBlocks) {
-    status.protectedCpuBlocks = gpuProtection_.protectedCpuBlocks.load(std::memory_order_relaxed);
+    status.activeA2GpuStages = 0;
     status.activeGpuStages = status.primingStages = 0;
     status.fallbackStages = status.gpuStages;
     status.available = false;
@@ -306,7 +423,15 @@ void Processor::setGpuRequested(bool requested) {
   replacement->gpuRequested = requested;
   replacement->legacyCpuState = false;
   if (rigPrepared_ && !replacement->route && supportsGpuHostRate(rigRate_)) {
+    // Retired GPU stages still own their leases until every reader of the old
+    // rig has left. Reclaim them before attempting fresh admissions so a
+    // released reader cannot leave this control path with undelayed stages.
+    const bool heldA2 = requested && !reclaimRetired(true) &&
+        std::ranges::any_of(retired_, &Rig::hasA2Gpu);
     for (auto& block : replacement->blocks) {
+      // If the timed wait expired, retain an A2 delay reserve so the pending
+      // capacity admission survives until the control side can retry it.
+      block.a2Delay = heldA2 && block.settings.enabled && block.isA2();
       if (!block.settings.enabled) continue;
       if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
         // Clearing a preference must preserve an existing CPU stage, its DSP
@@ -325,6 +450,7 @@ void Processor::setGpuRequested(bool requested) {
 }
 
 void Processor::prepareBlock(Block& block, bool gpuRequested) const {
+  block.a2RetryFailure = {};
   if (!block.settings.enabled) return;
   const auto rate = ChainRate::processingRate(rigRate_);
   block.eq.reset();
@@ -339,11 +465,57 @@ void Processor::prepareBlock(Block& block, bool gpuRequested) const {
   if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
     const auto gpuModel = gpuRequested && supportsGpuHostRate(rigRate_)
         ? std::span<const uint8_t>(*(*model)->bytes) : std::span<const uint8_t>{};
-    (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel,
-                            gpuProtection_.dropouts.load(std::memory_order_relaxed) != 0);
+    (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel, rigRate_,
+                            a2::providerConfig, gpuProtection_.dropouts.load(std::memory_order_relaxed) != 0,
+                            block.a2Delay);
+    block.a2Delay = (*model)->stage.gpuEligibility() == GpuEligibility::A2 &&
+                    (*model)->stage.latencySamples() > 0;
   } else {
     const auto& ir = std::get<IrAsset>(block.asset);
     ir->stage.prepare(rate, block.settings.stereoIr);
+  }
+}
+
+void Processor::prepareRestoredRig(Rig& rig, bool preset) const {
+  const bool gpu = rig.gpuRequested && !rig.route;
+  // Match existing slots first. Re-enabling an earlier bypassed model
+  // must not consume a later active sibling's delay. An inserted IR can
+  // also displace slots, so carry any remaining delays in playback order.
+  auto remaining = std::ranges::count_if(rig_->blocks, [](const Block& block) {
+    return block.settings.enabled && block.a2Delay;
+  });
+  if (gpu) {
+    for (std::size_t i = 0; i < std::min(rig.blocks.size(), rig_->blocks.size()); ++i) {
+      const auto& previous = rig_->blocks[i];
+      auto& block = rig.blocks[i];
+      if (!previous.a2Delay || !block.isA2()) continue;
+      block.a2Delay = true;
+      if (block.settings.enabled && previous.settings.enabled) --remaining;
+    }
+  }
+  for (std::size_t i = 0; i < rig.blocks.size(); ++i) {
+    auto& block = rig.blocks[i];
+    if (gpu && block.settings.enabled && !block.a2Delay && remaining && block.isA2()) {
+      block.a2Delay = true;
+      --remaining;
+    }
+    // Preserve identical playing siblings on a preset edit. A host
+    // restore always starts with fresh histories.
+    if (preset && block.settings.enabled && block.a2Delay && i < rig_->blocks.size() &&
+        !gpuProtection_.dropouts.load(std::memory_order_relaxed)) {
+      const auto& previous = rig_->blocks[i];
+      const auto old = std::get_if<ModelAsset>(&previous.asset);
+      // A prepared node can retain its delay and lease after delivery
+      // stops. Let the existing reserve and retry path replace that node.
+      if (old && previous.settings == block.settings && (*old)->stage.a2ProviderActive() &&
+          *(*old)->bytes == *std::get<ModelAsset>(block.asset)->bytes) {
+        block.asset = *old;
+        block.eq = previous.eq;
+        block.eqHistory = previous.eqHistory;
+        continue;
+      }
+    }
+    prepareBlock(block, gpu);
   }
 }
 
@@ -353,12 +525,16 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   rigFrames_ = frames;
   conversionLatency_ = conversionLatency;
   gpuProtection_.reset();
-  for (auto& block : rig_->blocks) prepareBlock(block, rig_->gpuRequested && !rig_->route);
+  deferredA2_.reset();
+  reclaimRetired(false);
+  for (auto& block : rig_->blocks) {
+    block.a2Delay = false;
+    prepareBlock(block, rig_->gpuRequested && !rig_->route);
+  }
   rig_->updateGpuDelay();
   rigPrepared_ = true;
   updateTail();
   updateLatency();
-  if (readers_.load() == 0) retired_.clear();
 }
 
 Processor::BlockNames Processor::blockNames(std::size_t index) const {
@@ -380,7 +556,7 @@ std::optional<Processor::CatalogReplaceTarget> Processor::catalogReplaceTarget(s
   std::lock_guard lock(rigMutex_);
   if (index >= rig_->blocks.size()) return {};
   return CatalogReplaceTarget{index, std::visit([](const auto& asset) -> std::weak_ptr<const void> {
-    return asset;
+    return asset->identity;
   }, rig_->blocks[index].asset)};
 }
 
@@ -391,7 +567,7 @@ void Processor::installBlock(BlockAsset asset, bool append,
   if (replace) {
     const auto target = replace->identity.lock();
     if (!target || replace->index >= rig_->blocks.size() ||
-        !std::visit([&](const auto& current) { return current.get() == target.get(); },
+        !std::visit([&](const auto& current) { return current->identity == target; },
                     rig_->blocks[replace->index].asset)) {
       throw std::runtime_error("The selected block changed during the download");
     }
@@ -422,6 +598,7 @@ void Processor::installBlock(BlockAsset asset, bool append,
       const auto previousModel = std::get_if<ModelAsset>(&destination->asset);
       const auto replacementModel = std::get_if<ModelAsset>(&block.asset);
       if (previousModel && replacementModel) {
+        block.a2Delay = destination->a2Delay && block.isA2();
         const auto previousTier = (*previousModel)->stage.tierOptions(previous.modelSize);
         const auto replacementTier = (*replacementModel)->stage.tierOptions(previous.modelSize);
         if (previousTier && replacementTier && previousTier->a2 == replacementTier->a2) {
@@ -661,11 +838,12 @@ std::optional<Processor::HistoryKey> Processor::continuousEditKey(
 
 Processor::ChainSnapshot Processor::captureChain() const {
   ChainSnapshot snapshot{.route = rig_->route, .mergeOffset = rig_->mergeOffset, .pan = rig_->pan};
+  snapshot.hasA2DelayMap = rigPrepared_ && rig_->gpuRequested && !rig_->route && supportsGpuHostRate(rigRate_);
   snapshot.blocks.reserve(rig_->blocks.size());
   for (const auto& block : rig_->blocks) {
     const auto bytes = std::visit([](const auto& asset) { return asset->bytes; }, block.asset);
     snapshot.blocks.push_back({bytes, block.settings, block.names,
-                               std::holds_alternative<ModelAsset>(block.asset), block.lane});
+                               std::holds_alternative<ModelAsset>(block.asset), block.lane, block.a2Delay});
   }
   return snapshot;
 }
@@ -705,16 +883,22 @@ bool Processor::stepHistory(bool redo) {
   auto& destination = redo ? undo_ : redo_;
   if (source.empty()) return false;
 
+  const auto& snapshot = source.back();
   auto next = std::make_unique<Rig>();
   next->gpuRequested = rig_->gpuRequested;
   next->legacyCpuState = rig_->legacyCpuState;
-  next->route = source.back().route;
-  next->mergeOffset = source.back().mergeOffset;
-  next->pan = source.back().pan;
-  next->blocks.reserve(source.back().blocks.size());
-  for (const auto& saved : source.back().blocks) {
+  next->route = snapshot.route;
+  next->mergeOffset = snapshot.mergeOffset;
+  next->pan = snapshot.pan;
+  next->blocks.reserve(snapshot.blocks.size());
+  // Before preparation or opt-in there was no delay map. Only those
+  // snapshots may borrow a positional delay from the current rig.
+  const bool gpu = next->gpuRequested && !next->route;
+  const bool inheritDelay = !snapshot.hasA2DelayMap && snapshot.blocks.size() == rig_->blocks.size();
+  for (const auto& saved : snapshot.blocks) {
     const auto unchanged = std::find_if(rig_->blocks.begin(), rig_->blocks.end(), [&](const Block& block) {
       return next->route == rig_->route && block.settings == saved.settings && block.lane == saved.lane &&
+             (!snapshot.hasA2DelayMap || !gpu || block.a2Delay == saved.a2Delay) &&
              std::visit([&](const auto& asset) { return asset->bytes == saved.bytes; }, block.asset);
     });
     if (unchanged != rig_->blocks.end()) {
@@ -732,7 +916,13 @@ bool Processor::stepHistory(bool redo) {
     Block block{saved.model ? load.template operator()<NamStage>() : load.template operator()<CabinetStage>(),
                 saved.settings, saved.names};
     block.lane = saved.lane;
-    if (rigPrepared_) prepareBlock(block, next->gpuRequested && !next->route);
+    const auto index = next->blocks.size();
+    const bool a2 = gpu && block.isA2();
+    block.a2Delay = a2 &&
+        (inheritDelay ? rig_->blocks[index].a2Delay : saved.a2Delay);
+    // A saved CPU-only A2 must not take a free slot ahead of a later owner.
+    const bool savedCpu = a2 && snapshot.hasA2DelayMap && !saved.a2Delay;
+    if (rigPrepared_) prepareBlock(block, gpu && !savedCpu);
     next->blocks.push_back(std::move(block));
   }
   retainHistory(destination, captureChain());
@@ -777,7 +967,7 @@ std::optional<NamTierOptions> Processor::blockTierOptions(
   const auto& block = rig_->blocks[index];
   const auto model = std::get_if<ModelAsset>(&block.asset);
   if (!model) return std::nullopt;
-  if (displayedModel) *displayedModel = *model;
+  if (displayedModel) *displayedModel = (*model)->identity;
   return (*model)->stage.tierOptions(block.settings.modelSize);
 }
 
@@ -790,7 +980,7 @@ bool Processor::setBlockTier(const CatalogReplaceTarget& target, uint64_t expect
     return false;
   const auto& block = rig_->blocks[target.index];
   const auto model = std::get_if<ModelAsset>(&block.asset);
-  if (!model || target.identity.lock().get() != model->get()) return false;
+  if (!model || target.identity.lock() != (*model)->identity) return false;
   auto settings = block.settings;
   const auto tiers = (*model)->stage.tierOptions(settings.modelSize);
   if (!tiers || !tiers->selectable) return false;
@@ -826,7 +1016,8 @@ bool Processor::setBlockSettingsLocked(std::size_t index, BlockSettings settings
   const bool tierChanged = model && (*model)->stage.hasTiers() &&
       current.settings.modelSize != settings.modelSize;
   const bool irRoutingChanged = current.settings.stereoIr != settings.stereoIr;
-  if (settings.enabled && (!current.settings.enabled || tierChanged || irRoutingChanged)) {
+  const bool releaseA2 = current.settings.enabled && !settings.enabled && current.a2Delay;
+  if (releaseA2 || (settings.enabled && (!current.settings.enabled || tierChanged || irRoutingChanged))) {
     // Start with fresh DSP history after a bypass, tier, or IR routing change. The audio
     // reader may still be using the previous asset until publication.
     block.asset = std::visit([](const auto& asset) -> BlockAsset {
@@ -919,7 +1110,7 @@ void Processor::renderSerial(const Rig& rig, std::span<float> primary, std::span
         const auto count = std::min(nam.chunkSize(), frames - offset);
         for (std::size_t i = 0; i < count; ++i)
           nam.input()[i] = drive(primary[offset + i], 0, offset + i);
-        const auto* samples = nam.process(count, gpuProtection_);
+        const auto* samples = nam.process(count, gpuProtection_, frames - offset);
         for (std::size_t i = 0; i < count; ++i) {
           auto& dry = primary[offset + i];
           const auto frame = offset + i;
@@ -1313,8 +1504,7 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
         rig->blocks[i].names = std::move((*savedNames)[i]);
     }
     std::lock_guard lock(rigMutex_);
-    if (rigPrepared_)
-      for (auto& block : rig->blocks) prepareBlock(block, rig->gpuRequested && !rig->route);
+    if (rigPrepared_) prepareRestoredRig(*rig, change == RigChange::preset);
     publishRig(std::move(rig), change);
     return true;
   } catch (const std::exception& error) {

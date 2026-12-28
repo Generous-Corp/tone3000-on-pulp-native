@@ -18,7 +18,9 @@
 #include <chrono>
 #include <pulp/format/processor.hpp>
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <bitset>
 #include <cmath>
 #include <filesystem>
 #include <memory>
@@ -230,6 +232,11 @@ public:
     int latencySamples = 0;
     std::size_t cpuStages = 0, gpuStages = 0, gpuEligibleStages = 0;
     std::size_t activeGpuStages = 0, primingStages = 0, fallbackStages = 0;
+    std::size_t a2LiteStages = 0, a2FullStages = 0, activeA2GpuStages = 0;
+    std::string_view a2Refusal;
+    std::string_view a2Summary;
+    // Indexed by rig block, like the renderer's per-stage shadow report.
+    std::array<a2::EarlyCallback, maxBlocks> a2EarlyCallbacks{};
     bool mixedDeliveryHistory = false;
     std::size_t workerShadowStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
@@ -241,6 +248,7 @@ public:
     // Counters alone cannot tell us which engine delivered the last block.
     // Require both GPU selection and a GPU delivery on the same stage.
     bool gpuActive() const noexcept { return activeGpuStages != 0; }
+    bool hasEarlyCallback() const noexcept { return a2Refusal == "early_callback"; }
 
     // Each stage supplies a static-lifetime refusal. A failed preparation
     // explains more than a CPU-only sibling, regardless of model order.
@@ -250,23 +258,51 @@ public:
         available |= failure.empty();
       }
       const bool failed = model == GpuEligibility::Eligible && !failure.empty();
-      if (!problem.empty() && (!failed || problemModel == GpuEligibility::Eligible)) return;
+      if (hasEarlyCallback() || (!problem.empty() && (!failed || problemModel == GpuEligibility::Eligible)))
+        return;
       problem = failure.empty() ? gpuEligibilityText(model) : failure;
       if (!problem.empty()) problemModel = model;
     }
 
+    void noteA2(const a2::StageStatus& stage, std::size_t index) noexcept {
+      if (stage.tier) {
+        if (stage.tier->kind == A2Model::Kind::Lite) ++a2LiteStages;
+        else ++a2FullStages;
+      }
+      if (stage.eligible) {
+        ++gpuEligibleStages;
+        available = true;
+      }
+      if (stage.reason.empty()) return;
+      // A runtime stop takes precedence over a sibling's preparation
+      // refusal. Keep every stopped stage's own pair in the same snapshot.
+      const bool early = stage.earlyCallback.required_ns != 0;
+      if (early) a2EarlyCallbacks[index] = stage.earlyCallback;
+      if (a2Refusal.empty() || early) {
+        a2Refusal = stage.reason;
+        a2Summary = stage.explanation.summary;
+      }
+      if (early || problem.empty() ||
+          (problemModel != GpuEligibility::Eligible && problemModel != GpuEligibility::A2)) {
+        problem = stage.explanation.detail;
+        problemModel = GpuEligibility::A2;
+      }
+    }
+
     void addGpuStage(const pulp::gpu_audio::GpuAudioStatus& transport,
-                     const GpuNam::Delivery& delivery) noexcept {
+                     const GpuNam::Delivery& delivery, const a2::StageStatus* a2Stage = nullptr) noexcept {
       using namespace pulp::gpu_audio;
       ++gpuStages;
       workerShadowStages += transport.shadow_mode == GpuAudioShadowMode::Worker;
-      if (transport.selected_engine == GpuAudioEngine::Gpu) {
+      const auto engine = a2Stage && !a2Stage->providerActive ? GpuAudioEngine::Cpu : transport.selected_engine;
+      if (engine == GpuAudioEngine::Gpu) {
         if (delivery.gpu_blocks) {
           ++activeGpuStages;
+          if (a2Stage) ++activeA2GpuStages;
           mixedDeliveryHistory |= delivery.cpu_fallback_blocks != 0;
         } else if (delivery.cpu_fallback_blocks) ++fallbackStages;
         else ++primingStages;
-      } else if (transport.selected_engine == GpuAudioEngine::Cpu) {
+      } else if (engine == GpuAudioEngine::Cpu) {
         ++fallbackStages;
       }
       gpuBlocks += delivery.gpu_blocks;
@@ -278,6 +314,8 @@ public:
   };
   GpuStatus gpuStatus() const;
   void setGpuRequested(bool requested);
+  // Control/UI idle service for a retry deferred by retired-reader quiescence.
+  bool serviceA2Control();
   bool setBlockSettings(std::size_t index, BlockSettings settings,
                         std::optional<uint64_t> expectedRestoreGeneration = {});
   void savePreset(const std::filesystem::path& file) const;
@@ -405,10 +443,20 @@ public:
   void process(pulp::audio::BufferView<float>& output,
                const pulp::audio::BufferView<const float>& input,
                pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
-               const pulp::format::ProcessContext&) override {
+               const pulp::format::ProcessContext& context) override {
     const bool meterAudio = meterReaders_.load(std::memory_order_relaxed) != 0;
-    const auto start = meterAudio ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     RigRead read(*this);
+    const auto start = meterAudio || read.rig->hasA2Gpu
+        ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    if (read.rig->hasA2Gpu) {
+      const auto stamp = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
+      for (const auto& block : read.rig->blocks) {
+        if (!block.settings.enabled) continue;
+        if (const auto model = std::get_if<ModelAsset>(&block.asset))
+          (*model)->stage.beginA2Callback(stamp > 0 ? static_cast<uint64_t>(stamp) : 0,
+                                         output.num_samples(), context.is_realtime());
+      }
+    }
     if (read.rig->restoreGeneration != lastRestoreGeneration_) {
       lastRestoreGeneration_ = read.rig->restoreGeneration;
       restoreFadeRemaining_ = useSerialGpuStartup(*read.rig) ? 0 : restoreFadeSamples_;
@@ -612,8 +660,12 @@ public:
           const auto count = std::min(nam->chunkSize(), frames - offset);
           auto* modelInput = nam->input();
           for (std::size_t i = 0; i < count; ++i) modelInput[i] = source(offset + i);
+          // A mix edit can expose the dry tap on the same delayed stage
+          // when leaving compact playback, including a deferred promotion.
+          if (nam->latencySamples())
+            for (std::size_t i = 0; i < count; ++i) nam->delayDry(static_cast<float>(modelInput[i]));
           if (meterNam) namPeaks.input = std::max(namPeaks.input, peakOf(modelInput, count));
-          const auto* modelOutput = nam->process(count, gpuProtection_);
+          const auto* modelOutput = nam->process(count, gpuProtection_, frames - offset);
           if (meterNam) namPeaks.output = std::max(namPeaks.output, peakOf(modelOutput, count));
           for (std::size_t i = 0; i < count; ++i) {
             const auto wet = static_cast<float>(modelOutput[i]) * normalization;
@@ -749,9 +801,13 @@ private:
 
   using AssetBytes = std::shared_ptr<const std::vector<uint8_t>>;
 
+  // An editor may lock an identity across an edit. It must never become
+  // the last owner of a DSP, worker or stream lease.
+  struct AssetIdentity {};
   template<typename Stage>
   struct Asset {
     AssetBytes bytes;
+    std::shared_ptr<const AssetIdentity> identity = std::make_shared<AssetIdentity>();
     Stage stage;
     std::size_t startupFrames = restoreGainFrames;
     float startupOutputGain = 1.0f;
@@ -779,6 +835,16 @@ private:
     std::shared_ptr<const BlockEq> eq;
     std::shared_ptr<BlockEq::History> eqHistory;
     ChainLane lane = ChainLane::left;
+    // Control metadata only. Bypass remembers the delay, never the node.
+    bool a2Delay = false;
+    // Publish a failed promotion with the rig, never through the playing
+    // reserve. Refusal names are static and are cleared on preparation.
+    std::string_view a2RetryFailure{};
+
+    bool isA2() const noexcept {
+      const auto model = std::get_if<ModelAsset>(&asset);
+      return model && (*model)->stage.gpuEligibility() == GpuEligibility::A2;
+    }
   };
 
   struct Rig {
@@ -794,6 +860,7 @@ private:
     bool gpuRequested = false;
     bool legacyCpuState = false;
     int gpuChainSamples = 0;
+    bool hasA2Gpu = false;
     uint32_t route = 0;
     float mergeOffset = .5f;
     LanePan pan;
@@ -824,6 +891,7 @@ private:
   };
 
   void prepareRig(double rate, int frames, int conversionLatency);
+  void prepareRestoredRig(Rig& rig, bool preset) const;
   void prepareBlock(Block& block, bool gpuRequested) const;
   void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
                  std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});
@@ -835,12 +903,14 @@ private:
     BlockNames names;
     bool model;
     ChainLane lane;
+    bool a2Delay;
   };
   struct ChainSnapshot {
     std::vector<SavedBlock> blocks;
     uint32_t route = 0;
     float mergeOffset = .5f;
     LanePan pan;
+    bool hasA2DelayMap = false;
   };
   enum class RigChange { transient, edit, routing, restore, preset, history };
 
@@ -849,6 +919,9 @@ private:
   bool setBlockSettingsLocked(std::size_t index, BlockSettings settings);
   void publishRig(std::unique_ptr<Rig> rig, RigChange change = RigChange::transient,
                   std::optional<HistoryKey> key = {});
+  void exchangeRig(std::unique_ptr<Rig> rig);
+  bool reclaimRetired(bool wait);
+  void retryA2(const std::bitset<maxBlocks>& pending) noexcept;
   static std::optional<HistoryKey> continuousEditKey(std::size_t index, const BlockSettings& before,
                                                      const BlockSettings& after);
   bool restoreRigState(std::span<const uint8_t> bytes, RigChange change);
@@ -872,6 +945,8 @@ private:
   std::chrono::steady_clock::time_point lastHistoryEdit_{};
   std::unique_ptr<Rig> rig_ = std::make_unique<Rig>();
   std::vector<std::unique_ptr<Rig>> retired_;
+  // Control only, indexed by rig_->blocks. Never retain a reserve or its lease.
+  std::bitset<maxBlocks> deferredA2_;
   std::atomic<Rig*> published_{rig_.get()};
   std::atomic<unsigned> readers_{0};
   std::atomic<int> tailSamples_{0};

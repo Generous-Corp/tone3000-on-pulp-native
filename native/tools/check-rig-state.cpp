@@ -384,8 +384,16 @@ void checkA2GpuPreference() {
                       !status.gpuStages && !status.gpuBlocks && !status.fallbackBlocks &&
                       !status.latencySamples && !status.gpuActive(),
                   "A2 restore lost the selected tier or reported GPU processing");
+          require(status.a2LiteStages == (size == 0.0f) && status.a2FullStages == (size == 1.0f) &&
+                      status.activeA2GpuStages == 0, "A2 restore reported an incorrect active tier");
+#if T3K_HAS_A2_PROVIDER_API
+          constexpr std::string_view expected = "no_record";
+#else
+          constexpr std::string_view expected = "sdk_unavailable";
+#endif
+          require(status.a2Refusal == expected, "A2 restore lost its CPU refusal code");
           if (pulp::gpu_audio::forced_unavailable_reason() == pulp::gpu_audio::GpuAudioUnavailableReason::None)
-            require(status.problem == t3k::gpuEligibilityText(t3k::GpuEligibility::A2),
+            require(status.problem == t3k::explainA2Gpu(expected).detail,
                     "A2 restore lost its CPU eligibility reason");
           return samples;
         };
