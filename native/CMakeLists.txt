@@ -276,6 +276,9 @@ if(NOT ANDROID AND NOT IOS)
 
     add_executable(tone3000-render-model EXCLUDE_FROM_ALL tools/render-model.cpp)
     target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pulp::host)
+    if(TARGET Tone3000Native_A2RetiredBundles)
+        add_dependencies(tone3000-render-model Tone3000Native_A2RetiredBundles)
+    endif()
     add_executable(tone3000-test-a2-callback-timing EXCLUDE_FROM_ALL tools/test-a2-callback-timing.cpp)
     target_compile_features(tone3000-test-a2-callback-timing PRIVATE cxx_std_23)
     target_include_directories(tone3000-test-a2-callback-timing PRIVATE

@@ -670,6 +670,8 @@ class StagingTest(unittest.TestCase):
             "option(T3K_MACOS_AUV3 \"Build the optional AUv3 preview\" OFF)\n"
             "add_library(Tone3000Native_Core STATIC plugin.c)\n"
             "add_executable(Tone3000Native_Standalone MACOSX_BUNDLE main.c)\n"
+            "add_executable(tone3000-render-model EXCLUDE_FROM_ALL main.c)\n"
+            "target_link_libraries(tone3000-render-model PRIVATE Tone3000Native_Core)\n"
             "add_library(Tone3000Native_AU MODULE plugin.c)\n"
             "add_library(Tone3000Native_VST3 MODULE plugin.c)\n"
             "add_library(Tone3000Native_CLAP MODULE plugin.c)\n"
@@ -830,6 +832,12 @@ class StagingTest(unittest.TestCase):
                   T3K_A2_CALIBRATION_MANIFEST_SHA256="",
                   T3K_A2_CALIBRATION_PROVIDER_BUILD="",
                   T3K_AAX_PREVIEW="OFF", T3K_MACOS_AUV3="OFF")
+        # Processor-only and direct renderer builds must still run the
+        # retirement scanner after the calibrated mode is disabled.
+        for target in ("Tone3000Native_Core", "tone3000-render-model"):
+            retired = build_all(expected=1, targets=(target,))
+            self.assertIn("Stale A2 calibration directory after opt-out",
+                          retired.stdout + retired.stderr)
         stale = build_all(expected=1, targets=("Tone3000Native_Standalone",))
         self.assertIn("Stale A2 calibration directory after opt-out", stale.stdout + stale.stderr)
 
