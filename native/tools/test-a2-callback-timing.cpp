@@ -98,8 +98,8 @@ void checkMeasuredTimingSelector() {
 
 void checkPriorFullFailure() {
   using namespace t3k::a2;
-  // A later all-pass record (e.g. Full 102) cannot erase a measured miss
-  // from Full 101. The host makes the decision before acquiring any lease.
+  // The miss moved between rates and blocks on two runs. Neither a
+  // replacement record nor a stale timing approval can reopen this tier.
   const auto select = [](std::string_view id, std::string_view tier, std::string_view digest,
                          unsigned rate, unsigned frames) {
     auto later = syntheticTimingApproval();
@@ -113,20 +113,21 @@ void checkPriorFullFailure() {
     for (const auto& cell : expected_cells) {
       const auto result = select("MacBookPro18,4-26C62-full.json", "full", digest,
                                  cell.rate, cell.host_frames);
-      if (cell.rate == 48'000 && cell.host_frames == 64) {
-        require(!result && timingSelectionReasonName(result.reason) == "failed_cell",
-                "later Full record reopened the earlier 48 kHz / 64-frame failure");
-        const auto message = t3k::explainA2Gpu(timingSelectionReasonName(result.reason));
-        require(message.detail.find("sample rate and buffer size") != std::string_view::npos &&
-                    message.detail.find("Using CPU") != std::string_view::npos,
-                "prior measurement refusal did not explain CPU fallback");
-      } else {
-        require(result.valid, "a prior measurement blocked an unrelated rate or buffer size");
-      }
+      require(!result && timingSelectionReasonName(result.reason) == "unstable_full_tier",
+              "later Full record reopened a held tier");
+      const auto message = t3k::explainA2Gpu(timingSelectionReasonName(result.reason));
+      require(message.detail.find("A2 Full") != std::string_view::npos &&
+                  message.detail.find("Using CPU") != std::string_view::npos,
+              "held tier did not explain CPU fallback");
+      require(select("MacBookPro18,4-26C62-lite.json", "lite", digest, cell.rate, cell.host_frames).valid &&
+                  select("Mac17,7-26C62-full.json", "full", digest, cell.rate, cell.host_frames).valid &&
+                  select("MacBookPro18,4-26C63-full.json", "full", digest, cell.rate, cell.host_frames).valid,
+              "prior Full failures blocked an unrelated tier, Mac or OS build");
+      const auto absent = selectApprovedTiming({}, "MacBookPro18,4-26C62-full.json", digest, "full",
+                                               cell.rate, cell.host_frames, 3);
+      require(!absent && timingSelectionReasonName(absent.reason) == "unstable_full_tier",
+              "omitted timing row lost the Full fallback explanation");
     }
-    require(select("MacBookPro18,4-26C62-lite.json", "lite", digest, 48'000, 64).valid &&
-                select("Mac17,7-26C62-full.json", "full", digest, 48'000, 64).valid,
-            "a prior measurement blocked an unrelated tier or Mac");
   }
 }
 

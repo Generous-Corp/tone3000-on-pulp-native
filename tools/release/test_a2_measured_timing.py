@@ -354,29 +354,35 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "counters exceed"):
                 self.repinned(_json(record))
 
-    def test_no_selectable_pair_rejects_native_permanently_denied_full_cell(self):
-        denied = "MacBookPro18,4-26C62-full.json"
-        allowed_lite = "MacBookPro18,4-26C62-lite.json"
-        full = _record("full")
-        full["machine"].update(hardware_model="MacBookPro18,4", macos_build="26C62")
-        for cell in full["cells"]:
-            if not ((cell["host_sample_rate"], cell["host_block_size"], cell["instances"]) in
-                    {(48_000, 128, 1), (48_000, 64, 4)}):
-                _fail(cell, invalid=1)
-        lite = json.loads(self.records[LITE])
-        lite["machine"].update(hardware_model="MacBookPro18,4", macos_build="26C62")
-        records = {denied: _json(full), allowed_lite: _json(lite)}
-        manifest = json.loads(self.manifest)
-        for entry, name in zip(manifest["records"], (allowed_lite, denied)):
-            source = records[name]
-            entry.update(filename=name, sha256=hashlib.sha256(source).hexdigest())
-        pins = {name: hashlib.sha256(raw).hexdigest() for name, raw in records.items()}
-        data = _json(manifest)
-        with self.assertRaisesRegex(ValueError, "no eligible"):
-            measured_header(data, pins, records, SDK, PROVIDER)
-        with self.assertRaisesRegex(ValueError, "no eligible"):
-            timing_link_blob(data, records, SDK, PROVIDER, "a" * 64,
-                             hashlib.sha256(data).hexdigest(), b"id")
+    def test_held_full_evidence_validated_but_never_emitted_as_approval(self):
+        for all_failed in (False, True):
+            records, manifest = _manifest()
+            records.clear()
+            for entry, tier in zip(manifest["records"], ("lite", "full")):
+                record = _record(tier)
+                record["machine"].update(hardware_model="MacBookPro18,4", macos_build="26C62")
+                if tier == "full" and all_failed:
+                    for cell in record["cells"]:
+                        _fail(cell, invalid=1)
+                name = f"MacBookPro18,4-26C62-{tier}.json"
+                records[name] = _json(record)
+                entry.update(filename=name, sha256=hashlib.sha256(records[name]).hexdigest())
+            pins = {name: hashlib.sha256(raw).hexdigest() for name, raw in records.items()}
+            data = _json(manifest)
+            header = measured_header(data, pins, records, SDK, PROVIDER)
+            linked = timing_link_blob(data, records, SDK, PROVIDER, "a" * 64,
+                                      hashlib.sha256(data).hexdigest(), b"id")
+            for output in (header, linked):
+                self.assertIn(b"MacBookPro18,4-26C62-lite.json", output)
+                self.assertNotIn(b"MacBookPro18,4-26C62-full.json", output)
+            self.assertEqual(struct.unpack_from("<I", linked, 36)[0], 1)
+            # Omission must happen after checking the original evidence.
+            full = manifest["records"][1]
+            broken = json.loads(records[full["filename"]])
+            broken["cells"].pop()
+            raw = records[full["filename"]] = _json(broken)
+            full["sha256"] = pins[full["filename"]] = hashlib.sha256(raw).hexdigest()
+            self.assert_rejected(manifest, pins, records, "12 cells|exactly 12")
 
     def test_malformed_failed_observations(self):
         for change, reason in (
