@@ -968,6 +968,95 @@ void checkControlHistoryContinuity(const Bytes& bytes) {
   slots.simulateAll = false;
 }
 
+void checkMixPresetContinuity(const Bytes& bytes, const std::filesystem::path& preset) {
+  check(!slots.live, "Leaked slot before mix preset case");
+  slots.simulateAll = true;
+  PlayingChain chain(bytes, 2, 0.0f);
+  for (int i = 0; i < 65; ++i) chain.play(false, i == 64);
+  auto& p = chain.p;
+  const auto firstIdentity = p.catalogReplaceTarget(0)->identity;
+  const auto secondIdentity = p.catalogReplaceTarget(1)->identity;
+  const auto starts = slots.starts;
+  const auto stops = slots.stops;
+  const auto latency = p.latency_samples();
+
+  Host author(makeProcessor);
+  auto& source = static_cast<Processor&>(*author.processor());
+  check(source.deserialize_plugin_state(p.serialize_plugin_state()),
+        "Could not copy the playing mix preset state");
+  auto settings = source.blockSettings(0).value();
+  settings.mix = .5f;
+  check(source.setBlockSettings(0, settings), "Could not author the mix-only preset");
+  check(!std::filesystem::exists(preset), "Supply a new preset path for mix continuity");
+  source.savePreset(preset);
+  p.loadPreset(preset);
+  std::filesystem::remove(preset);
+
+  chain.firstMix = .5f;
+  check(!firstIdentity.expired() && !secondIdentity.expired() &&
+            firstIdentity.lock() == p.catalogReplaceTarget(0)->identity.lock() &&
+            secondIdentity.lock() == p.catalogReplaceTarget(1)->identity.lock() &&
+            slots.starts == starts && slots.stops == stops && p.latency_samples() == latency &&
+            !Access::stage(p, 0).a2ReserveOnly() && Access::stage(p, 0).a2ProviderActive() &&
+            Access::stage(p, 1).a2ProviderActive(),
+        "Mix-only preset recall replaced a playing owner or changed latency");
+  for (int i = 0; i < 144; ++i) chain.play(false, i == 143);
+  check(slots.live == 2 && p.latency_samples() == latency &&
+            !p.gpuStatus().dropoutBlocks && !p.gpuStatus().protectedCpuBlocks,
+        "Mix-only preset recall lost exact warmed audio or protection state");
+  slots.simulateAll = false;
+}
+
+void checkEqHistoryContinuity(const Bytes& bytes) {
+  check(!slots.live, "Leaked slot before EQ history case");
+  slots.simulateAll = true;
+  PlayingChain chain(bytes, 2, 0.0f);
+  for (int i = 0; i < 65; ++i) chain.play(false, i == 64);
+  auto& p = chain.p;
+  const auto baseline = p.serialize_plugin_state();
+  const auto firstIdentity = p.catalogReplaceTarget(0)->identity;
+  const auto secondIdentity = p.catalogReplaceTarget(1)->identity;
+  const auto starts = slots.starts;
+  const auto stops = slots.stops;
+  const auto latency = p.latency_samples();
+
+  auto settings = p.blockSettings(0).value();
+  settings.eq.bands[1].gainDb = 3.0f;
+  check(p.setBlockSettings(0, settings), "Could not change the playing block EQ");
+  const auto edited = p.serialize_plugin_state();
+  check(!firstIdentity.expired() && !secondIdentity.expired() &&
+            firstIdentity.lock() == p.catalogReplaceTarget(0)->identity.lock() &&
+            secondIdentity.lock() == p.catalogReplaceTarget(1)->identity.lock() &&
+            slots.starts == starts && slots.stops == stops && p.latency_samples() == latency,
+        "Live EQ edit replaced a playing owner or changed latency");
+
+  check(p.undoChain() && p.serialize_plugin_state() == baseline,
+        "EQ undo refused or restored the wrong state");
+  check(!firstIdentity.expired() && !secondIdentity.expired() &&
+            firstIdentity.lock() == p.catalogReplaceTarget(0)->identity.lock() &&
+            secondIdentity.lock() == p.catalogReplaceTarget(1)->identity.lock() &&
+            slots.starts == starts && slots.stops == stops && p.latency_samples() == latency,
+        "EQ undo cold-restarted the first-stage A2 owner");
+  for (int i = 0; i < 144; ++i) chain.play(false, i == 143);
+
+  check(p.redoChain() && p.serialize_plugin_state() == edited,
+        "EQ redo refused or restored the wrong state");
+  check(!firstIdentity.expired() && !secondIdentity.expired() &&
+            firstIdentity.lock() == p.catalogReplaceTarget(0)->identity.lock() &&
+            secondIdentity.lock() == p.catalogReplaceTarget(1)->identity.lock() &&
+            slots.starts == starts && slots.stops == stops && p.latency_samples() == latency &&
+            Access::stage(p, 0).a2ProviderActive() && Access::stage(p, 1).a2ProviderActive(),
+        "EQ redo cold-restarted a playing owner or changed latency");
+  check(p.undoChain() && p.serialize_plugin_state() == baseline,
+        "EQ cleanup undo refused");
+  check(!firstIdentity.expired() && !secondIdentity.expired() &&
+            firstIdentity.lock() == p.catalogReplaceTarget(0)->identity.lock() &&
+            secondIdentity.lock() == p.catalogReplaceTarget(1)->identity.lock() &&
+            slots.starts == starts && slots.stops == stops && p.latency_samples() == latency,
+        "EQ cleanup undo lost the warmed owner");
+  slots.simulateAll = false;
+}
+
 void checkConcurrentCallbacks(const Bytes& bytes) {
   check(!slots.live, "Leaked slot before concurrent callback case");
   slots.simulateAll = true;
@@ -987,6 +1076,8 @@ void checkConcurrentCallbacks(const Bytes& bytes) {
     a.join();
     b.join();
     check(!failed.load(std::memory_order_relaxed), "Concurrent callback lost an independent stream");
+    check(first.mismatch < 0, "Concurrent callback mismatched the first stream reference");
+    check(second.mismatch < 0, "Concurrent callback mismatched the second stream reference");
   }
   check(slots.live == 2 && !Access::protection(first.p).dropouts.load() &&
             !Access::protection(second.p).dropouts.load(),
@@ -1113,11 +1204,12 @@ void checkFailures(const Bytes& bytes) {
 int main(int argc, char** argv) {
   try {
     check(argc == 2 || argc == 3,
-          "Supply a new preset path and optionally held, history, loss, toggle, tier, preset, preset-reserve, control-history, concurrent or process-clock");
+          "Supply a new preset path and optionally held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent or process-clock");
     const std::string_view which = argc == 3 ? argv[2] : "";
     check(which.empty() || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
           which == "tier" || which == "preset" || which == "preset-reserve" ||
-          which == "control-history" || which == "concurrent" || which == "process-clock",
+          which == "control-history" || which == "mix-preset" || which == "eq-history" ||
+          which == "concurrent" || which == "process-clock",
           "Unknown handoff case");
     const auto bytes = t3k::fixtures::a2SignalBytes();
     if (which.empty() || which == "tier") {
@@ -1128,6 +1220,8 @@ int main(int argc, char** argv) {
     if (which.empty() || which == "preset") checkPlaying(bytes, 2, 2, argv[1]);
     if (which.empty() || which == "preset-reserve") checkPresetReserveContinuity(bytes, argv[1]);
     if (which.empty() || which == "control-history") checkControlHistoryContinuity(bytes);
+    if (which.empty() || which == "mix-preset") checkMixPresetContinuity(bytes, argv[1]);
+    if (which.empty() || which == "eq-history") checkEqHistoryContinuity(bytes);
     if (which.empty() || which == "concurrent") checkConcurrentCallbacks(bytes);
     if (which.empty() || which == "process-clock") checkProductionProcessClock(bytes);
     if (which.empty()) t3k::NamStageTestAccess::checkMoveOrder(bytes);
