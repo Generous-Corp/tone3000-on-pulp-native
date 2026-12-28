@@ -8,7 +8,9 @@ import os
 from pathlib import Path
 import struct
 
-from a2_measured_timing import LINK_MAGIC, measured_header, timing_link_blob, timing_link_checksum
+from a2_measured_timing import (
+    LINK_HEADER, LINK_MAGIC, LINK_MAGIC_SIZE, measured_header, timing_link_blob, timing_link_checksum,
+)
 from stage_a2_calibration import (
     HEADER_NAME, MAX_RECORD_BYTES, RESOURCE_NAME, SHA256, approval_pins,
     audit_stage, lookup_header, open_directory, open_file,
@@ -52,8 +54,8 @@ def timing_link_source(blob):
             b"} // namespace t3k::a2\n")
 
 
-def _linked_section(data, *, expected_kind=None):
-    """Return the exact arm64 Mach-O timing section, with load-command bounds."""
+def _linked_section_bounds(data, *, expected_kind=None):
+    """Return the half-open file range of the unique arm64 Mach-O timing section."""
     error = "invalid linked A2 timing section"
     require(len(data) >= 32 and data[:4] == b"\xcf\xfa\xed\xfe",
             "expected a thin arm64 Mach-O timing approval image")
@@ -100,7 +102,7 @@ def _linked_section(data, *, expected_kind=None):
     if sections:
         start, end = sections[0]
         require(signature_offset is None or end <= signature_offset, error)
-        return data[start:end]
+        return start, end
     return None
 
 
@@ -113,12 +115,23 @@ def executable_identity(source, expected, *, linked=None, admission=False):
             require(all(data.find(tag) < 0 for tag in (IDENTITY_PREFIX, LINK_PREFIX, b"__t3k_a2_timing")),
                     "linked product retains a withdrawn timing approval")
             return
-        section = _linked_section(data, expected_kind=2 if admission else None)
-        require(linked is not None and section == linked and expected + b"\0" in section,
-                "linked product has mismatched timing approval or mismatched timing rows")
+        bounds = _linked_section_bounds(data, expected_kind=2 if admission else None)
+        mismatch = "linked product has mismatched timing approval or mismatched timing rows"
+        require(bounds is not None and linked is not None, mismatch)
+        start, end = bounds
+        # The identity follows the fixed header and two binary SHA-256 fields.
+        # Other digest bytes may happen to contain either marker. Their exact
+        # values are already covered by comparison with the regenerated table.
+        require(end - start == len(linked) and data[start:end] == linked and
+                linked.startswith(LINK_MAGIC.ljust(LINK_MAGIC_SIZE, b"\0")) and
+                expected.startswith(IDENTITY_PREFIX) and
+                linked.startswith(expected + b"\0", LINK_HEADER.size + 64), mismatch)
         for marker in (IDENTITY_PREFIX, LINK_PREFIX):
-            first = data.find(marker)
-            require(first >= 0 and data.find(marker, first + 1) < 0,
+            # Reject any occurrence not wholly inside the approved range,
+            # including a prefix straddling either boundary.
+            overlap = len(marker) - 1
+            require(data.find(marker, 0, start + overlap) < 0 and
+                    data.find(marker, end - overlap) < 0,
                     "linked product has an ambiguous timing approval")
 
 

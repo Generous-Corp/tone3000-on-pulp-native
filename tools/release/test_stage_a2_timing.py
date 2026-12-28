@@ -25,12 +25,12 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def arm64_macho(section=None, suffix=b""):
+def arm64_macho(section=None, suffix=b"", *, prefix=b""):
     """Minimal thin arm64 Mach-O fixture with an optional DATA_CONST section."""
     commands = b""
     payload = b""
     if section is not None:
-        offset = 32 + 152
+        offset = 32 + 152 + len(prefix)
         payload = section
         segment = struct.pack(
             "<II16sQQQQiiII",
@@ -52,7 +52,7 @@ def arm64_macho(section=None, suffix=b""):
         )
     header = struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, 8,
                          1, len(commands), 0, 0)
-    return header + commands + payload + suffix
+    return header + commands + prefix + payload + suffix
 
 
 def fixtures(directory, sdk=SDK, provider=PROVIDER):
@@ -151,6 +151,12 @@ class TimingStaging(unittest.TestCase):
         self.verify_image(arm64_macho(linked), timing_bytes, self.args.timing_sha256,
                           pins, staged, pulp, dawn)
 
+    def test_marker_only_does_not_prove_a_linked_table(self):
+        pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
+        with self.assertRaisesRegex(ValueError, "mismatched timing rows"):
+            self.verify_image(arm64_macho(None, identity + b"\0"), timing_bytes,
+                              self.args.timing_sha256, pins, staged, pulp, dawn)
+
     def test_worker_digest_bytes_are_not_independent_approval_markers(self):
         path = Path(self.args.timing)
         table = json.loads(path.read_bytes())
@@ -169,15 +175,9 @@ class TimingStaging(unittest.TestCase):
                 self.assertEqual(linked.count(marker), 2)
                 self.verify_image(arm64_macho(linked), data, self.args.timing_sha256,
                                   pins, staged, pulp, dawn)
-                with self.assertRaisesRegex(ValueError, "ambiguous"):
-                    self.verify_image(arm64_macho(linked, marker), data, self.args.timing_sha256,
-                                      pins, staged, pulp, dawn)
-
-    def test_marker_only_does_not_prove_a_linked_table(self):
-        pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
-        with self.assertRaisesRegex(ValueError, "mismatched timing rows"):
-            self.verify_image(arm64_macho(None, identity + b"\0"), timing_bytes,
-                              self.args.timing_sha256, pins, staged, pulp, dawn)
+                for image in (arm64_macho(linked, marker), arm64_macho(linked, prefix=marker)):
+                    with self.assertRaisesRegex(ValueError, "ambiguous"):
+                        self.verify_image(image, data, self.args.timing_sha256, pins, staged, pulp, dawn)
 
     def test_raw_marker_wrong_segment_and_overlapping_signature_are_rejected(self):
         pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
