@@ -80,6 +80,29 @@ struct NamStageTestAccess {
     return p;
   }
   static bool isolated(const Processor& p) { return p.preferencesPath_.empty(); }
+  static void checkObservedPublication() {
+    Processor::Rig before, after;
+    Processor::PublishedRig published(&before);
+    a2::ObservedBlock observed;
+    for (int i = 0; i < 4; ++i) observed.observe(64, true);
+    const auto first = observed.current();
+    bool keptOld = false;
+    const bool exchanged = published.promote(&after, [&] {
+      const bool checked = observed.current() == first;
+      // Force an audio reset after the final successful token read.
+      // It must cancel the actual pointer exchange, even on same-size return.
+      keptOld = published.load(!observed.observe(64, false)) == &before;
+      for (int i = 0; i < 4; ++i) observed.observe(64, true);
+      return checked;
+    });
+    check(first && keptOld && !exchanged && published.load(false) == &before &&
+          observed.current() && observed.current() != first,
+          "A reset between token check and installation published a stale rig");
+    check(!published.promote(&after, [&] { return observed.current() == first; }) &&
+          published.load(false) == &before, "A superseded token changed the rig");
+    check(published.promote(&after, [&] { return published.load(false) == &before; }) &&
+          published.load(false) == &after, "A matching callback cancelled a valid promotion");
+  }
   static auto observation(const Processor& p) { return p.observedBlock_.current(); }
   static const auto& cells(const Processor& p, size_t i) {
     return p.rig_->blocks.at(i).a2Cells;
@@ -914,6 +937,31 @@ void checkObservedFifth(const Bytes& bytes) {
   slots.simulateAll = false;
 }
 
+void checkUnavailableVacancy(const Bytes& bytes, bool noRecord) {
+  check(!slots.live, "Leaked slot before refused vacancy");
+  slots.simulateAll = true;
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  for (int i = 0; i < 5; ++i) p.loadCatalogAsset(bytes, true, true);
+  p.setGpuRequested(true);
+  host.prepare(48000, 4096, 2, 2);
+  // Only the retained fifth gets a fresh table. Its refusal must not
+  // prevent the other three prequalified stages from starting.
+  slots.noRecord = noRecord;
+  slots.refuse128 = !noRecord;
+  check(p.removeBlock(0), "Failed to release a slot before the first observation");
+  slots.noRecord = slots.refuse128 = false;
+  const auto attempts = slots.attempts;
+  for (int i = 0; i < 4; ++i) processHostBlock(host, 128);
+  p.serviceA2Control();
+  if (noRecord) Access::awaitIdle(p);
+  check(slots.live == 3 && slots.attempts == attempts + 3 &&
+        Access::stage(p, 3).latencySamples() == (noRecord ? 0 : delay) &&
+        p.gpuStatus().a2Refusal == (noRecord ? "no_record" : "deadline_too_tight"),
+        "An unavailable vacancy hid its refusal or blocked its eligible siblings");
+  slots.simulateAll = false;
+}
+
 // A failed promotion still owns its delayed CPU position. A new fifth
 // provider must not consume that position while the user edits the tier.
 void checkObservedFailedFifth(const Bytes& bytes) {
@@ -1416,25 +1464,6 @@ void checkObservedOptInRace(const Bytes& bytes) {
   for (int i = 0; i < 4; ++i) processHostBlock(host, 32);
   check(p.gpuStatus().a2Refusal == "delivery_stopped" && Access::submitted(Access::stage(p, 0)) == submitted,
         "A same-size reset continued a previous delivery generation");
-}
-
-void checkObservedPublication() {
-  t3k::a2::ObservedBlock observed;
-  for (int i = 0; i < 4; ++i) observed.observe(64, true);
-  const auto first = observed.current();
-  unsigned published = 0;
-  check(observed.publishIfCurrent(first, [&] {
-    ++published;
-    check(observed.observe(64, true) == first, "Publishing disturbed a matching callback");
-    for (int i = 0; i < 4; ++i)
-      check(!observed.observe(32, true), "Changed generation during observed publication");
-    check(!observed.current(), "Reset did not immediately stop the previous generation");
-  }), "Could not claim the observed generation");
-  const auto next = observed.observe(32, true);
-  check(next && next != first && t3k::a2::ObservedBlock::frames(next) == 32 &&
-        !observed.publishIfCurrent(first, [&] { ++published; }) &&
-        observed.publishIfCurrent(next, [&] { ++published; }) && published == 2,
-        "A stale generation published, or a pending callback was lost");
 }
 
 void checkObservedIdle(const Bytes& bytes) {
@@ -2018,12 +2047,14 @@ int main(int argc, char** argv) {
       checkObservedRetry(bytes, false);
       checkObservedRetry(bytes, true);
       checkObservedOptInRace(bytes);
-      checkObservedPublication();
+      Access::checkObservedPublication();
       checkObservedIdle(bytes);
     }
     if (which.empty() || which == "stale-tier") checkObservedStaleTier(bytes);
     if (which.empty() || which == "fifth") {
       checkObservedFifth(bytes);
+      checkUnavailableVacancy(bytes, false);
+      checkUnavailableVacancy(bytes, true);
       checkObservedFailedFifth(bytes);
     }
     if (which.empty() || which == "history-reserve") checkObservedHistoryReservationAccounting(bytes, argv[1]);

@@ -456,7 +456,7 @@ public:
         !context.transport_jump && context.num_samples == static_cast<int>(output.num_samples()) &&
         context.num_samples <= rigFrames_) : 0;
     const bool meterAudio = meterReaders_.load(std::memory_order_relaxed) != 0;
-    RigRead read(*this);
+    RigRead read(*this, observeHost_ && !observed);
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
     const auto injectedStamp = testA2CallbackClock_.load(std::memory_order_relaxed);
 #endif
@@ -929,10 +929,38 @@ private:
     return !rig.route && (rig.gpuChainSamples > 0 || !referenceDelay_.empty());
   }
 
+  // Cancel a pending promotion and publish its replacement on the same
+  // atomic. A callback invalidating the shape either keeps the old rig or
+  // sees the new one and stops its provider. It never waits or retries.
+  class PublishedRig {
+    static constexpr std::uintptr_t pending = 1;
+    static_assert(alignof(Rig) >= 2 && std::atomic<std::uintptr_t>::is_always_lock_free);
+    static std::uintptr_t bits(Rig* rig) noexcept { return reinterpret_cast<std::uintptr_t>(rig); }
+    std::atomic<std::uintptr_t> value_;
+  public:
+    explicit PublishedRig(Rig* rig) noexcept : value_(bits(rig)) {}
+    void store(Rig* rig) noexcept { value_.store(bits(rig)); }
+    Rig* load(bool cancel) noexcept {
+      auto value = value_.load();
+      if (cancel && (value & pending)) value = value_.fetch_and(~pending);
+      return reinterpret_cast<Rig*>(value & ~pending);
+    }
+    // Control operations are serialized by rigMutex_. Only the callback
+    // can clear this claim while the generation is being checked.
+    bool promote(Rig* next, auto stillCurrent) noexcept {
+      auto claim = value_.fetch_or(pending) | pending;
+      if (!stillCurrent()) {
+        value_.fetch_and(~pending);
+        return false;
+      }
+      return value_.compare_exchange_strong(claim, bits(next));
+    }
+  };
+
   struct RigRead {
-    explicit RigRead(Processor& owner) : processor(owner) {
+    explicit RigRead(Processor& owner, bool cancel = false) : processor(owner) {
       processor.readers_.fetch_add(1);
-      rig = processor.published_.load();
+      rig = processor.published_.load(cancel);
     }
     ~RigRead() { processor.readers_.fetch_sub(1); }
     RigRead(const RigRead&) = delete;
@@ -1003,7 +1031,7 @@ private:
   std::vector<std::unique_ptr<Rig>> retired_;
   // Control only, indexed by rig_->blocks. Never retain a reserve or its lease.
   std::bitset<maxBlocks> deferredA2_;
-  std::atomic<Rig*> published_{rig_.get()};
+  PublishedRig published_{rig_.get()};
   std::atomic<unsigned> readers_{0};
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
   std::atomic<std::uint64_t> testA2CallbackClock_{0}, testA2CallbackStep_{0};

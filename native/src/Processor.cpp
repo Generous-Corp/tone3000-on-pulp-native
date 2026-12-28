@@ -222,11 +222,16 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
       // Do not try a provider until the retired reader releases its lease.
       // An unconfirmed shape stays on the normal observation path.
       prepareBlock(*rig, reserved, true, nullptr, true);
-      if (!reserved.a2Delay) continue;
+      if (!reserved.a2Delay) {
+        // None of the rows can run. Keep the playing CPU history and let
+        // the editor report the newly probed reason instead of capacity.
+        block.a2Cells = reserved.a2Cells;
+        continue;
+      }
       reserved.eq = block.eq;
       reserved.eqHistory = block.eqHistory;
       block = std::move(reserved);
-      vacancies.set(i);
+      if (block.a2Cells.select(observedBlock_.current(), {}).eligible) vacancies.set(i);
     }
   }
   // A direct opt-in or multi-model edit can span a shape change, even
@@ -331,6 +336,13 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
     for (std::size_t i = 0; i < next->blocks.size(); ++i) {
       if (!pending[i]) continue;
       auto& block = next->blocks[i];
+      if (observeHost_) {
+        block.a2Cells.hasCapacity = next->hasA2Position(block);
+        if (!block.a2Cells.hasCapacity) continue;
+        // A refused row can become eligible on a later callback shape.
+        // It must not cancel a different sibling's valid promotion.
+        if (block.a2Cells.measured && !block.a2Cells.select(shape, {}).eligible) continue;
+      }
       const auto& previous = *std::get<ModelAsset>(block.asset);
       auto asset = std::make_shared<Asset<NamStage>>();
       asset->bytes = previous.bytes;
@@ -340,10 +352,6 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
       asset->stage.load(*asset->bytes);
       if (gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
       if (stale()) return false;
-      if (observeHost_) {
-        block.a2Cells.hasCapacity = next->hasA2Position(block);
-        if (!block.a2Cells.hasCapacity) continue;
-      }
       asset->stage.prepare(ChainRate::processingRate(rigRate_), rigFrames_, block.settings.modelSize,
                            *asset->bytes, rigRate_, a2::providerConfig, false, block.a2Delay,
                            observeHost_ ? a2::ObservedBlock::frames(shape) : rigFrames_,
@@ -353,9 +361,6 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
         // Keep the original DSP and its running delay intact. Only the
         // unpublished copy can carry a different refusal to the editor.
         const auto reason = asset->stage.a2PreparationReason();
-        const bool shapePending = block.a2Delay && block.a2Cells.measured && block.a2Cells.any &&
-            !block.a2Cells.select(shape, {}).eligible;
-        if (shapePending) return false;
         if (!reason.empty()) {
           block.a2RetryFailure = reason;
           changed = true;
@@ -375,11 +380,16 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
     next->updateGpuDelay();
     if (next->gpuChainSamples != rig_->gpuChainSamples ||
         gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
-    const auto publish = [&] { exchangeRig(std::move(next)); };
     if (observeHost_) {
-      if (!observedBlock_.publishIfCurrent(shape, publish)) return false;
+      // Finish all potentially throwing work before the pointer exchange.
+      retired_.reserve(retired_.size() + 1);
+      if (!published_.promote(next.get(), [&] {
+            return !stale() && !gpuProtection_.dropouts.load(std::memory_order_relaxed);
+          })) return false;
+      retired_.push_back(std::move(rig_));
+      rig_ = std::move(next);
     } else {
-      publish();
+      exchangeRig(std::move(next));
     }
     reclaimRetired(false);
   } catch (...) {
