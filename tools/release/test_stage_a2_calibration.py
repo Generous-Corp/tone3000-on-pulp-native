@@ -296,6 +296,22 @@ class StagingTest(unittest.TestCase):
         for name in extra:
             self.assertTrue((self.inputs / name).is_file())
 
+    def test_reject_cross_generation_case_change_before_mutation(self):
+        self.command(self.stage_args())
+        previous = self.header.read_bytes()
+        changed = deepcopy(self.approvals)
+        for record in changed["records"]:
+            old = record["filename"]
+            new = old.replace("Mac", "MAC")
+            (self.inputs / old).rename(self.inputs / new)
+            record["filename"] = new
+        pin = self.write_manifest(changed)
+        self.command(self.stage_args(**{"manifest-sha256": pin}), "case-only")
+        self.assertEqual(self.header.read_bytes(), previous)
+        self.assertEqual(set(os.listdir(self.records_dir)), set(PAYLOADS))
+        for name in PAYLOADS:
+            self.assertEqual((self.records_dir / name).read_bytes(), PAYLOADS[name])
+
     def test_retire_pair_from_valid_previous_stage(self):
         large = deepcopy(self.approvals)
         for name, data in PAYLOADS.items():
@@ -543,7 +559,13 @@ class StagingTest(unittest.TestCase):
         configure(write_manifest_for(larger))
         build_all(targets=release)
         self.assertEqual(set(os.listdir(resource_dir)), set(larger))
-        configure(write_manifest_for(PAYLOADS))
+        # Removed optional targets must not silently keep a revoked pair.
+        configure(write_manifest_for(PAYLOADS), T3K_AAX_PREVIEW="OFF", T3K_MACOS_AUV3="OFF")
+        omitted = build_all(expected=1, targets=("Tone3000Native_Standalone",))
+        self.assertIn("Retired A2 bundle", omitted.stdout + omitted.stderr)
+        old = build / "AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/A2Calibration"
+        self.assertEqual(set(os.listdir(old)), set(larger))
+        configure(write_manifest_for(PAYLOADS), T3K_AAX_PREVIEW="ON", T3K_MACOS_AUV3="ON")
         build_all()
         for format_name in extensions:
             bundle_resource(format_name)
