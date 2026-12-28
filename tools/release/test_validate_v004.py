@@ -708,6 +708,9 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         self.assertEqual(receipt, {
             "schema": "tone3000.installer-validation.v2", "version": "0.0.4",
             "pace_verified_aax_sha256": gate.bundle_sha256(self.bundles["AAX"]),
+            "bundle_sha256_by_format": {
+                fmt: gate.bundle_sha256(self.bundles[fmt]) for fmt in gate.BUNDLES.values()
+            },
             "source": self.args.source, "package_size": self.args.package.stat().st_size,
             "package_sha256": self.args.package_sha256, "pulp": self.args.pulp, "sdk": self.args.sdk,
             "sdk_archive_sha256": self.args.sdk_archive_sha256, "vellum_version": self.args.vellum_version,

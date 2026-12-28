@@ -696,6 +696,22 @@ def bundle_sha256(bundle):
     return sha256(bundle)
 
 
+def require_retail_bundle_inventory(record):
+    """Require the complete installer bundle fingerprint inventory for live use."""
+    inventory = record.get("bundle_sha256_by_format")
+    formats = set(BUNDLES.values())
+    require(type(inventory) is dict and set(inventory) == formats,
+            "retail installer receipt requires exactly one bundle SHA-256 pin per format")
+    for fmt in formats:
+        digest = inventory[fmt]
+        require(type(digest) is str and HEX64.fullmatch(digest) and digest != "0" * 64,
+                f"invalid {fmt} bundle SHA-256 pin")
+    aax = record.get("pace_verified_aax_sha256")
+    require(inventory["AAX"] == aax,
+            "AAX bundle inventory pin differs from the PACE-verified installer payload")
+    return inventory
+
+
 def _strict_json_object(pairs):
     result = {}
     for key, value in pairs:
@@ -945,20 +961,24 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider, *, a2_receipt=No
             check_pace_metadata(payload / expected_bundle, expected_bundle, pace, paths)
     missing = [fmt for path, fmt in BUNDLES.items() if path not in found]
     require(not missing, f"missing formats: {missing}")
+    bundle_inventory = {}
     verified_aax = None
     for path, fmt in BUNDLES.items():
         bundle, wrapped = found[path]
         check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, inspect, wrapped=wrapped)
         check_resource_inventory(bundle, fmt, a2_enabled=a2_receipt is not None,
                                  pace_enabled=wrapped)
+        # Hash the actual verified expanded bundle with the same shared
+        # fingerprint used by the live verifier. AAX includes its PACE tree.
+        bundle_inventory[fmt] = bundle_sha256(bundle)
         if fmt == "AAX" and wrapped:
-            # The nested and outer signatures have passed. Bind the entire
-            # signed tree, including the signature link, to the host check.
-            verified_aax = bundle_sha256(bundle)
+            # Only a wrapped AAX bundle can satisfy the retail PACE approval.
+            verified_aax = bundle_inventory[fmt]
         print(f"PASS: {fmt} payload, provenance and Apple signature", file=sys.stderr)
     release_pair = _check_a2_calibration_evidence(a2_receipt, found)
     unchanged()
-    return verified_aax, release_pair
+    require(set(bundle_inventory) == set(BUNDLES.values()), "incomplete verified bundle SHA-256 inventory")
+    return bundle_inventory, verified_aax, release_pair
 
 
 class ReleaseSDK(NamedTuple):
@@ -1124,8 +1144,8 @@ def validate(args, *, inspect_only=False):
         installer("xcrun", "stapler", "validate", pkg)
         installer("spctl", "--assess", "--type", "install", pkg)
         installer("pkgutil", "--expand-full", pkg, root)
-        verified_aax, release_pair = check_payloads(root, args, sdk_hash, vellum_hash, provider,
-                                                   a2_receipt=a2_receipt)
+        bundle_inventory, verified_aax, release_pair = check_payloads(
+            root, args, sdk_hash, vellum_hash, provider, a2_receipt=a2_receipt)
         assert_pinned()
         require(package_sha256(pkg) == digest, "package snapshot changed during validation")
         assert_pinned()
@@ -1137,8 +1157,10 @@ def validate(args, *, inspect_only=False):
                "package_size": snapshot[2], "package_sha256": digest, "pulp": args.pulp, "sdk": args.sdk,
                "sdk_archive_sha256": sdk_hash, "vellum_version": args.vellum_version,
                "vellum_archive_sha256": vellum_hash, "team": args.team,
-               "pace_verified_aax_sha256": verified_aax}
+               "pace_verified_aax_sha256": verified_aax,
+               "bundle_sha256_by_format": bundle_inventory}
     require_retail_aax(receipt)
+    require_retail_bundle_inventory(receipt)
     # Allow uncalibrated inspections and preserve package and PACE diagnostics.
     require(a2_receipt is not None,
             "Release requires a pinned A2 calibration staging receipt and timing manifest. "

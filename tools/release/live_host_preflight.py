@@ -105,6 +105,7 @@ def check_inputs(args):
             "unexpected installed bundle path")
     if fmt == "AAX":
         require(payload == approved.pace_verified_aax_sha256, "AAX differs from PACE-verified payload")
+    require(payload == approved.bundle_sha256_by_format[fmt], "bundle differs from pinned installer payload")
     require(plugin.get("sha256") == payload == gate.bundle_sha256(bundle),
             "installed bundle, inventory and approved payload must match")
     module = bundle / "Contents/MacOS" / installer.NAME

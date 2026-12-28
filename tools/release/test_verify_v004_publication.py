@@ -34,6 +34,7 @@ class Publication(CalibrationFixture, unittest.TestCase):
         self.record = {
             "schema": "tone3000.installer-validation.v2", "version": "0.0.4", "team": "D" * 10,
             "pace_verified_aax_sha256": "1" * 64,
+            "bundle_sha256_by_format": {fmt: "1" * 64 for fmt in installer.BUNDLES.values()},
             "a2_release_pair": ["Mac123,4-25A100a-lite.json", "Mac123,4-25A100a-full.json"],
             "package_sha256": "f" * 64, "package_size": 23456, "source": "a" * 40,
             **installer.APPROVED_SDK._asdict(),
@@ -265,6 +266,8 @@ class Publication(CalibrationFixture, unittest.TestCase):
     def test_legacy_or_unverified_aax_stops_before_github(self):
         for invalid in ({"schema": "tone3000.installer-validation.v1"},
                         {"schema": "tone3000.installer-inspection.v1"},
+                        {"bundle_sha256_by_format": {"AAX": "1" * 64}},
+                        {"bundle_sha256_by_format": {fmt: "2" * 64 for fmt in installer.BUNDLES.values()}},
                         {"pace_verified_aax_sha256": None}, {"pace_verified_aax_sha256": True},
                         {"pace_verified_aax_sha256": "0" * 64}, {"pace_verified_aax_sha256": "abc"}):
             record = {**self.record, **invalid}

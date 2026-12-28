@@ -56,9 +56,10 @@ the inventory tests.
 Use the approved installer validation receipt from the
 [release checklist](release-v0.0.4-checklist.md#live-host-receipts). Keep the
 installer receipt, source and archive pins, and the signed payload fingerprints
-from the governed build. The v2 receipt pins the package and the entire
-PACE-verified AAX bundle. The Pro Tools verifier compares the installed
-tree with `pace_verified_aax_sha256`. Internal inspection issues no receipt.
+from the governed build. The v2 receipt must include the package hash and
+`bundle_sha256_by_format` for Standalone, AU, VST3, CLAP and AAX. Validation
+computes these fingerprints from the expanded installer. AAX must also
+match `pace_verified_aax_sha256`. Internal inspection issues no receipt.
 Before approving **each** manifest, compare
 `plugin.sha256` with the corresponding signed bundle in the expanded approved
 package and record both fingerprints. Stop on any difference. The
@@ -79,8 +80,8 @@ addition to every entry in the manifest's `matrix.required_receipts`.
 
 - Set `schema` to `tone3000.live-host-receipt.v1`, `status` to `verified`,
   and `claims` to `{"live_host_verification": true, "realtime_a2": false}`
-  for an ordinary host observation. Omit `a2_execution_mode` and
-  `a2_realtime_basis` in that case. Set `prepared_only`, `diagnostic_only`,
+  for an ordinary host observation. Omit all `a2_*` fields in that
+  case. Omit `model_sha256` for CPU observations. Set `prepared_only`, `diagnostic_only`,
   `blocking_readback`, `diagnostic_probe` and `private_probe` to boolean false.
 - Copy `package_sha256` from the approved installer receipt. Record
   `provenance` with the same six release identities as the manifest.
@@ -140,7 +141,134 @@ A realtime A2 claim requires a separate live GPU observation. If setting
 (`A2Lite` or `A2Full`), `a2_realtime_basis` (`live_host_observation`), and
 both `a2_execution_mode` and `render_source` as `live_realtime_host`. Use
 the full GPU audio status showing positive GPU blocks and zero fallback.
+Use one active A2 stage per instance. Its three lead blocks and one adapter
+block add 512 samples at the 48 kHz model rate. Record the host's total
+compensation as a top-level integer `reported_pdc_samples` and the measured
+impulse peak separately in `impulse_latency_frames`. Both tiers and both
+parallel instance counts use the same values.
+
+| Host rate | Audio Stats added samples | Total host PDC including conversion |
+| --- | ---: | ---: |
+| 44.1 kHz | +470 | 499 |
+| 48 kHz | +512 | 512 |
+| 96 kHz | +1024 | 1100 |
+
 Never derive this claim from a private, diagnostic or blocking-readback probe.
+
+For every A2 observation, including a single cell, load the pinned 48 kHz A2 reference NAM
+and check its `model_sha256` against
+`0c09c293df07f6e0871b4215f6bfc788f57509bf08b0b5a5ed2bbac04fc70967`.
+Confirm the selected child in each instance. Record its `a2_model_id`
+from the [NAM identity reader](../native/tools/a2_nam_identity.py) and
+the corresponding `a2_calibration_record` filename from the approved
+installer's `a2_release_pair`. Record the SHA-256 of the installed file
+as `a2_calibration_record_sha256`. The filename identifies hardware, OS build
+and tier. The NAM digest identifies the file and the model ID identifies
+the selected child. Include `a2_nam` with the absolute physical `path` to
+the reference file and its `sha256`. Keep the file available privately.
+The verifier reads the bytes and computes the selected child identity.
+
+Use a nonempty `a2_session_id` identifying the observed session in both
+the receipt and its capture. Record a nonzero `rendered_output_sha256`.
+In `grouped_instance_membership_and_sequence`, use only `membership` and
+`sequence`, ordered arrays of bare integer or string IDs that are identical
+after normalization. For example, the string `"01"` and integer `1` both
+identify lane `"1"`. Never use both for distinct lanes. For A2, each strict
+observation, including `audio_render_result`, must be `true` or exactly
+`{"passed":true}`. Keep the measured counters in the capture.
+Use only `{"deadline_met":true,"fallback":{"passed":true}}` for a successful
+`grouped_deadline_and_fallback` summary. Place measured counters in the
+capture. Use `{"passed":true}` for the separate `cpu_fallback_result` check
+and only `eligible`, `gpu_eligible` and `reason` for fallback eligibility.
+Use plain strings for the GPU path and status. Omit extra receipt fields,
+including aliases such as `a2_tier`. Keep `plugin_format_and_path` to
+`format` and `path` and `loaded_module_identity` to the four fields above.
+
+Record the following two arrays in the order of the validated group membership.
+Each row needs the zero-based `index` and the normalized `group_identity` string.
+Use one row per independent instance, including for a single instance.
+
+- `a2_instance_bindings` records `serialized_model_sha256`, `selected_child_index`,
+  `model_id` and `active_a2_gpu_stages`. Each instance must have exactly one
+  active GPU stage for the selected child.
+- `a2_lane_evidence` records `excitation_sha256`, `output_sha256`, `gpu_status`,
+  `added_latency_samples`, `fallback_blocks`, `gpu_blocks` and `deadline_met`.
+  Use distinct inputs and retain their recordings and the corresponding outputs.
+  Record the exact Audio Stats line and counts for each instance. The first
+  instance supplies the top-level `gpu_status_message`. A missed deadline or
+  fallback rejects the cell.
+
+The operator still has to check the model selection in each open instance
+and compare the recorded audio to the saved digests. The verifier cannot
+observe the host's controls or rerender the session.
+
+| Variant | Child index | Calibration record |
+| --- | --- | --- |
+| `A2Lite` | 0 | First entry, ending in `-lite.json` |
+| `A2Full` | 1 | Second entry, ending in `-full.json` |
+
+## Preserve a separate A2 capture for each cell
+
+From the session observations, retain one JSON file per cell and tier.
+Pin its exact bytes independently with lowercase SHA-256 before assembling
+the receipt. Keep the file and pin outside the receipt. Never reconstruct a
+capture from receipt fields or change its pin to accommodate an edit.
+The verifier reads the pinned bytes once and checks these exact fields.
+
+- Set `schema` to `tone3000.live-a2-capture.v1`. Record `package_sha256`,
+  `plugin_bundle_sha256`, `loaded_module_sha256`, `module_path` and `process_id`
+  for the loaded product. The last two match `loaded_module_identity`.
+- Record `a2_session_id`, `host`, `format`, `sample_rate`, `block_size`,
+  `instance_count`, `fixture_sha256`, `rendered_output_sha256` and
+  `reported_pdc_samples`. Include the observed selection and calibration
+  as `model_sha256`, `a2_model_variant`, `a2_model_id`, `a2_calibration_record`
+  and `a2_calibration_record_sha256`.
+- Record `callback_count` and `frames` for one uninterrupted fixed-buffer
+  window after warmup, shared by all lanes. Record `monotonic_epoch_ns`,
+  the nonnegative scheduled start of the first block on a single monotonic
+  clock shared by all lanes. Use integers for all counts and times.
+  Require `frames = callback_count * block_size`. Choose a window for which
+  `frames * 48000 / (sample_rate * 128)` is an integer of at least two
+  model quanta. For example, multiples of 147 callbacks work at 44.1 kHz
+  for all three block sizes.
+- Supply a `lanes` array in group order. Each object records zero-based
+  `index`, string `group_identity`, `selected_child_index`, `model_id`,
+  `excitation_sha256` and `output_sha256`. Record `initial_gpu_blocks` and
+  `final_gpu_blocks` at the window boundaries. The difference must equal
+  the model quanta above, and the final count must match the lane's
+  `gpu_blocks` and Audio Stats. Record the exact `gpu_status` string,
+  integer `added_latency_samples` and boolean `deadline_met`. These and
+  `fallback_blocks` must match that lane's receipt values and types.
+  Include `scheduled_deadline_misses`,
+  `callback_overruns`, `protected_blocks` and `fallback_blocks` for the
+  window. Count every host block with protected playback, even if it
+  completes no model quantum. All four counters must be zero.
+- Each lane also contains `callbacks`, one object per callback in order.
+  Each object has a zero-based contiguous `index`, actual `frames` equal to
+  `block_size` and the shared `scheduled_start_ns` for that index. Compute it
+  as `monotonic_epoch_ns + floor(index * block_size * 1000000000 / sample_rate)`.
+  Rounding each period separately causes drift, including at 44.1 kHz.
+  Record each lane's measured `actual_start_ns` on the same clock and its
+  positive elapsed `execution_ns`. Lanes may start at different offsets.
+  Each `start_delay_ns` must equal `actual_start_ns - scheduled_start_ns`
+  and be nonnegative. Require
+  `(start_delay_ns + execution_ns) * sample_rate <= block_size * 1000000000`
+  for every callback, including the last.
+
+The monotonic clock is scoped to one capture file. `monotonic_epoch_ns`, all
+scheduled and actual start times, delays and execution durations use one clock
+shared by that file's lanes. Do not compare those clock values across cells,
+formats, rates, block sizes, instance counts or tiers. Collection verification
+checks each cell's timing internally, then relates cells by their matrix
+coordinates and independently pinned receipt and capture bytes. `a2_session_id`
+identifies the observed session for its cell and may recur in another cell, so
+the collection does not impose a globally unique session-ID rule.
+
+Retain the original traces and audio for review. Missing measurements leave
+the cell unverified. A pin detects substitutions against the retained bytes.
+Operator evidence cannot prove that a DAW ran or that a child produced
+particular audio. The verifier neither acquires traces nor authenticates
+their origin.
 
 ## Loop playback in Logic Pro and REAPER
 
@@ -205,3 +333,50 @@ fixture, installed bundle, build record and executable. It compares them with
 the pinned records. Process mapping, rendered output, playback, UI, sign-in,
 fallback and A2 observations remain operator evidence. A successful check
 alone establishes neither realtime support nor release readiness.
+
+The ordinary collection above checks matrix coverage without requiring an
+A2 observation. For an A2 tier collection, add `a2_capture` (absolute file
+path) and `a2_capture_sha256` to **each** collection entry before pinning
+the collection. Use only those three file and digest pairs per entry.
+The result includes the checked capture pin per cell.
+For one A2 cell, add the tier and three calibration options shown below
+to the single-cell command, plus
+`--a2-capture "$A2_CAPTURE" --a2-capture-sha256 "$A2_CAPTURE_SHA256"`. Use
+these two flags only in single-cell mode. Ordinary A1 and CPU observations
+take no capture. Use absolute paths and the independent provider build
+from release approval.
+The installer receipt pins the calibration receipt and timing manifest.
+The verifier checks those bytes, every installed calibration resource and
+the linked timing table in all five executables before accepting either
+tier. A name match alone is insufficient.
+
+```sh
+python3 -B tools/release/verify_live_host_receipt.py \
+  --installer-receipt "$APPROVED_RECEIPT" \
+  --installer-receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
+  --collection "$A2_LITE_COLLECTION" \
+  --collection-sha256 "$A2_LITE_COLLECTION_SHA256" \
+  --a2-calibration-receipt "$A2_CALIBRATION_RECEIPT" \
+  --a2-calibration-provider-build "$A2_PROVIDER_BUILD" \
+  --a2-timing-manifest "$A2_TIMING_MANIFEST" \
+  --a2-tier A2Lite
+
+python3 -B tools/release/verify_live_host_receipt.py \
+  --installer-receipt "$APPROVED_RECEIPT" \
+  --installer-receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
+  --collection "$A2_FULL_COLLECTION" \
+  --collection-sha256 "$A2_FULL_COLLECTION_SHA256" \
+  --a2-calibration-receipt "$A2_CALIBRATION_RECEIPT" \
+  --a2-calibration-provider-build "$A2_PROVIDER_BUILD" \
+  --a2-timing-manifest "$A2_TIMING_MANIFEST" \
+  --a2-tier A2Full
+```
+
+Each A2 collection must contain exactly the same 90 format, rate, block and
+instance cells. Every receipt is checked through the ordinary host and binary
+verification first, then must name its requested tier and exact installer-pair
+record, report live host evidence, and show uninterrupted GPU audio with a
+positive block count, zero fallback and the full latency suffix. A prepared
+manifest, an A1 binding, a CPU path, a fallback path or contradictory GPU
+fields cannot satisfy this check. Each command verifies one tier. Neither
+command authorizes publication.
