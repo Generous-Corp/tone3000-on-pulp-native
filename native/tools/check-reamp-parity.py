@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare offline reamp WAVs produced from the same inputs."""
+"""Compare nonsilent offline reamp WAVs produced from the same inputs."""
 
 import argparse
 import array
@@ -62,7 +62,7 @@ def main():
             expected_samples = args.frames * args.channels
             if len(cpu) != expected_samples or len(gpu) != expected_samples:
                 raise ValueError(f"{name}: invalid frame count")
-            if not any(cpu) or (args.report_only and not any(gpu)):
+            if not any(cpu) or not any(gpu):
                 raise ValueError(f"{name}: silent audio")
             peaks.append(max(abs(a - b) for a, b in zip(cpu, gpu)))
     except (OSError, ValueError) as error:

@@ -11,6 +11,18 @@ enum class GpuStatusDetail { Full, Summary };
 
 inline std::string describeGpuStatus(const Processor::GpuStatus& status,
                                      GpuStatusDetail detail = GpuStatusDetail::Full) {
+  if (status.dropoutBlocks) {
+    const bool full = detail == GpuStatusDetail::Full;
+    std::string text = full ? "Dropouts " + std::to_string(status.dropoutBlocks) : "Dropout";
+    text += " · CPU until audio restarts";
+    if (full)
+      text += " · GPU blocks " + std::to_string(status.gpuBlocks) +
+              " · Fallback " + std::to_string(status.fallbackBlocks) +
+              " · Protected CPU " + std::to_string(status.protectedCpuBlocks);
+    if (status.latencySamples)
+      text += " · +" + std::to_string(status.latencySamples) + " samples";
+    return text;
+  }
   if (!status.requested || !status.gpuStages) {
     std::string text = status.requested ? "CPU audio · GPU preferred" : "CPU audio";
     if (!status.problem.empty()) text += " · " + std::string(status.problem);
