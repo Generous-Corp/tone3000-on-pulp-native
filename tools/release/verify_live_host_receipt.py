@@ -42,7 +42,29 @@ finally:
 HOSTS = {"Standalone": "standalone", "AU": "logic", "VST3": "reaper",
          "CLAP": "reaper", "AAX": "pro_tools"}
 INSTALLED = {fmt: Path("/") / path for path, fmt in installer.BUNDLES.items()}
-CELLS = set(product(HOSTS, RATES, BLOCK_SIZES, INSTANCE_COUNTS))
+CELL_TABLE = Path(__file__).with_name("live_required_cells.tsv")
+CELL_COLUMNS = ["format", "sample_rate", "block_size", "instance_count", "gpu_instances"]
+
+
+def read_cell_table(path: Path) -> dict:
+    """The reviewed list of release cells, each with how many instances must run on the GPU."""
+    header, *lines = path.read_text().splitlines()
+    require(header.split("\t") == CELL_COLUMNS, "unexpected release cell table header")
+    allowed = set(product(HOSTS, RATES, BLOCK_SIZES, INSTANCE_COUNTS))
+    cells = {}
+    for line in lines:
+        fmt, *numbers = line.split("\t")
+        rate, block, count, gpu = map(int, numbers)
+        key = (fmt, rate, block, count)
+        require(key in allowed and key not in cells, f"unknown or repeated release cell: {line}")
+        # Only separate copies of the app share the GPU with a refusal.
+        require(gpu == count or (gpu == 1 and fmt == "Standalone"), f"unsupported GPU instance count: {line}")
+        cells[key] = gpu
+    require({key[0] for key in cells} == set(HOSTS), "the release cell table must name every format")
+    return cells
+
+
+CELLS = read_cell_table(CELL_TABLE)
 HOST_IDS = {"standalone": installer.BUNDLE_ID, "logic": "com.apple.logic10",
             "reaper": "com.cockos.reaper", "pro_tools": "com.avid.ProTools"}
 HOST_FIELDS = ("path", "bundle_id", "version", "build")
@@ -502,7 +524,10 @@ def _verify(approved, item, a2_binding):
         created = re.sub(r"\+00:00$", "Z", text_value(manifest.get("created_utc"), "manifest creation time"))
         screenshots = check_tiers(receipt, created=timestamp_value(created),
                                   added=A2_ADDED_LATENCY[receipt["sample_rate"]],
-                                  model_sha256=A2_MODEL_SHA256, model_ids=A2_MODEL_IDS)
+                                  model_sha256=A2_MODEL_SHA256, model_ids=A2_MODEL_IDS,
+                                  gpu_instances=CELLS.get((receipt["format"], receipt["sample_rate"],
+                                                           receipt["block_size"], receipt["instance_count"]),
+                                                          receipt["instance_count"]))
     if a2_binding is not None:
         tier, calibration, digest = a2_binding
         identity = _verify_a2_receipt(receipt, tier)
@@ -568,7 +593,7 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
             require(not shown & screenshots, "a status screenshot is copied between release cells")
             shown |= screenshots
         results.append(result)
-    require(observed == CELLS, "incomplete release matrix")
+    require(observed == set(CELLS), "incomplete release matrix")
     result = {"mechanical_collection_check": "passed", "coverage_count": len(observed), "receipts": results}
     if binding is not None:
         result.update(a2_coverage_check="passed", a2_tier=a2_tier,

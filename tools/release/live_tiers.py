@@ -21,6 +21,7 @@ PLAY_SECONDS = 30
 MAX_TOLERANCE_DBFS = -95.0
 TIER_FIELDS = {"tier", "result", "model_sha256", "model_id", "restart", "instances", "audio"}
 INSTANCE_FIELDS = {"index", "tier_screenshot", *SAMPLES}
+OTHER_PROGRAM = ("Another app is using A2 GPU audio. Using CPU.", "A2 GPU in use")
 STATUS = r" · GPU blocks ([0-9]+) · Fallback ([0-9]+) · \+{added} samples"
 
 
@@ -63,11 +64,24 @@ def _audio(value, tier, host):
     return capture
 
 
-def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, model_ids: dict):
+def _cpu_sample(value, name):
+    """A copy of the app that was refused the GPU says why and delivers no GPU block."""
+    value = object_value(value, name)
+    require(set(value) == {"utc", "text", "screenshot"}, f"expected exact fields in {name}")
+    text = text_value(value["text"], f"{name} text")
+    require(re.match(r"CPU (audio|fallback) · ", text) and any(reason in text for reason in OTHER_PROGRAM)
+            and not re.search(r"GPU blocks [1-9]", text),
+            f"{name} does not show that another program uses the GPU: {text}")
+    return (timestamp_value(value["utc"]), None, None, _file(value["screenshot"], f"{name} screenshot"))
+
+
+def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, model_ids: dict,
+                gpu_instances: int):
     """Refuse a missing, failed, copied or swapped tier. Return the status screenshot digests."""
     tiers = object_value(receipt.get("tier_observations"), "tier_observations")
     require(set(tiers) == set(TIERS), "a release cell needs exactly the A2Lite and A2Full observations")
     host, count = receipt["host"], receipt["instance_count"]
+    separate = gpu_instances < count  # copies of the app, only some of which get the GPU
     previous_end, latest = created - MAX_FUTURE_SKEW, timestamp_value(receipt["receipt_timestamp_utc"])
     screenshots, buttons, captures, last_text = set(), set(), [], None
     for tier in TIERS:
@@ -83,18 +97,38 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
         require(isinstance(instances, list) and len(instances) == count,
                 f"{tier} needs one observation for each of the {count} instances")
         shown = {name: set() for name in ("tier_screenshot", *SAMPLES)}
-        ends = []
+        on_gpu = {name: [] for name in SAMPLES}
+        ends, processes, rows = [], set(), []
         for index, instance in enumerate(instances, 1):
             instance = object_value(instance, f"{tier} instance {index}")
-            require(set(instance) == INSTANCE_FIELDS and instance["index"] == index,
+            fields = INSTANCE_FIELDS | ({"process_id"} if separate else set())
+            require(set(instance) == fields and instance["index"] == index,
                     f"expected exact {tier} instance {index} fields")
+            if separate:
+                require(type(instance["process_id"]) is int and instance["process_id"] > 0,
+                        f"{tier} instance {index} needs the process id of its copy of the app")
+                processes.add(instance["process_id"])
             shown["tier_screenshot"].add(_file(instance["tier_screenshot"], f"{tier} tier screenshot"))
             samples = {}
             for name in SAMPLES:
+                label = f"{tier} instance {index} {name}"
                 # After a restart an earlier fallback makes the line read "GPU selected".
                 labels = "GPU audio" if name.startswith("play") else "GPU audio|GPU selected"
-                samples[name] = _sample(instance[name], f"{tier} instance {index} {name}", labels, added)
+                text = str(object_value(instance[name], label).get("text"))
+                if separate and text.startswith("CPU "):
+                    samples[name] = _cpu_sample(instance[name], label)
+                else:
+                    samples[name] = _sample(instance[name], label, labels, added)
+                    on_gpu[name].append(index)
                 shown[name].add(samples[name][3])
+            rows.append(samples)
+            ends.append(samples[SAMPLES[-1]][0])
+        require(not separate or len(processes) == count, f"{tier} needs {count} separate copies of the app")
+        for first, second in (SAMPLES[:2], SAMPLES[2:]):
+            require(len(on_gpu[first]) == gpu_instances and on_gpu[first] == on_gpu[second],
+                    f"{tier} needs exactly {gpu_instances} of {count} instances on the GPU "
+                    f"from {first} to {second}")
+        for index, samples in enumerate(rows, 1):
             times = [samples[name][0] for name in SAMPLES]
             require(previous_end < times[0] < times[1] < times[2] < times[3] <= latest + MAX_FUTURE_SKEW,
                     f"{tier} samples are out of order; observe Lite, then switch to Full")
@@ -102,11 +136,10 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
                 start, end = samples[first], samples[second]
                 require((end[0] - start[0]).total_seconds() >= PLAY_SECONDS,
                         f"{tier} needs {PLAY_SECONDS} seconds of play between {first} and {second}")
-                require(end[1] > start[1] and end[2] == start[2],
-                        f"{tier} needs more GPU blocks and no new fallback between {first} and {second}")
-            ends.append(times[3])
-            if index == 1:
-                last_text = instance["play_end"]["text"]
+                if start[1] is not None:
+                    require(end[1] > start[1] and end[2] == start[2],
+                            f"{tier} needs more GPU blocks and no new fallback between {first} and {second}")
+        last_text = instances[on_gpu["play_end"][0] - 1]["play_end"]["text"]
         previous_end = max(ends)
         # One screen capture may show several instances, never two moments or two tiers.
         for digests in shown.values():

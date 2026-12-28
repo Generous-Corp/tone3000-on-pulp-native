@@ -230,6 +230,11 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                     row[name] = {"utc": stamp(number * 62 + seconds),
                                  "text": f"GPU audio · GPU blocks {100 + step * 50} · Fallback 0 · +{added} samples",
                                  "screenshot": self.shot(f"{cell}-{tier}-{index}-{name}")}
+                if receipt["host"] == "standalone" and receipt["instance_count"] == 4:
+                    row["process_id"] = receipt["loaded_module_identity"]["process_id"] + index - 1
+                    if index != 2:  # one copy holds the GPU, not necessarily the first
+                        for name in ("play_start", "play_end", "restart_start", "restart_end"):
+                            row[name]["text"] = "CPU audio · GPU preferred · Another app is using A2 GPU audio. Using CPU."
                 instances.append(row)
             tiers[tier] = {"tier": tier, "result": "gpu", "model_sha256": gate.A2_MODEL_SHA256,
                            "model_id": gate.A2_MODEL_IDS[tier],
@@ -238,7 +243,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         receipt.pop("a1_gpu_binding", None)
         receipt["tier_observations"] = tiers
         receipt["receipt_timestamp_utc"] = stamp(125)
-        receipt["gpu_status_message"] = tiers["A2Full"]["instances"][0]["play_end"]["text"]
+        receipt["gpu_status_message"] = next(row["play_end"]["text"] for row in tiers["A2Full"]["instances"]
+                                             if row["play_end"]["text"].startswith("GPU"))
         return receipt
 
     def entry(self, manifest, receipt, suffix=""):
@@ -571,6 +577,62 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         self.refuse("from a recording host, or a listener", compared(method="by eye"))
         self.refuse("without an A1 binding or A2 claim",
                     lambda _, receipt: receipt.update(a1_gpu_binding=self.a1_binding(48000, 1)))
+
+    def test_four_standalone_copies_share_one_gpu(self):
+        added = gate.A2_ADDED_LATENCY[48000]
+        busy = "CPU audio · GPU preferred · Another app is using A2 GPU audio. Using CPU."
+        gpu = f"GPU audio · GPU blocks 150 · Fallback 0 · +{added} samples"
+        manifest = self.inventory("Standalone")
+        self.approval["bundle_sha256_by_format"]["Standalone"] = manifest["plugin"]["sha256"]
+        self.pin = save(self.approval_path, self.approval)
+        self.approved = gate.read_installer(self.approval_path, self.pin)
+
+        def check(change=None):
+            receipt = self.add_tiers(self.observation(manifest, 48000, 128, 4), "standalone")
+            if change is not None:
+                change(receipt["tier_observations"]["A2Full"]["instances"])
+            return gate.verify(self.approved, self.entry(manifest, receipt, "-standalone"))
+
+        check()
+
+        def sample(index, name, text):
+            return lambda rows: rows[index][name].update(text=text)
+
+        def second_gpu(rows):
+            for step, name in enumerate(("play_start", "play_end")):
+                rows[0][name]["text"] = gpu.replace("150", str(150 + step))
+        for change, message in (
+                (second_gpu, "exactly 1 of 4"),
+                (sample(1, "play_start", busy), "exactly 1 of 4"),
+                (sample(0, "play_end", "CPU audio · GPU preferred · A2 GPU damaged"), "another program uses"),
+                (sample(0, "play_end", busy + " · GPU blocks 5"), "another program uses"),
+                (lambda rows: rows[0].update(process_id=rows[1]["process_id"]), "4 separate copies"),
+                (lambda rows: rows[0].update(process_id=0), "process id"),
+                (lambda rows: rows[0].pop("process_id"), "exact A2Full instance 1 fields")):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                check(change)
+        with self.assertRaisesRegex(ValueError, "does not show A2 audio"):
+            self.tiers(lambda tiers, _: tiers["A2Full"]["instances"][1]["play_end"].update(text=busy),
+                       instances=4)
+
+    def test_the_required_cells_are_the_reviewed_table(self):
+        self.assertEqual(len(gate.CELLS), 90)
+        self.assertEqual({gpu for key, gpu in gate.CELLS.items() if key[0] == "Standalone" and key[3] == 4}, {1})
+        self.assertEqual({gpu - key[3] for key, gpu in gate.CELLS.items() if key[0] != "Standalone"}, {0})
+        lines = gate.CELL_TABLE.read_text().splitlines()
+
+        def table(rows):
+            path = self.root / "cells.tsv"
+            path.write_text("\n".join(rows) + "\n")
+            return gate.read_cell_table(path)
+
+        self.assertEqual(len(table(lines[:1] + [line for line in lines[1:] if "\t44100\t32\t" in line])), 10)
+        for rows, message in ((lines + lines[1:2], "repeated"), (lines[:1] + lines[1:19], "every format"),
+                              (lines + ["AU\t22050\t32\t1\t1"], "unknown"),
+                              (lines[:1] + ["AU\t44100\t32\t4\t1"] + lines[2:], "GPU instance count"),
+                              (["format"] + lines[1:], "header")):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                table(rows)
 
     def test_the_collection_requires_both_tiers_in_every_cell(self):
         entries = self.collection()
