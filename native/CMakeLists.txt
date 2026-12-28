@@ -87,7 +87,7 @@ else()
             target_include_directories(tone3000-capture-main PRIVATE
                 "${CMAKE_CURRENT_BINARY_DIR}/generated"
                 "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
-            target_link_libraries(tone3000-capture-main PRIVATE tone3000-controls skia::skia)
+            target_link_libraries(tone3000-capture-main PRIVATE tone3000-controls skia::skia Tone3000Native_Core Pulp::host)
             target_compile_features(tone3000-capture-main PRIVATE cxx_std_23)
             target_compile_definitions(tone3000-capture-main PRIVATE PULP_PLUGIN_VERSION="${_plugin_version}")
         endif()

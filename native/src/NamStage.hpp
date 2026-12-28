@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GpuNam.hpp"
+#include "NamTiers.hpp"
 
 #include <NAM/get_dsp.h>
 #include <NAM/slimmable.h>
@@ -20,13 +21,15 @@ public:
   void load(std::span<const uint8_t> bytes) {
     if (containsNamNul(bytes)) throw std::runtime_error("Invalid NAM document: raw NUL byte");
     const auto eligibility = inspectGpuEligibility(bytes);
-    auto model = nam::get_dsp(nlohmann::json::parse(bytes.begin(), bytes.end()));
+    const auto document = nlohmann::json::parse(bytes.begin(), bytes.end());
+    auto model = nam::get_dsp(document);
     if (!model || model->NumInputChannels() != 1 || model->NumOutputChannels() != 1)
       throw std::runtime_error("Expected a mono NAM model");
     const double rate = model->GetExpectedSampleRate();
     if (rate > 0.0 && rate != 48000.0)
       throw std::runtime_error("The preview supports 48 kHz NAM models");
     const double loudness = model->HasLoudness() ? model->GetLoudness() : 1.0;
+    NamTiers tiers(dynamic_cast<const nam::SlimmableModel*>(model.get()), document, eligibility);
     // Validation can throw. Keep the active stage intact until it succeeds,
     // then join the old shadow before replacing the model it borrows.
     gpu_.reset();
@@ -36,6 +39,7 @@ public:
     gpuEligibility_ = eligibility;
     loudness_ = std::isfinite(loudness) && loudness >= -100.0 && loudness <= 0.0
         ? std::optional<float>(static_cast<float>(loudness)) : std::nullopt;
+    tiers_ = std::move(tiers);
     model_ = std::move(model);
   }
 
@@ -89,6 +93,7 @@ private:
 public:
   [[nodiscard]] bool active() const noexcept { return active_; }
   [[nodiscard]] std::size_t chunkSize() const noexcept { return input_.size(); }
+  [[nodiscard]] auto tierOptions(float size) const noexcept { return tiers_.at(size); }
   [[nodiscard]] bool hasTiers() const noexcept { return dynamic_cast<nam::SlimmableModel*>(model_.get()); }
   [[nodiscard]] float normalizationGain(float targetDb) const noexcept {
     return loudness_ ? std::pow(10.0f, (targetDb - *loudness_) * 0.05f) : 1.0f;
@@ -118,6 +123,7 @@ public:
 
 private:
   std::unique_ptr<nam::DSP> model_;
+  NamTiers tiers_;
   std::optional<float> loudness_;
   std::vector<NAM_SAMPLE> input_, output_;
   std::unique_ptr<GpuNam> gpu_;

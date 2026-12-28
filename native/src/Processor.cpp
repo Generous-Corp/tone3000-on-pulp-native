@@ -409,6 +409,16 @@ void Processor::installBlock(BlockAsset asset, bool append,
     const auto& previous = destination->settings;
     if (destination->asset.index() == block.asset.index()) {
       block.settings = previous;
+      const auto previousModel = std::get_if<ModelAsset>(&destination->asset);
+      const auto replacementModel = std::get_if<ModelAsset>(&block.asset);
+      if (previousModel && replacementModel) {
+        const auto previousTier = (*previousModel)->stage.tierOptions(previous.modelSize);
+        const auto replacementTier = (*replacementModel)->stage.tierOptions(previous.modelSize);
+        if (previousTier && replacementTier && previousTier->a2 == replacementTier->a2) {
+          if (previousTier->low()) block.settings.modelSize = replacementTier->sizeFor(false);
+          if (previousTier->high()) block.settings.modelSize = replacementTier->sizeFor(true);
+        }
+      }
     } else {
       // Tier, normalization, stereo routing and default mix are asset-specific.
       block.settings.input = previous.input;
@@ -437,9 +447,10 @@ void Processor::loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
     asset->bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
     asset->stage.load(*asset->bytes);
     pulp::state::PropertiesFile preferences;
-    const bool full = asset->stage.hasTiers() && !preferencesPath_.empty() &&
+    const auto options = asset->stage.tierOptions(0.0f);
+    const bool full = options && options->a2 && !preferencesPath_.empty() &&
                       preferences.load(preferencesPath_) && preferences.get_bool(fullNamTierPreference).value_or(false);
-    installBlock(std::move(asset), append, replace, std::move(names), full ? 1.0f : 0.0f);
+    installBlock(std::move(asset), append, replace, std::move(names), options ? options->sizeFor(full) : 0.0f);
   } else {
     auto asset = std::make_shared<Asset<CabinetStage>>();
     asset->bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
@@ -726,6 +737,11 @@ std::size_t Processor::blockCount() const {
   return rig_->blocks.size();
 }
 
+uint64_t Processor::restoreGeneration() const {
+  std::lock_guard lock(rigMutex_);
+  return rig_->restoreGeneration;
+}
+
 std::optional<BlockSettings> Processor::blockSettings(std::size_t index) const {
   std::lock_guard lock(rigMutex_);
   if (index >= rig_->blocks.size()) return std::nullopt;
@@ -743,11 +759,33 @@ bool Processor::blockIsModel(std::size_t index) const {
   return index < rig_->blocks.size() && std::holds_alternative<ModelAsset>(rig_->blocks[index].asset);
 }
 
-bool Processor::blockHasTiers(std::size_t index) const {
+std::optional<NamTierOptions> Processor::blockTierOptions(
+    std::size_t index, std::weak_ptr<const void>* displayedModel) const {
   std::lock_guard lock(rigMutex_);
-  if (index >= rig_->blocks.size()) return false;
-  const auto model = std::get_if<ModelAsset>(&rig_->blocks[index].asset);
-  return model && (*model)->stage.hasTiers();
+  if (displayedModel) displayedModel->reset();
+  if (index >= rig_->blocks.size()) return std::nullopt;
+  const auto& block = rig_->blocks[index];
+  const auto model = std::get_if<ModelAsset>(&block.asset);
+  if (!model) return std::nullopt;
+  if (displayedModel) *displayedModel = *model;
+  return (*model)->stage.tierOptions(block.settings.modelSize);
+}
+
+bool Processor::setBlockTier(const CatalogReplaceTarget& target, uint64_t expectedRestoreGeneration,
+                             bool high) {
+  std::lock_guard lock(rigMutex_);
+  // Check the model that supplied the labels and mutate only its size in one
+  // critical section. The public settings snapshot resolves automatic mix.
+  if (expectedRestoreGeneration != rig_->restoreGeneration || target.index >= rig_->blocks.size())
+    return false;
+  const auto& block = rig_->blocks[target.index];
+  const auto model = std::get_if<ModelAsset>(&block.asset);
+  if (!model || target.identity.lock().get() != model->get()) return false;
+  auto settings = block.settings;
+  const auto tiers = (*model)->stage.tierOptions(settings.modelSize);
+  if (!tiers || !tiers->selectable) return false;
+  settings.modelSize = tiers->sizeFor(high);
+  return setBlockSettingsLocked(target.index, settings);
 }
 
 bool Processor::blockHasStereoIr(std::size_t index) const {
@@ -757,8 +795,15 @@ bool Processor::blockHasStereoIr(std::size_t index) const {
   return ir && (*ir)->stage.hasStereoKernel();
 }
 
-bool Processor::setBlockSettings(std::size_t index, BlockSettings settings) {
+bool Processor::setBlockSettings(std::size_t index, BlockSettings settings,
+                                 std::optional<uint64_t> expectedRestoreGeneration) {
   std::lock_guard lock(rigMutex_);
+  // A host restore may have overtaken a click on the previous tier labels.
+  if (expectedRestoreGeneration && *expectedRestoreGeneration != rig_->restoreGeneration) return false;
+  return setBlockSettingsLocked(index, settings);
+}
+
+bool Processor::setBlockSettingsLocked(std::size_t index, BlockSettings settings) {
   if (index >= rig_->blocks.size() || !validBlockSettings(settings)) return false;
   const auto& current = rig_->blocks[index];
   const auto model = std::get_if<ModelAsset>(&current.asset);

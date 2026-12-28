@@ -24,6 +24,9 @@ enum class GpuEligibility { Empty, NonWaveNet, A2, UnsupportedShape, Unsupported
 // Load-time data only. A2 remains CPU-only and has no A1 session descriptor.
 struct A2Model {
   enum class Kind { Lite, Full };
+  static constexpr Kind kindFromValidatedChannels(uint32_t channels) noexcept {
+    return channels == 3 ? Kind::Lite : Kind::Full;
+  }
   static constexpr uint32_t sampleRate = 48000, blockSize = 128, headKernel = 16;
   using Layers = std::array<uint32_t, 23>;
   static constexpr Layers kernels{6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 15, 15, 6, 6, 6, 6, 6, 6, 6};
@@ -169,7 +172,7 @@ inline GpuEligibility validateA2WaveNet(const Json& model, std::size_t index, A2
   if (!weights.is_array() || weights.size() != scale + 1 ||
       !std::all_of(weights.begin(), weights.end(), finiteFloat)) return invalid;
   if (selected)
-    *selected = {c == 3 ? A2Model::Kind::Lite : A2Model::Kind::Full, index, offsets, offset, scale,
+    *selected = {A2Model::kindFromValidatedChannels(c), index, offsets, offset, scale,
                  weights.get<std::vector<float>>()};
   return GpuEligibility::A2;
 }

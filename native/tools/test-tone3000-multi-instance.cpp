@@ -1,4 +1,5 @@
 #include "src/Processor.hpp"
+#include "A2Fixture.hpp"
 
 #include <pulp/audio/buffer.hpp>
 #include <pulp/format/headless.hpp>
@@ -8,10 +9,14 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -31,12 +36,82 @@ void require(bool condition, const char* message) {
 using Host = pulp::format::HeadlessHost;
 using HostPtr = std::unique_ptr<Host>;
 
-// Keep this diagnostic independent of any user's editor preference file. Tiered
-// NAM fixtures always start in the pinned Lite configuration unless the saved
-// state explicitly changes the model size.
+// Keep this diagnostic independent of any user's editor preference file.
 std::unique_ptr<pulp::format::Processor> createDeterministicTone3000() {
   return std::make_unique<t3k::Processor>(std::string{});
 }
+
+// Derive expectations from the input NAM, independently of the editor options.
+// The pinned A1 has no breakpoints. A container can have Lite at either end
+// or only in the middle, and multiple children may share a kind.
+struct ModelFixture {
+  std::filesystem::path path;
+  std::vector<std::uint8_t> bytes;
+  bool tiered = false;
+  std::optional<t3k::A2Model::Kind> fixedQuality;
+  std::optional<std::size_t> liteIndex;
+
+  static std::vector<std::uint8_t> read(const std::filesystem::path& file) {
+    require(std::filesystem::is_regular_file(file), "model path is not a regular file");
+    std::ifstream input(file, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+  }
+
+  explicit ModelFixture(const std::filesystem::path& file) : ModelFixture(read(file)) { path = file; }
+
+  explicit ModelFixture(std::vector<std::uint8_t> data) : bytes(std::move(data)) {
+    require(!bytes.empty(), "could not read model fixture");
+    const auto document = nlohmann::json::parse(bytes);
+    const auto dsp = nam::get_dsp(document);
+    const auto* slim = dynamic_cast<const nam::SlimmableModel*>(dsp.get());
+    if (!slim) return;
+    const auto limits = slim->GetSlimmableSizeBreakpoints();
+    tiered = std::any_of(limits.begin(), limits.end(), [](double x) { return x > 0 && x <= 1; });
+    const auto first = t3k::importA2Model(bytes, 0.0f);
+    if (!tiered) {
+      if (first && document.at("architecture") == "SlimmableContainer") fixedQuality = first->kind;
+      return;
+    }
+    if (!first) return; // Generic size endpoints.
+    const auto probe = [&](float size) {
+      const auto other = t3k::importA2Model(bytes, size);
+      require(other.has_value(), "could not import A2 fixture child");
+      if (other->kind != first->kind)
+        liteIndex = first->kind == t3k::A2Model::Kind::Lite ? first->index : other->index;
+    };
+    probe(1.0f);
+    for (double limit : limits) {
+      if (liteIndex) break;
+      if (limit <= 0 || limit > 1) continue;
+      const float size = static_cast<float>(limit);
+      probe(size < limit ? std::nextafter(size, 1.0f) : size);
+    }
+  }
+
+  void check(const t3k::Processor& processor, const char* message) const {
+    const auto settings = processor.blockSettings(0);
+    const auto options = processor.blockTierOptions(0);
+    require(processor.blockIsModel(0) && settings && options.has_value() == (tiered || fixedQuality) &&
+                (options && options->selectable) == tiered, message);
+    if (fixedQuality) {
+      require(options->a2 && (*fixedQuality == t3k::A2Model::Kind::Full ? options->high() : options->low()),
+              message);
+    }
+    if (tiered) {
+      require(options->a2 == liteIndex.has_value() &&
+                  options->selected == t3k::NamTierOptions::Selection::Low &&
+                  options->sizeFor(false) == settings->modelSize, message);
+      if (!liteIndex) require(options->sizeFor(true) == 1.0f, message);
+    }
+    if (liteIndex) {
+      const auto selected = t3k::importA2Model(bytes, settings->modelSize);
+      require(selected && selected->index == *liteIndex && selected->kind == t3k::A2Model::Kind::Lite,
+              message);
+    } else {
+      require(settings->modelSize == 0.0f, message);
+    }
+  }
+};
 
 struct Instance {
   HostPtr host;
@@ -91,25 +166,22 @@ void compare(const std::vector<float>& actual, const std::vector<float>& expecte
     throw std::runtime_error(std::string(message) + " peak=" + std::to_string(peak));
 }
 
-HostPtr restore(const std::vector<std::uint8_t>& state) {
+HostPtr restore(const ModelFixture& model, const std::vector<std::uint8_t>& state) {
   auto host = std::make_unique<Host>(createDeterministicTone3000);
   require(host->load_state(state), "fresh instance rejected saved state");
   auto& processor = static_cast<t3k::Processor&>(*host->processor());
-  if (processor.blockHasTiers(0))
-    require(processor.blockSettings(0)->modelSize == 0.0f,
-            "deterministic restored control did not retain the Lite tier");
+  model.check(processor, "restored control disagrees with fixture tier");
   host->prepare(48000, static_cast<int>(blockFrames), 2, 2);
   require(host->save_state() == state, "fresh instance changed saved state after prepare");
   return host;
 }
 
-HostPtr restoreWithGains(const std::vector<std::uint8_t>& state, float input, float output) {
+HostPtr restoreWithGains(const ModelFixture& model, const std::vector<std::uint8_t>& state,
+                         float input, float output) {
   auto host = std::make_unique<Host>(createDeterministicTone3000);
   require(host->load_state(state), "gain control rejected saved state");
   auto& processor = static_cast<t3k::Processor&>(*host->processor());
-  if (processor.blockHasTiers(0))
-    require(processor.blockSettings(0)->modelSize == 0.0f,
-            "deterministic gain control did not retain the Lite tier");
+  model.check(processor, "gain control disagrees with fixture tier");
   auto settings = processor.blockSettings(0);
   require(settings.has_value(), "gain control lost its model block");
   settings->input = input;
@@ -119,21 +191,19 @@ HostPtr restoreWithGains(const std::vector<std::uint8_t>& state, float input, fl
   return host;
 }
 
-HostPtr makeDirect(const std::filesystem::path& model, std::size_t index, bool enabled = true) {
+HostPtr makeDirect(const ModelFixture& model, std::size_t index, bool enabled = true) {
   auto host = std::make_unique<Host>(createDeterministicTone3000);
   auto& processor = static_cast<t3k::Processor&>(*host->processor());
   // These unpaced, sample-exact lifecycle controls require zero GPU delay.
   processor.setGpuRequested(false);
-  processor.loadModel(model);
+  processor.loadModel(model.path);
   auto settings = processor.blockSettings(0);
   require(settings.has_value(), "direct control did not create a block");
   settings->enabled = enabled;
   settings->input = 0.42f + static_cast<float>(index) * 0.04f;
   settings->output = 0.58f - static_cast<float>(index) * 0.03f;
   require(processor.setBlockSettings(0, *settings), "direct control settings failed");
-  if (processor.blockHasTiers(0))
-    require(processor.blockSettings(0)->modelSize == 0.0f,
-            "deterministic direct control did not select the Lite tier");
+  model.check(processor, "direct control disagrees with fixture tier");
   host->prepare(48000, static_cast<int>(blockFrames), 2, 2);
   return host;
 }
@@ -151,16 +221,55 @@ void unload(HostPtr& host) {
   require(model.expired(), "host destruction retained model state");
 }
 
+int checkFixedA2(bool full) {
+  using namespace t3k::fixtures;
+  auto root = a2Container();
+  auto& children = root["config"]["submodels"];
+  auto child = children.at(full ? 1 : 0);
+  child["max_value"] = 1.0;
+  children = Json::array({std::move(child)});
+  const auto serialized = root.dump();
+  const ModelFixture model(std::vector<std::uint8_t>(serialized.begin(), serialized.end()));
+  const char* quality = full ? "A2-Full" : "A2-Lite";
+  const auto checkQuality = [&](const t3k::Processor& processor) {
+    const auto options = processor.blockTierOptions(0);
+    require(options && options->a2 && !options->selectable && (full ? options->high() : options->low()),
+            "single-child model did not report its fixed quality");
+  };
+
+  Host host(createDeterministicTone3000);
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  processor.setGpuRequested(false);
+  processor.loadCatalogAsset(model.bytes, true, false);
+  checkQuality(processor);
+  model.check(processor, "diagnostic rejected fixed A2 quality");
+  auto restored = restore(model, host.save_state());
+  checkQuality(static_cast<t3k::Processor&>(*restored->processor()));
+  unload(restored);
+  std::cout << quality << " passed the direct and restored diagnostic with fixed quality\n";
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "--check-fixed-a2") {
+    const std::string_view quality = argv[2];
+    if (quality == "lite" || quality == "full") {
+      try {
+        return checkFixedA2(quality == "full");
+      } catch (const std::exception& error) {
+        std::cerr << "Fixed A2 " << quality << " check failed: " << error.what() << '\n';
+        return 1;
+      }
+    }
+  }
   if (argc != 2) {
-    std::cerr << "Usage: " << argv[0] << " model.nam\n";
+    std::cerr << "Usage: " << argv[0] << " model.nam | --check-fixed-a2 lite|full\n";
     return 2;
   }
   try {
-    const std::filesystem::path model = argv[1];
-    require(std::filesystem::is_regular_file(model), "model path is not a regular file");
+    const ModelFixture model(argv[1]);
 
     std::array<Instance, instanceCount> instances;
     std::array<HostPtr, instanceCount> controls, bypass;
@@ -193,7 +302,7 @@ int main(int argc, char** argv) {
       lane.model = modelIdentity(*lane.host);
       lane.state = lane.host->save_state();
       require(!lane.state.empty(), "instance did not save state");
-      controls[i] = restore(lane.state);
+      controls[i] = restore(model, lane.state);
       require(modelIdentity(*controls[i]).lock() != lane.model.lock(),
               "restored model aliases the original");
       for (std::size_t j = 0; j < i; ++j) {
@@ -229,8 +338,8 @@ int main(int argc, char** argv) {
     // exact input sequences before running the simultaneous probes, then compare
     // every divergent continuation block against its own reference.
     {
-      auto referenceA = restore(instances[0].state);
-      auto referenceB = restore(instances[0].state);
+      auto referenceA = restore(model, instances[0].state);
+      auto referenceB = restore(model, instances[0].state);
       for (std::size_t block = 0; block < warmBlocks; ++block) {
         const auto input = makeInput(0, block);
         compare(processBlock(*referenceB, input), processBlock(*referenceA, input),
@@ -248,8 +357,8 @@ int main(int argc, char** argv) {
       unload(referenceA);
       unload(referenceB);
 
-      auto inputProbeA = restore(instances[0].state);
-      auto inputProbeB = restore(instances[0].state);
+      auto inputProbeA = restore(model, instances[0].state);
+      auto inputProbeB = restore(model, instances[0].state);
       for (std::size_t block = 0; block < warmBlocks; ++block) {
         const auto input = makeInput(0, block);
         processBlock(*inputProbeA, input);
@@ -273,7 +382,7 @@ int main(int argc, char** argv) {
       const auto baseSettings = base.blockSettings(0);
       require(baseSettings.has_value(), "gain controls lost the base model block");
       const auto renderGainReference = [&](float inputGain, float outputGain) {
-        auto host = restoreWithGains(instances[0].state, inputGain, outputGain);
+        auto host = restoreWithGains(model, instances[0].state, inputGain, outputGain);
         std::vector<float> expected;
         for (std::size_t block = 0; block <= warmBlocks; ++block)
           expected = processBlock(*host, makeInput(0, block));
@@ -291,11 +400,11 @@ int main(int argc, char** argv) {
       require(peakDifference(expectedBase, expectedOutput) > 1e-4f,
               "isolated output gain did not change settled audio");
 
-      auto inputReference = restoreWithGains(instances[0].state, baseSettings->input,
+      auto inputReference = restoreWithGains(model, instances[0].state, baseSettings->input,
                                              baseSettings->output);
-      auto inputChanged = restoreWithGains(instances[0].state, baseSettings->input + 0.1f,
+      auto inputChanged = restoreWithGains(model, instances[0].state, baseSettings->input + 0.1f,
                                            baseSettings->output);
-      auto outputChanged = restoreWithGains(instances[0].state, baseSettings->input,
+      auto outputChanged = restoreWithGains(model, instances[0].state, baseSettings->input,
                                             baseSettings->output - 0.1f);
       for (std::size_t block = 0; block <= warmBlocks; ++block) {
         const auto input = makeInput(0, block);
@@ -345,7 +454,7 @@ int main(int argc, char** argv) {
     for (auto& dry : bypass) unload(dry);
     for (const auto& instance : instances)
       require(instance.model.expired(), "model survived complete teardown");
-    for (auto& instance : instances) instance.host = restore(instance.state);
+    for (auto& instance : instances) instance.host = restore(model, instance.state);
     for (std::size_t block = 0; block < nextBlock + continuationBlocks; ++block) {
       for (std::size_t i = 0; i < instanceCount; ++i) {
         const auto actual = processBlock(*instances[i].host, makeInput(i, block));
