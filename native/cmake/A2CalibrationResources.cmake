@@ -1,0 +1,159 @@
+# Retiring approvals in a reused build must not leave files in an old bundle.
+# This guard also works when the new configuration has no Python dependency.
+function(_t3k_check_retired contents)
+    set(_a2_retired "${contents}/Resources/A2Calibration")
+    if(EXISTS "${_a2_retired}" OR IS_SYMLINK "${_a2_retired}")
+        message(FATAL_ERROR "Stale A2 calibration directory after opt-out: ${_a2_retired}. Remove the generated bundle before rebuilding.")
+    endif()
+endfunction()
+
+if(CMAKE_SCRIPT_MODE_FILE AND DEFINED T3K_A2_OPT_OUT_BUNDLE_CONTENTS)
+    _t3k_check_retired("${T3K_A2_OPT_OUT_BUNDLE_CONTENTS}")
+    return()
+elseif(CMAKE_SCRIPT_MODE_FILE AND DEFINED T3K_A2_BUNDLE_ROOT)
+    # Scan the dedicated binary tree, including products whose targets
+    # disappeared. A clean configure may have erased all cached metadata.
+    cmake_policy(SET CMP0009 NEW)
+    cmake_policy(SET CMP0057 NEW)
+    if(NOT IS_ABSOLUTE "${T3K_A2_BUNDLE_ROOT}" OR
+       NOT IS_DIRECTORY "${T3K_A2_BUNDLE_ROOT}" OR IS_SYMLINK "${T3K_A2_BUNDLE_ROOT}" OR
+       T3K_A2_BUNDLE_ROOT STREQUAL "/")
+        message(FATAL_ERROR "Invalid A2 build root")
+    endif()
+    file(GLOB_RECURSE _entries LIST_DIRECTORIES TRUE "${T3K_A2_BUNDLE_ROOT}/*")
+    foreach(_entry IN LISTS _entries)
+        if(_entry MATCHES "/Contents$" OR _entry MATCHES "[.](app|aaxplugin|appex|vst3|clap|component)$")
+            if(IS_SYMLINK "${_entry}")
+                message(FATAL_ERROR "Linked A2 bundle path during retirement: ${_entry}")
+            endif()
+            if(_entry MATCHES "/Contents$" AND NOT _entry IN_LIST T3K_A2_ACTIVE)
+                set(_records "${_entry}/Resources/A2Calibration")
+                if(NOT DEFINED T3K_A2_AUDIT_HELPER)
+                    _t3k_check_retired("${_entry}")
+                elseif(EXISTS "${_records}" OR IS_SYMLINK "${_records}")
+                    # A renamed or disabled product must still match the new
+                    # generation. Do not change a bundle we no longer build.
+                    execute_process(
+                        COMMAND "${T3K_A2_PYTHON}" -B "${T3K_A2_AUDIT_HELPER}" audit
+                            "--output=${T3K_A2_STAGE}" "--bundle-contents=${_entry}" ${T3K_A2_PINS}
+                        RESULT_VARIABLE _status)
+                    if(NOT _status STREQUAL "0")
+                        message(FATAL_ERROR "Retired A2 bundle has stale calibration: ${_entry}. Remove this generated bundle or rebuild its target.")
+                    endif()
+                endif()
+            endif()
+        endif()
+    endforeach()
+    return()
+endif()
+
+# Release operators supply all three pins explicitly. With no pins, a fresh
+# build has no A2 resources, Python requirement, or generated lookup.
+set(T3K_A2_CALIBRATION_MANIFEST "" CACHE STRING "Absolute path to the approved A2 calibration manifest")
+set(T3K_A2_CALIBRATION_MANIFEST_SHA256 "" CACHE STRING "Independently supplied SHA-256 of the A2 manifest")
+set(T3K_A2_CALIBRATION_PROVIDER_BUILD "" CACHE STRING "Expected provider build ID from the verified release SDK")
+
+set(_a2_resources)
+set(_a2_pins)
+set(_a2_enabled FALSE)
+if(NOT T3K_A2_CALIBRATION_MANIFEST STREQUAL "" OR
+   NOT T3K_A2_CALIBRATION_MANIFEST_SHA256 STREQUAL "" OR
+   NOT T3K_A2_CALIBRATION_PROVIDER_BUILD STREQUAL "")
+    if(T3K_A2_CALIBRATION_MANIFEST STREQUAL "" OR
+       T3K_A2_CALIBRATION_MANIFEST_SHA256 STREQUAL "" OR
+       T3K_A2_CALIBRATION_PROVIDER_BUILD STREQUAL "" OR
+       NOT Pulp_VERSION)
+        message(FATAL_ERROR "A2 calibration requires a manifest, its independent SHA-256, a provider build pin, and the exact Pulp package version")
+    endif()
+    if(T3K_A2_CALIBRATION_MANIFEST MATCHES "[;\r\n]")
+        message(FATAL_ERROR "A2 calibration manifest path contains a CMake list separator or newline")
+    endif()
+    set(_a2_enabled TRUE)
+endif()
+
+if(_a2_enabled)
+    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    set(_a2_helper "${CMAKE_CURRENT_LIST_DIR}/../../tools/release/stage_a2_calibration.py")
+    set(_a2_stage "${CMAKE_CURRENT_BINARY_DIR}/Tone3000A2Calibration")
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" -B "${_a2_helper}" stage
+            "--manifest=${T3K_A2_CALIBRATION_MANIFEST}"
+            "--manifest-sha256=${T3K_A2_CALIBRATION_MANIFEST_SHA256}"
+            "--sdk-version=${Pulp_VERSION}"
+            "--provider-build=${T3K_A2_CALIBRATION_PROVIDER_BUILD}"
+            "--output=${_a2_stage}"
+        OUTPUT_VARIABLE _a2_pin_lines
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        COMMAND_ERROR_IS_FATAL ANY)
+    string(REPLACE "\n" ";" _a2_pins "${_a2_pin_lines}")
+    cmake_path(GET T3K_A2_CALIBRATION_MANIFEST PARENT_PATH _a2_input_dir)
+    set(_a2_inputs "${_a2_helper}" "${T3K_A2_CALIBRATION_MANIFEST}")
+    foreach(_a2_pin IN LISTS _a2_pins)
+        string(REGEX REPLACE ":[a-f0-9]+$" "" _a2_name "${_a2_pin}")
+        list(APPEND _a2_inputs "${_a2_input_dir}/${_a2_name}")
+        list(APPEND _a2_resources "${_a2_stage}/A2Calibration/${_a2_name}")
+    endforeach()
+    if(NOT CMAKE_SCRIPT_MODE_FILE)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_a2_inputs}")
+    endif()
+endif()
+
+function(t3k_add_a2_calibration_resources target)
+    if(CMAKE_SCRIPT_MODE_FILE)
+        return()
+    endif()
+    # A fresh configure can discard every cached option while retaining
+    # earlier bundles. Always verify absence on the Python-free path.
+    if(CMAKE_CURRENT_BINARY_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+        message(FATAL_ERROR "Use a dedicated build directory for TONE3000 bundles")
+    endif()
+    if(NOT _a2_enabled)
+        add_custom_target(${target}_A2RetiredBundles
+            COMMAND "${CMAKE_COMMAND}" "-DT3K_A2_BUNDLE_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+                -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
+            VERBATIM)
+    else()
+        target_include_directories(${target}_Core PUBLIC "${_a2_stage}")
+        target_compile_definitions(${target}_Core PUBLIC T3K_HAS_A2_CALIBRATION_APPROVALS=1)
+        set(active)
+        foreach(format IN ITEMS Standalone AU CLAP VST3 AAX AUv3 AUv3Host)
+            if(TARGET ${target}_${format})
+                list(APPEND active "$<TARGET_BUNDLE_CONTENT_DIR:${target}_${format}>")
+            endif()
+        endforeach()
+        add_custom_target(${target}_A2RetiredBundles
+            COMMAND "${CMAKE_COMMAND}" "-DT3K_A2_BUNDLE_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+                "-DT3K_A2_ACTIVE=${active}" "-DT3K_A2_AUDIT_HELPER=${_a2_helper}"
+                "-DT3K_A2_PYTHON=${Python3_EXECUTABLE}" "-DT3K_A2_STAGE=${_a2_stage}"
+                "-DT3K_A2_PINS=${_a2_pins}" -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
+            VERBATIM)
+    endif()
+    foreach(format IN ITEMS Standalone AU CLAP VST3 AAX AUv3 AUv3Host)
+        set(bundle "${target}_${format}")
+        if(TARGET ${bundle})
+            if(_a2_enabled)
+                # The helper owns all record writes, including replacements.
+                # CMake's normal resource copy runs before target audits and
+                # can follow a reused bundle's linked resource directory.
+                set(args "--output=${_a2_stage}"
+                    "--bundle-contents=$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>"
+                    ${_a2_pins})
+                set(install_command "${Python3_EXECUTABLE}" -B "${_a2_helper}" populate ${args})
+                set(audit_command "${Python3_EXECUTABLE}" -B "${_a2_helper}" audit ${args})
+            else()
+                set(audit_command "${CMAKE_COMMAND}"
+                    "-DT3K_A2_OPT_OUT_BUNDLE_CONTENTS=$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>"
+                    -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}")
+                set(install_command ${audit_command})
+            endif()
+            add_custom_target(${bundle}_A2CalibrationAudit
+                COMMAND ${install_command}
+                VERBATIM)
+            add_dependencies(${bundle}_A2CalibrationAudit ${target}_A2RetiredBundles)
+            add_dependencies(${bundle} ${bundle}_A2CalibrationAudit)
+            add_custom_command(TARGET ${bundle} POST_BUILD
+                COMMAND ${audit_command}
+                VERBATIM)
+        endif()
+    endforeach()
+endfunction()
