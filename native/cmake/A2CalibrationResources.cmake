@@ -181,13 +181,25 @@ set(T3K_A2_CALIBRATION_PROVIDER_BUILD "" CACHE STRING "Expected provider build I
 
 set(T3K_A2_TIMING_MANIFEST "" CACHE STRING "Absolute path to approved A2 worker timing observations")
 set(T3K_A2_TIMING_MANIFEST_SHA256 "" CACHE STRING "Independent SHA-256 of the approved A2 timing manifest")
+set(_t3k_a2_release_sdk_version "1.321.0")
 set(_a2_timing FALSE)
+
+function(_t3k_require_a2_sha256 value label)
+    string(LENGTH "${value}" _length)
+    if(NOT _length EQUAL 64 OR NOT "${value}" MATCHES "^[a-f0-9]+$")
+        message(FATAL_ERROR "${label} must be exactly 64 lowercase hexadecimal characters")
+    endif()
+    if("${value}" MATCHES "^0+$")
+        message(FATAL_ERROR "${label} must not be all zeros")
+    endif()
+endfunction()
+
 if(NOT T3K_A2_TIMING_MANIFEST STREQUAL "" OR NOT T3K_A2_TIMING_MANIFEST_SHA256 STREQUAL "")
     if(T3K_A2_TIMING_MANIFEST STREQUAL "" OR T3K_A2_TIMING_MANIFEST_SHA256 STREQUAL "" OR
-       T3K_A2_CALIBRATION_MANIFEST STREQUAL "" OR T3K_A2_TIMING_MANIFEST MATCHES "[;\r\n]" OR
-       NOT T3K_A2_TIMING_MANIFEST_SHA256 MATCHES "^[a-f0-9]+$")
+       T3K_A2_CALIBRATION_MANIFEST STREQUAL "" OR T3K_A2_TIMING_MANIFEST MATCHES "[;\r\n]")
         message(FATAL_ERROR "A2 timing requires the calibration pins, a timing manifest and its independent SHA-256")
     endif()
+    _t3k_require_a2_sha256("${T3K_A2_TIMING_MANIFEST_SHA256}" "A2 timing SHA-256")
     set(_a2_timing TRUE)
 endif()
 
@@ -203,6 +215,9 @@ if(NOT T3K_A2_CALIBRATION_MANIFEST STREQUAL "" OR
        T3K_A2_CALIBRATION_PROVIDER_BUILD STREQUAL "" OR
        NOT Pulp_VERSION)
         message(FATAL_ERROR "A2 calibration requires a manifest, its independent SHA-256, a provider build pin, and the exact Pulp package version")
+    endif()
+    if(NOT "${Pulp_VERSION}" STREQUAL "${_t3k_a2_release_sdk_version}")
+        message(FATAL_ERROR "A2 release approvals require Pulp_VERSION ${_t3k_a2_release_sdk_version} (got ${Pulp_VERSION})")
     endif()
     if(T3K_A2_CALIBRATION_MANIFEST MATCHES "[;\r\n]")
         message(FATAL_ERROR "A2 calibration manifest path contains a CMake list separator or newline")

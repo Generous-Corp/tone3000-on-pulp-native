@@ -41,6 +41,16 @@ def provider_bytes(content=b"pinned SDK bytes", signature=b"test signature", ext
 
 
 class ReleaseGuidance(unittest.TestCase):
+    def test_macos_and_aax_examples_use_the_approved_sdk(self):
+        readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
+        macos, aax = readme.split("### Build and install with AAX")
+        sdk = gate.APPROVED_SDK
+        link = (f"[Pulp v{sdk.sdk} macOS arm64 SDK]"
+                f"(https://github.com/Generous-Corp/pulp/releases/tag/v{sdk.sdk})")
+        self.assertIn("[official SDK release contract](tools/release/README.md#release-validation)", macos)
+        self.assertIn(f"{link}, which includes Vellum v{sdk.vellum_version}.", macos)
+        self.assertIn(link, aax.split("### Install a published macOS release")[0])
+
     def test_readmes_track_held_sdks(self):
         docs = Path(__file__).resolve().parent
         self.assertIn("](tools/release/README.md)", (docs.parents[1] / "README.md").read_text())
