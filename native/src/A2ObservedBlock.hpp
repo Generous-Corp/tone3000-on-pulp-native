@@ -31,12 +31,31 @@ public:
   static_assert(std::atomic<Token>::is_always_lock_free);
 
   static constexpr int frames(Token value) noexcept { return static_cast<int>(value & 255); }
-  Token current() const noexcept { return confirmed_.load(std::memory_order_acquire); }
+  Token current() const noexcept {
+    const auto value = confirmed_.load(std::memory_order_acquire);
+    return value & invalid ? 0 : value & ~publishing;
+  }
+
+  // Claim the exact generation before installing its prepared rig. A reset
+  // can still invalidate delivery immediately. The audio writer never waits
+  // and cannot install a successor generation until publication is complete.
+  bool publishIfCurrent(Token expected, auto publish) {
+    if (!expected || (expected & (publishing | invalid))) return false;
+    const auto claimed = expected | publishing;
+    if (!confirmed_.compare_exchange_strong(expected, claimed, std::memory_order_acq_rel))
+      return false;
+    struct Release {
+      std::atomic<Token>& value;
+      ~Release() { value.fetch_and(~publishing, std::memory_order_release); }
+    } release{confirmed_};
+    publish();
+    return true;
+  }
 
   // Prepare/release with rendering stopped, or the sole audio writer.
   void reset() noexcept {
     previous_ = repeats_ = 0;
-    confirmed_.store(0, std::memory_order_release);
+    confirmed_.fetch_or(invalid, std::memory_order_release);
   }
 
   // A clean run avoids arming a stream on a final partial callback or a
@@ -53,12 +72,21 @@ public:
     if (repeats_ < 4 && ++repeats_ == 4) {
       // A fresh generation distinguishes a return to the same size while
       // the control thread was preparing an earlier observation.
-      confirmed_.store((++sequence_ << 8) | static_cast<Token>(count), std::memory_order_release);
+      auto before = confirmed_.load(std::memory_order_acquire);
+      const Token next = (++sequence_ << 8) | static_cast<Token>(count);
+      if ((before & publishing) ||
+          !confirmed_.compare_exchange_strong(before, next, std::memory_order_acq_rel)) {
+        --repeats_;  // Retry on the next matching callback.
+        return 0;
+      }
     }
     return current();
   }
 
 private:
+  // The low byte stores 32, 64 or 128. Its two low bits are always free.
+  static constexpr Token publishing = 1, invalid = 2;
+  static_assert([] { for (auto size : sizes) if (size & (publishing | invalid)) return false; return true; }());
   int previous_ = 0, repeats_ = 0;
   Token sequence_ = 0;
   std::atomic<Token> confirmed_{0};

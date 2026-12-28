@@ -1418,6 +1418,25 @@ void checkObservedOptInRace(const Bytes& bytes) {
         "A same-size reset continued a previous delivery generation");
 }
 
+void checkObservedPublication() {
+  t3k::a2::ObservedBlock observed;
+  for (int i = 0; i < 4; ++i) observed.observe(64, true);
+  const auto first = observed.current();
+  unsigned published = 0;
+  check(observed.publishIfCurrent(first, [&] {
+    ++published;
+    check(observed.observe(64, true) == first, "Publishing disturbed a matching callback");
+    for (int i = 0; i < 4; ++i)
+      check(!observed.observe(32, true), "Changed generation during observed publication");
+    check(!observed.current(), "Reset did not immediately stop the previous generation");
+  }), "Could not claim the observed generation");
+  const auto next = observed.observe(32, true);
+  check(next && next != first && t3k::a2::ObservedBlock::frames(next) == 32 &&
+        !observed.publishIfCurrent(first, [&] { ++published; }) &&
+        observed.publishIfCurrent(next, [&] { ++published; }) && published == 2,
+        "A stale generation published, or a pending callback was lost");
+}
+
 void checkObservedIdle(const Bytes& bytes) {
   t3k::a2::ObservationBackoff idle;
   for (const int ms : {15, 30, 60, 120, 240, 480, 960, 960, 960})
@@ -1999,6 +2018,7 @@ int main(int argc, char** argv) {
       checkObservedRetry(bytes, false);
       checkObservedRetry(bytes, true);
       checkObservedOptInRace(bytes);
+      checkObservedPublication();
       checkObservedIdle(bytes);
     }
     if (which.empty() || which == "stale-tier") checkObservedStaleTier(bytes);

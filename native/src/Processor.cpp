@@ -375,8 +375,12 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
     next->updateGpuDelay();
     if (next->gpuChainSamples != rig_->gpuChainSamples ||
         gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
-    if (stale()) return false;
-    exchangeRig(std::move(next));
+    const auto publish = [&] { exchangeRig(std::move(next)); };
+    if (observeHost_) {
+      if (!observedBlock_.publishIfCurrent(shape, publish)) return false;
+    } else {
+      publish();
+    }
     reclaimRetired(false);
   } catch (...) {
     // A failed optional promotion leaves the delayed CPU rig authoritative.
