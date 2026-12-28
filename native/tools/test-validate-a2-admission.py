@@ -723,7 +723,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         data = json.loads(capture.paths["record"].read_bytes())
         cell = data["cells"][index]
         cell.update(missed=missed, late=late, invalid=invalid, passed=False,
-                    paced_callbacks=0 if empty else callbacks)
+                    paced_callbacks=callbacks)
         if empty:
             cell.update(delivery_us=[], summary=dict(quanta=0, worst_us=0, p95_us=0, p99_us=0))
         else:
@@ -745,7 +745,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
 
     def test_failed_single_stream_baseline_disqualifies_the_entire_rate(self):
         c = self.fixture()
-        record = self.failed_calibration_record(c, 4, empty=True, missed=1)
+        record = self.failed_calibration_record(c, 4, empty=True, callbacks=0, missed=1)
         for block in (32, 64, 128):
             for lanes in (1, 4):
                 with self.subTest(block=block, lanes=lanes), self.assertRaisesRegex(
@@ -759,7 +759,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         c = self.fixture()
         data = json.loads(c.paths["record"].read_bytes())
         data["cells"][6] = json.loads(self.failed_calibration_record(c, 6, quanta=3, callbacks=1).decode())["cells"][6]
-        data["cells"][7] = json.loads(self.failed_calibration_record(c, 7, empty=True, missed=1).decode())["cells"][7]
+        data["cells"][7] = json.loads(self.failed_calibration_record(c, 7, empty=True, callbacks=0, missed=1).decode())["cells"][7]
         record = json.dumps(data, separators=(",", ":")).encode()
         M["parse_calibration_record"](record, c.approved, "Lite", 48000, 32, 4)
         for block in (64, 128):
@@ -769,7 +769,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
     def test_failed_calibration_rejects_missing_malformed_and_unbounded_observations(self):
         c = self.fixture()
         for record in (
-                self.failed_calibration_record(c, 6, empty=True, missed=1).replace(
+                self.failed_calibration_record(c, 6, empty=True, callbacks=0, missed=1).replace(
                     b'"summary":{"quanta":0,"worst_us":0,"p95_us":0,"p99_us":0}',
                     b'"summary":{"quanta":1,"worst_us":0,"p95_us":0,"p99_us":0}'),
                 self.failed_calibration_record(c, 6, quanta=3, callbacks=1, missed=1).replace(
@@ -815,10 +815,12 @@ class ActiveA2AdmissionTests(unittest.TestCase):
     def test_reject_impossible_negative_counts_even_for_unrelated_shapes(self):
         c = self.fixture()
         for index, args in (
-                (0, dict(empty=True, missed=0)),
-                (0, dict(empty=True, missed=1, late=8)),
-                (0, dict(empty=True, missed=376)),
+                (0, dict(empty=True, callbacks=0, missed=0)),
+                (0, dict(empty=True, callbacks=0, missed=1, late=8)),
+                (0, dict(empty=True, callbacks=0, missed=376)),
                 (6, dict(callbacks=1081, quanta=4324, missed=1, late=13)),
+                (6, dict(callbacks=1081, quanta=4324, missed=14)),
+                (6, dict(callbacks=1081, quanta=4324, missed=4, late=12)),
                 (6, dict(callbacks=1081, quanta=4324, missed=1, invalid=13)),
                 (6, dict(callbacks=1081, quanta=4312, missed=13, late=1)),
                 (6, dict(callbacks=1081, quanta=4312, missed=13, invalid=12)),
@@ -836,10 +838,13 @@ class ActiveA2AdmissionTests(unittest.TestCase):
     def test_negative_zero_return_and_partial_terminal_callback(self):
         c = self.fixture()
         for index, args in (
-                (0, dict(empty=True, missed=1)),
-                (0, dict(empty=True, missed=0, invalid=1)),
+                (0, dict(empty=True, callbacks=0, missed=1)),
+                (0, dict(empty=True, callbacks=0, missed=0, invalid=1)),
                 (0, dict(callbacks=1, quanta=1, missed=1)),
                 (6, dict(callbacks=0, quanta=2, missed=1)),
+                (6, dict(callbacks=0, quanta=3, missed=4, invalid=9)),
+                (6, dict(callbacks=0, quanta=3, missed=10)),
+                (4, dict(callbacks=1, empty=True, missed=4)),
                 (4, dict(callbacks=1, quanta=1, missed=3)),
                 (4, dict(callbacks=1, quanta=1, missed=0, invalid=2)),
                 (6, dict(callbacks=1081, quanta=4312, missed=13)),
