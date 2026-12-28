@@ -263,11 +263,12 @@ int checkEditorTierActions(TierCheck mode) try {
     return std::make_unique<t3k::Processor>(std::string{});
   };
   // Independent hosts prevent replacement policy from seeding the restore fixtures.
-  const auto save = [&](const Json& root, float size) {
+  const auto save = [&](const Json& root, float size, bool automaticMix = false) {
     pulp::format::HeadlessHost source(factory);
     auto& rig = static_cast<t3k::Processor&>(*source.processor());
     rig.loadCatalogAsset(bytes(root), true, false);
     auto settings = rig.blockSettings(0).value();
+    if (automaticMix) settings.mix = -1.0f;
     settings.modelSize = size;
     if (!rig.setBlockSettings(0, settings)) throw std::runtime_error("cannot seed model size");
     return source.save_state();
@@ -287,6 +288,9 @@ int checkEditorTierActions(TierCheck mode) try {
   children[0]["max_value"] = 0.375;
   children[1]["max_value"] = 1.0;
   const auto reversedState = save(reversed, 1.0f);
+  const auto automaticState = save(reversed, 1.0f, true);
+  if (automaticState == reversedState)
+    throw std::runtime_error("automatic and explicit mix fixtures have identical serialized state");
   const auto reversedFullState = save(reversed, 0.25f);
   auto single = a2Container();
   single["config"]["submodels"] = Json::array({full});
@@ -462,12 +466,15 @@ int checkEditorTierActions(TierCheck mode) try {
     throw std::runtime_error("stale keyboard tier activation changed restored state");
   click(check("stale activation ignored", true, true, 0.25f).first);
   check("Lite click", true, false, 1.0f);
+  restore("same-size automatic mix", automaticState);
+  editor.editor_idle();
   auto* sameSizeLite = check("same-size source", true, false, 1.0f).first;
-  const auto sameSizeState = host.save_state();
-  const auto sameSizeHistory = processor.historyAvailability();
+  const std::pair noHistory{false, false};
+  if (host.save_state() != automaticState || processor.historyAvailability() != noHistory)
+    throw std::runtime_error("automatic mix restore did not start with a clean undo history");
   click(sameSizeLite);
-  if (host.save_state() != sameSizeState || processor.historyAvailability() != sameSizeHistory)
-    throw std::runtime_error("same-size tier activation dirtied the rig or created undo history");
+  if (host.save_state() != automaticState || processor.historyAvailability() != noHistory)
+    throw std::runtime_error("same-size tier activation changed automatic mix or created undo history");
 
   auto [replacementLite, replacementFull] = check("replacement source", true, false, 1.0f);
   (void)replacementFull;
