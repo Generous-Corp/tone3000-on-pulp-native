@@ -135,6 +135,10 @@ else()
         set(_editor UI tone3000-controls)
     endif()
 
+    if(APPLE AND T3K_FORMAT_TEST_ONLY AND TARGET Vellum::SkiaDawnProvider)
+        pulp_register_macho_linked_runtime_dependency_target(Vellum::SkiaDawnProvider)
+    endif()
+
     pulp_add_plugin(Tone3000Native
         ${_editor}
         FORMATS ${_formats}
