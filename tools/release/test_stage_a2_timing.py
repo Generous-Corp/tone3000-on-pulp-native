@@ -211,13 +211,12 @@ class TimingStaging(unittest.TestCase):
         generated = self.root / "generated"
         generated.mkdir()
         (generated / timing.TIMING_HEADER).write_text("#error shadow timing table won the search order\n")
-        selector = module.parents[1] / "src"
         (self.root / "CMakeLists.txt").write_text(
             f'cmake_minimum_required(VERSION 3.24)\nproject(TimingFixture LANGUAGES CXX)\n'
             f'set(Pulp_VERSION "{SDK}")\ninclude("{module}")\n'
             'add_library(Fixture_Core STATIC main.cpp)\n'
             'target_compile_features(Fixture_Core PRIVATE cxx_std_23)\n'
-            f'target_include_directories(Fixture_Core PRIVATE "{generated}" "{selector}")\n'
+            f'target_include_directories(Fixture_Core PRIVATE "{generated}")\n'
             'if(APPLE)\n'
             '  add_executable(Fixture_Standalone MACOSX_BUNDLE entry.cpp)\n'
             '  target_link_libraries(Fixture_Standalone PRIVATE Fixture_Core)\n'

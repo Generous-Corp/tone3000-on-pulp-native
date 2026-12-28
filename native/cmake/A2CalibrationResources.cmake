@@ -169,6 +169,9 @@ function(t3k_add_a2_calibration_resources target)
         target_include_directories(${target}_Core PUBLIC "${_a2_stage}")
         target_compile_definitions(${target}_Core PUBLIC T3K_HAS_A2_CALIBRATION_APPROVALS=1)
         if(_a2_timing)
+            # The generated table includes the source selector. Processor-only
+            # builds expose the native root but do not add its src directory.
+            target_include_directories(${target}_Core BEFORE PUBLIC "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src")
             # Reconstruct and compare the table even on incremental builds.
             add_custom_target(${target}_A2TimingAudit
                 COMMAND "${Python3_EXECUTABLE}" -B "${_a2_timing_helper}" audit ${_a2_timing_args}
