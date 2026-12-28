@@ -311,6 +311,21 @@ class A2CalibrationEvidence(CalibrationFixture, unittest.TestCase):
                     manifest["records"][index]["timings"][-1].update(change)
                     self.assertIsNone(gate.timing_gate.release_pair(_json(manifest), self.records))
 
+    def test_each_worker_exclusion_is_inspectable_but_cannot_complete_a_pair(self):
+        base = self.args.a2_timing_manifest.read_bytes()
+        for tier in (LITE, FULL):
+            for index in range(9):
+                with self.subTest(tier=tier, shape=index):
+                    manifest = json.loads(base)
+                    pins = {row["filename"]: row["sha256"] for row in manifest["records"]}
+                    target = next(row for row in manifest["records"] if row["filename"] == tier)
+                    shape = target["timings"][index]
+                    del shape["single"], shape["four"]
+                    shape["worker_unavailable_sha256"] = "a" * 64
+                    timing = _json(manifest)
+                    measured_header(timing, pins, self.records, self.args.sdk, self.args.a2_calibration_provider_build)
+                    self.assertIsNone(gate.timing_gate.release_pair(timing, self.records))
+
     def test_release_margin_matches_strict_native_gap_boundary(self):
         # 9 us plus the 20% reserve and 1200 ns reach 12000 ns over
         # three host callbacks. Native selection needs two ns of room.
@@ -663,6 +678,7 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         # Positive, well-formed measurements can still miss the delivery
         # budget. All calibration cells pass. No receipt can be issued.
         timing["records"][1]["timings"][0]["four"]["shortest_outer_gap_ns"] = 1
+        self.assertGreater(timing["records"][0]["timings"][0]["four"]["shortest_outer_gap_ns"], 1)
         self.add_release_evidence((records, timing))
         with self.assertRaisesRegex(ValueError, "supported A2 Lite/Full pair"):
             self.check()
@@ -674,6 +690,10 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         shape = timing["records"][index]["timings"][-1]
         del shape["single"], shape["four"]
         shape["worker_unavailable_sha256"] = "a" * 64
+        rows = timing["records"]
+        self.assertEqual(rows[index]["filename"], (LITE, FULL)[index])
+        self.assertEqual([sum("single" in t and "four" in t for t in row["timings"]) for row in rows],
+                         [8, 9] if index == 0 else [9, 8])
         self.add_release_evidence((records, timing))
         with self.assertRaisesRegex(ValueError, "supported A2 Lite/Full pair"):
             self.check()

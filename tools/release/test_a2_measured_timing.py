@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import shutil
 import struct
@@ -110,7 +111,7 @@ def _manifest(timing_overrides=None):
         "sdk_version": SDK,
         "provider_build": PROVIDER,
         "records": [
-            {"filename": name, "sha256": hashlib.sha256(raw).hexdigest(), "timings": timings}
+            {"filename": name, "sha256": hashlib.sha256(raw).hexdigest(), "timings": copy.deepcopy(timings)}
             for name, raw in raw_records.items()
         ],
     }
