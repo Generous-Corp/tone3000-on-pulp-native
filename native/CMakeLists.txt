@@ -220,9 +220,11 @@ if(DEFINED PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO AND NOT PULP_GPU_AUDIO_HAS_DAWN_SHA
     message(STATUS "TONE3000: installed Pulp SDK declares no Dawn shared-I/O WaveNet provider")
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT T3K_FORMAT_TEST_ONLY)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     include(cmake/A2CalibrationResources.cmake)
-    t3k_add_a2_admission_renderer(Tone3000Native tools/render-model.cpp "${_plugin_version}")
+    if(NOT T3K_FORMAT_TEST_ONLY)
+        t3k_add_a2_admission_renderer(Tone3000Native tools/render-model.cpp "${_plugin_version}")
+    endif()
     t3k_add_a2_calibration_resources(Tone3000Native)
 endif()
 
@@ -274,6 +276,9 @@ if(NOT ANDROID AND NOT IOS)
 
     add_executable(tone3000-render-model EXCLUDE_FROM_ALL tools/render-model.cpp)
     target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pulp::host)
+    if(TARGET Tone3000Native_A2RetiredBundles)
+        add_dependencies(tone3000-render-model Tone3000Native_A2RetiredBundles)
+    endif()
     add_executable(tone3000-test-a2-callback-timing EXCLUDE_FROM_ALL tools/test-a2-callback-timing.cpp)
     target_compile_features(tone3000-test-a2-callback-timing PRIVATE cxx_std_23)
     target_include_directories(tone3000-test-a2-callback-timing PRIVATE
