@@ -28,7 +28,7 @@ from live_receipt_schema import (
     PINNED_FIXTURE_SHA256, RATES, REQUIRED_RECEIPT_FIELDS, SIGNIN_FIELDS, SIGNIN_RECORD_FIELDS,
     SIGNIN_SCHEMA,
     digest_value, object_value, observation_value, path_name, require, text_value, timestamp_value,
-    grouped_identities, validate_a1_gpu_binding, validate_required_observation,
+    grouped_identities, validate_a1_gpu_binding, validate_required_observation, STRICT_OBSERVATIONS,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "native" / "tools"))
@@ -241,6 +241,39 @@ def _keys(value):
             yield from _keys(item)
 
 
+# The only objects an ordinary cell may hold, each with its only keys. None is a
+# plain value and a dict is a further closed object. Every other field is plain.
+_PASSED = {"passed": None}
+CELL_SHAPES = {
+    "claims": dict.fromkeys(("live_host_verification", "realtime_a2")),
+    "host_version_and_build": dict.fromkeys(("present", "path", "bundle_id", "version", "build")),
+    "plugin_format_and_path": dict.fromkeys(("format", "path")),
+    "loaded_module_identity": dict.fromkeys(("module_path", "bundle_path", "bundle_sha256", "process_id")),
+    "grouped_instance_membership_and_sequence": dict.fromkeys(("membership", "sequence"), list),
+    "fallback_eligibility_and_reason": dict.fromkeys(("eligible", "gpu_eligible", "reason")),
+    "grouped_deadline_and_fallback": {"deadline_met": None, "fallback": _PASSED},
+    "sdk_pulp_vellum_archive_digests": {"pulp_sdk_archive_sha256": None, "vellum_archive_sha256": None,
+                                        "pulp": {"archive_sha256": None}, "vellum": {"archive_sha256": None}},
+    "gpu_status_message": dict.fromkeys(("path", "message", "status")),
+    "GPU_or_CPU_path": {"path": None},
+    "cpu_fallback_result": _PASSED,
+    "a1_gpu_binding": dict.fromkeys(("model_sha256", "model_sample_rate", "profile", "stage_count",
+                                     "lead_blocks", "stage_delay_samples", "reported_pdc_samples",
+                                     "gpu_added_latency_samples")),
+    **{name: _PASSED for name in STRICT_OBSERVATIONS.difference(SIGNIN_FIELDS)},
+}
+
+
+def _closed(value, shape, name):
+    """Refuse any key or nested value the shape does not name, so no second result fits."""
+    if isinstance(value, dict):
+        require(isinstance(shape, dict) and set(value) <= set(shape), f"unexpected fields in {name}")
+        for key, item in value.items():
+            _closed(item, shape[key], f"{name}.{key}")
+    elif isinstance(value, list):
+        require(shape is list and all(type(item) in (str, int) for item in value), f"unexpected list in {name}")
+
+
 def check_signin(approved, manifest, receipt, record, pin, fmt):
     """Bind a cell to the one sign-in observation of its format, build and source."""
     claimed = sorted({key for key in _keys(receipt) if key != "signin_record_sha256"
@@ -249,6 +282,12 @@ def check_signin(approved, manifest, receipt, record, pin, fmt):
     if not receipt["claims"]["realtime_a2"]:
         unknown = sorted(set(receipt) - ORDINARY_RECEIPT_FIELDS)
         require(not unknown, f"unexpected receipt fields: {', '.join(unknown)}")
+        for name, value in receipt.items():
+            if name != "provenance":
+                _closed(value, CELL_SHAPES.get(name), name)
+        stated = object_value(manifest.get("provenance"), "provenance")
+        require(all(key in stated and stated[key] == value for key, value in receipt["provenance"].items()),
+                "receipt provenance states something the manifest does not")
     require(receipt.get("signin_record_sha256") == pin, "cell names another sign-in record")
     require(set(record) == SIGNIN_RECORD_FIELDS, "expected exact sign-in record fields")
     require(record["schema"] == SIGNIN_SCHEMA and record["status"] == "verified",
@@ -267,7 +306,7 @@ def check_signin(approved, manifest, receipt, record, pin, fmt):
     created = timestamp_value(re.sub(r"\+00:00$", "Z", text_value(manifest.get("created_utc"), "manifest creation time")))
     now = datetime.now(timezone.utc)
     require(now - MAX_RECEIPT_AGE <= recorded <= now + MAX_FUTURE_SKEW
-            and created <= recorded + MAX_FUTURE_SKEW,
+            and created <= recorded,
             "sign-in record time outside prepared observation window")
 
 
