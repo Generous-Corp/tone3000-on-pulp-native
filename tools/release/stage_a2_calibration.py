@@ -99,6 +99,7 @@ def open_directory(path):
             child = os.open(component, DIRECTORY_FLAGS, dir_fd=fd)
             os.close(fd)
             fd = child
+            check_exact_name(fd, component)
         yield fd
     finally:
         os.close(fd)
