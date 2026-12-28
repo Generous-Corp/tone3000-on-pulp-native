@@ -228,6 +228,9 @@ if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
 endif()
 
 if(NOT ANDROID AND NOT IOS)
+    add_executable(tone3000-test-a2-gpu-lease EXCLUDE_FROM_ALL tools/test-a2-gpu-lease.cpp)
+    target_compile_features(tone3000-test-a2-gpu-lease PRIVATE cxx_std_23)
+
     add_executable(tone3000-test-render-pacing EXCLUDE_FROM_ALL tools/test-render-pacing.cpp)
     target_compile_features(tone3000-test-render-pacing PRIVATE cxx_std_23)
 
