@@ -2,16 +2,45 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import re
 import struct
-from typing import Any, Dict, List
+from dataclasses import dataclass
+from typing import Any, Dict, Iterator, List, Optional
 
 
 _FLOAT_MAX = 3.4028234663852886e38
 _INT_MAX = 2_147_483_647
+_SAMPLE_RATE = 48000
+_BLOCK_SIZE = 128
+_HEAD_KERNEL = 16
 _KERNELS = (6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 15, 15, 6, 6, 6, 6, 6, 6, 6)
 _DILATIONS = (1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 17, 41, 101, 239,
               1, 13, 1, 3, 7, 17, 41, 101, 239)
+
+# Offline evidence limits. File callers can read at most MAX_NAM_BYTES + 1
+# bytes to detect overflow. The structural budget also bounds flat arrays.
+MAX_NAM_BYTES = 8 * 1024 * 1024
+_MAX_DEPTH = 32
+_MAX_STRUCTURAL_TOKENS = 262_144
+_MAX_NUMBER_LENGTH = 128
+
+
+@dataclass(frozen=True)
+class A2NamIdentity:
+    """A native model ID and its provenance in one pinned document."""
+
+    serialized_model_sha256: str
+    selected_child_index: int
+    tier: str
+    raw_child_sha256: str
+    fingerprint_sha256: str
+
+    @property
+    def model_id(self) -> str:
+        return f"tone3000-a2-{self.tier.lower()}-{self.selected_child_index}-{self.fingerprint_sha256}"
 
 
 def _fail(message: str) -> None:
@@ -125,7 +154,7 @@ def _valid_shape(config_value: Any) -> int:
     head = _only_keys(_required(layer, "head"),
                       ("out_channels", "kernel_size", "head_dilation", "bias"), "head")
     if (not _integer(_required(head, "out_channels"), 1) or
-            not _integer(_required(head, "kernel_size"), 16) or
+            not _integer(_required(head, "kernel_size"), _HEAD_KERNEL) or
             not _optional_one(head, "head_dilation") or
             head.get("bias") is not True):
         _fail("invalid head")
@@ -180,18 +209,24 @@ def _valid_shape(config_value: Any) -> int:
     return channels
 
 
+def _layout(channels: int) -> tuple[List[int], int, int]:
+    offsets = []
+    offset = channels
+    for kernel in _KERNELS:
+        offsets.append(offset)
+        offset += (kernel + 1) * channels * channels + 3 * channels
+    return offsets, offset, offset + _HEAD_KERNEL * channels + 1
+
+
 def _validate_wavenet(model_value: Any) -> str:
     model = _object(model_value, "model")
     if model.get("architecture") != "WaveNet" or model.get("version") != "0.7.0":
         _fail("invalid WaveNet identity")
     _valid_metadata(model)
-    if _float_value(_required(model, "sample_rate"), "sample_rate") != 48000:
+    if _float_value(_required(model, "sample_rate"), "sample_rate") != _SAMPLE_RATE:
         _fail("unsupported sample rate")
     channels = _valid_shape(_required(model, "config"))
-    offset = channels
-    for kernel in _KERNELS:
-        offset += (kernel + 1) * channels * channels + 3 * channels
-    scale = offset + 16 * channels + 1
+    _, _, scale = _layout(channels)
     weights = _required(model, "weights")
     if not isinstance(weights, list) or len(weights) != scale + 1:
         _fail("invalid weight count")
@@ -215,7 +250,7 @@ def _reachable(index: int, thresholds: List[float]) -> bool:
 
 
 def selected_model_kind(root: dict, expected_child_index: int) -> str:
-    """Validate an already strictly parsed A2 root and return Lite or Full."""
+    """Return Lite or Full for a parsed root. This checks structure only."""
     if not isinstance(root, dict):
         _fail("root must be an object")
     if type(expected_child_index) is not int or expected_child_index < 0:
@@ -231,7 +266,7 @@ def selected_model_kind(root: dict, expected_child_index: int) -> str:
     weights = _required(root, "weights")
     if not isinstance(weights, list) or weights:
         _fail("container weights must be empty")
-    if _float_value(_required(root, "sample_rate"), "sample_rate") != 48000:
+    if _float_value(_required(root, "sample_rate"), "sample_rate") != _SAMPLE_RATE:
         _fail("unsupported sample rate")
     config = _only_keys(_required(root, "config"), ("submodels", "in_channels", "out_channels"), "container config")
     if not _optional_one(config, "in_channels") or not _optional_one(config, "out_channels"):
@@ -258,3 +293,145 @@ def selected_model_kind(root: dict, expected_child_index: int) -> str:
     if not _reachable(expected_child_index, thresholds):
         _fail("expected child index is unreachable")
     return kinds[expected_child_index]
+
+
+def _object_spans(data: bytes) -> List[tuple[int, int]]:
+    """Bound JSON before decoding and record object byte ranges in closing order."""
+    stack = []
+    spans = []
+    quoted = escaped = False
+    tokens = 0
+    for pos, byte in enumerate(data):
+        if quoted:
+            if escaped:
+                escaped = False
+            elif byte == ord("\\"):
+                escaped = True
+            elif byte == ord('"'):
+                quoted = False
+            continue
+        if byte == ord('"'):
+            quoted = True
+        elif byte in b"{}[],:":
+            tokens += 1
+            if tokens > _MAX_STRUCTURAL_TOKENS:
+                _fail("too many JSON structural tokens")
+            if byte in b"{[":
+                if len(stack) >= _MAX_DEPTH:
+                    _fail("JSON nesting limit exceeded")
+                stack.append(pos)
+            elif byte in b"}]":
+                opening = ord("{") if byte == ord("}") else ord("[")
+                if not stack or data[stack[-1]] != opening:
+                    _fail("unmatched JSON delimiter")
+                start = stack.pop()
+                if byte == ord("}"):
+                    spans.append((start, pos + 1))
+    if stack or quoted:
+        _fail("incomplete JSON document")
+    return spans
+
+
+def _unique_object(pairs: list) -> dict:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        _fail("duplicate JSON key")
+    return obj
+
+
+def _number(token: str) -> int | float:
+    if len(token) > _MAX_NUMBER_LENGTH:
+        _fail("JSON number too long")
+    if token.lstrip("-").isdigit():
+        number = int(token)
+        # The native JSON reader falls back to double outside its integer range.
+        if -(1 << 63) <= number < (1 << 64):
+            return number
+    value = float(token)
+    if not math.isfinite(value):
+        _fail("nonfinite JSON number")
+    return value
+
+
+def _objects_in_closing_order(value: Any) -> Iterator[dict]:
+    # json.loads preserves source order. Visit children before their parent to
+    # match closing braces even for identical siblings or decoys in metadata.
+    if isinstance(value, dict):
+        for key, item in value.items():
+            key.encode("utf-8")
+            yield from _objects_in_closing_order(item)
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from _objects_in_closing_order(item)
+    elif isinstance(value, str):
+        # Python accepts unpaired surrogate escapes. The native reader does not.
+        value.encode("utf-8")
+
+
+def _weight_float(value: int | float) -> float:
+    if type(value) is int and abs(value) > 2**53:
+        # Native int64/uint64 -> float is a single rounding. Going through
+        # Python's binary64 first can lose the deciding bit near a midpoint.
+        shift = abs(value).bit_length() - 24
+        significand, remainder = divmod(abs(value), 1 << shift)
+        half = 1 << (shift - 1)
+        if remainder > half or (remainder == half and significand & 1):
+            significand += 1
+        return math.copysign(significand << shift, value)
+    return float(value)
+
+
+def _fingerprint(model: dict) -> str:
+    """A2GpuPreparation.hpp a2TierId v1, after full shape validation."""
+    channels = model["config"]["layers"][0]["channels"]
+    offsets, head, scale = _layout(channels)
+    weights = model["weights"]
+    digest = hashlib.sha256(struct.pack("<6I", 1, channels, _SAMPLE_RATE, _BLOCK_SIZE,
+                                        _HEAD_KERNEL, len(offsets)))
+    for layer in zip(_KERNELS, _DILATIONS, offsets):
+        digest.update(struct.pack("<3I", *layer))
+    digest.update(struct.pack("<3I", head, scale, len(weights)))
+    digest.update(struct.pack(f"<{len(weights)}f", *map(_weight_float, weights)))
+    return digest.hexdigest()
+
+
+def selected_model_identity(data: bytes, *, expected_sha256: str, expected_child_index: int,
+                            expected_tier: str, expected_model_id: Optional[str] = None) -> A2NamIdentity:
+    """Verify independently pinned .nam bytes and a declared zero-based selection.
+
+    The document hash includes all whitespace. The raw child hash covers its
+    opening through closing brace. Only the normalized descriptor and binary32
+    weights enter the fingerprint. Supply expected_model_id to check a receipt.
+    Names in metadata never select a child. Invalid evidence raises ValueError.
+    """
+    if type(data) is not bytes or not 0 < len(data) <= MAX_NAM_BYTES:
+        _fail("expected nonempty bounded NAM bytes")
+    if type(expected_sha256) is not str or not re.fullmatch("[0-9a-f]{64}", expected_sha256):
+        _fail("invalid NAM SHA-256 pin")
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != expected_sha256:
+        _fail("NAM SHA-256 mismatch")
+    if type(expected_tier) is not str or expected_tier not in ("Lite", "Full"):
+        _fail("invalid expected tier")
+
+    spans = _object_spans(data)
+    root = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object,
+                      parse_int=_number, parse_float=_number, parse_constant=_number)
+    tier = selected_model_kind(root, expected_child_index)
+    if tier != expected_tier:
+        _fail("selected serialized child disagrees with requested tier")
+    model = root
+    if root["architecture"] == "SlimmableContainer":
+        model = root["config"]["submodels"][expected_child_index]["model"]
+    raw_digest = None
+    for obj, (start, end) in zip(_objects_in_closing_order(root), spans):
+        if obj is model:
+            raw_digest = hashlib.sha256(data[start:end]).hexdigest()
+    if raw_digest is None:
+        _fail("missing selected child byte range")
+    identity = A2NamIdentity(digest, expected_child_index, tier, raw_digest, _fingerprint(model))
+    if expected_model_id is not None and (
+            type(expected_model_id) is not str or identity.model_id != expected_model_id):
+        _fail("selected child model ID mismatch")
+    return identity
