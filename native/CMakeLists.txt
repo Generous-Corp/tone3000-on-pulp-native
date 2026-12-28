@@ -230,6 +230,18 @@ endif()
 if(NOT ANDROID AND NOT IOS)
     add_executable(tone3000-test-a2-gpu-lease EXCLUDE_FROM_ALL tools/test-a2-gpu-lease.cpp)
     target_compile_features(tone3000-test-a2-gpu-lease PRIVATE cxx_std_23)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        foreach(image IN ITEMS A B)
+            set(target "tone3000-lease-image-${image}")
+            add_library(${target} MODULE EXCLUDE_FROM_ALL tools/a2-gpu-lease-image.cpp)
+            target_compile_features(${target} PRIVATE cxx_std_23)
+            set_target_properties(${target} PROPERTIES CXX_VISIBILITY_PRESET hidden
+                VISIBILITY_INLINES_HIDDEN YES)
+            add_dependencies(tone3000-test-a2-gpu-lease ${target})
+            target_compile_definitions(tone3000-test-a2-gpu-lease PRIVATE
+                "T3K_LEASE_IMAGE_${image}=\"$<TARGET_FILE:${target}>\"")
+        endforeach()
+    endif()
 
     add_executable(tone3000-test-render-pacing EXCLUDE_FROM_ALL tools/test-render-pacing.cpp)
     target_compile_features(tone3000-test-render-pacing PRIVATE cxx_std_23)
