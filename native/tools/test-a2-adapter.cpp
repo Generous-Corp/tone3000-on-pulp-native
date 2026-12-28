@@ -1317,7 +1317,7 @@ int main() try {
 #if T3K_HAS_A2_PROVIDER_API
   std::cout << "PASS CPU-only adapter and timed transport observer. No GPU admission.\n";
 #else
-  std::cout << "PASS CPU reserve and callback schedule. SDK has no timed A2 transport.\n";
+  std::cout << "PASS CPU reserve and callback schedule. Timed A2 transport disabled in this build.\n";
 #endif
   return 0;
 } catch (const std::exception& error) {
