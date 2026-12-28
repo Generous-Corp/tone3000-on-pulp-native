@@ -118,6 +118,7 @@ enum class TimingSelectionReason : std::uint8_t {
   failed_cell,
   worker_deadline_missed,
   unstable_full_tier,
+  unstable_lite_tier,
 };
 
 struct SelectedMeasuredTiming {
@@ -142,6 +143,7 @@ constexpr std::string_view timingSelectionReasonName(TimingSelectionReason reaso
     case TimingSelectionReason::deadline_too_tight: return "deadline_too_tight";
     case TimingSelectionReason::failed_cell: return "failed_cell";
     case TimingSelectionReason::worker_deadline_missed: return "worker_deadline_missed";
+    case TimingSelectionReason::unstable_lite_tier: return "unstable_lite_tier";
     case TimingSelectionReason::unstable_full_tier: return "unstable_full_tier";
   }
   return "timing_approval_inconsistent";
@@ -217,17 +219,19 @@ constexpr bool completeLane(const MeasuredLaneTiming& lane) noexcept {
   return lane.submission_allowance_ns && lane.shortest_outer_gap_ns;
 }
 
-// Full deadline misses moved between settings across two undisturbed
-// runs. A digest change cannot qualify this hardware and OS combination.
-constexpr bool unstableFullTier(std::string_view recordId) noexcept {
-  return recordId == "MacBookPro18,4-26C62-full.json";
+// Both tiers missed delivery deadlines at different settings across quiet
+// runs. Replacing an approval digest cannot qualify this hardware and OS.
+constexpr TimingSelectionReason priorFailure(std::string_view recordId) noexcept {
+  if (recordId == "MacBookPro18,4-26C62-full.json") return TimingSelectionReason::unstable_full_tier;
+  if (recordId == "MacBookPro18,4-26C62-lite.json") return TimingSelectionReason::unstable_lite_tier;
+  return TimingSelectionReason::selected;
 }
 
 constexpr SelectedMeasuredTiming selectMeasuredTiming(
     const MeasuredTimingApproval* approval, std::string_view recordId, std::string_view sha256,
     std::string_view tierId, double rate, std::uint32_t frames, std::uint32_t lead = 3) noexcept {
-  if (unstableFullTier(recordId) && tierId == "full")
-    return {.reason = TimingSelectionReason::unstable_full_tier};
+  if (const auto held = priorFailure(recordId); held != TimingSelectionReason::selected)
+    return {.reason = held};
   if (!approval) return {};
   if (recordId.empty() || sha256.empty() || (tierId != "lite" && tierId != "full") ||
       approval->recordId != recordId || approval->sha256 != sha256 || approval->tierId != tierId)

@@ -472,48 +472,54 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "counters exceed"):
                 self.repinned(_json(record))
 
-    def test_held_full_evidence_validated_but_never_emitted_as_approval(self):
+    def test_held_tiers_are_checked_even_when_neither_can_be_emitted(self):
         for all_failed in (False, True):
             records, manifest = _manifest()
+            other_records, other = _manifest()
             records.clear()
             for entry, tier in zip(manifest["records"], ("lite", "full")):
                 record = _record(tier)
                 record["machine"].update(hardware_model="MacBookPro18,4", macos_build="26C62")
-                if tier == "full" and all_failed:
+                if all_failed:
                     for cell in record["cells"]:
                         _fail(cell, invalid=1)
                 name = f"MacBookPro18,4-26C62-{tier}.json"
                 records[name] = _json(record)
                 entry.update(filename=name, sha256=hashlib.sha256(records[name]).hexdigest())
             pins = {name: hashlib.sha256(raw).hexdigest() for name, raw in records.items()}
+            self.assert_rejected(manifest, pins, records, "no eligible timing approvals")
+            records.update(other_records)
+            pins.update({name: hashlib.sha256(raw).hexdigest() for name, raw in other_records.items()})
+            manifest["records"].extend(other["records"])
             data = _json(manifest)
             header = measured_header(data, pins, records, SDK, PROVIDER)
             linked = timing_link_blob(data, records, SDK, PROVIDER, "a" * 64,
                                       hashlib.sha256(data).hexdigest(), b"id")
             for output in (header, linked):
-                self.assertIn(b"MacBookPro18,4-26C62-lite.json", output)
-                self.assertNotIn(b"MacBookPro18,4-26C62-full.json", output)
-            self.assertEqual(struct.unpack_from("<I", linked, 36)[0], 1)
-            # No positive worker observations are needed for this held tier.
-            full = manifest["records"][1]
-            full["timings"] = list(full["timings"])  # Fixture shares the original list with Lite.
-            for i in range(9):
-                self.exclude(full, i)
-            excluded = _json(manifest)
-            self.assertEqual(self.generate(excluded, pins, records), header)
-            held = timing_link_blob(excluded, records, SDK, PROVIDER, "a" * 64,
-                                    hashlib.sha256(excluded).hexdigest(), b"id")
-            self.assertEqual(timing_link_checksum(held), timing_link_checksum(linked))
-            self.assertNotIn(full["filename"].encode(), held)
-            # Omission must happen after checking the original evidence.
-            self.exclude(full, 0, "0" * 64)
-            self.assert_rejected(manifest, pins, records, "worker_unavailable_sha256")
-            self.exclude(full, 0)
-            broken = json.loads(records[full["filename"]])
-            broken["cells"].pop()
-            raw = records[full["filename"]] = _json(broken)
-            full["sha256"] = pins[full["filename"]] = hashlib.sha256(raw).hexdigest()
-            self.assert_rejected(manifest, pins, records, "12 cells|exactly 12")
+                self.assertNotIn(b"MacBookPro18,4-26C62-", output)
+                self.assertIn(LITE.encode(), output)
+                self.assertIn(FULL.encode(), output)
+            self.assertEqual(struct.unpack_from("<I", linked, 36)[0], 2)
+            for entry in manifest["records"][:2]:
+                for i in range(9):
+                    self.exclude(entry, i)
+                excluded = _json(manifest)
+                self.assertEqual(self.generate(excluded, pins, records), header)
+                held = timing_link_blob(excluded, records, SDK, PROVIDER, "a" * 64,
+                                        hashlib.sha256(excluded).hexdigest(), b"id")
+                self.assertEqual(timing_link_checksum(held), timing_link_checksum(linked))
+                self.exclude(entry, 0, "0" * 64)
+                self.assert_rejected(manifest, pins, records, "worker_unavailable_sha256")
+                self.exclude(entry, 0)
+                name = entry["filename"]
+                original = records[name]
+                broken = json.loads(original)
+                broken["cells"].pop()
+                records[name] = _json(broken)
+                entry["sha256"] = pins[name] = hashlib.sha256(records[name]).hexdigest()
+                self.assert_rejected(manifest, pins, records, "12 cells|exactly 12")
+                records[name] = original
+                entry["sha256"] = pins[name] = hashlib.sha256(original).hexdigest()
 
     def test_malformed_failed_observations(self):
         for change, reason in (

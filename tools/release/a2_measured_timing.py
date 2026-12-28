@@ -195,8 +195,8 @@ def _check_failed_counts(rate: int, block: int, lanes: int, callbacks: int,
 
 
 # Retain the signed-off inputs for provenance but emit no timing approval
-# for this target. Full missed deadlines at different settings across runs.
-_EVIDENCE_ONLY = "MacBookPro18,4-26C62-full.json"
+# for this target. Both tiers missed delivery deadlines on quiet runs.
+_EVIDENCE_ONLY = frozenset({"MacBookPro18,4-26C62-full.json", "MacBookPro18,4-26C62-lite.json"})
 
 
 def _validate_timestamp(value: Any) -> None:
@@ -336,7 +336,7 @@ def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
         raise ValueError(f"record {filename} does not cover the required 12 cells")
     # Both lane counts depend on the rate baseline and the exact four-stream
     # cell. A passing observation alone cannot qualify a shape in this record.
-    if filename != _EVIDENCE_ONLY and not any(
+    if filename not in _EVIDENCE_ONLY and not any(
             (rate, 128, 1) in passed_keys and (rate, block, 4) in passed_keys
             for rate, block in _EXPECTED_TIMINGS):
         raise ValueError(f"record {filename} has no eligible rate/block pair")
@@ -434,7 +434,7 @@ def _has_selectable_timing_pair(record: dict[str, Any], timings: list[dict[str, 
 
 
 def _validate_runtime_timing(record: dict[str, Any], timings: list[dict[str, Any]], filename: str) -> None:
-    if filename != _EVIDENCE_ONLY and not _has_selectable_timing_pair(record, timings):
+    if filename not in _EVIDENCE_ONLY and not _has_selectable_timing_pair(record, timings):
         raise ValueError(f"record {filename} has no selectable timing window")
 
 
@@ -549,6 +549,8 @@ def _validated_approvals(data: bytes, records: dict[str, bytes], sdk_version: st
     if any(tiers != {"lite", "full"} for tiers in targets.values()):
         raise ValueError("each canonical target must have both lite and full records")
 
+    if not entries.keys() - _EVIDENCE_ONLY:
+        raise ValueError("no eligible timing approvals")
     return validated, entries, pins
 
 
@@ -571,7 +573,7 @@ def timing_link_blob(data: bytes, records: dict[str, bytes], sdk_version: str,
     for filename, (kind, timings) in entries.items():
         record = validated[filename]
         digest = digests[filename]
-        if filename == _EVIDENCE_ONLY:
+        if filename in _EVIDENCE_ONLY:
             continue
         cells = sorted(record["cells"],
                        key=lambda cell: (cell["host_sample_rate"], cell["host_block_size"], cell["instances"]))
@@ -638,7 +640,7 @@ def measured_header(data: bytes, pins: dict[str, str], records: dict[str, bytes]
 
     header_entries = ",\n".join(
         _cpp_record(validated[filename], filename, pins[filename], tier, timings)
-        for filename, (tier, timings) in sorted(entries.items()) if filename != _EVIDENCE_ONLY
+        for filename, (tier, timings) in sorted(entries.items()) if filename not in _EVIDENCE_ONLY
     )
     result = """#pragma once
 

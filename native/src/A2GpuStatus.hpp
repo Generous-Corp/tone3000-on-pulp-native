@@ -50,6 +50,8 @@ constexpr A2GpuExplanation explainA2Gpu(std::string_view reason) noexcept {
     return {"This number of A2 instances has not been tested. Using CPU.", "A2 instance limit"};
   if (reason == "too_few_samples")
     return {"A2 GPU calibration is incomplete. Using CPU.", "A2 test incomplete"};
+  if (reason == "unstable_lite_tier")
+    return {"A2 Lite missed audio deadlines on this Mac and macOS build. Using CPU.", "A2 Lite on CPU"};
   if (reason == "unstable_full_tier")
     return {"A2 Full missed audio deadlines on this Mac and macOS build. Using CPU.", "A2 Full on CPU"};
   if (reason == "failed_cell")

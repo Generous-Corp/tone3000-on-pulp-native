@@ -36,7 +36,7 @@ def supported_pair(filenames):
     """Return one canonical Lite/Full pair on the same hardware and macOS build."""
     targets = {}
     for name in filenames:
-        if name != _EVIDENCE_ONLY:
+        if name not in _EVIDENCE_ONLY:
             model, build, tier = _filename(name)
             targets.setdefault((model, build), {})[tier] = name
     for target in sorted(targets):
