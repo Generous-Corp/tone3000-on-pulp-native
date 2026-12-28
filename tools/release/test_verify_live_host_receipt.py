@@ -19,7 +19,7 @@ import wave
 import validate_v004 as installer
 import verify_live_host_receipt as gate
 from test_validate_v004 import CalibrationFixture, calibration_targets
-from live_receipt_schema import A1_MODEL_SHA256, A1_PDC
+from live_receipt_schema import A1_MODEL_SHA256, A1_PDC, STRICT_OBSERVATIONS
 
 PREPARE = Path(__file__).resolve().parents[2] / "native/tools/prepare-live-host-verification.py"
 SPEC = importlib.util.spec_from_file_location("prepare_live_host_verification", PREPARE)
@@ -440,6 +440,74 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 ("gpu_status_message", "GPU + CPU fallback · GPU blocks 0 · Fallback 12 · +384 samples")):
             with self.subTest(field=key), self.assertRaises(ValueError):
                 gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, key: value}))
+
+    def test_a2_strict_observations_allow_only_exact_success_forms(self):
+        item = self.collection("A2Lite", cells=[("VST3", 96000, 32, 4)])[0]
+        original = json.loads(Path(item["receipt"]).read_bytes())
+        for name in sorted(STRICT_OBSERVATIONS):
+            for value in (True, {"passed": True}):
+                changed = self.changed_item(item, "receipt", {**original, name: value})
+                with self.subTest(name=name, value=value):
+                    result = gate.verify(self.approved, changed, a2_tier="A2Lite", evidence=self.args)
+                    self.assertEqual(result["mechanical_schema_check"], "passed")
+            changed = self.changed_item(item, "receipt",
+                                        {**original, name: {"passed": True, "deadline_met": False}})
+            with self.subTest(name=name, value="contradictory extra"), \
+                    self.assertRaisesRegex(ValueError, f"exact successful A2 {name}"):
+                gate.verify(self.approved, changed, a2_tier="A2Lite", evidence=self.args)
+
+        entries = self.collection("A2Lite")
+        target = entries[0]
+        receipt = json.loads(Path(target["receipt"]).read_bytes())
+        for field, value in (("deadline_met", False), ("fallback_blocks", 2), ("protected_blocks", 1)):
+            bad = self.changed_item(target, "receipt", {
+                **receipt, "audio_render_result": {"passed": True, field: value},
+            })
+            with self.subTest(field=field, scope="single"), self.assertRaisesRegex(
+                    ValueError, "exact successful A2 audio_render_result"):
+                gate.verify(self.approved, bad, a2_tier="A2Lite", evidence=self.args)
+            with self.subTest(field=field, scope="collection"), self.assertRaisesRegex(
+                    ValueError, "exact successful A2 audio_render_result"):
+                gate.verify_collection(self.approved, [bad] + entries[1:],
+                                       a2_tier="A2Lite", evidence=self.args)
+
+    def test_a2_group_ids_use_normalized_scalars_in_single_and_collection(self):
+        field = "grouped_instance_membership_and_sequence"
+        item = self.collection("A2Lite", cells=[("VST3", 96000, 32, 4)])[0]
+        original = json.loads(Path(item["receipt"]).read_bytes())
+        padded = {"membership": ["01", "02", "03", "04"],
+                  "sequence": ["01", "02", "03", "04"]}
+        changed = self.changed_item(item, "receipt", {**original, field: padded})
+        self.assertEqual(gate.verify(self.approved, changed, a2_tier="A2Lite", evidence=self.args)
+                         ["mechanical_schema_check"], "passed")
+
+        entries = self.collection("A2Lite")
+        target_index = next(index for index, entry in enumerate(entries)
+                            if json.loads(Path(entry["receipt"]).read_bytes())["instance_count"] == 4)
+        target = entries[target_index]
+        receipt = json.loads(Path(target["receipt"]).read_bytes())
+        padded_item = self.changed_item(target, "receipt", {**receipt, field: padded})
+        collection = [padded_item] + entries[:target_index] + entries[target_index + 1:]
+        self.assertEqual(gate.verify_collection(self.approved, collection,
+                                                a2_tier="A2Lite", evidence=self.args)
+                         ["mechanical_collection_check"], "passed")
+
+        invalid = (
+            ("duplicate", {"membership": ["1", "2", "03", "3"],
+                           "sequence": ["1", "2", "03", "3"]}),
+            ("reordered", {"membership": ["1", "2", "3", "4"],
+                            "sequence": ["1", "2", "4", "3"]}),
+            ("object", {"membership": [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}],
+                         "sequence": [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}]}),
+        )
+        for label, group in invalid:
+            bad = self.changed_item(target, "receipt", {**receipt, field: group})
+            with self.subTest(scope="single", mutation=label), self.assertRaises(ValueError):
+                gate.verify(self.approved, bad, a2_tier="A2Lite", evidence=self.args)
+            collection = [bad] + entries[:target_index] + entries[target_index + 1:]
+            with self.subTest(scope="collection", mutation=label), self.assertRaises(ValueError):
+                gate.verify_collection(self.approved, collection,
+                                       a2_tier="A2Lite", evidence=self.args)
 
     def test_probes_and_incomplete_observations_never_satisfy_live_host_check(self):
         for key in ("diagnostic_only", "private_probe", "diagnostic_probe", "blocking_readback", "prepared_only"):

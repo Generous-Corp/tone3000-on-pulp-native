@@ -171,7 +171,11 @@ The verifier reads the bytes and computes the selected child identity.
 Use a nonempty `a2_session_id` identifying the observed session in both
 the receipt and its capture. Record a nonzero `rendered_output_sha256`.
 In `grouped_instance_membership_and_sequence`, use only `membership` and
-`sequence`, identical ordered arrays of bare integer or string IDs.
+`sequence`, ordered arrays of bare integer or string IDs that are identical
+after normalization. For example, the string `"01"` and integer `1` both
+identify lane `"1"`. Never use both for distinct lanes. For A2, each strict
+observation, including `audio_render_result`, must be `true` or exactly
+`{"passed":true}`. Keep the measured counters in the capture.
 Use only `{"deadline_met":true,"fallback":{"passed":true}}` for a successful
 `grouped_deadline_and_fallback` summary. Place measured counters in the
 capture. Use `{"passed":true}` for the separate `cpu_fallback_result` check
@@ -250,6 +254,15 @@ The verifier reads the pinned bytes once and checks these exact fields.
   and be nonnegative. Require
   `(start_delay_ns + execution_ns) * sample_rate <= block_size * 1000000000`
   for every callback, including the last.
+
+The monotonic clock is scoped to one capture file. `monotonic_epoch_ns`, all
+scheduled and actual start times, delays and execution durations use one clock
+shared by that file's lanes. Do not compare those clock values across cells,
+formats, rates, block sizes, instance counts or tiers. Collection verification
+checks each cell's timing internally, then relates cells by their matrix
+coordinates and independently pinned receipt and capture bytes. `a2_session_id`
+identifies the observed session for its cell and may recur in another cell, so
+the collection does not impose a globally unique session-ID rule.
 
 Retain the original traces and audio for review. Missing measurements leave
 the cell unverified. A pin detects substitutions against the retained bytes.

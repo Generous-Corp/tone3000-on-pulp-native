@@ -1,7 +1,10 @@
 """Check an independently pinned A2 observation against a verified cell."""
 from __future__ import annotations
 
-from live_receipt_schema import REQUIRED_RECEIPT_FIELDS, object_value, require, text_value
+from live_receipt_schema import (
+    REQUIRED_RECEIPT_FIELDS, STRICT_OBSERVATIONS, grouped_identities, object_value, require,
+    text_value,
+)
 
 
 CELL_FIELDS = {
@@ -22,24 +25,33 @@ def _passed(value):
     return value is True or (isinstance(value, dict) and set(value) == {"passed"} and value["passed"] is True)
 
 
+def _check_strict_observations(receipt):
+    for name in STRICT_OBSERVATIONS:
+        require(_passed(receipt[name]), f"expected exact successful A2 {name}")
+
+
 def check_receipt_fields(receipt):
     """Keep redundant selections and unvalidated telemetry out of the receipt."""
     require(set(receipt) <= RECEIPT_FIELDS, "unexpected A2 receipt fields")
+    _check_strict_observations(receipt)
     text_value(receipt.get("a2_session_id"), "A2 session ID")
     require(set(receipt["loaded_module_identity"]) == {"process_id", "module_path", "bundle_path", "bundle_sha256"}
             and set(receipt["plugin_format_and_path"]) == {"format", "path"}, "ambiguous A2 product identity")
     group = object_value(receipt["grouped_instance_membership_and_sequence"], "A2 group")
-    require(set(group) == {"membership", "sequence"} and group["membership"] == group["sequence"],
-            "expected matching A2 membership and sequence")
+    require(set(group) == {"membership", "sequence"}, "expected matching A2 membership and sequence")
     identities = [binding["group_identity"] for binding in receipt["a2_instance_bindings"]]
     for members in group.values():
-        require(isinstance(members, list) and all(type(member) in (str, int) for member in members)
-                and [str(member) for member in members] == identities, "expected ordered A2 group IDs only")
+        require(
+            isinstance(members, list) and all(type(member) in (str, int) for member in members),
+            "expected ordered A2 group IDs only",
+        )
+    groups = grouped_identities(group, "grouped_instance_membership_and_sequence",
+                                receipt["instance_count"])
+    require(groups == identities, "expected ordered A2 group IDs only")
     summary = object_value(receipt["grouped_deadline_and_fallback"], "A2 deadline summary")
     require(set(summary) == {"deadline_met", "fallback"} and summary["deadline_met"] is True
             and _passed(summary["fallback"]), "expected exact A2 deadline and fallback summary")
-    require(_passed(receipt["cpu_fallback_result"])
-            and set(receipt["fallback_eligibility_and_reason"]) == {"eligible", "gpu_eligible", "reason"},
+    require(set(receipt["fallback_eligibility_and_reason"]) == {"eligible", "gpu_eligible", "reason"},
             "unexpected A2 fallback fields")
     for key, names in (("gpu_status_message", ("message", "status")), ("GPU_or_CPU_path", ("path",))):
         value = receipt[key]
