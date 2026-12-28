@@ -1,5 +1,6 @@
 import hashlib
 import shutil
+import struct
 import subprocess
 import tempfile
 import json
@@ -9,7 +10,8 @@ import unittest
 
 
 sys.path.insert(0, str(Path(__file__).parent))
-from a2_measured_timing import measured_header
+from a2_measured_timing import measured_header, timing_link_blob
+from stage_a2_timing import timing_identity
 
 
 MODEL = "Mac123,4"
@@ -70,6 +72,16 @@ def _cell(rate, block, instances):
     }
 
 
+def _fail(cell, **errors):
+    # Short synthetic run with distinct p95, p99 and worst observations.
+    lanes = cell["instances"]
+    double_submissions = (cell["host_sample_rate"], cell["host_block_size"]) == (44_100, 128)
+    cell.update(passed=False, paced_callbacks=92 if double_submissions else 100,
+                delivery_us=[[5, 95 * lanes], [7, 4 * lanes], [31, lanes]],
+                summary=dict(quanta=100 * lanes, worst_us=31, p95_us=5, p99_us=7),
+                **errors)
+
+
 def _manifest(timing_overrides=None):
     timing_overrides = timing_overrides or {}
     timings = []
@@ -113,13 +125,163 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
             PROVIDER,
         )
 
-    def repinned(self, raw):
+    def inputs(self, raw, name=LITE):
         # Change the staged bytes, manifest and independent pin together so a
         # stale SHA cannot mask a missing semantic check.
         digest = hashlib.sha256(raw).hexdigest()
         manifest = json.loads(self.manifest)
-        manifest["records"][0]["sha256"] = digest
-        return self.generate(_json(manifest), {**self.pins, LITE: digest}, {**self.records, LITE: raw})
+        entry = next(row for row in manifest["records"] if row["filename"] == name)
+        entry["sha256"] = digest
+        return manifest, {**self.pins, name: digest}, {**self.records, name: raw}
+
+    def repinned(self, raw):
+        manifest, pins, records = self.inputs(raw)
+        return self.generate(_json(manifest), pins, records)
+
+    def assert_rejected(self, manifest, pins, records, reason):
+        data = _json(manifest)
+        with self.assertRaisesRegex(ValueError, reason):
+            self.generate(data, pins, records)
+        with self.assertRaisesRegex(ValueError, reason):
+            timing_link_blob(data, records, SDK, PROVIDER, "a" * 64, hashlib.sha256(data).hexdigest(), b"id")
+
+    def test_failed_four_preserves_record_identity_and_linked_observations(self):
+        record = _record("full")
+        _fail(record["cells"][5], missed=1, late=8)
+        record["cells"].reverse()
+        raw = _json(record) + b"\n"
+        manifest, pins, records = self.inputs(raw, FULL)
+        manifest["sdk_version"] = sdk = "1.321.0"
+        data = _json(manifest)
+        header = measured_header(data, pins, records, sdk, PROVIDER)
+        digest = hashlib.sha256(raw).digest()
+        self.assertIn(f'{{"{FULL}", "{digest.hex()}", "full"'.encode(), header)
+        self.assertEqual(header.count(b", false}"), 1)
+        self.assertIn(b"{48000, 64, 4, 31, 100, 400, false}", header)
+        self.assertEqual(header.count(b"{48000, 64, 4, 9, 10000, 450000, true}"), 1)
+        self.assertEqual(header.count(b"{48000, 128, 1, 9, 10000, 112500, true}"), 2)
+        self.assertEqual(header.count(b"{48000, 64, {1200, 50000}, {1200, 40000}}"), 2)
+
+        # Decode the existing v2 layout independently of the generator constants.
+        calibration = "a" * 64
+        timing = hashlib.sha256(data).hexdigest()
+        identity = timing_identity(calibration, timing, header)
+        blob = timing_link_blob(data, records, sdk, PROVIDER, calibration, timing, identity)
+        record_prefix = struct.Struct("<128s32s8s")
+        cell = struct.Struct("<IIIIQQQB7x")
+        pair = struct.Struct("<IIQQQQ")
+        stride = record_prefix.size + 12 * cell.size + 9 * pair.size
+        prefix = struct.pack("<32sIIII32s32s256s", b"T3K-A2-TIMING-LINK-v2", 2, 2, stride,
+                             len(identity), bytes.fromhex(calibration), bytes.fromhex(timing), identity)
+        self.assertEqual(blob[:len(prefix)], prefix)
+        self.assertEqual(len(blob), len(prefix) + 2 * stride)
+        full = len(prefix)
+        cells = full + record_prefix.size
+        self.assertEqual(blob[full:cells], record_prefix.pack(FULL.encode(), digest, b"full"))
+        self.assertEqual(cell.unpack_from(blob, cells + 5 * cell.size), (48000, 64, 4, 0, 31, 100, 400, 0))
+        self.assertEqual(pair.unpack_from(blob, cells + 12 * cell.size + 4 * pair.size),
+                         (48000, 64, 1200, 50000, 1200, 40000))
+        self.assertEqual(records[FULL], raw)
+        with self.assertRaisesRegex(ValueError, "hash mismatch"):
+            measured_header(data, pins, {**records, FULL: raw.rstrip()}, sdk, PROVIDER)
+
+    def test_full_length_failure_stays_false_only_on_its_host_and_tier(self):
+        record = _record("full")
+        record["cells"][5].update(paced_callbacks=112_500, passed=False, invalid=1)
+        manifest, pins, records = self.inputs(_json(record), FULL)
+        for entry in list(manifest["records"]):
+            name = entry["filename"].replace(MODEL, "Mac9,6")
+            other = json.loads(self.records[entry["filename"]])
+            other["machine"]["hardware_model"] = "Mac9,6"
+            records[name] = _json(other)
+            pins[name] = hashlib.sha256(records[name]).hexdigest()
+            manifest["records"].append(dict(entry, filename=name, sha256=pins[name]))
+        header = self.generate(_json(manifest), pins, records)
+        self.assertEqual(header.count(b"{48000, 64, 4, 9, 112500, 450000, false}"), 1)
+        self.assertEqual(header.count(b"{48000, 64, 4, 9, 10000, 450000, true}"), 3)
+
+    def test_each_record_needs_a_passed_baseline_and_exact_four_at_the_same_rate(self):
+        record = _record("lite")
+        for cell in record["cells"]:
+            if cell["instances"] == 1 and cell["host_sample_rate"] != 48_000:
+                _fail(cell, invalid=1)
+            elif cell["host_sample_rate"] == 48_000 and cell["host_block_size"] != 64 and cell["instances"] == 4:
+                _fail(cell, late=1)
+        # Only 48 kHz / 64 remains. Losing either dependency eliminates it,
+        # even with passing x4 cells at other rates and a healthy Full tier.
+        header = self.repinned(_json(record))
+        self.assertIn(b"{44100, 128, 1, 31, 92, 100, false}", header)
+        self.assertEqual(header.count(b", false}"), 4)
+        for index in (5, 7):
+            broken = json.loads(_json(record))
+            _fail(broken["cells"][index], missed=1)
+            with self.subTest(index=index):
+                self.assert_rejected(*self.inputs(_json(broken)), "no eligible")
+
+    def test_at_start_refusal_has_zero_samples_but_retains_its_shape(self):
+        record = _record("lite")
+        cell = record["cells"][5]
+        cell.update(passed=False, paced_callbacks=0, missed=1, delivery_us=[],
+                    summary=dict(quanta=0, worst_us=0, p95_us=0, p99_us=0))
+        self.assertIn(b"{48000, 64, 4, 0, 0, 0, false}", self.repinned(_json(record)))
+        cell["summary"]["worst_us"] = 1
+        self.assert_rejected(*self.inputs(_json(record)), "summary")
+
+    def test_malformed_failed_observations(self):
+        for change, reason in (
+            (dict(passed=0), "passed"), (dict(passed="false"), "passed"),
+            (dict(missed=0), "passed"), (dict(missed=True), "integer"),
+            (dict(late=1 << 63), "integer"), (dict(paced_callbacks=True), "integer"),
+            (dict(late=-1), "integer"), (dict(invalid=1.5), "integer"),
+            (dict(paced_callbacks=0), "paced_callbacks"), (dict(paced_callbacks=401), "bounds"),
+            (dict(paced_callbacks=1), "bounds"), (dict(missed=101), "bounds"),
+            (dict(late=401), "bounds"), (dict(invalid=401), "bounds"),
+            (dict(delivery_us=[]), "summary"),
+            (dict(delivery_us=[[0, 400]]), "positive integer"),
+            (dict(delivery_us=[[5, 1 << 32]]), "bin count"),
+            (dict(delivery_us=[[5, 380], [5, 16], [31, 4]]), "strictly rising"),
+            (dict(extra=1), "exactly"),
+        ):
+            record = _record("lite")
+            cell = record["cells"][5]
+            _fail(cell, missed=1)
+            cell.update(change)
+            with self.subTest(change=change):
+                self.assert_rejected(*self.inputs(_json(record)), reason)
+        for field in ("quanta", "p95_us", "p99_us", "worst_us"):
+            record = _record("lite")
+            cell = record["cells"][5]
+            _fail(cell, late=8)
+            cell["summary"][field] += 1
+            with self.subTest(field=field):
+                self.assert_rejected(*self.inputs(_json(record)), "summary")
+
+    def test_failure_does_not_excuse_other_cells_or_excluded_worker_timings(self):
+        record = _record("lite")
+        _fail(record["cells"][7], invalid=1)
+        for index in (0, 5):  # Active shape and excluded shape.
+            broken = json.loads(_json(record))
+            broken["cells"][index]["paced_callbacks"] = 9999
+            with self.subTest(index=index):
+                self.assert_rejected(*self.inputs(_json(broken)), "insufficient paced callbacks")
+            cell = broken["cells"][index]
+            cell["paced_callbacks"] = 10_000
+            cell["delivery_us"][0][1] -= 1
+            cell["summary"]["quanta"] -= 1
+            with self.subTest(index=index):
+                self.assert_rejected(*self.inputs(_json(broken)), "insufficient delivery")
+        for lane in ("single", "four"):
+            for field in ("submission_allowance_ns", "shortest_outer_gap_ns"):
+                manifest, pins, records = self.inputs(_json(record))
+                manifest["records"][0]["timings"][4][lane][field] = 0
+                with self.subTest(lane=lane, field=field):
+                    self.assert_rejected(manifest, pins, records, "positive integer")
+        manifest, pins, records = self.inputs(_json(record))
+        timings = manifest["records"][0]["timings"]
+        timings[4]["single"]["submission_allowance_ns"] += 1
+        self.assert_rejected(manifest, pins, records, "common")
+        timings.pop(4)
+        self.assert_rejected(manifest, pins, records, "exactly 9")
 
     def test_cell_set_and_pass_criteria(self):
         for key, value, reason in (

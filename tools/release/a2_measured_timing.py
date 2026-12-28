@@ -120,7 +120,8 @@ def _percentile(samples: list[list[int]], percent: int) -> int:
         seen += count
         if seen >= rank:
             return micros
-    raise ValueError("delivery histogram is empty")
+    # A failed run can stop before the first successful delivery.
+    return 0
 
 
 def _validate_timestamp(value: Any) -> None:
@@ -193,6 +194,7 @@ def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
     if not isinstance(cells, list) or len(cells) != 12:
         raise ValueError(f"record {filename} must contain exactly 12 cells")
     seen: set[tuple[int, int, int]] = set()
+    passed_keys: set[tuple[int, int, int]] = set()
     for index, cell_value in enumerate(cells):
         cell = _keys(
             cell_value,
@@ -206,17 +208,18 @@ def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
         if key in seen or key not in _EXPECTED_CELLS:
             raise ValueError(f"record {filename} has a noncanonical cell key: {key}")
         seen.add(key)
-        if instances == 1 and block != 128:
-            raise ValueError(f"record {filename} has an unsupported single-stream cell")
-        if _integer(cell["paced_callbacks"], f"record {filename}.cells[{index}].paced_callbacks") < 10_000:
-            raise ValueError(f"record {filename} has insufficient paced callbacks")
-        for name in ("missed", "late", "invalid"):
-            if _integer(cell[name], f"record {filename}.cells[{index}].{name}") != 0:
-                raise ValueError(f"record {filename} has a failed cell")
-        _boolean(cell["passed"], f"record {filename}.cells[{index}].passed", True)
+        label = f"record {filename}.cells[{index}]"
+        callbacks = _integer(cell["paced_callbacks"], f"{label}.paced_callbacks")
+        missed, late, invalid = (
+            _integer(cell[name], f"{label}.{name}") for name in ("missed", "late", "invalid")
+        )
+        has_errors = bool(missed or late or invalid)
+        if has_errors and cell["passed"] is True:
+            raise ValueError(f"{label} marks a failed cell as passed")
+        _boolean(cell["passed"], f"{label}.passed", not has_errors)
 
         samples = cell["delivery_us"]
-        if not isinstance(samples, list) or not samples:
+        if not isinstance(samples, list) or (not samples and cell["passed"]):
             raise ValueError(f"record {filename} has an empty delivery histogram")
         previous = 0
         total = 0
@@ -241,26 +244,65 @@ def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
             raise ValueError(f"record {filename} p95 summary does not match its histogram")
         if _integer(summary["p99_us"], "summary.p99_us") != _percentile(normalized_samples, 99):
             raise ValueError(f"record {filename} p99 summary does not match its histogram")
-        if total < 112_500 * instances or summary["worst_us"] <= 0:
-            raise ValueError(f"record {filename} has insufficient delivery evidence")
+        if cell["passed"]:
+            if callbacks < 10_000:
+                raise ValueError(f"{label} has insufficient paced callbacks")
+            if total < 112_500 * instances:
+                raise ValueError(f"{label} has insufficient delivery evidence")
+            passed_keys.add(key)
+        else:
+            # A failure can end a callback after submitting only some lanes.
+            # The producer excludes the terminal callback on refusal. At
+            # 44.1 kHz / 128 it can submit two 48 kHz quanta in one callback.
+            double = (rate, block) == (44_100, 128)
+            submitted = callbacks
+            if double and callbacks:
+                first = (376 * rate - 1) // 48_000
+                submitted = min(112_500, (first + callbacks) * 48_000 // rate - 375)
+            if callbacks > (103_359 if double else 112_500) or (not callbacks and total > instances * 2):
+                raise ValueError(f"{label} invalid paced_callbacks for failed cell")
+            attempts = total + missed
+            partial = (2 if double else 1) if missed else 0
+            warmup = not callbacks and not total and missed + invalid <= 375 * instances
+            if not warmup and not (submitted * instances <= attempts <= (submitted + partial) * instances):
+                raise ValueError(f"{label} delivery count outside paced callback bounds")
+            if total > 112_500 * instances or late > total or (not warmup and invalid > total):
+                raise ValueError(f"{label} failed cell counters exceed observation bounds")
     if seen != _EXPECTED_CELLS:
         raise ValueError(f"record {filename} does not cover the required 12 cells")
+    # Both lane counts depend on the rate baseline and the exact four-stream
+    # cell. A passing observation alone cannot qualify a shape in this record.
+    if not any((rate, 128, 1) in passed_keys and (rate, block, 4) in passed_keys
+               for rate, block in _EXPECTED_TIMINGS):
+        raise ValueError(f"record {filename} has no eligible rate/block pair")
     return value
 
 
-def _validate_timing(timing_value: Any, filename: str, index: int) -> tuple[int, int, int]:
-    timing = _keys(timing_value, {"sample_rate", "block_frames", "single", "four"}, f"manifest {filename}.timings[{index}]")
-    rate = _integer(timing["sample_rate"], f"manifest {filename}.timings[{index}].sample_rate")
-    block = _integer(timing["block_frames"], f"manifest {filename}.timings[{index}].block_frames")
-    if (rate, block) not in _EXPECTED_TIMINGS:
-        raise ValueError(f"manifest {filename} has a noncanonical timing key")
-    for lane_name in ("single", "four"):
-        lane = _keys(timing[lane_name], {"submission_allowance_ns", "shortest_outer_gap_ns"}, f"manifest {filename}.timings[{index}].{lane_name}")
-        _integer(lane["submission_allowance_ns"], f"manifest {filename}.{lane_name}.submission_allowance_ns", positive=True)
-        _integer(lane["shortest_outer_gap_ns"], f"manifest {filename}.{lane_name}.shortest_outer_gap_ns", positive=True)
-        # Keep the original observation. The selector caps its usable
-        # gap at the nominal period and also checks the other lane count.
-    return rate, block, index
+def _validate_timings(timings: Any, filename: str, target: tuple[str, str],
+                      allowances: dict[tuple[str, str], int]) -> None:
+    # Worker runs are independent of calibration, including excluded shapes.
+    if not isinstance(timings, list) or len(timings) != 9:
+        raise ValueError(f"manifest {filename} must contain exactly 9 timings")
+    seen: set[tuple[int, int]] = set()
+    for index, value in enumerate(timings):
+        label = f"manifest {filename}.timings[{index}]"
+        timing = _keys(value, {"sample_rate", "block_frames", "single", "four"}, label)
+        rate = _integer(timing["sample_rate"], f"{label}.sample_rate")
+        block = _integer(timing["block_frames"], f"{label}.block_frames")
+        if (rate, block) not in _EXPECTED_TIMINGS:
+            raise ValueError(f"manifest {filename} has a noncanonical timing key")
+        if (rate, block) in seen:
+            raise ValueError(f"manifest {filename} has duplicate timing keys")
+        seen.add((rate, block))
+        for name in ("single", "four"):
+            lane = _keys(timing[name], {"submission_allowance_ns", "shortest_outer_gap_ns"}, f"{label}.{name}")
+            allowance = _integer(lane["submission_allowance_ns"], f"{label}.{name}.submission_allowance_ns", positive=True)
+            if allowances.setdefault(target, allowance) != allowance:
+                raise ValueError(f"submission allowance is not common for {target[0]}-{target[1]}")
+            # Preserve the original gap. The selector caps it at the nominal period.
+            _integer(lane["shortest_outer_gap_ns"], f"{label}.{name}.shortest_outer_gap_ns", positive=True)
+    if seen != _EXPECTED_TIMINGS:
+        raise ValueError(f"manifest {filename} does not cover all nine timing keys")
 
 
 def _cpp_string(value: str) -> str:
@@ -273,9 +315,10 @@ def _cpp_record(value: dict[str, Any], filename: str, digest: str, tier: str, ti
     for cell in cells:
         summary = cell["summary"]
         cell_lines.append(
-            "        {{{}, {}, {}, {}, {}, {}, true}}".format(
+            "        {{{}, {}, {}, {}, {}, {}, {}}}".format(
                 cell["host_sample_rate"], cell["host_block_size"], cell["instances"],
                 summary["worst_us"], cell["paced_callbacks"], summary["quanta"],
+                "true" if cell["passed"] else "false",
             )
         )
     timing_lines = []
@@ -329,6 +372,7 @@ def timing_link_blob(data: bytes, records: dict[str, bytes], sdk_version: str,
     # any values into the linked representation.
     rows = []
     names = set()
+    allowances: dict[tuple[str, str], int] = {}
     for entry_value in entries:
         entry = _keys(entry_value, {"filename", "sha256", "timings"}, "approval manifest record")
         filename = _text(entry["filename"], "approval manifest filename")
@@ -339,18 +383,8 @@ def timing_link_blob(data: bytes, records: dict[str, bytes], sdk_version: str,
         digest = _digest(entry["sha256"], f"approval manifest {filename}.sha256")
         if filename not in records or hashlib.sha256(records[filename]).hexdigest() != digest:
             raise ValueError(f"staged record hash mismatch for {filename}")
-        if not isinstance(entry["timings"], list) or len(entry["timings"]) != 9:
-            raise ValueError(f"manifest {filename} must contain exactly 9 timings")
-        seen = set()
-        timings = []
-        for index, timing in enumerate(entry["timings"]):
-            rate, block, _ = _validate_timing(timing, filename, index)
-            if (rate, block) in seen:
-                raise ValueError(f"manifest {filename} has duplicate timing keys")
-            seen.add((rate, block))
-            timings.append(timing)
-        if seen != _EXPECTED_TIMINGS:
-            raise ValueError(f"manifest {filename} does not cover all nine timing keys")
+        timings = entry["timings"]
+        _validate_timings(timings, filename, identity_parts[:2], allowances)
         record = _validate_record(records[filename], identity_parts[2], filename)
         cells = sorted(record["cells"],
                        key=lambda cell: (cell["host_sample_rate"], cell["host_block_size"], cell["instances"]))
@@ -421,12 +455,12 @@ def measured_header(data: bytes, pins: dict[str, str], records: dict[str, bytes]
     if not isinstance(pins, dict) or not isinstance(records, dict):
         raise ValueError("pins and records must be dictionaries")
 
-    pin_names: dict[str, tuple[str, str, str]] = {}
+    pin_names: set[str] = set()
     for name, digest in pins.items():
-        identity = _filename(name)
-        if name.lower() in {existing.lower() for existing in pin_names}:
+        _filename(name)
+        if name.lower() in pin_names:
             raise ValueError(f"duplicate or case-colliding pinned filename: {name}")
-        pin_names[name] = identity
+        pin_names.add(name.lower())
         _digest(digest, f"pin {name}")
     if set(records) != set(pins):
         raise ValueError("records and pins must have the same filenames")
@@ -437,6 +471,8 @@ def measured_header(data: bytes, pins: dict[str, str], records: dict[str, bytes]
     revisions = set()
     devices = {}
     programs = {}
+    allowances: dict[tuple[str, str], int] = {}
+    targets: dict[tuple[str, str], set[str]] = {}
     manifest_records = manifest["records"]
     if not isinstance(manifest_records, list) or not manifest_records:
         raise ValueError("approval manifest records must be a nonempty list")
@@ -453,22 +489,14 @@ def measured_header(data: bytes, pins: dict[str, str], records: dict[str, bytes]
         if filename not in records or hashlib.sha256(records[filename]).hexdigest() != digest:
             raise ValueError(f"staged record hash mismatch for {filename}")
         timings = entry["timings"]
-        if not isinstance(timings, list) or len(timings) != 9:
-            raise ValueError(f"manifest {filename} must contain exactly 9 timings")
-        seen_timings: set[tuple[int, int]] = set()
-        for timing_index, timing in enumerate(timings):
-            rate, block, _ = _validate_timing(timing, filename, timing_index)
-            if (rate, block) in seen_timings:
-                raise ValueError(f"manifest {filename} has duplicate timing keys")
-            seen_timings.add((rate, block))
-        if seen_timings != _EXPECTED_TIMINGS:
-            raise ValueError(f"manifest {filename} does not cover all nine timing keys")
+        target = identity[:2]
+        targets.setdefault(target, set()).add(identity[2])
+        _validate_timings(timings, filename, target, allowances)
         record = _validate_record(records[filename], identity[2], filename)
         sdk = record["sdk"]
         revisions.add((sdk["revision"], sdk["dawn_revision"]))
         if len(revisions) != 1:
             raise ValueError("calibration records disagree on SDK or Dawn revision")
-        target = identity[:2]
         # Match Pulp same_gpu. The native registry ID lasts only until
         # restart. Each signed-off record digest still covers that field.
         stable_gpu = {key: value for key, value in record["gpu"].items() if key != "registry_id"}
@@ -483,18 +511,6 @@ def measured_header(data: bytes, pins: dict[str, str], records: dict[str, bytes]
     if set(entries) != set(pins) or set(entries) != set(records):
         raise ValueError("manifest, pins, and staged records must be bijective")
 
-    targets: dict[tuple[str, str], set[str]] = {}
-    allowances: dict[tuple[str, str], int] = {}
-    for filename, (tier, timings) in entries.items():
-        model, os_build, _ = pin_names[filename]
-        target = (model, os_build)
-        targets.setdefault(target, set()).add(tier)
-        for timing in timings:
-            for lane_name in ("single", "four"):
-                allowance = timing[lane_name]["submission_allowance_ns"]
-                previous = allowances.setdefault(target, allowance)
-                if allowance != previous:
-                    raise ValueError(f"submission allowance is not common for {model}-{os_build}")
     if any(tiers != {"lite", "full"} for tiers in targets.values()):
         raise ValueError("each canonical target must have both lite and full records")
 

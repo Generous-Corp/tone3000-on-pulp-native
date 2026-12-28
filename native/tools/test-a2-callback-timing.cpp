@@ -172,22 +172,90 @@ void checkTimingApprovalIdentity() {
           "lease and host must both explain the A2 stream limit and CPU fallback");
 
   for (const auto why : {Reason::missing_approval, Reason::identity_mismatch, Reason::incomplete_approval,
-                         Reason::inconsistent_approval, Reason::unsupported_profile, Reason::deadline_too_tight}) {
+                         Reason::failed_cell, Reason::inconsistent_approval,
+                         Reason::unsupported_profile, Reason::deadline_too_tight}) {
     const auto explanation = t3k::explainA2Gpu(timingSelectionReasonName(why));
     require(!explanation.summary.empty() && explanation.summary != t3k::explainA2Gpu("unknown").summary &&
                 explanation.detail.find("Using CPU") != std::string_view::npos,
             "timing refusal lost its CPU status");
   }
   require(timingSelectionReasonName(Reason::identity_mismatch) == "timing_approval_mismatch" &&
-              timingSelectionReasonName(Reason::missing_approval) == "no_timing_approval",
+              timingSelectionReasonName(Reason::missing_approval) == "no_timing_approval" &&
+              timingSelectionReasonName(Reason::failed_cell) == "failed_cell",
           "missing and mismatched timing evidence must remain distinct");
+}
+
+void checkFailedCellDependencies() {
+  using namespace t3k::a2;
+  using Reason = TimingSelectionReason;
+  const auto approval = syntheticTimingApproval();
+  const auto findCell = [](MeasuredTimingApproval& candidate, std::uint32_t rate,
+                           std::uint32_t frames, std::uint32_t instances) -> MeasuredTimingCell& {
+    for (auto& cell : candidate.cells)
+      if (cell.sample_rate == rate && cell.block_frames == frames && cell.instances == instances)
+        return cell;
+    throw std::runtime_error("synthetic approval is missing a calibration key");
+  };
+  const auto select = [](const MeasuredTimingApproval& candidate, std::uint32_t rate,
+                         std::uint32_t frames) {
+    return selectMeasuredTiming(&candidate, "record", "digest", "lite", rate, frames);
+  };
+
+  // A failed four-stream observation is retained as-is and rejects that exact
+  // shape, even when the active host has only one stream. Other shapes remain
+  // independently selectable when their own dependencies pass.
+  for (std::size_t i = 0; i < expected_cells.size(); ++i) {
+    const auto& shape = expected_cells[i];
+    auto failedFour = approval;
+    auto& four = findCell(failedFour, shape.rate, shape.host_frames, 4);
+    four.worst_delivery_us = 0;
+    four.paced_callbacks = 1;
+    four.paced_quanta = 0;
+    four.passed = false;
+    require(select(failedFour, shape.rate, shape.host_frames).reason == Reason::failed_cell,
+            "failed four-stream cell was accepted for its exact shape");
+    const auto& unrelated = expected_cells[(i + 1) % expected_cells.size()];
+    require(select(failedFour, unrelated.rate, unrelated.host_frames).valid,
+            "an unrelated failed four-stream cell blocked a measured shape");
+  }
+
+  auto multiple = approval;
+  findCell(multiple, 48'000, 64, 4).passed = false;
+  findCell(multiple, 96'000, 128, 1).passed = false;
+  for (const auto& shape : expected_cells) {
+    const bool excluded = shape.rate == 96'000 ||
+                          (shape.rate == 48'000 && shape.host_frames == 64);
+    const auto result = select(multiple, shape.rate, shape.host_frames);
+    require(result.reason == (excluded ? Reason::failed_cell : Reason::selected),
+            "two independent failures changed the wrong set of shapes");
+  }
+  findCell(multiple, 48'000, 64, 4).worst_delivery_us = 0;
+  require(select(multiple, 44'100, 128).reason == Reason::inconsistent_approval,
+          "contradictory failed delivery fields escaped the structural audit");
+
+  // The only single-stream observation is the 128-frame baseline for a rate.
+  // It is a dependency of every block at that rate, including four streams.
+  for (const auto rate : {44'100u, 48'000u, 96'000u}) {
+    auto failedSingle = approval;
+    auto& single = findCell(failedSingle, rate, 128, 1);
+    single.worst_delivery_us = 0;
+    single.paced_callbacks = 0;
+    single.paced_quanta = 0;
+    single.passed = false;
+    for (const auto frames : {32u, 64u, 128u})
+      require(select(failedSingle, rate, frames).reason == Reason::failed_cell,
+              "failed single-stream baseline did not disqualify its whole rate");
+    const auto unrelatedRate = rate == 44'100 ? 48'000 : 44'100;
+    require(select(failedSingle, unrelatedRate, 32).valid,
+            "an unrelated failed single-stream rate blocked a measured shape");
+  }
 }
 
 void checkTimingEvidence() {
   using namespace t3k::a2;
   using Reason = TimingSelectionReason;
   const auto approval = syntheticTimingApproval();
-  // Corruption anywhere invalidates the matrix, even outside the requested rate.
+  // Structural corruption anywhere invalidates the matrix, even outside the requested rate.
   const auto reason = [](const MeasuredTimingApproval& candidate) {
     return selectMeasuredTiming(&candidate, "record", "digest", "lite", 44'100, 32).reason;
   };
@@ -208,7 +276,22 @@ void checkTimingEvidence() {
   require(reason(bad) == Reason::inconsistent_approval, "unmeasured stream count was accepted");
   bad = approval;
   bad.cells[9].passed = false;
-  require(reason(bad) == Reason::incomplete_approval, "failed single-stream cell was accepted");
+  require(reason(bad) == Reason::failed_cell, "failed single-stream cell was accepted");
+  bad = approval;
+  bad.cells[9].passed = false;
+  bad.cells[9].worst_delivery_us = 0;
+  bad.cells[9].paced_callbacks = 0;
+  bad.cells[9].paced_quanta = 0;
+  require(reason(bad) == Reason::failed_cell,
+          "a failed observation with short counts was treated as missing");
+  bad = approval;
+  bad.cells[9].passed = false;
+  bad.cells[9].worst_delivery_us = 0;
+  bad.cells[9].paced_callbacks = 0;
+  bad.cells[9].paced_quanta = 0;
+  bad.cells[10] = bad.cells[9];
+  require(reason(bad) == Reason::incomplete_approval,
+          "duplicate failed calibration key was accepted");
   bad = approval;
   --bad.cells[9].paced_callbacks;
   require(reason(bad) == Reason::incomplete_approval, "short calibration run was accepted");
@@ -704,6 +787,7 @@ int main() try {
   checkMeasuredTimingSelector();
   checkTimingApprovalIdentity();
   checkPriorFullFailure();
+  checkFailedCellDependencies();
   checkTimingEvidence();
   checkScheduleStops();
   checkInheritedPendingHandoff();

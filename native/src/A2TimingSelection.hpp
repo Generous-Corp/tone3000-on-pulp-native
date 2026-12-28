@@ -177,9 +177,9 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
   // Nine exact four-stream keys followed by three single-stream rate keys.
   // Index by key because the producer interleaves the two sets in its record.
   std::array<std::uint64_t, a2TimingApprovalCellCount> delivery{};
+  std::array<bool, a2TimingApprovalCellCount> seen{};
+  std::array<bool, a2TimingApprovalCellCount> failed{};
   for (const auto& cell : approval->cells) {
-    if (!cell.passed || !cell.worst_delivery_us || cell.paced_callbacks < a2TimingMinimumPacedCallbacks)
-      return {.reason = TimingSelectionReason::incomplete_approval};
     if (!a2TimingRate(cell.sample_rate) || !a2TimingBlock(cell.block_frames))
       return {.reason = TimingSelectionReason::unsupported_profile};
     const bool single = cell.instances == a2TimingLaneSingle;
@@ -187,10 +187,23 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
       return {.reason = TimingSelectionReason::inconsistent_approval};
     const auto index = single ? a2TimingShapeCellCount + a2TimingRateIndex(cell.sample_rate)
                               : a2TimingShapeIndex(cell.sample_rate, cell.block_frames);
-    if (delivery[index] || cell.paced_quanta / cell.instances < a2TimingMinimumPacedQuantaPerLane)
+    if (seen[index])
+      return {.reason = TimingSelectionReason::incomplete_approval};
+    seen[index] = true;
+    failed[index] = !cell.passed;
+    // Failed observations may stop early or have no successful return.
+    // Zero quanta and a zero worst time must agree even on excluded cells.
+    if (!cell.passed && ((cell.paced_quanta == 0) != (cell.worst_delivery_us == 0)))
+      return {.reason = TimingSelectionReason::inconsistent_approval};
+    if (cell.passed &&
+        (!cell.worst_delivery_us || cell.paced_callbacks < a2TimingMinimumPacedCallbacks ||
+         cell.paced_quanta / cell.instances < a2TimingMinimumPacedQuantaPerLane))
       return {.reason = TimingSelectionReason::incomplete_approval};
     delivery[index] = cell.worst_delivery_us;
   }
+
+  for (const auto present : seen)
+    if (!present) return {.reason = TimingSelectionReason::incomplete_approval};
 
   std::array<const MeasuredTimingPair*, a2TimingShapeCellCount> pairs{};
   for (const auto& pair : approval->timings) {
@@ -203,6 +216,9 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
     pairs[index] = &pair;
   }
 
+  for (const auto* pair : pairs)
+    if (!pair) return {.reason = TimingSelectionReason::incomplete_approval};
+
   // Both fixed-size tables now cover every key exactly once.
   // Full 101 on this Mac missed a deadline before its record was refused.
   // All instances use the four-stream observation, even a single plugin.
@@ -212,8 +228,11 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
     return {.reason = TimingSelectionReason::failed_cell};
 
   const auto shape = a2TimingShapeIndex(hostRate, frames);
+  const auto singleIndex = a2TimingShapeCellCount + a2TimingRateIndex(hostRate);
+  if (failed[shape] || failed[singleIndex])
+    return {.reason = TimingSelectionReason::failed_cell};
   const auto& selected = *pairs[shape];
-  const auto singleAtRate = delivery[a2TimingShapeCellCount + a2TimingRateIndex(hostRate)];
+  const auto singleAtRate = delivery[singleIndex];
   const auto worstDelivery = std::max(delivery[shape], singleAtRate);
   const auto submissionAllowance =
       std::max(selected.single.submission_allowance_ns, selected.four.submission_allowance_ns);
