@@ -23,11 +23,13 @@ inline A2GpuExplanation explainA2Status(pulp::gpu_audio::GpuA2Status status) noe
 // factory copies descriptors and weights. Keep the selected mono CPU kernel
 // alive until the node releases. Host timing comes from the caller, never a
 // guessed time based on one internal quantum.
+template <class Factory = decltype(&pulp::gpu_audio::make_gpu_neural_model)>
 inline pulp::gpu_audio::GpuNeuralModelResult makeA2Request(
     std::span<const uint8_t> bytes, double modelSize,
     const pulp::gpu_audio::GpuNeuralCpuKernel& cpu, pulp::gpu_audio::GpuA2HostSetup host,
     const pulp::gpu_audio::GpuA2CalibrationResult& calibration, uint32_t slots,
-    uint32_t maxInflight, std::size_t* selectedIndex = nullptr) {
+    uint32_t maxInflight, std::size_t* selectedIndex = nullptr,
+    Factory makeModel = &pulp::gpu_audio::make_gpu_neural_model) {
   using namespace pulp::gpu_audio;
   // Match the Pulp A2 session limits before allocating imported weights.
   if (slots < 2 || slots > 64 || !maxInflight || maxInflight > slots)
@@ -60,7 +62,7 @@ inline pulp::gpu_audio::GpuNeuralModelResult makeA2Request(
   request.a2_gpu = &session;
   request.a2_calibration = calibration;
   request.a2_host = host;
-  auto result = make_gpu_neural_model(request);
+  auto result = makeModel(request);
   if (result && selectedIndex) *selectedIndex = model->index;
   return result;
 }
