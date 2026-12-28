@@ -370,6 +370,52 @@ def _validate_timings(timings: Any, filename: str, target: tuple[str, str],
         raise ValueError(f"manifest {filename} does not cover all nine timing keys")
 
 
+def _has_selectable_timing_pair(record: dict[str, Any], timings: list[dict[str, Any]]) -> bool:
+    cells = {
+        (cell["host_sample_rate"], cell["host_block_size"], cell["instances"]): cell
+        for cell in record["cells"]
+    }
+    for timing in timings:
+        rate = timing["sample_rate"]
+        block = timing["block_frames"]
+        baseline = cells[(rate, 128, 1)]
+        four = cells[(rate, block, 4)]
+        if not baseline["passed"] or not four["passed"]:
+            continue
+
+        # Keep this calculation in lockstep with measuredCallbackTiming in
+        # native/src/A2CallbackTiming.hpp. A positive gap is insufficient when
+        # the provider reserve and measured delivery time leave no strict
+        # integer callback window.
+        worst_delivery_us = max(baseline["summary"]["worst_us"], four["summary"]["worst_us"])
+        submission_allowance_ns = max(
+            timing["single"]["submission_allowance_ns"],
+            timing["four"]["submission_allowance_ns"],
+        )
+        shortest_outer_gap_ns = min(
+            timing["single"]["shortest_outer_gap_ns"],
+            timing["four"]["shortest_outer_gap_ns"],
+        )
+        brought = block * 48_000
+        needed = rate * 128
+        callbacks = 3 * needed // brought
+        high = min(1_000_000_000 * block // rate, shortest_outer_gap_ns)
+        available = callbacks * high
+        if (submission_allowance_ns >= available or
+                worst_delivery_us > (available - submission_allowance_ns) // 1_200):
+            continue
+        required = worst_delivery_us * 1_200 + submission_allowance_ns
+        low = (required + callbacks - 1) // callbacks
+        if low + 1 < high:
+            return True
+    return False
+
+
+def _validate_runtime_timing(record: dict[str, Any], timings: list[dict[str, Any]], filename: str) -> None:
+    if filename != _EVIDENCE_ONLY and not _has_selectable_timing_pair(record, timings):
+        raise ValueError(f"record {filename} has no selectable timing window")
+
+
 def _cpp_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -409,6 +455,83 @@ def _cpp_record(value: dict[str, Any], filename: str, digest: str, tier: str, ti
     )
 
 
+def _validated_approvals(data: bytes, records: dict[str, bytes], sdk_version: str, provider_build: str,
+                         pins: dict[str, str] | None = None):
+    """Check all staged records before either output can omit evidence-only rows."""
+    _text(sdk_version, "sdk_version", pattern=_BUILD_ID)
+    _text(provider_build, "provider_build", pattern=_BUILD_ID)
+    manifest = _keys(_load_json(data, "approval manifest"), {"sdk_version", "provider_build", "records"}, "approval manifest")
+    if manifest["sdk_version"] != sdk_version or manifest["provider_build"] != provider_build:
+        raise ValueError("approval manifest version does not match the supplied release pins")
+    if not isinstance(records, dict) or any(type(raw) is not bytes for raw in records.values()):
+        raise ValueError("every staged record must be bytes")
+    external_pins = pins is not None
+    if not external_pins:
+        pins = {name: hashlib.sha256(raw).hexdigest() for name, raw in records.items()}
+    if not isinstance(pins, dict):
+        raise ValueError("pins and records must be dictionaries")
+
+    pin_names: set[str] = set()
+    for name, digest in pins.items():
+        _filename(name)
+        if name.lower() in pin_names:
+            raise ValueError(f"duplicate or case-colliding pinned filename: {name}")
+        pin_names.add(name.lower())
+        _digest(digest, f"pin {name}")
+    if set(records) != set(pins):
+        raise ValueError("records and pins must have the same filenames")
+
+    validated = {}
+    revisions = set()
+    devices = {}
+    programs = {}
+    allowances: dict[tuple[str, str], int] = {}
+    targets: dict[tuple[str, str], set[str]] = {}
+    manifest_records = manifest["records"]
+    if not isinstance(manifest_records, list) or not manifest_records:
+        raise ValueError("approval manifest records must be a nonempty list")
+    entries: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+    for index, entry_value in enumerate(manifest_records):
+        entry = _keys(entry_value, {"filename", "sha256", "timings"}, f"approval manifest records[{index}]")
+        filename = _text(entry["filename"], f"approval manifest records[{index}].filename")
+        identity = _filename(filename)
+        if filename.lower() in {existing.lower() for existing in entries}:
+            raise ValueError(f"duplicate or case-colliding manifest filename: {filename}")
+        digest = _digest(entry["sha256"], f"approval manifest {filename}.sha256")
+        if external_pins and (filename not in pins or pins[filename] != digest):
+            raise ValueError(f"manifest and pin digest mismatch for {filename}")
+        if filename not in records or hashlib.sha256(records[filename]).hexdigest() != digest:
+            raise ValueError(f"staged record hash mismatch for {filename}")
+        timings = entry["timings"]
+        target = identity[:2]
+        targets.setdefault(target, set()).add(identity[2])
+        _validate_timings(timings, filename, target, allowances)
+        record = _validate_record(records[filename], identity[2], filename)
+        sdk = record["sdk"]
+        revisions.add((sdk["revision"], sdk["dawn_revision"]))
+        if len(revisions) != 1:
+            raise ValueError("calibration records disagree on SDK or Dawn revision")
+        # Match Pulp same_gpu. The native registry ID lasts only until
+        # restart. Each signed-off record digest still covers that field.
+        stable_gpu = {key: value for key, value in record["gpu"].items() if key != "registry_id"}
+        if devices.setdefault(target, stable_gpu) != stable_gpu:
+            raise ValueError("calibration records disagree on the target GPU")
+        program = sdk["a2_program_sha256"]
+        if programs.setdefault(identity[2], program) != program:
+            raise ValueError("calibration records disagree on the A2 program")
+        _validate_runtime_timing(record, timings, filename)
+        validated[filename] = record
+        entries[filename] = (identity[2], timings)
+
+    if set(entries) != set(pins) or set(entries) != set(records):
+        raise ValueError("manifest, pins, and staged records must be bijective")
+
+    if any(tiers != {"lite", "full"} for tiers in targets.values()):
+        raise ValueError("each canonical target must have both lite and full records")
+
+    return validated, entries, pins
+
+
 def timing_link_blob(data: bytes, records: dict[str, bytes], sdk_version: str,
                     provider_build: str, calibration_sha256: str,
                     timing_sha256: str, identity: bytes) -> bytes:
@@ -419,38 +542,15 @@ def timing_link_blob(data: bytes, records: dict[str, bytes], sdk_version: str,
     manifest, while the release verifier compares the section with a fresh
     serialization of the independent inputs.
     """
-    _text(sdk_version, "sdk_version", pattern=_BUILD_ID)
-    _text(provider_build, "provider_build", pattern=_BUILD_ID)
-    manifest = _keys(_load_json(data, "approval manifest"),
-                     {"sdk_version", "provider_build", "records"}, "approval manifest")
-    if manifest["sdk_version"] != sdk_version or manifest["provider_build"] != provider_build:
-        raise ValueError("approval manifest version does not match the supplied release pins")
     if not _SHA256.fullmatch(calibration_sha256) or not _SHA256.fullmatch(timing_sha256):
         raise ValueError("expected independent approval hashes")
     if type(identity) is not bytes or len(identity) >= LINK_IDENTITY_SIZE:
         raise ValueError("timing identity exceeds linked-section capacity")
-    entries = manifest["records"]
-    if not isinstance(entries, list) or not entries:
-        raise ValueError("approval manifest records must be a nonempty list")
-
-    # Validate the same record contract used by measured_header before copying
-    # any values into the linked representation.
+    validated, entries, digests = _validated_approvals(data, records, sdk_version, provider_build)
     rows = []
-    names = set()
-    allowances: dict[tuple[str, str], int] = {}
-    for entry_value in entries:
-        entry = _keys(entry_value, {"filename", "sha256", "timings"}, "approval manifest record")
-        filename = _text(entry["filename"], "approval manifest filename")
-        if filename in names or filename.lower() in {name.lower() for name in names}:
-            raise ValueError(f"duplicate or case-colliding manifest filename: {filename}")
-        names.add(filename)
-        identity_parts = _filename(filename)
-        digest = _digest(entry["sha256"], f"approval manifest {filename}.sha256")
-        if filename not in records or hashlib.sha256(records[filename]).hexdigest() != digest:
-            raise ValueError(f"staged record hash mismatch for {filename}")
-        timings = entry["timings"]
-        _validate_timings(timings, filename, identity_parts[:2], allowances)
-        record = _validate_record(records[filename], identity_parts[2], filename)
+    for filename, (kind, timings) in entries.items():
+        record = validated[filename]
+        digest = digests[filename]
         if filename == _EVIDENCE_ONLY:
             continue
         cells = sorted(record["cells"],
@@ -464,7 +564,7 @@ def timing_link_blob(data: bytes, records: dict[str, bytes], sdk_version: str,
             timing["single"]["submission_allowance_ns"], timing["single"]["shortest_outer_gap_ns"],
             timing["four"]["submission_allowance_ns"], timing["four"]["shortest_outer_gap_ns"])
             for timing in sorted(timings, key=lambda item: (item["sample_rate"], item["block_frames"])))
-        tier = identity_parts[2].encode("ascii")
+        tier = kind.encode("ascii")
         if len(filename.encode("utf-8")) >= LINK_RECORD_NAME_SIZE:
             raise ValueError("record filename exceeds linked-section capacity")
         rows.append((filename, LINK_RECORD_PREFIX.pack(filename.encode("utf-8"), bytes.fromhex(digest),
@@ -472,8 +572,6 @@ def timing_link_blob(data: bytes, records: dict[str, bytes], sdk_version: str,
                      cell_bytes + timing_bytes))
     if not rows:
         raise ValueError("no eligible timing approvals")
-    if set(records) != names:
-        raise ValueError("manifest and staged records must be bijective")
     identity_field = identity + b"\0" * (LINK_IDENTITY_SIZE - len(identity))
     header = LINK_HEADER.pack(LINK_MAGIC.ljust(LINK_MAGIC_SIZE, b"\0"), 2, len(rows),
                               LINK_RECORD_PREFIX.size + 12 * LINK_CELL.size + 9 * LINK_TIMING.size,
@@ -516,72 +614,9 @@ def timing_link_checksum(blob: bytes) -> int:
 
 def measured_header(data: bytes, pins: dict[str, str], records: dict[str, bytes], sdk_version: str, provider_build: str) -> bytes:
     """Validate pinned calibration evidence and return ``A2MeasuredTimingApprovals.hpp`` bytes."""
-    _text(sdk_version, "sdk_version", pattern=_BUILD_ID)
-    _text(provider_build, "provider_build", pattern=_BUILD_ID)
-    manifest = _keys(_load_json(data, "approval manifest"), {"sdk_version", "provider_build", "records"}, "approval manifest")
-    if manifest["sdk_version"] != sdk_version or manifest["provider_build"] != provider_build:
-        raise ValueError("approval manifest version does not match the supplied release pins")
-    if not isinstance(pins, dict) or not isinstance(records, dict):
+    if not isinstance(pins, dict):
         raise ValueError("pins and records must be dictionaries")
-
-    pin_names: set[str] = set()
-    for name, digest in pins.items():
-        _filename(name)
-        if name.lower() in pin_names:
-            raise ValueError(f"duplicate or case-colliding pinned filename: {name}")
-        pin_names.add(name.lower())
-        _digest(digest, f"pin {name}")
-    if set(records) != set(pins):
-        raise ValueError("records and pins must have the same filenames")
-    if any(type(raw) is not bytes for raw in records.values()):
-        raise ValueError("every staged record must be bytes")
-
-    validated = {}
-    revisions = set()
-    devices = {}
-    programs = {}
-    allowances: dict[tuple[str, str], int] = {}
-    targets: dict[tuple[str, str], set[str]] = {}
-    manifest_records = manifest["records"]
-    if not isinstance(manifest_records, list) or not manifest_records:
-        raise ValueError("approval manifest records must be a nonempty list")
-    entries: dict[str, tuple[str, list[dict[str, Any]]]] = {}
-    for index, entry_value in enumerate(manifest_records):
-        entry = _keys(entry_value, {"filename", "sha256", "timings"}, f"approval manifest records[{index}]")
-        filename = _text(entry["filename"], f"approval manifest records[{index}].filename")
-        identity = _filename(filename)
-        if filename.lower() in {existing.lower() for existing in entries}:
-            raise ValueError(f"duplicate or case-colliding manifest filename: {filename}")
-        digest = _digest(entry["sha256"], f"approval manifest {filename}.sha256")
-        if filename not in pins or pins[filename] != digest:
-            raise ValueError(f"manifest and pin digest mismatch for {filename}")
-        if filename not in records or hashlib.sha256(records[filename]).hexdigest() != digest:
-            raise ValueError(f"staged record hash mismatch for {filename}")
-        timings = entry["timings"]
-        target = identity[:2]
-        targets.setdefault(target, set()).add(identity[2])
-        _validate_timings(timings, filename, target, allowances)
-        record = _validate_record(records[filename], identity[2], filename)
-        sdk = record["sdk"]
-        revisions.add((sdk["revision"], sdk["dawn_revision"]))
-        if len(revisions) != 1:
-            raise ValueError("calibration records disagree on SDK or Dawn revision")
-        # Match Pulp same_gpu. The native registry ID lasts only until
-        # restart. Each signed-off record digest still covers that field.
-        stable_gpu = {key: value for key, value in record["gpu"].items() if key != "registry_id"}
-        if devices.setdefault(target, stable_gpu) != stable_gpu:
-            raise ValueError("calibration records disagree on the target GPU")
-        program = sdk["a2_program_sha256"]
-        if programs.setdefault(identity[2], program) != program:
-            raise ValueError("calibration records disagree on the A2 program")
-        validated[filename] = record
-        entries[filename] = (identity[2], timings)
-
-    if set(entries) != set(pins) or set(entries) != set(records):
-        raise ValueError("manifest, pins, and staged records must be bijective")
-
-    if any(tiers != {"lite", "full"} for tiers in targets.values()):
-        raise ValueError("each canonical target must have both lite and full records")
+    validated, entries, _ = _validated_approvals(data, records, sdk_version, provider_build, pins)
 
     header_entries = ",\n".join(
         _cpp_record(validated[filename], filename, pins[filename], tier, timings)

@@ -746,8 +746,46 @@ static_assert(a2MeasuredTimingApprovals[1].cells[11].instances == 4);
         manifest["records"].pop()
         records = {LITE: self.records[LITE]}
         pins = {LITE: self.pins[LITE]}
-        with self.assertRaisesRegex(ValueError, "both lite and full"):
-            self.generate(manifest=_json(manifest), records=records, pins=pins)
+        self.assert_rejected(manifest, pins, records, "both lite and full")
+
+    def test_cross_target_revision_mismatch_is_rejected_by_both_outputs(self):
+        records = dict(self.records)
+        manifest = json.loads(self.manifest)
+        for entry in list(manifest["records"]):
+            record = json.loads(self.records[entry["filename"]])
+            record["machine"]["hardware_model"] = "Mac9,6"
+            if entry["filename"] == LITE:
+                record["sdk"]["revision"] = "d" * 40
+            name = entry["filename"].replace(MODEL, "Mac9,6")
+            records[name] = _json(record)
+            manifest["records"].append(dict(entry, filename=name,
+                                             sha256=hashlib.sha256(records[name]).hexdigest()))
+        pins = {name: hashlib.sha256(raw).hexdigest() for name, raw in records.items()}
+        self.assert_rejected(manifest, pins, records, "disagree on SDK or Dawn revision")
+
+    def test_runtime_outputs_require_a_strict_worker_window(self):
+        closed = json.loads(self.manifest)
+        for entry in closed["records"]:
+            for timing in entry["timings"]:
+                timing["single"]["shortest_outer_gap_ns"] = 100
+                timing["four"]["shortest_outer_gap_ns"] = 100
+        self.assert_rejected(closed, self.pins, self.records, "no selectable timing window")
+
+        # For the 48 kHz / 128-frame shape, 4,002 ns is exactly one integer
+        # above the strict-window floor and must remain selectable.
+        boundary = json.loads(self.manifest)
+        for entry in boundary["records"]:
+            for timing in entry["timings"]:
+                timing["single"]["shortest_outer_gap_ns"] = 100
+                timing["four"]["shortest_outer_gap_ns"] = 100
+            selected = next(row for row in entry["timings"]
+                            if (row["sample_rate"], row["block_frames"]) == (48_000, 128))
+            selected["single"]["shortest_outer_gap_ns"] = 4_002
+            selected["four"]["shortest_outer_gap_ns"] = 4_002
+        data = _json(boundary)
+        self.generate(data)
+        timing_link_blob(data, self.records, SDK, PROVIDER, "a" * 64,
+                         hashlib.sha256(data).hexdigest(), b"id")
 
 
 if __name__ == "__main__":
