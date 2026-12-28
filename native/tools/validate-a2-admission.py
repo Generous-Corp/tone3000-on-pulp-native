@@ -314,9 +314,15 @@ def nominal_budget_ns(rate: int, block: int) -> int:
     needed = rate * QUANTUM
     between = max(1, needed // brought)
     most = (brought + needed - 1) // needed
-    period = block * 1_000_000_000 // rate
-    gap = between * block * 1_000_000_000 // rate
-    return max((LEAD // most) * gap, (LEAD * needed // brought) * period)
+    # prepareCallbackTiming rounds each producer gap after grouping all
+    # callbacks that close one quantum. Pulp's SteadyHost separately floors
+    # one host period before multiplying. Its delivery_deadline_ns takes
+    # the larger promise. This nominal ceiling cannot admit a measured cell.
+    producer_gap_ns = (between * block * 1_000_000_000) // rate
+    host_period_ns = (block * 1_000_000_000) // rate
+    producer_budget_ns = (LEAD // most) * producer_gap_ns
+    steady_budget_ns = (LEAD * needed // brought) * host_period_ns
+    return max(producer_budget_ns, steady_budget_ns)
 
 
 def measured_callbacks(rate: int, block: int, measured: int) -> int:

@@ -717,6 +717,17 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                 with self.subTest(missing=number), self.assertRaises(ValueError):
                     M["parse_calibration_record"](json.dumps(data).encode(), c.approved, "Lite", 48000, 128, lanes)
 
+    def test_nominal_ceiling_uses_both_rounding_orders(self):
+        for rate, periods in ((48000, 4), (96000, 8)):
+            with self.subTest(rate=rate):
+                # One 128-frame model quantum spans 4 or 8 of these callbacks.
+                grouped = 3 * ((periods * 32 * 1_000_000_000) // rate)
+                steady = 3 * periods * ((32 * 1_000_000_000) // rate)
+                self.assertEqual((grouped, steady), (7_999_998, 7_999_992))
+                self.assertEqual(M["nominal_budget_ns"](rate, 32), grouped)
+        # With conversion the steady promise wins (11 host callbacks).
+        self.assertEqual(M["nominal_budget_ns"](44100, 32), 11 * (32 * 1_000_000_000 // 44100))
+
     def test_worst_single_or_four_with_reserve_and_exact_deadline(self):
         c = self.fixture()
         for hz, budgets in ((44100, (7981853, 7256235, 5804988)),
