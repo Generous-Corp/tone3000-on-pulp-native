@@ -528,7 +528,30 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 "--a2-timing-manifest", str(self.args.a2_timing_manifest),
                 "--a2-calibration-provider-build", self.args.a2_calibration_provider_build)
 
-    def collection(self, tier=None, inputs=None):
+    @staticmethod
+    def capture(receipt, callbacks):
+        capture = {key: receipt[key] for key in (
+            "package_sha256", "plugin_bundle_sha256", "loaded_module_sha256", "host", "format",
+            "sample_rate", "block_size", "instance_count", "a2_session_id", "fixture_sha256",
+            "model_sha256", "a2_model_variant", "a2_model_id", "a2_calibration_record",
+            "a2_calibration_record_sha256", "reported_pdc_samples", "rendered_output_sha256")}
+        loaded = receipt["loaded_module_identity"]
+        block = receipt["block_size"]
+        capture.update(schema="tone3000.live-a2-capture.v1", process_id=loaded["process_id"],
+                       module_path=loaded["module_path"], callback_count=callbacks,
+                       frames=callbacks * block, lanes=[])
+        for binding, lane in zip(receipt["a2_instance_bindings"], receipt["a2_lane_evidence"]):
+            capture["lanes"].append(dict(
+                index=binding["index"], group_identity=binding["group_identity"],
+                selected_child_index=binding["selected_child_index"], model_id=binding["model_id"],
+                excitation_sha256=lane["excitation_sha256"], output_sha256=lane["output_sha256"],
+                initial_gpu_blocks=32, final_gpu_blocks=lane["gpu_blocks"], protected_blocks=0,
+                scheduled_deadline_misses=0, callback_overruns=0, fallback_blocks=0,
+                callbacks=[dict(index=i, frames=block, start_delay_ns=i, execution_ns=10000 + i)
+                           for i in range(callbacks)]))
+        return capture
+
+    def collection(self, tier=None, inputs=None, *, cells=None):
         if not hasattr(self, "manifests"):
             self.manifests = {fmt: self.manifest if fmt == "VST3" else self.inventory(fmt)
                               for fmt in gate.HOSTS}
@@ -549,20 +572,30 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         self.pin = save(self.approval_path, self.approval)
         self.approved = gate.read_installer(self.approval_path, self.pin)
         entries = []
-        for i, (fmt, rate, block, count) in enumerate(sorted(gate.CELLS)):
+        for i, (fmt, rate, block, count) in enumerate(sorted(gate.CELLS if cells is None else cells)):
             receipt = self.observation(manifests[fmt], rate, block, count)
             if tier is not None:
+                session = f"synthetic-{tier}-{fmt}-{rate}-{block}-{count}"
+
+                def audio_hash(label):
+                    return hashlib.sha256(f"{session}-{label}".encode()).hexdigest()
+
                 receipt.pop("a1_gpu_binding")
                 receipt["claims"]["realtime_a2"] = True
                 record = self.A2_PAIR[0 if tier == "A2Lite" else 1]
                 added = {44100: 470, 48000: 512, 96000: 1024}[rate]
+                callbacks = 147 if rate == 44100 else 16
+                blocks = 32 + callbacks * block * 48000 // (rate * 128)
+                status = f"GPU audio · GPU blocks {blocks} · Fallback 0 · +{added} samples"
                 receipt.update(model_sha256=gate.A2_MODEL_SHA256, a2_model_variant=tier,
+                               a2_session_id=session, rendered_output_sha256=audio_hash("mix"),
+                               reported_pdc_samples={44100: 499, 48000: 512, 96000: 1100}[rate],
                                a2_model_id=gate.A2_MODEL_IDS[tier], a2_calibration_record=record,
                                a2_calibration_record_sha256=hashlib.sha256(self.records[record]).hexdigest(),
                                a2_realtime_basis="live_host_observation",
                                a2_execution_mode="live_realtime_host",
                                render_source="live_realtime_host",
-                               gpu_status_message=f"GPU audio · GPU blocks 32 · Fallback 0 · +{added} samples",
+                               gpu_status_message=status,
                                a2_nam={"path": str(self.a2_nam_path), "sha256": self.a2_nam_sha256},
                                a2_instance_bindings=[
                                    {"index": lane, "group_identity": str(lane + 1),
@@ -573,13 +606,17 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                                    for lane in range(receipt["instance_count"])],
                                a2_lane_evidence=[
                                    {"index": lane, "group_identity": str(lane + 1),
-                                    "excitation_sha256": str(lane + 1) * 64,
-                                    "output_sha256": str(lane + 5) * 64,
-                                    "gpu_status": f"GPU audio · GPU blocks 32 · Fallback 0 · +{added} samples",
+                                    "excitation_sha256": audio_hash(f"input-{lane}"),
+                                    "output_sha256": audio_hash(f"output-{lane}"),
+                                    "gpu_status": status,
                                     "added_latency_samples": added, "fallback_blocks": 0,
-                                    "gpu_blocks": 32, "deadline_met": True}
+                                    "gpu_blocks": blocks, "deadline_met": True}
                                    for lane in range(receipt["instance_count"])])
-            entries.append(self.entry(manifests[fmt], receipt, str(i)))
+            item = self.entry(manifests[fmt], receipt, f"{tier or ''}{i}")
+            if tier is not None:
+                path = self.root / f"capture-{tier}-{i}.json"
+                item.update(a2_capture=str(path), a2_capture_sha256=save(path, self.capture(receipt, callbacks)))
+            entries.append(item)
         return entries
 
     def test_complete_collection_cli_and_missing_or_duplicate_cells(self):
@@ -619,6 +656,160 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         with mock.patch.object(gate, "read_a2_nam", wraps=gate.read_a2_nam) as reader:
             gate.verify(self.approved, first, a2_tier="A2Lite", evidence=self.args)
         reader.assert_called_once_with(self.a2_nam_path, self.a2_nam_sha256)
+
+    def changed_item(self, item, key, data):
+        path = self.root / f"changed-{key}.json"
+        return {**item, key: str(path), key + "_sha256": save(path, data)}
+
+    def test_a2_capture_requires_one_independent_pinned_read(self):
+        item = self.collection("A2Lite", cells=[("VST3", 96000, 32, 4)])[0]
+        check = partial(gate.verify, self.approved, a2_tier="A2Lite", evidence=self.args)
+        path = Path(item["a2_capture"])
+        with mock.patch.object(gate, "read_json", wraps=gate.read_json) as reader:
+            result = check(item)
+        self.assertEqual(result["a2_capture_sha256"], item["a2_capture_sha256"])
+        self.assertEqual([call for call in reader.call_args_list if call.args[0] == path],
+                         [mock.call(path, item["a2_capture_sha256"])])
+        with self.assertRaisesRegex(ValueError, "cell input fields"):
+            check(dict(item, a2_tier="A2Full"))
+        receipt = json.loads(Path(item["receipt"]).read_bytes())
+        with self.assertRaisesRegex(ValueError, "unexpected A2 receipt fields"):
+            check(self.changed_item(item, "receipt", dict(receipt, a2_capture_sha256=item["a2_capture_sha256"])))
+        for key in ("a2_capture", "a2_capture_sha256"):
+            reduced = item.copy()
+            reduced.pop(key)
+            args = [part for k, val in reduced.items() for part in ("--" + k.replace("_", "-"), val)]
+            with self.subTest(key=key), self.assertRaisesRegex(SystemExit, "a2_capture"):
+                self.cli(*args, "--a2-tier", "A2Lite", *self.calibration_args())
+        with self.assertRaisesRegex(SystemExit, "cannot mix"):
+            self.cli("--collection", "unused", "--a2-capture", str(path))
+        ordinary = self.collection(cells=[("VST3", 96000, 32, 4)])[0]
+        with self.assertRaisesRegex(ValueError, "explicit A2 tier"):
+            gate.verify(self.approved, dict(ordinary, a2_capture=str(path)))
+        path.write_bytes(path.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            check(item)
+
+    def test_a2_collections_reject_swaps_partial_delivery_and_contradictions(self):
+        for tier in ("A2Lite", "A2Full"):
+            entries = self.collection(tier)
+            item = entries.pop(sorted(gate.CELLS).index(("VST3", 96000, 32, 4)))
+            original = json.loads(Path(item["receipt"]).read_bytes())
+            opposite = "A2Lite" if tier == "A2Full" else "A2Full"
+            other = dict(selected_child_index=int(opposite == "A2Full"), model_id=gate.A2_MODEL_IDS[opposite])
+            group = "grouped_instance_membership_and_sequence"
+            deadline = "grouped_deadline_and_fallback"
+
+            def swap(receipt):
+                a, b = receipt["a2_lane_evidence"][1:3]
+                a["output_sha256"], b["output_sha256"] = b["output_sha256"], a["output_sha256"]
+
+            for label, mutate in (
+                    ("output swap", swap),
+                    ("wrong input", lambda r: r["a2_lane_evidence"][2].update(excitation_sha256="e" * 64)),
+                    ("one block", lambda r: r["a2_lane_evidence"][3].update(
+                        gpu_blocks=1, gpu_status="GPU audio · GPU blocks 1 · Fallback 0 · +1024 samples")),
+                    ("zero mix", lambda r: r.update(rendered_output_sha256="0" * 64)),
+                    ("stale session", lambda r: r.update(a2_session_id="other")),
+                    ("tier", lambda r: r.update(a2_tier=opposite)),
+                    ("alias", lambda r: r.update(tier=opposite, **other)),
+                    ("membership", lambda r: r[group]["membership"].__setitem__(3, dict(id=4, **other))),
+                    ("sequence", lambda r: r[group]["sequence"].__setitem__(3, dict(id=4, **other))),
+                    ("members alias", lambda r: r[group].update(members=[4, 3, 2, 1])),
+                    ("miss", lambda r: r[deadline].update(scheduled_deadline_misses=1)),
+                    ("overrun", lambda r: r[deadline].update(callback_overruns=1)),
+                    ("delay", lambda r: r[deadline].update(max_callback_start_delay_ns=400000)),
+                    ("fallback", lambda r: r[deadline].update(total_fallback_blocks=2)),
+                    ("nested", lambda r: r[deadline]["fallback"].update(fallback_blocks=2)),
+                    ("status alias", lambda r: r.update(gpu_status_message={
+                        "message": r["gpu_status_message"], "status": "CPU audio"}))):
+                changed = deepcopy(original)
+                mutate(changed)
+                bad = self.changed_item(item, "receipt", changed)
+                with self.subTest(tier=tier, mutation=label), self.assertRaises(ValueError):
+                    gate.verify_collection(self.approved, [bad] + entries, a2_tier=tier, evidence=self.args)
+
+    def test_a2_valid_full_selection_cannot_relabel_lite_audio(self):
+        cells = [("VST3", 96000, 32, 4)]
+        lite, full = [self.collection(tier, cells=cells)[0] for tier in ("A2Lite", "A2Full")]
+        changed = json.loads(Path(lite["receipt"]).read_bytes())
+        selection = json.loads(Path(full["receipt"]).read_bytes())
+        for key in ("a2_model_variant", "a2_model_id", "a2_instance_bindings",
+                    "a2_calibration_record", "a2_calibration_record_sha256"):
+            changed[key] = selection[key]
+        with self.assertRaisesRegex(ValueError, "A2 capture mismatch"):
+            gate.verify(self.approved, self.changed_item(lite, "receipt", changed),
+                        a2_tier="A2Full", evidence=self.args)
+
+    def test_a2_total_pdc_independent_of_impulse_and_parallelism(self):
+        cells = [("VST3", rate, 32, count) for rate in (44100, 48000, 96000) for count in (1, 4)]
+        for tier in ("A2Lite", "A2Full"):
+            for item in self.collection(tier, cells=cells):
+                receipt = json.loads(Path(item["receipt"]).read_bytes())
+                rate, count = receipt["sample_rate"], receipt["instance_count"]
+                pdc = receipt.pop("reported_pdc_samples")
+                for bad in (None, True, float(pdc), A1_PDC[rate][1], 499 if rate != 44100 else 512, pdc * 4):
+                    changed = receipt if bad is None else dict(receipt, reported_pdc_samples=bad)
+                    with self.subTest(tier=tier, rate=rate, count=count, pdc=bad), \
+                            self.assertRaisesRegex(ValueError, "total host PDC"):
+                        gate.verify(self.approved, self.changed_item(item, "receipt", changed),
+                                    a2_tier=tier, evidence=self.args)
+
+    def test_a2_capture_bound_to_cell_and_ordered_selection(self):
+        item = self.collection("A2Full", cells=[("VST3", 96000, 32, 4)])[0]
+        original = json.loads(Path(item["a2_capture"]).read_bytes())
+        for key, value in (
+                ("package_sha256", "b" * 64), ("plugin_bundle_sha256", "c" * 64),
+                ("loaded_module_sha256", "d" * 64), ("process_id", 1235), ("module_path", "other"),
+                ("host", "logic"), ("format", "CLAP"), ("sample_rate", 48000), ("block_size", 64),
+                ("instance_count", 1), ("a2_session_id", "other"), ("model_sha256", "e" * 64),
+                ("a2_model_id", gate.A2_MODEL_IDS["A2Lite"]), ("a2_calibration_record", self.A2_PAIR[0]),
+                ("a2_calibration_record_sha256", "f" * 64), ("rendered_output_sha256", "0" * 64),
+                ("reported_pdc_samples", 844), ("a2_tier", "A2Lite"), ("lanes", original["lanes"][::-1])):
+            changed = self.changed_item(item, "a2_capture", {**original, key: value})
+            with self.subTest(field=key), self.assertRaisesRegex(ValueError, "A2 capture"):
+                gate.verify(self.approved, changed, a2_tier="A2Full", evidence=self.args)
+
+    def test_a2_capture_requires_complete_measured_delivery_per_lane(self):
+        item = self.collection("A2Lite", cells=[("VST3", 96000, 32, 4)])[0]
+        original = json.loads(Path(item["a2_capture"]).read_bytes())
+        # At 96 kHz, 32 frames allow 333333 whole nanoseconds including start delay.
+        original["lanes"][3]["callbacks"][7].update(start_delay_ns=1, execution_ns=333332)
+        gate.verify(self.approved, self.changed_item(item, "a2_capture", original),
+                    a2_tier="A2Lite", evidence=self.args)
+        for label, mutate in (
+                ("frames", lambda c, lane, trace: c.update(frames=511)),
+                ("partial quantum", lambda c, lane, trace: c.update(callback_count=15, frames=480)),
+                ("one quantum", lambda c, lane, trace: c.update(callback_count=8, frames=256)),
+                ("selection", lambda c, lane, trace: lane.update(selected_child_index=False)),
+                ("wrong child", lambda c, lane, trace: lane.update(selected_child_index=1)),
+                ("wrong group", lambda c, lane, trace: lane.update(group_identity="1")),
+                ("missing count", lambda c, lane, trace: lane.pop("initial_gpu_blocks")),
+                ("short delivery", lambda c, lane, trace: lane.update(initial_gpu_blocks=33)),
+                ("misreported", lambda c, lane, trace: lane.update(final_gpu_blocks=1)),
+                ("miss", lambda c, lane, trace: lane.update(scheduled_deadline_misses=1)),
+                ("overrun", lambda c, lane, trace: lane.update(callback_overruns=1)),
+                ("protected", lambda c, lane, trace: lane.update(protected_blocks=1)),
+                ("fallback", lambda c, lane, trace: lane.update(fallback_blocks=1)),
+                ("boolean", lambda c, lane, trace: lane.update(callback_overruns=False)),
+                ("absent", lambda c, lane, trace: lane.pop("protected_blocks")),
+                ("flag only", lambda c, lane, trace: lane.update(callbacks=True)),
+                ("truncated", lambda c, lane, trace: trace.pop()),
+                ("out of order", lambda c, lane, trace: trace.reverse()),
+                ("duplicate", lambda c, lane, trace: trace[7].update(index=6)),
+                ("short block", lambda c, lane, trace: trace[7].update(frames=31)),
+                ("negative", lambda c, lane, trace: trace[7].update(start_delay_ns=-1)),
+                ("late", lambda c, lane, trace: trace[7].update(start_delay_ns=400000)),
+                ("over budget", lambda c, lane, trace: trace[7].update(start_delay_ns=1, execution_ns=333333)),
+                ("missing timing", lambda c, lane, trace: trace[7].pop("execution_ns")),
+                ("no execution", lambda c, lane, trace: trace[7].update(execution_ns=0)),
+                ("extra counter", lambda c, lane, trace: trace[7].update(fallback_blocks=1))):
+            capture = deepcopy(original)
+            lane = capture["lanes"][3]
+            mutate(capture, lane, lane["callbacks"])
+            with self.subTest(mutation=label), self.assertRaisesRegex(ValueError, "A2"):
+                gate.verify(self.approved, self.changed_item(item, "a2_capture", capture),
+                            a2_tier="A2Lite", evidence=self.args)
 
     def test_replaced_nam_is_rejected_even_if_its_child_is_unchanged(self):
         first = self.collection("A2Lite")[0]

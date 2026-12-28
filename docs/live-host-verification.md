@@ -142,10 +142,17 @@ A realtime A2 claim requires a separate live GPU observation. If setting
 both `a2_execution_mode` and `render_source` as `live_realtime_host`. Use
 the full GPU audio status showing positive GPU blocks and zero fallback.
 Use one active A2 stage per instance. Its three lead blocks and one adapter
-block add 512 samples at the 48 kHz model rate. Audio Stats must show
-+470 at 44.1 kHz, +512 at 48 kHz or +1024 at 96 kHz in each instance.
-Four parallel instances have the same delay as one. Measure the impulse
-peak and host compensation separately.
+block add 512 samples at the 48 kHz model rate. Record the host's total
+compensation as a top-level integer `reported_pdc_samples` and the measured
+impulse peak separately in `impulse_latency_frames`. Both tiers and both
+parallel instance counts use the same values.
+
+| Host rate | Audio Stats added samples | Total host PDC including conversion |
+| --- | ---: | ---: |
+| 44.1 kHz | +470 | 499 |
+| 48 kHz | +512 | 512 |
+| 96 kHz | +1024 | 1100 |
+
 Never derive this claim from a private, diagnostic or blocking-readback probe.
 
 For every A2 observation, including a single cell, load the pinned 48 kHz A2 reference NAM
@@ -160,6 +167,18 @@ and tier. The NAM digest identifies the file and the model ID identifies
 the selected child. Include `a2_nam` with the absolute physical `path` to
 the reference file and its `sha256`. Keep the file available privately.
 The verifier reads the bytes and computes the selected child identity.
+
+Use a nonempty `a2_session_id` identifying the observed session in both
+the receipt and its capture. Record a nonzero `rendered_output_sha256`.
+In `grouped_instance_membership_and_sequence`, use only `membership` and
+`sequence`, identical ordered arrays of bare integer or string IDs.
+Use only `{"deadline_met":true,"fallback":{"passed":true}}` for a successful
+`grouped_deadline_and_fallback` summary. Place measured counters in the
+capture. Use `{"passed":true}` for the separate `cpu_fallback_result` check
+and only `eligible`, `gpu_eligible` and `reason` for fallback eligibility.
+Use plain strings for the GPU path and status. Omit extra receipt fields,
+including aliases such as `a2_tier`. Keep `plugin_format_and_path` to
+`format` and `path` and `loaded_module_identity` to the four fields above.
 
 Record the following two arrays in the order of the validated group membership.
 Each row needs the zero-based `index` and the normalized `group_identity` string.
@@ -183,6 +202,48 @@ observe the host's controls or rerender the session.
 | --- | --- | --- |
 | `A2Lite` | 0 | First entry, ending in `-lite.json` |
 | `A2Full` | 1 | Second entry, ending in `-full.json` |
+
+## Preserve a separate A2 capture for each cell
+
+From the session observations, retain one JSON file per cell and tier.
+Pin its exact bytes independently with lowercase SHA-256 before assembling
+the receipt. Keep the file and pin outside the receipt. Never reconstruct a
+capture from receipt fields or change its pin to accommodate an edit.
+The verifier reads the pinned bytes once and checks these exact fields.
+
+- Set `schema` to `tone3000.live-a2-capture.v1`. Record `package_sha256`,
+  `plugin_bundle_sha256`, `loaded_module_sha256`, `module_path` and `process_id`
+  for the loaded product. The last two match `loaded_module_identity`.
+- Record `a2_session_id`, `host`, `format`, `sample_rate`, `block_size`,
+  `instance_count`, `fixture_sha256`, `rendered_output_sha256` and
+  `reported_pdc_samples`. Include the observed selection and calibration
+  as `model_sha256`, `a2_model_variant`, `a2_model_id`, `a2_calibration_record`
+  and `a2_calibration_record_sha256`.
+- Record `callback_count` and `frames` for one uninterrupted fixed-buffer
+  window after warmup, shared by all lanes. Use integer counts and times.
+  Require `frames = callback_count * block_size`. Choose a window for which
+  `frames * 48000 / (sample_rate * 128)` is an integer of at least two
+  model quanta. For example, multiples of 147 callbacks work at 44.1 kHz
+  for all three block sizes.
+- Supply a `lanes` array in group order. Each object records zero-based
+  `index`, string `group_identity`, `selected_child_index`, `model_id`,
+  `excitation_sha256` and `output_sha256`. Record `initial_gpu_blocks` and
+  `final_gpu_blocks` at the window boundaries. The difference must equal
+  the model quanta above, and the final count must match the lane's
+  `gpu_blocks` and Audio Stats. Include `scheduled_deadline_misses`,
+  `callback_overruns`, `protected_blocks` and `fallback_blocks` for the
+  window. Count every host block with protected playback, even if it
+  completes no model quantum. All four counters must be zero.
+- Each lane also contains `callbacks`, one object per callback in order.
+  Each object has a zero-based contiguous `index`, actual `frames` equal to
+  `block_size`, nonnegative `start_delay_ns` from the scheduled start and
+  positive `execution_ns`. Their sum must fit within one block duration.
+
+Retain the original traces and audio for review. Missing measurements leave
+the cell unverified. A pin detects substitutions against the retained bytes.
+Operator evidence cannot prove that a DAW ran or that a child produced
+particular audio. The verifier neither acquires traces nor authenticates
+their origin.
 
 ## Loop playback in Logic Pro and REAPER
 
@@ -249,10 +310,16 @@ fallback and A2 observations remain operator evidence. A successful check
 alone establishes neither realtime support nor release readiness.
 
 The ordinary collection above checks matrix coverage without requiring an
-A2 observation. To verify one complete live A2 tier, use the same approved
-installer and collection shape with the explicit tier selector. For one
-A2 cell, use the same four A2 options with the single-cell command. Use
-absolute paths and the independent provider build from release approval.
+A2 observation. For an A2 tier collection, add `a2_capture` (absolute file
+path) and `a2_capture_sha256` to **each** collection entry before pinning
+the collection. Use only those three file and digest pairs per entry.
+The result includes the checked capture pin per cell.
+For one A2 cell, add the tier and three calibration options shown below
+to the single-cell command, plus
+`--a2-capture "$A2_CAPTURE" --a2-capture-sha256 "$A2_CAPTURE_SHA256"`. Use
+these two flags only in single-cell mode. Ordinary A1 and CPU observations
+take no capture. Use absolute paths and the independent provider build
+from release approval.
 The installer receipt pins the calibration receipt and timing manifest.
 The verifier checks those bytes, every installed calibration resource and
 the linked timing table in all five executables before accepting either

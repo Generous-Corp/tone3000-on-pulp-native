@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from xml.parsers.expat import ExpatError
 
 import a2_release_timing
+import live_a2_capture
 import validate_v004 as installer
 from live_receipt_schema import (
     BLOCK_SIZES, INSTANCE_COUNTS, MAX_FUTURE_SKEW, MAX_RECEIPT_AGE,
@@ -43,12 +44,14 @@ CELLS = set(product(HOSTS, RATES, BLOCK_SIZES, INSTANCE_COUNTS))
 HOST_IDS = {"standalone": installer.BUNDLE_ID, "logic": "com.apple.logic10",
             "reaper": "com.cockos.reaper", "pro_tools": "com.avid.ProTools"}
 HOST_FIELDS = ("path", "bundle_id", "version", "build")
+CELL_INPUTS = ("manifest", "manifest_sha256", "receipt", "receipt_sha256", "a2_capture", "a2_capture_sha256")
 # The fixed qualification fixture contains both children. The file digest
 # alone cannot identify which child the operator selected.
 # One A2 stage per independent instance. Three lead quanta plus one
 # adapter quantum. Match validate-a2-admission.py, excluding rate conversion.
 A2_STAGE_DELAY = (3 + 1) * 128
 A2_ADDED_LATENCY = {rate: (A2_STAGE_DELAY * rate + 24000) // 48000 for rate in RATES}
+A2_TOTAL_PDC = {44100: 499, 48000: 512, 96000: 1100}
 A2_MODEL_SHA256 = "0c09c293df07f6e0871b4215f6bfc788f57509bf08b0b5a5ed2bbac04fc70967"
 A2_MODEL_IDS = {
     "A2Lite": "tone3000-a2-lite-0-c6b2af108df838d35ae5ef9702a6392844ae75668b917c211663fece0418d77f",
@@ -409,13 +412,26 @@ def _verify(approved, item, a2_binding):
                 and receipt.get("model_sha256") == A2_MODEL_SHA256
                 and receipt.get("a2_model_id") == identity.model_id == A2_MODEL_IDS[tier],
                 "A2 model is not bound to the requested reference child and calibration")
+        pdc = receipt.get("reported_pdc_samples")
+        require(type(pdc) is int and pdc == A2_TOTAL_PDC[receipt["sample_rate"]],
+                "incorrect or missing A2 total host PDC")
+        require(digest_value(receipt.get("rendered_output_sha256"), "A2 rendered output") != "0" * 64,
+                "expected nonzero A2 rendered output")
+        require(set(item) <= set(CELL_INPUTS), "unexpected A2 cell input fields")
+        live_a2_capture.check_receipt_fields(receipt)
+    else:
+        require("a2_capture" not in item and "a2_capture_sha256" not in item,
+                "capture requires an explicit A2 tier")
     fmt = text_value(receipt.get("format"), "format")
     require(fmt in HOSTS, "unsupported format")
     host_identity = check_host(manifest, receipt, fmt)
     check_installed(approved, manifest, receipt, fmt)
+    if a2_binding is not None:
+        live_a2_capture.verify(pinned("a2_capture"), receipt)
     return {
         "mechanical_schema_check": "passed",
         "manifest_sha256": item["manifest_sha256"], "receipt_sha256": item["receipt_sha256"],
+        **({"a2_capture_sha256": item["a2_capture_sha256"]} if a2_binding is not None else {}),
         "host": HOSTS[fmt], "host_identity": host_identity, "format": fmt,
         "sample_rate": receipt["sample_rate"], "block_size": receipt["block_size"],
         "instance_count": receipt["instance_count"], "selected_path": selected,
@@ -463,17 +479,16 @@ def main(argv=None):
     parser.add_argument("--a2-calibration-receipt", type=Path)
     parser.add_argument("--a2-calibration-provider-build")
     parser.add_argument("--a2-timing-manifest", type=Path)
-    for key in ("manifest", "receipt"):
-        parser.add_argument("--" + key)
-        parser.add_argument("--" + key + "-sha256")
+    for key in CELL_INPUTS:
+        parser.add_argument("--" + key.replace("_", "-"))
     args = parser.parse_args(argv)
     try:
         approved = read_installer(args.installer_receipt, args.installer_receipt_sha256)
-        item = {k: getattr(args, k) for k in ("manifest", "manifest_sha256", "receipt", "receipt_sha256")}
+        item = {key: getattr(args, key) for key in CELL_INPUTS if getattr(args, key) is not None}
         evidence = args if any(value is not None for value in (
             args.a2_calibration_receipt, args.a2_calibration_provider_build, args.a2_timing_manifest)) else None
         if args.collection is not None:
-            require(all(v is None for v in item.values()), "cannot mix collection and single-cell options")
+            require(not item, "cannot mix collection and single-cell options")
             pin = digest_value(args.collection_sha256, "collection SHA-256")
             entries = read_json(args.collection, pin)
             result = verify_collection(approved, entries, a2_tier=args.a2_tier, evidence=evidence)
