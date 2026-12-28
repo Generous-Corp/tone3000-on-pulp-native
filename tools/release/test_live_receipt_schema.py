@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 import unittest
 
 from live_receipt_schema import (
+    A1_MODEL_SHA256,
+    A1_PDC,
     PINNED_FIXTURE_SHA256,
     commit_value,
     path_name,
@@ -12,6 +14,7 @@ from live_receipt_schema import (
     validate_grouped_observation,
     validate_path_observation,
     validate_required_observation,
+    validate_a1_gpu_binding,
     observation_value,
 )
 
@@ -260,6 +263,61 @@ class ReceiptSchema(unittest.TestCase):
         for value in ("pid=123.5", "pid=123-456"):
             with self.assertRaises(ValueError):
                 validate_required_observation(value, "plugin_process_identity", self.provenance)
+
+    def test_a1_pdc_rounds_the_serial_sum_once(self):
+        self.assertEqual(A1_PDC[44100], {1: 382, 3: 1087})
+        self.assertEqual(A1_PDC[48000], {1: 384, 3: 1152})
+        self.assertEqual(A1_PDC[96000], {1: 844, 3: 2380})
+
+    def a1_binding(self, rate=48000, stages=1, **changes):
+        added = {44100: 353, 48000: 384, 96000: 768}[rate] if stages == 1 else \
+            {44100: 1058, 48000: 1152, 96000: 2304}[rate]
+        value = {
+            "model_sha256": A1_MODEL_SHA256, "model_sample_rate": 48000,
+            "profile": "A1 WaveNet", "stage_count": stages, "lead_blocks": 2,
+            "stage_delay_samples": 384, "reported_pdc_samples": A1_PDC[rate][stages],
+            "gpu_added_latency_samples": added,
+        }
+        value.update(changes)
+        return value
+
+    def test_a1_binding_keeps_impulse_measurement_separate_from_pdc(self):
+        binding = self.a1_binding()
+        self.assertEqual(
+            validate_a1_gpu_binding(binding, 48000, "GPU audio · +384 samples", 512)["reported_pdc_samples"],
+            384)
+        with self.assertRaisesRegex(ValueError, "reported PDC"):
+            validate_a1_gpu_binding(self.a1_binding(reported_pdc_samples=512), 48000,
+                                    "GPU audio · +512 samples", 512)
+        with self.assertRaisesRegex(ValueError, "added latency"):
+            validate_a1_gpu_binding(self.a1_binding(gpu_added_latency_samples=512), 48000,
+                                    "GPU audio · +512 samples", 512)
+
+    def test_a1_binding_rejects_foreign_identity_and_contradictions(self):
+        for change in (
+                {"model_sha256": "0" * 64}, {"model_sample_rate": 44100},
+                {"profile": "A2"}, {"stage_count": 4}, {"lead_blocks": 3},
+                {"stage_delay_samples": 512}, {"reported_pdc_samples": 1087},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate_a1_gpu_binding(self.a1_binding(**change), 48000,
+                                        "GPU audio · +384 samples", 512)
+        with self.assertRaisesRegex(ValueError, "contradictory"):
+            validate_a1_gpu_binding(self.a1_binding(model_sha="0" * 64), 48000,
+                                    "GPU audio · +384 samples", 512)
+        missing = self.a1_binding()
+        missing.pop("profile")
+        with self.assertRaisesRegex(ValueError, "missing"):
+            validate_a1_gpu_binding(missing, 48000, "GPU audio · +384 samples", 512)
+
+    def test_a1_binding_accepts_one_and_three_serial_stages_at_all_rates(self):
+        for rate in (44100, 48000, 96000):
+            for stages in (1, 3):
+                added = A1_PDC[rate][stages] - {44100: 29, 48000: 0, 96000: 76}[rate]
+                with self.subTest(rate=rate, stages=stages):
+                    self.assertEqual(validate_a1_gpu_binding(
+                        self.a1_binding(rate, stages), rate,
+                        f"GPU audio · +{added} samples", 512)["stage_count"], stages)
 
 
 if __name__ == "__main__":

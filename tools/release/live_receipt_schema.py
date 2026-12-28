@@ -24,6 +24,22 @@ REQUIRED_PROVENANCE = (
 RATES = {44100, 48000, 96000}
 BLOCK_SIZES = {32, 64, 128}
 INSTANCE_COUNTS = {1, 4}
+# The A1 transport is a 48 kHz model-rate stage.  Its two lead blocks and
+# one adapter block make 384 model samples per serial stage.  Host conversion
+# latency is separate from the stage delay and is added after the serial sum.
+A1_MODEL_SHA256 = "ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1"
+A1_MODEL_RATE = 48000
+A1_LEAD_BLOCKS = 2
+A1_STAGE_DELAY_SAMPLES = 384
+A1_CONVERSION_LATENCY = {44100: 29, 48000: 0, 96000: 76}
+A1_STAGE_COUNTS = {1, 3}
+A1_PDC = {
+    rate: {
+        stages: conversion + ((stages * A1_STAGE_DELAY_SAMPLES * rate + 24000) // 48000)
+        for stages in A1_STAGE_COUNTS
+    }
+    for rate, conversion in A1_CONVERSION_LATENCY.items()
+}
 PINNED_FIXTURE_SHA256 = "dc83b0f90c0ee5032cd4147c20532296ec4e2d7a742dcf1ff57ce32134a52f80"
 MAX_RECEIPT_AGE = timedelta(days=30)
 MAX_FUTURE_SKEW = timedelta(minutes=5)
@@ -266,6 +282,34 @@ def validate_gpu_status_observation(value, name: str):
     return value
 
 
+def validate_a1_gpu_binding(value, sample_rate: int, status, impulse_latency_frames=None):
+    """Match the release fixture and the host's compensation, independently of the impulse peak."""
+    require(isinstance(value, dict), "A1 GPU delivery binding must be an object")
+    require(type(sample_rate) is int and sample_rate in A1_PDC, "unsupported A1 host rate")
+    fields = {"model_sha256", "model_sample_rate", "profile", "stage_count", "lead_blocks",
+              "stage_delay_samples", "reported_pdc_samples", "gpu_added_latency_samples"}
+    require(set(value) == fields, "missing or contradictory A1 binding fields")
+    require(value["model_sha256"] == A1_MODEL_SHA256 and value["profile"] == "A1 WaveNet",
+            "unexpected A1 model or profile")
+    for key in fields - {"model_sha256", "profile"}:
+        require(type(value[key]) is int, f"A1 {key} must be an integer")
+    stages = value["stage_count"]
+    require(stages in A1_STAGE_COUNTS and value["model_sample_rate"] == A1_MODEL_RATE and
+            value["lead_blocks"] == A1_LEAD_BLOCKS and value["stage_delay_samples"] == A1_STAGE_DELAY_SAMPLES,
+            "unexpected A1 stage count, model rate or lead")
+    total = A1_PDC[sample_rate][stages]
+    added = total - A1_CONVERSION_LATENCY[sample_rate]
+    require(value["reported_pdc_samples"] == total, "A1 reported PDC does not match the serial rig")
+    if isinstance(status, dict):
+        status = status.get("message", status.get("status"))
+    require(isinstance(status, str) and status.endswith(f" · +{added} samples") and
+            value["gpu_added_latency_samples"] == added, "A1 added latency does not match the host")
+    if impulse_latency_frames is not None:
+        require(type(impulse_latency_frames) is int and impulse_latency_frames >= 0,
+                "impulse latency must remain a non-negative measured frame count")
+    return value
+
+
 def _group_identity(value, name: str, index: int) -> str:
     if type(value) is int:
         require(value > 0, f"required observation {name} entry {index} must identify an instance")
@@ -491,11 +535,13 @@ def validate_required_observation(value, name: str, manifest_provenance: dict,
 
 
 __all__ = [
-    "BLOCK_SIZES", "COMMIT", "HEX64", "INSTANCE_COUNTS", "MAX_FUTURE_SKEW",
-    "MAX_RECEIPT_AGE", "PINNED_FIXTURE_SHA256", "RATES", "REQUIRED_PROVENANCE",
+    "A1_CONVERSION_LATENCY", "A1_LEAD_BLOCKS", "A1_MODEL_RATE", "A1_MODEL_SHA256",
+    "A1_PDC", "A1_STAGE_COUNTS", "A1_STAGE_DELAY_SAMPLES", "BLOCK_SIZES", "COMMIT",
+    "HEX64", "INSTANCE_COUNTS", "MAX_FUTURE_SKEW", "MAX_RECEIPT_AGE", "PINNED_FIXTURE_SHA256", "RATES", "REQUIRED_PROVENANCE",
     "REQUIRED_RECEIPT_FIELDS", "STRICT_OBSERVATIONS", "commit_value", "digest_value",
     "object_value", "observation_value", "path_name", "present", "require",
-    "text_value", "timestamp_value", "validate_deadline_observation",
+    "text_value", "timestamp_value", "validate_a1_gpu_binding",
+    "validate_deadline_observation",
     "validate_eligibility_observation", "validate_gpu_status_observation",
     "validate_grouped_observation", "validate_path_observation",
     "validate_required_observation", "validate_sdk_archive_observation",

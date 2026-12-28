@@ -18,6 +18,7 @@ import wave
 
 import validate_v004 as installer
 import verify_live_host_receipt as gate
+from live_receipt_schema import A1_MODEL_SHA256, A1_PDC
 
 PREPARE = Path(__file__).resolve().parents[2] / "native/tools/prepare-live-host-verification.py"
 SPEC = importlib.util.spec_from_file_location("prepare_live_host_verification", PREPARE)
@@ -117,6 +118,7 @@ class LiveReceipt(unittest.TestCase):
         host = gate.HOSTS[plugin["format"]]
         module = Path(plugin["path"]) / "Contents/MacOS" / installer.NAME
         members = list(range(1, instances + 1))
+        binding = self.a1_binding(rate, 1)
         return {
             "schema": "tone3000.live-host-receipt.v1", "status": "verified",
             "prepared_only": False, "diagnostic_only": False,
@@ -134,7 +136,8 @@ class LiveReceipt(unittest.TestCase):
             "host_version_and_build": dict(manifest["hosts"][host]),
             "grouped_instance_membership_and_sequence": {"membership": members, "sequence": members},
             "catalog_auth_persisted": True, "explicit_logout": True,
-            "GPU_or_CPU_path": "GPU", "gpu_status_message": "GPU audio · GPU blocks 32 · Fallback 0 · +384 samples",
+            "GPU_or_CPU_path": "GPU", "a1_gpu_binding": binding,
+            "gpu_status_message": f"GPU audio · GPU blocks 32 · Fallback 0 · +{binding['gpu_added_latency_samples']} samples",
             "cpu_fallback_result": {"passed": True},
             "fallback_eligibility_and_reason": {"eligible": True, "gpu_eligible": True, "reason": "GPU available"},
             "grouped_deadline_and_fallback": {"deadline_met": True, "fallback": {"passed": True}},
@@ -146,6 +149,17 @@ class LiveReceipt(unittest.TestCase):
                 "vellum_archive_sha256": self.approved.vellum_archive_sha256},
             "provenance": dict(manifest["provenance"]),
             "load_result": True, "audio_render_result": True, "editor_open_and_close": True,
+        }
+
+    @staticmethod
+    def a1_binding(rate, stages):
+        conversion = {44100: 29, 48000: 0, 96000: 76}[rate]
+        pdc = A1_PDC[rate][stages]
+        return {
+            "model_sha256": A1_MODEL_SHA256, "model_sample_rate": 48000,
+            "profile": "A1 WaveNet", "stage_count": stages, "lead_blocks": 2,
+            "stage_delay_samples": 384, "reported_pdc_samples": pdc,
+            "gpu_added_latency_samples": pdc - conversion,
         }
 
     def entry(self, manifest, receipt, suffix=""):
@@ -219,6 +233,7 @@ class LiveReceipt(unittest.TestCase):
                 gate.verify(self.approved, self.entry(self.manifest, {k: v for k, v in self.receipt.items() if k != key}))
 
     def test_cpu_fallback_and_gpu_availability(self):
+        self.receipt.pop("a1_gpu_binding")
         self.receipt.update(GPU_or_CPU_path="CPU",
                             gpu_status_message="CPU audio · GPU preferred · Branched rigs use CPU audio")
         with self.assertRaisesRegex(ValueError, "GPU availability"):
@@ -235,6 +250,70 @@ class LiveReceipt(unittest.TestCase):
             eligibility[key] = previous
         self.receipt["cpu_fallback_result"] = {"status": "failed"}
         with self.assertRaises(ValueError):
+            self.check()
+
+    def test_bound_a1_delivery_covers_parallel_instances_and_serial_stages(self):
+        for rate in (44100, 48000, 96000):
+            for instances in (1, 4):
+                for stages in (1, 3):
+                    receipt = self.observation(self.manifest, rate, 128, instances)
+                    receipt["a1_gpu_binding"] = self.a1_binding(rate, stages)
+                    receipt["gpu_status_message"] = (
+                        f"GPU audio · GPU blocks 32 · Fallback 0 · +"
+                        f"{receipt['a1_gpu_binding']['gpu_added_latency_samples']} samples")
+                    self.receipt = receipt
+                    with self.subTest(rate=rate, instances=instances, stages=stages):
+                        self.assertEqual(self.check()["selected_path"], "gpu")
+
+    def test_bound_a1_delivery_rejects_missing_or_foreign_latency_identity(self):
+        binding = self.a1_binding(48000, 1)
+        self.receipt["a1_gpu_binding"] = binding
+        self.receipt["gpu_status_message"] = "GPU audio · GPU blocks 32 · Fallback 0 · +384 samples"
+        self.assertEqual(self.check()["selected_path"], "gpu")
+        for field in ("model_sha256", "model_sample_rate", "profile", "stage_count",
+                      "lead_blocks", "stage_delay_samples", "reported_pdc_samples"):
+            candidate = deepcopy(binding)
+            candidate.pop(field)
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                gate.verify(self.approved, self.entry(self.manifest,
+                                                      {**self.receipt, "a1_gpu_binding": candidate}))
+        for candidate, status in (
+                (dict(binding, model_sha256="0" * 64), "GPU audio · GPU blocks 32 · Fallback 0 · +384 samples"),
+                (dict(binding, profile="A2"), "GPU audio · GPU blocks 32 · Fallback 0 · +384 samples"),
+                (dict(binding, reported_pdc_samples=512), "GPU audio · GPU blocks 32 · Fallback 0 · +512 samples"),
+                (binding, "GPU audio · GPU blocks 32 · Fallback 0 · +512 samples"),
+        ):
+            with self.subTest(candidate=candidate, status=status), self.assertRaises(ValueError):
+                gate.verify(self.approved, self.entry(self.manifest,
+                                                      {**self.receipt, "a1_gpu_binding": candidate,
+                                                       "gpu_status_message": status}))
+
+    def test_a1_binding_is_required_and_delivery_is_unambiguous(self):
+        for change in (
+                {"a1_gpu_binding": None}, {"a1_model_rate": 44100}, {"a2_model_variant": "A2Full"},
+                {"model_sha256": "3" * 64}, {"gpu_status_message": "GPU audio · +384 samples"},
+                {"gpu_status_message": "GPU audio · GPU blocks 20 · Fallback 1 · +384 samples"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, **change}))
+        self.receipt.pop("a1_gpu_binding")
+        with self.assertRaisesRegex(ValueError, "expected one A1"):
+            self.check()
+
+    def test_measurement_512_does_not_replace_bound_pdc(self):
+        self.receipt["a1_gpu_binding"] = self.a1_binding(48000, 1)
+        self.receipt["gpu_status_message"] = "GPU audio · GPU blocks 32 · Fallback 0 · +384 samples"
+        self.receipt["impulse_latency_frames"] = 512
+        self.assertEqual(self.check()["selected_path"], "gpu")
+
+    def test_cpu_and_a2_receipts_keep_their_existing_paths(self):
+        self.receipt.pop("a1_gpu_binding")
+        self.receipt.update(GPU_or_CPU_path="CPU",
+                            gpu_status_message="CPU audio · A2 and other slimmable models use CPU audio",
+                            fallback_eligibility_and_reason={"eligible": True, "gpu_eligible": False,
+                                                             "reason": "A2 on CPU"})
+        self.assertEqual(self.check()["selected_path"], "cpu")
+        self.receipt["a1_gpu_binding"] = self.a1_binding(48000, 1)
+        with self.assertRaisesRegex(ValueError, "requires GPU"):
             self.check()
 
     def test_reject_negative_observations(self):
@@ -259,13 +338,14 @@ class LiveReceipt(unittest.TestCase):
                 gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, key: value}))
 
     def test_a2_is_an_attributed_live_claim_only(self):
+        binding = self.receipt.pop("a1_gpu_binding")
         self.receipt["claims"]["realtime_a2"] = True
         with self.assertRaises(ValueError):
             self.check()
         self.receipt.update(a2_realtime_basis="live_host_observation", a2_execution_mode="live_realtime_host",
                             render_source="live_realtime_host", model_sha256="1" * 64, a2_model_variant="A2Lite")
         self.assertTrue(self.check()["realtime_a2_claim"])
-        for key, value in (("model_sha256", None), ("a2_model_variant", "A1"),
+        for key, value in (("model_sha256", None), ("a2_model_variant", "A1"), ("a1_gpu_binding", binding),
                            ("gpu_status_message", "GPU audio · GPU blocks 3 · Fallback 1"),
                            ("gpu_status_message", "GPU audio"), ("a2_execution_mode", "blocking_readback"),
                            ("a2_realtime_basis", "diagnostic"), ("render_source", "probe")):

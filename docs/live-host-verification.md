@@ -97,12 +97,43 @@ addition to every entry in the manifest's `matrix.required_receipts`.
 - Verify editor open, close and reopen, sign-in persistence after a fresh
   host restart, model changes, explicit logout and state restoration.
   Exclude account data. Check audio independently of editor rendering.
-  Save the rendered output and its SHA-256, impulse latency, full tail,
-  group membership, output order, deadlines and fallback results.
+  Save the rendered output and its SHA-256, the measured impulse latency,
+  full tail, group membership, output order, deadlines and fallback results.
 - Record `GPU_or_CPU_path` and the exact `gpu_status_message`. In
   `fallback_eligibility_and_reason`, give a reason and set `eligible` to true
   for a usable fallback. Set `gpu_eligible` to false for a CPU fallback or
   true for GPU delivery. Independently verify `cpu_fallback_result`.
+
+Every A1 GPU observation needs one `a1_gpu_binding` object with these exact
+fields. Record the full GPU status with positive GPU delivery and zero
+fallback. An older receipt without the binding cannot qualify this build.
+
+```json
+{
+  "model_sha256": "ceb53469a19ce278e2235da982ae676cb8d5451a8de22a7ecc7a2617d07224d1",
+  "model_sample_rate": 48000,
+  "profile": "A1 WaveNet",
+  "stage_count": 1,
+  "lead_blocks": 2,
+  "stage_delay_samples": 384,
+  "reported_pdc_samples": 384,
+  "gpu_added_latency_samples": 384
+}
+```
+
+`stage_count` is the number of serial A1 stages. It is independent of the
+one/four parallel instances in the receipt. The verifier accepts one or three
+serial stages and computes the expected total PDC as the host conversion delay
+plus the rounded sum of the 384-sample model delays. The expected total PDC is
+382/384/844 samples for one stage and 1087/1152/2380 for three stages at
+44.1/48/96 kHz. At 44.1 kHz, round the combined model delay once. The
+`+N samples` suffix in `gpu_status_message` reports the added GPU compensation.
+The host reports total PDC separately.
+
+Record the measured impulse peak in `impulse_latency_frames`. It can include
+the model's peak lag. Record the compensation reported by the host separately
+in `reported_pdc_samples`. A stale delay, a foreign hash or a different
+profile fails verification. Omit A1 fields for CPU and A2 observations.
 
 A realtime A2 claim requires a separate live GPU observation. If setting
 `claims.realtime_a2` to true, record `model_sha256`, `a2_model_variant`
