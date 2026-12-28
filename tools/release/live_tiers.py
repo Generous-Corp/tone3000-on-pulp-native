@@ -1,0 +1,120 @@
+"""What one release cell observed on A2 Lite and then on A2 Full.
+
+A host shows the plug-in's status line, a tier button and, in some hosts, a
+recording. These observations say that each tier ran on the GPU in that cell.
+They are not timing evidence.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+import hashlib
+import math
+from pathlib import Path
+import re
+
+from live_receipt_schema import MAX_FUTURE_SKEW, digest_value, object_value, require, text_value, timestamp_value
+from tone3000_bundle_hash import read_regular_file
+
+TIERS = ("A2Lite", "A2Full")  # the order in which a cell observes them
+SAMPLES = ("play_start", "play_end", "restart_start", "restart_end")
+PLAY_SECONDS = 30
+MAX_TOLERANCE_DBFS = -95.0
+TIER_FIELDS = {"tier", "result", "model_sha256", "model_id", "restart", "instances", "audio"}
+INSTANCE_FIELDS = {"index", "tier_screenshot", *SAMPLES}
+STATUS = r" · GPU blocks ([0-9]+) · Fallback ([0-9]+) · \+{added} samples"
+
+
+def _file(value, name):
+    """Read a named file once and match its pin."""
+    value = object_value(value, name)
+    require(set(value) == {"path", "sha256"}, f"{name} needs exactly a path and a SHA-256")
+    pin = digest_value(value["sha256"], f"{name} SHA-256")
+    data = read_regular_file(Path(text_value(value["path"], f"{name} path")))
+    require(data and hashlib.sha256(data).hexdigest() == pin, f"{name} differs from its SHA-256")
+    return pin
+
+
+def _sample(value, name, labels, added):
+    value = object_value(value, name)
+    require(set(value) == {"utc", "text", "screenshot"}, f"expected exact fields in {name}")
+    found = re.fullmatch(f"(?:{labels}){STATUS.format(added=added)}", text_value(value["text"], f"{name} text"))
+    require(found, f"{name} does not show A2 audio on the GPU: {value['text']}")
+    return (timestamp_value(value["utc"]), int(found[1]), int(found[2]),
+            _file(value["screenshot"], f"{name} screenshot"))
+
+
+def _audio(value, tier, host):
+    value = object_value(value, f"{tier} audio")
+    if value.get("method") == "ear":
+        require(set(value) == {"method", "no_audible_fault"} and value["no_audible_fault"] is True,
+                f"{tier} needs a listener who heard no fault")
+        return None
+    require(value.get("method") == "cpu_reference" and host != "standalone",
+            f"{tier} needs a CPU reference comparison from a recording host, or a listener")
+    require(set(value) == {"method", "capture", "reference", "residual_dbfs", "tolerance_dbfs"},
+            f"expected exact {tier} comparison fields")
+    residual, tolerance = value["residual_dbfs"], value["tolerance_dbfs"]
+    require(all(type(item) in (int, float) and math.isfinite(item) for item in (residual, tolerance))
+            and residual <= tolerance <= MAX_TOLERANCE_DBFS,
+            f"{tier} differs from the CPU reference beyond the stated tolerance")
+    capture = _file(value["capture"], f"{tier} capture")
+    _file(value["reference"], f"{tier} reference")
+    return capture
+
+
+def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, model_ids: dict):
+    """Refuse a missing, failed, copied or swapped tier. Return the cell's screenshot digests."""
+    tiers = object_value(receipt.get("tier_observations"), "tier_observations")
+    require(set(tiers) == set(TIERS), "a release cell needs exactly the A2Lite and A2Full observations")
+    host, count = receipt["host"], receipt["instance_count"]
+    previous_end, latest = created - MAX_FUTURE_SKEW, timestamp_value(receipt["receipt_timestamp_utc"])
+    screenshots, captures, last_text = set(), [], None
+    for tier in TIERS:
+        row = object_value(tiers[tier], tier)
+        require(row.get("result") == "gpu",
+                f"the cell fails on this Mac: {tier} was {row.get('result')}: {row.get('reason', 'no reason recorded')}")
+        require(set(row) == TIER_FIELDS, f"expected exact {tier} observation fields")
+        require(row["tier"] == tier and row["model_id"] == model_ids[tier]
+                and row["model_sha256"] == model_sha256, f"{tier} observation names another tier or model")
+        require(row["restart"] == ("audio_device" if host == "standalone" else "transport"),
+                f"{tier} needs a stop and restart of the host transport")
+        instances = row["instances"]
+        require(isinstance(instances, list) and len(instances) == count,
+                f"{tier} needs one observation for each of the {count} instances")
+        shown = {name: set() for name in ("tier_screenshot", *SAMPLES)}
+        ends = []
+        for index, instance in enumerate(instances, 1):
+            instance = object_value(instance, f"{tier} instance {index}")
+            require(set(instance) == INSTANCE_FIELDS and instance["index"] == index,
+                    f"expected exact {tier} instance {index} fields")
+            shown["tier_screenshot"].add(_file(instance["tier_screenshot"], f"{tier} tier screenshot"))
+            samples = {}
+            for name in SAMPLES:
+                # After a restart an earlier fallback makes the line read "GPU selected".
+                labels = "GPU audio" if name.startswith("play") else "GPU audio|GPU selected"
+                samples[name] = _sample(instance[name], f"{tier} instance {index} {name}", labels, added)
+                shown[name].add(samples[name][3])
+            times = [samples[name][0] for name in SAMPLES]
+            require(previous_end < times[0] < times[1] < times[2] < times[3] <= latest + MAX_FUTURE_SKEW,
+                    f"{tier} samples are out of order; observe Lite, then switch to Full")
+            for first, second in (SAMPLES[:2], SAMPLES[2:]):
+                start, end = samples[first], samples[second]
+                require((end[0] - start[0]).total_seconds() >= PLAY_SECONDS,
+                        f"{tier} needs {PLAY_SECONDS} seconds of play between {first} and {second}")
+                require(end[1] > start[1] and end[2] == start[2],
+                        f"{tier} needs more GPU blocks and no new fallback between {first} and {second}")
+            ends.append(times[3])
+            if index == 1:
+                last_text = instance["play_end"]["text"]
+        previous_end = max(ends)
+        # One screen capture may show several instances, never two moments or two tiers.
+        for digests in shown.values():
+            require(not screenshots & digests, f"{tier} reuses a screenshot")
+            screenshots |= digests
+        captures.append(_audio(row["audio"], tier, host))
+    require(captures[0] is None or captures[0] != captures[1], "Lite and Full name the same recording")
+    status = receipt["gpu_status_message"]
+    if isinstance(status, dict):
+        status = status.get("message", status.get("status"))
+    require(status == last_text, "the cell status differs from its A2Full play_end status")
+    return screenshots

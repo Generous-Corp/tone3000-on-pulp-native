@@ -198,6 +198,11 @@ model changes, impulse latency, full tail and state restore. Record host-rate
 results separately from the 48 kHz A1 matrix. Keep editor rendering evidence
 separate from audio acceleration evidence.
 
+Every one of the 90 cells must
+[show A2 Lite and then A2 Full](live-host-verification.md#show-both-a2-tiers-in-every-release-cell)
+on the GPU. Run the collection check without `--a2-tier`. These cells are no
+timing evidence.
+
 Require separate receipts for all five formats. In each one, start signed out,
 complete sign-in, load a catalog tone, quit and reopen, verify the session,
 then explicitly sign out. Record this once per format in its

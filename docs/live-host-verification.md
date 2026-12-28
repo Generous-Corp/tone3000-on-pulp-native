@@ -339,6 +339,61 @@ host, installed bundle or source commit, a changed record, a cell that states
 sign-in or logout itself, and a collection with two records for one format.
 An observation of one format says nothing about another.
 
+## Show both A2 tiers in every release cell
+
+The release collection has 90 cells, and each one shows A2 Lite and then A2
+Full on the same instances. Load Lite, observe, switch each instance to Full
+and observe again. The switch is the cell's model change. A cell carries the
+two observations in `tier_observations`, keyed `A2Lite` and `A2Full`. It keeps
+`claims.realtime_a2` false and has no `a1_gpu_binding`.
+
+These observations are not timing evidence. No callback time is recorded in a
+host, and no in-host callback time is claimed. The real-time evidence is the
+separate timing run.
+
+Before the first cell, turn on **Per-Block NAM Size** in Settings, which shows
+the tier buttons, and turn the info bar off. With the info bar on, a long
+status line is shortened and loses its counters. The status line is painted, so
+read it from the screen and keep a screenshot. It does not name the tier. The
+screenshot of the selected tier button does.
+
+Each tier observation has these fields.
+
+| Field | Value |
+| --- | --- |
+| `tier` | `A2Lite` or `A2Full`, matching its key |
+| `result` | `gpu`. Otherwise record `cpu` or `unsupported` with a `reason`; the cell fails on this Mac |
+| `model_sha256`, `model_id` | The pinned A2 file and the tier's child identity |
+| `restart` | `transport`; `audio_device` for Standalone, which has no transport |
+| `instances` | One object per instance, with `index` from 1 |
+| `audio` | `{"method":"ear","no_audible_fault":true}`, or a comparison with the CPU reference |
+
+Each instance records `tier_screenshot` and four status samples, `play_start`,
+`play_end`, `restart_start` and `restart_end`. A sample has `utc`, the whole
+status line in `text`, and `screenshot`. Screenshots are `{"path","sha256"}`.
+Play for at least 30 seconds between `play_start` and `play_end`, stop and
+restart, then play for at least 30 seconds between `restart_start` and
+`restart_end`. In each pair GPU blocks must increase and Fallback must not. A
+playing sample reads `GPU audio`. After the restart `GPU selected` is also
+accepted, because an earlier fallback changes the label. Counts of late stops
+are not shown by the plug-in and are not recorded.
+
+A recording host can replace the listener with `method` `cpu_reference`, a
+`capture` and a `reference` file, the peak `residual_dbfs` and the
+`tolerance_dbfs`, which is −95 dBFS or lower. The checker pins the two files
+and compares the stated numbers. It does not compare the audio.
+
+The cell's `gpu_status_message` is the first instance's `play_end` line for
+A2 Full. The collection refuses a cell without both tiers, a tier that did not
+run on the GPU, swapped or relabeled tiers, and a screenshot used twice, in one
+cell or across cells. It cannot tell whether a screenshot shows what the
+receipt says. A person has to check that.
+
+The `--a2-tier` collections below remain in the checker and are not part of the
+v0.0.4 release: they need callback traces from a real host, which no tool in
+this repository records. A receipt with only an A1 binding or a CPU path can
+still be checked alone, but it does not count in the release collection.
+
 ## Check the receipts on the installed machine
 
 ```sh
@@ -369,8 +424,8 @@ the pinned records. Process mapping, rendered output, playback, UI, sign-in,
 fallback and A2 observations remain operator evidence. A successful check
 alone establishes neither realtime support nor release readiness.
 
-The ordinary collection above checks matrix coverage without requiring an
-A2 observation. For an A2 tier collection, add `a2_capture` (absolute file
+The release collection above requires the Lite and Full observations but no
+callback capture. For an A2 tier collection, add `a2_capture` (absolute file
 path) and `a2_capture_sha256` to **each** collection entry before pinning
 the collection. Use only those three file and digest pairs per entry.
 The result includes the checked capture pin per cell.
