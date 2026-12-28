@@ -16,7 +16,7 @@ constexpr A2GpuExplanation explainA2Gpu(std::string_view reason) noexcept {
   if (reason == "sdk_unavailable")
     return {"This build lacks the A2 GPU provider. Using CPU.", "A2 on CPU"};
   if (reason == "capacity_full" || reason == "stream_capacity")
-    return {"Four A2 GPU streams are already in use. Using CPU.", "A2 GPU full"};
+    return {"Four A2 positions are already occupied. Using CPU.", "A2 GPU full"};
   if (reason == "other_process")
     return {"Another app is using A2 GPU audio. Using CPU.", "A2 GPU in use"};
   if (reason == "stream_count_unavailable")

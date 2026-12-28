@@ -886,6 +886,7 @@ void checkObservedFifth(const Bytes& bytes) {
         slots.attempts == attempts + 4 && slots.starts == starts + 4 && slots.full == full &&
         slots.live == 4 && p.latency_samples() == 4 * delay &&
         p.gpuStatus().a2Refusal == "stream_capacity" &&
+        p.gpuStatus().problem == "Four A2 positions are already occupied. Using CPU." &&
         Access::stage(p, 4).latencySamples() == 0 &&
         !Access::stage(p, 4).a2Prepared(),
         "Observed admission added a fifth delay or lost the capacity refusal");

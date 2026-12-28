@@ -201,6 +201,34 @@ void Processor::Rig::summarize() {
 }
 
 void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::optional<HistoryKey> key) {
+  // A refused fifth A2 keeps playing on CPU with no delay. When an edit
+  // releases a position, reserve it in the new rig before reporting latency.
+  // The previous reader can still own both the outgoing lease and the
+  // undelayed CPU model. Never prepare or modify either of those assets.
+  std::bitset<maxBlocks> vacancies;
+  if (observeHost_ && rigPrepared_ && rig->gpuRequested && !rig->route &&
+      !gpuProtection_.dropouts.load(std::memory_order_relaxed)) {
+    for (std::size_t i = 0; i < rig->blocks.size(); ++i) {
+      auto& block = rig->blocks[i];
+      if (!block.settings.enabled || block.a2Delay || block.a2Cells.hasCapacity ||
+          !block.isA2() || !rig->hasA2Position(block)) continue;
+      const auto& old = std::get<ModelAsset>(block.asset);
+      auto replacement = std::make_shared<Asset<NamStage>>();
+      replacement->bytes = old->bytes;
+      replacement->identity = old->identity;
+      replacement->stage.load(*replacement->bytes);
+      Block reserved = block;
+      reserved.asset = std::move(replacement);
+      // Do not try a provider until the retired reader releases its lease.
+      // An unconfirmed shape stays on the normal observation path.
+      prepareBlock(*rig, reserved, true, nullptr, true);
+      if (!reserved.a2Delay) continue;
+      reserved.eq = block.eq;
+      reserved.eqHistory = block.eqHistory;
+      block = std::move(reserved);
+      vacancies.set(i);
+    }
+  }
   // A direct opt-in or multi-model edit can span a shape change, even
   // away and back to the same size. Discard only unpublished starts. A
   // reused playing node still owns its original schedule and stop latch.
@@ -221,8 +249,8 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
   rig->updateGpuDelay();
   // A timeout defers the one capacity retry. Follow the exact reserve
   // across moves, but never rearm a retry that already ran and failed.
-  std::bitset<maxBlocks> pending;
-  bool newPending = false;
+  auto pending = vacancies;
+  bool newPending = vacancies.any();
   for (std::size_t i = 0; i < rig->blocks.size(); ++i) {
     const auto& block = rig->blocks[i];
     if (!block.settings.enabled || !block.a2Delay ||
@@ -312,6 +340,10 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
       asset->stage.load(*asset->bytes);
       if (gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
       if (stale()) return false;
+      if (observeHost_) {
+        block.a2Cells.hasCapacity = next->hasA2Position(block);
+        if (!block.a2Cells.hasCapacity) continue;
+      }
       asset->stage.prepare(ChainRate::processingRate(rigRate_), rigFrames_, block.settings.modelSize,
                            *asset->bytes, rigRate_, a2::providerConfig, false, block.a2Delay,
                            observeHost_ ? a2::ObservedBlock::frames(shape) : rigFrames_,
@@ -610,10 +642,7 @@ void Processor::prepareBlock(const Rig& owner, Block& block, bool gpuRequested, 
     if (observeHost_ && !gpuModel.empty() && block.isA2()) {
       // A delayed reserve already consumes this rig's latency budget,
       // even before its provider can acquire a lease. Count only siblings.
-      const auto occupied = std::ranges::count_if(owner.blocks, [&](const Block& other) {
-        return &other != &block && other.settings.enabled && other.a2Delay;
-      });
-      block.a2Cells.hasCapacity = occupied < a2::a2TimingLaneCapacity;
+      block.a2Cells.hasCapacity = owner.hasA2Position(block);
     }
     (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel, rigRate_,
                             a2::providerConfig, gpuProtection_.dropouts.load(std::memory_order_relaxed) != 0,

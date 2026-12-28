@@ -915,6 +915,11 @@ private:
     uint64_t restoreGeneration = 0;
 
     void summarize();
+    bool hasA2Position(const Block& candidate) const noexcept {
+      return std::ranges::count_if(blocks, [&](const Block& sibling) {
+        return &sibling != &candidate && sibling.settings.enabled && sibling.a2Delay;
+      }) < a2::a2TimingLaneCapacity;
+    }
     void updateGpuDelay() noexcept;
   };
 
