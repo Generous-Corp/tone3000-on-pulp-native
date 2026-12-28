@@ -496,9 +496,8 @@ def parse_calibration_record(data: bytes, approved: dict, tier: str, rate: int,
     # A2Host always prepares for the process capacity, even with one lane.
     # Single-stream delivery can be slower. The provider also requires the
     # single-stream calibration at this rate regardless of the current block.
-    if (machine["hardware_model"], machine["macos_build"], model["kind"]) == (
-            "MacBookPro18,4", "26C62", "full"):
-        raise ValueError("unstable Full tier on this hardware and OS build")
+    if (machine["hardware_model"], machine["macos_build"]) == ("MacBookPro18,4", "26C62"):
+        raise ValueError(f"unstable {tier} tier on this hardware and OS build")
     if (rate, 128, 1) in failed_cells:
         raise ValueError("failed calibration single-stream baseline for this rate")
     if (rate, block, CALIBRATION_CAPACITY) in failed_cells:

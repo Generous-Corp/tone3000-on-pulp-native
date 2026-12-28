@@ -20,6 +20,9 @@ static_assert([] {
 #include "src/Processor.hpp"
 #include "src/GpuStatusText.hpp"
 #include "A2Fixture.hpp"
+#if T3K_HAS_A2_PROVIDER_API
+#include "A2UncalibratedFixture.hpp"
+#endif
 
 #include <pulp/state/properties_file.hpp>
 #include <pulp/format/headless.hpp>
@@ -395,7 +398,8 @@ void checkA2GpuPreference() {
           require(status.a2LiteStages == (size == 0.0f) && status.a2FullStages == (size == 1.0f) &&
                       status.activeA2GpuStages == 0, "A2 restore reported an incorrect active tier");
 #if T3K_HAS_A2_PROVIDER_API
-          constexpr std::string_view expected = "no_record";
+          const auto kind = size == 0.0f ? t3k::A2CalibrationKind::Lite : t3k::A2CalibrationKind::Full;
+          const auto expected = t3k::fixtures::expectedA2Refusal(t3k::currentA2RecordId(kind));
 #else
           constexpr std::string_view expected = "sdk_unavailable";
 #endif

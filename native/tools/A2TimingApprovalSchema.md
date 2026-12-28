@@ -65,11 +65,11 @@ delivery time and covers at least 10,000 paced callbacks and 112,500 paced
 quanta per instance. Preserve failed observations in full, including short
 runs and zero successful deliveries. For either instance count, a failed
 128-frame single-stream baseline disables that whole rate. A four-stream
-failure normally disables its exact rate and block size. A2 Full on
-MacBookPro18,4 build 26C62 always uses CPU. Two undisturbed runs missed
-deadlines at different settings. Keep the original Full evidence in the
-input manifest, with no Full row for that target in either output table.
-Lite is assessed separately.
+failure normally disables its exact rate and block size. Both A2 tiers use CPU on MacBookPro18,4 build
+26C62. Full missed deadlines in two quiet runs. Lite missed deadlines
+under all three delivery configurations. Preserve both records in the
+input manifest. Omit both approvals from each output table. A manifest
+with only this target cannot produce a timing table.
 
 Reject incomplete or contradictory tables before inspecting eligibility. The optional `--all-single` observations at 32 and
 64 frames belong only to the producer report. Never add them to the table or
@@ -79,9 +79,10 @@ synthesize a zero-frame row.
 
 Use separate short handoff runs at each of the nine rate and block combinations.
 Each key occurs exactly once in any order. A positive pair supplies both
-measurements in nanoseconds for both stream counts. A held Full tier
-takes precedence over the table. On MacBookPro18,4 build 26C62, Full
-returns `unstable_full_tier` even if a caller supplies an excluded pair.
+measurements in nanoseconds for both stream counts. A held tier takes
+precedence over the table. On MacBookPro18,4 build 26C62, Lite returns
+`unstable_lite_tier` and Full returns `unstable_full_tier` even if a caller
+supplies an excluded pair.
 For emitted tiers, if either trial has a
 reviewed worker deadline miss, the pair instead carries the nonzero digest
 of the worker manifest and empty lanes. After validating both tables, the

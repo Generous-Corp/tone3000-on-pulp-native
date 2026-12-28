@@ -854,7 +854,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                 record = self.failed_calibration_record(c, index, **args)
                 M["parse_calibration_record"](record, c.approved, "Lite", 96000, 32, 4)
 
-    def test_full_hold_covers_every_shape_on_the_exact_host_only(self):
+    def test_both_holds_cover_every_shape_on_the_exact_host_only(self):
         for lanes in (1, 4):
             for tier in ("Lite", "Full"):
                 c = self.fixture(instances=lanes, tier=tier, block=64)
@@ -868,8 +868,8 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                         for block in (32, 64, 128):
                             args = raw, approved, tier, rate, block, lanes
                             with self.subTest(host=host, build=build, tier=tier, rate=rate, block=block, lanes=lanes):
-                                if (host, build, tier) == ("MacBookPro18,4", "26C62", "Full"):
-                                    with self.assertRaisesRegex(ValueError, "unstable Full tier"):
+                                if (host, build) == ("MacBookPro18,4", "26C62"):
+                                    with self.assertRaisesRegex(ValueError, f"unstable {tier} tier"):
                                         M["parse_calibration_record"](*args)
                                 else:
                                     M["parse_calibration_record"](*args)

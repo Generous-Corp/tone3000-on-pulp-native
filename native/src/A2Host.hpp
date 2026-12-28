@@ -176,8 +176,8 @@ public:
                                                                : A2CalibrationKind::Full;
     if (!runtime.valid()) return refuse("wrong_model_or_slots");
     auto id = currentA2RecordId(kind);
-    if (unstableFullTier(id))
-      return refuse(timingSelectionReasonName(TimingSelectionReason::unstable_full_tier));
+    if (const auto held = priorFailure(id); held != TimingSelectionReason::selected)
+      return refuse(timingSelectionReasonName(held));
     const auto approved = approvedDigest(id);
     if (id.empty() || approved.empty()) return refuse("no_record");
     const auto record = loadA2CalibrationResource(kind);

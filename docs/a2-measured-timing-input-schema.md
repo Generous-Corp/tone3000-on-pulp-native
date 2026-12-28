@@ -86,13 +86,16 @@ an integer strictly inside the selector's [timing window](../native/tools/A2Timi
 If none survives, generation fails. A tight window alone is not evidence
 of a worker deadline miss.
 
-On MacBookPro18,4 build 26C62, A2 Full uses CPU at every setting because
-two undisturbed runs missed deadlines at different rates and buffer sizes.
-A new passing digest cannot reopen the tier. Validate the original Full
-record and timing inputs as evidence even if all nine keys are worker
-exclusions. Omit that target's Full row from both the generated approvals
-and linked table. Keep Lite eligible
-under its own checks. Both `lite` and `full` input records are required for
+MacBookPro18,4 running macOS build 26C62 uses CPU for both A2 tiers.
+Full missed deadlines at different settings on two quiet runs. Lite lost
+GPU delivery in 16 of 18 settings with a three-block lead, 8 of 18 with
+a five-block lead and 9 of 18 with a five-block lead and a realtime worker.
+The CPU backup kept the Lite output within tolerance in all three runs.
+
+Validate the original records and timing inputs even if all nine keys are
+worker exclusions. Omit both rows for this target from generated approvals
+and the linked table. A new digest cannot qualify the same hardware and
+OS build. Generation fails when no other target remains. Both `lite` and `full` input records are required for
 each target. The GPU registry ID may change after restart. Both tiers must still
 match on GPU name, vendor, device and authenticated native device ID. Pulp
 limits a record to 1 MiB, text fields to 256 UTF-8 bytes and each histogram
