@@ -331,8 +331,8 @@ record with exactly these fields.
 | `catalog_auth_persisted` | `true` or `{"passed":true}` |
 | `explicit_logout` | `true` or `{"passed":true}` |
 
-Prepare the format's one manifest before signing in. The record must be later
-than the manifest of every cell that names it, so a manifest prepared again
+Prepare the format's one manifest before signing in. The record must be dated at or after
+the manifest of every cell that names it, so a manifest prepared again
 after the sign-in refuses that record.
 
 Keep account names, codes, URLs, tokens and client identifiers out of it. Pin

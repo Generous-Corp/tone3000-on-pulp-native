@@ -370,9 +370,27 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                  "unexpected fields in host_version_and_build"),
                 ({"reported_pdc_samples": extra}, "unexpected fields in reported_pdc_samples"),
                 ({"load_result": {"passed": True, **extra}}, "unexpected fields in load_result"),
-                ({"provenance": {**self.receipt["provenance"], **extra}}, "provenance states something")):
+                ({"provenance": {**self.receipt["provenance"], **extra}}, "unexpected fields in provenance")):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, **changes}))
+
+    def test_provenance_is_closed_in_the_manifest_too(self):
+        extra = {"catalog_session_persisted": "no"}
+        manifest = {**self.manifest, "provenance": {**self.manifest["provenance"], **extra}}
+        receipt = {**self.receipt, "provenance": {**self.receipt["provenance"], **extra}}
+        with self.assertRaisesRegex(ValueError, "unexpected fields in provenance"):
+            gate.verify(self.approved, self.entry(manifest, receipt))
+
+    def test_an_a2_cell_holds_no_second_result_either(self):
+        entries = self.collection("A2Lite", cells={("VST3", 48000, 128, 1)})
+        item = entries[0]
+        receipt = json.loads(Path(item["receipt"]).read_bytes())
+        extra = {"catalog_session_persisted": False}
+        for field in ("host_version_and_build", "sdk_pulp_vellum_archive_digests"):
+            changed = {**receipt, field: {**receipt[field], **extra}}
+            entry = dict(item, receipt_sha256=save(Path(item["receipt"]), changed))
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, f"unexpected fields in {field}"):
+                gate.verify(self.approved, entry, a2_tier="A2Lite", evidence=self.args)
 
     def test_refuses_a_record_made_before_the_manifest(self):
         created = datetime.fromisoformat(self.manifest["created_utc"])
