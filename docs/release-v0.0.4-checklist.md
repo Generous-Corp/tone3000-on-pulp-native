@@ -200,7 +200,9 @@ separate from audio acceleration evidence.
 
 Require separate receipts for all five formats. In each one, start signed out,
 complete sign-in, load a catalog tone, quit and reopen, verify the session,
-then explicitly sign out. Capture the eligibility control and the reason for
+then explicitly sign out. Record this once per format in its
+[sign-in record](live-host-verification.md#observe-sign-in-once-per-format),
+which every cell of that format names by hash. Capture the eligibility control and the reason for
 any fallback. Keep secrets and account data out of the receipts. Run the
 audio checks at 44.1, 48 and 96 kHz.
 

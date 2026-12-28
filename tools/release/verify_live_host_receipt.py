@@ -25,7 +25,8 @@ import live_a2_capture
 import validate_v004 as installer
 from live_receipt_schema import (
     BLOCK_SIZES, INSTANCE_COUNTS, MAX_FUTURE_SKEW, MAX_RECEIPT_AGE,
-    PINNED_FIXTURE_SHA256, RATES, REQUIRED_RECEIPT_FIELDS,
+    PINNED_FIXTURE_SHA256, RATES, REQUIRED_RECEIPT_FIELDS, SIGNIN_FIELDS, SIGNIN_RECORD_FIELDS,
+    SIGNIN_SCHEMA,
     digest_value, object_value, observation_value, path_name, require, text_value, timestamp_value,
     grouped_identities, validate_a1_gpu_binding, validate_required_observation,
 )
@@ -44,7 +45,9 @@ CELLS = set(product(HOSTS, RATES, BLOCK_SIZES, INSTANCE_COUNTS))
 HOST_IDS = {"standalone": installer.BUNDLE_ID, "logic": "com.apple.logic10",
             "reaper": "com.cockos.reaper", "pro_tools": "com.avid.ProTools"}
 HOST_FIELDS = ("path", "bundle_id", "version", "build")
-CELL_INPUTS = ("manifest", "manifest_sha256", "receipt", "receipt_sha256", "a2_capture", "a2_capture_sha256")
+CELL_INPUTS = ("manifest", "manifest_sha256", "receipt", "receipt_sha256",
+               "signin_record", "signin_record_sha256", "a2_capture", "a2_capture_sha256")
+SIGNIN_CLAIM = re.compile(r"catalog_auth|log_?(in|out)|sign(ed)?_?(in|out)(?!g)", re.IGNORECASE)
 # The fixed qualification fixture contains both children. The file digest
 # alone cannot identify which child the operator selected.
 # One A2 stage per independent instance. Three lead quanta plus one
@@ -153,7 +156,7 @@ def check_observations(manifest, receipt, provenance):
             and claims.get("live_host_verification") is True and type(claims.get("realtime_a2")) is bool,
             "expected explicit live host and A2 claims")
     check_matrix(object_value(manifest.get("matrix"), "matrix"))
-    for field in REQUIRED_RECEIPT_FIELDS:
+    for field in REQUIRED_RECEIPT_FIELDS.difference(SIGNIN_FIELDS):
         validate_required_observation(receipt.get(field), field, provenance, receipt.get("instance_count"))
 
     recorded = timestamp_value(receipt["receipt_timestamp_utc"])
@@ -219,6 +222,29 @@ def check_observations(manifest, receipt, provenance):
     else:
         require(not a1_fields, "A1 binding requires GPU delivery without an A2 claim")
     return selected
+
+
+def check_signin(approved, manifest, receipt, record, pin, fmt):
+    """Bind a cell to the one sign-in observation of its format, build and source."""
+    claimed = sorted(key for key in receipt if key != "signin_record_sha256" and SIGNIN_CLAIM.search(key))
+    require(not claimed, f"a cell cannot carry sign-in observations: {', '.join(claimed)}")
+    require(receipt.get("signin_record_sha256") == pin, "cell names another sign-in record")
+    require(set(record) == SIGNIN_RECORD_FIELDS, "expected exact sign-in record fields")
+    require(record["schema"] == SIGNIN_SCHEMA and record["status"] == "verified",
+            "expected a completed sign-in record")
+    require(record["format"] == fmt and record["host"] == HOSTS[fmt],
+            "sign-in record is for another format or host")
+    require(record["plugin_bundle_sha256"] == approved.bundle_sha256_by_format[fmt],
+            "sign-in record is for another installed bundle")
+    require(record["source_commit"] == approved.source, "sign-in record is for another source commit")
+    for field in SIGNIN_FIELDS:
+        validate_required_observation(record[field], field, {})
+    recorded = timestamp_value(record["recorded_timestamp_utc"])
+    created = timestamp_value(re.sub(r"\+00:00$", "Z", text_value(manifest.get("created_utc"), "manifest creation time")))
+    now = datetime.now(timezone.utc)
+    require(now - MAX_RECEIPT_AGE <= recorded <= now + MAX_FUTURE_SKEW
+            and created <= recorded + MAX_FUTURE_SKEW,
+            "sign-in record time outside prepared observation window")
 
 
 def check_host(manifest, receipt, fmt):
@@ -426,11 +452,13 @@ def _verify(approved, item, a2_binding):
     require(fmt in HOSTS, "unsupported format")
     host_identity = check_host(manifest, receipt, fmt)
     check_installed(approved, manifest, receipt, fmt)
+    check_signin(approved, manifest, receipt, pinned("signin_record"), item["signin_record_sha256"], fmt)
     if a2_binding is not None:
         live_a2_capture.verify(pinned("a2_capture"), receipt)
     return {
         "mechanical_schema_check": "passed",
         "manifest_sha256": item["manifest_sha256"], "receipt_sha256": item["receipt_sha256"],
+        "signin_record_sha256": item["signin_record_sha256"],
         **({"a2_capture_sha256": item["a2_capture_sha256"]} if a2_binding is not None else {}),
         "host": HOSTS[fmt], "host_identity": host_identity, "format": fmt,
         "sample_rate": receipt["sample_rate"], "block_size": receipt["block_size"],
@@ -446,12 +474,14 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
     require(isinstance(entries, list) and len(entries) == len(CELLS),
             f"expected exactly {len(CELLS)} release cells")
     binding = _a2_binding(approved, a2_tier, evidence)
-    observed, manifests, hosts, results = set(), {}, {}, []
+    observed, manifests, signins, hosts, results = set(), {}, {}, {}, []
     for item in entries:
         result = _verify(approved, object_value(item, "collection entry"), binding)
         fmt, host = result["format"], result["host"]
         require(manifests.setdefault(fmt, result["manifest_sha256"]) == result["manifest_sha256"],
                 "multiple inventories for one format")
+        require(signins.setdefault(fmt, result["signin_record_sha256"]) == result["signin_record_sha256"],
+                "multiple sign-in records for one format")
         require(hosts.setdefault(host, result["host_identity"]) == result["host_identity"],
                 "host build changed across formats")
         cell = (fmt, result["sample_rate"], result["block_size"], result["instance_count"])

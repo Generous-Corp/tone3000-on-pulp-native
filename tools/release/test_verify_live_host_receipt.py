@@ -166,7 +166,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             "rendered_output_sha256": "2" * 64,
             "host_version_and_build": dict(manifest["hosts"][host]),
             "grouped_instance_membership_and_sequence": {"membership": members, "sequence": members},
-            "catalog_auth_persisted": True, "explicit_logout": True,
+            "signin_record_sha256": self.signin(manifest)[1],
             "GPU_or_CPU_path": "GPU", "a1_gpu_binding": binding,
             "gpu_status_message": f"GPU audio · GPU blocks 32 · Fallback 0 · +{binding['gpu_added_latency_samples']} samples",
             "cpu_fallback_result": {"passed": True},
@@ -193,12 +193,26 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             "gpu_added_latency_samples": pdc - conversion,
         }
 
+    def signin_record(self, manifest):
+        fmt = manifest["plugin"]["format"]
+        return {"schema": "tone3000.live-signin-record.v1", "status": "verified",
+                "format": fmt, "host": gate.HOSTS[fmt],
+                "plugin_bundle_sha256": manifest["plugin"]["sha256"],
+                "source_commit": self.approval["source"], "recorded_timestamp_utc": self.now,
+                "catalog_auth_persisted": True, "explicit_logout": True}
+
+    def signin(self, manifest):
+        """The format's one record: the same bytes for every cell of one installed bundle."""
+        path = self.root / f"signin-{manifest['plugin']['format']}.json"
+        return str(path), save(path, self.signin_record(manifest))
+
     def entry(self, manifest, receipt, suffix=""):
         pair = {}
         for name, obj in (("manifest", manifest), ("receipt", receipt)):
             path = self.root / f"{name}{suffix}.json"
             pair[name] = str(path)
             pair[name + "_sha256"] = save(path, obj)
+        pair["signin_record"], pair["signin_record_sha256"] = self.signin(manifest)
         return pair
 
     def check(self):
@@ -291,8 +305,72 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pinned installer payload"):
             gate.verify(self.approved, self.entry(manifest, receipt))
 
+    def signed(self, **changes):
+        """An otherwise complete cell whose record was changed before it was pinned."""
+        record = {**self.signin_record(self.manifest), **changes}
+        record = {key: value for key, value in record.items() if value is not None}
+        path = self.root / "changed-signin.json"
+        pin = save(path, record)
+        item = self.entry(self.manifest, {**self.receipt, "signin_record_sha256": pin})
+        item.update(signin_record=str(path), signin_record_sha256=pin)
+        return item
+
+    def test_a_complete_sign_in_record_is_accepted_once_per_format(self):
+        result = gate.verify(self.approved, self.signed())
+        self.assertEqual(result["signin_record_sha256"], digest(self.root / "changed-signin.json"))
+
+    def test_refuses_a_missing_sign_in_record(self):
+        item = self.entry(self.manifest, self.receipt)
+        for changes in ({"signin_record": str(self.root / "absent.json")}, {"signin_record": None},
+                        {"signin_record_sha256": None}):
+            with self.subTest(changes=changes), self.assertRaises((ValueError, OSError)):
+                gate.verify(self.approved, {key: value for key, value in {**item, **changes}.items()
+                                            if value is not None})
+
+    def test_refuses_a_record_of_another_format_bundle_or_commit(self):
+        for reason, changes in (("another format or host", {"format": "CLAP"}),
+                                ("another format or host", {"host": "logic"}),
+                                ("another installed bundle", {"plugin_bundle_sha256": "3" * 64}),
+                                ("another source commit", {"source_commit": "3" * 40})):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, reason):
+                gate.verify(self.approved, self.signed(**changes))
+
+    def test_refuses_an_incomplete_or_failed_record(self):
+        for changes in ({"status": "pending"}, {"schema": "tone3000.live-signin-record.v0"},
+                        {"catalog_auth_persisted": None}, {"explicit_logout": None},
+                        {"catalog_auth_persisted": False}, {"explicit_logout": "failed"},
+                        {"recorded_timestamp_utc": "2000-01-01T00:00:00Z"}, {"account": "someone"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                gate.verify(self.approved, self.signed(**changes))
+
+    def test_refuses_a_cell_that_claims_sign_in_observations_itself(self):
+        for key in ("catalog_auth_persisted", "explicit_logout", "sign_in", "signed_out", "logout"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "cannot carry sign-in"):
+                gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, key: True}))
+
+    def test_refuses_a_changed_record(self):
+        item = self.entry(self.manifest, self.receipt)
+        path = Path(item["signin_record"])
+        save(path, {**json.loads(path.read_text()), "recorded_timestamp_utc": self.now[:-1] + "0Z"})
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            gate.verify(self.approved, item)
+        item["signin_record_sha256"] = digest(path)
+        with self.assertRaisesRegex(ValueError, "names another sign-in record"):
+            gate.verify(self.approved, item)
+
+    def test_a_collection_takes_one_record_per_format(self):
+        entries = self.collection()
+        manifest = json.loads(Path(entries[1]["manifest"]).read_bytes())
+        receipt = json.loads(Path(entries[1]["receipt"]).read_bytes())
+        path = self.root / "second-signin.json"
+        pin = save(path, {**self.signin_record(manifest), "explicit_logout": "passed"})
+        entries[1] = self.entry(manifest, {**receipt, "signin_record_sha256": pin}, "-second")
+        entries[1].update(signin_record=str(path), signin_record_sha256=pin)
+        with self.assertRaisesRegex(ValueError, "multiple sign-in records"):
+            gate.verify_collection(self.approved, entries)
+
     def test_every_receipt_field_required(self):
-        for key in gate.REQUIRED_RECEIPT_FIELDS:
+        for key in gate.REQUIRED_RECEIPT_FIELDS.difference(gate.SIGNIN_FIELDS) | {"signin_record_sha256"}:
             with self.subTest(field=key), self.assertRaises(ValueError):
                 gate.verify(self.approved, self.entry(self.manifest, {k: v for k, v in self.receipt.items() if k != key}))
 
@@ -444,7 +522,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
     def test_a2_strict_observations_allow_only_exact_success_forms(self):
         item = self.collection("A2Lite", cells=[("VST3", 96000, 32, 4)])[0]
         original = json.loads(Path(item["receipt"]).read_bytes())
-        for name in sorted(STRICT_OBSERVATIONS):
+        for name in sorted(STRICT_OBSERVATIONS.difference(gate.SIGNIN_FIELDS)):
             for value in (True, {"passed": True}):
                 changed = self.changed_item(item, "receipt", {**original, name: value})
                 with self.subTest(name=name, value=value):
