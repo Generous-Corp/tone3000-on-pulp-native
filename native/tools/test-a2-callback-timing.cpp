@@ -96,6 +96,39 @@ void checkMeasuredTimingSelector() {
   }
 }
 
+void checkPriorFullFailure() {
+  using namespace t3k::a2;
+  // A later all-pass record (e.g. Full 102) cannot erase a measured miss
+  // from Full 101. The host makes the decision before acquiring any lease.
+  const auto select = [](std::string_view id, std::string_view tier, std::string_view digest,
+                         unsigned rate, unsigned frames) {
+    auto later = syntheticTimingApproval();
+    later.recordId = id;
+    later.tierId = tier;
+    later.sha256 = digest;
+    const std::array approvals{later};
+    return selectApprovedTiming(approvals, id, digest, tier, rate, frames, 3);
+  };
+  for (const auto digest : {"replacement-a", "replacement-b"}) {
+    for (const auto& cell : expected_cells) {
+      const auto result = select("MacBookPro18,4-26C62-full.json", "full", digest,
+                                 cell.rate, cell.host_frames);
+      if (cell.rate == 48'000 && cell.host_frames == 64) {
+        require(!result && timingSelectionReasonName(result.reason) == "failed_cell",
+                "later Full record reopened the earlier 48 kHz / 64-frame failure");
+        const auto message = t3k::explainA2Gpu(timingSelectionReasonName(result.reason));
+        require(message.detail.find("Using CPU") != std::string_view::npos,
+                "prior measurement refusal did not explain CPU fallback");
+      } else {
+        require(result.valid, "a prior measurement blocked an unrelated rate or buffer size");
+      }
+    }
+    require(select("MacBookPro18,4-26C62-lite.json", "lite", digest, 48'000, 64).valid &&
+                select("Mac17,7-26C62-full.json", "full", digest, 48'000, 64).valid,
+            "a prior measurement blocked an unrelated tier or Mac");
+  }
+}
+
 void checkTimingApprovalIdentity() {
   using namespace t3k::a2;
   using Reason = TimingSelectionReason;
@@ -670,6 +703,7 @@ int main() try {
   checkRejectedInputs();
   checkMeasuredTimingSelector();
   checkTimingApprovalIdentity();
+  checkPriorFullFailure();
   checkTimingEvidence();
   checkScheduleStops();
   checkInheritedPendingHandoff();

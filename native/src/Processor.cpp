@@ -71,6 +71,17 @@ bool validBlockSettings(const BlockSettings& settings) {
       (settings.mix == -1.0f || normalized(settings.mix)) && settings.eq.valid();
 }
 
+// These controls change the signal around an existing model. Enabling a
+// stage, routing an IR or selecting a different tier still needs preparation.
+bool compatibleControlEdit(BlockSettings current, const BlockSettings& saved) {
+  current.input = saved.input;
+  current.output = saved.output;
+  current.mix = saved.mix;
+  current.normalizeModel = saved.normalizeModel;
+  current.eq = saved.eq;
+  return current == saved;
+}
+
 std::vector<uint8_t> readAsset(const std::filesystem::path& file, std::size_t limit) {
   std::ifstream input(file, std::ios::binary | std::ios::ate);
   const auto length = input.tellg();
@@ -449,7 +460,7 @@ void Processor::setGpuRequested(bool requested) {
   flag_state_dirty();
 }
 
-void Processor::prepareBlock(Block& block, bool gpuRequested) const {
+void Processor::prepareBlock(Block& block, bool gpuRequested, const Block* previous) const {
   block.a2RetryFailure = {};
   if (!block.settings.enabled) return;
   const auto rate = ChainRate::processingRate(rigRate_);
@@ -470,10 +481,33 @@ void Processor::prepareBlock(Block& block, bool gpuRequested) const {
                             block.a2Delay);
     block.a2Delay = (*model)->stage.gpuEligibility() == GpuEligibility::A2 &&
                     (*model)->stage.latencySamples() > 0;
+    // A fresh delay would suppress whole renders on retained downstream
+    // stages. Carry only a playing slot of the same model across a tier edit.
+    if (block.a2Delay && previous && previous->settings.enabled && previous->a2Delay &&
+        previous->settings.modelSize != block.settings.modelSize) {
+      const auto& old = std::get<ModelAsset>(previous->asset);
+      if (old->bytes == (*model)->bytes) {
+        (*model)->stage.continueA2Tier(old->stage);
+        if (previous->settings.eq == block.settings.eq) block.eqHistory = previous->eqHistory;
+      }
+    }
   } else {
     const auto& ir = std::get<IrAsset>(block.asset);
     ir->stage.prepare(rate, block.settings.stereoIr);
   }
+}
+
+void Processor::inheritControlEq(Block& block, const Block& previous) const {
+  // The audio reader owns the filter state. Publish new coefficients as for
+  // a live EQ gesture, preserving history only on the same side of the NAM.
+  block.eq = previous.eq;
+  block.eqHistory = previous.eqHistory;
+  if (block.settings.eq == previous.settings.eq) return;
+  auto eq = std::make_shared<BlockEq>(block.settings.eq, ChainRate::processingRate(rigRate_));
+  block.eq = eq->active() ? std::move(eq) : nullptr;
+  if (!block.eq) block.eqHistory.reset();
+  else if (!block.eqHistory || previous.settings.eq.pre != block.settings.eq.pre)
+    block.eqHistory = std::make_shared<BlockEq::History>();
 }
 
 void Processor::prepareRestoredRig(Rig& rig, bool preset) const {
@@ -499,23 +533,30 @@ void Processor::prepareRestoredRig(Rig& rig, bool preset) const {
       block.a2Delay = true;
       --remaining;
     }
-    // Preserve identical playing siblings on a preset edit. A host
-    // restore always starts with fresh histories.
-    if (preset && block.settings.enabled && block.a2Delay && i < rig_->blocks.size() &&
-        !gpuProtection_.dropouts.load(std::memory_order_relaxed)) {
+    // A control-only preset edit keeps the playing slot and its delay.
+    // A host restore always starts with fresh histories.
+    if (preset && block.settings.enabled && block.a2Delay && i < rig_->blocks.size()) {
       const auto& previous = rig_->blocks[i];
       const auto old = std::get_if<ModelAsset>(&previous.asset);
+      auto& model = std::get<ModelAsset>(block.asset);
+      // Preset decoding creates new byte buffers. Recover the same slot's
+      // immutable identity for this edit and its undo/redo snapshots.
+      if (old && previous.settings.modelSize != block.settings.modelSize &&
+          *(*old)->bytes == *model->bytes)
+        model->bytes = (*old)->bytes;
       // A prepared node can retain its delay and lease after delivery
       // stops. Let the existing reserve and retry path replace that node.
-      if (old && previous.settings == block.settings && (*old)->stage.a2ProviderActive() &&
-          *(*old)->bytes == *std::get<ModelAsset>(block.asset)->bytes) {
+      if (old && previous.lane == block.lane && compatibleControlEdit(previous.settings, block.settings) &&
+          !gpuProtection_.dropouts.load(std::memory_order_relaxed) &&
+          ((*old)->stage.a2ProviderActive() || (*old)->stage.a2ReserveOnly()) &&
+          *(*old)->bytes == *model->bytes) {
         block.asset = *old;
-        block.eq = previous.eq;
-        block.eqHistory = previous.eqHistory;
+        block.a2RetryFailure = previous.a2RetryFailure;
+        inheritControlEq(block, previous);
         continue;
       }
     }
-    prepareBlock(block, gpu);
+    prepareBlock(block, gpu, preset && i < rig_->blocks.size() ? &rig_->blocks[i] : nullptr);
   }
 }
 
@@ -895,15 +936,22 @@ bool Processor::stepHistory(bool redo) {
   // snapshots may borrow a positional delay from the current rig.
   const bool gpu = next->gpuRequested && !next->route;
   const bool inheritDelay = !snapshot.hasA2DelayMap && snapshot.blocks.size() == rig_->blocks.size();
-  for (const auto& saved : snapshot.blocks) {
+  for (std::size_t index = 0; index < snapshot.blocks.size(); ++index) {
+    const auto& saved = snapshot.blocks[index];
     const auto unchanged = std::find_if(rig_->blocks.begin(), rig_->blocks.end(), [&](const Block& block) {
-      return next->route == rig_->route && block.settings == saved.settings && block.lane == saved.lane &&
+      const bool exact = block.settings == saved.settings;
+      const bool compatible = gpu && block.a2Delay && block.settings.enabled && index < rig_->blocks.size() &&
+          &block == &rig_->blocks[index] && compatibleControlEdit(block.settings, saved.settings);
+      return next->route == rig_->route && (exact || compatible) && block.lane == saved.lane &&
              (!snapshot.hasA2DelayMap || !gpu || block.a2Delay == saved.a2Delay) &&
              std::visit([&](const auto& asset) { return asset->bytes == saved.bytes; }, block.asset);
     });
     if (unchanged != rig_->blocks.end()) {
       next->blocks.push_back(*unchanged);
+      next->blocks.back().settings = saved.settings;
       next->blocks.back().names = saved.names;
+      if (unchanged->settings.eq != saved.settings.eq)
+        inheritControlEq(next->blocks.back(), *unchanged);
       continue;
     }
     const auto load = [&]<typename Stage>() -> BlockAsset {
@@ -916,13 +964,14 @@ bool Processor::stepHistory(bool redo) {
     Block block{saved.model ? load.template operator()<NamStage>() : load.template operator()<CabinetStage>(),
                 saved.settings, saved.names};
     block.lane = saved.lane;
-    const auto index = next->blocks.size();
     const bool a2 = gpu && block.isA2();
     block.a2Delay = a2 &&
         (inheritDelay ? rig_->blocks[index].a2Delay : saved.a2Delay);
     // A saved CPU-only A2 must not take a free slot ahead of a later owner.
     const bool savedCpu = a2 && snapshot.hasA2DelayMap && !saved.a2Delay;
-    if (rigPrepared_) prepareBlock(block, gpu && !savedCpu);
+    if (rigPrepared_)
+      prepareBlock(block, gpu && !savedCpu,
+                   index < rig_->blocks.size() ? &rig_->blocks[index] : nullptr);
     next->blocks.push_back(std::move(block));
   }
   retainHistory(destination, captureChain());
@@ -1026,13 +1075,9 @@ bool Processor::setBlockSettingsLocked(std::size_t index, BlockSettings settings
       next->stage.load(*next->bytes);
       return next;
     }, current.asset);
-    if (rigPrepared_) prepareBlock(block, rig->gpuRequested && !rig->route);
+    if (rigPrepared_) prepareBlock(block, rig->gpuRequested && !rig->route, &current);
   } else if (rigPrepared_ && settings.enabled && current.settings.eq != settings.eq) {
-    auto eq = std::make_shared<BlockEq>(settings.eq, ChainRate::processingRate(rigRate_));
-    block.eq = eq->active() ? std::move(eq) : nullptr;
-    if (!block.eq) block.eqHistory.reset();
-    else if (!block.eqHistory || current.settings.eq.pre != settings.eq.pre)
-      block.eqHistory = std::make_shared<BlockEq::History>();
+    inheritControlEq(block, current);
   }
   auto before = current.settings;
   if (before.mix < 0.0f) {

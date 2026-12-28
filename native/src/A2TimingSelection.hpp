@@ -110,6 +110,7 @@ enum class TimingSelectionReason : std::uint8_t {
   incomplete_approval,
   inconsistent_approval,
   deadline_too_tight,
+  failed_cell,
 };
 
 struct SelectedMeasuredTiming {
@@ -132,6 +133,7 @@ constexpr std::string_view timingSelectionReasonName(TimingSelectionReason reaso
     case TimingSelectionReason::incomplete_approval: return "timing_approval_incomplete";
     case TimingSelectionReason::inconsistent_approval: return "timing_approval_inconsistent";
     case TimingSelectionReason::deadline_too_tight: return "deadline_too_tight";
+    case TimingSelectionReason::failed_cell: return "failed_cell";
   }
   return "timing_approval_inconsistent";
 }
@@ -202,6 +204,13 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
   }
 
   // Both fixed-size tables now cover every key exactly once.
+  // Full 101 on this Mac missed a deadline before its record was refused.
+  // All instances use the four-stream observation, even a single plugin.
+  // Keep this independent of the later record digest and its pass flags.
+  if (recordId == "MacBookPro18,4-26C62-full.json" && tierId == "full" &&
+      hostRate == 48'000 && frames == 64)
+    return {.reason = TimingSelectionReason::failed_cell};
+
   const auto shape = a2TimingShapeIndex(hostRate, frames);
   const auto& selected = *pairs[shape];
   const auto singleAtRate = delivery[a2TimingShapeCellCount + a2TimingRateIndex(hostRate)];

@@ -12,6 +12,8 @@ import zlib
 from unittest.mock import patch
 
 import a2_sdk_stamps as stamps
+import a2_release_timing as timing_gate
+from a2_measured_timing import measured_header, timing_link_blob
 import stage_v004 as stage
 import test_validate_v004 as fixtures
 import validate_v004 as gate
@@ -21,17 +23,28 @@ from test_verify_sdk_v004 import SDKFixture, write
 REHEARSAL_CLIENT = "public.fixture~id_1-2"
 
 
-def catalog_image(fmt, literals):
+def catalog_image(fmt, literals, timing_section=None):
     """One thin arm64 image with a __TEXT,__cstring section for the staged client."""
-    command_size = 72 + 80
+    text_command_size = 72 + 80
+    data_command_size = 72 + 80 if timing_section is not None else 0
+    command_size = text_command_size + data_command_size
     offset = 32 + command_size
+    data_offset = offset + len(literals)
     header = struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, 2 if fmt == "Standalone" else 8,
-                         1, command_size, 0, 0)
-    segment = struct.pack("<II16s4Q4I", 0x19, command_size, b"__TEXT", 0, 16384,
+                         1 if timing_section is None else 2, command_size, 0, 0)
+    segment = struct.pack("<II16s4Q4I", 0x19, text_command_size, b"__TEXT", 0, 16384,
                           0, offset + len(literals), 5, 5, 1, 0)
     section = struct.pack("<16s16sQQ8I", b"__cstring", b"__TEXT", offset, len(literals),
                           offset, 0, 0, 0, 2, 0, 0, 0)
-    return header + segment + section + literals
+    if timing_section is None:
+        return header + segment + section + literals
+    data_segment = struct.pack("<II16s4Q4I", 0x19, data_command_size, b"__DATA_CONST",
+                               0x100000000 + data_offset, len(timing_section), data_offset,
+                               len(timing_section), 3, 3, 1, 0)
+    data_section = struct.pack("<16s16sQQ8I", b"__t3k_a2_timing", b"__DATA_CONST",
+                               0x100000000 + data_offset, len(timing_section), data_offset,
+                               3, 0, 0, 0, 0, 0, 0)
+    return header + segment + section + data_segment + data_section + literals + timing_section
 
 
 def fixture_png(raw=None, size=1):
@@ -295,6 +308,314 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         else:
             target = self.args.build / "pulp-control-shipping-manifests" / name
         shutil.copyfile(source, target)
+
+    def enable_a2_calibration(self, **changes):
+        records, _marker = fixtures.calibrated_fixture(
+            self.fixture.root.resolve() / "a2-approvals", self.args, "provider-build-20261227",
+            stage.read_record(self.pins)["dawn"]["commit"], **changes)
+        pins = stage.a2_approval_pins(self.args.a2_calibration_manifest.read_bytes(),
+                                      self.args.sdk, self.args.a2_calibration_provider_build)
+        timing_bytes = self.args.a2_timing_manifest.read_bytes()
+        table = measured_header(timing_bytes, pins, records, self.args.sdk,
+                                self.args.a2_calibration_provider_build)
+        identity = timing_gate.timing_identity(self.args.a2_calibration_manifest_sha256,
+                                               self.args.a2_timing_manifest_sha256, table)
+        linked = timing_link_blob(timing_bytes, records, self.args.sdk,
+                                  self.args.a2_calibration_provider_build,
+                                  self.args.a2_calibration_manifest_sha256,
+                                  self.args.a2_timing_manifest_sha256, identity)
+        for fmt, record in self.records.items():
+            resources = record.parent / stage.A2_RESOURCE_NAME
+            resources.mkdir()
+            for name, data in records.items():
+                (resources / name).write_bytes(data)
+            binary = record.parents[1] / "MacOS" / gate.NAME
+            image = binary.read_bytes()
+            literal_section = 32 + 72
+            literal_offset = struct.unpack_from("<I", image, literal_section + 48)[0]
+            literal_size = struct.unpack_from("<Q", image, literal_section + 40)[0]
+            literals = image[literal_offset:literal_offset + literal_size]
+            # Keep the existing catalog image bytes and put the linked timing
+            # table in its own real Mach-O DATA_CONST section.
+            binary.write_bytes(catalog_image(fmt, literals, linked))
+            report = next(record.parent.glob("*.control-shipping-report.json"))
+            write(report, dict(stage.read_record(report), artifact_size_bytes=binary.stat().st_size))
+        self.pin_executables()
+        return self.args.a2_calibration_manifest, records
+
+    def test_uncalibrated_staging_rejects_retained_timing(self):
+        for fmt, section, suffix in fixtures.withdrawn_timing_cases(self.fixture.root, self.args):
+            with self.subTest(fmt=fmt):
+                record = self.records[fmt]
+                binary = record.parents[1] / "MacOS" / gate.NAME
+                report = next(record.parent.glob("*.control-shipping-report.json"))
+                original, original_report = binary.read_bytes(), report.read_bytes()
+                # The uncalibrated catalog fixture has a single __cstring section.
+                literals = original[32 + 72 + 80:]
+                try:
+                    binary.write_bytes(catalog_image(fmt, literals + suffix, section))
+                    write(report, dict(stage.read_record(report), artifact_size_bytes=binary.stat().st_size))
+                    self.pin_executables()
+                    with patch.object(self.args, "stage", self.fixture.root / fmt):
+                        with self.assertRaisesRegex(ValueError, "retains a withdrawn timing approval"):
+                            self.check()
+                        self.assertFalse(self.args.stage.exists())
+                finally:
+                    binary.write_bytes(original)
+                    report.write_bytes(original_report)
+
+    def test_approval_requires_matching_compiled_timing_even_after_repinning(self):
+        self.enable_a2_calibration()
+        binary = self.records["CLAP"].parents[1] / "MacOS" / gate.NAME
+        data = bytearray(binary.read_bytes())
+        data[-2] = ord("1") if data[-2] != ord("1") else ord("0")
+        binary.write_bytes(data)
+        self.pin_executables()
+        with self.assertRaisesRegex(ValueError, "mismatched timing approval"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+
+    def test_approval_rejects_missing_or_replaced_timing(self):
+        self.enable_a2_calibration()
+        for field in ("a2_timing_manifest", "a2_timing_manifest_sha256"):
+            with self.subTest(field=field), patch.object(self.args, field, None):
+                with self.assertRaisesRegex(ValueError, "independently approved timing manifest"):
+                    self.check()
+        self.args.a2_timing_manifest.write_bytes(b"{}")
+        with self.assertRaisesRegex(ValueError, "timing manifest SHA-256 mismatch"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+
+    def test_wrong_calibration_pulp_revision_even_with_matching_hashes(self):
+        self.enable_a2_calibration(pulp="f" * 40)
+        with self.assertRaisesRegex(ValueError, "Pulp and Dawn revisions"):
+            self.check()
+
+    def test_wrong_calibration_dawn_revision_even_with_matching_hashes(self):
+        self.enable_a2_calibration(record_dawn="e" * 40)
+        with self.assertRaisesRegex(ValueError, "Pulp and Dawn revisions"):
+            self.check()
+
+    def test_a2_resources_remain_strictly_rejected_without_opt_in(self):
+        resources = self.records["AU"].parent / stage.A2_RESOURCE_NAME
+        resources.mkdir()
+        (resources / "Model1,1-123A4-lite.json").write_bytes(b"opaque")
+        with self.assertRaisesRegex(ValueError, "unexpected distribution resource"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+
+    def test_a2_manifest_requires_all_three_pins(self):
+        manifest, _ = self.enable_a2_calibration()
+        for field in ("a2_calibration_manifest", "a2_calibration_manifest_sha256",
+                      "a2_calibration_provider_build"):
+            value = getattr(self.args, field)
+            setattr(self.args, field, "")
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "A2 calibration requires"):
+                self.check()
+            self.assertFalse(self.args.stage.exists())
+            setattr(self.args, field, value)
+
+    def test_a2_manifest_digest_is_verified_before_parsing(self):
+        self.enable_a2_calibration()
+        self.args.a2_calibration_manifest_sha256 = "0" * 64
+        with patch.object(stage, "a2_approval_pins", side_effect=AssertionError("parsed stale manifest")):
+            with self.assertRaisesRegex(ValueError, "manifest SHA-256 mismatch"):
+                self.check()
+        self.assertFalse(self.args.stage.exists())
+
+    def test_a2_manifest_sdk_and_provider_pins_are_exact(self):
+        self.enable_a2_calibration()
+        manifest = self.args.a2_calibration_manifest
+        original = manifest.read_bytes()
+        value = json.loads(original)
+        for field, expected in (("sdk_version", "other-sdk"), ("provider_build", "other-provider")):
+            changed = dict(value, **{field: expected})
+            manifest.write_text(json.dumps(changed, sort_keys=True, separators=(",", ":")))
+            self.args.a2_calibration_manifest_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest()
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "approval manifest does not match"):
+                self.check()
+            self.assertFalse(self.args.stage.exists())
+        manifest.write_bytes(original)
+        self.args.a2_calibration_manifest_sha256 = hashlib.sha256(original).hexdigest()
+
+    def test_a2_records_are_identical_across_all_formats_and_receipted(self):
+        manifest, records = self.enable_a2_calibration()
+        self.check()
+        receipt_path = self.args.stage.with_name(self.args.stage.name + ".a2-calibration-receipt.json")
+        self.assertTrue(receipt_path.is_file())
+        receipt = json.loads(receipt_path.read_bytes())
+        self.assertEqual(receipt["schema"], "tone3000.a2-calibration-staging-receipt.v2")
+        self.assertEqual(receipt["manifest_sha256"], self.args.a2_calibration_manifest_sha256)
+        self.assertEqual(receipt["manifest_name"], manifest.name)
+        self.assertEqual(receipt["provider_build"], self.args.a2_calibration_provider_build)
+        self.assertEqual(receipt["interpretation"], "calibration and measured timing verified")
+        self.assertEqual(receipt["timing_manifest_sha256"], self.args.a2_timing_manifest_sha256)
+        self.assertEqual(receipt["dawn_revision"], stage.read_record(self.pins)["dawn"]["commit"])
+        self.assertEqual([item["format"] for item in receipt["formats"]],
+                         [fmt for _, fmt in gate.BUNDLES.items()])
+        expected = [{"filename": name, "sha256": hashlib.sha256(data).hexdigest(),
+                     "size_bytes": len(data)} for name, data in sorted(records.items())]
+        for item in receipt["formats"]:
+            self.assertEqual(item["records"], expected)
+            resource_root = self.args.stage / item["resource_path"]
+            # The installer verifier must consume the actual staging inventory.
+            gate.check_resource_inventory(resource_root.parents[2], item["format"],
+                                          a2_enabled=True, pace_enabled=False)
+            self.assertEqual(sorted(path.name for path in resource_root.iterdir()), sorted(records))
+
+    def test_staging_retains_preexisting_temporary_receipt(self):
+        self.enable_a2_calibration()
+        name = self.args.stage.name + ".a2-calibration-receipt.json"
+        other = self.args.stage.with_name("." + name + ".tmp")
+        other.write_bytes(b"belongs to another preparation")
+        self.check()
+        self.assertTrue(self.args.stage.is_dir())
+        self.assertEqual(other.read_bytes(), b"belongs to another preparation")
+
+    def test_concurrent_receipt_creation_does_not_replace_existing_receipt(self):
+        self.enable_a2_calibration()
+        receipt = self.args.stage.with_name(self.args.stage.name + ".a2-calibration-receipt.json")
+        original = stage.publish_stage
+
+        def publish(payload, destination):
+            original(payload, destination)
+            if destination == self.args.stage.resolve():
+                receipt.write_bytes(b"already published by another preparation")
+
+        with patch.object(stage, "publish_stage", side_effect=publish), self.assertRaises(FileExistsError):
+            self.check()
+        self.assertEqual(receipt.read_bytes(), b"already published by another preparation")
+        self.assertFalse(self.args.stage.exists())
+
+    def test_a2_receipt_failure_rolls_back_new_stage(self):
+        self.enable_a2_calibration()
+        receipt_path = self.args.stage.with_name(self.args.stage.name + ".a2-calibration-receipt.json")
+        original = stage.publish_stage
+
+        def fail_receipt(source, destination):
+            if destination == receipt_path.resolve():
+                raise OSError("receipt filesystem failure")
+            original(source, destination)
+
+        with patch.object(stage, "publish_stage", side_effect=fail_receipt), \
+                self.assertRaisesRegex(OSError, "receipt filesystem failure"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        self.assertFalse(receipt_path.exists())
+        self.assertFalse(receipt_path.with_name("." + receipt_path.name + ".tmp").exists())
+
+    def test_tampered_published_receipt_rolls_back_both_outputs_and_allows_retry(self):
+        self.enable_a2_calibration()
+        receipt = self.args.stage.with_suffix(".a2-calibration-receipt.json").resolve()
+        original = stage.publish_stage
+
+        def tamper(source, destination):
+            original(source, destination)
+            if destination == receipt:
+                destination.write_bytes(b"changed after rename")
+
+        with patch.object(stage, "publish_stage", side_effect=tamper), \
+                self.assertRaisesRegex(ValueError, "receipt changed during write"):
+            self.check()
+        self.assertFalse(os.path.lexists(self.args.stage))
+        self.assertFalse(os.path.lexists(receipt))
+        self.assertFalse(list(self.fixture.root.glob(".tone3000-stage-*")))
+        self.check()
+        self.assertTrue(receipt.is_file())
+
+    def test_replaced_receipt_with_identical_bytes_is_preserved(self):
+        self.enable_a2_calibration()
+        receipt = self.args.stage.with_suffix(".a2-calibration-receipt.json").resolve()
+        original = stage.publish_stage
+        replacement = self.fixture.root / "replacement"
+        replacement.touch()
+        identity = replacement.stat()
+
+        def replace(source, destination):
+            original(source, destination)
+            if destination == receipt:
+                replacement.write_bytes(receipt.read_bytes())
+                replacement.replace(receipt)
+
+        with patch.object(stage, "publish_stage", side_effect=replace), self.assertRaises(ValueError):
+            self.check()
+        self.assertTrue(os.path.samestat(identity, receipt.lstat()))
+        self.assertFalse(os.path.lexists(self.args.stage))
+        self.assertFalse(list(self.fixture.root.glob(".tone3000-stage-*")))
+
+    def test_rollback_preserves_replacement_payload(self):
+        self.enable_a2_calibration()
+        payload = self.args.stage.resolve()
+        receipt = payload.with_suffix(".a2-calibration-receipt.json")
+        original = stage.publish_stage
+
+        def replace(source, destination):
+            original(source, destination)
+            if destination == receipt:
+                payload.rename(self.fixture.root / "moved")
+                payload.mkdir()
+                (payload / "other").write_bytes(b"another preparation")
+                receipt.write_bytes(b"changed after rename")
+
+        with patch.object(stage, "publish_stage", side_effect=replace), self.assertRaises(ValueError):
+            self.check()
+        self.assertEqual((payload / "other").read_bytes(), b"another preparation")
+        self.assertFalse(os.path.lexists(receipt))
+        self.assertFalse(list(self.fixture.root.glob(".tone3000-stage-*")))
+
+    def test_replacement_during_rollback_is_not_cleaned_with_scratch(self):
+        self.enable_a2_calibration()
+        payload = self.args.stage.resolve()
+        receipt = payload.with_suffix(".a2-calibration-receipt.json")
+        original = stage.publish_stage
+
+        def race(source, destination):
+            if destination == receipt:
+                raise OSError("receipt filesystem failure")
+            if source == payload:
+                payload.rename(self.fixture.root / "moved")
+                payload.mkdir()
+                (payload / "other").write_bytes(b"another preparation")
+            original(source, destination)
+
+        with patch.object(stage, "publish_stage", side_effect=race), \
+                self.assertRaisesRegex(OSError, "receipt filesystem failure"):
+            self.check()
+        self.assertEqual((payload / "other").read_bytes(), b"another preparation")
+        self.assertFalse(os.path.lexists(receipt))
+        self.assertFalse(list(self.fixture.root.glob(".tone3000-stage-*")))
+
+    def test_a2_missing_extra_replaced_and_aliased_records_fail(self):
+        _, records = self.enable_a2_calibration()
+        cases = (
+            ("missing", lambda path: (path / next(iter(records))).unlink(), "missing approved records"),
+            ("extra", lambda path: (path / "Model1,1-123A4-extra.json").write_bytes(b"extra"), "unexpected entries"),
+            ("replaced", lambda path: (path / next(iter(records))).write_bytes(b"replaced"), "SHA-256 mismatch"),
+        )
+        for label, mutate, error in cases:
+            with self.subTest(case=label):
+                path = self.records["AU"].parent / stage.A2_RESOURCE_NAME
+                mutate(path)
+                with self.assertRaisesRegex(ValueError, error):
+                    self.check()
+                self.assertFalse(self.args.stage.exists())
+                for name, data in records.items():
+                    (path / name).write_bytes(data)
+                extra = path / "Model1,1-123A4-extra.json"
+                if extra.exists():
+                    extra.unlink()
+        path = self.records["AU"].parent / stage.A2_RESOURCE_NAME
+        alias = path / "alias"
+        os.link(path / next(iter(records)), alias)
+        with self.assertRaisesRegex(ValueError, "unexpected entries|regular file"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        alias.unlink()
+        (path / next(iter(records))).unlink()
+        (path / next(iter(records))).symlink_to(next(iter(records)))
+        with self.assertRaisesRegex(ValueError, "unexpected entries|record|unexpected link"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
 
     def test_staged_copies_preserve_every_original_field_and_pass_final_provenance(self):
         before = {fmt: path.read_bytes() for fmt, path in self.records.items()}
