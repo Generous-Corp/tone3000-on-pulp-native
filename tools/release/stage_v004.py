@@ -1,6 +1,7 @@
 """Stage fresh, unsigned TONE3000 bundles with verified Pulp and Vellum archive identities."""
 
 import argparse
+from contextlib import ExitStack
 import ctypes
 import hashlib
 import io
@@ -724,6 +725,56 @@ def publish_stage(root, destination):
         raise OSError(error, os.strerror(error), str(destination))
 
 
+def rollback_publication(destination, source, identity):
+    try:
+        if not os.path.samestat(identity, destination.lstat()):
+            return
+    except FileNotFoundError:
+        return
+
+    # Darwin's exclusive rename cannot condition the move on the source inode.
+    # Recheck in a private directory *outside* automatic scratch cleanup. If
+    # another writer also wins the restore race, leave its item here intact.
+    recovery = Path(tempfile.mkdtemp(prefix=".tone3000-stage-recovery-", dir=destination.parent))
+    moved = recovery / source.name
+    try:
+        try:
+            publish_stage(destination, moved)
+        except FileNotFoundError:
+            return
+        target = source if os.path.samestat(identity, moved.lstat()) else destination
+        try:
+            publish_stage(moved, target)
+        except OSError as error:
+            raise OSError(f"cannot restore {target} during rollback, retained {moved}: {error}") from error
+    finally:
+        if not os.path.lexists(moved):
+            recovery.rmdir()
+
+
+def publish_calibrated_stage(root, destination, receipt, receipt_destination):
+    temporary = root.parent / "staging-receipt.json"
+    # Keep both inodes open through verification and rollback so an unlink
+    # followed by inode reuse cannot make a replacement look like our output.
+    with a2_open_directory(root) as directory, temporary.open("xb") as stream, ExitStack() as rollback:
+        stream.write(receipt)
+        stream.flush()
+        payload = os.fstat(directory)
+        record = os.fstat(stream.fileno())
+        require(temporary.read_bytes() == receipt and os.path.samestat(record, temporary.lstat()),
+                "A2 calibration receipt changed during temporary write")
+        publish_stage(root, destination)
+        rollback.callback(rollback_publication, destination, root, payload)
+        publish_stage(temporary, receipt_destination)
+        rollback.callback(rollback_publication, receipt_destination, temporary, record)
+        require(os.path.samestat(record, receipt_destination.lstat())
+                and gate._pinned_a2_receipt_bytes(receipt_destination) == receipt
+                and os.path.samestat(record, receipt_destination.lstat()),
+                "A2 calibration receipt changed during write")
+        require(os.path.samestat(payload, destination.lstat()), "staged payload replaced during publication")
+        rollback.pop_all()
+
+
 def write_staged_record(path, data):
     mode = stat.S_IMODE(path.stat().st_mode)
     path.chmod(mode | stat.S_IWUSR)
@@ -806,6 +857,8 @@ def stage(args):
                     copy / "Contents/MacOS" / gate.NAME, timing, a2_provenance["manifest_sha256"],
                     args.sdk, args.a2_calibration_provider_build, a2_pins, raw, args.pulp,
                     sdk.runtime_pins["dawn"]["commit"])
+            else:
+                gate.check_uncalibrated_executable(expected_code[0])
             path = copy / "Contents/Resources/pulp-build-info.json"
             record = read_record(path)
             require(gate.provider_path(copy, fmt, record, name).read_bytes() == sdk.provider_bytes,
@@ -858,26 +911,12 @@ def stage(args):
         receipt = None
         # Keep temporary material inside our private scratch tree. Both
         # publications are exclusive, even if another preparation races us.
-        receipt_temporary = Path(scratch) / "staging-receipt.json"
         if a2_pins is not None:
             receipt = a2_calibration_receipt(args, sdk, a2_provenance, a2_inventories)
-            with receipt_temporary.open("xb") as stream:
-                stream.write(receipt)
-            require(receipt_temporary.read_bytes() == receipt,
-                    "A2 calibration receipt changed during temporary write")
-        payload = root.stat()
-        publish_stage(root, destination)
-        if receipt is not None:
-            try:
-                publish_stage(receipt_temporary, receipt_destination)
-            except OSError:
-                # Only recover our own payload. Never remove somebody
-                # else's destination if the directory has been replaced.
-                if os.path.lexists(destination) and os.path.samestat(payload, destination.lstat()):
-                    publish_stage(destination, root)
-                raise
+            publish_calibrated_stage(root, destination, receipt, receipt_destination)
+        else:
+            publish_stage(root, destination)
     if receipt is not None:
-        require(receipt_destination.read_bytes() == receipt, "A2 calibration receipt changed during write")
         print(f"A2 calibration receipt: {receipt_destination} ({hashlib.sha256(receipt).hexdigest()})")
     print(f"Staged {len(gate.BUNDLES)} bundles for signing: {destination}")
 

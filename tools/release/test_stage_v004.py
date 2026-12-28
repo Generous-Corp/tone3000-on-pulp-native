@@ -343,6 +343,27 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         self.pin_executables()
         return self.args.a2_calibration_manifest, records
 
+    def test_uncalibrated_staging_rejects_retained_timing(self):
+        for fmt, section, suffix in fixtures.withdrawn_timing_cases(self.fixture.root, self.args):
+            with self.subTest(fmt=fmt):
+                record = self.records[fmt]
+                binary = record.parents[1] / "MacOS" / gate.NAME
+                report = next(record.parent.glob("*.control-shipping-report.json"))
+                original, original_report = binary.read_bytes(), report.read_bytes()
+                # The uncalibrated catalog fixture has a single __cstring section.
+                literals = original[32 + 72 + 80:]
+                try:
+                    binary.write_bytes(catalog_image(fmt, literals + suffix, section))
+                    write(report, dict(stage.read_record(report), artifact_size_bytes=binary.stat().st_size))
+                    self.pin_executables()
+                    with patch.object(self.args, "stage", self.fixture.root / fmt):
+                        with self.assertRaisesRegex(ValueError, "retains a withdrawn timing approval"):
+                            self.check()
+                        self.assertFalse(self.args.stage.exists())
+                finally:
+                    binary.write_bytes(original)
+                    report.write_bytes(original_report)
+
     def test_approval_requires_matching_compiled_timing_even_after_repinning(self):
         self.enable_a2_calibration()
         binary = self.records["CLAP"].parents[1] / "MacOS" / gate.NAME
@@ -482,6 +503,87 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         self.assertFalse(self.args.stage.exists())
         self.assertFalse(receipt_path.exists())
         self.assertFalse(receipt_path.with_name("." + receipt_path.name + ".tmp").exists())
+
+    def test_tampered_published_receipt_rolls_back_both_outputs_and_allows_retry(self):
+        self.enable_a2_calibration()
+        receipt = self.args.stage.with_suffix(".a2-calibration-receipt.json").resolve()
+        original = stage.publish_stage
+
+        def tamper(source, destination):
+            original(source, destination)
+            if destination == receipt:
+                destination.write_bytes(b"changed after rename")
+
+        with patch.object(stage, "publish_stage", side_effect=tamper), \
+                self.assertRaisesRegex(ValueError, "receipt changed during write"):
+            self.check()
+        self.assertFalse(os.path.lexists(self.args.stage))
+        self.assertFalse(os.path.lexists(receipt))
+        self.assertFalse(list(self.fixture.root.glob(".tone3000-stage-*")))
+        self.check()
+        self.assertTrue(receipt.is_file())
+
+    def test_replaced_receipt_with_identical_bytes_is_preserved(self):
+        self.enable_a2_calibration()
+        receipt = self.args.stage.with_suffix(".a2-calibration-receipt.json").resolve()
+        original = stage.publish_stage
+        replacement = self.fixture.root / "replacement"
+        replacement.touch()
+        identity = replacement.stat()
+
+        def replace(source, destination):
+            original(source, destination)
+            if destination == receipt:
+                replacement.write_bytes(receipt.read_bytes())
+                replacement.replace(receipt)
+
+        with patch.object(stage, "publish_stage", side_effect=replace), self.assertRaises(ValueError):
+            self.check()
+        self.assertTrue(os.path.samestat(identity, receipt.lstat()))
+        self.assertFalse(os.path.lexists(self.args.stage))
+        self.assertFalse(list(self.fixture.root.glob(".tone3000-stage-*")))
+
+    def test_rollback_preserves_replacement_payload(self):
+        self.enable_a2_calibration()
+        payload = self.args.stage.resolve()
+        receipt = payload.with_suffix(".a2-calibration-receipt.json")
+        original = stage.publish_stage
+
+        def replace(source, destination):
+            original(source, destination)
+            if destination == receipt:
+                payload.rename(self.fixture.root / "moved")
+                payload.mkdir()
+                (payload / "other").write_bytes(b"another preparation")
+                receipt.write_bytes(b"changed after rename")
+
+        with patch.object(stage, "publish_stage", side_effect=replace), self.assertRaises(ValueError):
+            self.check()
+        self.assertEqual((payload / "other").read_bytes(), b"another preparation")
+        self.assertFalse(os.path.lexists(receipt))
+        self.assertFalse(list(self.fixture.root.glob(".tone3000-stage-*")))
+
+    def test_replacement_during_rollback_is_not_cleaned_with_scratch(self):
+        self.enable_a2_calibration()
+        payload = self.args.stage.resolve()
+        receipt = payload.with_suffix(".a2-calibration-receipt.json")
+        original = stage.publish_stage
+
+        def race(source, destination):
+            if destination == receipt:
+                raise OSError("receipt filesystem failure")
+            if source == payload:
+                payload.rename(self.fixture.root / "moved")
+                payload.mkdir()
+                (payload / "other").write_bytes(b"another preparation")
+            original(source, destination)
+
+        with patch.object(stage, "publish_stage", side_effect=race), \
+                self.assertRaisesRegex(OSError, "receipt filesystem failure"):
+            self.check()
+        self.assertEqual((payload / "other").read_bytes(), b"another preparation")
+        self.assertFalse(os.path.lexists(receipt))
+        self.assertFalse(list(self.fixture.root.glob(".tone3000-stage-*")))
 
     def test_a2_missing_extra_replaced_and_aliased_records_fail(self):
         _, records = self.enable_a2_calibration()

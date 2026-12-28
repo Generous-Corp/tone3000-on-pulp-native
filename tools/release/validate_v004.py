@@ -830,6 +830,13 @@ def _read_a2_calibration_receipt(args, sdk_hash, vellum_hash):
             "approved": receipt, "timing": timing}
 
 
+def check_uncalibrated_executable(binary):
+    with timing_gate.open_directory(binary.parent) as directory, \
+            timing_gate.open_file(directory, binary.name) as (source, info):
+        require(info.st_nlink == 1 and info.st_size > 0, "invalid A2 product executable")
+        timing_gate.executable_identity(source, None)
+
+
 def _check_a2_calibration_evidence(receipt, found):
     present = {}
     for path, fmt in BUNDLES.items():
@@ -839,6 +846,9 @@ def _check_a2_calibration_evidence(receipt, found):
             present[fmt] = resources
     if receipt is None:
         require(not present, "A2Calibration resources require a pinned staging receipt; uncalibrated rehearsal cannot prove release")
+        for path in BUNDLES:
+            bundle, _ = found[path]
+            check_uncalibrated_executable(bundle / "Contents/MacOS" / NAME)
         return
     for path, fmt in BUNDLES.items():
         bundle, _ = found[path]

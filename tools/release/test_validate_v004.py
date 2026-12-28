@@ -180,6 +180,16 @@ def calibrated_fixture(root, args, provider, dawn, *, pulp=None, record_dawn=Non
                                      args.a2_timing_manifest_sha256, marker)
 
 
+def withdrawn_timing_cases(root, args):
+    # Keep the approvals out of the invocation and the records out of the bundles.
+    _, linked = calibrated_fixture(root.resolve() / "withdrawn", SimpleNamespace(**vars(args)),
+                                   "provider-1", "6b" * 20)
+    legacy = timing_identity("a" * 64, "b" * 64, b"old table") + b"\0"
+    # The full linked section itself includes a legacy literal. Also exercise
+    # the section name alone so a literal-only scanner cannot pass.
+    return (("AAX", linked, b""), ("CLAP", b"\0", b""), ("AU", None, legacy))
+
+
 class CalibrationFixture:
     """Populate synthetic products and pin the corresponding staging receipt."""
 
@@ -540,6 +550,18 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         for calls in (cli, api):
             self.assertEqual(1, sum(cmd[:2] == (gate.WRAPTOOL, "verify") for cmd in calls))
 
+    def test_uncalibrated_inspection_rejects_retained_timing(self):
+        for fmt, section, suffix in withdrawn_timing_cases(self.root, self.args):
+            with self.subTest(fmt=fmt):
+                binary = self.bundles[fmt] / "Contents/MacOS" / gate.NAME
+                original = binary.read_bytes()
+                try:
+                    binary.write_bytes(arm64_macho(section, suffix))
+                    with self.assertRaisesRegex(SystemExit, "retains a withdrawn timing approval"):
+                        self.check(argv=[*self.cli_args(), "--inspect-only"])
+                finally:
+                    binary.write_bytes(original)
+
     def test_calibrated_cli_requires_each_independent_input(self):
         self.add_release_evidence()
         argv = self.cli_args()
@@ -818,7 +840,8 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         if "com.apple.provenance" in gate.run("xattr", "-r", self.root / "expanded"):
             self.skipTest("run with /usr/bin/python3 over clean SSH to isolate the PACE link")
         self.build_native_product()
-        expanded = self.root / "productbuild"
+        # Match the canonical snapshot path used by validate() on macOS.
+        expanded = self.root.resolve() / "productbuild"
         component = expanded / f"{gate.NAME}.aax.pkg"
         payload = component / "Payload"
         members = gate.run("lsbom", "-s", component / "Bom").splitlines()
@@ -959,7 +982,7 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
 
         def inspect():
             with patch.object(gate, "check_bundle"), patch("builtins.print"):
-                gate.check_payloads(self.root / "expanded", self.args, "", "", None)
+                gate.check_payloads(self.root.resolve() / "expanded", self.args, "", "", None)
 
         inspect()
         original_mode = target.stat().st_mode
