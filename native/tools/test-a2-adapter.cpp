@@ -2,6 +2,9 @@
 #include "src/ChainRate.hpp"
 #include "src/GpuStatusText.hpp"
 #include "A2Fixture.hpp"
+#if T3K_HAS_A2_PROVIDER_API
+#include "A2UncalibratedFixture.hpp"
+#endif
 
 #include <NAM/slimmable.h>
 #include <algorithm>
@@ -295,8 +298,9 @@ struct HostCell {
       const auto refused = host.prepare(rate, static_cast<int>(frames), 0, *cpu,
                                         request, a2::providerConfig, &trace);
       const auto status = host.status(nullptr);
-      check(!refused && !status.eligible && !status.providerActive && status.reason == "no_record" &&
-                status.explanation.detail == explainA2Gpu("no_record").detail &&
+      const auto expected = fixtures::expectedA2Refusal(currentA2RecordId(A2CalibrationKind::Lite));
+      check(!refused && !status.eligible && !status.providerActive && status.reason == expected &&
+                status.explanation.detail == explainA2Gpu(expected).detail &&
                 host.admissionId().empty() && status.tier && status.tier->kind == A2Model::Kind::Lite,
             "Host::prepare did not retain the absent-calibration refusal");
     }
@@ -896,7 +900,8 @@ void earlyCallbackTelemetry(const Bytes& bytes) {
   cell.adapter.reset();
   const auto refused = cell.host.prepare(modelRate, frames, 0, *cell.cpu, {}, a2::providerConfig, &cell.trace);
   const auto reset = snapshot();
-  check(!refused && reset.reason == "no_record" && !reset.earlyCallback.observed_ns &&
+  const auto expected = fixtures::expectedA2Refusal(currentA2RecordId(A2CalibrationKind::Lite));
+  check(!refused && reset.reason == expected && !reset.earlyCallback.observed_ns &&
             !reset.earlyCallback.required_ns, "new preparation inherited the prior gap");
 
   // At 48 kHz four floored 32-frame periods fall 2 ns short of the

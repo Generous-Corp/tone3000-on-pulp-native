@@ -651,7 +651,9 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
     def test_evidence_only_target_cannot_generate_a_release_table(self):
         with self.assertRaisesRegex(ValueError, "no eligible timing approvals"):
             self.add_release_evidence(calibration_targets(("MacBookPro18,4", "26C62", None)))
-        self.assertIsNone(self.receipt)
+        self.assertFalse((self.root / "staging-receipt.json").exists())
+        for bundle in self.bundles.values():
+            self.assertFalse((bundle / "Contents/Resources/A2Calibration").exists())
 
     def test_one_failed_original_cell_prevents_release(self):
         self.assert_inspection_only((MODEL, OS_BUILD, "full"))
