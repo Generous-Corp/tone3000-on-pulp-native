@@ -45,6 +45,12 @@ class Checklist(unittest.TestCase):
                 if name in ("validate_v004", "verify_v004_publication"):
                     self.assertIn("--a2-timing-manifest-sha256", result.stdout)
                     self.assertIn("--a2-calibration-receipt-sha256", result.stdout)
+                elif name == "stage_v004":
+                    for flag in ("--a2-timing-manifest", "--a2-timing-manifest-sha256",
+                                 "--a2-calibration-manifest", "--a2-calibration-manifest-sha256",
+                                 "--a2-calibration-provider-build"):
+                        self.assertRegex(result.stdout, rf"(?<![\w-]){flag}(?![\w-])")
+                    self.assertNotIn("--a2-calibration-receipt-sha256", result.stdout)
                 elif name == "verify_sdk_v004":
                     self.assertNotIn("--a2-timing-manifest-sha256", result.stdout)
         self.assertEqual(CHECKLIST.read_text().count(
