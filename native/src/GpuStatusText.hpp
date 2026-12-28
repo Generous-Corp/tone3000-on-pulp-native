@@ -58,8 +58,10 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status,
           case GpuEligibility::UnsupportedRate: reason = "Needs 48 kHz model"; break;
           case GpuEligibility::NonWaveNet:
           case GpuEligibility::UnsupportedShape: reason = "Unsupported model"; break;
-          case GpuEligibility::Empty:
-          case GpuEligibility::Eligible: reason = "Model GPU failed"; break;
+          case GpuEligibility::Empty: reason = "Model GPU failed"; break;
+          case GpuEligibility::Eligible:
+            if (status.problem != a1GpuSafetyReason) reason = "Model GPU failed";
+            break;
         }
       }
       text += " · ";

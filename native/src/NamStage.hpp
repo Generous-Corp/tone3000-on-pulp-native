@@ -83,7 +83,8 @@ private:
                    NamShadowObserver* observer, [[maybe_unused]] double hostRate = 0.0,
                    [[maybe_unused]] A2RuntimeConfig runtime = {}, bool preserveGpuDelay = false,
                    [[maybe_unused]] bool replacingDelayedA2 = false,
-                   [[maybe_unused]] int hostFrames = -1, [[maybe_unused]] a2::HostCells* cells = nullptr) {
+                   [[maybe_unused]] int hostFrames = -1, [[maybe_unused]] a2::HostCells* cells = nullptr,
+                   std::optional<GpuHostIdentity> identityOverride = std::nullopt) {
     gpu_.reset();
     a2_.clear();
     gpuProblem_ = {};
@@ -95,6 +96,9 @@ private:
     }
     input_.resize(static_cast<std::size_t>(std::clamp(maxFrames, 1, 256)));
     output_.resize(input_.size());
+    // Cache the same refusal even in CPU mode, before the GPU button is enabled.
+    if (gpuEligibility_ == GpuEligibility::Eligible)
+      gpuProblem_ = identityOverride ? a1GpuRefusal(*identityOverride) : currentA1GpuRefusal();
     if (gpuEligibility_ == GpuEligibility::A2) {
       const auto tier = tiers_.a2Selection(modelSize);
       a2_.select(tier);
@@ -153,7 +157,7 @@ private:
       }
 #endif
       gpuProblem_ = a2_.status(gpu_.get()).explanation.detail;
-    } else if (!gpuModel.empty()) {
+    } else if (!gpuModel.empty() && gpuProblem_.empty()) {
       if (gpuEligibility_ != GpuEligibility::Eligible) {
         gpuProblem_ = gpuEligibilityText(gpuEligibility_);
       } else if (hasTiers()) {

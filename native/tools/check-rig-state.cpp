@@ -76,6 +76,11 @@ struct NamStageTestAccess {
                       GpuNam::ShadowPolicy policy, NamShadowObserver& observer, int maxFrames) {
     stage.prepareImpl(48000, maxFrames, 0.0f, bytes, policy, false, &observer);
   }
+  static void prepareWithIdentity(NamStage& stage, std::span<const uint8_t> gpuModel,
+                                  double hostRate, int maxFrames, GpuHostIdentity identity) {
+    stage.prepareImpl(48000, maxFrames, 0.0f, gpuModel, GpuNam::ShadowPolicy::Worker, false, nullptr,
+                      hostRate, {}, false, false, -1, nullptr, identity);
+  }
   struct ReserveProbe final : nam::DSP {
     explicit ReserveProbe(std::unique_ptr<nam::DSP> dsp)
         : nam::DSP(1, 1, 48000), inner(std::move(dsp)) {}
@@ -425,6 +430,63 @@ void checkA2GpuPreference() {
 
 void checkGpuEligibility(const std::filesystem::path& model) {
   using namespace pulp::gpu_audio;
+#if defined(__APPLE__) && TARGET_OS_OSX
+  t3k::a2_calibration_detail::HostText hostModelStorage{}, hostBuildStorage{};
+  const auto hostModel = t3k::a2_calibration_detail::sysctlText("hw.model", hostModelStorage);
+  const auto hostBuild = t3k::a2_calibration_detail::sysctlText("kern.osversion", hostBuildStorage);
+  require(!hostModel.empty() && !hostBuild.empty(), "Could not read the Mac model and build sysctls");
+#else
+  constexpr std::string_view hostModel{};
+  constexpr std::string_view hostBuild{};
+#endif
+  const bool excludedHost = t3k::a1GpuRefusal({hostModel, hostBuild}) == t3k::a1GpuSafetyReason;
+  if (!hostModel.empty() || !hostBuild.empty())
+    std::cout << "A1 eligibility host: " << hostModel << " / " << hostBuild << '\n';
+  const auto modelBytes = [&] {
+    std::ifstream input(model, std::ios::binary);
+    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(input), {});
+  }();
+  require(!modelBytes.empty(), "A1 admission fixture was unreadable");
+  {
+    using Access = t3k::NamStageTestAccess;
+    const t3k::GpuHostIdentity affected{"MacBookPro18,4", "26C62"};
+    const t3k::GpuHostIdentity other{"MacBookPro18,3", "26C62"};
+    t3k::NamStage stage;
+    stage.load(modelBytes);
+    Access::prepareWithIdentity(stage, std::span<const std::uint8_t>{}, 44100.0, 256, affected);
+    require(stage.active() && stage.latencySamples() == 0 && stage.gpuProblem() == t3k::a1GpuSafetyReason,
+            "A1 stage did not retain the injected profile refusal without GPU bytes");
+    const auto refusal = stage.gpuProblem();
+    t3k::Processor::GpuStatus stageStatus{.requested = true, .cpuStages = 1};
+    stageStatus.noteModel(stage.gpuEligibility(), stage.gpuProblem());
+    require(!stageStatus.available && describeGpuStatus(stageStatus) ==
+                "CPU audio · GPU preferred · " + std::string(t3k::a1GpuSafetyReason),
+            "A1 stage refusal did not reach the status text");
+    t3k::NamStage cpu;
+    cpu.load(modelBytes);
+    for (const double rate : {44100.0, 48000.0, 96000.0}) {
+      for (const int frames : {32, 64, 128, 256, 512, 1024}) {
+        Access::prepareWithIdentity(stage, modelBytes, rate, frames, affected);
+        Access::prepareWithIdentity(cpu, {}, rate, frames, other);
+        require(stage.active() && stage.latencySamples() == 0 && stage.gpuProblem() == refusal,
+                "Affected A1 profile started GPU delivery or retained GPU delay");
+        t3k::GpuRigProtection actual, reference;
+        for (int block = 0; block < 4; ++block) {
+          const auto size = stage.chunkSize();
+          for (std::size_t i = 0; i < size; ++i)
+            stage.input()[i] = cpu.input()[i] = (i == 0 && block == 0) ? 0.25f : 0.0f;
+          const auto* output = stage.process(size, actual);
+          const auto* expected = cpu.process(size, reference);
+          require(std::equal(output, output + size, expected),
+                  "A1 profile refusal changed ordinary CPU samples");
+        }
+      }
+    }
+    stage.load(modelBytes);
+    Access::prepareWithIdentity(stage, std::span<const std::uint8_t>{}, 44100.0, 128, other);
+    require(stage.active() && stage.latencySamples() == 0 && stage.gpuProblem().empty(),
+            "A1 stage kept a stale profile refusal after clear and reprepare");
+  }
   pulp::format::HeadlessHost host(createTone3000);
   auto& processor = static_cast<t3k::Processor&>(*host.processor());
   host.prepare(48000, 128, 2, 2);
@@ -439,25 +501,97 @@ void checkGpuEligibility(const std::filesystem::path& model) {
   processor.setGpuRequested(false);
   processor.loadModel(model);
   const auto loaded = processor.gpuStatus();
-  require(loaded.available && loaded.gpuEligibleStages == 1 && loaded.cpuStages == 1 &&
-          !loaded.gpuStages && !loaded.requested && loaded.problem.empty(),
-          "Eligible A1 did not start on CPU with GPU available");
+  require(loaded.gpuEligibleStages == 1 && loaded.cpuStages == 1 && !loaded.gpuStages &&
+              !loaded.requested &&
+              (excludedHost ? (!loaded.available && loaded.problem == t3k::a1GpuSafetyReason)
+                            : (loaded.available && loaded.problem.empty())),
+          excludedHost ? "Excluded A1 did not remain on CPU by default"
+                       : "Eligible A1 did not start on CPU with GPU available");
 
+  const auto retainedReason = [excludedHost](std::string_view reason) {
+    return excludedHost ? t3k::a1GpuSafetyReason : reason;
+  };
+  constexpr std::string_view linear = R"({"version":"0.5.0","architecture":"Linear","sample_rate":48000,
+      "config":{"receptive_field":1,"bias":false},"weights":[1.0]})";
+  if (excludedHost) {
+    const auto requireCpu = [](const t3k::Processor& rig) {
+      const auto status = rig.gpuStatus();
+      require(status.requested && !status.available && status.gpuEligibleStages == 1 && status.cpuStages == 1 &&
+                  !status.gpuStages && !status.gpuActive() && !status.latencySamples &&
+                  status.problem == t3k::a1GpuSafetyReason,
+              "Excluded A1 did not keep its CPU-only status");
+    };
+    const auto cpuSaved = host.save_state();
+    processor.setGpuRequested(true);
+    requireCpu(processor);
+    const auto preferred = host.save_state();
+    processor.loadCatalogAsset({linear.begin(), linear.end()}, true, false, processor.catalogReplaceTarget(0).value());
+    const auto replaced = processor.gpuStatus();
+    require(replaced.requested && !replaced.available && replaced.cpuStages == 1 && !replaced.gpuStages &&
+                !replaced.latencySamples && replaced.problem == t3k::gpuEligibilityText(t3k::GpuEligibility::NonWaveNet),
+            "Replacing excluded A1 left a stale refusal");
+    processor.loadCatalogAsset(modelBytes, true, false, processor.catalogReplaceTarget(0).value());
+    requireCpu(processor);
+
+    // Use actual host-size buffers, including sizes larger than the internal NAM chunk.
+    for (const int rate : {44100, 48000, 96000}) {
+      pulp::format::HeadlessHost restored(createTone3000), reference(createTone3000);
+      require(restored.load_state(preferred), "Could not restore the excluded-host GPU preference");
+      // Both instances must take the same restore path, including its startup fade.
+      require(reference.load_state(cpuSaved), "Could not restore the CPU reference");
+      const auto& cpuRig = static_cast<const t3k::Processor&>(*reference.processor());
+      for (const int frames : {32, 64, 128, 256, 512, 1024}) {
+        restored.prepare(rate, frames, 2, 2);
+        reference.prepare(rate, frames, 2, 2);
+        const auto& rig = static_cast<const t3k::Processor&>(*restored.processor());
+        requireCpu(rig);
+        const auto cpuStatus = cpuRig.gpuStatus();
+        require(!cpuStatus.requested && !cpuStatus.gpuStages && cpuStatus.cpuStages == 1,
+                "The restored reference did not stay on CPU");
+        require(rig.latency_samples() == cpuRig.latency_samples(),
+                "Excluded A1 added GPU latency to the CPU path");
+        pulp::audio::Buffer<float> input(2, frames), actual(2, frames), expected(2, frames);
+        for (int channel : {0, 1}) {
+          std::ranges::fill(input.channel(channel), 0.0f);
+          input.channel(channel)[0] = 0.2f;
+        }
+        bool audible = false;
+        for (int block = 0; block < 8; ++block) {
+          auto a = actual.view(), b = expected.view();
+          restored.process(a, std::as_const(input).view());
+          reference.process(b, std::as_const(input).view());
+          for (int channel : {0, 1}) {
+            require(std::ranges::equal(actual.channel(channel), expected.channel(channel)),
+                    "Restored excluded A1 output differed from an independent CPU instance");
+            for (const float sample : actual.channel(channel)) {
+              require(std::isfinite(sample), "Excluded A1 produced a non-finite sample");
+              audible |= std::abs(sample) > 1e-6f;
+            }
+          }
+        }
+        require(audible, "Excluded A1 produced only silence");
+        requireCpu(rig);
+      }
+    }
+    std::cout << "Excluded A1 matched CPU after restore at three rates, 32 to 1024 host frames.\n";
+  }
+
+  const auto unavailable = retainedReason("GPU audio is disabled by configuration");
+  const auto software = retainedReason("Only a software GPU adapter is available");
+  const auto unavailableText = "CPU audio · GPU preferred · " + std::string(unavailable);
   // A CPU-only sibling must neither veto the A1 choice nor lift a global refusal.
   {
     pulp::format::HeadlessHost mixed(createTone3000);
     auto& pair = static_cast<t3k::Processor&>(*mixed.processor());
     pair.setGpuRequested(false);  // Start on CPU before testing the opt-in and retry paths.
-    constexpr std::string_view linear = R"({"version":"0.5.0","architecture":"Linear","sample_rate":48000,
-        "config":{"receptive_field":1,"bias":false},"weights":[1.0]})";
     pair.loadCatalogAsset({linear.begin(), linear.end()}, true, false);
     pair.loadModel(model, true);
     require(!pair.gpuStatus().available, "Unprepared mixed rig offered GPU audio");
     mixed.prepare(48000, 128, 2, 2);
     const auto candidate = pair.gpuStatus();
-    require(candidate.available && candidate.cpuStages == 2 && candidate.gpuEligibleStages == 1 &&
+    require(candidate.available == !excludedHost && candidate.cpuStages == 2 && candidate.gpuEligibleStages == 1 &&
             !candidate.requested && !candidate.gpuStages &&
-            candidate.problem == t3k::gpuEligibilityText(t3k::GpuEligibility::NonWaveNet),
+            candidate.problem == retainedReason(t3k::gpuEligibilityText(t3k::GpuEligibility::NonWaveNet)),
             "A CPU-only sibling vetoed a compatible A1");
     {
       ScopedGpuAudioForce force(GpuAudioForce::Unavailable);
@@ -467,8 +601,8 @@ void checkGpuEligibility(const std::filesystem::path& model) {
               "A failed mixed rig offered GPU audio");
     }
     const auto refused = pair.gpuStatus();
-    require(!refused.available && refused.problem == "GPU audio is disabled by configuration" &&
-            describeGpuStatus(refused) == "CPU audio · GPU preferred · GPU audio is disabled by configuration",
+    require(!refused.available && refused.problem == unavailable &&
+            describeGpuStatus(refused) == unavailableText,
             "A CPU-only sibling concealed the retained A1 provider failure");
     {
       ScopedGpuAudioForce force(GpuAudioForce::Software);
@@ -478,8 +612,8 @@ void checkGpuEligibility(const std::filesystem::path& model) {
               pair.gpuStatus().problem == "Only a software GPU adapter is available",
               "An active software-only override lost its specific refusal");
     }
-    require(pair.gpuStatus().problem == "Only a software GPU adapter is available",
-            "A CPU-only sibling concealed the new provider failure after retry");
+    require(pair.gpuStatus().problem == software,
+            "A CPU-only sibling concealed the retained refusal after retry");
     mixed.prepare(88200, 128, 2, 2);
     require(!pair.gpuStatus().available, "Mixed rig bypassed host-rate eligibility");
   }
@@ -531,8 +665,8 @@ void checkGpuEligibility(const std::filesystem::path& model) {
   const auto failed = other.gpuStatus();
   require(failed.requested && !failed.available && failed.gpuEligibleStages == 1 &&
           failed.cpuStages == 1 && !failed.gpuStages && !failed.latencySamples &&
-          failed.problem == "GPU audio is disabled by configuration" &&
-          describeGpuStatus(failed) == "CPU audio · GPU preferred · GPU audio is disabled by configuration",
+          failed.problem == unavailable &&
+          describeGpuStatus(failed) == unavailableText,
           "Re-enabled A1 did not retain the GPU preference and fallback reason");
   {
     ScopedGpuAudioForce force(GpuAudioForce::Software);
@@ -542,7 +676,7 @@ void checkGpuEligibility(const std::filesystem::path& model) {
   }
   const auto retried = other.gpuStatus();
   require(retried.requested && !retried.available && !retried.gpuStages &&
-          retried.problem == "Only a software GPU adapter is available",
+          retried.problem == software,
           "Reprepare did not retry the requested GPU provider");
   const auto initial = render(reference);
   require(render(restored) == initial &&
@@ -552,15 +686,19 @@ void checkGpuEligibility(const std::filesystem::path& model) {
   other.setGpuRequested(false);
   const auto cpu = other.gpuStatus();
   require(!cpu.requested && !cpu.available && cpu.problem == retried.problem &&
-          describeGpuStatus(cpu) == "CPU audio · Only a software GPU adapter is available" &&
+          describeGpuStatus(cpu) == "CPU audio · " + std::string(software) &&
           active && active == other.catalogReplaceTarget(0).value().identity.lock(),
           "Clearing the request reset CPU processing or erased the GPU failure");
   const auto continuation = render(reference);
   require(continuation != initial && render(restored) == continuation,
           "Clearing a GPU preference changed the uninterrupted CPU waveform");
   restored.prepare(48000, 128, 2, 2);
-  require(other.gpuStatus().available && other.gpuStatus().problem.empty(),
-          "Successful CPU preparation retained a stale GPU failure");
+  if (excludedHost)
+    require(!other.gpuStatus().available && other.gpuStatus().problem == t3k::a1GpuSafetyReason,
+            "Excluded-host CPU preparation lost its stable A1 refusal");
+  else
+    require(other.gpuStatus().available && other.gpuStatus().problem.empty(),
+            "Successful CPU preparation retained a stale GPU failure");
   t3k::Processor::GpuStatus status{.requested = true};
   status.addGpuStage({.selected_engine = GpuAudioEngine::Cpu},
                      {.gpu_blocks = 1, .cpu_fallback_blocks = 7});
@@ -577,6 +715,23 @@ void checkGpuEligibility(const std::filesystem::path& model) {
           describeGpuStatus(status, t3k::GpuStatusDetail::Summary) ==
               "GPU + CPU fallback · CPU NAM 1 · +1536 samples",
           "A compact footer lost the engine, CPU stages or latency, or changed the full counters");
+  for (const bool requested : {false, true}) {
+    t3k::Processor::GpuStatus guarded{.requested = requested, .cpuStages = 1};
+    guarded.noteModel(t3k::GpuEligibility::Eligible, t3k::a1GpuSafetyReason);
+    const std::string prefix = requested ? "CPU audio · GPU preferred · " : "CPU audio · ";
+    require(!guarded.available && describeGpuStatus(guarded) == prefix + std::string(t3k::a1GpuSafetyReason),
+            "A1 profile refusal was not retained in CPU and preferred status");
+  }
+  {
+    t3k::Processor::GpuStatus mixed{.requested = true, .latencySamples = 384, .cpuStages = 1};
+    mixed.addGpuStage({.selected_engine = GpuAudioEngine::Gpu}, {.gpu_blocks = 1});
+    mixed.noteModel(t3k::GpuEligibility::Eligible, t3k::a1GpuSafetyReason);
+    mixed.noteModel(t3k::GpuEligibility::A2, {});
+    require(describeGpuStatus(mixed).find(t3k::a1GpuSafetyReason) != std::string::npos &&
+                describeGpuStatus(mixed, t3k::GpuStatusDetail::Summary).find(t3k::a1GpuSafetyReason) !=
+                    std::string::npos,
+            "A1 profile refusal was lost in mixed A1-A2 status or summary");
+  }
   using t3k::GpuEligibility;
   status.noteModel(GpuEligibility::A2, {});
   status.noteModel(GpuEligibility::Eligible, {});
