@@ -157,9 +157,16 @@ approved digest before publication, as described in the
 
 The [publication checker](verify_v004_publication.py) uses `ghread` for fresh
 tag and release metadata. Run it under the release workflow’s exclusive writer
-lock immediately before and after promotion. It requires the approved receipt
-digest, approved A2 calibration receipt and timing manifest digests,
-release ID, both asset IDs and exact names `TONE3000-0.0.4.pkg` and
+lock immediately before and after promotion. Supply the installer receipt,
+five-format A2 staging receipt and timing manifest with their independent
+digests. Reuse the SDK provider build ID and point `--a2-calibration-dir` at
+one validated bundle’s absolute `A2Calibration` directory. Both phases check
+the exact record bytes against the staging and timing pins, regenerate the
+timing table and compare the eligible pair with the installer receipt. Each
+tier must pass all 12 cells and have nine usable worker shapes on the same
+hardware model and macOS build.
+
+The checker requires the release ID, both asset IDs and exact names `TONE3000-0.0.4.pkg` and
 `TONE3000-0.0.4.pkg.sha256`. The checksum must contain the lowercase package
 digest, two spaces, the package name and one newline. A draft may lack a tag.
 The published tag must point directly to the approved commit. This check never
