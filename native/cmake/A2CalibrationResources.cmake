@@ -1,6 +1,6 @@
 # Check the dedicated evidence output before staging resources or following
 # paths. Multi-config generators insert one configuration directory.
-function(_t3k_verify_evidence_directory root enabled)
+function(_t3k_verify_evidence_directory root)
     set(evidence "${root}/A2AdmissionEvidence")
     if(IS_SYMLINK "${evidence}")
         message(FATAL_ERROR "Linked A2 evidence directory: ${evidence}")
@@ -16,14 +16,15 @@ function(_t3k_verify_evidence_directory root enabled)
         if(IS_SYMLINK "${app}" OR IS_SYMLINK "${app}/Contents")
             message(FATAL_ERROR "Linked A2 evidence bundle: ${app}")
         endif()
-        if(NOT enabled)
+        list(FIND T3K_A2_CONFIGURED_EVIDENCE "${app}/Contents" index)
+        if(index EQUAL -1)
             message(FATAL_ERROR "Retired A2 evidence renderer in the build tree: ${app}. Use a separate clean build directory.")
         endif()
     endforeach()
 endfunction()
 
 if(CMAKE_SCRIPT_MODE_FILE AND DEFINED T3K_A2_EVIDENCE_ROOT)
-    _t3k_verify_evidence_directory("${T3K_A2_EVIDENCE_ROOT}" "${T3K_A2_ADMISSION_RENDERER}")
+    _t3k_verify_evidence_directory("${T3K_A2_EVIDENCE_ROOT}")
     return()
 endif()
 
@@ -35,7 +36,7 @@ function(t3k_add_a2_calibration_resources target)
     endif()
     add_custom_target(${target}_A2EvidenceDirectory
         COMMAND "${CMAKE_COMMAND}" "-DT3K_A2_EVIDENCE_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
-            "-DT3K_A2_ADMISSION_RENDERER=${T3K_A2_ADMISSION_RENDERER}"
+            "-DT3K_A2_CONFIGURED_EVIDENCE=${T3K_A2_CONFIGURED_EVIDENCE}"
             -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
         VERBATIM)
     add_dependencies(${target}_Core ${target}_A2EvidenceDirectory)
@@ -46,7 +47,29 @@ function(t3k_add_a2_calibration_resources target)
 endfunction()
 
 if(NOT CMAKE_SCRIPT_MODE_FILE)
-    _t3k_verify_evidence_directory("${CMAKE_CURRENT_BINARY_DIR}" "${T3K_A2_ADMISSION_RENDERER}")
+    # A renderer can remain enabled while a configuration is removed.
+    # Compute one inventory for configure, CLI, and bundle retirement.
+    set(T3K_A2_CONFIGURED_EVIDENCE "")
+    if(T3K_A2_ADMISSION_RENDERER)
+        set(_a2_output "${CMAKE_CURRENT_BINARY_DIR}/A2AdmissionEvidence")
+        set(_a2_image_name "TONE3000 Native Preview")
+        get_property(_a2_multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+        if(_a2_multi)
+            set(_a2_configs "${CMAKE_CONFIGURATION_TYPES}")
+        else()
+            set(_a2_configs "${CMAKE_BUILD_TYPE}")
+            list(APPEND T3K_A2_CONFIGURED_EVIDENCE "${_a2_output}/${_a2_image_name}.app/Contents")
+        endif()
+        foreach(config IN LISTS _a2_configs)
+            if(NOT config MATCHES "^[A-Za-z0-9_+-]+$")
+                message(FATAL_ERROR "Invalid A2 evidence configuration: ${config}")
+            endif()
+            if(_a2_multi)
+                list(APPEND T3K_A2_CONFIGURED_EVIDENCE "${_a2_output}/${config}/${_a2_image_name}.app/Contents")
+            endif()
+        endforeach()
+    endif()
+    _t3k_verify_evidence_directory("${CMAKE_CURRENT_BINARY_DIR}")
     if(T3K_FORMAT_TEST_ONLY)
         return()
     endif()
@@ -249,8 +272,8 @@ function(t3k_add_a2_admission_renderer target renderer version)
             ${target}::Processor Pulp::host "-framework CoreFoundation")
         target_compile_definitions(${target}_A2AdmissionImage PRIVATE T3K_A2_ADMISSION_RENDERER=1)
         set_target_properties(${target}_A2AdmissionImage PROPERTIES
-            OUTPUT_NAME "TONE3000 Native Preview"
-            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/A2AdmissionEvidence"
+            OUTPUT_NAME "${_a2_image_name}"
+            RUNTIME_OUTPUT_DIRECTORY "${_a2_output}"
             MACOSX_BUNDLE_BUNDLE_NAME "TONE3000 Native Preview"
             MACOSX_BUNDLE_GUI_IDENTIFIER "com.generouscorp.tone3000.a2admission"
             MACOSX_BUNDLE_BUNDLE_VERSION "${version}"
@@ -258,28 +281,17 @@ function(t3k_add_a2_admission_renderer target renderer version)
         # CMAKE_RUNTIME_OUTPUT_DIRECTORY_<CONFIG> initializes a property
         # that takes precedence over RUNTIME_OUTPUT_DIRECTORY. Constrain
         # the private image even when a parent overrides its own outputs.
-        get_property(multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
-        if(multi)
-            set(configurations "${CMAKE_CONFIGURATION_TYPES}")
-        else()
-            set(configurations "${CMAKE_BUILD_TYPE}")
-        endif()
-        set(configured_evidence)
-        foreach(config IN LISTS configurations)
-            if(NOT config MATCHES "^[A-Za-z0-9_+-]+$")
-                message(FATAL_ERROR "Invalid A2 evidence configuration: ${config}")
-            endif()
+        foreach(config IN LISTS _a2_configs)
             string(TOUPPER "${config}" key)
-            set(directory "${CMAKE_CURRENT_BINARY_DIR}/A2AdmissionEvidence")
-            if(multi)
+            set(directory "${_a2_output}")
+            if(_a2_multi)
                 string(APPEND directory "/${config}")
             endif()
-            set_property(TARGET ${target}_A2AdmissionImage PROPERTY
-                "RUNTIME_OUTPUT_DIRECTORY_${key}" "${directory}")
-            list(APPEND configured_evidence "${directory}/TONE3000 Native Preview.app/Contents")
+            set_target_properties(${target}_A2AdmissionImage PROPERTIES
+                "RUNTIME_OUTPUT_DIRECTORY_${key}" "${directory}"
+                "OUTPUT_NAME_${key}" "${_a2_image_name}"
+                "${key}_POSTFIX" "")
         endforeach()
-        set_property(TARGET ${target}_A2AdmissionImage PROPERTY
-            T3K_A2_CONFIGURED_EVIDENCE "${configured_evidence}")
     endif()
 endfunction()
 
@@ -321,9 +333,7 @@ function(_t3k_attach_calibration target)
         # active set so production retirement scans do not classify its
         # approved inputs as an omitted shipping product. It is intentionally
         # absent from _formats and never receives distribution resources.
-        set(configured_evidence)
         if(TARGET ${target}_A2AdmissionImage)
-            get_target_property(configured_evidence ${target}_A2AdmissionImage T3K_A2_CONFIGURED_EVIDENCE)
             list(APPEND active "$<TARGET_BUNDLE_CONTENT_DIR:${target}_A2AdmissionImage>")
         endif()
         if(_a2_timing)
@@ -344,7 +354,7 @@ function(_t3k_attach_calibration target)
         endif()
         add_custom_target(${target}_A2RetiredBundles
             COMMAND "${CMAKE_COMMAND}" "-DT3K_A2_BUNDLE_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
-                "-DT3K_A2_CONFIGURED_EVIDENCE=${configured_evidence}"
+                "-DT3K_A2_CONFIGURED_EVIDENCE=${T3K_A2_CONFIGURED_EVIDENCE}"
                 "-DT3K_A2_ACTIVE=${active}" "-DT3K_A2_AUDIT_HELPER=${_a2_helper}"
                 "-DT3K_A2_PYTHON=${Python3_EXECUTABLE}" "-DT3K_A2_STAGE=${_a2_stage}"
                 "-DT3K_A2_PINS=${_a2_pins}" ${_a2_timing_retirement_args}
