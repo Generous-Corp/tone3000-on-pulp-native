@@ -128,10 +128,14 @@ Do not mix a forced fallback into the uninterrupted GPU measurement.
    and after each crossing, latency and audio continuity. A boundary need
    not split a callback. If no split was observed, leave that case open.
 3. With steady callbacks and no other refusal, GPU blocks must continue
-   advancing. If a short or oversized callback stops A2 delivery, the
+   advancing. Any confirmed short or oversized outer callback for that
+   preparation must stop A2 submissions immediately, even if it completes
+   no model block. Allow the already staged audio tail to drain. The
    status line must identify CPU fallback and the reason. Check Audio
-   Stats for the full message. Previously counted GPU blocks must not
-   be presented as current delivery. Record dropouts as failures.
+   Stats for the full message. Historical GPU counts and a zero fallback
+   counter can coexist with protected CPU playback. Treat any continued
+   GPU delivery on that node after the tail, a misleading status or an
+   audio dropout as a failure.
 4. Stop and restart transport. Without a new preparation the affected
    node must stay on CPU. If the host prepared it again, record that
    event separately. Repeat after a confirmed fresh preparation with
