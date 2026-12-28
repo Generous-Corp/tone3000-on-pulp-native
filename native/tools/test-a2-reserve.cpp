@@ -9,6 +9,14 @@
 
 namespace t3k {
 struct NamStageTestAccess {
+#if !T3K_HAS_A2_PROVIDER_API
+  // This translation unit includes GpuNam first. A provider-less SDK
+  // must still compile the CPU reserve and its full receptive field.
+  static_assert(A2Model::blockSize == GpuNam::blockSize);
+  static_assert(GpuNam::historyBlocks == 50);
+  static_assert(A2RuntimeConfig{3, 3, 3, 16}.valid());
+  static_assert(!A2RuntimeConfig{3, 3, 3, 4}.valid());
+#endif
   static auto delayed(std::span<const std::uint8_t> bytes, unsigned lead, unsigned tier) {
     return GpuNam::delayedCpu(bytes, lead, tier, nullptr);
   }

@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <pulp/gpu_audio/gpu_audio_transport.hpp>
 #include <pulp/gpu_audio/gpu_neural_model.hpp>
+// The CPU reserve uses the local A2Model shape on every SDK. Only
+// A2GpuPreparation below requires the calibrated provider API.
 #include "GpuEligibility.hpp"
 #if T3K_HAS_A2_CALIBRATION_APPROVALS && !T3K_HAS_A2_PROVIDER_API
 #error "A2 calibration records require the calibrated Pulp provider API"
