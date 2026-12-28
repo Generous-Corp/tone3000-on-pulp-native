@@ -245,6 +245,16 @@ class RefusalTest(Scratch):
                 self.assertRaisesRegex(BENCH.Refused, "has no tracing"):
             BENCH.trace(arguments)
 
+    def test_a_trace_with_no_query_is_refused(self):
+        arguments = RunTest.arguments(self)
+        empty = self.root / "empty.sql"
+        empty.write_text("-- nothing\n")
+        with patch.object(BENCH, "release_record", return_value={}), \
+                patch.object(BENCH, "is_traced", return_value=True), \
+                patch.object(BENCH, "SQL_PATH", empty), \
+                self.assertRaisesRegex(BENCH.Refused, "no query"):
+            BENCH.trace(arguments)
+
     def test_a_bundle_that_writes_no_trace_is_refused(self):
         arguments = RunTest.arguments(self)
         arguments.block, arguments.trace_processor = 128, self.root / "tp"

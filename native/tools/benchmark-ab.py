@@ -282,6 +282,9 @@ def trace(args) -> int:
     record = release_record(args.port_build_info, args.port)
     if not is_traced(args.port):
         raise Refused("the port bundle has no tracing; build it with PULP_TRACING=ON")
+    queries = sql_queries(SQL_PATH.read_text())
+    if not queries:
+        raise Refused(f"{SQL_PATH.name} holds no query, so the trace would not be checked")
     args.output.mkdir(parents=True)
     (args.output / "home").mkdir()
     rate, input_frames = read_wav(args.input)
@@ -294,7 +297,7 @@ def trace(args) -> int:
     if not capture.is_file() or not capture.stat().st_size:
         raise Refused("the port bundle wrote no trace")
     rows = []
-    for index, query in enumerate(sql_queries(SQL_PATH.read_text()), 1):
+    for index, query in enumerate(queries, 1):
         result = subprocess.run([str(args.trace_processor), "-Q", query, str(capture)],
                                 check=True, capture_output=True, text=True, timeout=args.timeout)
         (args.output / f"query-{index}.txt").write_text(result.stdout)
