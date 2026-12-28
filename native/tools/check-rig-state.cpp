@@ -95,6 +95,19 @@ struct NamStageTestAccess {
   static void pump(NamStage& stage) noexcept { stage.gpu_->transport_.pump(); }
   static auto shadowStatus(const NamStage& stage) noexcept { return stage.gpu_->status_snapshot(); }
   static bool reserveSelected(const NamStage& stage) noexcept { return stage.gpu_->usingReserve(); }
+  static bool reserveOnly(const NamStage& stage) noexcept {
+    return stage.gpu_ && stage.gpu_->reserveOnly_ && !stage.gpu_->state_->dsp;
+  }
+  static bool silentOutput(const NamStage& stage) noexcept {
+    return std::all_of(stage.output_.begin(), stage.output_.end(), [](auto x) { return x == 0; });
+  }
+  static auto dcTail(const Processor& processor) noexcept {
+    return std::array{processor.dcDelay_[0], -processor.dcA1_, processor.outputGain_};
+  }
+  static void injectNonfiniteFadeSeed(NamStage& stage) noexcept {
+    stage.gpu_->path_ = GpuNam::Path::Transition;
+    stage.gpu_->transitionStart_ = std::numeric_limits<float>::quiet_NaN();
+  }
   static bool checkAccessor(NamStage& stage) noexcept {
     // Compile the newer SDK branch even when running against the older SDK.
     struct Counter {
@@ -928,7 +941,55 @@ void checkDoubleMissRig(const std::vector<uint8_t>& bytes, unsigned stages, unsi
               edited.protectedCpuBlocks >= 5 * stages && !edited.gpuBlocks &&
               edited.fallbackBlocks == lost.fallbackBlocks && !edited.gpuActive() && !edited.available,
           "An edit rearmed GPU dispatch, lost the latch or changed the delay");
+  {
+    using namespace pulp::gpu_audio;
+    ScopedGpuAudioForce refusal(GpuAudioForce::Unavailable);
+    require(refusal.engaged(), "Could not force GPU refusal during protected replacement");
+    const auto previous = Access::model(Access::stage(processor, 0));
+    require(host.load_state(state), "Could not restore a protected rig under provider refusal");
+    const auto refused = processor.gpuStatus();
+    require(previous != Access::model(Access::stage(processor, 0)),
+            "The protected replacement reused the old DSP");
+    require(refused.requested && !refused.available && refused.latencySamples == delay &&
+                processor.latency_samples() == delay && refused.dropoutBlocks == 1 &&
+                !refused.gpuActive() && !refused.gpuBlocks && !refused.fallbackBlocks,
+            "A refused protected replacement lost its 384-sample CPU delay");
+    for (unsigned i = 0; i < stages; ++i)
+      require(Access::reserveOnly(Access::stage(processor, i)),
+              "A protected stage borrowed the worker DSP or prepared the provider");
+    // A live state restore preserves the output high-pass history. During
+    // priming the only audible signal must be its unforced decay.
+    auto [tail, decay, gain] = Access::dcTail(processor);
+    for (unsigned i = 0; i < stages * latency; ++i) {
+      render();
+      require(Access::silentOutput(Access::stage(processor, stages - 1)),
+              "A protected replacement emitted model output before its PDC");
+      for (const auto sample : output.channel(0)) {
+        require(std::abs(sample - tail * gain) < 1e-7f,
+                "A protected replacement leaked new audio during its delay");
+        tail *= decay;
+      }
+      if (i < latency)
+        require(processor.gpuStatus().protectedCpuBlocks == refused.protectedCpuBlocks,
+                "Startup padding was counted as protected CPU delivery");
+    }
+    render();
+    require(!Access::silentOutput(Access::stage(processor, stages - 1)),
+            "A refused protected replacement stayed silent after startup");
+    for (unsigned i = 0; i < stages; ++i)
+      require(Access::reserveSelected(Access::stage(processor, i)),
+              "A refused protected replacement did not select delayed CPU");
+    const auto playing = processor.gpuStatus();
+    require(!playing.gpuActive() && !playing.gpuBlocks && !playing.fallbackBlocks &&
+                playing.protectedCpuBlocks > refused.protectedCpuBlocks &&
+                playing.dropoutBlocks == 1 && playing.latencySamples == delay &&
+                host.save_state() == state,
+            "Restored CPU delivery changed state, counted GPU work or reset dropout protection");
+  }
   require(host.load_state(state), "Failed to restore a protected rig");
+  for (unsigned i = 0; i < stages; ++i)
+    require(Access::reserveOnly(Access::stage(processor, i)),
+            "Restoring a provider rearmed GPU delivery before host prepare");
   for (unsigned i = 0; i < stages * latency; ++i) render();
   require(render() > 1e-6f, "A restored protected rig stayed silent");
   const auto restored = processor.gpuStatus();
@@ -943,7 +1004,7 @@ void checkDoubleMissRig(const std::vector<uint8_t>& bytes, unsigned stages, unsi
   std::cout << "rig_stages=" << stages << " failed_stage=" << culprit << " trip_quantum=" << trip
             << " pdc=" << delay << " shadow=" << lost.fallbackBlocks << " dropouts=" << lost.dropoutBlocks
             << " protected_after_edit=" << edited.protectedCpuBlocks
-            << " protected_after_restore=" << restored.protectedCpuBlocks << " reset=1\n";
+            << " refusal_pdc=1 dc_tail_only=1 protected_after_restore=" << restored.protectedCpuBlocks << " reset=1\n";
 }
 
 void checkSilentShadow(const std::vector<uint8_t>& bytes) {
@@ -1012,6 +1073,11 @@ void checkRejectedView(const std::vector<uint8_t>& bytes) {
   stage.process(quantum, protection);
   require(protection.dropouts.load() == 2 && protection.protectedCpuBlocks.load() == 6,
           "A later healthy CPU block did not resume on the protected timeline");
+  Access::injectNonfiniteFadeSeed(stage);
+  std::fill_n(stage.input(), quantum, .08f);
+  const auto* faded = stage.process(quantum, protection);
+  require(std::all_of(faded, faded + quantum, [](float sample) { return std::isfinite(sample); }),
+          "A nonfinite live sample escaped the recovery fade");
   std::cout << "Rejected priming and two failed reserve slices counted as two distinct dropouts.\n";
 }
 
@@ -1024,8 +1090,8 @@ void checkGpuDoubleMiss(const std::filesystem::path& model) {
     checkDoubleMissSignal(bytes, frames, true);
   }
   checkSilentShadow(bytes);
-  checkRejectedView(bytes);
   checkDoubleMissRig(bytes, 1, 0);
+  checkRejectedView(bytes);
   checkDoubleMissRig(bytes, 2, 0);
   checkDoubleMissRig(bytes, 2, 1);
 }

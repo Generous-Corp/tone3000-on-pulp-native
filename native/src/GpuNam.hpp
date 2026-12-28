@@ -135,18 +135,39 @@ private:
   friend struct NamStageTestAccess;
   friend struct RenderShadowReport;
 
+  bool prepareReserve(std::span<const uint8_t> bytes, std::string_view& problem) {
+    // The worker owns the borrowed DSP and can be stalled inside process().
+    // Never wait for it or try to take its state on the audio thread.
+    reserve_ = nam::get_dsp(nlohmann::json::parse(bytes.begin(), bytes.end()));
+    if (!reserve_ || reserve_->NumInputChannels() != 1 || reserve_->NumOutputChannels() != 1) {
+      problem = "CPU reserve preparation failed";
+      return false;
+    }
+    reserve_->ResetAndPrewarm(48000.0, quantum);
+    problem = {};
+    return true;
+  }
+
   static std::unique_ptr<GpuNam> create(std::span<const uint8_t> bytes, nam::DSP& cpu,
                                         std::string_view& problem,
                                         ShadowPolicy shadowPolicy, bool runTransportWorker,
-                                        NamShadowObserver* observer) {
+                                        NamShadowObserver* observer, bool preserveGpuDelay) {
     using namespace pulp::gpu_audio;
     const auto model = describeGpuModel(bytes);
     problem = gpuEligibilityText(model.eligibility);
     if (model.eligibility != GpuEligibility::Eligible) return {};
 
     auto cpuState = std::make_unique<NamCpuKernelState>();
-    cpuState->dsp = &cpu;
     cpuState->observer = observer;
+    if (preserveGpuDelay) {
+      // The rig already tripped. Do not create a provider, borrow the live DSP
+      // or start either worker. The same input ring primes the delayed reserve.
+      auto delayed = std::unique_ptr<GpuNam>(new GpuNam(Config{}, std::move(cpuState)));
+      delayed->reserveOnly_ = true;
+      if (!delayed->prepareReserve(bytes, problem)) return {};
+      return delayed;
+    }
+    cpuState->dsp = &cpu;
     cpuState->sampleRate = 48000.0;
     cpuState->maxBufferSize = static_cast<int>(quantum);
     cpuState->input.resize(quantum);
@@ -225,14 +246,7 @@ private:
       }
       return {};
     }
-    // The worker owns the borrowed DSP and can be stalled inside process().
-    // Never wait for it or try to take its state on the audio thread.
-    gpu->reserve_ = nam::get_dsp(nlohmann::json::parse(bytes.begin(), bytes.end()));
-    if (!gpu->reserve_ || gpu->reserve_->NumInputChannels() != 1 || gpu->reserve_->NumOutputChannels() != 1) {
-      problem = "CPU reserve preparation failed";
-      return {};
-    }
-    gpu->reserve_->ResetAndPrewarm(48000.0, quantum);
+    if (!gpu->prepareReserve(bytes, problem)) return {};
     if (!gpu->transport_.prepare(gpu.get(), {.ring_blocks = capacity,
                                             .run_worker_thread = runTransportWorker,
                                             .wake_on_write = true})) {
@@ -280,6 +294,11 @@ public:
   }
 
   auto transportStatus() const noexcept {
+    if (reserveOnly_) {
+      pulp::gpu_audio::GpuAudioStatus cpu{};
+      cpu.selected_engine = pulp::gpu_audio::GpuAudioEngine::Cpu;
+      return cpu;
+    }
     auto status = transport_.status_snapshot();
     const auto node = status_snapshot();
     status.shadow_late_blocks = node.shadow_late_blocks;
@@ -290,6 +309,7 @@ public:
     return status;
   }
   Delivery delivery() const noexcept {
+    if (reserveOnly_) return {};
     // Older transports count silent double misses as fallbacks. The node
     // counts actual substitutions, the transport excludes rejected views.
     const auto delivery = transport_.delivery_snapshot();
@@ -327,7 +347,7 @@ private:
       path_ = Path::Protected;
       return;
     }
-    const bool tripped = protection.dropouts.load(std::memory_order_relaxed) != 0;
+    const bool tripped = reserveOnly_ || protection.dropouts.load(std::memory_order_relaxed) != 0;
     if (!tripped) {
       float* out[]{wet_.data()};
       pulp::audio::BufferView<float> wet(out, 1, quantum);
@@ -363,12 +383,13 @@ private:
     }
     // Prewarming lacks live history. Join the last live output once over
     // one quantum. A stage starting up has no earlier signal to join.
+    const float start = std::isfinite(transitionStart_) ? transitionStart_ : 0.0f;
     for (std::size_t i = 0; i < count; ++i) {
       const float sample = static_cast<float>(output[i]);
       if (!std::isfinite(sample)) return false;
       if (path_ == Path::Transition) {
         const float t = static_cast<float>(position_ + i) / (quantum - 1);
-        output[i] = std::lerp(transitionStart_, sample, t * t * (3.0f - 2.0f * t));
+        output[i] = std::lerp(start, sample, t * t * (3.0f - 2.0f * t));
       } else {
         output[i] = sample;
       }
@@ -388,6 +409,7 @@ private:
   Path path_ = Path::Priming;
   float transitionStart_ = 0.0f;
   bool dropout_ = false;
+  bool reserveOnly_ = false;
   uint64_t priorFallbacks_ = 0;
   std::array<float, latency> dry_{};
   std::size_t position_ = 0, dryPosition_ = 0;

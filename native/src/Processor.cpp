@@ -329,7 +329,8 @@ void Processor::prepareBlock(Block& block, bool gpuRequested) const {
   if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
     const auto gpuModel = gpuRequested && supportsGpuHostRate(rigRate_)
         ? std::span<const uint8_t>(*(*model)->bytes) : std::span<const uint8_t>{};
-    (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel);
+    (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel,
+                            gpuProtection_.dropouts.load(std::memory_order_relaxed) != 0);
   } else {
     const auto& ir = std::get<IrAsset>(block.asset);
     ir->stage.prepare(rate, block.settings.stereoIr);
@@ -341,8 +342,8 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   rigRate_ = rate;
   rigFrames_ = frames;
   conversionLatency_ = conversionLatency;
-  for (auto& block : rig_->blocks) prepareBlock(block, rig_->gpuRequested && !rig_->route);
   gpuProtection_.reset();
+  for (auto& block : rig_->blocks) prepareBlock(block, rig_->gpuRequested && !rig_->route);
   rig_->updateGpuDelay();
   rigPrepared_ = true;
   updateTail();

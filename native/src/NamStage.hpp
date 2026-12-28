@@ -40,8 +40,9 @@ public:
   }
 
   void prepare(double rate, int maxFrames, float modelSize = 0.0f,
-               std::span<const uint8_t> gpuModel = {}) {
-    prepareImpl(rate, maxFrames, modelSize, gpuModel, GpuNam::ShadowPolicy::Worker, true, nullptr);
+               std::span<const uint8_t> gpuModel = {}, bool preserveGpuDelay = false) {
+    prepareImpl(rate, maxFrames, modelSize, gpuModel, GpuNam::ShadowPolicy::Worker, true, nullptr,
+                preserveGpuDelay);
   }
 
 private:
@@ -49,7 +50,7 @@ private:
   friend struct RenderShadowReport;
   void prepareImpl(double rate, int maxFrames, float modelSize, std::span<const uint8_t> gpuModel,
                    GpuNam::ShadowPolicy shadowPolicy, bool runTransportWorker,
-                   NamShadowObserver* observer) {
+                   NamShadowObserver* observer, bool preserveGpuDelay = false) {
     gpu_.reset();
     startupPadding_ = 0;
     gpuProblem_ = {};
@@ -69,7 +70,7 @@ private:
       } else {
         try {
           gpu_ = GpuNam::create(gpuModel, *model_, gpuProblem_, shadowPolicy,
-                                runTransportWorker, observer);
+                                runTransportWorker, observer, preserveGpuDelay);
         } catch (const std::exception& error) {
           gpuProblem_ = "GPU model preparation failed";
           pulp::runtime::log_warn("GPU NAM preparation failed: {}", error.what());

@@ -177,8 +177,22 @@ def shadow_reports(log, instances):
     return "\n".join(lines[:start] + lines[end:]), snapshots
 
 
-def renderer_reports(log, rate, mode, instances=1):
-    parity["reject_dropouts"](log)
+def delivery_row(line, prefix, keys, *, protection=False, aggregate=False):
+    """Parse the renderer's actual counters, including a complete protection pair."""
+    fields = keys.split()
+    if protection:
+        suffix = "total_" if aggregate else ""
+        if f" {suffix}dropout_blocks=" in line:
+            fields.extend((suffix + "dropout_blocks", suffix + "protected_cpu_blocks"))
+    pattern = prefix + " ".join(key + r"=(0|[1-9][0-9]*)" for key in fields)
+    match = re.fullmatch(pattern, line)
+    if not match:
+        raise ValueError(f"malformed delivery row: {line!r}")
+    return dict(zip(fields, map(int, match.groups())))
+
+
+def parse_renderer_reports(log, rate, mode, instances):
+    """Reject malformed reports. Preserve well-formed failed deliveries for diagnosis."""
     if rate not in PDC or mode not in PDC[rate]:
         raise ValueError(f"unsupported rate or mode: {rate} {mode}")
     gpu = mode == "gpu"
@@ -201,27 +215,30 @@ def renderer_reports(log, rate, mode, instances=1):
     if settled:
         del lines[2]
         if gpu:
-            if lines[-1] != ("transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 "
-                             "priming_blocks=2 invalid_blocks=0 shadow_delivered_blocks=0 "
-                             "shadow_late_blocks=0 shadow_double_miss_blocks=0"):
-                raise ValueError("missing or unhealthy settled transport report")
-            lines.pop()
+            transport = delivery_row(
+                lines.pop(), "transport ", "missed_blocks worker_output_blocks silence_blocks "
+                "priming_blocks invalid_blocks shadow_delivered_blocks shadow_late_blocks "
+                "shadow_double_miss_blocks")
     if len(lines) != len(fields):
         raise ValueError("missing or extra renderer reports")
     stats = dict(instances=instances, diagnostics_settled=settled)
     for keys, line in zip(fields, lines):
-        match = re.fullmatch(" ".join(key + r"=([0-9]+)" for key in keys.split()), line)
-        if not match:
-            raise ValueError(f"expected {keys}, got {line!r}")
-        stats.update(zip(keys.split(), map(int, match.groups())))
+        if keys.startswith("gpu_blocks "):
+            stats.update(delivery_row(line, "", keys, protection=True))
+        else:
+            match = re.fullmatch(" ".join(key + r"=([0-9]+)" for key in keys.split()), line)
+            if not match:
+                raise ValueError(f"expected {keys}, got {line!r}")
+            stats.update(zip(keys.split(), map(int, match.groups())))
+    if settled and gpu:
+        stats["transport"] = transport
     if instances == 4:
-        delivered = DUE * int(gpu)
-        rows = [f"instance_gpu index={i} stages={int(gpu)} blocks={delivered} fallback=0"
-                for i in range(instances)]
-        rows.append(f"instances=4 gpu_instances={4 * int(gpu)} total_gpu_blocks={4 * delivered} "
-                    f"total_fallback_blocks=0 callback_overruns={stats['callback_overruns']}")
-        if delivery != rows:
-            raise ValueError("unexpected per-instance or aggregate delivery report")
+        stats["instance_delivery"] = [
+            delivery_row(line, "instance_gpu ", "index stages blocks fallback", protection=gpu)
+            for line in delivery[:-1]]
+        stats["aggregate_delivery"] = delivery_row(
+            delivery[-1], "", "instances gpu_instances total_gpu_blocks total_fallback_blocks callback_overruns",
+            protection=gpu, aggregate=True)
     expected_pdc = PDC[rate][mode]
     expected = (rate, expected_pdc, int(gpu), 0 if gpu else DELAY)
     if tuple(stats[key] for key in latency.split()) != expected:
@@ -229,7 +246,30 @@ def renderer_reports(log, rate, mode, instances=1):
     return stats
 
 
-def validate_telemetry(stats, timing, deadline, block=BLOCK):
+def validate_delivery_rows(stats):
+    # The renderer emits the extra fields only after protection has tripped.
+    if "dropout_blocks" in stats:
+        raise ValueError("invalid GPU delivery: protected primary")
+    if "transport" in stats and any(value != (2 if key == "priming_blocks" else 0)
+                                    for key, value in stats["transport"].items()):
+        raise ValueError("missing or unhealthy settled transport report")
+    if stats["instances"] == 4:
+        gpu = stats["gpu_stages"]
+        due = DUE * gpu
+        expected = [dict(index=i, stages=gpu, blocks=due, fallback=0) for i in range(4)]
+        total = dict(instances=4, gpu_instances=4 * gpu, total_gpu_blocks=4 * due,
+                     total_fallback_blocks=0, callback_overruns=stats["callback_overruns"])
+        if stats["instance_delivery"] != expected or stats["aggregate_delivery"] != total:
+            raise ValueError("invalid GPU delivery: unexpected per-instance or aggregate delivery report")
+    return stats
+
+
+def renderer_reports(log, rate, mode, instances=1):
+    parity["reject_dropouts"](log)
+    return validate_delivery_rows(parse_renderer_reports(log, rate, mode, instances))
+
+
+def validate_primary_delivery(stats):
     rate = stats["host_rate"]
     if stats["gpu_stages"]:
         # The GPU transport runs at the 48 kHz model rate after host conversion.
@@ -237,6 +277,16 @@ def validate_telemetry(stats, timing, deadline, block=BLOCK):
                 or not stats["gpu_blocks"] <= stats["completed_blocks"] <= MODEL_BLOCKS
                 or stats["added_latency_samples"] != stats["total_latency_samples"] - PDC[rate]["cpu"]):
             raise ValueError(f"invalid GPU delivery or latency: {stats}")
+    return stats
+
+
+def validate_telemetry(stats, timing, deadline, block=BLOCK):
+    validate_primary_delivery(stats)
+    return validate_callback_timing(stats, timing, deadline, block)
+
+
+def validate_callback_timing(stats, timing, deadline, block):
+    rate = stats["host_rate"]
     durations = timing.read_text().splitlines()
     rows = deadline.read_text().splitlines()
     frames = 2 * rate
@@ -535,6 +585,7 @@ def run(renderer, checker, model, output, instance_matrix=False):
     def read_reports(name, log, rate, mode, timing, deadline, block=BLOCK, count=1):
         # The log is already bound and hashed. Preserve each lane even when
         # the original delivery checks fail or no waveform is publishable.
+        original_log = log
         shadow_valid = True
         if mode == "gpu":
             log, snapshots = shadow_reports(log, count)
@@ -544,13 +595,20 @@ def run(renderer, checker, model, output, instance_matrix=False):
                         ("delivered", "late", "double_miss", "input_dropped", "resyncs")):
                     errors.append(f"{name}: unhealthy worker shadow: {snapshot}")
                     shadow_valid = False
-        stats = renderer_reports(log, rate, mode, count)
+        stats = parse_renderer_reports(log, rate, mode, count)
         settled = report.setdefault("diagnostics_settled", stats["diagnostics_settled"])
         if settled != stats["diagnostics_settled"]:
             raise ValueError("renderer switched diagnostic schemas during the run")
-        # Always check delivery and callback timing, even for an unhealthy shadow.
-        telemetry = check(name, validate_telemetry, stats, timing, deadline, block)
-        stats["telemetry_valid"] = telemetry is not None and shadow_valid
+        # A bad lane must not suppress either independent check. Preserve
+        # the real rows and the timing result even on a rejected trial.
+        before = len(errors)
+        check(name, parity["reject_dropouts"], original_log)
+        check(name, validate_delivery_rows, stats)
+        check(name, validate_primary_delivery, stats)
+        stats["delivery_valid"] = len(errors) == before
+        timing_result = check(name, validate_callback_timing, stats, timing, deadline, block)
+        stats["timing_valid"] = timing_result is not None
+        stats["telemetry_valid"] = stats["delivery_valid"] and stats["timing_valid"] and shadow_valid
         return stats
 
     def render(rate, mode, direct=False):
