@@ -228,16 +228,16 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
         self.assertEqual(header.count(b"{48000, 128, 1, 9, 10000, 112500, true}"), 2)
         self.assertEqual(header.count(b"{48000, 64, {1200, 50000}, {1200, 40000}}"), 2)
 
-        # Decode the existing v2 layout independently of the generator constants.
+        # Decode the v3 layout independently of the generator constants.
         calibration = "a" * 64
         timing = hashlib.sha256(data).hexdigest()
         identity = timing_identity(calibration, timing, header)
         blob = timing_link_blob(data, records, sdk, PROVIDER, calibration, timing, identity)
         record_prefix = struct.Struct("<128s32s8s")
         cell = struct.Struct("<IIIIQQQB7x")
-        pair = struct.Struct("<IIQQQQ")
+        pair = struct.Struct("<IIQQQQ32s")
         stride = record_prefix.size + 12 * cell.size + 9 * pair.size
-        prefix = struct.pack("<32sIIII32s32s256s", b"T3K-A2-TIMING-LINK-v2", 2, 2, stride,
+        prefix = struct.pack("<32sIIII32s32s256s", b"T3K-A2-TIMING-LINK-v3", 3, 2, stride,
                              len(identity), bytes.fromhex(calibration), bytes.fromhex(timing), identity)
         self.assertEqual(blob[:len(prefix)], prefix)
         self.assertEqual(len(blob), len(prefix) + 2 * stride)
@@ -247,7 +247,7 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
         self.assertEqual(cell.unpack_from(blob, cells + 5 * cell.size),
                          (48000, 64, 4, 0, 31, failed_callbacks, failed_quanta, 0))
         self.assertEqual(pair.unpack_from(blob, cells + 12 * cell.size + 4 * pair.size),
-                         (48000, 64, 1200, 50000, 1200, 40000))
+                         (48000, 64, 1200, 50000, 1200, 40000, bytes(32)))
         self.assertEqual(records[FULL], raw)
         with self.assertRaisesRegex(ValueError, "hash mismatch"):
             measured_header(data, pins, {**records, FULL: raw.rstrip()}, sdk, PROVIDER)

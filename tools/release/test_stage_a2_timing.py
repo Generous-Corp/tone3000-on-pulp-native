@@ -330,7 +330,7 @@ class TimingStaging(unittest.TestCase):
         timing.check_bundle(contents, identity, linked=linked, retired=True)
         with self.assertRaisesRegex(ValueError, "arm64 Mach-O"):
             timing.check_bundle(contents, identity, linked=linked)
-        for marker in (timing.IDENTITY_PREFIX, timing.LINK_MAGIC, b"__t3k_a2_timing"):
+        for marker in (timing.IDENTITY_PREFIX, b"T3K-A2-TIMING-LINK-v2", timing.LINK_MAGIC, b"__t3k_a2_timing"):
             with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "withdrawn"):
                 binary.write_bytes(helper + marker)
                 timing.check_bundle(contents, identity, linked=linked, retired=True)
@@ -342,7 +342,7 @@ class TimingStaging(unittest.TestCase):
         binary.parent.mkdir(parents=True)
         for flag, path in (("T3K_A2_OPT_OUT_BUNDLE_CONTENTS", contents),
                            ("T3K_A2_BUNDLE_ROOT", self.root / "reused build")):
-            for marker in (b"", timing.IDENTITY_PREFIX, timing.LINK_MAGIC, b"__t3k_a2_timing"):
+            for marker in (b"", timing.IDENTITY_PREFIX, b"T3K-A2-TIMING-LINK-v2", timing.LINK_MAGIC, b"__t3k_a2_timing"):
                 binary.write_bytes(b"\0\xff" + b"x" * 8192 + marker + b"\0")
                 cmd = ["cmake", f"-D{flag}={path}", "-P", str(module)]
                 result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)

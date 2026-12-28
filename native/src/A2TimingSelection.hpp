@@ -60,6 +60,9 @@ struct MeasuredTimingPair {
   std::uint32_t block_frames = 0;
   MeasuredLaneTiming single{};
   MeasuredLaneTiming four{};
+  // Nonzero only when the reviewed worker run excluded this entire shape.
+  // Never fill in measurements for an unavailable pair.
+  std::array<std::uint8_t, 32> workerUnavailableSha256{};
 };
 
 struct MeasuredTimingApproval {
@@ -97,6 +100,8 @@ constexpr std::uint64_t a2TimingTableChecksum(
       value = a2TimingFnvU64(value, timing.single.shortest_outer_gap_ns);
       value = a2TimingFnvU64(value, timing.four.submission_allowance_ns);
       value = a2TimingFnvU64(value, timing.four.shortest_outer_gap_ns);
+      for (auto byte : timing.workerUnavailableSha256)
+        value = a2TimingFnvByte(value, byte);
     }
   }
   return value;
@@ -111,6 +116,7 @@ enum class TimingSelectionReason : std::uint8_t {
   inconsistent_approval,
   deadline_too_tight,
   failed_cell,
+  worker_deadline_missed,
 };
 
 struct SelectedMeasuredTiming {
@@ -134,6 +140,7 @@ constexpr std::string_view timingSelectionReasonName(TimingSelectionReason reaso
     case TimingSelectionReason::inconsistent_approval: return "timing_approval_inconsistent";
     case TimingSelectionReason::deadline_too_tight: return "deadline_too_tight";
     case TimingSelectionReason::failed_cell: return "failed_cell";
+    case TimingSelectionReason::worker_deadline_missed: return "worker_deadline_missed";
   }
   return "timing_approval_inconsistent";
 }
@@ -233,9 +240,20 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
     if (!present) return {.reason = TimingSelectionReason::incomplete_approval};
 
   std::array<const MeasuredTimingPair*, a2TimingShapeCellCount> pairs{};
+  const auto excluded = [](const MeasuredTimingPair& pair) constexpr {
+    return pair.workerUnavailableSha256 != std::array<std::uint8_t, 32>{};
+  };
+  const MeasuredTimingPair* workerEvidence = nullptr;
   for (const auto& pair : approval->timings) {
-    if (!completeLane(pair.single) || !completeLane(pair.four))
+    if (excluded(pair)) {
+      if (pair.single.submission_allowance_ns || pair.single.shortest_outer_gap_ns ||
+          pair.four.submission_allowance_ns || pair.four.shortest_outer_gap_ns ||
+          (workerEvidence && workerEvidence->workerUnavailableSha256 != pair.workerUnavailableSha256))
+        return {.reason = TimingSelectionReason::inconsistent_approval};
+      workerEvidence = &pair;
+    } else if (!completeLane(pair.single) || !completeLane(pair.four)) {
       return {.reason = TimingSelectionReason::incomplete_approval};
+    }
     if (!a2TimingRate(pair.sample_rate) || !a2TimingBlock(pair.block_frames))
       return {.reason = TimingSelectionReason::unsupported_profile};
     const auto index = a2TimingShapeIndex(pair.sample_rate, pair.block_frames);
@@ -259,6 +277,8 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
   if (failed[shape] || failed[singleIndex])
     return {.reason = TimingSelectionReason::failed_cell};
   const auto& selected = *pairs[shape];
+  if (excluded(selected))
+    return {.reason = TimingSelectionReason::worker_deadline_missed};
   const auto singleAtRate = delivery[singleIndex];
   const auto worstDelivery = std::max(delivery[shape], singleAtRate);
   const auto submissionAllowance =

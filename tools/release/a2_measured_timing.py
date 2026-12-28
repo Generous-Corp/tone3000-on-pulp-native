@@ -29,14 +29,14 @@ _EXPECTED_TIMINGS = frozenset((rate, block) for rate in _RATES for block in _BLO
 _CALIBRATION_WARMUP = 375
 _CALIBRATION_QUANTA_PER_LANE = 112_500
 
-LINK_MAGIC = b"T3K-A2-TIMING-LINK-v2"
+LINK_MAGIC = b"T3K-A2-TIMING-LINK-v3"
 LINK_MAGIC_SIZE = 32
 LINK_IDENTITY_SIZE = 256
 LINK_RECORD_NAME_SIZE = 128
 LINK_HEADER = struct.Struct("<32sIIII")
 LINK_RECORD_PREFIX = struct.Struct("<128s32s8s")
 LINK_CELL = struct.Struct("<IIIIQQQB7x")
-LINK_TIMING = struct.Struct("<IIQQQQ")
+LINK_TIMING = struct.Struct("<IIQQQQ32s")
 
 
 class _DuplicateKey(ValueError):
@@ -196,7 +196,8 @@ def _validate_timestamp(value: Any) -> None:
         raise ValueError("record measured_at must include a timezone")
 
 
-def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
+def _validate_record(raw: bytes, tier: str, filename: str,
+                     unavailable: set[tuple[int, int]]) -> dict[str, Any]:
     if type(raw) is not bytes or not 0 < len(raw) <= 1 << 20:
         raise ValueError(f"record {filename} size exceeds the Pulp reader limit or is empty")
     value = _keys(
@@ -319,21 +320,26 @@ def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
     # Both lane counts depend on the rate baseline and the exact four-stream
     # cell. A passing observation alone cannot qualify a shape in this record.
     if not any((rate, 128, 1) in passed_keys and (rate, block, 4) in passed_keys and
-               _selector_pair_is_eligible(filename, tier, rate, block)
+               (rate, block) not in unavailable and _selector_pair_is_eligible(filename, tier, rate, block)
                for rate, block in _EXPECTED_TIMINGS):
         raise ValueError(f"record {filename} has no eligible rate/block pair")
     return value
 
 
 def _validate_timings(timings: Any, filename: str, target: tuple[str, str],
-                      allowances: dict[tuple[str, str], int]) -> None:
-    # Worker runs are independent of calibration, including excluded shapes.
+                      allowances: dict[tuple[str, str], int],
+                      worker_pins: dict[tuple[str, str], str]) -> set[tuple[int, int]]:
+    # Only the independent worker evidence assembler may supply an exclusion.
+    # One approved manifest covers all 36 trials for a given target.
+    unavailable: set[tuple[int, int]] = set()
     if not isinstance(timings, list) or len(timings) != 9:
         raise ValueError(f"manifest {filename} must contain exactly 9 timings")
     seen: set[tuple[int, int]] = set()
     for index, value in enumerate(timings):
         label = f"manifest {filename}.timings[{index}]"
-        timing = _keys(value, {"sample_rate", "block_frames", "single", "four"}, label)
+        negative = isinstance(value, dict) and "worker_unavailable_sha256" in value
+        fields = {"worker_unavailable_sha256"} if negative else {"single", "four"}
+        timing = _keys(value, {"sample_rate", "block_frames"} | fields, label)
         rate = _integer(timing["sample_rate"], f"{label}.sample_rate")
         block = _integer(timing["block_frames"], f"{label}.block_frames")
         if (rate, block) not in _EXPECTED_TIMINGS:
@@ -341,6 +347,14 @@ def _validate_timings(timings: Any, filename: str, target: tuple[str, str],
         if (rate, block) in seen:
             raise ValueError(f"manifest {filename} has duplicate timing keys")
         seen.add((rate, block))
+        if negative:
+            digest = _digest(timing["worker_unavailable_sha256"], f"{label}.worker_unavailable_sha256")
+            if digest == "0" * 64:
+                raise ValueError(f"{label}.worker_unavailable_sha256 must be nonzero")
+            if worker_pins.setdefault(target, digest) != digest:
+                raise ValueError(f"conflicting worker manifest digests for {target[0]}-{target[1]}")
+            unavailable.add((rate, block))
+            continue
         for name in ("single", "four"):
             lane = _keys(timing[name], {"submission_allowance_ns", "shortest_outer_gap_ns"}, f"{label}.{name}")
             allowance = _integer(lane["submission_allowance_ns"], f"{label}.{name}.submission_allowance_ns", positive=True)
@@ -350,6 +364,16 @@ def _validate_timings(timings: Any, filename: str, target: tuple[str, str],
             _integer(lane["shortest_outer_gap_ns"], f"{label}.{name}.shortest_outer_gap_ns", positive=True)
     if seen != _EXPECTED_TIMINGS:
         raise ValueError(f"manifest {filename} does not cover all nine timing keys")
+    return unavailable
+
+
+def _timing_row(timing: dict[str, Any]) -> tuple[int, int, int, int, int, int, bytes]:
+    rate, block = timing["sample_rate"], timing["block_frames"]
+    if "worker_unavailable_sha256" in timing:
+        return rate, block, 0, 0, 0, 0, bytes.fromhex(timing["worker_unavailable_sha256"])
+    single, four = timing["single"], timing["four"]
+    return (rate, block, single["submission_allowance_ns"], single["shortest_outer_gap_ns"],
+            four["submission_allowance_ns"], four["shortest_outer_gap_ns"], bytes(32))
 
 
 def _cpp_string(value: str) -> str:
@@ -370,15 +394,12 @@ def _cpp_record(value: dict[str, Any], filename: str, digest: str, tier: str, ti
         )
     timing_lines = []
     for timing in sorted(timings, key=lambda item: (item["sample_rate"], item["block_frames"])):
-        single = timing["single"]
-        four = timing["four"]
-        timing_lines.append(
-            "        {{{}, {}, {{{}, {}}}, {{{}, {}}}}}".format(
-                timing["sample_rate"], timing["block_frames"],
-                single["submission_allowance_ns"], single["shortest_outer_gap_ns"],
-                four["submission_allowance_ns"], four["shortest_outer_gap_ns"],
-            )
-        )
+        rate, block, one_ns, one_gap, four_ns, four_gap, excluded = _timing_row(timing)
+        if any(excluded):
+            digest_bytes = ", ".join(f"0x{byte:02x}" for byte in excluded)
+            timing_lines.append(f"        {{{rate}, {block}, {{}}, {{}}, {{{digest_bytes}}}}}")
+        else:
+            timing_lines.append(f"        {{{rate}, {block}, {{{one_ns}, {one_gap}}}, {{{four_ns}, {four_gap}}}}}")
     return """    {{{}, {}, {},
      {{{{
 {},
@@ -420,6 +441,7 @@ def timing_link_blob(data: bytes, records: dict[str, bytes], sdk_version: str,
     rows = []
     names = set()
     allowances: dict[tuple[str, str], int] = {}
+    worker_pins: dict[tuple[str, str], str] = {}
     for entry_value in entries:
         entry = _keys(entry_value, {"filename", "sha256", "timings"}, "approval manifest record")
         filename = _text(entry["filename"], "approval manifest filename")
@@ -431,18 +453,16 @@ def timing_link_blob(data: bytes, records: dict[str, bytes], sdk_version: str,
         if filename not in records or hashlib.sha256(records[filename]).hexdigest() != digest:
             raise ValueError(f"staged record hash mismatch for {filename}")
         timings = entry["timings"]
-        _validate_timings(timings, filename, identity_parts[:2], allowances)
-        record = _validate_record(records[filename], identity_parts[2], filename)
+        unavailable = _validate_timings(timings, filename, identity_parts[:2], allowances, worker_pins)
+        record = _validate_record(records[filename], identity_parts[2], filename, unavailable)
         cells = sorted(record["cells"],
                        key=lambda cell: (cell["host_sample_rate"], cell["host_block_size"], cell["instances"]))
         cell_bytes = b"".join(LINK_CELL.pack(
             cell["host_sample_rate"], cell["host_block_size"], cell["instances"], 0,
             cell["summary"]["worst_us"], cell["paced_callbacks"], cell["summary"]["quanta"],
             1 if cell["passed"] else 0) for cell in cells)
-        timing_bytes = b"".join(LINK_TIMING.pack(
-            timing["sample_rate"], timing["block_frames"],
-            timing["single"]["submission_allowance_ns"], timing["single"]["shortest_outer_gap_ns"],
-            timing["four"]["submission_allowance_ns"], timing["four"]["shortest_outer_gap_ns"])
+        timing_bytes = b"".join(
+            LINK_TIMING.pack(*_timing_row(timing))
             for timing in sorted(timings, key=lambda item: (item["sample_rate"], item["block_frames"])))
         tier = identity_parts[2].encode("ascii")
         if len(filename.encode("utf-8")) >= LINK_RECORD_NAME_SIZE:
@@ -453,7 +473,7 @@ def timing_link_blob(data: bytes, records: dict[str, bytes], sdk_version: str,
     if set(records) != names:
         raise ValueError("manifest and staged records must be bijective")
     identity_field = identity + b"\0" * (LINK_IDENTITY_SIZE - len(identity))
-    header = LINK_HEADER.pack(LINK_MAGIC.ljust(LINK_MAGIC_SIZE, b"\0"), 2, len(rows),
+    header = LINK_HEADER.pack(LINK_MAGIC.ljust(LINK_MAGIC_SIZE, b"\0"), 3, len(rows),
                               LINK_RECORD_PREFIX.size + 12 * LINK_CELL.size + 9 * LINK_TIMING.size,
                               len(identity))
     return (header + bytes.fromhex(calibration_sha256) + bytes.fromhex(timing_sha256) +
@@ -466,8 +486,8 @@ def timing_link_checksum(blob: bytes) -> int:
     record_size = LINK_RECORD_PREFIX.size + 12 * LINK_CELL.size + 9 * LINK_TIMING.size
     if len(blob) < header_size:
         raise ValueError("linked timing blob is truncated")
-    _, version, count, declared_size, _ = LINK_HEADER.unpack_from(blob)
-    if not (version == 2 and declared_size == record_size and
+    magic, version, count, declared_size, _ = LINK_HEADER.unpack_from(blob)
+    if not (magic == LINK_MAGIC.ljust(LINK_MAGIC_SIZE, b"\0") and version == 3 and declared_size == record_size and
             len(blob) == header_size + count * record_size):
         raise ValueError("invalid linked timing blob shape")
     value = 14695981039346656037
@@ -519,6 +539,7 @@ def measured_header(data: bytes, pins: dict[str, str], records: dict[str, bytes]
     devices = {}
     programs = {}
     allowances: dict[tuple[str, str], int] = {}
+    worker_pins: dict[tuple[str, str], str] = {}
     targets: dict[tuple[str, str], set[str]] = {}
     manifest_records = manifest["records"]
     if not isinstance(manifest_records, list) or not manifest_records:
@@ -538,8 +559,8 @@ def measured_header(data: bytes, pins: dict[str, str], records: dict[str, bytes]
         timings = entry["timings"]
         target = identity[:2]
         targets.setdefault(target, set()).add(identity[2])
-        _validate_timings(timings, filename, target, allowances)
-        record = _validate_record(records[filename], identity[2], filename)
+        unavailable = _validate_timings(timings, filename, target, allowances, worker_pins)
+        record = _validate_record(records[filename], identity[2], filename, unavailable)
         sdk = record["sdk"]
         revisions.add((sdk["revision"], sdk["dawn_revision"]))
         if len(revisions) != 1:

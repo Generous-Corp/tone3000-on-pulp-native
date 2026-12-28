@@ -18,7 +18,7 @@ function(_t3k_check_retired contents)
             message(FATAL_ERROR "Linked executable during A2 retirement: ${_image}")
         endif()
         file(STRINGS "${_image}" _stale LIMIT_COUNT 1 NO_HEX_CONVERSION
-            REGEX "T3K-A2-TIMING-v1=|T3K-A2-TIMING-LINK-v2|__t3k_a2_timing")
+            REGEX "T3K-A2-TIMING-v1=|T3K-A2-TIMING-LINK-v|__t3k_a2_timing")
         if(NOT "${_stale}" STREQUAL "")
             message(FATAL_ERROR "Bundle retains a withdrawn timing approval after opt-out: ${_image}")
         endif()
