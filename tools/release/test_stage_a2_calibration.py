@@ -3,6 +3,7 @@ from copy import deepcopy
 import hashlib
 import json
 import os
+import plistlib
 from pathlib import Path
 import shutil
 import stat
@@ -407,6 +408,107 @@ class StagingTest(unittest.TestCase):
         result = subprocess.run(args, capture_output=True, text=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Stale A2 calibration directory after opt-out", result.stderr)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires a Darwin CMake generator")
+    def test_darwin_admission_renderer_is_private_and_retired_after_fresh_opt_out(self):
+        """Link the private bundle and prove the old renderer stays unbundled."""
+        command = os.environ.get("T3K_GOVERNED_BUILD") or shutil.which("governed-build.sh")
+        if not command:
+            self.skipTest("Set T3K_GOVERNED_BUILD to Pulp tools/ci/governed-build.sh")
+        governed = Path(command).resolve(strict=True)
+        from test_stage_a2_timing import fixtures as timing_fixtures
+
+        fixture = Path(tempfile.mkdtemp(prefix=".a2-admission-fixture-", dir=SCRIPT.parent))
+        self.addCleanup(lambda: shutil.rmtree(fixture, ignore_errors=True))
+        inputs = fixture / "approved inputs"
+        options = timing_fixtures(inputs, sdk=SDK, provider=PROVIDER)
+        project = fixture / "CMakeLists.txt"
+        project.write_text(
+            "cmake_minimum_required(VERSION 3.24)\n"
+            "project(A2AdmissionFixture LANGUAGES CXX)\n"
+            f'set(Pulp_VERSION "{SDK}")\n'
+            f'include("{CMAKE_MODULE}")\n'
+            "option(T3K_A2_ADMISSION_RENDERER \"private renderer\" OFF)\n"
+            "add_library(Tone3000Native_Core STATIC core.cpp)\n"
+            "target_compile_features(Tone3000Native_Core PUBLIC cxx_std_23)\n"
+            "add_executable(Tone3000Native_Standalone MACOSX_BUNDLE renderer.cpp)\n"
+            "target_link_libraries(Tone3000Native_Standalone PRIVATE Tone3000Native_Core)\n"
+            "add_executable(tone3000-render-model EXCLUDE_FROM_ALL renderer.cpp)\n"
+            "target_link_libraries(tone3000-render-model PRIVATE Tone3000Native_Core)\n"
+            "add_library(Tone3000Native::Processor ALIAS Tone3000Native_Core)\n"
+            "add_library(Pulp::host INTERFACE IMPORTED)\n"
+            "option(_t3k_a2_api \"fixture provider\" ON)\n"
+            "t3k_add_a2_admission_renderer(Tone3000Native renderer.cpp 0.0.4)\n"
+            "t3k_add_a2_calibration_resources(Tone3000Native)\n"
+        )
+        (fixture / "core.cpp").write_text(
+            "#if defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS)\n"
+            "#include T3K_A2_MEASURED_TIMING_HEADER\n"
+            "#endif\n"
+            "int fixture_core() { return 0; }\n"
+        )
+        (fixture / "renderer.cpp").write_text("int fixture_core(); int main() { return fixture_core(); }\n")
+        build = fixture / "build"
+
+        def configure(failure=None, **extra):
+            values = {"Python3_EXECUTABLE": sys.executable, **options,
+                      "T3K_A2_ADMISSION_RENDERER": "ON"}
+            values.update(extra)
+            result = subprocess.run(
+                ["cmake", "-S", fixture, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+                 *(f"-D{name}={value}" for name, value in values.items())],
+                text=True, capture_output=True, timeout=30,
+            )
+            if failure is not None:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(failure, result.stderr)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+        def build_targets(*targets):
+            environment = os.environ.copy()
+            environment.update({"PULP_BUILD_JOBS": "1", "PULP_BUILD_CLASS": "background",
+                                "CMAKE_BUILD_PARALLEL_LEVEL": "1"})
+            return subprocess.run(
+                [governed, "cmake", "--build", build, "--target", *targets],
+                text=True, capture_output=True, timeout=120, env=environment,
+            )
+
+        configure("requires all production calibration", T3K_A2_TIMING_MANIFEST="",
+                  T3K_A2_TIMING_MANIFEST_SHA256="")
+        configure("requires a calibrated provider", _t3k_a2_api="OFF")
+        configure(_t3k_a2_api="ON")
+        private = build / "A2AdmissionEvidence/TONE3000 Native Preview.app/Contents"
+        result = build_targets("all")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((private / "MacOS/TONE3000 Native Preview").exists())
+        result = build_targets("Tone3000Native_A2Admission", "tone3000-render-model")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(private.is_dir())
+        info = plistlib.loads((private / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleIdentifier"], "com.generouscorp.tone3000.a2admission")
+        self.assertEqual(info["CFBundleVersion"], "0.0.4")
+        self.assertTrue((private / "MacOS/TONE3000 Native Preview").is_file())
+        self.assertEqual(set(os.listdir(private / "Resources" / RESOURCE_NAME)), set(PAYLOADS))
+        self.assertTrue((build / "tone3000-render-model").is_file())
+        self.assertFalse((build / "tone3000-render-model.app").exists())
+
+        # Turning off the diagnostic while retaining all shipping pins must
+        # refuse a stale app, even when its records still match.
+        configure(T3K_A2_ADMISSION_RENDERER="OFF")
+        retired = build_targets("Tone3000Native_Standalone")
+        self.assertNotEqual(retired.returncode, 0)
+        self.assertIn("Retired A2 evidence renderer", retired.stdout + retired.stderr)
+        shutil.rmtree(build / "Tone3000Native_Standalone.app")
+        fresh = subprocess.run(
+            ["cmake", "--fresh", "-S", fixture, "-B", build, "-G", "Ninja",
+             "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE"],
+            text=True, capture_output=True, timeout=30,
+        )
+        self.assertEqual(fresh.returncode, 0, fresh.stderr)
+        stale = build_targets("Tone3000Native_Standalone")
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn("Retired A2 evidence renderer", stale.stdout + stale.stderr)
 
     @unittest.skipUnless(sys.platform == "darwin", "requires a Darwin CMake generator")
     def test_real_darwin_bundles_audit_after_clean_and_incremental_population(self):

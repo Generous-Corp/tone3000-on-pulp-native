@@ -32,6 +32,13 @@ endif()
 option(T3K_PROCESSOR_ONLY "Build the offline processor tools without the editor or plugin formats" OFF)
 option(T3K_FORMAT_TEST_ONLY "Build editor-free CLAP and VST3 modules for hosted verification" OFF)
 option(T3K_AAX_PREVIEW "Build the optional TONE3000 Native Preview AAX plug-in" OFF)
+option(T3K_A2_ADMISSION_RENDERER
+    "Build the private calibrated A2 admission renderer evidence bundle" OFF)
+if(T3K_A2_ADMISSION_RENDERER AND
+   (NOT APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR T3K_PROCESSOR_ONLY OR T3K_FORMAT_TEST_ONLY))
+    message(FATAL_ERROR
+        "T3K_A2_ADMISSION_RENDERER requires a Darwin product build with calibration resources")
+endif()
 if(T3K_PROCESSOR_ONLY AND T3K_FORMAT_TEST_ONLY)
     message(FATAL_ERROR "Choose either offline processor tools or hosted format verification")
 endif()
@@ -215,6 +222,7 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT T3K_FORMAT_TEST_ONLY)
     include(cmake/A2CalibrationResources.cmake)
+    t3k_add_a2_admission_renderer(Tone3000Native tools/render-model.cpp "${_plugin_version}")
     t3k_add_a2_calibration_resources(Tone3000Native)
 endif()
 
