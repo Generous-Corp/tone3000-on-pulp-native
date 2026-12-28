@@ -452,14 +452,14 @@ class StagingTest(unittest.TestCase):
         (fixture / "renderer.cpp").write_text("int fixture_core(); int main() { return fixture_core(); }\n")
         build = fixture / "build"
 
-        def configure(failure=None, **extra):
+        def configure(failure=None, generator="Ninja", **extra):
             values = {"Python3_EXECUTABLE": sys.executable, **options,
                       "T3K_A2_ADMISSION_RENDERER": "ON", "T3K_PROCESSOR_ONLY": "OFF",
                       "CMAKE_DISABLE_FIND_PACKAGE_Python3": "OFF",
                       "T3K_FORMAT_TEST_ONLY": "OFF"}
             values.update(extra)
             result = subprocess.run(
-                ["cmake", "-S", fixture, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+                ["cmake", "-S", fixture, "-B", build, "-G", generator, "-DCMAKE_BUILD_TYPE=Release",
                  *(f"-D{name}={value}" for name, value in values.items())],
                 text=True, capture_output=True, timeout=30,
             )
@@ -469,12 +469,12 @@ class StagingTest(unittest.TestCase):
             else:
                 self.assertEqual(result.returncode, 0, result.stderr)
 
-        def build_targets(*targets):
+        def build_targets(*targets, config="Release"):
             environment = os.environ.copy()
             environment.update({"PULP_BUILD_JOBS": "1", "PULP_BUILD_CLASS": "background",
                                 "CMAKE_BUILD_PARALLEL_LEVEL": "1"})
             return subprocess.run(
-                [governed, "cmake", "--build", build, "--target", *targets],
+                [governed, "cmake", "--build", build, "--config", config, "--target", *targets],
                 text=True, capture_output=True, timeout=120, env=environment,
             )
 
@@ -556,6 +556,44 @@ class StagingTest(unittest.TestCase):
                 self.assertNotEqual(stale.returncode, 0)
                 self.assertIn("Retired A2 evidence renderer", stale.stdout + stale.stderr)
             evidence.rename(retained)
+
+
+        # Per-configuration overrides take precedence over the general output
+        # directory unless the evidence target fixes its own location.
+        build = fixture / "overridden"
+        alternate = build / "alternate"
+        name = "TONE3000 Native Preview.app"
+        target = "Tone3000Native_A2Admission"
+        configure(PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON", CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=alternate)
+        result = build_targets(target)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with self.subTest(mode="override"):
+            self.assertFalse((alternate / name).exists())
+            self.assertTrue((build / "A2AdmissionEvidence" / name).is_dir())
+        with self.subTest(mode="override-off"):
+            configure("Retired A2 evidence renderer", T3K_FORMAT_TEST_ONLY="ON", **off)
+
+        # A second active configuration is valid, but stale timing or
+        # calibration bytes in its app must not escape the common scan.
+        build = fixture / "multi"
+        configure(generator="Ninja Multi-Config", PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON",
+                  CMAKE_CONFIGURATION_TYPES="Release;Debug", CMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG=build / "elsewhere")
+        for config in ("Release", "Debug", "Release"):
+            result = build_targets(target, config=config)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((build / "A2AdmissionEvidence" / config / name).is_dir())
+        debug = build / "A2AdmissionEvidence" / "Debug" / name / "Contents"
+        stale_record = debug / "Resources" / RESOURCE_NAME / LITE
+        stale_record.write_bytes(b"outdated")
+        result = build_targets(target)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("stale calibration", result.stdout + result.stderr)
+        stale_record.write_bytes(PAYLOADS[LITE])
+        stale_image = debug / "MacOS/TONE3000 Native Preview"
+        stale_image.write_bytes(stale_image.read_bytes().replace(marker, b"X" * len(marker)))
+        result = build_targets(target)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("stale timing approval", result.stdout + result.stderr)
 
     @unittest.skipUnless(sys.platform == "darwin", "requires a Darwin CMake generator")
     def test_real_darwin_bundles_audit_after_clean_and_incremental_population(self):
