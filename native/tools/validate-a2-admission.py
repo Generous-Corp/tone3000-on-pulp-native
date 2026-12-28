@@ -338,21 +338,22 @@ def measured_callbacks(rate: int, block: int, measured: int) -> int:
     return submission(CALIBRATION_WARMUP + measured) - submission(CALIBRATION_WARMUP + 1) + 1
 
 
-def failed_callback_counts(rate: int, block: int, instances: int,
-                           total_quanta: int) -> set[int]:
-    """Return the producer callback counts for a bounded, failed prefix.
+def failed_submission_bounds(rate: int, block: int, callbacks: int) -> tuple[int, int]:
+    """Count complete submissions and the last possibly refused callback per lane."""
+    limit = CALIBRATION_MIN_QUANTA_PER_INSTANCE
+    if callbacks > measured_callbacks(rate, block, limit):
+        raise ValueError("failed calibration exceeds producer callback count")
+    brought, needed = block * MODEL_RATE, rate * QUANTUM
+    if brought <= needed:
+        return callbacks, min(limit, callbacks + 1)
+    # At 44.1 kHz / 128 the exact phase determines whether the *next*
+    # callback can submit a second quantum. Warmup never enters the histogram.
+    first = ((CALIBRATION_WARMUP + 1) * needed - 1) // brought
 
-    A failed four-stream callback can submit a final result for only some
-    lanes.  The histogram therefore need not divide evenly by four.  At
-    44.1 kHz with 128-frame host callbacks a producer callback can submit two
-    model quanta, so the two adjacent per-lane prefixes cover that case too.
-    A callback refused before submitting a result is not included by Pulp.
-    """
-    measured, remainder = divmod(total_quanta, instances)
-    counts = {measured_callbacks(rate, block, measured)}
-    if remainder:
-        counts.add(measured_callbacks(rate, block, measured + 1))
-    return counts
+    def submitted(count: int) -> int:
+        return min(limit, (first + count) * brought // needed - CALIBRATION_WARMUP) if count else 0
+
+    return submitted(callbacks), submitted(callbacks + 1)
 
 
 def parse_calibration_record(data: bytes, approved: dict, tier: str, rate: int,
@@ -437,50 +438,32 @@ def parse_calibration_record(data: bytes, approved: dict, tier: str, rate: int,
         missed, late, invalid = (_uint(cell[key], f"calibration {key}") for key in ("missed", "late", "invalid"))
         if type(cell["passed"]) is not bool:
             raise ValueError("invalid calibration pass state")
-        failed_cell = False
-        if not counts:
-            if cell["passed"] or summary_values != (0, 0, 0, 0):
-                raise ValueError("empty calibration delivery samples are only valid for a failed cell with zero successes")
-            if cell["paced_callbacks"] != 0:
-                raise ValueError("failed calibration refusal counted an incomplete callback")
-            # A refusal can report producer failures before its first result.
-            # Keep that prefix bounded even though the refused callback is not
-            # included in paced_callbacks.
-            if missed + late + invalid > CALIBRATION_MIN_CALLBACKS:
-                raise ValueError("failed calibration counters exceed producer callback bound")
-            failed_cell = True
-        else:
-            expected_summary = (total_quanta, counts[-1][0], _percentile(counts, total_quanta, 95),
-                                _percentile(counts, total_quanta, 99))
-            if summary_values != expected_summary:
-                raise ValueError("calibration summary disagrees with delivery samples")
-            if cell["passed"]:
-                if missed or late or invalid:
-                    raise ValueError("invalid calibration pass state")
-                measured, remainder = divmod(total_quanta, host[2])
-                if (remainder or measured < CALIBRATION_MIN_QUANTA_PER_INSTANCE or
-                        cell["paced_callbacks"] < CALIBRATION_MIN_CALLBACKS or
-                        cell["paced_callbacks"] != measured_callbacks(host[0], host[1], measured)):
-                    raise ValueError("calibration host cell is not independently qualified")
-                qualified[host] = summary["worst_us"]
-                continue
-            if not (missed or late or invalid):
-                raise ValueError("failed calibration cell has no failure counter")
+        expected_summary = ((total_quanta, counts[-1][0], _percentile(counts, total_quanta, 95),
+                             _percentile(counts, total_quanta, 99)) if counts else (0, 0, 0, 0))
+        if summary_values != expected_summary:
+            raise ValueError("calibration summary disagrees with delivery samples")
+        if cell["passed"] == bool(missed or late or invalid):
+            raise ValueError("invalid calibration pass state")
+        callbacks = cell["paced_callbacks"]
+        if cell["passed"]:
             measured, remainder = divmod(total_quanta, host[2])
-            if (measured + bool(remainder) > CALIBRATION_MIN_QUANTA_PER_INSTANCE or
-                    cell["paced_callbacks"] not in failed_callback_counts(host[0], host[1], host[2], total_quanta)):
-                raise ValueError("failed calibration cell exceeds producer callback bounds")
-            # Failure counters are producer callback outcomes. Four lanes can
-            # each report one outcome in a callback, plus one refused final
-            # callback that Pulp deliberately excludes from paced_callbacks.
-            if missed + late + invalid > (cell["paced_callbacks"] + 1) * host[2]:
-                raise ValueError("failed calibration counters exceed producer callback bound")
-            failed_cell = True
-        if failed_cell:
-            # Keep the failed observation in the record. It is consulted below
-            # when selecting the active rate and exact four-stream block.
-            failed_cells.add(host)
+            if (remainder or measured < CALIBRATION_MIN_QUANTA_PER_INSTANCE or
+                    callbacks < CALIBRATION_MIN_CALLBACKS or
+                    callbacks != measured_callbacks(host[0], host[1], measured)):
+                raise ValueError("calibration host cell is not independently qualified")
+            qualified[host] = summary["worst_us"]
             continue
+
+        # The producer stops on failure, then drains outstanding work.
+        # A refused submission adds a miss but leaves its callback uncounted.
+        # Warmup failures can have no measured histograms or callbacks.
+        lower, upper = failed_submission_bounds(host[0], host[1], callbacks)
+        attempts = total_quanta + missed
+        warmup = not callbacks and not total_quanta and missed + invalid <= CALIBRATION_WARMUP * host[2]
+        if (late > total_quanta or (not warmup and
+                (invalid > total_quanta or not lower * host[2] <= attempts <= (upper if missed else lower) * host[2]))):
+            raise ValueError("failed calibration counters exceed producer callback bounds")
+        failed_cells.add(host)
 
     # A2Host always prepares for the process capacity, even with one lane.
     # Single-stream delivery can be slower. The provider also requires the
