@@ -7,13 +7,16 @@ import plistlib
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 
 from stage_a2_calibration import HEADER_NAME, MAX_RECORD_BYTES, RESOURCE_NAME, parse_pin
+from stage_a2_timing import check_bundle
 
+ADMISSION_EXECUTABLE_NAME = "TONE3000 Native Preview"
 SCRIPT = Path(__file__).with_name("stage_a2_calibration.py").resolve()
 CMAKE_MODULE = SCRIPT.parents[2] / "native/cmake/A2CalibrationResources.cmake"
 SDK = "1.2.3"
@@ -488,24 +491,24 @@ class StagingTest(unittest.TestCase):
         configure("requires a calibrated provider", _t3k_a2_api="OFF",
                   PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON")
         configure(_t3k_a2_api="ON", PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON")
-        private = build / "A2AdmissionEvidence/TONE3000 Native Preview.app/Contents"
+        private = build / f"A2AdmissionEvidence/{ADMISSION_EXECUTABLE_NAME}.app/Contents"
         result = build_targets("all")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertFalse((private / "MacOS/TONE3000 Native Preview").exists())
+        self.assertFalse((private / "MacOS" / ADMISSION_EXECUTABLE_NAME).exists())
         result = build_targets("Tone3000Native_A2Admission", "tone3000-render-model")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(private.is_dir())
         info = plistlib.loads((private / "Info.plist").read_bytes())
         self.assertEqual(info["CFBundleIdentifier"], "com.generouscorp.tone3000.a2admission")
         self.assertEqual(info["CFBundleVersion"], "0.0.4")
-        self.assertTrue((private / "MacOS/TONE3000 Native Preview").is_file())
+        self.assertTrue((private / "MacOS" / ADMISSION_EXECUTABLE_NAME).is_file())
         self.assertEqual(set(os.listdir(private / "Resources" / RESOURCE_NAME)), set(PAYLOADS))
         self.assertTrue((build / "tone3000-render-model").is_file())
         self.assertFalse((build / "tone3000-render-model.app").exists())
 
         # Restoring a different image need not trigger the linker. The
         # explicit evidence target must still validate the linked bytes.
-        image = private / "MacOS/TONE3000 Native Preview"
+        image = private / "MacOS" / ADMISSION_EXECUTABLE_NAME
         original = image.read_bytes()
         marker = b"T3K-A2-TIMING-LINK-v2"
         self.assertEqual(original.count(marker), 1)
@@ -515,6 +518,27 @@ class StagingTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("mismatched timing", result.stdout + result.stderr)
         image.write_bytes(original)
+        result = build_targets("Tone3000Native_A2Admission")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        # An incrementally substituted plugin image must not satisfy the
+        # admission audit, even when all calibration and timing pins remain
+        # unchanged. Restore the real image after each isolated substitution.
+        filetype = bytearray(original)
+        struct.pack_into("<I", filetype, 12, 8)  # MH_BUNDLE instead of MH_EXECUTE
+        image.write_bytes(filetype)
+        result = build_targets("Tone3000Native_A2Admission")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("MH_EXECUTE", result.stdout + result.stderr)
+        image.write_bytes(original)
+
+        renamed = image.with_name("Tone3000Native")
+        # A missing target would relink. Exercise the filename check
+        # directly against the intact executable under the wrong name.
+        image.rename(renamed)
+        with self.assertRaisesRegex(ValueError, "unexpected executable filename"):
+            check_bundle(private, None, admission=True)
+        renamed.rename(image)
         result = build_targets("Tone3000Native_A2Admission")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -562,7 +586,7 @@ class StagingTest(unittest.TestCase):
         # directory unless the evidence target fixes its own location.
         build = fixture / "overridden"
         alternate = build / "alternate"
-        name = "TONE3000 Native Preview.app"
+        name = f"{ADMISSION_EXECUTABLE_NAME}.app"
         target = "Tone3000Native_A2Admission"
         configure(PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON", CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=alternate)
         result = build_targets(target)
@@ -589,7 +613,7 @@ class StagingTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("stale calibration", result.stdout + result.stderr)
         stale_record.write_bytes(PAYLOADS[LITE])
-        stale_image = debug / "MacOS/TONE3000 Native Preview"
+        stale_image = debug / "MacOS" / ADMISSION_EXECUTABLE_NAME
         original_debug = stale_image.read_bytes()
         stale_image.write_bytes(original_debug.replace(marker, b"X" * len(marker)))
         result = build_targets(target)

@@ -402,8 +402,12 @@ function(_t3k_attach_calibration target)
             endif()
             # The identity is part of the compiled table. Never update
             # product evidence before linking has succeeded.
+            set(_verify_admission)
+            if(bundle STREQUAL "${target}_A2AdmissionImage")
+                set(_verify_admission "--admission-image")
+            endif()
             set(verify_image "${Python3_EXECUTABLE}" -B "${_a2_timing_helper}" ${_verify_timing}
-                "--bundle-contents=$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>")
+                "--bundle-contents=$<TARGET_BUNDLE_CONTENT_DIR:${bundle}>" ${_verify_admission})
             add_custom_command(TARGET ${bundle} POST_BUILD COMMAND ${verify_image} VERBATIM)
             if(bundle STREQUAL "${target}_A2AdmissionImage")
                 # The public build target runs even on a no-op link. Restored
