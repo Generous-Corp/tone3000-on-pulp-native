@@ -158,6 +158,17 @@ else()
         AAX_NATIVE_CODE T3KN
         PROCESSOR_FACTORY createTone3000
         SOURCES src/Processor.cpp src/PitchStage.cpp)
+    # Pulp's NO_EDITOR formats skip runtime staging. The audio processor
+    # still links Dawn. Stage only linked libraries before the SDK's deferred
+    # portability check, using the same loader path as the shipping formats.
+    if(APPLE AND T3K_FORMAT_TEST_ONLY AND TARGET Vellum::SkiaDawnProvider)
+        pulp_register_macho_linked_runtime_dependency_target(Vellum::SkiaDawnProvider)
+        foreach(_format IN LISTS _formats)
+            if(TARGET Tone3000Native_${_format})
+                pulp_stage_runtime_dependencies(Tone3000Native_${_format})
+            endif()
+        endforeach()
+    endif()
     if(T3K_AAX_PREVIEW AND TARGET Tone3000Native_AAX)
         add_custom_command(TARGET Tone3000Native_AAX POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory
