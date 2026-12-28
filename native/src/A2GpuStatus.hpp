@@ -16,7 +16,7 @@ constexpr A2GpuExplanation explainA2Gpu(std::string_view reason) noexcept {
   if (reason == "sdk_unavailable")
     return {"This build lacks the A2 GPU provider. Using CPU.", "A2 on CPU"};
   if (reason == "capacity_full" || reason == "stream_capacity")
-    return {"Four A2 GPU streams are already in use. Using CPU.", "A2 GPU full"};
+    return {"Four A2 positions are already occupied. Using CPU.", "A2 GPU full"};
   if (reason == "other_process")
     return {"Another app is using A2 GPU audio. Using CPU.", "A2 GPU in use"};
   if (reason == "stream_count_unavailable")
@@ -40,6 +40,9 @@ constexpr A2GpuExplanation explainA2Gpu(std::string_view reason) noexcept {
     return {"A2 GPU calibration does not match this macOS build. Using CPU.", "A2 macOS mismatch"};
   if (reason == "wrong_gpu")
     return {"A2 GPU calibration does not match this GPU. Using CPU.", "A2 GPU changed"};
+  if (reason == "waiting_host_shape")
+    return {"Waiting for steady 32, 64 or 128-frame audio callbacks. Using CPU.",
+            "Waiting for A2 buffer size"};
   if (reason == "host_cell_not_measured")
     return {"This sample rate or buffer size has not been tested for A2 GPU. Using CPU.",
             "A2 setup untested"};
