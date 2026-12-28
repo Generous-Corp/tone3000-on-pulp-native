@@ -13,11 +13,11 @@
 
 namespace t3k {
 
-// The provider holds four model quanta before the first output is eligible.
+// The provider holds six model quanta before the first output is eligible.
 // Keep this identical to validate-a2-admission.py's STAGE_DELAY.
 inline constexpr std::size_t a2ReferenceChainDelay =
     (a2::providerConfig.lead + 1) * static_cast<std::size_t>(GpuNam::blockSize);
-static_assert(a2ReferenceChainDelay == 512);
+static_assert(a2ReferenceChainDelay == 768);
 
 // Delivery may stop before any audio is dropped. Preserve the empty suffix
 // for a clean render, and report both totals whenever either is nonzero.
@@ -36,7 +36,7 @@ inline bool hasAlignedA2Callbacks(std::size_t totalFrames, std::size_t blockFram
 }
 
 // The Python evidence checker accepts a raw CPU control only at 48 kHz. All
-// converted A2 controls use the matched 512-frame delay.
+// converted A2 controls use the matched 768-frame delay.
 inline bool validA2ReferenceChainDelay(unsigned rate, std::size_t delay) noexcept {
   return delay == a2ReferenceChainDelay || (rate == 48000 && delay == 0);
 }

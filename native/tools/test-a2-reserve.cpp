@@ -153,7 +153,8 @@ int main() try {
 #endif
   checkReserve(2);
   checkReserve(3);
-  std::cout << "Four independent CPU reserves matched their tier, dry and wet delay at 384 and 512 samples\n";
+  checkReserve(5);
+  std::cout << "Four independent CPU reserves matched their tier, dry and wet delay at 384, 512 and 768 samples\n";
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

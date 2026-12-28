@@ -31,7 +31,8 @@ namespace t3k::a2 {
 
 // One process, up to four independent streams. The node and transport can
 // both use eight slots of storage. Only three model blocks may be in flight.
-inline constexpr A2RuntimeConfig providerConfig{.lead = 3, .slots = 3, .maxInflight = 3, .ring = 8};
+// The lead must leave those three free in the ring, so eight slots allow five.
+inline constexpr A2RuntimeConfig providerConfig{.lead = a2LeadBlocks, .slots = 3, .maxInflight = 3, .ring = 8};
 static_assert(providerConfig.valid());
 
 #if T3K_HAS_A2_PROVIDER_API

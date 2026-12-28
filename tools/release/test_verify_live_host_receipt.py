@@ -657,13 +657,13 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 receipt.pop("a1_gpu_binding")
                 receipt["claims"]["realtime_a2"] = True
                 record = self.A2_PAIR[0 if tier == "A2Lite" else 1]
-                added = {44100: 470, 48000: 512, 96000: 1024}[rate]
+                added = {44100: 706, 48000: 768, 96000: 1536}[rate]
                 callbacks = 147 if rate == 44100 else 16
                 blocks = 32 + callbacks * block * 48000 // (rate * 128)
                 status = f"GPU audio · GPU blocks {blocks} · Fallback 0 · +{added} samples"
                 receipt.update(model_sha256=gate.A2_MODEL_SHA256, a2_model_variant=tier,
                                a2_session_id=session, rendered_output_sha256=audio_hash("mix"),
-                               reported_pdc_samples={44100: 499, 48000: 512, 96000: 1100}[rate],
+                               reported_pdc_samples={44100: 735, 48000: 768, 96000: 1612}[rate],
                                a2_model_id=gate.A2_MODEL_IDS[tier], a2_calibration_record=record,
                                a2_calibration_record_sha256=hashlib.sha256(self.records[record]).hexdigest(),
                                a2_realtime_basis="live_host_observation",
@@ -782,7 +782,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                     ("output swap", swap),
                     ("wrong input", lambda r: r["a2_lane_evidence"][2].update(excitation_sha256="e" * 64)),
                     ("one block", lambda r: r["a2_lane_evidence"][3].update(
-                        gpu_blocks=1, gpu_status="GPU audio · GPU blocks 1 · Fallback 0 · +1024 samples")),
+                        gpu_blocks=1, gpu_status="GPU audio · GPU blocks 1 · Fallback 0 · +1536 samples")),
                     ("zero mix", lambda r: r.update(rendered_output_sha256="0" * 64)),
                     ("stale session", lambda r: r.update(a2_session_id="other")),
                     ("tier", lambda r: r.update(a2_tier=opposite)),
@@ -822,7 +822,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 receipt = json.loads(Path(item["receipt"]).read_bytes())
                 rate, count = receipt["sample_rate"], receipt["instance_count"]
                 pdc = receipt.pop("reported_pdc_samples")
-                for bad in (None, True, float(pdc), A1_PDC[rate][1], 499 if rate != 44100 else 512, pdc * 4):
+                for bad in (None, True, float(pdc), A1_PDC[rate][1],
+                            {44100: 499, 48000: 512, 96000: 1100}[rate], pdc * 4):
                     changed = receipt if bad is None else dict(receipt, reported_pdc_samples=bad)
                     with self.subTest(tier=tier, rate=rate, count=count, pdc=bad), \
                             self.assertRaisesRegex(ValueError, "total host PDC"):
@@ -851,7 +852,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             original = json.loads(Path(item[source]).read_bytes())
             blocks = "gpu_blocks" if source == "receipt" else "final_gpu_blocks"
             for field, value in (("gpu_status", "GPU audio"), ("added_latency_samples", 512),
-                                 ("added_latency_samples", 1024.0), ("deadline_met", False),
+                                 ("added_latency_samples", 1536.0), ("deadline_met", False),
                                  ("deadline_met", 1), ("fallback_blocks", False), (blocks, 34.0)):
                 changed = deepcopy(original)
                 changed[rows][3][field] = value
@@ -861,7 +862,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         # A valid secondary status and count still contradict the untouched capture.
         receipt = json.loads(Path(item["receipt"]).read_bytes())
         receipt["a2_lane_evidence"][3].update(
-            gpu_blocks=35, gpu_status="GPU audio · GPU blocks 35 · Fallback 0 · +1024 samples")
+            gpu_blocks=35, gpu_status="GPU audio · GPU blocks 35 · Fallback 0 · +1536 samples")
         with self.assertRaisesRegex(ValueError, "A2 capture lane 3 mismatch"):
             check(self.changed_item(item, "receipt", receipt))
 

@@ -141,17 +141,17 @@ A realtime A2 claim requires a separate live GPU observation. If setting
 (`A2Lite` or `A2Full`), `a2_realtime_basis` (`live_host_observation`), and
 both `a2_execution_mode` and `render_source` as `live_realtime_host`. Use
 the full GPU audio status showing positive GPU blocks and zero fallback.
-Use one active A2 stage per instance. Its three lead blocks and one adapter
-block add 512 samples at the 48 kHz model rate. Record the host's total
+Use one active A2 stage per instance. Its five lead blocks and one adapter
+block add 768 samples at the 48 kHz model rate. Record the host's total
 compensation as a top-level integer `reported_pdc_samples` and the measured
 impulse peak separately in `impulse_latency_frames`. Both tiers and both
 parallel instance counts use the same values.
 
 | Host rate | Audio Stats added samples | Total host PDC including conversion |
 | --- | ---: | ---: |
-| 44.1 kHz | +470 | 499 |
-| 48 kHz | +512 | 512 |
-| 96 kHz | +1024 | 1100 |
+| 44.1 kHz | +706 | 735 |
+| 48 kHz | +768 | 768 |
+| 96 kHz | +1536 | 1612 |
 
 Never derive this claim from a private, diagnostic or blocking-readback probe.
 

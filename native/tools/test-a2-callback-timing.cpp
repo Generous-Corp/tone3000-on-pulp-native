@@ -70,11 +70,11 @@ void checkMeasuredTimingSelector() {
   const auto approval = syntheticTimingApproval();
   const std::array approvals{approval};
   constexpr std::array<unsigned, 9> worst{8, 9, 8, 3, 4, 5, 7, 7, 8};
-  constexpr std::array<unsigned, 9> callbacksUntilDue{11, 5, 2, 12, 6, 3, 24, 12, 6};
+  constexpr std::array<unsigned, 9> callbacksUntilDue{18, 9, 4, 20, 10, 5, 40, 20, 10};
   for (std::size_t i = 0; i < expected_cells.size(); ++i) {
     const auto& shape = expected_cells[i];
     const auto selected = selectApprovedTiming(approvals, "record", "digest", "lite",
-                                                shape.rate, shape.host_frames, 3);
+                                                shape.rate, shape.host_frames, a2LeadBlocks);
     require(selected && selected.reason == Reason::selected,
             "complete measured timing approval was rejected");
     const auto& timing = selected.timing;
@@ -108,7 +108,7 @@ void checkPriorFailures() {
     later.tierId = tier;
     later.sha256 = digest;
     const std::array approvals{later};
-    return selectApprovedTiming(approvals, id, digest, tier, rate, frames, 3);
+    return selectApprovedTiming(approvals, id, digest, tier, rate, frames, a2LeadBlocks);
   };
   for (const auto digest : {"replacement-a", "replacement-b"}) {
     for (const auto& cell : expected_cells) {
@@ -124,7 +124,7 @@ void checkPriorFailures() {
                     message.detail.find("Using CPU") != std::string_view::npos &&
                     message.summary == (lite ? "A2 Lite on CPU" : "A2 Full on CPU"),
                 "held tier did not explain CPU fallback");
-        const auto absent = selectApprovedTiming({}, id, digest, tier, cell.rate, cell.host_frames, 3);
+        const auto absent = selectApprovedTiming({}, id, digest, tier, cell.rate, cell.host_frames, a2LeadBlocks);
         require(!absent && absent.reason == result.reason,
                 "omitted timing row lost the CPU fallback explanation");
         const auto other = lite ? "Mac17,7-26C62-lite.json" : "Mac17,7-26C62-full.json";
@@ -146,11 +146,11 @@ void checkTimingApprovalIdentity() {
   full.tierId = "full";
   const std::array both{approval, full};
   const auto lookup = [&](std::string_view id, std::string_view digest, std::string_view kind) {
-    return selectApprovedTiming(both, id, digest, kind, 48'000, 128, 3);
+    return selectApprovedTiming(both, id, digest, kind, 48'000, 128, a2LeadBlocks);
   };
   require(lookup("second", "digest", "full").valid,
           "Full timing was not selected by kind");
-  require(selectApprovedTiming({}, "record", "digest", "lite", 44'100, 32, 3).reason ==
+  require(selectApprovedTiming({}, "record", "digest", "lite", 44'100, 32, a2LeadBlocks).reason ==
               Reason::missing_approval &&
               lookup("absent", "digest", "lite").reason == Reason::missing_approval,
           "missing measured approval was accepted");
@@ -160,7 +160,7 @@ void checkTimingApprovalIdentity() {
                   Reason::identity_mismatch,
           "record, digest or kind mismatch was accepted");
   const std::array duplicate{approval, approval};
-  require(selectApprovedTiming(duplicate, "record", "digest", "lite", 44'100, 32, 3).reason ==
+  require(selectApprovedTiming(duplicate, "record", "digest", "lite", 44'100, 32, a2LeadBlocks).reason ==
               Reason::inconsistent_approval, "ambiguous timing approval was accepted");
   auto perModel = approval;
   perModel.tierId = "tone3000-a2-lite-0-download";
@@ -511,16 +511,16 @@ void checkTimingEvidence() {
   bad.cells[5].worst_delivery_us = UINT64_MAX;
   require(selectMeasuredTiming(&bad, "record", "digest", "lite", 44'100, 64).reason ==
               Reason::deadline_too_tight, "over-budget measured timing was accepted");
-  // 48 kHz/128 has three callbacks to cover 5 us + 20% and 12 ns of handoff.
-  // A 2,005 ns ceiling leaves no integer strictly above the 2,004 ns floor.
+  // 48 kHz/128 has five callbacks to cover 5 us + 20% and 12 ns of handoff.
+  // A 1,204 ns ceiling leaves no integer strictly above the 1,203 ns floor.
   bad = approval;
   auto& gap = bad.timings[3].single.shortest_outer_gap_ns;
-  gap = 2'005;
+  gap = 1'204;
   require(selectMeasuredTiming(&bad, "record", "digest", "lite", 48'000, 128).reason ==
               Reason::deadline_too_tight, "an empty strict window was accepted");
   ++gap;
   const auto narrow = selectMeasuredTiming(&bad, "record", "digest", "lite", 48'000, 128);
-  require(narrow && narrow.timing.steady_callback_gap_ns == 2'005,
+  require(narrow && narrow.timing.steady_callback_gap_ns == 1'204,
           "the only gap inside a strict measured window was lost");
 }
 
@@ -598,11 +598,11 @@ void checkMeasuredBounds(const CellExpectation& cell) {
   using namespace t3k::a2;
   const auto period = 1'000'000'000ULL * cell.host_frames / cell.rate;
   const auto high = period * 9 / 10;
-  const auto untilDue = 3ULL * 128 * cell.rate / (48000 * cell.host_frames);
+  const auto untilDue = std::uint64_t{a2LeadBlocks} * 128 * cell.rate / (48000 * cell.host_frames);
   constexpr std::uint64_t worstUs = 1500, workerAllowance = 700000;
   const auto required = worstUs * 1200 + workerAllowance;
   const auto measured = [&](MeasuredTiming evidence) {
-    return measuredCallbackTiming(cell.rate, cell.host_frames, 48000, 3, evidence);
+    return measuredCallbackTiming(cell.rate, cell.host_frames, 48000, a2LeadBlocks, evidence);
   };
   const auto timing = measured({worstUs, workerAllowance, high});
   const auto steady = timing.steady_callback_gap_ns;

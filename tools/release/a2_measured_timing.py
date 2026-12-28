@@ -27,6 +27,7 @@ _ONE_STREAM_CELLS = frozenset((rate, 128, 1) for rate in _RATES)
 _EXPECTED_CELLS = _FOUR_STREAM_CELLS | _ONE_STREAM_CELLS
 _EXPECTED_TIMINGS = frozenset((rate, block) for rate in _RATES for block in _BLOCKS)
 _CALIBRATION_WARMUP = 375
+LEAD_BLOCKS = 5  # a2LeadBlocks in native/src/A2CallbackTiming.hpp
 _CALIBRATION_QUANTA_PER_LANE = 112_500
 
 LINK_MAGIC = b"T3K-A2-TIMING-LINK-v3"
@@ -420,7 +421,7 @@ def _has_selectable_timing_pair(record: dict[str, Any], timings: list[dict[str, 
         )
         brought = block * 48_000
         needed = rate * 128
-        callbacks = 3 * needed // brought
+        callbacks = LEAD_BLOCKS * needed // brought
         high = min(1_000_000_000 * block // rate, shortest_outer_gap_ns)
         available = callbacks * high
         if (submission_allowance_ns >= available or

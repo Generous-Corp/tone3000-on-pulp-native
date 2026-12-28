@@ -1108,9 +1108,9 @@ void checkHeldReader(const Bytes& bytes, bool tripDuringHandoff) {
     const auto submitted = Access::submitted(Access::stage(p, 3));
     Access::protection(p).dropouts.store(1);
     checkDelayed(p, *reference, cut + delay, cut + 3 * delay);
-    check(submitted == 4 && Access::submitted(Access::stage(p, 3)) == submitted &&
+    check(submitted == delay / t3k::GpuNam::blockSize && Access::submitted(Access::stage(p, 3)) == submitted &&
           !Access::liveEngine(Access::stage(p, 3)) &&
-          p.gpuStatus().dropoutBlocks == 1 && p.gpuStatus().protectedCpuBlocks == 7 &&
+          p.gpuStatus().dropoutBlocks == 1 && p.gpuStatus().protectedCpuBlocks == 2 * delay / t3k::GpuNam::blockSize - 1 &&
           slots.live == 4 && p.latency_samples() == 4 * delay, "Guarded handoff lost audio or accounting");
     return;
   }
@@ -1118,10 +1118,10 @@ void checkHeldReader(const Bytes& bytes, bool tripDuringHandoff) {
   // adapter delay. The first submitted quantum begins 37 samples before cut.
   constexpr int join = cut - 37 + delay + 50 * t3k::GpuNam::blockSize;
   checkDelayed(p, *reference, cut, join - 1);
-  check(!Access::liveEngine(Access::stage(p, 3)) && Access::submitted(Access::stage(p, 3)) == 53,
+  check(!Access::liveEngine(Access::stage(p, 3)) && Access::submitted(Access::stage(p, 3)) == 50 + t3k::a2::providerConfig.lead,
         "Premature switch or missing submissions during handoff");
   checkDelayed(p, *reference, join - 1, join + 59);
-  check(Access::liveEngine(Access::stage(p, 3)) && Access::submitted(Access::stage(p, 3)) == 54,
+  check(Access::liveEngine(Access::stage(p, 3)) && Access::submitted(Access::stage(p, 3)) == 51 + t3k::a2::providerConfig.lead,
         "Promoted engine did not take over at the warmed boundary");
   checkDelayed(p, *reference, join + 59, join + 2048 + 19);
   check(slots.live == 4 && p.latency_samples() == 4 * delay && !p.gpuStatus().dropoutBlocks &&
@@ -1999,8 +1999,10 @@ void checkSharedCapacity(const Bytes& bytes) {
   }
   check(heard && !p.gpuStatus().gpuBlocks && !p.gpuStatus().dropoutBlocks,
         "Compact path was silent or reported synthetic GPU delivery");
-  for (const float sample : dry)
-    check(Access::stage(p, 0).delayDry(0.0f) == sample, "Compact playback lost the delayed dry tap");
+  // The oldest sample is next. The run need not end on a whole delay.
+  for (int i = 0; i < delay; ++i)
+    check(Access::stage(p, 0).delayDry(0.0f) == dry[(64 * 64 + i) % delay],
+          "Compact playback lost the delayed dry tap");
   auto settings = p.blockSettings(0).value();
   settings.enabled = false;
   check(p.setBlockSettings(0, settings) && slots.live == 3, "Bypass did not free a shared slot");
