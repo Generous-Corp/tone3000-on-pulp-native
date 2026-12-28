@@ -185,17 +185,19 @@ void checkTimingApprovalIdentity() {
           "missing and mismatched timing evidence must remain distinct");
 }
 
+t3k::a2::MeasuredTimingCell& findCell(t3k::a2::MeasuredTimingApproval& candidate,
+                                      std::uint32_t rate, std::uint32_t frames,
+                                      std::uint32_t instances) {
+  for (auto& cell : candidate.cells)
+    if (cell.sample_rate == rate && cell.block_frames == frames && cell.instances == instances)
+      return cell;
+  throw std::runtime_error("synthetic approval is missing a calibration key");
+}
+
 void checkFailedCellDependencies() {
   using namespace t3k::a2;
   using Reason = TimingSelectionReason;
   const auto approval = syntheticTimingApproval();
-  const auto findCell = [](MeasuredTimingApproval& candidate, std::uint32_t rate,
-                           std::uint32_t frames, std::uint32_t instances) -> MeasuredTimingCell& {
-    for (auto& cell : candidate.cells)
-      if (cell.sample_rate == rate && cell.block_frames == frames && cell.instances == instances)
-        return cell;
-    throw std::runtime_error("synthetic approval is missing a calibration key");
-  };
   const auto select = [](const MeasuredTimingApproval& candidate, std::uint32_t rate,
                          std::uint32_t frames) {
     return selectMeasuredTiming(&candidate, "record", "digest", "lite", rate, frames);
@@ -275,21 +277,18 @@ void checkTimingEvidence() {
   bad.cells[9].instances = 2;
   require(reason(bad) == Reason::inconsistent_approval, "unmeasured stream count was accepted");
   bad = approval;
-  bad.cells[9].passed = false;
-  require(reason(bad) == Reason::failed_cell, "failed single-stream cell was accepted");
+  findCell(bad, 96'000, 128, 1).passed = false;
+  require(reason(bad) == Reason::selected, "unrelated failed baseline blocked 44.1 kHz");
   bad = approval;
-  bad.cells[9].passed = false;
-  bad.cells[9].worst_delivery_us = 0;
-  bad.cells[9].paced_callbacks = 0;
-  bad.cells[9].paced_quanta = 0;
+  auto& baseline = findCell(bad, 44'100, 128, 1);
+  baseline.passed = false;
+  require(reason(bad) == Reason::failed_cell, "failed single-stream cell was accepted");
+  baseline.worst_delivery_us = 0;
+  baseline.paced_callbacks = 0;
+  baseline.paced_quanta = 0;
   require(reason(bad) == Reason::failed_cell,
           "a failed observation with short counts was treated as missing");
-  bad = approval;
-  bad.cells[9].passed = false;
-  bad.cells[9].worst_delivery_us = 0;
-  bad.cells[9].paced_callbacks = 0;
-  bad.cells[9].paced_quanta = 0;
-  bad.cells[10] = bad.cells[9];
+  findCell(bad, 96'000, 64, 4) = baseline;
   require(reason(bad) == Reason::incomplete_approval,
           "duplicate failed calibration key was accepted");
   bad = approval;
