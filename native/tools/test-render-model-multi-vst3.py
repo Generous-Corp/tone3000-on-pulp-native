@@ -100,6 +100,7 @@ def check_refusals(renderer: Path) -> None:
             ([*timing, root / "lane-4.wav", "--instances", "4", "--lane-output-prefix", root / "lane"],
              "Conflicting output"),
             ([*timing, audio], "Cannot overwrite"),
+            ([*model, "--vst3", first, "--deadline-telemetry", second], "Cannot overwrite"),
         )
         if sys.platform != "win32":
             dangling = root / "dangling"
@@ -112,51 +113,64 @@ def check_refusals(renderer: Path) -> None:
                 raise AssertionError(f"expected refusal '{reason}': {result.stdout} {result.stderr}")
         if first.read_bytes() != b"keep both sidecars" or any(p.exists() for p in outputs[1:]):
             raise AssertionError("a refused render changed an output")
-        if sys.platform != "win32":
-            # Shell redirection opens the regular file before the renderer
-            # starts. Exercise every sidecar family and both descriptors,
-            # including a hard link whose path spelling differs.
-            redirect_base = [root / "absent.nam", audio, root / "redirect.wav"]
-            redirect_cases = (
-                (redirect_base + [root / "redirect.timings"], root / "redirect.timings", True),
-                (redirect_base, root / "redirect.wav", False),
-                (redirect_base + ["--pace", "on", "--deadline-telemetry", root / "redirect.deadlines"],
-                 root / "redirect.deadlines", False),
-                (redirect_base + [root / "redirect.timings", "--instances", "4",
-                                 "--lane-output-prefix", root / "redirect-lane"],
-                 root / "redirect-lane-2.wav", False),
-                (redirect_base + ["--save-state", root / "redirect.state"], root / "redirect.state", False),
-            )
+        # Shell redirection opens the regular file before the renderer
+        # starts. Exercise every sidecar family and both descriptors,
+        # including a hard link whose path spelling differs.
+        redirect_base = [root / "absent.nam", audio, root / "redirect.wav"]
+        redirect_cases = (
+            (redirect_base + [root / "redirect.timings"], root / "redirect.timings", True),
+            (redirect_base, root / "redirect.wav", False),
+            (redirect_base + ["--pace", "on", "--deadline-telemetry", root / "redirect.deadlines"],
+             root / "redirect.deadlines", False),
+            (redirect_base + [root / "redirect.timings", "--instances", "4",
+                             "--lane-output-prefix", root / "redirect-lane"],
+             root / "redirect-lane-2.wav", False),
+            (redirect_base + ["--save-state", root / "redirect.state"], root / "redirect.state", False),
+        )
 
-            def expect_redirect(arguments, redirected: Path, stream: str, append: bool) -> None:
-                mode = "a" if append else "w"
-                before = redirected.read_bytes() if append and redirected.exists() else b""
-                with redirected.open(mode) as stream_file:
-                    kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
-                    kwargs[stream] = stream_file
-                    result = subprocess.run([renderer, *arguments], text=True, check=False,
-                                            timeout=60, **kwargs)
-                if result.returncode == 0:
-                    raise AssertionError(f"expected {stream} alias refusal: {result.stdout} {result.stderr}")
-                if stream == "stdout" and "Conflicting output" not in result.stderr:
-                    raise AssertionError(f"stdout alias lost the explicit refusal: {result.stderr}")
-                if redirected.read_bytes() != before:
-                    raise AssertionError(f"{stream} alias wrote into the refused destination")
+        def expect_redirect(arguments, redirected: Path, stream: str, append: bool) -> None:
+            mode = "a" if append else "w"
+            before = redirected.read_bytes() if append and redirected.exists() else b""
+            with redirected.open(mode) as stream_file:
+                kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+                kwargs[stream] = stream_file
+                result = subprocess.run([renderer, *arguments], text=True, check=False,
+                                        timeout=60, **kwargs)
+            if result.returncode == 0:
+                raise AssertionError(f"expected {stream} alias refusal: {result.stdout} {result.stderr}")
+            if stream == "stdout" and "Conflicting output" not in result.stderr:
+                raise AssertionError(f"stdout alias lost the explicit refusal: {result.stderr}")
+            if redirected.read_bytes() != before:
+                raise AssertionError(f"{stream} alias wrote into the refused destination")
 
-            for arguments, destination, append in redirect_cases:
-                expect_redirect(arguments, destination, "stdout", append=append)
-                expect_redirect(arguments, destination, "stderr", append=append)
+        for arguments, destination, append in redirect_cases:
+            expect_redirect(arguments, destination, "stdout", append=append)
+            expect_redirect(arguments, destination, "stderr", append=append)
 
-            hard_target = root / "hard-timing.ns"
-            hard_alias = root / "hard-timing-alias.ns"
-            hard_target.write_text("keep this receipt\n")
-            os.link(hard_target, hard_alias)
-            hard_arguments = redirect_base + [hard_target]
-            expect_redirect(hard_arguments, hard_alias, "stdout", append=True)
-            expect_redirect(hard_arguments, hard_alias, "stderr", append=True)
-            if hard_target.read_bytes() != b"keep this receipt\n":
-                raise AssertionError("redirection altered an existing timing receipt")
-            print(f"PASS: {2 * (len(redirect_cases) + 1)} redirected outputs refused without writes")
+        # Append preserves the input so the renderer, rather than the
+        # launching shell, is responsible for any unwanted modification.
+        for input_path, arguments in (
+            (audio, redirect_base),
+            (saved, redirect_base + ["--state", saved, "--vst3", root / "x.vst3"]),
+            (first, redirect_base + ["--vst3", first]),
+            (first, [first, audio, root / "redirect.wav"]),
+            (first, redirect_base + ["--cabinet", first]),
+            (first, redirect_base + ["--append-model", first]),
+            (saved, redirect_base + ["--restore-headless-state", saved]),
+        ):
+            for stream in ("stdout", "stderr"):
+                expect_redirect(arguments, input_path, stream, append=True)
+
+        hard_target = root / "hard-timing.ns"
+        hard_alias = root / "hard-timing-alias.ns"
+        hard_target.write_text("keep this receipt\n")
+        os.link(hard_target, hard_alias)
+        hard_arguments = redirect_base + [hard_target]
+        expect_redirect(hard_arguments, hard_alias, "stdout", append=True)
+        expect_redirect(hard_arguments, hard_alias, "stderr", append=True)
+        if hard_target.read_bytes() != b"keep this receipt\n":
+            raise AssertionError("redirection altered an existing timing receipt")
+        print(f"PASS: {2 * (len(redirect_cases) + 8)} redirected inputs and outputs refused without writes")
     print(f"PASS: {len(cases)} invocations refused")
 
 

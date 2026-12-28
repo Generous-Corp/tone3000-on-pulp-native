@@ -34,7 +34,13 @@
 #include <sys/resource.h>
 #endif
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <io.h>
+#else
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -250,16 +256,32 @@ bool sameOutput(const std::filesystem::path& a, const std::filesystem::path& b) 
 #endif
 }
 
-#if !defined(_WIN32)
 // A redirect opens the file before launch. Compare file identity so a
 // differently named hard link cannot invalidate the renderer's receipts.
 bool sameOpenOutput(const std::filesystem::path& destination, int descriptor) {
+#if defined(_WIN32)
+  const auto raw = _get_osfhandle(descriptor);
+  if (raw == -1) return false;
+  const auto handle = reinterpret_cast<HANDLE>(raw);
+  if (GetFileType(handle) != FILE_TYPE_DISK) return false;
+  const auto pathHandle = CreateFileW(destination.c_str(), 0,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (pathHandle == INVALID_HANDLE_VALUE) return false;
+  BY_HANDLE_FILE_INFORMATION a{}, b{};
+  const bool same = GetFileInformationByHandle(handle, &a) &&
+      GetFileInformationByHandle(pathHandle, &b) &&
+      a.dwVolumeSerialNumber == b.dwVolumeSerialNumber &&
+      a.nFileIndexHigh == b.nFileIndexHigh && a.nFileIndexLow == b.nFileIndexLow;
+  CloseHandle(pathHandle);
+  return same;
+#else
   struct stat pathStatus {}, descriptorStatus {};
   return ::fstat(descriptor, &descriptorStatus) == 0 && S_ISREG(descriptorStatus.st_mode) &&
          ::stat(destination.c_str(), &pathStatus) == 0 &&
          pathStatus.st_dev == descriptorStatus.st_dev && pathStatus.st_ino == descriptorStatus.st_ino;
-}
 #endif
+}
 
 #if defined(__APPLE__)
 struct ProcessSample {
@@ -457,11 +479,6 @@ int main(int argc, char** argv) {
         throw std::runtime_error("Unknown option: " + std::string(name));
       }
     }
-    auto input = pulp::audio::read_audio_file(argv[2]);
-    if (!input || input->empty() || input->num_channels() != 2 ||
-        (input->sample_rate != t3k::ChainRate::baseRate && !t3k::ChainRate::needsConversion(input->sample_rate)))
-      throw std::runtime_error("Expected nonempty stereo PCM at a supported host rate");
-
     if (shadowReport && !vst3Path.empty())
       throw std::runtime_error("--shadow-report requires a headless render");
     if (referenceChainDelay &&
@@ -500,11 +517,6 @@ int main(int argc, char** argv) {
       throw std::runtime_error("--lane-output-prefix requires multiple instances");
     if (a2ControlRole == A2ControlRole::isolated && instanceCount != 1)
       throw std::runtime_error("--a2-control-role isolated requires one instance");
-    constexpr std::size_t burstStart = 128;
-    constexpr std::size_t burstEnd = burstStart + 32;
-    if (deadlineBurst && ((!gpuRequested && statePath.empty()) ||
-                          input->num_frames() <= burstEnd * block))
-      throw std::runtime_error("--deadline-burst requires --gpu on or a saved GPU state and more than 160 blocks");
     // Reject every destination alias before loading a processor or starting
     // tracing. This includes generated lane WAVs and both timing sidecars.
     const char* trace = std::getenv("PULP_TRACE_PATH");
@@ -518,15 +530,21 @@ int main(int argc, char** argv) {
       for (unsigned index = 1; index < instanceCount; ++index)
         destinations.push_back(laneOutputPrefix.string() + "-" + std::to_string(index + 1) + ".wav");
     if (!threadReportPath.empty()) destinations.push_back(threadReportPath);
-#if !defined(_WIN32)
-    // Reporting a refusal to a redirected stderr would itself change the
-    // destination. Refuse silently if that diagnostic channel is unsafe.
-    for (const auto& destination : destinations)
-      if (sameOpenOutput(destination, STDERR_FILENO)) return 2;
-    for (const auto& destination : destinations)
-      if (sameOpenOutput(destination, STDOUT_FILENO))
+    std::vector<std::filesystem::path> inputs{
+        argv[1], argv[2], statePath, cabinetPath, restoreHeadless, vst3Path};
+    for (const auto& [model, path] : appendedBlocks) inputs.push_back(path);
+    // The shell opens redirections before launch, so truncation may already
+    // have occurred. Avoid any further writes, including diagnostics.
+    for (const auto& path : inputs)
+      if (!path.empty() && sameOpenOutput(path, 2)) return 2;
+    for (const auto& path : destinations)
+      if (sameOpenOutput(path, 2)) return 2;
+    for (const auto& path : inputs)
+      if (!path.empty() && sameOpenOutput(path, 1))
         throw std::runtime_error("Conflicting output destinations");
-#endif
+    for (const auto& path : destinations)
+      if (sameOpenOutput(path, 1))
+        throw std::runtime_error("Conflicting output destinations");
     for (const auto& destination : destinations)
       if (std::filesystem::is_symlink(destination) && !std::filesystem::exists(destination))
         throw std::runtime_error("Conflicting output: dangling symlink");
@@ -536,15 +554,22 @@ int main(int argc, char** argv) {
           throw std::runtime_error(destinations[right] == threadReportPath
               ? "Conflicting output: the thread report names another file"
               : "Conflicting output destinations");
-    std::vector<std::filesystem::path> inputs{
-        argv[1], argv[2], statePath, cabinetPath, restoreHeadless};
-    for (const auto& [model, path] : appendedBlocks) inputs.push_back(path);
     for (const auto& destination : destinations)
       for (const auto& inputPath : inputs)
         if (!inputPath.empty() && sameOutput(destination, inputPath))
           throw std::runtime_error(destination == threadReportPath
               ? "Conflicting output: the thread report names another file"
               : "Cannot overwrite a render input");
+    auto input = pulp::audio::read_audio_file(argv[2]);
+    if (!input || input->empty() || input->num_channels() != 2 ||
+        (input->sample_rate != t3k::ChainRate::baseRate && !t3k::ChainRate::needsConversion(input->sample_rate)))
+      throw std::runtime_error("Expected nonempty stereo PCM at a supported host rate");
+
+    constexpr std::size_t burstStart = 128;
+    constexpr std::size_t burstEnd = burstStart + 32;
+    if (deadlineBurst && ((!gpuRequested && statePath.empty()) ||
+                          input->num_frames() <= burstEnd * block))
+      throw std::runtime_error("--deadline-burst requires --gpu on or a saved GPU state and more than 160 blocks");
 #if !defined(__APPLE__)
     if (metricsPath) throw std::runtime_error("--metrics requires macOS");
     if (!threadReportPath.empty()) throw std::runtime_error("--thread-report requires macOS");
