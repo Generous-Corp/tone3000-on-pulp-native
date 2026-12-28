@@ -84,6 +84,9 @@ struct NamStageTestAccess {
   static const auto& cells(const Processor& p, size_t i) {
     return p.rig_->blocks.at(i).a2Cells;
   }
+  static std::string_view retryFailure(const Processor& p, size_t i) {
+    return p.rig_->blocks.at(i).a2RetryFailure;
+  }
   static void pace(Processor& p, int frames) {
     // Round up so every simulated 48 kHz callback meets its nominal gap.
     p.testA2CallbackClock_.fetch_add((1'000'000'000ULL * frames + 47999) / 48000,
@@ -903,7 +906,7 @@ void checkObservedFailedFifth(const Bytes& bytes) {
   slots.beforeFailedStart = {};
   check(slots.attempts == attempts + 4 && slots.live == 3 &&
         Access::stage(p, 0).a2ReserveOnly() &&
-        Access::stage(p, 0).a2PreparationReason() == "provider_unavailable" &&
+        Access::retryFailure(p, 0) == "provider_unavailable" &&
         Access::stage(p, 4).a2PreparationReason() == "stream_capacity" &&
         !Access::stage(p, 4).latencySamples() && p.latency_samples() == 4 * delay,
         "Fifth model took the failed provider's delayed position");
