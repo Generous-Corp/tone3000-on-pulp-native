@@ -45,11 +45,20 @@ bounds the usable value by the nominal interval and both lane counts.
 
 The staged bytes must be the producer's non-synthetic calibration JSON. The
 generator checks the canonical filename and tier, authenticated GPU identity,
-and all 12 required cells. Every cell must pass, contain at least 10,000 paced
-callbacks and 112,500 paced quanta per instance, and have a rising delivery
-histogram whose `quanta`, `worst_us`, `p95_us`, and `p99_us` summaries recompute
-exactly from the bytes. Both `lite` and `full` records are required for each
-target. The GPU registry ID may change after restart. Both tiers must still
+and all 12 required cells. A passing cell needs at least 10,000 paced
+callbacks and 112,500 paced quanta per instance. Every histogram must have
+strictly rising bins and reproduce its exact summary. A failed run can end
+early, even before the first successful delivery. Keep the original counters
+and bytes. A missing, duplicate or contradictory cell invalidates the record.
+
+Both instance counts require a passing one-stream 128-frame baseline at
+that rate and a passing four-stream observation at that exact buffer size.
+A failed baseline excludes its whole rate. A failed four-stream observation
+excludes only that rate and buffer size. Full on MacBookPro18,4 build 26C62
+also excludes 48 kHz at 64 frames because an earlier undisturbed run missed
+its deadline there. A newer record cannot erase that result. Each record
+needs at least one remaining usable pair. Both `lite` and `full` records
+are required for each target. The GPU registry ID may change after restart. Both tiers must still
 match on GPU name, vendor, device and authenticated native device ID. Pulp
 limits a record to 1 MiB, text fields to 256 UTF-8 bytes and each histogram
 count to a positive unsigned 32-bit integer. Manifest entries, pins, and staged bytes must form one exact bijection.
