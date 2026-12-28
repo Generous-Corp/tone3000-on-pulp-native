@@ -53,8 +53,10 @@ malformed trial invalidates the submission. Omit both lane objects on the
 excluded key. Both instance counts stay on CPU for this tier and shape.
 Before supplying the timing input, the evidence producer and independent
 reviewer must hash the retained worker manifest, verify the 36 raw trials,
-match each exclusion to the missed deadline, and record the reviewed
-manifest digest with the timing input pin. Stop if any step fails. The
+match each exclusion to the missed deadline, and retain a separate review
+receipt naming the reviewer, the reviewed worker manifest SHA-256, and
+the exact timing input SHA-256. Reject a missing review or a mismatched
+pin before using that input. The
 header generator and staging tool receive only the timing input and
 calibration data. They check digest syntax and consistency only. The linked
 v3 section stores the 32-byte worker digest on excluded keys and zeroes on
