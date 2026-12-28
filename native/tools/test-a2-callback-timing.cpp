@@ -5,7 +5,9 @@
 #include <array>
 #include <cstdint>
 #include <iostream>
+#include <numeric>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 
@@ -36,6 +38,31 @@ void require(bool condition, const char* message) {
 std::uint64_t floorCallbackGap(const CellExpectation& cell) {
   return static_cast<std::uint64_t>(cell.host_frames) * cell.callbacks_per_gap *
          1'000'000'000ULL / cell.rate;
+}
+
+// Exercise both host setup layouts without requiring any provider headers.
+struct EarlierSetup {
+  std::uint32_t host_sample_rate{}, host_block_size{};
+  std::uint64_t min_callback_gap_ns{};
+  std::uint32_t max_blocks_per_callback{};
+};
+struct SteadySetup : EarlierSetup {
+  std::uint64_t steady_callback_gap_ns{};
+};
+
+void checkSetup(const CellExpectation& cell, const t3k::a2::PreparedCallbackTiming& prepared) {
+  EarlierSetup earlier;
+  SteadySetup steady;
+  prepared.applyTo(earlier);
+  prepared.applyTo(steady);
+  const auto period = 1'000'000'000ULL * cell.host_frames / cell.rate;
+  require(prepared.steady_callback_gap_ns == period && steady.steady_callback_gap_ns == period,
+          "steady gap must be one floored host period");
+  for (const EarlierSetup* setup : {&earlier, static_cast<EarlierSetup*>(&steady)})
+    require(setup->host_sample_rate == cell.rate && setup->host_block_size == cell.host_frames &&
+                setup->min_callback_gap_ns == floorCallbackGap(cell) &&
+                setup->max_blocks_per_callback == cell.maximum_blocks,
+            "provider setup changed the submitting callback bound");
 }
 
 std::uint32_t modelFramesForCallback(t3k::ChainRate& converter,
@@ -69,6 +96,198 @@ void checkRejectedInputs() {
           "changed host buffer was accepted");
   require(!prepared.beginCallback(100, 95, 33, 32).valid(),
           "too many model frames were accepted");
+  SteadySetup unsupported;
+  unsupported.steady_callback_gap_ns = 1;
+  t3k::a2::prepareCallbackTiming(44100, 127).applyTo(unsupported);
+  require(!unsupported.steady_callback_gap_ns, "unsupported cell made a steady promise");
+}
+
+void checkMeasuredBounds(const CellExpectation& cell) {
+  using namespace t3k::a2;
+  const auto period = 1'000'000'000ULL * cell.host_frames / cell.rate;
+  const auto high = period * 9 / 10;
+  const auto untilDue = 3ULL * 128 * cell.rate / (48000 * cell.host_frames);
+  constexpr std::uint64_t worstUs = 1500, workerAllowance = 700000;
+  const auto required = worstUs * 1200 + workerAllowance;
+  const auto measured = [&](MeasuredTiming evidence) {
+    return measuredCallbackTiming(cell.rate, cell.host_frames, 48000, 3, evidence);
+  };
+  const auto timing = measured({worstUs, workerAllowance, high});
+  const auto steady = timing.steady_callback_gap_ns;
+  require(timing && steady < high && untilDue * steady > required &&
+              timing.min_callback_gap_ns == steady * cell.callbacks_per_gap,
+          "measured timing did not leave headroom on both sides");
+  require(!measured({}) && !measured({worstUs, workerAllowance, 0}) &&
+              !measured({worstUs, 0, high}) && !measured({0, workerAllowance, high}) &&
+              !measured({UINT64_MAX, workerAllowance, high}) &&
+              !measured({worstUs, UINT64_MAX, high}) &&
+              !measured({worstUs, workerAllowance, required / untilDue}) &&
+              !measuredCallbackTiming(cell.rate, cell.host_frames, 48000, 2, {worstUs, workerAllowance, high}),
+          "an unmeasured, impossible or overflowing window was accepted");
+  const auto clipped = measured({worstUs, workerAllowance, UINT64_MAX});
+  require(clipped && clipped.steady_callback_gap_ns < period,
+          "an unusually long observed gap overstated the host period");
+
+  // Exact lower bound and alternating late/early arrivals are permitted.
+  // An early call must stop even when no quantum is submitted in it.
+  CallbackSchedule schedule(timing);
+  t3k::ChainRate chain;
+  chain.prepare(cell.rate, cell.host_frames);
+  std::uint64_t stamp = 10;
+  unsigned pending = 0;
+  for (unsigned i = 0; i < 512; ++i) {
+    const auto count = modelFramesForCallback(chain, cell);
+    require(schedule.beginCallback(stamp, cell.host_frames, true), "ordinary measured jitter stopped the clock");
+    const auto block = schedule.slice(pending, count, count);
+    require(!schedule.stopped() && block.valid == (pending + count >= model_quantum_frames),
+            "steady jitter changed a dispatch");
+    if (block.valid)
+      require(block.min_callback_gap_ns == timing.min_callback_gap_ns,
+              "submitted gap exceeded its preparation");
+    pending = (pending + count) % model_quantum_frames;
+    if (i < 511) stamp += (i % 2) ? steady : (2 * period - steady);
+  }
+  require(!schedule.beginCallback(stamp + steady - 1, cell.host_frames, true) &&
+              schedule.stopped() && schedule.earlyCallback().observed_ns == steady - 1 &&
+              schedule.earlyCallback().required_ns == steady,
+          "missed the first short gap or lost its evidence");
+}
+
+void checkScheduleStops() {
+  using namespace t3k::a2;
+  const auto cell = prepareCallbackTiming(48000, 32);
+  for (const auto frames : {0u, 16u, 31u, 32u, 33u, 128u}) {
+    CallbackSchedule clock(cell);
+    require(clock.beginCallback(100, 32, true) && !clock.slice(0, 32, 32).valid,
+            "partial first quantum should have no timing");
+    require(!clock.beginCallback(1'000'100, frames, frames != 32) &&
+                !clock.beginCallback(2'000'100, 32, true) && clock.stopped(),
+            "offline or irregular callback did not permanently stop before a block was due");
+  }
+  for (const auto stamp : {0u, 99u, 100u}) {
+    CallbackSchedule clock(cell);
+    require(clock.beginCallback(100, 32, true) && !clock.beginCallback(stamp, 32, true),
+            "absent, backward or duplicate outer timestamp accepted");
+  }
+  // Reproduces a strictly increasing but impossible 44.1 kHz timeline.
+  CallbackSchedule early(prepareCallbackTiming(44100, 128));
+  require(early.beginCallback(100, 128, true) && early.slice(0, 139, 139).valid,
+          "control did not dispatch the first block");
+  require(!early.beginCallback(101, 128, true) && early.stopped() &&
+              !early.slice(11, 140, 140).valid && !early.beginCallback(10'000'000, 128, true),
+          "one-nanosecond host gap was allowed to keep the steady promise");
+
+  CallbackSchedule empty(cell);
+  require(empty.beginCallback(100, 32, true) && !empty.slice(0, 32, 32).valid &&
+              !empty.beginCallback(99 + cell.steady_callback_gap_ns, 32, true) && empty.stopped(),
+          "an early callback without a complete quantum escaped the wall-clock bound");
+
+  CallbackSchedule split(cell);
+  require(split.beginCallback(100, 32, true) && !split.slice(0, 8, 32).valid &&
+              !split.slice(8, 8, 32).valid && split.stopped(),
+          "a split restarted the outer count before a block was due");
+  CallbackSchedule missing(cell);
+  require(missing.beginCallback(100, 32, true) && !missing.slice(0, 8, 32).valid &&
+              !missing.beginCallback(1'000'100, 32, true),
+          "a new callback discarded an unfinished slice");
+  CallbackSchedule interrupted(cell);
+  require(interrupted.beginCallback(100, 32, true) && !interrupted.slice(0, 32, 32).valid &&
+              interrupted.beginCallback(1'000'100, 32, true) && !interrupted.slice(32, 16, 16).valid &&
+              interrupted.stopped(), "a retained stage ignored a partial upstream interruption");
+  CallbackSchedule resetInPlace(cell);
+  require(resetInPlace.beginCallback(100, 32, true) && !resetInPlace.slice(0, 32, 32).valid &&
+              resetInPlace.beginCallback(1'000'100, 32, true) && !resetInPlace.slice(0, 32, 32).valid &&
+              resetInPlace.stopped(), "a pending quantum vanished without a new preparation");
+  CallbackSchedule gap(cell);
+  require(gap.beginCallback(100, 32, true) && !gap.slice(0, 32, 32).valid &&
+              gap.beginCallback(1'000'100, 32, true) && !gap.beginCallback(2'000'100, 32, true),
+          "a live stage restarted after a missing render");
+
+  // Both lengths are individually legal. Repeating either eventually
+  // requires a phase change, even though no callback exceeds two quanta.
+  for (const auto frames : {139u, 140u}) {
+    CallbackSchedule drift(prepareCallbackTiming(44100, 128));
+    const auto firstImpossible = frames == 139 ? 23u : 32u;
+    for (unsigned i = 1; i <= firstImpossible; ++i) {
+      require(drift.beginCallback(i * 128'000'000'000ULL / 44100, 128, true),
+              "premature drift refusal");
+      const auto pending = (i - 1) * frames % model_quantum_frames;
+      const auto block = drift.slice(pending, 128, frames);
+      if (i == firstImpossible) {
+        require(!block.valid && drift.stopped(), "impossible phase received a deadline");
+      } else {
+        require(block.valid, "possible phase lost its first block");
+        drift.slice(pending, frames - 128, frames - 128);
+        require(!drift.stopped(), "possible phase was stopped mid-callback");
+      }
+    }
+  }
+}
+
+// One retained converter can feed up to 15 preceding delayed stages. A1
+// contributes three quanta, A2 four. Replay each possible total against the
+// converter's actual output, including 768 frames at 44.1 kHz / 32 and 64.
+void checkSerialStarts(const CellExpectation& cell, const std::vector<unsigned>& train,
+                       unsigned period) {
+  using namespace t3k::a2;
+  for (unsigned delays = 1; delays <= 15 * 4; ++delays) {
+    if ((delays + 3) / 4 > delays / 3) continue;
+    CallbackSchedule clock(prepareCallbackTiming(cell.rate, cell.host_frames));
+    unsigned pending = 0, trim = delays * model_quantum_frames;
+    unsigned dispatches = 0;
+    for (std::size_t i = 0; i < train.size() && dispatches < 4 * period; ++i) {
+      const auto stamp = 1 + i * 1'000'000'000ULL * cell.host_frames / cell.rate;
+      require(clock.beginCallback(stamp, cell.host_frames, true), "regular startup callback rejected");
+      const auto skip = std::min(trim, train[i]);
+      trim -= skip;
+      const auto count = train[i] - skip;
+      if (!count) continue;
+      const auto blocks = (pending + count) / model_quantum_frames;
+      const auto timing = clock.slice(pending, count, count);
+      if (clock.stopped() || timing.valid != (blocks != 0) ||
+          (blocks && timing.blocks_after != blocks - 1)) {
+        std::cerr << cell.rate << '/' << cell.host_frames << " upstream_quanta=" << delays
+                  << " callback=" << i + 1 << " frames=" << count << " pending=" << pending << '\n';
+        throw std::runtime_error("serial startup incorrectly stopped delivery");
+      }
+      pending = (pending + count) % model_quantum_frames;
+      dispatches += blocks;
+    }
+    require(!trim && dispatches >= 4 * period, "startup train ended before the phase check");
+  }
+}
+
+// Replace a node at every converter phase, with no carried model quantum.
+// Feed one sample per slice so the only legal dispatch is the last sample.
+void checkResetPhases(const CellExpectation& cell, const std::vector<unsigned>& train,
+                      unsigned period) {
+  using namespace t3k::a2;
+  const auto prepared = prepareCallbackTiming(cell.rate, cell.host_frames);
+  for (std::size_t reset = 0; reset < period + 2; ++reset) {
+    CallbackSchedule clock(prepared);
+    unsigned pending = 0;
+    std::uint64_t lastDispatch = 0;
+    for (auto i = reset; i < reset + period; ++i) {
+      const auto stamp = 1 + i * 1'000'000'000ULL * cell.host_frames / cell.rate;
+      require(clock.beginCallback(stamp, cell.host_frames, true), "fresh clock rejected callback");
+      for (auto left = train[i]; left; --left) {
+        const auto block = clock.slice(pending, 1, left);
+        pending = (pending + 1) % model_quantum_frames;
+        require(!clock.stopped() && block.valid == (pending == 0),
+                "node reset shifted a last-sample boundary");
+        if (block.valid) {
+          require(block.callback_start_ns == stamp && block.blocks_after == (left - 1) / model_quantum_frames &&
+                      block.min_callback_gap_ns == floorCallbackGap(cell) &&
+                      block.max_blocks_per_callback == cell.maximum_blocks,
+                  "outer timing changed across single-sample slices");
+          require(!lastDispatch || lastDispatch == stamp ||
+                      stamp - lastDispatch >= block.min_callback_gap_ns,
+                  "reset shortened the minimum dispatch gap");
+          lastDispatch = stamp;
+        }
+      }
+    }
+  }
 }
 
 void checkMisalignments(const CellExpectation& cell, std::uint32_t model_frames) {
@@ -99,21 +318,28 @@ void checkCell(const CellExpectation& cell) {
   require(prepared.min_callback_gap_ns == floorCallbackGap(cell) &&
               prepared.max_blocks_per_callback == cell.maximum_blocks,
           "prepared timing cell has the wrong bound");
+  checkSetup(cell, prepared);
 
   t3k::ChainRate converter;
   converter.prepare(cell.rate, static_cast<int>(cell.host_frames));
+  const auto quantum = cell.rate * t3k::a2::model_quantum_frames;
+  const auto period = quantum / std::gcd(quantum, cell.host_frames * 48000u);
+  std::vector<unsigned> train;
+  t3k::a2::CallbackSchedule clock(prepared);
   std::uint64_t accumulated_model_frames = 0;
   std::uint32_t observed_maximum = 0;
   std::uint32_t first_block_callback = 0;
   bool saw_block = false;
   std::uint32_t last = 0, shortest = UINT32_MAX;
   std::uint32_t multiple = 0;
-  std::cout << cell.rate << '/' << cell.host_frames << " gap_ns=" << prepared.min_callback_gap_ns;
+  std::cout << cell.rate << '/' << cell.host_frames << " gap_ns=" << prepared.min_callback_gap_ns
+            << " steady_ns=" << prepared.steady_callback_gap_ns;
 
   // This covers the resampler's startup phase and a long sequence of callback
   // boundaries. The converter remains continuous across every host callback.
   for (std::uint32_t callback = 0; callback < 32768; ++callback) {
     const auto current_model_frames = modelFramesForCallback(converter, cell);
+    if (callback < 8192) train.push_back(current_model_frames);
     require(current_model_frames <= prepared.maximum_model_frames,
             "conversion exceeded the callback bound");
     const auto start_ns = 1000000000ULL + static_cast<std::uint64_t>(callback) * cell.host_frames *
@@ -124,6 +350,12 @@ void checkCell(const CellExpectation& cell) {
         t3k::a2::model_quantum_frames);
     auto cursor = prepared.beginCallback(start_ns, accumulated_model_frames,
                                          current_model_frames, cell.host_frames);
+    require(clock.beginCallback(start_ns, cell.host_frames, true), "steady outer callback stopped");
+    const auto first = clock.slice(accumulated_model_frames % t3k::a2::model_quantum_frames,
+                                   current_model_frames, current_model_frames);
+    require(!clock.stopped() && first.valid == (expected != 0) &&
+                (!expected || first.blocks_after == expected - 1),
+            "real converter violated the steady block clock");
     require(cursor.valid() == (expected != 0), "callback block count was rejected");
     if (expected != 0) {
       if (!saw_block) {
@@ -156,14 +388,20 @@ void checkCell(const CellExpectation& cell) {
           "long callback train found the wrong maximum block count");
   checkMisalignments(cell, prepared.maximum_model_frames);
   if (cell.rate == 44100) checkMisalignments(cell, prepared.maximum_model_frames - 1);
+  checkResetPhases(cell, train, period);
+  checkSerialStarts(cell, train, period);
 }
 
 } // namespace
 
 int main() try {
   checkRejectedInputs();
-  for (const auto& cell : expected_cells) checkCell(cell);
-  std::cout << "A2 callback timing: 9 cells, startup, misalignment, and long-train checks passed\n";
+  checkScheduleStops();
+  for (const auto& cell : expected_cells) {
+    checkMeasuredBounds(cell);
+    checkCell(cell);
+  }
+  std::cout << "A2 callback timing passed for 9 cells, serial starts, resets, splits, drift, measured jitter and long trains\n";
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';
