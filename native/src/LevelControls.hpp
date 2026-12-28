@@ -143,8 +143,8 @@ public:
     addBlockToggle(*modelOptions, "Active", enabled_, [](BlockSettings& settings, bool on) {
       settings.enabled = on;
     });
-    addBlockToggle(*modelOptions, "Full Tier", tier_, [](BlockSettings& settings, bool on) {
-      settings.modelSize = on ? 1.0f : 0.0f;
+    addBlockToggle(*modelOptions, "A2-Full", tier_, [this](BlockSettings& settings, bool on) {
+      if (auto tiers = processor_.blockTierOptions(selected_)) settings.modelSize = tiers->sizeFor(on);
     });
     addBlockToggle(*modelOptions, "Normalize", normalize_, [](BlockSettings& settings, bool on) {
       settings.normalizeModel = on;
@@ -264,8 +264,9 @@ public:
           showMainNotice(copied ? "Link Copied" : "Could not copy link");
         });
     main_->addBlockOptions([this](bool full) {
-      if (auto settings = processor_.blockSettings(selected_); settings && processor_.blockHasTiers(selected_)) {
-        settings->modelSize = full ? 1.0f : 0.0f;
+      const auto tiers = processor_.blockTierOptions(selected_);
+      if (auto settings = processor_.blockSettings(selected_); settings && tiers) {
+        settings->modelSize = tiers->sizeFor(full);
         updateSelectedSettings(*settings);
         refreshBlock();
       }
@@ -1543,6 +1544,7 @@ private:
                                       + std::to_string(selected_ + 1) + " of " + std::to_string(count)
                                 : "No blocks");
     const auto settings = processor_.blockSettings(selected_);
+    const auto tiers = processor_.blockTierOptions(selected_);
     if (!settings) detailOpen_ = false;
     if (detailOpen_) {
       auto names = processor_.blockNames(selected_);
@@ -1551,23 +1553,24 @@ private:
         if (gear.id == names.gear) gearLabel = gear.label;
       main_->setDetail(MainScreen::DetailState{
           processor_.blockIsModel(selected_) ? "NAM" : "IR", selected_, count, settings->enabled,
-          std::move(names.tone), std::move(names.model), processor_.blockHasTiers(selected_), selectedArtwork,
+          std::move(names.tone), std::move(names.model), tiers.has_value(), selectedArtwork,
           names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_, std::move(gearLabel), settings->eq, names.toneId,
-          settings->modelSize > 0.0f, settings_->fullDefault(), settings_->showsBlockSize(),
+          tiers && tiers->high(), tiers && tiers->a2 && settings_->fullDefault(), settings_->showsBlockSize(),
           settings_->showsBlockNormalize() && processor_.blockIsModel(selected_), settings->normalizeModel,
-          names.modelPosition, names.modelCount});
+          names.modelPosition, names.modelCount, tiers && !tiers->a2, tiers && !tiers->high() && !tiers->low()});
     } else {
       main_->setDetail({});
     }
     for (auto* knob : blockKnobs_) knob->set_visible(settings.has_value());
     enabled_->set_visible(settings.has_value());
-    tier_->set_visible(processor_.blockHasTiers(selected_));
+    tier_->set_visible(tiers.has_value());
+    if (tiers) tier_->set_label(tiers->a2 ? "A2-Full" : "Maximum size");
     normalize_->set_visible(processor_.blockIsModel(selected_));
     stereoIr_->set_visible(processor_.blockHasStereoIr(selected_));
     updateBlockMetering();
     if (!settings) return;
     enabled_->set_on(settings->enabled);
-    tier_->set_on(settings->modelSize > 0.0f);
+    tier_->set_on(tiers && tiers->high());
     normalize_->set_on(settings->normalizeModel);
     stereoIr_->set_on(settings->stereoIr);
     blockKnobs_[0]->set_value(settings->input);
@@ -1579,7 +1582,7 @@ private:
   }
 
   void addBlockToggle(vellum::view::View& row, const char* label, vellum::view::ToggleButton*& handle,
-                      void (*update)(BlockSettings&, bool)) {
+                      auto update) {
     auto toggle = std::make_unique<vellum::view::ToggleButton>();
     toggle->set_label(label);
     toggle->flex().preferred_width = 110;

@@ -139,6 +139,84 @@ std::vector<float> renderSettled(const std::vector<std::uint8_t>& bytes, float m
   return settled;
 }
 
+void checkTierControls() {
+  using namespace t3k::fixtures;
+  const auto bytes = [](const Json& root) {
+    const auto text = root.dump();
+    return std::vector<std::uint8_t>(text.begin(), text.end());
+  };
+  const auto load = [&](const Json& root) {
+    auto host = std::make_unique<Host>(createTone3000);
+    auto& rig = static_cast<t3k::Processor&>(*host->processor());
+    rig.loadCatalogAsset(bytes(root), true, false);
+    return host;
+  };
+  const auto verify = [&](const Json& root, float size, bool full) {
+    const auto data = bytes(root);
+    auto source = seed(data, size);
+    Host reopened(createTone3000);
+    require(reopened.load_state(source->save_state()), "Could not restore intermediate A2 size");
+    const auto& rig = static_cast<t3k::Processor&>(*reopened.processor());
+    const auto options = rig.blockTierOptions(0);
+    const auto restored = rig.blockSettings(0);
+    require(restored && options && options->a2 && options->high() == full && options->low() != full &&
+                options->sizeFor(full) == size && restored->modelSize == size,
+            "Restored A2 selection disagrees with its child or altered the saved value");
+    for (const bool upper : {false, true}) {
+      const auto child = t3k::importA2Model(data, options->sizeFor(upper));
+      require(child && (child->kind == t3k::A2Model::Kind::Full) == upper,
+              "A2 action chose the wrong importer child");
+    }
+  };
+
+  auto root = a2Container();
+  auto& children = root["config"]["submodels"];
+  const auto lite = children.at(0);
+  const auto full = children.at(1);
+  for (float size : {0.0f, 0.25f, std::nextafter(0.375f, 0.0f), 0.375f, 1.0f})
+    verify(root, size, size >= 0.375f);
+
+  children = Json::array({full});
+  auto single = load(root);
+  require(!static_cast<t3k::Processor&>(*single->processor()).blockHasTiers(0),
+          "Single Full child incorrectly offers Lite and Full");
+  children = Json::array({full, lite});
+  children[0]["max_value"] = 0.375;
+  children[1]["max_value"] = 1.0;
+  auto reversed = load(root);
+  const auto& rig = static_cast<t3k::Processor&>(*reversed->processor());
+  const auto initial = rig.blockSettings(0);
+  const auto reversedOptions = rig.blockTierOptions(0);
+  require(initial && initial->modelSize == 1.0f && reversedOptions && reversedOptions->low(),
+          "Reversed A2 must start on Lite");
+  verify(root, 0.25f, true);
+  verify(root, 0.375f, false);
+
+  children = Json::array({lite, full, lite});
+  children[0]["max_value"] = 0.7;
+  children[1]["max_value"] = 0.9;
+  children[2]["max_value"] = 1.0;
+  // 0.7f is just below the double threshold. A Full button must round up.
+  verify(root, 0.7f, false);
+  verify(root, std::nextafter(0.7f, 1.0f), true);
+  verify(root, 0.95f, false);
+  children[1]["max_value"] = 0.70000000001;
+  auto narrow = load(root);
+  const auto ends = static_cast<t3k::Processor&>(*narrow->processor()).blockTierOptions(0);
+  require(ends && !ends->a2, "Unrepresentable A2 child must not enable Full");
+
+  struct Generic : nam::SlimmableModel {
+    void SetSlimmableSize(double) override {}
+    std::vector<double> GetSlimmableSizeBreakpoints() const override { return {0.25, 0.5}; }
+  } generic;
+  const t3k::NamTiers sizes(&generic, Json{}, t3k::GpuEligibility::NonWaveNet);
+  const auto low = sizes.at(0.0f), middle = sizes.at(0.25f), high = sizes.at(0.5f);
+  require(low && middle && high && !low->a2 && low->low() && high->high() &&
+              !middle->low() && !middle->high(),
+          "Generic size control must not label a middle child as an endpoint");
+  std::cout << "A2 tier controls passed strict thresholds, single, reversed, repeated and generic sizes.\n";
+}
+
 void checkFixtureMutationSensitivity(float modelSize) {
   constexpr int rate = 48000;
   const auto baseline = renderSettled(fixtureBytes(), modelSize, rate);
@@ -334,6 +412,7 @@ void runTierAtRate(const std::vector<std::uint8_t>& bytes, float modelSize, int 
 
 int main() {
   try {
+    checkTierControls();
     const auto bytes = fixtureBytes();
     for (const int rate : {44100, 48000, 96000}) {
       runTierAtRate(bytes, 0.0f, rate);

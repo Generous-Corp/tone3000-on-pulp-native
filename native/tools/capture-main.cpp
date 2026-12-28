@@ -163,7 +163,29 @@ int checkBlockOptions() {
   detail.enabled = false;
   root.setDetail(detail);
   if (click(839, 413, "Normalize block output")) return 1;
-  std::cout << "Block options reveal A2 and normalization actions and respect bypass.\n";
+  const auto checked = [&](float x, std::string_view label, std::string_view state) {
+    root.layout_children_if_needed();
+    auto* action = dynamic_cast<vellum::view::TextButton*>(root.hit_test({x, 149}));
+    return action && action->label() == label && action->access_checked() == state;
+  };
+  detail.enabled = true;
+  detail.fullTier = true;
+  root.setDetail(detail);
+  if (!checked(174, "Use A2-Lite for this block", "false") ||
+      !checked(206, "Use A2-Full for this block", "true")) return 1;
+  detail.genericTiers = detail.intermediateTier = true;
+  detail.fullTier = false;
+  root.setDetail(detail);
+  if (!checked(174, "Use minimum size for this block", "false") ||
+      !checked(206, "Use maximum size for this block", "false")) return 1;
+  detail.genericTiers = detail.intermediateTier = false;
+  root.setDetail(detail);
+  if (!checked(174, "Use A2-Lite for this block", "true") ||
+      !checked(206, "Use A2-Full for this block", "false")) return 1;
+  detail.hasModelTiers = false;
+  root.setDetail(detail);
+  if (click(206, 149, "Use A2-Full for this block") || click(174, 149, "Use A2-Lite for this block")) return 1;
+  std::cout << "Block options track A2 and generic tiers, single models, normalization and bypass.\n";
   return 0;
 }
 

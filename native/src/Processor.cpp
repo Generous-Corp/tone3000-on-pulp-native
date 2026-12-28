@@ -428,9 +428,10 @@ void Processor::loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
     asset->bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
     asset->stage.load(*asset->bytes);
     pulp::state::PropertiesFile preferences;
-    const bool full = asset->stage.hasTiers() && !preferencesPath_.empty() &&
+    const auto options = asset->stage.tierOptions(0.0f);
+    const bool full = options && options->a2 && !preferencesPath_.empty() &&
                       preferences.load(preferencesPath_) && preferences.get_bool(fullNamTierPreference).value_or(false);
-    installBlock(std::move(asset), append, replace, std::move(names), full ? 1.0f : 0.0f);
+    installBlock(std::move(asset), append, replace, std::move(names), options ? options->sizeFor(full) : 0.0f);
   } else {
     auto asset = std::make_shared<Asset<CabinetStage>>();
     asset->bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
@@ -734,11 +735,12 @@ bool Processor::blockIsModel(std::size_t index) const {
   return index < rig_->blocks.size() && std::holds_alternative<ModelAsset>(rig_->blocks[index].asset);
 }
 
-bool Processor::blockHasTiers(std::size_t index) const {
+std::optional<NamTierOptions> Processor::blockTierOptions(std::size_t index) const {
   std::lock_guard lock(rigMutex_);
-  if (index >= rig_->blocks.size()) return false;
-  const auto model = std::get_if<ModelAsset>(&rig_->blocks[index].asset);
-  return model && (*model)->stage.hasTiers();
+  if (index >= rig_->blocks.size()) return std::nullopt;
+  const auto& block = rig_->blocks[index];
+  const auto model = std::get_if<ModelAsset>(&block.asset);
+  return model ? (*model)->stage.tierOptions(block.settings.modelSize) : std::nullopt;
 }
 
 bool Processor::blockHasStereoIr(std::size_t index) const {

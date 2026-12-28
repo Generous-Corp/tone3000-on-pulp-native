@@ -75,6 +75,8 @@ public:
     bool normalized = false;
     int modelPosition = 0;
     int modelCount = 0;
+    bool genericTiers = false;
+    bool intermediateTier = false;
   };
 
   void addTunerControls(std::function<void()> toggle, std::function<void()> mute) {
@@ -1390,7 +1392,7 @@ private:
       }
       const float badgeWidth = detail_->type == "IR" ? 27 : 34;
       paintBlockBadge(canvas, detail_->type, badgeX, 292 + stretch, badgeWidth);
-      if (detail_->hasModelTiers) {
+      if (detail_->hasModelTiers && !detail_->genericTiers) {
         canvas.draw_svg(blockA2Icon, badgeX + badgeWidth + 10, 292 + stretch, 18, 18);
       }
     }
@@ -1478,15 +1480,25 @@ private:
     detailNormalize_->set_enabled(detail_ && detail_->enabled);
     detailNormalize_->View::set_enabled(detail_ && detail_->enabled);
     if (detail_) {
-      detailLite_->set_access_checked(detail_->fullTier ? "false" : "true");
-      detailFull_->set_access_checked(detail_->fullTier ? "true" : "false");
+      const auto labelTier = [this](Action& button, const char* label, bool checked) {
+        if (button.label() != label) {
+          button.set_label(label);
+          bindFaceplateHint(button, label);
+        }
+        button.set_access_checked(checked ? "true" : "false");
+      };
+      labelTier(*detailLite_, detail_->genericTiers ? "Use minimum size for this block" : "Use A2-Lite for this block",
+                !detail_->fullTier && !detail_->intermediateTier);
+      labelTier(*detailFull_, detail_->genericTiers ? "Use maximum size for this block" : "Use A2-Full for this block",
+                detail_->fullTier);
       detailNormalize_->set_access_checked(detail_->normalized ? "true" : "false");
     }
     invalidate_layout();
   }
 
   void paintBlockTier(vellum::canvas::Canvas& canvas, float stretch) const {
-    if (!detail_->hasModelTiers || (!detail_->showTierControls && detail_->fullTier == detail_->defaultFullTier))
+    if (!detail_->hasModelTiers || (!detail_->showTierControls && !detail_->intermediateTier &&
+                                    detail_->fullTier == detail_->defaultFullTier))
       return;
     using vellum::canvas::Color;
     const float y = 139 + stretch;
@@ -1494,15 +1506,18 @@ private:
     canvas.save();
     canvas.set_fill_color(Color::rgba(.16f, .16f, .17f, 1));
     canvas.fill_rounded_rect(157, y, controls ? 69 : 37, 20, 4);
-    if (controls) {
+    if (controls && !detail_->intermediateTier) {
       canvas.set_fill_color(Color::rgba(.30f, .30f, .32f, 1));
       canvas.fill_rounded_rect(detail_->fullTier ? 191 : 157, y, 34, 20, 4);
     }
     canvas.set_fill_color(Color::rgba(.95f, .95f, .96f, 1));
     canvas.set_text_align(vellum::canvas::TextAlign::center);
     canvas.set_font("Arial", 11);
-    canvas.fill_text(controls || !detail_->fullTier ? "LITE" : "FULL", 174, y + 14);
-    if (controls) canvas.fill_text("FULL", 208, y + 14);
+    const char* low = detail_->genericTiers ? "MIN" : "LITE";
+    const char* high = detail_->genericTiers ? "MAX" : "FULL";
+    const char* active = detail_->intermediateTier ? "MID" : detail_->fullTier ? high : low;
+    canvas.fill_text(controls ? low : active, 174, y + 14);
+    if (controls) canvas.fill_text(high, 208, y + 14);
     canvas.restore();
   }
 

@@ -218,7 +218,8 @@ public:
   std::size_t blockCount() const;
   std::optional<BlockSettings> blockSettings(std::size_t index) const;
   bool blockIsModel(std::size_t index) const;
-  bool blockHasTiers(std::size_t index) const;
+  std::optional<NamTierOptions> blockTierOptions(std::size_t index) const;
+  bool blockHasTiers(std::size_t index) const { return blockTierOptions(index).has_value(); }
   bool blockHasStereoIr(std::size_t index) const;
   struct GpuStatus {
     bool requested = false;

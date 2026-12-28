@@ -1459,8 +1459,16 @@ int main(int argc, char** argv) {
       pulp::format::HeadlessHost host(factory);
       auto& processor = static_cast<t3k::Processor&>(*host.processor());
       processor.loadModel(argv[2], true);
-      require(processor.blockHasTiers(0) && processor.blockSettings(0)->modelSize == 0.0f,
-              "Expected an A2-Lite block from the default settings");
+      std::ifstream source(argv[2], std::ios::binary);
+      const std::vector<uint8_t> data(std::istreambuf_iterator<char>{source}, {});
+      const auto matchesTier = [&](const t3k::Processor& rig, std::size_t index, bool full) {
+        const auto settings = rig.blockSettings(index);
+        const auto options = rig.blockTierOptions(index);
+        if (!settings || !options || !options->a2 || options->high() != full) return false;
+        const auto selected = t3k::importA2Model(data, settings->modelSize);
+        return selected && (selected->kind == t3k::A2Model::Kind::Full) == full;
+      };
+      require(matchesTier(processor, 0, false), "Expected an A2-Lite block from the default settings");
 
       require(processor.blockSettings(0)->normalizeModel, "New NAM blocks should normalize by default");
       const auto renderWith = [&](bool normalized, bool forceSerial) {
@@ -1489,8 +1497,14 @@ int main(int argc, char** argv) {
       preferences.set_bool(t3k::fullNamTierPreference, true);
       require(preferences.save(path), "Could not save the A2-Full preference");
       processor.loadModel(argv[2], true);
-      require(processor.blockSettings(0)->modelSize == 0.0f && processor.blockSettings(1)->modelSize == 1.0f,
+      require(matchesTier(processor, 0, false) && matchesTier(processor, 1, true),
               "A2-Full must apply to new blocks while preserving existing blocks");
+      const auto liteSize = processor.blockSettings(0)->modelSize;
+      const auto fullSize = processor.blockSettings(1)->modelSize;
+      const auto restoredBoth = [&](const t3k::Processor& rig) {
+        return matchesTier(rig, 0, false) && matchesTier(rig, 1, true) &&
+               rig.blockSettings(0)->modelSize == liteSize && rig.blockSettings(1)->modelSize == fullSize;
+      };
       const auto saved = host.save_state();
       const auto presetPath = path + ".tonepreset";
       require(!std::filesystem::exists(presetPath), "Use a new preset fixture path");
@@ -1501,14 +1515,13 @@ int main(int argc, char** argv) {
       pulp::format::HeadlessHost restored(factory);
       require(restored.load_state(saved), "Could not restore both A2 tiers");
       auto& reopened = static_cast<t3k::Processor&>(*restored.processor());
-      require(reopened.blockSettings(0)->modelSize == 0.0f && reopened.blockSettings(1)->modelSize == 1.0f &&
+      require(restoredBoth(reopened) &&
                   !reopened.blockSettings(0)->normalizeModel && reopened.blockSettings(1)->normalizeModel,
               "Restoring a rig must keep saved tiers and normalization");
       reopened.loadModel(argv[2], true);
-      require(reopened.blockSettings(2)->modelSize == 0.0f, "New blocks must use the current A2-Lite default");
+      require(matchesTier(reopened, 2, false), "New blocks must use the current A2-Lite default");
       reopened.loadPreset(presetPath);
-      require(reopened.blockCount() == 2 && reopened.blockSettings(0)->modelSize == 0.0f &&
-                  reopened.blockSettings(1)->modelSize == 1.0f,
+      require(reopened.blockCount() == 2 && restoredBoth(reopened),
               "Loading a preset must preserve both saved A2 tiers");
       std::cout << "A2 defaults and normalization preserve existing blocks, host state, and saved presets.\n"
                 << "Compact and serial normalization match and differ from disabled normalization.\n";

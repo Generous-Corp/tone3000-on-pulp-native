@@ -95,9 +95,9 @@ HostPtr restore(const std::vector<std::uint8_t>& state) {
   auto host = std::make_unique<Host>(createDeterministicTone3000);
   require(host->load_state(state), "fresh instance rejected saved state");
   auto& processor = static_cast<t3k::Processor&>(*host->processor());
-  if (processor.blockHasTiers(0))
-    require(processor.blockSettings(0)->modelSize == 0.0f,
-            "deterministic restored control did not retain the Lite tier");
+  if (auto options = processor.blockTierOptions(0))
+    require(options->low(),
+            "deterministic restored control did not retain the lower tier");
   host->prepare(48000, static_cast<int>(blockFrames), 2, 2);
   require(host->save_state() == state, "fresh instance changed saved state after prepare");
   return host;
@@ -107,9 +107,9 @@ HostPtr restoreWithGains(const std::vector<std::uint8_t>& state, float input, fl
   auto host = std::make_unique<Host>(createDeterministicTone3000);
   require(host->load_state(state), "gain control rejected saved state");
   auto& processor = static_cast<t3k::Processor&>(*host->processor());
-  if (processor.blockHasTiers(0))
-    require(processor.blockSettings(0)->modelSize == 0.0f,
-            "deterministic gain control did not retain the Lite tier");
+  if (auto options = processor.blockTierOptions(0))
+    require(options->low(),
+            "deterministic gain control did not retain the lower tier");
   auto settings = processor.blockSettings(0);
   require(settings.has_value(), "gain control lost its model block");
   settings->input = input;
@@ -131,9 +131,9 @@ HostPtr makeDirect(const std::filesystem::path& model, std::size_t index, bool e
   settings->input = 0.42f + static_cast<float>(index) * 0.04f;
   settings->output = 0.58f - static_cast<float>(index) * 0.03f;
   require(processor.setBlockSettings(0, *settings), "direct control settings failed");
-  if (processor.blockHasTiers(0))
-    require(processor.blockSettings(0)->modelSize == 0.0f,
-            "deterministic direct control did not select the Lite tier");
+  if (auto options = processor.blockTierOptions(0))
+    require(options->low(),
+            "deterministic direct control did not select the lower tier");
   host->prepare(48000, static_cast<int>(blockFrames), 2, 2);
   return host;
 }
