@@ -170,7 +170,7 @@ class SDKChecks(SDKFixture):
         self.apple_calls.assert_not_called()
 
     def test_rejects_identical_archive_replacement_during_stamp_check(self):
-        def replace(command):
+        def replace(command, fd):
             if "-gU" in command:
                 replacement = self.fixture.root / "replacement.a"
                 shutil.copy2(self.archive, replacement)
@@ -180,6 +180,28 @@ class SDKChecks(SDKFixture):
         self.apple_calls.side_effect = replace
         with self.assertRaisesRegex(stamps.VerificationError, "archive changed"):
             self.check()
+
+    def test_dawn_commit_is_bound_to_frozen_tar_during_prefix_swap(self):
+        # Simulate a different extracted view only during the pin lookup.
+        # The frozen tar must determine which Dawn revision inspectors use.
+        original = sdk.read_record
+        def alternate(path):
+            value = original(path)
+            if path == self.pins:
+                value["dawn"]["commit"] = "4" * 40
+            return value
+        with patch.object(sdk, "read_record", side_effect=alternate):
+            result = self.check()
+        self.assertEqual(result.runtime_pins, original(self.pins))
+
+    def test_frozen_pins_reject_duplicate_and_nonfinite_values(self):
+        valid = self.pins.read_bytes()
+        for field in (b'"dawn": {},', b'"x": NaN,', b'"x": 1e400,'):
+            self.pins.write_bytes(b'{' + field + valid[1:])
+            self.pack_sdk()
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.check()
+        self.apple_calls.assert_not_called()
 
     def test_inspected_bytes_match_the_frozen_sdk_tar(self):
         inspect = stamps.verify_archive
@@ -427,10 +449,10 @@ handoff = build_handoff(root, sdk_source_sha=sys.argv[2], platform=sys.argv[3], 
     def test_unrelated_sibling_creation_does_not_invalidate_the_sdk(self):
         verify_release = sdk.verify_sdk_release
 
-        def concurrent_output(args, vellum_hash):
+        def concurrent_output(args, vellum_hash, pins):
             (args.sdk_prefix.parent / "other-build").mkdir()
             (args.sdk_prefix.parent / "other.log").write_text("unrelated")
-            return verify_release(args, vellum_hash)
+            return verify_release(args, vellum_hash, pins)
 
         with patch.object(sdk, "verify_sdk_release", side_effect=concurrent_output):
             self.check()

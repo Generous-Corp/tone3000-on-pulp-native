@@ -52,9 +52,13 @@ def _sha(value: str, label: str) -> str:
     return value.lower()
 
 
-def _run(command: Sequence[str]) -> str:
+def _run(command: Sequence[str], fd: int) -> str:
     try:
-        result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)
+        # On macOS, opening /dev/fd/N duplicates the same file description.
+        # Reset its offset for each child, which inherits only this extra fd.
+        os.lseek(fd, 0, os.SEEK_SET)
+        result = subprocess.run(command, check=True, capture_output=True, text=True,
+                                pass_fds=(fd,), timeout=60)
         if result.stderr.strip():
             raise VerificationError(f"Apple tool reported an archive problem: {result.stderr.strip()}")
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
@@ -92,41 +96,55 @@ def _parse_nm(output: str, archive: Path) -> Dict[str, Symbol]:
 
 
 def _field(block: str, name: str) -> str:
-    values = re.findall(rf"^[ \t]*{re.escape(name)}[ \t]+(\S+)[ \t]*$", block, re.MULTILINE)
-    if len(values) != 1:
-        raise VerificationError(f"otool section requires one {name}")
-    return values[0]
+    fields = [line.strip() for line in block.splitlines()
+              if re.match(rf"{re.escape(name)}\b", line.lstrip())]
+    if len(fields) == 1:
+        match = re.fullmatch(rf"{re.escape(name)}[ \t]+(\S+)", fields[0])
+        if match:
+            return match[1]
+    raise VerificationError(f"otool section requires one well-formed {name}")
 
 
 def _const_section(load_commands: str, archive_member: str) -> Tuple[int, int]:
     objects = re.findall(r"(?m)^MH_MAGIC_64\s+ARM64\s+\S+\s+\S+\s+OBJECT\s+", load_commands)
-    if (len(objects) != 1 or load_commands.count("Mach header") != 1
+    if (not load_commands.startswith(archive_member + ":\nMach header\n")
+            or len(objects) != 1 or load_commands.count("Mach header") != 1
             or "LC_SEGMENT_64" not in load_commands):
         raise VerificationError(f"{archive_member} is not an arm64 Mach-O member")
     sections = []
     for block in re.split(r"(?m)^Section\s*$", load_commands)[1:]:
-        if _field(block, "sectname") != "__const" or _field(block, "segname") != "__TEXT":
+        section, segment = _field(block, "sectname"), _field(block, "segname")
+        if (section, segment) != ("__const", "__TEXT"):
             continue
-        try:
-            address, size = (_field(block, field) for field in ("addr", "size"))
-            sections.append((int(address, 16), int(size, 16)))
-        except ValueError as exc:
-            raise VerificationError(f"{archive_member} has invalid __TEXT,__const metadata") from exc
+        address, size = (_field(block, field) for field in ("addr", "size"))
+        if not all(re.fullmatch(r"0x[0-9a-fA-F]{16}", value) for value in (address, size)):
+            raise VerificationError(f"{archive_member} has invalid __TEXT,__const metadata")
+        sections.append((int(address, 16), int(size, 16)))
     if len(sections) != 1 or sections[0][1] == 0:
         raise VerificationError(f"{archive_member} must have one non-empty __TEXT,__const section")
     return sections[0]
 
 
 def _otool_bytes(output: str, start_address: int, expected_size: int, archive_member: str) -> bytes:
+    lines = output.splitlines()
+    if lines[:2] != [archive_member + ":", "Contents of (__TEXT,__const) section"]:
+        raise VerificationError(f"wrong __TEXT,__const dump for {archive_member}")
     data = bytearray()
-    for line in output.splitlines():
-        if not re.match(r"^\s*[0-9a-fA-F]{16}\s", line):
-            continue
-        address, *words = line.split()
+    for line in lines[2:]:
+        fields = line.split()
+        if len(fields) < 2 or not re.fullmatch(r"[0-9a-fA-F]{16}", fields[0]):
+            raise VerificationError(f"invalid __TEXT,__const row for {archive_member}")
+        address, *words = fields
         if int(address, 16) != start_address + len(data):
             raise VerificationError(f"non-contiguous __TEXT,__const in {archive_member}")
+        # Each row contains up to four little-endian words. Apple prints
+        # a trailing partial word as individual bytes on the last row.
+        remaining = min(16, expected_size - len(data))
+        widths = [8] * (remaining // 4) + [2] * (remaining % 4)
+        if [len(word) for word in words] != widths:
+            raise VerificationError(f"invalid __TEXT,__const row length for {archive_member}")
         for word in words:
-            if not re.fullmatch(r"[0-9a-fA-F]{8}|[0-9a-fA-F]{2}", word):
+            if not re.fullmatch(r"[0-9a-fA-F]+", word):
                 raise VerificationError(f"invalid __TEXT,__const bytes for {archive_member}")
             data.extend(bytes.fromhex(word)[::-1])
     if len(data) != expected_size:
@@ -136,17 +154,17 @@ def _otool_bytes(output: str, start_address: int, expected_size: int, archive_me
     return bytes(data)
 
 
-def _check_symbol(archive: Path, symbol_name: str, symbol: Symbol, expected: bytes) -> None:
+def _check_symbol(archive: Path, fd: int, symbol_name: str, symbol: Symbol, expected: bytes) -> None:
     if symbol.segment != "__TEXT" or symbol.section != "__const":
         raise VerificationError(f"{symbol_name} does not point to __TEXT,__const")
     member = f"{archive}({symbol.member})"
-    load_commands = _run(("/usr/bin/otool", "-arch", "arm64", "-hvl", member))
+    load_commands = _run(("/usr/bin/otool", "-arch", "arm64", "-hvl", member), fd)
     section_address, section_size = _const_section(load_commands, member)
     offset = symbol.address - section_address
     if offset < 0 or offset >= section_size:
         raise VerificationError(f"{symbol_name} points outside __TEXT,__const in {member}")
     section = _otool_bytes(
-        _run(("/usr/bin/otool", "-arch", "arm64", "-s", "__TEXT", "__const", member)),
+        _run(("/usr/bin/otool", "-arch", "arm64", "-s", "__TEXT", "__const", member), fd),
         section_address,
         section_size,
         member,
@@ -177,13 +195,16 @@ def verify_archive(archive: Path, source_sha: str, dawn_sha: str, *,
                 raise VerificationError(f"archive changed during read: {archive}")
             if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
                 raise VerificationError(f"GPU audio library differs from verified SDK archive: {archive}")
-            with tempfile.TemporaryDirectory(prefix="pulp-stamps-") as folder:
-                snapshot = Path(folder) / "library.a"
-                snapshot.write_bytes(raw)
-                snapshot.chmod(0o400)
-                before = _identity(snapshot.lstat())
-                symbols = _inspect(snapshot, raw, source_sha, dawn_sha)
-                if before != _identity(snapshot.lstat()) or snapshot.read_bytes() != raw:
+            # The tools must never resolve a name under the temporary root.
+            # Keep the unlinked file alive until the last tool exits.
+            with tempfile.TemporaryFile(buffering=0) as snapshot:
+                number = snapshot.fileno()
+                if os.fstat(number).st_nlink or snapshot.write(raw) != len(raw):
+                    raise VerificationError("failed to create private archive snapshot")
+                before = _identity(os.fstat(number))
+                symbols = _inspect(number, raw, source_sha, dawn_sha)
+                snapshot.seek(0)
+                if before != _identity(os.fstat(number)) or snapshot.read(len(raw) + 1) != raw:
                     raise VerificationError("private archive changed during inspection")
             if _identity(archive.lstat()) != _identity(info):
                 raise VerificationError(f"archive changed during inspection: {archive}")
@@ -193,32 +214,33 @@ def verify_archive(archive: Path, source_sha: str, dawn_sha: str, *,
                         source_sha, dawn_sha)
 
 
-def _inspect(archive: Path, raw: bytes, source_sha: str, dawn_sha: str) -> Dict[str, Symbol]:
+def _inspect(fd: int, raw: bytes, source_sha: str, dawn_sha: str) -> Dict[str, Symbol]:
+    archive = Path(f"/dev/fd/{fd}")
     if not raw.startswith(b"!<arch>\n"):
         raise VerificationError(f"expected ar archive: {archive}")
     for marker in (b"pulp source stamp:", b"pulp dawn revision:"):
         if raw.count(marker) != 1:
             raise VerificationError(f"missing or ambiguous {marker.decode()} in {archive}")
     symbols = _parse_nm(
-        _run(("/usr/bin/nm", "-arch", "arm64", "-gU", "-m", "-A", str(archive))), archive
+        _run(("/usr/bin/nm", "-arch", "arm64", "-gU", "-m", "-A", str(archive)), fd), archive
     )
     missing = [name for name in (SOURCE_SYMBOL, DAWN_SYMBOL) if name not in symbols]
     if missing:
         raise VerificationError(f"missing required symbol(s) in {archive}: {', '.join(missing)}")
     # Apple otool selects an archive member by name. A second object with
     # the same name need not export a stamp and would be invisible to nm -gU.
-    members = _run(("/usr/bin/ar", "-t", str(archive))).splitlines()
+    members = _run(("/usr/bin/ar", "-t", str(archive)), fd).splitlines()
     for symbol in symbols.values():
         if members.count(symbol.member) != 1:
             raise VerificationError(f"missing or ambiguous archive member: {symbol.member}")
     _check_symbol(
-        archive,
+        archive, fd,
         SOURCE_SYMBOL,
         symbols[SOURCE_SYMBOL],
         f"pulp source stamp: revision={source_sha} state=clean;".encode("ascii"),
     )
     _check_symbol(
-        archive,
+        archive, fd,
         DAWN_SYMBOL,
         symbols[DAWN_SYMBOL],
         f"pulp dawn revision: {dawn_sha};".encode("ascii"),

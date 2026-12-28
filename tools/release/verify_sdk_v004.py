@@ -32,7 +32,11 @@ class VerifiedSDK(NamedTuple):
 
 
 def read_record(path):
-    record = json.loads(path.read_bytes(), object_pairs_hook=gate.unique_fields)
+    return parse_record(path.read_bytes(), path)
+
+
+def parse_record(data, path):
+    record = json.loads(data, object_pairs_hook=gate.unique_fields)
     require(isinstance(record, dict), f"expected a JSON object: {path}")
     json.dumps(record, allow_nan=False)  # Reject NaN, infinities and numeric overflow.
     return record
@@ -62,6 +66,7 @@ def verify_sdk_tree(prefix, archive):
     require(disk, "empty Pulp SDK prefix")
     disk["pulp-sdk"] = prefix
     gpu_library = None
+    pins = None
     with tarfile.open(fileobj=archive, mode="r|gz") as stream:
         for member in stream:
             # tarfile already strips the slash on directory names. Pop each entry only once.
@@ -76,18 +81,26 @@ def verify_sdk_tree(prefix, archive):
                         and path.stat().st_nlink == 1 and path.stat().st_size == member.size,
                         f"invalid SDK file: {member.name}")
                 is_gpu = member.name == "pulp-sdk/lib/libpulp-gpu-audio.a"
+                is_pins = member.name == "pulp-sdk/share/pulp/runtime-pins.json"
                 if is_gpu:
                     gpu_library = hashlib.sha256()
+                if is_pins:
+                    require(member.size <= 1024 * 1024, "oversized SDK runtime pins")
+                    pins = bytearray()
                 with stream.extractfile(member) as src, path.open("rb") as dst:
                     for block in iter(lambda: src.read(1024 * 1024), b""):
                         if is_gpu:
                             gpu_library.update(block)
+                        if is_pins:
+                            pins.extend(block)
                         require(dst.read(len(block)) == block, f"changed SDK file: {member.name}")
     require(not disk, f"extra SDK files: {sorted(disk)[:3]}")
-    return gpu_library.hexdigest() if gpu_library else None
+    require(pins is not None, "missing SDK runtime pins")
+    return (gpu_library.hexdigest() if gpu_library else None,
+            parse_record(pins, "archived share/pulp/runtime-pins.json"))
 
 
-def verify_sdk_release(args, vellum_hash):
+def verify_sdk_release(args, vellum_hash, pins):
     prefix = args.sdk_prefix
     marker_path = prefix / "sdk-provenance.json"
     require(marker_path.is_file() and not marker_path.is_symlink(), "expected regular SDK provenance")
@@ -132,12 +145,10 @@ def verify_sdk_release(args, vellum_hash):
             and bundled["manifest_sha256"] == bundled.get("lock_sdk_manifest_digest") == sdk["manifest_digest"]
             and bundled["archive_sha256"] == bundled.get("lock_sdk_digest") == sdk["digest"] == vellum_hash,
             "Vellum archive does not match the Pulp release lock and bundled record")
-    pins = read_record(prefix / "share/pulp/runtime-pins.json")
     pulp = pins.get("pulp")
     require(isinstance(pulp, dict) and pulp.get("sdk_version") == args.sdk and pulp.get("source_git_sha") == args.pulp
             and pulp.get("source_git_dirty") is False and pulp.get("build_type") == "Release",
             "runtime pins differ from approved Pulp release")
-    return pins
 
 
 def sdk_identity(prefix):
@@ -159,8 +170,8 @@ def verify(args, *, diagnostic_only=False):
         require(prefix.is_dir() and not prefix.is_symlink(), "expected a regular Pulp SDK prefix")
         before = sdk_identity(prefix)
         snapshot.seek(0)
-        library_sha256 = verify_sdk_tree(prefix, snapshot)
-        pins = verify_sdk_release(args, vellum_hash)
+        library_sha256, pins = verify_sdk_tree(prefix, snapshot)
+        verify_sdk_release(args, vellum_hash, pins)
         sdk = prefix / "share/pulp/vellum-sdk" / args.vellum_version / "sdk/lib"
         require((sdk / name).read_bytes() == image, "Pulp SDK provider differs from Vellum archive")
         # Only exact historical pins predate the stamp requirement. Diagnostic
@@ -174,7 +185,7 @@ def verify(args, *, diagnostic_only=False):
             require(library_sha256, "GPU audio library missing from verified SDK archive")
             a2_sdk_stamps.verify_archive(prefix / "lib/libpulp-gpu-audio.a", args.pulp, dawn["commit"],
                                          expected_sha256=library_sha256)
-        # Both verifiers reopen files by name. Recheck against the frozen archive
+        # The tagged verifier uses paths. Recheck against the frozen archive
         # and reject replaced or edited-then-restored entries, even with identical bytes.
         snapshot.seek(0)
         verify_sdk_tree(prefix, snapshot)

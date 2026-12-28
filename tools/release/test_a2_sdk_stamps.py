@@ -1,5 +1,6 @@
 """Synthetic parser controls and a real Apple arm64 archive round trip."""
 
+import os
 import platform
 import subprocess
 import sys
@@ -34,7 +35,7 @@ class StampFixture(unittest.TestCase):
     def write_archive(self):
         self.archive.write_bytes(self.header + b"\0".join(self.members.values()) + self.trailing_bytes)
 
-    def apple(self, command):
+    def apple(self, command, fd=None):
         if Path(command[0]).name == "ar":
             return "\n".join(self.inventory) + "\n"
         if Path(command[0]).name == "nm":
@@ -46,7 +47,7 @@ class StampFixture(unittest.TestCase):
             return (f"{command[-1]}:\nMach header\n"
                     f"MH_MAGIC_64 {self.machine} ALL 0x00 OBJECT 5 616 SUBSECTIONS_VIA_SYMBOLS\n"
                     f"Load command 0\n cmd LC_SEGMENT_64\nSection\n sectname __const\n"
-                    f" segname __TEXT\n addr 0x1a58\n size {hex(len(data))}\n offset 392\n")
+                    f" segname __TEXT\n addr 0x0000000000001a58\n size 0x{len(data):016x}\n offset 392\n")
         lines = [f"{command[-1]}:", "Contents of (__TEXT,__const) section"]
         for i in range(0, len(data), 16):
             row = data[i:i + 16]
@@ -133,11 +134,65 @@ class StampTests(StampFixture):
                     valid + "Section\n sectname __const\n segname __TEXT\n " + field + "\n",
                     "test.a(source.o)")
 
+    def test_duplicate_malformed_section_fields_are_fatal(self):
+        member = "test.a(source.o)"
+        valid = self.apple(("/usr/bin/otool", "-hvl", member))
+        for field in ("addr 0x0 extra", "size", "addr: broken", "size -56", "segname", "sectname "):
+            with self.subTest(field=field), self.assertRaises(stamps.VerificationError):
+                stamps._const_section(valid + f" {field}\n", member)
+
+    def test_malformed_single_field_and_truncated_rows(self):
+        member = "test.a(source.o)"
+        valid = self.apple(("/usr/bin/otool", "-hvl", member))
+        for value in ("0x1a58", "1a58", "+0x1a58", "0x0000000000001a5z"):
+            with self.subTest(value=value), self.assertRaises(stamps.VerificationError):
+                stamps._const_section(valid.replace("0x0000000000001a58", value), member)
+        header = member + ":\nContents of (__TEXT,__const) section\n"
+        split = "0000000000000000 12345678\n0000000000000004 11223344"
+        with self.assertRaises(stamps.VerificationError):
+            stamps._otool_bytes(header + split, 0, 8, member)
+
+    def test_dump_must_exactly_identify_member_section_and_rows(self):
+        member = "test.a(source.o)"
+        lines = [member + ":", "Contents of (__TEXT,__const) section", "0000000000000000 01"]
+        self.assertEqual(stamps._otool_bytes("\n".join(lines), 0, 1, member), b"\x01")
+        for report in (lines[2:], lines[1:], lines[:1] + lines[2:],
+                       ["other.a(source.o):"] + lines[1:], lines[:2] + lines[1:],
+                       [lines[0], "Contents of (__DATA,__const) section", lines[2]],
+                       lines + ["garbled data"], lines + ["0000000000000001  "]):
+            with self.subTest(report=report), self.assertRaises(stamps.VerificationError):
+                stamps._otool_bytes("\n".join(report), 0, 1, member)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS descriptor semantics")
+    def test_moving_temporary_ancestor_cannot_redirect_tool_input(self):
+        with tempfile.TemporaryDirectory() as temp:
+            parent = Path(temp) / "temporary"
+            moved = Path(temp) / "moved"
+            parent.mkdir()
+            calls = []
+            expected = self.archive.read_bytes()
+            def inspect(command, fd):
+                path = Path(command[-1].rsplit("(", 1)[0])
+                if not calls:
+                    parent.rename(moved)
+                    parent.mkdir()
+                calls.append(path)
+                self.assertEqual(path.parent, Path("/dev/fd"))
+                self.assertEqual(fd, int(path.name))
+                self.assertEqual(os.fstat(fd).st_nlink, 0)
+                self.assertEqual(os.pread(fd, len(expected) + 1, 0), expected)
+                return self.apple(command)
+            with patch.object(tempfile, "tempdir", str(parent)), \
+                    patch.object(stamps, "_run", side_effect=inspect):
+                stamps.verify_archive(self.archive, self.source, self.dawn)
+            self.assertEqual(len(calls), 6)
+            self.assertEqual(len(set(calls)), 1)
+
     def test_inspection_uses_private_bytes_and_rejects_replacement(self):
         original = self.archive.read_bytes()
         inputs = []
 
-        def replace(command):
+        def replace(command, fd):
             path = Path(command[-1].rsplit("(", 1)[0])
             if not inputs:
                 other = self.archive.with_suffix(".new")
@@ -152,7 +207,8 @@ class StampTests(StampFixture):
         self.assertGreaterEqual(len(inputs), 5)
         self.assertEqual(len(set(inputs)), 1)
         self.assertNotEqual(inputs[0], self.archive)
-        self.assertFalse(inputs[0].exists())
+        with self.assertRaises(OSError):
+            os.fstat(int(inputs[0].name))
 
     @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64",
                          "Apple arm64 assembler and archive tools required")
