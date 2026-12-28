@@ -476,8 +476,14 @@ class StagingTest(unittest.TestCase):
 
         configure("requires all production calibration", T3K_A2_TIMING_MANIFEST="",
                   T3K_A2_TIMING_MANIFEST_SHA256="")
-        configure("requires a calibrated provider", _t3k_a2_api="OFF")
-        configure(_t3k_a2_api="ON")
+        # Missing, disabled and unrecognized declarations must fail closed.
+        configure("requires a calibrated provider", _t3k_a2_api="ON")
+        for declaration in ("OFF", "", "unknown"):
+            configure("requires a calibrated provider", _t3k_a2_api="ON",
+                      PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO=declaration)
+        configure("requires a calibrated provider", _t3k_a2_api="OFF",
+                  PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON")
+        configure(_t3k_a2_api="ON", PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON")
         private = build / "A2AdmissionEvidence/TONE3000 Native Preview.app/Contents"
         result = build_targets("all")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
