@@ -29,6 +29,7 @@ class Publication(unittest.TestCase):
             "schema": "tone3000.installer-validation.v2", "version": "0.0.4", "team": "D" * 10,
             "pace_verified_aax_sha256": "1" * 64, "a2_calibration_receipt_sha256": "2" * 64,
             "a2_timing_manifest_sha256": "4" * 64,
+            "a2_release_pair": ["Mac123,4-25A100a-lite.json", "Mac123,4-25A100a-full.json"],
             "package_sha256": "f" * 64, "package_size": 23456, "source": "a" * 40, "pulp": "b" * 40,
             "sdk": "9.9.9", "sdk_archive_sha256": "c" * 64, "vellum_version": "0.2.13",
             "vellum_archive_sha256": "d" * 64,
@@ -74,6 +75,21 @@ class Publication(unittest.TestCase):
         self.assertEqual(result["a2_calibration_receipt_sha256"], calibration)
         self.assertEqual(result["a2_timing_manifest_sha256"], timing)
         self.assertEqual({item[0] for item in result["assets"].values()}, {35, 36})
+
+    def test_stale_or_ineligible_pair_stops_before_github(self):
+        lite, full = self.record["a2_release_pair"]
+        for pair in (None, [lite], [full, full], [lite, "Mac123,4-25A101-full.json"],
+                     [lite, "Mac9,6-25A100a-full.json"], ["bad-lite.json", "bad-full.json"],
+                     ["MacBookPro18,4-26C62-lite.json", "MacBookPro18,4-26C62-full.json"]):
+            record = dict(self.record, a2_release_pair=pair)
+            if pair is None:
+                del record["a2_release_pair"]  # Legacy receipt with both valid independent pins.
+            self.receipt.write_text(json.dumps(record))
+            self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+            for phase in ("draft", "public"):
+                with self.subTest(pair=pair, phase=phase):
+                    self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
+                                                [self.tag], phase, reject=True), 0)
 
     def test_rehearsal_without_calibration_stops_before_github(self):
         record = self.record.copy()

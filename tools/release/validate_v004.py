@@ -880,6 +880,8 @@ def _check_a2_calibration_evidence(receipt, found):
             bundle / "Contents/MacOS" / NAME, receipt["timing"], approval["manifest_sha256"],
             approval["sdk_version"], approval["provider_build"], pins, records,
             approval["pulp_commit"], approval["dawn_revision"])
+    # All five payloads matched the same pins. Reuse the last verified bytes.
+    return timing_gate.release_pair(receipt["timing"], records)
 
 
 def check_payloads(root, args, sdk_hash, vellum_hash, provider, *, a2_receipt=None):
@@ -953,9 +955,9 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider, *, a2_receipt=No
             # signed tree, including the signature link, to the host check.
             verified_aax = bundle_sha256(bundle)
         print(f"PASS: {fmt} payload, provenance and Apple signature", file=sys.stderr)
-    _check_a2_calibration_evidence(a2_receipt, found)
+    release_pair = _check_a2_calibration_evidence(a2_receipt, found)
     unchanged()
-    return verified_aax
+    return verified_aax, release_pair
 
 
 class ReleaseSDK(NamedTuple):
@@ -1121,8 +1123,8 @@ def validate(args, *, inspect_only=False):
         installer("xcrun", "stapler", "validate", pkg)
         installer("spctl", "--assess", "--type", "install", pkg)
         installer("pkgutil", "--expand-full", pkg, root)
-        verified_aax = check_payloads(root, args, sdk_hash, vellum_hash, provider,
-                                      a2_receipt=a2_receipt)
+        verified_aax, release_pair = check_payloads(root, args, sdk_hash, vellum_hash, provider,
+                                                   a2_receipt=a2_receipt)
         assert_pinned()
         require(package_sha256(pkg) == digest, "package snapshot changed during validation")
         assert_pinned()
@@ -1140,6 +1142,10 @@ def validate(args, *, inspect_only=False):
     require(a2_receipt is not None,
             "Release requires a pinned A2 calibration staging receipt and timing manifest. "
             "Use --inspect-only for uncalibrated rehearsals.")
+    require(release_pair is not None,
+            "Release requires a supported A2 Lite/Full pair on one hardware model and macOS build "
+            "with 12 passing cells and 9 measured worker shapes per tier. Use --inspect-only for diagnostics.")
+    receipt["a2_release_pair"] = release_pair
     receipt["a2_calibration_receipt_sha256"] = a2_receipt["sha256"]
     receipt["a2_timing_manifest_sha256"] = a2_receipt["approved"]["timing_manifest_sha256"]
     return receipt

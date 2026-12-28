@@ -3,7 +3,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from a2_measured_timing import measured_header, timing_link_blob
+from a2_measured_timing import (_EVIDENCE_ONLY, _filename, _has_selectable_timing_pair,
+                                measured_header, timing_link_blob)
 from stage_a2_calibration import SHA256, open_directory, open_file, require
 from stage_a2_timing import MAX_MANIFEST, executable_identity, timing_identity
 
@@ -29,6 +30,52 @@ def approved_timing(args, calibrated):
     require(len(raw) == info.st_size and hashlib.sha256(raw).hexdigest() == pin,
             "A2 timing manifest SHA-256 mismatch")
     return raw
+
+
+def supported_pair(filenames):
+    """Return one canonical Lite/Full pair on the same hardware and macOS build."""
+    targets = {}
+    for name in filenames:
+        if name != _EVIDENCE_ONLY:
+            model, build, tier = _filename(name)
+            targets.setdefault((model, build), {})[tier] = name
+    for target in sorted(targets):
+        tiers = targets[target]
+        if "lite" in tiers and "full" in tiers:
+            return [tiers["lite"], tiers["full"]]
+    return None
+
+
+def _measured_shape(shape, record):
+    if "worker_unavailable_sha256" in shape:
+        return False
+    for lane in ("single", "four"):
+        values = shape.get(lane)
+        if not isinstance(values, dict):
+            return False
+        for field in ("submission_allowance_ns", "shortest_outer_gap_ns"):
+            value = values.get(field)
+            if type(value) is not int or value <= 0:
+                return False
+    # Use the generator's exact callback budget for each shape in isolation.
+    # The generator needs at least one selectable shape. Release needs all nine.
+    return _has_selectable_timing_pair(record, [shape])
+
+
+def release_pair(timing, records):
+    # verify_linked_table already checked canonical, unique shapes and bound
+    # each filename to its machine, tier and digest. Keep the original cells.
+    eligible = []
+    for entry in json.loads(timing)["records"]:
+        name = entry["filename"]
+        record = json.loads(records[name])
+        cells = record["cells"]
+        shapes = entry["timings"]
+        if len(cells) != 12 or not all(cell["passed"] is True for cell in cells):
+            continue
+        if len(shapes) == 9 and all(_measured_shape(shape, record) for shape in shapes):
+            eligible.append(name)
+    return supported_pair(eligible)
 
 
 def verify_linked_table(binary, timing, calibration_hash, sdk, provider, pins, records, pulp, dawn):
