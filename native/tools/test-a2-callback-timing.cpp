@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
@@ -138,7 +139,7 @@ void checkMeasuredBounds(const CellExpectation& cell) {
   for (unsigned i = 0; i < 512; ++i) {
     const auto count = modelFramesForCallback(chain, cell);
     require(schedule.beginCallback(stamp, cell.host_frames, true), "ordinary measured jitter stopped the clock");
-    const auto block = schedule.slice(pending, count, count);
+    const auto block = schedule.slice(pending, count, count).next();
     require(!schedule.stopped() && block.valid == (pending + count >= model_quantum_frames),
             "steady jitter changed a dispatch");
     if (block.valid)
@@ -153,12 +154,58 @@ void checkMeasuredBounds(const CellExpectation& cell) {
           "missed the first short gap or lost its evidence");
 }
 
+// Callback 12 can start with 124 converted frames carried over. A single
+// 132-frame slice then closes two blocks. A boundary between them must not
+// change either deadline or leak one timing into the trailing seven frames.
+void checkMixedSlices() {
+  using namespace t3k::a2;
+  const auto run = [](std::initializer_list<unsigned> partitions) {
+    CallbackSchedule clock(prepareCallbackTiming(44100, 128));
+    unsigned accumulated = 0;
+    for (unsigned i = 1; i <= 11; ++i) {
+      const auto end = i * 128u * 48000u / 44100u;
+      require(clock.beginCallback(i * 128'000'000'000ULL / 44100, 128, true),
+              "lost a mixed-slice setup callback");
+      clock.slice(accumulated % 128, end - accumulated, end - accumulated);
+      accumulated = end;
+    }
+    const auto start = 12 * 128'000'000'000ULL / 44100;
+    require(accumulated % 128 == 124 && clock.beginCallback(start, 128, true),
+            "wrong mixed-slice starting phase");
+    unsigned remaining = 139, seen = 0;
+    for (const auto count : partitions) {
+      const auto expected = (accumulated % 128 + count) / 128;
+      auto timings = clock.slice(accumulated % 128, count, remaining);
+      require(!clock.stopped(), "valid mixed slice stopped");
+      unsigned got = 0;
+      const auto consume = [&](CallbackTiming timing) {
+        require(timing.valid && seen < 2 && timing.blocks_after == 1 - seen &&
+                    timing.callback_start_ns == start && timing.max_blocks_per_callback == 2 &&
+                    timing.min_callback_gap_ns == 128'000'000'000ULL / 44100,
+                "mixed-slice countdown changed");
+        ++got;
+        ++seen;
+      };
+      while (timings.valid()) consume(timings.next());
+      require(got == expected, "mixed slice lost or borrowed a block timing");
+      remaining -= count;
+      accumulated += count;
+    }
+    require(!remaining && seen == 2, "mixed-slice stream lost a dispatch");
+  };
+  run({4, 128, 7});
+  run({132, 7});
+  run({139});
+  run({3, 129, 7});
+  run({4, 127, 8});
+}
+
 void checkScheduleStops() {
   using namespace t3k::a2;
   const auto cell = prepareCallbackTiming(48000, 32);
   for (const auto frames : {0u, 16u, 31u, 32u, 33u, 128u}) {
     CallbackSchedule clock(cell);
-    require(clock.beginCallback(100, 32, true) && !clock.slice(0, 32, 32).valid,
+    require(clock.beginCallback(100, 32, true) && !clock.slice(0, 32, 32).valid(),
             "partial first quantum should have no timing");
     require(!clock.beginCallback(1'000'100, frames, frames != 32) &&
                 !clock.beginCallback(2'000'100, 32, true) && clock.stopped(),
@@ -171,35 +218,35 @@ void checkScheduleStops() {
   }
   // Reproduces a strictly increasing but impossible 44.1 kHz timeline.
   CallbackSchedule early(prepareCallbackTiming(44100, 128));
-  require(early.beginCallback(100, 128, true) && early.slice(0, 139, 139).valid,
+  require(early.beginCallback(100, 128, true) && early.slice(0, 139, 139).valid(),
           "control did not dispatch the first block");
   require(!early.beginCallback(101, 128, true) && early.stopped() &&
-              !early.slice(11, 140, 140).valid && !early.beginCallback(10'000'000, 128, true),
+              !early.slice(11, 140, 140).valid() && !early.beginCallback(10'000'000, 128, true),
           "one-nanosecond host gap was allowed to keep the steady promise");
 
   CallbackSchedule empty(cell);
-  require(empty.beginCallback(100, 32, true) && !empty.slice(0, 32, 32).valid &&
+  require(empty.beginCallback(100, 32, true) && !empty.slice(0, 32, 32).valid() &&
               !empty.beginCallback(99 + cell.steady_callback_gap_ns, 32, true) && empty.stopped(),
           "an early callback without a complete quantum escaped the wall-clock bound");
 
   CallbackSchedule split(cell);
-  require(split.beginCallback(100, 32, true) && !split.slice(0, 8, 32).valid &&
-              !split.slice(8, 8, 32).valid && split.stopped(),
+  require(split.beginCallback(100, 32, true) && !split.slice(0, 8, 32).valid() &&
+              !split.slice(8, 8, 32).valid() && split.stopped(),
           "a split restarted the outer count before a block was due");
   CallbackSchedule missing(cell);
-  require(missing.beginCallback(100, 32, true) && !missing.slice(0, 8, 32).valid &&
+  require(missing.beginCallback(100, 32, true) && !missing.slice(0, 8, 32).valid() &&
               !missing.beginCallback(1'000'100, 32, true),
           "a new callback discarded an unfinished slice");
   CallbackSchedule interrupted(cell);
-  require(interrupted.beginCallback(100, 32, true) && !interrupted.slice(0, 32, 32).valid &&
-              interrupted.beginCallback(1'000'100, 32, true) && !interrupted.slice(32, 16, 16).valid &&
+  require(interrupted.beginCallback(100, 32, true) && !interrupted.slice(0, 32, 32).valid() &&
+              interrupted.beginCallback(1'000'100, 32, true) && !interrupted.slice(32, 16, 16).valid() &&
               interrupted.stopped(), "a retained stage ignored a partial upstream interruption");
   CallbackSchedule resetInPlace(cell);
-  require(resetInPlace.beginCallback(100, 32, true) && !resetInPlace.slice(0, 32, 32).valid &&
-              resetInPlace.beginCallback(1'000'100, 32, true) && !resetInPlace.slice(0, 32, 32).valid &&
+  require(resetInPlace.beginCallback(100, 32, true) && !resetInPlace.slice(0, 32, 32).valid() &&
+              resetInPlace.beginCallback(1'000'100, 32, true) && !resetInPlace.slice(0, 32, 32).valid() &&
               resetInPlace.stopped(), "a pending quantum vanished without a new preparation");
   CallbackSchedule gap(cell);
-  require(gap.beginCallback(100, 32, true) && !gap.slice(0, 32, 32).valid &&
+  require(gap.beginCallback(100, 32, true) && !gap.slice(0, 32, 32).valid() &&
               gap.beginCallback(1'000'100, 32, true) && !gap.beginCallback(2'000'100, 32, true),
           "a live stage restarted after a missing render");
 
@@ -212,7 +259,7 @@ void checkScheduleStops() {
       require(drift.beginCallback(i * 128'000'000'000ULL / 44100, 128, true),
               "premature drift refusal");
       const auto pending = (i - 1) * frames % model_quantum_frames;
-      const auto block = drift.slice(pending, 128, frames);
+      const auto block = drift.slice(pending, 128, frames).next();
       if (i == firstImpossible) {
         require(!block.valid && drift.stopped(), "impossible phase received a deadline");
       } else {
@@ -243,7 +290,7 @@ void checkSerialStarts(const CellExpectation& cell, const std::vector<unsigned>&
       const auto count = train[i] - skip;
       if (!count) continue;
       const auto blocks = (pending + count) / model_quantum_frames;
-      const auto timing = clock.slice(pending, count, count);
+      const auto timing = clock.slice(pending, count, count).next();
       if (clock.stopped() || timing.valid != (blocks != 0) ||
           (blocks && timing.blocks_after != blocks - 1)) {
         std::cerr << cell.rate << '/' << cell.host_frames << " upstream_quanta=" << delays
@@ -271,7 +318,7 @@ void checkResetPhases(const CellExpectation& cell, const std::vector<unsigned>& 
       const auto stamp = 1 + i * 1'000'000'000ULL * cell.host_frames / cell.rate;
       require(clock.beginCallback(stamp, cell.host_frames, true), "fresh clock rejected callback");
       for (auto left = train[i]; left; --left) {
-        const auto block = clock.slice(pending, 1, left);
+        const auto block = clock.slice(pending, 1, left).next();
         pending = (pending + 1) % model_quantum_frames;
         require(!clock.stopped() && block.valid == (pending == 0),
                 "node reset shifted a last-sample boundary");
@@ -351,10 +398,9 @@ void checkCell(const CellExpectation& cell) {
     auto cursor = prepared.beginCallback(start_ns, accumulated_model_frames,
                                          current_model_frames, cell.host_frames);
     require(clock.beginCallback(start_ns, cell.host_frames, true), "steady outer callback stopped");
-    const auto first = clock.slice(accumulated_model_frames % t3k::a2::model_quantum_frames,
-                                   current_model_frames, current_model_frames);
-    require(!clock.stopped() && first.valid == (expected != 0) &&
-                (!expected || first.blocks_after == expected - 1),
+    auto slice = clock.slice(accumulated_model_frames % t3k::a2::model_quantum_frames,
+                             current_model_frames, current_model_frames);
+    require(!clock.stopped() && slice.valid() == (expected != 0),
             "real converter violated the steady block clock");
     require(cursor.valid() == (expected != 0), "callback block count was rejected");
     if (expected != 0) {
@@ -369,6 +415,12 @@ void checkCell(const CellExpectation& cell) {
     }
     for (std::uint32_t block = 0; block < expected; ++block) {
       const auto timing = cursor.next();
+      const auto actual = slice.next();
+      require(actual.valid && actual.callback_start_ns == timing.callback_start_ns &&
+                  actual.min_callback_gap_ns == timing.min_callback_gap_ns &&
+                  actual.max_blocks_per_callback == timing.max_blocks_per_callback &&
+                  actual.blocks_after == timing.blocks_after,
+              "steady clock omitted or changed a dispatch");
       require(timing.valid && timing.callback_start_ns == start_ns &&
                   timing.min_callback_gap_ns == prepared.min_callback_gap_ns &&
                   timing.max_blocks_per_callback == prepared.max_blocks_per_callback &&
@@ -376,6 +428,7 @@ void checkCell(const CellExpectation& cell) {
               "callback timing cursor returned the wrong block metadata");
     }
     require(!cursor.valid() && !cursor.next().valid, "callback timing cursor returned too many blocks");
+    require(!slice.valid() && !slice.next().valid, "slice returned an extra dispatch");
     accumulated_model_frames += current_model_frames;
   }
 
@@ -397,11 +450,12 @@ void checkCell(const CellExpectation& cell) {
 int main() try {
   checkRejectedInputs();
   checkScheduleStops();
+  checkMixedSlices();
   for (const auto& cell : expected_cells) {
     checkMeasuredBounds(cell);
     checkCell(cell);
   }
-  std::cout << "A2 callback timing passed for 9 cells, serial starts, resets, splits, drift, measured jitter and long trains\n";
+  std::cout << "A2 callback timing passed for 9 cells, serial starts, resets, mixed double dispatches, drift, measured jitter and long trains\n";
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';

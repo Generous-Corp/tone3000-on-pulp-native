@@ -19,15 +19,16 @@ struct CallbackTiming {
 class CallbackTimingCursor {
 public:
   constexpr CallbackTiming next() noexcept {
-    if (!valid_ || blocks_remaining_ == 0) return {};
+    if (!valid()) return {};
     return {true, callback_start_ns_, min_callback_gap_ns_, --blocks_remaining_,
             max_blocks_per_callback_};
   }
 
-  constexpr bool valid() const noexcept { return valid_ && blocks_remaining_ != 0; }
+  constexpr bool valid() const noexcept { return valid_ && blocks_remaining_ > after_slice_; }
 
 private:
   friend struct PreparedCallbackTiming;
+  friend class CallbackSchedule;
 
   constexpr CallbackTimingCursor() noexcept = default;
 
@@ -45,6 +46,7 @@ private:
   std::uint64_t callback_start_ns_ = 0;
   std::uint64_t min_callback_gap_ns_ = 0;
   std::uint32_t blocks_remaining_ = 0;
+  std::uint32_t after_slice_ = 0;
   std::uint32_t max_blocks_per_callback_ = 0;
 };
 
@@ -181,7 +183,9 @@ public:
     return true;
   }
 
-  CallbackTiming slice(std::size_t pending, std::size_t count, std::size_t remaining) noexcept {
+  // The cursor yields exactly the blocks closed by this slice. Each timing
+  // still counts down to the end of the entire outer callback.
+  CallbackTimingCursor slice(std::size_t pending, std::size_t count, std::size_t remaining) noexcept {
     if (stopped_ || !start_ || !count || count > remaining ||
         remaining > cell_.maximum_model_frames || pending != pending_ ||
         (sliced_ ? remaining != remaining_ : !acceptPhase(pending, remaining))) {
@@ -199,9 +203,13 @@ public:
     lastDispatch_ = start_;
     auto cursor = cell_.beginCallback(start_, pending, static_cast<std::uint32_t>(remaining),
                                       cell_.host_block_frames);
-    const auto block = cursor.next();
-    if (!block.valid) stopped_ = true;
-    return block;
+    const auto due = static_cast<std::uint32_t>((pending + count) / model_quantum_frames);
+    if (!cursor.valid() || due > cursor.blocks_remaining_) {
+      stopped_ = true;
+      return {};
+    }
+    cursor.after_slice_ = cursor.blocks_remaining_ - due;
+    return cursor;
   }
 
   bool stopped() const noexcept { return stopped_; }
