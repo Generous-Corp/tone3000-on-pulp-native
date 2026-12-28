@@ -69,6 +69,7 @@ jobs:
           build="$project/build-acceptance"
           test -f "$T3K_SDK_ROOT/lib/cmake/Pulp/PulpConfig.cmake"
           python3 -B "$project/tools/release/test_distribution_resources.py"
+          python3 -B "$project/tools/release/test_a2_provider.py"
           cmake -S "$project/native" -B "$build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.4 -DPulp_DIR="$T3K_SDK_ROOT/lib/cmake/Pulp"
