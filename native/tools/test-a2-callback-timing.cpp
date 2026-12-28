@@ -216,6 +216,13 @@ void checkWorkerExclusions() {
   const auto result = select(excluded);
   require(!result && result.reason == Reason::worker_deadline_missed && select(other).valid,
           "Worker exclusion was lost or leaked to another shape");
+  auto held = approval;
+  held.recordId = "MacBookPro18,4-26C62-full.json";
+  held.tierId = "full";
+  const auto denied = selectMeasuredTiming(&held, held.recordId, held.sha256, held.tierId,
+                                           excluded.sample_rate, excluded.block_frames);
+  require(!denied && denied.reason == Reason::unstable_full_tier,
+          "A worker exclusion masked the held Full tier");
   const auto explanation = t3k::explainA2Gpu(timingSelectionReasonName(result.reason));
   require(explanation.detail.find("Using CPU") != std::string_view::npos &&
               explanation.summary == "A2 worker test failed" &&

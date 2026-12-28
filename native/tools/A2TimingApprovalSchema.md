@@ -79,7 +79,10 @@ synthesize a zero-frame row.
 
 Use separate short handoff runs at each of the nine rate and block combinations.
 Each key occurs exactly once in any order. A positive pair supplies both
-measurements in nanoseconds for both stream counts. If either trial has a
+measurements in nanoseconds for both stream counts. A held Full tier
+takes precedence over the table. On MacBookPro18,4 build 26C62, Full
+returns `unstable_full_tier` even if a caller supplies an excluded pair.
+For emitted tiers, if either trial has a
 reviewed worker deadline miss, the pair instead carries the nonzero digest
 of the worker manifest and empty lanes. After validating both tables, the
 selector returns `worker_deadline_missed` at both instance counts for this

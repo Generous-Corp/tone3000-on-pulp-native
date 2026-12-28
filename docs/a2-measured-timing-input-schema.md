@@ -51,9 +51,15 @@ must retain all 36 attempted trials, complete lanes and intact raw evidence.
 Only a measured deadline miss can use this form. An unrun, blocked or
 malformed trial invalidates the submission. Omit both lane objects on the
 excluded key. Both instance counts stay on CPU for this tier and shape.
-The independently pinned manifest covers these exclusions. The linked v3
-section stores the 32-byte worker digest on excluded keys and zeroes on
-measured keys.
+Before supplying the timing input, the evidence producer and independent
+reviewer must hash the retained worker manifest, verify the 36 raw trials,
+match each exclusion to the missed deadline, and record the reviewed
+manifest digest with the timing input pin. Stop if any step fails. The
+header generator and staging tool receive only the timing input and
+calibration data. They check digest syntax and consistency only. The linked
+v3 section stores the 32-byte worker digest on excluded keys and zeroes on
+measured keys. A matching table checksum cannot attest to that upstream
+review or authorize release.
 
 The staged bytes must be the producer's non-synthetic calibration JSON. The
 generator checks the canonical filename and tier, authenticated GPU identity,
