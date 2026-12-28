@@ -438,7 +438,9 @@ class StagingTest(unittest.TestCase):
             "add_library(Tone3000Native::Processor ALIAS Tone3000Native_Core)\n"
             "add_library(Pulp::host INTERFACE IMPORTED)\n"
             "option(_t3k_a2_api \"fixture provider\" ON)\n"
-            "t3k_add_a2_admission_renderer(Tone3000Native renderer.cpp 0.0.4)\n"
+            "if(NOT T3K_FORMAT_TEST_ONLY)\n"
+            "  t3k_add_a2_admission_renderer(Tone3000Native renderer.cpp 0.0.4)\n"
+            "endif()\n"
             "t3k_add_a2_calibration_resources(Tone3000Native)\n"
         )
         (fixture / "core.cpp").write_text(
@@ -452,7 +454,8 @@ class StagingTest(unittest.TestCase):
 
         def configure(failure=None, **extra):
             values = {"Python3_EXECUTABLE": sys.executable, **options,
-                      "T3K_A2_ADMISSION_RENDERER": "ON"}
+                      "T3K_A2_ADMISSION_RENDERER": "ON", "T3K_PROCESSOR_ONLY": "OFF",
+                      "T3K_FORMAT_TEST_ONLY": "OFF"}
             values.update(extra)
             result = subprocess.run(
                 ["cmake", "-S", fixture, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
@@ -499,22 +502,59 @@ class StagingTest(unittest.TestCase):
         self.assertTrue((build / "tone3000-render-model").is_file())
         self.assertFalse((build / "tone3000-render-model.app").exists())
 
-        # Turning off the diagnostic while retaining all shipping pins must
-        # refuse a stale app, even when its records still match.
-        configure(T3K_A2_ADMISSION_RENDERER="OFF")
-        retired = build_targets("Tone3000Native_Standalone")
-        self.assertNotEqual(retired.returncode, 0)
-        self.assertIn("Retired A2 evidence renderer", retired.stdout + retired.stderr)
+        # Restoring a different image need not trigger the linker. The
+        # explicit evidence target must still validate the linked bytes.
+        image = private / "MacOS/TONE3000 Native Preview"
+        original = image.read_bytes()
+        marker = b"T3K-A2-TIMING-LINK-v2"
+        self.assertEqual(original.count(marker), 1)
+        with self.subTest(mode="incremental"):
+            image.write_bytes(original.replace(marker, b"X" * len(marker)))
+            result = build_targets("Tone3000Native_A2Admission")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("mismatched timing", result.stdout + result.stderr)
+        image.write_bytes(original)
+        result = build_targets("Tone3000Native_A2Admission")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        # Reconfigure must catch a retired renderer even when the next
+        # build has no shipping bundles, no Python or a fresh cache.
+        off = {"T3K_A2_ADMISSION_RENDERER": "OFF"}
+        for mode in ({}, {"T3K_PROCESSOR_ONLY": "ON"}, {"T3K_FORMAT_TEST_ONLY": "ON"}):
+            with self.subTest(mode=mode):
+                configure("Retired A2 evidence renderer", **off, **mode)
         shutil.rmtree(build / "Tone3000Native_Standalone.app")
-        fresh = subprocess.run(
-            ["cmake", "--fresh", "-S", fixture, "-B", build, "-G", "Ninja",
-             "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE"],
-            text=True, capture_output=True, timeout=30,
-        )
-        self.assertEqual(fresh.returncode, 0, fresh.stderr)
-        stale = build_targets("Tone3000Native_Standalone")
-        self.assertNotEqual(stale.returncode, 0)
-        self.assertIn("Retired A2 evidence renderer", stale.stdout + stale.stderr)
+        with self.subTest(mode="fresh"):
+            fresh = subprocess.run(
+                ["cmake", "--fresh", "-S", fixture, "-B", build, "-G", "Ninja",
+                 "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE"],
+                text=True, capture_output=True, timeout=30,
+            )
+            self.assertNotEqual(fresh.returncode, 0)
+            self.assertIn("Retired A2 evidence renderer", fresh.stderr)
+
+        evidence = build / "A2AdmissionEvidence"
+        retained = fixture / "retained"
+        evidence.rename(retained)
+        for component in (evidence, evidence / "Release"):
+            component.parent.mkdir(exist_ok=True)
+            component.symlink_to(retained, target_is_directory=True)
+            with self.subTest(link=component):
+                configure("Linked A2 evidence", **off)
+            component.unlink()
+        evidence.rmdir()
+        # Exercise the CLI both before and after restoring a stale app to
+        # an already configured tree. No bundle target runs in this build.
+        for mode in ({}, {"T3K_PROCESSOR_ONLY": "ON"}, {"T3K_FORMAT_TEST_ONLY": "ON"}):
+            configure(**off, **mode)
+            clean = build_targets("tone3000-render-model")
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+            retained.rename(evidence)
+            with self.subTest(cli=mode):
+                stale = build_targets("tone3000-render-model")
+                self.assertNotEqual(stale.returncode, 0)
+                self.assertIn("Retired A2 evidence renderer", stale.stdout + stale.stderr)
+            evidence.rename(retained)
 
     @unittest.skipUnless(sys.platform == "darwin", "requires a Darwin CMake generator")
     def test_real_darwin_bundles_audit_after_clean_and_incremental_population(self):
