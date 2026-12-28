@@ -458,25 +458,93 @@ class ActiveA2AdmissionTests(unittest.TestCase):
             with self.subTest(begin=begin), self.assertRaisesRegex(ValueError, "independent"):
                 c.check()
 
+    @staticmethod
+    def copy_output_span(c, start, end, source=0, targets=(1, 2, 3)):
+        delay = c.args["latency"]
+        begin, stop = 44 + (delay + start) * 8, 44 + (delay + end) * 8
+        for i in targets:
+            for files in (c.cpu, c.controls, c.gpu):
+                output = bytearray(files[i].read_bytes())
+                output[begin:stop] = files[source].read_bytes()[begin:stop]
+                files[i].write_bytes(output)
+            refresh_output_event(c, i, cpu=True)
+            refresh_output_event(c, i, control=True)
+            refresh_output_event(c, i, gpu=True)
+        c.pin_files()
+
     def test_pair_duplication_shorter_than_a_rank_window(self):
         c = self.fixture(instances=4, frames=1664, quanta=13,
                          excitation=[(frame, .25, .125) for frame in range(256)])
-        for duration in (1, 4):
-            start = 44 + (512 + 109) * 8
-            end = start + duration * 8
-            for files in (c.cpu, c.controls, c.gpu):
-                data = bytearray(files[2].read_bytes())
-                data[start:end] = files[1].read_bytes()[start:end]
-                files[2].write_bytes(data)
-            refresh_output_event(c, 2, cpu=True)
-            refresh_output_event(c, 2, control=True)
-            refresh_output_event(c, 2, gpu=True)
-            c.pin_files()
-            if duration == 1:
+        self.copy_output_span(c, 109, 110, source=1, targets=(2,))
+        c.check()
+        self.copy_output_span(c, 109, 113, source=1, targets=(2,))
+        with self.assertRaisesRegex(ValueError, "copied output lanes"):
+            c.check()
+
+    def test_quiet_pair_copies_across_a_walsh_cycle(self):
+        # Lanes 0 and 1 separate only on odd phases. The intervening
+        # 1/64 gain differences do not erase a continuous stereo copy.
+        events = [(f, -1/1024, -1/1024) for f in range(256)]
+        for source, target in itertools.combinations(range(4), 2):
+            with self.subTest(pair=(source, target)):
+                c = self.fixture(instances=4, excitation=events)
+                self.copy_output_span(c, 109, 112, source, (target,))
                 c.check()
-            else:
-                with self.assertRaisesRegex(ValueError, "independent"):
+                self.copy_output_span(c, 112, 113, source, (target,))
+                with self.assertRaisesRegex(ValueError, "copied output lanes"):
                     c.check()
+
+    def test_converted_pair_resolution_uses_source_phase_and_total_latency(self):
+        # For 0 vs 1 the gain gap alternates 1/64 and 15/64. At these
+        # levels, only an odd phase at 1/1024 resolves that pair, even
+        # though 0 vs 3 is resolvable throughout. 499 shifts the phase.
+        for rate, frames, quanta in ((44100, 5056, 43), (96000, 3328, 13)):
+            with self.subTest(rate=rate):
+                events = [(f, .25, .125) for f in range(192)]
+                for f in range(96, 104):
+                    level = 1/1024 if f % 2 == 0 else 1/16384
+                    events[f] = (f, level, level)
+                c = self.fixture(rate=rate, block=64, frames=frames, quanta=quanta,
+                                 instances=4, excitation=events)
+                self.copy_output_span(c, 96, 104, targets=(1,))
+                c.check()
+                self.copy_output_span(c, 96, 104, targets=(3,))
+                with self.assertRaisesRegex(ValueError, "copied output lanes"):
+                    c.check()
+
+    def test_common_responses_without_resolvable_drive_or_output(self):
+        check = M["require_distinct_excited_frames"]
+        bias = [.001, .001] * 8
+        for stereo in ((0., 0.), (.25, -.25), (1/32768, 1/32768)):
+            with self.subTest(stereo=stereo):
+                check([bias] * 4, list(stereo) * 8, 0)
+        # The same converter lead-in, then silence or a sub-floor response
+        # despite resolvable input. Neither is a copied signal.
+        dry = [1/1024] * 32
+        check([bias + [0., 0., 1e-7, -1e-7] * 4] * 4, dry, 8)
+        # A shared left channel alone is not an exact stereo copy.
+        check([[.001, .001 + i * 1e-8] * 16 for i in range(4)], dry, 0)
+
+    def test_pair_copy_needs_more_than_an_isolated_crossing(self):
+        check = M["require_distinct_excited_frames"]
+        # The inputs to lanes 0 and 1 are distinguishable only once.
+        lanes = [[.001 * i] * 16 for i in (1, 1, 2, 3)]
+        check(lanes, [1/1024] * 4 + [1/16384] * 12, 0)
+        # Two short coincidences separated by a silent frame.
+        check(lanes, [1/1024] * 6 + [0.] * 2 + [1/1024] * 6 + [0.] * 2, 0)
+
+    def test_quiet_phase_does_not_break_a_continuous_pair_copy(self):
+        # At 1/32768 the source and wet signal are above the floor but
+        # no pair resolves the input difference on that phase.
+        events = [(f, .25, .125) for f in range(128)]
+        for f in range(104, 112):
+            level = 1/1024 if f % 2 else 1/32768
+            events[f] = (f, level, level)
+        c = self.fixture(instances=4, excitation=events)
+        c.check()
+        self.copy_output_span(c, 104, 112, targets=(1,))
+        with self.assertRaisesRegex(ValueError, "copied output lanes"):
+            c.check()
 
     def test_lane_collapse_after_a_long_independent_prefix(self):
         # Cover a collapse wholly inside the capture, one after a long
@@ -487,17 +555,27 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                 c = self.fixture(instances=4, frames=5120, quanta=40,
                                  excitation=[(frame, .25, .125) for frame in range(4608)])
                 c.check()
-                begin, stop = 44 + (512 + start) * 8, 44 + (512 + end) * 8
-                for i in range(1, 4):
-                    for files in (c.cpu, c.controls, c.gpu):
-                        output = bytearray(files[i].read_bytes())
-                        output[begin:stop] = files[0].read_bytes()[begin:stop]
-                        files[i].write_bytes(output)
-                    refresh_output_event(c, i, cpu=True)
-                    refresh_output_event(c, i, control=True)
-                    refresh_output_event(c, i, gpu=True)
-                c.pin_files()
+                self.copy_output_span(c, start, end)
                 with self.assertRaisesRegex(ValueError, "independent"):
+                    c.check()
+
+    def test_quiet_lane_collapse_after_a_long_independent_prefix(self):
+        for start, end in ((4533, 4547), (4576, 4587)):
+            with self.subTest(start=start, end=end):
+                events = [(frame, 1/1024, 1/1024) if start <= frame < end else (frame, .25, .125)
+                          for frame in range(4608)]
+                c = self.fixture(instances=4, frames=5120, quanta=40, excitation=events)
+                c.check()
+                # Even the closest pair is distinct in the original wet output.
+                lanes = [struct.iter_unpack("<ff", path.read_bytes()[44:]) for path in c.gpu]
+                delay = c.args["latency"]
+                span = itertools.islice(zip(*lanes), delay + start, delay + end)
+                gap = min(abs(a - b) for row in span for channel in zip(*row)
+                          for a, b in itertools.combinations(channel, 2))
+                self.assertEqual(gap, 1/32768)
+                self.assertGreater(gap, M["PARITY_LIMIT"])
+                self.copy_output_span(c, start, end)
+                with self.assertRaisesRegex(ValueError, "identical excited frame in all four output lanes"):
                     c.check()
 
     def test_audio_must_have_resolvable_energy_and_input_correspondence(self):

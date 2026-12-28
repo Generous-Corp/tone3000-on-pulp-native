@@ -724,28 +724,43 @@ def require_wet_effect(output: list[float], dry: list[float], delay: int, label:
 
 def require_distinct_excited_frames(lanes: list[list[float]], dry: list[float], latency: int) -> None:
     """Also check exact copies shorter than a rank window on the driven signal."""
-    # At every phase the four Float32 lane gains differ by at least 1/64.
-    # Resolve the weakest difference after mono fold-down. A lone shared
-    # stereo sample between two controls can be a crossing or quantization.
-    # A full four-phase run, or one frame shared by all four, cannot show
-    # independent delivery. Silence outside the stimulus remains valid.
+    # The Walsh phase belongs to the source, even at converted rates.
+    scales = [tuple(lane_scale(i, phase, 4) for i in range(4)) for phase in range(4)]
     previous = {}
-    for offset in range(0, len(dry) - 2 * latency, 2):
-        if abs(dry[offset] + dry[offset + 1]) <= 128 * PARITY_LIMIT:
+    for frame in range(len(dry) // 2 - latency):
+        left, right = dry[2 * frame], dry[2 * frame + 1]
+        if abs((left + right) * .5) <= PARITY_LIMIT:
             previous.clear()
             continue
-        start = offset + 2 * latency
+        start = 2 * (frame + latency)
         values = [(lane[start], lane[start + 1]) for lane in lanes]
         count = len(set(values))
-        if count == 1:
-            raise ValueError("not independent: identical excited frame in all four output lanes")
         if count == 4:
             previous.clear()
             continue
-        previous = {(i, j): previous.get((i, j), 0) + 1
-                    for i, j in itertools.combinations(range(4), 2) if values[i] == values[j]}
-        if any(run >= 4 for run in previous.values()):
-            raise ValueError("not independent: copied output lanes across a full Walsh cycle")
+
+        # Match the Float32 lane inputs and Processor::gateInput fold-down.
+        drive = [float32((float32(left * gain) + float32(right * gain)) * .5)
+                 for gain in scales[frame % 4]]
+
+        # Count continuous exact stereo matches separately from evidence
+        # that this pair was driven differently. A weak phase can occur
+        # between resolved ones. Allow one crossing for a pair, but no
+        # shared signal across all four when any pair is distinguishable.
+        current = {}
+        for i, j in itertools.combinations(range(4), 2):
+            if values[i] != values[j] or max(map(abs, values[i])) < PARITY_LIMIT:
+                continue
+            run, resolved = previous.get((i, j), (0, 0))
+            run += 1
+            if abs(drive[i] - drive[j]) > PARITY_LIMIT:
+                if count == 1:
+                    raise ValueError("not independent: identical excited frame in all four output lanes")
+                resolved += 1
+            if run >= 4 and resolved >= 2:
+                raise ValueError("not independent: copied output lanes across a full Walsh cycle")
+            current[i, j] = run, resolved
+        previous = current
 
 
 def require_independent_outputs(lanes: list[list[float]], latency: int) -> None:
