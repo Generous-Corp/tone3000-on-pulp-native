@@ -409,6 +409,55 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "independent"):
             c.check()
 
+    def test_common_converter_lead_in_precedes_lane_excitation(self):
+        # At 96 kHz the first reachable return tap is frame 1030.
+        # Four independent Lite controls have common model bias before
+        # their modulated input can reach the output at the reported PDC.
+        for block in (32, 64, 128):
+            c = self.fixture(rate=96000, block=block, instances=4, frames=3328, quanta=13,
+                             excitation=[(frame, .25, .125) for frame in range(192)])
+            for i in range(4):
+                data = bytearray(c.gpu[i].read_bytes())
+                for frame in range(1043, 1073):
+                    sample = .001 + i * .0000009
+                    struct.pack_into("<ff", data, 44 + frame * 8, sample, sample)
+                for files in (c.cpu, c.controls, c.gpu):
+                    files[i].write_bytes(data)
+                refresh_output_event(c, i, cpu=True)
+                refresh_output_event(c, i, control=True)
+                refresh_output_event(c, i, gpu=True)
+            c.pin_files()
+            with self.subTest(block=block):
+                self.assertTrue(c.check()["audio"][0]["exact_match"])
+                # Full-tail parity still covers the common lead-in.
+                changed = bytearray(c.gpu[0].read_bytes())
+                struct.pack_into("<ff", changed, 44 + 1050 * 8, .002, .002)
+                c.gpu[0].write_bytes(changed)
+                refresh_output_event(c, 0, gpu=True)
+                c.pin_files()
+                with self.assertRaisesRegex(ValueError, "parity"):
+                    c.check()
+
+    def test_rank_gate_covers_first_identifiable_and_post_latency_rows(self):
+        # Early distinguishable but collinear lanes must not be excused
+        # just because the conversion group delay has not yet elapsed.
+        for begin, step in ((1043, .0001), (1100, .0000009)):
+            c = self.fixture(rate=96000, instances=4, frames=3328, quanta=13,
+                             excitation=[(frame, .25, .125) for frame in range(192)])
+            for i in range(4):
+                data = bytearray(c.gpu[i].read_bytes())
+                for frame in range(begin, begin + 32):
+                    sample = .001 + i * step
+                    struct.pack_into("<ff", data, 44 + frame * 8, sample, sample)
+                for files in (c.cpu, c.controls, c.gpu):
+                    files[i].write_bytes(data)
+                refresh_output_event(c, i, cpu=True)
+                refresh_output_event(c, i, control=True)
+                refresh_output_event(c, i, gpu=True)
+            c.pin_files()
+            with self.subTest(begin=begin), self.assertRaisesRegex(ValueError, "independent"):
+                c.check()
+
     def test_lane_collapse_after_a_long_independent_prefix(self):
         # Cover a collapse wholly inside the capture, one after a long
         # independent prefix and a final half-window of stereo samples.
