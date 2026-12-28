@@ -13,7 +13,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from contextlib import redirect_stderr, redirect_stdout
-from functools import partial
+from functools import partial, partialmethod
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -310,21 +310,6 @@ class A2CalibrationEvidence(CalibrationFixture, unittest.TestCase):
                     manifest = json.loads(timing)
                     manifest["records"][index]["timings"][-1].update(change)
                     self.assertIsNone(gate.timing_gate.release_pair(_json(manifest), self.records))
-
-    def test_each_worker_exclusion_is_inspectable_but_cannot_complete_a_pair(self):
-        base = self.args.a2_timing_manifest.read_bytes()
-        for tier in (LITE, FULL):
-            for index in range(9):
-                with self.subTest(tier=tier, shape=index):
-                    manifest = json.loads(base)
-                    pins = {row["filename"]: row["sha256"] for row in manifest["records"]}
-                    target = next(row for row in manifest["records"] if row["filename"] == tier)
-                    shape = target["timings"][index]
-                    del shape["single"], shape["four"]
-                    shape["worker_unavailable_sha256"] = "a" * 64
-                    timing = _json(manifest)
-                    measured_header(timing, pins, self.records, self.args.sdk, self.args.a2_calibration_provider_build)
-                    self.assertIsNone(gate.timing_gate.release_pair(timing, self.records))
 
     def test_release_margin_matches_strict_native_gap_boundary(self):
         # 9 us plus the 20% reserve and 1200 ns reach 12000 ns over
@@ -685,26 +670,24 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         self.check(inspect_only=True)
         self.assertIsNone(self.receipt)
 
-    def assert_excluded_worker_blocks_release(self, index):
+    def assert_excluded_worker_blocks_release(self, index, rate, block):
         records, timing = calibration_targets((MODEL, OS_BUILD, None))
-        shape = timing["records"][index]["timings"][-1]
+        shape = next(t for t in timing["records"][index]["timings"]
+                     if (t["sample_rate"], t["block_frames"]) == (rate, block))
         del shape["single"], shape["four"]
         shape["worker_unavailable_sha256"] = "a" * 64
         rows = timing["records"]
         self.assertEqual(rows[index]["filename"], (LITE, FULL)[index])
         self.assertEqual([sum("single" in t and "four" in t for t in row["timings"]) for row in rows],
                          [8, 9] if index == 0 else [9, 8])
+        exclusions = [(row["filename"], t["sample_rate"], t["block_frames"], t["worker_unavailable_sha256"])
+                      for row in rows for t in row["timings"] if "worker_unavailable_sha256" in t]
+        self.assertEqual(exclusions, [((LITE, FULL)[index], rate, block, "a" * 64)])
         self.add_release_evidence((records, timing))
         with self.assertRaisesRegex(ValueError, "supported A2 Lite/Full pair"):
             self.check()
         self.check(inspect_only=True)
         self.assertIsNone(self.receipt)
-
-    def test_complete_calibration_cannot_cover_an_excluded_lite_worker(self):
-        self.assert_excluded_worker_blocks_release(0)
-
-    def test_complete_calibration_cannot_cover_an_excluded_full_worker(self):
-        self.assert_excluded_worker_blocks_release(1)
 
     def test_supported_pair_qualifies_alongside_evidence_only_full(self):
         self.add_release_evidence(calibration_targets(("MacBookPro18,4", "26C62", None),
@@ -2192,6 +2175,15 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         for tool in ("pkgutil", "lsbom", "codesign", "xcrun", "spctl"):
             with self.subTest(tool=tool), self.assertRaises(subprocess.CalledProcessError):
                 self.check(fail=tool)
+
+
+# An installer fixture writes all five bundles. Give every exclusion its
+# own fresh workspace and run both release rejection and full inspection.
+for tier_index, tier in enumerate(("lite", "full")):
+    for rate in (44100, 48000, 96000):
+        for block in (32, 64, 128):
+            setattr(InstallerChecks, f"test_excluded_worker_{tier}_{rate}_{block}",
+                    partialmethod(InstallerChecks.assert_excluded_worker_blocks_release, tier_index, rate, block))
 
 
 if __name__ == "__main__":
