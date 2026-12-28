@@ -16,6 +16,7 @@ struct NamTierOptions {
   enum class Selection { Low, Intermediate, High };
   Selection selected;
   bool a2;
+  bool selectable;
   float lowSize, highSize;
 
   [[nodiscard]] bool high() const noexcept { return selected == Selection::High; }
@@ -29,8 +30,17 @@ public:
   NamTiers(const nam::SlimmableModel* model, const nlohmann::json& document, GpuEligibility eligibility) {
     if (!model) return;
     const auto limits = model->GetSlimmableSizeBreakpoints();
-    if (limits.empty()) return;
     const bool a2 = eligibility == GpuEligibility::A2 && document.at("architecture") == "SlimmableContainer";
+    if (limits.empty()) {
+      if (a2 && document.at("config").at("submodels").size() == 1) {
+        const auto& child = document.at("config").at("submodels").at(0).at("model");
+        const auto channels = child.at("config").at("layers").at(0).at("channels").get<uint32_t>();
+        const bool full = A2Model::kindFromValidatedChannels(channels) == A2Model::Kind::Full;
+        choices_.push_back({0.0f, full});
+        (full ? full_ : lite_) = 0.0f;
+      }
+      return;
+    }
     // ContainerModel uses the first strict upper bound. Keep only children
     // reachable with a normalized, serialized float. Rounding a double down
     // to float would select the previous child at some decimal boundaries.
@@ -60,19 +70,24 @@ public:
   }
 
   [[nodiscard]] std::optional<NamTierOptions> at(float size) const noexcept {
-    if (choices_.size() < 2) return std::nullopt;
     using Selection = NamTierOptions::Selection;
+    if (choices_.size() == 1 && lite_.has_value() != full_.has_value()) {
+      const auto& active = choices_.front();
+      return NamTierOptions{active.full ? Selection::High : Selection::Low, true, false,
+                            active.start, active.start};
+    }
+    if (choices_.size() < 2) return std::nullopt;
     const auto end = std::upper_bound(choices_.begin(), choices_.end(), size,
         [](float value, const Choice& choice) { return value < choice.start; });
     const auto& active = end == choices_.begin() ? choices_.front() : *(end - 1);
     if (lite_ && full_)
-      return NamTierOptions{active.full ? Selection::High : Selection::Low, true,
+      return NamTierOptions{active.full ? Selection::High : Selection::Low, true, true,
                             active.full ? *lite_ : size, active.full ? size : *full_};
     // Other slimmable models have size endpoints, not A2 quality labels.
     const bool low = active.start == 0.0f;
     const bool high = active.start == choices_.back().start;
     return NamTierOptions{low ? Selection::Low : high ? Selection::High : Selection::Intermediate,
-                          false, low ? size : 0.0f, high ? size : 1.0f};
+                          false, true, low ? size : 0.0f, high ? size : 1.0f};
   }
 
 private:

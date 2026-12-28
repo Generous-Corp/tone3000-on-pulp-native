@@ -219,7 +219,9 @@ public:
   uint64_t restoreGeneration() const;
   std::optional<BlockSettings> blockSettings(std::size_t index) const;
   bool blockIsModel(std::size_t index) const;
-  std::optional<NamTierOptions> blockTierOptions(std::size_t index) const;
+  std::optional<NamTierOptions> blockTierOptions(
+      std::size_t index, std::weak_ptr<const void>* displayedModel = nullptr) const;
+  bool setBlockTier(const CatalogReplaceTarget& target, uint64_t expectedRestoreGeneration, bool high);
   bool blockHasTiers(std::size_t index) const { return blockTierOptions(index).has_value(); }
   bool blockHasStereoIr(std::size_t index) const;
   struct GpuStatus {
@@ -844,6 +846,7 @@ private:
 
   using HistoryKey = std::pair<std::size_t, std::size_t>;
 
+  bool setBlockSettingsLocked(std::size_t index, BlockSettings settings);
   void publishRig(std::unique_ptr<Rig> rig, RigChange change = RigChange::transient,
                   std::optional<HistoryKey> key = {});
   static std::optional<HistoryKey> continuousEditKey(std::size_t index, const BlockSettings& before,

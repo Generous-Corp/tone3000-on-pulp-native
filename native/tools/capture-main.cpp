@@ -139,10 +139,10 @@ int checkBlockOptions() {
   t3k::MainScreen::DetailState detail{
       .type = "NAM", .index = 0, .count = 1, .enabled = true,
       .hasModelTiers = true, .normalized = true};
-  root.addBlockOptions([&](bool full) {
+  root.addBlockOptions([&](bool full, t3k::MainScreen::TierInteraction) {
     detail.fullTier = full;
     root.setDetail(detail);
-  }, [&] {
+  }, [] { return t3k::MainScreen::TierInteraction{}; }, [&] {
     detail.normalized = !detail.normalized;
     root.setDetail(detail);
   });
@@ -247,6 +247,10 @@ int checkEditorRestoreTierActions() try {
   auto single = a2Container();
   single["config"]["submodels"] = Json::array({full});
   const auto singleState = save(single, 0.0f);
+  auto singleLite = a2Container();
+  singleLite["config"]["submodels"] = Json::array({lite});
+  singleLite["config"]["submodels"][0]["max_value"] = 1.0;
+  const auto singleLiteState = save(singleLite, 0.0f);
 
   pulp::format::HeadlessHost host(factory);
   auto& processor = static_cast<t3k::Processor&>(*host.processor());
@@ -307,20 +311,71 @@ int checkEditorRestoreTierActions() try {
   click(check("reversed restore", true, false, 1.0f).second);
   auto [low, high] = check("Full click", true, true, 0.0f);
 
-  // A restore between paint and dispatch must not let the old Lite action
-  // overwrite a saved intermediate Full value before the next idle tick.
-  restore("reversed Full", reversedFullState);
+  // A stale view must not apply a click even before the first idle refresh.
+  restore("pre-idle reversed Full", reversedFullState);
   click(low);
-  if (host.save_state() != reversedFullState) throw std::runtime_error("stale Lite click changed restored state");
+  if (host.save_state() != reversedFullState)
+    throw std::runtime_error("stale pre-idle click changed restored state");
   editor.editor_idle();
-  click(check("stale click ignored", true, true, 0.25f).first);
+  check("pre-idle click ignored", true, true, 0.25f);
+
+  // A restore between pointer-down and pointer-up must cancel each old tier action.
+  low->on_mouse_down({8, 8});
+  restore("reversed Full", reversedFullState);
+  editor.editor_idle();
+  low->on_mouse_up({8, 8});
+  if (host.save_state() != reversedFullState) throw std::runtime_error("stale Lite click changed restored state");
+  auto [staleLite, staleFull] = check("restored Full", true, true, 0.25f);
+  (void)staleLite;
+  staleFull->on_mouse_down({8, 8});
+  restore("reversed Lite after Full press", reversedState);
+  editor.editor_idle();
+  staleFull->on_mouse_up({8, 8});
+  if (host.save_state() != reversedState)
+    throw std::runtime_error("stale Full click changed restored state");
+  auto [keyboardLite, keyboardFull] = check("keyboard source", true, false, 1.0f);
+  (void)keyboardFull;
+  keyboardLite->on_key_event({.key = vellum::view::KeyCode::space, .is_down = true});
+  restore("reversed Full after keyboard press", reversedFullState);
+  editor.editor_idle();
+  keyboardLite->on_key_event({.key = vellum::view::KeyCode::space, .is_down = true, .is_repeat = true});
+  keyboardLite->on_key_event({.key = vellum::view::KeyCode::space, .is_down = false});
+  if (host.save_state() != reversedFullState)
+    throw std::runtime_error("stale keyboard tier activation changed restored state");
+  click(check("stale activation ignored", true, true, 0.25f).first);
   check("Lite click", true, false, 1.0f);
+  auto* sameSizeLite = check("same-size source", true, false, 1.0f).first;
+  const auto sameSizeState = host.save_state();
+  const auto sameSizeHistory = processor.historyAvailability();
+  click(sameSizeLite);
+  if (host.save_state() != sameSizeState || processor.historyAvailability() != sameSizeHistory)
+    throw std::runtime_error("same-size tier activation dirtied the rig or created undo history");
+
+  auto [replacementLite, replacementFull] = check("replacement source", true, false, 1.0f);
+  (void)replacementFull;
+  replacementLite->on_mouse_down({8, 8});
+  const auto replacementTarget = processor.catalogReplaceTarget(0);
+  if (!replacementTarget) throw std::runtime_error("replacement target was unavailable");
+  processor.loadCatalogAsset(bytes(generic), true, false, replacementTarget);
+  const auto replacedState = host.save_state();
+  editor.editor_idle();
+  replacementLite->on_mouse_up({8, 8});
+  if (host.save_state() != replacedState)
+    throw std::runtime_error("stale tier click changed a replaced block");
+  restore("reversed after replacement", reversedState);
+  editor.editor_idle();
 
   restore("single", singleState);
   editor.editor_idle();
   button(139, 149, "Bypass block"); // Detail must still be open.
-  if (processor.blockTierOptions(0) || low->visible() || high->visible())
-    throw std::runtime_error("single child retained tier controls");
+  const auto fixedFull = processor.blockTierOptions(0);
+  if (!fixedFull || !fixedFull->a2 || fixedFull->selectable || !fixedFull->high() || low->visible() || high->visible())
+    throw std::runtime_error("single Full child lost fixed quality or retained tier controls");
+  editor.layout_children_if_needed();
+  auto* fixedQuality = dynamic_cast<vellum::view::Label*>(editor.hit_test({174, 149}));
+  if (!fixedQuality || fixedQuality->text() != "A2-Full quality" ||
+      fixedQuality->access_label() != "A2-Full quality")
+    throw std::runtime_error("single Full child is missing visual or accessible quality");
   for (float x : {174.f, 206.f}) {
     auto* hit = editor.hit_test({x, 149});
     if (hit && hit->access_role() == Role::radio)
@@ -330,8 +385,18 @@ int checkEditorRestoreTierActions() try {
   low->on_click();
   high->on_click();
   if (host.save_state() != singleState) throw std::runtime_error("hidden action modified single-child state");
+  restore("single Lite", singleLiteState);
+  editor.editor_idle();
+  const auto fixedLite = processor.blockTierOptions(0);
+  if (!fixedLite || !fixedLite->a2 || fixedLite->selectable || !fixedLite->low())
+    throw std::runtime_error("single Lite child lost fixed quality or retained tier controls");
+  editor.layout_children_if_needed();
+  fixedQuality = dynamic_cast<vellum::view::Label*>(editor.hit_test({174, 149}));
+  if (!fixedQuality || fixedQuality->text() != "A2-Lite quality" ||
+      fixedQuality->access_label() != "A2-Lite quality")
+    throw std::runtime_error("single Lite child is missing visual or accessible quality");
   editor.editor_closing();
-  std::cout << "Single-child restore removed both tier actions with detail open.\n";
+  std::cout << "Single-child A2-Lite and A2-Full quality stayed visible and accessible without tier actions.\n";
   return 0;
 } catch (const std::exception& error) {
   std::cerr << "Editor restore tier check failed: " << error.what() << '\n';
@@ -878,7 +943,8 @@ int main(int argc, char** argv) {
     }, action);
     root.addBlockEqControls([](const auto&) {});
     if (blockOptions) {
-      root.addBlockOptions([](bool) {}, action);
+      root.addBlockOptions([](bool, t3k::MainScreen::TierInteraction) {},
+                           [] { return t3k::MainScreen::TierInteraction{}; }, action);
       display.showTierControls = true;
       display.fullTier = true;
       display.showNormalize = true;

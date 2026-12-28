@@ -759,12 +759,33 @@ bool Processor::blockIsModel(std::size_t index) const {
   return index < rig_->blocks.size() && std::holds_alternative<ModelAsset>(rig_->blocks[index].asset);
 }
 
-std::optional<NamTierOptions> Processor::blockTierOptions(std::size_t index) const {
+std::optional<NamTierOptions> Processor::blockTierOptions(
+    std::size_t index, std::weak_ptr<const void>* displayedModel) const {
   std::lock_guard lock(rigMutex_);
+  if (displayedModel) displayedModel->reset();
   if (index >= rig_->blocks.size()) return std::nullopt;
   const auto& block = rig_->blocks[index];
   const auto model = std::get_if<ModelAsset>(&block.asset);
-  return model ? (*model)->stage.tierOptions(block.settings.modelSize) : std::nullopt;
+  if (!model) return std::nullopt;
+  if (displayedModel) *displayedModel = *model;
+  return (*model)->stage.tierOptions(block.settings.modelSize);
+}
+
+bool Processor::setBlockTier(const CatalogReplaceTarget& target, uint64_t expectedRestoreGeneration,
+                             bool high) {
+  std::lock_guard lock(rigMutex_);
+  // Check the model that supplied the labels and mutate only its size in one
+  // critical section. The public settings snapshot resolves automatic mix.
+  if (expectedRestoreGeneration != rig_->restoreGeneration || target.index >= rig_->blocks.size())
+    return false;
+  const auto& block = rig_->blocks[target.index];
+  const auto model = std::get_if<ModelAsset>(&block.asset);
+  if (!model || target.identity.lock().get() != model->get()) return false;
+  auto settings = block.settings;
+  const auto tiers = (*model)->stage.tierOptions(settings.modelSize);
+  if (!tiers || !tiers->selectable) return false;
+  settings.modelSize = tiers->sizeFor(high);
+  return setBlockSettingsLocked(target.index, settings);
 }
 
 bool Processor::blockHasStereoIr(std::size_t index) const {
@@ -779,6 +800,10 @@ bool Processor::setBlockSettings(std::size_t index, BlockSettings settings,
   std::lock_guard lock(rigMutex_);
   // A host restore may have overtaken a click on the previous tier labels.
   if (expectedRestoreGeneration && *expectedRestoreGeneration != rig_->restoreGeneration) return false;
+  return setBlockSettingsLocked(index, settings);
+}
+
+bool Processor::setBlockSettingsLocked(std::size_t index, BlockSettings settings) {
   if (index >= rig_->blocks.size() || !validBlockSettings(settings)) return false;
   const auto& current = rig_->blocks[index];
   const auto model = std::get_if<ModelAsset>(&current.asset);

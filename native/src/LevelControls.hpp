@@ -145,9 +145,14 @@ public:
     addBlockToggle(*modelOptions, "Active", enabled_, [](BlockSettings& settings, bool on) {
       settings.enabled = on;
     });
-    addBlockToggle(*modelOptions, "A2-Full", tier_, [this](BlockSettings& settings, bool on) {
-      if (auto tiers = processor_.blockTierOptions(selected_)) settings.modelSize = tiers->sizeFor(on);
-    });
+    auto tier = std::make_unique<vellum::view::ToggleButton>();
+    tier_ = tier.get();
+    tier_->set_label("A2-Full");
+    tier_->flex().preferred_width = 110;
+    tier_->flex().preferred_height = 34;
+    // ToggleButton dispatches on press. Use the same displayed snapshot as the radios.
+    tier_->on_toggle = [this](bool high) { applyTier(high, displayedTier_); };
+    modelOptions->add_child(std::move(tier));
     addBlockToggle(*modelOptions, "Normalize", normalize_, [](BlockSettings& settings, bool on) {
       settings.normalizeModel = on;
     });
@@ -265,13 +270,10 @@ public:
           const bool copied = vellum::platform::Clipboard::set_text(link);
           showMainNotice(copied ? "Link Copied" : "Could not copy link");
         });
-    main_->addBlockOptions([this](bool full) {
-      const auto tiers = processor_.blockTierOptions(selected_);
-      if (auto settings = processor_.blockSettings(selected_); settings && tiers) {
-        settings->modelSize = tiers->sizeFor(full);
-        updateSelectedSettings(*settings, lastRestoreGeneration_);
-      }
-      refreshBlock();
+    main_->addBlockOptions([this](bool full, MainScreen::TierInteraction interaction) {
+      applyTier(full, std::move(interaction));
+    }, [this] {
+      return displayedTier_;
     }, [this] {
       if (auto settings = processor_.blockSettings(selected_); settings && processor_.blockIsModel(selected_)) {
         settings->normalizeModel = !settings->normalizeModel;
@@ -1514,6 +1516,7 @@ private:
   }
 
   void refreshBlock() {
+    main_->cancelTierActions();
     lastRestoreGeneration_ = processor_.restoreGeneration();
     refreshHistory();
     refreshAlign();
@@ -1552,7 +1555,10 @@ private:
                                       + std::to_string(selected_ + 1) + " of " + std::to_string(count)
                                 : "No blocks");
     const auto settings = processor_.blockSettings(selected_);
-    const auto tiers = processor_.blockTierOptions(selected_);
+    // A restore may precede the next idle event. A new press still targets
+    // the model and generation shown on screen, even in that interval.
+    displayedTier_ = {lastRestoreGeneration_, selected_, {}};
+    const auto tiers = processor_.blockTierOptions(selected_, &displayedTier_.identity);
     if (!settings) detailOpen_ = false;
     if (detailOpen_) {
       auto names = processor_.blockNames(selected_);
@@ -1564,15 +1570,16 @@ private:
           std::move(names.tone), std::move(names.model), tiers.has_value(), selectedArtwork,
           names.toneId > 0, names.modelId > 0 && names.hasOtherModels && !modelStep_, std::move(gearLabel), settings->eq, names.toneId,
           tiers && tiers->high(), tiers && tiers->a2 && settings_->fullDefault(),
-          offlineTierTest_ || settings_->showsBlockSize(),
+          tiers && tiers->selectable && (offlineTierTest_ || settings_->showsBlockSize()),
           settings_->showsBlockNormalize() && processor_.blockIsModel(selected_), settings->normalizeModel,
-          names.modelPosition, names.modelCount, tiers && !tiers->a2, tiers && !tiers->high() && !tiers->low()});
+          names.modelPosition, names.modelCount, tiers && !tiers->a2, tiers && !tiers->high() && !tiers->low(),
+          tiers && tiers->a2 && !tiers->selectable});
     } else {
       main_->setDetail({});
     }
     for (auto* knob : blockKnobs_) knob->set_visible(settings.has_value());
     enabled_->set_visible(settings.has_value());
-    tier_->set_visible(tiers.has_value());
+    tier_->set_visible(tiers && tiers->selectable);
     if (tiers) tier_->set_label(tiers->a2 ? "A2-Full" : "Maximum size");
     normalize_->set_visible(processor_.blockIsModel(selected_));
     stereoIr_->set_visible(processor_.blockHasStereoIr(selected_));
@@ -1599,8 +1606,10 @@ private:
     toggle->on_toggle = [this, update](bool on) {
       try {
         if (auto settings = processor_.blockSettings(selected_)) {
+          const auto before = *settings;
           update(*settings, on);
-          processor_.setBlockSettings(selected_, *settings, lastRestoreGeneration_);
+          if (before != *settings)
+            processor_.setBlockSettings(selected_, *settings, lastRestoreGeneration_);
         }
       } catch (const std::exception& error) {
         status_->set_text(error.what());
@@ -1621,6 +1630,16 @@ private:
     bindBlockKnob(*knob, member);
     blockKnobs_[index] = knob.get();
     row.add_child(std::move(knob));
+  }
+
+  void applyTier(bool high, MainScreen::TierInteraction interaction) {
+    try {
+      if (interaction.index == selected_)
+        processor_.setBlockTier({interaction.index, interaction.identity}, interaction.generation, high);
+    } catch (const std::exception& error) {
+      status_->set_text(error.what());
+    }
+    refreshBlock();
   }
 
   void updateSelectedSettings(BlockSettings settings, std::optional<uint64_t> generation = {}) {
@@ -1839,6 +1858,7 @@ private:
   vellum::view::ToggleButton* stereoIr_ = nullptr;
   std::size_t selected_ = 0;
   uint64_t lastRestoreGeneration_ = 0;
+  MainScreen::TierInteraction displayedTier_;
   std::array<vellum::view::Knob*, 3> blockKnobs_{};
   std::vector<vellum::view::ParameterBinding> bindings_;
   vellum::platform::MainThreadScope dialogScope_;

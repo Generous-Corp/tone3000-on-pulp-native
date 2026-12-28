@@ -192,8 +192,15 @@ void checkTierControls() {
 
   children = Json::array({full});
   auto single = load(root);
-  require(!static_cast<t3k::Processor&>(*single->processor()).blockHasTiers(0),
-          "Single Full child incorrectly offers Lite and Full");
+  const auto singleFull = static_cast<t3k::Processor&>(*single->processor()).blockTierOptions(0);
+  require(singleFull && singleFull->a2 && !singleFull->selectable && singleFull->high(),
+          "Single Full child lost its fixed quality or offers selectable tiers");
+  children = Json::array({lite});
+  children[0]["max_value"] = 1.0;
+  auto singleLite = load(root);
+  const auto singleLow = static_cast<t3k::Processor&>(*singleLite->processor()).blockTierOptions(0);
+  require(singleLow && singleLow->a2 && !singleLow->selectable && singleLow->low(),
+          "Single Lite child lost its fixed quality or offers selectable tiers");
   children = Json::array({full, lite});
   children[0]["max_value"] = 0.375;
   children[1]["max_value"] = 1.0;
