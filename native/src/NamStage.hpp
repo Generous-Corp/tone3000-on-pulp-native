@@ -1,5 +1,6 @@
 #pragma once
 
+#include "A2Host.hpp"
 #include "GpuNam.hpp"
 #include "NamTiers.hpp"
 
@@ -12,12 +13,35 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace t3k {
 
 class NamStage {
 public:
+  NamStage() = default;
+  NamStage(NamStage&& other) noexcept { *this = std::move(other); }
+
+  // Move only on the control thread with both stages quiescent. Memberwise
+  // assignment would retire the old model and lease before the node that
+  // borrows them. Join the old workers first, just as load() does.
+  NamStage& operator=(NamStage&& other) noexcept {
+    if (this == &other) return *this;
+    gpu_.reset();
+    a2_ = std::move(other.a2_);
+    model_ = std::move(other.model_);
+    tiers_ = std::exchange(other.tiers_, {});
+    loudness_ = std::exchange(other.loudness_, {});
+    input_ = std::move(other.input_);
+    output_ = std::move(other.output_);
+    gpu_ = std::move(other.gpu_);
+    gpuProblem_ = std::exchange(other.gpuProblem_, {});
+    active_ = std::exchange(other.active_, false);
+    gpuEligibility_ = std::exchange(other.gpuEligibility_, GpuEligibility::Empty);
+    return *this;
+  }
+
   void load(std::span<const uint8_t> bytes) {
     if (containsNamNul(bytes)) throw std::runtime_error("Invalid NAM document: raw NUL byte");
     const auto eligibility = inspectGpuEligibility(bytes);
@@ -33,8 +57,8 @@ public:
     // Validation can throw. Keep the active stage intact until it succeeds,
     // then join the old shadow before replacing the model it borrows.
     gpu_.reset();
+    a2_.clear();
     active_ = false;
-    startupPadding_ = 0;
     gpuProblem_ = {};
     gpuEligibility_ = eligibility;
     loudness_ = std::isfinite(loudness) && loudness >= -100.0 && loudness <= 0.0
@@ -44,9 +68,11 @@ public:
   }
 
   void prepare(double rate, int maxFrames, float modelSize = 0.0f,
-               std::span<const uint8_t> gpuModel = {}, bool preserveGpuDelay = false) {
+               std::span<const uint8_t> gpuModel = {}, double hostRate = 0.0,
+               A2RuntimeConfig runtime = {}, bool preserveGpuDelay = false,
+               bool replacingDelayedA2 = false) {
     prepareImpl(rate, maxFrames, modelSize, gpuModel, GpuNam::ShadowPolicy::Worker, true, nullptr,
-                preserveGpuDelay);
+                hostRate, runtime, preserveGpuDelay, replacingDelayedA2);
   }
 
 private:
@@ -54,9 +80,11 @@ private:
   friend struct RenderShadowReport;
   void prepareImpl(double rate, int maxFrames, float modelSize, std::span<const uint8_t> gpuModel,
                    GpuNam::ShadowPolicy shadowPolicy, bool runTransportWorker,
-                   NamShadowObserver* observer, bool preserveGpuDelay = false) {
+                   NamShadowObserver* observer, [[maybe_unused]] double hostRate = 0.0,
+                   [[maybe_unused]] A2RuntimeConfig runtime = {}, bool preserveGpuDelay = false,
+                   [[maybe_unused]] bool replacingDelayedA2 = false) {
     gpu_.reset();
-    startupPadding_ = 0;
+    a2_.clear();
     gpuProblem_ = {};
     active_ = false;
     if (!model_) return;
@@ -66,7 +94,27 @@ private:
     }
     input_.resize(static_cast<std::size_t>(std::clamp(maxFrames, 1, 256)));
     output_.resize(input_.size());
-    if (!gpuModel.empty()) {
+    if (gpuEligibility_ == GpuEligibility::A2) {
+      const auto tier = tiers_.a2Selection(modelSize);
+      a2_.select(tier);
+#if T3K_HAS_A2_PROVIDER_API || (defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF)
+      // The shadow borrows this exact tier from its first prewarm onward.
+      if (auto* slimmable = dynamic_cast<nam::SlimmableModel*>(model_.get()))
+        slimmable->SetSlimmableSize(modelSize);
+      if (preserveGpuDelay && !gpuModel.empty())
+        a2_.refuse("delivery_stopped");
+      else
+        gpu_ = a2_.prepare(hostRate, maxFrames, modelSize, *model_, gpuModel, runtime, observer);
+      // The guard inhibits every provider start. Carry delay only for a
+      // previously delayed slot, including on calibration/admission failure.
+      if (!gpu_ && !gpuModel.empty() && replacingDelayedA2) {
+        if (!tier || !runtime.valid()) throw std::runtime_error("Invalid delayed A2 tier");
+        gpu_ = GpuNam::delayedCpu(gpuModel, runtime.lead, tier->index, observer);
+        if (!gpu_) throw std::runtime_error("Could not prepare delayed A2 CPU reserve");
+      }
+#endif
+      gpuProblem_ = a2_.status(gpu_.get()).explanation.detail;
+    } else if (!gpuModel.empty()) {
       if (gpuEligibility_ != GpuEligibility::Eligible) {
         gpuProblem_ = gpuEligibilityText(gpuEligibility_);
       } else if (hasTiers()) {
@@ -82,11 +130,11 @@ private:
       }
     }
     const int cpuBufferSize = static_cast<int>(input_.size());
-    if (!gpu_)
+    if (!gpu_) {
       model_->ResetAndPrewarm(rate, cpuBufferSize);
-    startupPadding_ = gpu_ ? GpuNam::latency : 0;
-    if (auto* slimmable = dynamic_cast<nam::SlimmableModel*>(model_.get()))
-      slimmable->SetSlimmableSize(modelSize);
+      if (auto* slimmable = dynamic_cast<nam::SlimmableModel*>(model_.get()))
+        slimmable->SetSlimmableSize(modelSize);
+    }
     active_ = true;
   }
 
@@ -98,10 +146,32 @@ public:
   [[nodiscard]] float normalizationGain(float targetDb) const noexcept {
     return loudness_ ? std::pow(10.0f, (targetDb - *loudness_) * 0.05f) : 1.0f;
   }
-  int latencySamples() const noexcept { return gpu_ ? GpuNam::latency : 0; }
-  std::size_t startupPadding() const noexcept { return startupPadding_; }
+  int latencySamples() const noexcept { return gpu_ ? gpu_->latencySamples() : 0; }
+  std::size_t startupPadding() const noexcept { return gpu_ ? gpu_->startupPadding() : 0; }
   std::string_view gpuProblem() const noexcept { return gpuProblem_; }
   GpuEligibility gpuEligibility() const noexcept { return gpuEligibility_; }
+  auto a2Status() const noexcept { return a2_.status(gpu_.get()); }
+  bool a2ProviderActive() const noexcept {
+    return gpu_ && a2_.status(gpu_.get()).providerActive;
+  }
+  bool a2Prepared() const noexcept { return gpu_ && a2_.admitted(); }
+  std::string_view a2PreparationReason() const noexcept { return a2_.preparationReason(); }
+  // Control thread, on an unpublished retry of the same model and tier.
+  bool continueA2Reserve(const NamStage& previous) noexcept {
+    if (!a2Prepared() || previous.a2Prepared() || !previous.gpu_ || !previous.gpu_->reserveOnly_ ||
+        previous.latencySamples() != latencySamples()) return false;
+    gpu_->continueDelay(*previous.gpu_);
+    return true;
+  }
+  // Control-only diagnostics on a delayed reserve. The callback consults
+  // only admission, which remains false. Keep the playing reserve intact.
+  void noteA2RetryFailure(std::string_view reason) noexcept {
+    a2_.refuse(reason);
+    gpuProblem_ = explainA2Gpu(reason).detail;
+  }
+  void beginA2Callback(std::uint64_t start, std::size_t frames, bool realtime) noexcept {
+    if (a2Prepared()) a2_.beginCallback(*gpu_, start, frames, realtime);
+  }
   auto gpuTransportStatus() const noexcept {
     return gpu_ ? gpu_->transportStatus() : pulp::gpu_audio::GpuAudioStatus{};
   }
@@ -109,10 +179,11 @@ public:
   float delayDry(float sample) noexcept { return gpu_ ? gpu_->delayDry(sample) : sample; }
   NAM_SAMPLE* input() noexcept { return input_.data(); }
 
-  const NAM_SAMPLE* process(std::size_t frames, GpuRigProtection& protection) {
+  const NAM_SAMPLE* process(std::size_t frames, GpuRigProtection& protection,
+                            std::size_t remaining = 0) {
     if (gpu_) {
-      startupPadding_ -= std::min(startupPadding_, frames);
-      gpu_->processBlock(input_.data(), output_.data(), frames, protection);
+      const auto timing = a2_.admitted() ? a2_.timing(*gpu_, frames, remaining) : NamBlockTiming{};
+      gpu_->processBlock(input_.data(), output_.data(), frames, protection, timing);
       return output_.data();
     }
     NAM_SAMPLE* inputs[] = {input_.data()};
@@ -126,9 +197,11 @@ private:
   NamTiers tiers_;
   std::optional<float> loudness_;
   std::vector<NAM_SAMPLE> input_, output_;
+  // Destruction order is significant. Stop the node and both workers before
+  // returning the lease and destroying the DSP borrowed by the CPU shadow.
+  a2::Host a2_;
   std::unique_ptr<GpuNam> gpu_;
   std::string_view gpuProblem_;
-  std::size_t startupPadding_ = 0;
   bool active_ = false;
   GpuEligibility gpuEligibility_ = GpuEligibility::Empty;
 };

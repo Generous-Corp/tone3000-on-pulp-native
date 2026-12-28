@@ -1,5 +1,6 @@
 #include "src/A2Host.hpp"
 #include "src/ChainRate.hpp"
+#include "src/GpuStatusText.hpp"
 #include "A2Fixture.hpp"
 
 #include <NAM/slimmable.h>
@@ -710,8 +711,8 @@ void trimmedSerialStartup(const Bytes& bytes, const Json& tier, unsigned frames)
 }
 
 void stoppedStageStatus() {
-  static_assert(std::is_nothrow_move_constructible_v<a2::Host> &&
-                std::is_nothrow_move_assignable_v<a2::Host>);
+  static_assert(std::is_nothrow_move_constructible_v<NamStage> &&
+                std::is_nothrow_move_assignable_v<NamStage>);
   // Unit input only. Even an active provider snapshot must yield to the
   // local stop. This check also runs without the timed provider SDK.
   constexpr auto cell = a2::prepareCallbackTiming(modelRate, 32);
@@ -825,6 +826,25 @@ void earlyCallbackTelemetry(const Bytes& bytes) {
   due.adapter.reset();
   due.host.clear();
   check(!due.host.status(nullptr).earlyCallback.required_ns, "cleared host retained its stop");
+
+  // A stale GPU selection and older deliveries must not revive either stage.
+  Processor::GpuStatus status{.requested = true, .latencySamples = 2 * stageDelay};
+  status.noteA2(initial, 0);
+  status.noteA2(empty, 1);
+  status.noteA2(shortDispatch, Processor::maxBlocks - 1);
+  status.noteModel(GpuEligibility::Eligible, "GPU model preparation failed");
+  for (const auto* stopped : {&empty, &shortDispatch})
+    status.addGpuStage({.selected_engine = GpuAudioEngine::Gpu}, {.gpu_blocks = 1}, stopped);
+  check(status.hasEarlyCallback() && !status.gpuActive() && !status.activeA2GpuStages &&
+            status.fallbackStages == 2 && status.gpuBlocks == 2 &&
+            !status.a2EarlyCallbacks[0].required_ns &&
+            status.a2EarlyCallbacks[1].observed_ns == steady - 1 &&
+            status.a2EarlyCallbacks[1].required_ns == steady &&
+            status.a2EarlyCallbacks.back().observed_ns == dispatch - 1 &&
+            status.a2EarlyCallbacks.back().required_ns == dispatch &&
+            describeGpuStatus(status).find(empty.explanation.detail) != std::string::npos &&
+            describeGpuStatus(status, GpuStatusDetail::Summary).find(empty.explanation.summary) != std::string::npos,
+        "sibling or GPU history hid a stopped stage or mixed its timing values");
 }
 
 void delayedTwoPlusTwo(const Bytes& bytes) {

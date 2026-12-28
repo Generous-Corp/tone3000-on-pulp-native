@@ -271,6 +271,26 @@ if(NOT ANDROID AND NOT IOS)
     target_include_directories(tone3000-test-a2-callback-timing PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src" "${T3K_RESAMPLER_INCLUDE_DIR}")
 
+    # The handoff fixture supplies a CPU-only admission double. Compile its
+    # processor separately so the hook cannot enter the shipped library.
+    add_executable(tone3000-test-a2-slot-handoff EXCLUDE_FROM_ALL
+        tools/test-a2-slot-handoff.cpp src/Processor.cpp src/PitchStage.cpp)
+    target_compile_features(tone3000-test-a2-slot-handoff PRIVATE cxx_std_23)
+    target_include_directories(tone3000-test-a2-slot-handoff PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(tone3000-test-a2-slot-handoff SYSTEM PRIVATE "${T3K_RESAMPLER_INCLUDE_DIR}")
+    target_compile_definitions(tone3000-test-a2-slot-handoff PRIVATE
+        T3K_TEST_A2_HANDOFF=1 T3K_HAS_A2_PROVIDER_API=0
+        PULP_PLUGIN_NAME="${_plugin_name}" PULP_BUNDLE_ID="${_bundle_id}"
+        PULP_PLUGIN_VENDOR="${_vendor}" PULP_PLUGIN_VERSION="${_plugin_version}")
+    target_link_libraries(tone3000-test-a2-slot-handoff PRIVATE
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,Tone3000Nam>" Pulp::gpu-audio Pulp::format-core)
+    if(WIN32)
+        target_compile_definitions(tone3000-test-a2-slot-handoff PRIVATE NOMINMAX)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+        target_compile_options(tone3000-test-a2-slot-handoff PRIVATE
+            "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>:-fsigned-char>")
+    endif()
+
     if(APPLE)
         target_link_libraries(tone3000-render-model PRIVATE "-framework CoreFoundation")
     endif()

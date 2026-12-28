@@ -25,7 +25,11 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status,
   }
   if (!status.requested || !status.gpuStages) {
     std::string text = status.requested ? "CPU audio · GPU preferred" : "CPU audio";
-    if (!status.problem.empty()) text += " · " + std::string(status.problem);
+    if (!status.problem.empty()) {
+      const auto reason = detail == GpuStatusDetail::Summary && status.problemModel == GpuEligibility::A2 &&
+                          !status.a2Summary.empty() ? status.a2Summary : status.problem;
+      text += " · " + std::string(reason);
+    }
     return text;
   }
   // A delivery snapshot gives totals, not the order of GPU and CPU blocks.
@@ -43,14 +47,14 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status,
   if (detail == GpuStatusDetail::Full)
     text += " · GPU blocks " + std::to_string(status.gpuBlocks) +
             " · Fallback " + std::to_string(status.fallbackBlocks);
-  if (status.cpuStages > 0) {
-    text += " · CPU NAM " + std::to_string(status.cpuStages);
+  if (status.cpuStages > 0 || !status.a2Refusal.empty()) {
+    if (status.cpuStages > 0) text += " · CPU NAM " + std::to_string(status.cpuStages);
     // A delayed stage can coexist with a model that never started a GPU session.
     if (!status.problem.empty()) {
       auto reason = status.problem;
       if (detail == GpuStatusDetail::Summary) {
         switch (status.problemModel) {
-          case GpuEligibility::A2: reason = "A2 on CPU"; break;
+          case GpuEligibility::A2: reason = status.a2Summary.empty() ? "A2 on CPU" : status.a2Summary; break;
           case GpuEligibility::UnsupportedRate: reason = "Needs 48 kHz model"; break;
           case GpuEligibility::NonWaveNet:
           case GpuEligibility::UnsupportedShape: reason = "Unsupported model"; break;
