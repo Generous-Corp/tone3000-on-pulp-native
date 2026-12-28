@@ -892,6 +892,24 @@ void checkObservedFifth(const Bytes& bytes) {
   for (int i = 0; i < 4; ++i)
     check(Access::stage(p, i).a2Prepared() && Access::stage(p, i).a2ProviderActive(),
           "Observed four-stream admission did not start every eligible provider");
+  const auto identity = p.catalogReplaceTarget(4)->identity;
+  const auto releaseAttempts = slots.attempts;
+  {
+    Access::Read held(p);
+    auto& playing = Access::stage(p, 4);
+    check(p.removeBlock(1), "Could not remove a capacity-bearing sibling");
+    check(p.blockCount() == 4 && p.latency_samples() == 4 * delay &&
+          slots.attempts == releaseAttempts && slots.live == 4 &&
+          Access::stage(p, 3).a2ReserveOnly() && &playing != &Access::stage(p, 3) &&
+          playing.latencySamples() == 0 && !playing.a2Prepared() &&
+          identity.lock() == p.catalogReplaceTarget(3)->identity.lock(),
+          "Retained fifth did not reserve the vacancy independently of the active reader");
+  }
+  Access::awaitIdle(p);
+  check(slots.live == 4 && slots.attempts == releaseAttempts + 1 &&
+        Access::stage(p, 3).a2Prepared() && Access::stage(p, 3).a2ProviderActive() &&
+        p.latency_samples() == 4 * delay && p.gpuStatus().a2Refusal.empty(),
+        "A released lease did not promote the retained fifth exactly once without an editor");
   slots.simulateAll = false;
 }
 
@@ -1068,7 +1086,11 @@ void checkObservedReenableFifth(const Bytes& bytes, const std::filesystem::path&
   for (int i = 0; i < 2 * delay / 64; ++i) processHostBlock(host, 64);
   auto fourth = p.blockSettings(3).value();
   fourth.enabled = false;
-  check(p.setBlockSettings(3, fourth) && p.latency_samples() == 3 * delay, "Bypass did not release a slot");
+  const auto attemptsBeforeBypass = slots.attempts;
+  check(p.setBlockSettings(3, fourth) && p.latency_samples() == 4 * delay &&
+        Access::stage(p, 4).a2ProviderActive() && slots.attempts == attemptsBeforeBypass + 1 &&
+        !Access::stage(p, 3).a2Prepared() && Access::stage(p, 0).startupPadding() == 0,
+        "Bypass did not transfer the vacancy to the retained fifth");
   check(p.setBlockTier(p.catalogReplaceTarget(4).value(), p.restoreGeneration(), true) &&
         Access::stage(p, 4).a2Prepared() && p.latency_samples() == 4 * delay &&
         Access::stage(p, 0).startupPadding() == 0, "Fifth did not take the free slot");
