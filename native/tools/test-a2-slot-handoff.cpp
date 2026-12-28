@@ -659,6 +659,11 @@ void checkProviderLoss(const Bytes& bytes, bool live) {
             << " delayed_cpu_samples=" << delay << " retry_submissions=" << Access::submitted(retry) << '\n';
 }
 
+// Observe a complete reserve history and delay, plus several live callbacks.
+// A longer transport lead must not shrink the interval checked after recovery.
+constexpr int delayBlocks = delay / t3k::GpuNam::blockSize;
+constexpr int recoveryWindow = Access::historyBlocks + delayBlocks + 16;
+
 // Miss blocks at and after a stop. Compare every sample with one CPU model
 // that never stopped, and with a reserve that starts cold at the first stop.
 // Each letter of the plan is one block from there on: F the full history,
@@ -684,7 +689,7 @@ void checkMisses(const Bytes& bytes, First first, std::string_view plan, bool re
   cold->ResetAndPrewarm(48000, q);
   const auto signal = [](int i) { return 0.125f * std::sin(0.051f * (i + 1)); };
   // The stop is found while the previous block completes.
-  constexpr int start = 60;
+  constexpr int start = Access::historyBlocks + delayBlocks + 6;
   unsigned misses = first == First::sibling;
   auto& stream = Access::stream(stage);
   stream.missAt = start;
@@ -700,7 +705,7 @@ void checkMisses(const Bytes& bytes, First first, std::string_view plan, bool re
   int wrongBlocks = 0;
   auto* reserve = reserveFails ? &Access::failingReserve(stage) : nullptr;
   float last = 0;
-  for (int block = 0; block < start + 120; ++block) {
+  for (int block = 0; block < start + Access::historyBlocks + recoveryWindow; ++block) {
     if (block == start - 1 && first == First::provider) Access::setProviderActive(stage, false);
     if (block == start - 1 && first == First::sibling) protection.dropouts.store(1);
     std::array<NAM_SAMPLE, q> due{}, whole{}, warm{}, wet{};
@@ -749,9 +754,9 @@ void checkMisses(const Bytes& bytes, First first, std::string_view plan, bool re
 enum class Loss { stop, miss, missThenStop };
 void checkDelayedResync(const Bytes& bytes, unsigned held, unsigned perBlock, Loss loss) {
   constexpr int q = t3k::GpuNam::blockSize;
-  constexpr unsigned hold = 60;
+  constexpr unsigned hold = Access::historyBlocks + delayBlocks + 6;
   bool late = false, exact = false, reported = false;
-  for (unsigned stop = hold + 1; stop < hold + held + 90; ++stop) {
+  for (unsigned stop = hold + 1; stop < hold + 2 * held + recoveryWindow; ++stop) {
     Host host(makeProcessor);
     auto& p = static_cast<Processor&>(*host.processor());
     p.loadCatalogAsset(bytes, true, false);
@@ -772,7 +777,7 @@ void checkDelayedResync(const Bytes& bytes, unsigned held, unsigned perBlock, Lo
     shadow.resumeAt = hold + held;
     shadow.perBlock = perBlock;
     const auto signal = [](int i) { return 0.125f * std::sin(0.051f * (i + 1)); };
-    for (unsigned block = 0; block < stop + 70; ++block) {
+    for (unsigned block = 0; block < stop + recoveryWindow; ++block) {
       if (block == stop + (loss == Loss::missThenStop) && loss != Loss::miss) Access::setProviderActive(stage, false);
       shadow.gpu = loss == Loss::miss ? block != stop : block < stop;
       const int pos = static_cast<int>(block) * q;
@@ -815,7 +820,7 @@ void checkMissDuringStartup(const Bytes& bytes, unsigned missAt, bool afterEdit)
   auto control = nam::get_dsp(root.at("config").at("submodels").at(afterEdit ? 1 : 0).at("model"));
   control->ResetAndPrewarm(48000, q);
   if (!afterEdit) Access::stream(Access::stage(p, 0)).missAt = missAt;
-  for (int block = 0; block < 12; ++block) {
+  for (int block = 0; block < delayBlocks + 8; ++block) {
     if (afterEdit && block == 1) {
       slots.simulateNext = true;
       check(p.setBlockTier(p.catalogReplaceTarget(0).value(), p.restoreGeneration(), true), "Tier edit rejected");
@@ -852,9 +857,9 @@ void checkLostShadowInput(const Bytes& bytes, int dropBeforeStop, bool faded) {
   host.prepare(48000, q, 2, 2);
   auto& stage = Access::stage(p, 0);
   auto& protection = Access::protection(p);
-  constexpr int stop = 80;
+  constexpr int stop = recoveryWindow + 10;
   Access::stream(stage).dropAt = static_cast<unsigned>(stop + 1 - dropBeforeStop);
-  for (int block = 0; block < stop + 70; ++block) {
+  for (int block = 0; block < stop + recoveryWindow; ++block) {
     if (block == stop) Access::setProviderActive(stage, false);
     for (int i = 0; i < q; ++i) stage.input()[i] = 0.125f * std::sin(0.051f * (block * q + i + 1));
     Access::untimed(stage, q, protection);
@@ -963,7 +968,7 @@ void checkExactStop(const Bytes& bytes, Stop stop, Then then) {
   const bool whole = then != Then::tier && then != Then::prepare;
   const bool fails = then == Then::reserveFails || then == Then::reserveHalfDone;
   const bool never = then == Then::reserveStaysNan;
-  constexpr int completeRun = 2 * Access::historyBlocks + 20;
+  constexpr int completeRun = Access::historyBlocks + recoveryWindow;
   const auto worst = run(stopAt, stopAt + (whole ? completeRun : 10) * q);
   // -95 dBFS over the whole stream, including both switches.
   check(worst < 1.7e-5f, "A GPU stop changed the audio");
@@ -983,7 +988,7 @@ void checkExactStop(const Bytes& bytes, Stop stop, Then then) {
           p.latency_samples() == delay && Access::stage(p, 0).startupPadding() == 0,
           "Tier edit during warming lost the running delay");
     auto& edited = Access::stage(p, 0);
-    for (int block = 0; block < 60; ++block) {
+    for (int block = 0; block < recoveryWindow; ++block) {
       for (int i = 0; i < q; ++i) edited.input()[i] = signal(block * q + i);
       const auto* wet = Access::untimed(edited, q, Access::protection(p));
       check(std::all_of(wet, wet + q, [](auto x) { return std::isfinite(x); }), "Nonfinite tier edit");
@@ -2578,7 +2583,7 @@ int main(int argc, char** argv) {
       checkLostShadowInput(bytes, recovered - 1, true);
       checkLostShadowInput(bytes, 0, true);
       checkLostShadowInput(bytes, -20, true);
-      checkLostShadowInput(bytes, -60, false);
+      checkLostShadowInput(bytes, -recovered - 5, false);
     }
     if (which.empty() || which == "held") {
       checkHeldReader(bytes, false);
