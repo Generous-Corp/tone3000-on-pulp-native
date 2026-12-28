@@ -132,6 +132,12 @@ void checkTimingApprovalIdentity() {
               selectMeasuredTiming(&approval, "record", "digest", "lite", 44'100, 32, 2).reason ==
               Reason::unsupported_profile, "unsupported host profile or lead was accepted");
 
+  const auto fullLease = t3k::explainA2Gpu("capacity_full");
+  const auto fullHost = t3k::explainA2Gpu("stream_capacity");
+  require(fullLease.summary == "A2 GPU full" && fullLease.summary == fullHost.summary &&
+              fullLease.detail == fullHost.detail && fullLease.detail.find("Using CPU") != std::string_view::npos,
+          "lease and host must both explain the A2 stream limit and CPU fallback");
+
   for (const auto why : {Reason::missing_approval, Reason::identity_mismatch, Reason::incomplete_approval,
                          Reason::inconsistent_approval, Reason::unsupported_profile, Reason::deadline_too_tight}) {
     const auto explanation = t3k::explainA2Gpu(timingSelectionReasonName(why));
