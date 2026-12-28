@@ -717,6 +717,143 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                 with self.subTest(missing=number), self.assertRaises(ValueError):
                     M["parse_calibration_record"](json.dumps(data).encode(), c.approved, "Lite", 48000, 128, lanes)
 
+    @staticmethod
+    def failed_calibration_record(capture, index, *, quanta=3, callbacks=1,
+                                  missed=1, late=0, invalid=0, empty=False):
+        data = json.loads(capture.paths["record"].read_bytes())
+        cell = data["cells"][index]
+        cell.update(missed=missed, late=late, invalid=invalid, passed=False,
+                    paced_callbacks=callbacks)
+        if empty:
+            cell.update(delivery_us=[], summary=dict(quanta=0, worst_us=0, p95_us=0, p99_us=0))
+        else:
+            cell.update(delivery_us=[[100, quanta]],
+                        summary=dict(quanta=quanta, worst_us=100, p95_us=100, p99_us=100))
+        return json.dumps(data, separators=(",", ":")).encode()
+
+    def test_failed_four_stream_cell_is_bounded_and_disqualifies_both_counts(self):
+        c = self.fixture()
+        record = self.failed_calibration_record(c, 6, quanta=3, callbacks=1, missed=1)
+        # The failed 48 kHz/64-frame x4 observation does not poison an
+        # unrelated 128-frame shape, even when it is selected for one lane.
+        for lanes in (1, 4):
+            with self.subTest(lanes=lanes):
+                M["parse_calibration_record"](record, c.approved, "Lite", 48000, 128, lanes)
+        for lanes in (1, 4):
+            with self.subTest(lanes=lanes, block=64), self.assertRaisesRegex(ValueError, "failed calibration four-stream"):
+                M["parse_calibration_record"](record, c.approved, "Lite", 48000, 64, lanes)
+
+    def test_failed_single_stream_baseline_disqualifies_the_entire_rate(self):
+        c = self.fixture()
+        record = self.failed_calibration_record(c, 4, empty=True, callbacks=0, missed=1)
+        for block in (32, 64, 128):
+            for lanes in (1, 4):
+                with self.subTest(block=block, lanes=lanes), self.assertRaisesRegex(
+                        ValueError, "failed calibration single-stream baseline"):
+                    M["parse_calibration_record"](record, c.approved, "Lite", 48000, block, lanes)
+        # The same failed baseline is host and tier specific. Other rates keep
+        # their independent positive observations.
+        M["parse_calibration_record"](record, c.approved, "Lite", 44100, 32, 4)
+
+    def test_two_failed_cells_keep_unrelated_shapes_independent(self):
+        c = self.fixture()
+        data = json.loads(c.paths["record"].read_bytes())
+        data["cells"][6] = json.loads(self.failed_calibration_record(c, 6, quanta=3, callbacks=1).decode())["cells"][6]
+        data["cells"][7] = json.loads(self.failed_calibration_record(c, 7, empty=True, callbacks=0, missed=1).decode())["cells"][7]
+        record = json.dumps(data, separators=(",", ":")).encode()
+        M["parse_calibration_record"](record, c.approved, "Lite", 48000, 32, 4)
+        for block in (64, 128):
+            with self.subTest(block=block), self.assertRaises(ValueError):
+                M["parse_calibration_record"](record, c.approved, "Lite", 48000, block, 4)
+
+    def test_failed_calibration_rejects_missing_malformed_and_unbounded_observations(self):
+        c = self.fixture()
+        for record in (
+                self.failed_calibration_record(c, 6, empty=True, callbacks=0, missed=1).replace(
+                    b'"summary":{"quanta":0,"worst_us":0,"p95_us":0,"p99_us":0}',
+                    b'"summary":{"quanta":1,"worst_us":0,"p95_us":0,"p99_us":0}'),
+                self.failed_calibration_record(c, 6, quanta=3, callbacks=1, missed=1).replace(
+                    b'"p95_us":100', b'"p95_us":99', 1),
+                self.failed_calibration_record(c, 6, quanta=3, callbacks=2, missed=1)):
+            with self.assertRaises(ValueError):
+                M["parse_calibration_record"](record, c.approved, "Lite", 48000, 128, 1)
+        data = json.loads(c.paths["record"].read_bytes())
+        del data["cells"][6]
+        with self.assertRaisesRegex(ValueError, "invalid calibration cells"):
+            M["parse_calibration_record"](json.dumps(data).encode(), c.approved, "Lite", 48000, 128, 1)
+        data = json.loads(c.paths["record"].read_bytes())
+        data["cells"][6] = data["cells"][5]
+        with self.assertRaisesRegex(ValueError, "unexpected or duplicate"):
+            M["parse_calibration_record"](json.dumps(data).encode(), c.approved, "Lite", 48000, 128, 1)
+        data = json.loads(c.paths["record"].read_bytes())
+        failed = json.loads(self.failed_calibration_record(c, 6, quanta=3, callbacks=1).decode())["cells"][6]
+        data["cells"][6] = failed
+        data["cells"][7] = failed
+        with self.assertRaisesRegex(ValueError, "unexpected or duplicate"):
+            M["parse_calibration_record"](json.dumps(data).encode(), c.approved, "Lite", 48000, 128, 1)
+
+    def test_failed_four_stream_prefix_accepts_44100_two_quanta_callback_bound(self):
+        c = self.fixture(rate=44100)
+        record = self.failed_calibration_record(c, 3, quanta=5, callbacks=1, missed=1)
+        M["parse_calibration_record"](record, c.approved, "Lite", 44100, 32, 4)
+        with self.assertRaisesRegex(ValueError, "failed calibration four-stream"):
+            M["parse_calibration_record"](record, c.approved, "Lite", 44100, 128, 4)
+
+    def test_failure_during_second_quantum_of_sixth_44100_callback(self):
+        c = self.fixture(rate=44100)
+        # Five counted callbacks sent five quanta. The sixth can submit
+        # the sixth and refuse the seventh, leaving the counter at five.
+        for deliveries in (6, 7):
+            data = self.failed_calibration_record(c, 0, callbacks=5, quanta=deliveries, missed=1)
+            args = (data, c.approved, "Lite", 96000, 32, 4)
+            if deliveries == 6:
+                M["parse_calibration_record"](*args)
+            else:
+                with self.assertRaisesRegex(ValueError, "delivery count"):
+                    M["parse_calibration_record"](*args)
+
+    def test_reject_impossible_negative_counts_even_for_unrelated_shapes(self):
+        c = self.fixture()
+        for index, args in (
+                (0, dict(empty=True, callbacks=0, missed=0)),
+                (0, dict(empty=True, callbacks=0, missed=1, late=8)),
+                (0, dict(empty=True, callbacks=0, missed=376)),
+                (6, dict(callbacks=1081, quanta=4324, missed=1, late=13)),
+                (6, dict(callbacks=1081, quanta=4324, missed=14)),
+                (6, dict(callbacks=1081, quanta=4324, missed=4, late=12)),
+                (6, dict(callbacks=1081, quanta=4324, missed=1, invalid=13)),
+                (6, dict(callbacks=1081, quanta=4312, missed=13, late=1)),
+                (6, dict(callbacks=1081, quanta=4312, missed=13, invalid=12)),
+                (6, dict(callbacks=1081, quanta=4312, missed=12, invalid=1)),
+                (6, dict(callbacks=1081, quanta=4311, missed=13)),
+                (4, dict(callbacks=1, quanta=1, missed=5)),
+                (0, dict(callbacks=1, quanta=2, missed=1)),
+                (4, dict(callbacks=1, quanta=1, missed=0, late=2)),
+                (6, dict(callbacks=1, quanta=3, missed=0, invalid=4)),
+                (6, dict(callbacks=112500, quanta=450000, missed=1))):
+            with self.subTest(index=index, **args), self.assertRaises(ValueError):
+                record = self.failed_calibration_record(c, index, **args)
+                M["parse_calibration_record"](record, c.approved, "Lite", 96000, 32, 4)
+
+    def test_negative_zero_return_and_partial_terminal_callback(self):
+        c = self.fixture()
+        for index, args in (
+                (0, dict(empty=True, callbacks=0, missed=1)),
+                (0, dict(empty=True, callbacks=0, missed=0, invalid=1)),
+                (0, dict(callbacks=1, quanta=1, missed=1)),
+                (6, dict(callbacks=0, quanta=2, missed=1)),
+                (6, dict(callbacks=0, quanta=3, missed=4, invalid=9)),
+                (6, dict(callbacks=0, quanta=3, missed=10)),
+                (4, dict(callbacks=1, empty=True, missed=4)),
+                (4, dict(callbacks=1, quanta=1, missed=3)),
+                (4, dict(callbacks=1, quanta=1, missed=0, invalid=2)),
+                (6, dict(callbacks=1081, quanta=4312, missed=13)),
+                (6, dict(callbacks=1081, quanta=4324, missed=1, invalid=12, late=12)),
+                (6, dict(callbacks=1081, quanta=4324, missed=1, late=8))):
+            with self.subTest(index=index, **args):
+                record = self.failed_calibration_record(c, index, **args)
+                M["parse_calibration_record"](record, c.approved, "Lite", 96000, 32, 4)
+
     def test_earlier_full_deadline_miss_survives_a_later_passing_record(self):
         for lanes in (1, 4):
             c = self.fixture(instances=lanes, tier="Full", block=64)
