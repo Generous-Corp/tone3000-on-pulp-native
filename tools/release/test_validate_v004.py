@@ -167,7 +167,7 @@ class ReleasePinChecks(unittest.TestCase):
 def calibration_targets(*targets):
     """Build complete inputs before pinning, optionally failing one original cell per target."""
     records = {}
-    timing = {"records": []}
+    timing = {"lead_blocks": 5, "records": []}
     for model, build, failed_tier in targets:
         originals, manifest = _manifest()
         for item in manifest["records"]:
@@ -313,16 +313,16 @@ class A2CalibrationEvidence(CalibrationFixture, unittest.TestCase):
 
     def test_release_margin_matches_strict_native_gap_boundary(self):
         # 9 us plus the 20% reserve and 1200 ns reach 12000 ns over
-        # three host callbacks. Native selection needs two ns of room.
+        # five host callbacks. Native selection needs two ns of room.
         for lane in ("single", "four"):
-            for gap in (4000, 4001, 4002):
+            for gap in (2400, 2401, 2402):
                 manifest = json.loads(self.args.a2_timing_manifest.read_bytes())
                 rows = manifest["records"][1]["timings"]
                 shape = next(s for s in rows if (s["sample_rate"], s["block_frames"]) == (48000, 128))
                 shape[lane]["shortest_outer_gap_ns"] = gap
                 with self.subTest(lane=lane, gap=gap):
                     self.assertEqual(gate.timing_gate.release_pair(_json(manifest), self.records),
-                                     [LITE, FULL] if gap == 4002 else None)
+                                     [LITE, FULL] if gap == 2402 else None)
 
     def test_each_extracted_executable_must_match_the_reviewed_table(self):
         receipt = self.pin_receipt()

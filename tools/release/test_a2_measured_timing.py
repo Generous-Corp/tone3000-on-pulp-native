@@ -110,6 +110,7 @@ def _manifest(timing_overrides=None):
     return raw_records, {
         "sdk_version": SDK,
         "provider_build": PROVIDER,
+        "lead_blocks": 5,
         "records": [
             {"filename": name, "sha256": hashlib.sha256(raw).hexdigest(), "timings": copy.deepcopy(timings)}
             for name, raw in raw_records.items()
@@ -162,6 +163,17 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
         entry["timings"][index] = {
             "sample_rate": pair["sample_rate"], "block_frames": pair["block_frames"],
             "worker_unavailable_sha256": digest}
+
+    def test_worker_lead_is_mandatory_and_matches_runtime(self):
+        for value in (None, 3, 4, 6, True, 5.0, "5"):
+            with self.subTest(lead=value):
+                manifest = json.loads(self.manifest)
+                if value is None:
+                    del manifest["lead_blocks"]
+                else:
+                    manifest["lead_blocks"] = value
+                self.assert_rejected(manifest, self.pins, self.records, "lead_blocks")
+        self.assertIn(b"static_assert(a2LeadBlocks == 5);", self.generate())
 
     def test_explicit_worker_exclusion_binds_digest_to_one_tier_and_shape(self):
         manifest = json.loads(self.manifest)
@@ -221,8 +233,8 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
 
     def test_last_worker_pair_needs_a_strict_integer_window(self):
         # 9 us plus reserve and allowance requires 12,000 ns. At 48 kHz/64
-        # that spans six callbacks. At 44.1 kHz/32 it spans eleven.
-        for index, low in ((4, 2000), (0, 1091)):
+        # that spans ten callbacks. At 44.1 kHz/32 it spans eighteen.
+        for index, low in ((4, 1200), (0, 667)):
             for lane in ("single", "four"):
                 with self.subTest(index=index, lane=lane):
                     manifest = json.loads(self.manifest)
@@ -261,13 +273,13 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
         for index in (5, 7):  # Exact four-stream cell or 128-frame baseline at 48 kHz.
             record = _record("lite")
             cell = record["cells"][index]
-            cell["delivery_us"][-1][0] = cell["summary"]["worst_us"] = 6666
+            cell["delivery_us"][-1][0] = cell["summary"]["worst_us"] = 11111
             manifest, pins, records = self.inputs(_json(record))
             entry = manifest["records"][0]
             for i in range(9):
                 if i != 4:
                     self.exclude(entry, i)
-            # 8,000,400 ns fits the observed gaps but exceeds six host periods.
+            # 13,334,400 ns fits the observed gaps but exceeds ten host periods.
             for lane in ("single", "four"):
                 entry["timings"][4][lane]["shortest_outer_gap_ns"] = 2_000_000
             self.assert_rejected(manifest, pins, records, "no selectable timing window")

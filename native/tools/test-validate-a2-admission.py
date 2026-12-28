@@ -107,16 +107,16 @@ class Capture:
     """Construct pinned bytes. Only tests of downstream gates explicitly re-pin mutations."""
 
     def __init__(self, root, *, instances=1, tier="Lite", block=128, rate=48000,
-                 frames=1664, quanta=13, delayed=True, stages=1, child=None, excitation=None):
+                 frames=1920, quanta=15, delayed=True, stages=1, child=None, excitation=None):
         if child is None:
             child = 0 if tier == "Lite" else 1
         # Host delay is rounded once after summing the serial stages.
-        added = {44100: (470, 941, 1411, 1882)[stages - 1],
-                 48000: 512 * stages, 96000: 1024 * stages}[rate]
+        added = {44100: (706, 1411, 2117, 2822)[stages - 1],
+                 48000: 768 * stages, 96000: 1536 * stages}[rate]
         baseline = {44100: 29, 48000: 0, 96000: 76}[rate]
         total = baseline + added
-        reference = 512 * stages if delayed else 0
-        due = (quanta - 3) * stages
+        reference = 768 * stages if delayed else 0
+        due = (quanta - 5) * stages
         record_id = f"Mac16,1-25A123b-{tier.lower()}.json"
         self.paths = {key: root / key for key in ("model", "renderer", "serialized_model",
                                                     "log", "cpu_log", "timing", "deadline")}
@@ -306,11 +306,11 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         report = capture.check()
         self.assertTrue(report["claims"]["active_a2_delivery"])
         self.assertFalse(report["claims"]["a2_realtime_support"])
-        self.assertEqual(report["timing"]["callback_count"], 13)
+        self.assertEqual(report["timing"]["callback_count"], 15)
         self.assertEqual(report["timing"]["max_callback_start_delay_ns"], 100)
         self.assertEqual(report["timing"]["minimum_callback_slack_ns"], 2666667 - 100 - 52001)
         self.assertEqual(report["fixture"]["gpu_blocks_per_instance"], 10)
-        self.assertEqual(report["fixture"]["latency_samples"], 512)
+        self.assertEqual(report["fixture"]["latency_samples"], 768)
         self.assertTrue(report["audio"][0]["exact_match"])
         self.assertIsNone(report["audio"][0]["peak_residual_dbfs"])
         self.assertEqual(report["audio"][0]["channel_peak_residual_dbfs"], [None, None])
@@ -350,14 +350,14 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         self.assertEqual(report["delivery"]["aggregate"]["gpu"], 40)
         self.assertEqual(len(report["delivery"]["admission"]), 4)
         self.assertEqual(len(report["cpu_reference"]["instances"]), 4)
-        self.assertEqual(report["timing"]["callback_count"], 52)
+        self.assertEqual(report["timing"]["callback_count"], 60)
         for i in range(4):
             for key in ("cpu", "gpu", "control", "control_log"):
                 self.assertIn(f"{key}_{i}", report["provenance"])
 
     def test_delayed_bypass_is_rejected_at_every_qualified_rate(self):
         for rate, instances in itertools.product((44100, 48000, 96000), (1, 4)):
-            quanta = M["model_quanta"](1664, rate, 128)
+            quanta = M["model_quanta"](1920, rate, 128)
             c = self.fixture(rate=rate, quanta=quanta, instances=instances)
             self.assertTrue(c.check())
             for i in range(instances):
@@ -374,7 +374,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
 
     def test_delayed_bypass_with_unrelated_tail_impulse_is_rejected(self):
         for rate, instances in itertools.product((44100, 48000, 96000), (1, 4)):
-            c = self.fixture(rate=rate, quanta=M["model_quanta"](1664, rate, 128), instances=instances)
+            c = self.fixture(rate=rate, quanta=M["model_quanta"](1920, rate, 128), instances=instances)
             for i in range(instances):
                 lane = fixture_lane_wav(c.paths["input"].read_bytes(), i, instances)
                 delayed = bytearray(self.delayed_payload(lane, c.args["latency"], rate))
@@ -393,7 +393,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         c = self.fixture(instances=4, excitation=[(frame, .25, .125) for frame in range(12, 16)])
         for i in range(4):
             output = bytearray(c.cpu[i].read_bytes())
-            struct.pack_into("<ff", output, 44 + 524 * 8, 0.0, 0.0)
+            struct.pack_into("<ff", output, 44 + 780 * 8, 0.0, 0.0)
             for path in (c.cpu[i], c.controls[i], c.gpu[i]):
                 path.write_bytes(output)
             refresh_output_event(c, i, cpu=True)
@@ -410,15 +410,15 @@ class ActiveA2AdmissionTests(unittest.TestCase):
             c.check()
 
     def test_common_converter_lead_in_precedes_lane_excitation(self):
-        # At 96 kHz the first reachable return tap is frame 1030.
+        # At 96 kHz the first reachable return tap is frame 1542.
         # Four independent Lite controls have common model bias before
         # their modulated input can reach the output at the reported PDC.
         for block in (32, 64, 128):
-            c = self.fixture(rate=96000, block=block, instances=4, frames=3328, quanta=13,
+            c = self.fixture(rate=96000, block=block, instances=4, frames=3840, quanta=15,
                              excitation=[(frame, .25, .125) for frame in range(192)])
             for i in range(4):
                 data = bytearray(c.gpu[i].read_bytes())
-                for frame in range(1043, 1073):
+                for frame in range(1555, 1585):
                     sample = .001 + i * .0000009
                     struct.pack_into("<ff", data, 44 + frame * 8, sample, sample)
                 for files in (c.cpu, c.controls, c.gpu):
@@ -431,7 +431,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                 self.assertTrue(c.check()["audio"][0]["exact_match"])
                 # Full-tail parity still covers the common lead-in.
                 changed = bytearray(c.gpu[0].read_bytes())
-                struct.pack_into("<ff", changed, 44 + 1050 * 8, .002, .002)
+                struct.pack_into("<ff", changed, 44 + 1562 * 8, .002, .002)
                 c.gpu[0].write_bytes(changed)
                 refresh_output_event(c, 0, gpu=True)
                 c.pin_files()
@@ -441,8 +441,8 @@ class ActiveA2AdmissionTests(unittest.TestCase):
     def test_rank_gate_covers_first_identifiable_and_post_latency_rows(self):
         # Early distinguishable but collinear lanes must not be excused
         # just because the conversion group delay has not yet elapsed.
-        for begin, step in ((1043, .0001), (1100, .0000009)):
-            c = self.fixture(rate=96000, instances=4, frames=3328, quanta=13,
+        for begin, step in ((1555, .0001), (1612, .0000009)):
+            c = self.fixture(rate=96000, instances=4, frames=3840, quanta=15,
                              excitation=[(frame, .25, .125) for frame in range(192)])
             for i in range(4):
                 data = bytearray(c.gpu[i].read_bytes())
@@ -473,7 +473,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         c.pin_files()
 
     def test_pair_duplication_shorter_than_a_rank_window(self):
-        c = self.fixture(instances=4, frames=1664, quanta=13,
+        c = self.fixture(instances=4, frames=1920, quanta=15,
                          excitation=[(frame, .25, .125) for frame in range(256)])
         self.copy_output_span(c, 109, 110, source=1, targets=(2,))
         c.check()
@@ -497,8 +497,8 @@ class ActiveA2AdmissionTests(unittest.TestCase):
     def test_converted_pair_resolution_uses_source_phase_and_total_latency(self):
         # For 0 vs 1 the gain gap alternates 1/64 and 15/64. At these
         # levels, only an odd phase at 1/1024 resolves that pair, even
-        # though 0 vs 3 is resolvable throughout. 499 shifts the phase.
-        for rate, frames, quanta in ((44100, 5056, 43), (96000, 3328, 13)):
+        # though 0 vs 3 is resolvable throughout. 735 shifts the phase.
+        for rate, frames, quanta in ((44100, 5056, 43), (96000, 3840, 15)):
             with self.subTest(rate=rate):
                 events = [(f, .25, .125) for f in range(192)]
                 for f in range(96, 104):
@@ -552,7 +552,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         for start, end in ((2304, 2816), (4096, 4608), (4576, 4608), (4533, 4565),
                            (4533, 4547), (4576, 4587), (1103, 1107), (2237, 2238)):
             with self.subTest(start=start):
-                c = self.fixture(instances=4, frames=5120, quanta=40,
+                c = self.fixture(instances=4, frames=5376, quanta=42,
                                  excitation=[(frame, .25, .125) for frame in range(4608)])
                 c.check()
                 self.copy_output_span(c, start, end)
@@ -564,7 +564,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
             with self.subTest(start=start, end=end):
                 events = [(frame, 1/1024, 1/1024) if start <= frame < end else (frame, .25, .125)
                           for frame in range(4608)]
-                c = self.fixture(instances=4, frames=5120, quanta=40, excitation=events)
+                c = self.fixture(instances=4, frames=5376, quanta=42, excitation=events)
                 c.check()
                 # Even the closest pair is distinct in the original wet output.
                 lanes = [struct.iter_unpack("<ff", path.read_bytes()[44:]) for path in c.gpu]
@@ -581,8 +581,8 @@ class ActiveA2AdmissionTests(unittest.TestCase):
     def test_audio_must_have_resolvable_energy_and_input_correspondence(self):
         c = self.fixture()
         for path in (c.cpu[0], c.controls[0]):
-            path.write_bytes(wav(48000, 1664, [(524, 1e-5, 1e-5)]))
-        c.gpu[0].write_bytes(wav(48000, 1664, [(900, 1e-12, 1e-12)]))
+            path.write_bytes(wav(48000, 1920, [(780, 1e-5, 1e-5)]))
+        c.gpu[0].write_bytes(wav(48000, 1920, [(1156, 1e-12, 1e-12)]))
         refresh_output_event(c, 0, cpu=True)
         refresh_output_event(c, 0, control=True)
         refresh_output_event(c, 0, gpu=True)
@@ -878,17 +878,17 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         for rate, periods in ((48000, 4), (96000, 8)):
             with self.subTest(rate=rate):
                 # One 128-frame model quantum spans 4 or 8 of these callbacks.
-                grouped = 3 * ((periods * 32 * 1_000_000_000) // rate)
-                steady = 3 * periods * ((32 * 1_000_000_000) // rate)
-                self.assertEqual((grouped, steady), (7_999_998, 7_999_992))
+                grouped = 5 * ((periods * 32 * 1_000_000_000) // rate)
+                steady = 5 * periods * ((32 * 1_000_000_000) // rate)
+                self.assertEqual((grouped, steady), (13_333_330, 13_333_320))
                 self.assertEqual(M["nominal_budget_ns"](rate, 32), grouped)
-        # With conversion the steady promise wins (11 host callbacks).
-        self.assertEqual(M["nominal_budget_ns"](44100, 32), 11 * (32 * 1_000_000_000 // 44100))
+        # With conversion the steady promise wins (18 host callbacks).
+        self.assertEqual(M["nominal_budget_ns"](44100, 32), 18 * (32 * 1_000_000_000 // 44100))
 
     def test_worst_single_or_four_with_reserve_and_exact_deadline(self):
         c = self.fixture()
-        for hz, budgets in ((44100, (7981853, 7256235, 5804988)),
-                            (48000, (7999998,) * 3), (96000, (7999998,) * 3)):
+        for hz, budgets in ((44100, (13061214, 13061223, 11609976)),
+                            (48000, (13333330, 13333330, 13333330)), (96000, (13333330, 13333330, 13333330))):
             for block, deadline in zip((32, 64, 128), budgets):
                 self.assertEqual(M["nominal_budget_ns"](hz, block), deadline)
                 for streams in (1, 4):
@@ -1024,13 +1024,13 @@ class ActiveA2AdmissionTests(unittest.TestCase):
     def test_converted_rates_matched_reference_and_filter_tail(self):
         # At 5056 host frames the 44.1k converter has emitted 5504
         # model frames, one more than truncating the nominal ratio.
-        for rate, frames, quanta, added, total in [(44100, 5056, 43, 470, 499), (96000, 3328, 13, 1024, 1100)]:
+        for rate, frames, quanta, added, total in [(44100, 5056, 43, 706, 735), (96000, 3840, 15, 1536, 1612)]:
             with self.subTest(rate=rate):
                 c = self.fixture(rate=rate, block=64, frames=frames, quanta=quanta)
                 report = c.check()
                 self.assertEqual(report["fixture"]["latency_samples"], total)
                 self.assertEqual(report["fixture"]["added_latency_samples"], added)
-                self.assertEqual(report["fixture"]["gpu_blocks_per_instance"], quanta - 3)
+                self.assertEqual(report["fixture"]["gpu_blocks_per_instance"], quanta - 5)
                 self.assertEqual(report["audio"][0]["frames_compared"], frames)
                 self.assertEqual(report["audio"][0]["alignment_frames"], 0)
                 clean = c.gpu[0].read_bytes()
@@ -1065,12 +1065,12 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                     self.assertEqual(M["model_quanta"](n * block, rate, block), emitted // 128)
 
     def test_converted_startup_silence_and_first_reachable_return_tap(self):
-        # Start with 15 or 14 warmup samples, then 512 zero delay samples.
+        # Start with 15 or 14 warmup samples, then 768 zero delay samples.
         # Independently walk the 24 taps at each rational return phase.
-        for rate, quanta, warmup, first in ((44100, 14, 15, 475), (96000, 6, 14, 1030)):
+        for rate, quanta, warmup, first in ((44100, 16, 15, 710), (96000, 7, 14, 1542)):
             c = self.fixture(rate=rate, quanta=quanta)
             self.assertEqual(next(f for f in range(c.args["latency"])
-                                  if 512 + warmup in range(f * 48000 // rate - 12,
+                                  if 768 + warmup in range(f * 48000 // rate - 12,
                                                           f * 48000 // rate + 12)), first)
             clean = c.cpu[0].read_bytes()
             for frame, pair, role in ((first, (1e-8, -1e-8), "both"), (0, (.75, -.75), "both"),
@@ -1126,11 +1126,11 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         for before, after in (
                 ("gpu_blocks=10", "gpu_blocks=0"), ("gpu_blocks=10", "gpu_blocks=999999"),
                 ("gpu_blocks=10", "gpu_blocks=9"), ("completed_blocks=11", "completed_blocks=9"),
-                ("completed_blocks=11", "completed_blocks=14"), ("recovery_reason=0", "recovery_reason=1"),
+                ("completed_blocks=11", "completed_blocks=16"), ("recovery_reason=0", "recovery_reason=1"),
                 ("fallback_blocks=0", "fallback_blocks=1"), ("gpu_stages=1", "gpu_stages=0"),
                 ("a2_lite_stages=1", "a2_lite_stages=0"), ("a2_full_stages=0", "a2_full_stages=1"),
                 ("a2_refusal=none", "a2_refusal=no_record"), ("active_a2_gpu_stages=1", "active_a2_gpu_stages=0"),
-                ("total_latency_samples=512", "total_latency_samples=384"),
+                ("total_latency_samples=768", "total_latency_samples=512"),
                 ("provider_admitted=1", "provider_admitted=0"), ("tier=Lite", "tier=Full"),
                 ("index=3 stages=1", "index=2 stages=1"), ("index=3 input_sha256", "index=1 input_sha256"),
                 ("blocks=10 fallback=0", "blocks=11 fallback=0"), ("fallback=0", "fallback=1"),
@@ -1158,7 +1158,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
             markers = ["completed_blocks=0" if key == "cpu_log" else "completed_blocks=11",
                        "total_fallback_blocks=0 callback_overruns=0"]
             if key == "log":
-                markers.append("added_latency_samples=512")
+                markers.append("added_latency_samples=768")
             for marker, (dropouts, protected) in itertools.product(markers, ((1, 0), (0, 1))):
                 with self.subTest(role=key, marker=marker, dropouts=dropouts, protected=protected):
                     prefix = "total_" if marker.startswith("total_") else ""
@@ -1182,19 +1182,19 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         original = path.read_text()
         path.write_text(original.replace(
             "instance_gpu index=1 stages=1 blocks=10 fallback=0 completed_blocks=11",
-            "instance_gpu index=1 stages=1 blocks=10 fallback=0 completed_blocks=13", 1))
+            "instance_gpu index=1 stages=1 blocks=10 fallback=0 completed_blocks=15", 1))
         c.pin_files()
         c.check()
         path.write_text(original.replace(
             "instance_gpu index=1 stages=1 blocks=10 fallback=0 completed_blocks=11",
-            "instance_gpu index=1 stages=1 blocks=10 fallback=0 completed_blocks=14", 1))
+            "instance_gpu index=1 stages=1 blocks=10 fallback=0 completed_blocks=16", 1))
         c.pin_files()
         with self.assertRaisesRegex(ValueError, "invalid instance row"):
             c.check()
 
     def test_all_lane_completion_bounds_and_primary_snapshot_order(self):
         c = self.fixture(instances=4)
-        for key, invalid in (("cpu_log", (1, 13)), ("log", (9, 14))):
+        for key, invalid in (("cpu_log", (1, 15)), ("log", (9, 16))):
             path = c.paths[key]
             original = path.read_text()
             for lane, completed in itertools.product(range(4), invalid):
@@ -1211,7 +1211,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         # of the same worker. The other workers may still be at 11.
         path = c.paths["log"]
         original = path.read_text()
-        for primary, later in ((13, 11), (11, 10), (10, 13), (13, 13)):
+        for primary, later in ((15, 11), (11, 10), (10, 15), (15, 15)):
             with self.subTest(primary=primary, later=later):
                 text = original.replace("completed_blocks=11 recovery", f"completed_blocks={primary} recovery")
                 text = text.replace("fallback=0 completed_blocks=11", f"fallback=0 completed_blocks={later}", 1)
@@ -1242,14 +1242,14 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         c = self.fixture()
         path = c.control_logs[0]
         summary = c.paths["log"].read_text().splitlines()[2]
-        trace = (f"a2_timing_trace role=isolated callback_count=13 "
+        trace = (f"a2_timing_trace role=isolated callback_count=15 "
                  f"timing_sha256={digest(c.paths['timing'].read_bytes())} "
                  f"deadline_sha256={digest(c.paths['deadline'].read_bytes())}")
         path.write_text(summary + "\n" + path.read_text() + trace + "\n")
         c.pin_files()
         self.assertEqual(c.check()["audio"][0]["control_selection"]["role"], "isolated")
 
-        path.write_text(path.read_text().replace("callback_count=13", "callback_count=12", 1))
+        path.write_text(path.read_text().replace("callback_count=15", "callback_count=12", 1))
         c.pin_files()
         with self.assertRaisesRegex(ValueError, "timing trace"):
             c.check()
@@ -1268,7 +1268,7 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                     c.check()
 
     def test_isolated_start_must_leave_time_to_render_in_every_cell(self):
-        rates = ((44100, 14), (48000, 13), (96000, 6))
+        rates = ((44100, 16), (48000, 15), (96000, 7))
         for (rate, quanta), block, tier, instances in itertools.product(rates, (32, 64, 128), ("Lite", "Full"), (1, 4)):
             with self.subTest(rate=rate, block=block, tier=tier, instances=instances):
                 c = self.fixture(rate=rate, quanta=quanta, block=block, tier=tier, instances=instances)
@@ -1312,12 +1312,12 @@ class ActiveA2AdmissionTests(unittest.TestCase):
     def test_counts_cannot_be_chosen_by_caller(self):
         c = self.fixture()
         for key, value in (("expected_blocks", 0), ("expected_blocks", 999999), ("expected_blocks", 9),
-                           ("latency", 384), ("expected_stages", 0), ("expected_stages", 2),
+                           ("latency", 512), ("expected_stages", 0), ("expected_stages", 2),
                            ("expected_stages", True),
                            ("block", 16), ("rate", 44100), ("tier", "Full"), ("instances", 2)):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 c.check(**{key: value})
-        for completed in (10, 13):
+        for completed in (10, 15):
             c = self.fixture()
             change(c.paths["log"], "completed_blocks=11", f"completed_blocks={completed}")
             c.pin_files()
@@ -1357,13 +1357,13 @@ class ActiveA2AdmissionTests(unittest.TestCase):
             path = cpu.parent / f"cpu_{key}"
             path.write_bytes(c.paths[key].read_bytes())
             c.paths[f"cpu_{key}"] = c.args[f"cpu_{key}"] = path
-        cpu_trace = (f"a2_timing_trace role=reference callback_count=13 "
+        cpu_trace = (f"a2_timing_trace role=reference callback_count=15 "
                      f"timing_sha256={digest(c.paths['cpu_timing'].read_bytes())} "
                      f"deadline_sha256={digest(c.paths['cpu_deadline'].read_bytes())}")
         cpu.write_text(cpu.read_text() + "scheduled_deadline_misses=0 max_callback_start_delay_ns=100 "
                        "max_completion_lateness_ns=0\n" + cpu_trace + "\n")
         c.pin_files()
-        self.assertEqual(c.check()["cpu_reference"]["timing"]["callback_count"], 13)
+        self.assertEqual(c.check()["cpu_reference"]["timing"]["callback_count"], 15)
         with self.assertRaisesRegex(ValueError, "together"):
             c.check(cpu_deadline=None)
         with self.assertRaisesRegex(ValueError, "reused"):
@@ -1438,10 +1438,10 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
                     c.check()
         for invalid in ("NaN", "-Infinity", "Infinity", "1e999"):
-            c.pin_manifest(original.replace("1664", invalid))
+            c.pin_manifest(original.replace("1920", invalid))
             with self.assertRaisesRegex(ValueError, "nonfinite"):
                 c.check()
-        for field, value in (("frames", 1664.0), ("instances", True), ("gpu_stages", True),
+        for field, value in (("frames", 1920.0), ("instances", True), ("gpu_stages", True),
                              ("index", False), ("provider_admitted", 1), ("provider_admitted", False),
                              ("serialized_model_sha256", "0" * 64), ("record_sha256", "0" * 64),
                              ("hw_model", "Mac16"), ("os_build", "25a123"), ("hw_model", "M" * 61 + "1,2"),
@@ -1513,25 +1513,25 @@ class ActiveA2AdmissionTests(unittest.TestCase):
                 c.pin_files()
                 with self.assertRaisesRegex(ValueError, "WAV"):
                     c.check()
-        for data in (original[:-1], original + b"x", original[:40], wav(48000, 1536, [(530, 1, 1)])):
+        for data in (original[:-1], original + b"x", original[:40], wav(48000, 1792, [(786, 1, 1)])):
             path.write_bytes(data)
             c.pin_files()
             with self.assertRaisesRegex(ValueError, "WAV"):
                 c.check()
 
     def test_alignment_start_and_final_stereo_sample(self):
-        for delayed, shift in ((True, 0), (False, 512)):
+        for delayed, shift in ((True, 0), (False, 768)):
             c = self.fixture(delayed=delayed)
             audio = c.check(alignment=shift)["audio"][0]
-            self.assertEqual(audio["frames_compared"], 1664)
-            self.assertEqual(audio["aligned_pair_frames"], 1664 - shift)
+            self.assertEqual(audio["frames_compared"], 1920)
+            self.assertEqual(audio["aligned_pair_frames"], 1920 - shift)
             self.assertEqual(audio["cpu_suffix_padding_frames"], shift)
             self.assertTrue(audio["exact_match"])
             with self.assertRaisesRegex(ValueError, "alignment"):
                 c.check(alignment=shift + 1)
             gpu = c.gpu[0]
             clean = gpu.read_bytes()
-            for sample in (0, 1, 2 * 524, 2 * 524 + 1, 2 * 1664 - 2, 2 * 1664 - 1):
+            for sample in (0, 1, 2 * 780, 2 * 780 + 1, 2 * 1920 - 2, 2 * 1920 - 1):
                 with self.subTest(delayed=delayed, sample=sample):
                     corrupt = bytearray(clean)
                     struct.pack_into("<f", corrupt, 44 + sample * 4, .75)
@@ -1584,9 +1584,9 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         delay = c.args["latency"]
         gains = [1, .875, .75, .625]
         for i, gain in enumerate(gains):
-            data = wav(48000, 1664, [
+            data = wav(48000, 1920, [
                 (delay + 12, 0.00008 * gain, -0.00004 * gain),
-                (1663, 0.00008 * gain / 8192, -0.00004 * gain / 8192),
+                (1919, 0.00008 * gain / 8192, -0.00004 * gain / 8192),
             ])
             for path in (c.cpu[i], c.controls[i], c.gpu[i]):
                 path.write_bytes(data)
@@ -1598,8 +1598,8 @@ class ActiveA2AdmissionTests(unittest.TestCase):
             c.check()
 
     def test_cpu_status_and_alignment_cannot_be_self_selected(self):
-        for before, after in (("reference_chain_delay=512", "reference_chain_delay=0"),
-                              ("gpu_stages=0", "gpu_stages=1"), ("total_latency_samples=0", "total_latency_samples=512"),
+        for before, after in (("reference_chain_delay=768", "reference_chain_delay=0"),
+                              ("gpu_stages=0", "gpu_stages=1"), ("total_latency_samples=0", "total_latency_samples=768"),
                               ("active_a2_gpu_stages=0", "active_a2_gpu_stages=1")):
             c = self.fixture()
             change(c.paths["cpu_log"], before, after)
@@ -1607,29 +1607,29 @@ class ActiveA2AdmissionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "host rate"):
                 c.check()
         c = self.fixture()
-        c.approved["cpu_reference_chain_delay"] = 384
+        c.approved["cpu_reference_chain_delay"] = 512
         c.pin_manifest()
         with self.assertRaisesRegex(ValueError, "matched CPU"):
             c.check()
 
     def test_silent_and_insufficient_audio(self):
         c = self.fixture()
-        for events in ([], [(600, 0, 1)], [(600, 1, 0)]):
+        for events in ([], [(856, 0, 1)], [(856, 1, 0)]):
             for path in (c.cpu[0], c.gpu[0], c.controls[0]):
-                path.write_bytes(wav(48000, 1664, events))
+                path.write_bytes(wav(48000, 1920, events))
             refresh_output_event(c, 0, gpu=True)
             refresh_output_event(c, 0, cpu=True)
             refresh_output_event(c, 0, control=True)
             c.pin_files()
             with self.assertRaisesRegex(ValueError, "silent"):
                 c.check()
-        for frames in (2, 512, 544, 1663):
+        for frames in (2, 768, 800, 1919):
             c.approved["frames"] = frames
             c.pin_manifest()
             with self.assertRaisesRegex(ValueError, "comparison interval"):
                 c.check()
         c = self.fixture()
-        c.paths["input"].write_bytes(wav(48000, 1664, [(1663, .25, .125)]))
+        c.paths["input"].write_bytes(wav(48000, 1920, [(1919, .25, .125)]))
         c.pin_files()
         with self.assertRaisesRegex(ValueError, "input tail padding"):
             c.check()
@@ -1639,8 +1639,8 @@ class ActiveA2AdmissionTests(unittest.TestCase):
         c.args["alignment"] = 0
         for option, wrong in (("--expected-child-index", "2"), ("--expected-record-sha256", "a" * 64),
                               ("--manifest-sha256", "b" * 64), ("--rate", "96000"),
-                              ("--latency-samples", "511"), ("--gpu-blocks-per-instance", "11"),
-                              ("--gpu-stages", "2"), ("--alignment-frames", "512"),
+                              ("--latency-samples", "767"), ("--gpu-blocks-per-instance", "11"),
+                              ("--gpu-stages", "2"), ("--alignment-frames", "768"),
                               ("--cpu-output", "wrong.wav"), ("--report", "unused.json")):
             for form in ("split", "equals", "mixed", "same"):
                 report = c.manifest.parent / f"{option}-{form}.json"

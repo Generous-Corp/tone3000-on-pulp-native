@@ -598,7 +598,7 @@ void stoppedHostCallback(const Bytes& bytes, const Json& tier, unsigned actual, 
   DelayedReference reference(tier);
   reference.tolerance = 1.e-6f;
   // Make all stop cases enter with live history and a partial quantum.
-  for (unsigned i = 0; i < 6; ++i)
+  for (unsigned i = 0; i < stageDelay / q + 2; ++i)
     runHostCallback(*cell, chain, schedule, prepared, protection, true, false, &reference);
   const auto pending = cell->adapter->pendingFrames();
   check(pending > 0 && pending < q && cell->trace.blocks > stageDelay / q,

@@ -229,7 +229,7 @@ constexpr TimingSelectionReason priorFailure(std::string_view recordId) noexcept
 
 constexpr SelectedMeasuredTiming selectMeasuredTiming(
     const MeasuredTimingApproval* approval, std::string_view recordId, std::string_view sha256,
-    std::string_view tierId, double rate, std::uint32_t frames, std::uint32_t lead = 3) noexcept {
+    std::string_view tierId, double rate, std::uint32_t frames, std::uint32_t lead = a2LeadBlocks) noexcept {
   if (const auto held = priorFailure(recordId); held != TimingSelectionReason::selected)
     return {.reason = held};
   if (!approval) return {};
@@ -237,7 +237,7 @@ constexpr SelectedMeasuredTiming selectMeasuredTiming(
       approval->recordId != recordId || approval->sha256 != sha256 || approval->tierId != tierId)
     return {.reason = TimingSelectionReason::identity_mismatch};
 
-  if (!a2TimingRate(rate) || !a2TimingBlock(frames) || lead != 3)
+  if (!a2TimingRate(rate) || !a2TimingBlock(frames) || lead != a2LeadBlocks)
     return {.reason = TimingSelectionReason::unsupported_profile};
   const auto hostRate = static_cast<std::uint32_t>(rate);
 

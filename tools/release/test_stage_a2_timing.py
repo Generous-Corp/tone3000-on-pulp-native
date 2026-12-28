@@ -65,7 +65,7 @@ def fixtures(directory, sdk=SDK, provider=PROVIDER, *,
     directory.mkdir()
     raw, table = _manifest()
     table.update(sdk_version=sdk, provider_build=provider)
-    calibration = dict(table, records=[])
+    calibration = dict(sdk_version=sdk, provider_build=provider, records=[])
     for item in table["records"]:
         name = item["filename"]
         record = json.loads(raw[name])
