@@ -929,6 +929,76 @@ void checkObservedFailedFifth(const Bytes& bytes) {
   slots.simulateAll = false;
 }
 
+void checkObservedHistoryReservationAccounting(const Bytes& bytes, const std::filesystem::path& preset) {
+  check(!slots.live, "Leaked slot before history-reservation case");
+  slots.failStart = false;
+  slots.noRecord = false;
+  slots.refuse128 = false;
+  slots.simulateNext = false;
+  slots.simulateAll = true;
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  // Restore distinct models at every position. No sibling can be copied
+  // unchanged and the original history entry predates delay accounting.
+  for (int i = 0; i < 5; ++i) p.loadCatalogAsset(bytes, true, true);
+  p.setGpuRequested(true);
+  Host author(makeObservedProcessor);
+  auto& source = static_cast<Processor&>(*author.processor());
+  for (int i = 0; i < 5; ++i)
+    source.loadCatalogAsset(t3k::fixtures::a2SignalBytes(0.30f + 0.05f * i), true, true);
+  auto first = source.blockSettings(0).value();
+  first.enabled = false;
+  check(source.setBlockSettings(0, first), "Could not author the bypassed history snapshot");
+  source.setGpuRequested(true);
+  check(!std::filesystem::exists(preset), "Provide a fresh history preset path");
+  source.savePreset(preset);
+  p.loadPreset(preset);
+  std::filesystem::remove(preset);
+  host.prepare(48000, 4096, 2, 2);
+  check(p.latency_samples() == 4 * delay && !Access::stage(p, 0).latencySamples(),
+        "History fixture did not prepare four positional delay reservations");
+  // Undo before any callback. The delayed CPU reservations must hold
+  // their positions even though no provider lease exists yet.
+  check(!slots.live && p.undoChain(), "History reservation undo refused");
+  check(!Access::stage(p, 0).latencySamples() && p.latency_samples() == 4 * delay,
+        "History undo let the newly enabled first model displace a later reserved position");
+  for (int i = 0; i < 4; ++i) processHostBlock(host, 64);
+  Access::awaitIdle(p);
+  check(slots.live == 4 && !Access::stage(p, 0).a2Prepared(),
+        "History undo switched the occupied positions during promotion");
+  for (std::size_t i = 1; i < 5; ++i)
+    check(Access::stage(p, i).a2Prepared() && Access::stage(p, i).a2ProviderActive(),
+          "History undo lost an inherited delayed sibling");
+  check(p.redoChain() && p.undoChain() && p.latency_samples() == 4 * delay &&
+        !Access::stage(p, 0).latencySamples(), "Explicit delay map changed on redo");
+  slots.simulateAll = false;
+}
+
+void checkRetainedCpuHistory(const Bytes& bytes) {
+  check(!slots.live, "Leaked slot before history of a retained CPU block");
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  for (int i = 0; i < 5; ++i) p.loadCatalogAsset(bytes, true, true);
+  auto first = p.blockSettings(0).value();
+  first.enabled = false;
+  check(p.setBlockSettings(0, first), "Cannot bypass first stage");
+  first.enabled = true;
+  check(p.setBlockSettings(0, first), "Cannot restore first stage");
+  p.setGpuRequested(true);
+  host.prepare(48000, 4096, 2, 2);
+  check(!Access::stage(p, 4).latencySamples() && p.latency_samples() == 4 * delay,
+        "Expected a fifth CPU stage before undo");
+  // The fifth model is unchanged. Undo makes room for it, but assigning
+  // a reservation without preparing a new DSP instance loses a delay.
+  Access::Read held(p);
+  auto& original = Access::stage(p, 4);
+  check(p.undoChain() && !p.blockSettings(0)->enabled &&
+        Access::stage(p, 4).latencySamples() == delay && p.latency_samples() == 4 * delay,
+        "Undo retained a zero-delay CPU stage in a reserved position");
+  check(!original.latencySamples() && &original != &Access::stage(p, 4),
+        "Undo mutated the DSP of the playing rig");
+}
+
 void checkObservedUndoFifth(const Bytes& bytes) {
   check(!slots.live, "Leaked slot before observed undo");
   Host host(makeObservedProcessor);
@@ -1846,13 +1916,14 @@ void checkFailures(const Bytes& bytes) {
 int main(int argc, char** argv) {
   try {
     check(argc == 2 || argc == 3,
-          "Supply a new preset path and optionally held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, stale-tier, fifth, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
+          "Supply a new preset path and optionally held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
     const std::string_view which = argc == 3 ? argv[2] : "";
     check(which.empty() || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
           which == "tier" || which == "preset" || which == "preset-reserve" ||
           which == "control-history" || which == "mix-preset" || which == "eq-history" ||
           which == "concurrent" || which == "process-clock" ||
           which == "observed" || which == "stale-tier" || which == "fifth" ||
+          which == "history-reserve" || which == "history-cpu" ||
           which == "fifth-undo" || which == "fifth-preset" || which == "fifth-guard" ||
           which == "refused-preset" || which == "ineligible",
           "Unknown handoff case");
@@ -1883,6 +1954,8 @@ int main(int argc, char** argv) {
       checkObservedFifth(bytes);
       checkObservedFailedFifth(bytes);
     }
+    if (which.empty() || which == "history-reserve") checkObservedHistoryReservationAccounting(bytes, argv[1]);
+    if (which.empty() || which == "history-cpu") checkRetainedCpuHistory(bytes);
     if (which.empty() || which == "fifth-undo") checkObservedUndoFifth(bytes);
     if (which.empty() || which == "fifth-preset") checkObservedReenableFifth(bytes, argv[1], false);
     if (which.empty() || which == "fifth-guard") checkObservedReenableFifth(bytes, argv[1], true);
