@@ -129,7 +129,7 @@ class TimingStaging(unittest.TestCase):
         first = json.loads(next(iter(staged.values())))
         return pins, staged, timing_bytes, identity, linked, first["sdk"]["revision"], first["sdk"]["dawn_revision"]
 
-    def verify_image(self, image, timing_bytes, timing_hash, pins, staged, pulp, dawn):
+    def verify_image(self, image, timing_bytes, pins, staged, pulp, dawn):
         binary = self.root / "Fixture"
         binary.write_bytes(image)
         release_timing.verify_linked_table(
@@ -163,7 +163,7 @@ class TimingStaging(unittest.TestCase):
 
     def test_darwin_image_requires_the_actual_linked_section(self):
         pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
-        self.verify_image(arm64_macho(linked), timing_bytes, self.args.timing_sha256,
+        self.verify_image(arm64_macho(linked), timing_bytes,
                           pins, staged, pulp, dawn)
 
     def test_linked_table_requires_approved_pulp_and_recorded_dawn(self):
@@ -173,7 +173,7 @@ class TimingStaging(unittest.TestCase):
 
         def verify(fixture):
             pins, staged, timing_bytes, _, linked, _, _ = fixture
-            self.verify_image(arm64_macho(linked), timing_bytes, self.args.timing_sha256,
+            self.verify_image(arm64_macho(linked), timing_bytes,
                               pins, staged, APPROVED_SDK.pulp, DAWN)
 
         verify(self.linked_fixture())
@@ -191,7 +191,7 @@ class TimingStaging(unittest.TestCase):
         pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
         with self.assertRaisesRegex(ValueError, "mismatched timing rows"):
             self.verify_image(arm64_macho(None, identity + b"\0"), timing_bytes,
-                              self.args.timing_sha256, pins, staged, pulp, dawn)
+                              pins, staged, pulp, dawn)
 
     def test_worker_digest_bytes_are_not_independent_approval_markers(self):
         path = Path(self.args.timing)
@@ -209,11 +209,11 @@ class TimingStaging(unittest.TestCase):
                 pins, staged, data, _, linked, pulp, dawn = self.linked_fixture()
                 self.assertIn(raw, linked)
                 self.assertEqual(linked.count(marker), 2)
-                self.verify_image(arm64_macho(linked), data, self.args.timing_sha256,
+                self.verify_image(arm64_macho(linked), data,
                                   pins, staged, pulp, dawn)
                 for image in (arm64_macho(linked, marker), arm64_macho(linked, prefix=marker)):
                     with self.assertRaisesRegex(ValueError, "ambiguous"):
-                        self.verify_image(image, data, self.args.timing_sha256, pins, staged, pulp, dawn)
+                        self.verify_image(image, data, pins, staged, pulp, dawn)
 
     def test_raw_marker_wrong_segment_and_overlapping_signature_are_rejected(self):
         pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
@@ -239,7 +239,7 @@ class TimingStaging(unittest.TestCase):
             "overlapping signature": signed,
         }.items():
             with self.subTest(label=label), self.assertRaises(ValueError):
-                self.verify_image(image, timing_bytes, self.args.timing_sha256, pins, staged, pulp, dawn)
+                self.verify_image(image, timing_bytes, pins, staged, pulp, dawn)
 
     def test_withdrawal_rejects_a_stranded_marker_without_a_section(self):
         *_, identity, linked, pulp, dawn = self.linked_fixture()
@@ -253,15 +253,14 @@ class TimingStaging(unittest.TestCase):
         changed = json.loads(old_timing)
         changed["records"][0]["timings"][0]["single"]["shortest_outer_gap_ns"] += 1
         new_timing = _json(changed)
-        new_hash = hashlib.sha256(new_timing).hexdigest()
         with self.assertRaisesRegex(ValueError, "mismatched timing rows"):
-            self.verify_image(arm64_macho(linked), new_timing, new_hash,
+            self.verify_image(arm64_macho(linked), new_timing,
                               pins, staged, pulp, dawn)
 
     def test_missing_linked_section_is_rejected(self):
         pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
         with self.assertRaisesRegex(ValueError, "mismatched timing rows"):
-            self.verify_image(arm64_macho(), timing_bytes, self.args.timing_sha256,
+            self.verify_image(arm64_macho(), timing_bytes,
                               pins, staged, pulp, dawn)
 
     def test_input_replacement_and_record_changes_are_detected(self):
