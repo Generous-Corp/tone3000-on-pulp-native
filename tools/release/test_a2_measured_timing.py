@@ -655,8 +655,12 @@ static_assert(a2MeasuredTimingApprovals[1].cells[11].instances == 4);
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "256"):
                 use(_json(record))
             record["gpu"][field] = json.loads(self.records[LITE])["gpu"][field]
-        cell = record["cells"][0]
+        # A single stream can reach the exact uint32 bin boundary without
+        # introducing a fractional delivery count on another lane.
+        cell = next(c for c in record["cells"] if c["host_sample_rate"] == 48_000
+                    and c["instances"] == 1)
         for count in ((1 << 32) - 1, 1 << 32):
+            cell["paced_callbacks"] = count
             cell["delivery_us"] = [[5, count]]
             cell["summary"] = dict(quanta=count, p95_us=5, p99_us=5, worst_us=5)
             if count < 1 << 32:
