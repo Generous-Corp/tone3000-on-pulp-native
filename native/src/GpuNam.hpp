@@ -58,6 +58,8 @@ struct NamShadowObserver {
   virtual bool beforeProcess() noexcept = 0;
   virtual void afterProcess() noexcept = 0;
   virtual void beforeA2Block(const NamBlockTiming&) noexcept {}
+  // After a stop the transport only runs the CPU shadow.
+  virtual void beforeA2ShadowBlock(const NamBlockTiming&, bool /*offline*/) noexcept {}
   virtual void startingTeardown() noexcept = 0;
   virtual void finishedTeardown() noexcept = 0;
 protected:
@@ -75,7 +77,9 @@ struct NamCpuKernelState {
 
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
 // Supplied only by the standalone handoff fixture, which has no transport.
-void submitTestA2Block(NamCpuKernelState&, const float* input, float* wet) noexcept;
+bool submitTestA2Block(NamCpuKernelState&, const float* input, float* wet) noexcept;
+std::uint64_t testShadowInputDrops(const NamCpuKernelState&) noexcept;
+bool testShadowPlayed(const NamCpuKernelState&) noexcept;
 #endif
 
 // This owner is the first base so its state outlives the neural node base
@@ -195,6 +199,15 @@ private:
       samples += (A2Model::kernels[i] - 1) * A2Model::dilations[i];
     return (samples + quantum - 1) / quantum;
   }();
+
+  // The same length for an A1 model, whose layers vary. Its heads are 1x1.
+  // A model without history still needs one block to change over.
+  static std::size_t historyBlocksOf(const GpuWaveNetModel& model) {
+    std::uint64_t samples = 0;
+    for (const auto& layer : model.layers)
+      for (const auto dilation : layer.dilations) samples += std::uint64_t{layer.kernel - 1} * dilation;
+    return static_cast<std::size_t>(std::max<std::uint64_t>(1, (samples + quantum - 1) / quantum));
+  }
 
   static std::unique_ptr<NamCpuKernelState> makeCpuState(nam::DSP& cpu, NamShadowObserver* observer) {
     auto cpuState = std::make_unique<NamCpuKernelState>();
@@ -366,6 +379,7 @@ private:
       problem = "CPU reserve preparation failed";
       return {};
     }
+    gpu->warmBlocks_ = historyBlocksOf(model);
     if (!gpu->startTransport(lead, capacity, runTransportWorker)) {
       problem = "GPU audio transport preparation failed";
       return {};
@@ -464,6 +478,9 @@ public:
     if (a2_) a2Protected_.store(true, std::memory_order_relaxed);
   }
 
+  // Audio writer only. Applies to the shadow after a stop.
+  void setOffline(bool offline) noexcept { offline_ = offline; }
+
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
   NamShadowObserver* observerForTest() const noexcept { return state_->observer; }
   void revokeA2DeliveryForTest() noexcept {
@@ -516,6 +533,14 @@ public:
         }
       } else {
         std::copy_n(wet_.data() + delay.position, count, output + offset);
+        // The shadow plays while the reserve builds its history on the same
+        // due samples. No callback renders more than its own frame count.
+        if (path_ == Path::Warming) {
+          const bool rendered = renderReserve(slot, warmOutput_.data(), count);
+          // A failed slice leaves a hole, so count one full history again.
+          if (!rendered) warming_ = warmBlocks_ + 1;
+          if (bridge_ != Bridge::None) playBridge(output + offset, count, rendered);
+        }
       }
       std::copy_n(input + offset, count, slot);
       offset += count;
@@ -537,6 +562,20 @@ public:
     return out;
   }
 
+  // A late worker mirror or a draining submission is not a live path.
+  // Preserve all completion and delivery history for diagnostics. The SDK
+  // rejects a CPU provider that still names a GPU epoch.
+  static void reportCpu(pulp::gpu_audio::GpuAudioStatus& status) noexcept {
+    using namespace pulp::gpu_audio;
+    status.selected_engine = GpuAudioEngine::Cpu;
+    status.provider = GpuAudioProvider::Cpu;
+    if (status.provider_state != GpuAudioProviderState::Unavailable)
+      status.provider_state = GpuAudioProviderState::Degraded;
+    status.epoch = 0;
+    status.delivery_epoch_active = false;
+    status.gpu_kernel_available = false;
+  }
+
   auto transportStatus() const noexcept {
     if (reserveOnly_) {
       pulp::gpu_audio::GpuAudioStatus cpu{};
@@ -551,17 +590,9 @@ public:
     status.fallback_blocks = status.shadow_delivered_blocks;
 #if T3K_HAS_A2_PROVIDER_API
     if (a2_ && !a2Running(a2Status())) {
-      using namespace pulp::gpu_audio;
-      // A late worker mirror or a draining submission is not a live path.
-      // Preserve all completion and delivery history for diagnostics.
-      status.selected_engine = GpuAudioEngine::Cpu;
-      status.provider = GpuAudioProvider::Cpu;
-      if (status.provider_state != GpuAudioProviderState::Unavailable)
-        status.provider_state = GpuAudioProviderState::Degraded;
-      status.delivery_epoch_active = false;
-      status.gpu_kernel_available = false;
-      if (a2Protected_.load(std::memory_order_relaxed))
-        status.shadow_mode = GpuAudioShadowMode::None;
+      // Keep the shadow mode. The shadow still plays while the reserve warms,
+      // and the SDK rejects shadow counts that name no shadow.
+      reportCpu(status);
     }
 #endif
     return status;
@@ -584,7 +615,10 @@ private:
             after(std::min<uint64_t>(delivery.cpu_fallback_blocks, substitutions), hidden_.cpu_fallback_blocks)};
   }
 
-  enum class Path { Priming, Handoff, Live, Transition, Protected };
+  // While warming, a missing block is played by the reserve. It fades in from
+  // the last sample, and the next block that arrives fades it out again.
+  enum class Bridge { None, In, Hold, Out };
+  enum class Path { Priming, Handoff, Live, Warming, Transition, Protected };
   bool usingReserve() const noexcept { return path_ == Path::Transition || path_ == Path::Protected; }
 
   // Submit the current block's promise before advancing the local cursor.
@@ -597,19 +631,42 @@ private:
     return current;
   }
 
+  // Whether the block just staged was missed. All counts are cumulative.
   bool missedDelivery(const auto& node) noexcept {
     const auto delivery = transport_.delivery_snapshot();
-    if (delivery.invalid_blocks || delivery.silence_blocks) return true;
     if constexpr (requires { { node.shadow_double_miss_blocks() } noexcept; }) {
-      return node.shadow_double_miss_blocks() != 0;
-    } else {
+      priorDoubleMisses_ = node.shadow_double_miss_blocks();
+    } else if (delivery.cpu_fallback_blocks != priorFallbacks_) {
       // SDK 1.319 records every double miss as a transport fallback. Only
       // on that path read its bounded, allocation-free node snapshot. The
       // callback writes the counter. The worker's mirror can lag indefinitely.
-      if (delivery.cpu_fallback_blocks == priorFallbacks_) return false;
       priorFallbacks_ = delivery.cpu_fallback_blocks;
-      return node.status_snapshot().shadow_double_miss_blocks != 0;
+      priorDoubleMisses_ = node.status_snapshot().shadow_double_miss_blocks;
     }
+    const auto misses = delivery.invalid_blocks + delivery.silence_blocks + priorDoubleMisses_;
+    return std::exchange(priorMisses_, misses) != misses;
+  }
+
+  // A full queue drops a shadow input, and the SDK then restarts the shadow
+  // without history. The block that plays now entered it a whole delay line
+  // ago. A block from the GPU stays exact. Call once for each staged block.
+  // The worker may restart much later, but it takes inputs in order and the
+  // SDK plays only the result that carries the due sequence. So any result
+  // from after the lost input already comes from the restarted shadow, and a
+  // worker that lags is a miss. Counting blocks is enough, not resyncs.
+  void trackShadow(std::uint64_t drops, bool played) noexcept {
+    if (std::exchange(priorShadowDrops_, drops) != drops) shadowAge_ = 0;
+    else if (shadowAge_ != SIZE_MAX) ++shadowAge_;
+    staleShadow_ = played && shadowAge_ <= warmBlocks_ + delay_->history->inputs.size();
+  }
+
+  std::uint64_t shadowInputDrops(const auto& node) const noexcept {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    return testShadowInputDrops(*state_);
+#else
+    if constexpr (requires { { node.shadow_status() } noexcept; }) return node.shadow_status().shadow_input_dropped;
+    else return 0;
+#endif
   }
 
 #if T3K_HAS_A2_PROVIDER_API
@@ -638,11 +695,29 @@ private:
   }
 #endif
 
+  // An offline host waits for the shadow of a stopped stage.
+  bool rendersOffline() const noexcept { return a2_ && offline_ && path_ == Path::Warming; }
+
   bool stageWet(const pulp::audio::BufferView<const float>& input,
                 [[maybe_unused]] const NamBlockTiming& timing) noexcept {
+    const bool delivered = stageBlock(input, timing);
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
-    submitTestA2Block(*state_, input.channel_ptr(0), wet_.data());
-    return true;
+    const bool shadowPlayed = path_ == Path::Warming || testShadowPlayed(*state_);
+#else
+    const auto played = transport_.delivery_snapshot().cpu_fallback_blocks;
+    // The SDK does not count what an offline render delivers. After the stop
+    // that is always the shadow.
+    const bool shadowPlayed = std::exchange(priorShadowPlayed_, played) != played || rendersOffline();
+#endif
+    trackShadow(shadowInputDrops(static_cast<const GpuNeuralRealtimeNode&>(*this)), shadowPlayed);
+    return delivered;
+  }
+
+  bool stageBlock(const pulp::audio::BufferView<const float>& input,
+                  [[maybe_unused]] const NamBlockTiming& timing) noexcept {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    if (path_ == Path::Warming) state_->observer->beforeA2ShadowBlock(timing, rendersOffline());
+    return submitTestA2Block(*state_, input.channel_ptr(0), wet_.data());
 #else
     if (path_ == Path::Handoff && !priming_) {
       // This submission stages the first output we will actually use.
@@ -654,8 +729,15 @@ private:
     pulp::audio::BufferView<float> wet(out, 1, quantum);
 #if T3K_HAS_A2_PROVIDER_API
     if (a2_) {
-      if (state_->observer) state_->observer->beforeA2Block(timing);
-      transport_.process(input, wet, quantum, timing);
+      const bool offline = rendersOffline();
+      if (state_->observer) {
+        if (path_ == Path::Warming) state_->observer->beforeA2ShadowBlock(timing, offline);
+        else state_->observer->beforeA2Block(timing);
+      }
+      // An offline host can outrun the shadow worker. The SDK then renders
+      // the same shadow, with its history, on this thread.
+      if (offline) transport_.process_offline(input, wet, quantum);
+      else transport_.process(input, wet, quantum, timing);
     } else
 #endif
       transport_.process(input, wet, quantum);
@@ -694,10 +776,22 @@ private:
       path_ = Path::Protected;
       return;
     }
+    if (path_ == Path::Warming) {
+      // Never return to the provider here, even if it reports healthy again.
+      // Any later stop is already satisfied: untimed blocks reach only the
+      // shadow, and leaving it early would expose the cold reserve.
+      // With its history complete the reserve continues the exact stream.
+      if (!--warming_) path_ = Path::Protected;
+      else continueWarming(stageWet(input, {}), lastSample, protection);
+      return;
+    }
     const bool tripped = reserveOnly_ || protection.dropouts.load(std::memory_order_relaxed) != 0 ||
                          (a2_ && !a2CanSubmit());
+    bool missed = false;
     if (!tripped) {
-      if (stageWet(input, timing)) {
+      // A late GPU block is played by the shadow. Without its full history that
+      // is as wrong as no block at all. A discarded handoff block is not heard.
+      if (stageWet(input, timing) && (priming_ || !staleShadow_)) {
         if (priming_) --priming_;
         else {
           if (path_ == Path::Handoff) deliveryReady_.store(true, std::memory_order_release);
@@ -707,16 +801,28 @@ private:
       }
       // Even a rejected startup view is a dropout. Ordinary lead padding
       // above is not. Publish the failure before checking the startup delay.
-      protection.dropouts.store(1, std::memory_order_relaxed);
+      if (path_ != Path::Live) protection.dropouts.store(1, std::memory_order_relaxed);
+      missed = true;
     }
     stopA2Delivery();
+    if (path_ == Path::Live) {
+      // Unless it lost an input, this stage's CPU shadow holds the full input
+      // history, even if it was late for this block. Play the transport until
+      // the reserve has it too.
+      // An untimed A2 block is refused by the SDK before any GPU submission.
+      // An A1 stage keeps its GPU for these last blocks.
+      path_ = Path::Warming;
+      warming_ = warmBlocks_;
+      continueWarming(!missed && stageWet(input, {}), lastSample, protection);
+      return;
+    }
     if (path_ == Path::Handoff) {
       // No fade or fresh startup on a refused/missed handoff. The same
       // reserve is already rendering each due sample at the right phase.
       if (delay_->history->padding) {
         wet_.fill(0.0f);
       } else {
-        dropout_ = !tripped;
+        dropout_ = missed;
         path_ = Path::Protected;
       }
       return;
@@ -726,9 +832,50 @@ private:
       wet_.fill(0.0f);
       return;
     }
-    dropout_ = !tripped;
+    dropout_ = missed;
     transitionStart_ = lastSample;
-    path_ = path_ == Path::Live ? Path::Transition : Path::Protected;
+    path_ = Path::Protected;
+  }
+
+  // Decide what plays the next block while warming, once it was staged.
+  void continueWarming(bool delivered, float lastSample, GpuRigProtection& protection) noexcept {
+    const bool onReserve = bridge_ == Bridge::In || bridge_ == Bridge::Hold;
+    if (delivered && !staleShadow_) {
+      bridge_ = onReserve ? Bridge::Out : Bridge::None;
+    } else if (!delivered) {
+      protection.dropouts.fetch_add(1, std::memory_order_relaxed);
+      bridge_ = onReserve ? Bridge::Hold : Bridge::In;
+      transitionStart_ = lastSample;
+    } else {
+      // The shadow lost an input. The reserve gets every one, so stay on it.
+      // That is one more dropout, unless a missed block already counted.
+      if (!onReserve) protection.dropouts.fetch_add(1, std::memory_order_relaxed);
+      dropout_ = !onReserve;
+      transitionStart_ = lastSample;
+      path_ = onReserve ? Path::Protected : Path::Transition;
+    }
+  }
+
+  void playBridge(NAM_SAMPLE* output, std::size_t count, bool rendered) noexcept {
+    if (!rendered) {
+      // The arrived block is already in the output. A missing one is silent
+      // and was already counted.
+      if (bridge_ != Bridge::Out) std::fill_n(output, count, 0.0f);
+      return;
+    }
+    const float start = std::isfinite(transitionStart_) ? transitionStart_ : 0.0f;
+    for (std::size_t i = 0; i < count; ++i) {
+      const float reserve = static_cast<float>(warmOutput_[i]);
+      const float fade = fadeAt(delay_->history->position + i);
+      output[i] = bridge_ == Bridge::Hold ? reserve
+                  : bridge_ == Bridge::In ? std::lerp(start, reserve, fade)
+                                          : std::lerp(reserve, static_cast<float>(output[i]), fade);
+    }
+  }
+
+  static float fadeAt(std::size_t position) noexcept {
+    const float t = static_cast<float>(position) / (quantum - 1);
+    return t * t * (3.0f - 2.0f * t);
   }
 
   bool renderReserve(const float* due, NAM_SAMPLE* output, std::size_t count) noexcept {
@@ -748,8 +895,7 @@ private:
       const float sample = static_cast<float>(output[i]);
       if (!std::isfinite(sample)) return false;
       if (path_ == Path::Transition) {
-        const float t = static_cast<float>(delay_->history->position + i) / (quantum - 1);
-        output[i] = std::lerp(start, sample, t * t * (3.0f - 2.0f * t));
+        output[i] = std::lerp(start, sample, fadeAt(delay_->history->position + i));
       } else {
         output[i] = sample;
       }
@@ -764,9 +910,18 @@ private:
   std::shared_ptr<Delay> delay_ = std::make_shared<Delay>();
   std::array<NAM_SAMPLE, quantum> reserveInput_{};
   std::array<float, quantum> wet_{};
-  std::size_t priming_ = 0;
+  std::array<NAM_SAMPLE, quantum> warmOutput_{};
+  std::size_t priming_ = 0, warming_ = 0;
+  // Blocks of input that make a cold reserve exact.
+  std::size_t warmBlocks_ = historyBlocks;
+  // Blocks since the shadow last lost an input. It starts prewarmed.
+  std::size_t shadowAge_ = SIZE_MAX;
+  std::uint64_t priorShadowDrops_ = 0, priorShadowPlayed_ = 0;
+  bool staleShadow_ = false;
+  Bridge bridge_ = Bridge::None;
   bool a2_ = false;
   bool a2Activated_ = false;
+  bool offline_ = false;
 #if T3K_HAS_A2_PROVIDER_API
   NamBlockTiming lastTiming_{};
 #elif defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
@@ -781,7 +936,7 @@ private:
   float transitionStart_ = 0.0f;
   bool dropout_ = false;
   bool reserveOnly_ = false;
-  uint64_t priorFallbacks_ = 0;
+  uint64_t priorFallbacks_ = 0, priorDoubleMisses_ = 0, priorMisses_ = 0;
   pulp::gpu_audio::GpuAudioTransport transport_;
 };
 

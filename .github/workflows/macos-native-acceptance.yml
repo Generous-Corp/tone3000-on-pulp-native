@@ -52,8 +52,8 @@ jobs:
           sdk_root="$(mktemp -d "$RUNNER_TEMP/tone3000-pulp-sdk.XXXXXX")"
           printf 'T3K_INPUTS_ROOT=%s\n' "$inputs_root" >> "$GITHUB_ENV"
           printf 'T3K_SDK_ROOT=%s\n' "$sdk_root" >> "$GITHUB_ENV"
-          curl -fsSL --retry 2 https://github.com/Generous-Corp/pulp/releases/download/v1.317.0/pulp-sdk-darwin-arm64.tar.gz -o "$inputs_root/sdk.tar.gz"
-          echo '1e0cb1621e52b3e331ce1e138ed558a8c07481e582a589500b1a8dfb5280a406  '"$inputs_root/sdk.tar.gz" | shasum -a 256 -c
+          curl -fsSL --retry 2 https://github.com/Generous-Corp/pulp/releases/download/v1.321.0/pulp-sdk-darwin-arm64.tar.gz -o "$inputs_root/sdk.tar.gz"
+          echo '6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624  '"$inputs_root/sdk.tar.gz" | shasum -a 256 -c
           tar -xzf "$inputs_root/sdk.tar.gz" -C "$sdk_root" --strip-components 1
           source=https://raw.githubusercontent.com/danielraffel/pulp-gpu-nam/4a3b12aeab7f51cd961d38a4de2af68ad83d2a70/src/models
           curl -fsSL --retry 2 "$source/wavenet_a1_standard.nam" -o "$inputs_root/model.nam"
@@ -77,7 +77,8 @@ jobs:
             Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP \
             tone3000-test-a2-callback-timing tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle \
             tone3000-render-model tone3000-test-render-pacing tone3000-test-catalog-restore \
-            tone3000-test-a2-gpu-lease tone3000-test-a2-multi-instance
+            tone3000-test-a2-gpu-lease tone3000-test-a2-multi-instance \
+            tone3000-test-a2-adapter tone3000-test-a2-slot-handoff
       - name: Check hosted audio and state restore
         shell: bash
         run: |
@@ -106,3 +107,43 @@ jobs:
           infra="$GITHUB_WORKSPACE/pulp-infra-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           "$infra/tools/ci/governed-build.sh" cmake --build "$build" --target tone3000-test-a2-calibration-resources
           "$build/tone3000-test-a2-calibration-resources" "$build/tone3000-a2-resource-fixture.so"
+      - name: Check the switch from GPU to CPU without a GPU
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$GITHUB_WORKSPACE/project-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/build-acceptance"
+          "$build/tone3000-test-a2-adapter" | tee "$RUNNER_TEMP/adapter.log"
+          # An SDK without the timed transport leaves out the switch tests.
+          grep -q '^PASS CPU-only adapter and timed transport observer' "$RUNNER_TEMP/adapter.log"
+          "$build/tone3000-test-a2-slot-handoff" "$RUNNER_TEMP/handoff.t3k"
+      - name: Look for a usable GPU
+        id: gpu
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$GITHUB_WORKSPACE/project-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/build-acceptance"
+          python3 - "$RUNNER_TEMP/probe.wav" <<'PY'
+          import sys, wave
+          with wave.open(sys.argv[1], "wb") as probe:
+              probe.setparams((2, 2, 48000, 0, "NONE", ""))
+              probe.writeframes(b"\1\0" * 2 * 12800)
+          PY
+          "$build/tone3000-render-model" "$T3K_INPUTS_ROOT/model.nam" "$RUNNER_TEMP/probe.wav" \
+            "$RUNNER_TEMP/probe-out.wav" --gpu on | tee "$RUNNER_TEMP/probe.log"
+          reason="$(sed -n 's/^GPU unavailable: //p' "$RUNNER_TEMP/probe.log")"
+          if [[ -n "$reason" ]]; then
+            echo 'usable=false' >> "$GITHUB_OUTPUT"
+            echo "::warning title=GPU switch check not run::$reason"
+            echo "GPU switch check: **not run**. $reason." >> "$GITHUB_STEP_SUMMARY"
+          else
+            grep -q ' gpu_stages=1 ' "$RUNNER_TEMP/probe.log"
+            echo 'usable=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check late GPU blocks and lost shadow inputs on the GPU
+        if: steps.gpu.outputs.usable == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$GITHUB_WORKSPACE/project-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/build-acceptance"
+          "$build/tone3000-check-rig-state" --verify-gpu-double-miss "$T3K_INPUTS_ROOT/model.nam"
+          echo 'GPU switch check: passed on the GPU of this runner.' >> "$GITHUB_STEP_SUMMARY"
