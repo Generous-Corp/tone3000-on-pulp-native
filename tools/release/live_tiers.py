@@ -19,19 +19,27 @@ TIERS = ("A2Lite", "A2Full")  # the order in which a cell observes them
 SAMPLES = ("play_start", "play_end", "restart_start", "restart_end")
 PLAY_SECONDS = 30
 MAX_TOLERANCE_DBFS = -95.0
+# Copies of the app are observed together: one sample name falls within this span.
+SAMPLE_SPREAD_SECONDS = 10
 TIER_FIELDS = {"tier", "result", "model_sha256", "model_id", "restart", "instances", "audio"}
-INSTANCE_FIELDS = {"index", "tier_screenshot", *SAMPLES}
+INSTANCE_FIELDS = {"index", "instance_id", "tier_screenshot", *SAMPLES}
 OTHER_PROGRAM = ("Another app is using A2 GPU audio. Using CPU.", "A2 GPU in use")
 STATUS = r" · GPU blocks ([0-9]+) · Fallback ([0-9]+) · \+{added} samples"
 
 
-def _file(value, name):
-    """Read a named file once and match its pin."""
+IMAGES = ((0, b"\x89PNG\r\n\x1a\n"), (0, b"\xff\xd8\xff"))
+RECORDINGS = ((8, b"WAVE"), (8, b"AIFF"), (8, b"AIFC"), (0, b"caff"))
+
+
+def _file(value, name, kinds):
+    """Read a named file once, match its pin and check what kind of file it is."""
     value = object_value(value, name)
     require(set(value) == {"path", "sha256"}, f"{name} needs exactly a path and a SHA-256")
     pin = digest_value(value["sha256"], f"{name} SHA-256")
     data = read_regular_file(Path(text_value(value["path"], f"{name} path")))
     require(data and hashlib.sha256(data).hexdigest() == pin, f"{name} differs from its SHA-256")
+    require(any(data[at:at + len(magic)] == magic for at, magic in kinds),
+            f"{name} is not {'a PNG or JPEG image' if kinds is IMAGES else 'a WAV, AIFF or CAF recording'}")
     return pin
 
 
@@ -41,7 +49,7 @@ def _sample(value, name, labels, added):
     found = re.fullmatch(f"(?:{labels}){STATUS.format(added=added)}", text_value(value["text"], f"{name} text"))
     require(found, f"{name} does not show A2 audio on the GPU: {value['text']}")
     return (timestamp_value(value["utc"]), int(found[1]), int(found[2]),
-            _file(value["screenshot"], f"{name} screenshot"))
+            _file(value["screenshot"], f"{name} screenshot", IMAGES))
 
 
 def _audio(value, tier, host):
@@ -58,8 +66,8 @@ def _audio(value, tier, host):
     require(all(type(item) in (int, float) and math.isfinite(item) for item in (residual, tolerance))
             and residual <= tolerance <= MAX_TOLERANCE_DBFS,
             f"{tier} differs from the CPU reference beyond the stated tolerance")
-    capture = _file(value["capture"], f"{tier} capture")
-    require(capture != _file(value["reference"], f"{tier} reference"),
+    capture = _file(value["capture"], f"{tier} capture", RECORDINGS)
+    require(capture != _file(value["reference"], f"{tier} reference", RECORDINGS),
             f"{tier} compares one file with itself")
     return capture
 
@@ -72,18 +80,23 @@ def _cpu_sample(value, name):
     require(re.match(r"CPU (audio|fallback) · ", text) and any(reason in text for reason in OTHER_PROGRAM)
             and not re.search(r"GPU blocks [1-9]", text),
             f"{name} does not show that another program uses the GPU: {text}")
-    return (timestamp_value(value["utc"]), None, None, _file(value["screenshot"], f"{name} screenshot"))
+    return (timestamp_value(value["utc"]), None, None, _file(value["screenshot"], f"{name} screenshot", IMAGES))
 
 
 def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, model_ids: dict,
-                gpu_instances: int):
-    """Refuse a missing, failed, copied or swapped tier. Return the status screenshot digests."""
+                gpu_instances: int, instance_ids: list):
+    """Refuse a missing, failed, copied or swapped tier.
+
+    instance_ids are the cell's grouped instance identities in playback order.
+    Return the status screenshot digests and the tier button screenshot digests.
+    """
     tiers = object_value(receipt.get("tier_observations"), "tier_observations")
     require(set(tiers) == set(TIERS), "a release cell needs exactly the A2Lite and A2Full observations")
     host, count = receipt["host"], receipt["instance_count"]
     separate = gpu_instances < count  # copies of the app, only some of which get the GPU
     previous_end, latest = created - MAX_FUTURE_SKEW, timestamp_value(receipt["receipt_timestamp_utc"])
     screenshots, buttons, captures, last_text = set(), set(), [], None
+    copies = None  # process ids of the app copies, by instance, fixed by the first tier
     for tier in TIERS:
         row = object_value(tiers[tier], tier)
         require(row.get("result") == "gpu",
@@ -98,17 +111,19 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
                 f"{tier} needs one observation for each of the {count} instances")
         shown = {name: set() for name in ("tier_screenshot", *SAMPLES)}
         on_gpu = {name: [] for name in SAMPLES}
-        ends, processes, rows = [], set(), []
+        ends, processes, rows = [], [], []
         for index, instance in enumerate(instances, 1):
             instance = object_value(instance, f"{tier} instance {index}")
             fields = INSTANCE_FIELDS | ({"process_id"} if separate else set())
             require(set(instance) == fields and instance["index"] == index,
                     f"expected exact {tier} instance {index} fields")
+            require(str(instance["instance_id"]) == instance_ids[index - 1],
+                    f"{tier} instance {index} is not the cell's grouped instance {instance_ids[index - 1]}")
             if separate:
                 require(type(instance["process_id"]) is int and instance["process_id"] > 0,
                         f"{tier} instance {index} needs the process id of its copy of the app")
-                processes.add(instance["process_id"])
-            shown["tier_screenshot"].add(_file(instance["tier_screenshot"], f"{tier} tier screenshot"))
+                processes.append(instance["process_id"])
+            shown["tier_screenshot"].add(_file(instance["tier_screenshot"], f"{tier} tier screenshot", IMAGES))
             samples = {}
             for name in SAMPLES:
                 label = f"{tier} instance {index} {name}"
@@ -123,7 +138,20 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
                 shown[name].add(samples[name][3])
             rows.append(samples)
             ends.append(samples[SAMPLES[-1]][0])
-        require(not separate or len(processes) == count, f"{tier} needs {count} separate copies of the app")
+        if separate:
+            require(len(set(processes)) == count, f"{tier} needs {count} separate copies of the app")
+            require(receipt["loaded_module_identity"]["process_id"] in processes,
+                    f"{tier} observes none of the cell's recorded app process")
+            require(copies is None or copies == processes, "A2Lite and A2Full observe different copies of the app")
+            copies = processes
+            for name in SAMPLES:
+                times = [samples[name][0] for samples in rows]
+                require((max(times) - min(times)).total_seconds() <= SAMPLE_SPREAD_SECONDS,
+                        f"{tier} {name} of the {count} copies is not one observation window")
+            for first, second in (SAMPLES[:2], SAMPLES[2:]):
+                together = min(s[second][0] for s in rows) - max(s[first][0] for s in rows)
+                require(together.total_seconds() >= PLAY_SECONDS,
+                        f"{tier} needs {PLAY_SECONDS} seconds with all {count} copies playing")
         for first, second in (SAMPLES[:2], SAMPLES[2:]):
             require(len(on_gpu[first]) == gpu_instances and on_gpu[first] == on_gpu[second],
                     f"{tier} needs exactly {gpu_instances} of {count} instances on the GPU "
@@ -154,4 +182,4 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
     require(status == last_text, "the cell status differs from its A2Full play_end status")
     # Two honest cells can show byte-identical crops of one selected button, so
     # only status screenshots, which carry counters, are compared across cells.
-    return screenshots - buttons
+    return screenshots - buttons, buttons

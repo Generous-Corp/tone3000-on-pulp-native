@@ -57,8 +57,8 @@ def read_cell_table(path: Path) -> dict:
         rate, block, count, gpu = map(int, numbers)
         key = (fmt, rate, block, count)
         require(key in allowed and key not in cells, f"unknown or repeated release cell: {line}")
-        # Only separate copies of the app share the GPU with a refusal.
-        require(gpu == count or (gpu == 1 and fmt == "Standalone"), f"unsupported GPU instance count: {line}")
+        # Separate copies of the app share the GPU, so one of them gets it. Instances in one host all do.
+        require(gpu == (1 if fmt == "Standalone" else count), f"unsupported GPU instance count: {line}")
         cells[key] = gpu
     require({key[0] for key in cells} == set(HOSTS), "the release cell table must name every format")
     return cells
@@ -531,12 +531,15 @@ def _verify(approved, item, a2_binding):
     screenshots = None
     if "tier_observations" in receipt:
         created = re.sub(r"\+00:00$", "Z", text_value(manifest.get("created_utc"), "manifest creation time"))
-        screenshots = check_tiers(receipt, created=timestamp_value(created),
+        screenshots, buttons = check_tiers(receipt, created=timestamp_value(created),
                                   added=A2_ADDED_LATENCY[receipt["sample_rate"]],
                                   model_sha256=A2_MODEL_SHA256, model_ids=A2_MODEL_IDS,
                                   gpu_instances=GPU_INSTANCES.get((receipt["format"], receipt["sample_rate"],
                                                            receipt["block_size"], receipt["instance_count"]),
-                                                          receipt["instance_count"]))
+                                                          receipt["instance_count"]),
+                                  instance_ids=grouped_identities(
+                                      receipt["grouped_instance_membership_and_sequence"],
+                                      "grouped_instance_membership_and_sequence", receipt["instance_count"]))
     if a2_binding is not None:
         tier, calibration, digest = a2_binding
         identity = _verify_a2_receipt(receipt, tier)
@@ -568,7 +571,8 @@ def _verify(approved, item, a2_binding):
         "manifest_sha256": item["manifest_sha256"], "receipt_sha256": item["receipt_sha256"],
         "signin_record_sha256": item["signin_record_sha256"],
         **({"a2_capture_sha256": item["a2_capture_sha256"]} if a2_binding is not None else {}),
-        **({"status_screenshot_sha256": sorted(screenshots)} if screenshots is not None else {}),
+        **({"status_screenshot_sha256": sorted(screenshots), "tier_screenshot_sha256": sorted(buttons)}
+           if screenshots is not None else {}),
         "host": HOSTS[fmt], "host_identity": host_identity, "format": fmt,
         "sample_rate": receipt["sample_rate"], "block_size": receipt["block_size"],
         "instance_count": receipt["instance_count"], "selected_path": selected,
@@ -583,7 +587,7 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
     require(isinstance(entries, list) and len(entries) == len(CELLS),
             f"expected exactly {len(CELLS)} release cells")
     binding = _a2_binding(approved, a2_tier, evidence)
-    observed, manifests, signins, hosts, results, shown = set(), {}, {}, {}, [], set()
+    observed, manifests, signins, hosts, results, shown, pressed = set(), {}, {}, {}, [], set(), set()
     for item in entries:
         result = _verify(approved, object_value(item, "collection entry"), binding)
         fmt, host = result["format"], result["host"]
@@ -599,8 +603,13 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
         if binding is None:
             screenshots = set(result.get("status_screenshot_sha256", ()))
             require(screenshots, "a release cell lacks its A2Lite and A2Full observations")
+            buttons = set(result["tier_screenshot_sha256"])
             require(not shown & screenshots, "a status screenshot is copied between release cells")
+            # Button crops may look alike in two cells, but never one cell's status image.
+            require(not shown & buttons and not pressed & screenshots,
+                    "a status screenshot is reused as a tier button")
             shown |= screenshots
+            pressed |= buttons
         results.append(result)
     require(observed == CELLS, "incomplete release matrix")
     result = {"mechanical_collection_check": "passed", "coverage_count": len(observed), "receipts": results}

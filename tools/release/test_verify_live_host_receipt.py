@@ -210,7 +210,12 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
 
     def shot(self, name):
         path = self.root / f"shot-{name}.png"
-        path.write_bytes(name.encode())
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + name.encode())
+        return {"path": str(path), "sha256": digest(path)}
+
+    def recording(self, name):
+        path = self.root / f"take-{name}.wav"
+        path.write_bytes(b"RIFF\0\0\0\0WAVE" + name.encode())
         return {"path": str(path), "sha256": digest(path)}
 
     def add_tiers(self, receipt, cell="cell"):
@@ -225,7 +230,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         for number, tier in enumerate(("A2Lite", "A2Full")):
             instances = []
             for index in range(1, receipt["instance_count"] + 1):
-                row = {"index": index, "tier_screenshot": self.shot(f"{cell}-{tier}-button")}
+                row = {"index": index, "tier_screenshot": self.shot(f"{cell}-{tier}-button"),
+                       "instance_id": receipt["grouped_instance_membership_and_sequence"]["membership"][index - 1]}
                 for step, (name, seconds) in enumerate((("play_start", 1), ("play_end", 31),
                                                         ("restart_start", 32), ("restart_end", 62))):
                     row[name] = {"utc": stamp(number * 62 + seconds),
@@ -488,8 +494,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 for name in ("restart_start", "restart_end"):
                     sample = tiers[tier]["instances"][0][name]
                     sample["text"] = sample["text"].replace("GPU audio", "GPU selected")
-                tiers[tier]["audio"] = {"method": "cpu_reference", "capture": self.shot(tier + "-capture"),
-                                        "reference": self.shot(tier + "-reference"),
+                tiers[tier]["audio"] = {"method": "cpu_reference", "capture": self.recording(tier + "-capture"),
+                                        "reference": self.recording(tier + "-reference"),
                                         "residual_dbfs": -101.0, "tolerance_dbfs": -95}
         self.tiers(change)
 
@@ -529,13 +535,13 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             row["restart_end"]["screenshot"] = row["play_end"]["screenshot"]
 
         def recording(tiers, _):
-            audio = {"method": "cpu_reference", "capture": self.shot("same"), "reference": self.shot("cpu"),
+            audio = {"method": "cpu_reference", "capture": self.recording("same"), "reference": self.recording("cpu"),
                      "residual_dbfs": -101, "tolerance_dbfs": -95}
             for row in tiers.values():
                 row["audio"] = audio
         def itself(tiers, _):
-            tiers["A2Full"]["audio"] = {"method": "cpu_reference", "capture": self.shot("one"),
-                                        "reference": self.shot("one"), "residual_dbfs": -101, "tolerance_dbfs": -95}
+            tiers["A2Full"]["audio"] = {"method": "cpu_reference", "capture": self.recording("one"),
+                                        "reference": self.recording("one"), "residual_dbfs": -101, "tolerance_dbfs": -95}
         self.refuse("one file with itself", itself)
         self.refuse("A2Full reuses a screenshot", button)
         self.refuse("A2Full reuses a screenshot", moment)
@@ -567,7 +573,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             return lambda tiers, _: tiers["A2Full"].update(audio=value)
 
         def compared(residual, tolerance):
-            return audio(method="cpu_reference", capture=self.shot("c"), reference=self.shot("r"),
+            return audio(method="cpu_reference", capture=self.recording("c"), reference=self.recording("r"),
                          residual_dbfs=residual, tolerance_dbfs=tolerance)
         self.refuse("heard no fault", audio(method="ear", no_audible_fault=False))
         self.refuse("beyond the stated tolerance", compared(-90, -95))
@@ -583,8 +589,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
 
         def compared(**changes):
             def change(tiers, _):
-                tiers["A2Full"]["audio"] = {"method": "cpu_reference", "capture": self.shot("c"),
-                                            "reference": self.shot("r"), "residual_dbfs": -101,
+                tiers["A2Full"]["audio"] = {"method": "cpu_reference", "capture": self.recording("c"),
+                                            "reference": self.recording("r"), "residual_dbfs": -101,
                                             "tolerance_dbfs": -95, **changes}
             return change
         self.refuse("exact A2Full observation fields", lambda tiers, _: tiers["A2Full"].update(note="x"))
@@ -627,9 +633,36 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 (sample(0, "play_end", busy + " · GPU blocks 5"), "another program uses"),
                 (lambda rows: rows[0].update(process_id=rows[1]["process_id"]), "4 separate copies"),
                 (lambda rows: rows[0].update(process_id=0), "process id"),
-                (lambda rows: rows[0].pop("process_id"), "exact A2Full instance 1 fields")):
+                (lambda rows: rows[0].pop("process_id"), "exact A2Full instance 1 fields"),
+                (lambda rows: rows[1].update(process_id=99), "different copies of the app"),
+                (lambda rows: rows[2].update(instance_id=4), "grouped instance")):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 check(change)
+        def shift(tier, rows, names, seconds):
+            for row in rows:
+                for name in names:
+                    at = datetime.fromisoformat(tier["instances"][row][name]["utc"].replace("Z", "+00:00"))
+                    tier["instances"][row][name]["utc"] = (at + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+        def windows(rows_to_move, names, seconds, message):
+            receipt = self.add_tiers(self.observation(manifest, 48000, 128, 4), "standalone")
+            shift(receipt["tier_observations"]["A2Lite"], rows_to_move, names, seconds)
+            with self.assertRaisesRegex(ValueError, message):
+                gate.verify(self.approved, self.entry(manifest, receipt, "-standalone"))
+
+        windows((0,), ("play_start", "play_end"), -40, "not one observation window")
+        # Each copy plays 30 s and each sample is within the spread, yet together they play less.
+        windows((0,), ("play_start", "play_end"), -9, "all 4 copies playing")
+
+        def nobody(receipt):
+            for tier in receipt["tier_observations"].values():
+                for row in tier["instances"]:
+                    row["process_id"] += 5000
+        receipt = self.add_tiers(self.observation(manifest, 48000, 128, 4), "standalone")
+        nobody(receipt)
+        with self.assertRaisesRegex(ValueError, "recorded app process"):
+            gate.verify(self.approved, self.entry(manifest, receipt, "-standalone"))
+
         with self.assertRaisesRegex(ValueError, "does not show A2 audio"):
             self.tiers(lambda tiers, _: tiers["A2Full"]["instances"][1]["play_end"].update(text=busy),
                        instances=4)
@@ -649,6 +682,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         for rows, message in ((lines + lines[1:2], "repeated"), (lines[:1] + lines[1:19], "every format"),
                               (lines + ["AU\t22050\t32\t1\t1"], "unknown"),
                               (lines[:1] + ["AU\t44100\t32\t4\t1"] + lines[2:], "GPU instance count"),
+                              ([line.replace("Standalone\t44100\t32\t4\t1", "Standalone\t44100\t32\t4\t4")
+                                for line in lines], "GPU instance count"),
                               (["format"] + lines[1:], "header")):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 table(rows)
@@ -681,6 +716,28 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 first["tier_observations"]["A2Lite"]["instances"][0]["play_end"]["screenshot"])
         with self.assertRaisesRegex(ValueError, "copied between release cells"):
             gate.verify_collection(self.approved, rewrite(1, copy))
+
+        status = first["tier_observations"]["A2Full"]["instances"][0]["play_end"]["screenshot"]
+
+        def as_button(receipt):
+            receipt["tier_observations"]["A2Lite"]["instances"][0]["tier_screenshot"] = status
+        for order in (entries, entries[::-1]):
+            changed = rewrite(1, as_button)
+            with self.assertRaisesRegex(ValueError, "reused as a tier button"):
+                gate.verify_collection(self.approved, changed if order is entries else changed[::-1])
+
+    def test_evidence_files_must_be_images_and_recordings(self):
+        text = self.root / "note.txt"
+        text.write_bytes(b"GPU audio")
+        note = {"path": str(text), "sha256": digest(text)}
+        for change in (lambda row: row.update(tier_screenshot=note),
+                       lambda row: row["play_end"].update(screenshot=note),
+                       lambda row: row["play_end"].update(screenshot=self.recording("sound"))):
+            self.refuse("PNG or JPEG", lambda tiers, _: change(tiers["A2Lite"]["instances"][0]))
+        for wrong in (note, self.shot("picture")):
+            self.refuse("WAV, AIFF or CAF", lambda tiers, _: tiers["A2Lite"].update(
+                audio={"method": "cpu_reference", "capture": wrong, "reference": self.recording("cpu"),
+                       "residual_dbfs": -101, "tolerance_dbfs": -95}))
 
     def test_every_receipt_field_required(self):
         for key in gate.REQUIRED_RECEIPT_FIELDS.difference(gate.SIGNIN_FIELDS) | {"signin_record_sha256"}:

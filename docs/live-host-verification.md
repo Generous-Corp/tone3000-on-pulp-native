@@ -374,7 +374,9 @@ Each tier observation has these fields.
 
 Each instance records `tier_screenshot` and four status samples, `play_start`,
 `play_end`, `restart_start` and `restart_end`. A sample has `utc`, the whole
-status line in `text`, and `screenshot`. Screenshots are `{"path","sha256"}`.
+status line in `text`, and `screenshot`. Screenshots are `{"path","sha256"}` of a PNG or JPEG file. Each instance also
+records `instance_id`, its identity from the cell's grouped membership, in the
+same order.
 Play for at least 30 seconds between `play_start` and `play_end`, stop and
 restart, then play for at least 30 seconds between `restart_start` and
 `restart_end`. In each pair GPU blocks must increase and Fallback must not. A
@@ -383,15 +385,15 @@ accepted, because an earlier fallback changes the label. Counts of late stops
 are not shown by the plug-in and are not recorded.
 
 Two cells cannot share a status screenshot. Tier button crops can look the
-same in two cells and are compared only between the tiers of one cell.
+same in two cells. No status screenshot may serve as a tier button anywhere.
 
 A recording host can replace the listener with `method` `cpu_reference`, a
-`capture` and a `reference` file, the peak `residual_dbfs` and the
+`capture` and a `reference` file (WAV, AIFF or CAF), the peak `residual_dbfs` and the
 `tolerance_dbfs`, which is −95 dBFS or lower. The checker pins the two files
 and compares the stated numbers. It does not compare the audio.
 
-The cell's `gpu_status_message` is the first instance's `play_end` line for
-A2 Full. The collection refuses a cell without both tiers, a tier that did not
+The cell's `gpu_status_message` is the A2 Full `play_end` line of the first
+instance that runs on the GPU. The collection refuses a cell without both tiers, a tier that did not
 run on the GPU, swapped or relabeled tiers, and a screenshot used twice, in one
 cell or across cells. It cannot tell whether a screenshot shows what the
 receipt says. A person has to check that.
@@ -412,7 +414,11 @@ blocks. A Standalone cell with four instances is therefore four copies of the
 app. In each sample exactly one copy runs on the GPU, and the other three play
 on the CPU and show that another app is using A2 GPU audio. Which copy holds the
 GPU is not fixed, but it stays the same between the two samples of a play
-window. Each instance records the `process_id` of its copy. Listen to all four.
+window. Each instance records the `process_id` of its copy. Lite and Full use the
+same four copies, and one of them is the cell's recorded app process. Take each
+sample of the four copies within 10 seconds, for example with one screen
+capture, and keep all four playing together for at least 30 seconds in each
+play window. Listen to all four.
 These cells do not prove four GPU instances. In the DAW formats, four instances
 are four GPU instances in one host process. Run one host at a time.
 
