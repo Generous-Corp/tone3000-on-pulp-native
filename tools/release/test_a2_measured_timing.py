@@ -181,6 +181,16 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
             checksums.add(timing_link_checksum(blob))
         self.assertEqual(len(checksums), 2)
 
+    def test_checksum_rejects_wrong_magic_with_valid_version_and_rows(self):
+        blob = timing_link_blob(self.manifest, self.records, SDK, PROVIDER, "a" * 64,
+                                hashlib.sha256(self.manifest).hexdigest(), b"id")
+        self.assertIsInstance(timing_link_checksum(blob), int)
+        for location in (0, 31):  # first byte and padding in the 32-byte magic
+            changed = bytearray(blob)
+            changed[location] ^= 1
+            with self.subTest(location=location), self.assertRaisesRegex(ValueError, "invalid linked timing blob"):
+                timing_link_checksum(bytes(changed))
+
     def test_worker_unavailable_rejects_absent_or_contradictory_proof(self):
         for digest in ("", "0" * 64, "A" * 64, "1" * 63, 5, None):
             manifest = json.loads(self.manifest)

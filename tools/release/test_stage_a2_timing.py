@@ -151,6 +151,28 @@ class TimingStaging(unittest.TestCase):
         self.verify_image(arm64_macho(linked), timing_bytes, self.args.timing_sha256,
                           pins, staged, pulp, dawn)
 
+    def test_worker_digest_bytes_are_not_independent_approval_markers(self):
+        path = Path(self.args.timing)
+        table = json.loads(path.read_bytes())
+        entry = table["records"][0]["timings"][0]
+        for marker in (timing.IDENTITY_PREFIX, timing.LINK_PREFIX):
+            with self.subTest(marker=marker):
+                # Only this opaque 32-byte digest contains the second prefix.
+                raw = marker.ljust(32, b"!")
+                entry.pop("single", None)
+                entry.pop("four", None)
+                entry["worker_unavailable_sha256"] = raw.hex()
+                path.write_bytes(_json(table))
+                self.args.timing_sha256 = digest(path)
+                pins, staged, data, _, linked, pulp, dawn = self.linked_fixture()
+                self.assertIn(raw, linked)
+                self.assertEqual(linked.count(marker), 2)
+                self.verify_image(arm64_macho(linked), data, self.args.timing_sha256,
+                                  pins, staged, pulp, dawn)
+                with self.assertRaisesRegex(ValueError, "ambiguous"):
+                    self.verify_image(arm64_macho(linked, marker), data, self.args.timing_sha256,
+                                      pins, staged, pulp, dawn)
+
     def test_marker_only_does_not_prove_a_linked_table(self):
         pins, staged, timing_bytes, identity, linked, pulp, dawn = self.linked_fixture()
         with self.assertRaisesRegex(ValueError, "mismatched timing rows"):
