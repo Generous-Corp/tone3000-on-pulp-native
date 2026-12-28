@@ -2,7 +2,8 @@
 
 The caller pins the approved installer receipt and previously checked manifests.
 We measure installed files. Process, playback and UI observations remain operator
-evidence. This command cannot run hosts or authorize an A2 or release claim.
+evidence. This command cannot run hosts or authorize a release. Its explicit A2
+route checks that supplied live evidence covers one declared tier.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import sys
 from types import SimpleNamespace
 from xml.parsers.expat import ExpatError
 
+import a2_release_timing
 import validate_v004 as installer
 from live_receipt_schema import (
     BLOCK_SIZES, INSTANCE_COUNTS, MAX_FUTURE_SKEW, MAX_RECEIPT_AGE,
@@ -40,6 +42,14 @@ CELLS = set(product(HOSTS, RATES, BLOCK_SIZES, INSTANCE_COUNTS))
 HOST_IDS = {"standalone": installer.BUNDLE_ID, "logic": "com.apple.logic10",
             "reaper": "com.cockos.reaper", "pro_tools": "com.avid.ProTools"}
 HOST_FIELDS = ("path", "bundle_id", "version", "build")
+# The fixed qualification fixture contains both children. The file digest
+# alone cannot identify which child the operator selected.
+A2_MODEL_SHA256 = "0c09c293df07f6e0871b4215f6bfc788f57509bf08b0b5a5ed2bbac04fc70967"
+A2_MODEL_IDS = {
+    "A2Lite": "tone3000-a2-lite-0-c6b2af108df838d35ae5ef9702a6392844ae75668b917c211663fece0418d77f",
+    "A2Full": "tone3000-a2-full-1-bfe83dd1e3054eedc1ac98c388735ddb379ce1ba70ce2359785d4b965aa73949",
+}
+UNINTERRUPTED_GPU = re.compile(r"GPU audio · GPU blocks [1-9][0-9]* · Fallback 0 · \+[1-9][0-9]* samples")
 
 
 def read_json(path: Path, pin=None):
@@ -160,10 +170,11 @@ def check_observations(manifest, receipt, provenance):
     if "render_source" in receipt:
         require(receipt["render_source"] == "live_realtime_host", "invalid live render source")
     if claims["realtime_a2"]:
-        digest_value(receipt.get("model_sha256"), "A2 model SHA-256")
+        require(digest_value(receipt.get("model_sha256"), "A2 model SHA-256") != "0" * 64,
+                "A2 model SHA-256 cannot be zero")
         require(selected == "gpu" and label == "gpu audio"
-                and receipt.get("a2_model_variant") in ("A2Lite", "A2Full")
-                and re.search(r"·\s*gpu blocks [1-9][0-9]*\s*·\s*fallback 0(?:\s*·|$)", status.casefold())
+                and receipt.get("a2_model_variant") in A2_MODEL_IDS
+                and UNINTERRUPTED_GPU.fullmatch(status)
                 and receipt.get("a2_realtime_basis") == "live_host_observation"
                 and receipt.get("a2_execution_mode") == "live_realtime_host"
                 and receipt.get("render_source") == "live_realtime_host",
@@ -181,9 +192,7 @@ def check_observations(manifest, receipt, provenance):
                                           receipt["gpu_status_message"], receipt["impulse_latency_frames"])
         require(receipt.get("model_sha256", binding["model_sha256"]) == binding["model_sha256"],
                 "receipt model contradicts the A1 binding")
-        require(label == "gpu audio" and re.fullmatch(
-            r"GPU audio · GPU blocks [1-9][0-9]* · Fallback 0 · \+[1-9][0-9]* samples", status),
-            "expected uninterrupted A1 GPU delivery")
+        require(UNINTERRUPTED_GPU.fullmatch(status), "expected uninterrupted A1 GPU delivery")
     else:
         require(not a1_fields, "A1 binding requires GPU delivery without an A2 claim")
     return selected
@@ -255,7 +264,7 @@ def check_installed(approved, manifest, receipt, fmt):
     require(int(fields["pid"]) == loaded["process_id"], "loaded module PID mismatch")
 
 
-def verify(approved, item):
+def verify(approved, item, *, a2_binding=None):
     """Check one manifest/receipt pair and its immutable content pins."""
     def pinned(name):
         path = Path(text_value(item.get(name), name))
@@ -265,6 +274,15 @@ def verify(approved, item):
     manifest, receipt = pinned("manifest"), pinned("receipt")
     provenance = check_provenance(approved, manifest, receipt)
     selected = check_observations(manifest, receipt, provenance)
+    if a2_binding is not None:
+        tier, calibration = a2_binding
+        require(receipt["claims"]["realtime_a2"] is True,
+                "A2 coverage requires an explicit realtime A2 claim")
+        require(receipt.get("a2_model_variant") == tier
+                and receipt.get("a2_calibration_record") == calibration
+                and receipt.get("model_sha256") == A2_MODEL_SHA256
+                and receipt.get("a2_model_id") == A2_MODEL_IDS[tier],
+                "A2 model is not bound to the requested reference child and calibration")
     fmt = text_value(receipt.get("format"), "format")
     require(fmt in HOSTS, "unsupported format")
     host_identity = check_host(manifest, receipt, fmt)
@@ -281,13 +299,23 @@ def verify(approved, item):
     }
 
 
-def verify_collection(approved, entries):
+def verify_collection(approved, entries, *, a2_tier=None):
     """Require every release cell exactly once, independent of supplied matrices."""
     require(isinstance(entries, list) and len(entries) == len(CELLS),
             f"expected exactly {len(CELLS)} release cells")
+    binding = None
+    if a2_tier is not None:
+        require(a2_tier in A2_MODEL_IDS, "unsupported A2 tier")
+        pair = getattr(approved, "a2_release_pair", None)
+        require(isinstance(pair, list) and len(pair) == 2
+                and all(isinstance(name, str) for name in pair)
+                and pair == a2_release_timing.supported_pair(pair),
+                "expected an approved, ordered Lite/Full pair for one model and OS build")
+        records = dict(zip(("A2Lite", "A2Full"), pair))
+        binding = (a2_tier, records[a2_tier])
     observed, manifests, hosts, results = set(), {}, {}, []
     for item in entries:
-        result = verify(approved, object_value(item, "collection entry"))
+        result = verify(approved, object_value(item, "collection entry"), a2_binding=binding)
         fmt, host = result["format"], result["host"]
         require(manifests.setdefault(fmt, result["manifest_sha256"]) == result["manifest_sha256"],
                 "multiple inventories for one format")
@@ -298,7 +326,12 @@ def verify_collection(approved, entries):
         observed.add(cell)
         results.append(result)
     require(observed == CELLS, "incomplete release matrix")
-    return {"mechanical_collection_check": "passed", "coverage_count": len(observed), "receipts": results}
+    result = {"mechanical_collection_check": "passed", "coverage_count": len(observed), "receipts": results}
+    if binding is not None:
+        result.update(a2_coverage_check="passed", a2_tier=a2_tier, a2_release_pair=records,
+                      a2_model_sha256=A2_MODEL_SHA256, a2_model_id=A2_MODEL_IDS[a2_tier],
+                      a2_evidence="live_host_receipts")
+    return result
 
 
 def main(argv=None):
@@ -307,6 +340,7 @@ def main(argv=None):
     parser.add_argument("--installer-receipt-sha256", required=True)
     parser.add_argument("--collection", type=Path)
     parser.add_argument("--collection-sha256")
+    parser.add_argument("--a2-tier", choices=tuple(A2_MODEL_IDS))
     for key in ("manifest", "receipt"):
         parser.add_argument("--" + key)
         parser.add_argument("--" + key + "-sha256")
@@ -317,10 +351,12 @@ def main(argv=None):
         if args.collection is not None:
             require(all(v is None for v in item.values()), "cannot mix collection and single-cell options")
             pin = digest_value(args.collection_sha256, "collection SHA-256")
-            result = verify_collection(approved, read_json(args.collection, pin))
+            entries = read_json(args.collection, pin)
+            result = verify_collection(approved, entries, a2_tier=args.a2_tier)
             result["collection_sha256"] = pin
         else:
-            require(args.collection_sha256 is None, "missing --collection")
+            require(args.collection_sha256 is None and args.a2_tier is None,
+                    "a collection pin or A2 tier requires --collection")
             result = verify(approved, item)
         result.update(installer_receipt_sha256=args.installer_receipt_sha256, package_sha256=approved.package_sha256)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError,

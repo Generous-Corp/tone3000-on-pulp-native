@@ -36,6 +36,8 @@ def save(path, value):
 
 
 class LiveReceipt(unittest.TestCase):
+    A2_PAIR = ["Mac123,4-25A100a-lite.json", "Mac123,4-25A100a-full.json"]
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -444,17 +446,31 @@ class LiveReceipt(unittest.TestCase):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "single-link"):
                 gate.read_json(path)
 
-    def collection(self):
-        manifests = {"VST3": self.manifest, "AAX": self.inventory("AAX")}
+    def collection(self, tier=None):
+        if not hasattr(self, "manifests"):
+            self.manifests = {"VST3": self.manifest, "AAX": self.inventory("AAX")}
+        manifests = self.manifests
         self.approval["pace_verified_aax_sha256"] = manifests["AAX"]["plugin"]["sha256"]
+        if tier is not None:
+            self.approval["a2_release_pair"] = self.A2_PAIR
         self.pin = save(self.approval_path, self.approval)
         self.approved = gate.read_installer(self.approval_path, self.pin)
         entries = []
         for i, (fmt, rate, block, count) in enumerate(sorted(gate.CELLS)):
             if fmt not in manifests:
                 manifests[fmt] = self.inventory(fmt)
-            manifest = manifests[fmt]
-            entries.append(self.entry(manifest, self.observation(manifest, rate, block, count), str(i)))
+            receipt = self.observation(manifests[fmt], rate, block, count)
+            if tier is not None:
+                receipt.pop("a1_gpu_binding")
+                receipt["claims"]["realtime_a2"] = True
+                receipt.update(model_sha256=gate.A2_MODEL_SHA256, a2_model_variant=tier,
+                               a2_model_id=gate.A2_MODEL_IDS[tier],
+                               a2_calibration_record=self.A2_PAIR[0 if tier == "A2Lite" else 1],
+                               a2_realtime_basis="live_host_observation",
+                               a2_execution_mode="live_realtime_host",
+                               render_source="live_realtime_host",
+                               gpu_status_message="GPU audio · GPU blocks 32 · Fallback 0 · +768 samples")
+            entries.append(self.entry(manifests[fmt], receipt, str(i)))
         return entries
 
     def test_complete_collection_cli_and_missing_or_duplicate_cells(self):
@@ -462,13 +478,82 @@ class LiveReceipt(unittest.TestCase):
         path = self.root / "collection.json"
         pin = save(path, entries)
         result = self.cli("--collection", str(path), "--collection-sha256", pin)
+        self.assertEqual(result["mechanical_collection_check"], "passed")
         self.assertEqual(result["coverage_count"], 90)
+        self.assertFalse(any(item["realtime_a2_claim"] for item in result["receipts"]))
         self.assertEqual(result["collection_sha256"], pin)
         with self.assertRaisesRegex(SystemExit, "SHA-256 mismatch"):
             self.cli("--collection", str(path), "--collection-sha256", "a" * 64)
         for reduced in (entries[:2], entries[:-1], entries + entries[:1], [entries[0]] + entries[:-1]):
             with self.subTest(count=len(reduced)), self.assertRaisesRegex(ValueError, "cells|duplicate"):
                 gate.verify_collection(self.approved, reduced)
+
+    def test_a2_tier_collection_covers_each_tier_with_the_same_installer_pair(self):
+        for tier in ("A2Lite", "A2Full"):
+            with self.subTest(tier=tier):
+                entries = self.collection(tier)
+                path = self.root / (tier + "-collection.json")
+                pin = save(path, entries)
+                result = self.cli("--collection", str(path), "--collection-sha256", pin,
+                                  "--a2-tier", tier)
+                self.assertEqual(result["a2_coverage_check"], "passed")
+                self.assertEqual(result["a2_tier"], tier)
+                self.assertEqual(result["a2_release_pair"], {"A2Lite": self.A2_PAIR[0],
+                                                               "A2Full": self.A2_PAIR[1]})
+                self.assertEqual(result["a2_evidence"], "live_host_receipts")
+                self.assertEqual(result["a2_model_sha256"], gate.A2_MODEL_SHA256)
+                self.assertEqual(result["a2_model_id"], gate.A2_MODEL_IDS[tier])
+                self.assertEqual(result["coverage_count"], 90)
+
+    def test_a2_tier_collection_rejects_relabeling_fallback_and_prepared_evidence(self):
+        entries = self.collection("A2Lite")
+        cases = (
+            ("a2_model_variant", "A2Full", "model is not bound"),
+            ("model_sha256", "0" * 64, "cannot be zero"),
+            ("model_sha256", A1_MODEL_SHA256, "model is not bound"),
+            ("a2_model_id", gate.A2_MODEL_IDS["A2Full"], "model is not bound"),
+            ("a2_model_id", None, "model is not bound"),
+            ("a2_calibration_record", self.A2_PAIR[1], "model is not bound"),
+            ("a1_gpu_binding", self.a1_binding(48000, 1), "A1 binding"),
+            ("gpu_status_message", "GPU audio · GPU blocks 0 · Fallback 0", "GPU blocks"),
+            ("gpu_status_message", "GPU audio · GPU blocks 1 · Fallback 0 · CPU NAM 1 · +768 samples",
+             "live GPU"),
+            ("gpu_status_message", "GPU audio · GPU blocks 1 · Fallback 0 · Fallback 0 · +768 samples",
+             "live GPU"),
+            ("gpu_status_message", "GPU audio · GPU blocks 1 · Fallback 0", "live GPU"),
+            ("prepared_only", True, "prepared_only"),
+        )
+        for key, value, message in cases:
+            with self.subTest(field=key):
+                item = entries[0]
+                receipt = json.loads(Path(item["receipt"]).read_bytes())
+                receipt[key] = value
+                item = self.entry(json.loads(Path(item["manifest"]).read_bytes()), receipt, "bad-" + key)
+                with self.assertRaisesRegex(ValueError, message):
+                    gate.verify_collection(self.approved, [item] + entries[1:], a2_tier="A2Lite")
+
+    def test_a2_tier_collection_requires_exact_installer_pair_and_collection_selector(self):
+        entries = self.collection("A2Lite")
+        for pair in (None, self.A2_PAIR[::-1], self.A2_PAIR[:1], self.A2_PAIR * 2,
+                     [self.A2_PAIR[0], "Mac9,6-25A100a-full.json"],
+                     ["MacBookPro18,4-26C62-lite.json", "MacBookPro18,4-26C62-full.json"]):
+            with self.subTest(pair=pair), self.assertRaisesRegex(ValueError, "one model and OS build"):
+                self.approved.a2_release_pair = pair
+                gate.verify_collection(self.approved, entries, a2_tier="A2Lite")
+        with self.assertRaisesRegex(SystemExit, "requires --collection"):
+            self.cli("--a2-tier", "A2Lite")
+        ordinary = self.collection()
+        with self.assertRaisesRegex(ValueError, "explicit realtime"):
+            gate.verify_collection(self.approved, ordinary, a2_tier="A2Lite")
+        first = ordinary[0]
+        receipt = json.loads(Path(first["receipt"]).read_bytes())
+        receipt.pop("a1_gpu_binding")
+        receipt.update(GPU_or_CPU_path="CPU", gpu_status_message="CPU audio",
+                       fallback_eligibility_and_reason={"eligible": True, "gpu_eligible": False,
+                                                        "reason": "CPU selected"})
+        first["receipt_sha256"] = save(Path(first["receipt"]), receipt)
+        with self.assertRaisesRegex(ValueError, "explicit realtime"):
+            gate.verify_collection(self.approved, ordinary, a2_tier="A2Lite")
 
     def test_mixed_provenance_rejected_even_when_manifest_and_receipt_agree(self):
         entries = self.collection()

@@ -142,6 +142,22 @@ both `a2_execution_mode` and `render_source` as `live_realtime_host`. Use
 the full GPU audio status showing positive GPU blocks and zero fallback.
 Never derive this claim from a private, diagnostic or blocking-readback probe.
 
+For the tier collections below, load the pinned 48 kHz A2 reference NAM
+and check its `model_sha256` against
+`0c09c293df07f6e0871b4215f6bfc788f57509bf08b0b5a5ed2bbac04fc70967`.
+Confirm the selected child in each instance. Record its `a2_model_id`
+from the [NAM identity reader](../native/tools/a2_nam_identity.py) and
+the corresponding `a2_calibration_record` filename from the approved
+installer's `a2_release_pair`. The filename identifies hardware, OS build
+and tier. The NAM digest identifies the file and the model ID identifies
+the selected child. The verifier compares these observations to fixed
+reference identities. It cannot observe the host's selection.
+
+| Variant | Child index | Calibration record |
+| --- | --- | --- |
+| `A2Lite` | 0 | First entry, ending in `-lite.json` |
+| `A2Full` | 1 | Second entry, ending in `-full.json` |
+
 ## Loop playback in Logic Pro and REAPER
 
 Use the installed AUv2 in Logic Pro and separate VST3 and CLAP sessions
@@ -205,3 +221,32 @@ fixture, installed bundle, build record and executable. It compares them with
 the pinned records. Process mapping, rendered output, playback, UI, sign-in,
 fallback and A2 observations remain operator evidence. A successful check
 alone establishes neither realtime support nor release readiness.
+
+The ordinary collection above checks matrix coverage without requiring an
+A2 observation. To verify one complete live A2 tier, use the same approved
+installer and collection shape with the explicit tier selector.
+
+```sh
+python3 -B tools/release/verify_live_host_receipt.py \
+  --installer-receipt "$APPROVED_RECEIPT" \
+  --installer-receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
+  --collection "$A2_LITE_COLLECTION" \
+  --collection-sha256 "$A2_LITE_COLLECTION_SHA256" \
+  --a2-tier A2Lite
+
+python3 -B tools/release/verify_live_host_receipt.py \
+  --installer-receipt "$APPROVED_RECEIPT" \
+  --installer-receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
+  --collection "$A2_FULL_COLLECTION" \
+  --collection-sha256 "$A2_FULL_COLLECTION_SHA256" \
+  --a2-tier A2Full
+```
+
+Each A2 collection must contain exactly the same 90 format, rate, block and
+instance cells. Every receipt is checked through the ordinary host and binary
+verification first, then must name its requested tier and exact installer-pair
+record, report live host evidence, and show uninterrupted GPU audio with a
+positive block count, zero fallback and the full latency suffix. A prepared
+manifest, an A1 binding, a CPU path, a fallback path or contradictory GPU
+fields cannot satisfy this check. Each command verifies one tier. Neither
+command authorizes publication.
