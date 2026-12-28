@@ -785,14 +785,15 @@ void checkDelayedResync(const Bytes& bytes, unsigned held, unsigned perBlock, Lo
       NAM_SAMPLE* out[]{expected.data()};
       if (pos >= delay) full->process(in, out, q);
       // This callback plays what the previous one staged.
-      const bool reported = protection.dropouts.load() && block <= stop + Access::historyBlocks + 2;
+      const bool coveredByDropout = protection.dropouts.load() && block <= stop + Access::historyBlocks + 2;
       const auto* wet = Access::untimed(stage, q, protection);
       bool wrong = false;
       for (int i = 0; i < q; ++i) wrong |= !(std::abs(wet[i] - expected[i]) < 1.7e-5f);
-      check(!wrong || reported, "A shadow played without its history after a delayed resync");
+      check(!wrong || coveredByDropout, "A shadow played without its history after a delayed resync");
     }
     late |= shadow.resyncs && shadow.lastResync > shadow.lastDrop + 1;
-    (protection.dropouts.load() ? reported : exact) = true;
+    if (protection.dropouts.load()) reported = true;
+    else exact = true;
   }
   // A shadow that never catches up can still cover one block right after the hold.
   check(late && reported && exact == (perBlock > 1 || loss == Loss::miss), "The delayed resync was not exercised");
@@ -860,7 +861,7 @@ void checkLostShadowInput(const Bytes& bytes, int dropBeforeStop, bool faded) {
     const int seen = dropBeforeStop >= 0 ? stop : stop - dropBeforeStop;
     check(protection.dropouts.load() == (faded && block >= seen), "Lost shadow input was not reported at the stop");
   }
-  const int shadow = !faded ? 50 : dropBeforeStop >= 0 ? 1 : 1 - dropBeforeStop;
+  const int shadow = !faded ? Access::historyBlocks : dropBeforeStop >= 0 ? 1 : 1 - dropBeforeStop;
   check(Access::submitted(stage) == static_cast<unsigned>(stop + shadow),
         "A shadow without history played on, or an exact one was abandoned");
 }
@@ -938,7 +939,7 @@ void checkExactStop(const Bytes& bytes, Stop stop, Then then) {
       if (later) Access::setProviderActive(stage, true);
       if (later && then == Then::sibling) protection.dropouts.store(1);
       // Drop a slice of the last warming block, too late to be forgotten.
-      if (reserve && pos == stopAt + 50 * q) reserve->fail = true;
+      if (reserve && pos == stopAt + Access::historyBlocks * q) reserve->fail = true;
       stamp += (now && stop == Stop::early) || (later && then == Then::early) ? 1000 : 700'000;
       const bool offline = stopAt >= 0 && ((stop == Stop::offline && pos >= stopAt) ||
                                           (then == Then::offline && pos >= stopAt + 10 * q));
@@ -962,13 +963,15 @@ void checkExactStop(const Bytes& bytes, Stop stop, Then then) {
   const bool whole = then != Then::tier && then != Then::prepare;
   const bool fails = then == Then::reserveFails || then == Then::reserveHalfDone;
   const bool never = then == Then::reserveStaysNan;
-  const auto worst = run(stopAt, stopAt + (whole ? 2 * Access::historyBlocks + 20 : 10) * q);
+  constexpr int completeRun = 2 * Access::historyBlocks + 20;
+  const auto worst = run(stopAt, stopAt + (whole ? completeRun : 10) * q);
   // -95 dBFS over the whole stream, including both switches.
   check(worst < 1.7e-5f, "A GPU stop changed the audio");
   check(Access::protectedDelivery(Access::stage(p, 0)) && !Access::stage(p, 0).a2ProviderActive() &&
         Access::protection(p).dropouts.load() == (stop == Stop::sibling || then == Then::sibling), "Wrong status after a GPU stop");
   if (whole) {
-    check(Access::submitted(Access::stage(p, 0)) == static_cast<unsigned>(stopAt / q + (never ? 120 : fails ? 100 : 50)),
+    const int shadowBlocks = never ? completeRun : (fails ? 2 : 1) * Access::historyBlocks;
+    check(Access::submitted(Access::stage(p, 0)) == static_cast<unsigned>(stopAt / q + shadowBlocks),
           "The shadow was not released after the reserve had its history");
   } else if (then == Then::prepare) {
     slots.simulateNext = true;
@@ -2558,9 +2561,10 @@ int main(int argc, char** argv) {
       checkMisses(history, First::miss, "IO", true);
       checkMisses(history, First::miss, "IHR");
       checkMisses(history, First::stale, "IR");
-      for (unsigned at = 1; at <= 3; ++at) {
+      constexpr unsigned lead = t3k::a2::providerConfig.lead;
+      for (unsigned at = 1; at <= lead; ++at) {
         checkMissDuringStartup(bytes, at, false);
-        if (at < 3) checkMissDuringStartup(bytes, at, true);
+        if (at < lead) checkMissDuringStartup(bytes, at, true);
       }
       for (const auto loss : {Loss::stop, Loss::miss, Loss::missThenStop}) {
         checkDelayedResync(history, 20, 2, loss);
@@ -2568,8 +2572,10 @@ int main(int argc, char** argv) {
       }
       checkLostShadowInputInHandoff(history, 0);
       checkLostShadowInputInHandoff(history, 1);
-      checkLostShadowInput(bytes, 55, false);
-      checkLostShadowInput(bytes, 54, true);
+      // The shadow is exact again after its history and one whole delay line.
+      constexpr int recovered = Access::historyBlocks + static_cast<int>(lead) + 2;
+      checkLostShadowInput(bytes, recovered, false);
+      checkLostShadowInput(bytes, recovered - 1, true);
       checkLostShadowInput(bytes, 0, true);
       checkLostShadowInput(bytes, -20, true);
       checkLostShadowInput(bytes, -60, false);
