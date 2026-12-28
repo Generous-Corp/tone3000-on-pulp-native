@@ -39,6 +39,8 @@ bool matches(const t3k::A2CalibrationResource& result, std::string_view expected
 // hosted image fixture. Each image calls its own internal-linkage loader.
 extern "C" __attribute__((visibility("default"))) bool t3kA2CalibrationTestProbe(const char* expected) {
   const auto result = loadA2CalibrationResource(Kind::Lite);
+  if (expected && std::string_view(expected) == "expect-unreadable")
+    return result.status == Status::Unreadable && result.bytes.empty();
   return expected ? matches(result, expected) : result.status == Status::Absent && result.bytes.empty();
 }
 
@@ -106,7 +108,10 @@ struct Bundle {
 
   t3k::A2CalibrationResource load(Kind kind = Kind::Lite, std::string_view hw = model,
                                   std::string_view os = build) const {
-    return detail::loadForImage(binary.native(), hw, os, kind);
+    struct stat entry{};
+    if (::lstat(binary.c_str(), &entry) != 0) return {};
+    return detail::loadForImage(binary.native(), hw, os, kind,
+                                {static_cast<std::uint32_t>(entry.st_dev), entry.st_ino});
   }
 };
 
@@ -147,7 +152,7 @@ void testMalformed(const fs::path& root) {
                           bundle.root.string() + "/./Contents/MacOS/" + detail::executableName,
                           (bundle.root / "Contents/MacOS/Helper").string(),
                           (bundle.root / "Contents/Helpers" / detail::executableName).string()})
-    expect(detail::loadForImage(path, model, build, Kind::Lite), Status::Unreadable, "malformed image path");
+    expect(detail::loadForImage(path, model, build, Kind::Lite, {}), Status::Unreadable, "malformed image path");
   const Bundle invalidExtension{root / "Malformed.bundle"};
   invalidExtension.create();
   write(invalidExtension.resources / liteName, liteBytes);
@@ -269,6 +274,8 @@ void testLoadedImages(const fs::path& root, const fs::path& self, const fs::path
   write(plugin.resources / key, moduleBytes);
   check(runChild(helper, "--helper"), "helper process refuses its enclosing bundle's exact record");
   check(runChild(host.binary, "--host-present", plugin.binary), "loaded plugin selects its own bytes in a decoy host");
+  check(runChild(host.binary, "--host-replaced", plugin.binary),
+        "a loaded plugin refuses the replacement bundle at its original path");
   fs::remove(plugin.resources / key);
   check(runChild(host.binary, "--host-missing", plugin.binary), "loaded plugin never borrows the host record");
 }
@@ -286,7 +293,19 @@ int probeChild(std::string_view mode, const char* module) {
     return 1;
   }
   const auto probe = reinterpret_cast<bool (*)(const char*)>(::dlsym(image, "t3kA2CalibrationTestProbe"));
-  const bool passed = probe && probe(mode == "--host-present" ? moduleBytes : nullptr);
+  bool passed = false;
+  if (mode == "--host-replaced") {
+    const auto bundle = fs::path(module).parent_path().parent_path().parent_path();
+    const auto previous = bundle.parent_path() / "Previous.vst3";
+    // Even a copy with the same Mach-O UUID is a different loaded object.
+    fs::rename(bundle, previous);
+    fs::copy(previous, bundle, fs::copy_options::recursive);
+    passed = probe && probe("expect-unreadable");
+    fs::rename(bundle, bundle.parent_path() / "Replacement.vst3");
+    fs::rename(previous, bundle);
+  } else {
+    passed = probe && probe(mode == "--host-present" ? moduleBytes : nullptr);
+  }
   ::dlclose(image);
   return passed ? 0 : 1;
 }
@@ -297,7 +316,7 @@ int probeChild(std::string_view mode, const char* module) {
 int main(int argc, char** argv) {
   if (argc == 3) {
     const std::string_view mode(argv[1]);
-    if (mode == "--helper" || mode == "--host-present" || mode == "--host-missing")
+    if (mode == "--helper" || mode == "--host-present" || mode == "--host-missing" || mode == "--host-replaced")
       return probeChild(mode, argv[2]);
   }
   if (argc != 2) {

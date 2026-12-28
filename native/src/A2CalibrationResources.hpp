@@ -4,6 +4,10 @@
 #include <vector>
 
 #if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
+#if defined(__APPLE__) && TARGET_OS_OSX
 #include <array>
 #include <cerrno>
 #include <cstdint>
@@ -11,6 +15,7 @@
 #include <fcntl.h>
 #include <initializer_list>
 #include <limits.h>
+#include <libproc.h>
 #include <new>
 #include <optional>
 #include <string>
@@ -32,7 +37,7 @@ struct A2CalibrationResource {
   std::vector<std::byte> bytes;
 };
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) && TARGET_OS_OSX
 namespace a2_calibration_detail {
 
 using Status = A2CalibrationResourceStatus;
@@ -182,18 +187,41 @@ inline ResourceDirectory openResourceDirectory(std::string_view path) {
 
   for (const auto* name : {"Resources", "A2Calibration"}) {
     Fd next(::openat(contents.get(), name, directoryFlags));
-    if (!next) return {Fd{}, errno == ENOENT ? Status::Absent : Status::Unreadable};
+    if (!next) return {Fd{}, errno == ENOENT ? Status::Absent : Status::Unreadable, executable};
     const auto match = exactName(next.get(), name);
-    if (match != true) return {Fd{}, match.has_value() ? Status::Absent : Status::Unreadable};
+    if (match != true) return {Fd{}, match.has_value() ? Status::Absent : Status::Unreadable, executable};
     contents = std::move(next);
   }
   return {std::move(contents), Status::Loaded, executable};
 }
 
+// The bundle may have been updated while this plug-in was still loaded.
+// Bind the executable on disk to the file backing this image's Mach-O header.
+// Only query this process and this address. A path or UUID alone can also
+// describe a later installation of the same build.
+struct ImageFile {
+  std::uint32_t device;
+  std::uint64_t inode;
+};
+
+inline std::optional<ImageFile> loadedImageFile(const void* header) noexcept {
+  if (!header) return std::nullopt;
+  const auto address = reinterpret_cast<std::uintptr_t>(header);
+  proc_regionwithpathinfo region{};
+  if (::proc_pidinfo(::getpid(), PROC_PIDREGIONPATHINFO, address, &region, sizeof(region)) !=
+      static_cast<int>(sizeof(region))) return std::nullopt;
+  const auto& mapping = region.prp_prinfo;
+  const auto& file = region.prp_vip.vip_vi.vi_stat;
+  if (address < mapping.pri_address || address - mapping.pri_address >= mapping.pri_size ||
+      !S_ISREG(file.vst_mode) || !file.vst_ino) return std::nullopt;
+  return ImageFile{file.vst_dev, file.vst_ino};
+}
+
 // Image and host identity come from the OS in production. Fixtures exercise
 // this implementation with synthetic identities and temporary bundles.
 static inline A2CalibrationResource loadForImage(std::string_view image, std::string_view model,
-                                                 std::string_view build, A2CalibrationKind kind) noexcept {
+                                                 std::string_view build, A2CalibrationKind kind,
+                                                 ImageFile mapped) noexcept {
   try {
     const auto path = bundlePath(image);
     if (path.empty() || !validModel(model) || !validBuild(build)) return {};
@@ -209,6 +237,9 @@ static inline A2CalibrationResource loadForImage(std::string_view image, std::st
     name += tier;
 
     const auto directory = openResourceDirectory(path);
+    if (directory.status == Status::Unreadable ||
+        static_cast<std::uint32_t>(directory.executable.st_dev) != mapped.device ||
+        directory.executable.st_ino != mapped.inode) return {};
     if (!directory.fd) return {directory.status, {}};
     const int parent = directory.fd.get();
     struct stat before{}, opened{}, after{};
@@ -255,13 +286,15 @@ static inline A2CalibrationResource loadForImage(std::string_view image, std::st
 // canonical location. Unreadable also covers invalid identity and unsupported
 // platforms. Only Loaded has bytes. The caller owns parsing and qualification.
 static inline A2CalibrationResource loadA2CalibrationResource(A2CalibrationKind kind) noexcept {
-#if defined(__APPLE__)
+#if defined(__APPLE__) && TARGET_OS_OSX
   namespace detail = a2_calibration_detail;
   Dl_info image{};
   if (::dladdr(&detail::imageMarker, &image) == 0 || !image.dli_fname) return {};
+  const auto mapped = detail::loadedImageFile(image.dli_fbase);
+  if (!mapped) return {};
   detail::HostText model{}, build{};
   return detail::loadForImage(image.dli_fname, detail::sysctlText("hw.model", model),
-                              detail::sysctlText("kern.osversion", build), kind);
+                              detail::sysctlText("kern.osversion", build), kind, *mapped);
 #else
   (void)kind;
   return {};
