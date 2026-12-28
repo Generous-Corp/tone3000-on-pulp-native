@@ -207,6 +207,8 @@ if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID) AND CMAKE_SYSTEM_PROCESSOR MA
         "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>:-fsigned-char>")
 endif()
 target_link_libraries(Tone3000Native_Core PUBLIC "$<LINK_LIBRARY:WHOLE_ARCHIVE,Tone3000Nam>" Pulp::gpu-audio)
+include(cmake/A2Provider.cmake)
+t3k_check_a2_provider(Tone3000Native_Core)
 if(DEFINED PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO AND NOT PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO)
     message(STATUS "TONE3000: installed Pulp SDK declares no Dawn shared-I/O WaveNet provider")
 endif()
