@@ -480,6 +480,13 @@ void runTierAtRate(const std::vector<std::uint8_t>& bytes, float modelSize, int 
 }
 
 void checkLaneExcitation() {
+  require(std::abs(t3k::a2LaneExcitationScale(1, 0, 2, true) - 0.75f) < 1e-7f,
+          "ordinary two-instance A2 lane excitation was modulated");
+  require(std::abs(t3k::a2LaneExcitationScale(2, 0, 4, true) - 0.84375f) < 1e-7f &&
+              std::abs(t3k::a2LaneExcitationScale(2, 2, 4, true) - 0.65625f) < 1e-7f,
+          "four-instance A2 Walsh excitation changed its generated samples");
+  require(std::abs(t3k::a2LaneExcitationScale(2, 0, 4, false) - 0.75f) < 1e-7f,
+          "ordinary four-instance excitation was modulated without A2");
   std::array<float, 512> left{}, right{};
   const auto valid = [&] { return t3k::validLaneExcitation(true, instanceCount, left, right); };
   require(!valid(), "silent A2 input passed the rank check");
@@ -538,6 +545,10 @@ void checkTelemetryContract() {
   require(!t3k::validA2ReferenceChainDelay(44100, 0) &&
               !t3k::validA2ReferenceChainDelay(48000, 256),
           "unsupported A2 reference delay was accepted");
+  require(t3k::shouldBufferA2Timing(true, true) &&
+              !t3k::shouldBufferA2Timing(false, true) &&
+              !t3k::shouldBufferA2Timing(true, false),
+          "ordinary timing exports retained A2-only digest buffering");
 
   require(t3k::supportsA2LaneAdmission(true, 4, true),
           "headless independent A2 lanes were rejected");
@@ -561,6 +572,9 @@ void checkAdmissionReporting() {
   delivered.a2LiteStages = 1;
   delivered.gpuBlocks = delivered.completedBlocks = 8;
   require(t3k::canReportA2Admission(delivered, true), "one delivered Lite stage should be reportable");
+  require(t3k::hasFullWetA2Mix(-1.0f) && t3k::hasFullWetA2Mix(1.0f) &&
+              !t3k::hasFullWetA2Mix(0.0f) && !t3k::hasFullWetA2Mix(0.5f),
+          "A2 evidence accepted a dry or partially wet mix");
   require(!t3k::canReportA2Admission(delivered, false),
           "blocking or unmeasured A2 probe was reported as admission");
   delivered.a2LiteStages = 0;

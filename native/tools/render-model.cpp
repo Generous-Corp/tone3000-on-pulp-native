@@ -109,6 +109,7 @@ struct RenderShadowReport {
     const auto& block = rig.blocks.front();
     const auto model = std::get_if<Processor::ModelAsset>(&block.asset);
     if (!block.settings.enabled || !model || !*model || !(*model)->bytes) return;
+    if (!hasFullWetA2Mix(block.settings.mix)) return;
     const auto& stage = (*model)->stage;
     if (!stage.active() || stage.gpuEligibility() != GpuEligibility::A2 ||
         static_cast<bool>(stage.gpu_) != status.requested) return;
@@ -275,22 +276,6 @@ std::vector<std::pair<bool, std::filesystem::path>> appendedBlocks;
 std::vector<std::pair<std::size_t, t3k::BlockSettings>> blockSettings;
 enum class A2ControlRole { automatic, isolated, reference };
 A2ControlRole a2ControlRole = A2ControlRole::automatic;
-
-// Four A2 lanes require signal in all four Walsh phases (see validLaneExcitation).
-// Keep the Float32 scale identical to the receipt verifier's.
-float laneExcitationScale(std::size_t lane, std::size_t frame, std::size_t instances, bool a2) {
-  if (lane == 0) return 1.0f;
-  const float base = 1.0f - static_cast<float>(lane) / (2.0f * static_cast<float>(instances));
-  if (!a2) return base;
-  auto bits = static_cast<unsigned>(lane & (frame & 63u));
-  bool odd = false;
-  while (bits) {
-    odd = !odd;
-    bits &= bits - 1;
-  }
-  const float modulation = 1.0f + (odd ? -0.125f : 0.125f);
-  return base * modulation;
-}
 
 std::unique_ptr<pulp::format::Processor> createModelProcessor() {
   auto processor = t3k::Processor::makeDelayReference(referenceChainDelay);
@@ -474,46 +459,10 @@ int main(int argc, char** argv) {
         throw std::runtime_error("Headless restore requires one instance and no rig overrides");
       if (!std::filesystem::is_regular_file(restoreHeadless))
         throw std::runtime_error("Expected a regular headless state file");
-      const char* trace = std::getenv("PULP_TRACE_PATH");
-      std::vector<std::filesystem::path> outputs;
-      for (const std::filesystem::path& destination : {
-               std::filesystem::path(argv[3]), saveStatePath, deadlineTelemetryPath,
-               std::filesystem::path(timingPath ? timingPath : ""),
-               std::filesystem::path(metricsPath ? metricsPath : ""),
-               threadReportPath,
-               std::filesystem::path(trace ? trace : "")}) {
-        if (destination.empty()) continue;
-        if (std::filesystem::exists(destination)) {
-          if (std::filesystem::equivalent(destination, restoreHeadless) ||
-              std::filesystem::equivalent(destination, argv[2]))
-            throw std::runtime_error("Cannot overwrite a headless restore input");
-        } else if (std::filesystem::is_symlink(destination)) {
-          throw std::runtime_error("Conflicting output: dangling symlink");
-        }
-        for (const auto& previous : outputs)
-          if (sameOutput(previous, destination))
-            throw std::runtime_error("Conflicting output destinations");
-        outputs.push_back(destination);
-      }
     }
     if (gateOff && (modelPath.extension() == ".tonepreset" || !statePath.empty() || defaultState ||
                     !restoreHeadless.empty()))
       throw std::runtime_error("--gate off applies only to a rig built from a model");
-    if (!threadReportPath.empty()) {
-      // The report is opened for writing, so it may name no input and no other output.
-      const char* trace = std::getenv("PULP_TRACE_PATH");
-      std::vector<std::filesystem::path> others{
-          argv[1], argv[2], argv[3], statePath, cabinetPath, restoreHeadless, saveStatePath,
-          deadlineTelemetryPath, std::filesystem::path(timingPath ? timingPath : ""),
-          std::filesystem::path(metricsPath ? metricsPath : ""),
-          std::filesystem::path(trace ? trace : "")};
-      for (const auto& [model, path] : appendedBlocks) others.push_back(path);
-      if (std::filesystem::is_symlink(threadReportPath) && !std::filesystem::exists(threadReportPath))
-        throw std::runtime_error("Conflicting output: dangling symlink");
-      for (const auto& other : others)
-        if (!other.empty() && sameOutput(other, threadReportPath))
-          throw std::runtime_error("Conflicting output: the thread report names another file");
-    }
     if (gpuRequested && !statePath.empty())
       throw std::runtime_error("--state already supplies the saved GPU preference");
     if (defaultState && (vst3Path.empty() || !statePath.empty() || gpuRequested ||
@@ -540,6 +489,37 @@ int main(int argc, char** argv) {
     if (deadlineBurst && ((!gpuRequested && statePath.empty()) ||
                           input->num_frames() <= burstEnd * block))
       throw std::runtime_error("--deadline-burst requires --gpu on or a saved GPU state and more than 160 blocks");
+    // Reject every destination alias before loading a processor or starting
+    // tracing. This includes generated lane WAVs and both timing sidecars.
+    const char* trace = std::getenv("PULP_TRACE_PATH");
+    std::vector<std::filesystem::path> destinations{argv[3]};
+    if (timingPath) destinations.emplace_back(timingPath);
+    if (!deadlineTelemetryPath.empty()) destinations.push_back(deadlineTelemetryPath);
+    if (!saveStatePath.empty()) destinations.push_back(saveStatePath);
+    if (metricsPath) destinations.emplace_back(metricsPath);
+    if (trace && *trace) destinations.emplace_back(trace);
+    if (!laneOutputPrefix.empty())
+      for (unsigned index = 1; index < instanceCount; ++index)
+        destinations.push_back(laneOutputPrefix.string() + "-" + std::to_string(index + 1) + ".wav");
+    if (!threadReportPath.empty()) destinations.push_back(threadReportPath);
+    for (const auto& destination : destinations)
+      if (std::filesystem::is_symlink(destination) && !std::filesystem::exists(destination))
+        throw std::runtime_error("Conflicting output: dangling symlink");
+    for (std::size_t left = 0; left < destinations.size(); ++left)
+      for (std::size_t right = left + 1; right < destinations.size(); ++right)
+        if (sameOutput(destinations[left], destinations[right]))
+          throw std::runtime_error(destinations[right] == threadReportPath
+              ? "Conflicting output: the thread report names another file"
+              : "Conflicting output destinations");
+    std::vector<std::filesystem::path> inputs{
+        argv[1], argv[2], statePath, cabinetPath, restoreHeadless};
+    for (const auto& [model, path] : appendedBlocks) inputs.push_back(path);
+    for (const auto& destination : destinations)
+      for (const auto& inputPath : inputs)
+        if (!inputPath.empty() && sameOutput(destination, inputPath))
+          throw std::runtime_error(destination == threadReportPath
+              ? "Conflicting output: the thread report names another file"
+              : "Cannot overwrite a render input");
 #if !defined(__APPLE__)
     if (metricsPath) throw std::runtime_error("--metrics requires macOS");
     if (!threadReportPath.empty()) throw std::runtime_error("--thread-report requires macOS");
@@ -695,7 +675,7 @@ int main(int argc, char** argv) {
         auto& lane = laneInputs.emplace_back(*input);
         const auto laneIndex = index + 1;
         for (std::size_t frame = 0; frame < lane.num_frames(); ++frame) {
-          const float scale = laneExcitationScale(laneIndex, frame, instanceCount, a2Inputs);
+          const float scale = t3k::a2LaneExcitationScale(laneIndex, frame, instanceCount, a2Inputs);
           for (auto& channel : lane.channels) channel[frame] *= scale;
         }
         laneOutputs.push_back(output);
@@ -989,16 +969,20 @@ int main(int argc, char** argv) {
       if (!pulp::audio::write_wav_file(path, laneOutputs[index], pulp::audio::WavBitDepth::Float32))
         throw std::runtime_error("Could not write lane render: " + path);
     }
+    const bool bufferA2Timing = t3k::shouldBufferA2Timing(a2Renderer, measuredA2Realtime);
     if (timingPath) {
       std::ostringstream bytes;
       std::ofstream file(timingPath);
       for (const auto elapsed : timings) {
         const auto value = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
         file << value << '\n';
-        bytes << value << '\n';
+        if (bufferA2Timing) bytes << value << '\n';
       }
+      file.flush();
       if (!file) throw std::runtime_error("Could not write callback timings");
-      if (a2Renderer && measuredA2Realtime) {
+      file.close();
+      if (!file) throw std::runtime_error("Could not close callback timings");
+      if (bufferA2Timing) {
         const auto serialized = bytes.str();
         const auto timingDigest = pulp::runtime::sha256_hex(
             reinterpret_cast<const std::uint8_t*>(serialized.data()), serialized.size());
@@ -1016,10 +1000,14 @@ int main(int argc, char** argv) {
         const auto budget = std::chrono::duration_cast<std::chrono::nanoseconds>(timing.budget).count();
         const auto slack = std::chrono::duration_cast<std::chrono::nanoseconds>(timing.slack).count();
         file << duration << ' ' << start << ' ' << budget << ' ' << slack << '\n';
-        bytes << duration << ' ' << start << ' ' << budget << ' ' << slack << '\n';
+        if (bufferA2Timing)
+          bytes << duration << ' ' << start << ' ' << budget << ' ' << slack << '\n';
       }
+      file.flush();
       if (!file) throw std::runtime_error("Could not write deadline telemetry");
-      if (a2Renderer && measuredA2Realtime) {
+      file.close();
+      if (!file) throw std::runtime_error("Could not close deadline telemetry");
+      if (bufferA2Timing) {
         const auto serialized = bytes.str();
         const auto deadlineDigest = pulp::runtime::sha256_hex(
             reinterpret_cast<const std::uint8_t*>(serialized.data()), serialized.size());

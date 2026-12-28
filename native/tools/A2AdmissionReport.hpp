@@ -39,6 +39,33 @@ inline bool supportsA2LaneAdmission(bool headless, std::size_t instances,
   return headless && (instances == 1 || (instances == 4 && independentInputs));
 }
 
+// A model's -1 sentinel resolves to its full wet default. Explicit mix values
+// must remain fully wet for either A2 evidence role.
+inline bool hasFullWetA2Mix(float mix) noexcept {
+  return mix == -1.0f || mix == 1.0f;
+}
+
+// Walsh modulation is only part of the four-lane independent admission probe.
+// Ordinary multi-instance renders retain their original constant excitation.
+inline float a2LaneExcitationScale(std::size_t lane, std::size_t frame,
+                                   std::size_t instances, bool a2) noexcept {
+  if (lane == 0) return 1.0f;
+  const float base = 1.0f - static_cast<float>(lane) / (2.0f * static_cast<float>(instances));
+  if (!a2 || instances != 4) return base;
+  auto bits = static_cast<unsigned>(lane & (frame & 63u));
+  bool odd = false;
+  while (bits) {
+    odd = !odd;
+    bits &= bits - 1;
+  }
+  const float modulation = 1.0f + (odd ? -0.125f : 0.125f);
+  return base * modulation;
+}
+
+inline bool shouldBufferA2Timing(bool a2Renderer, bool measuredRealtime) noexcept {
+  return a2Renderer && measuredRealtime;
+}
+
 // Only four-instance A2 lane captures need this admission check, including
 // their CPU references. Other renders keep their existing excitation.
 inline bool validLaneExcitation(bool isA2, std::size_t instances, std::span<const float> left,

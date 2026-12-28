@@ -72,6 +72,11 @@ def check_refusals(renderer: Path) -> None:
         outputs = [audio, root / "out.wav", root / "out.ns"]
         preset = [root / "absent.tonepreset", *outputs]
         model = [root / "absent.nam", *outputs]
+        subdir = root / "nested"
+        subdir.mkdir()
+        first, second = root / "first", root / "second"
+        first.write_bytes(b"keep both sidecars")
+        os.link(first, second)
         cases = (
             ([*model, "--gate", "on"], "Expected --gate off"),
             ([*preset, "--gate", "off"], "--gate off applies only"),
@@ -84,11 +89,28 @@ def check_refusals(renderer: Path) -> None:
              "thread report names another file"),
             ([*model, "--thread-report", root / "out.wav"], "thread report names another file"),
         )
+        # The input model is deliberately absent. Rejection must happen
+        # before rendering, truncation, trace creation or any state export.
+        timing = [*model, "--pace", "on", "--deadline-telemetry"]
+        cases += (
+            ([*timing, outputs[2]], "Conflicting output"),
+            ([*timing, subdir / ".." / outputs[2].name], "Conflicting output"),
+            ([*model[:-1], first, "--pace", "on", "--deadline-telemetry", second], "Conflicting output"),
+            ([*timing, root / "lane-4.wav", "--instances", "4", "--lane-output-prefix", root / "lane"],
+             "Conflicting output"),
+            ([*timing, audio], "Cannot overwrite"),
+        )
+        if sys.platform != "win32":
+            dangling = root / "dangling"
+            dangling.symlink_to(outputs[2])
+            cases += (([*timing, dangling], "Conflicting output"),)
         for arguments, reason in cases:
             result = subprocess.run([renderer, *arguments], text=True, capture_output=True,
                                     check=False, timeout=60)
             if result.returncode == 0 or reason not in result.stderr:
                 raise AssertionError(f"expected refusal '{reason}': {result.stdout} {result.stderr}")
+        if first.read_bytes() != b"keep both sidecars" or any(p.exists() for p in outputs[1:]):
+            raise AssertionError("a refused render changed an output")
     print(f"PASS: {len(cases)} invocations refused")
 
 
