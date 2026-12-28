@@ -51,7 +51,7 @@ class ReleaseGuidance(unittest.TestCase):
         self.assertIn("](../tools/release/README.md)", checklist)
 
     def test_historical_archives_are_explicitly_blocked(self):
-        self.assertIsNone(gate.APPROVED_SDK)
+        self.assertNotIn(gate.APPROVED_SDK, gate.DIAGNOSTIC_SDKS)
         self.assertIn("1.319.0", gate.HELD_SDK_VERSIONS)
         self.assertIn("1.320.0", gate.HELD_SDK_VERSIONS)
         self.assertIn("345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac",
@@ -78,7 +78,6 @@ class ReleasePinChecks(unittest.TestCase):
                                     vellum_archive_sha256="4" * 64)
 
     def test_only_published_arm64_sdk_and_locked_vellum_match(self):
-        self.assertIsNone(gate.APPROVED_SDK)
         args = SimpleNamespace(source=self.args.source, sdk="1.319.0",
                                pulp="e3d16c0cebd363d1f00bffdcb79ac0c023924c36",
                                sdk_archive_sha256="345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac",
@@ -88,25 +87,28 @@ class ReleasePinChecks(unittest.TestCase):
             gate.verify_archive_pins(args)
         gate.verify_archive_pins(args, release=False)
 
-        expected = gate.ReleaseSDK("1.321.0", "2" * 40, "3" * 64,
-                                   "0.2.13", "4" * 64)
+        expected = gate.ReleaseSDK(
+            "1.321.0", "235132f6f963a7aed8a2f1f8505a7eb780dca90f",
+            "6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624",
+            "0.2.13", "9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98")
+        self.assertEqual(gate.APPROVED_SDK, expected)
         args = SimpleNamespace(source=self.args.source, **expected._asdict())
-        with patch.object(gate, "APPROVED_SDK", expected):
-            gate.verify_archive_pins(args)
+        for release in (True, False):
+            gate.verify_archive_pins(args, release=release)
             for field, value in (
                 ("sdk", "1.321.1"),
-                ("pulp", "36ac46b74d0ca2d5ef48b8d9753e62a4de76c99f"),  # Annotated tag object
-                ("sdk_archive_sha256", "4c2e0f7113d41afaca517ac20f946986d1435ff9061848fd56e9365fd5a94cb0"),  # CI ZIP
-                ("sdk_archive_sha256", "364467c64a596d545b5c8c3ca9906d5d05e55a882ee3a45658d89a8d324f56aa"),  # CLI
+                ("pulp", "38700d1ee66eaea2cb483c7a79b034e94f4a33b4"),  # Annotated tag object
+                ("sdk_archive_sha256", "988b344217172e17dd9a079d639489471544353f15f7c41c0d7c07d2bee94c8c"),  # CI ZIP
+                ("sdk_archive_sha256", "8f899d4df77bf684b1cd0924e3963d40de69b62fb28e596af34099b7c21f11eb"),  # CLI
                 ("vellum_version", "0.2.14"),
                 ("vellum_archive_sha256", "79860fa1d7b0374f761690a20fd4faad02076189cec6d501306adaafa72dc788"),  # Manifest
             ):
                 changed = SimpleNamespace(**{**vars(args), field: value})
-                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "approved SDK"):
-                    gate.verify_archive_pins(changed)
+                with self.subTest(field=field, value=value, release=release), self.assertRaisesRegex(ValueError, "approved SDK"):
+                    gate.verify_archive_pins(changed, release=release)
 
     def test_patch_release_requires_only_the_independently_approved_exact_pin(self):
-        # Synthetic patch number tests the comparison. The real registry stays empty.
+        # Use a synthetic patch version for this isolated comparison.
         pin = gate.ReleaseSDK("1.320.1", "2" * 40, "3" * 64, "0.2.13", "4" * 64)
         args = SimpleNamespace(source=self.args.source, **pin._asdict())
         with self.assertRaises(ValueError):
@@ -178,6 +180,16 @@ def calibrated_fixture(root, args, provider, dawn, *, pulp=None, record_dawn=Non
     return records, timing_link_blob(_json(timing), records, args.sdk, provider,
                                      args.a2_calibration_manifest_sha256,
                                      args.a2_timing_manifest_sha256, marker)
+
+
+def withdrawn_timing_cases(root, args):
+    # Keep the approvals out of the invocation and the records out of the bundles.
+    _, linked = calibrated_fixture(root.resolve() / "withdrawn", SimpleNamespace(**vars(args)),
+                                   "provider-1", "6b" * 20)
+    legacy = timing_identity("a" * 64, "b" * 64, b"old table") + b"\0"
+    # The full linked section itself includes a legacy literal. Also exercise
+    # the section name alone so a literal-only scanner cannot pass.
+    return (("AAX", linked, b""), ("CLAP", b"\0", b""), ("AU", None, legacy))
 
 
 class CalibrationFixture:
@@ -540,6 +552,18 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         for calls in (cli, api):
             self.assertEqual(1, sum(cmd[:2] == (gate.WRAPTOOL, "verify") for cmd in calls))
 
+    def test_uncalibrated_inspection_rejects_retained_timing(self):
+        for fmt, section, suffix in withdrawn_timing_cases(self.root, self.args):
+            with self.subTest(fmt=fmt):
+                binary = self.bundles[fmt] / "Contents/MacOS" / gate.NAME
+                original = binary.read_bytes()
+                try:
+                    binary.write_bytes(arm64_macho(section, suffix))
+                    with self.assertRaisesRegex(SystemExit, "retains a withdrawn timing approval"):
+                        self.check(argv=[*self.cli_args(), "--inspect-only"])
+                finally:
+                    binary.write_bytes(original)
+
     def test_calibrated_cli_requires_each_independent_input(self):
         self.add_release_evidence()
         argv = self.cli_args()
@@ -818,7 +842,8 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         if "com.apple.provenance" in gate.run("xattr", "-r", self.root / "expanded"):
             self.skipTest("run with /usr/bin/python3 over clean SSH to isolate the PACE link")
         self.build_native_product()
-        expanded = self.root / "productbuild"
+        # Match the canonical snapshot path used by validate() on macOS.
+        expanded = self.root.resolve() / "productbuild"
         component = expanded / f"{gate.NAME}.aax.pkg"
         payload = component / "Payload"
         members = gate.run("lsbom", "-s", component / "Bom").splitlines()
@@ -959,7 +984,7 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
 
         def inspect():
             with patch.object(gate, "check_bundle"), patch("builtins.print"):
-                gate.check_payloads(self.root / "expanded", self.args, "", "", None)
+                gate.check_payloads(self.root.resolve() / "expanded", self.args, "", "", None)
 
         inspect()
         original_mode = target.stat().st_mode

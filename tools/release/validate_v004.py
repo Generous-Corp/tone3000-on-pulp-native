@@ -830,6 +830,13 @@ def _read_a2_calibration_receipt(args, sdk_hash, vellum_hash):
             "approved": receipt, "timing": timing}
 
 
+def check_uncalibrated_executable(binary):
+    with timing_gate.open_directory(binary.parent) as directory, \
+            timing_gate.open_file(directory, binary.name) as (source, info):
+        require(info.st_nlink == 1 and info.st_size > 0, "invalid A2 product executable")
+        timing_gate.executable_identity(source, None)
+
+
 def _check_a2_calibration_evidence(receipt, found):
     present = {}
     for path, fmt in BUNDLES.items():
@@ -839,6 +846,9 @@ def _check_a2_calibration_evidence(receipt, found):
             present[fmt] = resources
     if receipt is None:
         require(not present, "A2Calibration resources require a pinned staging receipt; uncalibrated rehearsal cannot prove release")
+        for path in BUNDLES:
+            bundle, _ = found[path]
+            check_uncalibrated_executable(bundle / "Contents/MacOS" / NAME)
         return
     for path, fmt in BUNDLES.items():
         bundle, _ = found[path]
@@ -956,11 +966,13 @@ class ReleaseSDK(NamedTuple):
     vellum_archive_sha256: str
 
 
-# A1 reductions and calibrated realtime A2 are required for public v0.0.4.
-# Set this only after the official darwin-arm64 archive, tagged source commit,
-# Vellum lock and both archive digests have been independently verified. Until
-# then, release, live-host and publication gates must remain closed.
-APPROVED_SDK = None
+# These pins identify the official build inputs. Delivery still requires
+# separately approved calibration and timing records for the actual host.
+APPROVED_SDK = ReleaseSDK(
+    "1.321.0", "235132f6f963a7aed8a2f1f8505a7eb780dca90f",
+    "6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624",
+    "0.2.13", "9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98",
+)
 
 # Retain only independently checked historical combinations for inspection.
 # The SDK verifier runs the matching tagged source's provenance script.
