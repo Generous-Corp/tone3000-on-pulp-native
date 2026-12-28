@@ -181,10 +181,13 @@ class LiveReceipt(unittest.TestCase):
     def test_pins_and_installer_checks(self):
         with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
             gate.read_installer(self.approval_path, "0" * 64)
-        for key, value in (("sdk", "1.315.0"), ("vellum_version", "0.2.12"),
+        for key, value in (("sdk", "1.315.0"), ("sdk", "1.319.0"), ("sdk", "1.320.0"),
+                           ("vellum_version", "0.2.12"),
                            ("pulp", "1" * 40), ("sdk_archive_sha256", "2" * 64),
                            ("vellum_archive_sha256", "3" * 64),
                            ("sdk_archive_sha256", "b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be"),
+                           ("sdk_archive_sha256", "345f6f49787806f93ee887b339220e9322266afdf10b85db0eda626fcca10fac"),
+                           ("sdk_archive_sha256", "fed648cea434423c072c1001e3a9b9f7bb7e38090e9ddc46fe4007a3ad9ec9a5"),
                            ("source", "not-a-commit"), ("package_size", False), ("version", "0.0.3")):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 pin = save(self.approval_path, {**self.approval, key: value})

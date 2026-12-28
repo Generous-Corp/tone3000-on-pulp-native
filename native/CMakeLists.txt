@@ -234,8 +234,34 @@ if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
 endif()
 
 if(NOT ANDROID AND NOT IOS)
+    add_executable(tone3000-test-a2-gpu-lease EXCLUDE_FROM_ALL tools/test-a2-gpu-lease.cpp)
+    target_compile_features(tone3000-test-a2-gpu-lease PRIVATE cxx_std_23)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        foreach(image IN ITEMS A B)
+            set(target "tone3000-lease-image-${image}")
+            add_library(${target} MODULE EXCLUDE_FROM_ALL tools/a2-gpu-lease-image.cpp)
+            target_compile_features(${target} PRIVATE cxx_std_23)
+            set_target_properties(${target} PROPERTIES CXX_VISIBILITY_PRESET hidden
+                VISIBILITY_INLINES_HIDDEN YES)
+            add_dependencies(tone3000-test-a2-gpu-lease ${target})
+            target_compile_definitions(tone3000-test-a2-gpu-lease PRIVATE
+                "T3K_LEASE_IMAGE_${image}=\"$<TARGET_FILE:${target}>\"")
+        endforeach()
+    endif()
+
     add_executable(tone3000-test-render-pacing EXCLUDE_FROM_ALL tools/test-render-pacing.cpp)
     target_compile_features(tone3000-test-render-pacing PRIVATE cxx_std_23)
+
+    add_executable(tone3000-test-a2-calibration-resources EXCLUDE_FROM_ALL tools/test-a2-calibration-resources.cpp)
+    target_compile_features(tone3000-test-a2-calibration-resources PRIVATE cxx_std_23)
+    if(APPLE)
+        add_library(tone3000-a2-resource-fixture MODULE EXCLUDE_FROM_ALL
+            tools/test-a2-calibration-resources.cpp)
+        target_compile_features(tone3000-a2-resource-fixture PRIVATE cxx_std_23)
+        target_compile_definitions(tone3000-a2-resource-fixture PRIVATE T3K_A2_CALIBRATION_TEST_MODULE)
+        set_target_properties(tone3000-a2-resource-fixture PROPERTIES PREFIX "" SUFFIX ".so")
+        add_dependencies(tone3000-test-a2-calibration-resources tone3000-a2-resource-fixture)
+    endif()
 
     add_executable(tone3000-render-model EXCLUDE_FROM_ALL tools/render-model.cpp)
     target_link_libraries(tone3000-render-model PRIVATE Tone3000Native::Processor Pulp::host)

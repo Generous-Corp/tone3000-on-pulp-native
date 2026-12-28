@@ -1,4 +1,5 @@
 """Tests use synthetic bundles. No signing, installation or release evidence."""
+import argparse
 import hashlib
 import json
 import os
@@ -87,9 +88,9 @@ class SDKFixture(unittest.TestCase):
 
 
 class SDKChecks(SDKFixture):
-    def check(self):
+    def check(self, **kwargs):
         with patch.object(gate, "run", side_effect=self.fake_sdk_run) as calls, patch("builtins.print"):
-            verified = sdk.verify(self.args)
+            verified = sdk.verify(self.args, **kwargs)
         self.assertTrue(any("verify" in call.args for call in calls.call_args_list))
         return verified
 
@@ -100,6 +101,19 @@ class SDKChecks(SDKFixture):
         self.assertEqual(verified.provider_name, self.provider.name)
         self.assertEqual(verified.provider_bytes, self.provider.read_bytes())
         self.assertEqual(verified.runtime_pins, sdk.read_record(self.pins))
+
+    def test_diagnostic_only_selects_local_pin_mode(self):
+        with patch.object(gate, "verify_archives", wraps=gate.verify_archives) as verify:
+            self.check(diagnostic_only=True)
+        self.assertFalse(verify.call_args.kwargs["release"])
+
+    def test_staging_parser_and_default_api_cannot_inherit_diagnostics(self):
+        parser = argparse.ArgumentParser(allow_abbrev=False)
+        sdk.add_sdk_arguments(parser)
+        self.assertNotIn("--diagnostic-only", parser.format_help())
+        self.args.diagnostic_only = True
+        with patch.object(gate, "APPROVED_SDK", None), self.assertRaisesRegex(ValueError, "approved SDK"):
+            self.check()
 
     @unittest.skipUnless(os.environ.get("PULP_SOURCE"), "set the approved Pulp source and tag pins for release")
     def test_real_tagged_verifier_accepts_complete_fixture_and_rejects_stale_gpu_receipt(self):
