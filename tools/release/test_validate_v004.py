@@ -669,18 +669,22 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         self.check(inspect_only=True)
         self.assertIsNone(self.receipt)
 
-    def test_complete_calibration_cannot_cover_an_excluded_worker_shape(self):
-        for index in (0, 1):
-            with self.subTest(tier=index):
-                records, timing = calibration_targets((MODEL, OS_BUILD, None))
-                shape = timing["records"][index]["timings"][-1]
-                del shape["single"], shape["four"]
-                shape["worker_unavailable_sha256"] = "a" * 64
-                self.add_release_evidence((records, timing))
-                with self.assertRaisesRegex(ValueError, "supported A2 Lite/Full pair"):
-                    self.check()
-                self.check(inspect_only=True)
-                self.assertIsNone(self.receipt)
+    def assert_excluded_worker_blocks_release(self, index):
+        records, timing = calibration_targets((MODEL, OS_BUILD, None))
+        shape = timing["records"][index]["timings"][-1]
+        del shape["single"], shape["four"]
+        shape["worker_unavailable_sha256"] = "a" * 64
+        self.add_release_evidence((records, timing))
+        with self.assertRaisesRegex(ValueError, "supported A2 Lite/Full pair"):
+            self.check()
+        self.check(inspect_only=True)
+        self.assertIsNone(self.receipt)
+
+    def test_complete_calibration_cannot_cover_an_excluded_lite_worker(self):
+        self.assert_excluded_worker_blocks_release(0)
+
+    def test_complete_calibration_cannot_cover_an_excluded_full_worker(self):
+        self.assert_excluded_worker_blocks_release(1)
 
     def test_supported_pair_qualifies_alongside_evidence_only_full(self):
         self.add_release_evidence(calibration_targets(("MacBookPro18,4", "26C62", None),
