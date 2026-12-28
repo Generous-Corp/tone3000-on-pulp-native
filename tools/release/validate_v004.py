@@ -108,7 +108,31 @@ INFO_PLIST_MAX_NODES = 8192
 
 
 def run(*command):
+    if command[0] == WRAPTOOL:
+        # The vendor prints account metadata. Keep it off both output streams,
+        # and include stderr in the verdict rather than losing a warning.
+        data = subprocess.check_output(command, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        return data.decode("utf-8")
     return subprocess.check_output(command, text=True)
+
+
+def require_sign_only(output):
+    """Accept the non-verbose PACE verify report for this sign-only product."""
+    error = "expected an unambiguous PACE sign-only verification"
+    lines = [line for line in output.split("\n") if line]
+    if lines and re.fullmatch(r"Using the default wraptool account for this operation: \S+", lines[0]):
+        lines.pop(0)
+    require(len(lines) >= 2 and lines[0] == "The digital signature was verified:"
+            and lines[-1] == "The binary was signed, but not wrapped.", error)
+    # A second verdict, failure or unknown line must not hide in the report.
+    fields = {"Signature version", "Signer name", "Signer GUID", "Signer PublisherId",
+              "Product name", "Product GUID", "Product AuthId", "Platform",
+              "Signing system name", "Signing system release", "Signing system version",
+              "Signing tool", "Date signed GMT", "Date Signed local"}
+    for line in lines[1:-1]:
+        name, colon, value = line.partition(":")
+        require(colon and name.startswith("  ") and name[2:] in fields and value.isprintable(), error)
+        fields.remove(name[2:])
 
 
 def require(condition, message):
@@ -396,7 +420,7 @@ def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, invoke, *, 
     if fmt == "AAX":
         if wrapped:
             invoke("codesign", "--verify", "--strict", "--verbose=2", "-R=" + requirement, bundle / PACE_BUNDLE)
-            invoke(WRAPTOOL, "verify", "--in", bundle)
+            require_sign_only(invoke(WRAPTOOL, "verify", "--in", bundle))
         else:
             print("INFO: AAX is Apple-signed only (no PACE envelope)", file=sys.stderr)
     if fmt == "Standalone":
@@ -972,7 +996,7 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider, *, a2_receipt=No
         # fingerprint used by the live verifier. AAX includes its PACE tree.
         bundle_inventory[fmt] = bundle_sha256(bundle)
         if fmt == "AAX" and wrapped:
-            # Only a wrapped AAX bundle can satisfy the retail PACE approval.
+            # The signed PACE subtree has passed sign-only verification above.
             verified_aax = bundle_inventory[fmt]
         print(f"PASS: {fmt} payload, provenance and Apple signature", file=sys.stderr)
     release_pair = _check_a2_calibration_evidence(a2_receipt, found)
@@ -1106,7 +1130,8 @@ def private_directory_identity(path):
 def require_retail_aax(record):
     digest = record.get("pace_verified_aax_sha256")
     require(record.get("schema") == INSTALLER_SCHEMA and isinstance(digest, str)
-            and HEX64.fullmatch(digest) and digest != "0" * 64,
+            and HEX64.fullmatch(digest) and digest != "0" * 64
+            and record.get("pace_verified") is True and record.get("copy_protected") is False,
             "retail Pro Tools requires a PACE-signed AAX bundle verified in this installer. "
             "Fusion copy protection is unnecessary. Use --inspect-only for internal checks.")
 
@@ -1158,6 +1183,7 @@ def validate(args, *, inspect_only=False):
                "sdk_archive_sha256": sdk_hash, "vellum_version": args.vellum_version,
                "vellum_archive_sha256": vellum_hash, "team": args.team,
                "pace_verified_aax_sha256": verified_aax,
+               "pace_verified": verified_aax is not None, "copy_protected": False,
                "bundle_sha256_by_format": bundle_inventory}
     require_retail_aax(receipt)
     require_retail_bundle_inventory(receipt)
