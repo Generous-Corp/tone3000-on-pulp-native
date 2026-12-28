@@ -211,7 +211,8 @@ def run(args) -> int:
                                     instances=instances, cabinet=args.cabinet,
                                     cabinet_settings=cabinet_settings, gpu=True)
             log = execute(command, stem, child_environment(args.output / "home"), args.timeout)
-            probes.append(dict(parse_delivery(log, instances, len(input_frames) // 128),
+            probes.append(dict(parse_delivery(log, instances,
+                                              (len(input_frames) + block - 1) // block),
                                block=block, instances=instances))
     repeatability = {}
     for row in cells:
@@ -313,6 +314,8 @@ def integers(text: str) -> tuple[int, ...]:
     values = tuple(int(value) for value in text.split(","))
     if not values or min(values) < 1:
         raise argparse.ArgumentTypeError("expected positive integers")
+    if len(set(values)) != len(values):
+        raise argparse.ArgumentTypeError("expected unique integers")
     return values
 
 

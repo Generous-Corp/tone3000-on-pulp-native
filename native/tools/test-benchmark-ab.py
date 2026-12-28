@@ -41,6 +41,13 @@ class CommandLineTest(unittest.TestCase):
             BENCH.parser().parse_args(["record", "--build-dir", "b", "--bundle", "x",
                                        "--output", "o"])
 
+    def test_integer_lists_reject_duplicate_values(self):
+        self.assertEqual(BENCH.integers("128,64"), (128, 64))
+        for text in ("128,128", "1,1"):
+            with self.subTest(text=text), self.assertRaisesRegex(
+                    BENCH.argparse.ArgumentTypeError, "unique"):
+                BENCH.integers(text)
+
 
 class CommandTest(unittest.TestCase):
     def command(self, source, **options):
@@ -133,6 +140,37 @@ class RunTest(Scratch):
                          {"upstream", "upstream-a1", "port", "port-cpu", "port-gpu"})
         self.assertTrue((output / "summary.tsv").read_text().splitlines()[1].startswith("smoke-not-a-result"))
         self.assertEqual(len((output / "cells.jsonl").read_text().splitlines()), len(summary["cells"]))
+
+    def test_gpu_delivery_probe_uses_the_active_block_size(self):
+        arguments = self.arguments()
+        arguments.blocks = (64,)
+        quanta = []
+
+        def delivery(log, instances, count):
+            quanta.append(count)
+            return {"delivered": 1}
+
+        def render(args, stem, command, input_frames, block, instances):
+            name = stem.name
+            count = len(input_frames) - self.gpu_latency(name)
+            gain = self.rig(name)
+            frames = [(0.0, 0.0)] * self.gpu_latency(name) + [(gain, gain)] * count
+            return ({"latency": self.gpu_latency(name), "wav_sha256": "0", "callback_median_us": 1.0,
+                     "sustained": True, "slots_match": True, "callback_p99_us": 1.0,
+                     "callback_worst_us": 1.0, "p99_budget_share": 1.0, "overruns": 0,
+                     "deadline_misses": 0, "process_cpu_ms": 1.0, "rss_mib": 1.0,
+                     "plugin_load_ms": 1.0}, frames)
+
+        with patch.object(BENCH, "release_record", return_value={}), \
+                patch.object(BENCH, "is_traced", return_value=False), \
+                patch.object(BENCH, "a1_cabinet_settings", return_value="1,0.5,0.5,1.0"), \
+                patch.object(BENCH, "render", side_effect=render), \
+                patch.object(BENCH, "execute", return_value=""), \
+                patch.object(BENCH, "parse_delivery", side_effect=delivery):
+            BENCH.run(arguments)
+
+        expected = (1024 + BENCH.TAIL_FRAMES + 64 - 1) // 64
+        self.assertEqual(quanta, [expected])
 
     def test_an_overloaded_gpu_cell_is_recorded_not_compared(self):
         output = self.run_with(lambda name: 0.3 if name.endswith("port-gpu") else self.rig(name),
