@@ -356,6 +356,35 @@ def failed_submission_bounds(rate: int, block: int, callbacks: int) -> tuple[int
     return submitted(callbacks), submitted(callbacks + 1)
 
 
+def _check_failed_counts(rate: int, block: int, lanes: int, callbacks: int,
+                         deliveries: int, missed: int, late: int, invalid: int) -> None:
+    # All streams share one callback counter. The producer stops at its first
+    # error and drains at most three outstanding submissions per stream.
+    sent, end = failed_submission_bounds(rate, block, callbacks)
+    terminal = end - sent
+    counted = sent * lanes
+    slots = CALIBRATION_SLOTS * lanes
+    if (not (missed or late or invalid) or late > min(slots, deliveries) or
+            missed + late > slots + 1 or invalid > slots):
+        raise ValueError("failed cell counters exceed observation bounds")
+
+    # During the transition to measured work, warmup results are absent from
+    # the histogram but a missing or incorrect warmup result can still count.
+    warm = max(0, CALIBRATION_SLOTS - sent) * lanes
+    attempts = deliveries + missed
+    unbinned = max(0, invalid - deliveries)
+    if not callbacks and not deliveries and missed + invalid <= slots + 1:
+        return
+    # The record omits the refusal flag. Permit either a drain with no
+    # refusal, or an uncounted terminal callback with at least one refusal.
+    drained = deliveries <= counted and counted <= attempts <= counted + warm - unbinned
+    refused = (missed and terminal and attempts > counted and
+               deliveries < counted + terminal * lanes and
+               attempts + unbinned <= counted + terminal * lanes + min(warm, 2 * lanes))
+    if (deliveries + slots < counted or unbinned > warm or not (drained or refused)):
+        raise ValueError("failed cell delivery count outside paced callback bounds")
+
+
 def parse_calibration_record(data: bytes, approved: dict, tier: str, rate: int,
                              block: int, instances: int) -> dict:
     """Mirror Pulp's strict A2 record reader and its admission identity gates."""
@@ -454,15 +483,7 @@ def parse_calibration_record(data: bytes, approved: dict, tier: str, rate: int,
             qualified[host] = summary["worst_us"]
             continue
 
-        # The producer stops on failure, then drains outstanding work.
-        # A refused submission adds a miss but leaves its callback uncounted.
-        # Warmup failures can have no measured histograms or callbacks.
-        lower, upper = failed_submission_bounds(host[0], host[1], callbacks)
-        attempts = total_quanta + missed
-        warmup = not callbacks and not total_quanta and missed + invalid <= CALIBRATION_WARMUP * host[2]
-        if (late > total_quanta or (not warmup and
-                (invalid > total_quanta or not lower * host[2] <= attempts <= (upper if missed else lower) * host[2]))):
-            raise ValueError("failed calibration counters exceed producer callback bounds")
+        _check_failed_counts(*host, callbacks, total_quanta, missed, late, invalid)
         failed_cells.add(host)
 
     # A2Host always prepares for the process capacity, even with one lane.
