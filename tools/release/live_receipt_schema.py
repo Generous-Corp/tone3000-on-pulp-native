@@ -57,7 +57,7 @@ SIGNIN_FIELDS = ("catalog_auth_persisted", "explicit_logout")
 SIGNIN_SCHEMA = "tone3000.live-signin-record.v1"
 SIGNIN_RECORD_FIELDS = {
     "schema", "status", "host", "format", "plugin_bundle_sha256", "source_commit",
-    "recorded_timestamp_utc", *SIGNIN_FIELDS,
+    "manifest_sha256", "recorded_timestamp_utc", *SIGNIN_FIELDS,
 }
 REQUIRED_RECEIPT_FIELDS = {
     "host_version_and_build", "plugin_format_and_path", "plugin_process_identity",
@@ -71,6 +71,11 @@ REQUIRED_RECEIPT_FIELDS = {
     "no_dialog_or_error", "editor_open_and_close", "editor_rendering_separate_from_audio",
     "fresh_host_restart", "model_changes", "sdk_pulp_vellum_archive_digests",
 }
+
+
+# The keys that state a result. Every one supplied to an observation is checked.
+RESULT_FIELDS = ("passed", "success", "verified", "ok", "result", "state", "status",
+                 "error", "failure", "failed", "exception")
 
 
 def require(condition: bool, message: str) -> None:

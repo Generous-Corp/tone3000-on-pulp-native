@@ -188,15 +188,17 @@ publication, which must not be performed by the validator command.
 For each host, record exact host version, plugin format/path, installed bundle hash,
 plugin process identity, loaded module identity and SHA-256, sample rate, buffer
 size, fixture hash, load result, audio render/result, fallback eligibility and
-reason, model changes, explicit logout, and the receipt timestamp.
+reason, model changes, and the receipt timestamp.
 Match the loaded module to the installed payload. A prepared-only manifest is
 not a host receipt, and the release reviewer must reject any receipt missing a
 required field. Check one and four instances,
 grouped instance membership and output sequencing, grouped deadline and fallback
-behavior, editor reopen, sign-in after host restart, explicit logout, CPU fallback,
+behavior, editor reopen, CPU fallback,
 model changes, impulse latency, full tail and state restore. Record host-rate
 results separately from the 48 kHz A1 matrix. Keep editor rendering evidence
-separate from audio acceleration evidence.
+separate from audio acceleration evidence. Sign-in, the session after a host
+restart and explicit logout are observed once per format, in its sign-in
+record, not in the cell receipts.
 
 Every one of the 90 cells must
 [show A2 Lite and then A2 Full](live-host-verification.md#show-both-a2-tiers-in-every-release-cell)
