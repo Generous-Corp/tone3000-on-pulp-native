@@ -455,6 +455,7 @@ class StagingTest(unittest.TestCase):
         def configure(failure=None, **extra):
             values = {"Python3_EXECUTABLE": sys.executable, **options,
                       "T3K_A2_ADMISSION_RENDERER": "ON", "T3K_PROCESSOR_ONLY": "OFF",
+                      "CMAKE_DISABLE_FIND_PACKAGE_Python3": "OFF",
                       "T3K_FORMAT_TEST_ONLY": "OFF"}
             values.update(extra)
             result = subprocess.run(
