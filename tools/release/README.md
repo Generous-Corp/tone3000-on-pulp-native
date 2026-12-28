@@ -13,6 +13,19 @@ publication validation currently fail closed. The same check runs before build,
 staging, installer validation, live receipt verification and publication.
 Retain the tagged verifier and marker checks even when the pins match.
 
+Before configuring the consumer build, [SDK preflight](verify_sdk_v004.py)
+compares the extracted prefix with the frozen archive and runs the tagged
+Pulp provenance verifier. It then checks the arm64 symbols in that prefix’s
+`lib/libpulp-gpu-audio.a`. The clean source stamp must match `--pulp` and
+the Dawn stamp must match `dawn.commit` in `share/pulp/runtime-pins.json`.
+Both commits must be nonzero 40-digit hexadecimal IDs. The verifier compares
+the library digest and reads the runtime pins from the same frozen SDK
+tar. Apple `ar`, `nm` and `otool` inherit a descriptor for a single unlinked
+copy of the verified library. Each symbol requires a unique member, complete
+section metadata and a matching member and section dump. Preflight rechecks
+the prefix against the same snapshot and checks for file replacements.
+[Staging](stage_v004.py) repeats this verification before copying any bundles.
+
 **SDK eligibility for v0.0.4**
 
 Public v0.0.4 requires an official SDK containing calibrated realtime A2
@@ -29,7 +42,9 @@ The standalone SDK verifier accepts `--diagnostic-only` and the installer
 validator accepts `--inspect-only`. In addition to the current approved pin,
 these modes accept only the two verified historical combinations in
 `DIAGNOSTIC_SDKS`. Each combines the exact Pulp tag commit, SDK archive and
-Vellum release. Neither produces a release receipt. Staging for signing
+Vellum release. Only these exact historical inputs may omit the stamp checks
+under `--diagnostic-only`. An approved SDK still undergoes both checks in
+diagnostic mode. Neither mode produces a release receipt. Staging for signing
 always requires an approved pin. CI and draft artifacts remain ineligible.
 
 **Held Pulp SDK versions**

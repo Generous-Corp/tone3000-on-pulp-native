@@ -215,6 +215,10 @@ endif()
 
 if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
     include(cmake/DistributionResources.cmake)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        include(cmake/A2CalibrationResources.cmake)
+        t3k_add_a2_calibration_resources(Tone3000Native)
+    endif()
     set_source_files_properties(${_receipts} PROPERTIES
         HEADER_FILE_ONLY TRUE
         MACOSX_PACKAGE_LOCATION Resources)
@@ -230,6 +234,21 @@ if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
 endif()
 
 if(NOT ANDROID AND NOT IOS)
+    add_executable(tone3000-test-a2-gpu-lease EXCLUDE_FROM_ALL tools/test-a2-gpu-lease.cpp)
+    target_compile_features(tone3000-test-a2-gpu-lease PRIVATE cxx_std_23)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        foreach(image IN ITEMS A B)
+            set(target "tone3000-lease-image-${image}")
+            add_library(${target} MODULE EXCLUDE_FROM_ALL tools/a2-gpu-lease-image.cpp)
+            target_compile_features(${target} PRIVATE cxx_std_23)
+            set_target_properties(${target} PROPERTIES CXX_VISIBILITY_PRESET hidden
+                VISIBILITY_INLINES_HIDDEN YES)
+            add_dependencies(tone3000-test-a2-gpu-lease ${target})
+            target_compile_definitions(tone3000-test-a2-gpu-lease PRIVATE
+                "T3K_LEASE_IMAGE_${image}=\"$<TARGET_FILE:${target}>\"")
+        endforeach()
+    endif()
+
     add_executable(tone3000-test-render-pacing EXCLUDE_FROM_ALL tools/test-render-pacing.cpp)
     target_compile_features(tone3000-test-render-pacing PRIVATE cxx_std_23)
 
@@ -259,6 +278,12 @@ endif()
 add_executable(tone3000-test-gpu-eligibility EXCLUDE_FROM_ALL tools/test-gpu-eligibility.cpp)
 target_link_libraries(tone3000-test-gpu-eligibility PRIVATE Pulp::gpu-audio)
 target_include_directories(tone3000-test-gpu-eligibility PRIVATE
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
+
+add_executable(tone3000-test-a2-selection EXCLUDE_FROM_ALL tools/test-a2-selection.cpp)
+target_link_libraries(tone3000-test-a2-selection PRIVATE Tone3000Native::Processor)
+target_include_directories(tone3000-test-a2-selection PRIVATE
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore"
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
 
 add_executable(tone3000-check-rig-state EXCLUDE_FROM_ALL tools/check-rig-state.cpp)
