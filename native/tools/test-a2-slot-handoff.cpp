@@ -818,11 +818,11 @@ void checkObservedStaleTier(const Bytes& bytes) {
   p.setGpuRequested(true);
   host.prepare(48000, 4096, 2, 2);
   int position = 0;
+  slots.simulateNext = true;
   for (int i = 0; i < 4; ++i) {
     processHostBlock(host, 64, false, false, position);
     position += 64;
   }
-  slots.simulateNext = true;
   for (int i = 0; i < 2; ++i) {
     processHostBlock(host, 64, false, false, position);
     position += 64;
@@ -1085,6 +1085,66 @@ void checkObservedIneligible(const Bytes& bytes) {
         "Observation did not retain and later promote an eligible shape");
   slots.refuse128 = false;
   slots.simulateNext = false;
+}
+
+void checkObservedRefusalRow(const Bytes& bytes) {
+  check(!slots.live, "Leaked slot before refusal-row case");
+  slots.failStart = false;
+  slots.noRecord = true;
+  slots.refuse128 = true;
+  slots.simulateNext = false;
+  slots.simulateAll = false;
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  p.loadCatalogAsset(bytes, true, false);
+  host.prepare(48000, 4096, 2, 2);
+  p.setGpuRequested(true);
+  check(p.gpuStatus().a2Refusal == "waiting_host_shape",
+        "Unconfirmed all-refused cells exposed the last probed reason");
+  int position = 0;
+  for (int i = 0; i < 4; ++i) {
+    processHostBlock(host, 64, false, false, position);
+    position += 64;
+  }
+  Access::awaitIdle(p);
+  check(t3k::a2::ObservedBlock::frames(Access::observation(p)) == 64 &&
+        p.gpuStatus().a2Refusal == "no_record" && !slots.live,
+        "Confirmed callback size did not select its refusal row");
+  slots.noRecord = false;
+  slots.refuse128 = false;
+}
+
+void checkObservedRefusedThenChanges(const Bytes& bytes) {
+  check(!slots.live, "Leaked slot before refused-change case");
+  slots.failStart = false;
+  slots.noRecord = false;
+  slots.refuse128 = true;
+  slots.simulateNext = true;
+  slots.simulateAll = false;
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  p.loadCatalogAsset(bytes, true, false);
+  host.prepare(48000, 4096, 2, 2);
+  int position = 0;
+  for (int i = 0; i < 4; ++i) {
+    processHostBlock(host, 128, false, false, position);
+    position += 128;
+  }
+  check(t3k::a2::ObservedBlock::frames(Access::observation(p)) == 128,
+        "Could not confirm the refused callback size before GPU opt-in");
+  p.setGpuRequested(true);
+  check(p.gpuStatus().a2Refusal == "deadline_too_tight" &&
+        Access::stage(p, 0).a2ReserveOnly(),
+        "Confirmed refusal did not retain a delayed CPU reserve");
+  for (int i = 0; i < 4; ++i) {
+    processHostBlock(host, 64, false, false, position);
+    position += 64;
+  }
+  Access::awaitIdle(p);
+  check(t3k::a2::ObservedBlock::frames(Access::observation(p)) == 64 &&
+        Access::stage(p, 0).a2Prepared() && Access::stage(p, 0).a2ProviderActive(),
+        "Eligible callback-size change did not promote the retained reserve");
+  slots.refuse128 = false;
 }
 
 void checkObservedPreset(const Bytes& bytes, const std::filesystem::path& preset) {
@@ -1828,6 +1888,8 @@ int main(int argc, char** argv) {
     if (which.empty() || which == "fifth-guard") checkObservedReenableFifth(bytes, argv[1], true);
     if (which.empty() || which == "refused-preset") checkObservedRefusedPreset(bytes, argv[1]);
     if (which.empty() || which == "ineligible") checkObservedIneligible(bytes);
+    if (which.empty() || which == "ineligible") checkObservedRefusalRow(bytes);
+    if (which.empty() || which == "ineligible") checkObservedRefusedThenChanges(bytes);
     if (which.empty()) t3k::NamStageTestAccess::checkMoveOrder(bytes);
     if (which.empty() || which == "loss") {
       checkProviderLoss(bytes, true);

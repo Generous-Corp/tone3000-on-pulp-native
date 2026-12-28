@@ -107,27 +107,43 @@ private:
         replacingDelayedA2 = false;
       } else if (preserveGpuDelay && !gpuModel.empty())
         a2_.refuse("delivery_stopped");
-      else if (cells && (gpuModel.empty() || !hostFrames)) {
-        // Check eligible configurations without starting a provider. A saved
-        // GPU preference keeps the eventual latency from the first sample.
+      else {
+        // Check every calibrated configuration without starting a provider.
+        // A confirmed refusal must still retain the eligible rows so a later
+        // callback-size change can promote the delayed CPU reserve.
         std::string_view problem = "host_cell_not_measured";
-        for (std::size_t i = 0; i < cells->cells.size(); ++i) {
-          const int size = a2::ObservedBlock::sizes[i];
-          a2::Host candidate;
-          candidate.select(tier);
-          if (size > maxFrames) candidate.refuse("host_cell_not_measured");
-          else {
-            candidate.prepare(hostRate, size, modelSize, *model_, {}, runtime, nullptr);
-            problem = candidate.preparationReason();
+        if (cells && !cells->measured) {
+          for (std::size_t i = 0; i < cells->cells.size(); ++i) {
+            const int size = a2::ObservedBlock::sizes[i];
+            a2::Host candidate;
+            candidate.select(tier);
+            if (size > maxFrames) candidate.refuse("host_cell_not_measured");
+            else {
+              candidate.prepare(hostRate, size, modelSize, *model_, {}, runtime, nullptr);
+              problem = candidate.preparationReason();
+            }
+            cells->cells[i] = candidate.status(nullptr);
+            cells->any |= cells->cells[i].eligible;
           }
-          cells->cells[i] = candidate.status(nullptr);
-          cells->any |= cells->cells[i].eligible;
+          cells->measured = true;
         }
-        a2_.refuse(cells->any ? "waiting_host_shape" : problem);
-        replacingDelayedA2 |= cells->any && !gpuModel.empty();
-      } else
-        gpu_ = a2_.prepare(hostRate, hostFrames < 0 ? maxFrames : hostFrames, modelSize,
-                           *model_, gpuModel, runtime, observer);
+        if (cells && (gpuModel.empty() || !hostFrames)) {
+          a2_.refuse("waiting_host_shape");
+          replacingDelayedA2 |= cells->any && !gpuModel.empty();
+        } else if (cells) {
+          const auto selected = cells->select(
+              static_cast<a2::ObservedBlock::Token>(hostFrames), a2_.status(nullptr));
+          if (!selected.eligible) {
+            a2_.refuse(selected.reason.empty() ? problem : selected.reason);
+            replacingDelayedA2 |= cells->any && !gpuModel.empty();
+          } else {
+            gpu_ = a2_.prepare(hostRate, hostFrames, modelSize, *model_, gpuModel, runtime, observer);
+          }
+        } else {
+          gpu_ = a2_.prepare(hostRate, hostFrames < 0 ? maxFrames : hostFrames, modelSize,
+                             *model_, gpuModel, runtime, observer);
+        }
+      }
       // The guard inhibits every provider start. Carry delay only for a
       // previously delayed slot, including on calibration/admission failure.
       if (!gpu_ && !gpuModel.empty() && replacingDelayedA2) {
@@ -180,9 +196,7 @@ public:
   bool a2ReserveOnly() const noexcept {
     // Retain an already playing reserve even after its one promotion
     // attempt failed. Eligibility to retry is a separate decision.
-    return gpu_ && !a2_.admitted() && gpu_->reserveOnly_ &&
-           (a2_.preparationReason() == "stream_capacity" ||
-            a2_.preparationReason() == "waiting_host_shape");
+    return gpu_ && !a2_.admitted() && gpu_->reserveOnly_;
   }
   bool a2Prepared() const noexcept { return gpu_ && a2_.admitted(); }
   std::string_view a2PreparationReason() const noexcept { return a2_.preparationReason(); }

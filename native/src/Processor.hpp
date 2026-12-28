@@ -878,8 +878,11 @@ private:
     a2::HostCells a2Cells{};
 
     bool waitingForShape() const noexcept {
-      return settings.enabled && a2Delay && a2RetryFailure.empty() && isA2() &&
-             std::get<ModelAsset>(asset)->stage.a2PreparationReason() == "waiting_host_shape";
+      if (!settings.enabled || !a2Delay || !a2RetryFailure.empty() || !isA2()) return false;
+      const auto& stage = std::get<ModelAsset>(asset)->stage;
+      return stage.a2PreparationReason() == "waiting_host_shape" ||
+             (a2Cells.measured && a2Cells.any && stage.latencySamples() > 0 &&
+              !stage.a2ProviderActive());
     }
 
     bool isA2() const noexcept {

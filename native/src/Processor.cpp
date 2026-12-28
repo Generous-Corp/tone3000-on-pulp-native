@@ -313,14 +313,18 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
       if (gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
       if (stale()) return false;
       asset->stage.prepare(ChainRate::processingRate(rigRate_), rigFrames_, block.settings.modelSize,
-                           *asset->bytes, rigRate_, a2::providerConfig, false, false,
-                           observeHost_ ? a2::ObservedBlock::frames(shape) : rigFrames_);
+                           *asset->bytes, rigRate_, a2::providerConfig, false, block.a2Delay,
+                           observeHost_ ? a2::ObservedBlock::frames(shape) : rigFrames_,
+                           observeHost_ ? &block.a2Cells : nullptr);
       if (!asset->stage.a2Prepared()) {
         // A reader may have entered while the provider was starting.
         // Keep the original DSP and its running delay intact. Only the
         // unpublished copy can carry a different refusal to the editor.
         const auto reason = asset->stage.a2PreparationReason();
-        if (!reason.empty() && reason != previous.stage.a2PreparationReason()) {
+        const bool shapePending = block.a2Delay && block.a2Cells.measured && block.a2Cells.any &&
+            !block.a2Cells.select(shape, {}).eligible;
+        if (shapePending) return false;
+        if (!reason.empty()) {
           block.a2RetryFailure = reason;
           changed = true;
         }
@@ -499,7 +503,9 @@ Processor::GpuStatus Processor::gpuStatus() const {
       const auto& stage = (*model)->stage;
       const bool isA2 = stage.gpuEligibility() == GpuEligibility::A2;
       auto a2Status = isA2 ? stage.a2Status() : a2::StageStatus{};
-      if (isA2 && observeHost_ && (!rig_->gpuRequested || block.waitingForShape())) {
+      if (isA2 && observeHost_ &&
+          (!rig_->gpuRequested || block.waitingForShape() ||
+           (block.a2Cells.measured && observedBlock_.current()))) {
         const auto cell = block.a2Cells.select(observedBlock_.current(), a2Status);
         // In GPU mode keep "waiting" until the worker actually promotes
         // an eligible cell. A known refusal is immediately actionable.
@@ -1112,13 +1118,44 @@ bool Processor::stepHistory(bool redo) {
     needsPreparation.set(index, rigPrepared_);
     next->blocks.push_back(std::move(block));
   }
-  // Undo may restore a new stage before four retained siblings. Resolve
-  // positional hints only after those siblings are visible to prepareBlock.
+  // Undo may insert a block before retained siblings. Match their shared
+  // asset identities first so a newly restored block cannot consume a delay
+  // position that belongs to a later sibling. Explicit delay maps remain
+  // authoritative; only pre-preparation history borrows the current map.
+  auto remaining = std::ranges::count_if(rig_->blocks, [](const Block& block) {
+    return block.settings.enabled && block.a2Delay;
+  });
+  if (gpu && !snapshot.hasA2DelayMap && !inheritDelay) {
+    std::vector<bool> matched(rig_->blocks.size());
+    for (auto& block : next->blocks) {
+      if (!block.settings.enabled || !block.isA2()) continue;
+      const auto bytes = std::visit([](const auto& asset) { return asset->bytes; }, block.asset);
+      for (std::size_t previous = 0; previous < rig_->blocks.size(); ++previous) {
+        const auto& old = rig_->blocks[previous];
+        if (matched[previous] || !old.settings.enabled || !old.a2Delay || old.lane != block.lane)
+          continue;
+        const auto oldBytes = std::visit([](const auto& asset) { return asset->bytes; }, old.asset);
+        if (oldBytes == bytes) {
+          block.a2Delay = true;
+          matched[previous] = true;
+          --remaining;
+          break;
+        }
+      }
+    }
+    for (auto& block : next->blocks) {
+      if (!remaining || !block.settings.enabled || block.a2Delay || !block.isA2()) continue;
+      block.a2Delay = true;
+      --remaining;
+    }
+  }
+  // Reserve any still-unmatched positions only after retained siblings are
+  // accounted for, and before preparation observes capacity.
   for (std::size_t index = 0; index < next->blocks.size(); ++index) {
     if (!needsPreparation[index]) continue;
     auto& block = next->blocks[index];
     const bool a2 = gpu && block.isA2();
-    if (a2 && inheritDelay) block.a2Delay = rig_->blocks[index].a2Delay;
+    if (a2 && inheritDelay && index < rig_->blocks.size()) block.a2Delay = rig_->blocks[index].a2Delay;
     // A saved CPU-only A2 must not take a free slot ahead of a later owner.
     const bool savedCpu = a2 && snapshot.hasA2DelayMap && !snapshot.blocks[index].a2Delay;
     prepareBlock(*next, block, gpu && !savedCpu,
