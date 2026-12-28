@@ -88,7 +88,7 @@ struct NamStageTestAccess {
     bool injectNonfinite = false;
   };
   static ReserveProbe& observeReserve(NamStage& stage) {
-    auto& reserve = stage.gpu_->reserve_;
+    auto& reserve = stage.gpu_->delay_->reserve;
     reserve = std::make_unique<ReserveProbe>(std::move(reserve));
     return static_cast<ReserveProbe&>(*reserve);
   }
@@ -118,7 +118,7 @@ struct NamStageTestAccess {
   }
   static void rejectShortView(NamStage& stage, GpuRigProtection& protection) noexcept {
     auto& gpu = *stage.gpu_;
-    const float* input[]{gpu.inputs_[gpu.write_].data()};
+    const float* input[]{gpu.delay_->inputs[gpu.delay_->write].data()};
     gpu.processQuantum({input, 1, GpuNam::blockSize - 1}, protection, 0.0f);
   }
   static int prewarm(const NamStage& stage) { return stage.model_->GetPrewarmSamples(); }
