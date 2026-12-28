@@ -1067,6 +1067,7 @@ public:
   }
 
 private:
+  friend struct MainScreenTestAccess;
   vellum::view::Knob* addDeckKnob(const char* name) {
     auto knob = std::make_unique<FaceplateKnob>(name, 36, true);
     bindFaceplateHint(*knob, name);
@@ -1580,6 +1581,13 @@ private:
   void updateBlockOptionControls() {
     if (!detailLite_) return;
     const bool tiers = detail_ && detail_->hasModelTiers && detail_->showTierControls;
+    if (!tiers) {
+      // Hiding a view does not send a hover-leave. Release its footer
+      // hint before relabeling these same buttons for another model.
+      cancelTierActions();
+      detailLite_->set_hovered(false);
+      detailFull_->set_hovered(false);
+    }
     detailLite_->set_visible(tiers);
     detailFull_->set_visible(tiers);
     const bool fixed = detail_ && detail_->fixedTier;

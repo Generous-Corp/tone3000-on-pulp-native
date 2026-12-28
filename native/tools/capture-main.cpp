@@ -20,6 +20,12 @@
 #include <thread>
 #include <utility>
 
+namespace t3k {
+struct MainScreenTestAccess {
+  static const std::string& hint(const MainScreen& screen) { return screen.faceplateHint_; }
+};
+} // namespace t3k
+
 namespace {
 
 int checkSettings(const std::string& path) {
@@ -187,6 +193,32 @@ int checkBlockOptions() {
   root.setDetail(detail);
   if (!checked(174, "Use A2-Lite for this block", "true") ||
       !checked(206, "Use A2-Full for this block", "false")) return 1;
+  // Do not move the pointer while the tier labels change or disappear.
+  for (bool full : {false, true}) {
+    detail.fixedTier = false;
+    detail.showTierControls = true;
+    detail.genericTiers = true;
+    root.setDetail(detail);
+    root.layout_children_if_needed();
+    auto* hovered = dynamic_cast<vellum::view::TextButton*>(root.hit_test({full ? 206.f : 174.f, 149}));
+    if (!hovered) return 1;
+    hovered->set_hovered(true);
+    if (t3k::MainScreenTestAccess::hint(root) != (full ? "Use maximum size for this block" :
+                                                        "Use minimum size for this block")) return 1;
+    detail.genericTiers = false;
+    root.setDetail(detail);
+    if (t3k::MainScreenTestAccess::hint(root) != (full ? "Use A2-Full for this block" :
+                                                        "Use A2-Lite for this block")) return 1;
+    detail.fullTier = full;
+    detail.fixedTier = true;
+    detail.showTierControls = false;
+    root.setDetail(detail);
+    if (hovered->visible() || !t3k::MainScreenTestAccess::hint(root).empty()) {
+      std::cerr << "Fixed " << (full ? "Full" : "Lite") << " retained a hidden tier hint\n";
+      return 1;
+    }
+  }
+  detail.fixedTier = false;
   detail.hasModelTiers = false;
   root.setDetail(detail);
   if (click(206, 149, "Use A2-Full for this block") || click(174, 149, "Use A2-Lite for this block")) return 1;
