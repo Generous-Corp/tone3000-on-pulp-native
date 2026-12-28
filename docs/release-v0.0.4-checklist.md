@@ -58,8 +58,12 @@ is missing, incomplete or tied to a different candidate.**
 - [ ] Save the log, the compiler and toolchain versions, and every output bundle
   path, size, and SHA-256. Hash the five unsigned executables in the governed
   build log before staging. Retain the checksum file and its own SHA-256.
-- [ ] Run the eligibility and rig/state tests. Confirm A2 Lite and Full stay on CPU
-  with either preference. Run the headless A1 matrix at 44.1, 48 and 96 kHz
+- [ ] Run the eligibility and rig/state tests. Confirm CPU is the default and GPU
+  support is compiled in. Select GPU explicitly and verify A2 Lite and Full
+  on calibrated configurations. Confirm a clear CPU fallback reason when
+  the host, timing evidence or model is ineligible. Exercise A1, A2 Lite and
+  A2 Full separately at each rate and buffer size below.
+  Run the headless A1 matrix at 44.1, 48 and 96 kHz
   with `native/tools/check-gpu-rates.py --instance-matrix`. Run the hosted
   A1 comparison at 48 kHz with `native/tools/compare-hosted-gpu.py`.
   Exercise one and four independent instances at 32, 64 and 128 frames. Record fixture hashes, A/A controls, per-lane peak
@@ -132,7 +136,7 @@ own.
 set -euo pipefail
 test -x tools/release/validate-v004.sh
 export PULP_SOURCE PULP_SOURCE_SHA PULP_SDK_VERSION
-for suite in test_validate_v004 test_verify_sdk_v004 test_stage_v004 test_verify_v004_publication; do
+for suite in test_validate_v004 test_verify_sdk_v004 test_stage_v004 test_stage_a2_calibration test_stage_a2_timing test_a2_measured_timing test_verify_v004_publication; do
   test -f "tools/release/$suite.py"
   /usr/bin/python3 -B - "$suite" <<'PY'
 import sys, unittest
@@ -154,8 +158,21 @@ tools/release/validate-v004.sh "$PKG" --package-sha256 "$STAPLED_PACKAGE_SHA256"
   --vellum-version "$VELLUM_VERSION" \
   --vellum-archive-sha256 "$APPROVED_VELLUM_ARCHIVE_SHA256" \
   --vellum-archive "$VELLUM_SDK_ARCHIVE" \
+  --a2-calibration-receipt "$APPROVED_A2_RECEIPT" \
+  --a2-calibration-receipt-sha256 "$APPROVED_A2_RECEIPT_SHA256" \
+  --a2-calibration-provider-build "$APPROVED_A2_PROVIDER_BUILD" \
+  --a2-timing-manifest "$APPROVED_A2_TIMING_MANIFEST" \
+  --a2-timing-manifest-sha256 "$APPROVED_A2_TIMING_MANIFEST_SHA256" \
   --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
 ```
+
+Use the reviewed five-format A2 staging receipt and its independently
+approved digest. Take the provider build ID from the matched SDK.
+A signed rehearsal without calibrated A2 resources cannot qualify.
+Supply the separately approved timing manifest and SHA-256 when staging and
+validating the package. Regenerate the table from the bundled records and check
+the compiled identity in all five executables. Reuse the same calibration receipt
+and timing manifest digests for the draft and public checks.
 
 Retain the JSON receipt and verify `package_sha256`, `package_size` and `source`
 against the release record. Signature, ticket, Gatekeeper and payload checks
@@ -221,6 +238,8 @@ audio checks at 44.1, 48 and 96 kHz.
 ```sh
 python3 -B tools/release/verify_v004_publication.py --phase "$PHASE" \
   --receipt "$APPROVED_RECEIPT" --receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
+  --a2-calibration-receipt-sha256 "$APPROVED_A2_RECEIPT_SHA256" \
+  --a2-timing-manifest-sha256 "$APPROVED_A2_TIMING_MANIFEST_SHA256" \
   --release-id "$RELEASE_ID" --package-id "$PACKAGE_ASSET_ID" \
   --checksum-id "$CHECKSUM_ASSET_ID"
 ```

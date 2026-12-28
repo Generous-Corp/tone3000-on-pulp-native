@@ -62,9 +62,11 @@ even under a different name. The downloaded archive matched its
 [published SHA-256](https://github.com/Generous-Corp/pulp/releases/download/v1.318.0/SHA256SUMS)
 of `b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be`.
 
-For v0.0.4, verify A2 Lite and Full on CPU with both processing preferences.
-Only eligible A1 models may use GPU audio. A2 GPU execution requires separate
-realtime qualification before any later release can claim support.
+For v0.0.4, confirm CPU is selected by default with GPU support compiled in.
+Verify A2 Lite and Full individually on CPU and with GPU selected on calibrated
+hosts. Record eligibility, fallback reasons and independent instance results
+for every required rate and buffer size. A private diagnostic cannot qualify
+a configuration for release.
 
 The [Pulp 1.317.0 source](https://github.com/Generous-Corp/pulp/commit/8b1b9422ff330b27eef47efd45978b03c2195ce4)
 predates the [CPU A2 reference merge](https://github.com/Generous-Corp/pulp/commit/be3106b6dcdcb996bd847bd686e01db59e38f266).
@@ -117,6 +119,11 @@ tools/release/validate-v004.sh "$PKG" --package-sha256 "$STAPLED_PACKAGE_SHA256"
   --sdk-archive-sha256 "$APPROVED_PULP_SDK_ARCHIVE_SHA256" \
   --vellum-version "$VELLUM_VERSION" --vellum-archive "$VELLUM_SDK_ARCHIVE" \
   --vellum-archive-sha256 "$APPROVED_VELLUM_ARCHIVE_SHA256" \
+  --a2-calibration-receipt "$APPROVED_A2_RECEIPT" \
+  --a2-calibration-receipt-sha256 "$APPROVED_A2_RECEIPT_SHA256" \
+  --a2-calibration-provider-build "$APPROVED_A2_PROVIDER_BUILD" \
+  --a2-timing-manifest "$APPROVED_A2_TIMING_MANIFEST" \
+  --a2-timing-manifest-sha256 "$APPROVED_A2_TIMING_MANIFEST_SHA256" \
   --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
 ```
 
@@ -137,7 +144,8 @@ approved digest before publication, as described in the
 The [publication checker](verify_v004_publication.py) uses `ghread` for fresh
 tag and release metadata. Run it under the release workflow’s exclusive writer
 lock immediately before and after promotion. It requires the approved receipt
-digest, release ID, both asset IDs and exact names `TONE3000-0.0.4.pkg` and
+digest, approved A2 calibration receipt and timing manifest digests,
+release ID, both asset IDs and exact names `TONE3000-0.0.4.pkg` and
 `TONE3000-0.0.4.pkg.sha256`. The checksum must contain the lowercase package
 digest, two spaces, the package name and one newline. A draft may lack a tag.
 The published tag must point directly to the approved commit. This check never

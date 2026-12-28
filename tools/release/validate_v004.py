@@ -22,6 +22,11 @@ from pathlib import Path
 from typing import NamedTuple
 from xml.parsers.expat import ExpatError
 
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
+import a2_release_timing as timing_gate
+
 NAME = "TONE3000 Native Preview"
 INSTALLER_SCHEMA = "tone3000.installer-validation.v2"
 TARGET = "Tone3000Native"
@@ -75,6 +80,20 @@ PACE_BINARY = PACE_BUNDLE / "Contents/MacOS/__Pace_Eden"
 PACE_ENTRIES = {PACE_BUNDLE, PACE_BINARY, PACE_LINK.parents[1], PACE_LINK.parent, PACE_LINK,
                 PACE_SIGNATURE.parent, PACE_SIGNATURE}
 PACE_NAMES = {entry.name.casefold() for entry in PACE_ENTRIES}
+A2_CALIBRATION_RECEIPT_SCHEMA = "tone3000.a2-calibration-staging-receipt.v2"
+A2_CALIBRATION_INTERPRETATION = "calibration and measured timing verified"
+A2_CALIBRATION_RECEIPT_MAX_BYTES = 16 * 1024 * 1024
+RESOURCE_DISTRIBUTION_FILES = frozenset({
+    "LICENSE", "upstream-source.json", "ModelNotices", "pulp-build-info.json",
+    "ThirdPartyNotices.json", "ThirdPartyNotices.txt", "Tone3000Native.inspector-capabilities.json",
+})
+MODEL_NOTICE_FILES = frozenset({
+    "NeuralAmpModelerCore.txt", "NAM-A2-License.txt", "NAM-A2-Notice.txt",
+    "QRCodeGenerator.txt", "nlohmann-json.txt", "audio-dsp-tools-resampling.txt",
+    "lucide.txt", "RobotoMono.txt", "Eigen-COPYING.APACHE.txt",
+    "Eigen-COPYING.BSD.txt", "Eigen-COPYING.MINPACK.txt", "Eigen-COPYING.MPL2.txt",
+    "Eigen-COPYING.README.txt",
+})
 IDENTITY_QUALIFIERS = tuple(
     key + separator
     for key in ("CFBundleIdentifier", "CFBundleVersion", "CFBundleShortVersionString",
@@ -570,6 +589,41 @@ def check_pace_metadata(bundle, install_path, metadata, paths):
             and all(value.strip() for value in metadata.values()), "PACE bundle and Distribution metadata mismatch")
 
 
+def check_resource_inventory(bundle, fmt, *, a2_enabled, pace_enabled):
+    resources = bundle / "Contents/Resources"
+    require(resources.is_dir() and not resources.is_symlink(),
+            f"{fmt}: missing or invalid Resources directory")
+    control_fmt = "AUv2" if fmt == "AU" else fmt
+    allowed = set(RESOURCE_DISTRIBUTION_FILES)
+    allowed.update({
+        f"Tone3000Native.{control_fmt}.control-shipping.json",
+        f"Tone3000Native.{control_fmt}.control-shipping-report.json",
+    })
+    if fmt != "AAX":
+        allowed.add("AppIcon.icns")
+    if a2_enabled:
+        allowed.add("A2Calibration")
+    if pace_enabled:
+        allowed.add(PACE_LINK.parts[2])
+    entries = list(resources.iterdir())
+    require({entry.name for entry in entries} <= allowed,
+            f"{fmt}: unexpected Resources inventory")
+    for entry in entries:
+        if entry.name == "ModelNotices":
+            require(entry.is_dir() and not entry.is_symlink()
+                    and {child.name for child in entry.iterdir()} == MODEL_NOTICE_FILES,
+                    f"{fmt}: invalid ModelNotices inventory")
+            for child in entry.iterdir():
+                require(child.is_file() and not child.is_symlink() and child.stat().st_nlink == 1,
+                        f"{fmt}: invalid ModelNotices file: {child.name}")
+        elif entry.name in {"A2Calibration", PACE_LINK.parts[2]}:
+            require(entry.is_dir() and not entry.is_symlink(),
+                    f"{fmt}: invalid Resources directory: {entry.name}")
+        else:
+            require(entry.is_file() and not entry.is_symlink() and entry.stat().st_nlink == 1,
+                    f"{fmt}: invalid Resources file: {entry.name}")
+
+
 def check_package_info(component, receipt, path, pace):
     package = parse_installer_xml(component / "PackageInfo")
     require(package.find(".//scripts") is None, f"{component.name}: unexpected install scripts")
@@ -641,7 +695,184 @@ def bundle_sha256(bundle):
     return sha256(bundle)
 
 
-def check_payloads(root, args, sdk_hash, vellum_hash, provider):
+def _strict_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f"duplicate A2 calibration receipt key: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value):
+    raise ValueError(f"non-finite A2 calibration receipt value: {value}")
+
+
+def _pinned_a2_receipt_bytes(path):
+    original = path.lstat()
+    require(stat.S_ISREG(original.st_mode) and not stat.S_ISLNK(original.st_mode)
+            and original.st_nlink == 1 and original.st_size <= A2_CALIBRATION_RECEIPT_MAX_BYTES,
+            "A2 calibration receipt must be an absolute regular file")
+    identity = (original.st_dev, original.st_ino, original.st_size,
+                original.st_ctime_ns, original.st_mtime_ns)
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise ValueError(f"cannot open A2 calibration receipt safely: {path}") from error
+    with os.fdopen(descriptor, "rb") as source:
+        opened = os.fstat(source.fileno())
+        require((opened.st_dev, opened.st_ino, opened.st_size,
+                 opened.st_ctime_ns, opened.st_mtime_ns) == identity,
+                "A2 calibration receipt changed before read")
+        data = source.read(A2_CALIBRATION_RECEIPT_MAX_BYTES + 1)
+        require(len(data) <= A2_CALIBRATION_RECEIPT_MAX_BYTES,
+                "A2 calibration receipt exceeds the maximum size")
+        closed = os.fstat(source.fileno())
+        require((closed.st_dev, closed.st_ino, closed.st_size,
+                 closed.st_ctime_ns, closed.st_mtime_ns) == identity,
+                "A2 calibration receipt changed during read")
+    return data
+
+
+def _a2_record_inventory(records, *, staged=False):
+    require(isinstance(records, list) and records, "A2 calibration receipt requires records")
+    inventory = {}
+    for record in records:
+        expected = {"filename", "sha256"}
+        if staged:
+            expected.add("size_bytes")
+        require(isinstance(record, dict) and set(record) == expected,
+                "invalid A2 calibration receipt record")
+        filename, digest = record["filename"], record["sha256"]
+        require(isinstance(filename, str) and filename and "/" not in filename
+                and "\\" not in filename and filename not in (".", ".."),
+                f"invalid A2 calibration record filename: {filename!r}")
+        require(isinstance(digest, str) and HEX64.fullmatch(digest),
+                f"invalid A2 calibration record digest: {filename!r}")
+        key = filename.casefold()
+        require(key not in inventory, f"duplicate A2 calibration record: {filename}")
+        if staged:
+            size = record["size_bytes"]
+            require(type(size) is int and 0 < size <= 64 * 1024 * 1024,
+                    f"invalid A2 calibration record size: {filename!r}")
+            inventory[key] = (filename, digest, size)
+        else:
+            inventory[key] = (filename, digest)
+    return inventory
+
+
+def _read_a2_calibration_receipt(args, sdk_hash, vellum_hash):
+    path = getattr(args, "a2_calibration_receipt", None)
+    digest = getattr(args, "a2_calibration_receipt_sha256", None)
+    provider_build = getattr(args, "a2_calibration_provider_build", None)
+    require((path is None) == (digest is None),
+            "A2 calibration receipt and SHA-256 must be supplied together")
+    timing = timing_gate.approved_timing(args, path is not None)
+    if path is None:
+        require(provider_build is None, "A2 calibration provider build requires a receipt pin")
+        return None
+    require(provider_build is not None and isinstance(provider_build, str) and provider_build,
+            "A2 calibration receipt requires an independent provider-build pin")
+    path = Path(path)
+    require(path.is_absolute() and path.is_file() and not path.is_symlink(),
+            "A2 calibration receipt must be an absolute regular file")
+    require(isinstance(digest, str) and HEX64.fullmatch(digest),
+            "expected lowercase A2 calibration receipt SHA-256")
+    data = _pinned_a2_receipt_bytes(path)
+    actual = hashlib.sha256(data).hexdigest()
+    require(actual == digest, f"A2 calibration receipt SHA-256 mismatch: expected {digest}, got {actual}")
+    receipt = json.loads(data.decode("utf-8"), object_pairs_hook=_strict_json_object,
+                         parse_constant=_reject_json_constant)
+    keys = {"schema", "sdk_version", "provider_build", "manifest_name", "manifest_sha256",
+            "source_commit", "pulp_commit", "vellum_version", "sdk_archive_sha256",
+            "vellum_archive_sha256", "interpretation", "records", "formats",
+            "timing_manifest_sha256", "dawn_revision"}
+    require(isinstance(receipt, dict) and set(receipt) == keys,
+            "invalid A2 calibration staging receipt schema")
+    require(receipt["schema"] == A2_CALIBRATION_RECEIPT_SCHEMA
+            and receipt["interpretation"] == A2_CALIBRATION_INTERPRETATION,
+            "invalid A2 calibration staging receipt schema")
+    require(receipt["sdk_version"] == args.sdk and receipt["source_commit"] == args.source
+            and receipt["pulp_commit"] == args.pulp and receipt["vellum_version"] == args.vellum_version
+            and receipt["provider_build"] == provider_build
+            and receipt["sdk_archive_sha256"] == sdk_hash
+            and receipt["vellum_archive_sha256"] == vellum_hash,
+            "A2 calibration receipt provenance does not match the verified release inputs")
+    require(isinstance(receipt["manifest_name"], str) and receipt["manifest_name"]
+            and Path(receipt["manifest_name"]).name == receipt["manifest_name"],
+            "invalid A2 calibration manifest name")
+    require(isinstance(receipt["manifest_sha256"], str) and HEX64.fullmatch(receipt["manifest_sha256"]),
+            "invalid A2 calibration manifest SHA-256")
+    require(receipt["timing_manifest_sha256"] == args.a2_timing_manifest_sha256 and
+            isinstance(receipt["dawn_revision"], str) and re.fullmatch("[a-f0-9]{40}", receipt["dawn_revision"]),
+            "A2 timing provenance mismatch")
+    top = _a2_record_inventory(receipt["records"])
+    require(isinstance(receipt["formats"], list) and len(receipt["formats"]) == len(BUNDLES),
+            "A2 calibration receipt must contain exactly five formats")
+    by_format = {}
+    for entry in receipt["formats"]:
+        require(isinstance(entry, dict) and set(entry) == {"format", "resource_path", "records"},
+                "invalid A2 calibration format receipt")
+        fmt, resource_path = entry["format"], entry["resource_path"]
+        require(fmt in set(BUNDLES.values()) and fmt not in by_format,
+                "duplicate or unexpected A2 calibration format")
+        require(isinstance(resource_path, str) and not Path(resource_path).is_absolute()
+                and "\\" not in resource_path and "//" not in resource_path
+                and all(part not in ("", ".", "..") for part in Path(resource_path).parts),
+                "invalid A2 calibration resource path")
+        inventory = _a2_record_inventory(entry["records"], staged=True)
+        require(set(inventory) == set(top), f"{fmt}: A2 calibration record set differs from receipt")
+        require(all(inventory[key][1] == top[key][1] for key in inventory),
+                f"{fmt}: A2 calibration record hashes differ from receipt")
+        # The size field is format-local evidence. It is checked against bytes below.
+        by_format[fmt] = (resource_path, inventory)
+    require(set(by_format) == set(BUNDLES.values()), "A2 calibration receipt format set mismatch")
+    return {"path": path, "sha256": actual, "formats": by_format, "records": top,
+            "approved": receipt, "timing": timing}
+
+
+def _check_a2_calibration_evidence(receipt, found):
+    present = {}
+    for path, fmt in BUNDLES.items():
+        bundle, _ = found[path]
+        resources = bundle / "Contents/Resources/A2Calibration"
+        if os.path.lexists(resources):
+            present[fmt] = resources
+    if receipt is None:
+        require(not present, "A2Calibration resources require a pinned staging receipt; uncalibrated rehearsal cannot prove release")
+        return
+    for path, fmt in BUNDLES.items():
+        bundle, _ = found[path]
+        resources = bundle / "Contents/Resources/A2Calibration"
+        require(fmt in present and resources.is_dir() and not resources.is_symlink(),
+                f"{fmt}: missing or invalid A2Calibration resources")
+        expected_path, inventory = receipt["formats"][fmt]
+        require(expected_path == str(path / "Contents/Resources/A2Calibration"),
+                f"{fmt}: A2 calibration resource path mismatch")
+        names = os.listdir(resources)
+        require(sorted(names) == sorted(entry[0] for entry in inventory.values()),
+                f"{fmt}: A2 calibration resource inventory mismatch")
+        records = {}
+        for key, (filename, digest, size) in inventory.items():
+            target = resources / filename
+            require(target.is_file() and not target.is_symlink() and target.stat().st_nlink == 1,
+                    f"{fmt}: invalid A2 calibration record: {filename}")
+            data = target.read_bytes()
+            require(len(data) == size and hashlib.sha256(data).hexdigest() == digest,
+                    f"{fmt}: A2 calibration record hash mismatch: {filename}")
+            records[filename] = data
+        approval = receipt["approved"]
+        pins = {name: digest for name, digest in receipt["records"].values()}
+        info = json.loads((bundle / "Contents/Resources/pulp-build-info.json").read_bytes(),
+                          object_pairs_hook=unique_fields)
+        require(info["runtime_pins"]["dawn"]["commit"] == approval["dawn_revision"],
+                f"{fmt}: A2 timing Dawn revision mismatch")
+        timing_gate.verify_linked_table(
+            bundle / "Contents/MacOS" / NAME, receipt["timing"], approval["manifest_sha256"],
+            approval["sdk_version"], approval["provider_build"], pins, records,
+            approval["pulp_commit"], approval["dawn_revision"])
+
+
+def check_payloads(root, args, sdk_hash, vellum_hash, provider, *, a2_receipt=None):
     expected = expansion_identity(root)
 
     def unchanged():
@@ -705,11 +936,14 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider):
     for path, fmt in BUNDLES.items():
         bundle, wrapped = found[path]
         check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, inspect, wrapped=wrapped)
+        check_resource_inventory(bundle, fmt, a2_enabled=a2_receipt is not None,
+                                 pace_enabled=wrapped)
         if fmt == "AAX" and wrapped:
             # The nested and outer signatures have passed. Bind the entire
             # signed tree, including the signature link, to the host check.
             verified_aax = bundle_sha256(bundle)
         print(f"PASS: {fmt} payload, provenance and Apple signature", file=sys.stderr)
+    _check_a2_calibration_evidence(a2_receipt, found)
     unchanged()
     return verified_aax
 
@@ -846,6 +1080,7 @@ def validate(args, *, inspect_only=False):
     require(re.fullmatch("[A-Z0-9]{10}", args.team), "invalid Developer ID team")
     sdk_hash, vellum_hash, (name, image) = verify_archives(args, release=not inspect_only)
     provider = name, provider_digest(image)
+    a2_receipt = _read_a2_calibration_receipt(args, sdk_hash, vellum_hash)
     ancestors = snapshot_root_identity()
     with tempfile.TemporaryDirectory(prefix="tone3000-v004-", dir=SNAPSHOT_ROOT) as directory:
         pkg = Path(directory) / "installer.pkg"
@@ -874,7 +1109,8 @@ def validate(args, *, inspect_only=False):
         installer("xcrun", "stapler", "validate", pkg)
         installer("spctl", "--assess", "--type", "install", pkg)
         installer("pkgutil", "--expand-full", pkg, root)
-        verified_aax = check_payloads(root, args, sdk_hash, vellum_hash, provider)
+        verified_aax = check_payloads(root, args, sdk_hash, vellum_hash, provider,
+                                      a2_receipt=a2_receipt)
         assert_pinned()
         require(package_sha256(pkg) == digest, "package snapshot changed during validation")
         assert_pinned()
@@ -888,6 +1124,12 @@ def validate(args, *, inspect_only=False):
                "vellum_archive_sha256": vellum_hash, "team": args.team,
                "pace_verified_aax_sha256": verified_aax}
     require_retail_aax(receipt)
+    # Allow uncalibrated inspections and preserve package and PACE diagnostics.
+    require(a2_receipt is not None,
+            "Release requires a pinned A2 calibration staging receipt and timing manifest. "
+            "Use --inspect-only for uncalibrated rehearsals.")
+    receipt["a2_calibration_receipt_sha256"] = a2_receipt["sha256"]
+    receipt["a2_timing_manifest_sha256"] = a2_receipt["approved"]["timing_manifest_sha256"]
     return receipt
 
 
@@ -904,11 +1146,22 @@ def add_provenance_arguments(parser):
     parser.add_argument("--pulp", required=True, help="expected Pulp commit")
 
 
+def add_calibration_arguments(parser):
+    timing_gate.add_arguments(parser)
+    parser.add_argument("--a2-calibration-receipt", type=Path,
+                        help="staging receipt binding the extracted A2 calibration resources")
+    parser.add_argument("--a2-calibration-receipt-sha256",
+                        help="independently pinned SHA-256 of the A2 calibration staging receipt")
+    parser.add_argument("--a2-calibration-provider-build",
+                        help="provider build ID recorded in the A2 calibration staging receipt")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("package", type=Path)
     parser.add_argument("--package-sha256", required=True, help="pinned post-staple installer SHA-256")
     add_provenance_arguments(parser)
+    add_calibration_arguments(parser)
     parser.add_argument("--team", required=True, help="expected Apple Developer ID team")
     parser.add_argument("--inspect-only", action="store_true",
                         help="inspect an internal package, including Apple-only AAX, without a release receipt")
