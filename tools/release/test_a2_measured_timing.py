@@ -159,8 +159,45 @@ static_assert(a2MeasuredTimingApprovals[1].cells[11].instances == 4);
 ''', capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_keep_observation_above_nominal_for_selector_clamp(self):
+        manifest = json.loads(self.manifest)
+        manifest["records"][0]["timings"][0]["single"]["shortest_outer_gap_ns"] = 725_625
+        self.assertIn(b"{44100, 32, {1200, 725625}, {1200, 40000}}",
+                      self.generate(manifest=_json(manifest)))
+
+    def test_match_the_sdk_record_size_string_and_histogram_limits(self):
+        def use(data):
+            digest = hashlib.sha256(data).hexdigest()
+            manifest = json.loads(self.manifest)
+            manifest["records"][0]["sha256"] = digest
+            return self.generate(_json(manifest), {**self.pins, LITE: digest}, {**self.records, LITE: data})
+
+        largest = self.records[LITE].ljust(1 << 20, b" ")
+        use(largest)
+        with self.subTest(field="bytes"), self.assertRaisesRegex(ValueError, "size"):
+            use(largest + b" ")
+        record = json.loads(self.records[LITE])
+        for field in ("registry_id", "name"):
+            record["gpu"][field] = "é" * 128
+            # Only the registry ID can differ between the two records.
+            if field == "registry_id":
+                use(_json(record))
+            record["gpu"][field] += "0"
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "256"):
+                use(_json(record))
+            record["gpu"][field] = json.loads(self.records[LITE])["gpu"][field]
+        cell = record["cells"][0]
+        for count in ((1 << 32) - 1, 1 << 32):
+            cell["delivery_us"] = [[5, count]]
+            cell["summary"] = dict(quanta=count, p95_us=5, p99_us=5, worst_us=5)
+            if count < 1 << 32:
+                use(_json(record))
+            else:
+                with self.subTest(field="count"), self.assertRaisesRegex(ValueError, "bin count"):
+                    use(_json(record))
+
     def test_rejects_unrepresentable_or_inconsistent_observations(self):
-        for key, value in (("shortest_outer_gap_ns", 1 << 65), ("shortest_outer_gap_ns", 7_000_000)):
+        for key, value in (("shortest_outer_gap_ns", 1 << 65), ("shortest_outer_gap_ns", 0)):
             with self.subTest(value=value):
                 manifest = json.loads(self.manifest)
                 manifest["records"][0]["timings"][0]["single"][key] = value

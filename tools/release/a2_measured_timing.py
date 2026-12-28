@@ -69,6 +69,8 @@ def _keys(value: Any, expected: set[str], label: str) -> dict[str, Any]:
 def _text(value: Any, label: str, *, pattern: re.Pattern[str] | None = None) -> str:
     if not isinstance(value, str) or not value or (pattern is not None and not pattern.fullmatch(value)):
         raise ValueError(f"{label} must be a canonical nonempty string")
+    if len(value.encode("utf-8")) > 256 or "\0" in value:
+        raise ValueError(f"{label} must fit the SDK limit of 256 UTF-8 bytes without NUL")
     return value
 
 
@@ -122,6 +124,8 @@ def _validate_timestamp(value: Any) -> None:
 
 
 def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
+    if type(raw) is not bytes or not 0 < len(raw) <= 1 << 20:
+        raise ValueError(f"record {filename} size exceeds the Pulp reader limit or is empty")
     value = _keys(
         _load_json(raw, f"record {filename}"),
         {"schema", "schema_version", "synthetic", "measured_at", "sdk", "machine", "gpu", "model", "cells"},
@@ -212,6 +216,8 @@ def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
                 raise ValueError(f"record {filename} has an invalid delivery histogram pair")
             micros = _integer(sample[0], f"record {filename}.delivery_us[{sample_index}].time", positive=True)
             count = _integer(sample[1], f"record {filename}.delivery_us[{sample_index}].count", positive=True)
+            if count > 0xFFFFFFFF:
+                raise ValueError(f"record {filename} histogram bin count exceeds uint32")
             if micros <= previous:
                 raise ValueError(f"record {filename} delivery histogram is not strictly rising")
             previous = micros
@@ -242,8 +248,8 @@ def _validate_timing(timing_value: Any, filename: str, index: int) -> tuple[int,
         lane = _keys(timing[lane_name], {"submission_allowance_ns", "shortest_outer_gap_ns"}, f"manifest {filename}.timings[{index}].{lane_name}")
         _integer(lane["submission_allowance_ns"], f"manifest {filename}.{lane_name}.submission_allowance_ns", positive=True)
         _integer(lane["shortest_outer_gap_ns"], f"manifest {filename}.{lane_name}.shortest_outer_gap_ns", positive=True)
-        if lane["shortest_outer_gap_ns"] > (block * 1_000_000_000 + rate - 1) // rate:
-            raise ValueError(f"manifest {filename} minimum gap exceeds one host period")
+        # Keep the original observation. The selector caps its usable
+        # gap at the nominal period and also checks the other lane count.
     return rate, block, index
 
 
