@@ -213,12 +213,13 @@ if(DEFINED PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO AND NOT PULP_GPU_AUDIO_HAS_DAWN_SHA
     message(STATUS "TONE3000: installed Pulp SDK declares no Dawn shared-I/O WaveNet provider")
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT T3K_FORMAT_TEST_ONLY)
+    include(cmake/A2CalibrationResources.cmake)
+    t3k_add_a2_calibration_resources(Tone3000Native)
+endif()
+
 if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)
     include(cmake/DistributionResources.cmake)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-        include(cmake/A2CalibrationResources.cmake)
-        t3k_add_a2_calibration_resources(Tone3000Native)
-    endif()
     set_source_files_properties(${_receipts} PROPERTIES
         HEADER_FILE_ONLY TRUE
         MACOSX_PACKAGE_LOCATION Resources)
@@ -289,6 +290,13 @@ target_include_directories(tone3000-test-a2-selection PRIVATE
 add_executable(tone3000-test-a2-request EXCLUDE_FROM_ALL tools/test-a2-request.cpp)
 target_link_libraries(tone3000-test-a2-request PRIVATE Tone3000Native::Processor)
 target_include_directories(tone3000-test-a2-request PRIVATE
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
+
+add_executable(tone3000-test-a2-reserve EXCLUDE_FROM_ALL tools/test-a2-reserve.cpp)
+target_link_libraries(tone3000-test-a2-reserve PRIVATE Tone3000Native::Processor)
+target_include_directories(tone3000-test-a2-reserve PRIVATE
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore"
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/eigen"
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
 
 add_executable(tone3000-check-rig-state EXCLUDE_FROM_ALL tools/check-rig-state.cpp)

@@ -6,7 +6,15 @@
 #include <algorithm>
 #include <pulp/gpu_audio/gpu_audio_transport.hpp>
 #include <pulp/gpu_audio/gpu_neural_model.hpp>
+// The CPU reserve uses the local A2Model shape on every SDK. Only
+// A2GpuPreparation below requires the calibrated provider API.
 #include "GpuEligibility.hpp"
+#if T3K_HAS_A2_CALIBRATION_APPROVALS && !T3K_HAS_A2_PROVIDER_API
+#error "A2 calibration records require the calibrated Pulp provider API"
+#endif
+#if T3K_HAS_A2_PROVIDER_API
+#include "A2GpuPreparation.hpp"
+#endif
 #include <pulp/runtime/crypto.hpp>
 #include <pulp/runtime/trace.hpp>
 
@@ -15,6 +23,7 @@
 #include <cmath>
 #include <cstdint>
 #include <span>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -22,6 +31,14 @@
 #include <vector>
 
 namespace t3k {
+
+// Older A1-only SDKs (including the desktop portability pin) have neither
+// the timing type nor the timed transport overload.
+#if T3K_HAS_A2_PROVIDER_API
+using NamBlockTiming = pulp::gpu_audio::GpuAudioCallbackTiming;
+#else
+struct NamBlockTiming {};
+#endif
 
 // One audio writer per processor. A rig edit may replace any or all of its
 // stages, so only the host's prepare may re-arm GPU delivery.
@@ -40,6 +57,7 @@ struct GpuRigProtection {
 struct NamShadowObserver {
   virtual bool beforeProcess() noexcept = 0;
   virtual void afterProcess() noexcept = 0;
+  virtual void beforeA2Block(const NamBlockTiming&) noexcept {}
   virtual void startingTeardown() noexcept = 0;
   virtual void finishedTeardown() noexcept = 0;
 protected:
@@ -54,6 +72,11 @@ struct NamCpuKernelState {
   std::vector<NAM_SAMPLE> output;
   NamShadowObserver* observer = nullptr;
 };
+
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+// Supplied only by the standalone handoff fixture, which has no transport.
+void submitTestA2Block(NamCpuKernelState&, const float* input, float* wet) noexcept;
+#endif
 
 // This owner is the first base so its state outlives the neural node base
 // during destruction. The SDK may still invoke the kernel callbacks while the
@@ -112,6 +135,18 @@ inline void resetNamCpu(void* raw) noexcept {
   }
 }
 
+// One calibrated setup from the caller. No guessed provider dimensions.
+struct A2RuntimeConfig {
+  uint32_t lead{}, slots{}, maxInflight{}, ring{};
+
+  constexpr bool valid() const noexcept {
+    constexpr auto blocks = std::numeric_limits<int>::max() / A2Model::blockSize;
+    return lead && lead < blocks && slots >= 2 && slots <= 64 &&
+           maxInflight && maxInflight <= slots &&
+           ring > lead && ring - lead >= std::max(2u, maxInflight);
+  }
+};
+
 class GpuNam final : private NamCpuKernelStateOwner,
                      private pulp::gpu_audio::GpuNeuralRealtimeNode {
   static constexpr uint32_t quantum = 128;
@@ -135,17 +170,102 @@ private:
   friend struct NamStageTestAccess;
   friend struct RenderShadowReport;
 
-  bool prepareReserve(std::span<const uint8_t> bytes, std::string_view& problem) {
-    // The worker owns the borrowed DSP and can be stalled inside process().
-    // Never wait for it or try to take its state on the audio thread.
-    reserve_ = nam::get_dsp(nlohmann::json::parse(bytes.begin(), bytes.end()));
-    if (!reserve_ || reserve_->NumInputChannels() != 1 || reserve_->NumOutputChannels() != 1) {
-      problem = "CPU reserve preparation failed";
-      return false;
+  // One audio writer, even across rig publications. Only control copies
+  // ownership. Neither a provider nor a shadow worker touches this state.
+  struct Delay {
+    std::unique_ptr<nam::DSP> reserve;
+    std::vector<std::array<float, quantum>> inputs;
+    std::vector<float> dry;
+    std::size_t write = 0, position = 0, dryPosition = 0, padding = 0;
+  };
+
+  // A new A2 engine needs real input history as well as transport lead.
+  // Round the validated causal convolutions and head up to whole blocks.
+  static constexpr std::size_t historyBlocks = [] {
+    std::size_t samples = A2Model::headKernel - 1;
+    for (std::size_t i = 0; i < A2Model::kernels.size(); ++i)
+      samples += (A2Model::kernels[i] - 1) * A2Model::dilations[i];
+    return (samples + quantum - 1) / quantum;
+  }();
+
+  static std::unique_ptr<NamCpuKernelState> makeCpuState(nam::DSP& cpu, NamShadowObserver* observer) {
+    auto cpuState = std::make_unique<NamCpuKernelState>();
+    cpuState->dsp = &cpu;
+    cpuState->observer = observer;
+    cpuState->sampleRate = 48000.0;
+    cpuState->maxBufferSize = static_cast<int>(quantum);
+    cpuState->input.resize(quantum);
+    cpuState->output.resize(quantum);
+    return cpuState;
+  }
+
+  static pulp::gpu_audio::GpuNeuralCpuKernel makeKernel(NamCpuKernelState& state) {
+    pulp::gpu_audio::GpuNeuralCpuKernel cpuKernel{
+        .state = &state, .prepare = prepareNamCpu,
+        .process = processNamCpu, .reset = resetNamCpu};
+    if (state.observer) {
+      cpuKernel.process = [](void* raw, const float* in, float* out, uint32_t frames) noexcept {
+        auto& probe = *static_cast<NamCpuKernelState*>(raw)->observer;
+        if (probe.beforeProcess()) processNamCpu(raw, in, out, frames);
+        else std::fill_n(out, frames, 0.0f);
+        probe.afterProcess();
+      };
     }
-    reserve_->ResetAndPrewarm(48000.0, quantum);
-    problem = {};
+    return cpuKernel;
+  }
+
+  // Allocate on the control thread. The adapter consumes one additional
+  // quantum beyond the fixed delay of the prepared transport.
+  bool startTransport(uint32_t leadBlocks, uint32_t ring, bool worker) {
+    if (!transport_.prepare(this, {.ring_blocks = ring, .run_worker_thread = worker,
+                                   .wake_on_write = true}) ||
+        transport_.latency_samples() != leadBlocks * quantum)
+      return false;
+    prepareDelay(leadBlocks);
     return true;
+  }
+
+  void prepareDelay(uint32_t leadBlocks) {
+    priming_ = leadBlocks;
+    delay_->inputs.resize(leadBlocks + 1);
+    delay_->dry.resize(delay_->inputs.size() * quantum);
+    delay_->padding = delay_->dry.size();
+  }
+
+  // Before publication, replace our unused cold reserve with the exact
+  // same tier's playing one. Never retain its rig, adapter or lease.
+  void continueDelay(const GpuNam& previous) noexcept {
+    delay_ = previous.delay_;
+    path_ = Path::Handoff;
+    priming_ += historyBlocks;
+    deliveryReady_.store(false, std::memory_order_relaxed);
+  }
+
+  bool prepareReserve(const nlohmann::json& document, std::size_t index = 0) {
+    // Select the exact validated child before even constructing its DSP.
+    // Prewarming a container first would warm its default (last) sibling.
+    const auto& selected = document.at("architecture") == "SlimmableContainer"
+        ? document.at("config").at("submodels").at(index).at("model") : document;
+    auto& reserve = delay_->reserve;
+    reserve = nam::get_dsp(selected);
+    if (!reserve || reserve->NumInputChannels() != 1 || reserve->NumOutputChannels() != 1)
+      return false;
+    reserve->ResetAndPrewarm(48000.0, quantum);
+    return true;
+  }
+
+  // Replacing a protected model must not restart the provider, borrow
+  // the playing DSP or change the delay seen by the host.
+  static std::unique_ptr<GpuNam> delayedCpu(std::span<const uint8_t> bytes, uint32_t leadBlocks,
+                                            std::size_t selected, NamShadowObserver* observer) {
+    auto state = std::make_unique<NamCpuKernelState>();
+    state->observer = observer;
+    auto delayed = std::unique_ptr<GpuNam>(new GpuNam(Config{}, std::move(state)));
+    delayed->reserveOnly_ = true;
+    if (!delayed->prepareReserve(nlohmann::json::parse(bytes.begin(), bytes.end()), selected))
+      return {};
+    delayed->prepareDelay(leadBlocks);
+    return delayed;
   }
 
   static std::unique_ptr<GpuNam> create(std::span<const uint8_t> bytes, nam::DSP& cpu,
@@ -157,33 +277,13 @@ private:
     problem = gpuEligibilityText(model.eligibility);
     if (model.eligibility != GpuEligibility::Eligible) return {};
 
-    auto cpuState = std::make_unique<NamCpuKernelState>();
-    cpuState->observer = observer;
     if (preserveGpuDelay) {
-      // The rig already tripped. Do not create a provider, borrow the live DSP
-      // or start either worker. The same input ring primes the delayed reserve.
-      auto delayed = std::unique_ptr<GpuNam>(new GpuNam(Config{}, std::move(cpuState)));
-      delayed->reserveOnly_ = true;
-      if (!delayed->prepareReserve(bytes, problem)) return {};
+      auto delayed = delayedCpu(bytes, lead, 0, observer);
+      if (!delayed) problem = "CPU reserve preparation failed";
       return delayed;
     }
-    cpuState->dsp = &cpu;
-    cpuState->sampleRate = 48000.0;
-    cpuState->maxBufferSize = static_cast<int>(quantum);
-    cpuState->input.resize(quantum);
-    cpuState->output.resize(quantum);
-    GpuNeuralCpuKernel cpuKernel{
-        .state = cpuState.get(), .prepare = prepareNamCpu,
-        .process = processNamCpu, .reset = resetNamCpu};
-    if (observer) {
-      cpuKernel.process = [](void* raw, const float* in, float* out, uint32_t frames) noexcept {
-        auto& probe = *static_cast<NamCpuKernelState*>(raw)->observer;
-        if (probe.beforeProcess()) processNamCpu(raw, in, out, frames);
-        else std::fill_n(out, frames, 0.0f);
-        probe.afterProcess();
-      };
-    }
-
+    auto cpuState = makeCpuState(cpu, observer);
+    const auto cpuKernel = makeKernel(*cpuState);
     const auto artifactSha = pulp::runtime::sha256_hex(bytes.data(), bytes.size());
 
     GpuWaveNetSession::Config gpuSession;
@@ -246,10 +346,13 @@ private:
       }
       return {};
     }
-    if (!gpu->prepareReserve(bytes, problem)) return {};
-    if (!gpu->transport_.prepare(gpu.get(), {.ring_blocks = capacity,
-                                            .run_worker_thread = runTransportWorker,
-                                            .wake_on_write = true})) {
+    // The worker owns the borrowed DSP and can be stalled inside process().
+    // Never wait for it or try to take its state on the audio thread.
+    if (!gpu->prepareReserve(nlohmann::json::parse(bytes.begin(), bytes.end()))) {
+      problem = "CPU reserve preparation failed";
+      return {};
+    }
+    if (!gpu->startTransport(lead, capacity, runTransportWorker)) {
       problem = "GPU audio transport preparation failed";
       return {};
     }
@@ -258,38 +361,159 @@ private:
   }
 
 public:
+#if T3K_HAS_A2_PROVIDER_API
+  // The caller selects the CPU tier before entry. On success the worker
+  // borrows that DSP until destruction. On refusal this adapter is gone
+  // before the caller resets its own zero-delay CPU path.
+  static std::unique_ptr<GpuNam> createA2(
+      std::span<const uint8_t> bytes, float modelSize, nam::DSP& cpu,
+      pulp::gpu_audio::GpuA2HostSetup host,
+      const pulp::gpu_audio::GpuA2CalibrationResult& calibration, A2RuntimeConfig runtime,
+      std::string_view& problem, pulp::gpu_audio::GpuA2Refusal& refusal,
+      NamShadowObserver* observer = nullptr) noexcept {
+    using namespace pulp::gpu_audio;
+    const auto reject = [&](GpuA2Refusal why) -> std::unique_ptr<GpuNam> {
+      refusal = why == GpuA2Refusal::None ? GpuA2Refusal::ProviderUnavailable : why;
+      problem = explainA2Status({true, false, refusal}).detail;
+      return {};
+    };
+    if (!runtime.valid() || cpu.NumInputChannels() != 1 || cpu.NumOutputChannels() != 1 ||
+        cpu.GetExpectedSampleRate() != A2Model::sampleRate)
+      return reject(GpuA2Refusal::WrongModelOrSlots);
+    try {
+      auto state = makeCpuState(cpu, observer);
+      const auto kernel = makeKernel(*state);
+      std::size_t selected = 0;
+      auto result = makeA2Request(bytes, modelSize, kernel, host, calibration,
+                                  runtime.slots, runtime.maxInflight, &selected);
+      if (!result)
+        return reject(result.error == GpuNeuralModelError::ShapeMismatch
+                          ? GpuA2Refusal::WrongModelOrSlots : GpuA2Refusal::ProviderUnavailable);
+
+      Config setup;
+      setup.family = NeuralFamily::Custom;
+      setup.model = std::move(result.model);
+      setup.channels = 1;
+      setup.lead_blocks = runtime.lead;
+      setup.capacity = runtime.ring;
+      setup.max_inflight = runtime.maxInflight;
+      setup.prewarm_blocks = std::max(8u, (std::max(0, cpu.GetPrewarmSamples()) + quantum - 1) / quantum);
+      setup.miss_policy = MissPolicy::CpuFallback;
+      setup.shadow_policy = ShadowPolicy::Worker;
+      setup.shadow_queue_blocks = runtime.ring;
+      auto gpu = std::unique_ptr<GpuNam>(new GpuNam(std::move(setup), std::move(state)));
+      gpu->a2_ = true;
+      const bool prepared = gpu->prepare();
+      const auto initial = gpu->a2Status();
+      if (!prepared || !a2Running(initial) ||
+          !gpu->gpu_kernel_available() || !gpu->cpu_fallback_prepared())
+        return reject(initial.refusal);
+      if (!gpu->prepareReserve(nlohmann::json::parse(bytes.begin(), bytes.end()), selected) ||
+          !gpu->startTransport(runtime.lead, runtime.ring, true))
+        return reject(GpuA2Refusal::ProviderUnavailable);
+      // Worker startup itself can revoke admission, e.g. no audio priority.
+      const auto running = gpu->a2Status();
+      if (!a2Running(running)) return reject(running.refusal);
+      // Immutable after publication. A timed CPU diagnostic can also have
+      // a2_ set, but it never passed provider and worker admission.
+      gpu->a2Activated_ = true;
+      problem = {};
+      refusal = GpuA2Refusal::None;
+      return gpu;
+    } catch (const nlohmann::json::exception&) {
+      return reject(GpuA2Refusal::WrongModelOrSlots);
+    } catch (...) {
+      return reject(GpuA2Refusal::ProviderUnavailable);
+    }
+  }
+
+  static bool a2Running(const pulp::gpu_audio::GpuA2Status& status) noexcept {
+    static_assert(std::atomic<pulp::gpu_audio::GpuA2Refusal>::is_always_lock_free);
+    return status.requested && status.gpu_active &&
+           status.refusal == pulp::gpu_audio::GpuA2Refusal::None;
+  }
+
+  [[nodiscard]] pulp::gpu_audio::GpuA2Status a2Status() const noexcept {
+    if (!a2_) return {};
+    auto status = a2_status();
+    if (a2Running(status) && a2Protected_.load(std::memory_order_relaxed))
+      return {true, false, pulp::gpu_audio::GpuA2Refusal::DeliveryStopped};
+    return status;
+  }
+#endif
+
+  // Audio writer only. Call before the first offline or invalid slice, even
+  // if it completes no model block. Drain only the already-staged wet tail.
+  // The next due input is still in the ring at the original delay. From that
+  // boundary the reserve owns the stream until a new node is prepared.
+  void stopA2Delivery() noexcept {
+    if (a2_) a2Protected_.store(true, std::memory_order_relaxed);
+  }
+
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  void revokeA2DeliveryForTest() noexcept {
+    a2Protected_.store(true, std::memory_order_relaxed);
+  }
+  [[nodiscard]] bool a2DeliveryActiveForTest() const noexcept {
+    return testProviderActive_.load(std::memory_order_relaxed) &&
+           !a2Protected_.load(std::memory_order_relaxed);
+  }
+#endif
+
+  [[nodiscard]] int latencySamples() const noexcept { return static_cast<int>(delay_->dry.size()); }
+  [[nodiscard]] std::size_t startupPadding() const noexcept { return delay_->padding; }
+  [[nodiscard]] std::size_t pendingFrames() const noexcept { return delay_->position; }
+  [[nodiscard]] std::size_t blocksDue(std::size_t frames) const noexcept {
+    return frames / quantum + (pendingFrames() + frames % quantum) / quantum;
+  }
+
   // Every input quantum replaces the oldest one in the delay line. On a
   // protected stage consume its due samples before overwriting them. Each
   // callback renders at most its own frame count on the reserve, even when
   // a quantum boundary or a dropout falls inside the callback.
   void processBlock(const NAM_SAMPLE* input, NAM_SAMPLE* output, std::size_t frames,
-                    GpuRigProtection& protection) noexcept {
+                    GpuRigProtection& protection,
+                    NamBlockTiming timing = {}) noexcept {
+    auto& delay = *delay_;
+    // Only here can we know whether any reader played the interim rig.
+    // An immediate retry with no prior audio needs only normal priming.
+    if (path_ == Path::Handoff && delay.padding == delay.dry.size()) {
+      priming_ -= historyBlocks;
+      path_ = Path::Priming;
+      deliveryReady_.store(true, std::memory_order_release);
+    }
+#if T3K_HAS_A2_PROVIDER_API
+    if (a2_) timing = checkedTiming(timing, blocksDue(frames));
+#endif
     for (std::size_t offset = 0; offset < frames;) {
-      const auto count = std::min(quantum - position_, frames - offset);
-      auto* slot = inputs_[write_].data() + position_;
-      if (usingReserve()) {
+      const auto count = std::min(quantum - delay.position, frames - offset);
+      auto* slot = delay.inputs[delay.write].data() + delay.position;
+      if (usingReserve() || (path_ == Path::Handoff && !delay.padding)) {
         if (!renderReserve(slot, output + offset, count)) {
           std::fill_n(output + offset, count, 0.0f);
           if (!dropout_) protection.dropouts.fetch_add(1, std::memory_order_relaxed);
           dropout_ = true;
         }
       } else {
-        std::copy_n(wet_.data() + position_, count, output + offset);
+        std::copy_n(wet_.data() + delay.position, count, output + offset);
       }
       std::copy_n(input + offset, count, slot);
       offset += count;
-      position_ += count;
-      if (position_ == quantum) {
-        const float* in[]{inputs_[write_].data()};
-        processQuantum({in, 1, quantum}, protection, static_cast<float>(output[offset - 1]));
-        position_ = 0;
+      delay.padding -= std::min(delay.padding, count);
+      delay.position += count;
+      if (delay.position == quantum) {
+        const float* in[]{delay.inputs[delay.write].data()};
+        processQuantum({in, 1, quantum}, protection, static_cast<float>(output[offset - 1]),
+                       takeBlockTiming(timing));
+        delay.position = 0;
       }
     }
   }
 
   float delayDry(float sample) noexcept {
-    const auto out = std::exchange(dry_[dryPosition_], sample);
-    dryPosition_ = (dryPosition_ + 1) % dry_.size();
+    auto& delay = *delay_;
+    const auto out = std::exchange(delay.dry[delay.dryPosition], sample);
+    if (++delay.dryPosition == delay.dry.size()) delay.dryPosition = 0;
     return out;
   }
 
@@ -303,23 +527,55 @@ public:
     const auto node = status_snapshot();
     status.shadow_late_blocks = node.shadow_late_blocks;
     status.shadow_double_miss_blocks = node.shadow_double_miss_blocks;
-    status.shadow_delivered_blocks = std::min(transport_.delivery_snapshot().cpu_fallback_blocks,
-                                               node.shadow_delivered_blocks);
+    status.shadow_delivered_blocks = audibleDelivery(node.shadow_delivered_blocks).cpu_fallback_blocks;
     status.fallback_blocks = status.shadow_delivered_blocks;
+#if T3K_HAS_A2_PROVIDER_API
+    if (a2_ && !a2Running(a2Status())) {
+      using namespace pulp::gpu_audio;
+      // A late worker mirror or a draining submission is not a live path.
+      // Preserve all completion and delivery history for diagnostics.
+      status.selected_engine = GpuAudioEngine::Cpu;
+      status.provider = GpuAudioProvider::Cpu;
+      if (status.provider_state != GpuAudioProviderState::Unavailable)
+        status.provider_state = GpuAudioProviderState::Degraded;
+      status.delivery_epoch_active = false;
+      status.gpu_kernel_available = false;
+      if (a2Protected_.load(std::memory_order_relaxed))
+        status.shadow_mode = GpuAudioShadowMode::None;
+    }
+#endif
     return status;
   }
   Delivery delivery() const noexcept {
     if (reserveOnly_) return {};
-    // Older transports count silent double misses as fallbacks. The node
-    // counts actual substitutions, the transport excludes rejected views.
-    const auto delivery = transport_.delivery_snapshot();
-    return {delivery.gpu_blocks,
-            std::min(delivery.cpu_fallback_blocks, status_snapshot().shadow_delivered_blocks)};
+    return audibleDelivery(status_snapshot().shadow_delivered_blocks);
   }
 
 private:
-  enum class Path { Priming, Live, Transition, Protected };
+  Delivery audibleDelivery(uint64_t substitutions) const noexcept {
+    if (!deliveryReady_.load(std::memory_order_acquire)) return {};
+    // These are lifetime delivery counts. Stopping the adapter never erases
+    // earlier deliveries. New reserve output is tracked separately on the rig.
+    // Older transports count silent double misses as fallbacks. The node
+    // counts actual substitutions, the transport excludes rejected views.
+    const auto delivery = transport_.delivery_snapshot();
+    const auto after = [](uint64_t count, uint64_t skipped) { return count - std::min(count, skipped); };
+    return {after(delivery.gpu_blocks, hidden_.gpu_blocks),
+            after(std::min<uint64_t>(delivery.cpu_fallback_blocks, substitutions), hidden_.cpu_fallback_blocks)};
+  }
+
+  enum class Path { Priming, Handoff, Live, Transition, Protected };
   bool usingReserve() const noexcept { return path_ == Path::Transition || path_ == Path::Protected; }
+
+  // Submit the current block's promise before advancing the local cursor.
+  // The cross-slice continuity check keeps its own last-block snapshot.
+  static NamBlockTiming takeBlockTiming(NamBlockTiming& timing) noexcept {
+    const auto current = timing;
+#if T3K_HAS_A2_PROVIDER_API
+    if (timing.blocks_after) --timing.blocks_after;
+#endif
+    return current;
+  }
 
   bool missedDelivery(const auto& node) noexcept {
     const auto delivery = transport_.delivery_snapshot();
@@ -336,30 +592,113 @@ private:
     }
   }
 
+#if T3K_HAS_A2_PROVIDER_API
+  // The caller supplies the first due block's timing on every call. Its
+  // remaining count spans this stream's entire outer callback. Remember
+  // the last due block so a split cannot restart or skip the countdown.
+  NamBlockTiming checkedTiming(NamBlockTiming timing, std::size_t due) noexcept {
+    if (!due) return {};
+    const bool same = timing.callback_start_ns == lastTiming_.callback_start_ns;
+    if (!timing.callback_start_ns || timing.callback_start_ns < lastTiming_.callback_start_ns ||
+        !timing.min_callback_gap_ns ||
+        timing.blocks_after >= timing.max_blocks_per_callback || due - 1 > timing.blocks_after ||
+        (same && (!lastTiming_.blocks_after || timing.blocks_after != lastTiming_.blocks_after - 1 ||
+                  timing.min_callback_gap_ns != lastTiming_.min_callback_gap_ns ||
+                  timing.max_blocks_per_callback != lastTiming_.max_blocks_per_callback))) {
+      // Give the SDK no deadline for this or any later slice with this stamp.
+      // A missing or backdated stamp must not let the previous callback
+      // reclaim a deadline by repeating its earlier count.
+      lastTiming_ = {.callback_start_ns = std::max(lastTiming_.callback_start_ns,
+                                                    timing.callback_start_ns)};
+      return {};
+    }
+    lastTiming_ = timing;
+    lastTiming_.blocks_after -= static_cast<uint32_t>(due - 1);
+    return timing;
+  }
+#endif
+
+  bool stageWet(const pulp::audio::BufferView<const float>& input,
+                [[maybe_unused]] const NamBlockTiming& timing) noexcept {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    submitTestA2Block(*state_, input.channel_ptr(0), wet_.data());
+    return true;
+#else
+    if (path_ == Path::Handoff && !priming_) {
+      // This submission stages the first output we will actually use.
+      // Save the discarded prefix. Publish it only if the submission succeeds.
+      const auto skipped = transport_.delivery_snapshot();
+      hidden_ = {skipped.gpu_blocks, skipped.cpu_fallback_blocks};
+    }
+    float* out[]{wet_.data()};
+    pulp::audio::BufferView<float> wet(out, 1, quantum);
+#if T3K_HAS_A2_PROVIDER_API
+    if (a2_) {
+      if (state_->observer) state_->observer->beforeA2Block(timing);
+      transport_.process(input, wet, quantum, timing);
+    } else
+#endif
+      transport_.process(input, wet, quantum);
+    return !missedDelivery(static_cast<const GpuNeuralRealtimeNode&>(*this));
+#endif
+  }
+
+  // Check each due quantum, including a second one in the same callback.
+  // Pulp's allocation-free node status reads the recovery latch directly.
+  // The worker's transport mirror can lag, and priming has no deliveries yet.
+  bool a2CanSubmit() const noexcept {
+    if (a2Protected_.load(std::memory_order_relaxed)) return false;
+    if (!a2Activated_) return true;
+#if T3K_HAS_A2_PROVIDER_API
+    return a2Running(a2_status());
+#elif defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    return testProviderActive_.load(std::memory_order_relaxed);
+#else
+    return false;
+#endif
+  }
+
   void processQuantum(const pulp::audio::BufferView<const float>& input,
-                      GpuRigProtection& protection, float lastSample) noexcept {
-    write_ = (write_ + 1) % inputs_.size();
+                      GpuRigProtection& protection, float lastSample,
+                      const NamBlockTiming& timing = {}) noexcept {
+    if (++delay_->write == delay_->inputs.size()) delay_->write = 0;
     if (usingReserve()) {
       // Count only completed, healthy reserve quanta. The first missed
       // position is a dropout even if the reserve conceals all its samples.
-      if (!dropout_) protection.protectedCpuBlocks.fetch_add(1, std::memory_order_relaxed);
+      // A temporary capacity handoff also renders on a reserve. It is
+      // not evidence that the rig's dropout guard has tripped.
+      if (!dropout_ && (!reserveOnly_ || protection.dropouts.load(std::memory_order_relaxed)))
+        protection.protectedCpuBlocks.fetch_add(1, std::memory_order_relaxed);
       dropout_ = false;
       path_ = Path::Protected;
       return;
     }
-    const bool tripped = reserveOnly_ || protection.dropouts.load(std::memory_order_relaxed) != 0;
+    const bool tripped = reserveOnly_ || protection.dropouts.load(std::memory_order_relaxed) != 0 ||
+                         (a2_ && !a2CanSubmit());
     if (!tripped) {
-      float* out[]{wet_.data()};
-      pulp::audio::BufferView<float> wet(out, 1, quantum);
-      transport_.process(input, wet, quantum);
-      if (!missedDelivery(static_cast<const GpuNeuralRealtimeNode&>(*this))) {
+      if (stageWet(input, timing)) {
         if (priming_) --priming_;
-        else path_ = Path::Live;
+        else {
+          if (path_ == Path::Handoff) deliveryReady_.store(true, std::memory_order_release);
+          path_ = Path::Live;
+        }
         return;
       }
       // Even a rejected startup view is a dropout. Ordinary lead padding
       // above is not. Publish the failure before checking the startup delay.
       protection.dropouts.store(1, std::memory_order_relaxed);
+    }
+    stopA2Delivery();
+    if (path_ == Path::Handoff) {
+      // No fade or fresh startup on a refused/missed handoff. The same
+      // reserve is already rendering each due sample at the right phase.
+      if (delay_->padding) {
+        wet_.fill(0.0f);
+      } else {
+        dropout_ = !tripped;
+        path_ = Path::Protected;
+      }
+      return;
     }
     if (priming_) {
       --priming_;
@@ -377,7 +716,7 @@ private:
     NAM_SAMPLE* source[]{reserveInput_.data()};
     NAM_SAMPLE* target[]{output};
     try {
-      reserve_->process(source, target, static_cast<int>(count));
+      delay_->reserve->process(source, target, static_cast<int>(count));
     } catch (...) {
       return false;
     }
@@ -388,7 +727,7 @@ private:
       const float sample = static_cast<float>(output[i]);
       if (!std::isfinite(sample)) return false;
       if (path_ == Path::Transition) {
-        const float t = static_cast<float>(position_ + i) / (quantum - 1);
+        const float t = static_cast<float>(delay_->position + i) / (quantum - 1);
         output[i] = std::lerp(start, sample, t * t * (3.0f - 2.0f * t));
       } else {
         output[i] = sample;
@@ -401,18 +740,27 @@ private:
       : NamCpuKernelStateOwner(std::move(cpuState)),
         GpuNeuralRealtimeNode(std::move(config)) {}
 
-  std::unique_ptr<nam::DSP> reserve_;
+  std::shared_ptr<Delay> delay_ = std::make_shared<Delay>();
   std::array<NAM_SAMPLE, quantum> reserveInput_{};
-  std::array<std::array<float, quantum>, lead + 1> inputs_{};
   std::array<float, quantum> wet_{};
-  std::size_t write_ = 0, priming_ = lead;
+  std::size_t priming_ = 0;
+  bool a2_ = false;
+  bool a2Activated_ = false;
+#if T3K_HAS_A2_PROVIDER_API
+  NamBlockTiming lastTiming_{};
+#elif defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  // Independent of the schedule and audio writer's protection latch.
+  std::atomic<bool> testProviderActive_{true};
+#endif
+  static_assert(std::atomic<bool>::is_always_lock_free);
+  std::atomic<bool> a2Protected_{false};
+  std::atomic<bool> deliveryReady_{true};
+  Delivery hidden_{};
   Path path_ = Path::Priming;
   float transitionStart_ = 0.0f;
   bool dropout_ = false;
   bool reserveOnly_ = false;
   uint64_t priorFallbacks_ = 0;
-  std::array<float, latency> dry_{};
-  std::size_t position_ = 0, dryPosition_ = 0;
   pulp::gpu_audio::GpuAudioTransport transport_;
 };
 
