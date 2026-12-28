@@ -76,7 +76,11 @@ observations and verify the signing, SDK and provider evidence separately.
 
 Leave the prepared manifest unchanged. Write a separate JSON receipt per
 format, sample rate, block size and instance count. Use these fields in
-addition to every entry in the manifest's `matrix.required_receipts`.
+addition to every entry in the manifest's `matrix.required_receipts`, except
+`catalog_auth_persisted` and `explicit_logout`. The format's
+[sign-in record](#observe-sign-in-once-per-format) satisfies those two, and the
+cell names it in `signin_record_sha256`. The checker refuses a cell with any
+other field, or with a sign-in or logout field at any depth.
 
 - Set `schema` to `tone3000.live-host-receipt.v1`, `status` to `verified`,
   and `claims` to `{"live_host_verification": true, "realtime_a2": false}`
@@ -372,7 +376,8 @@ alone establishes neither realtime support nor release readiness.
 The ordinary collection above checks matrix coverage without requiring an
 A2 observation. For an A2 tier collection, add `a2_capture` (absolute file
 path) and `a2_capture_sha256` to **each** collection entry before pinning
-the collection. Use only those three file and digest pairs per entry.
+the collection. Use only those four file and digest pairs per entry: manifest,
+receipt, sign-in record and capture.
 The result includes the checked capture pin per cell.
 For one A2 cell, add the tier and three calibration options shown below
 to the single-cell command, plus
