@@ -446,8 +446,23 @@ public:
                const pulp::format::ProcessContext& context) override {
     const bool meterAudio = meterReaders_.load(std::memory_order_relaxed) != 0;
     RigRead read(*this);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    const auto injectedStamp = testA2CallbackClock_.load(std::memory_order_relaxed);
+#endif
     const auto start = meterAudio || read.rig->hasA2Gpu
-        ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        ? ([&] {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+            if (injectedStamp) {
+              const auto nanoseconds = testA2CallbackClock_.fetch_add(
+                  testA2CallbackStep_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+              return std::chrono::steady_clock::time_point(
+                  std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                      std::chrono::nanoseconds(nanoseconds)));
+            }
+#endif
+            return std::chrono::steady_clock::now();
+          }())
+        : std::chrono::steady_clock::time_point{};
     if (read.rig->hasA2Gpu) {
       const auto stamp = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
       for (const auto& block : read.rig->blocks) {
@@ -728,6 +743,13 @@ public:
     }
   }
 
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  void setA2CallbackClockForTest(std::uint64_t first, std::uint64_t step) noexcept {
+    testA2CallbackStep_.store(step, std::memory_order_relaxed);
+    testA2CallbackClock_.store(first, std::memory_order_relaxed);
+  }
+#endif
+
 private:
   friend struct RenderShadowReport;
   friend struct NamStageTestAccess;
@@ -892,7 +914,7 @@ private:
 
   void prepareRig(double rate, int frames, int conversionLatency);
   void prepareRestoredRig(Rig& rig, bool preset) const;
-  void prepareBlock(Block& block, bool gpuRequested) const;
+  void prepareBlock(Block& block, bool gpuRequested, const Block* previous = nullptr) const;
   void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
                  std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});
   void installBlock(BlockAsset asset, bool append, const std::optional<CatalogReplaceTarget>& replace,
@@ -949,6 +971,9 @@ private:
   std::bitset<maxBlocks> deferredA2_;
   std::atomic<Rig*> published_{rig_.get()};
   std::atomic<unsigned> readers_{0};
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  std::atomic<std::uint64_t> testA2CallbackClock_{0}, testA2CallbackStep_{0};
+#endif
   std::atomic<int> tailSamples_{0};
   std::atomic<int> latency_{0};
   GpuRigProtection gpuProtection_;

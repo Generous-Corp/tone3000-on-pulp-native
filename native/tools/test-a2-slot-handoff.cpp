@@ -1,6 +1,6 @@
 // Compile this and Processor.cpp together with T3K_TEST_A2_HANDOFF=1.
 // Admission and the promoted transport use delayed CPU stand-ins. No
-// calibration, ownership files, GPU or worker threads are involved.
+// calibration, ownership files, GPU or transport worker threads are involved.
 #if !defined(T3K_TEST_A2_HANDOFF) || !T3K_TEST_A2_HANDOFF
 #error "This test needs its own Processor.cpp compiled with T3K_TEST_A2_HANDOFF"
 #endif
@@ -21,6 +21,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -32,28 +33,40 @@ void check(bool ok, const char* detail) {
   if (!ok) throw std::runtime_error(detail);
 }
 
-struct Slots final : t3k::NamShadowObserver {
-  unsigned live = 0, starts = 0, full = 0, attempts = 0, stops = 0;
-  bool noRecord = false, failStart = false;
-  std::function<void()> beforeFailedStart;
-  bool simulateNext = false;
+struct Stream final : t3k::NamShadowObserver {
+  bool taken = false;
   unsigned submitted = 0;
   std::atomic<bool>* revokeAfterSubmit = nullptr;
   std::array<std::array<float, t3k::GpuNam::blockSize>, t3k::a2::providerConfig.lead> queue{};
   bool beforeProcess() noexcept override { return false; }
   void afterProcess() noexcept override {}
   void startingTeardown() noexcept override {}
-  void finishedTeardown() noexcept override { --live; ++stops; }
+  void finishedTeardown() noexcept override;
+};
+
+struct Slots {
+  std::array<Stream, t3k::A2GpuLease::capacity> streams{};
+  unsigned live = 0, starts = 0, full = 0, attempts = 0, stops = 0;
+  bool noRecord = false, failStart = false;
+  std::function<void()> beforeFailedStart;
+  bool simulateNext = false, simulateAll = false;
 } slots;
+
+void Stream::finishedTeardown() noexcept {
+  taken = false;
+  --slots.live;
+  ++slots.stops;
+}
 } // namespace
 
 namespace t3k {
-// One simulated transport at a time, independent of the delayed reserve.
+// Each admitted node has its own transport history, independent of the reserve.
 void submitTestA2Block(NamCpuKernelState& state, const float* input, float* wet) noexcept {
-  auto& slot = slots.queue[slots.submitted++ % slots.queue.size()];
+  auto& stream = *static_cast<Stream*>(state.observer);
+  auto& slot = stream.queue[stream.submitted++ % stream.queue.size()];
   std::copy(slot.begin(), slot.end(), wet);
   processNamCpu(&state, input, slot.data(), GpuNam::blockSize);
-  if (auto* active = std::exchange(slots.revokeAfterSubmit, nullptr))
+  if (auto* active = std::exchange(stream.revokeAfterSubmit, nullptr))
     active->store(false, std::memory_order_relaxed);
 }
 
@@ -90,14 +103,18 @@ struct NamStageTestAccess {
 
   static std::unique_ptr<GpuNam> standIn(std::span<const uint8_t> bytes, uint32_t lead,
                                          size_t child, nam::DSP& cpu) {
-    auto node = GpuNam::delayedCpu(bytes, lead, child, &slots);
-    if (node && std::exchange(slots.simulateNext, false)) {
+    const auto free = std::ranges::find(slots.streams, false, &Stream::taken);
+    check(free != slots.streams.end(), "No free simulated transport");
+    free->taken = true;
+    free->submitted = 0;
+    free->revokeAfterSubmit = nullptr;
+    free->queue = {};
+    auto node = GpuNam::delayedCpu(bytes, lead, child, &*free);
+    if (node && (slots.simulateAll || std::exchange(slots.simulateNext, false))) {
       cpu.ResetAndPrewarm(48000, GpuNam::blockSize);
-      node->state_ = GpuNam::makeCpuState(cpu, &slots);
+      node->state_ = GpuNam::makeCpuState(cpu, &*free);
       node->reserveOnly_ = false;
       node->a2_ = node->a2Activated_ = true;
-      slots.queue = {};
-      slots.submitted = 0;
     }
     return node;
   }
@@ -113,17 +130,34 @@ struct NamStageTestAccess {
   static bool protectedDelivery(const NamStage& stage) {
     return stage.gpu_->a2Protected_.load(std::memory_order_relaxed);
   }
+  static Stream& stream(NamStage& stage) {
+    return *static_cast<Stream*>(stage.gpu_->observerForTest());
+  }
+  static unsigned submitted(NamStage& stage) { return stream(stage).submitted; }
   static void loseBetweenQuanta(NamStage& stage, GpuRigProtection& protection) {
     std::array<NAM_SAMPLE, 2 * GpuNam::blockSize> input{}, output{};
-    slots.revokeAfterSubmit = &stage.gpu_->testProviderActive_;
+    auto& streamState = stream(stage);
+    streamState.revokeAfterSubmit = &stage.gpu_->testProviderActive_;
     stage.gpu_->processBlock(input.data(), output.data(), input.size(), protection);
-    check(!slots.revokeAfterSubmit && slots.submitted == 1 && protectedDelivery(stage),
+    check(!streamState.revokeAfterSubmit && submitted(stage) == 1 && protectedDelivery(stage),
           "Second quantum submitted after provider loss in the same adapter call");
   }
   static NamStage& stage(Processor& p, size_t i) {
     return std::get<Processor::ModelAsset>(p.rig_->blocks.at(i).asset)->stage;
   }
   static GpuRigProtection& protection(Processor& p) { return p.gpuProtection_; }
+  static const NAM_SAMPLE* untimed(NamStage& stage, size_t frames, GpuRigProtection& guard) {
+    // The partial-quantum adapter tests have no outer host callbacks.
+    stage.gpu_->processBlock(stage.input(), stage.output_.data(), frames, guard);
+    return stage.output_.data();
+  }
+  static void render(Processor& p, std::span<float> samples, uint64_t stamp) {
+    Read read(p);
+    check(!read.rig->compact && !read.rig->route, "Expected a serial rig");
+    for (const auto& block : read.rig->blocks)
+      std::get<Processor::ModelAsset>(block.asset)->stage.beginA2Callback(stamp, samples.size(), true);
+    p.renderSerial(*read.rig, samples, {}, -18.5f, false);
+  }
   static bool cachedModelMatches(Processor& p) {
     return &p.rig_->nam->stage == &stage(p, p.blockCount() - 1);
   }
@@ -324,7 +358,7 @@ void checkRevokedDeliveryRestore(const Bytes& bytes, const std::filesystem::path
   auto& playing = Access::stage(p, 3);
   Access::revokeDelivery(playing);
   playing.beginA2Callback(1234, 64, false);
-  check(playing.a2Prepared() && !playing.a2ProviderActive() &&
+  check(playing.a2Prepared() && !playing.a2ProviderActive() && !playing.a2ReserveOnly() &&
         playing.a2Status().reason == "delivery_stopped" &&
         Access::protection(p).dropouts.load() == 0,
         "The fixture did not model a revoked delivery with admission retained");
@@ -363,7 +397,7 @@ void checkProviderLoss(const Bytes& bytes, bool live) {
   for (int pos = 0; pos < reserve + 3 * q; pos += frames) {
     if (pos == loss) {
       check(stage.a2Prepared() && stage.a2ProviderActive() && Access::liveEngine(stage) == live &&
-            slots.submitted == static_cast<unsigned>(pos / q), "Healthy priming or live transport stopped early");
+            Access::submitted(stage) == static_cast<unsigned>(pos / q), "Healthy priming or live transport stopped early");
       Access::setProviderActive(stage, false);
       if (live) {
         const auto status = p.gpuStatus();
@@ -388,7 +422,7 @@ void checkProviderLoss(const Bytes& bytes, bool live) {
     }
     const auto* wet = stage.process(frames, protection, frames);
     if (pos >= loss) {
-      check(slots.submitted == static_cast<unsigned>(loss / q), "Submitted after independent A2 provider loss");
+      check(Access::submitted(stage) == static_cast<unsigned>(loss / q), "Submitted after independent A2 provider loss");
       if (pos == loss) Access::setProviderActive(stage, true);
       check(Access::protectedDelivery(stage) && !stage.a2ProviderActive() && stage.a2Prepared() &&
             !stage.a2Status().earlyCallback.required_ns, "A2 provider stop was not sticky");
@@ -414,11 +448,11 @@ void checkProviderLoss(const Bytes& bytes, bool live) {
   slots.simulateNext = true;
   check(p.deserialize_plugin_state(p.serialize_plugin_state()), "Could not retry stopped A2");
   auto& retry = Access::stage(p, 0);
-  check(slots.starts == starts + 1 && slots.live == 1 && !slots.submitted &&
+  check(slots.starts == starts + 1 && slots.live == 1 && !Access::submitted(retry) &&
         retry.a2ProviderActive() && p.latency_samples() == delay, "Fresh A2 preparation failed to rearm");
   Access::loseBetweenQuanta(retry, protection);
   std::cout << "simulated_provider_loss=" << (live ? "live" : "priming")
-            << " delayed_cpu_samples=" << delay << " retry_submissions=" << slots.submitted << '\n';
+            << " delayed_cpu_samples=" << delay << " retry_submissions=" << Access::submitted(retry) << '\n';
 }
 
 void checkEarlyHistory(const Bytes& bytes) {
@@ -451,7 +485,7 @@ void checkDelayed(Processor& p, nam::DSP& reference, int start, int end) {
       input[i] = start < delay ? 0.0f : signal(start + i - delay);
     }
     if (start >= delay) reference.process(in, out, frames);
-    const auto* wet = stage.process(frames, Access::protection(p));
+    const auto* wet = Access::untimed(stage, frames, Access::protection(p));
     for (int i = 0; i < frames; ++i) {
       const float due = start < delay ? 0.0f : signal(start + i - delay);
       const bool dryOk = stage.delayDry(signal(start + i)) == due;
@@ -470,7 +504,7 @@ void checkDelayed(Processor& p, nam::DSP& reference, int start, int end) {
         "Silent output or synthetic delivery");
 }
 
-std::unique_ptr<nam::DSP> checkReserve(Processor& p, const Bytes& bytes, size_t child) {
+std::unique_ptr<nam::DSP> checkReserve(Processor& p, const Bytes& bytes, size_t child, int start = 0) {
   auto& stage = Access::stage(p, 3);
   check(!stage.a2Prepared() && stage.latencySamples() == delay && p.latency_samples() == 4 * delay &&
         stage.a2Status().tier->index == child, "Reserve lost selected tier or PDC");
@@ -480,7 +514,7 @@ std::unique_ptr<nam::DSP> checkReserve(Processor& p, const Bytes& bytes, size_t 
   auto& protection = Access::protection(p);
   const auto guard = protection.dropouts.load();
   const auto protectedBlocks = protection.protectedCpuBlocks.load();
-  checkDelayed(p, *reference, 0, delay + 1024);
+  checkDelayed(p, *reference, start, std::max(start, delay) + 1024);
   check(protection.dropouts.load() == guard &&
         protection.protectedCpuBlocks.load() == protectedBlocks + (guard ? 1024 / t3k::GpuNam::blockSize : 0),
         "Silent, dropped or incorrectly reported CPU reserve");
@@ -529,10 +563,11 @@ void checkHeldReader(const Bytes& bytes, bool tripDuringHandoff) {
     // A sibling trips protection during a partial block. The reserve must
     // continue at the same phase, without a transition fade or resubmission.
     checkDelayed(p, *reference, cut, cut + delay);
-    const auto submitted = slots.submitted;
+    const auto submitted = Access::submitted(Access::stage(p, 3));
     Access::protection(p).dropouts.store(1);
     checkDelayed(p, *reference, cut + delay, cut + 3 * delay);
-    check(submitted == 4 && slots.submitted == submitted && !Access::liveEngine(Access::stage(p, 3)) &&
+    check(submitted == 4 && Access::submitted(Access::stage(p, 3)) == submitted &&
+          !Access::liveEngine(Access::stage(p, 3)) &&
           p.gpuStatus().dropoutBlocks == 1 && p.gpuStatus().protectedCpuBlocks == 7 &&
           slots.live == 4 && p.latency_samples() == 4 * delay, "Guarded handoff lost audio or accounting");
     return;
@@ -541,10 +576,10 @@ void checkHeldReader(const Bytes& bytes, bool tripDuringHandoff) {
   // adapter delay. The first submitted quantum begins 37 samples before cut.
   constexpr int join = cut - 37 + delay + 50 * t3k::GpuNam::blockSize;
   checkDelayed(p, *reference, cut, join - 1);
-  check(!Access::liveEngine(Access::stage(p, 3)) && slots.submitted == 53,
+  check(!Access::liveEngine(Access::stage(p, 3)) && Access::submitted(Access::stage(p, 3)) == 53,
         "Premature switch or missing submissions during handoff");
   checkDelayed(p, *reference, join - 1, join + 59);
-  check(Access::liveEngine(Access::stage(p, 3)) && slots.submitted == 54,
+  check(Access::liveEngine(Access::stage(p, 3)) && Access::submitted(Access::stage(p, 3)) == 54,
         "Promoted engine did not take over at the warmed boundary");
   checkDelayed(p, *reference, join + 59, join + 2048 + 19);
   check(slots.live == 4 && p.latency_samples() == 4 * delay && !p.gpuStatus().dropoutBlocks &&
@@ -700,6 +735,302 @@ void checkSharedCapacity(const Bytes& bytes) {
         p.latency_samples() == delay, "An exhausted capacity retry restarted on a settings edit");
 }
 
+// The reference delays the input independently of either transport. Only
+// the edited child starts with fresh DSP history, at the next due sample.
+struct PlayingChain {
+  static constexpr int frames = 64;
+  using Audio = std::array<float, frames>;
+  struct Reference {
+    std::unique_ptr<nam::DSP> dsp;
+    std::array<float, delay> ring{};
+    std::weak_ptr<const void> identity;
+  };
+  Host host{makeProcessor};
+  Processor& p = static_cast<Processor&>(*host.processor());
+  std::vector<Reference> stages;
+  int position = 0;
+  int mismatch = -1;
+  float phase;
+  float firstMix = .75f;
+
+  PlayingChain(const Bytes& bytes, size_t count, float offset) : stages(count), phase(offset) {
+    for (size_t i = 0; i < count; ++i) {
+      p.loadCatalogAsset(bytes, true, true);
+      auto settings = p.blockSettings(i).value();
+      settings.normalizeModel = false;
+      settings.mix = i ? 1.f : .75f; // Exercise both taps, including on a single stage.
+      check(p.setBlockSettings(i, settings), "Could not set serial mix");
+    }
+    p.setGpuRequested(true);
+    host.prepare(48000, frames, 2, 2);
+    for (size_t i = 0; i < count; ++i) select(bytes, i, false);
+  }
+
+  void select(const Bytes& bytes, size_t i, bool high) {
+    const auto root = t3k::fixtures::Json::parse(bytes);
+    auto& ref = stages[i];
+    ref.dsp = nam::get_dsp(root.at("config").at("submodels").at(high ? 1 : 0).at("model"));
+    ref.dsp->ResetAndPrewarm(48000, t3k::GpuNam::blockSize);
+    ref.identity = p.catalogReplaceTarget(i)->identity;
+    check(p.blockTierOptions(i)->high() == high, "Unexpected playing tier");
+  }
+
+  uint64_t stamp() const { return 900'000'000ULL + 2'000'000ULL * (position / frames); }
+
+  void play(bool reserve, bool settled, std::size_t reserveIndex = static_cast<std::size_t>(-1)) {
+    Audio actual{};
+    for (int i = 0; i < frames; ++i)
+      actual[i] = .2f + .1f * std::sin(.041f * (position + i) + phase);
+    auto expected = actual;
+    Access::render(p, actual, stamp());
+    for (size_t i = 0; i < stages.size(); ++i) {
+      auto& ref = stages[i];
+      auto& stage = Access::stage(p, i);
+      check(!ref.identity.expired() && ref.identity.lock() == p.catalogReplaceTarget(i)->identity.lock(),
+            "A playing sibling was replaced");
+      if (reserve && (i == 0 || i == reserveIndex)) {
+        check(!stage.a2Prepared() && stage.a2PreparationReason() == "stream_capacity",
+              "Expected a delayed capacity reserve");
+      } else {
+        if (!stage.a2ProviderActive()) {
+          auto detail = "Stopped serial stage " + std::to_string(i) + " at frame " +
+                        std::to_string(position) + " (" + std::string(stage.a2Status().reason) + ")";
+          if (mismatch >= 0) detail += ", first audio mismatch at frame " + std::to_string(mismatch);
+          throw std::runtime_error(detail);
+        }
+        if (settled) check(Access::liveEngine(stage), "Simulated provider never became live");
+      }
+      std::array<NAM_SAMPLE, frames> due{}, wet{};
+      for (int j = 0; j < frames; ++j)
+        due[j] = std::exchange(ref.ring[(position + j) % delay], expected[j]);
+      if (position >= static_cast<int>(i + 1) * delay) {
+        NAM_SAMPLE* in[]{due.data()};
+        NAM_SAMPLE* out[]{wet.data()};
+        ref.dsp->process(in, out, frames);
+      }
+      for (int j = 0; j < frames; ++j)
+        expected[j] = i ? wet[j] : (1.0f - firstMix) * due[j] + firstMix * wet[j];
+    }
+    // Keep rendering through the next beginCallback so the diagnostic can
+    // distinguish a missing-slice stop from an audio-only discontinuity.
+    for (int j = 0; j < frames && mismatch < 0; ++j)
+      if (!std::isfinite(actual[j]) || !std::isfinite(expected[j]) || std::abs(actual[j] - expected[j]) > 1e-6f)
+        mismatch = position + j;
+    if (settled && mismatch >= 0)
+      throw std::runtime_error("Serial wet/dry discontinuity at frame " + std::to_string(mismatch));
+    check(p.latency_samples() == static_cast<int>(stages.size()) * delay &&
+          !Access::protection(p).dropouts.load() && !Access::protection(p).protectedCpuBlocks.load(),
+          "Tier change disturbed PDC or tripped protection");
+    position += frames;
+  }
+};
+
+void checkPlaying(const Bytes& bytes, size_t stages, size_t peers, const std::filesystem::path& preset = {}) {
+  check(!slots.live, "Leaked slot before playback");
+  slots.simulateAll = true;
+  PlayingChain chain(bytes, stages, 0.f);
+  std::optional<PlayingChain> other;
+  if (peers) other.emplace(bytes, peers, 1.7f);
+  auto& p = chain.p;
+  const auto play = [&](int callbacks, bool reserve = false) {
+    for (int i = 0; i < callbacks; ++i) {
+      chain.play(reserve, i == callbacks - 1);
+      if (other) other->play(false, i == callbacks - 1);
+    }
+  };
+  play(65); // All streams live, 64 frames into a quantum.
+  const bool atCapacity = stages + peers == t3k::A2GpuLease::capacity;
+  for (bool high : {true, false}) {
+    const auto starts = slots.starts, stops = slots.stops, full = slots.full;
+    std::optional<Access::Read> held;
+    if (atCapacity && !high) held.emplace(p);
+    if (preset.empty()) {
+      check(p.setBlockTier(p.catalogReplaceTarget(0).value(), p.restoreGeneration(), high),
+            "Playing tier edit rejected");
+    } else {
+      Host author(makeProcessor);
+      auto& source = static_cast<Processor&>(*author.processor());
+      check(source.deserialize_plugin_state(p.serialize_plugin_state()) &&
+            source.setBlockTier(source.catalogReplaceTarget(0).value(), source.restoreGeneration(), high),
+            "Could not author tier preset");
+      check(!std::filesystem::exists(preset), "Supply a new preset fixture path");
+      source.savePreset(preset);
+      p.loadPreset(preset);
+      std::filesystem::remove(preset);
+    }
+    chain.select(bytes, 0, high);
+    if (held) {
+      play(4, true);
+      check(slots.starts == starts && slots.stops == stops && slots.live == 4 && !p.serviceA2Control(),
+            "Held reader lost ownership during tier edit");
+      held.reset();
+      check(p.serviceA2Control() && !p.serviceA2Control(), "Expected one deferred promotion");
+    }
+    check(slots.starts == starts + 1 && slots.stops == stops + 1 &&
+          slots.full == full + atCapacity && slots.live == stages + peers,
+          "Playing tier edit displaced an independent stream");
+    play(144); // Past history warmup, transport lead and all downstream delays.
+  }
+  if (stages == 2) {
+    for (bool undo : {true, false}) {
+      check(undo ? p.undoChain() : p.redoChain(), "Playing tier history refused");
+      chain.select(bytes, 0, undo);
+      play(144);
+    }
+  }
+  if (stages == 4) {
+    // A failed promotion must leave the selected reserve playing indefinitely.
+    slots.failStart = true;
+    check(p.setBlockTier(p.catalogReplaceTarget(0).value(), p.restoreGeneration(), true),
+          "Refused promotion lost the tier edit");
+    slots.failStart = false;
+    chain.select(bytes, 0, true);
+    play(48, true);
+    check(slots.live == 3 && p.gpuStatus().a2Refusal == "provider_unavailable" && !p.serviceA2Control(),
+          "Failed promotion hid the refusal or rearmed the provider");
+  }
+  // A real missing slice still has to stop this running provider.
+  auto& last = Access::stage(p, stages - 1);
+  last.beginA2Callback(chain.stamp(), PlayingChain::frames, true);
+  last.beginA2Callback(chain.stamp() + 2'000'000ULL, PlayingChain::frames, true);
+  check(!last.a2ProviderActive() && last.a2Status().reason == "delivery_stopped" &&
+        Access::protectedDelivery(last), "Missing slice did not fail closed");
+  slots.simulateAll = false;
+}
+
+void checkPresetReserveContinuity(const Bytes& bytes, const std::filesystem::path& preset) {
+  check(!slots.live, "Leaked slot before preset reserve case");
+  slots.simulateAll = true;
+  PlayingChain chain(bytes, 4, 0.0f);
+  chain.play(false, false);
+  for (int i = 0; i < 64; ++i) chain.play(false, i == 63);
+  auto& p = chain.p;
+  const auto starts = slots.starts;
+  const auto stops = slots.stops;
+  {
+    Access::Read held(p);
+    check(p.setBlockTier(p.catalogReplaceTarget(0).value(), p.restoreGeneration(), true),
+          "Could not switch the first playing stage");
+    chain.select(bytes, 0, true);
+    for (int i = 0; i < 4; ++i) chain.play(true, false);
+    check(!Access::stage(p, 0).a2Prepared() && Access::stage(p, 0).a2ReserveOnly() &&
+          slots.starts == starts && slots.stops == stops,
+          "The first stage did not retain its delayed reserve");
+
+    Host author(makeProcessor);
+    auto& source = static_cast<Processor&>(*author.processor());
+    check(source.deserialize_plugin_state(p.serialize_plugin_state()),
+          "Could not copy the playing preset state");
+    check(source.setBlockTier(source.catalogReplaceTarget(1).value(), source.restoreGeneration(), true),
+          "Could not author the downstream tier edit");
+    check(!std::filesystem::exists(preset), "Supply a new preset path for reserve continuity");
+    source.savePreset(preset);
+    p.loadPreset(preset);
+    std::filesystem::remove(preset);
+    chain.select(bytes, 1, true);
+    for (int i = 0; i < 4; ++i) chain.play(true, i == 3, 1);
+    check(!Access::stage(p, 0).a2Prepared() && Access::stage(p, 0).a2ReserveOnly() &&
+          Access::stage(p, 2).a2ProviderActive() && Access::stage(p, 3).a2ProviderActive() &&
+          slots.starts == starts && slots.stops == stops,
+          "Preset recall rebuilt a reserve or stopped an unchanged downstream stage");
+  }
+  check(p.serviceA2Control(), "Preset reserve did not retain its deferred retry");
+  for (int i = 0; i < 144; ++i) chain.play(false, i == 143);
+  check(slots.live == 4 && p.latency_samples() == 4 * delay && !p.gpuStatus().dropoutBlocks,
+        "Preset reserve continuity failed after reclamation");
+  slots.simulateAll = false;
+}
+
+void checkControlHistoryContinuity(const Bytes& bytes) {
+  check(!slots.live, "Leaked slot before control history case");
+  slots.simulateAll = true;
+  PlayingChain chain(bytes, 2, 0.0f);
+  for (int i = 0; i < 65; ++i) chain.play(false, i == 64);
+  auto& p = chain.p;
+  check(p.setBlockTier(p.catalogReplaceTarget(0).value(), p.restoreGeneration(), true),
+        "Could not switch the control-history tier");
+  chain.select(bytes, 0, true);
+  for (int i = 0; i < 144; ++i) chain.play(false, i == 143);
+  const auto identity = p.catalogReplaceTarget(0)->identity;
+  const auto starts = slots.starts;
+  const auto stops = slots.stops;
+  auto settings = p.blockSettings(0).value();
+  settings.mix = .5f;
+  check(p.setBlockSettings(0, settings), "Could not change the mix control");
+  chain.firstMix = .5f;
+  for (int i = 0; i < 8; ++i) chain.play(false, i == 7);
+  check(p.undoChain(), "Mix undo refused");
+  chain.firstMix = .75f;
+  check(identity.lock() == p.catalogReplaceTarget(0)->identity.lock() && slots.starts == starts &&
+            slots.stops == stops && p.latency_samples() == 2 * delay,
+        "Mix undo replaced the playing DSP or delay");
+  for (int i = 0; i < 144; ++i) chain.play(false, i == 143);
+  slots.simulateAll = false;
+}
+
+void checkConcurrentCallbacks(const Bytes& bytes) {
+  check(!slots.live, "Leaked slot before concurrent callback case");
+  slots.simulateAll = true;
+  PlayingChain first(bytes, 1, 0.0f), second(bytes, 1, 1.7f);
+  for (int i = 0; i < 65; ++i) {
+    first.play(false, false);
+    second.play(false, i == 64);
+  }
+  std::atomic<bool> failed{false};
+  for (int i = 0; i < 8; ++i) {
+    std::thread a([&] {
+      try { first.play(false, false); } catch (...) { failed.store(true, std::memory_order_relaxed); }
+    });
+    std::thread b([&] {
+      try { second.play(false, false); } catch (...) { failed.store(true, std::memory_order_relaxed); }
+    });
+    a.join();
+    b.join();
+    check(!failed.load(std::memory_order_relaxed), "Concurrent callback lost an independent stream");
+  }
+  check(slots.live == 2 && !Access::protection(first.p).dropouts.load() &&
+            !Access::protection(second.p).dropouts.load(),
+        "Concurrent callbacks stopped or tripped an independent stream");
+  slots.simulateAll = false;
+}
+
+void checkProductionProcessClock(const Bytes& bytes) {
+  check(!slots.live, "Leaked slot before production clock case");
+  slots.simulateAll = true;
+  Host host(makeProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  p.loadCatalogAsset(bytes, true, false);
+  p.setGpuRequested(true);
+  host.prepare(48000, 64, 2, 2);
+  p.setA2CallbackClockForTest(900'000'000ULL, 2'000'000ULL);
+  pulp::audio::Buffer<float> input(2, 64), output(2, 64);
+  const auto callback = [&](int position) {
+    for (int i = 0; i < 64; ++i)
+      input.channel(0)[i] = input.channel(1)[i] = .1f * std::sin(.031f * (position + i));
+    auto rendered = output.view();
+    pulp::format::ProcessContext context{};
+    context.num_samples = 64;
+    context.process_mode = pulp::format::ProcessMode::Realtime;
+    host.process(rendered, std::as_const(input).view(), context);
+    for (int i = 0; i < 64; ++i) check(std::isfinite(output.channel(0)[i]), "Production process emitted non-finite audio");
+  };
+  for (int i = 0; i < 80; ++i) callback(i * 64);
+  check(Access::stage(p, 0).a2ProviderActive(), "Production process did not keep live delivery");
+  check(p.setBlockTier(p.catalogReplaceTarget(0).value(), p.restoreGeneration(), true),
+        "Production process tier edit refused");
+  for (int i = 80; i < 240; ++i) callback(i * 64);
+  check(Access::stage(p, 0).a2ProviderActive() && Access::liveEngine(Access::stage(p, 0)),
+        "Production process lost live delivery across the tier edit");
+  p.setA2CallbackClockForTest(900'000'000ULL + 240ULL * 2'000'000ULL - 1'000'000ULL,
+                              2'000'000ULL);
+  callback(240 * 64);
+  check(!Access::stage(p, 0).a2ProviderActive() &&
+            Access::stage(p, 0).a2Status().reason == "early_callback" &&
+            Access::stage(p, 0).a2Status().earlyCallback.required_ns,
+        "Production process accepted an invalid callback interval");
+  slots.simulateAll = false;
+}
+
 void checkFailures(const Bytes& bytes) {
   {
     Host host(makeProcessor);
@@ -762,7 +1093,7 @@ void checkFailures(const Bytes& bytes) {
     p.loadCatalogAsset(reversed, true, false, p.catalogReplaceTarget(3));
     checkReserve(p, reversed, 1);
     tier(p, true);
-    checkReserve(p, reversed, 0);
+    checkReserve(p, reversed, 0, delay + 1024);
     check(p.undoChain() && p.redoChain(), "Protected history failed");
     check(p.deserialize_plugin_state(p.serialize_plugin_state()), "Protected restore failed");
     check(p.gpuStatus().dropoutBlocks == 1 && slots.attempts == attempts && !slots.live &&
@@ -781,11 +1112,24 @@ void checkFailures(const Bytes& bytes) {
 
 int main(int argc, char** argv) {
   try {
-    check(argc == 2 || argc == 3, "Supply a new preset fixture path and optionally held, history, loss or toggle");
+    check(argc == 2 || argc == 3,
+          "Supply a new preset path and optionally held, history, loss, toggle, tier, preset, preset-reserve, control-history, concurrent or process-clock");
     const std::string_view which = argc == 3 ? argv[2] : "";
-    check(which.empty() || which == "held" || which == "history" || which == "loss" || which == "toggle",
+    check(which.empty() || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
+          which == "tier" || which == "preset" || which == "preset-reserve" ||
+          which == "control-history" || which == "concurrent" || which == "process-clock",
           "Unknown handoff case");
     const auto bytes = t3k::fixtures::a2SignalBytes();
+    if (which.empty() || which == "tier") {
+      checkPlaying(bytes, 4, 0);
+      checkPlaying(bytes, 2, 0);
+      checkPlaying(bytes, 1, 3);
+    }
+    if (which.empty() || which == "preset") checkPlaying(bytes, 2, 2, argv[1]);
+    if (which.empty() || which == "preset-reserve") checkPresetReserveContinuity(bytes, argv[1]);
+    if (which.empty() || which == "control-history") checkControlHistoryContinuity(bytes);
+    if (which.empty() || which == "concurrent") checkConcurrentCallbacks(bytes);
+    if (which.empty() || which == "process-clock") checkProductionProcessClock(bytes);
     if (which.empty()) t3k::NamStageTestAccess::checkMoveOrder(bytes);
     if (which.empty() || which == "loss") {
       checkProviderLoss(bytes, true);

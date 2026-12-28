@@ -154,13 +154,25 @@ public:
   bool a2ProviderActive() const noexcept {
     return gpu_ && a2_.status(gpu_.get()).providerActive;
   }
+  bool a2ReserveOnly() const noexcept {
+    return gpu_ && !a2_.admitted() && gpu_->reserveOnly_ &&
+           a2_.preparationReason() == "stream_capacity";
+  }
   bool a2Prepared() const noexcept { return gpu_ && a2_.admitted(); }
   std::string_view a2PreparationReason() const noexcept { return a2_.preparationReason(); }
-  // Control thread, on an unpublished retry of the same model and tier.
+  // Control thread only, before publication. Carry the single audio writer's
+  // delay without reading its cursors or retaining the old provider.
+  void continueA2Tier(const NamStage& previous) {
+    if (gpuEligibility_ != GpuEligibility::A2 || previous.gpuEligibility_ != GpuEligibility::A2 ||
+        !gpu_ || !previous.gpu_ || previous.latencySamples() != latencySamples()) return;
+    gpu_->continueTier(*previous.gpu_);
+  }
+
+  // A capacity retry is always for the same model and tier.
   bool continueA2Reserve(const NamStage& previous) noexcept {
     if (!a2Prepared() || previous.a2Prepared() || !previous.gpu_ || !previous.gpu_->reserveOnly_ ||
         previous.latencySamples() != latencySamples()) return false;
-    gpu_->continueDelay(*previous.gpu_);
+    gpu_->continueDelay(previous.gpu_->delay_);
     return true;
   }
   void beginA2Callback(std::uint64_t start, std::size_t frames, bool realtime) noexcept {
