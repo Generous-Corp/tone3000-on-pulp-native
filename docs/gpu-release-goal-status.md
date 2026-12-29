@@ -3347,13 +3347,13 @@ passed all eighteen provenance checks and records `publishable:false`,
 
 ### 2026-12-29 documentation gate replay
 
-With `PYTHONPATH=tools/release`,
+With `PYTHONPATH=.:tools/release`,
 `python3 -m unittest tools.release.test_v004_checklist tools.release.test_validate_v004`
-ran 160 tests in 103.296 seconds with two documented skips and returned `OK`.
-The sanitized 2,765-byte transcript is
-`docs/release-evidence/receipts/tone3000-doc-gates-dca0b22.log` with SHA-256
-`3ae07c9aa4aa24e65c5d45e1eba87e1be336bf35275d178e4cfddc49052e3654`. Its
+ran 160 tests in 152.643 seconds with two documented skips and returned `OK`.
+The sanitized transcript is
+`docs/release-evidence/receipts/tone3000-doc-gates-3e7f764.log` with SHA-256
+`594194dedb0d2a9515a01d59515bdba2f5d882bea110beab8c4dfc2f4912150c`. Its
 header binds the replay to source head
-`dca0b228b83800ee7e1a656fd97e1fa783e91419`. This validates the checklist and
+`3e7f764261b33168fc9cf459cf4fe43528bcf85c`. This validates the checklist and
 validator documentation only. It does not qualify A2 realtime, live hosts, or
 publication.
