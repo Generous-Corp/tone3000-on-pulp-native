@@ -1,0 +1,45 @@
+source_head=ed6159766c709fb2044a535ffa710d5603fe9660
+owner_clearance=M5 timing matrix and live host run remain uncleared
+substitute=M1 cannot substitute for the M5 qualification target
+next_action=written M5 timing clearance in the lead coordination tab, then a2-split starts the matrix
+scope=read-only source and coordination recheck; no timing, DAW, build, install, or publication performed
+
+[tools/release/a2_measured_timing.py sha256=b519e20be1b1752e10594967f23dc283de67399582ddfb669f0e95d15d0d2dcc lines=198-200]
+# Retain the signed-off inputs for provenance but emit no timing approval
+# for this target. Both tiers missed delivery deadlines on quiet runs.
+_EVIDENCE_ONLY = frozenset({"MacBookPro18,4-26C62-full.json", "MacBookPro18,4-26C62-lite.json"})
+
+[tools/release/a2_measured_timing.py sha256=b519e20be1b1752e10594967f23dc283de67399582ddfb669f0e95d15d0d2dcc lines=643-648]
+    validated, entries, _ = _validated_approvals(data, records, sdk_version, provider_build, pins)
+
+    header_entries = ",\n".join(
+        _cpp_record(validated[filename], filename, pins[filename], tier, timings)
+        for filename, (tier, timings) in sorted(entries.items()) if filename not in _EVIDENCE_ONLY
+    )
+
+[tools/release/a2_release_timing.py sha256=55271dece7e37596554c06becadccac58d1c4433eecc85ddc5cdb2ff04a9592d lines=35-46]
+def supported_pair(filenames):
+    """Return one canonical Lite/Full pair on the same hardware and macOS build."""
+    targets = {}
+    for name in filenames:
+        if name not in _EVIDENCE_ONLY:
+            model, build, tier = _filename(name)
+            targets.setdefault((model, build), {})[tier] = name
+    for target in sorted(targets):
+        tiers = targets[target]
+        if "lite" in tiers and "full" in tiers:
+            return [tiers["lite"], tiers["full"]]
+    return None
+
+[native/src/A2CalibrationResources.hpp sha256=d2adaa6b60157363029320ce3eaed2ac172022ba69e784f3147dce1110c1b895 lines=292-302]
+static inline std::string currentA2RecordId(A2CalibrationKind kind) {
+#if defined(__APPLE__) && TARGET_OS_OSX
+  namespace detail = a2_calibration_detail;
+  detail::HostText model{}, build{};
+  return detail::recordId(detail::sysctlText("hw.model", model),
+                          detail::sysctlText("kern.osversion", build), kind);
+#else
+  (void)kind;
+  return {};
+#endif
+}
