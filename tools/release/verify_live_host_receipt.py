@@ -62,6 +62,8 @@ SIGNIN_CLAIM = re.compile(r"catalogauth|log(ged|s)?(in|out)|sign(ed|s)?(in|out)(
 # What a cell records itself, and everything an ordinary cell may state.
 # A2 tier cells have their own closed set.
 CELL_RECEIPT_FIELDS = REQUIRED_RECEIPT_FIELDS.difference(SIGNIN_FIELDS) | {"signin_record_sha256"}
+# What the tier observations state for themselves. A second, top-level statement would go unchecked.
+TIER_STATED_FIELDS = {"model_sha256", "reported_pdc_samples", "impulse_latency_frames"}
 ORDINARY_RECEIPT_FIELDS = CELL_RECEIPT_FIELDS | {
     "schema", "status", "claims", "prepared_only", "diagnostic_only", "blocking_readback",
     "diagnostic_probe", "private_probe", "host", "format", "package_sha256", "provenance",
@@ -195,7 +197,8 @@ def check_observations(manifest, receipt, provenance):
             and claims.get("live_host_verification") is True and type(claims.get("realtime_a2")) is bool,
             "expected explicit live host and A2 claims")
     check_matrix(object_value(manifest.get("matrix"), "matrix"))
-    for field in REQUIRED_RECEIPT_FIELDS.difference(SIGNIN_FIELDS):
+    stated_by_tiers = TIER_STATED_FIELDS if "tier_observations" in receipt else set()
+    for field in REQUIRED_RECEIPT_FIELDS.difference(SIGNIN_FIELDS, stated_by_tiers):
         validate_required_observation(receipt.get(field), field, provenance, receipt.get("instance_count"))
 
     recorded = timestamp_value(receipt["receipt_timestamp_utc"])
@@ -254,8 +257,7 @@ def check_observations(manifest, receipt, provenance):
     if "tier_observations" in receipt:
         require(selected == "gpu" and not claims["realtime_a2"] and not a1_fields,
                 "tier observations require GPU delivery without an A1 binding or A2 claim")
-        # Each tier names its own model and delay, and nothing would check a second statement.
-        require(not {"model_sha256", "reported_pdc_samples"} & set(receipt),
+        require(not TIER_STATED_FIELDS & set(receipt),
                 "a cell with tier observations states no model or delay of its own")
     elif selected == "gpu" and not claims["realtime_a2"]:
         require(a1_fields == {"a1_gpu_binding"},
@@ -562,7 +564,7 @@ def _verify(approved, item, a2_binding):
     screenshots = None
     if "tier_observations" in receipt:
         created = re.sub(r"\+00:00$", "Z", text_value(manifest.get("created_utc"), "manifest creation time"))
-        screenshots, buttons = check_tiers(receipt, created=timestamp_value(created),
+        screenshots, buttons, recorded = check_tiers(receipt, created=timestamp_value(created),
                                   added=A2_ADDED_LATENCY[receipt["sample_rate"]],
                                   model_sha256=A2_MODEL_SHA256, model_ids=A2_MODEL_IDS,
                                   gpu_instances=gpu_instance_count(receipt["format"], receipt["instance_count"]),
@@ -602,7 +604,8 @@ def _verify(approved, item, a2_binding):
         "manifest_sha256": item["manifest_sha256"], "receipt_sha256": item["receipt_sha256"],
         "signin_record_sha256": item["signin_record_sha256"],
         **({"a2_capture_sha256": item["a2_capture_sha256"]} if a2_binding is not None else {}),
-        **({"status_screenshot_sha256": sorted(screenshots), "tier_screenshot_sha256": sorted(buttons)}
+        **({"status_screenshot_sha256": sorted(screenshots), "tier_screenshot_sha256": sorted(buttons),
+           "live_capture_sha256": sorted(recorded)}
            if screenshots is not None else {}),
         "host": HOSTS[fmt], "host_identity": host_identity, "format": fmt,
         "sample_rate": receipt["sample_rate"], "block_size": receipt["block_size"],
@@ -618,7 +621,7 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
     require(isinstance(entries, list) and len(entries) == len(CELLS),
             f"expected exactly {len(CELLS)} release cells")
     binding = _a2_binding(approved, a2_tier, evidence)
-    observed, manifests, signins, hosts, results, shown, pressed = set(), {}, {}, {}, [], set(), set()
+    observed, manifests, signins, hosts, results, shown, pressed, taken = set(), {}, {}, {}, [], set(), set(), set()
     for item in entries:
         result = _verify(approved, object_value(item, "collection entry"), binding)
         fmt, host = result["format"], result["host"]
@@ -639,6 +642,10 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
             # Button crops may look alike in two cells, but never one cell's status image.
             require(not shown & buttons and not pressed & screenshots,
                     "a status screenshot is reused as a tier button")
+            # A CPU reference may serve several cells. A recording of the host may not.
+            recorded = set(result["live_capture_sha256"])
+            require(not taken & recorded, "a live recording is reused between release cells")
+            taken |= recorded
             shown |= screenshots
             pressed |= buttons
         results.append(result)

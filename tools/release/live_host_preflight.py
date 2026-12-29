@@ -27,7 +27,7 @@ CHECKLIST = (
     "Match the running host or helper PID, process start, module path, device, inode and SHA-256.",
     "Verify catalog load, model changes and state after a fresh host restart.",
     "Observe A2 Lite, then switch the same instances to A2 Full. Keep the screenshots.",
-    "Record measured latency, full tail, output SHA-256, group membership and output order.",
+    "Record full tail, output SHA-256, group membership and output order.",
     "Record the actual engine, eligibility, reason, deadlines, fallback and exact GPU status.",
     "Check editor open, close and reopen separately from audio. Record any dialog or error.",
     "Observe sign-in and logout once per format, in its sign-in record. Keep account data out of receipts.",
@@ -134,7 +134,7 @@ def check_inputs(args):
         "manual_checklist": [{"instruction": step, "result": "pending"} for step in CHECKLIST],
         "cells": [{"sample_rate": rate, "block_size": block, "instance_count": instances, "result": "pending"}
                   for name, rate, block, instances in sorted(gate.CELLS) if name == fmt],
-        "required_receipt_fields": sorted(gate.CELL_RECEIPT_FIELDS | {"tier_observations"}),
+        "required_receipt_fields": sorted((gate.CELL_RECEIPT_FIELDS - gate.TIER_STATED_FIELDS) | {"tier_observations"}),
         "required_collection_size": len(gate.CELLS),
     }
 

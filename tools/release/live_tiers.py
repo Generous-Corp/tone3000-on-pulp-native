@@ -12,7 +12,9 @@ import math
 from pathlib import Path
 import re
 
-from live_receipt_schema import MAX_FUTURE_SKEW, digest_value, object_value, require, text_value, timestamp_value
+from live_media import is_image, is_recording
+from live_receipt_schema import (MAX_FUTURE_SKEW, _group_identity, digest_value, object_value, require, text_value,
+                                 timestamp_value)
 from tone3000_bundle_hash import read_regular_file
 
 TIERS = ("A2Lite", "A2Full")  # the order in which a cell observes them
@@ -24,24 +26,29 @@ SAMPLE_SPREAD_SECONDS = 10
 TIER_FIELDS = {"tier", "result", "model_sha256", "model_id", "restart", "instances", "audio"}
 INSTANCE_FIELDS = {"index", "instance_id", "tier_screenshot", *SAMPLES}
 OTHER_PROGRAM = ("Another app is using A2 GPU audio. Using CPU.", "A2 GPU in use")
+_BUSY = "(?:" + "|".join(map(re.escape, OTHER_PROGRAM)) + ")"
+# The two full Audio Stats lines of a copy that another program keeps off the GPU.
+CPU_STATUS = (rf"CPU audio · GPU preferred · {_BUSY}",
+              rf"CPU fallback · GPU blocks (?P<blocks>[0-9]+) · Fallback [0-9]+(?: · CPU NAM [0-9]+)?"
+              rf" · {_BUSY} · \+[0-9]+ samples")
 # The full Audio Stats line of one A2 stage on the plug-in's own worker (verifier: a2_status).
 STATUS = (r" · GPU blocks ([0-9]+) · Fallback ([0-9]+)"
           r" · A2 workers realtime 1 · SDK fallback 0 · \+{added} samples")
 
 
-IMAGES = ((0, b"\x89PNG\r\n\x1a\n"), (0, b"\xff\xd8\xff"))
-RECORDINGS = ((8, b"WAVE"), (8, b"AIFF"), (8, b"AIFC"), (0, b"caff"))
+IMAGES = (is_image, "a whole PNG or JPEG image")
+RECORDINGS = (is_recording, "a WAV, AIFF or CAF recording with audio in it")
 
 
 def _file(value, name, kinds):
-    """Read a named file once, match its pin and check what kind of file it is."""
+    """Read a named file once, match its pin and check that it is what it stands for."""
     value = object_value(value, name)
     require(set(value) == {"path", "sha256"}, f"{name} needs exactly a path and a SHA-256")
     pin = digest_value(value["sha256"], f"{name} SHA-256")
     data = read_regular_file(Path(text_value(value["path"], f"{name} path")))
     require(data and hashlib.sha256(data).hexdigest() == pin, f"{name} differs from its SHA-256")
-    require(any(data[at:at + len(magic)] == magic for at, magic in kinds),
-            f"{name} is not {'a PNG or JPEG image' if kinds is IMAGES else 'a WAV, AIFF or CAF recording'}")
+    whole, wanted = kinds
+    require(whole(data), f"{name} is not {wanted}")
     return pin
 
 
@@ -79,8 +86,8 @@ def _cpu_sample(value, name):
     value = object_value(value, name)
     require(set(value) == {"utc", "text", "screenshot"}, f"expected exact fields in {name}")
     text = text_value(value["text"], f"{name} text")
-    require(re.match(r"CPU (audio|fallback) · ", text) and any(reason in text for reason in OTHER_PROGRAM)
-            and not re.search(r"GPU blocks [1-9]|A2 workers|SDK fallback", text, re.IGNORECASE),
+    found = next(filter(None, (re.fullmatch(form, text) for form in CPU_STATUS)), None)
+    require(found and not int(found.groupdict().get("blocks") or 0),
             f"{name} does not show that another program uses the GPU: {text}")
     return (timestamp_value(value["utc"]), None, None, _file(value["screenshot"], f"{name} screenshot", IMAGES))
 
@@ -117,9 +124,9 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
         for index, instance in enumerate(instances, 1):
             instance = object_value(instance, f"{tier} instance {index}")
             fields = INSTANCE_FIELDS | ({"process_id"} if separate else set())
-            require(set(instance) == fields and instance["index"] == index,
+            require(set(instance) == fields and type(instance["index"]) is int and instance["index"] == index,
                     f"expected exact {tier} instance {index} fields")
-            require(str(instance["instance_id"]) == instance_ids[index - 1],
+            require(_group_identity(instance["instance_id"], f"{tier} instance_id", index) == instance_ids[index - 1],
                     f"{tier} instance {index} is not the cell's grouped instance {instance_ids[index - 1]}")
             if separate:
                 require(type(instance["process_id"]) is int and instance["process_id"] > 0,
@@ -150,17 +157,18 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
                 times = [samples[name][0] for samples in rows]
                 require((max(times) - min(times)).total_seconds() <= SAMPLE_SPREAD_SECONDS,
                         f"{tier} {name} of the {count} copies is not one observation window")
-            for first, second in (SAMPLES[:2], SAMPLES[2:]):
-                together = min(s[second][0] for s in rows) - max(s[first][0] for s in rows)
-                require(together.total_seconds() >= PLAY_SECONDS,
-                        f"{tier} needs {PLAY_SECONDS} seconds with all {count} copies playing")
+        # Instances in one host must also play at the same time, or four never ran together.
+        for first, second in (SAMPLES[:2], SAMPLES[2:]):
+            together = min(s[second][0] for s in rows) - max(s[first][0] for s in rows)
+            require(count == 1 or together.total_seconds() >= PLAY_SECONDS,
+                    f"{tier} needs {PLAY_SECONDS} seconds with all {count} {'copies' if separate else 'instances'} playing")
         for first, second in (SAMPLES[:2], SAMPLES[2:]):
             require(len(on_gpu[first]) == gpu_instances and on_gpu[first] == on_gpu[second],
                     f"{tier} needs exactly {gpu_instances} of {count} instances on the GPU "
                     f"from {first} to {second}")
         for index, samples in enumerate(rows, 1):
             times = [samples[name][0] for name in SAMPLES]
-            require(previous_end < times[0] < times[1] < times[2] < times[3] <= latest + MAX_FUTURE_SKEW,
+            require(previous_end < times[0] < times[1] < times[2] < times[3] <= latest,
                     f"{tier} samples are out of order; observe Lite, then switch to Full")
             for first, second in (SAMPLES[:2], SAMPLES[2:]):
                 start, end = samples[first], samples[second]
@@ -184,4 +192,4 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
     require(status == last_text, "the cell status differs from its A2Full play_end status")
     # Two honest cells can show byte-identical crops of one selected button, so
     # only status screenshots, which carry counters, are compared across cells.
-    return screenshots - buttons, buttons
+    return screenshots - buttons, buttons, {capture for capture in captures if capture}

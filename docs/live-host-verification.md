@@ -453,6 +453,12 @@ playing sample reads `GPU audio`. After the restart `GPU selected` is also
 accepted, because an earlier fallback changes the label. Counts of late stops
 are not shown by the plug-in and are not recorded.
 
+Screenshots must be whole PNG or JPEG images and recordings WAV, AIFF or CAF
+files with audio in them. With four instances, all four play through the same
+30 seconds in each window. The last sample comes before the receipt is
+finalized. Two cells cannot share a live recording; they can share a CPU
+reference.
+
 Two cells cannot share a status screenshot. Tier button crops can look the
 same in two cells. No status screenshot may serve as a tier button anywhere.
 
@@ -466,9 +472,9 @@ Full captures must not either, even as separate files. A recording from the GPU
 is not bit-identical to a CPU render, and the two tiers are different models, so
 identical bytes mean that one recording was used twice.
 
-A cell with tier observations has no top-level `model_sha256` or
-`reported_pdc_samples`. Each tier names its model, and each status line carries
-the delay.
+A cell with tier observations has no top-level `model_sha256`,
+`reported_pdc_samples` or `impulse_latency_frames`. Each tier names its model,
+and each status line carries the delay.
 
 The cell's `gpu_status_message` is the A2 Full `play_end` line of the first
 instance that runs on the GPU. The collection refuses a cell without both tiers, a tier that did not
@@ -515,7 +521,8 @@ the checker does not record or require it. Tick it in the
 [release checklist](release-v0.0.4-checklist.md#live-host-receipts).
 
 The [publication check](release-v0.0.4-checklist.md#publication-gate) reruns the
-release collection and refuses to publish without it.
+release collection and fails without it. It only reads GitHub, so it does not
+stop a release by itself: promote the draft only after it passes.
 
 ## Check the receipts on the installed machine
 

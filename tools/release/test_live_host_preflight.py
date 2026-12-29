@@ -84,7 +84,7 @@ class LiveHostPreflight(unittest.TestCase):
                 self.assertEqual(report["required_collection_size"], 90)
                 fields = set(report["required_receipt_fields"])
                 self.assertLessEqual({"signin_record_sha256", "tier_observations"}, fields)
-                self.assertFalse(fields & {"catalog_auth_persisted", "explicit_logout"})
+                self.assertFalse(fields & {"catalog_auth_persisted", "explicit_logout", "impulse_latency_frames"})
                 self.assertEqual(len(report["cells"]), 18)
                 self.assertTrue(all(row["result"] == "pending" for row in report["manual_checklist"]))
                 for row in report["cells"]:

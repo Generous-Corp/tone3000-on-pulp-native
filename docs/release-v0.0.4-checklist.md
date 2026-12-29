@@ -194,7 +194,7 @@ not a host receipt, and the release reviewer must reject any receipt missing a
 required field. Check one and four instances,
 grouped instance membership and output sequencing, grouped deadline and fallback
 behavior, editor reopen, CPU fallback,
-model changes, impulse latency, full tail and state restore. Record host-rate
+model changes, full tail and state restore. Record host-rate
 results separately from the 48 kHz A1 matrix. Keep editor rendering evidence
 separate from audio acceleration evidence. Sign-in, the session after a host
 restart and explicit logout are observed once per format, in its sign-in
@@ -247,7 +247,8 @@ audio checks at 44.1, 48 and 96 kHz.
   its assets and the tag. Immediately before promotion run the read-only check
   below with `PHASE=draft`. Both phases regenerate the timing table and require
   the same eligible Lite/Full pair as the installer receipt before reading
-  GitHub. Require success and save the output. The checker
+  GitHub. Require success and save the output. If it fails, leave the release as
+  a draft. The checker
   cannot lock GitHub. Stop if another writer could edit the release, tag or
   assets while the workflow is promoting them.
 - [ ] Promote only the recorded numeric release ID. Change only its draft

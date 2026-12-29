@@ -12,14 +12,17 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import struct
 import tempfile
 from types import SimpleNamespace
 import unittest
+import zlib
 from unittest import mock
 import wave
 
 import validate_v004 as installer
 import verify_live_host_receipt as gate
+from live_media import is_image, is_recording
 import verify_v004_publication as publication
 from test_validate_v004 import CalibrationFixture, calibration_targets
 from live_receipt_schema import A1_MODEL_SHA256, A1_PDC, STRICT_OBSERVATIONS
@@ -41,6 +44,23 @@ def digest(path):
 def save(path, value):
     path.write_text(json.dumps(value))
     return digest(path)
+
+
+def png(name):
+    """A whole one-pixel image that differs by name."""
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+            + chunk(b"tEXt", b"name\0" + name.encode()) + chunk(b"IDAT", zlib.compress(b"\0\0"))
+            + chunk(b"IEND", b""))
+
+
+def wav(name):
+    """A whole mono recording whose samples differ by name."""
+    samples = name.encode() + bytes(len(name) % 2)
+    body = (b"WAVE" + b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, 48000, 96000, 2, 16)
+            + b"data" + struct.pack("<I", len(samples)) + samples)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
 
 
 class LiveReceipt(CalibrationFixture, unittest.TestCase):
@@ -214,12 +234,12 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
 
     def shot(self, name):
         path = self.root / f"shot-{name}.png"
-        path.write_bytes(b"\x89PNG\r\n\x1a\n" + name.encode())
+        path.write_bytes(png(name))
         return {"path": str(path), "sha256": digest(path)}
 
     def recording(self, name):
         path = self.root / f"take-{name}.wav"
-        path.write_bytes(b"RIFF\0\0\0\0WAVE" + name.encode())
+        path.write_bytes(wav(name))
         return {"path": str(path), "sha256": digest(path)}
 
     def add_tiers(self, receipt, cell="cell"):
@@ -252,6 +272,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                            "restart": "audio_device" if receipt["host"] == "standalone" else "transport",
                            "instances": instances, "audio": {"method": "ear", "no_audible_fault": True}}
         receipt.pop("a1_gpu_binding", None)
+        receipt.pop("impulse_latency_frames", None)
         receipt["tier_observations"] = tiers
         receipt["receipt_timestamp_utc"] = stamp(125)
         receipt["gpu_status_message"] = next(row["play_end"]["text"] for row in tiers["A2Full"]["instances"]
@@ -695,7 +716,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                     lambda _, receipt: receipt.update(a1_gpu_binding=self.a1_binding(48000, 1)))
         for name, value in (("model_sha256", "1" * 64), ("model_sha256", gate.A2_MODEL_SHA256),
                             ("reported_pdc_samples", 0),
-                            ("reported_pdc_samples", gate.A2_ADDED_LATENCY[48000])):
+                            ("reported_pdc_samples", gate.A2_ADDED_LATENCY[48000]),
+                            ("impulse_latency_frames", 0), ("impulse_latency_frames", 768)):
             self.refuse("states no model or delay", lambda _, receipt: receipt.update({name: value}))
 
     def test_four_standalone_copies_share_one_gpu(self):
@@ -726,6 +748,10 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 (sample(1, "play_start", busy), "exactly 1 of 4"),
                 (sample(0, "play_end", "CPU audio · GPU preferred · A2 GPU damaged"), "another program uses"),
                 (sample(0, "play_end", busy + " · GPU blocks 5"), "another program uses"),
+                (sample(0, "play_end", "CPU audio · A2 failed · " + busy), "another program uses"),
+                (sample(0, "play_end", "CPU audio · GPU preferred · Not " + busy.split(" · ")[2]), "another program uses"),
+                (sample(0, "play_end", "CPU fallback · GPU blocks 05 · Fallback 1 · A2 GPU in use · +768 samples"),
+                 "another program uses"),
                 (sample(0, "play_end", busy + " · A2 workers realtime 1 · SDK fallback 0"),
                  "another program uses"),
                 (lambda rows: rows[0].update(process_id=rows[1]["process_id"]), "4 separate copies"),
@@ -764,6 +790,74 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             self.tiers(lambda tiers, _: tiers["A2Full"]["instances"][1]["play_end"].update(text=busy),
                        instances=4)
 
+    def test_evidence_files_must_be_whole(self):
+        jpeg = (b"\xff\xd8" + b"\xff\xc0" + struct.pack(">HBHHB", 11, 8, 2, 2, 1) + b"\x01\x11\x00"
+                + b"\xff\xda" + struct.pack(">H", 8) + b"\x01\x01\x00\x00\x3f\x00" + b"\x12\x34\xff\xd9")
+
+        def iff(kind, *chunks):
+            body = kind + b"".join(name + struct.pack(">I", len(data)) + data + bytes(len(data) % 2)
+                                   for name, data in chunks)
+            return b"FORM" + struct.pack(">I", len(body)) + body
+        aiff = iff(b"AIFF", (b"COMM", struct.pack(">HIH", 1, 4, 16) + bytes(10)), (b"SSND", bytes(8 + 8)))
+        caf = (b"caff\0\1\0\0" + b"desc" + struct.pack(">q", 32) + bytes(32)
+               + b"data" + struct.pack(">q", 12) + bytes(12))
+        for whole, valid, empty in (
+                (is_image, (png("a"), jpeg), (b"\x89PNG\r\n\x1a\nshot", b"\xff\xd8\xff\xd9")),
+                (is_recording, (wav("take"), aiff, caf),
+                 (b"RIFF\0\0\0\0WAVEtake", wav(""), iff(b"AIFF"), caf[:-24] + b"data" + struct.pack(">q", 4) + bytes(4)))):
+            for data in valid:
+                with self.subTest(valid=data[:4]):
+                    self.assertTrue(whole(data))
+                    self.assertFalse(whole(data[:-1]))
+                    self.assertFalse(whole(data[:len(data) // 2]))
+            for data in empty:
+                with self.subTest(empty=data):
+                    self.assertFalse(whole(data))
+        broken = bytearray(png("a"))
+        broken[-1] ^= 1
+        self.assertFalse(is_image(bytes(broken)))
+
+    def test_four_instances_in_one_host_play_at_the_same_time(self):
+        def apart(tiers, _):
+            row = tiers["A2Lite"]["instances"][0]
+            for name in ("play_start", "play_end"):
+                at = datetime.fromisoformat(row[name]["utc"].replace("Z", "+00:00"))
+                row[name]["utc"] = (at - timedelta(seconds=40)).isoformat().replace("+00:00", "Z")
+        self.refuse("with all 4 instances playing", apart, instances=4)
+
+    def test_no_sample_comes_after_the_receipt_is_finalized(self):
+        def late(tiers, receipt):
+            receipt["receipt_timestamp_utc"] = tiers["A2Full"]["instances"][0]["restart_start"]["utc"]
+        self.refuse("out of order|postdates", late)
+
+    def test_indexes_are_integers_and_instance_ids_are_normalized(self):
+        for index in (True, 1.0):
+            self.refuse("exact A2Lite instance 1 fields",
+                        lambda tiers, _: tiers["A2Lite"]["instances"][0].update(index=index))
+
+        def padded(tiers, _):
+            for tier in tiers.values():
+                tier["instances"][0]["instance_id"] = "01"
+        self.tiers(padded)
+
+    def test_a_live_recording_serves_one_cell(self):
+        entries = self.collection()
+
+        def compare(index, capture, reference):
+            receipt = json.loads(Path(entries[index]["receipt"]).read_bytes())
+            receipt["tier_observations"]["A2Lite"]["audio"] = {
+                "method": "cpu_reference", "capture": self.recording(capture),
+                "reference": self.recording(reference), "residual_dbfs": -101, "tolerance_dbfs": -95}
+            return {**entries[index], "receipt_sha256": save(Path(entries[index]["receipt"]), receipt)}
+
+        first, second = [i for i, cell in enumerate(sorted(gate.CELLS)) if cell[0] != "Standalone"][:2]
+        entries[first] = compare(first, "take-one", "shared-cpu")
+        entries[second] = compare(second, "take-two", "shared-cpu")
+        gate.verify_collection(self.approved, entries)
+        entries[second] = compare(second, "take-one", "shared-cpu")
+        with self.assertRaisesRegex(ValueError, "live recording is reused"):
+            gate.verify_collection(self.approved, entries)
+
     def test_every_combination_is_a_required_cell(self):
         self.assertEqual(gate.CELLS, set(product(gate.HOSTS, gate.RATES, gate.BLOCK_SIZES, gate.INSTANCE_COUNTS)))
         self.assertEqual(len(gate.CELLS), 90)
@@ -781,6 +875,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
 
         def old(receipt):
             receipt.pop("tier_observations")
+            receipt["impulse_latency_frames"] = 384
             receipt["a1_gpu_binding"] = self.a1_binding(receipt["sample_rate"], 1)
             added = receipt["a1_gpu_binding"]["gpu_added_latency_samples"]
             receipt["gpu_status_message"] = f"GPU audio · GPU blocks 32 · Fallback 0 · +{added} samples"
@@ -1713,7 +1808,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         first = ordinary[0]
         receipt = json.loads(Path(first["receipt"]).read_bytes())
         receipt.pop("tier_observations")
-        receipt.update(GPU_or_CPU_path="CPU", gpu_status_message="CPU audio",
+        receipt.update(GPU_or_CPU_path="CPU", gpu_status_message="CPU audio", impulse_latency_frames=384,
                        fallback_eligibility_and_reason={"eligible": True, "gpu_eligible": False,
                                                         "reason": "CPU selected"})
         first["receipt_sha256"] = save(Path(first["receipt"]), receipt)
