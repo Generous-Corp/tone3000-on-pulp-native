@@ -3532,7 +3532,7 @@ faulting worker was entering process teardown, so an unconditional editor
 without observing cancellation. The first repair therefore remains held and
 was superseded in-place by the transport repair below.
 
-Draft PR 185 now points at final repaired head
+PR 185 merged at exact head
 `ffa986a49b9a8c00c8ab83c7d81f7e400f665b66`. The repair removes the macOS
 libcurl/OpenSSL catalog branch and its direct CMake link, uses Pulp's verified
 mbedTLS `http_request` path with cancellation-aware chunk handling, and removes
@@ -3549,7 +3549,11 @@ case-insensitive redirects stop after a failed transfer, and proves device-code
 retention with deferred polling after transport failure. The governed focused
 harness passed 10/10 runs with final binary SHA-256
 `1d5d3e6449d7796e24ad82eeebc3dfaec6952f3e34ebd2020aa197cf757db557`.
-PR 185 remains draft and unarmed until live catalog/sign-in proof is collected.
+The merge commit is `7dbccb586fa5761ce29af4a8e1b5f401d4256525`, with
+`ffa986a49b9a8c00c8ab83c7d81f7e400f665b66` as its reviewed second parent.
+The corrected catalog repair is now on `origin/main`. Live catalog/sign-in
+proof is still required before the corrected release bytes can be rebuilt and
+installed.
 
 The canonical installed and signed AU bundle is
 `c6f5388fc61232e4c0265fe686b778aa1af314ee80374b432287a8f90a7f57ae`, and its
