@@ -3533,7 +3533,7 @@ without observing cancellation. The first repair therefore remains held and
 was superseded in-place by the transport repair below.
 
 Draft PR 185 now points at final repaired head
-`41ca07edea2be602c235521f42aceb8c48b00941`. The repair removes the macOS
+`ffa986a49b9a8c00c8ab83c7d81f7e400f665b66`. The repair removes the macOS
 libcurl/OpenSSL catalog branch and its direct CMake link, uses Pulp's verified
 mbedTLS `http_request` path with cancellation-aware chunk handling, and removes
 the account-menu auth refresh so opening Settings does not start a Keychain
@@ -3541,15 +3541,15 @@ lookup. Explicit catalog entry still performs the auth refresh. The focused
 catalog harness passed 10/10 governed runs with test-binary SHA-256
 `b030ac4b498628127a1b8dd1c1a26c9f9c1444a67457a90a23df5b61699c9555`, and the
 linkage check passed with no `libcurl` dependency and Pulp mbedTLS present.
-Astra's exact-head review is HOLD at this head. The actionable findings are
-that the account-menu check must resolve its source path from any CI working
-directory, the linkage check must require valid Mach-O dependency output and
-check both AU and CLAP, device-code polling must preserve the active code and
-defer after transport errors, and failed transfers must ignore redirect metadata
-while handling `Location` case-insensitively. The final head wires the account-
-menu and transport-linkage checks into macOS acceptance, but PR 185 remains
-draft and unarmed until these findings are repaired, the governed full rebuild
-passes, and live catalog/sign-in proof is collected.
+Astra exact-head review PASSed on final head
+`ffa986a49b9a8c00c8ab83c7d81f7e400f665b66` with no actionable findings. The
+final repair wires account-menu and transport-linkage checks into macOS
+acceptance, rejects partial transport bodies before auth parsing, proves
+case-insensitive redirects stop after a failed transfer, and proves device-code
+retention with deferred polling after transport failure. The governed focused
+harness passed 10/10 runs with final binary SHA-256
+`1d5d3e6449d7796e24ad82eeebc3dfaec6952f3e34ebd2020aa197cf757db557`.
+PR 185 remains draft and unarmed until live catalog/sign-in proof is collected.
 
 The canonical installed and signed AU bundle is
 `c6f5388fc61232e4c0265fe686b778aa1af314ee80374b432287a8f90a7f57ae`, and its
