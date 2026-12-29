@@ -32,7 +32,13 @@ public:
       : readSaved_(readSaved), request_(request), submitLookup_(submitLookup) {}
   CatalogSignIn(const CatalogSignIn&) = delete;
   CatalogSignIn& operator=(const CatalogSignIn&) = delete;
-  ~CatalogSignIn() { cancel(); }
+  ~CatalogSignIn() {
+    cancel();
+    // The host may unload the AU while a catalog request is still in flight.
+    // Wait for the cancelled job before its captured request code or response
+    // storage can outlive this editor and the plugin module.
+    job_.wait();
+  }
 
 private:
   static std::string readSavedRefreshToken() {
