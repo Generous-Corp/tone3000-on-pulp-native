@@ -409,6 +409,15 @@ A recording host can replace the listener with `method` `cpu_reference`, a
 `tolerance_dbfs`, which is −95 dBFS or lower. The checker pins the two files
 and compares the stated numbers. It does not compare the audio.
 
+The capture and the reference must not hold the same bytes, and the Lite and
+Full captures must not either, even as separate files. A recording from the GPU
+is not bit-identical to a CPU render, and the two tiers are different models, so
+identical bytes mean that one recording was used twice.
+
+A cell with tier observations has no top-level `model_sha256` or
+`reported_pdc_samples`. Each tier names its model, and each status line carries
+the delay.
+
 The cell's `gpu_status_message` is the A2 Full `play_end` line of the first
 instance that runs on the GPU. The collection refuses a cell without both tiers, a tier that did not
 run on the GPU, swapped or relabeled tiers, and a screenshot used twice, in one

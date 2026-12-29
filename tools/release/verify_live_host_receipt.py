@@ -269,6 +269,9 @@ def check_observations(manifest, receipt, provenance):
     if "tier_observations" in receipt:
         require(selected == "gpu" and not claims["realtime_a2"] and not a1_fields,
                 "tier observations require GPU delivery without an A1 binding or A2 claim")
+        # Each tier names its own model and delay, and nothing would check a second statement.
+        require(not {"model_sha256", "reported_pdc_samples"} & set(receipt),
+                "a cell with tier observations states no model or delay of its own")
     elif selected == "gpu" and not claims["realtime_a2"]:
         require(a1_fields == {"a1_gpu_binding"},
                 "expected one A1 GPU binding and no A2 claim")

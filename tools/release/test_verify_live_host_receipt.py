@@ -615,6 +615,24 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         self.refuse("A2Full reuses a screenshot", button)
         self.refuse("A2Full reuses a screenshot", moment)
         self.refuse("same recording", recording)
+
+        def copied(first, second):
+            """Two files at their own paths that hold the same bytes."""
+            one, other = self.recording(first), self.recording(second)
+            Path(other["path"]).write_bytes(Path(one["path"]).read_bytes())
+            return one, {**other, "sha256": one["sha256"]}
+
+        def copied_reference(tiers, _):
+            capture, reference = copied("live", "offline")
+            tiers["A2Lite"]["audio"] = {"method": "cpu_reference", "capture": capture, "reference": reference,
+                                        "residual_dbfs": -101, "tolerance_dbfs": -95}
+
+        def copied_capture(tiers, _):
+            for row, capture in zip(tiers.values(), copied("lite-take", "full-take")):
+                row["audio"] = {"method": "cpu_reference", "capture": capture, "reference": self.recording("cpu"),
+                                "residual_dbfs": -101, "tolerance_dbfs": -95}
+        self.refuse("one file with itself", copied_reference)
+        self.refuse("same recording", copied_capture)
         self.refuse("out of order", lambda tiers, _: tiers.update(
             A2Full={**tiers["A2Full"], "instances": deepcopy(tiers["A2Lite"]["instances"])}))
 
@@ -674,6 +692,10 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         self.refuse("from a recording host, or a listener", compared(method="by eye"))
         self.refuse("without an A1 binding or A2 claim",
                     lambda _, receipt: receipt.update(a1_gpu_binding=self.a1_binding(48000, 1)))
+        for name, value in (("model_sha256", "1" * 64), ("model_sha256", gate.A2_MODEL_SHA256),
+                            ("reported_pdc_samples", 0),
+                            ("reported_pdc_samples", gate.A2_ADDED_LATENCY[48000])):
+            self.refuse("states no model or delay", lambda _, receipt: receipt.update({name: value}))
 
     def test_four_standalone_copies_share_one_gpu(self):
         added = gate.A2_ADDED_LATENCY[48000]
