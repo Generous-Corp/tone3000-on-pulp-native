@@ -1,0 +1,26 @@
+source_head=3e7f764261b33168fc9cf459cf4fe43528bcf85c
+command=PYTHONPATH=.:tools/release python3 -m unittest tools.release.test_v004_checklist tools.release.test_validate_v004
+.....................................................................PASS: Pulp SDK archive SHA-256 bf1facea3f4079ec41c8a887849cbd1695b56fdad3d648a11c14ff886e372786  <temporary-path> SDK.tar.gz
+PASS: checked 2 Pulp SDK library files for forbidden byte markers
+PASS: Vellum SDK archive SHA-256 d4959155366719248e4ab01050657de39eff9cd709f9a90fca6678220af9de94  <temporary-path> SDK.tar.gz
+...................PASS: Pulp SDK archive SHA-256 c9ecf5e54c7b3f2640ecca21f96d4c3625a2b7935104f41c5ede29935a9e52c9  <temporary-path> SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 4202744fc38744b0a72ac3a4668dd220c2909b0955a582f8ce634d2a89b4f088  <temporary-path> SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 f242fb2b17d0f5ded41de6d0c6e8507bf9f85b9a10b77a33987c7f9327425d89  <temporary-path> SDK.tar.gz
+......s.s.................................PASS: Pulp SDK archive SHA-256 61471ee212a008dddb53d24e6e3100e7b03b90f10b84ab0ffbfc01cce3da5363  <temporary-path> SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 7ab2b64a3977738f2937c859f3f3608ec01c35f26a607ba793ddf5197e46be90  <temporary-path> SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 67881ac5d61de93e17a9c3f415cf9b930f36a1d0c2f74067df0a05287ab73372  <temporary-path> SDK.tar.gz
+......PASS: Pulp SDK archive SHA-256 e450df97fc8da410fa0a0c3e6d0130a443c0fec4cd30c241e4c08f2fe6f759b5  <temporary-path> SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 83ec30a66503406a9b3b3d186d7288e2c09d386f867de3d637f55d197557e631  <temporary-path> SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 e9865362e2bc0bdac2d1884e278b5fb136aeed134917697c16580fb1b2868b06  <temporary-path> SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 6fa008429c4c5c48e18fb0bcb088a941726a531b0c4b67fb4313648c84780f9f  <temporary-path> SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 d2f0d5fe4d4d90084b19f857b233d54ac0530645d2dfb689b49bd35aaec35fae  <temporary-path> SDK.tar.gz
+.PASS: Pulp SDK archive SHA-256 b644bf0c9543e542ed3b0cb514fed6bb0bdef1000bcf77495de61493c913f9af  <temporary-path> SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 85c8a04511484d0776428ef0def8f231802ccc6881b6efd7f65490cabf62c7ab  <temporary-path> SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 bd5590067b580b9f670a91f7353f451302dd26ef1e27abb5a69163703ee2c538  <temporary-path> SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 ff3b7f6053c17e4c3ff21512fb2fdaf5e30593f790b92fbf311e20603591ddde  <temporary-path> SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 5de0f971a726d37cd8537b4ade09a87df2d5d32136ad4742ad0bc0ca3771d06f  <temporary-path> SDK.tar.gz
+.......................
+----------------------------------------------------------------------
+Ran 160 tests in 152.643s
+
+OK (skipped=2)
