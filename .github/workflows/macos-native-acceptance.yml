@@ -79,6 +79,19 @@ jobs:
             tone3000-render-model tone3000-test-render-pacing tone3000-test-catalog-restore \
             tone3000-test-a2-gpu-lease tone3000-test-a2-multi-instance \
             tone3000-test-a2-adapter tone3000-test-a2-slot-handoff
+      - name: Verify catalog transport and account-menu side effects
+        shell: bash
+        run: |
+          set -euo pipefail
+          project="$GITHUB_WORKSPACE/project-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          build="$project/build-acceptance"
+          "$project/ci/test-catalog-account-menu.sh"
+          "$project/ci/test-catalog-http-linkage.sh" \
+            "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" \
+            "$T3K_SDK_ROOT"
+          "$project/ci/test-catalog-http-linkage.sh" \
+            "$build/AU/TONE3000 Native Preview.component/Contents/MacOS/TONE3000 Native Preview" \
+            "$T3K_SDK_ROOT"
       - name: Check hosted audio and state restore
         shell: bash
         run: |

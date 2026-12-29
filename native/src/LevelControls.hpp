@@ -946,7 +946,6 @@ private:
   void showAccountMenu() {
     MainScreen::MenuRows rows{{"Settings", [this] { showSettings(true); }}};
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      refreshCatalogAuth(CatalogActivity::catalogAction);
       if (catalogAuth_.accessToken.empty())
         rows.emplace_back("Login", [this] { openCatalog(); beginCatalogSignIn(); });
       else

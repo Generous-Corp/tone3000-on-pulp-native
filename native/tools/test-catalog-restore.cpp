@@ -21,6 +21,7 @@ void require(bool ok, const char* why) {
 const auto editorThread = std::this_thread::get_id();
 std::binary_semaphore entered{0}, releaseRead{0};
 std::atomic<int> reads{0}, requests{0};
+std::atomic<int> deviceRequests{0};
 
 std::string delayedRead() {
   require(std::this_thread::get_id() != editorThread, "saved sign-in read blocked the editor");
@@ -49,6 +50,26 @@ void settle(CatalogSignIn& auth) {
     std::this_thread::sleep_for(1ms);
   }
   require(changed && !auth.refreshing(), "editor never observed restore completion");
+}
+
+pulp::runtime::HttpResponse deviceFlowTransport(pulp::runtime::BackgroundJobContext&,
+                                                std::string_view route, std::string form,
+                                                std::string_view) {
+  require(route == "/api/v1/oauth/device_authorization" || route == "/api/v1/oauth/token",
+          "unexpected device-flow route");
+  const auto call = ++deviceRequests;
+  if (route == "/api/v1/oauth/device_authorization") {
+    require(form == "client_id=offline-test", "unexpected device authorization form");
+    return {.status_code = 200,
+            .body = R"({"device_code":"device-123","user_code":"ABCD-1234",
+                       "verification_uri":"https://www.tone3000.com/activate",
+                       "interval":1,"expires_in":60})"};
+  }
+  require(form.find("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code") !=
+              std::string::npos,
+          "unexpected device poll form");
+  require(call == 2, "device poll was retried before transport backoff");
+  return {.status_code = 0, .body = R"({"error":"invalid_grant"})", .error = "transport failed"};
 }
 } // namespace
 
@@ -92,6 +113,9 @@ int main() {
     CatalogSignIn closing(delayedRead, offlineRequest);
     closing.update(Activity::catalogAction);
     require(entered.try_acquire_for(10s), "closing editor did not start a read");
+    // Keep the deliberately non-cancellable read active through editor
+    // destruction. The release below proves teardown itself does not wait on
+    // a Keychain-style read that cannot observe the cancellation token.
   }
   releaseRead.release();
   for (auto reader : {+[] { return std::string{}; }, +[] { return std::string{"bad value"}; },
@@ -108,6 +132,58 @@ int main() {
   require(!cancelled.update(Activity::catalogAction) && !cancelled.refreshing() &&
               cancelled.accessToken.empty() && cancelled.refreshToken.empty() && requests == 1 &&
               reads == 3, "cancelled lookup revived an old session");
+  int redirects = 0;
+  const auto redirected = t3k::downloadCatalogAsset(
+      "https://models.example.test/first.nam", {},
+      [&redirects](const std::string& endpoint, std::string_view) {
+        ++redirects;
+        if (redirects == 1) {
+          return pulp::runtime::HttpResponse{
+              .status_code = 302,
+              .headers = {{"LoCaTiOn", "https://models.example.test/final.nam"}}};
+        }
+        require(endpoint == "https://models.example.test/final.nam", "redirect target was not normalized");
+        return pulp::runtime::HttpResponse{.status_code = 200, .body = "model"};
+      },
+      [] { return false; });
+  require(redirected.error.empty() && redirected.bytes.size() == 5 && redirects == 2,
+          "mixed-case redirect header was not followed");
+  int failedRedirectCalls = 0;
+  const auto failedRedirect = t3k::downloadCatalogAsset(
+      "https://models.example.test/fail.nam", {},
+      [&failedRedirectCalls](const std::string&, std::string_view) {
+        ++failedRedirectCalls;
+        return pulp::runtime::HttpResponse{.status_code = 302,
+            .headers = {{"Location", "https://models.example.test/should-not-follow.nam"}},
+            .error = "transport failed"};
+      },
+      [] { return false; });
+  require(!failedRedirect.error.empty(), "transport error incorrectly followed redirect");
+  require(failedRedirectCalls == 1, "transport-error redirect issued a second transfer");
+
+  CatalogSignIn deviceFlow([]() -> std::string { return {}; }, deviceFlowTransport);
+  deviceFlow.start();
+  const auto deviceDeadline = std::chrono::steady_clock::now() + 10s;
+  while (deviceFlow.code.empty() && std::chrono::steady_clock::now() < deviceDeadline) {
+    deviceFlow.update(Activity::idle);
+    std::this_thread::sleep_for(1ms);
+  }
+  require(deviceFlow.code == "ABCD-1234" && deviceRequests == 1,
+          "device authorization did not expose its active code");
+  std::this_thread::sleep_for(1100ms);
+  const auto pollDeadline = std::chrono::steady_clock::now() + 10s;
+  while (deviceRequests < 2 && std::chrono::steady_clock::now() < pollDeadline) {
+    deviceFlow.update(Activity::idle);
+    std::this_thread::sleep_for(1ms);
+  }
+  require(deviceRequests == 2, "device poll was not submitted");
+  for (int frame = 0; frame < 100; ++frame) {
+    require(!deviceFlow.update(Activity::idle) && deviceFlow.code == "ABCD-1234" &&
+                deviceRequests == 2,
+            "transport-error device poll was retried without backoff or lost its code");
+    std::this_thread::sleep_for(1ms);
+  }
+  deviceFlow.cancel();
   for (auto submit : {
            +[](pulp::runtime::BackgroundJobFunction) -> pulp::runtime::BackgroundJobHandle { throw 1; },
            +[](pulp::runtime::BackgroundJobFunction) { return pulp::runtime::BackgroundJobHandle{}; }}) {
