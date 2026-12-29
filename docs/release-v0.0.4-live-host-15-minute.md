@@ -39,15 +39,18 @@ input changed, stop and reconcile the change before recording more observations.
    Standalone hosts itself. Check the running process or helper PID, start time,
    mapped executable, device and inode against the actual installed module.
    Record the module and bundle hashes. Stop if the loaded image differs.
-2. **Minutes 3–6.** Start signed out. Confirm sign-in and load a catalog tone.
+2. **Minutes 3–6.** For the first cell of a format only, make its
+   [sign-in record](live-host-verification.md#observe-sign-in-once-per-format):
+   start signed out, confirm sign-in and load a catalog tone.
    Record the outcome and model changes. Omit all account data, codes and URLs.
 3. **Minutes 6–10.** Choose one pending rate, block size and instance count.
    Render the fixture and retain output bytes, SHA-256, impulse latency, full
    tail, group membership, output order, deadlines, engine, exact status and
    fallback evidence. Use independent histories for four instances.
 4. **Minutes 10–13.** Open, close and reopen the editor. Verify audio separately.
-   Restart the host and check sign-in persistence and restored state. Sign out
-   explicitly and check that logout persists after another fresh restart.
+   Restart the host and check restored state. For the first cell of a format,
+   also check sign-in persistence, then sign out explicitly and check that
+   logout persists after another fresh restart.
 5. **Minutes 13–15.** Record the actual observation time and every
    [required receipt field](live-host-verification.md#record-each-host-observation).
    Leave missing observations open. Preserve failures for diagnosis.
