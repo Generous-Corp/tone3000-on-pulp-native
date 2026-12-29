@@ -221,6 +221,8 @@ audio checks at 44.1, 48 and 96 kHz.
   exact packaged AAX loads and passes the live checks. If signing changes the
   payload, repeat packaging, notarization, stapling and host verification
   against the new installer hash.
+- [ ] In one cell per format, [move the NAM block and undo it](live-host-verification.md#move-and-undo-once-per-format)
+  while A2 Full plays on the GPU.
 
 ## Publication gate
 

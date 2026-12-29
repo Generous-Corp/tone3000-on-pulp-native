@@ -426,6 +426,15 @@ are four GPU instances in one host process. Run one host at a time.
 For Standalone, stop and restart audio in the app's own settings. Change no
 system audio device.
 
+### Move and undo, once per format
+
+In one cell of each format, while audio plays on A2 Full, move the NAM block to
+another place in the chain and then undo the move. Listen through both steps.
+The status line must read `GPU audio` or `GPU selected` again, GPU blocks must
+increase after the undo, and there must be no wrong sound. This is a hand step:
+the checker does not record or require it. Tick it in the
+[release checklist](release-v0.0.4-checklist.md#live-host-receipts).
+
 The [publication check](release-v0.0.4-checklist.md#publication-gate) reruns the
 release collection and refuses to publish without it.
 
