@@ -768,10 +768,11 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 (second_gpu, "exactly 1 of 4"),
                 (sample(1, "play_start", busy), "exactly 1 of 4"),
                 (sample(0, "play_end", "CPU audio · GPU preferred · A2 GPU damaged"), "another program uses"),
+                (sample(0, "play_end", "CPU audio · GPU preferred · A2 GPU in use"), "another program uses"),
                 (sample(0, "play_end", busy + " · GPU blocks 5"), "another program uses"),
                 (sample(0, "play_end", "CPU audio · A2 failed · " + busy), "another program uses"),
                 (sample(0, "play_end", "CPU audio · GPU preferred · Not " + busy.split(" · ")[2]), "another program uses"),
-                (sample(0, "play_end", "CPU fallback · GPU blocks 01 · Fallback 1 · A2 GPU in use · +768 samples"),
+                (sample(0, "play_end", "CPU fallback · GPU blocks 01 · Fallback 1 · " + busy.split(" · ")[2] + " · +768 samples"),
                  "another program uses"),
                 (sample(0, "play_end", busy + " · A2 workers realtime 1 · SDK fallback 0"),
                  "another program uses"),
@@ -837,8 +838,12 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
 
         def resized(data):
             return b"RIFF" + struct.pack("<I", len(data) - 8) + data[8:]
+        def formatted(tail):
+            body = (b"WAVEfmt " + struct.pack("<IHHIIHH", 16 + len(tail), 1, 2, 48000, 192000, 4, 16) + tail
+                    + bytes(len(tail) % 2) + b"data" + struct.pack("<I", 8) + bytes(8))
+            return b"RIFF" + struct.pack("<I", len(body)) + body
         for whole, valid in ((is_image, (png("a"), image(), image((1, 1, 16, 6, 0, 0, 0), bytes(9)))),
-                             (is_recording, (wav("take"), sound(), extensible,
+                             (is_recording, (wav("take"), sound(), extensible, formatted(bytes(2)),
                                              listed((b"LIST", b"INFO"), (b"LIST", b"adtl")),
                                              listed((b"note", b"odd"))))):
             for data in valid:
@@ -864,6 +869,9 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                            ("unpadded inner chunk", resized(listed((b"note", b"odd"))[:-1] + b"LIST\0\0\0\0")),
                            ("second audio", listed((b"data", bytes(4)))),
                            ("second format", listed((b"fmt ", bytes(16)))),
+                           ("17-byte format", formatted(bytes(1))),
+                           ("18-byte format with an extension", formatted(b"\1\0")),
+                           ("40-byte plain format", formatted(bytes(24))),
                            ("short extension", extended(float_subtype, 0)),
                            ("sixteen-bit float", sound(layout=(3, 2, 48000, 192000, 4, 16))),
                            ("unknown subtype", extended(float_subtype[:2] + bytes(14))),
@@ -886,6 +894,18 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 "method": "cpu_reference", "capture": self.recording("take-lite"),
                 "reference": self.recording("lite-cpu"), "residual_dbfs": -101, "tolerance_dbfs": -95}
         self.refuse("the other's CPU reference", crossed)
+
+    def test_a_missing_padding_byte_says_what_to_bounce(self):
+        def unpadded(tiers, _):
+            take = self.recording("take-mono")
+            body = (b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 48000, 144000, 3, 24)
+                    + b"data" + struct.pack("<I", 3) + bytes(3))
+            Path(take["path"]).write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+            take["sha256"] = digest(Path(take["path"]))
+            tiers["A2Lite"]["audio"] = {
+                "method": "cpu_reference", "capture": take, "reference": self.recording("lite-cpu"),
+                "residual_dbfs": -101, "tolerance_dbfs": -95}
+        self.refuse("padding byte missing; bounce in stereo or 32-bit float", unpadded)
 
     def test_each_tier_records_its_impulse_latency(self):
         for value in (None, -1, True, 384.0):
