@@ -933,6 +933,8 @@ private:
     bool legacyCpuState = false;
     int gpuChainSamples = 0;
     bool hasA2Gpu = false;
+    // The late limit when the edit that builds this rig began. Control only.
+    bool a2AtLimit = false;
     uint32_t route = 0;
     float mergeOffset = .5f;
     LanePan pan;
@@ -1055,6 +1057,7 @@ private:
   static constexpr unsigned a2LateLimit = 3;
   NamStage::IdleAction observeA2Stop(const Block& block) noexcept;
   void accountA2LateStops() noexcept;
+  void beginA2Edit(Rig& rig) noexcept;
   bool serviceA2ControlAt(std::chrono::steady_clock::time_point now);
   bool parkA2(std::uint64_t callbacks, bool playing = false) noexcept;
   a2::ObservedBlock::Token controlShape() const noexcept {

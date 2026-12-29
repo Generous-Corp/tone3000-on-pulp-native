@@ -111,7 +111,7 @@ struct Slots {
   std::array<Stream, t3k::A2GpuLease::capacity> streams{};
   unsigned live = 0, starts = 0, full = 0, attempts = 0, stops = 0;
   bool noRecord = false, failStart = false, refuse128 = false;
-  std::function<void()> beforeFailedStart, duringStart;
+  std::function<void()> beforeFailedStart, duringStart, duringMeasure;
   bool simulateNext = false, simulateAll = false;
 } slots;
 
@@ -470,6 +470,7 @@ std::unique_ptr<GpuNam> a2::Host::prepare(double rate, int frames, float, nam::D
   check(status_.tier && prepared && config.valid(), "Invalid fixture preparation");
   if (slots.refuse128 && frames == 128) return refuse("deadline_too_tight");
   if (bytes.empty()) {
+    if (auto hook = std::exchange(slots.duringMeasure, {})) hook();
     if (slots.noRecord) return refuse("no_record");
     status_.eligible = true;
     return {};
@@ -2666,29 +2667,101 @@ void checkEditsAtLateLimit(const Bytes& bytes, const std::filesystem::path& pres
   check(!failures, "An edit at the late limit changed the delay in the wrong way");
 }
 
-// The third late block is still unknown when the edit begins, or arrives
-// while the edit starts its provider.
-void checkLateLimitDuringEdit(const Bytes& bytes) {
-  {
-    LateRig rig(bytes, 5, 2);
-    auto* const fifth = &Access::stage(rig.p, 4);
-    Access::missDeadline(Access::stage(rig.p, 0));
-    rig.play(1);
-    check(Access::lateStops(rig.p) == 2 && rig.p.removeBlock(1) && Access::lateStops(rig.p) == 3 &&
-          &Access::stage(rig.p, 3) == fifth && rig.p.latency_samples() == 3 * delay,
-          "An edit that first sees the third late block reserved the released position");
-  }
-  {
-    LateRig rig(bytes, 1, 2);
-    const auto starts = slots.starts;
-    slots.duringStart = [&] {
-      Access::missDeadline(Access::stage(rig.p, 0));
+// The third late block arrives at one point of an edit. Known before the edit
+// begins, it closes the edit's new delays. Later it only prevents a start, and
+// the edit keeps the delays that it planned until the next preparation.
+void checkLateLimitDuringEdit(const Bytes& bytes, const std::filesystem::path& preset) {
+  enum class Late { before, firstStart, secondStart, measuring, published };
+  constexpr const char* names[]{"before", "first start", "second start", "measuring", "published"};
+  const auto run = [&](const char* name, LateRig& rig, std::size_t late, Late when, const std::function<void()>& edit,
+                       std::vector<int> expected) {
+    auto& p = rig.p;
+    const auto miss = [&] {
+      Access::missDeadline(Access::stage(p, late));
       rig.play(1);
     };
-    rig.p.loadCatalogAsset(bytes, true, true);
-    check(slots.starts == starts + 1 && Access::lateStops(rig.p) == 3 && rig.p.latency_samples() == delay &&
-          !Access::stage(rig.p, 1).latencySamples() && rig.p.gpuStatus().a2Refusal == "deadline_limit",
-          "A provider discarded at the late limit left its delay behind");
+    bool hit = false;
+    const auto hook = [&] { hit = true; miss(); };
+    if (when == Late::before) hook();
+    if (when == Late::firstStart) slots.duringStart = hook;
+    if (when == Late::secondStart) slots.duringStart = [&] { slots.duringStart = hook; };
+    if (when == Late::measuring) slots.duringMeasure = hook;
+    check(Access::lateStops(p) == 2, "The third late block was counted too early");
+    edit();
+    if (when == Late::published) hook();
+    slots.duringStart = slots.duringMeasure = {};
+    const auto starts = slots.starts;
+    Access::simulateGap(p, std::chrono::milliseconds(600));
+    rig.start();
+    std::vector<int> delays;
+    int total = 0;
+    for (std::size_t i = 0; i < p.blockCount(); ++i) {
+      delays.push_back(Access::stage(p, i).latencySamples());
+      total += delays.back();
+    }
+    const auto status = p.gpuStatus();
+    std::cout << "a2_late_during_edit=\"" << name << "\" when=\"" << names[static_cast<int>(when)] << "\" delays=";
+    for (const int value : delays) std::cout << value << ',';
+    std::cout << " status=" << status.a2Refusal << '\n';
+    check(hit && Access::lateStops(p) == 3 && delays == expected && p.latency_samples() == total,
+          "A late block during an edit changed the planned delays");
+    // Only the healthy stages of the rig of five were playing before the edit.
+    for (std::size_t i = 0; i < p.blockCount(); ++i)
+      check(!Access::stage(p, i).a2ProviderActive() || (p.blockCount() == 4 && (i == 1 || i == 2)),
+            "A stream from the edit played on after the late limit");
+    check(slots.starts == starts && status.a2Refusal == "deadline_limit" && !status.dropoutBlocks, "A stage started after the late limit");
+    rig.prepare();
+    check(!Access::lateStops(p) && slots.live == std::min<std::size_t>(p.blockCount(), 4),
+          "A new preparation did not open the GPU again");
+  };
+  for (const bool newFirst : {false, true}) {
+    check(!std::filesystem::exists(preset), "Supply a new path for the late-limit preset");
+    {
+      Host source(makeObservedProcessor);
+      auto& p = static_cast<Processor&>(*source.processor());
+      for (int i = 0; i < 2; ++i) p.loadCatalogAsset(bytes, true, true);
+      check(p.setBlockTier(p.catalogReplaceTarget(newFirst).value(), p.restoreGeneration(), true), "Tier edit refused");
+      p.setGpuRequested(true);
+      p.savePreset(preset);
+    }
+    // The preset changes the tier of the playing stage and adds one before or
+    // after it, so either of them can be prepared first.
+    for (const auto when : {Late::before, Late::firstStart, Late::secondStart, Late::published}) {
+      LateRig rig(bytes, newFirst ? 2 : 1, 2);
+      if (newFirst) {
+        auto settings = rig.p.blockSettings(0).value();
+        settings.enabled = false;
+        check(rig.p.setBlockSettings(0, settings), "Bypass refused");
+        rig.start();
+      }
+      const std::vector<int> expected = when != Late::before ? std::vector{delay, delay}
+          : newFirst ? std::vector{0, delay} : std::vector{delay, 0};
+      run(newFirst ? "preset, new stage first" : "preset, playing stage first", rig, newFirst, when,
+          [&] { rig.p.loadPreset(preset); }, expected);
+    }
+    std::filesystem::remove(preset);
+  }
+  for (const auto when : {Late::before, Late::firstStart, Late::measuring, Late::published}) {
+    LateRig rig(bytes, 1, 2);
+    run("append", rig, 0, when, [&] { rig.p.loadCatalogAsset(bytes, true, true); },
+        {delay, when == Late::before ? 0 : delay});
+  }
+  {
+    // The host size is not confirmed, so the stage waits instead of starting.
+    LateRig rig(bytes, 1, 2);
+    run("append without a host size", rig, 0, Late::measuring, [&] {
+      processHostBlock(rig.host, 100);
+      rig.p.loadCatalogAsset(bytes, true, true);
+    }, {delay, delay});
+  }
+  for (const auto when : {Late::before, Late::measuring, Late::published}) {
+    LateRig rig(bytes, 5, 2);
+    auto* const fifth = &Access::stage(rig.p, 4);
+    run("remove one of five", rig, 0, when, [&] {
+      check(rig.p.removeBlock(1), "Removal refused");
+      check((&Access::stage(rig.p, 3) == fifth) == (when == Late::before),
+            "The released position did not follow the state at the start of the edit");
+    }, {delay, delay, delay, when == Late::before ? 0 : delay});
   }
   {
     // The last provider is still being replaced, but a pause cannot help.
@@ -2699,6 +2772,29 @@ void checkLateLimitDuringEdit(const Bytes& bytes) {
     rig.p.serviceA2Control();
     check(slots.live == 1 && rig.p.gpuStatus().a2Refusal == "deadline_limit",
           "The status still offered a retry after the third late block");
+  }
+}
+
+// The editor offers the GPU switch while the GPU is off only if a stage could
+// use it. The late limit must not take that away before the next preparation.
+void checkSwitchAtLateLimit(const Bytes& bytes) {
+  for (const int models : {1, 5}) {
+    LateRig rig(bytes, models, 3);
+    auto& p = rig.p;
+    // Leave only the fifth model, which never had a delay or a measurement.
+    for (int i = 1; i < models; ++i) check(p.removeBlock(0), "Removal refused");
+    const auto starts = slots.starts;
+    for (int i = 0; i < 3; ++i) {
+      p.setGpuRequested(false);
+      const auto off = p.gpuStatus();
+      check(off.available && !off.requested && !p.latency_samples(), "The GPU switch was disabled at the late limit");
+      p.setGpuRequested(true);
+      const auto on = p.gpuStatus();
+      check(on.requested && on.a2Refusal == "deadline_limit" && !p.latency_samples() && slots.starts == starts,
+            "Switching the GPU on at the late limit added a delay or a start");
+    }
+    rig.prepare();
+    check(slots.live == 1 && p.latency_samples() == delay, "The saved GPU choice was lost");
   }
 }
 
@@ -3741,7 +3837,8 @@ int main(int argc, char** argv) {
         checkLateLimitAfterEdit(bytes, how);
       checkEditsBelowLateLimit(bytes);
       checkEditsAtLateLimit(bytes, argv[1]);
-      checkLateLimitDuringEdit(bytes);
+      checkLateLimitDuringEdit(bytes, argv[1]);
+      checkSwitchAtLateLimit(bytes);
       checkUndoAtLateLimit(bytes);
       checkFifthPlaysOnAtLateLimit(history);
       checkObservedIdleProtection(bytes);

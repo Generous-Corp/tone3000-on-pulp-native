@@ -206,10 +206,7 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
   // The previous reader can still own both the outgoing lease and the
   // undelayed CPU model. Never prepare or modify either of those assets.
   std::bitset<maxBlocks> vacancies;
-  // This edit can be the first to see the last late block. After that no
-  // stage can use a released position before the next preparation.
-  accountA2LateStops();
-  if (observeHost_ && rigPrepared_ && rig->gpuRequested && !rig->route && a2LateStops_ < a2LateLimit &&
+  if (observeHost_ && rigPrepared_ && rig->gpuRequested && !rig->route &&
       !gpuProtection_.dropouts.load(std::memory_order_relaxed)) {
     for (std::size_t i = 0; i < rig->blocks.size(); ++i) {
       auto& block = rig->blocks[i];
@@ -226,8 +223,9 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
       // An unconfirmed shape stays on the normal observation path.
       prepareBlock(*rig, reserved, true, nullptr, true);
       if (!reserved.a2Delay) {
-        // None of the rows can run. Keep the playing CPU history and let
-        // the editor report the newly probed reason instead of capacity.
+        // None of the rows can run, or this edit began at the late limit.
+        // Keep the playing CPU history and let the editor report the newly
+        // probed reason instead of capacity.
         block.a2Cells = reserved.a2Cells;
         continue;
       }
@@ -323,6 +321,15 @@ NamStage::IdleAction Processor::observeA2Stop(const Block& block) noexcept {
   if (action == NamStage::IdleAction::late && !std::exchange(source.a2LateCounted, true))
     ++a2LateStops_;
   return action;
+}
+
+// Under rigMutex_, once per edit and before it prepares anything. Every delay
+// decision of the edit follows this answer, so a late block that arrives while
+// the edit is prepared cannot change half of it. Only a provider start asks
+// for the current count.
+void Processor::beginA2Edit(Rig& rig) noexcept {
+  accountA2LateStops();
+  rig.a2AtLimit = a2LateStops_ >= a2LateLimit;
 }
 
 void Processor::accountA2LateStops() noexcept {
@@ -780,6 +787,7 @@ void Processor::setGpuRequested(bool requested) {
     // released reader cannot leave this control path with undelayed stages.
     const bool heldA2 = requested && !reclaimRetired(true) &&
         std::ranges::any_of(retired_, &Rig::hasA2Gpu);
+    beginA2Edit(*replacement);
     for (auto& block : replacement->blocks) {
       // If the timed wait expired, retain an A2 delay reserve so the pending
       // capacity admission survives until the control side can retry it.
@@ -807,15 +815,16 @@ void Processor::prepareBlock(const Rig& owner, Block& block, bool gpuRequested, 
   // Direct edits can start a provider before publishing the replacement.
   // Only fresh host preparation rebuilds the current rig in place.
   if (&owner != rig_.get() && gpuRequested && block.isA2() && !waitForShape) accountA2LateStops();
-  const bool limit = gpuRequested && block.isA2() && a2LateStops_ >= a2LateLimit;
-  block.a2Observation = waitForShape || limit ? 0 : controlShape();
-  if (limit) block.a2RetryFailure = "deadline_limit";
+  const bool closed = gpuRequested && block.isA2() && a2LateStops_ >= a2LateLimit;
+  block.a2Observation = waitForShape || closed ? 0 : controlShape();
+  if (closed) block.a2RetryFailure = "deadline_limit";
   block.a2Cells = {};
   if (!block.settings.enabled) return;
-  if (limit) {
+  const bool atLimit = gpuRequested && block.isA2() && owner.a2AtLimit;
+  if (atLimit) {
     // Nothing can start here before the next preparation. Keep a delay that
-    // is playing, but never let an edit add one. A bypassed block, a saved
-    // chain or a start that this edit discards can still ask for it.
+    // is playing, but never let an edit add one. A bypassed block or a saved
+    // chain can still ask for it.
     const auto delayed = [](const Rig& rig) {
       return std::ranges::count_if(rig.blocks, [](const Block& item) { return item.settings.enabled && item.a2Delay; });
     };
@@ -832,16 +841,19 @@ void Processor::prepareBlock(const Rig& owner, Block& block, bool gpuRequested, 
     }
   }
   if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
-    const auto gpuModel = gpuRequested && supportsGpuHostRate(rigRate_)
+    auto gpuModel = gpuRequested && supportsGpuHostRate(rigRate_)
         ? std::span<const uint8_t>(*(*model)->bytes) : std::span<const uint8_t>{};
     if (observeHost_ && !gpuModel.empty() && block.isA2()) {
       // A delayed reserve already consumes this rig's latency budget,
       // even before its provider can acquire a lease. Count only siblings.
       block.a2Cells.hasCapacity = owner.hasA2Position(block);
     }
+    // Without a delay the stage runs on the CPU, but its host cells are still
+    // measured. The editor needs them to offer the GPU switch.
+    if (atLimit && !block.a2Delay) gpuModel = {};
     (*model)->a2LateCounted = (*model)->a2Settled = false;
     (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel, rigRate_,
-                            a2::providerConfig, limit || gpuProtection_.dropouts.load(std::memory_order_relaxed) != 0,
+                            a2::providerConfig, gpuProtection_.dropouts.load(std::memory_order_relaxed) != 0,
                             block.a2Delay, observeHost_ ? a2::ObservedBlock::frames(block.a2Observation) : rigFrames_,
                             observeHost_ ? &block.a2Cells : nullptr);
     block.a2Delay = (*model)->stage.gpuEligibility() == GpuEligibility::A2 &&
@@ -945,6 +957,7 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   deferredA2_.reset();
   reclaimRetired(false);
   a2LateStops_ = 0;
+  rig_->a2AtLimit = false;
   // A fresh host preparation has no playing positions to preserve.
   for (auto& block : rig_->blocks) block.a2Delay = false;
   for (auto& block : rig_->blocks)
@@ -1009,6 +1022,7 @@ void Processor::installBlock(BlockAsset asset, bool append,
     destination = std::find_if(rig->blocks.begin(), rig->blocks.end(),
         [&](const Block& item) { return item.asset.index() == block.asset.index(); });
   }
+  beginA2Edit(*rig);
   if (destination != rig->blocks.end()) {
     block.lane = destination->lane;
     const auto& previous = destination->settings;
@@ -1103,6 +1117,7 @@ bool Processor::removeBlock(std::size_t index) {
 bool Processor::removeBlockLocked(std::size_t index) {
   if (index >= rig_->blocks.size()) return false;
   auto rig = std::make_unique<Rig>(*rig_);
+  beginA2Edit(*rig);
   rig->blocks.erase(rig->blocks.begin() + index);
   publishRig(std::move(rig), RigChange::edit);
   flag_state_dirty();
@@ -1113,6 +1128,7 @@ bool Processor::moveBlock(std::size_t from, std::size_t to) {
   std::lock_guard lock(rigMutex_);
   if (from >= rig_->blocks.size() || to >= rig_->blocks.size() || from == to) return false;
   auto rig = std::make_unique<Rig>(*rig_);
+  beginA2Edit(*rig);
   const auto first = rig->blocks.begin();
   first[from].lane = first[to].lane;
   if (from < to)
@@ -1303,12 +1319,11 @@ bool Processor::stepHistory(bool redo) {
   if (source.empty()) return false;
 
   const auto& snapshot = source.back();
+  auto next = std::make_unique<Rig>();
   // At the late limit the saved delays are out of date. Only the positions
   // which are delayed now can stay so.
-  accountA2LateStops();
-  const bool limit = a2LateStops_ >= a2LateLimit;
-  const bool hasDelayMap = snapshot.hasA2DelayMap && !limit;
-  auto next = std::make_unique<Rig>();
+  beginA2Edit(*next);
+  const bool hasDelayMap = snapshot.hasA2DelayMap && !next->a2AtLimit;
   next->gpuRequested = rig_->gpuRequested;
   next->legacyCpuState = rig_->legacyCpuState;
   next->route = snapshot.route;
@@ -1380,7 +1395,7 @@ bool Processor::stepHistory(bool redo) {
     for (std::size_t index = 0; index < next->blocks.size(); ++index) {
       const auto& block = next->blocks[index];
       if (!block.settings.enabled || block.a2Delay || !block.isA2()) continue;
-      if (limit && !needsPreparation[index]) continue; // plays on without a delay
+      if (next->a2AtLimit && !needsPreparation[index]) continue; // plays on without a delay
       candidates.set(index);
       for (std::size_t previous = 0; previous < rig_->blocks.size(); ++previous) {
         const auto& old = rig_->blocks[previous];
@@ -1500,6 +1515,7 @@ bool Processor::setBlockSettingsLocked(std::size_t index, BlockSettings settings
   if (model && !settings.stereoIr) return false;
   if (current.settings == settings) return true;
   auto rig = std::make_unique<Rig>(*rig_);
+  beginA2Edit(*rig);
   auto& block = rig->blocks[index];
   block.settings = settings;
   const bool tierChanged = model && (*model)->stage.hasTiers() &&
@@ -1989,6 +2005,7 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
         rig->blocks[i].names = std::move((*savedNames)[i]);
     }
     std::lock_guard lock(rigMutex_);
+    beginA2Edit(*rig);
     if (rigPrepared_) prepareRestoredRig(*rig, change == RigChange::preset);
     publishRig(std::move(rig), change);
     return true;
