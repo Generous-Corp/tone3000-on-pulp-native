@@ -455,12 +455,18 @@ public:
                const pulp::audio::BufferView<const float>& input,
                pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
                const pulp::format::ProcessContext& context) override {
+    // Require four stable callbacks before admission. Once confirmed, keep
+    // processing the incoming samples across seeks and resets just as the CPU
+    // does. A changed size, invalid frame report or offline mode still stops it.
     const auto observed = observeHost_ ? published_.observe(observedBlock_,
-        output.num_samples(), context.is_realtime() && !context.reset_requested &&
-        !context.transport_jump && context.num_samples == static_cast<int>(output.num_samples()) &&
-        context.num_samples <= rigFrames_) : 0;
+        output.num_samples(), context.is_realtime() &&
+        context.num_samples == static_cast<int>(output.num_samples()) && context.num_samples <= rigFrames_,
+        context.reset_requested || context.transport_jump) : 0;
     const bool meterAudio = meterReaders_.load(std::memory_order_relaxed) != 0;
     RigRead read(*this);
+    // Take the ticket inside the reader lifetime. A control thread that
+    // observes this ticket must see either our reader or our finished audio.
+    if (observeHost_) a2Callbacks_.fetch_add(1);
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
     const auto injectedStamp = testA2CallbackClock_.load(std::memory_order_relaxed);
 #endif
@@ -478,14 +484,20 @@ public:
             return std::chrono::steady_clock::now();
           }())
         : std::chrono::steady_clock::time_point{};
+    if (!read.rig->hasA2Gpu) lastA2Callback_ = {};
     if (read.rig->hasA2Gpu) {
+      // The host can resume before the control worker has finished (or
+      // even noticed) a long stop. Never submit a cold GPU block then.
+      const auto previous = std::exchange(lastA2Callback_, start);
+      const bool paused = previous.time_since_epoch().count() && start - previous >= a2IdleLimit;
       const auto stamp = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
       for (const auto& block : read.rig->blocks) {
         if (!block.settings.enabled) continue;
         if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
           const bool current = !observeHost_ || (observed && observed == block.a2Observation);
           (*model)->stage.beginA2Callback(stamp > 0 ? static_cast<uint64_t>(stamp) : 0,
-                                         output.num_samples(), context.is_realtime(), current);
+                                         output.num_samples(), context.is_realtime(), current,
+                                         observeHost_ && paused);
         }
       }
     }
@@ -797,9 +809,12 @@ private:
   }
 
   static void accumulatePeak(std::atomic<float>& meter, float peak) noexcept {
-    float previous = meter.load(std::memory_order_relaxed);
-    while (peak > previous && !meter.compare_exchange_weak(
-        previous, peak, std::memory_order_relaxed)) {}
+    // Only the audio thread raises a peak. A reader can only consume it
+    // and reset to zero. If that happens between the load and store, the
+    // higher peak belongs to the next reading. No retry on the audio thread.
+    static_assert(std::atomic<float>::is_always_lock_free);
+    if (peak > meter.load(std::memory_order_relaxed))
+      meter.store(peak, std::memory_order_relaxed);
   }
 
   TunerInput tuner_;
@@ -885,8 +900,8 @@ private:
     bool waitingForShape() const noexcept {
       if (!settings.enabled || !a2Delay || !a2RetryFailure.empty() || !isA2()) return false;
       const auto& stage = std::get<ModelAsset>(asset)->stage;
-      // A stopped provider owns a lease until prepare. A later callback
-      // shape must not clear its stop latch or queue another promotion.
+      // A stopped provider still owns a lease. Only a fresh delayed
+      // reserve can promote, never the stopped node itself.
       if (stage.a2Prepared()) return false;
       return stage.a2PreparationReason() == "waiting_host_shape" ||
              (a2Cells.measured && a2Cells.any && stage.latencySamples() > 0 &&
@@ -940,8 +955,8 @@ private:
   // mutex, wait or retry. A promotion that wins first is an active provider
   // and follows the usual stop policy when the next shape no longer matches.
   class PublishedRig {
-    static constexpr std::uintptr_t pending = 1;
-    static_assert(alignof(Rig) >= 2 && std::atomic<std::uintptr_t>::is_always_lock_free);
+    static constexpr std::uintptr_t pending = 1, quiet = 2;
+    static_assert(alignof(Rig) >= 4 && std::atomic<std::uintptr_t>::is_always_lock_free);
     static_assert(std::atomic<bool>::is_always_lock_free);
     static std::uintptr_t bits(Rig* rig) noexcept { return reinterpret_cast<std::uintptr_t>(rig); }
     std::atomic<std::uintptr_t> value_;
@@ -949,26 +964,34 @@ private:
   public:
     explicit PublishedRig(Rig* rig) noexcept : value_(bits(rig)) {}
     void store(Rig* rig) noexcept { value_.store(bits(rig)); }
-    Rig* load() const noexcept { return reinterpret_cast<Rig*>(value_.load() & ~pending); }
+    Rig* load() noexcept {
+      // A returning reader cancels only an idle swap. Ordinary promotions
+      // still accept a concurrent callback of the confirmed size.
+      auto value = value_.load();
+      if (value & quiet) value = value_.fetch_and(~quiet);
+      return reinterpret_cast<Rig*>(value & ~(pending | quiet));
+    }
     void invalidate(auto reset) noexcept {
       invalidating_.store(true);
       value_.fetch_and(~pending);
       reset();
       invalidating_.store(false);
     }
-    a2::ObservedBlock::Token observe(a2::ObservedBlock& host, int count, bool continuous) noexcept {
+    a2::ObservedBlock::Token observe(a2::ObservedBlock& host, int count, bool valid,
+                                     bool transportChanged = false) noexcept {
       const auto shape = host.current();
-      if (!shape) return host.observe(count, continuous);
-      if (continuous && count == a2::ObservedBlock::frames(shape)) return shape;
-      invalidate([&] { host.observe(count, continuous); });
+      if (valid && shape && count == a2::ObservedBlock::frames(shape)) return shape;
+      if (!shape) return host.observe(count, valid && !transportChanged);
+      invalidate([&] { host.observe(count, valid && !transportChanged); });
       return 0;
     }
     // Control operations are serialized by rigMutex_. Only the callback
     // can clear this claim while the generation is being checked.
-    bool promote(Rig* next, auto stillCurrent) noexcept {
-      auto claim = value_.fetch_or(pending) | pending;
+    bool promote(Rig* next, auto stillCurrent, bool idle = false) noexcept {
+      const auto bit = idle ? quiet : pending;
+      auto claim = value_.fetch_or(bit) | bit;
       if (invalidating_.load() || !stillCurrent()) {
-        value_.fetch_and(~pending);
+        value_.fetch_and(~bit);
         return false;
       }
       return value_.compare_exchange_strong(claim, bits(next));
@@ -1022,6 +1045,16 @@ private:
   void exchangeRig(std::unique_ptr<Rig> rig);
   bool reclaimRetired(bool wait);
   bool retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock::Token shape) noexcept;
+  static constexpr auto a2IdleLimit = std::chrono::milliseconds(500);
+  static constexpr auto a2IdlePoll = a2IdleLimit / 2;
+  bool serviceA2ControlAt(std::chrono::steady_clock::time_point now);
+  bool parkA2(std::uint64_t callbacks) noexcept;
+  a2::ObservedBlock::Token controlShape() const noexcept {
+    // A confirmed shape persists while idle. Never reset audio-owned state
+    // from control, and never start a worker on pre-pause callbacks alone.
+    if (a2ParkedAt_ && a2Callbacks_.load() - *a2ParkedAt_ < 4) return 0;
+    return observedBlock_.current();
+  }
   void scheduleA2Observation() noexcept;
   void stopA2Observation() noexcept;
   static std::optional<HistoryKey> continuousEditKey(std::size_t index, const BlockSettings& before,
@@ -1052,6 +1085,8 @@ private:
   PublishedRig published_{rig_.get()};
   std::atomic<unsigned> readers_{0};
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  void (*testBeforeParkPublish_)(void*) = nullptr;
+  void* testParkContext_ = nullptr;
   std::atomic<std::uint64_t> testA2CallbackClock_{0}, testA2CallbackStep_{0};
 #endif
   std::atomic<int> tailSamples_{0};
@@ -1068,9 +1103,14 @@ private:
   bool observeHost_ = false;
 #endif
   a2::ObservedBlock observedBlock_;
+  std::atomic<std::uint64_t> a2Callbacks_{0};
+  std::optional<std::uint64_t> a2ParkedAt_;
+  std::uint64_t a2LastCount_ = 0;
+  std::chrono::steady_clock::time_point lastA2Callback_{}; // Audio writer only.
+  std::chrono::steady_clock::time_point a2IdleSince_{};
   std::mutex observationMutex_;
   std::condition_variable observationWake_;
-  bool observationPending_ = false, observationStop_ = false;
+  bool observationPending_ = false, observationWatch_ = false, observationStop_ = false;
   std::thread observationThread_;
   bool convertRate_ = false;
   std::string preferencesPath_;

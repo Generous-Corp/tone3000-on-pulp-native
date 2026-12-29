@@ -84,7 +84,7 @@ constexpr A2GpuExplanation explainA2Gpu(std::string_view reason) noexcept {
   if (reason == "deadline_missed")
     return {"A2 GPU missed an audio deadline. Using CPU.", "A2 deadline missed"};
   if (reason == "early_callback")
-    return {"The host called back too soon for A2 GPU audio. Using CPU.", "A2 callback too early"};
+    return {"The host called back too soon for A2 GPU audio. Using CPU. Pause playback before retrying.", "A2 callback too early"};
   if (reason == "delivery_stopped")
     return {"A2 GPU delivery stopped. Using CPU.", "A2 GPU stopped"};
   if (reason == "not_prepared")

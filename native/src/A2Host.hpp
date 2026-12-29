@@ -268,7 +268,7 @@ private:
     const auto stop = gap.required_ns ? (std::uint64_t{gap.required_ns} << 32) | gap.observed_ns
                                       : stoppedWithoutGap;
     stop_.store(stop, std::memory_order_release);
-    gpu.stopA2Delivery();
+    gpu.stopA2ForSchedule();
   }
 
   StageStatus status_{};

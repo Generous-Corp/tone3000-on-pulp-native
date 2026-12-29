@@ -20,6 +20,7 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <limits>
 #include <map>
 #include <memory>
@@ -161,6 +162,41 @@ struct NamStageTestAccess {
     return p;
   }
   static bool isolated(const Processor& p) { return p.preferencesPath_.empty(); }
+  static void checkMeterPeaks() {
+    auto p = fixedProcessor();
+    const auto write = [&](float x) {
+      p->accumulatePeak(p->inputMeterPeak_, x);
+      p->accumulatePeak(p->outputMeterPeaks_[0], x / 2);
+      p->accumulatePeak(p->outputMeterPeaks_[1], x / 4);
+      p->publishBlockPeaks(0, {x / 8, x / 16});
+    };
+    const auto read = [&] {
+      const auto main = p->takeMeterPeaks();
+      const auto block = p->takeBlockMeterPeaks(0);
+      return std::array{main.input, main.left, main.right, block.input, block.output};
+    };
+    constexpr std::array peaks{1.f, .5f, .25f, .125f, .0625f};
+    write(.75f);
+    write(1.f);
+    write(.25f);
+    check(read() == peaks && read() == std::array<float, 5>{}, "Meter max or consume changed");
+    std::atomic<bool> ready{false}, done{false};
+    std::array<float, 5> high{};
+    std::thread reader([&] {
+      const auto consume = [&] {
+        const auto values = read();
+        for (size_t i = 0; i < high.size(); ++i) high[i] = std::max(high[i], values[i]);
+      };
+      ready.store(true, std::memory_order_release);
+      while (!done.load(std::memory_order_acquire)) consume();
+      consume();
+    });
+    while (!ready.load(std::memory_order_acquire)) std::this_thread::yield();
+    for (int i = 0; i < 32768; ++i) write(i == 16384 ? 1.f : .25f);
+    done.store(true, std::memory_order_release);
+    reader.join();
+    check(high == peaks && read() == std::array<float, 5>{}, "Concurrent meter read lost a peak");
+  }
   static void checkObservedPublication() {
     Processor::Rig before, after;
     Processor::PublishedRig published(&before);
@@ -204,6 +240,14 @@ struct NamStageTestAccess {
           published.load() == &before, "A superseded token changed the rig");
     check(published.promote(&after, [&] { return published.observe(observed, 64, true) == observed.current() && published.load() == &before; }) &&
           published.load() == &after, "A matching callback cancelled a valid promotion");
+    for (int i = 0; i < 32; ++i) {
+      published.store(&before);
+      check(!published.promote(&after, [&] {
+              (void)published.load();
+              return true;
+            }, true) && published.load() == &before,
+            "Quiet promotion published after a concurrent load");
+    }
   }
   // A control edit can publish a rig prepared for an earlier observation of
   // the very same size. Advance just the audio-side observation, not the rig.
@@ -229,6 +273,18 @@ struct NamStageTestAccess {
   static bool observing(Processor& p) {
     std::lock_guard lock(p.observationMutex_);
     return p.observationPending_;
+  }
+  static bool simulateIdle(Processor& p, bool atLimit) {
+    return simulateGap(p, atLimit ? Processor::a2IdleLimit
+                                  : Processor::a2IdleLimit - std::chrono::nanoseconds(1));
+  }
+  static bool simulateGap(Processor& p, std::chrono::nanoseconds elapsed) {
+    const auto now = std::chrono::steady_clock::now();
+    p.serviceA2ControlAt(now);
+    std::unique_lock lock(p.rigMutex_);
+    const auto since = p.a2IdleSince_;
+    lock.unlock();
+    return p.serviceA2ControlAt(since + elapsed);
   }
   static auto holdControl(Processor& p) { return std::unique_lock(p.rigMutex_); }
   static void awaitIdle(Processor& p) {
@@ -297,6 +353,11 @@ struct NamStageTestAccess {
   }
   static void setProviderActive(NamStage& stage, bool active) {
     stage.gpu_->testProviderActive_.store(active, std::memory_order_relaxed);
+  }
+  static void setParkPublishHook(Processor& p, void (*hook)(void*), void* context) {
+    auto lock = holdControl(p);
+    p.testBeforeParkPublish_ = hook;
+    p.testParkContext_ = context;
   }
   static bool protectedDelivery(const NamStage& stage) {
     return stage.gpu_->a2Protected_.load(std::memory_order_relaxed);
@@ -1324,6 +1385,114 @@ void checkObservedStopMode(const Bytes& bytes) {
   check(!failures, "Only an offline render may wait on the A2 worker");
 }
 
+// A seek or wall-time-independent pause changes the input stream, not the
+// shape of an established audio callback. With no control service, compare
+// the complete processor output with an uninterrupted run and the delayed
+// stage output with the selected NAM running on the CPU.
+void checkTransportContinuity(const Bytes& bytes, bool high = false) {
+  for (const int frames : {32, 64, 128}) {
+    const auto render = [&](bool events, bool restart = false) {
+      Host host(makeObservedProcessor);
+      auto& p = static_cast<Processor&>(*host.processor());
+      p.loadCatalogAsset(bytes, true, false);
+      if (p.blockTierOptions(0).value().high() != high)
+        check(p.setBlockTier(p.catalogReplaceTarget(0).value(), p.restoreGeneration(), high),
+              "Failed to select the restart fixture tier");
+      p.setGpuRequested(true);
+      host.prepare(48000, 128, 2, 2);
+      check(!Access::simulateGap(p, std::chrono::seconds(10)) && !slots.live,
+            "Preparation without callbacks triggered a restart");
+      const auto root = t3k::fixtures::Json::parse(bytes);
+      auto reference = nam::get_dsp(root.at("config").at("submodels").at(high ? 1 : 0).at("model"));
+      reference->ResetAndPrewarm(48000, t3k::GpuNam::blockSize);
+      std::array<NAM_SAMPLE, delay> ring{};
+      std::array<NAM_SAMPLE, 128> due{}, expected{};
+      NAM_SAMPLE* input[]{due.data()};
+      NAM_SAMPLE* output[]{expected.data()};
+      std::vector<float> audio;
+      int position = 0;
+      bool heard = false;
+      const auto step = [&](pulp::format::ProcessContext ctx) {
+        ctx.num_samples = frames;
+        processHostContext(host, frames, ctx, position, &audio);
+        auto& stage = Access::stage(p, 0);
+        for (int i = 0; i < frames; ++i)
+          due[i] = std::exchange(ring[(position + i) % delay], stage.input()[i]);
+        if (position >= delay) reference->process(input, output, frames);
+        for (int i = 0; i < frames; ++i) {
+          check(std::abs(Access::output(stage)[i] - expected[i]) < 1e-6,
+                "Transport event changed delayed CPU history");
+          heard |= std::abs(expected[i]) > 1e-6;
+        }
+        position += frames;
+      };
+      {
+        auto held = Access::holdControl(p);
+        slots.simulateNext = true;
+        for (int i = 0; i < 4; ++i) step({});
+      }
+      Access::awaitIdle(p);
+      for (int i = 0; i < 64 * 128 / frames; ++i) step({});
+      auto& stage = Access::stage(p, 0);
+      const auto token = Access::observation(p);
+      const auto starts = slots.starts;
+      const auto submitted = Access::submitted(stage);
+      check(token && heard && Access::liveEngine(stage), "Transport test did not reach live delivery");
+      if (restart) {
+        // Pause on a partial quantum, then cover 160 ms including warmup
+        // and the first real handoff. Use a continuous signal, so an
+        // inserted silence or an incorrect ring position is observable.
+        step({});
+        check(Access::simulateGap(p, std::chrono::seconds(10)) && !slots.live,
+              "Long pause did not retire the provider");
+        {
+          auto held = Access::holdControl(p);
+          slots.simulateNext = true;
+          for (int i = 0; i < 4; ++i) step({});
+        }
+        Access::awaitIdle(p);
+        auto& resumed = Access::stage(p, 0);
+        constexpr unsigned hidden = Access::historyBlocks + t3k::a2::providerConfig.lead;
+        static_assert(Access::historyBlocks == 50);
+        check(!Access::liveEngine(resumed) && resumed.a2Status().tier &&
+              resumed.a2Status().tier->index == static_cast<unsigned>(high),
+              "Resume lost its selected tier or skipped the running delay");
+        for (int i = 0; i < 60 * 128 / frames; ++i) {
+          step({});
+          check(Access::liveEngine(resumed) == (Access::submitted(resumed) > hidden),
+                "GPU handoff skipped the history window or played too early");
+        }
+        check(Access::liveEngine(Access::stage(p, 0)) && p.latency_samples() == delay &&
+              !p.gpuStatus().dropoutBlocks, "Resume did not sustain aligned delivery");
+        return audio;
+      }
+      for (int callback = 0; callback < 64; ++callback) {
+        pulp::format::ProcessContext ctx{};
+        if (events) {
+          ctx.is_playing = callback != 8 && callback != 11;
+          ctx.transport_jump = callback == 1 || callback == 5 || (callback >= 16 && callback < 32);
+          ctx.ordinary_loop_wrap = callback == 5;
+          ctx.reset_requested = callback == 3 || callback == 9 || callback == 18;
+          // Advance only the injected monotonic clock, never sleep in process.
+          if (callback == 9) Access::pace(p, 4800);
+          if (callback == 12) Access::pace(p, 19200);
+        }
+        step(ctx);
+        const auto& stream = Access::stream(stage);
+        check(Access::observation(p) == token && &Access::stage(p, 0) == &stage && slots.starts == starts &&
+              stage.a2ProviderActive() && Access::liveEngine(stage) && !stream.shadowOnly && !stream.offlineShadow &&
+              stream.submitted == submitted + (callback + 1) * frames / 128 &&
+              p.gpuStatus().a2Refusal.empty() && p.latency_samples() == delay,
+              "Seek, reset, wrap or pause stopped an unchanged live shape");
+      }
+      return audio;
+    };
+    const auto uninterrupted = render(false);
+    check(render(true) == uninterrupted, "Transport changed the audio samples");
+    (void)render(false, true);
+  }
+}
+
 void checkObservedHost(const Bytes& bytes) {
   // Catch preference leakage even on machines where the saved tier is Lite.
   Host fixed(makeProcessor);
@@ -1344,8 +1513,14 @@ void checkObservedHost(const Bytes& bytes) {
           "Unstable or offline host admitted");
     for (int i = 0; i < 3; ++i) processHostBlock(host, frames);
     processHostBlock(host, frames, false, true);
-    for (int i = 0; i < 2; ++i) processHostBlock(host, frames);
+    for (int i = 0; i < 3; ++i) processHostBlock(host, frames);
     check(!Access::observation(p) && slots.attempts == attempts, "Stale callbacks survived reset");
+    pulp::format::ProcessContext jump{};
+    jump.num_samples = frames;
+    jump.transport_jump = true;
+    processHostContext(host, frames, jump, 0);
+    for (int i = 0; i < 2; ++i) processHostBlock(host, frames);
+    check(!Access::observation(p) && slots.attempts == attempts, "Stale callbacks survived seek");
     slots.simulateNext = true;
     for (int i = 0; i < 2; ++i) processHostBlock(host, frames);
     Access::awaitIdle(p);
@@ -2009,11 +2184,21 @@ void checkObservedOptInRace(const Bytes& bytes) {
   Access::awaitIdle(p);
   check(slots.starts == starts + 2 && slots.live == 1, "New shape was not reconsidered");
   checkMatchingCallbacks(host, 32);
-  const auto submitted = Access::submitted(Access::stage(p, 0));
+  auto& stage = Access::stage(p, 0);
+  const auto submitted = Access::submitted(stage);
+  const auto token = Access::observation(p);
   processHostBlock(host, 32, false, true);
+  for (int i = 0; i < 3; ++i) processHostBlock(host, 32);
+  check(token && Access::observation(p) == token && Access::submitted(stage) == submitted + 1 &&
+        p.gpuStatus().a2Refusal.empty() && slots.starts == starts + 2,
+        "A same-size transport reset disturbed the confirmed delivery generation");
+  // A genuinely replaced token must still suppress the old provider, even
+  // if the new generation happens to have the same callback size.
+  Access::replaceObservation(p, 32);
   for (int i = 0; i < 4; ++i) processHostBlock(host, 32);
-  check(p.gpuStatus().a2Refusal == "delivery_stopped" && Access::shadowContinuedWithoutGpu(Access::stage(p, 0), submitted),
-        "A same-size reset continued a previous delivery generation");
+  check(p.gpuStatus().a2Refusal == "delivery_stopped" &&
+        Access::shadowContinuedWithoutGpu(stage, submitted + 1),
+        "A changed generation with the same size kept the previous provider");
 }
 
 void checkObservedIdle(const Bytes& bytes) {
@@ -2037,6 +2222,218 @@ void checkObservedIdle(const Bytes& bytes) {
     check(!Access::observing(p) && !p.serviceA2Control() && p.gpuStatus().dropoutBlocks == 1 &&
           slots.attempts == attempts && p.latency_samples() == delay,
           "Dropout guard allowed observation to restart");
+  }
+}
+
+void startObservedForResume(Host& host, const Bytes& bytes) {
+  auto& p = static_cast<Processor&>(*host.processor());
+  const auto initial = slots.live;
+  p.loadCatalogAsset(bytes, true, false);
+  p.setGpuRequested(true);
+  host.prepare(48000, 128, 2, 2);
+  slots.simulateNext = true;
+  for (int i = 0; i < 4; ++i) processHostBlock(host, 64);
+  Access::awaitIdle(p);
+  checkMatchingCallbacks(host, 64);
+  processHostBlock(host, 64); // Preserve half a quantum across the swap.
+  check(slots.live == initial + 1 && Access::stage(p, 0).a2ProviderActive() &&
+        Access::observation(p) && p.latency_samples() == delay, "Missing confirmed A2 stage");
+}
+
+void resumeAfterIdle(Host& host, int frames = 64) {
+  auto& p = static_cast<Processor&>(*host.processor());
+  const auto starts = slots.starts;
+  const auto before = p.gpuStatus();
+  check(before.a2Refusal == "waiting_host_shape" && before.requested &&
+        before.latencySamples == delay && !before.activeA2GpuStages &&
+        t3k::describeGpuStatus(before).find("Waiting") != std::string::npos,
+        "Parked stage did not explain its CPU reserve");
+  slots.simulateNext = true;
+  for (int i = 0; i < 3; ++i) {
+    processHostBlock(host, frames);
+    p.serviceA2Control();
+    check(p.gpuStatus().a2Refusal == "waiting_host_shape" && slots.starts == starts,
+          "A2 restarted before four new callbacks");
+    const auto& stage = Access::stage(p, 0);
+    check(stage.a2ReserveOnly() && !stage.startupPadding() && p.latency_samples() == delay,
+          "Resume lost the delayed reserve");
+    bool heard = false;
+    for (int j = 0; j < frames; ++j) {
+      const auto value = Access::output(stage)[j];
+      check(std::isfinite(value) && std::abs(value) < .5f, "Spike at the first resumed quantum");
+      heard |= std::abs(value) > 1e-5;
+    }
+    check(heard, "Silence at the first resumed quantum");
+  }
+  processHostBlock(host, frames);
+  p.serviceA2Control();
+  Access::awaitIdle(p);
+  check(slots.starts == starts + 1 && Access::stage(p, 0).a2ProviderActive() &&
+        Access::observation(p) && p.latency_samples() == delay, "Four callbacks did not restart A2");
+  checkMatchingCallbacks(host, frames);
+  const auto after = p.gpuStatus();
+  check(after.a2Refusal.empty() && after.protectedCpuBlocks == before.protectedCpuBlocks &&
+        !after.dropoutBlocks, "Restarted stage retained a stop or tripped protection");
+}
+
+void checkObservedIdleResume(const Bytes& bytes) {
+  check(!slots.live, "Leaked slot before idle resume");
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  startObservedForResume(host, bytes);
+  const auto token = Access::observation(p);
+  for (int round = 0; round < 4; ++round) {
+    const auto starts = slots.starts;
+    const auto stops = slots.stops;
+    {
+      Access::Read held(p);
+      check(!Access::simulateGap(p, std::chrono::milliseconds(800)) && slots.live == 1,
+            "Parking started while an existing audio reader held the rig");
+    }
+    check(!Access::simulateIdle(p, false) && slots.live == 1 && slots.starts == starts,
+          "A2 crossed the idle threshold early");
+    check(Access::simulateIdle(p, true) && slots.stops == stops + 1 && !slots.live &&
+          Access::stage(p, 0).a2ReserveOnly(), "A2 failed to release the idle provider");
+    resumeAfterIdle(host);
+    check(Access::observation(p) == token && slots.live == 1, "Resume lost its observation or lease");
+  }
+}
+
+void checkObservedIdleFour(const Bytes& bytes) {
+  std::array<std::unique_ptr<Host>, 4> hosts;
+  for (auto& host : hosts) {
+    host = std::make_unique<Host>(makeObservedProcessor);
+    startObservedForResume(*host, bytes);
+  }
+  check(slots.live == 4, "Four independent A2 leases did not start");
+  const auto starts = slots.starts;
+  for (auto& host : hosts)
+    check(Access::simulateIdle(static_cast<Processor&>(*host->processor()), true),
+          "Independent A2 instance missed its idle threshold");
+  check(!slots.live && slots.starts == starts, "Idle reserve retained or started a provider");
+  for (auto& host : hosts) resumeAfterIdle(*host);
+  check(slots.live == 4 && slots.starts == starts + 4, "Four independent leases did not restart");
+}
+
+void checkObservedIdleStopModes(const Bytes& bytes) {
+  enum class Stop { offline, size, early };
+  for (const auto stop : {Stop::offline, Stop::size, Stop::early}) {
+    Host host(makeObservedProcessor);
+    auto& p = static_cast<Processor&>(*host.processor());
+    startObservedForResume(host, bytes);
+    if (stop == Stop::early) {
+      p.setA2CallbackClockForTest(300'000'000ULL, 0);
+      processHostBlock(host, 64);
+      p.setA2CallbackClockForTest(300'000'001ULL, 0);
+    }
+    processHostBlock(host, stop == Stop::size ? 32 : 64, stop == Stop::offline);
+    const auto status = p.gpuStatus();
+    check(!Access::stage(p, 0).a2ProviderActive() &&
+          status.a2Refusal == (stop == Stop::early ? "early_callback" : "delivery_stopped"),
+          "Stop-mode fixture did not stop A2 delivery");
+    check(Access::simulateIdle(p, true) && !slots.live, "Stopped A2 did not release its lease");
+    resumeAfterIdle(host, stop == Stop::size ? 32 : 64);
+  }
+}
+
+void checkObservedIdleProtection(const Bytes& bytes) {
+  {
+    Host host(makeObservedProcessor);
+    auto& p = static_cast<Processor&>(*host.processor());
+    startObservedForResume(host, bytes);
+    const auto starts = slots.starts;
+    Access::setProviderActive(Access::stage(p, 0), false);
+    processHostBlock(host, 64, true);
+    check(!Access::simulateIdle(p, true), "An offline callback hid a prior provider stop");
+    for (int i = 0; i < 10; ++i) processHostBlock(host, 64);
+    p.serviceA2Control();
+    check(slots.starts == starts && !p.gpuStatus().activeA2GpuStages,
+          "A provider fault was rearmed by a schedule stop");
+  }
+  for (const bool dropout : {false, true}) {
+    Host host(makeObservedProcessor);
+    auto& p = static_cast<Processor&>(*host.processor());
+    startObservedForResume(host, bytes);
+    if (dropout) Access::protection(p).dropouts.store(1);
+    else Access::setProviderActive(Access::stage(p, 0), false);
+    const auto starts = slots.starts;
+    check(!Access::simulateIdle(p, true) && slots.starts == starts && !p.gpuStatus().activeA2GpuStages &&
+          p.gpuStatus().dropoutBlocks == unsigned(dropout), "A real fault was retried after idle");
+    p.release();
+    check(!slots.live && slots.starts == slots.stops,
+          "A faulted stage retained its lease after explicit release");
+  }
+}
+
+// Force the real parkA2 path to stop between reserve preparation and
+// publication. Always bound the gate, including on assertion failure.
+struct ParkGate {
+  std::promise<void> entered, proceed;
+  bool timedOut = false;
+  static void wait(void* ptr) {
+    auto& gate = *static_cast<ParkGate*>(ptr);
+    gate.entered.set_value();
+    gate.timedOut = gate.proceed.get_future().wait_for(std::chrono::seconds(10)) !=
+                    std::future_status::ready;
+  }
+};
+
+void checkObservedIdleOverlap(const Bytes& bytes) {
+  using namespace std::chrono_literals;
+  for (int round = 0; round < 12; ++round) {
+    // The gate outlives every possible owner of the hook, even on failure.
+    ParkGate gate;
+    Host host(makeObservedProcessor);
+    auto& p = static_cast<Processor&>(*host.processor());
+    startObservedForResume(host, bytes);
+    const auto token = Access::observation(p);
+    auto* original = &Access::stage(p, 0);
+    const auto submitted = Access::submitted(*original);
+    Access::setParkPublishHook(p, ParkGate::wait, &gate);
+    auto park = std::async(std::launch::async, [&] { return Access::simulateIdle(p, true); });
+    check(gate.entered.get_future().wait_for(10s) == std::future_status::ready,
+          "Missing park publication");
+    if (round < 8) {
+      processHostBlock(host, 64);
+      processHostBlock(host, 64);
+      gate.proceed.set_value();
+      const auto parked = park.get();
+      Access::setParkPublishHook(p, nullptr, nullptr);
+      check(!gate.timedOut && !parked && &Access::stage(p, 0) == original &&
+            Access::observation(p) == token && slots.live == 1 && p.latency_samples() == delay &&
+            Access::stage(p, 0).a2ProviderActive() && Access::submitted(*original) == submitted + 1,
+            "A racing callback lost its original live provider");
+      check(Access::simulateIdle(p, true) && !slots.live && Access::stage(p, 0).a2ReserveOnly(),
+            "A subsequent pause lost its reserve");
+      resumeAfterIdle(host);
+    } else {
+      std::promise<void> entered;
+      auto release = std::async(std::launch::async, [&] {
+        entered.set_value();
+        p.release();
+      });
+      const bool started = entered.get_future().wait_for(10s) == std::future_status::ready;
+      const bool blocked = release.wait_for(1ms) == std::future_status::timeout;
+      gate.proceed.set_value();
+      const auto parked = park.get();
+      release.get();
+      Access::setParkPublishHook(p, nullptr, nullptr);
+      check(started && blocked && parked && !gate.timedOut && !slots.live,
+            "Release did not serialize with the idle swap");
+    }
+  }
+  check(!slots.live && slots.starts == slots.stops, "An idle overlap leaked a worker");
+}
+
+void checkObservedIdleRelease(const Bytes& bytes) {
+  for (const bool release : {false, true}) {
+    auto host = std::make_unique<Host>(makeObservedProcessor);
+    auto& p = static_cast<Processor&>(*host->processor());
+    startObservedForResume(*host, bytes);
+    check(Access::simulateIdle(p, true), "Missing reserve at close");
+    if (release) p.release();
+    host.reset();
+    check(!slots.live && slots.starts == slots.stops, "Closing with an idle reserve leaked a lease");
   }
 }
 
@@ -2568,13 +2965,13 @@ void checkFailures(const Bytes& bytes) {
 int main(int argc, char** argv) {
   try {
     check(argc == 2 || argc == 3,
-          "Supply a new preset path and optionally held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
+          "Supply a new preset path and optionally held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, idle-resume, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
     const std::string_view which = argc == 3 ? argv[2] : "";
     check(which.empty() || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
           which == "tier" || which == "preset" || which == "preset-reserve" ||
           which == "control-history" || which == "mix-preset" || which == "eq-history" ||
           which == "concurrent" || which == "process-clock" ||
-          which == "observed" || which == "stale-tier" || which == "fifth" ||
+          which == "observed" || which == "idle-resume" || which == "stale-tier" || which == "fifth" ||
           which == "history-reserve" || which == "history-cpu" ||
           which == "fifth-undo" || which == "fifth-preset" || which == "fifth-guard" ||
           which == "refused-preset" || which == "ineligible",
@@ -2594,6 +2991,10 @@ int main(int argc, char** argv) {
     if (which.empty() || which == "concurrent") checkConcurrentCallbacks(bytes);
     if (which.empty() || which == "process-clock") checkProductionProcessClock(bytes);
     if (which.empty() || which == "observed") {
+      checkObservedStopMode(bytes);
+      checkTransportContinuity(bytes);
+      checkTransportContinuity(history);
+      checkTransportContinuity(history, true);
       checkObservedHost(bytes);
       checkObservedPreset(bytes, argv[1]);
       checkObservedRelease(bytes);
@@ -2601,8 +3002,17 @@ int main(int argc, char** argv) {
       checkObservedRetry(bytes, true);
       checkObservedOptInRace(bytes);
       Access::checkObservedPublication();
-      checkObservedStopMode(bytes);
+      Access::checkMeterPeaks();
       checkObservedIdle(bytes);
+    }
+    if (which.empty() || which == "idle-resume") {
+      checkObservedIdleResume(bytes);
+      checkObservedIdleFour(bytes);
+      checkObservedIdleStopModes(bytes);
+      checkObservedIdleProtection(bytes);
+      checkObservedIdleOverlap(bytes);
+      checkObservedIdleRelease(bytes);
+      Access::checkObservedPublication();
     }
     if (which.empty() || which == "stale-tier") checkObservedStaleTier(bytes);
     if (which.empty() || which == "fifth") {

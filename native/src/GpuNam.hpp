@@ -176,11 +176,59 @@ private:
   friend struct NamStageTestAccess;
   friend struct RenderShadowReport;
 
+  // A new A2 engine needs real input history as well as transport lead.
+  // Round the validated causal convolutions and head up to whole blocks.
+  static constexpr std::size_t historyBlocks = [] {
+    std::size_t samples = A2Model::headKernel - 1;
+    for (std::size_t i = 0; i < A2Model::kernels.size(); ++i)
+      samples += (A2Model::kernels[i] - 1) * A2Model::dilations[i];
+    return (samples + quantum - 1) / quantum;
+  }();
+
+  // The delayed reserve must resume with the same causal history as the
+  // playing model. Only A2 stores these due inputs. The audio writer never
+  // waits or runs an extra model. Atomic slots let control warm a replacement
+  // even if playback returns. The rig exchange rejects any such overlap.
+  struct ResumeHistory {
+    static_assert(std::atomic<float>::is_always_lock_free);
+    static_assert(std::atomic<std::size_t>::is_always_lock_free);
+    std::array<std::atomic<float>, historyBlocks * quantum> due{};
+    std::atomic<std::size_t> next{0};
+
+    void append(const float* samples, std::size_t count) noexcept {
+      auto cursor = next.load(std::memory_order_relaxed);
+      for (std::size_t i = 0; i < count; ++i) {
+        due[cursor].store(samples[i], std::memory_order_relaxed);
+        if (++cursor == due.size()) cursor = 0;
+      }
+      next.store(cursor, std::memory_order_release);
+    }
+
+    void replay(nam::DSP& reserve) const {
+      // next is the oldest due sample. A simultaneous writer can mix
+      // generations here, but the reader count, callback ticket and quiet
+      // publication claim in parkA2 discard that replacement before use.
+      auto cursor = next.load(std::memory_order_acquire);
+      std::array<NAM_SAMPLE, quantum> input, output;
+      NAM_SAMPLE* in[]{input.data()};
+      NAM_SAMPLE* out[]{output.data()};
+      for (std::size_t block = 0; block < historyBlocks; ++block) {
+        for (auto& sample : input) {
+          const auto value = due[cursor].load(std::memory_order_relaxed);
+          sample = std::isfinite(value) ? value : 0.0f;
+          if (++cursor == due.size()) cursor = 0;
+        }
+        reserve.process(in, out, quantum);
+      }
+    }
+  };
+
   // One audio writer, even across rig publications. Only control copies
   // ownership. Neither a provider nor a shadow worker touches this state.
   struct InputHistory {
     std::vector<std::array<float, quantum>> inputs;
     std::vector<float> dry;
+    std::unique_ptr<ResumeHistory> resume;
     std::size_t write = 0, position = 0, dryPosition = 0, padding = 0;
   };
 
@@ -192,15 +240,6 @@ private:
     const std::shared_ptr<InputHistory> history;
     std::unique_ptr<nam::DSP> reserve;
   };
-
-  // A new A2 engine needs real input history as well as transport lead.
-  // Round the validated causal convolutions and head up to whole blocks.
-  static constexpr std::size_t historyBlocks = [] {
-    std::size_t samples = A2Model::headKernel - 1;
-    for (std::size_t i = 0; i < A2Model::kernels.size(); ++i)
-      samples += (A2Model::kernels[i] - 1) * A2Model::dilations[i];
-    return (samples + quantum - 1) / quantum;
-  }();
 
   // The same length for an A1 model, whose layers vary. Its heads are 1x1.
   // A model without history still needs one block to change over.
@@ -285,6 +324,7 @@ private:
     history.inputs.resize(leadBlocks + 1);
     history.dry.resize(history.inputs.size() * quantum);
     history.padding = history.dry.size();
+    if (a2_) history.resume = std::make_unique<ResumeHistory>();
   }
 
   // Share only input history and phase across a tier edit. The new tier's
@@ -317,7 +357,8 @@ private:
   // Replacing a protected model must not restart the provider, borrow
   // the playing DSP or change the delay seen by the host.
   static std::unique_ptr<GpuNam> delayedCpu(std::span<const uint8_t> bytes, uint32_t leadBlocks,
-                                            std::size_t selected, NamShadowObserver* observer) {
+                                            std::size_t selected, NamShadowObserver* observer,
+                                            bool keepA2History = true) {
     auto state = std::make_unique<NamCpuKernelState>();
     state->observer = observer;
     auto delayed = std::unique_ptr<GpuNam>(new GpuNam(Config{}, std::move(state)));
@@ -325,6 +366,7 @@ private:
     if (!delayed->prepareReserve(nlohmann::json::parse(bytes.begin(), bytes.end()), selected))
       return {};
     delayed->prepareDelay(leadBlocks);
+    if (keepA2History) delayed->delay_->history->resume = std::make_unique<ResumeHistory>();
     return delayed;
   }
 
@@ -338,7 +380,7 @@ private:
     if (model.eligibility != GpuEligibility::Eligible) return {};
 
     if (preserveGpuDelay) {
-      auto delayed = delayedCpu(bytes, lead, 0, observer);
+      auto delayed = delayedCpu(bytes, lead, 0, observer, false);
       if (!delayed) problem = "CPU reserve preparation failed";
       return delayed;
     }
@@ -515,6 +557,14 @@ public:
     if (a2_) a2Protected_.store(true, std::memory_order_relaxed);
   }
 
+  void stopA2ForSchedule() noexcept {
+    // Sample the raw provider *before* the first local stop. An untimed
+    // shadow block can subsequently cause NoCallbackTiming. An earlier
+    // fault must never acquire permission to restart from a host event.
+    a2StoppedByHost_.store(a2CanSubmit(), std::memory_order_release);
+    stopA2Delivery();
+  }
+
   // Audio writer only. Applies to the shadow after a stop.
   void setOffline(bool offline) noexcept { offline_ = offline; }
 
@@ -579,6 +629,7 @@ public:
           if (bridge_ != Bridge::None) playBridge(output + offset, count, rendered);
         }
       }
+      if (delay.resume) delay.resume->append(slot, count);
       std::copy_n(input + offset, count, slot);
       offset += count;
       delay.padding -= std::min(delay.padding, count);
@@ -988,7 +1039,7 @@ private:
   std::atomic<bool> testProviderActive_{true};
 #endif
   static_assert(std::atomic<bool>::is_always_lock_free);
-  std::atomic<bool> a2Protected_{false};
+  std::atomic<bool> a2Protected_{false}, a2StoppedByHost_{false};
   std::atomic<bool> deliveryReady_{true};
   Delivery hidden_{};
   Path path_ = Path::Priming;
