@@ -163,7 +163,12 @@ public:
     }
     if (!job_.is_finished()) return false;
     const auto response = std::exchange(response_, {});
-    const auto reply = nlohmann::json::parse(response->body, nullptr, false);
+    // Transport failures are intentionally non-JSON, even when the HTTP
+    // layer supplied a partial body before reporting the error. Parse an empty
+    // document so stale or partial error payloads cannot erase a saved grant.
+    const auto reply = response->error.empty()
+        ? nlohmann::json::parse(response->body, nullptr, false)
+        : nlohmann::json{};
     const auto text = [&reply](const char* key) -> std::string {
       if (!reply.is_object() || !reply.contains(key) || !reply[key].is_string()) return {};
       return reply[key].get<std::string>();

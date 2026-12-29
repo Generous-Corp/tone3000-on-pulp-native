@@ -83,7 +83,9 @@ inline pulp::runtime::HttpResponse catalogTransfer(pulp::runtime::BackgroundJobC
         return true;
       },
   });
-  response.body = std::move(body);
+  // A transport failure may arrive after Pulp has delivered a partial
+  // response. Never let that partial body reach an auth/catalog parser.
+  response.body = response.error.empty() ? std::move(body) : std::string{};
   return response;
 }
 
