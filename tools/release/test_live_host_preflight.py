@@ -82,6 +82,9 @@ class LiveHostPreflight(unittest.TestCase):
                 self.assertEqual(report["installed_module"]["inode"], self.module.stat().st_ino)
                 self.assertEqual(report["installed_module"]["device"], self.module.stat().st_dev)
                 self.assertEqual(report["required_collection_size"], 90)
+                fields = set(report["required_receipt_fields"])
+                self.assertIn("signin_record_sha256", fields)
+                self.assertFalse(fields & {"catalog_auth_persisted", "explicit_logout"})
                 self.assertEqual(len(report["cells"]), 18)
                 self.assertTrue(all(row["result"] == "pending" for row in report["manual_checklist"]))
                 for row in report["cells"]:
