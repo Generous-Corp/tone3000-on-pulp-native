@@ -249,6 +249,7 @@ def _check_a1(receipt, previous_end, latest):
         found = A1_STATUS.fullmatch(text)
         require(found, f"A1 {name} does not show uninterrupted A1 audio on the GPU: {text}")
         validate_a1_gpu_binding(row["a1_gpu_binding"], receipt["sample_rate"], text)
+        require(row["a1_gpu_binding"]["stage_count"] == 1, "the A1 observation needs one A1 model")
         samples.append((timestamp_value(sample["utc"]), int(found[1]),
                         _file(sample["screenshot"], f"A1 {name} screenshot", IMAGES)))
     (start, before, first), (end, after, second) = samples

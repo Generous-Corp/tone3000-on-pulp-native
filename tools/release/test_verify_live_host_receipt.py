@@ -1095,7 +1095,13 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         def edit(change):
             return lambda receipt: change(receipt["a1_gpu_observation"], receipt)
         line = "GPU audio · GPU blocks {} · Fallback {} · +{} samples"
+
+        def three_models(a1, _):
+            a1["a1_gpu_binding"] = self.a1_binding(48000, 3)
+            for name, blocks in (("play_start", 10), ("play_end", 310)):
+                a1[name]["text"] = line.format(blocks, 0, 1152)
         for change, message in (
+                (three_models, "needs one A1 model"),
                 (lambda a1, receipt: receipt.pop("a1_gpu_observation"), "A1 observation only in the one-instance"),
                 (lambda a1, receipt: a1.update(result="cpu"), "one exact A1 observation"),
                 (lambda a1, receipt: a1.update(extra=1), "one exact A1 observation"),

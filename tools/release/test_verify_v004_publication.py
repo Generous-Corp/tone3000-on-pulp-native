@@ -402,7 +402,7 @@ class CpuPublication(unittest.TestCase):
         self.record.update(a2_execution="cpu", bundle_sha256_by_format={
             **self.record["bundle_sha256_by_format"], "VST3": "2" * 64, "CLAP": "3" * 64, "AU": "4" * 64})
         self.report = {
-            "mode": "a2-on-cpu", "check": "5" * 64, "passed": True, "unchanged": True,
+            "mode": "a2-on-cpu", "check": "5" * 64, "model": gate.live_gate.A2_MODEL_SHA256, "passed": True, "unchanged": True,
             "bundle_problems": [], "status_problems": [],
             "bundles": {"/b/T.vst3": "2" * 64, "/b/T.clap": "3" * 64, "/b/T.component": "4" * 64},
             "runs": [{"key": f"{suffix}-{tier}-{rate}-{frames}-{count}", "passed": True, "problems": []}
@@ -435,8 +435,16 @@ class CpuPublication(unittest.TestCase):
             self.assertEqual(result["a2_cpu_report_sha256"], hashlib.sha256(
                 (self.base.root / "cpu report.json").read_bytes()).hexdigest())
             self.assertIsNone(result["a2_timing_manifest_sha256"])
-        late = dict(self.report["runs"][3], passed=False, problems=["late"], repeatable=True)
-        self.publish(report=dict(self.report, runs=[late, *self.report["runs"]]))
+        problem = "start: 1 late callbacks (longest took 809 us, latest began 85 us late)"
+        late = dict(self.report["runs"][3], passed=False, problems=[problem], repeatable=True)
+        self.publish(report=dict(self.report, runs=[late, late, *self.report["runs"]]))
+        self.publish(report=dict(self.report, runs=[late] * 3 + self.report["runs"]), reject="unexpected repeat")
+        # The recorded problems decide, not only the flag beside them.
+        for problems in ([], ["start, instance 1: 0 callbacks like GPU sound and 1 with wrong sound"],
+                         [problem, "start: 1 A2 GPU workers"], [problem + " and wrong sound"]):
+            with self.subTest(problems=problems):
+                self.publish(report=dict(self.report, runs=[dict(late, problems=problems), *self.report["runs"]]),
+                             reject="unexpected repeat")
 
     def test_each_cpu_input_is_required_and_pinned(self):
         for flag in ("--a2-cpu-report", "--a2-cpu-report-sha256", "--a2-cpu-check-sha256"):
@@ -454,6 +462,7 @@ class CpuPublication(unittest.TestCase):
         unknown = {path.replace(".clap", ".lv2"): pin for path, pin in bundles.items()}
         for change, reason in (
                 ({"mode": None}, "expected an A2 CPU"), ({"mode": "gpu"}, "expected an A2 CPU"),
+                ({"model": "8" * 64}, "another model"), ({"model": None}, "another model"),
                 ({"passed": False}, "did not pass"), ({"passed": 1}, "did not pass"), ({"unchanged": False}, "did not pass"),
                 ({"bundle_problems": ["x"]}, "did not pass"), ({"status_problems": ["x"]}, "did not pass"),
                 ({"runs": []}, "all 36 settings"), ({"runs": runs[1:]}, "all 36 settings"),
@@ -470,7 +479,7 @@ class CpuPublication(unittest.TestCase):
 
     def test_cpu_and_gpu_evidence_do_not_mix(self):
         for change in ({"a2_execution": None}, {"a2_execution": "gpu"}, {"a2_release_pair": ["a", "b"]},
-                       {"a2_timing_manifest_sha256": "a" * 64}):
+                       {"a2_timing_manifest_sha256": "a" * 64}, {"a2_gpu_audio": True}, {"a2_gpu_audio": None}):
             with self.subTest(change=change):
                 self.publish(record={**self.record, **change}, reject="receipt for A2 on the CPU")
         self.publish(record=self.base.record, reject="receipt for A2 on the CPU")
@@ -482,6 +491,15 @@ class CpuPublication(unittest.TestCase):
         with patch.object(gate, "A2_ON_CPU", False), redirect_stdout(io.StringIO()), \
                 self.assertRaisesRegex(SystemExit, "cannot stand in"):
             gate.main([*gpu, "--a2-cpu-check-sha256", "5" * 64])
+
+    def test_a_receipt_for_a2_on_the_cpu_cannot_publish_a_gpu_release(self):
+        self.base.receipt.write_text(json.dumps(dict(self.base.record, a2_execution="cpu")))
+        self.base.pin = hashlib.sha256(self.base.receipt.read_bytes()).hexdigest()
+        gpu = self.base.arguments("draft", self.base.args.a2_calibration_receipt_sha256,
+                                  self.base.args.a2_timing_manifest_sha256)
+        with patch.object(gate, "A2_ON_CPU", False), redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(SystemExit, "for A2 on the CPU"):
+            gate.main(gpu)
 
 
 if __name__ == "__main__":

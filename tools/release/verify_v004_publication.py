@@ -1,5 +1,6 @@
 """Read-only GitHub check for the approved v0.0.4 release and its two pinned assets."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -30,10 +31,11 @@ APPROVED_SDK_STAMPS = (
     "1.321.0", "235132f6f963a7aed8a2f1f8505a7eb780dca90f", "34b40be8613254ef6e726db2c1f856707f9fbfb5",
 )
 
-A2_GPU_FIELDS = {"a2_calibration_receipt_sha256", "a2_timing_manifest_sha256", "a2_release_pair"}
 A2_INPUTS = ("a2_calibration_receipt", "a2_calibration_receipt_sha256", "a2_calibration_provider_build",
              "a2_calibration_dir", "a2_timing_manifest", "a2_timing_manifest_sha256")
 CPU_CHECK_INPUTS = ("a2_cpu_report", "a2_cpu_report_sha256", "a2_cpu_check_sha256")
+# The only problem that allows a repeat, as the check writes it. Wrong sound never does.
+LATE = re.compile(r"[a-z0-9 _-]+: [1-9][0-9]* late callbacks \(longest took [0-9]+ us, latest began [0-9]+ us late\)")
 CPU_CHECK_FORMATS = {".vst3": "VST3", ".clap": "CLAP", ".component": "AU"}
 CPU_CHECK_SETTINGS = {f"{tier}-{rate}-{frames}-{instances}" for tier in ("lite", "full")
                       for rate in (44100, 48000, 96000) for frames in (32, 64, 128) for instances in (1, 4)}
@@ -138,11 +140,12 @@ def verify(args):
     # cannot qualify an uncalibrated rehearsal for publication.
     calibration, timing = args.a2_calibration_receipt_sha256, args.a2_timing_manifest_sha256
     if A2_ON_CPU:
-        require(receipt.get("a2_execution") == "cpu" and not A2_GPU_FIELDS & set(receipt)
+        require({k: v for k, v in receipt.items() if k.startswith("a2_")} == {"a2_execution": "cpu"}
                 and all(getattr(args, name) is None for name in A2_INPUTS),
                 "v0.0.4 needs an installer receipt for A2 on the CPU and no A2 calibration or timing")
         verify_cpu_report(args, receipt)
     else:
+        require("a2_execution" not in receipt, "the installer receipt is for A2 on the CPU")
         require(all(getattr(args, name) is None for name in CPU_CHECK_INPUTS),
                 "an A2 CPU sound report cannot stand in for A2 on the GPU")
         verify_a2_pins(args, receipt, calibration, timing)
@@ -161,6 +164,7 @@ def verify_cpu_report(args, receipt):
     report = live_gate.read_json(args.a2_cpu_report, args.a2_cpu_report_sha256)
     require(isinstance(report, dict) and report.get("mode") == "a2-on-cpu", "expected an A2 CPU sound report")
     require(report.get("check") == args.a2_cpu_check_sha256, "another check wrote the A2 CPU sound report")
+    require(report.get("model") == live_gate.A2_MODEL_SHA256, "the A2 CPU sound report used another model")
     require(report.get("passed") is True and report.get("unchanged") is True
             and report.get("bundle_problems") == [] and report.get("status_problems") == [],
             "the A2 CPU sound report did not pass")
@@ -170,11 +174,14 @@ def verify_cpu_report(args, receipt):
             "the A2 CPU sound report needs one VST3, one CLAP and one AU")
     for fmt, digest in zip(formats, bundles.values()):
         require(digest == receipt["bundle_sha256_by_format"][fmt], f"the A2 CPU sound report is for another {fmt} bundle")
-    # A setting may be repeated only after late callbacks with the right sound. Its last run counts.
-    last = {}
+    # A setting may be repeated only after late callbacks with the right sound, at most twice.
+    # Its last run counts.
+    last, count = {}, Counter()
     for run in report["runs"]:
         before = last.get(run["key"])
-        require(before is None or before["passed"] is False and before.get("repeatable") is True,
+        count[run["key"]] += 1
+        require(before is None or before["passed"] is False and before.get("repeatable") is True
+                and before["problems"] and all(map(LATE.fullmatch, before["problems"])) and count[run["key"]] <= 3,
                 f"unexpected repeat in the A2 CPU sound report: {run['key']}")
         last[run["key"]] = run
     require(set(last) == {f"{suffix[1:]}-{setting}" for suffix in CPU_CHECK_FORMATS for setting in CPU_CHECK_SETTINGS}
