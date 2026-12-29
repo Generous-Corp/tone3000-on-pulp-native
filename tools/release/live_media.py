@@ -72,9 +72,15 @@ def is_recording(data):
     if at != end or len(layout) < 16:
         return False
     tag, channels, rate, per_second, align, bits = struct.unpack_from("<HHIIHH", layout)
-    # The extensible form names the coding further on, in an extension of 22 bytes or more.
-    if tag == 0xFFFE and len(layout) >= 40 and 22 <= struct.unpack_from("<H", layout, 16)[0] <= len(layout) - 18:
-        tag = {1: 1, 3: 3}.get(struct.unpack_from("<I", layout, 24)[0]) if layout[28:40] == SUBTYPE else None
+    # The format chunk has three accepted forms: plain, plain with an empty extension,
+    # and extensible, which names the coding in its subtype. Refuse every other one.
+    if tag in (1, 3):
+        if layout[16:] not in (b"", b"\0\0"):
+            return False
+    elif tag == 0xFFFE and len(layout) == 40 and layout[16:18] == b"\x16\0" and layout[28:] == SUBTYPE:
+        tag = struct.unpack_from("<I", layout, 24)[0]
+    else:
+        return False
     if bits not in {1: (8, 16, 24, 32), 3: (32, 64)}.get(tag, ()) or not (channels and rate):
         return False
     sound = len(found.get(b"data", b""))

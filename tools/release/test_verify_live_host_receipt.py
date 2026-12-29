@@ -838,8 +838,12 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
 
         def resized(data):
             return b"RIFF" + struct.pack("<I", len(data) - 8) + data[8:]
+        def formatted(tail):
+            body = (b"WAVEfmt " + struct.pack("<IHHIIHH", 16 + len(tail), 1, 2, 48000, 192000, 4, 16) + tail
+                    + bytes(len(tail) % 2) + b"data" + struct.pack("<I", 8) + bytes(8))
+            return b"RIFF" + struct.pack("<I", len(body)) + body
         for whole, valid in ((is_image, (png("a"), image(), image((1, 1, 16, 6, 0, 0, 0), bytes(9)))),
-                             (is_recording, (wav("take"), sound(), extensible,
+                             (is_recording, (wav("take"), sound(), extensible, formatted(bytes(2)),
                                              listed((b"LIST", b"INFO"), (b"LIST", b"adtl")),
                                              listed((b"note", b"odd"))))):
             for data in valid:
@@ -865,6 +869,9 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                            ("unpadded inner chunk", resized(listed((b"note", b"odd"))[:-1] + b"LIST\0\0\0\0")),
                            ("second audio", listed((b"data", bytes(4)))),
                            ("second format", listed((b"fmt ", bytes(16)))),
+                           ("17-byte format", formatted(bytes(1))),
+                           ("18-byte format with an extension", formatted(b"\1\0")),
+                           ("40-byte plain format", formatted(bytes(24))),
                            ("short extension", extended(float_subtype, 0)),
                            ("sixteen-bit float", sound(layout=(3, 2, 48000, 192000, 4, 16))),
                            ("unknown subtype", extended(float_subtype[:2] + bytes(14))),
