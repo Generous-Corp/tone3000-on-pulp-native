@@ -48,6 +48,10 @@ def is_image(data):
             and max(rows[::line]) <= 4)
 
 
+# The fixed tail of the PCM and float subtype identifiers in an extensible WAV.
+SUBTYPE = bytes.fromhex("000010008000 00aa00389b71".replace(" ", ""))
+
+
 def is_recording(data):
     """A PCM or float WAV whose chunks fill the file and whose audio is whole frames."""
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
@@ -58,7 +62,8 @@ def is_recording(data):
     at, found = 12, {}
     while at + 8 <= end:
         kind, length = struct.unpack_from("<4sI", data, at)
-        if at + 8 + length > end or kind in found:
+        # Metadata chunks such as LIST may repeat. The format and the audio may not.
+        if at + 8 + length > end or (kind in found and kind in (b"fmt ", b"data")):
             return False
         found[kind] = data[at + 8:at + 8 + length]
         at += 8 + length + length % 2
@@ -67,7 +72,7 @@ def is_recording(data):
         return False
     tag, channels, rate, per_second, align, bits = struct.unpack_from("<HHIIHH", layout)
     if tag == 0xFFFE and len(layout) >= 40:  # the extensible form names the coding further on
-        tag = struct.unpack_from("<H", layout, 24)[0]
+        tag = {1: 1, 3: 3}.get(struct.unpack_from("<I", layout, 24)[0]) if layout[28:40] == SUBTYPE else None
     if tag not in (1, 3) or bits not in (8, 16, 24, 32, 64) or not (channels and rate):
         return False
     sound = len(found.get(b"data", b""))

@@ -61,6 +61,8 @@ def _sample(value, name, labels, added):
     # The plug-in says "GPU selected" from a stream's first CPU block on, and "GPU audio" only before it.
     require(value["text"].startswith("GPU selected") == (found[2] != "0"),
             f"{name} shows a label and a fallback count the plug-in never prints together: {value['text']}")
+    # The plug-in names the GPU only after a block has come back from it.
+    require(int(found[1]) > 0, f"{name} claims the GPU before any GPU block: {value['text']}")
     return (timestamp_value(value["utc"]), int(found[1]), int(found[2]),
             _file(value["screenshot"], f"{name} screenshot", IMAGES))
 
@@ -198,6 +200,7 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
         captures.append(capture)
         references.add(reference)
     require(captures[0] is None or captures[0] != captures[1], "Lite and Full name the same recording")
+    require(not set(captures) & (references - {None}), "one tier's live recording is the other's CPU reference")
     status = receipt["gpu_status_message"]
     if isinstance(status, dict):
         status = status.get("message", status.get("status"))
