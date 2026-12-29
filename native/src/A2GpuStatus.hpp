@@ -81,8 +81,10 @@ constexpr A2GpuExplanation explainA2Gpu(std::string_view reason) noexcept {
     return {"The A2 GPU provider is unavailable. Using CPU.", "No A2 provider"};
   if (reason == "provider_disabled")
     return {"A2 GPU is disabled for this host. Using CPU.", "GPU disabled"};
+  if (reason == "deadline_limit")
+    return {"A2 GPU missed three deadlines. Using CPU until the host prepares audio again.", "A2 on CPU"};
   if (reason == "deadline_missed")
-    return {"A2 GPU missed an audio deadline. Using CPU.", "A2 deadline missed"};
+    return {"A2 GPU missed an audio deadline. Using CPU. Pause playback before retrying.", "A2 deadline missed"};
   if (reason == "early_callback")
     return {"The host called back too soon for A2 GPU audio. Using CPU. Pause playback before retrying.", "A2 callback too early"};
   if (reason == "delivery_stopped")

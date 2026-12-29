@@ -76,7 +76,8 @@ if the host supplies no playhead jump flag.
    inactivity. The 250 ms check interval and preparation time affect when
    the slot actually returns. The 0.4-second pause should keep the stream.
    For a longer pause, also exercise a return before the slot is released.
-   Verify that the delayed CPU reserve takes over on each processor.
+   Continue playback without another pause. Verify that the delayed CPU
+   reserve takes over and the stopped slot returns on each processor.
    Compare every resumed sample from the first callback through handoff
    against an uninterrupted CPU reference with the same delay. Check for
    unchanged latency and no gaps, silence or clicks. The delayed CPU
@@ -89,8 +90,14 @@ if the host supplies no playhead jump flag.
    second bounce. Returning to the previous size while callbacks continue
    must leave delivery stopped. After a long gap, verify that a fresh,
    eligible stream can start at the observed size. An actual provider
-   failure, late block or dropout must remain on CPU until a fresh
-   preparation.
+   failure or dropout must remain on CPU until a fresh preparation.
+   For deadline failures, check two retries after separate long pauses.
+   After the third stop, the failed stage must keep its delayed CPU reserve
+   and the processor must start no new stream until a new preparation. In a
+   rig with several stages, a healthy stage that is already playing from the
+   GPU can continue. If an edit has just started a new stream when the third
+   stop is counted, that stream moves to the CPU as well. The delay which that
+   edit added can stay until playback is prepared again.
 5. Repeat with four instances and the editor closed. Record callbacks
    while the transport is stopped and with an unselected or bypassed track.
    Include Dynamic Plug-In Processing in Pro Tools and the REAPER settings
@@ -270,6 +277,9 @@ did not grant the plug-in's worker its priority. Every instance must show
 but that cell does not qualify, even with uninterrupted GPU delivery. The
 measured timing evidence covers only the plug-in's own real-time worker.
 A CPU cell cannot name an A2 worker.
+
+Restoring a state during playback can let a few milliseconds of unprocessed
+input through.
 
 At 44.1 kHz, restoring a state during playback can slightly change the model's
 high-frequency detail until playback is prepared again. The delay does not
