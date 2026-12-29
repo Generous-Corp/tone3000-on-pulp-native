@@ -231,7 +231,7 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
       reserved.eq = block.eq;
       reserved.eqHistory = block.eqHistory;
       block = std::move(reserved);
-      if (block.a2Cells.select(observedBlock_.current(), {}).eligible) vacancies.set(i);
+      if (block.a2Cells.select(controlShape(), {}).eligible) vacancies.set(i);
     }
   }
   // A direct opt-in or multi-model edit can span a shape change, even
@@ -241,7 +241,7 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
     for (std::size_t i = 0; i < rig->blocks.size(); ++i) {
       auto& block = rig->blocks[i];
       if (!block.a2Observation || !block.a2Delay || !block.settings.enabled ||
-          (block.a2Observation == observedBlock_.current() && !gpuProtection_.dropouts.load()) ||
+          (block.a2Observation == controlShape() && !gpuProtection_.dropouts.load()) ||
           std::ranges::find(rig_->blocks, block.asset, &Block::asset) != rig_->blocks.end()) continue;
       // Discard only the unplayed provider. A tier edit must still
       // inherit the original live slot's delay and compatible EQ history.
@@ -299,7 +299,7 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
   // Carried retries alone must not add a wait to unrelated control edits.
   deferredA2_ = pending;
   if (reclaimRetired(releasing || newPending) && pending.any() &&
-      retryA2(pending, observedBlock_.current())) deferredA2_.reset();
+      retryA2(pending, controlShape())) deferredA2_.reset();
   scheduleA2Observation();
 }
 
@@ -327,7 +327,7 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
   // The logical edit is already committed. Never prepare the published
   // reserve in place, copy its audio cursors, or record another undo step.
   // Only a missing or superseded observation leaves a capacity retry owed.
-  const auto stale = [&] { return observeHost_ && (!shape || shape != observedBlock_.current()); };
+  const auto stale = [&] { return observeHost_ && (!shape || shape != controlShape()); };
   if (!rig_->gpuRequested || rig_->route || gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
   if (stale()) return false;
   try {
@@ -427,7 +427,7 @@ void Processor::stopA2Observation() noexcept {
   {
     std::lock_guard guard(observationMutex_);
     observationStop_ = true;
-    observationPending_ = false;
+    observationPending_ = observationWatch_ = false;
   }
   observationWake_.notify_one();
   if (observationThread_.joinable()) observationThread_.join();
@@ -448,19 +448,31 @@ void Processor::scheduleA2Observation() noexcept {
         return std::ranges::any_of(rig->blocks, &Block::a2Delay);
       }));
   std::lock_guard guard(observationMutex_);
-  if (needed == observationPending_ && (!needed || observationThread_.joinable())) return;
+  const bool watch = rigPrepared_ && promote && (rig_->hasA2Gpu || (a2ParkedAt_ && needed));
+  if (watch && !observationWatch_) {
+    a2IdleSince_ = std::chrono::steady_clock::now();
+    a2LastCount_ = a2Callbacks_.load();
+  }
+  if (needed == observationPending_ && watch == observationWatch_ &&
+      ((!needed && !watch) || observationThread_.joinable())) return;
+  observationWatch_ = watch;
   observationPending_ = needed;
-  if (needed && !observationThread_.joinable()) {
+  if ((needed || watch) && !observationThread_.joinable()) {
     observationStop_ = false;
     try {
       observationThread_ = std::thread([this] {
         std::unique_lock worker(observationMutex_);
         while (!observationStop_) {
-          observationWake_.wait(worker, [this] { return observationPending_ || observationStop_; });
+          observationWake_.wait(worker, [this] { return observationPending_ || observationWatch_ || observationStop_; });
           a2::ObservationBackoff idle;
-          while (observationPending_ && !observationStop_) {
-            if (observationWake_.wait_for(worker, idle.next(),
-                  [this] { return observationStop_ || !observationPending_; })) break;
+          while ((observationPending_ || observationWatch_) && !observationStop_) {
+            const bool pending = observationPending_;
+            const auto delay = pending ? idle.next() : a2IdlePoll;
+            const auto interval = observationWatch_ ? std::min(delay, a2IdlePoll) : delay;
+            if (observationWake_.wait_for(worker, interval, [this, pending] {
+                  return observationStop_ || observationPending_ != pending ||
+                         (!pending && !observationWatch_);
+                })) break;
             worker.unlock();
             // Even without a confirmed shape, reclaim retired leases and
             // notice protection that tripped since the last control edit.
@@ -477,11 +489,84 @@ void Processor::scheduleA2Observation() noexcept {
   observationWake_.notify_all();
 }
 
+// Build an idle reserve from past inputs. Never carry the outgoing worker
+// or lease. Only a host interruption allows a new start.
+bool Processor::parkA2(std::uint64_t callbacks) noexcept {
+  // The ticket is sampled before this check. Reject an existing writer
+  // before reading history. Any later one changes the ticket, including
+  // a writer which wraps the ring and leaves its cursor unchanged.
+  if (readers_.load()) return false;
+  try {
+    auto next = std::make_unique<Rig>(*rig_);
+    const auto leaves = [](const Block& block) {
+      return block.settings.enabled && block.a2Delay &&
+             std::get<ModelAsset>(block.asset)->stage.idleAction() == NamStage::IdleAction::park;
+    };
+    std::bitset<maxBlocks> leaving;
+    for (std::size_t i = 0; i < next->blocks.size(); ++i) {
+      auto& block = next->blocks[i];
+      if (!leaves(rig_->blocks[i])) continue;
+      leaving.set(i);
+      const auto& old = *std::get<ModelAsset>(rig_->blocks[i].asset);
+      auto asset = std::make_shared<Asset<NamStage>>();
+      asset->bytes = old.bytes;
+      asset->identity = old.identity;
+      asset->stage.load(*asset->bytes);
+      block.asset = asset;
+      prepareBlock(*next, block, true, nullptr, true);
+      if (!block.waitingForShape() || !asset->stage.continueA2Idle(old.stage)) return false;
+      inheritControlEq(block, rig_->blocks[i]);
+    }
+    if (leaving.none()) return false;
+    next->summarize();
+    next->updateGpuDelay();
+    retired_.reserve(retired_.size() + 1);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    if (testBeforeParkPublish_) testBeforeParkPublish_(testParkContext_);
+#endif
+    if (!published_.promote(next.get(), [&] {
+          for (std::size_t i = 0; i < rig_->blocks.size(); ++i)
+            if (leaving[i] && !leaves(rig_->blocks[i])) return false;
+          if (gpuProtection_.dropouts.load()) return false;
+          if (readers_.load() || a2Callbacks_.load() != callbacks) return false;
+          // The quiet bit remains set until the CAS. A reader that gets the
+          // old rig clears it and vetoes the swap. If the CAS wins, the
+          // reader gets the new reserve at exactly the replayed position.
+          return true;
+        }, true)) return false;
+    retired_.push_back(std::move(rig_));
+    rig_ = std::move(next);
+    a2ParkedAt_ = callbacks;
+    reclaimRetired(false);
+    return true;
+  } catch (...) {
+    return false; // Keep the current rig on any preparation failure.
+  }
+}
+
 bool Processor::serviceA2Control() {
+  return serviceA2ControlAt(std::chrono::steady_clock::now());
+}
+
+bool Processor::serviceA2ControlAt(std::chrono::steady_clock::time_point now) {
   // Never wait for a control edit or a retired reader.
   std::unique_lock lock(rigMutex_, std::try_to_lock);
   if (!lock || !rigPrepared_ || !reclaimRetired(false)) return false;
-  const auto shape = observedBlock_.current();
+  if (observeHost_ && rig_->hasA2Gpu && rig_->gpuRequested && !rig_->route &&
+      !gpuProtection_.dropouts.load()) {
+    const auto count = a2Callbacks_.load();
+    if (count != a2LastCount_) {
+      a2LastCount_ = count;
+      a2IdleSince_ = now;
+    } else if (count && now - a2IdleSince_ >= a2IdleLimit) {
+      a2IdleSince_ = now;
+      if (parkA2(count)) {
+        scheduleA2Observation();
+        return true;
+      }
+    }
+  }
+  const auto shape = controlShape();
   if (observeHost_ && (!shape || gpuProtection_.dropouts.load(std::memory_order_relaxed))) {
     scheduleA2Observation();
     return false;
@@ -551,8 +636,8 @@ Processor::GpuStatus Processor::gpuStatus() const {
       auto a2Status = isA2 ? stage.a2Status() : a2::StageStatus{};
       if (isA2 && observeHost_ && !stage.a2Prepared() &&
           (!rig_->gpuRequested || block.waitingForShape() ||
-           (block.a2Cells.measured && observedBlock_.current()))) {
-        const auto cell = block.a2Cells.select(observedBlock_.current(), a2Status);
+           (block.a2Cells.measured && controlShape()))) {
+        const auto cell = block.a2Cells.select(controlShape(), a2Status);
         // In GPU mode keep "waiting" until the worker actually promotes
         // an eligible cell. A known refusal is immediately actionable.
         if (!rig_->gpuRequested || !cell.eligible) a2Status = cell;
@@ -637,7 +722,7 @@ void Processor::setGpuRequested(bool requested) {
 void Processor::prepareBlock(const Rig& owner, Block& block, bool gpuRequested, const Block* previous,
                              bool waitForShape) const {
   block.a2RetryFailure = {};
-  block.a2Observation = waitForShape ? 0 : observedBlock_.current();
+  block.a2Observation = waitForShape ? 0 : controlShape();
   block.a2Cells = {};
   if (!block.settings.enabled) return;
   const auto rate = ChainRate::processingRate(rigRate_);
@@ -753,6 +838,9 @@ void Processor::prepareRestoredRig(Rig& rig, bool preset) const {
 void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   std::lock_guard lock(rigMutex_);
   observedBlock_.reset();
+  a2ParkedAt_.reset();
+  a2Callbacks_.store(0);
+  lastA2Callback_ = {};
   rigRate_ = rate;
   rigFrames_ = frames;
   conversionLatency_ = conversionLatency;

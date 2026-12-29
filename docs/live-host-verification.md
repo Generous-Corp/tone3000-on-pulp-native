@@ -51,6 +51,54 @@ targets. Use the same algorithm on the expanded and installed bundles.
 Run `python3 -B native/tools/test_prepare_live_host_verification.py` for
 the inventory tests.
 
+## Check playback, looping and offline rendering
+
+Run these checks with A2 Lite and Full on the installed AUv2 in Logic, VST3
+and CLAP in REAPER, and AAX in Pro Tools. Record the actual callback sizes,
+GPU and fallback counters, the displayed reason, delay and audio before and
+after each event. A host may split a buffer at a loop boundary. Check that
+in each format and report any split and its effect before release. In Pro
+Tools, verify the actual sound and delivery counters across the loop even
+if the host supplies no playhead jump flag.
+
+1. Start with CPU selected. Select GPU on an eligible setup and confirm
+   sustained delivery after the host supplies four stable callbacks. A
+   reset or seek during those first callbacks restarts observation.
+2. Keep the rate and buffer size fixed. Seek, loop, reset the transport
+   and stop and start playback. As long as callbacks keep arriving, the
+   confirmed stream should continue. A silent buffer still counts as a
+   callback. Compare the output with CPU processing of the same samples
+   at the reported delay. A seek can leave audio already in the delay line
+   audible for up to that delay.
+3. Keep audio playing up to each pause. Test 0.4, 0.6, 0.8, 1.5 and 10 seconds
+   without callbacks. Record the actual gap, host bypass and idle settings,
+   and any host reinitialization. Parking can begin after 500 ms of observed
+   inactivity. The 250 ms check interval and preparation time affect when
+   the slot actually returns. The 0.4-second pause should keep the stream.
+   For a longer pause, also exercise a return before the slot is released.
+   Verify that the delayed CPU reserve takes over on each processor.
+   Compare every resumed sample from the first callback through handoff
+   against an uninterrupted CPU reference with the same delay. Check for
+   unchanged latency and no gaps, silence or clicks. The delayed CPU
+   reserve plays first. Allow time for four fresh callbacks, preparation
+   and model warmup before checking for new GPU deliveries. Record the
+   actual return time, then count deliveries separately for each stream.
+4. Exercise a split buffer, a burst that violates the timing limit and an
+   offline bounce separately. Check that CPU processing preserves delay
+   and the status explains the stop. Compare complete tails after a
+   second bounce. Returning to the previous size while callbacks continue
+   must leave delivery stopped. After a long gap, verify that a fresh,
+   eligible stream can start at the observed size. An actual provider
+   failure, late block or dropout must remain on CPU until a fresh
+   preparation.
+5. Repeat with four instances and the editor closed. Record callbacks
+   while the transport is stopped and with an unselected or bypassed track.
+   Include Dynamic Plug-In Processing in Pro Tools and the REAPER settings
+   for running FX when stopped and bypassing silent FX. If the host keeps
+   processing, document that behavior and leave the gap test open. Keep
+   all these transitions separate from the steady playback measurements.
+   A fallback during steady playback fails the cell.
+
 ## Establish the approved input identities
 
 Use the approved installer validation receipt from the
@@ -215,6 +263,10 @@ but that cell does not qualify, even with uninterrupted GPU delivery. The
 measured timing evidence covers only the plug-in's own real-time worker.
 A CPU cell cannot name an A2 worker.
 
+At 44.1 kHz, restoring a state during playback can slightly change the model's
+high-frequency detail until playback is prepared again. The delay does not
+change.
+
 The operator still has to check the model selection in each open instance
 and compare the recorded audio to the saved digests. The verifier cannot
 observe the host's controls or rerender the session.
@@ -312,11 +364,11 @@ Do not mix a forced fallback into the uninterrupted GPU measurement.
    counter can coexist with protected CPU playback. Treat any continued
    GPU delivery on that node after the tail, a misleading status or an
    audio dropout as a failure.
-4. Stop and restart transport. Without a new preparation the affected
-   node must stay on CPU. If the host prepared it again, record that
-   event separately. Repeat after a confirmed fresh preparation with
-   fixed buffers. Count recovery only when new GPU blocks advance and
-   there is no fallback in the new observation.
+4. Stop and restart transport. Distinguish continuous callbacks,
+   a long callback gap that releases the provider, and a new host
+   preparation. A stopped node cannot resume submissions. Verify that
+   any recovery uses a fresh node, with new GPU blocks advancing and
+   no fallback in the new steady observation.
 
 Keep the exact text, callback trace and rendered audio hashes with the
 observation. If preparation or callback size cannot be established, mark

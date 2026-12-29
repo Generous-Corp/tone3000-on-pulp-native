@@ -1,6 +1,8 @@
 #include "src/A2Host.hpp"
 #include "src/ChainRate.hpp"
 #include "src/GpuStatusText.hpp"
+#include "src/NamStage.hpp"
+#include "A2AdmissionReport.hpp"
 #include "A2Fixture.hpp"
 #if T3K_HAS_A2_PROVIDER_API
 #include "A2UncalibratedFixture.hpp"
@@ -18,6 +20,7 @@
 #include <mutex>
 #include <numeric>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
@@ -56,6 +59,52 @@ static_assert(requires(const GpuNeuralRealtimeNode& node) {
   { node.shadow_status() } noexcept;
   node.shadow_status().shadow_input_dropped;
 });
+// Every status with every recovery reason, for each way delivery can have
+// stopped. Only a host interruption of a healthy provider allows a new start.
+// A late block is counted. Anything else stays on the CPU, also a reason this
+// build does not know and a report whose two recovery reads disagree.
+void idleClassification() {
+  using Action = NamStage::IdleAction;
+  using enum GpuA2Refusal;
+  using Recovery = GpuAudioRecoveryReason;
+  const auto decide = [](Recovery before, GpuA2Status status, Recovery after, bool host, bool local) {
+    return NamStage::idleAction({before, status, after}, host, local);
+  };
+  for (int value = 0; value < 256; ++value) {
+    const auto reason = static_cast<GpuA2Refusal>(value);
+    const GpuA2Status status{true, reason == None, reason};
+    for (int second = 0; second < 256; ++second) {
+      const auto recovery = static_cast<Recovery>(second);
+      for (const bool host : {false, true}) {
+        for (const bool local : {false, true}) {
+          auto expected = Action::keep;
+          if (reason == None && recovery == Recovery::None && (host || !local)) expected = Action::park;
+          if (reason == DeadlineMissed && recovery == Recovery::ProviderFailure) expected = Action::late;
+          if (reason == NoCallbackTiming && recovery == Recovery::ProviderFailure && host) expected = Action::park;
+          if (reason == DeliveryStopped && recovery == Recovery::OfflineFence && host) expected = Action::park;
+          check(decide(recovery, status, recovery, host, local) == expected,
+                "A provider stop has the wrong idle recovery");
+          for (int first = 0; first < 10; ++first)
+            check(first == second || decide(static_cast<Recovery>(first), status, recovery, host, local) == Action::keep,
+                  "A provider that stopped between two reads can restart");
+        }
+      }
+    }
+  }
+  // A transport fault before or after the host stop. The SDK shows the same
+  // refusal for each of them, and only the first cause stays.
+  for (const auto fault : {Recovery::InputSaturated, Recovery::SequenceGap, Recovery::InvalidCallback})
+    for (const bool host : {false, true})
+      check(decide(fault, {true, false, DeliveryStopped}, fault, host, true) == Action::keep,
+            "A transport fault can restart after a host stop");
+  check(decide(Recovery::ProviderLost, {true, false, ProviderUnavailable}, Recovery::ProviderLost, true, true) == Action::keep &&
+        decide(Recovery::ProviderFailure, {true, false, DeadlineMissed}, Recovery::ProviderLost, true, true) == Action::keep,
+        "A lost provider can restart after a host stop");
+  check(decide(Recovery::None, {true, false, None}, Recovery::None, true, true) == Action::keep &&
+        decide(Recovery::None, {false, true, None}, Recovery::None, true, true) == Action::keep,
+        "An inactive provider was taken for a running one");
+}
+
 std::unique_ptr<nam::DSP> selected(const Bytes& bytes) {
   auto cpu = nam::get_dsp(Json::parse(bytes));
   cpu->Reset(48000, q);
@@ -1344,6 +1393,33 @@ void workerText() {
   }
 }
 
+// render-model writes this record on every path. A stage's mode reaches it from
+// the prepared stage, for one or several instances, and stays after a dropout.
+void workerRecords() {
+  std::ostringstream out;
+  writeA2Worker(out, 0, {});
+  check(out.str().empty(), "a rig without A2 wrote a worker record");
+  std::string expected;
+  const std::pair<A2WorkerMode, const char*> cases[]{{A2WorkerMode::none, " realtime=0 sdk_fallback=0\n"},
+      {A2WorkerMode::realtime, " realtime=1 sdk_fallback=0\n"},
+      {A2WorkerMode::sdk_fallback, " realtime=0 sdk_fallback=1\n"}};
+  std::size_t index = 0;
+  for (const auto& [mode, counts] : cases)
+    for (const auto kind : {A2Model::Kind::Lite, A2Model::Kind::Full})
+      for (const unsigned dropouts : {0u, 1u}) {
+        a2::StageStatus stage{};
+        stage.tier = a2::SelectedTier{kind, 0};
+        stage.worker = mode;
+        Processor::GpuStatus status{};
+        status.noteA2(stage, 0);
+        status.dropoutBlocks = dropouts;
+        writeA2Worker(out, index, status);
+        expected += "a2_worker index=" + std::to_string(index++) +
+                    " lead_blocks=" + std::to_string(a2::providerConfig.lead) + counts;
+      }
+  check(out.str() == expected, "wrong A2 worker records");
+}
+
 void earlyCallbackTelemetry(const Bytes& bytes) {
   constexpr unsigned frames = 32;
   constexpr auto steady = 1'000'000'000ULL * frames / modelRate;
@@ -1509,6 +1585,7 @@ void rateAdapterTiming(const Bytes& bytes, const Json& tier) {
     for (const unsigned later : {2u, 9u}) lateAgainWhileWarming(history, historyTier, sibling, later);
   stoppedStatus();
   workerText();
+  workerRecords();
   siblingStopsA1(history, historyTier);
   auto poisoned = nam::get_dsp(historyTier), clean = nam::get_dsp(historyTier);
   poisoned->ResetAndPrewarm(modelRate, q);
@@ -1554,6 +1631,7 @@ int main() try {
   rateAdapterTiming(bytes, document.at("config").at("submodels").front().at("model"));
   checkA2ProductionPath();
 #if T3K_HAS_A2_PROVIDER_API
+  idleClassification();
   std::cout << "PASS CPU-only adapter and timed transport observer. No GPU admission.\n";
 #else
   std::cout << "PASS CPU reserve and callback schedule. Timed A2 transport disabled in this build.\n";
