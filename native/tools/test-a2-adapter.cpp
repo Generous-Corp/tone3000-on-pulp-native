@@ -1,6 +1,7 @@
 #include "src/A2Host.hpp"
 #include "src/ChainRate.hpp"
 #include "src/GpuStatusText.hpp"
+#include "A2AdmissionReport.hpp"
 #include "A2Fixture.hpp"
 #if T3K_HAS_A2_PROVIDER_API
 #include "A2UncalibratedFixture.hpp"
@@ -18,6 +19,7 @@
 #include <mutex>
 #include <numeric>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
@@ -1344,6 +1346,33 @@ void workerText() {
   }
 }
 
+// render-model writes this record on every path. A stage's mode reaches it from
+// the prepared stage, for one or several instances, and stays after a dropout.
+void workerRecords() {
+  std::ostringstream out;
+  writeA2Worker(out, 0, {});
+  check(out.str().empty(), "a rig without A2 wrote a worker record");
+  std::string expected;
+  const std::pair<A2WorkerMode, const char*> cases[]{{A2WorkerMode::none, " realtime=0 sdk_fallback=0\n"},
+      {A2WorkerMode::realtime, " realtime=1 sdk_fallback=0\n"},
+      {A2WorkerMode::sdk_fallback, " realtime=0 sdk_fallback=1\n"}};
+  std::size_t index = 0;
+  for (const auto& [mode, counts] : cases)
+    for (const auto kind : {A2Model::Kind::Lite, A2Model::Kind::Full})
+      for (const unsigned dropouts : {0u, 1u}) {
+        a2::StageStatus stage{};
+        stage.tier = a2::SelectedTier{kind, 0};
+        stage.worker = mode;
+        Processor::GpuStatus status{};
+        status.noteA2(stage, 0);
+        status.dropoutBlocks = dropouts;
+        writeA2Worker(out, index, status);
+        expected += "a2_worker index=" + std::to_string(index++) +
+                    " lead_blocks=" + std::to_string(a2::providerConfig.lead) + counts;
+      }
+  check(out.str() == expected, "wrong A2 worker records");
+}
+
 void earlyCallbackTelemetry(const Bytes& bytes) {
   constexpr unsigned frames = 32;
   constexpr auto steady = 1'000'000'000ULL * frames / modelRate;
@@ -1509,6 +1538,7 @@ void rateAdapterTiming(const Bytes& bytes, const Json& tier) {
     for (const unsigned later : {2u, 9u}) lateAgainWhileWarming(history, historyTier, sibling, later);
   stoppedStatus();
   workerText();
+  workerRecords();
   siblingStopsA1(history, historyTier);
   auto poisoned = nam::get_dsp(historyTier), clean = nam::get_dsp(historyTier);
   poisoned->ResetAndPrewarm(modelRate, q);
