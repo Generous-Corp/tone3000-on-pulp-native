@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from live_receipt_schema import (
-    REQUIRED_RECEIPT_FIELDS, STRICT_OBSERVATIONS, grouped_identities, object_value, require,
-    text_value,
+    REQUIRED_RECEIPT_FIELDS, SIGNIN_FIELDS, STRICT_OBSERVATIONS, grouped_identities, object_value,
+    require, text_value,
 )
 
 
@@ -13,7 +13,8 @@ CELL_FIELDS = {
     "model_sha256", "a2_model_variant", "a2_model_id", "a2_calibration_record",
     "a2_calibration_record_sha256", "reported_pdc_samples", "rendered_output_sha256",
 }
-RECEIPT_FIELDS = CELL_FIELDS | set(REQUIRED_RECEIPT_FIELDS) | {
+RECEIPT_FIELDS = CELL_FIELDS | REQUIRED_RECEIPT_FIELDS.difference(SIGNIN_FIELDS) | {
+    "signin_record_sha256",
     "schema", "status", "claims", "prepared_only", "diagnostic_only", "blocking_readback",
     "diagnostic_probe", "private_probe", "provenance", "render_source", "a2_execution_mode",
     "a2_realtime_basis", "a2_nam", "a2_instance_bindings", "a2_lane_evidence",
@@ -26,7 +27,7 @@ def _passed(value):
 
 
 def _check_strict_observations(receipt):
-    for name in STRICT_OBSERVATIONS:
+    for name in STRICT_OBSERVATIONS.difference(SIGNIN_FIELDS):
         require(_passed(receipt[name]), f"expected exact successful A2 {name}")
 
 

@@ -1366,6 +1366,15 @@ void stoppedStatus() {
 
 // The full text names the worker of every A2 stage, also after a dropout.
 void workerText() {
+  // tools/release/test_verify_live_host_receipt.py reads this line from here and
+  // checks that a live A2 cell with it qualifies. Keep the literal on one line.
+  constexpr std::string_view a2LiveStatusLine = "GPU audio · GPU blocks 40 · Fallback 0 · A2 workers realtime 1 · SDK fallback 0 · +768 samples";
+  Processor::GpuStatus live{};
+  live.requested = true;
+  live.gpuStages = live.activeGpuStages = live.a2RealtimeWorkers = 1;
+  live.gpuBlocks = 40;
+  live.latencySamples = 768;
+  check(describeGpuStatus(live) == a2LiveStatusLine, "the live A2 status line changed");
   Processor::GpuStatus status{};
   status.requested = true;
   status.gpuStages = 3;

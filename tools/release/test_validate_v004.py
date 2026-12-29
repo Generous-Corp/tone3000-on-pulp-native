@@ -534,12 +534,20 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
     def record(self, fmt):
         return self.bundles[fmt] / "Contents/Resources/pulp-build-info.json"
 
-    def check(self, fail=None, observe=None, argv=None, bom_owner=("0", "0"), *, inspect_only=False):
+    SIGN_ONLY = ("The digital signature was verified:\n"
+                 "  Signature version: 1\n"
+                 "  Product name: Example\n\n"
+                 "The binary was signed, but not wrapped.\n")
+
+    def check(self, fail=None, observe=None, argv=None, bom_owner=("0", "0"), *,
+              inspect_only=False, vendor_response=SIGN_ONLY):
         def fake_run(*cmd):
             if observe:
                 observe(cmd)
             if cmd[0] == fail:
                 raise subprocess.CalledProcessError(1, cmd)
+            if cmd[0] == gate.WRAPTOOL:
+                return vendor_response
             if cmd[0] == "lsbom":
                 payload = cmd[-1].parent / "Payload"
                 if cmd[1:3] == ("-p", "fmugl"):
@@ -708,6 +716,7 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         self.assertEqual(receipt, {
             "schema": "tone3000.installer-validation.v2", "version": "0.0.4",
             "pace_verified_aax_sha256": gate.bundle_sha256(self.bundles["AAX"]),
+            "pace_verified": True, "copy_protected": False,
             "bundle_sha256_by_format": {
                 fmt: gate.bundle_sha256(self.bundles[fmt]) for fmt in gate.BUNDLES.values()
             },
@@ -729,6 +738,51 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "FAIL:"):
                     self.check(argv=argv, fail=fail)
                 self.assertEqual(output.getvalue(), "")
+
+    def test_retail_aax_requires_both_sign_only_booleans(self):
+        self.add_release_evidence()
+        self.check()
+        for field, bad in (("pace_verified", (None, False, 1, "true")),
+                           ("copy_protected", (None, True, 0, "false"))):
+            for value in bad:
+                record = {**self.receipt, field: value}
+                if value is None:
+                    del record[field]
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "PACE"):
+                    gate.require_retail_aax(record)
+
+    def test_real_invocation_collects_vendor_stderr_without_echoing_it(self):
+        result = self.SIGN_ONLY.encode() + b"Verification failed.\n"
+        with patch.object(subprocess, "check_output", return_value=result) as call:
+            command = (gate.WRAPTOOL, "verify", "--in", self.bundles["AAX"])
+            output = gate.run(*command)
+            call.assert_called_once_with(command, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+            with self.assertRaisesRegex(ValueError, "PACE sign-only"):
+                gate.require_sign_only(output)
+
+    def test_vendor_success_exit_alone_cannot_prove_sign_only(self):
+        self.add_release_evidence()
+        argv = self.cli_args()
+        for response in ("", "The digital signature was verified:\n",
+                         "The binary was signed, but not wrapped.\n",
+                         self.SIGN_ONLY.replace("signed, but not wrapped", "signed and wrapped"),
+                         self.SIGN_ONLY + "The binary was signed and wrapped.\n",
+                         self.SIGN_ONLY + "The binary was signed, but not wrapped.\n",
+                         self.SIGN_ONLY + "Verification failed.\n",
+                         self.SIGN_ONLY + "  Signer name: Example\rSignature invalid.\n"):
+            with self.subTest(response=response), redirect_stdout(io.StringIO()) as output:
+                with self.assertRaisesRegex(SystemExit, "PACE sign-only"):
+                    self.check(argv=argv, vendor_response=response)
+                self.assertEqual("", output.getvalue())
+
+    def test_vendor_output_stays_private_and_sign_only(self):
+        prefix = "Using the default wraptool account for this operation: example\n"
+        self.add_release_evidence()
+        self.check(vendor_response=prefix + self.SIGN_ONLY)
+        self.assertNotIn("example", self.stderr.getvalue())
+        self.assertNotIn("example", json.dumps(self.receipt))
+        self.assertIs(self.receipt["pace_verified"], True)
+        self.assertIs(self.receipt["copy_protected"], False)
 
     def test_calibrated_cli_rejects_changed_resources_or_linked_timing_in_each_payload(self):
         self.add_release_evidence()
