@@ -134,7 +134,10 @@ format, sample rate, block size and instance count. Use these fields in
 addition to every entry in the manifest's `matrix.required_receipts`, except
 `catalog_auth_persisted` and `explicit_logout`. The format's
 [sign-in record](#observe-sign-in-once-per-format) satisfies those two, and the
-cell names it in `signin_record_sha256`. The checker refuses a cell with any
+cell names it in `signin_record_sha256`. A release cell with
+[tier observations](#show-both-a2-tiers-in-every-release-cell) also leaves out
+`impulse_latency_frames`, `model_sha256` and `reported_pdc_samples`: each tier
+observation records its own impulse measurement. The checker refuses a cell with any
 other field, or with a sign-in or logout field at any depth.
 
 - Set `schema` to `tone3000.live-host-receipt.v1`, `status` to `verified`,
@@ -145,7 +148,11 @@ other field, or with a sign-in or logout field at any depth.
 - Copy `package_sha256` from the approved installer receipt. Record
   `provenance` with the same six release identities as the manifest.
   Use the exact `host` and `format` strings in `matrix.host_formats`.
-  Record `receipt_timestamp_utc` in UTC ending in `Z`, after preparation.
+  Set `receipt_timestamp_utc` to the time the cell receipt was finalized, in UTC
+  ending in `Z`. Finalize it once the format's sign-in record exists. The audio
+  observations can be collected earlier. Keep their original capture times.
+  Use `true` or `{"passed":true}` for a successful `load_result`. Keep
+  supplementary fields such as `details` in separate notes.
   The maximum age is 30 days and clock skew allowance is five minutes.
 - Observe the actual host or hosting helper. Capture the executable mapping,
   process start time, device and inode while it is loaded. Preserve that
@@ -160,7 +167,8 @@ other field, or with a sign-in or logout field at any depth.
   `signin_record_sha256`. A cell carries no `catalog_auth_persisted`,
   `explicit_logout` or other sign-in or logout field.
   Exclude account data. Check audio independently of editor rendering.
-  Save the rendered output and its SHA-256, the measured impulse latency,
+  Save the rendered output and its SHA-256, the measured impulse latency (per tier in
+  a tier receipt),
   full tail, group membership, output order, deadlines and fallback results.
 - Record `GPU_or_CPU_path` and the exact `gpu_status_message`. In
   `fallback_eligibility_and_reason`, give a reason and set `eligible` to true
@@ -416,6 +424,127 @@ host, installed bundle, source commit or manifest, a changed record, a cell that
 sign-in or logout itself, and a collection with two records for one format.
 An observation of one format says nothing about another.
 
+## Show both A2 tiers in every release cell
+
+The release collection has 90 cells, and each one shows A2 Lite and then A2
+Full on the same instances. Load Lite, observe, switch each instance to Full
+and observe again. The switch is the cell's model change. A cell carries the
+two observations in `tier_observations`, keyed `A2Lite` and `A2Full`. It keeps
+`claims.realtime_a2` false and has no `a1_gpu_binding`.
+
+These observations are not timing evidence. No callback time is recorded in a
+host, and no in-host callback time is claimed. The real-time evidence is the
+separate timing run.
+
+Before the first cell, turn on **Per-Block NAM Size** in Settings, which shows
+the tier buttons, and turn the info bar off. With the info bar on, a long
+status line is shortened and loses its counters. The status line is painted, so
+read it from the screen and keep a screenshot. It does not name the tier. The
+screenshot of the selected tier button does.
+
+Each tier observation has these fields.
+
+| Field | Value |
+| --- | --- |
+| `tier` | `A2Lite` or `A2Full`, matching its key |
+| `result` | `gpu`. Otherwise record `cpu` or `unsupported` with a `reason`; the cell fails on this Mac |
+| `model_sha256`, `model_id` | The pinned A2 file and the tier's child identity |
+| `restart` | `transport`; `audio_device` for Standalone, which has no transport |
+| `instances` | One object per instance, with `index` from 1 |
+| `impulse_latency_frames` | The impulse peak measured with this tier loaded, in frames |
+| `audio` | `{"method":"ear","no_audible_fault":true}`, or a comparison with the CPU reference |
+
+Each instance records `tier_screenshot` and four status samples, `play_start`,
+`play_end`, `restart_start` and `restart_end`. A sample has `utc`, the whole
+Audio Stats line in `text`, and `screenshot`. Both tiers show
+`A2 workers realtime 1 · SDK fallback 0` in that line, and any other count fails
+the cell. The footer can show a shorter line without the counts. Screenshots are `{"path","sha256"}` of a PNG file. Each instance also
+records `instance_id`, its identity from the cell's grouped membership, in the
+same order.
+Play for at least 30 seconds between `play_start` and `play_end`, stop and
+restart, then play for at least 30 seconds between `restart_start` and
+`restart_end`. In each pair GPU blocks must increase and Fallback must not. A
+playing sample reads `GPU audio` with `Fallback 0`: the plug-in counts no CPU
+block while it starts. After the restart `GPU selected` is also
+accepted with a `Fallback` count above 0, because an earlier fallback changes the
+label. A line the plug-in cannot print, such as `GPU audio` with a fallback, is
+refused, and so is a count that rises between two samples. Counts of late stops
+are not shown by the plug-in and are not recorded.
+
+Screenshots must be whole, non-interlaced PNG images, which a macOS screen capture
+writes, and recordings PCM or float WAV files with audio in them. Samples older
+than 30 days are refused. With four instances, all four play through the same
+30 seconds in each window. The last sample comes before the receipt is
+finalized. Two cells cannot share a live recording; they can share a CPU
+reference.
+
+Two cells cannot share a status screenshot. Tier button crops can look the
+same in two cells. No status screenshot may serve as a tier button anywhere.
+
+A recording host can replace the listener with `method` `cpu_reference`, a
+`capture` and a `reference` file (WAV), the peak `residual_dbfs` and the
+`tolerance_dbfs`, which is −95 dBFS or lower. The checker pins the two files
+and compares the stated numbers. It does not compare the audio.
+
+The capture and the reference must not hold the same bytes, and the Lite and
+Full captures must not either, even as separate files. A recording from the GPU
+is not bit-identical to a CPU render, and the two tiers are different models, so
+identical bytes mean that one recording was used twice.
+
+A cell with tier observations has no top-level `model_sha256`,
+`reported_pdc_samples` or `impulse_latency_frames`. Each tier names its model,
+each status line carries the delay, and each tier records its own measured
+`impulse_latency_frames`.
+
+The cell's `gpu_status_message` is the A2 Full `play_end` line of the first
+instance that runs on the GPU. The collection refuses a cell without both tiers, a tier that did not
+run on the GPU, swapped or relabeled tiers, and a status screenshot used for two
+samples or two cells. One capture may show the same sample of several instances,
+and crops of a tier button may repeat between cells. It cannot tell whether a screenshot shows what the
+receipt says. A person has to check that.
+
+The `--a2-tier` collections below remain in the checker and are not part of the
+v0.0.4 release: they need callback traces from a real host, which no tool in
+this repository records. A receipt with only an A1 binding or a CPU path can
+still be checked alone, but it does not count in the release collection.
+
+### Required cells and the four Standalone copies
+
+The release needs all 90 cells, each with both tiers: every format at 44.1, 48
+and 96 kHz, 32, 64 and 128 frames, with one and four instances. The checker
+derives them from those values and refuses a collection that lacks any one. In a
+DAW format every instance must run A2 on the GPU; in Standalone exactly one does.
+
+Only one program at a time can run A2 on the GPU, and it can run at most four A2
+blocks. A Standalone cell with four instances is therefore four copies of the
+app. In each sample exactly one copy runs on the GPU, and the other three play
+on the CPU and show that another app is using A2 GPU audio. Which copy holds the
+GPU is not fixed, but it stays the same between the two samples of a play
+window. Each instance records the `process_id` of its copy. Lite and Full use the
+same four copies, and one of them is the cell's recorded app process. Take each
+sample of the four copies within 10 seconds, for example with one screen
+capture, and keep all four playing together for at least 30 seconds in each
+play window. Listen to all four.
+These cells do not prove four GPU instances. In the DAW formats, four instances
+are four GPU instances in one host process. Run one host at a time.
+
+For Standalone, stop and restart audio in the app's own settings. Change no
+system audio device.
+
+### Move and undo, once per format
+
+In one cell of each format, while audio plays on A2 Full, move the NAM block to
+another place in the chain and then undo the move. Listen through both steps.
+The status line must read `GPU audio` or `GPU selected` again, GPU blocks must
+increase after the undo, the delay the plug-in reports must be unchanged, and
+there must be no wrong sound. This is a hand step:
+the checker does not record or require it. Tick it in the
+[release checklist](release-v0.0.4-checklist.md#live-host-receipts).
+
+The [publication check](release-v0.0.4-checklist.md#publication-gate) reruns the
+release collection and fails without it. It only reads GitHub, so it does not
+stop a release by itself: promote the draft only after it passes.
+
 ## Check the receipts on the installed machine
 
 ```sh
@@ -446,8 +575,8 @@ the pinned records. Process mapping, rendered output, playback, UI, sign-in,
 fallback and A2 observations remain operator evidence. A successful check
 alone establishes neither realtime support nor release readiness.
 
-The ordinary collection above checks matrix coverage without requiring an
-A2 observation. For an A2 tier collection, add `a2_capture` (absolute file
+The release collection above requires the Lite and Full observations but no
+callback capture. For an A2 tier collection, add `a2_capture` (absolute file
 path) and `a2_capture_sha256` to **each** collection entry before pinning
 the collection. Use only those four file and digest pairs per entry: manifest,
 receipt, sign-in record and capture.

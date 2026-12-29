@@ -83,6 +83,8 @@ class Checklist(unittest.TestCase):
             ("--a2-calibration-dir", "APPROVED_A2_CALIBRATION_DIR", "/approved files/A2 Calibration"),
             ("--a2-timing-manifest", "APPROVED_A2_TIMING_MANIFEST", "/approved files/timing manifest.json"),
             ("--a2-timing-manifest-sha256", "APPROVED_A2_TIMING_MANIFEST_SHA256", "c" * 64),
+            ("--live-collection", "LIVE_COLLECTION", "/approved files/live collection.json"),
+            ("--live-collection-sha256", "LIVE_COLLECTION_SHA256", "d" * 64),
             ("--release-id", "RELEASE_ID", "34"),
             ("--package-id", "PACKAGE_ASSET_ID", "35"),
             ("--checksum-id", "CHECKSUM_ASSET_ID", "36"),

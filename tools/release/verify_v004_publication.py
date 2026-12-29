@@ -15,6 +15,7 @@ if __name__ == "__main__":
 
 from a2_measured_timing import measured_header
 from a2_release_timing import release_pair
+import verify_live_host_receipt as live_gate
 from stage_a2_calibration import MAX_RECORD_BYTES, checked_pins, open_directory, open_file
 from validate_v004 import (BUNDLES, HEX64, VERSION, _read_a2_calibration_receipt, require,
                            require_retail_aax, require_retail_bundle_inventory, unique_fields, verify_archive_pins)
@@ -103,6 +104,18 @@ def verify_a2_pair(args, receipt):
             "missing or mismatched supported A2 Lite/Full pair in installer receipt")
 
 
+def verify_live_cells(args):
+    """Rerun the live collection against this installer receipt and the installed bundles.
+
+    The collection check binds every cell to the receipt's package hash and source commit.
+    """
+    approved = live_gate.read_installer(args.receipt, args.receipt_sha256)
+    require(HEX64.fullmatch(args.live_collection_sha256), "invalid live collection SHA-256")
+    entries = live_gate.read_json(args.live_collection, args.live_collection_sha256)
+    live_gate.verify_collection(approved, entries)
+    return args.live_collection_sha256
+
+
 def verify(args):
     data = args.receipt.read_bytes()
     require(hashlib.sha256(data).hexdigest() == args.receipt_sha256, "installer receipt SHA-256 mismatch")
@@ -124,6 +137,7 @@ def verify(args):
             receipt.get("a2_timing_manifest_sha256") == timing,
             "missing or mismatched A2 timing manifest SHA-256")
     verify_a2_pair(args, receipt)
+    live = verify_live_cells(args)
     source = receipt["source"]
     release_id = args.release_id
     require(all(map(positive, (release_id, args.package_id, args.checksum_id)))
@@ -159,7 +173,7 @@ def verify(args):
                 and asset["size"] == size and asset["digest"] == f"sha256:{sha}", "release asset changed")
     return {"phase": args.phase, "release_id": release_id, "source": source, "tag": TAG,
             "receipt_sha256": args.receipt_sha256, "a2_calibration_receipt_sha256": calibration,
-            "a2_timing_manifest_sha256": timing, "assets": expected}
+            "a2_timing_manifest_sha256": timing, "live_collection_sha256": live, "assets": expected}
 
 
 class EvidenceInput(argparse.Action):
@@ -184,6 +198,9 @@ def main(argv=None):
     parser.add_argument("--a2-timing-manifest", required=True, action=EvidenceInput, type=Path)
     parser.add_argument("--a2-timing-manifest-sha256", required=True, action=EvidenceInput,
                         help="independent SHA-256 of the approved A2 observations")
+    parser.add_argument("--live-collection", required=True, action=EvidenceInput, type=Path,
+                        help="live-host collection of every required live cell")
+    parser.add_argument("--live-collection-sha256", required=True, action=EvidenceInput)
     parser.add_argument("--release-id", required=True, action=EvidenceInput, type=int)
     parser.add_argument("--package-id", required=True, action=EvidenceInput, type=int)
     parser.add_argument("--checksum-id", required=True, action=EvidenceInput, type=int)

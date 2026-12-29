@@ -51,6 +51,9 @@ input changed, stop and reconcile the change before recording more observations.
    Restart the host and check restored state. For the first cell of a format,
    also check sign-in persistence, then sign out explicitly and check that
    logout persists after another fresh restart.
+   Every cell also records the
+   [Lite and Full observations](live-host-verification.md#show-both-a2-tiers-in-every-release-cell).
+   With both tiers a cell can take longer than this guide's 15 minutes.
 5. **Minutes 13–15.** Record the actual observation time and every
    [required receipt field](live-host-verification.md#record-each-host-observation).
    Leave missing observations open. Preserve failures for diagnosis.

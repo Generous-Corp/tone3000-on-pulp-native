@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from functools import partial
 import hashlib
+from itertools import product
 import importlib.util
 import io
 import json
@@ -11,14 +12,19 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import struct
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+import zlib
 from unittest import mock
 import wave
 
 import validate_v004 as installer
 import verify_live_host_receipt as gate
+from live_media import is_image, is_recording
+import verify_v004_publication as publication
 from test_validate_v004 import CalibrationFixture, calibration_targets
 from live_receipt_schema import A1_MODEL_SHA256, A1_PDC, STRICT_OBSERVATIONS
 
@@ -39,6 +45,23 @@ def digest(path):
 def save(path, value):
     path.write_text(json.dumps(value))
     return digest(path)
+
+
+def png(name):
+    """A whole one-pixel image that differs by name."""
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+            + chunk(b"tEXt", b"name\0" + name.encode()) + chunk(b"IDAT", zlib.compress(b"\0\0"))
+            + chunk(b"IEND", b""))
+
+
+def wav(name):
+    """A whole mono recording whose samples differ by name."""
+    samples = name.encode() + bytes(len(name) % 2)
+    body = (b"WAVE" + b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, 48000, 96000, 2, 16)
+            + b"data" + struct.pack("<I", len(samples)) + samples)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
 
 
 class LiveReceipt(CalibrationFixture, unittest.TestCase):
@@ -162,7 +185,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             "loaded_module_identity": {"module_path": str(module), "bundle_path": plugin["path"],
                                        "bundle_sha256": plugin["sha256"], "process_id": 1234},
             "loaded_module_sha256": digest(module), "plugin_process_identity": "pid=1234",
-            "fixture_sha256": digest(self.fixture), "receipt_timestamp_utc": self.now,
+            "fixture_sha256": digest(self.fixture), "receipt_timestamp_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "sample_rate": rate, "block_size": block, "instance_count": instances,
             "rendered_output_sha256": "2" * 64,
             "host_version_and_build": dict(manifest["hosts"][host]),
@@ -209,6 +232,54 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         record = self.signin_record(manifest)
         path = self.root / f"signin-{manifest['plugin']['format']}-{record['manifest_sha256'][:16]}.json"
         return str(path), save(path, record)
+
+    def shot(self, name):
+        path = self.root / f"shot-{name}.png"
+        path.write_bytes(png(name))
+        return {"path": str(path), "sha256": digest(path)}
+
+    def recording(self, name):
+        path = self.root / f"take-{name}.wav"
+        path.write_bytes(wav(name))
+        return {"path": str(path), "sha256": digest(path)}
+
+    def add_tiers(self, receipt, cell="cell"):
+        """Turn an A1 observation into a release cell that showed Lite and then Full."""
+        added = gate.A2_ADDED_LATENCY[receipt["sample_rate"]]
+        start = datetime.fromisoformat(receipt["receipt_timestamp_utc"].replace("Z", "+00:00"))
+
+        def stamp(seconds):
+            return (start + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+        tiers = {}
+        for number, tier in enumerate(("A2Lite", "A2Full")):
+            instances = []
+            for index in range(1, receipt["instance_count"] + 1):
+                row = {"index": index, "tier_screenshot": self.shot(f"{cell}-{tier}-button"),
+                       "instance_id": receipt["grouped_instance_membership_and_sequence"]["membership"][index - 1]}
+                for step, (name, seconds) in enumerate((("play_start", 1), ("play_end", 31),
+                                                        ("restart_start", 32), ("restart_end", 62))):
+                    row[name] = {"utc": stamp(number * 62 + seconds),
+                                 "text": gate.a2_status(100 + step * 50, added),
+                                 "screenshot": self.shot(f"{cell}-{tier}-{index}-{name}")}
+                if receipt["host"] == "standalone" and receipt["instance_count"] == 4:
+                    row["process_id"] = receipt["loaded_module_identity"]["process_id"] + index - 1
+                    if index != 2:  # one copy holds the GPU, not necessarily the first
+                        for name in ("play_start", "play_end", "restart_start", "restart_end"):
+                            row[name]["text"] = "CPU audio · GPU preferred · Another app is using A2 GPU audio. Using CPU."
+                instances.append(row)
+            tiers[tier] = {"tier": tier, "result": "gpu", "model_sha256": gate.A2_MODEL_SHA256,
+                           "model_id": gate.A2_MODEL_IDS[tier],
+                           "restart": "audio_device" if receipt["host"] == "standalone" else "transport",
+                           "instances": instances, "audio": {"method": "ear", "no_audible_fault": True},
+                           "impulse_latency_frames": 384}
+        receipt.pop("a1_gpu_binding", None)
+        receipt.pop("impulse_latency_frames", None)
+        receipt["tier_observations"] = tiers
+        receipt["receipt_timestamp_utc"] = stamp(125)
+        receipt["gpu_status_message"] = next(row["play_end"]["text"] for row in tiers["A2Full"]["instances"]
+                                             if row["play_end"]["text"].startswith("GPU"))
+        return receipt
 
     def entry(self, manifest, receipt, suffix=""):
         pair = {}
@@ -415,7 +486,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
     def test_no_nested_object_can_hold_a_second_result(self):
         extra = {"catalog_session_persisted": False}
         for field, value in self.receipt.items():
-            if isinstance(value, dict) and field != "provenance":
+            if isinstance(value, dict) and field not in ("provenance", "tier_observations"):
                 with self.subTest(field=field), self.assertRaises(ValueError):
                     gate.verify(self.approved, self.entry(self.manifest, {**self.receipt, field: {**value, **extra}}))
         for changes, message in (
@@ -451,6 +522,22 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside prepared observation window"):
             gate.verify(self.approved, self.signed(recorded_timestamp_utc=early))
 
+    def test_a_finalized_cell_cannot_name_a_later_sign_in_record(self):
+        created = datetime.fromisoformat(self.manifest["created_utc"])
+        when = (created + timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
+        self.receipt["receipt_timestamp_utc"] = when
+        gate.verify(self.approved, self.signed(recorded_timestamp_utc=when))
+        later = (created + timedelta(seconds=2)).isoformat().replace("+00:00", "Z")
+        with self.assertRaisesRegex(ValueError, "sign-in record postdates"):
+            gate.verify(self.approved, self.signed(recorded_timestamp_utc=later))
+
+    def test_ordinary_details_belong_in_separate_notes(self):
+        self.receipt["load_result"] = {"passed": True}
+        self.check()
+        self.receipt["load_result"]["details"] = "supplementary notes"
+        with self.assertRaisesRegex(ValueError, "unexpected fields in load_result"):
+            self.check()
+
     def test_a_record_observation_is_exactly_true_or_passed(self):
         gate.verify(self.approved, self.signed(explicit_logout={"passed": True}))
         for value in ({"passed": True, "persisted": False}, {"passed": 1}, "passed", 1, {"ok": True}):
@@ -477,6 +564,447 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         entries[1].update(signin_record=str(path), signin_record_sha256=pin)
         with self.assertRaisesRegex(ValueError, "multiple sign-in records"):
             gate.verify_collection(self.approved, entries)
+
+    def tiers(self, change=None, *, instances=1):
+        receipt = self.add_tiers(self.observation(self.manifest, 48000, 128, instances))
+        if change is not None:
+            change(receipt["tier_observations"], receipt)
+        return gate.verify(self.approved, self.entry(self.manifest, receipt, "-tiers"))
+
+    def refuse(self, message, change, **kwargs):
+        with self.assertRaisesRegex(ValueError, message):
+            self.tiers(change, **kwargs)
+
+    def test_a_cell_with_lite_then_full_is_accepted(self):
+        for instances in (1, 4):
+            result = self.tiers(instances=instances)
+            self.assertFalse(result["realtime_a2_claim"])
+            self.assertEqual(len(result["status_screenshot_sha256"]), 2 * 4 * instances)
+
+    def test_a_restart_may_read_gpu_selected_and_a_recording_may_stand_for_the_listener(self):
+        def change(tiers, _):
+            for tier in ("A2Lite", "A2Full"):
+                for name in ("restart_start", "restart_end"):
+                    sample = tiers[tier]["instances"][0][name]
+                    sample["text"] = sample["text"].replace("GPU audio", "GPU selected").replace(
+                        "Fallback 0", "Fallback 1")
+                tiers[tier]["audio"] = {"method": "cpu_reference", "capture": self.recording(tier + "-capture"),
+                                        "reference": self.recording(tier + "-reference"),
+                                        "residual_dbfs": -101.0, "tolerance_dbfs": -95}
+        self.tiers(change)
+
+    def test_refuses_a_missing_or_extra_tier(self):
+        self.refuse("exactly the A2Lite and A2Full", lambda tiers, _: tiers.pop("A2Full"))
+        self.refuse("exactly the A2Lite and A2Full", lambda tiers, _: tiers.pop("A2Lite"))
+        self.refuse("exactly the A2Lite and A2Full", lambda tiers, _: tiers.update(A1={}))
+        self.refuse("each of the 4 instances",
+                    lambda tiers, _: tiers["A2Full"]["instances"].pop(), instances=4)
+
+    def test_refuses_and_names_a_cpu_or_unsupported_tier(self):
+        for result in ("cpu", "unsupported"):
+            self.refuse(f"A2Full was {result}: not measured",
+                        lambda tiers, _: tiers.update(A2Full={"result": result, "reason": "not measured"}))
+
+    def test_refuses_swapped_tiers(self):
+        def whole(tiers, _):
+            tiers["A2Lite"], tiers["A2Full"] = tiers["A2Full"], tiers["A2Lite"]
+
+        def relabeled(tiers, _):
+            whole(tiers, _)
+            for tier in tiers:
+                tiers[tier].update(tier=tier, model_id=gate.A2_MODEL_IDS[tier])
+        self.refuse("another tier or model", whole)
+        self.refuse("out of order", relabeled)
+        self.refuse("another tier or model",
+                    lambda tiers, _: tiers["A2Full"].update(model_id=gate.A2_MODEL_IDS["A2Lite"]))
+        self.refuse("another tier or model",
+                    lambda tiers, _: tiers["A2Full"].update(model_sha256="1" * 64))
+
+    def test_refuses_evidence_copied_between_tiers_moments_or_recordings(self):
+        def button(tiers, _):
+            tiers["A2Full"]["instances"][0]["tier_screenshot"] = tiers["A2Lite"]["instances"][0]["tier_screenshot"]
+
+        def moment(tiers, _):
+            row = tiers["A2Full"]["instances"][0]
+            row["restart_end"]["screenshot"] = row["play_end"]["screenshot"]
+
+        def recording(tiers, _):
+            audio = {"method": "cpu_reference", "capture": self.recording("same"), "reference": self.recording("cpu"),
+                     "residual_dbfs": -101, "tolerance_dbfs": -95}
+            for row in tiers.values():
+                row["audio"] = audio
+        def itself(tiers, _):
+            tiers["A2Full"]["audio"] = {"method": "cpu_reference", "capture": self.recording("one"),
+                                        "reference": self.recording("one"), "residual_dbfs": -101, "tolerance_dbfs": -95}
+        self.refuse("one file with itself", itself)
+        self.refuse("A2Full reuses a screenshot", button)
+        self.refuse("A2Full reuses a screenshot", moment)
+        self.refuse("same recording", recording)
+
+        def copied(first, second):
+            """Two files at their own paths that hold the same bytes."""
+            one, other = self.recording(first), self.recording(second)
+            Path(other["path"]).write_bytes(Path(one["path"]).read_bytes())
+            return one, {**other, "sha256": one["sha256"]}
+
+        def copied_reference(tiers, _):
+            capture, reference = copied("live", "offline")
+            tiers["A2Lite"]["audio"] = {"method": "cpu_reference", "capture": capture, "reference": reference,
+                                        "residual_dbfs": -101, "tolerance_dbfs": -95}
+
+        def copied_capture(tiers, _):
+            for row, capture in zip(tiers.values(), copied("lite-take", "full-take")):
+                row["audio"] = {"method": "cpu_reference", "capture": capture, "reference": self.recording("cpu"),
+                                "residual_dbfs": -101, "tolerance_dbfs": -95}
+        self.refuse("one file with itself", copied_reference)
+        self.refuse("same recording", copied_capture)
+        self.refuse("out of order", lambda tiers, _: tiers.update(
+            A2Full={**tiers["A2Full"], "instances": deepcopy(tiers["A2Lite"]["instances"])}))
+
+    def test_refuses_status_counters_and_timing_that_do_not_show_the_gpu(self):
+        def edit(name, **changes):
+            return lambda tiers, _: tiers["A2Lite"]["instances"][0][name].update(changes)
+        added = gate.A2_ADDED_LATENCY[48000]
+        line = gate.a2_status(150, added)
+        for text in ("CPU audio · GPU preferred", line.replace("Fallback 0", "Fallback 0 · CPU NAM 1"),
+                     "Dropout · CPU until audio restarts", line.replace("GPU audio", "GPU selected"),
+                     f"GPU audio · GPU blocks 150 · Fallback 0 · +{added} samples",
+                     line.replace("realtime 1 · SDK fallback 0", "realtime 0 · SDK fallback 1"),
+                     line.replace("realtime 1", "realtime 2")):
+            self.refuse("does not show A2 audio", edit("play_end", text=text))
+        selected = line.replace("GPU audio", "GPU selected")
+        for text in (line.replace("Fallback 0", "Fallback 1"), selected):
+            self.refuse("never prints together", edit("restart_end", text=text))
+        for text in (line.replace("blocks 150", "blocks 0150"), selected.replace("Fallback 0", "Fallback 01")):
+            self.refuse("does not show A2 audio", edit("restart_end", text=text))
+
+        def rising(tiers, _):
+            row = tiers["A2Lite"]["instances"][0]
+            for name, count in (("restart_start", 1), ("restart_end", 2)):
+                row[name]["text"] = row[name]["text"].replace("GPU audio", "GPU selected").replace(
+                    "Fallback 0", f"Fallback {count}")
+        self.refuse("no new fallback", rising)
+
+        def earlier(tiers, _):
+            row = tiers["A2Lite"]["instances"][0]
+            for name in ("restart_start", "restart_end"):
+                row[name]["text"] = row[name]["text"].replace("GPU audio", "GPU selected").replace(
+                    "Fallback 0", "Fallback 1")
+        self.tiers(earlier)
+        self.refuse("more GPU blocks", edit("play_end", text=line.replace("150", "100")))
+        def short(tiers, _):
+            row = tiers["A2Lite"]["instances"][0]
+            end = datetime.fromisoformat(row["play_end"]["utc"].replace("Z", "+00:00"))
+            row["play_start"]["utc"] = (end - timedelta(seconds=29)).isoformat().replace("+00:00", "Z")
+        self.refuse("30 seconds", short)
+        self.refuse("stop and restart", lambda tiers, _: tiers["A2Lite"].update(restart="audio_device"))
+        self.refuse("cell status differs",
+                    lambda _, receipt: receipt.update(gpu_status_message=line.replace("150", "151")))
+
+    def test_refuses_a_fault_a_weak_tolerance_and_changed_files(self):
+        def audio(**value):
+            return lambda tiers, _: tiers["A2Full"].update(audio=value)
+
+        def compared(residual, tolerance):
+            return audio(method="cpu_reference", capture=self.recording("c"), reference=self.recording("r"),
+                         residual_dbfs=residual, tolerance_dbfs=tolerance)
+        self.refuse("heard no fault", audio(method="ear", no_audible_fault=False))
+        self.refuse("beyond the stated tolerance", compared(-90, -95))
+        self.refuse("beyond the stated tolerance", compared(-60, -40))
+
+        def changed(tiers, _):
+            Path(tiers["A2Full"]["instances"][0]["play_end"]["screenshot"]["path"]).write_bytes(b"other")
+        self.refuse("differs from its SHA-256", changed)
+
+    def test_refuses_extra_fields_and_a_cell_that_also_claims_another_proof(self):
+        def row(tiers, _):
+            return tiers["A2Full"]["instances"][0]
+
+        def compared(**changes):
+            def change(tiers, _):
+                tiers["A2Full"]["audio"] = {"method": "cpu_reference", "capture": self.recording("c"),
+                                            "reference": self.recording("r"), "residual_dbfs": -101,
+                                            "tolerance_dbfs": -95, **changes}
+            return change
+        self.refuse("exact A2Full observation fields", lambda tiers, _: tiers["A2Full"].update(note="x"))
+        self.refuse("exact A2Full instance 1 fields", lambda *a: row(*a).update(note="x"))
+        self.refuse("exact A2Full instance 1 fields", lambda *a: row(*a).update(index=2))
+        self.refuse("exact fields in A2Full", lambda *a: row(*a)["play_end"].update(note="x"))
+        self.refuse("exactly a path", lambda *a: row(*a)["tier_screenshot"].update(note="x"))
+        self.refuse("exact A2Full comparison fields", compared(note="x"))
+        self.refuse("from a recording host, or a listener", compared(method="by eye"))
+        self.refuse("without an A1 binding or A2 claim",
+                    lambda _, receipt: receipt.update(a1_gpu_binding=self.a1_binding(48000, 1)))
+        for name, value in (("model_sha256", "1" * 64), ("model_sha256", gate.A2_MODEL_SHA256),
+                            ("reported_pdc_samples", 0),
+                            ("reported_pdc_samples", gate.A2_ADDED_LATENCY[48000]),
+                            ("impulse_latency_frames", 0), ("impulse_latency_frames", 768)):
+            self.refuse("states no model or delay", lambda _, receipt: receipt.update({name: value}))
+
+    def test_four_standalone_copies_share_one_gpu(self):
+        added = gate.A2_ADDED_LATENCY[48000]
+        busy = "CPU audio · GPU preferred · Another app is using A2 GPU audio. Using CPU."
+        gpu = gate.a2_status(150, added)
+        manifest = self.inventory("Standalone")
+        self.approval["bundle_sha256_by_format"]["Standalone"] = manifest["plugin"]["sha256"]
+        self.pin = save(self.approval_path, self.approval)
+        self.approved = gate.read_installer(self.approval_path, self.pin)
+
+        def check(change=None):
+            receipt = self.add_tiers(self.observation(manifest, 48000, 128, 4), "standalone")
+            if change is not None:
+                change(receipt["tier_observations"]["A2Full"]["instances"])
+            return gate.verify(self.approved, self.entry(manifest, receipt, "-standalone"))
+
+        check()
+
+        def sample(index, name, text):
+            return lambda rows: rows[index][name].update(text=text)
+
+        def second_gpu(rows):
+            for step, name in enumerate(("play_start", "play_end")):
+                rows[0][name]["text"] = gpu.replace("150", str(150 + step))
+        for change, message in (
+                (second_gpu, "exactly 1 of 4"),
+                (sample(1, "play_start", busy), "exactly 1 of 4"),
+                (sample(0, "play_end", "CPU audio · GPU preferred · A2 GPU damaged"), "another program uses"),
+                (sample(0, "play_end", busy + " · GPU blocks 5"), "another program uses"),
+                (sample(0, "play_end", "CPU audio · A2 failed · " + busy), "another program uses"),
+                (sample(0, "play_end", "CPU audio · GPU preferred · Not " + busy.split(" · ")[2]), "another program uses"),
+                (sample(0, "play_end", "CPU fallback · GPU blocks 01 · Fallback 1 · A2 GPU in use · +768 samples"),
+                 "another program uses"),
+                (sample(0, "play_end", busy + " · A2 workers realtime 1 · SDK fallback 0"),
+                 "another program uses"),
+                (lambda rows: rows[0].update(process_id=rows[1]["process_id"]), "4 separate copies"),
+                (lambda rows: rows[0].update(process_id=0), "process id"),
+                (lambda rows: rows[0].pop("process_id"), "exact A2Full instance 1 fields"),
+                (lambda rows: rows[1].update(process_id=99), "different copies of the app"),
+                (lambda rows: rows[2].update(instance_id=4), "grouped instance")):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                check(change)
+        def shift(tier, rows, names, seconds):
+            for row in rows:
+                for name in names:
+                    at = datetime.fromisoformat(tier["instances"][row][name]["utc"].replace("Z", "+00:00"))
+                    tier["instances"][row][name]["utc"] = (at + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+        def windows(rows_to_move, names, seconds, message):
+            receipt = self.add_tiers(self.observation(manifest, 48000, 128, 4), "standalone")
+            shift(receipt["tier_observations"]["A2Lite"], rows_to_move, names, seconds)
+            with self.assertRaisesRegex(ValueError, message):
+                gate.verify(self.approved, self.entry(manifest, receipt, "-standalone"))
+
+        windows((0,), ("play_start", "play_end"), -40, "not one observation window")
+        # Each copy plays 30 s and each sample is within the spread, yet together they play less.
+        windows((0,), ("play_start", "play_end"), -9, "all 4 copies playing")
+
+        def nobody(receipt):
+            for tier in receipt["tier_observations"].values():
+                for row in tier["instances"]:
+                    row["process_id"] += 5000
+        receipt = self.add_tiers(self.observation(manifest, 48000, 128, 4), "standalone")
+        nobody(receipt)
+        with self.assertRaisesRegex(ValueError, "recorded app process"):
+            gate.verify(self.approved, self.entry(manifest, receipt, "-standalone"))
+
+        with self.assertRaisesRegex(ValueError, "does not show A2 audio"):
+            self.tiers(lambda tiers, _: tiers["A2Full"]["instances"][1]["play_end"].update(text=busy),
+                       instances=4)
+
+    def test_evidence_files_must_be_whole(self):
+        def chunk(kind, body):
+            return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+        def image(header=(1, 1, 8, 0, 0, 0, 0), lines=b"\0\0", extra=b""):
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", *header)) + extra
+                    + chunk(b"IDAT", zlib.compress(lines)) + chunk(b"IEND", b""))
+
+        def sound(samples=bytes(8), layout=(1, 2, 48000, 192000, 4, 16), extra=b""):
+            body = (b"WAVE" + b"fmt " + struct.pack("<IHHIIHH", 16, *layout) + extra
+                    + b"data" + struct.pack("<I", len(samples)) + samples + bytes(len(samples) % 2))
+            return b"RIFF" + struct.pack("<I", len(body)) + body
+        def extended(subtype, extension=22):
+            body = (b"WAVE" + b"fmt " + struct.pack("<IHHIIHHHHI", 40, 0xFFFE, 1, 48000, 192000, 4, 32, extension, 32, 4)
+                    + subtype + b"data" + struct.pack("<I", 4) + bytes(4))
+            return b"RIFF" + struct.pack("<I", len(body)) + body
+        float_subtype = bytes.fromhex("0300000000001000800000aa00389b71")
+        extensible = extended(float_subtype)
+
+        def listed(*chunks):
+            body = sound()[8:] + b"".join(kind + struct.pack("<I", len(part)) + part + bytes(len(part) % 2)
+                                          for kind, part in chunks)
+            return b"RIFF" + struct.pack("<I", len(body)) + body
+
+        def resized(data):
+            return b"RIFF" + struct.pack("<I", len(data) - 8) + data[8:]
+        for whole, valid in ((is_image, (png("a"), image(), image((1, 1, 16, 6, 0, 0, 0), bytes(9)))),
+                             (is_recording, (wav("take"), sound(), extensible,
+                                             listed((b"LIST", b"INFO"), (b"LIST", b"adtl")),
+                                             listed((b"note", b"odd"))))):
+            for data in valid:
+                with self.subTest(valid=data[:40]):
+                    self.assertTrue(whole(data))
+                    self.assertFalse(whole(data[:-2]))
+                    self.assertFalse(whole(data[:len(data) // 2]))
+                    self.assertFalse(whole(data + b"xx"))
+        broken = bytearray(png("a"))
+        broken[-1] ^= 1
+        for name, data in (("checksum", bytes(broken)), ("signature only", b"\x89PNG\r\n\x1a\nshot"),
+                           ("JPEG", b"\xff\xd8\xff\xd9"), ("undefined filter", image(lines=b"\7\0")),
+                           ("short lines", image(lines=b"\0")), ("bit depth", image((1, 1, 4, 2, 0, 0, 0))),
+                           ("interlaced", image((1, 1, 8, 0, 0, 0, 1))), ("method", image((1, 1, 8, 0, 1, 0, 0))),
+                           ("unknown critical chunk", image(extra=chunk(b"ABCD", b"")))):
+            with self.subTest(name=name):
+                self.assertFalse(is_image(data))
+        for name, data in (("no audio", wav("")), ("signature only", b"RIFF\0\0\0\0WAVEtake"),
+                           ("partial frame", sound(bytes(7))), ("no rate", sound(layout=(1, 2, 0, 0, 4, 16))),
+                           ("frame size", sound(layout=(1, 2, 48000, 96000, 2, 16))),
+                           ("compressed", sound(layout=(2, 2, 48000, 192000, 4, 16))),
+                           ("trailing byte", sound() + b"\0"), ("unpadded last chunk", resized(listed((b"note", b"odd"))[:-1])),
+                           ("unpadded inner chunk", resized(listed((b"note", b"odd"))[:-1] + b"LIST\0\0\0\0")),
+                           ("second audio", listed((b"data", bytes(4)))),
+                           ("second format", listed((b"fmt ", bytes(16)))),
+                           ("short extension", extended(float_subtype, 0)),
+                           ("sixteen-bit float", sound(layout=(3, 2, 48000, 192000, 4, 16))),
+                           ("unknown subtype", extended(float_subtype[:2] + bytes(14))),
+                           ("AIFF", b"FORM\0\0\0\x04AIFF"), ("CAF", b"caff\0\1\0\0" + bytes(12))):
+            with self.subTest(name=name):
+                self.assertFalse(is_recording(data))
+
+    def test_a_sample_that_claims_the_gpu_has_gpu_blocks(self):
+        def early(tiers, _):
+            sample = tiers["A2Lite"]["instances"][0]["play_start"]
+            sample["text"] = re.sub(r"GPU blocks \d+", "GPU blocks 0", sample["text"])
+        self.refuse("before any GPU block", early)
+
+    def test_one_tiers_capture_is_not_the_others_reference(self):
+        def crossed(tiers, _):
+            tiers["A2Full"]["audio"] = {
+                "method": "cpu_reference", "capture": self.recording("take-full"),
+                "reference": self.recording("take-lite"), "residual_dbfs": -101, "tolerance_dbfs": -95}
+            tiers["A2Lite"]["audio"] = {
+                "method": "cpu_reference", "capture": self.recording("take-lite"),
+                "reference": self.recording("lite-cpu"), "residual_dbfs": -101, "tolerance_dbfs": -95}
+        self.refuse("the other's CPU reference", crossed)
+
+    def test_each_tier_records_its_impulse_latency(self):
+        for value in (None, -1, True, 384.0):
+            self.refuse("measured impulse latency",
+                        lambda tiers, _: tiers["A2Full"].update(impulse_latency_frames=value))
+        self.refuse("exact A2Full observation fields", lambda tiers, _: tiers["A2Full"].pop("impulse_latency_frames"))
+
+    def test_samples_older_than_the_window_are_refused(self):
+        with mock.patch.object(sys.modules["live_tiers"], "MAX_RECEIPT_AGE", timedelta(hours=-1)):
+            self.refuse("older than the observation window", lambda *_: None)
+
+    def test_four_instances_in_one_host_play_at_the_same_time(self):
+        def apart(tiers, _):
+            row = tiers["A2Lite"]["instances"][0]
+            for name in ("play_start", "play_end"):
+                at = datetime.fromisoformat(row[name]["utc"].replace("Z", "+00:00"))
+                row[name]["utc"] = (at - timedelta(seconds=40)).isoformat().replace("+00:00", "Z")
+        self.refuse("with all 4 instances playing", apart, instances=4)
+
+    def test_no_sample_comes_after_the_receipt_is_finalized(self):
+        def late(tiers, receipt):
+            receipt["receipt_timestamp_utc"] = tiers["A2Full"]["instances"][0]["restart_start"]["utc"]
+        self.refuse("out of order|postdates", late)
+
+    def test_indexes_are_integers_and_instance_ids_are_normalized(self):
+        for index in (True, 1.0):
+            self.refuse("exact A2Lite instance 1 fields",
+                        lambda tiers, _: tiers["A2Lite"]["instances"][0].update(index=index))
+
+        def padded(tiers, _):
+            for tier in tiers.values():
+                tier["instances"][0]["instance_id"] = "01"
+        self.tiers(padded)
+
+    def test_a_live_recording_serves_one_cell(self):
+        entries = self.collection()
+
+        def compare(index, capture, reference):
+            receipt = json.loads(Path(entries[index]["receipt"]).read_bytes())
+            receipt["tier_observations"]["A2Lite"]["audio"] = {
+                "method": "cpu_reference", "capture": self.recording(capture),
+                "reference": self.recording(reference), "residual_dbfs": -101, "tolerance_dbfs": -95}
+            return {**entries[index], "receipt_sha256": save(Path(entries[index]["receipt"]), receipt)}
+
+        first, second = [i for i, cell in enumerate(sorted(gate.CELLS)) if cell[0] != "Standalone"][:2]
+        entries[first] = compare(first, "take-one", "shared-cpu")
+        entries[second] = compare(second, "take-two", "shared-cpu")
+        gate.verify_collection(self.approved, entries)
+        entries[second] = compare(second, "take-one", "shared-cpu")
+        with self.assertRaisesRegex(ValueError, "live recording is reused"):
+            gate.verify_collection(self.approved, entries)
+        # One cell's recording is not another cell's CPU reference, in either order.
+        for captures in (("take-one", "take-two"), ("take-two", "take-one")):
+            entries[first] = compare(first, captures[0], "shared-cpu")
+            entries[second] = compare(second, captures[1], captures[0])
+            with self.subTest(captures=captures), self.assertRaisesRegex(ValueError, "live recording is reused"):
+                gate.verify_collection(self.approved, entries)
+            entries[first] = compare(first, captures[0], captures[1])
+            entries[second] = compare(second, captures[1], "shared-cpu")
+            with self.subTest(captures=captures), self.assertRaisesRegex(ValueError, "live recording is reused"):
+                gate.verify_collection(self.approved, entries)
+
+    def test_every_combination_is_a_required_cell(self):
+        self.assertEqual(gate.CELLS, set(product(gate.HOSTS, gate.RATES, gate.BLOCK_SIZES, gate.INSTANCE_COUNTS)))
+        self.assertEqual(len(gate.CELLS), 90)
+        self.assertEqual([gate.gpu_instance_count(fmt, 4) for fmt in ("Standalone", "AU", "VST3", "CLAP", "AAX")],
+                         [1, 4, 4, 4, 4])
+
+    def test_the_collection_requires_both_tiers_in_every_cell(self):
+        entries = self.collection()
+
+        def rewrite(index, change):
+            manifest, receipt = (json.loads(Path(entries[index][name]).read_bytes())
+                                 for name in ("manifest", "receipt"))
+            change(receipt)
+            return entries[:index] + [self.entry(manifest, receipt, f"-changed{index}")] + entries[index + 1:]
+
+        def old(receipt):
+            receipt.pop("tier_observations")
+            receipt["impulse_latency_frames"] = 384
+            receipt["a1_gpu_binding"] = self.a1_binding(receipt["sample_rate"], 1)
+            added = receipt["a1_gpu_binding"]["gpu_added_latency_samples"]
+            receipt["gpu_status_message"] = f"GPU audio · GPU blocks 32 · Fallback 0 · +{added} samples"
+        with self.assertRaisesRegex(ValueError, "lacks its A2Lite and A2Full"):
+            gate.verify_collection(self.approved, rewrite(7, old))
+        first = json.loads(Path(entries[0]["receipt"]).read_bytes())
+
+        def same_button(receipt):
+            receipt["tier_observations"]["A2Lite"]["instances"][0]["tier_screenshot"] = (
+                first["tier_observations"]["A2Lite"]["instances"][0]["tier_screenshot"])
+        gate.verify_collection(self.approved, rewrite(1, same_button))
+
+        def copy(receipt):
+            receipt["tier_observations"]["A2Lite"]["instances"][0]["play_end"]["screenshot"] = (
+                first["tier_observations"]["A2Lite"]["instances"][0]["play_end"]["screenshot"])
+        with self.assertRaisesRegex(ValueError, "copied between release cells"):
+            gate.verify_collection(self.approved, rewrite(1, copy))
+
+        status = first["tier_observations"]["A2Full"]["instances"][0]["play_end"]["screenshot"]
+
+        def as_button(receipt):
+            receipt["tier_observations"]["A2Lite"]["instances"][0]["tier_screenshot"] = status
+        for order in (entries, entries[::-1]):
+            changed = rewrite(1, as_button)
+            with self.assertRaisesRegex(ValueError, "reused as a tier button"):
+                gate.verify_collection(self.approved, changed if order is entries else changed[::-1])
+
+    def test_evidence_files_must_be_images_and_recordings(self):
+        text = self.root / "note.txt"
+        text.write_bytes(b"GPU audio")
+        note = {"path": str(text), "sha256": digest(text)}
+        for change in (lambda row: row.update(tier_screenshot=note),
+                       lambda row: row["play_end"].update(screenshot=note),
+                       lambda row: row["play_end"].update(screenshot=self.recording("sound"))):
+            self.refuse("a whole PNG", lambda tiers, _: change(tiers["A2Lite"]["instances"][0]))
+        for wrong in (note, self.shot("picture")):
+            self.refuse("float WAV recording", lambda tiers, _: tiers["A2Lite"].update(
+                audio={"method": "cpu_reference", "capture": wrong, "reference": self.recording("cpu"),
+                       "residual_dbfs": -101, "tolerance_dbfs": -95}))
 
     def test_every_receipt_field_required(self):
         for key in gate.REQUIRED_RECEIPT_FIELDS.difference(gate.SIGNIN_FIELDS) | {"signin_record_sha256"}:
@@ -883,6 +1411,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                                     "added_latency_samples": added, "fallback_blocks": 0,
                                     "gpu_blocks": blocks, "deadline_met": True}
                                    for lane in range(receipt["instance_count"])])
+            else:
+                self.add_tiers(receipt, f"{i}")
             item = self.entry(manifests[fmt], receipt, f"{tier or ''}{i}")
             if tier is not None:
                 path = self.root / f"capture-{tier}-{i}.json"
@@ -901,9 +1431,32 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         self.assertEqual(result["collection_sha256"], pin)
         with self.assertRaisesRegex(SystemExit, "SHA-256 mismatch"):
             self.cli("--collection", str(path), "--collection-sha256", "a" * 64)
-        for reduced in (entries[:2], entries[:-1], entries + entries[:1], [entries[0]] + entries[:-1]):
+        # No whole rate, buffer size, instance count or format may be left out either.
+        without = [[entry for cell, entry in zip(sorted(gate.CELLS), entries) if cell[axis] != value]
+                   for axis, value in enumerate(("AAX", 96000, 128, 4))]
+        for reduced in (entries[:2], entries[:-1], entries + entries[:1], [entries[0]] + entries[:-1], *without):
             with self.subTest(count=len(reduced)), self.assertRaisesRegex(ValueError, "cells|duplicate"):
                 gate.verify_collection(self.approved, reduced)
+
+    def test_publication_takes_only_the_passing_collection_of_this_package(self):
+        path = self.root / "live.json"
+        pin = save(path, self.collection())
+        args = SimpleNamespace(receipt=self.approval_path, receipt_sha256=self.pin,
+                               live_collection=path, live_collection_sha256=pin)
+        self.assertEqual(publication.verify_live_cells(args), pin)
+        for change, message in ((dict(live_collection_sha256="a" * 64), "SHA-256 mismatch"),
+                                (dict(live_collection_sha256=None), "")):
+            with self.subTest(change=change), self.assertRaisesRegex((ValueError, TypeError), message):
+                publication.verify_live_cells(SimpleNamespace(**{**vars(args), **change}))
+        for key, value, message in (("package_sha256", "b" * 64, "package SHA-256"),
+                                    ("source", "9" * 40, "provenance source_commit")):
+            args.receipt_sha256 = save(self.approval_path, {**self.approval, key: value})
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, message):
+                publication.verify_live_cells(args)
+        args.receipt_sha256 = save(self.approval_path, self.approval)
+        args.live_collection_sha256 = save(path, json.loads(path.read_bytes())[:-1])
+        with self.assertRaisesRegex(ValueError, "release cells"):
+            publication.verify_live_cells(args)
 
     def test_a2_tier_collection_covers_each_tier_with_the_same_installer_pair(self):
         for tier in ("A2Lite", "A2Full"):
@@ -1344,8 +1897,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             gate.verify_collection(self.approved, ordinary, a2_tier="A2Lite", evidence=self.args)
         first = ordinary[0]
         receipt = json.loads(Path(first["receipt"]).read_bytes())
-        receipt.pop("a1_gpu_binding")
-        receipt.update(GPU_or_CPU_path="CPU", gpu_status_message="CPU audio",
+        receipt.pop("tier_observations")
+        receipt.update(GPU_or_CPU_path="CPU", gpu_status_message="CPU audio", impulse_latency_frames=384,
                        fallback_eligibility_and_reason={"eligible": True, "gpu_eligible": False,
                                                         "reason": "CPU selected"})
         first["receipt_sha256"] = save(Path(first["receipt"]), receipt)

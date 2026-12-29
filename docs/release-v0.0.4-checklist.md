@@ -200,6 +200,11 @@ separate from audio acceleration evidence. Sign-in, the session after a host
 restart and explicit logout are observed once per format, in its sign-in
 record, not in the cell receipts.
 
+Every one of the 90 cells must
+[show A2 Lite and then A2 Full](live-host-verification.md#show-both-a2-tiers-in-every-release-cell)
+on the GPU. Run the collection check without `--a2-tier`. These cells are no
+timing evidence.
+
 Require separate receipts for all five formats. In each one, start signed out,
 complete sign-in, load a catalog tone, quit and reopen, verify the session,
 then explicitly sign out. Record this once per format in its
@@ -216,9 +221,16 @@ audio checks at 44.1, 48 and 96 kHz.
   exact packaged AAX loads and passes the live checks. If signing changes the
   payload, repeat packaging, notarization, stapling and host verification
   against the new installer hash.
+- [ ] In one cell per format, [move the NAM block and undo it](live-host-verification.md#move-and-undo-once-per-format)
+  while A2 Full plays on the GPU.
 
 ## Publication gate
 
+- [ ] Assemble the live-host collection of all 90
+  [required cells](live-host-verification.md#required-cells-and-the-four-standalone-copies) and pin its SHA-256 as
+  `LIVE_COLLECTION_SHA256`. The publication check below runs the collection
+  check itself and refuses to pass without it. Run it on the Mac where the
+  package and hosts are installed.
 - [ ] Astra adversarial review covers the exact release commit and final package hash.
   Repair every actionable finding and rerun affected checks.
 - [ ] Confirm CI, exact-head review, SDK scan, matrix, host receipts, signatures,
@@ -235,7 +247,8 @@ audio checks at 44.1, 48 and 96 kHz.
   its assets and the tag. Immediately before promotion run the read-only check
   below with `PHASE=draft`. Both phases regenerate the timing table and require
   the same eligible Lite/Full pair as the installer receipt before reading
-  GitHub. Require success and save the output. The checker
+  GitHub. Require success and save the output. If it fails, leave the release as
+  a draft. The checker
   cannot lock GitHub. Stop if another writer could edit the release, tag or
   assets while the workflow is promoting them.
 - [ ] Promote only the recorded numeric release ID. Change only its draft
@@ -253,6 +266,8 @@ python3 -B tools/release/verify_v004_publication.py --phase "$PHASE" \
   --a2-calibration-dir "$APPROVED_A2_CALIBRATION_DIR" \
   --a2-timing-manifest "$APPROVED_A2_TIMING_MANIFEST" \
   --a2-timing-manifest-sha256 "$APPROVED_A2_TIMING_MANIFEST_SHA256" \
+  --live-collection "$LIVE_COLLECTION" \
+  --live-collection-sha256 "$LIVE_COLLECTION_SHA256" \
   --release-id "$RELEASE_ID" --package-id "$PACKAGE_ASSET_ID" \
   --checksum-id "$CHECKSUM_ASSET_ID"
 ```

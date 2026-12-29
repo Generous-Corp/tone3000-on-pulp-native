@@ -163,7 +163,9 @@ approved digest before publication, as described in the
 
 The [publication checker](verify_v004_publication.py) uses `ghread` for fresh
 tag and release metadata. Run it under the release workflow’s exclusive writer
-lock immediately before and after promotion. Supply the installer receipt,
+lock immediately before and after promotion. Pass the live-cell collection and
+its digest as `--live-collection` and `--live-collection-sha256`; the checker
+verifies every required cell before it reads GitHub. Supply the installer receipt,
 five-format A2 staging receipt and timing manifest with their independent
 digests. Reuse the SDK provider build ID and point `--a2-calibration-dir` at
 one validated bundle’s absolute `A2Calibration` directory. Both phases check
