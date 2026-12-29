@@ -3541,10 +3541,15 @@ lookup. Explicit catalog entry still performs the auth refresh. The focused
 catalog harness passed 10/10 governed runs with test-binary SHA-256
 `b030ac4b498628127a1b8dd1c1a26c9f9c1444a67457a90a23df5b61699c9555`, and the
 linkage check passed with no `libcurl` dependency and Pulp mbedTLS present.
-Astra's exact-head review is PASS with the caveat that a governed full rebuild
-and live catalog/sign-in proof are still required. The final head also wires
-the account-menu and transport-linkage checks into macOS acceptance. PR 185 remains draft and
-unarmed pending those checks.
+Astra's exact-head review is HOLD at this head. The actionable findings are
+that the account-menu check must resolve its source path from any CI working
+directory, the linkage check must require valid Mach-O dependency output and
+check both AU and CLAP, device-code polling must preserve the active code and
+defer after transport errors, and failed transfers must ignore redirect metadata
+while handling `Location` case-insensitively. The final head wires the account-
+menu and transport-linkage checks into macOS acceptance, but PR 185 remains
+draft and unarmed until these findings are repaired, the governed full rebuild
+passes, and live catalog/sign-in proof is collected.
 
 The canonical installed and signed AU bundle is
 `c6f5388fc61232e4c0265fe686b778aa1af314ee80374b432287a8f90a7f57ae`, and its
