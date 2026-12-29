@@ -1237,6 +1237,64 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                     with self.subTest(tier=tier, text=text, lane=lane), self.assertRaisesRegex(ValueError, message):
                         check(self.changed_item(item, "receipt", changed))
 
+    def test_only_these_status_lines_qualify(self):
+        # Every line describeGpuStatus() can start with, in every kind of cell,
+        # with each worker detail. A new label in the source must be added here.
+        source = (Path(__file__).resolve().parents[2] / "native/src/GpuStatusText.hpp").read_text()
+        printed = set(re.findall(r'"((?:CPU|GPU|Audio engine|Dropout)[A-Za-z +]*)[ ·"]', source))
+        labels = {"CPU audio", "GPU ready", "Audio engine unknown", "GPU selected + CPU fallback", "GPU selected",
+                  "GPU + CPU fallback", "CPU fallback", "GPU audio"}
+        self.assertEqual({item.strip() for item in printed} - {"GPU blocks", "CPU NAM", "CPU until audio restarts",
+                                                               "A2 on CPU"}, labels | {"Dropouts", "Dropout"})
+        a2 = self.collection("A2Full", cells=[("VST3", 48000, 32, 1)])[0]
+        a2_receipt = json.loads(Path(a2["receipt"]).read_bytes())
+        a1_receipt = self.observation(self.manifest, 48000, 32, 1)
+        cpu_receipt = {k: v for k, v in a1_receipt.items() if k != "a1_gpu_binding"}
+        cpu_receipt.update(GPU_or_CPU_path="CPU", fallback_eligibility_and_reason={
+            "eligible": True, "gpu_eligible": False, "reason": "CPU selected"})
+        blocks = int(re.search("GPU blocks ([0-9]+)", a2_receipt["gpu_status_message"])[1])
+        passed = set()
+        for label in sorted(labels | {"Dropouts 1 · CPU until audio restarts", "Dropout · CPU until audio restarts"}):
+            for workers in ("", " · A2 workers realtime 1 · SDK fallback 0", " · A2 workers realtime 0 · SDK fallback 1"):
+                for fallback in (0, 3):
+                    for count in (0, blocks):
+                        for detail in ("", " · CPU NAM 1"):
+                            for added in (384, 768):
+                                line = (f"{label} · GPU blocks {count} · Fallback {fallback}"
+                                        + (" · Protected CPU 2" if label.startswith("Dropout") else "")
+                                        + f"{workers}{detail} · +{added} samples")
+                                for cell in ("A1", "A2", "CPU"):
+                                    if self.qualifies(cell, line, a1_receipt, a2, a2_receipt, cpu_receipt):
+                                        passed.add((cell, line))
+            for line in (label, label + " · GPU preferred"):
+                for workers in ("", " · A2 workers realtime 1 · SDK fallback 0"):
+                    for cell in ("A1", "A2", "CPU"):
+                        if self.qualifies(cell, line + workers, a1_receipt, a2, a2_receipt, cpu_receipt):
+                            passed.add((cell, line + workers))
+        expected = {("A1", f"GPU audio · GPU blocks {blocks} · Fallback 0 · +384 samples"),
+                    ("A2", gate.a2_status(blocks, 768)),
+                    ("CPU", "CPU audio"), ("CPU", "CPU audio · GPU preferred"), ("CPU", "CPU fallback")}
+        expected |= {("CPU", f"CPU fallback · GPU blocks {count} · Fallback {fallback}{detail} · +{added} samples")
+                     for count in (0, blocks) for fallback in (0, 3) for detail in ("", " · CPU NAM 1")
+                     for added in (384, 768)}
+        self.assertEqual(passed, expected)
+
+    def qualifies(self, cell, line, a1_receipt, a2, a2_receipt, cpu_receipt):
+        try:
+            if cell != "A2":
+                receipt = a1_receipt if cell == "A1" else cpu_receipt
+                gate.verify(self.approved, self.entry(self.manifest, {**receipt, "gpu_status_message": line}))
+                return True
+            changed = deepcopy(a2_receipt)
+            changed["gpu_status_message"] = changed["a2_lane_evidence"][0]["gpu_status"] = line
+            capture = json.loads(Path(a2["a2_capture"]).read_bytes())
+            capture["lanes"][0]["gpu_status"] = line
+            item = self.changed_item(self.changed_item(a2, "receipt", changed), "a2_capture", capture)
+            gate.verify(self.approved, item, a2_tier="A2Full", evidence=self.args)
+            return True
+        except ValueError:
+            return False
+
     def test_a1_cell_cannot_name_an_a2_worker(self):
         self.receipt["gpu_status_message"] = gate.a2_status(32, 384)
         with self.assertRaisesRegex(ValueError, "uninterrupted A1"):
