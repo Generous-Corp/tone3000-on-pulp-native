@@ -127,10 +127,10 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
         row = object_value(tiers[tier], tier)
         require(row.get("result") == ("gpu" if cpu_line is None else "cpu"),
                 f"the cell fails on this Mac: {tier} was {row.get('result')}: {row.get('reason', 'no reason recorded')}")
-        # On the CPU nobody measures an impulse. The tier records the delay the host shows instead.
-        # Standalone is its own host and shows none.
+        # On the CPU nobody measures an impulse. The A2 CPU sound check compares the reported delay
+        # of VST3, CLAP and AU. It does not cover AAX, so there the tier records what Pro Tools shows.
         fields = TIER_FIELDS if cpu_line is None else TIER_FIELDS - {"impulse_latency_frames"}
-        if cpu_line is not None and host != "standalone":
+        if cpu_line is not None and host == "pro_tools":
             fields |= {"reported_latency_samples"}
         require(set(row) == fields, f"expected exact {tier} observation fields")
         require(row["tier"] == tier and row["model_id"] == model_ids[tier]

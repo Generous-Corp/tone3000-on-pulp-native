@@ -985,7 +985,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             for tier in receipt["tier_observations"].values():
                 delay = 0 if rate == 48000 else 29
                 tier["result"] = "cpu"
-                if fmt != "Standalone":
+                if fmt == "AAX":
                     tier["reported_latency_samples"] = delay
                 del tier["impulse_latency_frames"]
                 for row in tier["instances"]:
@@ -993,6 +993,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                         row[name]["text"] = line
             if execution:
                 del receipt["rendered_output_sha256"]
+                if fmt == "Standalone":
+                    del receipt["fixture_sha256"]
             receipt.update(GPU_or_CPU_path="CPU", gpu_status_message=line, fallback_eligibility_and_reason={
                 "eligible": True, "gpu_eligible": False, "reason": "A2 plays on the CPU"})
             if count == 1:
@@ -1028,28 +1030,49 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             gate.verify(self.approved, extra[0])
 
     def test_a2_on_the_cpu_reports_only_the_rate_conversion_delay(self):
-        for cell, values in ((("VST3", 48000, 128, 1), (29, 768, False, 0.0, None)),
-                             (("AU", 44100, 32, 4), (0, 28, 735, "29"))):
+        for rate, block, count, wanted, values in ((48000, 128, 1, 0, (29, 768, False, 0.0, None)),
+                                                   (44100, 32, 4, 29, (0, 28, 735, "29"))):
             for tier in ("A2Lite", "A2Full"):
+                aax = "AAX", rate, block, count
                 for value in values:
-                    with self.subTest(cell=cell, tier=tier, value=value):
+                    with self.subTest(rate=rate, tier=tier, value=value):
                         self.refuse_cpu(lambda r: r["tier_observations"][tier].update(reported_latency_samples=value),
-                                        f"{tier} must report {29 if cell[1] == 44100 else 0} samples", cell)
-        self.refuse_cpu(lambda r: r["tier_observations"]["A2Full"].pop("reported_latency_samples"), "exact A2Full")
-        # Standalone shows no such delay, so its receipt must not claim one.
-        self.refuse_cpu(lambda r: r["tier_observations"]["A2Full"].update(reported_latency_samples=0), "exact A2Full",
-                        ("Standalone", 48000, 128, 1))
-        receipt = self.observation(self.manifests["VST3"], 48000, 128, 1)
+                                        f"{tier} must report {wanted} samples", aax)
+                self.refuse_cpu(lambda r: r["tier_observations"][tier].pop("reported_latency_samples"),
+                                f"exact {tier}", aax)
+                # The CPU sound check compares it for these formats, and Standalone shows none.
+                for fmt in ("Standalone", "AU", "VST3", "CLAP"):
+                    with self.subTest(rate=rate, tier=tier, fmt=fmt):
+                        self.refuse_cpu(
+                            lambda r: r["tier_observations"][tier].update(reported_latency_samples=wanted),
+                            f"exact {tier}", (fmt, rate, block, count))
+        receipt = self.observation(self.manifests["AAX"], 48000, 128, 1)
         self.add_tiers(receipt, "gpu")
         receipt["tier_observations"]["A2Lite"]["reported_latency_samples"] = 0
         del self.approved.a2_execution
         with self.assertRaisesRegex(ValueError, "exact A2Lite"):
-            gate.verify(self.approved, self.entry(self.manifests["VST3"], receipt, "-gpu"))
+            gate.verify(self.approved, self.entry(self.manifests["AAX"], receipt, "-gpu"))
+
+    def test_only_standalone_with_a2_on_the_cpu_leaves_out_the_pinned_file(self):
+        pinned = gate.PINNED_FIXTURE_SHA256
+        for setting in ((48000, 128, 1), (44100, 32, 4)):
+            self.refuse_cpu(lambda r: r.update(fixture_sha256=pinned), "leave out fixture_sha256", ("Standalone", *setting))
+            for fmt in ("AU", "VST3", "CLAP", "AAX"):
+                with self.subTest(fmt=fmt, setting=setting):
+                    self.refuse_cpu(lambda r: r.pop("fixture_sha256"), "fixture_sha256", (fmt, *setting))
+                    self.refuse_cpu(lambda r: r.update(fixture_sha256="1" * 64), "pinned stereo", (fmt, *setting))
+        del self.approved.a2_execution
+        receipt = self.observation(self.manifests["Standalone"], 48000, 128, 1)
+        self.add_tiers(receipt, "gpu")
+        gate.verify(self.approved, self.entry(self.manifests["Standalone"], receipt, "-file"))
+        del receipt["fixture_sha256"]
+        with self.assertRaisesRegex(ValueError, "fixture_sha256"):
+            gate.verify(self.approved, self.entry(self.manifests["Standalone"], receipt, "-no-file"))
 
     def test_a_cpu_test_states_nothing_that_nobody_measured(self):
         for cell in (("Standalone", 48000, 128, 1), ("AAX", 44100, 32, 4)):
             with self.subTest(cell=cell):
-                self.refuse_cpu(lambda r: r.update(rendered_output_sha256="2" * 64), "renders no file", cell)
+                self.refuse_cpu(lambda r: r.update(rendered_output_sha256="2" * 64), "leave out rendered_output_sha256", cell)
                 self.refuse_cpu(lambda r: r["tier_observations"]["A2Lite"].update(impulse_latency_frames=0),
                                 "exact A2Lite observation fields", cell)
                 self.refuse_cpu(lambda r: r.update(impulse_latency_frames=0), "states no model or delay", cell)

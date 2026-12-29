@@ -101,9 +101,34 @@ class LiveHostPreflight(unittest.TestCase):
                           for row in report["cells"]], [(44100, 32, 4, False), (48000, 128, 1, True)])
         self.assertEqual(report["required_collection_size"], 10)
         self.assertNotIn("rendered_output_sha256", report["required_receipt_fields"])
+        self.assertIn("fixture_sha256", report["required_receipt_fields"])
+        self.select("Standalone")
+        self.assertNotIn("fixture_sha256", self.run_preflight()["required_receipt_fields"])
         del self.sample.approval["a2_execution"]
         self.select("VST3")
         self.assertIn("rendered_output_sha256", self.run_preflight()["required_receipt_fields"])
+
+    def test_the_manual_steps_match_what_each_release_records(self):
+        def steps():
+            self.sample.pin = samples.save(self.sample.approval_path, self.sample.approval)
+            return [row["instruction"] for row in self.run_preflight()["manual_checklist"]]
+        dropped = ("measured latency", "output SHA-256")
+        for fmt in preflight.gate.HOSTS:
+            with self.subTest(fmt=fmt):
+                self.sample.approval.pop("a2_execution", None)
+                self.select(fmt)
+                self.assertEqual(steps(), list(preflight.CHECKLIST))
+                self.assertTrue(all(term in " ".join(preflight.CHECKLIST) for term in dropped))
+                self.sample.approval["a2_execution"] = "cpu"
+                listed = steps()
+                text = " ".join(listed)
+                self.assertEqual(len(listed), len(preflight.CHECKLIST))
+                self.assertFalse(any(term in text for term in dropped))
+                self.assertIn("play the A1 model with GPU on", text)
+                self.assertEqual("delay Pro Tools shows" in text, fmt == "AAX")
+                self.assertEqual("Play a live input" in text, fmt == "Standalone")
+                self.assertEqual("Quit and reopen the app" in text, fmt == "Standalone")
+                self.assertEqual("pinned fixture" in text, fmt != "Standalone")
 
     def test_codesign_required_and_tied_to_approved_leaf_and_team(self):
         self.run_preflight()

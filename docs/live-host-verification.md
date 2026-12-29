@@ -140,7 +140,9 @@ addition to every entry in the manifest's `matrix.required_receipts`, except
 cell names it in `signin_record_sha256`. A release cell with
 [tier observations](#show-both-a2-tiers-in-every-release-cell) also leaves out
 `impulse_latency_frames`, `model_sha256` and `reported_pdc_samples`: each tier
-observation records its own impulse measurement. The checker refuses a cell with any
+observation records its own impulse measurement. The
+[ten tests for v0.0.4](#ten-tests-for-v004) leave out more fields, whatever the
+manifest lists. The checker refuses a cell with any
 other field, or with a sign-in or logout field at any depth.
 
 - Set `schema` to `tone3000.live-host-receipt.v1`, `status` to `verified`,
@@ -170,8 +172,8 @@ other field, or with a sign-in or logout field at any depth.
   `signin_record_sha256`. A cell carries no `catalog_auth_persisted`,
   `explicit_logout` or other sign-in or logout field.
   Exclude account data. Check audio independently of editor rendering.
-  Save the rendered output and its SHA-256, the measured impulse latency (per tier in
-  a tier receipt),
+  Except in the ten tests for v0.0.4, save the rendered output and its SHA-256 and the measured
+  impulse latency (per tier in a tier receipt). Always record the
   full tail, group membership, output order, deadlines and fallback results.
 - Record `GPU_or_CPU_path` and the exact `gpu_status_message`. In
   `fallback_eligibility_and_reason`, give a reason and set `eligible` to true
@@ -453,13 +455,18 @@ keeps the setting. All four Standalone copies show the same line.
 This line has no counters, so two crops of it can be the same image, and the checker
 refuses a status screenshot that is used twice. Capture the whole screen with
 something in it that changes, such as the transport position or the menu bar clock with seconds.
-The line has no delay either. In a DAW format, add `reported_latency_samples` to each
-tier: the delay the host shows for the plug-in. A2 on the CPU adds only the rate
-conversion, so it must be 0 at 48 kHz and 29 at 44.1 kHz. Standalone shows no delay
-anywhere, so leave the field out there.
+Some fields differ, because a receipt states only what somebody saw or heard.
 
-These tests render no file and measure no impulse. Leave out `rendered_output_sha256`
-and each tier's `impulse_latency_frames`. The checker refuses a value for either one.
+| Field | In these tests |
+| --- | --- |
+| `rendered_output_sha256` | Leave it out. No file is rendered |
+| `impulse_latency_frames` | Leave it out of each tier. No impulse is measured |
+| `reported_latency_samples` | AAX only, in each tier: the delay Pro Tools shows for the plug-in, 0 at 48 kHz and 29 at 44.1 kHz. A2 on the CPU adds only the rate conversion. Leave it out elsewhere: the A2 CPU sound check compares it for AU, VST3 and CLAP, and Standalone shows none |
+| `fixture_sha256` | Leave it out for Standalone, which plays a live input. The other formats play the pinned file |
+| `editor_open_and_close` | For Standalone, quit the app and open it again. Closing its window quits it |
+| `grouped_deadline_and_fallback` | `deadline_met` means that nobody heard a gap and the host showed no overload |
+
+The checker refuses a value where the table says to leave the field out.
 
 Test 1 ends with `a1_gpu_observation`. After A2 Full, load the pinned A1 model in
 the same instance, turn GPU on, and play for at least 30 seconds.
@@ -482,9 +489,8 @@ any other rate, buffer size or instance count.
 
 - They do not compare sound. The A2 CPU sound check does that for VST3, CLAP and AU.
   Standalone and AAX have no automatic sound comparison and are judged by ear.
-- They do not measure latency. A DAW shows the delay the plug-in reports. Standalone shows none.
-- They time no callback. `grouped_deadline_and_fallback` means that nobody heard a gap
-  and the host showed no overload.
+- They do not measure latency.
+- They time no callback.
 - The other rates, buffer sizes and instance counts are not tried in a host.
 
 ## Show both A2 tiers in every release cell
