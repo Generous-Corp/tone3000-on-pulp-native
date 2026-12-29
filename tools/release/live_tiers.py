@@ -26,9 +26,9 @@ SAMPLE_SPREAD_SECONDS = 10
 TIER_FIELDS = {"tier", "result", "model_sha256", "model_id", "restart", "instances", "audio",
                "impulse_latency_frames"}
 INSTANCE_FIELDS = {"index", "instance_id", "tier_screenshot", *SAMPLES}
-OTHER_PROGRAM = ("Another app is using A2 GPU audio. Using CPU.", "A2 GPU in use")
+OTHER_PROGRAM = "Another app is using A2 GPU audio. Using CPU."  # Full Audio Stats prints no shorter form
 COUNT = r"(?:0|[1-9][0-9]*)"  # as the plug-in prints a number
-_BUSY = "(?:" + "|".join(map(re.escape, OTHER_PROGRAM)) + ")"
+_BUSY = re.escape(OTHER_PROGRAM)
 # The two full Audio Stats lines of a copy that another program keeps off the GPU.
 CPU_STATUS = (rf"CPU audio · GPU preferred · {_BUSY}",
               rf"CPU fallback · GPU blocks 0 · Fallback {COUNT}(?: · CPU NAM {COUNT})?"
