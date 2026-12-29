@@ -3459,14 +3459,14 @@ The corrected five-format CPU release was packaged, Apple-notarized, stapled,
 and validated from source `f30ebb53f1eb366b551ec96a8cd4ff836a3a186f`.
 
 - Installer
-  `/Users/danielraffel/Library/Logs/tone3000-release/v004-cpu-f30ebb5/package-1/stapled/TONE3000-0.0.4.pkg`
+  `m5:v004-cpu-f30ebb5/package-1/stapled/TONE3000-0.0.4.pkg`
   is 93,214,527 bytes with SHA-256
   `060b597c68c70ed149ca3f454efedfec3630adcfe669fbd338ef1a7ff831a9bb`.
 - Apple submission `78233b13-583e-4332-8923-e7be4b2e7083` was accepted for the
   exact pre-staple package SHA-256
   `18aded6717a819986b3af7fbf416c7d78560840b2fd926a0ad9ae7d34c6f0c80`.
 - Final receipt
-  `/Users/danielraffel/Library/Logs/tone3000-release/v004-cpu-f30ebb5/package-1/receipt.json`
+  `m5:v004-cpu-f30ebb5/package-1/receipt.json`
   has SHA-256
   `1c7e2bf92a9fb2874a47663d3077fb15ca26d31d5288281248179f7aa956ea69`.
 - The receipt binds Pulp SDK 1.321.0 archive
@@ -3480,7 +3480,11 @@ and validated from source `f30ebb53f1eb366b551ec96a8cd4ff836a3a186f`.
   `eec4d0cb6bd0321d9cc7929645654803109fee376723677087f5fe4ad75a263c`, and
   AAX `e50f8635f6ce6a39df302bf79d03390efbe0041f0999b0663f9041a704bcf62d`.
 - The final validator passed the clean SDK marker scan, five payload provenance
-  checks and Apple signatures. The signed AAX also passed all five pinned Avid
+  checks and Apple signatures. `spctl -a -vv --type install` accepted the stapled
+  installer and the installed Standalone app with `source=Notarized Developer ID`.
+  The M5 preflight index `m5:live-m5-060b597c-bva0czno/SHA256SUMS` has SHA-256
+  `1ca08203428bb381bad06e9593dde938b8a5ccd26fc0f358732c177188f40b84` and all
+  ten entries verified. The signed AAX also passed all five pinned Avid
   validator groups. PACE sign-only was used. Fusion and wraptool copy-protection
   workflows were not used.
 - The frozen M5s CPU check ran against the exact signed VST3, CLAP and AU bytes
@@ -3489,7 +3493,7 @@ and validated from source `f30ebb53f1eb366b551ec96a8cd4ff836a3a186f`.
   Two CLAP settings at 44.1 kHz and 64 frames (Lite/one and Full/four) each
   logged one late callback with correct audio and passed on its first permitted
   retry. Its report is
-  `/Users/danielraffel/Library/Logs/tone3000-release/live-v004-cpu-20261229T205924Z/report.json`
+  `m5s:live-v004-cpu-20261229T205924Z/report.json`
   with SHA-256
   `014440cd0cfd89bc508dac03acecfd81afdf5b20052a8535be13df5bfce240a8` on M5s.
   The approved frozen check program SHA-256 is
