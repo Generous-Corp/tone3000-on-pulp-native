@@ -6,14 +6,14 @@ They are not timing evidence.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import math
 from pathlib import Path
 import re
 
 from live_media import is_image, is_recording
-from live_receipt_schema import (MAX_FUTURE_SKEW, _group_identity, digest_value, object_value, require, text_value,
+from live_receipt_schema import (MAX_FUTURE_SKEW, MAX_RECEIPT_AGE, _group_identity, digest_value, object_value, require, text_value,
                                  timestamp_value)
 from tone3000_bundle_hash import read_regular_file
 
@@ -23,7 +23,8 @@ PLAY_SECONDS = 30
 MAX_TOLERANCE_DBFS = -95.0
 # Copies of the app are observed together: one sample name falls within this span.
 SAMPLE_SPREAD_SECONDS = 10
-TIER_FIELDS = {"tier", "result", "model_sha256", "model_id", "restart", "instances", "audio"}
+TIER_FIELDS = {"tier", "result", "model_sha256", "model_id", "restart", "instances", "audio",
+               "impulse_latency_frames"}
 INSTANCE_FIELDS = {"index", "instance_id", "tier_screenshot", *SAMPLES}
 OTHER_PROGRAM = ("Another app is using A2 GPU audio. Using CPU.", "A2 GPU in use")
 COUNT = r"(?:0|[1-9][0-9]*)"  # as the plug-in prints a number
@@ -36,8 +37,8 @@ CPU_STATUS = (rf"CPU audio · GPU preferred · {_BUSY}",
 STATUS = (rf" · GPU blocks ({COUNT}) · Fallback ({COUNT})"
           r" · A2 workers realtime 1 · SDK fallback 0 · \+{added} samples")
 
-IMAGES = (is_image, "a whole PNG or JPEG image")
-RECORDINGS = (is_recording, "a WAV, AIFF or CAF recording with audio in it")
+IMAGES = (is_image, "a whole PNG image")
+RECORDINGS = (is_recording, "a PCM or float WAV recording with audio in it")
 
 
 def _file(value, name, kinds):
@@ -118,6 +119,9 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
                 and row["model_sha256"] == model_sha256, f"{tier} observation names another tier or model")
         require(row["restart"] == ("audio_device" if host == "standalone" else "transport"),
                 f"{tier} needs a stop and restart of the host transport")
+        impulse = row["impulse_latency_frames"]
+        require(type(impulse) is int and impulse >= 0,
+                f"{tier} needs the measured impulse latency as a whole number of frames")
         instances = row["instances"]
         require(isinstance(instances, list) and len(instances) == count,
                 f"{tier} needs one observation for each of the {count} instances")
@@ -171,6 +175,9 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
                     f"from {first} to {second}")
         for index, samples in enumerate(rows, 1):
             times = [samples[name][0] for name in SAMPLES]
+            # A new receipt cannot make an old observation recent.
+            require(times[0] >= datetime.now(timezone.utc) - MAX_RECEIPT_AGE,
+                    f"{tier} samples are older than the observation window")
             require(previous_end < times[0] < times[1] < times[2] < times[3] <= latest,
                     f"{tier} samples are out of order; observe Lite, then switch to Full")
             for first, second in (SAMPLES[:2], SAMPLES[2:]):

@@ -129,8 +129,8 @@ addition to every entry in the manifest's `matrix.required_receipts`, except
 [sign-in record](#observe-sign-in-once-per-format) satisfies those two, and the
 cell names it in `signin_record_sha256`. A release cell with
 [tier observations](#show-both-a2-tiers-in-every-release-cell) also leaves out
-`impulse_latency_frames`, `model_sha256` and `reported_pdc_samples`. Keep any
-impulse measurement in your own notes, not in the receipt. The checker refuses a cell with any
+`impulse_latency_frames`, `model_sha256` and `reported_pdc_samples`: each tier
+observation records its own impulse measurement. The checker refuses a cell with any
 other field, or with a sign-in or logout field at any depth.
 
 - Set `schema` to `tone3000.live-host-receipt.v1`, `status` to `verified`,
@@ -160,7 +160,7 @@ other field, or with a sign-in or logout field at any depth.
   `signin_record_sha256`. A cell carries no `catalog_auth_persisted`,
   `explicit_logout` or other sign-in or logout field.
   Exclude account data. Check audio independently of editor rendering.
-  Save the rendered output and its SHA-256, the measured impulse latency (never in
+  Save the rendered output and its SHA-256, the measured impulse latency (per tier in
   a tier receipt),
   full tail, group membership, output order, deadlines and fallback results.
 - Record `GPU_or_CPU_path` and the exact `gpu_status_message`. In
@@ -441,13 +441,14 @@ Each tier observation has these fields.
 | `model_sha256`, `model_id` | The pinned A2 file and the tier's child identity |
 | `restart` | `transport`; `audio_device` for Standalone, which has no transport |
 | `instances` | One object per instance, with `index` from 1 |
+| `impulse_latency_frames` | The impulse peak measured with this tier loaded, in frames |
 | `audio` | `{"method":"ear","no_audible_fault":true}`, or a comparison with the CPU reference |
 
 Each instance records `tier_screenshot` and four status samples, `play_start`,
 `play_end`, `restart_start` and `restart_end`. A sample has `utc`, the whole
 Audio Stats line in `text`, and `screenshot`. Both tiers show
 `A2 workers realtime 1 · SDK fallback 0` in that line, and any other count fails
-the cell. The footer can show a shorter line without the counts. Screenshots are `{"path","sha256"}` of a PNG or JPEG file. Each instance also
+the cell. The footer can show a shorter line without the counts. Screenshots are `{"path","sha256"}` of a PNG file. Each instance also
 records `instance_id`, its identity from the cell's grouped membership, in the
 same order.
 Play for at least 30 seconds between `play_start` and `play_end`, stop and
@@ -460,8 +461,9 @@ label. A line the plug-in cannot print, such as `GPU audio` with a fallback, is
 refused, and so is a count that rises between two samples. Counts of late stops
 are not shown by the plug-in and are not recorded.
 
-Screenshots must be whole PNG or JPEG images and recordings WAV, AIFF or CAF
-files with audio in them. With four instances, all four play through the same
+Screenshots must be whole, non-interlaced PNG images, which a macOS screen capture
+writes, and recordings PCM or float WAV files with audio in them. Samples older
+than 30 days are refused. With four instances, all four play through the same
 30 seconds in each window. The last sample comes before the receipt is
 finalized. Two cells cannot share a live recording; they can share a CPU
 reference.
@@ -470,7 +472,7 @@ Two cells cannot share a status screenshot. Tier button crops can look the
 same in two cells. No status screenshot may serve as a tier button anywhere.
 
 A recording host can replace the listener with `method` `cpu_reference`, a
-`capture` and a `reference` file (WAV, AIFF or CAF), the peak `residual_dbfs` and the
+`capture` and a `reference` file (WAV), the peak `residual_dbfs` and the
 `tolerance_dbfs`, which is −95 dBFS or lower. The checker pins the two files
 and compares the stated numbers. It does not compare the audio.
 
@@ -481,12 +483,14 @@ identical bytes mean that one recording was used twice.
 
 A cell with tier observations has no top-level `model_sha256`,
 `reported_pdc_samples` or `impulse_latency_frames`. Each tier names its model,
-and each status line carries the delay.
+each status line carries the delay, and each tier records its own measured
+`impulse_latency_frames`.
 
 The cell's `gpu_status_message` is the A2 Full `play_end` line of the first
 instance that runs on the GPU. The collection refuses a cell without both tiers, a tier that did not
-run on the GPU, swapped or relabeled tiers, and a screenshot used twice, in one
-cell or across cells. It cannot tell whether a screenshot shows what the
+run on the GPU, swapped or relabeled tiers, and a status screenshot used for two
+samples or two cells. One capture may show the same sample of several instances,
+and crops of a tier button may repeat between cells. It cannot tell whether a screenshot shows what the
 receipt says. A person has to check that.
 
 The `--a2-tier` collections below remain in the checker and are not part of the

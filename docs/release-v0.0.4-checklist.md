@@ -194,7 +194,7 @@ not a host receipt, and the release reviewer must reject any receipt missing a
 required field. Check one and four instances,
 grouped instance membership and output sequencing, grouped deadline and fallback
 behavior, editor reopen, CPU fallback,
-model changes, full tail and state restore. Record host-rate
+model changes, impulse latency, full tail and state restore. Record host-rate
 results separately from the 48 kHz A1 matrix. Keep editor rendering evidence
 separate from audio acceleration evidence. Sign-in, the session after a host
 restart and explicit logout are observed once per format, in its sign-in

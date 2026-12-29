@@ -44,7 +44,7 @@ input changed, stop and reconcile the change before recording more observations.
    start signed out, confirm sign-in and load a catalog tone.
    Record the outcome and model changes. Omit all account data, codes and URLs.
 3. **Minutes 6–10.** Choose one pending rate, block size and instance count.
-   Render the fixture and retain output bytes, SHA-256, full
+   Render the fixture and retain output bytes, SHA-256, impulse latency, full
    tail, group membership, output order, deadlines, engine, exact status and
    fallback evidence. Use independent histories for four instances.
 4. **Minutes 10–13.** Open, close and reopen the editor. Verify audio separately.

@@ -13,6 +13,7 @@ from pathlib import Path
 import plistlib
 import re
 import struct
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -270,7 +271,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             tiers[tier] = {"tier": tier, "result": "gpu", "model_sha256": gate.A2_MODEL_SHA256,
                            "model_id": gate.A2_MODEL_IDS[tier],
                            "restart": "audio_device" if receipt["host"] == "standalone" else "transport",
-                           "instances": instances, "audio": {"method": "ear", "no_audible_fault": True}}
+                           "instances": instances, "audio": {"method": "ear", "no_audible_fault": True},
+                           "impulse_latency_frames": 384}
         receipt.pop("a1_gpu_binding", None)
         receipt.pop("impulse_latency_frames", None)
         receipt["tier_observations"] = tiers
@@ -810,52 +812,54 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                        instances=4)
 
     def test_evidence_files_must_be_whole(self):
-        jpeg = (b"\xff\xd8" + b"\xff\xc0" + struct.pack(">HBHHB", 11, 8, 2, 2, 1) + b"\x01\x11\x00"
-                + b"\xff\xda" + struct.pack(">H", 8) + b"\x01\x01\x00\x00\x3f\x00" + b"\x12\x34\xff\xd9")
+        def chunk(kind, body):
+            return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
 
-        def iff(kind, *chunks):
-            body = kind + b"".join(name + struct.pack(">I", len(data)) + data + bytes(len(data) % 2)
-                                   for name, data in chunks)
-            return b"FORM" + struct.pack(">I", len(body)) + body
-        aiff = iff(b"AIFF", (b"COMM", struct.pack(">HIH", 1, 4, 16) + bytes(10)), (b"SSND", bytes(8 + 8)))
-        caf = (b"caff\0\1\0\0" + b"desc" + struct.pack(">qd4sIIIII", 32, 48000.0, b"lpcm", 0, 4, 1, 2, 16)
-               + b"data" + struct.pack(">q", 12) + bytes(12))
-        for whole, valid, empty in (
-                (is_image, (png("a"), jpeg), (b"\x89PNG\r\n\x1a\nshot", b"\xff\xd8\xff\xd9")),
-                (is_recording, (wav("take"), aiff, caf),
-                 (b"RIFF\0\0\0\0WAVEtake", wav(""), iff(b"AIFF"), caf[:-24] + b"data" + struct.pack(">q", 4) + bytes(4)))):
-            for data in valid:
-                with self.subTest(valid=data[:4]):
-                    self.assertTrue(whole(data))
-                    self.assertFalse(whole(data[:-1]))
-                    self.assertFalse(whole(data[:len(data) // 2]))
-            for data in empty:
-                with self.subTest(empty=data):
-                    self.assertFalse(whole(data))
-        def wav_of(samples):
-            whole = bytearray(wav("ab"))
-            body = bytes(whole[8:-len(b"ab")])[:-4] + struct.pack("<I", len(samples)) + samples
+        def image(header=(1, 1, 8, 0, 0, 0, 0), lines=b"\0\0", extra=b""):
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", *header)) + extra
+                    + chunk(b"IDAT", zlib.compress(lines)) + chunk(b"IEND", b""))
+
+        def sound(samples=bytes(8), layout=(1, 2, 48000, 192000, 4, 16), extra=b""):
+            body = (b"WAVE" + b"fmt " + struct.pack("<IHHIIHH", 16, *layout) + extra
+                    + b"data" + struct.pack("<I", len(samples)) + samples + bytes(len(samples) % 2))
             return b"RIFF" + struct.pack("<I", len(body)) + body
-        self.assertTrue(is_recording(wav_of(b"abcd")))
-        self.assertFalse(is_recording(wav_of(b"abc")), "a partial frame")
-        self.assertFalse(is_recording(iff(b"AIFF", (b"COMM", struct.pack(">HIH", 1, 4, 16) + bytes(10)),
-                                          (b"SSND", struct.pack(">II", 8, 0) + bytes(8)))), "offset past the sound")
-        framed = (b"caff\0\1\0\0" + b"desc" + struct.pack(">qd4sIIIII", 32, 48000.0, b"lpcm", 0, 4, 1, 2, 16)[:]
-                  + b"data" + struct.pack(">q", -1) + bytes(4))
-        self.assertTrue(is_recording(framed + bytes(8)))
-        self.assertFalse(is_recording(framed + bytes(7)), "cut inside a frame")
-        padded = jpeg.replace(b"\xff\xc0", b"\xff\xff\xc0")
-        self.assertTrue(is_image(padded), "fill bytes before a marker are legal")
-        undefined = png("a").replace(zlib.compress(b"\0\0"), zlib.compress(b"\7\0"))
-        at = undefined.index(b"IDAT")
-        length = struct.unpack(">I", undefined[at - 4:at])[0]
-        undefined = (undefined[:at + 4 + length] + struct.pack(">I", zlib.crc32(undefined[at:at + 4 + length]))
-                     + undefined[at + 8 + length:])
-        self.assertFalse(is_image(undefined), "an undefined filter")
-
+        extensible = (b"WAVE" + b"fmt " + struct.pack("<IHHIIHHHHIH14x", 40, 0xFFFE, 1, 48000, 192000, 4, 32, 22, 32, 4, 3)
+                      + b"data" + struct.pack("<I", 4) + bytes(4))
+        extensible = b"RIFF" + struct.pack("<I", len(extensible)) + extensible
+        for whole, valid in ((is_image, (png("a"), image(), image((1, 1, 16, 6, 0, 0, 0), bytes(9)))),
+                             (is_recording, (wav("take"), sound(), extensible))):
+            for data in valid:
+                with self.subTest(valid=data[:40]):
+                    self.assertTrue(whole(data))
+                    self.assertFalse(whole(data[:-2]))
+                    self.assertFalse(whole(data[:len(data) // 2]))
+                    self.assertFalse(whole(data + b"xx"))
         broken = bytearray(png("a"))
         broken[-1] ^= 1
-        self.assertFalse(is_image(bytes(broken)))
+        for name, data in (("checksum", bytes(broken)), ("signature only", b"\x89PNG\r\n\x1a\nshot"),
+                           ("JPEG", b"\xff\xd8\xff\xd9"), ("undefined filter", image(lines=b"\7\0")),
+                           ("short lines", image(lines=b"\0")), ("bit depth", image((1, 1, 4, 2, 0, 0, 0))),
+                           ("interlaced", image((1, 1, 8, 0, 0, 0, 1))), ("method", image((1, 1, 8, 0, 1, 0, 0))),
+                           ("unknown critical chunk", image(extra=chunk(b"ABCD", b"")))):
+            with self.subTest(name=name):
+                self.assertFalse(is_image(data))
+        for name, data in (("no audio", wav("")), ("signature only", b"RIFF\0\0\0\0WAVEtake"),
+                           ("partial frame", sound(bytes(7))), ("no rate", sound(layout=(1, 2, 0, 0, 4, 16))),
+                           ("frame size", sound(layout=(1, 2, 48000, 96000, 2, 16))),
+                           ("compressed", sound(layout=(2, 2, 48000, 192000, 4, 16))),
+                           ("AIFF", b"FORM\0\0\0\x04AIFF"), ("CAF", b"caff\0\1\0\0" + bytes(12))):
+            with self.subTest(name=name):
+                self.assertFalse(is_recording(data))
+
+    def test_each_tier_records_its_impulse_latency(self):
+        for value in (None, -1, True, 384.0):
+            self.refuse("measured impulse latency",
+                        lambda tiers, _: tiers["A2Full"].update(impulse_latency_frames=value))
+        self.refuse("exact A2Full observation fields", lambda tiers, _: tiers["A2Full"].pop("impulse_latency_frames"))
+
+    def test_samples_older_than_the_window_are_refused(self):
+        with mock.patch.object(sys.modules["live_tiers"], "MAX_RECEIPT_AGE", timedelta(hours=-1)):
+            self.refuse("older than the observation window", lambda *_: None)
 
     def test_four_instances_in_one_host_play_at_the_same_time(self):
         def apart(tiers, _):
@@ -960,9 +964,9 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         for change in (lambda row: row.update(tier_screenshot=note),
                        lambda row: row["play_end"].update(screenshot=note),
                        lambda row: row["play_end"].update(screenshot=self.recording("sound"))):
-            self.refuse("PNG or JPEG", lambda tiers, _: change(tiers["A2Lite"]["instances"][0]))
+            self.refuse("a whole PNG", lambda tiers, _: change(tiers["A2Lite"]["instances"][0]))
         for wrong in (note, self.shot("picture")):
-            self.refuse("WAV, AIFF or CAF", lambda tiers, _: tiers["A2Lite"].update(
+            self.refuse("float WAV recording", lambda tiers, _: tiers["A2Lite"].update(
                 audio={"method": "cpu_reference", "capture": wrong, "reference": self.recording("cpu"),
                        "residual_dbfs": -101, "tolerance_dbfs": -95}))
 
