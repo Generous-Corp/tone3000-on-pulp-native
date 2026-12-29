@@ -3435,14 +3435,20 @@ five-format evidence or qualify v0.0.4 publication.
   claim.
 - The exact package has no notarization ticket. `xcrun stapler validate`
   reports no ticket and Gatekeeper rejects it as `Unnotarized Developer ID`.
-  It is held from installation, sharing and publication until notarization,
-  stapling, Gatekeeper validation and live-host checks pass. This package has
-  no AAX, so it cannot be the final five-format release.
+  It is held from installation and sharing until notarization, stapling and
+  Gatekeeper validation pass. After those checks pass, Daniel may install the
+  exact bytes for the required live-host receipts. Publication still waits for
+  those receipts, final review and the complete five-format package. This
+  package has no AAX, so it cannot be the final five-format release.
 - PACE sign-only remains the approved route and explicitly does not use Fusion.
-  The package notarization and AAX signing gates are tracked separately. A
-  prior private five-format candidate has an accepted Apple ticket in the
-  historical evidence above, but that candidate is not interchangeable with
-  these corrected bytes.
+  The package notarization and AAX signing gates are tracked separately. The
+  earlier quarantined five-format candidate with SHA-256
+  `2fedb3eb6b1dc23451eac5ec04db4718694feb090ad699b349b4baa4edb57a9a` must
+  not be installed. It selects Apple-only AAX by default and could replace an
+  installed PACE-signed copy, contains 182 AppleDouble entries and lacks the
+  required SDK and Vellum provenance fields. A prior private five-format
+  candidate has an accepted Apple ticket in the historical evidence above, but
+  that candidate is not interchangeable with these corrected bytes.
 - The first documentation draft was closed because it was based on a stale
   1,047-commit branch and produced a non-small diff. This checkpoint is based
   directly on current `origin/main` and is intentionally a small unarmed PR.
