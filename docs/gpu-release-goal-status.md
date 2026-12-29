@@ -3194,12 +3194,11 @@ with SHA-256
 private no-Fusion investigation is recorded in
 `no-fusion-signing-race-report-20261229T0558Z.md`
 with SHA-256
-`d6a4e13720f942836cdc57ed8ba35dfd88b9b754e729c0eef26e4eb637e87f72`. The
-original AAX race is understood. The approved route uses PACE `sign` only
-with `--dsigharden`, verifies "signed, but not wrapped", and records
-`copy_protected: false`. The PACE installation directory may be named
-`Fusion`, but no Fusion `wrap` operation or copy protection is used. The
-direct-helper receipt set below is the current private sign-only evidence.
+`d6a4e13720f942836cdc57ed8ba35dfd88b9b754e729c0eef26e4eb637e87f72`. The private receipt records a PACE sign-only invocation with `--dsigharden`
+and a vendor result of "signed, but not wrapped", with `copy_protected: false`.
+The PACE installation directory may be named `Fusion`, but this ledger records
+receipt evidence only and does not independently verify the helper
+implementation.
 
 **Open gates** remain the physical A2 timing matrix, the exact live-host
 receipts, final calibrated release-byte notarization/stapling/Gatekeeper,
@@ -3219,11 +3218,10 @@ artifact.
 
 ### 2026-12-29 sign-only PACE receipt update
 
-The repository's documented default AAX path was used without a Fusion wrap
-operation. The pinned Pulp helper
-`tools/scripts/sign_aax.sh`
-uses PACE `sign` with `--dsigharden`, verifies the vendor result as "signed, but
-not wrapped," and records `copy_protected: false`.
+The private sign-only receipt records use of the documented AAX path, a PACE
+`sign` invocation with `--dsigharden`, a vendor result of "signed, but not
+wrapped" and `copy_protected: false`. This docs PR records receipt evidence
+and does not make an implementation-enforcement claim.
 
 The private five-format sign-only evaluation completed with signed receipt
 SHA-256 `8b33f95dff704621256ae384268d19c7d8e38180a38fcc5a10445a5bf6503e23` and
@@ -3304,7 +3302,9 @@ its inspection transcript SHA-256 is
 `c5004d52f3b6ce952c7d5d4c16f1c9db0d383bc933c7672b3499376757b5cfbf`.
 
 This package retains the private evaluation title and CPU-A2/uncalibrated
-status. The public validator correctly rejects it for publication. Apple
+status. The private-package receipt records a public-validator rejection for
+publication. This ledger records that observed result and does not
+independently inspect validator implementation. Apple
 notarization submission then started for this private candidate. The acceptance
 and stapling results are recorded below. No public-release claim is made.
 
@@ -3349,6 +3349,11 @@ passed all eighteen provenance checks and records `publishable:false`,
 
 With `PYTHONPATH=tools/release`,
 `python3 -m unittest tools.release.test_v004_checklist tools.release.test_validate_v004`
-ran 160 tests in 129.937 seconds with two documented skips and returned `OK`.
-This validates the checklist and validator documentation only. It does not
-qualify A2 realtime, live hosts, or publication.
+ran 160 tests in 103.296 seconds with two documented skips and returned `OK`.
+The sanitized 2,765-byte transcript is
+`docs/release-evidence/receipts/tone3000-doc-gates-dca0b22.log` with SHA-256
+`3ae07c9aa4aa24e65c5d45e1eba87e1be336bf35275d178e4cfddc49052e3654`. Its
+header binds the replay to source head
+`dca0b228b83800ee7e1a656fd97e1fa783e91419`. This validates the checklist and
+validator documentation only. It does not qualify A2 realtime, live hosts, or
+publication.
