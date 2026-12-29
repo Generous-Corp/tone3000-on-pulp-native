@@ -1,10 +1,19 @@
 #include "../src/GpuEligibility.hpp"
 #include "A2Fixture.hpp"
 
+#if __has_include(<pulp/gpu_audio/gpu_neural_model.hpp>) && __has_include(<pulp/gpu_audio/gpu_audio_transport.hpp>) && \
+    __has_include(<pulp/gpu_audio/gpu_audio_capability.hpp>)
+#include <pulp/gpu_audio/gpu_audio_transport.hpp>
+#include <pulp/gpu_audio/gpu_neural_model.hpp>
+#define T3K_TEST_A1_TRANSPORT 1
+#endif
+
+#include <algorithm>
 #include <iostream>
 #include <iterator>
 #include <limits>
 #include <string>
+#include <utility>
 
 namespace {
 using t3k::A2Model;
@@ -32,6 +41,83 @@ void testA1GpuAdmission() {
 
 std::span<const uint8_t> bytes(std::string_view text) {
   return {reinterpret_cast<const uint8_t*>(text.data()), text.size()};
+}
+
+constexpr std::string_view a1Fixture = R"({"architecture":"WaveNet","version":"0.5.1","config":{"layers":[{"input_size":1,"condition_size":1,"channels":1,"kernel_size":1,"head_size":1,"head_bias":false,"activation":"Tanh","dilations":[1]}]},"weights":[0,0,0,0,0,0,0,1]})";
+[[maybe_unused]] constexpr auto a1Digest = "8609e98a0581db8e862a8fc79791ee6931905ce8dfe5a094e6fb9e64d0b05ac5";
+
+// Observe the arguments from acceptsGpuWaveNet. The SDK echoes latency and
+// fallback, so calling it directly with 384 would miss a stale product request.
+template <class Descriptor>
+struct A1Probe {
+  const Descriptor& descriptor;
+  friend auto evaluate_gpu_wavenet_eligibility(const A1Probe& probe, int latency, bool fallback) {
+    const auto result = evaluate_gpu_wavenet_eligibility(probe.descriptor, latency, fallback);
+    check(result.accepted() && result.latency_samples == 384 && result.cpu_fallback_available,
+          "A1 evaluator reports 384 samples with CPU fallback");
+    return result;
+  }
+};
+
+// Only --a1-provider acquires a device. Preparation alone can succeed on CPU.
+void testA1(const auto& model, bool requireProvider) {
+  const auto descriptor = model.descriptor();
+  if constexpr (requires {
+    evaluate_gpu_wavenet_eligibility(descriptor, 384, true).latency_samples;
+    evaluate_gpu_wavenet_eligibility(descriptor, 384, true).cpu_fallback_available;
+  }) {
+    check(model.eligibility == GpuEligibility::Eligible && descriptor.block_size == 128 &&
+              descriptor.sample_rate == 48000 && descriptor.stream_instances == 1 &&
+              t3k::acceptsGpuWaveNet(A1Probe{descriptor}),
+          "single-stream A1 at 48 kHz with a 128-sample quantum");
+    auto wrongRate = descriptor;
+    wrongRate.sample_rate = 44100;
+    check(!t3k::acceptsGpuWaveNet(wrongRate), "A1 evaluator rejects a 44.1 kHz descriptor");
+    if (!requireProvider || failures) return;
+
+#ifdef T3K_TEST_A1_TRANSPORT
+    using namespace pulp::gpu_audio;
+    // The eight-weight fixture has a silent output for every input.
+    int state = 0;
+    const GpuNeuralCpuKernel cpu{
+        .state = &state, .prepare = [](void*) noexcept { return true; },
+        .process = [](void*, const float*, float* out, uint32_t n) noexcept { std::fill_n(out, n, 0.f); },
+        .reset = [](void*) noexcept {}};
+    const GpuWaveNetSession::Config session{
+        .descriptor = descriptor, .weights = model.weights, .slots = 16,
+        .completion_policy = GpuWaveNetCompletionPolicy::TimedWaitAny, .completion_wait_ns = 250'000};
+    auto result = make_gpu_neural_model({
+        .family = NeuralFamily::WaveNet,
+        .manifest = {.model_id = "test-a1", .architecture = "nam.wavenet", .model_version = "0.5",
+                     .artifact_id = a1Digest, .artifact_sha256 = a1Digest, .license = "NAM", .runtime = "nam",
+                     .artifact_size_bytes = a1Fixture.size(), .sample_rate_hz = 48000, .local_research = true},
+        .block_size = descriptor.block_size, .channel_kernels = {&cpu, 1},
+        .wavenet_gpu = &session, .gpu_max_inflight = 4});
+    if (!result) return check(false, "A1 neural model creation");
+    GpuNeuralRealtimeNode node(GpuNeuralRealtimeNode::Config{
+        .family = NeuralFamily::WaveNet, .model = std::move(result.model),
+        .lead_blocks = 2, .capacity = 16, .max_inflight = 4,
+        .completion_service_wait_ns = 250'000, .miss_policy = MissPolicy::CpuFallback});
+    if (!node.prepare() || !node.gpu_kernel_available() || !node.cpu_fallback_prepared())
+      return check(false, "A1 requires a GPU kernel and prepared CPU shadow");
+    GpuAudioTransport transport;
+    if (!transport.prepare(&node, {.ring_blocks = 16, .run_worker_thread = false}))
+      return check(false, "A1 transport preparation");
+    const auto report = transport.capability_report();
+    check(report.prepared && report.eligibility == GpuAudioEligibility::Eligible &&
+              report.path == GpuAudioExecutionPath::SharedMemory &&
+              (report.provider == GpuAudioProvider::Dawn || report.provider == GpuAudioProvider::Metal) &&
+              report.fallback_policy == MissPolicy::CpuFallback && report.fallback_available,
+          "A1 transport identifies a GPU provider with CPU fallback");
+    check(report.prepared_lead_blocks == 2 && transport.latency_samples() == 256 &&
+              transport.latency_samples() + descriptor.block_size == 384,
+          "A1 transport plus one adapter block totals 384 samples");
+#else
+    check(false, "A1 provider requires the neural transport API");
+#endif
+  } else if (requireProvider) {
+    check(false, "A1 provider requires the WaveNet evaluator");
+  }
 }
 
 void testPair(const Json& root, std::string_view text, double boundary) {
@@ -320,8 +406,9 @@ void testRejections(const Json& root) {
 
 int main(int argc, char** argv) {
   testA1GpuAdmission();
+  const bool requireProvider = argc == 2 && std::string_view(argv[1]) == "--a1-provider";
   // Accept local Lite/Full pairs over stdin without redistributing capture weights.
-  if (argc != 1) {
+  if (argc != 1 && !requireProvider) {
     if (argc != 2 || std::string_view(argv[1]) != "--a2-pair") return 2;
     const std::string raw{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
     try {
@@ -347,7 +434,12 @@ int main(int argc, char** argv) {
   const auto eligibility = [](std::string_view json, GpuEligibility expected, const char* name) {
     check(t3k::inspectGpuEligibility(bytes(json)) == expected && !t3k::importA2Model(bytes(json), 0), name);
   };
-  const std::string a1 = R"({"architecture":"WaveNet","version":"0.5.1","config":{"layers":[{"input_size":1,"condition_size":1,"channels":1,"kernel_size":1,"head_size":1,"head_bias":false,"activation":"Tanh","dilations":[1]}]},"weights":[0,0,0,0,0,0,0,1]})";
+  const std::string a1(a1Fixture);
+  testA1(t3k::describeGpuModel(bytes(a1)), requireProvider);
+  if (requireProvider) {
+    if (!failures) std::cout << "A1 provider prepared: 256 transport + 128 adapter = 384 samples\n";
+    return failures ? 1 : 0;
+  }
   auto malformed = Json::parse(a1);
   malformed["weights"].erase(0);
   auto wrongRate = Json::parse(a1);

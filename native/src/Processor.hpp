@@ -240,6 +240,8 @@ public:
     std::size_t cpuStages = 0, gpuStages = 0, gpuEligibleStages = 0;
     std::size_t activeGpuStages = 0, primingStages = 0, fallbackStages = 0;
     std::size_t a2LiteStages = 0, a2FullStages = 0, activeA2GpuStages = 0;
+    // Prepared A2 stages by the thread that hands their blocks to the GPU.
+    std::size_t a2RealtimeWorkers = 0, a2FallbackWorkers = 0;
     std::string_view a2Refusal;
     std::string_view a2Summary;
     // Indexed by rig block, like the renderer's per-stage shadow report.
@@ -276,6 +278,8 @@ public:
         if (stage.tier->kind == A2Model::Kind::Lite) ++a2LiteStages;
         else ++a2FullStages;
       }
+      a2RealtimeWorkers += stage.worker == A2WorkerMode::realtime;
+      a2FallbackWorkers += stage.worker == A2WorkerMode::sdk_fallback;
       if (stage.eligible) {
         ++gpuEligibleStages;
         available = true;
@@ -478,10 +482,11 @@ public:
       const auto stamp = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
       for (const auto& block : read.rig->blocks) {
         if (!block.settings.enabled) continue;
-        if (const auto model = std::get_if<ModelAsset>(&block.asset))
+        if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
+          const bool current = !observeHost_ || (observed && observed == block.a2Observation);
           (*model)->stage.beginA2Callback(stamp > 0 ? static_cast<uint64_t>(stamp) : 0,
-                                         output.num_samples(), context.is_realtime() &&
-                                         (!observeHost_ || (observed && observed == block.a2Observation)));
+                                         output.num_samples(), context.is_realtime(), current);
+        }
       }
     }
     if (read.rig->restoreGeneration != lastRestoreGeneration_) {

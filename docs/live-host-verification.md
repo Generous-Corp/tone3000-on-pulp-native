@@ -209,6 +209,15 @@ Use one row per independent instance, including for a single instance.
   instance supplies the top-level `gpu_status_message`. A missed deadline or
   fallback rejects the cell.
 
+The Audio Stats line also names the worker of the A2 stage, for example
+`GPU audio · GPU blocks 40 · Fallback 0 · A2 workers realtime 1 · SDK fallback 0 · +768 samples`.
+Copy it unchanged. `Fallback` counts audio blocks from the CPU, while
+`SDK fallback` counts A2 stages on the SDK's own worker because the system
+did not grant the plug-in's worker its priority. Every instance must show
+`A2 workers realtime 1 · SDK fallback 0`. A receipt can record another count,
+but that cell does not qualify, even with uninterrupted GPU delivery. The
+approved timing evidence does not cover the SDK's worker.
+
 The operator still has to check the model selection in each open instance
 and compare the recorded audio to the saved digests. The verifier cannot
 observe the host's controls or rerender the session.

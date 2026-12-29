@@ -6,6 +6,7 @@
 #error "This test needs its own Processor.cpp compiled with T3K_TEST_A2_HANDOFF"
 #endif
 #include "src/Processor.hpp"
+#include "src/GpuStatusText.hpp"
 #include "src/A2GpuLease.hpp"
 #include "tools/A2Fixture.hpp"
 #include <pulp/audio/buffer.hpp>
@@ -29,6 +30,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 using Bytes = std::vector<std::uint8_t>;
@@ -79,10 +81,11 @@ struct LaggingShadow {
 struct Stream final : t3k::NamShadowObserver {
   bool taken = false;
   unsigned submitted = 0, missAt = 0, dropAt = 0, shadowAt = 0;
-  unsigned shadowOnly = 0;
+  unsigned shadowOnly = 0, offlineShadow = 0;
   bool timedShadow = false;
-  void beforeA2ShadowBlock([[maybe_unused]] const t3k::NamBlockTiming& timing, bool) noexcept override {
+  void beforeA2ShadowBlock([[maybe_unused]] const t3k::NamBlockTiming& timing, bool offline) noexcept override {
     ++shadowOnly;
+    if (offline) ++offlineShadow;
 #if T3K_HAS_A2_PROVIDER_API
     timedShadow |= timing.callback_start_ns != 0;
 #endif
@@ -202,6 +205,15 @@ struct NamStageTestAccess {
     check(published.promote(&after, [&] { return published.observe(observed, 64, true) == observed.current() && published.load() == &before; }) &&
           published.load() == &after, "A matching callback cancelled a valid promotion");
   }
+  // A control edit can publish a rig prepared for an earlier observation of
+  // the very same size. Advance just the audio-side observation, not the rig.
+  static void replaceObservation(Processor& p, int frames) {
+    const auto prior = p.observedBlock_.current();
+    p.published_.observe(p.observedBlock_, frames, false);
+    for (int i = 0; i < 4; ++i) p.published_.observe(p.observedBlock_, frames, true);
+    check(prior && p.observedBlock_.current() && prior != p.observedBlock_.current(),
+          "Failed to create a stale callback token");
+  }
   static auto observation(const Processor& p) { return p.observedBlock_.current(); }
   static const auto& cells(const Processor& p, size_t i) {
     return p.rig_->blocks.at(i).a2Cells;
@@ -262,7 +274,7 @@ struct NamStageTestAccess {
     check(free != slots.streams.end(), "No free simulated transport");
     free->taken = true;
     free->submitted = free->missAt = free->dropAt = free->shadowAt = 0;
-    free->shadowOnly = 0;
+    free->shadowOnly = free->offlineShadow = 0;
     free->timedShadow = false;
     free->missMask = 1;
     free->revokeAfterSubmit = nullptr;
@@ -1225,20 +1237,27 @@ void checkGpuToggleCancelled(const Bytes& bytes, bool dropout) {
         "A deferred promotion outlived a CPU selection or a dropout guard");
 }
 
-void processHostBlock(Host& host, int frames, bool offline = false, bool reset = false, int offset = 0) {
+void processHostContext(Host& host, int frames, pulp::format::ProcessContext context, int offset,
+                        std::vector<float>* captured = nullptr) {
   Access::pace(static_cast<Processor&>(*host.processor()), frames);
   pulp::audio::Buffer<float> source(2, frames), rendered(2, frames);
   for (int i = 0; i < frames; ++i)
     source.channel(0)[i] = source.channel(1)[i] = 0.07f * std::sin(0.13f * (offset + i));
   const auto input = std::as_const(source).view();
   auto output = rendered.view();
+  host.process(output, input, context);
+  for (int i = 0; i < frames; ++i) {
+    check(std::isfinite(rendered.channel(0)[i]), "Non-finite observed-host audio");
+    if (captured) captured->push_back(rendered.channel(0)[i]);
+  }
+}
+
+void processHostBlock(Host& host, int frames, bool offline = false, bool reset = false, int offset = 0) {
   pulp::format::ProcessContext context{};
   context.num_samples = frames;
   context.reset_requested = reset;
   if (offline) context.process_mode = pulp::format::ProcessMode::Offline;
-  host.process(output, input, context);
-  for (int i = 0; i < frames; ++i)
-    check(std::isfinite(rendered.channel(0)[i]), "Non-finite observed-host audio");
+  processHostContext(host, frames, context, offset);
 }
 
 void checkMatchingCallbacks(Host& host, int frames, size_t index = 0) {
@@ -1253,6 +1272,56 @@ void checkMatchingCallbacks(Host& host, int frames, size_t index = 0) {
   check(Access::submitted(Access::stage(p, index)) == submitted + quanta && Access::liveEngine(stage) &&
         stage.a2ProviderActive() && !Access::protectedDelivery(stage) &&
         !p.gpuStatus().dropoutBlocks, "Matching callbacks did not sustain simulated delivery");
+}
+
+// A lost observation stops GPU delivery. Only an actual offline host can
+// wait for a worker while the delayed CPU reserve rebuilds its history.
+void checkObservedStopMode(const Bytes& bytes) {
+  enum class Event { size, mismatch, oversized, unsupported, stale, offline };
+  unsigned failures = 0;
+  for (const auto& [event, label] : {
+           std::pair{Event::size, "size"},
+           {Event::mismatch, "reported frames"}, {Event::oversized, "above ceiling"},
+           {Event::unsupported, "unsupported size"}, {Event::stale, "stale token"},
+           {Event::offline, "offline"}}) {
+    Host host(makeObservedProcessor);
+    auto& p = static_cast<Processor&>(*host.processor());
+    p.loadCatalogAsset(bytes, true, false);
+    p.setGpuRequested(true);
+    host.prepare(48000, 128, 2, 2);
+    slots.simulateNext = true;
+    for (int i = 0; i < 4; ++i) processHostBlock(host, 64);
+    Access::awaitIdle(p);
+    checkMatchingCallbacks(host, 64);
+    auto& stage = Access::stage(p, 0);
+    const auto before = Access::submitted(stage);
+    pulp::format::ProcessContext context{};
+    int frames = 64;
+    switch (event) {
+      case Event::size: frames = 128; break;
+      case Event::mismatch: context.num_samples = 32; break;
+      case Event::oversized: frames = 256; break;
+      case Event::unsupported: frames = 96; break;
+      case Event::stale: Access::replaceObservation(p, frames); break;
+      case Event::offline: context.process_mode = pulp::format::ProcessMode::Offline; break;
+    }
+    if (!context.num_samples) context.num_samples = frames;
+    processHostContext(host, frames, context, 0);
+    // The first call may complete no model quantum. Finish it in the same
+    // mode, then allow a new observation to arrive during the whole handover.
+    if (frames < 128) processHostContext(host, frames, context, frames);
+    for (int i = 0; i < 120; ++i) processHostBlock(host, 64);
+    const auto& stream = Access::stream(stage);
+    const auto status = p.gpuStatus();
+    if (!Access::shadowContinuedWithoutGpu(stage, before) || stream.shadowOnly != Access::historyBlocks ||
+        stream.offlineShadow != unsigned(event == Event::offline) || status.a2Refusal != "delivery_stopped" ||
+        t3k::describeGpuStatus(status).find("Using CPU") == std::string::npos || p.latency_samples() != delay) {
+      std::cerr << "Incorrect A2 stop for " << label << ": shadow=" << stream.shadowOnly
+                << " offline=" << stream.offlineShadow << " status=" << t3k::describeGpuStatus(status) << '\n';
+      ++failures;
+    }
+  }
+  check(!failures, "Only an offline render may wait on the A2 worker");
 }
 
 void checkObservedHost(const Bytes& bytes) {
@@ -2532,6 +2601,7 @@ int main(int argc, char** argv) {
       checkObservedRetry(bytes, true);
       checkObservedOptInRace(bytes);
       Access::checkObservedPublication();
+      checkObservedStopMode(bytes);
       checkObservedIdle(bytes);
     }
     if (which.empty() || which == "stale-tier") checkObservedStaleTier(bytes);

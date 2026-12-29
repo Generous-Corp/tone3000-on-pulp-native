@@ -229,8 +229,9 @@ public:
     gpu_->continueDelay(previous.gpu_->delay_);
     return true;
   }
-  void beginA2Callback(std::uint64_t start, std::size_t frames, bool realtime) noexcept {
-    if (a2Prepared()) a2_.beginCallback(*gpu_, start, frames, realtime);
+  void beginA2Callback(std::uint64_t start, std::size_t frames, bool realtime,
+                       bool currentObservation = true) noexcept {
+    if (a2Prepared()) a2_.beginCallback(*gpu_, start, frames, realtime, currentObservation);
   }
   auto gpuTransportStatus() const noexcept {
     return gpu_ ? gpu_->transportStatus() : pulp::gpu_audio::GpuAudioStatus{};

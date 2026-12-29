@@ -14,6 +14,7 @@
 #endif
 #if T3K_HAS_A2_PROVIDER_API
 #include "A2GpuPreparation.hpp"
+#include "A2Worker.hpp"
 #endif
 #include <pulp/runtime/crypto.hpp>
 #include <pulp/runtime/trace.hpp>
@@ -25,6 +26,7 @@
 #include <span>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -246,6 +248,37 @@ private:
     return true;
   }
 
+#if T3K_HAS_A2_PROVIDER_API
+  // The time constraint must be granted before the transport is prepared,
+  // because that decides which thread drives it. Without the grant the SDK's
+  // worker runs and applies its own priority check.
+  bool startA2Transport(uint32_t leadBlocks, uint32_t ring, A2Worker::Policy policy) {
+    constexpr std::uint64_t blockNs = 1'000'000'000ULL * quantum / A2Model::sampleRate;
+    const bool realtime = worker_.start(blockNs, policy);
+    a2WorkerMode_ = realtime ? A2WorkerMode::realtime : A2WorkerMode::sdk_fallback;
+    if (!startTransport(leadBlocks, ring, !realtime)) return false;
+    worker_.begin(this, [](void* node) noexcept { static_cast<GpuNam*>(node)->workerStep(); });
+    return true;
+  }
+
+  // An offline render drives the transport on its own thread. The SDK's worker
+  // yields to it under a lock that pump() does not take, so ours does the same.
+  // False means that it yielded.
+  bool workerStep() noexcept {
+    std::lock_guard turn(workerTurn_);
+    if (offlineRender_.load(std::memory_order_acquire)) return false;
+    transport_.pump();
+    return true;
+  }
+
+  // Call before each process_offline(). Only an offline host waits here, for a
+  // step already in progress. The next realtime block gives the turn back.
+  void yieldWorker() noexcept {
+    std::lock_guard turn(workerTurn_);
+    offlineRender_.store(true, std::memory_order_relaxed);
+  }
+#endif
+
   void prepareDelay(uint32_t leadBlocks) {
     priming_ = leadBlocks;
     auto& history = *delay_->history;
@@ -398,7 +431,8 @@ public:
       pulp::gpu_audio::GpuA2HostSetup host,
       const pulp::gpu_audio::GpuA2CalibrationResult& calibration, A2RuntimeConfig runtime,
       std::string_view& problem, pulp::gpu_audio::GpuA2Refusal& refusal,
-      NamShadowObserver* observer = nullptr) noexcept {
+      NamShadowObserver* observer = nullptr,
+      A2Worker::Policy workerPolicy = A2Worker::setTimeConstraint) noexcept {
     using namespace pulp::gpu_audio;
     const auto reject = [&](GpuA2Refusal why) -> std::unique_ptr<GpuNam> {
       refusal = why == GpuA2Refusal::None ? GpuA2Refusal::ProviderUnavailable : why;
@@ -437,7 +471,7 @@ public:
           !gpu->gpu_kernel_available() || !gpu->cpu_fallback_prepared())
         return reject(initial.refusal);
       if (!gpu->prepareReserve(nlohmann::json::parse(bytes.begin(), bytes.end()), selected) ||
-          !gpu->startTransport(runtime.lead, runtime.ring, true))
+          !gpu->startA2Transport(runtime.lead, runtime.ring, workerPolicy))
         return reject(GpuA2Refusal::ProviderUnavailable);
       // Worker startup itself can revoke admission, e.g. no audio priority.
       const auto running = gpu->a2Status();
@@ -454,6 +488,9 @@ public:
       return reject(GpuA2Refusal::ProviderUnavailable);
     }
   }
+
+  // Fixed at preparation. A stopped stream keeps the mode it ran with.
+  [[nodiscard]] A2WorkerMode a2WorkerMode() const noexcept { return a2WorkerMode_; }
 
   static bool a2Running(const pulp::gpu_audio::GpuA2Status& status) noexcept {
     static_assert(std::atomic<pulp::gpu_audio::GpuA2Refusal>::is_always_lock_free);
@@ -576,6 +613,20 @@ public:
     status.gpu_kernel_available = false;
   }
 
+  // A busy transport may have no coherent health mirror on this read.
+  // Take the mode and all shadow diagnostics from the same node snapshot.
+  // Never infer GPU readiness or count the inaudible handoff as fallback.
+  static void reportShadow(pulp::gpu_audio::GpuAudioStatus& status,
+                           const pulp::gpu_audio::GpuAudioStatus& node,
+                           std::uint64_t audibleFallbacks) noexcept {
+    status.shadow_mode = node.shadow_mode;
+    status.shadow_inline_cost_pct = node.shadow_inline_cost_pct;
+    status.shadow_model_differs = node.shadow_model_differs;
+    status.shadow_late_blocks = node.shadow_late_blocks;
+    status.shadow_double_miss_blocks = node.shadow_double_miss_blocks;
+    status.shadow_delivered_blocks = status.fallback_blocks = audibleFallbacks;
+  }
+
   auto transportStatus() const noexcept {
     if (reserveOnly_) {
       pulp::gpu_audio::GpuAudioStatus cpu{};
@@ -583,11 +634,12 @@ public:
       return cpu;
     }
     auto status = transport_.status_snapshot();
+    // A concurrent publication can leave the first read empty. Retry once
+    // on this diagnostic path, never invent a live engine from old data.
+    if (status.selected_engine == pulp::gpu_audio::GpuAudioEngine::Unknown)
+      status = transport_.status_snapshot();
     const auto node = status_snapshot();
-    status.shadow_late_blocks = node.shadow_late_blocks;
-    status.shadow_double_miss_blocks = node.shadow_double_miss_blocks;
-    status.shadow_delivered_blocks = audibleDelivery(node.shadow_delivered_blocks).cpu_fallback_blocks;
-    status.fallback_blocks = status.shadow_delivered_blocks;
+    reportShadow(status, node, audibleDelivery(node.shadow_delivered_blocks).cpu_fallback_blocks);
 #if T3K_HAS_A2_PROVIDER_API
     if (a2_ && !a2Running(a2Status())) {
       // Keep the shadow mode. The shadow still plays while the reserve warms,
@@ -736,8 +788,15 @@ private:
       }
       // An offline host can outrun the shadow worker. The SDK then renders
       // the same shadow, with its history, on this thread.
-      if (offline) transport_.process_offline(input, wet, quantum);
-      else transport_.process(input, wet, quantum, timing);
+      if (offline) {
+        yieldWorker();
+        transport_.process_offline(input, wet, quantum);
+      } else {
+        transport_.process(input, wet, quantum, timing);
+        // The SDK is back on its realtime path. This never takes the lock.
+        offlineRender_.store(false, std::memory_order_release);
+        worker_.post();
+      }
     } else
 #endif
       transport_.process(input, wet, quantum);
@@ -938,6 +997,12 @@ private:
   bool reserveOnly_ = false;
   uint64_t priorFallbacks_ = 0, priorDoubleMisses_ = 0, priorMisses_ = 0;
   pulp::gpu_audio::GpuAudioTransport transport_;
+#if T3K_HAS_A2_PROVIDER_API
+  std::mutex workerTurn_;
+  std::atomic<bool> offlineRender_{false};
+  A2WorkerMode a2WorkerMode_ = A2WorkerMode::none;
+  A2Worker worker_; // Last, so that it joins before the transport it drives.
+#endif
 };
 
 } // namespace t3k
