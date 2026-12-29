@@ -3484,11 +3484,16 @@ and validated from source `f30ebb53f1eb366b551ec96a8cd4ff836a3a186f`.
   validator groups. PACE sign-only was used. Fusion and wraptool copy-protection
   workflows were not used.
 - The frozen M5s CPU check ran against the exact signed VST3, CLAP and AU bytes
-  for 825 seconds and passed 110 matrix runs, covering 44.1, 48 and 96 kHz,
-  32/64/128 frames, one/four instances and Lite/Full tiers. Its report is
+  for 825 seconds and passed all 108 distinct settings in 110 attempts, covering
+  44.1, 48 and 96 kHz, 32/64/128 frames, one/four instances and Lite/Full tiers.
+  Two CLAP settings at 44.1 kHz and 64 frames (Lite/one and Full/four) each
+  logged one late callback with correct audio and passed on its first permitted
+  retry. Its report is
   `/Users/danielraffel/Library/Logs/tone3000-release/live-v004-cpu-20261229T205924Z/report.json`
   with SHA-256
-  `014440cd0cfd89bc508dac03acecfd81afdf5b20052a8535be13df5bfce240a8`.
+  `014440cd0cfd89bc508dac03acecfd81afdf5b20052a8535be13df5bfce240a8` on M5s.
+  The approved frozen check program SHA-256 is
+  `faa1541efc0d9020ea2a7981bc191f8cc22b1fefcb7ade68661ec7092c2d4512`.
   This is CPU A2 evidence only. It explicitly records that A2 GPU was not
   tested and does not support an A2 realtime GPU claim.
 - M5 installation and preflight matched all five installed formats to the
