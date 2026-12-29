@@ -453,8 +453,9 @@ keeps the setting. All four Standalone copies show the same line.
 This line has no counters, so two crops of it can be the same image, and the checker
 refuses a status screenshot that is used twice. Capture the whole screen with
 something in it that changes, such as the transport position or the menu bar clock with seconds.
-The line has no delay either. Record the measured `impulse_latency_frames`; A2 on
-the CPU adds only the delay of the rate conversion, which is zero at 48 kHz.
+The line has no delay either. Record the measured `impulse_latency_frames`, and add
+`reported_latency_samples` to each tier: the delay the plug-in reports to the host. A2 on
+the CPU adds only the rate conversion, so it must be 0 at 48 kHz and 29 at 44.1 kHz.
 
 Test 1 ends with `a1_gpu_observation`. After A2 Full, load the pinned A1 model in
 the same instance, turn GPU on, and play for at least 30 seconds.

@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 
 from live_media import is_image, is_recording, lacks_padding
-from live_receipt_schema import (MAX_FUTURE_SKEW, MAX_RECEIPT_AGE, _group_identity, digest_value, object_value, require, text_value,
+from live_receipt_schema import (A1_CONVERSION_LATENCY, MAX_FUTURE_SKEW, MAX_RECEIPT_AGE, _group_identity, digest_value, object_value, require, text_value,
                                  timestamp_value, validate_a1_gpu_binding)
 from tone3000_bundle_hash import read_regular_file
 
@@ -127,11 +127,17 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
         row = object_value(tiers[tier], tier)
         require(row.get("result") == ("gpu" if cpu_line is None else "cpu"),
                 f"the cell fails on this Mac: {tier} was {row.get('result')}: {row.get('reason', 'no reason recorded')}")
-        require(set(row) == TIER_FIELDS, f"expected exact {tier} observation fields")
+        fields = TIER_FIELDS | (set() if cpu_line is None else {"reported_latency_samples"})
+        require(set(row) == fields, f"expected exact {tier} observation fields")
         require(row["tier"] == tier and row["model_id"] == model_ids[tier]
                 and row["model_sha256"] == model_sha256, f"{tier} observation names another tier or model")
         require(row["restart"] == ("audio_device" if host == "standalone" else "transport"),
                 f"{tier} needs a stop and restart of the host transport")
+        if cpu_line is not None:
+            # The CPU line states no delay, so the cell records the one the host was told.
+            reported, wanted = row["reported_latency_samples"], A1_CONVERSION_LATENCY[receipt["sample_rate"]]
+            require(type(reported) is int and reported == wanted,
+                    f"{tier} must report {wanted} samples of delay: A2 on the CPU adds none")
         impulse = row["impulse_latency_frames"]
         require(type(impulse) is int and impulse >= 0,
                 f"{tier} needs the measured impulse latency as a whole number of frames")

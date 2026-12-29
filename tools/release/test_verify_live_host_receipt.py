@@ -983,7 +983,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             self.add_tiers(receipt, f"cpu{i}")
             line = CPU_RELEASE_STATUS[count == 4]
             for tier in receipt["tier_observations"].values():
-                tier.update(result="cpu", impulse_latency_frames=0 if rate == 48000 else 29)
+                delay = 0 if rate == 48000 else 29
+                tier.update(result="cpu", impulse_latency_frames=delay, reported_latency_samples=delay)
                 for row in tier["instances"]:
                     for name in ("play_start", "play_end", "restart_start", "restart_end"):
                         row[name]["text"] = line
@@ -1020,6 +1021,22 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         extra = self.cpu_collection(cells=[("VST3", 96000, 32, 1)])
         with self.assertRaisesRegex(ValueError, "not a test of a release with A2 on the CPU"):
             gate.verify(self.approved, extra[0])
+
+    def test_a2_on_the_cpu_reports_only_the_rate_conversion_delay(self):
+        for cell, values in ((("VST3", 48000, 128, 1), (29, 768, False, 0.0, None)),
+                             (("AU", 44100, 32, 4), (0, 28, 735, "29"))):
+            for tier in ("A2Lite", "A2Full"):
+                for value in values:
+                    with self.subTest(cell=cell, tier=tier, value=value):
+                        self.refuse_cpu(lambda r: r["tier_observations"][tier].update(reported_latency_samples=value),
+                                        f"{tier} must report {29 if cell[1] == 44100 else 0} samples", cell)
+        self.refuse_cpu(lambda r: r["tier_observations"]["A2Full"].pop("reported_latency_samples"), "exact A2Full")
+        receipt = self.observation(self.manifests["VST3"], 48000, 128, 1)
+        self.add_tiers(receipt, "gpu")
+        receipt["tier_observations"]["A2Lite"]["reported_latency_samples"] = 0
+        del self.approved.a2_execution
+        with self.assertRaisesRegex(ValueError, "exact A2Lite"):
+            gate.verify(self.approved, self.entry(self.manifests["VST3"], receipt, "-gpu"))
 
     def test_cpu_and_gpu_releases_do_not_share_live_tests(self):
         entries = self.cpu_collection(execution=None)
