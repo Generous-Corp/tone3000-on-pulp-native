@@ -441,7 +441,8 @@ class CpuPublication(unittest.TestCase):
         self.publish(report=dict(self.report, runs=[late] * 3 + self.report["runs"]), reject="unexpected repeat")
         # The recorded problems decide, not only the flag beside them.
         for problems in ([], ["start, instance 1: 0 callbacks like GPU sound and 1 with wrong sound"],
-                         [problem, "start: 1 A2 GPU workers"], [problem + " and wrong sound"]):
+                         [problem, "start: 1 A2 GPU workers"], [problem + " and wrong sound"],
+                         {problem: "wrong sound"}, [problem, 7], [[problem]], problem):
             with self.subTest(problems=problems):
                 self.publish(report=dict(self.report, runs=[dict(late, problems=problems), *self.report["runs"]]),
                              reject="unexpected repeat")
