@@ -91,6 +91,7 @@ class ReceiptSchema(unittest.TestCase):
             value = f"GPU audio · GPU blocks 40 · Fallback 0 · A2 workers {workers} · +768 samples"
             self.assertEqual(validate_gpu_status_observation(value, "gpu_status_message"), value)
         for value in ("CPU audio · Fallback 0 · A2 workers realtime 1 · SDK fallback 0 · GPU preferred",
+                      "CPU fallback · GPU blocks 0 · Fallback 40 · A2 workers realtime 1 · SDK fallback 0 · +768 samples",
                       "GPU audio · A2 workers realtime 1 · SDK fallback 0 · GPU blocks 40 · Fallback 0",
                       "GPU audio · GPU blocks 40 · Fallback 0 · A2 workers realtime -1 · SDK fallback 1 · +768 samples",
                       "GPU audio · GPU blocks 40 · Fallback 0 · A2 workers realtime ١ · SDK fallback 0 · +768 samples",

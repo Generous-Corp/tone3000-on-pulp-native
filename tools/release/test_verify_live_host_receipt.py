@@ -494,6 +494,16 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         self.assertEqual(self.check()["selected_path"], "cpu")
         self.receipt["gpu_status_message"] = "CPU audio · A2 and other slimmable models use CPU audio"
         self.assertEqual(self.check()["selected_path"], "cpu")
+        fallback = "CPU fallback · GPU blocks 0 · Fallback 40 · +768 samples"
+        self.receipt["gpu_status_message"] = fallback
+        self.assertEqual(self.check()["selected_path"], "cpu")
+        for workers in ("realtime 1 · SDK fallback 0", "realtime 2 · SDK fallback 2"):
+            status = fallback.replace(" · +", f" · A2 workers {workers} · +")
+            for value in (status, {"path": "CPU", "message": status}):
+                self.receipt["gpu_status_message"] = value
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "CPU status has unsupported detail"):
+                    self.check()
+        self.receipt["gpu_status_message"] = fallback
         for key in ("gpu_eligible", "eligible"):
             previous = eligibility.pop(key)
             with self.assertRaises(ValueError):

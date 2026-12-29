@@ -222,8 +222,9 @@ def validate_gpu_status_observation(value, name: str):
 
     def validate_status_text(status: str) -> str:
         if a2_worker_counts(status) is not None:
-            require(not status.strip().casefold().startswith("cpu audio"),
-                    f"required observation {name} CPU audio status has unsupported detail")
+            # Neither CPU label is evidence for an A2 stage on the GPU.
+            require(not status.strip().casefold().startswith(("cpu audio", "cpu fallback")),
+                    f"required observation {name} CPU status has unsupported detail")
             status = status.replace(A2_WORKERS.search(status)[1], "")
         normalized = status.strip().casefold()
         label, separator, detail = normalized.partition(" · ")
