@@ -823,19 +823,24 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             body = (b"WAVE" + b"fmt " + struct.pack("<IHHIIHH", 16, *layout) + extra
                     + b"data" + struct.pack("<I", len(samples)) + samples + bytes(len(samples) % 2))
             return b"RIFF" + struct.pack("<I", len(body)) + body
-        def extended(subtype):
-            body = (b"WAVE" + b"fmt " + struct.pack("<IHHIIHHHHI", 40, 0xFFFE, 1, 48000, 192000, 4, 32, 22, 32, 4)
+        def extended(subtype, extension=22):
+            body = (b"WAVE" + b"fmt " + struct.pack("<IHHIIHHHHI", 40, 0xFFFE, 1, 48000, 192000, 4, 32, extension, 32, 4)
                     + subtype + b"data" + struct.pack("<I", 4) + bytes(4))
             return b"RIFF" + struct.pack("<I", len(body)) + body
         float_subtype = bytes.fromhex("0300000000001000800000aa00389b71")
         extensible = extended(float_subtype)
 
         def listed(*chunks):
-            body = sound()[8:] + b"".join(kind + struct.pack("<I", len(part)) + part for kind, part in chunks)
+            body = sound()[8:] + b"".join(kind + struct.pack("<I", len(part)) + part + bytes(len(part) % 2)
+                                          for kind, part in chunks)
             return b"RIFF" + struct.pack("<I", len(body)) + body
+
+        def resized(data):
+            return b"RIFF" + struct.pack("<I", len(data) - 8) + data[8:]
         for whole, valid in ((is_image, (png("a"), image(), image((1, 1, 16, 6, 0, 0, 0), bytes(9)))),
                              (is_recording, (wav("take"), sound(), extensible,
-                                             listed((b"LIST", b"INFO"), (b"LIST", b"adtl"))))):
+                                             listed((b"LIST", b"INFO"), (b"LIST", b"adtl")),
+                                             listed((b"note", b"odd"))))):
             for data in valid:
                 with self.subTest(valid=data[:40]):
                     self.assertTrue(whole(data))
@@ -855,8 +860,12 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                            ("partial frame", sound(bytes(7))), ("no rate", sound(layout=(1, 2, 0, 0, 4, 16))),
                            ("frame size", sound(layout=(1, 2, 48000, 96000, 2, 16))),
                            ("compressed", sound(layout=(2, 2, 48000, 192000, 4, 16))),
+                           ("trailing byte", sound() + b"\0"), ("unpadded last chunk", resized(listed((b"note", b"odd"))[:-1])),
+                           ("unpadded inner chunk", resized(listed((b"note", b"odd"))[:-1] + b"LIST\0\0\0\0")),
                            ("second audio", listed((b"data", bytes(4)))),
                            ("second format", listed((b"fmt ", bytes(16)))),
+                           ("short extension", extended(float_subtype, 0)),
+                           ("sixteen-bit float", sound(layout=(3, 2, 48000, 192000, 4, 16))),
                            ("unknown subtype", extended(float_subtype[:2] + bytes(14))),
                            ("AIFF", b"FORM\0\0\0\x04AIFF"), ("CAF", b"caff\0\1\0\0" + bytes(12))):
             with self.subTest(name=name):

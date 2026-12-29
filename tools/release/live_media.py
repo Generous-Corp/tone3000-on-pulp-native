@@ -57,7 +57,7 @@ def is_recording(data):
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         return False
     end = 8 + struct.unpack_from("<I", data, 4)[0]
-    if not len(data) - 1 <= end <= len(data):
+    if end != len(data):
         return False
     at, found = 12, {}
     while at + 8 <= end:
@@ -68,12 +68,14 @@ def is_recording(data):
         found[kind] = data[at + 8:at + 8 + length]
         at += 8 + length + length % 2
     layout = found.get(b"fmt ", b"")
-    if at not in (end, end + 1) or len(layout) < 16:
+    # An odd-sized chunk is followed by its padding byte, the last one included.
+    if at != end or len(layout) < 16:
         return False
     tag, channels, rate, per_second, align, bits = struct.unpack_from("<HHIIHH", layout)
-    if tag == 0xFFFE and len(layout) >= 40:  # the extensible form names the coding further on
+    # The extensible form names the coding further on, in an extension of 22 bytes or more.
+    if tag == 0xFFFE and len(layout) >= 40 and 22 <= struct.unpack_from("<H", layout, 16)[0] <= len(layout) - 18:
         tag = {1: 1, 3: 3}.get(struct.unpack_from("<I", layout, 24)[0]) if layout[28:40] == SUBTYPE else None
-    if tag not in (1, 3) or bits not in (8, 16, 24, 32, 64) or not (channels and rate):
+    if bits not in {1: (8, 16, 24, 32), 3: (32, 64)}.get(tag, ()) or not (channels and rate):
         return False
     sound = len(found.get(b"data", b""))
     return align == channels * bits // 8 and per_second == rate * align and sound > 0 and not sound % align
