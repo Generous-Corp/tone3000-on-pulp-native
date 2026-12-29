@@ -3389,3 +3389,19 @@ with SHA-256
 This keeps the final-main staging path ready for insertion of an approved A2
 timing and calibration manifest. It does not qualify A2 realtime, live hosts,
 notarization, or publication.
+
+### 2026-12-29 host-selection and calibration boundary
+
+The merged timing implementation explicitly marks the M1
+`MacBookPro18,4-26C62` Lite and Full records as `_EVIDENCE_ONLY` and omits them
+from measured approval output. M1 is therefore suitable for staging and
+inventory work only. It cannot substitute for the M5 qualification target.
+The M5 coordinator still requires written timing clearance before the matrix
+or any live host run starts. The sanitized recheck is
+`docs/release-evidence/receipts/tone3000-host-selection-20261229.log` with
+SHA-256
+`dd8a07ecfc8849602dcb6f7b8cb40be70d245540d41ea105ef5ebbf8ab3f7aae`.
+
+This preserves the exact `hw.model` and `kern.osversion` ownership boundary.
+No timing, DAW, build, install, or publication was performed during this
+recheck.

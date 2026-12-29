@@ -1,0 +1,7 @@
+source_head=ed6159766c709fb2044a535ffa710d5603fe9660
+source=tools/release/a2_measured_timing.py
+constraint=MacBookPro18,4-26C62-lite.json and MacBookPro18,4-26C62-full.json are _EVIDENCE_ONLY and omitted from measured_header approvals
+owner_clearance=M5 timing matrix and live host run remain uncleared
+substitute=M1 cannot substitute for the M5 qualification target
+next_action=written M5 timing clearance in the lead coordination tab, then a2-split starts the matrix
+scope=read-only source and coordination recheck; no timing, DAW, build, install, or publication performed
