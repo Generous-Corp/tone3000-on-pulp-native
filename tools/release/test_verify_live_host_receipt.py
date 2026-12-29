@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -493,6 +494,16 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         self.assertEqual(self.check()["selected_path"], "cpu")
         self.receipt["gpu_status_message"] = "CPU audio · A2 and other slimmable models use CPU audio"
         self.assertEqual(self.check()["selected_path"], "cpu")
+        fallback = "CPU fallback · GPU blocks 0 · Fallback 40 · +768 samples"
+        self.receipt["gpu_status_message"] = fallback
+        self.assertEqual(self.check()["selected_path"], "cpu")
+        for workers in ("realtime 1 · SDK fallback 0", "realtime 2 · SDK fallback 2"):
+            status = fallback.replace(" · +", f" · A2 workers {workers} · +")
+            for value in (status, {"path": "CPU", "message": status}):
+                self.receipt["gpu_status_message"] = value
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "CPU status has unsupported detail"):
+                    self.check()
+        self.receipt["gpu_status_message"] = fallback
         for key in ("gpu_eligible", "eligible"):
             previous = eligibility.pop(key)
             with self.assertRaises(ValueError):
@@ -846,7 +857,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 added = {44100: 706, 48000: 768, 96000: 1536}[rate]
                 callbacks = 147 if rate == 44100 else 16
                 blocks = 32 + callbacks * block * 48000 // (rate * 128)
-                status = f"GPU audio · GPU blocks {blocks} · Fallback 0 · +{added} samples"
+                status = gate.a2_status(blocks, added)
                 receipt.update(model_sha256=gate.A2_MODEL_SHA256, a2_model_variant=tier,
                                a2_session_id=session, rendered_output_sha256=audio_hash("mix"),
                                reported_pdc_samples={44100: 735, 48000: 768, 96000: 1612}[rate],
@@ -968,7 +979,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                     ("output swap", swap),
                     ("wrong input", lambda r: r["a2_lane_evidence"][2].update(excitation_sha256="e" * 64)),
                     ("one block", lambda r: r["a2_lane_evidence"][3].update(
-                        gpu_blocks=1, gpu_status="GPU audio · GPU blocks 1 · Fallback 0 · +1536 samples")),
+                        gpu_blocks=1, gpu_status=gate.a2_status(1, 1536))),
                     ("zero mix", lambda r: r.update(rendered_output_sha256="0" * 64)),
                     ("stale session", lambda r: r.update(a2_session_id="other")),
                     ("tier", lambda r: r.update(a2_tier=opposite)),
@@ -1048,7 +1059,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         # A valid secondary status and count still contradict the untouched capture.
         receipt = json.loads(Path(item["receipt"]).read_bytes())
         receipt["a2_lane_evidence"][3].update(
-            gpu_blocks=35, gpu_status="GPU audio · GPU blocks 35 · Fallback 0 · +1536 samples")
+            gpu_blocks=35, gpu_status=gate.a2_status(35, 1536))
         with self.assertRaisesRegex(ValueError, "A2 capture lane 3 mismatch"):
             check(self.changed_item(item, "receipt", receipt))
 
@@ -1185,14 +1196,51 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 path = Path(ordered[0]["receipt"])
                 original = json.loads(path.read_bytes())
                 for delay in wrong:
-                    changed = {**original, "gpu_status_message":
-                               f"GPU audio · GPU blocks 32 · Fallback 0 · +{delay} samples"}
+                    changed = {**original, "gpu_status_message": gate.a2_status(32, delay)}
                     ordered[0]["receipt_sha256"] = save(path, changed)
                     for check, value in ((gate.verify, ordered[0]), (gate.verify_collection, ordered)):
                         with self.subTest(tier=tier, rate=rate, delay=delay, check=check.__name__), \
                                 self.assertRaisesRegex(ValueError, "A2 added latency"):
                             check(self.approved, value, a2_tier=tier, evidence=self.args)
                 ordered[0]["receipt_sha256"] = save(path, original)
+
+    def test_a2_cell_accepts_the_line_the_plugin_prints(self):
+        # test-a2-adapter compares this literal with the output of describeGpuStatus().
+        source = (Path(__file__).resolve().parents[2] / "native/tools/test-a2-adapter.cpp").read_text()
+        printed, = re.findall(r'a2LiveStatusLine = "([^"\n]+)";', source)
+        self.assertEqual(printed, gate.a2_status(40, 768))
+        self.assertIsNotNone(gate.UNINTERRUPTED_A2.fullmatch(printed))
+
+    def test_a2_cell_requires_its_own_worker_in_every_lane(self):
+        good = "A2 workers realtime 1 · SDK fallback 0"
+        for tier in ("A2Lite", "A2Full"):
+            item = next(item for item in self.collection(tier)
+                        if json.loads(Path(item["receipt"]).read_bytes())["instance_count"] == 4)
+            check = partial(gate.verify, self.approved, a2_tier=tier, evidence=self.args)
+            check(item)
+            original = json.loads(Path(item["receipt"]).read_bytes())
+            for text, message in (("A2 workers realtime 0 · SDK fallback 1", "SDK's fallback worker does not qualify"),
+                                  ("A2 workers realtime 2 · SDK fallback 0", "one worker for each A2 stage"),
+                                  ("A2 workers realtime 1 · SDK fallback 1", "one worker for each A2 stage"),
+                                  ("A2 workers realtime 0 · SDK fallback 0", "malformed A2 worker"),
+                                  ("A2 workers realtime 01 · SDK fallback 0", "malformed A2 worker"),
+                                  ("SDK fallback 0 · A2 workers realtime 1", "malformed A2 worker"),
+                                  ("a2 workers realtime 1 · sdk fallback 0", "malformed A2 worker"),
+                                  (good + " · " + good, "malformed A2 worker"),
+                                  ("A2 workers realtime 1", "malformed A2 worker"),
+                                  (None, "one worker for each A2 stage")):
+                for lane in (None, 0, 3):
+                    changed = deepcopy(original)
+                    row, key = (changed, "gpu_status_message") if lane is None else (
+                        changed["a2_lane_evidence"][lane], "gpu_status")
+                    row[key] = row[key].replace(" · " + good, "" if text is None else " · " + text)
+                    with self.subTest(tier=tier, text=text, lane=lane), self.assertRaisesRegex(ValueError, message):
+                        check(self.changed_item(item, "receipt", changed))
+
+    def test_a1_cell_cannot_name_an_a2_worker(self):
+        self.receipt["gpu_status_message"] = gate.a2_status(32, 384)
+        with self.assertRaisesRegex(ValueError, "uninterrupted A1"):
+            self.check()
 
     def test_a2_tier_collection_rejects_relabeling_fallback_and_prepared_evidence(self):
         entries = self.collection("A2Lite")
@@ -1206,11 +1254,12 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             ("a2_calibration_record_sha256", "1" * 64, "model is not bound"),
             ("a1_gpu_binding", self.a1_binding(48000, 1), "A1 binding"),
             ("gpu_status_message", "GPU audio · GPU blocks 0 · Fallback 0", "GPU blocks"),
-            ("gpu_status_message", "GPU audio · GPU blocks 1 · Fallback 0 · CPU NAM 1 · +768 samples",
+            ("gpu_status_message", gate.a2_status(1, 768).replace(" · +", " · CPU NAM 1 · +"), "live GPU"),
+            ("gpu_status_message", gate.a2_status(1, 768).replace("Fallback 0 · A2", "Fallback 0 · Fallback 0 · A2"),
              "live GPU"),
-            ("gpu_status_message", "GPU audio · GPU blocks 1 · Fallback 0 · Fallback 0 · +768 samples",
-             "live GPU"),
-            ("gpu_status_message", "GPU audio · GPU blocks 1 · Fallback 0", "live GPU"),
+            ("gpu_status_message", gate.a2_status(1, 768).replace("GPU audio", "GPU audio · Fallback 1"),
+             "contradictory fallback"),
+            ("gpu_status_message", gate.a2_status(1, 768).removesuffix(" · +768 samples"), "malformed A2 worker"),
             ("prepared_only", True, "prepared_only"),
         )
         for key, value, message in cases:

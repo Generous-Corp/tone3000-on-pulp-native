@@ -343,13 +343,21 @@ target_include_directories(tone3000-test-a2-reserve PRIVATE
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/eigen"
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
 
-add_executable(tone3000-test-a2-adapter EXCLUDE_FROM_ALL tools/test-a2-adapter.cpp)
+add_executable(tone3000-test-a2-adapter EXCLUDE_FROM_ALL
+    tools/test-a2-adapter.cpp tools/test-a2-production-path.cpp)
 target_link_libraries(tone3000-test-a2-adapter PRIVATE Tone3000Native::Processor)
 target_include_directories(tone3000-test-a2-adapter PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore"
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/eigen"
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
+
+if(APPLE)
+    add_executable(tone3000-test-a2-worker EXCLUDE_FROM_ALL tools/test-a2-worker.cpp)
+    target_compile_features(tone3000-test-a2-worker PRIVATE cxx_std_23)
+    target_include_directories(tone3000-test-a2-worker PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(tone3000-test-a2-worker PRIVATE Pulp::gpu-audio)
+endif()
 
 add_executable(tone3000-check-rig-state EXCLUDE_FROM_ALL tools/check-rig-state.cpp)
 target_link_libraries(tone3000-check-rig-state PRIVATE Tone3000Native::Processor)

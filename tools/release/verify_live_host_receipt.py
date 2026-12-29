@@ -27,7 +27,7 @@ from live_receipt_schema import (
     BLOCK_SIZES, INSTANCE_COUNTS, MAX_FUTURE_SKEW, MAX_RECEIPT_AGE,
     PINNED_FIXTURE_SHA256, RATES, REQUIRED_RECEIPT_FIELDS, SIGNIN_FIELDS, SIGNIN_RECORD_FIELDS,
     SIGNIN_SCHEMA, RESULT_FIELDS,
-    digest_value, object_value, observation_value, path_name, require, text_value, timestamp_value,
+    a2_worker_counts, digest_value, object_value, observation_value, path_name, require, text_value, timestamp_value,
     grouped_identities, REQUIRED_PROVENANCE, validate_a1_gpu_binding, validate_required_observation, STRICT_OBSERVATIONS,
 )
 
@@ -70,6 +70,22 @@ A2_MODEL_IDS = {
     "A2Full": "tone3000-a2-full-1-bfe83dd1e3054eedc1ac98c388735ddb379ce1ba70ce2359785d4b965aa73949",
 }
 UNINTERRUPTED_GPU = re.compile(r"GPU audio · GPU blocks [1-9][0-9]* · Fallback 0 · \+[1-9][0-9]* samples")
+
+
+def a2_status(blocks, added):
+    """The full Audio Stats line of a processor whose single A2 stage plays from the GPU."""
+    return f"GPU audio · GPU blocks {blocks} · Fallback 0 · A2 workers realtime 1 · SDK fallback 0 · +{added} samples"
+
+
+UNINTERRUPTED_A2 = re.compile(re.escape(a2_status("N", "N")).replace("N", "[1-9][0-9]*"))
+
+
+def check_a2_worker(status, stages=1):
+    """Every A2 stage needs its own worker. The timing evidence covers no other one."""
+    workers = a2_worker_counts(status)
+    require(workers is not None and sum(workers) == stages, "A2 status must name one worker for each A2 stage")
+    require(workers[1] == 0, "an A2 stream on the SDK's fallback worker does not qualify: "
+            "the approved timing evidence does not cover that worker")
 
 
 def read_json(path: Path, pin=None):
@@ -210,11 +226,12 @@ def check_observations(manifest, receipt, provenance):
                 "A2 model SHA-256 cannot be zero")
         require(selected == "gpu" and label == "gpu audio"
                 and receipt.get("a2_model_variant") in A2_MODEL_IDS
-                and UNINTERRUPTED_GPU.fullmatch(status)
                 and receipt.get("a2_realtime_basis") == "live_host_observation"
                 and receipt.get("a2_execution_mode") == "live_realtime_host"
                 and receipt.get("render_source") == "live_realtime_host",
                 "A2 claims require a live GPU host observation")
+        check_a2_worker(status)
+        require(UNINTERRUPTED_A2.fullmatch(status), "A2 claims require an uninterrupted live GPU status")
         added = A2_ADDED_LATENCY[receipt["sample_rate"]]
         require(status.endswith(f" · +{added} samples"), "incorrect A2 added latency for host rate")
     else:
@@ -492,8 +509,8 @@ def _verify_a2_receipt(receipt, tier):
         require(type(lane["fallback_blocks"]) is int and lane["fallback_blocks"] == 0,
                 f"A2 lane {index} reports fallback delivery")
         blocks = lane["gpu_blocks"]
-        require(type(blocks) is int and blocks > 0 and
-                lane["gpu_status"] == f"GPU audio · GPU blocks {blocks} · Fallback 0 · +{added} samples",
+        check_a2_worker(text_value(lane["gpu_status"], "A2 lane status"), binding["active_a2_gpu_stages"])
+        require(type(blocks) is int and blocks > 0 and lane["gpu_status"] == a2_status(blocks, added),
                 f"A2 lane {index} needs matching GPU blocks and status")
         require(lane["deadline_met"] is True, f"A2 lane {index} missed its deadline")
         outputs.add(output)

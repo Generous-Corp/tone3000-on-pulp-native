@@ -86,6 +86,19 @@ class ReceiptSchema(unittest.TestCase):
                 with self.subTest(prefix=prefix, digit=digit), self.assertRaisesRegex(ValueError, "non-negative"):
                     validate_gpu_status_observation(f"GPU audio · {prefix} {digit}", "gpu_status_message")
 
+    def test_a2_worker_counts_stay_visible_in_a_receipt(self):
+        for workers in ("realtime 1 · SDK fallback 0", "realtime 0 · SDK fallback 1", "realtime 2 · SDK fallback 1"):
+            value = f"GPU audio · GPU blocks 40 · Fallback 0 · A2 workers {workers} · +768 samples"
+            self.assertEqual(validate_gpu_status_observation(value, "gpu_status_message"), value)
+        for value in ("CPU audio · Fallback 0 · A2 workers realtime 1 · SDK fallback 0 · GPU preferred",
+                      "CPU fallback · GPU blocks 0 · Fallback 40 · A2 workers realtime 1 · SDK fallback 0 · +768 samples",
+                      "GPU audio · A2 workers realtime 1 · SDK fallback 0 · GPU blocks 40 · Fallback 0",
+                      "GPU audio · GPU blocks 40 · Fallback 0 · A2 workers realtime -1 · SDK fallback 1 · +768 samples",
+                      "GPU audio · GPU blocks 40 · Fallback 0 · A2 workers realtime ١ · SDK fallback 0 · +768 samples",
+                      "GPU audio · GPU blocks 40 · Fallback 0 · SDK fallback 1 · +768 samples"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "malformed A2 worker|unsupported detail"):
+                validate_gpu_status_observation(value, "gpu_status_message")
+
     def test_cpu_status_detail_whitespace(self):
         for value in ("CPU audio ·  GPU blocks 1", "CPU audio ·  fallback 1", "CPU audio · arbitrary"):
             with self.subTest(value=value), self.assertRaises(ValueError):
