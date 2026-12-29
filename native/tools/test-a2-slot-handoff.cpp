@@ -2431,6 +2431,9 @@ void checkObservedIdleLateLimit(const Bytes& bytes, ThirdStop third) {
   auto& p = static_cast<Processor&>(*host.processor());
   startObservedForResume(host, bytes);
   const auto expectedStarts = slots.starts + 2, expectedAttempts = slots.attempts + 2;
+  // Leaving the GPU gives its delay back. Nothing can start on it again
+  // before the next preparation, so coming back must not add the delay.
+  const int kept = third == ThirdStop::toggle ? 0 : delay;
   for (int i = 1; i <= 3; ++i) {
     // Make the edit the first control operation to see the third miss.
     if (i == 3 && third != ThirdStop::park) Access::stopObservation(p);
@@ -2445,8 +2448,8 @@ void checkObservedIdleLateLimit(const Bytes& bytes, ThirdStop third) {
         check(p.setBlockTier(p.catalogReplaceTarget(0).value(), p.restoreGeneration(), true),
               "Late tier edit failed");
       }
-      check(!slots.live && Access::stage(p, 0).a2ReserveOnly() &&
-            slots.starts == expectedStarts && slots.attempts == expectedAttempts,
+      check(!slots.live && Access::stage(p, 0).a2ReserveOnly() == (kept != 0) &&
+            Access::stage(p, 0).latencySamples() == kept && slots.starts == expectedStarts && slots.attempts == expectedAttempts,
             "An edit admitted a provider before the third late park");
       break;
     }
@@ -2471,18 +2474,18 @@ void checkObservedIdleLateLimit(const Bytes& bytes, ThirdStop third) {
   }
   check(!Access::simulateGap(p, std::chrono::seconds(10)) && Access::lateStops(p) == 3 &&
         slots.starts == expectedStarts && slots.attempts == expectedAttempts &&
-        p.gpuStatus().a2Refusal == "deadline_limit" && p.latency_samples() == delay,
+        p.gpuStatus().a2Refusal == "deadline_limit" && p.latency_samples() == kept,
         "Repeated late blocks escaped CPU protection");
   p.setGpuRequested(false);
   p.setGpuRequested(true);
-  check(!slots.live && slots.starts == expectedStarts && slots.attempts == expectedAttempts,
-        "GPU toggle reset the deadline guard");
+  check(!slots.live && slots.starts == expectedStarts && slots.attempts == expectedAttempts && !p.latency_samples(),
+        "GPU toggle reset the deadline guard or added a delay");
   host.prepare(48000, 128, 2, 2);
   slots.simulateNext = true;
   for (int i = 0; i < 4; ++i) processHostBlock(host, 64);
   Access::awaitIdle(p);
   check(!Access::lateStops(p) && slots.live == 1 && slots.starts == expectedStarts + 1 &&
-        Access::stage(p, 0).a2ProviderActive(),
+        Access::stage(p, 0).a2ProviderActive() && p.latency_samples() == delay,
         "Fresh prepare did not restore eligibility");
 }
 
@@ -2536,6 +2539,275 @@ void checkLateLimitAfterEdit(const Bytes& bytes, LateEdit how) {
   }
   check(!Access::simulateGap(p, std::chrono::seconds(10)) && slots.starts == starts &&
         !p.gpuStatus().dropoutBlocks && p.latency_samples() == delay, "GPU audio came back before the next prepare");
+}
+
+// A rig in which the first stage has been late. Every further test edits it.
+struct LateRig {
+  Host host{makeObservedProcessor};
+  Processor& p = static_cast<Processor&>(*host.processor());
+  LateRig(const Bytes& bytes, int models, unsigned late) {
+    check(!slots.live, "Leaked slot before an edit near the late limit");
+    slots.simulateAll = true;
+    for (int i = 0; i < models; ++i) p.loadCatalogAsset(bytes, true, true);
+    p.setGpuRequested(true);
+    prepare();
+    const unsigned live = std::min(models, 4);
+    for (unsigned i = 1; i <= late; ++i) {
+      check(slots.live == live, "Missing providers before a late block");
+      Access::missDeadline(Access::stage(p, 0));
+      play(1);
+      check(Access::simulateGap(p, std::chrono::milliseconds(600)) && Access::lateStops(p) == i && !slots.live,
+            "A pause did not count the late block");
+      start();
+    }
+    Access::stopObservation(p);
+    check(p.latency_samples() == static_cast<int>(live) * delay, "A late block changed the delay");
+  }
+  ~LateRig() { slots.simulateAll = false; }
+  void play(int callbacks) { for (int i = 0; i < callbacks; ++i) processHostBlock(host, 64); }
+  void start() {
+    play(4);
+    p.serviceA2Control();
+    Access::awaitIdle(p);
+    play(200);
+  }
+  void prepare() {
+    host.prepare(48000, 128, 2, 2);
+    start();
+  }
+};
+
+// The late limit closes the GPU until the next preparation. An edit must not
+// add a delay for a stage which can no longer start there.
+void checkEditsAtLateLimit(const Bytes& bytes, const std::filesystem::path& preset) {
+  std::vector<uint8_t> two;
+  check(!std::filesystem::exists(preset), "Supply a new path for the late-limit preset");
+  {
+    Host source(makeObservedProcessor);
+    auto& p = static_cast<Processor&>(*source.processor());
+    for (int i = 0; i < 2; ++i) p.loadCatalogAsset(bytes, true, true);
+    p.setGpuRequested(true);
+    two = p.serialize_plugin_state();
+    p.savePreset(preset);
+  }
+  const auto enable = [](Processor& p, std::size_t index, bool enabled) {
+    auto settings = p.blockSettings(index).value();
+    settings.enabled = enabled;
+    check(p.setBlockSettings(index, settings), "Bypass refused");
+  };
+  const auto high = [](Processor& p, bool full) {
+    check(p.setBlockTier(p.catalogReplaceTarget(0).value(), p.restoreGeneration(), full), "Tier edit refused");
+  };
+  struct Case {
+    const char* name;
+    int models, delayed; // stages with a delay after the edit
+    std::function<void(Processor&)> edit;
+  };
+  const Case cases[] = {
+      {"append", 1, 1, [&](Processor& p) { p.loadCatalogAsset(bytes, true, true); }},
+      {"replace", 1, 1, [&](Processor& p) { p.loadCatalogAsset(bytes, true, false, p.catalogReplaceTarget(0)); }},
+      {"tier", 1, 1, [&](Processor& p) { high(p, true); }},
+      {"remove", 5, 3, [&](Processor& p) { check(p.removeBlock(1), "Removal refused"); }},
+      {"bypass", 5, 3, [&](Processor& p) { enable(p, 1, false); }},
+      {"re-enable", 2, 1, [&](Processor& p) { enable(p, 1, false); enable(p, 1, true); }},
+      {"undo removal", 2, 1, [&](Processor& p) { check(p.removeBlock(1) && p.undoChain(), "Undo refused"); }},
+      {"undo removal of five", 5, 3, [&](Processor& p) {
+         auto* const fifth = &Access::stage(p, 4);
+         check(p.removeBlock(1) && p.undoChain() && &Access::stage(p, 4) == fifth, "Undo replaced the undelayed fifth");
+       }},
+      {"undo beside a CPU stage", 1, 1, [&](Processor& p) {
+         // The same model without a delay comes first and must not take over
+         // the position of the stage whose tier the undo changes.
+         p.loadCatalogAsset(bytes, true, true);
+         check(p.moveBlock(1, 0), "Move refused");
+         auto* const cpu = &Access::stage(p, 0);
+         check(p.setBlockTier(p.catalogReplaceTarget(1).value(), p.restoreGeneration(), true) && p.undoChain() &&
+               &Access::stage(p, 0) == cpu && !cpu->latencySamples(), "Undo delayed a playing CPU stage");
+       }},
+      {"redo append", 1, 1, [&](Processor& p) {
+         p.loadCatalogAsset(bytes, true, true);
+         check(p.undoChain() && p.redoChain(), "Redo refused");
+       }},
+      {"undo tier", 2, 2, [&](Processor& p) { high(p, true); check(p.undoChain(), "Undo refused"); }},
+      {"toggle", 2, 0, [&](Processor& p) { p.setGpuRequested(false); p.setGpuRequested(true); }},
+      {"clear and undo", 2, 0, [&](Processor& p) { p.clearBlocks(); check(p.undoChain(), "Undo refused"); }},
+      {"preset", 1, 1, [&](Processor& p) { p.loadPreset(preset); }},
+      {"state", 1, 1, [&](Processor& p) { check(p.deserialize_plugin_state(two), "Restore refused"); }},
+      {"move", 5, 4, [&](Processor& p) { check(p.moveBlock(4, 0), "Move refused"); }},
+  };
+  unsigned failures = 0;
+  for (const auto& test : cases) {
+    LateRig rig(bytes, test.models, 3);
+    auto& p = rig.p;
+    const auto starts = slots.starts, attempts = slots.attempts;
+    test.edit(p);
+    int delayed = 0;
+    for (std::size_t i = 0; i < p.blockCount(); ++i)
+      delayed += p.blockSettings(i)->enabled && Access::stage(p, i).latencySamples() > 0;
+    const auto status = p.gpuStatus();
+    rig.start();
+    const bool ok = delayed == test.delayed && p.latency_samples() == test.delayed * delay &&
+                    status.latencySamples == test.delayed * delay && slots.starts == starts &&
+                    slots.attempts == attempts && !slots.live && status.a2Refusal == "deadline_limit" &&
+                    status.problem == t3k::explainA2Gpu("deadline_limit").detail && !status.dropoutBlocks;
+    std::cout << "a2_late_limit_edit=\"" << test.name << "\" delayed=" << delayed << " latency="
+              << p.latency_samples() << " status=" << status.a2Refusal << (ok ? "" : " WRONG") << '\n';
+    failures += !ok;
+    // The next preparation opens the GPU for up to four stages again.
+    rig.prepare();
+    int enabled = 0;
+    for (std::size_t i = 0; i < p.blockCount(); ++i) enabled += p.blockSettings(i)->enabled;
+    enabled = std::min(enabled, 4);
+    check(!Access::lateStops(p) && slots.live == static_cast<unsigned>(enabled) &&
+          p.latency_samples() == enabled * delay && p.gpuStatus().a2Refusal != "deadline_limit",
+          "A new preparation after the late limit did not give the GPU delay back");
+  }
+  std::filesystem::remove(preset);
+  check(!failures, "An edit at the late limit changed the delay in the wrong way");
+}
+
+// The third late block is still unknown when the edit begins, or arrives
+// while the edit starts its provider.
+void checkLateLimitDuringEdit(const Bytes& bytes) {
+  {
+    LateRig rig(bytes, 5, 2);
+    auto* const fifth = &Access::stage(rig.p, 4);
+    Access::missDeadline(Access::stage(rig.p, 0));
+    rig.play(1);
+    check(Access::lateStops(rig.p) == 2 && rig.p.removeBlock(1) && Access::lateStops(rig.p) == 3 &&
+          &Access::stage(rig.p, 3) == fifth && rig.p.latency_samples() == 3 * delay,
+          "An edit that first sees the third late block reserved the released position");
+  }
+  {
+    LateRig rig(bytes, 1, 2);
+    const auto starts = slots.starts;
+    slots.duringStart = [&] {
+      Access::missDeadline(Access::stage(rig.p, 0));
+      rig.play(1);
+    };
+    rig.p.loadCatalogAsset(bytes, true, true);
+    check(slots.starts == starts + 1 && Access::lateStops(rig.p) == 3 && rig.p.latency_samples() == delay &&
+          !Access::stage(rig.p, 1).latencySamples() && rig.p.gpuStatus().a2Refusal == "deadline_limit",
+          "A provider discarded at the late limit left its delay behind");
+  }
+  {
+    // The last provider is still being replaced, but a pause cannot help.
+    LateRig rig(bytes, 1, 2);
+    Access::missDeadline(Access::stage(rig.p, 0));
+    rig.play(1);
+    check(rig.p.gpuStatus().a2Refusal != "deadline_limit", "The limit was reported before the third late block");
+    rig.p.serviceA2Control();
+    check(slots.live == 1 && rig.p.gpuStatus().a2Refusal == "deadline_limit",
+          "The status still offered a retry after the third late block");
+  }
+}
+
+// Undo at the late limit must not restart a model that plays without a delay,
+// neither for the delay it had once nor for one that another model gives up.
+void checkUndoAtLateLimit(const Bytes& bytes) {
+  const auto third = [](LateRig& rig) {
+    Access::missDeadline(Access::stage(rig.p, 0));
+    rig.play(1);
+    check(Access::simulateGap(rig.p, std::chrono::milliseconds(600)) && Access::lateStops(rig.p) == 3,
+          "Missing third late block");
+    rig.start();
+  };
+  {
+    LateRig rig(bytes, 2, 3);
+    auto& p = rig.p;
+    auto first = p.blockSettings(0).value(), second = p.blockSettings(1).value();
+    first.mix = .5f;
+    check(p.setBlockSettings(0, first), "Mix edit refused");
+    second.enabled = false;
+    check(p.setBlockSettings(1, second) && p.undoChain() && p.latency_samples() == delay,
+          "Undoing a bypass added a delay at the late limit");
+    rig.play(20);
+    auto* const cpu = &Access::stage(p, 1);
+    check(p.undoChain() && &Access::stage(p, 1) == cpu && !cpu->latencySamples() && p.latency_samples() == delay,
+          "Undoing another edit restarted a playing CPU stage for its former delay");
+  }
+  {
+    LateRig rig(bytes, 5, 2);
+    auto& p = rig.p;
+    check(p.removeBlock(1), "Removal refused");
+    rig.start();
+    check(slots.live == 4 && p.latency_samples() == 4 * delay, "The fifth model did not use the released position");
+    third(rig);
+    check(p.undoChain() && p.latency_samples() == 4 * delay && !Access::stage(p, 1).latencySamples(),
+          "Undoing a removal added a fifth delay");
+    rig.play(20);
+    auto* const cpu = &Access::stage(p, 1);
+    check(p.undoChain() && p.blockCount() == 4 && &Access::stage(p, 1) == cpu && !cpu->latencySamples() &&
+          p.latency_samples() == 3 * delay, "Undoing an append gave its delay to a playing CPU stage");
+  }
+}
+
+// A fifth model plays without a delay. It has to go on from the same history
+// when the late limit makes a released position useless.
+void checkFifthPlaysOnAtLateLimit(const Bytes& bytes) {
+  LateRig rig(bytes, 5, 3);
+  auto& p = rig.p;
+  auto* const fifth = &Access::stage(p, 4);
+  const auto root = t3k::fixtures::Json::parse(bytes);
+  auto reference = nam::get_dsp(root.at("config").at("submodels").at(0).at("model"));
+  reference->ResetAndPrewarm(48000, 128);
+  std::array<NAM_SAMPLE, 64> due{}, expected{};
+  NAM_SAMPLE* in[]{due.data()};
+  NAM_SAMPLE* out[]{expected.data()};
+  const auto compare = [&](int callbacks, std::size_t index, bool strict) {
+    for (int i = 0; i < callbacks; ++i) {
+      rig.play(1);
+      auto& stage = Access::stage(p, index);
+      std::copy_n(stage.input(), 64, due.begin());
+      reference->process(in, out, 64);
+      float peak = 0;
+      for (int j = 0; strict && j < 64; ++j) {
+        check(std::abs(Access::output(stage)[j] - expected[j]) < 1e-5, "The fifth model restarted or lost audio");
+        peak = std::max(peak, static_cast<float>(std::abs(Access::output(stage)[j])));
+      }
+      check(!strict || peak > 1e-5f, "The fifth model fell silent");
+    }
+  };
+  compare(2 * Access::historyBlocks + 4, 4, false);
+  compare(20, 4, true);
+  check(p.removeBlock(1) && &Access::stage(p, 3) == fifth && !fifth->latencySamples() &&
+        p.latency_samples() == 3 * delay, "A released position replaced the playing fifth model");
+  compare(200, 3, true);
+}
+
+// Below the limit both edits still take a delay and start a provider.
+void checkEditsBelowLateLimit(const Bytes& bytes) {
+  for (const unsigned late : {0u, 1u, 2u}) {
+    {
+      LateRig rig(bytes, 1, late);
+      auto& p = rig.p;
+      const auto starts = slots.starts;
+      const auto before = Access::submitted(Access::stage(p, 0));
+      p.loadCatalogAsset(bytes, true, true);
+      rig.start();
+      const auto first = Access::submitted(Access::stage(p, 0)) - before;
+      const auto second = Access::submitted(Access::stage(p, 1));
+      std::cout << "a2_below_late_limit late=" << late << " append latency=" << p.latency_samples()
+                << " starts=" << slots.starts - starts << " submitted=" << first << '/' << second << '\n';
+      check(p.latency_samples() == 2 * delay && slots.starts == starts + 1 && slots.live == 2 && first == 102 &&
+            Access::liveEngine(Access::stage(p, 0)) && Access::liveEngine(Access::stage(p, 1)),
+            "An append below the late limit lost its provider or its delay");
+    }
+    {
+      LateRig rig(bytes, 5, late);
+      auto& p = rig.p;
+      const auto starts = slots.starts;
+      const auto before = Access::submitted(Access::stage(p, 0));
+      check(p.removeBlock(1), "Removal refused");
+      rig.start();
+      const auto first = Access::submitted(Access::stage(p, 0)) - before;
+      std::cout << "a2_below_late_limit late=" << late << " remove latency=" << p.latency_samples()
+                << " starts=" << slots.starts - starts << " submitted=" << first << '/'
+                << Access::submitted(Access::stage(p, 3)) << '\n';
+      check(p.latency_samples() == 4 * delay && slots.starts == starts + 1 && slots.live == 4 && first == 102,
+            "A released position below the late limit was not used");
+    }
+  }
 }
 
 void checkObservedIdleProtection(const Bytes& bytes) {
@@ -3467,6 +3739,11 @@ int main(int argc, char** argv) {
         checkObservedIdleLateLimit(bytes, third);
       for (const auto how : {LateEdit::once, LateEdit::twice, LateEdit::faulted, LateEdit::inFlight})
         checkLateLimitAfterEdit(bytes, how);
+      checkEditsBelowLateLimit(bytes);
+      checkEditsAtLateLimit(bytes, argv[1]);
+      checkLateLimitDuringEdit(bytes);
+      checkUndoAtLateLimit(bytes);
+      checkFifthPlaysOnAtLateLimit(history);
       checkObservedIdleProtection(bytes);
       checkObservedIdleOverlap(bytes);
       checkParkInterleaving(history);
