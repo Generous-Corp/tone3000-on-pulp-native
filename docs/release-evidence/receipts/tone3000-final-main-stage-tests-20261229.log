@@ -1,0 +1,6 @@
+source_head=8ab090ee34af901f0d616bea0b4c2bcee4748322
+command=PYTHONPATH=.:tools/release python3 -m unittest tools.release.test_stage_v004 tools.release.test_stage_a2_timing tools.release.test_stage_a2_calibration
+result=OK (skipped=4)
+summary=Ran 119 tests in 121.046s
+scope=stage_v004,a2_timing,a2_calibration
+note=Downstream staging harness validation only. This does not qualify A2 realtime, live hosts, notarization, or publication.

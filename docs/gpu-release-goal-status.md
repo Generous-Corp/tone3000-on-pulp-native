@@ -3374,3 +3374,18 @@ and the receipt does not qualify A2 realtime support or publication. The next
 owner action is written timing clearance from the M5 coordinator, after which
 the physical A2 matrix and exact-byte live-host receipts can run. No heavy M5
 build was started during this recheck.
+
+### 2026-12-29 final-main staging harness replay
+
+On final `origin/main` at source head
+`8ab090ee34af901f0d616bea0b4c2bcee4748322`, the downstream staging harness
+replay ran
+`PYTHONPATH=.:tools/release python3 -m unittest tools.release.test_stage_v004 tools.release.test_stage_a2_timing tools.release.test_stage_a2_calibration`.
+It ran 119 tests in 121.046 seconds, had four documented skips, and returned
+`OK`. The concise receipt is
+`docs/release-evidence/receipts/tone3000-final-main-stage-tests-20261229.log`
+with SHA-256
+`4db8a137008b5b898ba0b18e515644e93f4087d25c346a760f3f7fce84860e6f`.
+This keeps the final-main staging path ready for insertion of an approved A2
+timing and calibration manifest. It does not qualify A2 realtime, live hosts,
+notarization, or publication.
