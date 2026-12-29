@@ -100,6 +100,10 @@ class LiveHostPreflight(unittest.TestCase):
         self.assertEqual([(row["sample_rate"], row["block_size"], row["instance_count"], row["a1_gpu_observation"])
                           for row in report["cells"]], [(44100, 32, 4, False), (48000, 128, 1, True)])
         self.assertEqual(report["required_collection_size"], 10)
+        self.assertNotIn("rendered_output_sha256", report["required_receipt_fields"])
+        del self.sample.approval["a2_execution"]
+        self.select("VST3")
+        self.assertIn("rendered_output_sha256", self.run_preflight()["required_receipt_fields"])
 
     def test_codesign_required_and_tied_to_approved_leaf_and_team(self):
         self.run_preflight()

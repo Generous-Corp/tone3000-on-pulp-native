@@ -75,6 +75,8 @@ SIGNIN_CLAIM = re.compile(r"catalogauth|log(ged|s)?(in|out)|sign(ed|s)?(in|out)(
 CELL_RECEIPT_FIELDS = REQUIRED_RECEIPT_FIELDS.difference(SIGNIN_FIELDS) | {"signin_record_sha256"}
 # What the tier observations state for themselves. A second, top-level statement would go unchecked.
 TIER_STATED_FIELDS = {"model_sha256", "reported_pdc_samples", "impulse_latency_frames"}
+# A live test with A2 on the CPU renders no file. The A2 CPU sound check compares the output.
+CPU_UNMEASURED_FIELDS = {"rendered_output_sha256"}
 ORDINARY_RECEIPT_FIELDS = CELL_RECEIPT_FIELDS | {
     "schema", "status", "claims", "prepared_only", "diagnostic_only", "blocking_readback",
     "diagnostic_probe", "private_probe", "host", "format", "package_sha256", "provenance",
@@ -210,7 +212,8 @@ def check_observations(manifest, receipt, provenance, *, on_cpu=False):
             "expected explicit live host and A2 claims")
     check_matrix(object_value(manifest.get("matrix"), "matrix"))
     stated_by_tiers = TIER_STATED_FIELDS if "tier_observations" in receipt else set()
-    for field in REQUIRED_RECEIPT_FIELDS.difference(SIGNIN_FIELDS, stated_by_tiers):
+    unmeasured = CPU_UNMEASURED_FIELDS if on_cpu and "tier_observations" in receipt else set()
+    for field in REQUIRED_RECEIPT_FIELDS.difference(SIGNIN_FIELDS, stated_by_tiers, unmeasured):
         validate_required_observation(receipt.get(field), field, provenance, receipt.get("instance_count"))
 
     recorded = timestamp_value(receipt["receipt_timestamp_utc"])
@@ -271,6 +274,7 @@ def check_observations(manifest, receipt, provenance, *, on_cpu=False):
                 and a1_fields == ({"a1_gpu_observation"} if on_cpu and receipt["instance_count"] == 1 else set()),
                 f"tier observations require {'CPU' if on_cpu else 'GPU'} delivery without an A1 binding or A2 claim, "
                 "and an A1 observation only in the one-instance test of a release with A2 on the CPU")
+        require(not unmeasured & set(receipt), "a test of A2 on the CPU renders no file and states no output digest")
         require(not TIER_STATED_FIELDS & set(receipt),
                 "a cell with tier observations states no model or delay of its own")
     elif selected == "gpu" and not claims["realtime_a2"]:

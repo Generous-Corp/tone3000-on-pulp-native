@@ -127,7 +127,8 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
         row = object_value(tiers[tier], tier)
         require(row.get("result") == ("gpu" if cpu_line is None else "cpu"),
                 f"the cell fails on this Mac: {tier} was {row.get('result')}: {row.get('reason', 'no reason recorded')}")
-        fields = TIER_FIELDS | (set() if cpu_line is None else {"reported_latency_samples"})
+        # On the CPU nobody measures an impulse. The tier records the delay the host was told instead.
+        fields = TIER_FIELDS if cpu_line is None else TIER_FIELDS - {"impulse_latency_frames"} | {"reported_latency_samples"}
         require(set(row) == fields, f"expected exact {tier} observation fields")
         require(row["tier"] == tier and row["model_id"] == model_ids[tier]
                 and row["model_sha256"] == model_sha256, f"{tier} observation names another tier or model")
@@ -138,9 +139,10 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
             reported, wanted = row["reported_latency_samples"], A1_CONVERSION_LATENCY[receipt["sample_rate"]]
             require(type(reported) is int and reported == wanted,
                     f"{tier} must report {wanted} samples of delay: A2 on the CPU adds none")
-        impulse = row["impulse_latency_frames"]
-        require(type(impulse) is int and impulse >= 0,
-                f"{tier} needs the measured impulse latency as a whole number of frames")
+        else:
+            impulse = row["impulse_latency_frames"]
+            require(type(impulse) is int and impulse >= 0,
+                    f"{tier} needs the measured impulse latency as a whole number of frames")
         instances = row["instances"]
         require(isinstance(instances, list) and len(instances) == count,
                 f"{tier} needs one observation for each of the {count} instances")

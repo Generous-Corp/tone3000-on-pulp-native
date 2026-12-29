@@ -135,7 +135,8 @@ def check_inputs(args):
         "cells": [{"sample_rate": rate, "block_size": block, "instance_count": instances, "result": "pending",
                    "a1_gpu_observation": gate.a2_on_cpu(approved) and instances == 1}
                   for name, rate, block, instances in sorted(gate.release_cells(approved)) if name == fmt],
-        "required_receipt_fields": sorted((gate.CELL_RECEIPT_FIELDS - gate.TIER_STATED_FIELDS) | {"tier_observations"}),
+        "required_receipt_fields": sorted(gate.CELL_RECEIPT_FIELDS.difference(
+            gate.TIER_STATED_FIELDS, gate.CPU_UNMEASURED_FIELDS if gate.a2_on_cpu(approved) else ()) | {"tier_observations"}),
         "required_collection_size": len(gate.release_cells(approved)),
     }
 

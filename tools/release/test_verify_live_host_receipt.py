@@ -984,10 +984,13 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             line = CPU_RELEASE_STATUS[count == 4]
             for tier in receipt["tier_observations"].values():
                 delay = 0 if rate == 48000 else 29
-                tier.update(result="cpu", impulse_latency_frames=delay, reported_latency_samples=delay)
+                tier.update(result="cpu", reported_latency_samples=delay)
+                del tier["impulse_latency_frames"]
                 for row in tier["instances"]:
                     for name in ("play_start", "play_end", "restart_start", "restart_end"):
                         row[name]["text"] = line
+            if execution:
+                del receipt["rendered_output_sha256"]
             receipt.update(GPU_or_CPU_path="CPU", gpu_status_message=line, fallback_eligibility_and_reason={
                 "eligible": True, "gpu_eligible": False, "reason": "A2 plays on the CPU"})
             if count == 1:
@@ -1038,6 +1041,26 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exact A2Lite"):
             gate.verify(self.approved, self.entry(self.manifests["VST3"], receipt, "-gpu"))
 
+    def test_a_cpu_test_states_nothing_that_nobody_measured(self):
+        for cell in (("Standalone", 48000, 128, 1), ("AAX", 44100, 32, 4)):
+            with self.subTest(cell=cell):
+                self.refuse_cpu(lambda r: r.update(rendered_output_sha256="2" * 64), "renders no file", cell)
+                self.refuse_cpu(lambda r: r["tier_observations"]["A2Lite"].update(impulse_latency_frames=0),
+                                "exact A2Lite observation fields", cell)
+                self.refuse_cpu(lambda r: r.update(impulse_latency_frames=0), "states no model or delay", cell)
+        # With A2 on the GPU both stay required.
+        del self.approved.a2_execution
+        receipt = self.observation(self.manifests["VST3"], 48000, 128, 1)
+        self.add_tiers(receipt, "gpu")
+        gate.verify(self.approved, self.entry(self.manifests["VST3"], receipt, "-both"))
+        digest = receipt.pop("rendered_output_sha256")
+        with self.assertRaisesRegex(ValueError, "rendered_output_sha256"):
+            gate.verify(self.approved, self.entry(self.manifests["VST3"], receipt, "-digest"))
+        receipt["rendered_output_sha256"] = digest
+        del receipt["tier_observations"]["A2Full"]["impulse_latency_frames"]
+        with self.assertRaisesRegex(ValueError, "exact A2Full observation fields"):
+            gate.verify(self.approved, self.entry(self.manifests["VST3"], receipt, "-impulse"))
+
     def test_cpu_and_gpu_releases_do_not_share_live_tests(self):
         entries = self.cpu_collection(execution=None)
         with self.assertRaisesRegex(ValueError, "exactly 90"):
@@ -1082,7 +1105,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
 
         def no_tiers(receipt):
             del receipt["tier_observations"], receipt["a1_gpu_observation"]
-            receipt["impulse_latency_frames"] = 0
+            receipt.update(impulse_latency_frames=0, rendered_output_sha256="2" * 64)
         for change, message in ((result, "A2Full was gpu"), (path, "GPU"), (eligible, "GPU availability"),
                                 (no_full, "exactly the A2Lite and A2Full")):
             with self.subTest(change=change.__name__):

@@ -453,9 +453,12 @@ keeps the setting. All four Standalone copies show the same line.
 This line has no counters, so two crops of it can be the same image, and the checker
 refuses a status screenshot that is used twice. Capture the whole screen with
 something in it that changes, such as the transport position or the menu bar clock with seconds.
-The line has no delay either. Record the measured `impulse_latency_frames`, and add
-`reported_latency_samples` to each tier: the delay the plug-in reports to the host. A2 on
-the CPU adds only the rate conversion, so it must be 0 at 48 kHz and 29 at 44.1 kHz.
+The line has no delay either. Add `reported_latency_samples` to each tier: the delay the
+plug-in reports to the host. A2 on the CPU adds only the rate conversion, so it must be
+0 at 48 kHz and 29 at 44.1 kHz.
+
+These tests render no file and measure no impulse. Leave out `rendered_output_sha256`
+and each tier's `impulse_latency_frames`. The checker refuses a value for either one.
 
 Test 1 ends with `a1_gpu_observation`. After A2 Full, load the pinned A1 model in
 the same instance, turn GPU on, and play for at least 30 seconds.
@@ -467,9 +470,21 @@ the same instance, turn GPU on, and play for at least 30 seconds.
 | `play_start`, `play_end` | `utc`, `text` and `screenshot`. The line reads `GPU audio` with `Fallback 0`, and GPU blocks increase |
 | `audio` | As for a tier |
 
+The screen and the ear are enough for this. The binding holds fixed values of the pinned
+model, and its delay must match the `+384 samples` in the line. No file or recording is needed.
+
 The checker refuses the line of the other GPU setting, any line that shows A2
 on the GPU, an A2 `result` of `gpu`, a test 1 without its A1 observation, and
 any other rate, buffer size or instance count.
+
+**What these tests do not measure**
+
+- They do not compare sound. The A2 CPU sound check does that for VST3, CLAP and AU.
+  Standalone and AAX have no automatic sound comparison and are judged by ear.
+- They do not measure latency. The delay is the one the plug-in reports.
+- They time no callback. `grouped_deadline_and_fallback` means that nobody heard a gap
+  and the host showed no overload.
+- The other rates, buffer sizes and instance counts are not tried in a host.
 
 ## Show both A2 tiers in every release cell
 
