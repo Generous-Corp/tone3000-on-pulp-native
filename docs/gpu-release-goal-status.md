@@ -3195,17 +3195,18 @@ private no-Fusion investigation is recorded in
 `/Users/danielraffel/Library/Logs/tone3000-release/lead-v004-2323/private-five-0308/no-fusion-signing-race-report-20261229T0558Z.md`
 with SHA-256
 `d6a4e13720f942836cdc57ed8ba35dfd88b9b754e729c0eef26e4eb637e87f72`. The
-original AAX race is understood. The only stable diagnostic receipt used a
-PACE sign-only helper under the Fusion installation, so it is excluded from
-release evidence under the current no-Fusion policy. The retail validator
-still requires a PACE-verified AAX for the release path.
+original AAX race is understood. The approved route uses PACE `sign` only
+with `--dsigharden`, verifies "signed, but not wrapped", and records
+`copy_protected: false`. The PACE installation directory may be named
+`Fusion`, but no Fusion `wrap` operation or copy protection is used. The
+direct-helper receipt set below is the current private sign-only evidence.
 
 **Open gates** remain the physical A2 timing matrix, the exact live-host
-receipts, an approved no-Fusion PACE-signed AAX artifact or tool route,
-notarization/stapling/Gatekeeper for the corrected bytes, final Astra release
-review, and public publication. The best-case window is Tuesday Pacific only
-if the external signing route is supplied and the live run passes. This is a
-conditional estimate, not a release date.
+receipts, corrected-byte notarization/stapling/Gatekeeper, final Astra release
+review, and public publication. PACE sign-only is locally available and is no
+longer an external route dependency. The release still has no defensible
+calendar date until the physical run starts and the corrected package clears
+all remaining checks.
 
 The 2026-12-29 private preflight replay passed the corrected SDK archive,
 117-library forbidden-marker scan, Vellum archive and five-format unsigned
