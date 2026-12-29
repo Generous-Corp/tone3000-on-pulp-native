@@ -216,7 +216,8 @@ Copy it unchanged. `Fallback` counts audio blocks from the CPU, while
 did not grant the plug-in's worker its priority. Every instance must show
 `A2 workers realtime 1 · SDK fallback 0`. A receipt can record another count,
 but that cell does not qualify, even with uninterrupted GPU delivery. The
-approved timing evidence does not cover the SDK's worker.
+measured timing evidence covers only the plug-in's own real-time worker.
+A CPU cell cannot name an A2 worker.
 
 The operator still has to check the model selection in each open instance
 and compare the recorded audio to the saved digests. The verifier cannot
