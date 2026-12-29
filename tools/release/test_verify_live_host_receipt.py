@@ -703,6 +703,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 (sample(1, "play_start", busy), "exactly 1 of 4"),
                 (sample(0, "play_end", "CPU audio · GPU preferred · A2 GPU damaged"), "another program uses"),
                 (sample(0, "play_end", busy + " · GPU blocks 5"), "another program uses"),
+                (sample(0, "play_end", busy + " · A2 workers realtime 1 · SDK fallback 0"),
+                 "another program uses"),
                 (lambda rows: rows[0].update(process_id=rows[1]["process_id"]), "4 separate copies"),
                 (lambda rows: rows[0].update(process_id=0), "process id"),
                 (lambda rows: rows[0].pop("process_id"), "exact A2Full instance 1 fields"),

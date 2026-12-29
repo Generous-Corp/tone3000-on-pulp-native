@@ -80,7 +80,7 @@ def _cpu_sample(value, name):
     require(set(value) == {"utc", "text", "screenshot"}, f"expected exact fields in {name}")
     text = text_value(value["text"], f"{name} text")
     require(re.match(r"CPU (audio|fallback) · ", text) and any(reason in text for reason in OTHER_PROGRAM)
-            and not re.search(r"GPU blocks [1-9]", text),
+            and not re.search(r"GPU blocks [1-9]|A2 workers|SDK fallback", text, re.IGNORECASE),
             f"{name} does not show that another program uses the GPU: {text}")
     return (timestamp_value(value["utc"]), None, None, _file(value["screenshot"], f"{name} screenshot", IMAGES))
 
