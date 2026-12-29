@@ -233,8 +233,8 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
     if "a1_gpu_observation" in receipt:
         shots, capture, reference = _check_a1(receipt, previous_end, latest)
         require(not screenshots & shots, "the A1 observation reuses a screenshot")
-        require(capture is None or capture not in captures and capture not in references,
-                "the A1 observation reuses a recording")
+        require((capture is None or capture not in captures and capture not in references)
+                and (reference is None or reference not in captures), "the A1 observation reuses a recording")
         screenshots |= shots
         captures.append(capture)
         references.add(reference)

@@ -1029,6 +1029,23 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not a test of a release with A2 on the CPU"):
             gate.verify(self.approved, extra[0])
 
+    def test_the_a1_recordings_are_not_the_a2_recordings(self):
+        def compared(capture, reference):
+            return {"method": "cpu_reference", "capture": self.recording(capture),
+                    "reference": self.recording(reference), "residual_dbfs": -101, "tolerance_dbfs": -95}
+
+        def recordings(tier, capture, reference):
+            def change(receipt):
+                receipt["tier_observations"][tier]["audio"] = compared("a2-live", "a2-cpu")
+                receipt["a1_gpu_observation"]["audio"] = compared(capture, reference)
+            return change
+        for tier in ("A2Lite", "A2Full"):
+            for capture, reference in (("a2-live", "a1-cpu"), ("a2-cpu", "a1-cpu"), ("a1-live", "a2-live")):
+                with self.subTest(tier=tier, capture=capture, reference=reference):
+                    self.refuse_cpu(recordings(tier, capture, reference), "A1 observation reuses a recording")
+            entry, = self.cpu_collection(recordings(tier, "a1-live", "a1-cpu"), cells=[("VST3", 48000, 128, 1)])
+            gate.verify(self.approved, entry)
+
     def test_a2_on_the_cpu_reports_only_the_rate_conversion_delay(self):
         for rate, block, count, wanted, values in ((48000, 128, 1, 0, (29, 768, False, 0.0, None)),
                                                    (44100, 32, 4, 29, (0, 28, 735, "29"))):

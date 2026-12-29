@@ -153,6 +153,11 @@ def verify(args):
     return verify_release(args, receipt, calibration, timing, live)
 
 
+def only_late(problems):
+    return (isinstance(problems, list) and bool(problems)
+            and all(isinstance(text, str) and LATE.fullmatch(text) for text in problems))
+
+
 def verify_cpu_report(args, receipt):
     """Require the passed A2 CPU sound report of exactly the shipped VST3, CLAP and AU bundles.
 
@@ -181,7 +186,7 @@ def verify_cpu_report(args, receipt):
         before = last.get(run["key"])
         count[run["key"]] += 1
         require(before is None or before["passed"] is False and before.get("repeatable") is True
-                and before["problems"] and all(map(LATE.fullmatch, before["problems"])) and count[run["key"]] <= 3,
+                and only_late(before["problems"]) and count[run["key"]] <= 3,
                 f"unexpected repeat in the A2 CPU sound report: {run['key']}")
         last[run["key"]] = run
     require(set(last) == {f"{suffix[1:]}-{setting}" for suffix in CPU_CHECK_FORMATS for setting in CPU_CHECK_SETTINGS}
