@@ -368,6 +368,8 @@ def check_signin(approved, manifest, manifest_pin, receipt, record, pin, fmt):
     require(now - MAX_RECEIPT_AGE <= recorded <= now + MAX_FUTURE_SKEW
             and created <= recorded,
             "sign-in record time outside prepared observation window")
+    require(recorded <= timestamp_value(receipt["receipt_timestamp_utc"]),
+            "sign-in record postdates the finalized cell receipt")
 
 
 def check_host(manifest, receipt, fmt):

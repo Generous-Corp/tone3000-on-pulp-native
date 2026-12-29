@@ -162,7 +162,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             "loaded_module_identity": {"module_path": str(module), "bundle_path": plugin["path"],
                                        "bundle_sha256": plugin["sha256"], "process_id": 1234},
             "loaded_module_sha256": digest(module), "plugin_process_identity": "pid=1234",
-            "fixture_sha256": digest(self.fixture), "receipt_timestamp_utc": self.now,
+            "fixture_sha256": digest(self.fixture), "receipt_timestamp_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "sample_rate": rate, "block_size": block, "instance_count": instances,
             "rendered_output_sha256": "2" * 64,
             "host_version_and_build": dict(manifest["hosts"][host]),
@@ -496,6 +496,22 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         early = (created - timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
         with self.assertRaisesRegex(ValueError, "outside prepared observation window"):
             gate.verify(self.approved, self.signed(recorded_timestamp_utc=early))
+
+    def test_a_finalized_cell_cannot_name_a_later_sign_in_record(self):
+        created = datetime.fromisoformat(self.manifest["created_utc"])
+        when = (created + timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
+        self.receipt["receipt_timestamp_utc"] = when
+        gate.verify(self.approved, self.signed(recorded_timestamp_utc=when))
+        later = (created + timedelta(seconds=2)).isoformat().replace("+00:00", "Z")
+        with self.assertRaisesRegex(ValueError, "sign-in record postdates"):
+            gate.verify(self.approved, self.signed(recorded_timestamp_utc=later))
+
+    def test_ordinary_details_belong_in_separate_notes(self):
+        self.receipt["load_result"] = {"passed": True}
+        self.check()
+        self.receipt["load_result"]["details"] = "supplementary notes"
+        with self.assertRaisesRegex(ValueError, "unexpected fields in load_result"):
+            self.check()
 
     def test_a_record_observation_is_exactly_true_or_passed(self):
         gate.verify(self.approved, self.signed(explicit_logout={"passed": True}))

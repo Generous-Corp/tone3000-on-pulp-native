@@ -90,7 +90,11 @@ other field, or with a sign-in or logout field at any depth.
 - Copy `package_sha256` from the approved installer receipt. Record
   `provenance` with the same six release identities as the manifest.
   Use the exact `host` and `format` strings in `matrix.host_formats`.
-  Record `receipt_timestamp_utc` in UTC ending in `Z`, after preparation.
+  Set `receipt_timestamp_utc` to the time the cell receipt was finalized, in UTC
+  ending in `Z`. Finalize it once the format's sign-in record exists. The audio
+  observations can be collected earlier. Keep their original capture times.
+  Use `true` or `{"passed":true}` for a successful `load_result`. Keep
+  supplementary fields such as `details` in separate notes.
   The maximum age is 30 days and clock skew allowance is five minutes.
 - Observe the actual host or hosting helper. Capture the executable mapping,
   process start time, device and inode while it is loaded. Preserve that
