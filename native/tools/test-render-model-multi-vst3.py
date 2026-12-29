@@ -8,6 +8,7 @@ import json
 import math
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -265,6 +266,50 @@ def read_float_stereo(path: Path) -> tuple[float, ...]:
     return struct.unpack(f"<{len(payload) // 4}f", payload)
 
 
+def write_a2_model(path: Path) -> None:
+    """The signal-bearing two-tier fixture of A2Fixture.hpp, a2SignalBytes()."""
+    kernels = [6] * 14 + [15, 15] + [6] * 7
+    dilations = [1, 3, 7, 17, 41, 101, 239]
+    dilations = dilations * 2 + [1, 13] + dilations
+
+    def wavenet(channels: int) -> dict:
+        layer = {
+            "input_size": 1, "condition_size": 1, "channels": channels, "bottleneck": channels,
+            "groups_input": 1, "groups_input_mixin": 1, "kernel_sizes": kernels, "dilations": dilations,
+            "activation": [{"type": "LeakyReLU", "negative_slope": 0.01}] * 23,
+            "gating_mode": ["none"] * 23, "secondary_activation": [None] * 23,
+            "layer1x1": {"active": True, "groups": 1},
+            "head1x1": {"active": False, "out_channels": channels, "groups": 1},
+            "head": {"out_channels": 1, "kernel_size": 16, "head_dilation": 1, "bias": True},
+            "conv_pre_film": False, "activation_post_film": {"active": False, "shift": True},
+            "slimmable": None}
+        weights = [0.0] * (1871 if channels == 3 else 12146)
+        weights[0] = 1.0
+        weights[channels] = 0.25
+        weights[2 * channels + 6 * channels * channels] = 0.5 if channels == 3 else 1.0
+        weights[len(weights) - 2 - 16 * channels + 15] = 1.0
+        weights[-1] = 1.0
+        return {"architecture": "WaveNet", "version": "0.7.0", "sample_rate": 48000.0,
+                "metadata": {"loudness": -18.5, "input_level_dbu": None},
+                "config": {"in_channels": 1, "out_channels": 1, "head_scale": 0.02, "condition_dsp": None,
+                           "head": None, "layers": [layer]}, "weights": weights}
+
+    path.write_text(json.dumps({
+        "architecture": "SlimmableContainer", "version": "0.7.0", "sample_rate": 48000,
+        "metadata": {"output_level_dbu": 3.0}, "weights": [],
+        "config": {"submodels": [{"max_value": 0.375, "model": wavenet(3)},
+                                 {"max_value": 1.0, "model": wavenet(8)}]}}))
+
+
+def expect_worker_records(result: subprocess.CompletedProcess, instances: int, label: str) -> None:
+    """Every instance reports its A2 workers once. A CPU render has none."""
+    records = [line for line in result.stderr.splitlines() if line.startswith("a2_worker ")]
+    if len(records) != instances or any(
+            not re.fullmatch(rf"a2_worker index={index} lead_blocks=[0-9]+ realtime=0 sdk_fallback=0", line)
+            for index, line in enumerate(records)):
+        raise AssertionError(f"{label}: wrong A2 worker records: {records}")
+
+
 def check_partial_a2_lanes(renderer: Path, model: Path) -> None:
     """A partial CPU A2 capture keeps ordinary lane gains and accepts an impulse."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -283,6 +328,7 @@ def check_partial_a2_lanes(renderer: Path, model: Path) -> None:
             raise AssertionError(f"partial A2 impulse was rejected: {result.stdout} {result.stderr}")
         if len(timings.read_text().splitlines()) != 33:
             raise AssertionError("partial A2 capture did not record its final callback")
+        expect_worker_records(result, 4, "four lanes with a partial last callback")
 
         for lane, gain in enumerate((0.875, 0.75, 0.625), 2):
             scaled = root / f"scaled-{lane}.wav"
@@ -293,6 +339,7 @@ def check_partial_a2_lanes(renderer: Path, model: Path) -> None:
                 text=True, capture_output=True, check=False, timeout=60)
             if baseline_result.returncode:
                 raise AssertionError(f"lane {lane} baseline failed: {baseline_result.stderr}")
+            expect_worker_records(baseline_result, 1, "single render with a partial last callback")
             actual = read_float_stereo(root / f"partial-lane-{lane}.wav")
             expected = read_float_stereo(baseline)
             if len(actual) != 2 * len(frames) or len(expected) != len(actual):
@@ -308,13 +355,14 @@ def check_partial_a2_lanes(renderer: Path, model: Path) -> None:
         common = subprocess.run(command[:-2], text=True, capture_output=True, check=False, timeout=60)
         if common.returncode or "a2_renderer_header" in common.stdout:
             raise AssertionError(f"shared inputs treated as independent lanes: {common.stderr}")
+        expect_worker_records(common, 4, "four instances with one shared input")
         deadline = root / "paced.deadline"
         paced = subprocess.run([renderer, model, audio, output, timings, "--pace", "on", "--gate", "off",
                                 "--block", "128", "--deadline-telemetry", deadline],
                                text=True, capture_output=True, check=False, timeout=60)
-        if (paced.returncode or "a2_renderer_header role=reference" not in paced.stdout or
-                "a2_worker " in paced.stderr):
+        if paced.returncode or "a2_renderer_header role=reference" not in paced.stdout:
             raise AssertionError(f"single A2 reference failed (exit {paced.returncode}): {paced.stderr}")
+        expect_worker_records(paced, 1, "single A2 reference")
         for path, label in ((timings, "timing_sha256"), (deadline, "deadline_sha256")):
             payload = path.read_bytes()
             if (b"\r" in payload or len(payload.splitlines()) != 32 or
@@ -327,8 +375,9 @@ def check_partial_a2_lanes(renderer: Path, model: Path) -> None:
                                    (rng.uniform(-0.3, 0.3) for _ in range(4096))])
         multi = subprocess.run(command, text=True, capture_output=True, check=False, timeout=60)
         if (multi.returncode or "a2_renderer_header role=reference" not in multi.stdout or
-                multi.stdout.count("instance_gpu index=") != 4 or "a2_worker " in multi.stderr):
+                multi.stdout.count("instance_gpu index=") != 4):
             raise AssertionError(f"four A2 references failed (exit {multi.returncode}): {multi.stderr}")
+        expect_worker_records(multi, 4, "four A2 references")
     print("PASS: partial A2 impulse, shared inputs, timing digests and single/four A2 teardown")
 
 
@@ -337,7 +386,7 @@ def main() -> int:
     parser.add_argument("--renderer", type=Path, required=True)
     parser.add_argument("--vst3", type=Path, help="TONE3000 bundle for the four-slot runtime regression")
     parser.add_argument("--a2-model", type=Path,
-                        help="optional local A2 .nam fixture for the partial-lane regression")
+                        help="A2 .nam for the partial-lane regression instead of the generated one")
     args = parser.parse_args()
     source = Path(__file__).with_name("render-model.cpp").read_text()
     if source.index("const ProcessSample after = ") > source.index("t3k::render::threadReport()"):
@@ -362,7 +411,9 @@ def main() -> int:
     if args.a2_model:
         check_partial_a2_lanes(args.renderer.resolve(strict=True), args.a2_model.resolve(strict=True))
     else:
-        print("SKIP: pass --a2-model to exercise the partial A2 CPU lane regression")
+        with tempfile.TemporaryDirectory() as tmp:
+            write_a2_model(Path(tmp) / "a2.nam")
+            check_partial_a2_lanes(args.renderer.resolve(strict=True), Path(tmp) / "a2.nam")
     return 0
 
 

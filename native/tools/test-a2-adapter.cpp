@@ -25,6 +25,8 @@
 #include <utility>
 #include <vector>
 
+void checkA2ProductionPath(); // test-a2-production-path.cpp
+
 namespace {
 using namespace t3k;
 using Json = nlohmann::json;
@@ -1362,6 +1364,24 @@ void stoppedStatus() {
   }
 }
 
+// The full text names the worker of every A2 stage, also after a dropout.
+void workerText() {
+  Processor::GpuStatus status{};
+  status.requested = true;
+  status.gpuStages = 3;
+  for (const unsigned dropouts : {0u, 1u}) {
+    status.dropoutBlocks = dropouts;
+    status.a2RealtimeWorkers = status.a2FallbackWorkers = 0;
+    const auto summary = describeGpuStatus(status, GpuStatusDetail::Summary);
+    check(describeGpuStatus(status).find("A2 workers") == std::string::npos, "status text invented an A2 worker");
+    status.a2RealtimeWorkers = 2;
+    status.a2FallbackWorkers = 1;
+    check(describeGpuStatus(status).find("A2 workers realtime 2 · SDK fallback 1") != std::string::npos,
+          "status text lost the A2 worker modes");
+    check(describeGpuStatus(status, GpuStatusDetail::Summary) == summary, "summary text changed with the A2 worker");
+  }
+}
+
 void earlyCallbackTelemetry(const Bytes& bytes) {
   constexpr unsigned frames = 32;
   constexpr auto steady = 1'000'000'000ULL * frames / modelRate;
@@ -1526,6 +1546,7 @@ void rateAdapterTiming(const Bytes& bytes, const Json& tier) {
   for (const bool sibling : {false, true})
     for (const unsigned later : {2u, 9u}) lateAgainWhileWarming(history, historyTier, sibling, later);
   stoppedStatus();
+  workerText();
   siblingStopsA1(history, historyTier);
   auto poisoned = nam::get_dsp(historyTier), clean = nam::get_dsp(historyTier);
   poisoned->ResetAndPrewarm(modelRate, q);
@@ -1569,6 +1590,7 @@ int main() try {
   const auto bytes = t3k::fixtures::a2SignalBytes();
   const auto document = Json::parse(bytes);
   rateAdapterTiming(bytes, document.at("config").at("submodels").front().at("model"));
+  checkA2ProductionPath();
 #if T3K_HAS_A2_PROVIDER_API
   idleClassification();
   std::cout << "PASS CPU-only adapter and timed transport observer. No GPU admission.\n";
