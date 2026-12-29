@@ -80,10 +80,6 @@ struct StageStatus {
 // it before releasing this object. Never call prepare from the audio thread.
 class Host {
 public:
-  struct CallbackContext {
-    bool realtime = false;
-    bool currentObservation = true;
-  };
   Host() = default;
   // As with preparation, move only while the stage is quiescent. Transfer
   // the stop together with its schedule and leave the source unprepared.
@@ -234,13 +230,12 @@ public:
 
   // Only the audio thread writes the time stamp. All stages in the rig share
   // the outer callback's stamp even if the converter splits an input block.
-  void beginCallback(GpuNam& gpu, std::uint64_t start, std::size_t frames,
-                     CallbackContext context) noexcept {
+  void beginCallback(GpuNam& gpu, std::uint64_t start, std::size_t frames, bool realtime,
+                     bool currentObservation = true) noexcept {
     // A stale observation can stop delivery during live playback. Only
     // an offline host may wait for the worker, even after delivery stops.
-    gpu.setOffline(!context.realtime);
-    if (!schedule_.stopped() &&
-        !schedule_.beginCallback(start, frames, context.realtime && context.currentObservation))
+    gpu.setOffline(!realtime);
+    if (!schedule_.stopped() && !schedule_.beginCallback(start, frames, realtime && currentObservation))
       stopDelivery(gpu);
   }
 

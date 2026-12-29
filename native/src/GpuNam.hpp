@@ -273,14 +273,9 @@ private:
 
   // Call before each process_offline(). Only an offline host waits here, for a
   // step already in progress. The next realtime block gives the turn back.
-  std::unique_lock<std::mutex> beginOffline() noexcept {
-    std::unique_lock turn(workerTurn_);
+  void yieldWorker() noexcept {
+    std::lock_guard turn(workerTurn_);
     offlineRender_.store(true, std::memory_order_relaxed);
-    return turn;
-  }
-  void endOffline(std::unique_lock<std::mutex>& turn) noexcept {
-    offlineRender_.store(false, std::memory_order_release);
-    turn.unlock();
   }
 #endif
 
@@ -437,11 +432,7 @@ public:
       const pulp::gpu_audio::GpuA2CalibrationResult& calibration, A2RuntimeConfig runtime,
       std::string_view& problem, pulp::gpu_audio::GpuA2Refusal& refusal,
       NamShadowObserver* observer = nullptr,
-      A2Worker::Policy workerPolicy = A2Worker::setTimeConstraint
-#if defined(T3K_TEST_A2_PROVIDER_FIXTURE) && T3K_TEST_A2_PROVIDER_FIXTURE
-      , bool allowUncalibratedTestFixture = false
-#endif
-      ) noexcept {
+      A2Worker::Policy workerPolicy = A2Worker::setTimeConstraint) noexcept {
     using namespace pulp::gpu_audio;
     const auto reject = [&](GpuA2Refusal why) -> std::unique_ptr<GpuNam> {
       refusal = why == GpuA2Refusal::None ? GpuA2Refusal::ProviderUnavailable : why;
@@ -476,20 +467,15 @@ public:
       gpu->a2_ = true;
       const bool prepared = gpu->prepare();
       const auto initial = gpu->a2Status();
-      const bool diagnostic =
-#if defined(T3K_TEST_A2_PROVIDER_FIXTURE) && T3K_TEST_A2_PROVIDER_FIXTURE
-          allowUncalibratedTestFixture && initial.refusal == GpuA2Refusal::NoRecord;
-#else
-          false;
-#endif
-      if (!prepared || (!diagnostic && (!a2Running(initial) ||
-          !gpu->gpu_kernel_available() || !gpu->cpu_fallback_prepared())))
+      if (!prepared || !a2Running(initial) ||
+          !gpu->gpu_kernel_available() || !gpu->cpu_fallback_prepared())
         return reject(initial.refusal);
-      if (!gpu->prepareA2Transport(bytes, selected, runtime, workerPolicy))
+      if (!gpu->prepareReserve(nlohmann::json::parse(bytes.begin(), bytes.end()), selected) ||
+          !gpu->startA2Transport(runtime.lead, runtime.ring, workerPolicy))
         return reject(GpuA2Refusal::ProviderUnavailable);
       // Worker startup itself can revoke admission, e.g. no audio priority.
       const auto running = gpu->a2Status();
-      if (!diagnostic && !a2Running(running)) return reject(running.refusal);
+      if (!a2Running(running)) return reject(running.refusal);
       // Immutable after publication. A timed CPU diagnostic can also have
       // a2_ set, but it never passed provider and worker admission.
       gpu->a2Activated_ = true;
@@ -510,15 +496,6 @@ public:
     static_assert(std::atomic<pulp::gpu_audio::GpuA2Refusal>::is_always_lock_free);
     return status.requested && status.gpu_active &&
            status.refusal == pulp::gpu_audio::GpuA2Refusal::None;
-  }
-
-  // Shared preparation seam for admitted A2 transports. Keeping reserve
-  // preparation and worker selection together prevents tests or future call
-  // sites from silently restoring the SDK-only transport path.
-  bool prepareA2Transport(std::span<const uint8_t> bytes, std::size_t selected,
-                          A2RuntimeConfig runtime, A2Worker::Policy workerPolicy) {
-    return prepareReserve(nlohmann::json::parse(bytes.begin(), bytes.end()), selected) &&
-           startA2Transport(runtime.lead, runtime.ring, workerPolicy);
   }
 
   [[nodiscard]] pulp::gpu_audio::GpuA2Status a2Status() const noexcept {
@@ -656,20 +633,12 @@ public:
       cpu.selected_engine = pulp::gpu_audio::GpuAudioEngine::Cpu;
       return cpu;
     }
+    auto status = transport_.status_snapshot();
     // A concurrent publication can leave the first read empty. Retry once
     // on this diagnostic path, never invent a live engine from old data.
-    auto status = readTransportStatus([this] {
-#if defined(T3K_TEST_A2_PROVIDER_FIXTURE) && T3K_TEST_A2_PROVIDER_FIXTURE
-      if (statusReaderForTest_) return statusReaderForTest_(this);
-#endif
-      return transport_.status_snapshot();
-    });
-    const auto node = [&] {
-#if defined(T3K_TEST_A2_PROVIDER_FIXTURE) && T3K_TEST_A2_PROVIDER_FIXTURE
-      if (statusReaderForTest_) return statusReaderForTest_(this);
-#endif
-      return status_snapshot();
-    }();
+    if (status.selected_engine == pulp::gpu_audio::GpuAudioEngine::Unknown)
+      status = transport_.status_snapshot();
+    const auto node = status_snapshot();
     reportShadow(status, node, audibleDelivery(node.shadow_delivered_blocks).cpu_fallback_blocks);
 #if T3K_HAS_A2_PROVIDER_API
     if (a2_ && !a2Running(a2Status())) {
@@ -680,21 +649,6 @@ public:
 #endif
     return status;
   }
-
-  // Keep the retry policy testable with a controlled reader. The production
-  // reader above and the regression fixture therefore exercise the same path
-  // when the first mirror publication is empty.
-  template <typename Read>
-  static auto readTransportStatus(Read&& read) noexcept(noexcept(read())) {
-    auto status = read();
-    if (status.selected_engine == pulp::gpu_audio::GpuAudioEngine::Unknown)
-      status = read();
-    return status;
-  }
-#if defined(T3K_TEST_A2_PROVIDER_FIXTURE) && T3K_TEST_A2_PROVIDER_FIXTURE
-  using StatusReaderForTest = pulp::gpu_audio::GpuAudioStatus (*)(const GpuNam*) noexcept;
-  void setStatusReaderForTest(StatusReaderForTest reader) noexcept { statusReaderForTest_ = reader; }
-#endif
   Delivery delivery() const noexcept {
     if (reserveOnly_) return {};
     return audibleDelivery(status_snapshot().shadow_delivered_blocks);
@@ -835,9 +789,8 @@ private:
       // An offline host can outrun the shadow worker. The SDK then renders
       // the same shadow, with its history, on this thread.
       if (offline) {
-        auto turn = beginOffline();
+        yieldWorker();
         transport_.process_offline(input, wet, quantum);
-        endOffline(turn);
       } else {
         transport_.process(input, wet, quantum, timing);
         // The SDK is back on its realtime path. This never takes the lock.
@@ -1049,9 +1002,6 @@ private:
   std::atomic<bool> offlineRender_{false};
   A2WorkerMode a2WorkerMode_ = A2WorkerMode::none;
   A2Worker worker_; // Last, so that it joins before the transport it drives.
-#if defined(T3K_TEST_A2_PROVIDER_FIXTURE) && T3K_TEST_A2_PROVIDER_FIXTURE
-  StatusReaderForTest statusReaderForTest_ = nullptr;
-#endif
 #endif
 };
 

@@ -81,6 +81,7 @@ void idleWithoutSpinning() {
   t3k::A2Worker worker;
   check(worker.start(blockNs), "worker did not start");
   worker.begin(&probe, Probe::step);
+  check(eventually([&] { return probe.steps > 0; }), "worker never took its first step");
   // It looks again for eight blocks after the last post, then only waits.
   check(eventually([&] {
     const auto before = probe.steps.load();
