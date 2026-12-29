@@ -3485,7 +3485,11 @@ and validated from source `f30ebb53f1eb366b551ec96a8cd4ff836a3a186f`.
   The M5 preflight index `m5:live-m5-060b597c-bva0czno/SHA256SUMS` has SHA-256
   `1ca08203428bb381bad06e9593dde938b8a5ccd26fc0f358732c177188f40b84` and all
   ten entries verified. The signed AAX also passed all five pinned Avid
-  validator groups. PACE sign-only was used. Fusion and wraptool copy-protection
+  validator groups. A post-validation recheck log
+  `m5:v004-cpu-f30ebb5/package-1/stapler-and-signature-recheck.log` has
+  SHA-256 `d08735002d692e2a1937d5417263b212623542130a3692e670f77fddcd5c81fc`
+  and records trusted notarization plus a successful stapler validation.
+  PACE sign-only was used. Fusion and wraptool copy-protection
   workflows were not used.
 - The frozen M5s CPU check ran against the exact signed VST3, CLAP and AU bytes
   for 825 seconds and passed all 108 distinct settings in 110 attempts, covering
