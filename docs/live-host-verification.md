@@ -431,7 +431,8 @@ system audio device.
 In one cell of each format, while audio plays on A2 Full, move the NAM block to
 another place in the chain and then undo the move. Listen through both steps.
 The status line must read `GPU audio` or `GPU selected` again, GPU blocks must
-increase after the undo, and there must be no wrong sound. This is a hand step:
+increase after the undo, the delay the plug-in reports must be unchanged, and
+there must be no wrong sound. This is a hand step:
 the checker does not record or require it. Tick it in the
 [release checklist](release-v0.0.4-checklist.md#live-host-receipts).
 
