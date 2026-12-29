@@ -3305,5 +3305,20 @@ its inspection transcript SHA-256 is
 
 This package retains the private evaluation title and CPU-A2/uncalibrated
 status. The public validator correctly rejects it for publication. Apple
-notarization submission has started for this private candidate. No submission
-acceptance, stapling, Gatekeeper result or public-release claim exists yet.
+notarization submission then started for this private candidate. The acceptance
+and stapling results are recorded below. No public-release claim is made.
+
+The private candidate was accepted by Apple under submission
+`b2e8d84a-5d13-4f6a-85b7-a4315da55cf6` at 2026-12-29T06:38:55Z. Apple accepted
+the exact submitted package SHA-256
+`6c6f4db86b51f5c1a2d51610825398ecb55203ba26f82eeb20dd878b7e3ae7dc`.
+Stapling and final private inspection passed. The stapled package is 93,214,585
+bytes with SHA-256
+`e35ab84ee36441647a265eaf5f56f7c34a493a68b7b905673aa59ce8a4fdb577`, the
+stapler ticket SHA-256 is
+`1a6e1e2f20c7179402b1d968975187c76026851a8136ccf01c35f89bf33a4634`, and
+the checksum sidecar SHA-256 is
+`eb24592fc210867060b2a67230116fe3f0fb81fbb9be59d6d16d11dfe4b07689`.
+`stapler validate` and Gatekeeper installation validation both passed. This
+remains a private CPU-A2, uncalibrated evaluation package and is not a v0.0.4
+publication candidate.
