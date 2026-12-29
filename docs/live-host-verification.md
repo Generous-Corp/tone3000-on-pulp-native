@@ -61,6 +61,9 @@ in each format and report any split and its effect before release. In Pro
 Tools, verify the actual sound and delivery counters across the loop even
 if the host supplies no playhead jump flag.
 
+For v0.0.4, A2 plays on the CPU, so take the GPU steps with an A1 model and
+check that A2 keeps playing on the CPU through the same events.
+
 1. Start with CPU selected. Select GPU on an eligible setup and confirm
    sustained delivery after the host supplies four stable callbacks. A
    reset or seek during those first callbacks restarts observation.
@@ -424,9 +427,52 @@ host, installed bundle, source commit or manifest, a changed record, a cell that
 sign-in or logout itself, and a collection with two records for one format.
 An observation of one format says nothing about another.
 
+## Ten tests for v0.0.4
+
+This version runs A2 on the CPU. Its installer receipt says `a2_execution` is
+`cpu`, and the release collection then has ten cells, two in each format.
+
+| Test | Rate | Buffer | Instances | GPU setting for A2 | Then |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 48 kHz | 128 frames | 1 | Off | One A1 model on the GPU |
+| 2 | 44.1 kHz | 32 frames | 4 | On | |
+
+Both tests record Lite and Full as described in the next section, with these
+differences. `result` is `cpu`, `GPU_or_CPU_path` states CPU, and `gpu_eligible` is
+false. The Audio Stats line must be exactly the one for the test's GPU setting.
+
+```text
+GPU off: CPU audio · No A2 GPU calibration was found for this Mac. Using CPU.
+GPU on:  CPU audio · GPU preferred · No A2 GPU calibration was found for this Mac. Using CPU.
+```
+
+The GPU button cannot be turned on while a rig holds only A2 models. For test 2,
+load an A1 model in each instance, turn GPU on, then load the A2 model. The rig
+keeps the setting. All four Standalone copies show the same line.
+
+This line has no counters, so two crops of it can be the same image, and the checker
+refuses a status screenshot that is used twice. Capture the whole screen with
+something in it that changes, such as the transport position or the menu bar clock with seconds.
+The line has no delay either. Record the measured `impulse_latency_frames`; A2 on
+the CPU adds only the delay of the rate conversion, which is zero at 48 kHz.
+
+Test 1 ends with `a1_gpu_observation`. After A2 Full, load the pinned A1 model in
+the same instance, turn GPU on, and play for at least 30 seconds.
+
+| Field | Value |
+| --- | --- |
+| `result` | `gpu` |
+| `a1_gpu_binding` | The [A1 binding](#record-each-host-observation) for one stage |
+| `play_start`, `play_end` | `utc`, `text` and `screenshot`. The line reads `GPU audio` with `Fallback 0`, and GPU blocks increase |
+| `audio` | As for a tier |
+
+The checker refuses the line of the other GPU setting, any line that shows A2
+on the GPU, an A2 `result` of `gpu`, a test 1 without its A1 observation, and
+any other rate, buffer size or instance count.
+
 ## Show both A2 tiers in every release cell
 
-The release collection has 90 cells, and each one shows A2 Lite and then A2
+A release with A2 on the GPU has 90 cells. Each one shows A2 Lite and then A2
 Full on the same instances. Load Lite, observe, switch each instance to Full
 and observe again. The switch is the cell's model change. A cell carries the
 two observations in `tier_observations`, keyed `A2Lite` and `A2Full`. It keeps
@@ -503,14 +549,14 @@ samples or two cells. One capture may show the same sample of several instances,
 and crops of a tier button may repeat between cells. It cannot tell whether a screenshot shows what the
 receipt says. A person has to check that.
 
-The `--a2-tier` collections below remain in the checker and are not part of the
-v0.0.4 release: they need callback traces from a real host, which no tool in
+The `--a2-tier` collections below remain in the checker and are not part of a
+release: they need callback traces from a real host, which no tool in
 this repository records. A receipt with only an A1 binding or a CPU path can
 still be checked alone, but it does not count in the release collection.
 
 ### Required cells and the four Standalone copies
 
-The release needs all 90 cells, each with both tiers: every format at 44.1, 48
+A release with A2 on the GPU needs all 90 cells, each with both tiers: every format at 44.1, 48
 and 96 kHz, 32, 64 and 128 frames, with one and four instances. The checker
 derives them from those values and refuses a collection that lacks any one. In a
 DAW format every instance must run A2 on the GPU; in Standalone exactly one does.
@@ -535,8 +581,9 @@ system audio device.
 
 In one cell of each format, while audio plays on A2 Full, move the NAM block to
 another place in the chain and then undo the move. Listen through both steps.
-The status line must read `GPU audio` or `GPU selected` again, GPU blocks must
-increase after the undo, the delay the plug-in reports must be unchanged, and
+With A2 on the GPU, the status line must read `GPU audio` or `GPU selected` again
+and GPU blocks must increase after the undo. With A2 on the CPU, the line must
+not change. In both cases the delay the plug-in reports must be unchanged, and
 there must be no wrong sound. This is a hand step:
 the checker does not record or require it. Tick it in the
 [release checklist](release-v0.0.4-checklist.md#live-host-receipts).
@@ -558,7 +605,7 @@ python3 -B tools/release/verify_live_host_receipt.py \
 
 For the collection, prepare a JSON list of objects with `manifest`,
 `manifest_sha256`, `receipt`, `receipt_sha256`, `signin_record` and
-`signin_record_sha256`. Use absolute paths for the three files. Use the same approved manifest bytes across a format's 18
+`signin_record_sha256`. Use absolute paths for the three files. Use the same approved manifest bytes across a format's
 observations and the same REAPER build in both sessions.
 
 ```sh
@@ -568,8 +615,9 @@ python3 -B tools/release/verify_live_host_receipt.py \
   --collection "$COLLECTION" --collection-sha256 "$COLLECTION_SHA256"
 ```
 
-The collection requires 90 unique cells across five formats, 44.1/48/96 kHz,
-32/64/128 frames and one/four instances. The checker reads the host plist,
+The collection requires the [ten cells](#ten-tests-for-v004) of a release with A2
+on the CPU, or the 90 unique cells of a release with A2 on the GPU: five formats,
+44.1/48/96 kHz, 32/64/128 frames and one/four instances. The checker reads the host plist,
 fixture, installed bundle, build record and executable. It compares them with
 the pinned records. Process mapping, rendered output, playback, UI, sign-in,
 fallback and A2 observations remain operator evidence. A successful check

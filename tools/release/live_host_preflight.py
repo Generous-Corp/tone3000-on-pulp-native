@@ -132,10 +132,11 @@ def check_inputs(args):
         "installed_module": {"path": str(module), "sha256": module_sha,
                              "device": entry.st_dev, "inode": entry.st_ino},
         "manual_checklist": [{"instruction": step, "result": "pending"} for step in CHECKLIST],
-        "cells": [{"sample_rate": rate, "block_size": block, "instance_count": instances, "result": "pending"}
-                  for name, rate, block, instances in sorted(gate.CELLS) if name == fmt],
+        "cells": [{"sample_rate": rate, "block_size": block, "instance_count": instances, "result": "pending",
+                   "a1_gpu_observation": gate.a2_on_cpu(approved) and instances == 1}
+                  for name, rate, block, instances in sorted(gate.release_cells(approved)) if name == fmt],
         "required_receipt_fields": sorted((gate.CELL_RECEIPT_FIELDS - gate.TIER_STATED_FIELDS) | {"tier_observations"}),
-        "required_collection_size": len(gate.CELLS),
+        "required_collection_size": len(gate.release_cells(approved)),
     }
 
 

@@ -8,8 +8,9 @@ The measured builds below are private diagnostics. A2 GPU playback is unqualifie
 
 ### Scope and ownership
 
-v0.0.4 requires realtime A2 Lite and Full on verified Mac configurations.
-The product matrix covers one and four independent instances at 44.1, 48 and
+v0.0.4 ships A2 Lite and Full on the CPU and A1 on the GPU. The next version
+adds realtime A2 on the GPU for verified Mac configurations.
+Its product matrix covers one and four independent instances at 44.1, 48 and
 96 kHz with 32, 64 and 128 frames. Record each outcome. Only offer GPU
 processing for a matching Mac model, GPU, macOS build, SDK and provider
 revision with passing evidence for the selected tier and host configuration.

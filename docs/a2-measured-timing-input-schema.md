@@ -107,7 +107,8 @@ match on GPU name, vendor, device and authenticated native device ID. Pulp
 limits a record to 1 MiB, text fields to 256 UTF-8 bytes and each histogram
 count to a positive unsigned 32-bit integer. Manifest entries, pins, and staged bytes must form one exact bijection.
 
-For a v0.0.4 installer release, Lite and Full must qualify on the same
+v0.0.4 runs A2 on the CPU and has no timing table. For an installer release with
+A2 on the GPU, Lite and Full must qualify on the same
 hardware model and macOS build. Each tier needs all 12 passing calibration
 cells and all nine timing shapes with usable single and four-stream
 measurements. A worker exclusion disqualifies the affected tier for that

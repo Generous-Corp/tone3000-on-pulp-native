@@ -40,6 +40,9 @@ def provider_bytes(content=b"pinned SDK bytes", signature=b"test signature", ext
     return header + extra + linkedit + code_signature + content + signature
 
 
+A2_ON_CPU = gate.A2_ON_CPU  # as shipped, before any test changes it
+
+
 class ReleaseGuidance(unittest.TestCase):
     def test_macos_and_aax_examples_use_the_approved_sdk(self):
         readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
@@ -417,6 +420,10 @@ class A2CalibrationEvidence(CalibrationFixture, unittest.TestCase):
 
 class InstallerChecks(CalibrationFixture, unittest.TestCase):
     def setUp(self):
+        # A release with A2 on the GPU. test_a_cpu_release_* switch this version's setting back on.
+        on_cpu = patch.object(gate, "A2_ON_CPU", False)
+        on_cpu.start()
+        self.addCleanup(on_cpu.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -615,6 +622,36 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         self.assertIsNone(self.receipt)
         for calls in (cli, api):
             self.assertEqual(1, sum(cmd[:2] == (gate.WRAPTOOL, "verify") for cmd in calls))
+
+    def test_a_cpu_release_receipt_says_so_and_names_no_gpu_evidence(self):
+        self.assertIs(A2_ON_CPU, True)
+        self.add_pace_signature()
+        with patch.object(gate, "A2_ON_CPU", True), redirect_stdout(io.StringIO()) as output:
+            self.check(argv=self.cli_args())
+            self.check()
+        self.assertEqual(json.loads(output.getvalue()), self.receipt)
+        self.assertEqual({k: v for k, v in self.receipt.items() if k.startswith("a2_")}, {"a2_execution": "cpu"})
+
+    def test_a_cpu_release_refuses_calibration_and_timing(self):
+        self.add_pace_signature()
+        with patch.object(gate, "A2_ON_CPU", True):
+            for fmt, section, suffix in withdrawn_timing_cases(self.root, self.args):
+                binary = self.bundles[fmt] / "Contents/MacOS" / gate.NAME
+                original = binary.read_bytes()
+                binary.write_bytes(arm64_macho(section, suffix))
+                with self.subTest(fmt=fmt), self.assertRaisesRegex(ValueError, "retains a withdrawn timing approval"):
+                    self.check()
+                binary.write_bytes(original)
+            (self.bundles["VST3"] / "Contents/Resources/A2Calibration").mkdir()
+            with self.assertRaisesRegex(ValueError, "Resources inventory|A2Calibration"):
+                self.check()
+            (self.bundles["VST3"] / "Contents/Resources/A2Calibration").rmdir()
+            self.prepare_calibration(self.bundles)
+            self.write_receipt()
+            with self.assertRaisesRegex(ValueError, "runs A2 on the CPU"):
+                self.check()
+            with self.assertRaisesRegex(SystemExit, "runs A2 on the CPU"):
+                self.check(argv=self.cli_args())
 
     def test_uncalibrated_inspection_rejects_retained_timing(self):
         for fmt, section, suffix in withdrawn_timing_cases(self.root, self.args):

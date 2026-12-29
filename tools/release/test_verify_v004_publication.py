@@ -40,6 +40,11 @@ class Publication(CalibrationFixture, unittest.TestCase):
             **installer.APPROVED_SDK._asdict(),
         }
         self.args = SimpleNamespace(**self.record)
+        # A release with A2 on the GPU. CpuPublication covers this version's own setting.
+        for module in (gate, installer):
+            setting = patch.object(module, "A2_ON_CPU", False)
+            setting.start()
+            self.addCleanup(setting.stop)
         # The live cells have their own tests; test_verify_live_host_receipt runs this step for real.
         live = patch.object(gate, "verify_live_cells", return_value="9" * 64)
         self.live = live.start()
@@ -380,6 +385,103 @@ class Publication(CalibrationFixture, unittest.TestCase):
         assets = self.release["assets"]
         for altered in (assets[:1], assets + assets[:1], [assets[0], assets[0]]):
             self.check(dict(self.release, assets=altered), [], reject=True)
+
+
+class CpuPublication(unittest.TestCase):
+    """A release with A2 on the CPU. It borrows the release fixture, not the GPU evidence."""
+
+    def setUp(self):
+        self.base = base = Publication()
+        self.addCleanup(base.doCleanups)
+        base.setUp()
+        for module in (gate, installer):
+            setting = patch.object(module, "A2_ON_CPU", True)
+            setting.start()
+            self.addCleanup(setting.stop)
+        self.record = {k: v for k, v in base.record.items() if not k.startswith("a2_")}
+        self.record.update(a2_execution="cpu", bundle_sha256_by_format={
+            **self.record["bundle_sha256_by_format"], "VST3": "2" * 64, "CLAP": "3" * 64, "AU": "4" * 64})
+        self.report = {
+            "mode": "a2-on-cpu", "check": "5" * 64, "passed": True, "unchanged": True,
+            "bundle_problems": [], "status_problems": [],
+            "bundles": {"/b/T.vst3": "2" * 64, "/b/T.clap": "3" * 64, "/b/T.component": "4" * 64},
+            "runs": [{"key": f"{suffix}-{tier}-{rate}-{frames}-{count}", "passed": True, "problems": []}
+                     for suffix in ("vst3", "clap", "component") for rate in (44100, 48000, 96000)
+                     for frames in (32, 64, 128) for tier in ("lite", "full") for count in (1, 4)]}
+
+    def publish(self, *, record=None, report=None, extra=(), drop=(), phase="draft", check="5" * 64, reject=None):
+        base, path = self.base, self.base.root / "cpu report.json"
+        path.write_text(json.dumps(self.report if report is None else report))
+        base.receipt.write_text(json.dumps(self.record if record is None else record))
+        options = {"--phase": phase, "--receipt": base.receipt,
+                   "--receipt-sha256": hashlib.sha256(base.receipt.read_bytes()).hexdigest(),
+                   "--a2-cpu-report": path, "--a2-cpu-report-sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                   "--a2-cpu-check-sha256": check, "--live-collection": base.root / "live.json",
+                   "--live-collection-sha256": "9" * 64, "--release-id": 34, "--package-id": 35, "--checksum-id": 36}
+        argv = [str(item) for flag, value in options.items() if flag not in drop for item in (flag, value)]
+        replies = [json.dumps([base.tag]), json.dumps(dict(base.release, draft=phase == "draft"))]
+        with patch.object(subprocess, "check_output", side_effect=replies) as api, \
+                redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+            if reject is None:
+                gate.main([*argv, *extra])
+                return json.loads(out.getvalue())
+            with self.assertRaisesRegex(SystemExit, reject):
+                gate.main([*argv, *extra])
+            self.assertEqual((api.call_count, out.getvalue()), (0, ""))
+
+    def test_a_passed_report_of_the_shipped_bundles_is_enough(self):
+        for phase in ("draft", "public"):
+            result = self.publish(phase=phase)
+            self.assertEqual(result["a2_cpu_report_sha256"], hashlib.sha256(
+                (self.base.root / "cpu report.json").read_bytes()).hexdigest())
+            self.assertIsNone(result["a2_timing_manifest_sha256"])
+        late = dict(self.report["runs"][3], passed=False, problems=["late"], repeatable=True)
+        self.publish(report=dict(self.report, runs=[late, *self.report["runs"]]))
+
+    def test_each_cpu_input_is_required_and_pinned(self):
+        for flag in ("--a2-cpu-report", "--a2-cpu-report-sha256", "--a2-cpu-check-sha256"):
+            with self.subTest(flag=flag):
+                self.publish(drop=(flag,), reject="2")
+        self.publish(check="6" * 64, reject="another check")
+        self.publish(check="0" * 64, reject="invalid a2_cpu_check_sha256")
+        self.publish(drop=("--a2-cpu-report-sha256",), extra=("--a2-cpu-report-sha256", "7" * 64), reject="FAIL")
+        self.base.live.side_effect = ValueError("incomplete release matrix")
+        self.publish(reject="incomplete release matrix")
+
+    def test_a_report_that_does_not_prove_the_shipped_sound_is_refused(self):
+        runs, bundles = self.report["runs"], self.report["bundles"]
+        failed = dict(runs[0], passed=False, problems=["wrong sound"], repeatable=False)
+        unknown = {path.replace(".clap", ".lv2"): pin for path, pin in bundles.items()}
+        for change, reason in (
+                ({"mode": None}, "expected an A2 CPU"), ({"mode": "gpu"}, "expected an A2 CPU"),
+                ({"passed": False}, "did not pass"), ({"passed": 1}, "did not pass"), ({"unchanged": False}, "did not pass"),
+                ({"bundle_problems": ["x"]}, "did not pass"), ({"status_problems": ["x"]}, "did not pass"),
+                ({"runs": []}, "all 36 settings"), ({"runs": runs[1:]}, "all 36 settings"),
+                ({"runs": [*runs, dict(runs[0], key="vst3-lite-48000-16-1")]}, "all 36 settings"),
+                ({"runs": [failed, *runs[1:]]}, "all 36 settings"),
+                ({"runs": [dict(runs[0], problems=["x"]), *runs[1:]]}, "all 36 settings"),
+                ({"runs": [failed, *runs]}, "unexpected repeat"), ({"runs": [*runs, runs[0]]}, "unexpected repeat"),
+                ({"bundles": {**bundles, "/b/T.vst3": "8" * 64}}, "another VST3"),
+                ({"bundles": {**bundles, "/b/T.component": "8" * 64}}, "another AU"),
+                ({"bundles": {k: v for k, v in bundles.items() if not k.endswith("clap")}}, "one VST3, one CLAP"),
+                ({"bundles": {**bundles, "/c/T.vst3": "2" * 64}}, "one VST3, one CLAP"), ({"bundles": unknown}, "one VST3")):
+            with self.subTest(change=change if len(str(change)) < 99 else reason):
+                self.publish(report={**self.report, **change}, reject=reason)
+
+    def test_cpu_and_gpu_evidence_do_not_mix(self):
+        for change in ({"a2_execution": None}, {"a2_execution": "gpu"}, {"a2_release_pair": ["a", "b"]},
+                       {"a2_timing_manifest_sha256": "a" * 64}):
+            with self.subTest(change=change):
+                self.publish(record={**self.record, **change}, reject="receipt for A2 on the CPU")
+        self.publish(record=self.base.record, reject="receipt for A2 on the CPU")
+        self.publish(extra=("--a2-timing-manifest-sha256", "a" * 64), reject="receipt for A2 on the CPU")
+
+    def test_a_cpu_report_cannot_stand_in_for_a2_on_the_gpu(self):
+        gpu = self.base.arguments("draft", self.base.args.a2_calibration_receipt_sha256,
+                                  self.base.args.a2_timing_manifest_sha256)
+        with patch.object(gate, "A2_ON_CPU", False), redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(SystemExit, "cannot stand in"):
+            gate.main([*gpu, "--a2-cpu-check-sha256", "5" * 64])
 
 
 if __name__ == "__main__":

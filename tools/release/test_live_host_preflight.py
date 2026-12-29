@@ -93,6 +93,14 @@ class LiveHostPreflight(unittest.TestCase):
         self.assertEqual(cells, preflight.gate.CELLS)
         self.assertEqual(len(cells), 90)
 
+    def test_a_cpu_release_lists_its_two_tests_per_format(self):
+        self.sample.approval["a2_execution"] = "cpu"
+        self.select("VST3")
+        report = self.run_preflight()
+        self.assertEqual([(row["sample_rate"], row["block_size"], row["instance_count"], row["a1_gpu_observation"])
+                          for row in report["cells"]], [(44100, 32, 4, False), (48000, 128, 1, True)])
+        self.assertEqual(report["required_collection_size"], 10)
+
     def test_codesign_required_and_tied_to_approved_leaf_and_team(self):
         self.run_preflight()
         verify = next(command for command in self.commands if "--verify" in command)

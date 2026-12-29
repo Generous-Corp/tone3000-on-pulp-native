@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "native" / "tools")
 try:
     from a2_nam_identity import MAX_NAM_BYTES, selected_model_identity
     from tone3000_bundle_hash import read_regular_file, sha256 as bundle_sha256
-    from live_tiers import check_tiers
+    from live_tiers import CPU_RELEASE_STATUS, check_tiers
 finally:
     sys.path.pop(0)
 
@@ -44,6 +44,17 @@ HOSTS = {"Standalone": "standalone", "AU": "logic", "VST3": "reaper",
 INSTALLED = {fmt: Path("/") / path for path, fmt in installer.BUNDLES.items()}
 # Every combination is a release cell. There is no list to edit or to shorten.
 CELLS = set(product(HOSTS, RATES, BLOCK_SIZES, INSTANCE_COUNTS))
+# A release with A2 on the CPU needs two tests per format, each with its GPU setting for A2.
+CPU_GPU_SETTING = {(48000, 128, 1): False, (44100, 32, 4): True}
+CPU_CELLS = {(fmt, *setting) for fmt in HOSTS for setting in CPU_GPU_SETTING}
+
+
+def release_cells(approved):
+    return CPU_CELLS if a2_on_cpu(approved) else CELLS
+
+
+def a2_on_cpu(approved):
+    return getattr(approved, "a2_execution", None) == "cpu"
 
 
 def gpu_instance_count(fmt, instances):
@@ -67,7 +78,7 @@ TIER_STATED_FIELDS = {"model_sha256", "reported_pdc_samples", "impulse_latency_f
 ORDINARY_RECEIPT_FIELDS = CELL_RECEIPT_FIELDS | {
     "schema", "status", "claims", "prepared_only", "diagnostic_only", "blocking_readback",
     "diagnostic_probe", "private_probe", "host", "format", "package_sha256", "provenance",
-    "render_source", "model_sha256", "reported_pdc_samples", "a1_gpu_binding", "tier_observations"}
+    "render_source", "model_sha256", "reported_pdc_samples", "a1_gpu_binding", "a1_gpu_observation", "tier_observations"}
 # The fixed qualification fixture contains both children. The file digest
 # alone cannot identify which child the operator selected.
 # One A2 stage per independent instance. Five lead quanta plus one
@@ -130,7 +141,8 @@ def read_installer(path, pin):
     installer.require_retail_bundle_inventory(record)
     require(record.get("version") == installer.VERSION
             and type(record.get("package_size")) is int and record["package_size"] > 0
-            and re.fullmatch("[A-Z0-9]{10}", record["team"]), "invalid installer receipt")
+            and re.fullmatch("[A-Z0-9]{10}", record["team"])
+            and record.get("a2_execution", "cpu") == "cpu", "invalid installer receipt")
     digest_value(record["package_sha256"], "package SHA-256")
     observation_value(record, "installer receipt")
     approved = SimpleNamespace(**record)
@@ -181,7 +193,7 @@ def check_matrix(matrix):
     require(pairs == HOSTS, "expected each canonical host and format exactly once")
 
 
-def check_observations(manifest, receipt, provenance):
+def check_observations(manifest, receipt, provenance, *, on_cpu=False):
     require(manifest.get("status") == "prepared_only", "expected a prepared manifest")
     inventory = object_value(manifest.get("claims"), "manifest claims")
     require(set(inventory) == {"live_host_verification", "realtime_a2"}
@@ -255,8 +267,10 @@ def check_observations(manifest, receipt, provenance):
     # A missing binding cannot turn an old GPU observation into a pass.
     a1_fields = {key for key in receipt if key.startswith("a1_")}
     if "tier_observations" in receipt:
-        require(selected == "gpu" and not claims["realtime_a2"] and not a1_fields,
-                "tier observations require GPU delivery without an A1 binding or A2 claim")
+        require(selected == ("cpu" if on_cpu else "gpu") and not claims["realtime_a2"]
+                and a1_fields == ({"a1_gpu_observation"} if on_cpu and receipt["instance_count"] == 1 else set()),
+                f"tier observations require {'CPU' if on_cpu else 'GPU'} delivery without an A1 binding or A2 claim, "
+                "and an A1 observation only in the one-instance test of a release with A2 on the CPU")
         require(not TIER_STATED_FIELDS & set(receipt),
                 "a cell with tier observations states no model or delay of its own")
     elif selected == "gpu" and not claims["realtime_a2"]:
@@ -341,9 +355,9 @@ def check_signin(approved, manifest, manifest_pin, receipt, record, pin, fmt):
         unknown = sorted(set(receipt) - ORDINARY_RECEIPT_FIELDS)
         require(not unknown, f"unexpected receipt fields: {', '.join(unknown)}")
     for name, value in receipt.items():
-        # provenance is closed in check_provenance, tier_observations in live_tiers, and
-        # the A2 rows where they are checked.
-        if name not in ("provenance", "tier_observations") and not (
+        # provenance is closed in check_provenance, tier_observations and a1_gpu_observation
+        # in live_tiers, and the A2 rows where they are checked.
+        if name not in ("provenance", "tier_observations", "a1_gpu_observation") and not (
                 receipt["claims"]["realtime_a2"] and name.startswith("a2_")):
             _closed(value, CELL_SHAPES.get(name), name)
     if not receipt["claims"]["realtime_a2"] and "reported_pdc_samples" in receipt:
@@ -558,16 +572,20 @@ def _verify(approved, item, a2_binding):
 
     manifest, receipt = pinned("manifest"), pinned("receipt")
     provenance = check_provenance(approved, manifest, receipt)
-    selected = check_observations(manifest, receipt, provenance)
+    on_cpu = a2_on_cpu(approved)
+    selected = check_observations(manifest, receipt, provenance, on_cpu=on_cpu)
     require(receipt["claims"]["realtime_a2"] is (a2_binding is not None),
             "A2 coverage requires an explicit realtime A2 claim and a verified tier")
     screenshots = None
     if "tier_observations" in receipt:
+        setting = receipt["sample_rate"], receipt["block_size"], receipt["instance_count"]
+        require(not on_cpu or setting in CPU_GPU_SETTING, "not a test of a release with A2 on the CPU")
         created = re.sub(r"\+00:00$", "Z", text_value(manifest.get("created_utc"), "manifest creation time"))
         screenshots, buttons, recorded, references = check_tiers(receipt, created=timestamp_value(created),
                                   added=A2_ADDED_LATENCY[receipt["sample_rate"]],
                                   model_sha256=A2_MODEL_SHA256, model_ids=A2_MODEL_IDS,
-                                  gpu_instances=gpu_instance_count(receipt["format"], receipt["instance_count"]),
+                                  gpu_instances=0 if on_cpu else gpu_instance_count(receipt["format"], receipt["instance_count"]),
+                                  cpu_line=CPU_RELEASE_STATUS[CPU_GPU_SETTING[setting]] if on_cpu else None,
                                   instance_ids=grouped_identities(
                                       receipt["grouped_instance_membership_and_sequence"],
                                       "grouped_instance_membership_and_sequence", receipt["instance_count"]))
@@ -618,8 +636,9 @@ def _verify(approved, item, a2_binding):
 
 def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
     """Require every release cell exactly once, independent of supplied matrices."""
-    require(isinstance(entries, list) and len(entries) == len(CELLS),
-            f"expected exactly {len(CELLS)} release cells")
+    cells = release_cells(approved)
+    require(isinstance(entries, list) and len(entries) == len(cells),
+            f"expected exactly {len(cells)} release cells")
     binding = _a2_binding(approved, a2_tier, evidence)
     observed, manifests, signins, hosts, results, shown, pressed, taken, offline = set(), {}, {}, {}, [], set(), set(), set(), set()
     for item in entries:
@@ -652,7 +671,7 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
             shown |= screenshots
             pressed |= buttons
         results.append(result)
-    require(observed == CELLS, "incomplete release matrix")
+    require(observed == cells, "incomplete release matrix")
     result = {"mechanical_collection_check": "passed", "coverage_count": len(observed), "receipts": results}
     if binding is not None:
         result.update(a2_coverage_check="passed", a2_tier=a2_tier,

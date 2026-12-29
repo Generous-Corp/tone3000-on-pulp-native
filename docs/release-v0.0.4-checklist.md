@@ -59,10 +59,10 @@ is missing, incomplete or tied to a different candidate.**
   path, size, and SHA-256. Hash the five unsigned executables in the governed
   build log before staging. Retain the checksum file and its own SHA-256.
 - [ ] Run the eligibility and rig/state tests. Confirm CPU is the default and GPU
-  support is compiled in. Select GPU explicitly and verify A2 Lite and Full
-  on calibrated configurations. Confirm a clear CPU fallback reason when
-  the host, timing evidence or model is ineligible. Exercise A1, A2 Lite and
-  A2 Full separately at each rate and buffer size below.
+  support is compiled in. This version runs A2 Lite and Full on the CPU and
+  A1 on the GPU. Select GPU explicitly and confirm that A2 stays on the CPU
+  and says why. Exercise A1, A2 Lite and A2 Full separately at each rate and
+  buffer size below.
   Run the headless A1 matrix at 44.1, 48 and 96 kHz
   with `native/tools/check-gpu-rates.py --instance-matrix`. Run the hosted
   A1 comparison at 48 kHz with `native/tools/compare-hosted-gpu.py`.
@@ -158,24 +158,19 @@ tools/release/validate-v004.sh "$PKG" --package-sha256 "$STAPLED_PACKAGE_SHA256"
   --vellum-version "$VELLUM_VERSION" \
   --vellum-archive-sha256 "$APPROVED_VELLUM_ARCHIVE_SHA256" \
   --vellum-archive "$VELLUM_SDK_ARCHIVE" \
-  --a2-calibration-receipt "$APPROVED_A2_RECEIPT" \
-  --a2-calibration-receipt-sha256 "$APPROVED_A2_RECEIPT_SHA256" \
-  --a2-calibration-provider-build "$APPROVED_A2_PROVIDER_BUILD" \
-  --a2-timing-manifest "$APPROVED_A2_TIMING_MANIFEST" \
-  --a2-timing-manifest-sha256 "$APPROVED_A2_TIMING_MANIFEST_SHA256" \
   --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
 ```
 
-Use the reviewed five-format A2 staging receipt and its independently
-approved digest. Take the provider build ID from the matched SDK.
-A signed rehearsal without calibrated A2 resources cannot qualify.
-Supply the separately approved timing manifest and SHA-256 when staging and
-validating the package. Regenerate the table from the bundled records and check
-the compiled identity in all five executables. Retain the staging receipt,
-timing manifest, their independent digests and the provider build ID for both
-publication checks. Set `APPROVED_A2_CALIBRATION_DIR` to the absolute path of
-one validated bundle’s `A2Calibration` directory containing exactly the pinned
-record files. Keep the receipt and manifest outside that directory.
+Build, stage and validate this version without A2 calibration records and
+without a timing manifest. The validator refuses the A2 calibration options
+and any bundle that contains such records or a timing table. It writes
+`a2_execution` as `cpu` to the receipt, which the live and publication checks read.
+
+Run the A2 CPU sound check on the VST3, CLAP and AU from the final signed
+package. Its report must cover A2 Lite and Full at 44.1, 48 and 96 kHz, 32, 64
+and 128 frames, and one and four instances. Approve the check before it runs
+and pin its SHA-256 as `APPROVED_A2_CPU_CHECK_SHA256`. Pin the report as
+`APPROVED_A2_CPU_REPORT_SHA256`. A report from other bundles does not qualify.
 
 Retain the JSON receipt and verify `package_sha256`, `package_size` and `source`
 against the release record. Signature, ticket, Gatekeeper and payload checks
@@ -200,18 +195,17 @@ separate from audio acceleration evidence. Sign-in, the session after a host
 restart and explicit logout are observed once per format, in its sign-in
 record, not in the cell receipts.
 
-Every one of the 90 cells must
-[show A2 Lite and then A2 Full](live-host-verification.md#show-both-a2-tiers-in-every-release-cell)
-on the GPU. Run the collection check without `--a2-tier`. These cells are no
-timing evidence.
+Run the [ten live tests](live-host-verification.md#ten-tests-for-v004), two per
+format. Each one shows A2 Lite and then A2 Full on the CPU. The first also
+plays an A1 model on the GPU. Run the collection check without `--a2-tier`.
+These tests are no timing evidence.
 
 Require separate receipts for all five formats. In each one, start signed out,
 complete sign-in, load a catalog tone, quit and reopen, verify the session,
 then explicitly sign out. Record this once per format in its
 [sign-in record](live-host-verification.md#observe-sign-in-once-per-format),
-which every cell of that format names by hash. Capture the eligibility control and the reason for
-any fallback. Keep secrets and account data out of the receipts. Run the
-audio checks at 44.1, 48 and 96 kHz.
+which both tests of that format name by hash. Capture the eligibility control and the reason for
+any fallback. Keep secrets and account data out of the receipts.
 
 - [ ] Test the standalone app.
 - [ ] Test AUv2 in Logic Pro.
@@ -221,13 +215,13 @@ audio checks at 44.1, 48 and 96 kHz.
   exact packaged AAX loads and passes the live checks. If signing changes the
   payload, repeat packaging, notarization, stapling and host verification
   against the new installer hash.
-- [ ] In one cell per format, [move the NAM block and undo it](live-host-verification.md#move-and-undo-once-per-format)
-  while A2 Full plays on the GPU.
+- [ ] In one test per format, [move the NAM block and undo it](live-host-verification.md#move-and-undo-once-per-format)
+  while A2 Full plays.
 
 ## Publication gate
 
-- [ ] Assemble the live-host collection of all 90
-  [required cells](live-host-verification.md#required-cells-and-the-four-standalone-copies) and pin its SHA-256 as
+- [ ] Assemble the live-host collection of the
+  [ten live tests](live-host-verification.md#ten-tests-for-v004) and pin its SHA-256 as
   `LIVE_COLLECTION_SHA256`. The publication check below runs the collection
   check itself and refuses to pass without it. Run it on the Mac where the
   package and hosts are installed.
@@ -245,9 +239,9 @@ audio checks at 44.1, 48 and 96 kHz.
   pins from the release being checked.
 - [ ] Use the authorized release workflow under exclusive control of the draft,
   its assets and the tag. Immediately before promotion run the read-only check
-  below with `PHASE=draft`. Both phases regenerate the timing table and require
-  the same eligible Lite/Full pair as the installer receipt before reading
-  GitHub. Require success and save the output. If it fails, leave the release as
+  below with `PHASE=draft`. Before reading GitHub, both phases require a
+  passed A2 CPU sound report from the approved check, for the three bundles that
+  the installer receipt names. Require success and save the output. If it fails, leave the release as
   a draft. The checker
   cannot lock GitHub. Stop if another writer could edit the release, tag or
   assets while the workflow is promoting them.
@@ -260,12 +254,9 @@ audio checks at 44.1, 48 and 96 kHz.
 ```sh
 python3 -B tools/release/verify_v004_publication.py --phase "$PHASE" \
   --receipt "$APPROVED_RECEIPT" --receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
-  --a2-calibration-receipt "$APPROVED_A2_RECEIPT" \
-  --a2-calibration-receipt-sha256 "$APPROVED_A2_RECEIPT_SHA256" \
-  --a2-calibration-provider-build "$APPROVED_A2_PROVIDER_BUILD" \
-  --a2-calibration-dir "$APPROVED_A2_CALIBRATION_DIR" \
-  --a2-timing-manifest "$APPROVED_A2_TIMING_MANIFEST" \
-  --a2-timing-manifest-sha256 "$APPROVED_A2_TIMING_MANIFEST_SHA256" \
+  --a2-cpu-report "$APPROVED_A2_CPU_REPORT" \
+  --a2-cpu-report-sha256 "$APPROVED_A2_CPU_REPORT_SHA256" \
+  --a2-cpu-check-sha256 "$APPROVED_A2_CPU_CHECK_SHA256" \
   --live-collection "$LIVE_COLLECTION" \
   --live-collection-sha256 "$LIVE_COLLECTION_SHA256" \
   --release-id "$RELEASE_ID" --package-id "$PACKAGE_ASSET_ID" \

@@ -17,7 +17,7 @@ from a2_measured_timing import measured_header
 from a2_release_timing import release_pair
 import verify_live_host_receipt as live_gate
 from stage_a2_calibration import MAX_RECORD_BYTES, checked_pins, open_directory, open_file
-from validate_v004 import (BUNDLES, HEX64, VERSION, _read_a2_calibration_receipt, require,
+from validate_v004 import (A2_ON_CPU, BUNDLES, HEX64, VERSION, _read_a2_calibration_receipt, require,
                            require_retail_aax, require_retail_bundle_inventory, unique_fields, verify_archive_pins)
 
 REPO = "repos/Generous-Corp/tone3000-on-pulp-native"
@@ -29,6 +29,14 @@ PACKAGE = f"TONE3000-{VERSION}.pkg"
 APPROVED_SDK_STAMPS = (
     "1.321.0", "235132f6f963a7aed8a2f1f8505a7eb780dca90f", "34b40be8613254ef6e726db2c1f856707f9fbfb5",
 )
+
+A2_GPU_FIELDS = {"a2_calibration_receipt_sha256", "a2_timing_manifest_sha256", "a2_release_pair"}
+A2_INPUTS = ("a2_calibration_receipt", "a2_calibration_receipt_sha256", "a2_calibration_provider_build",
+             "a2_calibration_dir", "a2_timing_manifest", "a2_timing_manifest_sha256")
+CPU_CHECK_INPUTS = ("a2_cpu_report", "a2_cpu_report_sha256", "a2_cpu_check_sha256")
+CPU_CHECK_FORMATS = {".vst3": "VST3", ".clap": "CLAP", ".component": "AU"}
+CPU_CHECK_SETTINGS = {f"{tier}-{rate}-{frames}-{instances}" for tier in ("lite", "full")
+                      for rate in (44100, 48000, 96000) for frames in (32, 64, 128) for instances in (1, 4)}
 
 
 def github(path):
@@ -128,16 +136,63 @@ def verify(args):
     verify_archive_pins(SimpleNamespace(**receipt), release=True)
     # Recheck both independent pins here so a legacy installer receipt
     # cannot qualify an uncalibrated rehearsal for publication.
-    calibration = args.a2_calibration_receipt_sha256
+    calibration, timing = args.a2_calibration_receipt_sha256, args.a2_timing_manifest_sha256
+    if A2_ON_CPU:
+        require(receipt.get("a2_execution") == "cpu" and not A2_GPU_FIELDS & set(receipt)
+                and all(getattr(args, name) is None for name in A2_INPUTS),
+                "v0.0.4 needs an installer receipt for A2 on the CPU and no A2 calibration or timing")
+        verify_cpu_report(args, receipt)
+    else:
+        require(all(getattr(args, name) is None for name in CPU_CHECK_INPUTS),
+                "an A2 CPU sound report cannot stand in for A2 on the GPU")
+        verify_a2_pins(args, receipt, calibration, timing)
+    live = verify_live_cells(args)
+    return verify_release(args, receipt, calibration, timing, live)
+
+
+def verify_cpu_report(args, receipt):
+    """Require the passed A2 CPU sound report of exactly the shipped VST3, CLAP and AU bundles.
+
+    The caller pins the report and, separately, the approved check that wrote it.
+    """
+    for name in CPU_CHECK_INPUTS[1:]:
+        pin = getattr(args, name)
+        require(isinstance(pin, str) and HEX64.fullmatch(pin) and pin != "0" * 64, f"invalid {name}")
+    report = live_gate.read_json(args.a2_cpu_report, args.a2_cpu_report_sha256)
+    require(isinstance(report, dict) and report.get("mode") == "a2-on-cpu", "expected an A2 CPU sound report")
+    require(report.get("check") == args.a2_cpu_check_sha256, "another check wrote the A2 CPU sound report")
+    require(report.get("passed") is True and report.get("unchanged") is True
+            and report.get("bundle_problems") == [] and report.get("status_problems") == [],
+            "the A2 CPU sound report did not pass")
+    bundles = report["bundles"]
+    formats = [CPU_CHECK_FORMATS.get(Path(path).suffix) for path in bundles]
+    require(len(formats) == 3 and set(formats) == set(CPU_CHECK_FORMATS.values()),
+            "the A2 CPU sound report needs one VST3, one CLAP and one AU")
+    for fmt, digest in zip(formats, bundles.values()):
+        require(digest == receipt["bundle_sha256_by_format"][fmt], f"the A2 CPU sound report is for another {fmt} bundle")
+    # A setting may be repeated only after late callbacks with the right sound. Its last run counts.
+    last = {}
+    for run in report["runs"]:
+        before = last.get(run["key"])
+        require(before is None or before["passed"] is False and before.get("repeatable") is True,
+                f"unexpected repeat in the A2 CPU sound report: {run['key']}")
+        last[run["key"]] = run
+    require(set(last) == {f"{suffix[1:]}-{setting}" for suffix in CPU_CHECK_FORMATS for setting in CPU_CHECK_SETTINGS}
+            and all(run["passed"] is True and run["problems"] == [] for run in last.values()),
+            "the A2 CPU sound report needs all 36 settings passed for each format")
+
+
+def verify_a2_pins(args, receipt, calibration, timing):
     require(isinstance(calibration, str) and HEX64.fullmatch(calibration)
             and calibration != "0" * 64 and receipt.get("a2_calibration_receipt_sha256") == calibration,
             "missing or mismatched A2 calibration staging receipt SHA-256")
-    timing = args.a2_timing_manifest_sha256
     require(isinstance(timing, str) and HEX64.fullmatch(timing) and timing != "0" * 64 and
             receipt.get("a2_timing_manifest_sha256") == timing,
             "missing or mismatched A2 timing manifest SHA-256")
     verify_a2_pair(args, receipt)
-    live = verify_live_cells(args)
+
+
+def verify_release(args, receipt, calibration, timing, live):
     source = receipt["source"]
     release_id = args.release_id
     require(all(map(positive, (release_id, args.package_id, args.checksum_id)))
@@ -173,7 +228,8 @@ def verify(args):
                 and asset["size"] == size and asset["digest"] == f"sha256:{sha}", "release asset changed")
     return {"phase": args.phase, "release_id": release_id, "source": source, "tag": TAG,
             "receipt_sha256": args.receipt_sha256, "a2_calibration_receipt_sha256": calibration,
-            "a2_timing_manifest_sha256": timing, "live_collection_sha256": live, "assets": expected}
+            "a2_timing_manifest_sha256": timing, "a2_cpu_report_sha256": args.a2_cpu_report_sha256,
+            "live_collection_sha256": live, "assets": expected}
 
 
 class EvidenceInput(argparse.Action):
@@ -189,15 +245,20 @@ def main(argv=None):
     parser.add_argument("--phase", required=True, action=EvidenceInput, choices=("draft", "public"))
     parser.add_argument("--receipt", required=True, action=EvidenceInput, type=Path)
     parser.add_argument("--receipt-sha256", required=True, action=EvidenceInput)
-    parser.add_argument("--a2-calibration-receipt", required=True, action=EvidenceInput, type=Path)
-    parser.add_argument("--a2-calibration-receipt-sha256", required=True, action=EvidenceInput,
+    parser.add_argument("--a2-calibration-receipt", required=not A2_ON_CPU, action=EvidenceInput, type=Path)
+    parser.add_argument("--a2-calibration-receipt-sha256", required=not A2_ON_CPU, action=EvidenceInput,
                         help="independently approved digest of the five-format A2 staging receipt")
-    parser.add_argument("--a2-calibration-provider-build", required=True, action=EvidenceInput)
-    parser.add_argument("--a2-calibration-dir", required=True, action=EvidenceInput, type=Path,
+    parser.add_argument("--a2-calibration-provider-build", required=not A2_ON_CPU, action=EvidenceInput)
+    parser.add_argument("--a2-calibration-dir", required=not A2_ON_CPU, action=EvidenceInput, type=Path,
                         help="absolute A2Calibration directory containing exactly the pinned records")
-    parser.add_argument("--a2-timing-manifest", required=True, action=EvidenceInput, type=Path)
-    parser.add_argument("--a2-timing-manifest-sha256", required=True, action=EvidenceInput,
+    parser.add_argument("--a2-timing-manifest", required=not A2_ON_CPU, action=EvidenceInput, type=Path)
+    parser.add_argument("--a2-timing-manifest-sha256", required=not A2_ON_CPU, action=EvidenceInput,
                         help="independent SHA-256 of the approved A2 observations")
+    parser.add_argument("--a2-cpu-report", required=A2_ON_CPU, action=EvidenceInput, type=Path,
+                        help="report of the A2 CPU sound check on the shipped VST3, CLAP and AU bundles")
+    parser.add_argument("--a2-cpu-report-sha256", required=A2_ON_CPU, action=EvidenceInput)
+    parser.add_argument("--a2-cpu-check-sha256", required=A2_ON_CPU, action=EvidenceInput,
+                        help="independently approved SHA-256 of the check that wrote the report")
     parser.add_argument("--live-collection", required=True, action=EvidenceInput, type=Path,
                         help="live-host collection of every required live cell")
     parser.add_argument("--live-collection-sha256", required=True, action=EvidenceInput)
