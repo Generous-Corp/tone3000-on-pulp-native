@@ -323,6 +323,18 @@ public:
         recovery = transport.recovery_reason;
     }
   };
+  // Single callback entry used by the host process loop and the controlled
+  // A2 handoff fixture. Keeping observation and realtime state together makes
+  // stale observations exercise the same production decision.
+  static void beginA2Callback(NamStage& stage, std::uint64_t start, std::size_t frames,
+                              bool realtime, bool currentObservation) noexcept {
+    stage.beginA2Callback(start, frames, realtime, currentObservation);
+  }
+  static void beginA2Callback(a2::Host& host, GpuNam& gpu, std::uint64_t start,
+                              std::size_t frames, bool realtime,
+                              bool currentObservation) noexcept {
+    host.beginCallback(gpu, start, frames, {realtime, currentObservation});
+  }
   GpuStatus gpuStatus() const;
   void setGpuRequested(bool requested);
   // Control/UI idle service for a retry deferred by retired-reader quiescence.
@@ -484,8 +496,8 @@ public:
         if (!block.settings.enabled) continue;
         if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
           const bool current = !observeHost_ || (observed && observed == block.a2Observation);
-          (*model)->stage.beginA2Callback(stamp > 0 ? static_cast<uint64_t>(stamp) : 0,
-                                         output.num_samples(), context.is_realtime(), current);
+          beginA2Callback((*model)->stage, stamp > 0 ? static_cast<uint64_t>(stamp) : 0,
+                          output.num_samples(), context.is_realtime(), current);
         }
       }
     }

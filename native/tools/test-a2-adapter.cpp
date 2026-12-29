@@ -1,6 +1,7 @@
 #include "src/A2Host.hpp"
 #include "src/ChainRate.hpp"
 #include "src/GpuStatusText.hpp"
+#include "src/Processor.hpp"
 #include "A2Fixture.hpp"
 #if T3K_HAS_A2_PROVIDER_API
 #include "A2UncalibratedFixture.hpp"
@@ -82,6 +83,12 @@ struct Trace final : NamShadowObserver {
   }
   bool timedAfterStop = false;
 };
+GpuAudioStatus statusReaderPublished{};
+unsigned statusReaderReads = 0;
+GpuAudioStatus statusReader(const GpuNam*) noexcept {
+  ++statusReaderReads;
+  return statusReaderReads == 1 ? GpuAudioStatus{} : statusReaderPublished;
+}
 #else
 // No timed overload exists. Record the schedule separately from the real
 // reserve DSP. These records are never counted as transport submissions.
@@ -111,7 +118,8 @@ struct NamStageTestAccess {
   static bool sdkWorkerRuns(const GpuNam& node) { return node.transport_.stats().worker_interactive_qos; }
   static bool ownWorkerRuns(const GpuNam& node) { return node.worker_.active(); }
   static bool workerStep(GpuNam& node) { return node.workerStep(); }
-  static void yieldWorker(GpuNam& node) { node.yieldWorker(); }
+  static std::unique_lock<std::mutex> beginOffline(GpuNam& node) { return node.beginOffline(); }
+  static void endOffline(GpuNam& node, std::unique_lock<std::mutex>& turn) { node.endOffline(turn); }
   static std::unique_lock<std::mutex> holdWorkerTurn(GpuNam& node) { return std::unique_lock(node.workerTurn_); }
 
   // An A1 stage uses the same transport without callback timing.
@@ -159,30 +167,14 @@ struct NamStageTestAccess {
                                           A2Worker::Policy worker = nullptr) {
     using namespace pulp::gpu_audio;
     constexpr auto runtime = a2::providerConfig;
-    auto state = GpuNam::makeCpuState(cpu, &trace);
-    const auto kernel = GpuNam::makeKernel(*state);
-    std::size_t index = SIZE_MAX;
-    auto result = makeA2Request(bytes, 0, kernel, setup, {}, runtime.slots,
-                                runtime.maxInflight, &index);
-    check(result && index == 0, "CPU diagnostic did not select Lite");
-    GpuNeuralRealtimeNode::Config config;
-    config.family = NeuralFamily::Custom;
-    config.model = std::move(result.model);
-    config.channels = 1;
-    config.lead_blocks = runtime.lead;
-    config.capacity = runtime.ring;
-    config.max_inflight = runtime.maxInflight;
-    config.shadow_policy = GpuNam::ShadowPolicy::Inline;
-    auto node = std::unique_ptr<GpuNam>(new GpuNam(std::move(config), std::move(state)));
-    node->a2_ = true;
-    check(node->prepare() && !node->gpu_kernel_available() && node->cpu_fallback_prepared() &&
-              node->a2Status().requested && !node->a2Status().gpu_active &&
+    std::string_view problem;
+    GpuA2Refusal refusal = GpuA2Refusal::NotPrepared;
+    const auto policy = worker ? worker : [](std::uint64_t) noexcept { return false; };
+    auto node = GpuNam::createA2(bytes, 0, cpu, setup, {}, runtime, problem, refusal, &trace,
+                                 policy, true);
+    check(node && node->a2Status().requested && !node->a2Status().gpu_active &&
               node->a2Status().refusal == GpuA2Refusal::NoRecord,
-          "diagnostic node must remain an uncalibrated CPU model");
-    check(node->prepareReserve(Json::parse(bytes), index) &&
-              (worker ? node->startA2Transport(runtime.lead, runtime.ring, worker)
-                      : node->startTransport(runtime.lead, runtime.ring, false)),
-          "could not prepare diagnostic delay path");
+          "production A2 preparation did not retain the uncalibrated CPU fixture");
     return node;
   }
 #else
@@ -350,9 +342,10 @@ struct HostCell {
 #endif
   }
 
-  void beginCallback(std::uint64_t stamp, unsigned frames, bool realtime) {
+  void beginCallback(std::uint64_t stamp, unsigned frames, bool realtime,
+                     bool currentObservation = true) {
 #if T3K_HAS_A2_PROVIDER_API
-    host.beginCallback(*adapter, stamp, frames, realtime);
+    Processor::beginA2Callback(host, *adapter, stamp, frames, realtime, currentObservation);
 #else
     schedule.beginCallback(stamp, frames, realtime);
 #endif
@@ -916,8 +909,9 @@ void workerYields(const Bytes& bytes) {
   std::atomic<bool> yielded{false};
   auto turn = NamStageTestAccess::holdWorkerTurn(node);
   std::thread offline([&] {
-    NamStageTestAccess::yieldWorker(node);
+    auto held = NamStageTestAccess::beginOffline(node);
     yielded = true;
+    NamStageTestAccess::endOffline(node, held);
   });
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   const bool waited = !yielded;
@@ -953,7 +947,7 @@ void stopWithHealthySchedule(const Bytes& bytes, const Json& tier, unsigned offl
     const bool stopped = block >= live;
     const bool offline = stopped && block - live < offlineBlocks;
     if (worker && block == live && !offline)
-      cell.host.beginCallback(*cell.adapter, stamp, q, true, false);
+      cell.beginCallback(stamp, q, true, false);
     else
       cell.beginCallback(stamp, q, !offline);
     if (block == live && !offline && !worker) NamStageTestAccess::simulatePriorActivation(*cell.adapter);
@@ -1278,7 +1272,15 @@ void a1History() {
 }
 
 // A stopped stage must not report a CPU provider that still names a GPU epoch.
-void stoppedStatus() {
+void stoppedStatus(const Bytes& bytes) {
+  Processor::GpuStatus dropoutWorkers{};
+  dropoutWorkers.dropoutBlocks = 1;
+  dropoutWorkers.a2RealtimeWorkers = 1;
+  dropoutWorkers.a2FallbackWorkers = 1;
+  const auto dropoutText = describeGpuStatus(dropoutWorkers);
+  check(dropoutText.find("A2 workers realtime 1") != std::string::npos &&
+            dropoutText.find("SDK fallback 1") != std::string::npos,
+        "dropout status discarded retained A2 worker modes");
   GpuAudioStatus live{};
   live.selected_engine = GpuAudioEngine::Gpu;
   live.provider = GpuAudioProvider::Metal;
@@ -1306,12 +1308,22 @@ void stoppedStatus() {
     stopped.shadow_delivered_blocks = 7;
     check(validate_gpu_audio_status(stopped).error == GpuAudioStatusError::ShadowCountsWithoutShadow,
           "missing shadow-mode control did not reproduce the invalid snapshot");
-    GpuNam::reportShadow(stopped, node, 7);
-    check(validate_gpu_audio_status(stopped).accepted() &&
-          stopped.shadow_mode == GpuAudioShadowMode::Worker && stopped.shadow_late_blocks == 2 &&
-          stopped.shadow_double_miss_blocks == 1 && stopped.shadow_delivered_blocks == 7 &&
-          stopped.fallback_blocks == 7 && stopped.provider == GpuAudioProvider::Cpu &&
-          !stopped.delivery_epoch_active, "incoherent shadow status after a missed mirror read");
+    Trace trace;
+    auto cpu = selected(bytes);
+    GpuA2HostSetup setup{};
+    a2::prepareCallbackTiming(modelRate, q).applyTo(setup);
+    setup.instances = 4;
+    auto adapter = NamStageTestAccess::cpuOnly(bytes, *cpu, trace, setup);
+    statusReaderPublished = node;
+    statusReaderPublished.selected_engine = GpuAudioEngine::Cpu;
+    statusReaderReads = 0;
+    adapter->setStatusReaderForTest(statusReader);
+    const auto snapshot = adapter->transportStatus();
+    check(statusReaderReads == 3 && snapshot.selected_engine == GpuAudioEngine::Cpu &&
+              snapshot.shadow_mode == GpuAudioShadowMode::Worker &&
+              snapshot.shadow_late_blocks == 2 && snapshot.shadow_double_miss_blocks == 1 &&
+              snapshot.provider == GpuAudioProvider::Cpu && !snapshot.delivery_epoch_active,
+          "production transport status did not retry and retain the stopped shadow snapshot");
   }
 }
 
@@ -1478,7 +1490,7 @@ void rateAdapterTiming(const Bytes& bytes, const Json& tier) {
   for (const bool a1 : {false, true}) missWithLostShadowInput(history, historyTier, a1);
   for (const bool sibling : {false, true})
     for (const unsigned later : {2u, 9u}) lateAgainWhileWarming(history, historyTier, sibling, later);
-  stoppedStatus();
+  stoppedStatus(bytes);
   siblingStopsA1(history, historyTier);
   auto poisoned = nam::get_dsp(historyTier), clean = nam::get_dsp(historyTier);
   poisoned->ResetAndPrewarm(modelRate, q);

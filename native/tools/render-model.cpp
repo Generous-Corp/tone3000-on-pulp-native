@@ -988,7 +988,8 @@ int main(int argc, char** argv) {
     if (host) {
       const auto* processor = static_cast<t3k::Processor*>(host->processor());
       const auto status = processor->gpuStatus();
-      a2Renderer = completeA2Capture && status.a2LiteStages + status.a2FullStages != 0;
+      const bool a2Prepared = status.a2LiteStages + status.a2FullStages != 0;
+      a2Renderer = completeA2Capture && a2Prepared;
       a2Role = status.requested ? "admission"
                                 : (a2ControlRole == A2ControlRole::isolated ? "isolated" : "reference");
       if (a2Renderer)
@@ -1003,7 +1004,10 @@ int main(int argc, char** argv) {
         t3k::RenderShadowReport::writeA2Evidence(
             *processor, 0, status, measuredA2Realtime, completeA2Capture, input->sample_rate,
             referenceChainDelay, *input, output, a2ControlRole == A2ControlRole::isolated);
-      if (a2Renderer && instanceCount == 1)
+      // Worker ownership is a preparation fact. Emit it even when the final
+      // callback was partial or admission evidence was not captured; those
+      // gates describe the render, not which worker drove the prepared stage.
+      if (a2Prepared && instanceCount == 1)
         t3k::RenderShadowReport::writeA2Worker(0, status);
       t3k::RenderShadowReport::writeEarlyCallbacks(status, 0);
       if (status.requested) {
@@ -1035,8 +1039,9 @@ int main(int argc, char** argv) {
       const auto collect = [&](auto& instance) {
         const auto& processor = static_cast<const t3k::Processor&>(*instance.processor());
         const auto gpu = processor.gpuStatus();
-        if (a2Renderer) {
+        if (gpu.a2LiteStages + gpu.a2FullStages != 0)
           t3k::RenderShadowReport::writeA2Worker(instanceIndex, gpu);
+        if (a2Renderer) {
           const auto& source = instanceIndex ? laneInputs[instanceIndex - 1] : *input;
           const auto& rendered = instanceIndex ? laneOutputs[instanceIndex - 1] : output;
           t3k::RenderShadowReport::writeA2Evidence(
