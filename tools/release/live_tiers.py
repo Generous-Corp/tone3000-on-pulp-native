@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 import re
 
-from live_media import is_image, is_recording
+from live_media import is_image, is_recording, lacks_padding
 from live_receipt_schema import (MAX_FUTURE_SKEW, MAX_RECEIPT_AGE, _group_identity, digest_value, object_value, require, text_value,
                                  timestamp_value)
 from tone3000_bundle_hash import read_regular_file
@@ -49,6 +49,8 @@ def _file(value, name, kinds):
     data = read_regular_file(Path(text_value(value["path"], f"{name} path")))
     require(data and hashlib.sha256(data).hexdigest() == pin, f"{name} differs from its SHA-256")
     whole, wanted = kinds
+    require(not (whole is is_recording and lacks_padding(data)),
+            f"{name}: padding byte missing; bounce in stereo or 32-bit float")
     require(whole(data), f"{name} is not {wanted}")
     return pin
 

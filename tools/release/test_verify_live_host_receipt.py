@@ -895,6 +895,18 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 "reference": self.recording("lite-cpu"), "residual_dbfs": -101, "tolerance_dbfs": -95}
         self.refuse("the other's CPU reference", crossed)
 
+    def test_a_missing_padding_byte_says_what_to_bounce(self):
+        def unpadded(tiers, _):
+            take = self.recording("take-mono")
+            body = (b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 48000, 144000, 3, 24)
+                    + b"data" + struct.pack("<I", 3) + bytes(3))
+            Path(take["path"]).write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+            take["sha256"] = digest(Path(take["path"]))
+            tiers["A2Lite"]["audio"] = {
+                "method": "cpu_reference", "capture": take, "reference": self.recording("lite-cpu"),
+                "residual_dbfs": -101, "tolerance_dbfs": -95}
+        self.refuse("padding byte missing; bounce in stereo or 32-bit float", unpadded)
+
     def test_each_tier_records_its_impulse_latency(self):
         for value in (None, -1, True, 384.0):
             self.refuse("measured impulse latency",

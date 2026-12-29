@@ -52,6 +52,13 @@ def is_image(data):
 SUBTYPE = bytes.fromhex("000010008000 00aa00389b71".replace(" ", ""))
 
 
+def lacks_padding(data):
+    """Whether a WAV is whole but for the padding byte after its odd-sized last chunk."""
+    if len(data) % 2 == 0 or len(data) < 12 or struct.unpack_from("<I", data, 4)[0] != len(data) - 8:
+        return False
+    return is_recording(data[:4] + struct.pack("<I", len(data) - 7) + data[8:] + b"\0")
+
+
 def is_recording(data):
     """A PCM or float WAV whose chunks fill the file and whose audio is whole frames."""
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
