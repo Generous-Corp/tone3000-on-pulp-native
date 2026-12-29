@@ -92,7 +92,10 @@ if the host supplies no playhead jump flag.
    eligible stream can start at the observed size. An actual provider
    failure or dropout must remain on CPU until a fresh preparation.
    For deadline failures, check two retries after separate long pauses.
-   A third stop must leave the processor on CPU until a new preparation.
+   After the third stop, the failed stage must keep its delayed CPU reserve
+   and the processor must start no new stream until a new preparation. In a
+   rig with several stages, a healthy stage that is already playing from the
+   GPU can continue.
 5. Repeat with four instances and the editor closed. Record callbacks
    while the transport is stopped and with an unselected or bypassed track.
    Include Dynamic Plug-In Processing in Pro Tools and the REAPER settings

@@ -343,7 +343,8 @@ target_include_directories(tone3000-test-a2-reserve PRIVATE
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/eigen"
     "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
 
-add_executable(tone3000-test-a2-adapter EXCLUDE_FROM_ALL tools/test-a2-adapter.cpp)
+add_executable(tone3000-test-a2-adapter EXCLUDE_FROM_ALL
+    tools/test-a2-adapter.cpp tools/test-a2-production-path.cpp)
 target_link_libraries(tone3000-test-a2-adapter PRIVATE Tone3000Native::Processor)
 target_include_directories(tone3000-test-a2-adapter PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
