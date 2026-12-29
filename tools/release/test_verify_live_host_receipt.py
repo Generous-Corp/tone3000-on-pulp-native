@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from functools import partial
 import hashlib
+from itertools import product
 import importlib.util
 import io
 import json
@@ -763,26 +764,11 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             self.tiers(lambda tiers, _: tiers["A2Full"]["instances"][1]["play_end"].update(text=busy),
                        instances=4)
 
-    def test_the_required_cells_are_the_reviewed_table(self):
+    def test_every_combination_is_a_required_cell(self):
+        self.assertEqual(gate.CELLS, set(product(gate.HOSTS, gate.RATES, gate.BLOCK_SIZES, gate.INSTANCE_COUNTS)))
         self.assertEqual(len(gate.CELLS), 90)
-        self.assertEqual({gpu for key, gpu in gate.GPU_INSTANCES.items() if key[0] == "Standalone" and key[3] == 4}, {1})
-        self.assertEqual({gpu - key[3] for key, gpu in gate.GPU_INSTANCES.items() if key[0] != "Standalone"}, {0})
-        lines = gate.CELL_TABLE.read_text().splitlines()
-
-        def table(rows):
-            path = self.root / "cells.tsv"
-            path.write_text("\n".join(rows) + "\n")
-            return gate.read_cell_table(path)
-
-        self.assertEqual(len(table(lines[:1] + [line for line in lines[1:] if "\t44100\t32\t" in line])), 10)
-        for rows, message in ((lines + lines[1:2], "repeated"), (lines[:1] + lines[1:19], "every format"),
-                              (lines + ["AU\t22050\t32\t1\t1"], "unknown"),
-                              (lines[:1] + ["AU\t44100\t32\t4\t1"] + lines[2:], "GPU instance count"),
-                              ([line.replace("Standalone\t44100\t32\t4\t1", "Standalone\t44100\t32\t4\t4")
-                                for line in lines], "GPU instance count"),
-                              (["format"] + lines[1:], "header")):
-            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
-                table(rows)
+        self.assertEqual([gate.gpu_instance_count(fmt, 4) for fmt in ("Standalone", "AU", "VST3", "CLAP", "AAX")],
+                         [1, 4, 4, 4, 4])
 
     def test_the_collection_requires_both_tiers_in_every_cell(self):
         entries = self.collection()
@@ -1260,7 +1246,10 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         self.assertEqual(result["collection_sha256"], pin)
         with self.assertRaisesRegex(SystemExit, "SHA-256 mismatch"):
             self.cli("--collection", str(path), "--collection-sha256", "a" * 64)
-        for reduced in (entries[:2], entries[:-1], entries + entries[:1], [entries[0]] + entries[:-1]):
+        # No whole rate, buffer size, instance count or format may be left out either.
+        without = [[entry for cell, entry in zip(sorted(gate.CELLS), entries) if cell[axis] != value]
+                   for axis, value in enumerate(("AAX", 96000, 128, 4))]
+        for reduced in (entries[:2], entries[:-1], entries + entries[:1], [entries[0]] + entries[:-1], *without):
             with self.subTest(count=len(reduced)), self.assertRaisesRegex(ValueError, "cells|duplicate"):
                 gate.verify_collection(self.approved, reduced)
 

@@ -42,30 +42,15 @@ finally:
 HOSTS = {"Standalone": "standalone", "AU": "logic", "VST3": "reaper",
          "CLAP": "reaper", "AAX": "pro_tools"}
 INSTALLED = {fmt: Path("/") / path for path, fmt in installer.BUNDLES.items()}
-CELL_TABLE = Path(__file__).with_name("live_required_cells.tsv")
-CELL_COLUMNS = ["format", "sample_rate", "block_size", "instance_count", "gpu_instances"]
+# Every combination is a release cell. There is no list to edit or to shorten.
+CELLS = set(product(HOSTS, RATES, BLOCK_SIZES, INSTANCE_COUNTS))
 
 
-def read_cell_table(path: Path) -> dict:
-    """The reviewed list of release cells, each with how many instances must run on the GPU."""
-    header, *lines = path.read_text().splitlines()
-    require(header.split("\t") == CELL_COLUMNS, "unexpected release cell table header")
-    allowed = set(product(HOSTS, RATES, BLOCK_SIZES, INSTANCE_COUNTS))
-    cells = {}
-    for line in lines:
-        fmt, *numbers = line.split("\t")
-        rate, block, count, gpu = map(int, numbers)
-        key = (fmt, rate, block, count)
-        require(key in allowed and key not in cells, f"unknown or repeated release cell: {line}")
-        # Separate copies of the app share the GPU, so one of them gets it. Instances in one host all do.
-        require(gpu == (1 if fmt == "Standalone" else count), f"unsupported GPU instance count: {line}")
-        cells[key] = gpu
-    require({key[0] for key in cells} == set(HOSTS), "the release cell table must name every format")
-    return cells
+def gpu_instance_count(fmt, instances):
+    """Copies of the app share the GPU, so one Standalone copy gets it. Instances in one host all do."""
+    return 1 if fmt == "Standalone" else instances
 
 
-GPU_INSTANCES = read_cell_table(CELL_TABLE)
-CELLS = set(GPU_INSTANCES)
 HOST_IDS = {"standalone": installer.BUNDLE_ID, "logic": "com.apple.logic10",
             "reaper": "com.cockos.reaper", "pro_tools": "com.avid.ProTools"}
 HOST_FIELDS = ("path", "bundle_id", "version", "build")
@@ -580,9 +565,7 @@ def _verify(approved, item, a2_binding):
         screenshots, buttons = check_tiers(receipt, created=timestamp_value(created),
                                   added=A2_ADDED_LATENCY[receipt["sample_rate"]],
                                   model_sha256=A2_MODEL_SHA256, model_ids=A2_MODEL_IDS,
-                                  gpu_instances=GPU_INSTANCES.get((receipt["format"], receipt["sample_rate"],
-                                                           receipt["block_size"], receipt["instance_count"]),
-                                                          receipt["instance_count"]),
+                                  gpu_instances=gpu_instance_count(receipt["format"], receipt["instance_count"]),
                                   instance_ids=grouped_identities(
                                       receipt["grouped_instance_membership_and_sequence"],
                                       "grouped_instance_membership_and_sequence", receipt["instance_count"]))

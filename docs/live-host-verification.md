@@ -483,9 +483,10 @@ still be checked alone, but it does not count in the release collection.
 
 ### Required cells and the four Standalone copies
 
-`tools/release/live_required_cells.tsv` lists the required cells: all 90, each
-with both tiers. A change to the live matrix is a change to that file. Its
-`gpu_instances` column says how many instances must run A2 on the GPU.
+The release needs all 90 cells, each with both tiers: every format at 44.1, 48
+and 96 kHz, 32, 64 and 128 frames, with one and four instances. The checker
+derives them from those values and refuses a collection that lacks any one. In a
+DAW format every instance must run A2 on the GPU; in Standalone exactly one does.
 
 Only one program at a time can run A2 on the GPU, and it can run at most four A2
 blocks. A Standalone cell with four instances is therefore four copies of the

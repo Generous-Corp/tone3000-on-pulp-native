@@ -226,8 +226,8 @@ audio checks at 44.1, 48 and 96 kHz.
 
 ## Publication gate
 
-- [ ] Assemble the live-host collection of every cell in
-  `tools/release/live_required_cells.tsv` and pin its SHA-256 as
+- [ ] Assemble the live-host collection of all 90
+  [required cells](live-host-verification.md#required-cells-and-the-four-standalone-copies) and pin its SHA-256 as
   `LIVE_COLLECTION_SHA256`. The publication check below runs the collection
   check itself and refuses to pass without it. Run it on the Mac where the
   package and hosts are installed.

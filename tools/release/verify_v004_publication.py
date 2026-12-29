@@ -199,7 +199,7 @@ def main(argv=None):
     parser.add_argument("--a2-timing-manifest-sha256", required=True, action=EvidenceInput,
                         help="independent SHA-256 of the approved A2 observations")
     parser.add_argument("--live-collection", required=True, action=EvidenceInput, type=Path,
-                        help="live-host collection of every cell in live_required_cells.tsv")
+                        help="live-host collection of every required live cell")
     parser.add_argument("--live-collection-sha256", required=True, action=EvidenceInput)
     parser.add_argument("--release-id", required=True, action=EvidenceInput, type=int)
     parser.add_argument("--package-id", required=True, action=EvidenceInput, type=int)
