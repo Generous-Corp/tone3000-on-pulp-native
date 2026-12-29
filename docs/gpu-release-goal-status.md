@@ -3452,3 +3452,47 @@ five-format evidence or qualify v0.0.4 publication.
 - The first documentation draft was closed because it was based on a stale
   1,047-commit branch and produced a non-small diff. This checkpoint is based
   directly on current `origin/main` and is intentionally a small unarmed PR.
+
+## 2026-12-29 final five-format CPU v0.0.4 package and M5s matrix
+
+The corrected five-format CPU release was packaged, Apple-notarized, stapled,
+and validated from source `f30ebb53f1eb366b551ec96a8cd4ff836a3a186f`.
+
+- Installer
+  `/Users/danielraffel/Library/Logs/tone3000-release/v004-cpu-f30ebb5/package-1/stapled/TONE3000-0.0.4.pkg`
+  is 93,214,527 bytes with SHA-256
+  `060b597c68c70ed149ca3f454efedfec3630adcfe669fbd338ef1a7ff831a9bb`.
+- Apple submission `78233b13-583e-4332-8923-e7be4b2e7083` was accepted for the
+  exact pre-staple package SHA-256
+  `18aded6717a819986b3af7fbf416c7d78560840b2fd926a0ad9ae7d34c6f0c80`.
+- Final receipt
+  `/Users/danielraffel/Library/Logs/tone3000-release/v004-cpu-f30ebb5/package-1/receipt.json`
+  has SHA-256
+  `1c7e2bf92a9fb2874a47663d3077fb15ca26d31d5288281248179f7aa956ea69`.
+- The receipt binds Pulp SDK 1.321.0 archive
+  `6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624`, Pulp
+  source `235132f6f963a7aed8a2f1f8505a7eb780dca90f`, and Vellum 0.2.13 archive
+  `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`.
+- Bundle hashes are Standalone
+  `0b3b59628e8ca2f2a34e42b4045b6f7c2cf84ff2133d0886e8431efb0f49c082`, AU
+  `c6f5388fc61232e4c0265fe686b778aa1af314ee80374b432287a8f90a7f57ae`, VST3
+  `a76539f2c55897b2272d78aa94b5510dabd8f31e7f6648d79bf0b632f0465c85`, CLAP
+  `eec4d0cb6bd0321d9cc7929645654803109fee376723677087f5fe4ad75a263c`, and
+  AAX `e50f8635f6ce6a39df302bf79d03390efbe0041f0999b0663f9041a704bcf62d`.
+- The final validator passed the clean SDK marker scan, five payload provenance
+  checks and Apple signatures. The signed AAX also passed all five pinned Avid
+  validator groups. PACE sign-only was used. Fusion and wraptool copy-protection
+  workflows were not used.
+- The frozen M5s CPU check ran against the exact signed VST3, CLAP and AU bytes
+  for 825 seconds and passed 110 matrix runs, covering 44.1, 48 and 96 kHz,
+  32/64/128 frames, one/four instances and Lite/Full tiers. Its report is
+  `/Users/danielraffel/Library/Logs/tone3000-release/live-v004-cpu-20261229T205924Z/report.json`
+  with SHA-256
+  `014440cd0cfd89bc508dac03acecfd81afdf5b20052a8535be13df5bfce240a8`.
+  This is CPU A2 evidence only. It explicitly records that A2 GPU was not
+  tested and does not support an A2 realtime GPU claim.
+- M5 installation and preflight matched all five installed formats to the
+  stapled package. Logic Pro 13.0.1, REAPER 7.86.0_f6d0464u and Pro Tools
+  26.4.1.179 are present on M5. Live DAW observations, sign-in/session
+  receipts and public publication remain open. PR 183 remains deliberately
+  held until those exact-byte observations and final release review complete.
