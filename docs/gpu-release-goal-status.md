@@ -3357,3 +3357,20 @@ header binds the replay to source head
 `3e7f764261b33168fc9cf459cf4fe43528bcf85c`. This validates the checklist and
 validator documentation only. It does not qualify A2 realtime, live hosts, or
 publication.
+
+### 2026-12-29 M5 installer handoff recheck
+
+The M5 drain-lead performed a read-only inspection of the private five-format
+installer and reported it signed, notarized, stapled, and Gatekeeper-accepted.
+The exact package is 93,214,585 bytes with SHA-256
+`e35ab84ee36441647a265eaf5f56f7c34a493a68b7b905673aa59ce8a4fdb577`. The
+sanitized owner receipt is
+`docs/release-evidence/receipts/m5-lead-0705Z.txt` with SHA-256
+`b9e85fdd27204d4c823e3602dd31fa55933c6c3b70ca6e3a006cc2ebd80260c7`.
+
+This is still a private CPU-A2, uncalibrated evaluation package. M5 timing is
+explicitly not cleared, no live Logic, REAPER, or Pro Tools run has started,
+and the receipt does not qualify A2 realtime support or publication. The next
+owner action is written timing clearance from the M5 coordinator, after which
+the physical A2 matrix and exact-byte live-host receipts can run. No heavy M5
+build was started during this recheck.

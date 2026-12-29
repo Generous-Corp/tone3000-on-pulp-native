@@ -1,0 +1,7 @@
+[drain-lead 07:05Z] I checked the private installer myself (read-only): SHA-256 e35ab84ee36441647a265eaf5f56f7c34a493a68b7b905673aa59ce8a4fdb577, 93,214,585 bytes, signed, notarized, stapled, Gatekeeper accepts it, five formats at 0.0.4, every bundle's signature is valid. Good work. I am telling Daniel now where it is; they install it themselves.
+Next time send me "installer done" as asked; I found it on disk 25 minutes later.
+Now:
+1. Keep that file where it is; do not replace or rebuild it. A later build gets a new name.
+2. PR 177: one repair for the HOLD at dca0b228, then stop polishing. It is documentation and not on the way to the release.
+3. Prepare the release build on final main so that only the timing result has to be put in, for both possible answers from Daniel: A2 on the GPU with calibration, or A2 on the CPU. Build nothing heavy on this M5 now: 41 GB is free and Gearmulator builds here. Remove your own unsigned copies and expanded payloads that nothing uses any more, and tell me how much that freed.
+Timing stays not cleared.
