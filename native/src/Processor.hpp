@@ -867,6 +867,11 @@ private:
     float startupOutputGain = 1.0f;
     float startupNormalization = 1.0f;
     float startupWet = 0.0f;
+    // Control only. Rig copies share a source, a replacement provider does not.
+    bool a2LateCounted = false;
+    // No older rig can still report a late block that uses up the limit. Until
+    // then the limit also stops a healthy provider, afterwards it plays on.
+    bool a2Settled = false;
   };
 
   using ModelAsset = std::shared_ptr<Asset<NamStage>>;
@@ -928,6 +933,8 @@ private:
     bool legacyCpuState = false;
     int gpuChainSamples = 0;
     bool hasA2Gpu = false;
+    // The late limit when the edit that builds this rig began. Control only.
+    bool a2AtLimit = false;
     uint32_t route = 0;
     float mergeOffset = .5f;
     LanePan pan;
@@ -1012,10 +1019,10 @@ private:
   };
 
   void prepareRig(double rate, int frames, int conversionLatency);
-  void prepareRestoredRig(Rig& rig, bool preset) const;
+  void prepareRestoredRig(Rig& rig, bool preset);
   void inheritControlEq(Block& block, const Block& previous) const;
   void prepareBlock(const Rig& owner, Block& block, bool gpuRequested, const Block* previous = nullptr,
-                    bool waitForShape = false) const;
+                    bool waitForShape = false);
   void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
                  std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});
   void installBlock(BlockAsset asset, bool append, const std::optional<CatalogReplaceTarget>& replace,
@@ -1047,8 +1054,12 @@ private:
   bool retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock::Token shape) noexcept;
   static constexpr auto a2IdleLimit = std::chrono::milliseconds(500);
   static constexpr auto a2IdlePoll = a2IdleLimit / 2;
+  static constexpr unsigned a2LateLimit = 3;
+  NamStage::IdleAction observeA2Stop(const Block& block) noexcept;
+  void accountA2LateStops() noexcept;
+  void beginA2Edit(Rig& rig) noexcept;
   bool serviceA2ControlAt(std::chrono::steady_clock::time_point now);
-  bool parkA2(std::uint64_t callbacks) noexcept;
+  bool parkA2(std::uint64_t callbacks, bool playing = false) noexcept;
   a2::ObservedBlock::Token controlShape() const noexcept {
     // A confirmed shape persists while idle. Never reset audio-owned state
     // from control, and never start a worker on pre-pause callbacks alone.
@@ -1106,6 +1117,7 @@ private:
   std::atomic<std::uint64_t> a2Callbacks_{0};
   std::optional<std::uint64_t> a2ParkedAt_;
   std::uint64_t a2LastCount_ = 0;
+  unsigned a2LateStops_ = 0; // Per processor activation, under rigMutex_.
   std::chrono::steady_clock::time_point lastA2Callback_{}; // Audio writer only.
   std::chrono::steady_clock::time_point a2IdleSince_{};
   std::mutex observationMutex_;

@@ -203,8 +203,8 @@ public:
     return gpu_ && !a2_.admitted() && gpu_->reserveOnly_;
   }
   bool a2Prepared() const noexcept { return gpu_ && a2_.admitted(); }
-  // Recover only a known host interruption. A generic stop can also mean a
-  // real provider failure. A late block is identified, but stays on the CPU.
+  // Recover only a known host interruption or a specifically identified
+  // late block. A generic stop can also mean a real provider failure.
   enum class IdleAction { keep, park, late };
 #if T3K_HAS_A2_PROVIDER_API
   // What the provider reports. Its worker can stop between two reads, so the
@@ -250,6 +250,7 @@ public:
     const bool host = gpu_->a2StoppedByHost_.load(std::memory_order_acquire);
     return idleAction(report, host, gpu_->a2Protected_.load());
 #elif defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    if (gpu_->testDeadlineMissed_.load()) return IdleAction::late;
     if (gpu_->a2DeliveryActiveForTest() ||
         (gpu_->a2StoppedByHost_.load() && gpu_->testProviderActive_.load(std::memory_order_relaxed)))
       return IdleAction::park;
@@ -275,9 +276,25 @@ public:
     gpu_->continueTier(*previous.gpu_);
   }
 
-  bool continueA2Idle(const NamStage& previous) {
+  // The slot can be released while audio plays once the reserve owns the
+  // sound. At the late limit that is all it takes, whatever stopped the
+  // provider. Otherwise the release exists for a new start, so it also needs
+  // the pause and a stop that allows one.
+  bool canReleaseWhilePlaying(bool atLimit) const noexcept {
+    return a2Prepared() && gpu_->reserveRunning_.load(std::memory_order_acquire) &&
+           (atLimit || (gpu_->a2Paused_.load(std::memory_order_relaxed) && idleAction() != IdleAction::keep));
+  }
+
+  bool continueA2Idle(const NamStage& previous, bool playing) {
     if (!a2ReserveOnly() || !previous.a2Prepared() || previous.latencySamples() != latencySamples())
       return false;
+    if (playing) {
+      // The audio writer keeps exclusive use of this DSP and its cursors.
+      // Only the shared owner changes, just like a capacity handoff.
+      if (!previous.gpu_->reserveRunning_.load(std::memory_order_acquire)) return false;
+      gpu_->continueDelay(previous.gpu_->delay_);
+      return true;
+    }
     const auto& history = previous.gpu_->delay_->history->resume;
     if (!history) return false;
     history->replay(*gpu_->delay_->reserve);
@@ -295,8 +312,18 @@ public:
   void beginA2Callback(std::uint64_t start, std::size_t frames, bool realtime,
                        bool currentObservation = true, bool resumed = false) noexcept {
     if (!a2Prepared()) return;
-    // A long pause hands over to the reserve.
-    a2_.beginCallback(*gpu_, start, frames, realtime, currentObservation && !resumed);
+    if (resumed) gpu_->a2Paused_.store(true, std::memory_order_relaxed);
+    // Both a pause and the late limit hand over to the reserve.
+    a2_.beginCallback(*gpu_, start, frames, realtime, currentObservation && !resumed &&
+                      !gpu_->a2AtLimit_.load(std::memory_order_relaxed));
+  }
+  // Control thread, for a retired stage that no callback can reach.
+  void stopA2Worker() noexcept {
+    if (a2Prepared()) gpu_->stopWorker();
+  }
+  // Control thread. The audio writer stops at its next callback.
+  void stopA2AtLimit() noexcept {
+    if (a2Prepared()) gpu_->a2AtLimit_.store(true, std::memory_order_relaxed);
   }
   auto gpuTransportStatus() const noexcept {
     return gpu_ ? gpu_->transportStatus() : pulp::gpu_audio::GpuAudioStatus{};

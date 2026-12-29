@@ -803,35 +803,45 @@ void checkInheritedPendingHandoff() {
 }
 
 // One retained converter can feed up to 15 preceding delayed stages. A1
-// contributes three quanta, A2 four. Replay each possible total against the
-// converter's actual output, including 768 frames at 44.1 kHz / 32 and 64.
+// contributes three quanta. A2 contributes its measured lead plus the adapter
+// quantum, six in the current setup. Replay every actual A1/A2 mixture against
+// the converter's output, including 768 frames at 44.1 kHz / 32 and 64.
 void checkSerialStarts(const CellExpectation& cell, const std::vector<unsigned>& train,
                        unsigned period) {
   using namespace t3k::a2;
-  for (unsigned delays = 1; delays <= 15 * 4; ++delays) {
-    if ((delays + 3) / 4 > delays / 3) continue;
-    CallbackSchedule clock(prepareCallbackTiming(cell.rate, cell.host_frames));
-    unsigned pending = 0, trim = delays * model_quantum_frames;
-    unsigned dispatches = 0;
-    for (std::size_t i = 0; i < train.size() && dispatches < 4 * period; ++i) {
-      const auto stamp = 1 + i * 1'000'000'000ULL * cell.host_frames / cell.rate;
-      require(clock.beginCallback(stamp, cell.host_frames, true), "regular startup callback rejected");
-      const auto skip = std::min(trim, train[i]);
-      trim -= skip;
-      const auto count = train[i] - skip;
-      if (!count) continue;
-      const auto blocks = (pending + count) / model_quantum_frames;
-      const auto timing = clock.slice(pending, count, count).next();
-      if (clock.stopped() || timing.valid != (blocks != 0) ||
-          (blocks && timing.blocks_after != blocks - 1)) {
-        std::cerr << cell.rate << '/' << cell.host_frames << " upstream_quanta=" << delays
-                  << " callback=" << i + 1 << " frames=" << count << " pending=" << pending << '\n';
-        throw std::runtime_error("serial startup incorrectly stopped delivery");
+  constexpr unsigned maxStages = 15;
+  constexpr unsigned a1DelayBlocks = 3;
+  constexpr unsigned adapterDelayBlocks = 1;
+  constexpr unsigned a2DelayBlocks = a2LeadBlocks + adapterDelayBlocks;
+  static_assert(a2DelayBlocks == 6, "the serial sweep must derive the current six-block A2 delay");
+  for (unsigned a2Stages = 0; a2Stages <= maxStages; ++a2Stages) {
+    for (unsigned a1Stages = 0; a1Stages + a2Stages <= maxStages; ++a1Stages) {
+      const auto delays = a2Stages * a2DelayBlocks + a1Stages * a1DelayBlocks;
+      if (!delays) continue;
+      CallbackSchedule clock(prepareCallbackTiming(cell.rate, cell.host_frames));
+      unsigned pending = 0, trim = delays * model_quantum_frames;
+      unsigned dispatches = 0;
+      for (std::size_t i = 0; i < train.size() && dispatches < a2DelayBlocks * period; ++i) {
+        const auto stamp = 1 + i * 1'000'000'000ULL * cell.host_frames / cell.rate;
+        require(clock.beginCallback(stamp, cell.host_frames, true), "regular startup callback rejected");
+        const auto skip = std::min(trim, train[i]);
+        trim -= skip;
+        const auto count = train[i] - skip;
+        if (!count) continue;
+        const auto blocks = (pending + count) / model_quantum_frames;
+        const auto timing = clock.slice(pending, count, count).next();
+        if (clock.stopped() || timing.valid != (blocks != 0) ||
+            (blocks && timing.blocks_after != blocks - 1)) {
+          std::cerr << cell.rate << '/' << cell.host_frames << " upstream_quanta=" << delays
+                    << " a1_stages=" << a1Stages << " a2_stages=" << a2Stages
+                    << " callback=" << i + 1 << " frames=" << count << " pending=" << pending << '\n';
+          throw std::runtime_error("serial startup incorrectly stopped delivery");
+        }
+        pending = (pending + count) % model_quantum_frames;
+        dispatches += blocks;
       }
-      pending = (pending + count) % model_quantum_frames;
-      dispatches += blocks;
+      require(!trim && dispatches >= a2DelayBlocks * period, "startup train ended before the phase check");
     }
-    require(!trim && dispatches >= 4 * period, "startup train ended before the phase check");
   }
 }
 
@@ -894,8 +904,9 @@ void checkCell(const CellExpectation& cell) {
               prepared.host_block_frames == cell.host_frames,
           "prepared timing cell is missing");
   require(prepared.min_callback_gap_ns == floorCallbackGap(cell) &&
-              prepared.max_blocks_per_callback == cell.maximum_blocks,
-          "prepared timing cell has the wrong bound");
+              prepared.max_blocks_per_callback == cell.maximum_blocks &&
+              prepared.maximum_model_frames == (cell.host_frames * 48000u + cell.rate - 1) / cell.rate,
+          "prepared timing cell has the wrong gap, block count or model-frame bound");
   checkSetup(cell, prepared);
 
   t3k::ChainRate converter;

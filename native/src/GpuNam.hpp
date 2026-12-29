@@ -62,6 +62,8 @@ struct NamShadowObserver {
   virtual void beforeA2Block(const NamBlockTiming&) noexcept {}
   // After a stop the transport only runs the CPU shadow.
   virtual void beforeA2ShadowBlock(const NamBlockTiming&, bool /*offline*/) noexcept {}
+  // The worker of a retired node was asked to stop, and may still finish a block.
+  virtual void stoppingWorker() noexcept {}
   virtual void startingTeardown() noexcept = 0;
   virtual void finishedTeardown() noexcept = 0;
 protected:
@@ -79,6 +81,8 @@ struct NamCpuKernelState {
 
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
 // Supplied only by the standalone handoff fixture, which has no transport.
+enum class TestParkPoint { replay, claimed, published };
+void testParkPoint(TestParkPoint);
 bool submitTestA2Block(NamCpuKernelState&, const float* input, float* wet) noexcept;
 std::uint64_t testShadowInputDrops(const NamCpuKernelState&) noexcept;
 bool testShadowPlayed(const NamCpuKernelState&) noexcept;
@@ -171,6 +175,17 @@ public:
     if (state_->observer) state_->observer->startingTeardown();
   }
 
+  // Control thread, once no callback can reach this node. Join the worker, so
+  // that its last completion is in the status. The node itself, and with it
+  // the status, lives on until destruction.
+  void stopWorker() noexcept {
+    if (state_->observer) state_->observer->stoppingWorker();
+#if T3K_HAS_A2_PROVIDER_API
+    worker_.stop();
+#endif
+    transport_.release();
+  }
+
 private:
   friend class NamStage;
   friend struct NamStageTestAccess;
@@ -219,6 +234,9 @@ private:
           if (++cursor == due.size()) cursor = 0;
         }
         reserve.process(in, out, quantum);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+        if (block == 0) testParkPoint(TestParkPoint::replay);
+#endif
       }
     }
   };
@@ -641,6 +659,11 @@ public:
         delay.position = 0;
       }
     }
+    // Only after the shadow has filled the reserve is its DSP safe to carry
+    // forward. From here this node stays on that reserve for its lifetime.
+    if (path_ == Path::Protected && !delay.padding && !dropout_ &&
+        !reserveRunning_.load(std::memory_order_relaxed))
+      reserveRunning_.store(true, std::memory_order_release);
   }
 
   float delayDry(float sample) noexcept {
@@ -1037,9 +1060,13 @@ private:
 #elif defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
   // Independent of the schedule and audio writer's protection latch.
   std::atomic<bool> testProviderActive_{true};
+  std::atomic<bool> testDeadlineMissed_{false};
 #endif
   static_assert(std::atomic<bool>::is_always_lock_free);
   std::atomic<bool> a2Protected_{false}, a2StoppedByHost_{false};
+  std::atomic<bool> a2Paused_{false};       // audio writer only, a long pause before a callback
+  std::atomic<bool> reserveRunning_{false}; // audio writer only, the reserve plays with its full history
+  std::atomic<bool> a2AtLimit_{false}; // control writer only
   std::atomic<bool> deliveryReady_{true};
   Delivery hidden_{};
   Path path_ = Path::Priming;
