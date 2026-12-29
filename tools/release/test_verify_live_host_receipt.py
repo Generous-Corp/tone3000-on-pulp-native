@@ -984,7 +984,9 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             line = CPU_RELEASE_STATUS[count == 4]
             for tier in receipt["tier_observations"].values():
                 delay = 0 if rate == 48000 else 29
-                tier.update(result="cpu", reported_latency_samples=delay)
+                tier["result"] = "cpu"
+                if fmt != "Standalone":
+                    tier["reported_latency_samples"] = delay
                 del tier["impulse_latency_frames"]
                 for row in tier["instances"]:
                     for name in ("play_start", "play_end", "restart_start", "restart_end"):
@@ -1034,6 +1036,9 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                         self.refuse_cpu(lambda r: r["tier_observations"][tier].update(reported_latency_samples=value),
                                         f"{tier} must report {29 if cell[1] == 44100 else 0} samples", cell)
         self.refuse_cpu(lambda r: r["tier_observations"]["A2Full"].pop("reported_latency_samples"), "exact A2Full")
+        # Standalone shows no such delay, so its receipt must not claim one.
+        self.refuse_cpu(lambda r: r["tier_observations"]["A2Full"].update(reported_latency_samples=0), "exact A2Full",
+                        ("Standalone", 48000, 128, 1))
         receipt = self.observation(self.manifests["VST3"], 48000, 128, 1)
         self.add_tiers(receipt, "gpu")
         receipt["tier_observations"]["A2Lite"]["reported_latency_samples"] = 0
