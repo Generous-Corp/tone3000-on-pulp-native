@@ -1646,7 +1646,7 @@ The historical stage PR tests passed 36 tests with one platform skip, 94 validat
 
 Draft PR60 is open and unarmed at exact head `16461f1c2a995a169f6d50d7f1a1c72f6204c15a`, reviewed against base `27958de1dbfebe9570af7acfe12cda017b2de98f` and targeting merged-main `2b35fa95356d910b70cd915d42859ff612885d73`. The underlying CPU diagnostic source is `f3247bb340bca4aeadae52ea57d8ad61f00a59d6`. Astra approved the full diff. Python 3.9.6, 3.12.13 and 3.14.6 each passed 84 matrix tests, the clean release suite passed 143 tests without skips, and the unpaced CPU diagnostic matched 36 of 36 lane pairs across the nine required rate and buffer cells. The evidence manifest is `matrix-receipt-r3.json`, 9,603 bytes, SHA-256 `76c0ab684ae249ec3681e9f22a88964a7f1691cc9345050869201961a09f3317`. A separate 48 kHz held-SDK overload run was rejected for missed deadlines. This is diagnostic CPU evidence and does not qualify the corrected SDK, GPU realtime, A2 or live hosts.
 
-PR56 is now merged as `2b35fa95356d910b70cd915d42859ff612885d73`. On merged main, `test_live_receipt_schema.py` passed 19 tests and `test_v004_checklist.py` passed 3 tests. Their transcripts are `/tmp/t3k-ledger-schema-0451.log` (SHA-256 `ee3fea9cad4104c8e872ddbef1ca170f599bab5c14727c4e734b3343aafb0298`) and `/tmp/t3k-ledger-check-0451.log` (SHA-256 `202f9652e96d36770dc35df73d56283d3c5c2ed88affc64e1d54168e6acdcc53`). `test_verify_sdk_v004.py` passed 30 tests with one documented skip, transcript `/tmp/t3k-ledger-sdk-0451.log`, SHA-256 `59f6657255dfb3d398fe95e36e9c0204dff62164db118ddca2dfd4bc68a43aae`. PR58 and PR59 remain draft while their CI and exact-head reviews complete.
+PR56 is now merged as `2b35fa95356d910b70cd915d42859ff612885d73`. On merged main, `test_live_receipt_schema.py` passed 19 tests and `test_v004_checklist.py` passed 3 tests. Their transcripts are `t3k-ledger-schema-0451.log` (SHA-256 `ee3fea9cad4104c8e872ddbef1ca170f599bab5c14727c4e734b3343aafb0298`) and `t3k-ledger-check-0451.log` (SHA-256 `202f9652e96d36770dc35df73d56283d3c5c2ed88affc64e1d54168e6acdcc53`). `test_verify_sdk_v004.py` passed 30 tests with one documented skip, transcript `t3k-ledger-sdk-0451.log`, SHA-256 `59f6657255dfb3d398fe95e36e9c0204dff62164db118ddca2dfd4bc68a43aae`. PR58 and PR59 remain draft while their CI and exact-head reviews complete.
 
 ## 2026-12-27 at 04:19 UTC
 
@@ -3339,8 +3339,8 @@ map SHA-256 `84fcf104c294c5dc173c834a07c56f1c120f62778ed93ce8cd0d7b62b8ec5fc0`,
 and Avid receipt SHA-256
 `8d97e198041c08ca48b28cb1e482cfa0f1116d406b3a3c8dfaa40f28248890e5`. The
 binding SHA-256 is
-`31f983f1a2e1b11cd2336fbc36ee97ce0c8faabdff5893f1beaba85f33b31305`, and the
+`f2612a242de3353b8d639e731f2cd5212eb7da8272cdbd7d79d9d42ab1e3718c`, and the
 fail-closed verification receipt SHA-256 is
-`23485b5a8122b494a0f0c4572796a91519d0337a4848c0046f14d4cd6aa3c1fc`. It
-passed all ten provenance checks and records `publishable:false`,
+`8f713ac012e56ce0384dc672eb81344171b13618d409632c0a6172ee92125dc5`. It
+passed all eighteen provenance checks and records `publishable:false`,
 `calibration:false` and `copy_protected:false`.
