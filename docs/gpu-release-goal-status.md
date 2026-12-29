@@ -3344,3 +3344,11 @@ fail-closed verification receipt SHA-256 is
 `8f713ac012e56ce0384dc672eb81344171b13618d409632c0a6172ee92125dc5`. It
 passed all eighteen provenance checks and records `publishable:false`,
 `calibration:false` and `copy_protected:false`.
+
+### 2026-12-29 documentation gate replay
+
+With `PYTHONPATH=tools/release`,
+`python3 -m unittest tools.release.test_v004_checklist tools.release.test_validate_v004`
+ran 160 tests in 129.937 seconds with two documented skips and returned `OK`.
+This validates the checklist and validator documentation only. It does not
+qualify A2 realtime, live hosts, or publication.
