@@ -32,13 +32,7 @@ public:
       : readSaved_(readSaved), request_(request), submitLookup_(submitLookup) {}
   CatalogSignIn(const CatalogSignIn&) = delete;
   CatalogSignIn& operator=(const CatalogSignIn&) = delete;
-  ~CatalogSignIn() {
-    cancel();
-    // The host may unload the AU while a catalog request is still in flight.
-    // Wait for the cancelled job before its captured request code or response
-    // storage can outlive this editor and the plugin module.
-    job_.wait();
-  }
+  ~CatalogSignIn() { cancel(); }
 
 private:
   static std::string readSavedRefreshToken() {
@@ -169,6 +163,16 @@ public:
     }
     if (!job_.is_finished()) return false;
     const auto response = std::exchange(response_, {});
+    if (!response->error.empty()) {
+      if (refreshing_) {
+        cancel();
+        refreshPolicy_.defer(now);
+        status = "Could not restore TONE3000 sign-in";
+      } else {
+        status = CatalogLoginIntent::startFailure(response->status_code, true, {});
+      }
+      return true;
+    }
     const auto reply = nlohmann::json::parse(response->body, nullptr, false);
     const auto text = [&reply](const char* key) -> std::string {
       if (!reply.is_object() || !reply.contains(key) || !reply[key].is_string()) return {};

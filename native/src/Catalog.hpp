@@ -8,13 +8,6 @@
 #include <pulp/runtime/log.hpp>
 #include <pulp/runtime/url.hpp>
 
-#if defined(__APPLE__)
-#include <TargetConditionals.h>
-#if TARGET_OS_OSX
-#include <curl/curl.h>
-#endif
-#endif
-
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -73,54 +66,6 @@ inline pulp::runtime::HttpResponse catalogTransfer(pulp::runtime::BackgroundJobC
                                                     std::string_view accessToken,
                                                     std::size_t maxResponseBytes, int timeout) {
   std::string body;
-#if defined(__APPLE__) && TARGET_OS_OSX
-  // Use the system TLS trust store for the catalog on macOS.
-  const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> request(curl_easy_init(), curl_easy_cleanup);
-  if (!request) return {.error = "Could not initialize HTTPS"};
-  struct Transfer {
-    std::string& body;
-    pulp::runtime::BackgroundJobContext& job;
-    std::size_t limit;
-  } transfer{body, job, maxResponseBytes};
-  curl_easy_setopt(request.get(), CURLOPT_URL, endpoint.c_str());
-  if (!form.empty())
-    curl_easy_setopt(request.get(), CURLOPT_POSTFIELDS, form.c_str());
-  const std::string authorization = "Authorization: Bearer " + std::string(accessToken);
-  const std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
-      accessToken.empty() ? nullptr : curl_slist_append(nullptr, authorization.c_str()), curl_slist_free_all);
-  if (!accessToken.empty() && !headers) return {.error = "Could not initialize HTTPS headers"};
-  curl_easy_setopt(request.get(), CURLOPT_HTTPHEADER, headers.get());
-  curl_easy_setopt(request.get(), CURLOPT_TIMEOUT, static_cast<long>(timeout));
-  curl_easy_setopt(request.get(), CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(request.get(), CURLOPT_NOPROGRESS, 0L);
-  curl_easy_setopt(request.get(), CURLOPT_XFERINFODATA, &job);
-  curl_easy_setopt(request.get(), CURLOPT_XFERINFOFUNCTION,
-      +[](void* context, curl_off_t, curl_off_t, curl_off_t, curl_off_t) -> int {
-        return static_cast<pulp::runtime::BackgroundJobContext*>(context)->is_cancelled() ? 1 : 0;
-      });
-  curl_easy_setopt(request.get(), CURLOPT_WRITEDATA, &transfer);
-  curl_easy_setopt(request.get(), CURLOPT_WRITEFUNCTION,
-      +[](char* bytes, std::size_t size, std::size_t count, void* context) -> std::size_t {
-        auto& state = *static_cast<Transfer*>(context);
-        const auto length = size * count;
-        if (state.job.is_cancelled() || length > state.limit - state.body.size()) return 0;
-        try {
-          state.body.append(bytes, length);
-          return length;
-        } catch (...) {
-          return 0;
-        }
-      });
-  const auto status = curl_easy_perform(request.get());
-  long httpStatus = 0;
-  curl_easy_getinfo(request.get(), CURLINFO_RESPONSE_CODE, &httpStatus);
-  pulp::runtime::HttpResponse response{.status_code = static_cast<int>(httpStatus), .body = std::move(body),
-                                       .error = status == CURLE_OK ? "" : curl_easy_strerror(status)};
-  char* redirect = nullptr;
-  if (curl_easy_getinfo(request.get(), CURLINFO_REDIRECT_URL, &redirect) == CURLE_OK && redirect)
-    response.headers.emplace("location", redirect);
-  return response;
-#else
   pulp::runtime::HttpHeaders headers;
   if (!accessToken.empty()) headers.emplace("Authorization", "Bearer " + std::string(accessToken));
   auto response = pulp::runtime::http_request({
@@ -131,14 +76,14 @@ inline pulp::runtime::HttpResponse catalogTransfer(pulp::runtime::BackgroundJobC
       .headers = std::move(headers),
       .timeout_seconds = timeout,
       .on_chunk = [&](std::string_view chunk) {
-        if (job.is_cancelled() || chunk.size() > maxResponseBytes - body.size()) return false;
+        if (job.is_cancelled() || body.size() > maxResponseBytes ||
+            chunk.size() > maxResponseBytes - body.size()) return false;
         body.append(chunk);
         return true;
       },
   });
   response.body = std::move(body);
   return response;
-#endif
 }
 
 inline pulp::runtime::HttpResponse catalogRequest(pulp::runtime::BackgroundJobContext& job,

@@ -64,9 +64,6 @@ int main() {
           "Login overtook the saved sign-in lookup");
   for (int frame = 0; frame < 100; ++frame)
     require(!auth.update(Activity::catalogAction) && auth.refreshing(), "duplicate read");
-  // The service has one worker. Let the active read finish before destroying
-  // the queued editor, whose destructor now waits for its cancelled handle.
-  releaseRead.release();
   {
     CatalogSignIn other(delayedRead, offlineRequest);
     require(other.update(Activity::catalogAction) && other.refreshing(),
@@ -95,10 +92,11 @@ int main() {
     CatalogSignIn closing(delayedRead, offlineRequest);
     closing.update(Activity::catalogAction);
     require(entered.try_acquire_for(10s), "closing editor did not start a read");
-    // Destruction waits for the cancelled worker. Release the deliberately
-    // blocked read before leaving scope so the test proves teardown is clean.
-    releaseRead.release();
+    // Keep the deliberately non-cancellable read active through editor
+    // destruction. The release below proves teardown itself does not wait on
+    // a Keychain-style read that cannot observe the cancellation token.
   }
+  releaseRead.release();
   for (auto reader : {+[] { return std::string{}; }, +[] { return std::string{"bad value"}; },
                       +[]() -> std::string { throw 1; }}) {
     CatalogSignIn other(reader, offlineRequest);
