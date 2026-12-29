@@ -45,6 +45,7 @@ class Checklist(unittest.TestCase):
                 if name in ("validate_v004", "verify_v004_publication"):
                     self.assertIn("--a2-timing-manifest-sha256", result.stdout)
                     self.assertIn("--a2-calibration-receipt-sha256", result.stdout)
+                    self.assertEqual("--a2-cpu-check-sha256" in result.stdout, name == "verify_v004_publication")
                 elif name == "stage_v004":
                     for flag in ("--a2-timing-manifest", "--a2-timing-manifest-sha256",
                                  "--a2-calibration-manifest", "--a2-calibration-manifest-sha256",
@@ -56,15 +57,14 @@ class Checklist(unittest.TestCase):
 
     def test_publication_reuses_approved_evidence(self):
         validation, publication = CHECKLIST.read_text().split("## Publication gate")
-        for option, variable in (("calibration-receipt", "RECEIPT"),
-                                 ("calibration-receipt-sha256", "RECEIPT_SHA256"),
-                                 ("calibration-provider-build", "PROVIDER_BUILD"),
-                                 ("timing-manifest", "TIMING_MANIFEST"),
-                                 ("timing-manifest-sha256", "TIMING_MANIFEST_SHA256")):
-            argument = f'--a2-{option} "$APPROVED_A2_{variable}"'
-            self.assertEqual(validation.count(argument), 1)
-            self.assertEqual(publication.count(argument), 1)
-        self.assertEqual(publication.count('--a2-calibration-dir "$APPROVED_A2_CALIBRATION_DIR"'), 1)
+        for option in ("report", "report-sha256", "check-sha256"):
+            variable = "APPROVED_A2_CPU_" + option.upper().replace("-", "_")
+            self.assertEqual(publication.count(f'--a2-cpu-{option} "${variable}"'), 1)
+        for variable in ("APPROVED_A2_CPU_REPORT_SHA256", "APPROVED_A2_CPU_CHECK_SHA256"):
+            self.assertIn(f"`{variable}`", validation)
+        # This version runs A2 on the CPU, so neither command takes A2 GPU evidence.
+        for text in (validation, publication):
+            self.assertNotRegex(text, "--a2-(calibration|timing)")
 
     def test_publication_command_arguments_and_exit_status(self):
         publication = CHECKLIST.read_text().split("## Publication gate", 1)[1]
@@ -77,12 +77,9 @@ class Checklist(unittest.TestCase):
         arguments = (
             ("--receipt", "APPROVED_RECEIPT", "/approved files/installer receipt.json"),
             ("--receipt-sha256", "APPROVED_RECEIPT_SHA256", "a" * 64),
-            ("--a2-calibration-receipt", "APPROVED_A2_RECEIPT", "/approved files/staging receipt.json"),
-            ("--a2-calibration-receipt-sha256", "APPROVED_A2_RECEIPT_SHA256", "b" * 64),
-            ("--a2-calibration-provider-build", "APPROVED_A2_PROVIDER_BUILD", "provider build 1"),
-            ("--a2-calibration-dir", "APPROVED_A2_CALIBRATION_DIR", "/approved files/A2 Calibration"),
-            ("--a2-timing-manifest", "APPROVED_A2_TIMING_MANIFEST", "/approved files/timing manifest.json"),
-            ("--a2-timing-manifest-sha256", "APPROVED_A2_TIMING_MANIFEST_SHA256", "c" * 64),
+            ("--a2-cpu-report", "APPROVED_A2_CPU_REPORT", "/approved files/cpu report.json"),
+            ("--a2-cpu-report-sha256", "APPROVED_A2_CPU_REPORT_SHA256", "b" * 64),
+            ("--a2-cpu-check-sha256", "APPROVED_A2_CPU_CHECK_SHA256", "c" * 64),
             ("--live-collection", "LIVE_COLLECTION", "/approved files/live collection.json"),
             ("--live-collection-sha256", "LIVE_COLLECTION_SHA256", "d" * 64),
             ("--release-id", "RELEASE_ID", "34"),
@@ -189,11 +186,6 @@ class Checklist(unittest.TestCase):
             ("--sdk-archive", "PULP_SDK_ARCHIVE"), ("--vellum-version", "VELLUM_VERSION"),
             ("--vellum-archive-sha256", "APPROVED_VELLUM_ARCHIVE_SHA256"),
             ("--vellum-archive", "VELLUM_SDK_ARCHIVE"),
-            ("--a2-calibration-receipt", "APPROVED_A2_RECEIPT"),
-            ("--a2-calibration-receipt-sha256", "APPROVED_A2_RECEIPT_SHA256"),
-            ("--a2-calibration-provider-build", "APPROVED_A2_PROVIDER_BUILD"),
-            ("--a2-timing-manifest", "APPROVED_A2_TIMING_MANIFEST"),
-            ("--a2-timing-manifest-sha256", "APPROVED_A2_TIMING_MANIFEST_SHA256"),
             ("--pulp", "PULP_SOURCE_SHA"), ("--team", "APPLE_TEAM_ID"),
         )
         env = {"PATH": "/usr/bin:/bin", "PKG": "/test dir/installer.pkg"}

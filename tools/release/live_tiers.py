@@ -13,8 +13,8 @@ from pathlib import Path
 import re
 
 from live_media import is_image, is_recording, lacks_padding
-from live_receipt_schema import (MAX_FUTURE_SKEW, MAX_RECEIPT_AGE, _group_identity, digest_value, object_value, require, text_value,
-                                 timestamp_value)
+from live_receipt_schema import (A1_CONVERSION_LATENCY, MAX_FUTURE_SKEW, MAX_RECEIPT_AGE, _group_identity, digest_value, object_value, require, text_value,
+                                 timestamp_value, validate_a1_gpu_binding)
 from tone3000_bundle_hash import read_regular_file
 
 TIERS = ("A2Lite", "A2Full")  # the order in which a cell observes them
@@ -33,6 +33,12 @@ _BUSY = re.escape(OTHER_PROGRAM)
 CPU_STATUS = (rf"CPU audio · GPU preferred · {_BUSY}",
               rf"CPU fallback · GPU blocks 0 · Fallback {COUNT}(?: · CPU NAM {COUNT})?"
               rf" · {_BUSY} · \+{COUNT} samples")
+# The full Audio Stats line of a build without A2 approvals, by the GPU setting. The label and
+# "GPU preferred" are in native/src/GpuStatusText.hpp, the reason ("no_record") in A2GpuStatus.hpp.
+_NO_RECORD = "No A2 GPU calibration was found for this Mac. Using CPU."
+CPU_RELEASE_STATUS = {False: f"CPU audio · {_NO_RECORD}", True: f"CPU audio · GPU preferred · {_NO_RECORD}"}
+A1_FIELDS = {"result", "a1_gpu_binding", "play_start", "play_end", "audio"}
+A1_STATUS = re.compile(r"GPU audio · GPU blocks ([1-9][0-9]*) · Fallback 0 · \+[1-9][0-9]* samples")
 # The full Audio Stats line of one A2 stage on the plug-in's own worker (verifier: a2_status).
 STATUS = (rf" · GPU blocks ({COUNT}) · Fallback ({COUNT})"
           r" · A2 workers realtime 1 · SDK fallback 0 · \+{added} samples")
@@ -89,19 +95,21 @@ def _audio(value, tier, host):
     return capture, reference
 
 
-def _cpu_sample(value, name):
-    """A copy of the app that was refused the GPU says why and delivers no GPU block."""
+def _cpu_sample(value, name, line=None):
+    """A copy that plays A2 on the CPU says why and delivers no GPU block."""
     value = object_value(value, name)
     require(set(value) == {"utc", "text", "screenshot"}, f"expected exact fields in {name}")
     text = text_value(value["text"], f"{name} text")
-    found = next(filter(None, (re.fullmatch(form, text) for form in CPU_STATUS)), None)
-    require(found,
-            f"{name} does not show that another program uses the GPU: {text}")
+    if line is not None:
+        require(text == line, f"{name} does not show A2 on the CPU at this GPU setting: {text}")
+    else:
+        require(any(re.fullmatch(form, text) for form in CPU_STATUS),
+                f"{name} does not show that another program uses the GPU: {text}")
     return (timestamp_value(value["utc"]), None, None, _file(value["screenshot"], f"{name} screenshot", IMAGES))
 
 
 def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, model_ids: dict,
-                gpu_instances: int, instance_ids: list):
+                gpu_instances: int, instance_ids: list, cpu_line: str | None = None):
     """Refuse a missing, failed, copied or swapped tier.
 
     instance_ids are the cell's grouped instance identities in playback order.
@@ -110,22 +118,33 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
     tiers = object_value(receipt.get("tier_observations"), "tier_observations")
     require(set(tiers) == set(TIERS), "a release cell needs exactly the A2Lite and A2Full observations")
     host, count = receipt["host"], receipt["instance_count"]
-    separate = gpu_instances < count  # copies of the app, only some of which get the GPU
+    # Copies of the app, at most one of which gets the GPU.
+    separate = host == "standalone" and count > 1
     previous_end, latest = created - MAX_FUTURE_SKEW, timestamp_value(receipt["receipt_timestamp_utc"])
     screenshots, buttons, captures, references, last_text = set(), set(), [], set(), None
     copies = None  # process ids of the app copies, by instance, fixed by the first tier
     for tier in TIERS:
         row = object_value(tiers[tier], tier)
-        require(row.get("result") == "gpu",
+        require(row.get("result") == ("gpu" if cpu_line is None else "cpu"),
                 f"the cell fails on this Mac: {tier} was {row.get('result')}: {row.get('reason', 'no reason recorded')}")
-        require(set(row) == TIER_FIELDS, f"expected exact {tier} observation fields")
+        # On the CPU nobody measures an impulse. The A2 CPU sound check compares the reported delay
+        # of VST3, CLAP and AU. It does not cover AAX, so there the tier records what Pro Tools shows.
+        fields = TIER_FIELDS if cpu_line is None else TIER_FIELDS - {"impulse_latency_frames"}
+        if cpu_line is not None and host == "pro_tools":
+            fields |= {"reported_latency_samples"}
+        require(set(row) == fields, f"expected exact {tier} observation fields")
         require(row["tier"] == tier and row["model_id"] == model_ids[tier]
                 and row["model_sha256"] == model_sha256, f"{tier} observation names another tier or model")
         require(row["restart"] == ("audio_device" if host == "standalone" else "transport"),
                 f"{tier} needs a stop and restart of the host transport")
-        impulse = row["impulse_latency_frames"]
-        require(type(impulse) is int and impulse >= 0,
-                f"{tier} needs the measured impulse latency as a whole number of frames")
+        if "reported_latency_samples" in fields:
+            reported, wanted = row["reported_latency_samples"], A1_CONVERSION_LATENCY[receipt["sample_rate"]]
+            require(type(reported) is int and reported == wanted,
+                    f"{tier} must report {wanted} samples of delay: A2 on the CPU adds none")
+        if "impulse_latency_frames" in fields:
+            impulse = row["impulse_latency_frames"]
+            require(type(impulse) is int and impulse >= 0,
+                    f"{tier} needs the measured impulse latency as a whole number of frames")
         instances = row["instances"]
         require(isinstance(instances, list) and len(instances) == count,
                 f"{tier} needs one observation for each of the {count} instances")
@@ -150,7 +169,9 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
                 # After a restart an earlier fallback makes the line read "GPU selected".
                 labels = "GPU audio" if name.startswith("play") else "GPU audio|GPU selected"
                 text = str(object_value(instance[name], label).get("text"))
-                if separate and text.startswith("CPU "):
+                if cpu_line is not None:
+                    samples[name] = _cpu_sample(instance[name], label, cpu_line)
+                elif separate and text.startswith("CPU "):
                     samples[name] = _cpu_sample(instance[name], label)
                 else:
                     samples[name] = _sample(instance[name], label, labels, added)
@@ -191,7 +212,7 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
                 if start[1] is not None:
                     require(end[1] > start[1] and end[2] == start[2],
                             f"{tier} needs more GPU blocks and no new fallback between {first} and {second}")
-        last_text = instances[on_gpu["play_end"][0] - 1]["play_end"]["text"]
+        last_text = instances[0 if cpu_line is not None else on_gpu["play_end"][0] - 1]["play_end"]["text"]
         previous_end = max(ends)
         # One screen capture may show several instances, never two moments or two tiers.
         for digests in shown.values():
@@ -209,4 +230,34 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
     require(status == last_text, "the cell status differs from its A2Full play_end status")
     # Two honest cells can show byte-identical crops of one selected button, so
     # only status screenshots, which carry counters, are compared across cells.
+    if "a1_gpu_observation" in receipt:
+        shots, capture, reference = _check_a1(receipt, previous_end, latest)
+        require(not screenshots & shots, "the A1 observation reuses a screenshot")
+        require(capture is None or capture not in captures and capture not in references,
+                "the A1 observation reuses a recording")
+        screenshots |= shots
+        captures.append(capture)
+        references.add(reference)
     return screenshots - buttons, buttons, set(captures) - {None}, references - {None}
+
+
+def _check_a1(receipt, previous_end, latest):
+    """After Lite and Full on the CPU, the same instance plays the pinned A1 model on the GPU."""
+    row = object_value(receipt["a1_gpu_observation"], "a1_gpu_observation")
+    require(set(row) == A1_FIELDS and row["result"] == "gpu", "expected one exact A1 observation on the GPU")
+    samples = []
+    for name in ("play_start", "play_end"):
+        sample = object_value(row[name], f"A1 {name}")
+        require(set(sample) == {"utc", "text", "screenshot"}, f"expected exact fields in A1 {name}")
+        text = text_value(sample["text"], f"A1 {name} text")
+        found = A1_STATUS.fullmatch(text)
+        require(found, f"A1 {name} does not show uninterrupted A1 audio on the GPU: {text}")
+        validate_a1_gpu_binding(row["a1_gpu_binding"], receipt["sample_rate"], text)
+        require(row["a1_gpu_binding"]["stage_count"] == 1, "the A1 observation needs one A1 model")
+        samples.append((timestamp_value(sample["utc"]), int(found[1]),
+                        _file(sample["screenshot"], f"A1 {name} screenshot", IMAGES)))
+    (start, before, first), (end, after, second) = samples
+    require(previous_end < start < end <= latest, "A1 samples are out of order; observe A1 after A2 Full")
+    require((end - start).total_seconds() >= PLAY_SECONDS, f"A1 needs {PLAY_SECONDS} seconds of play")
+    require(after > before and first != second, "A1 needs more GPU blocks and a new screenshot at play_end")
+    return {first, second}, *_audio(row["audio"], "A1", receipt["host"])

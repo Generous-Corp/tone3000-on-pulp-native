@@ -2,7 +2,8 @@
 
 Use the first 15 minutes to check the setup and observe one rate, buffer size
 and instance count. Allow as much time as needed to finish. Each format needs
-18 distinct live observations. The five-format collection needs 90. Preparation
+[two live tests](live-host-verification.md#ten-tests-for-v004), and the
+five-format collection needs ten. Preparation
 time and an operator's later observation time are separate.
 
 ## Before opening the host
@@ -26,7 +27,7 @@ Run the following from the checkout for each format. Keep the JSON output privat
 
 A blocked report exits with code 2. Correct the named input before proceeding.
 A successful report identifies the selected host and installed module and lists
-18 pending cells. It checks the pinned installer and SDK identities, installed
+its two pending cells. It checks the pinned installer and SDK identities, installed
 bundle, Developer ID signature, host metadata and fixture. It cannot establish
 the identity of a running process, verify login or audio, or prove A2 realtime
 support. Recheck after changes to a host, installation or fixture. If an approved
@@ -43,17 +44,17 @@ input changed, stop and reconcile the change before recording more observations.
    [sign-in record](live-host-verification.md#observe-sign-in-once-per-format):
    start signed out, confirm sign-in and load a catalog tone.
    Record the outcome and model changes. Omit all account data, codes and URLs.
-3. **Minutes 6–10.** Choose one pending rate, block size and instance count.
-   Render the fixture and retain output bytes, SHA-256, impulse latency, full
+3. **Minutes 6–10.** Choose one of the two pending tests.
+   Play the fixture, or a live input in Standalone. Record the full
    tail, group membership, output order, deadlines, engine, exact status and
    fallback evidence. Use independent histories for four instances.
 4. **Minutes 10–13.** Open, close and reopen the editor. Verify audio separately.
    Restart the host and check restored state. For the first cell of a format,
    also check sign-in persistence, then sign out explicitly and check that
    logout persists after another fresh restart.
-   Every cell also records the
-   [Lite and Full observations](live-host-verification.md#show-both-a2-tiers-in-every-release-cell).
-   With both tiers a cell can take longer than this guide's 15 minutes.
+   Both tests also record the
+   [Lite and Full observations](live-host-verification.md#show-both-a2-tiers-in-every-release-cell),
+   and test 1 the A1 observation on the GPU. A test can take longer than this guide's 15 minutes.
 5. **Minutes 13–15.** Record the actual observation time and every
    [required receipt field](live-host-verification.md#record-each-host-observation).
    Leave missing observations open. Preserve failures for diagnosis.
@@ -65,8 +66,7 @@ for AUv2, VST3 and CLAP. Record the full status line during playback,
 after a split buffer, after transport stop and start, and after a confirmed
 fresh preparation. Keep the fallback check separate from the GPU run.
 
-Record each remaining combination of 44.1, 48 and 96 kHz, 32, 64 and 128 frames
-and one or four instances. Retain one immutable manifest per format and a
+Record the second test. Retain one immutable manifest per format and a
 separate receipt per cell. Never copy observations between cells. Use the same
 REAPER build in both sessions. Run the
 [single-cell and collection checks](live-host-verification.md#check-the-receipts-on-the-installed-machine).

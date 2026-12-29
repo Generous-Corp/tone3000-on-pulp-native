@@ -35,6 +35,24 @@ CHECKLIST = (
 )
 
 
+def manual_checklist(fmt, on_cpu):
+    """The steps for one format. A test of A2 on the CPU records only what the operator sees and hears."""
+    if not on_cpu:
+        return CHECKLIST
+    alone = fmt == "Standalone"
+    changed = {
+        CHECKLIST[2]: CHECKLIST[2] + " In the one-instance test, then play the A1 model with GPU on.",
+        CHECKLIST[3]: ("Play a live input. Listen until the tail has ended." if alone else
+                       "Play the pinned fixture to its end. Listen until the tail has ended.")
+                      + (" For each tier, record the delay Pro Tools shows for the plug-in." if fmt == "AAX" else "")
+                      + " Record group membership and playback order.",
+        CHECKLIST[4]: "Record the engine, eligibility, reason and exact GPU status. Report any audible gap or host overload.",
+    }
+    if alone:
+        changed[CHECKLIST[5]] = "Quit and reopen the app: closing its window quits it. Record any dialog or error."
+    return tuple(changed.get(step, step) for step in CHECKLIST)
+
+
 def check_signature(bundle, team, authority):
     require(re.fullmatch(rf"Developer ID Application: [^\n]+ \({team}\)", authority),
             "expected the approved Developer ID Application team")
@@ -131,11 +149,14 @@ def check_inputs(args):
         "installed_bundle": {"path": str(bundle), "sha256": payload, "codesign_identity": authority},
         "installed_module": {"path": str(module), "sha256": module_sha,
                              "device": entry.st_dev, "inode": entry.st_ino},
-        "manual_checklist": [{"instruction": step, "result": "pending"} for step in CHECKLIST],
-        "cells": [{"sample_rate": rate, "block_size": block, "instance_count": instances, "result": "pending"}
-                  for name, rate, block, instances in sorted(gate.CELLS) if name == fmt],
-        "required_receipt_fields": sorted((gate.CELL_RECEIPT_FIELDS - gate.TIER_STATED_FIELDS) | {"tier_observations"}),
-        "required_collection_size": len(gate.CELLS),
+        "manual_checklist": [{"instruction": step, "result": "pending"}
+                             for step in manual_checklist(fmt, gate.a2_on_cpu(approved))],
+        "cells": [{"sample_rate": rate, "block_size": block, "instance_count": instances, "result": "pending",
+                   "a1_gpu_observation": gate.a2_on_cpu(approved) and instances == 1}
+                  for name, rate, block, instances in sorted(gate.release_cells(approved)) if name == fmt],
+        "required_receipt_fields": sorted(gate.CELL_RECEIPT_FIELDS.difference(
+            gate.TIER_STATED_FIELDS, gate.cpu_absent_fields(fmt) if gate.a2_on_cpu(approved) else ()) | {"tier_observations"}),
+        "required_collection_size": len(gate.release_cells(approved)),
     }
 
 

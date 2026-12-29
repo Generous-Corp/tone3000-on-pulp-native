@@ -24,6 +24,7 @@ import wave
 import validate_v004 as installer
 import verify_live_host_receipt as gate
 from live_media import is_image, is_recording
+from live_tiers import CPU_RELEASE_STATUS
 import verify_v004_publication as publication
 from test_validate_v004 import CalibrationFixture, calibration_targets
 from live_receipt_schema import A1_MODEL_SHA256, A1_PDC, STRICT_OBSERVATIONS
@@ -967,6 +968,213 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             entries[second] = compare(second, captures[1], "shared-cpu")
             with self.subTest(captures=captures), self.assertRaisesRegex(ValueError, "live recording is reused"):
                 gate.verify_collection(self.approved, entries)
+
+    def cpu_collection(self, change=None, cell=("VST3", 48000, 128, 1), execution="cpu", cells=None):
+        """The two tests per format of a release with A2 on the CPU. change edits one of them."""
+        self.collection(cells=[])
+        if execution:
+            self.approval["a2_execution"] = execution
+        self.pin = save(self.approval_path, self.approval)
+        self.approved = gate.read_installer(self.approval_path, self.pin)
+        entries = []
+        for i, (fmt, rate, block, count) in enumerate(sorted(gate.CPU_CELLS if cells is None else cells)):
+            receipt = self.observation(self.manifests[fmt], rate, block, count)
+            binding = receipt["a1_gpu_binding"]
+            self.add_tiers(receipt, f"cpu{i}")
+            line = CPU_RELEASE_STATUS[count == 4]
+            for tier in receipt["tier_observations"].values():
+                delay = 0 if rate == 48000 else 29
+                tier["result"] = "cpu"
+                if fmt == "AAX":
+                    tier["reported_latency_samples"] = delay
+                del tier["impulse_latency_frames"]
+                for row in tier["instances"]:
+                    for name in ("play_start", "play_end", "restart_start", "restart_end"):
+                        row[name]["text"] = line
+            if execution:
+                del receipt["rendered_output_sha256"]
+                if fmt == "Standalone":
+                    del receipt["fixture_sha256"]
+            receipt.update(GPU_or_CPU_path="CPU", gpu_status_message=line, fallback_eligibility_and_reason={
+                "eligible": True, "gpu_eligible": False, "reason": "A2 plays on the CPU"})
+            if count == 1:
+                start = datetime.fromisoformat(receipt["receipt_timestamp_utc"].replace("Z", "+00:00"))
+                receipt["a1_gpu_observation"] = {
+                    "result": "gpu", "a1_gpu_binding": binding, "audio": {"method": "ear", "no_audible_fault": True},
+                    **{name: {"utc": (start + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z"),
+                              "text": f"GPU audio · GPU blocks {blocks} · Fallback 0 · +384 samples",
+                              "screenshot": self.shot(f"cpu{i}-a1-{name}")}
+                       for name, seconds, blocks in (("play_start", 1, 10), ("play_end", 31, 310))}}
+                receipt["receipt_timestamp_utc"] = (start + timedelta(seconds=40)).isoformat().replace("+00:00", "Z")
+            if change and (fmt, rate, block, count) == cell:
+                change(receipt)
+            entries.append(self.entry(self.manifests[fmt], receipt, f"-cpu{i}"))
+        return entries
+
+    def refuse_cpu(self, change, message, cell=("VST3", 48000, 128, 1)):
+        entry, = self.cpu_collection(change, cell, cells=[cell])
+        with self.assertRaisesRegex(ValueError, message):
+            gate.verify(self.approved, entry)
+
+    def test_a_cpu_release_needs_exactly_ten_tests(self):
+        self.assertEqual(gate.CPU_CELLS, {(fmt, *rest) for fmt in gate.HOSTS
+                                          for rest in ((48000, 128, 1), (44100, 32, 4))})
+        entries = self.cpu_collection()
+        result = gate.verify_collection(self.approved, entries)
+        self.assertEqual((result["coverage_count"], {row["selected_path"] for row in result["receipts"]}), (10, {"cpu"}))
+        for changed in (entries[1:], entries + entries[:1], entries[:-1] + entries[:1]):
+            with self.assertRaises(ValueError):
+                gate.verify_collection(self.approved, changed)
+        extra = self.cpu_collection(cells=[("VST3", 96000, 32, 1)])
+        with self.assertRaisesRegex(ValueError, "not a test of a release with A2 on the CPU"):
+            gate.verify(self.approved, extra[0])
+
+    def test_a2_on_the_cpu_reports_only_the_rate_conversion_delay(self):
+        for rate, block, count, wanted, values in ((48000, 128, 1, 0, (29, 768, False, 0.0, None)),
+                                                   (44100, 32, 4, 29, (0, 28, 735, "29"))):
+            for tier in ("A2Lite", "A2Full"):
+                aax = "AAX", rate, block, count
+                for value in values:
+                    with self.subTest(rate=rate, tier=tier, value=value):
+                        self.refuse_cpu(lambda r: r["tier_observations"][tier].update(reported_latency_samples=value),
+                                        f"{tier} must report {wanted} samples", aax)
+                self.refuse_cpu(lambda r: r["tier_observations"][tier].pop("reported_latency_samples"),
+                                f"exact {tier}", aax)
+                # The CPU sound check compares it for these formats, and Standalone shows none.
+                for fmt in ("Standalone", "AU", "VST3", "CLAP"):
+                    with self.subTest(rate=rate, tier=tier, fmt=fmt):
+                        self.refuse_cpu(
+                            lambda r: r["tier_observations"][tier].update(reported_latency_samples=wanted),
+                            f"exact {tier}", (fmt, rate, block, count))
+        receipt = self.observation(self.manifests["AAX"], 48000, 128, 1)
+        self.add_tiers(receipt, "gpu")
+        receipt["tier_observations"]["A2Lite"]["reported_latency_samples"] = 0
+        del self.approved.a2_execution
+        with self.assertRaisesRegex(ValueError, "exact A2Lite"):
+            gate.verify(self.approved, self.entry(self.manifests["AAX"], receipt, "-gpu"))
+
+    def test_only_standalone_with_a2_on_the_cpu_leaves_out_the_pinned_file(self):
+        pinned = gate.PINNED_FIXTURE_SHA256
+        for setting in ((48000, 128, 1), (44100, 32, 4)):
+            self.refuse_cpu(lambda r: r.update(fixture_sha256=pinned), "leave out fixture_sha256", ("Standalone", *setting))
+            for fmt in ("AU", "VST3", "CLAP", "AAX"):
+                with self.subTest(fmt=fmt, setting=setting):
+                    self.refuse_cpu(lambda r: r.pop("fixture_sha256"), "fixture_sha256", (fmt, *setting))
+                    self.refuse_cpu(lambda r: r.update(fixture_sha256="1" * 64), "pinned stereo", (fmt, *setting))
+        del self.approved.a2_execution
+        receipt = self.observation(self.manifests["Standalone"], 48000, 128, 1)
+        self.add_tiers(receipt, "gpu")
+        gate.verify(self.approved, self.entry(self.manifests["Standalone"], receipt, "-file"))
+        del receipt["fixture_sha256"]
+        with self.assertRaisesRegex(ValueError, "fixture_sha256"):
+            gate.verify(self.approved, self.entry(self.manifests["Standalone"], receipt, "-no-file"))
+
+    def test_a_cpu_test_states_nothing_that_nobody_measured(self):
+        for cell in (("Standalone", 48000, 128, 1), ("AAX", 44100, 32, 4)):
+            with self.subTest(cell=cell):
+                self.refuse_cpu(lambda r: r.update(rendered_output_sha256="2" * 64), "leave out rendered_output_sha256", cell)
+                self.refuse_cpu(lambda r: r["tier_observations"]["A2Lite"].update(impulse_latency_frames=0),
+                                "exact A2Lite observation fields", cell)
+                self.refuse_cpu(lambda r: r.update(impulse_latency_frames=0), "states no model or delay", cell)
+        # With A2 on the GPU both stay required.
+        del self.approved.a2_execution
+        receipt = self.observation(self.manifests["VST3"], 48000, 128, 1)
+        self.add_tiers(receipt, "gpu")
+        gate.verify(self.approved, self.entry(self.manifests["VST3"], receipt, "-both"))
+        digest = receipt.pop("rendered_output_sha256")
+        with self.assertRaisesRegex(ValueError, "rendered_output_sha256"):
+            gate.verify(self.approved, self.entry(self.manifests["VST3"], receipt, "-digest"))
+        receipt["rendered_output_sha256"] = digest
+        del receipt["tier_observations"]["A2Full"]["impulse_latency_frames"]
+        with self.assertRaisesRegex(ValueError, "exact A2Full observation fields"):
+            gate.verify(self.approved, self.entry(self.manifests["VST3"], receipt, "-impulse"))
+
+    def test_cpu_and_gpu_releases_do_not_share_live_tests(self):
+        entries = self.cpu_collection(execution=None)
+        with self.assertRaisesRegex(ValueError, "exactly 90"):
+            gate.verify_collection(self.approved, entries)
+        with self.assertRaisesRegex(ValueError, "require GPU delivery"):
+            gate.verify(self.approved, entries[0])
+        gpu = self.collection(cells=[("VST3", 48000, 128, 1)])
+        gate.verify(self.approved, gpu[0])
+        self.approved.a2_execution = "cpu"
+        with self.assertRaisesRegex(ValueError, "require CPU delivery"):
+            gate.verify(self.approved, gpu[0])
+        with self.assertRaisesRegex(ValueError, "invalid installer receipt"):
+            self.cpu_collection(execution="gpu")
+
+    def test_a_cpu_release_ties_each_status_line_to_its_gpu_setting(self):
+        source = Path(__file__).resolve().parents[2] / "native/src"
+        reason = re.search(r'reason == "no_record"\)\s*return \{"([^"]+)"', (source / "A2GpuStatus.hpp").read_text())[1]
+        labels = re.search(r'status.requested \? "([^"]+)" : "([^"]+)";', (source / "GpuStatusText.hpp").read_text())
+        self.assertEqual(CPU_RELEASE_STATUS, {True: f"{labels[1]} · {reason}", False: f"{labels[2]} · {reason}"})
+        waiting = "CPU audio · Waiting for steady 32, 64 or 128-frame audio callbacks. Using CPU."
+        gpu = gate.a2_status(150, 768)
+        for cell, right in ((("VST3", 48000, 128, 1), False), (("AU", 44100, 32, 4), True), (("Standalone", 44100, 32, 4), True)):
+            for text in (CPU_RELEASE_STATUS[not right], gpu, waiting, "CPU audio", CPU_RELEASE_STATUS[right] + " "):
+                for name in ("play_start", "restart_end"):
+                    def line(receipt):
+                        receipt["tier_observations"]["A2Lite"]["instances"][-1][name]["text"] = text
+                    with self.subTest(cell=cell, text=text, name=name):
+                        self.refuse_cpu(line, "A2 on the CPU at this GPU setting", cell)
+
+    def test_a_cpu_release_refuses_a_gpu_result_or_path(self):
+        def result(receipt):
+            receipt["tier_observations"]["A2Full"]["result"] = "gpu"
+
+        def path(receipt):
+            receipt["GPU_or_CPU_path"] = "GPU"
+
+        def eligible(receipt):
+            receipt["fallback_eligibility_and_reason"]["gpu_eligible"] = True
+
+        def no_full(receipt):
+            del receipt["tier_observations"]["A2Full"]
+
+        def no_tiers(receipt):
+            del receipt["tier_observations"], receipt["a1_gpu_observation"]
+            receipt.update(impulse_latency_frames=0, rendered_output_sha256="2" * 64)
+        for change, message in ((result, "A2Full was gpu"), (path, "GPU"), (eligible, "GPU availability"),
+                                (no_full, "exactly the A2Lite and A2Full")):
+            with self.subTest(change=change.__name__):
+                self.refuse_cpu(change, message)
+        entries = self.cpu_collection(no_tiers)
+        with self.assertRaisesRegex(ValueError, "lacks its A2Lite and A2Full"):
+            gate.verify_collection(self.approved, entries)
+
+    def test_the_one_instance_cpu_test_also_plays_a1_on_the_gpu(self):
+        def edit(change):
+            return lambda receipt: change(receipt["a1_gpu_observation"], receipt)
+        line = "GPU audio · GPU blocks {} · Fallback {} · +{} samples"
+
+        def three_models(a1, _):
+            a1["a1_gpu_binding"] = self.a1_binding(48000, 3)
+            for name, blocks in (("play_start", 10), ("play_end", 310)):
+                a1[name]["text"] = line.format(blocks, 0, 1152)
+        for change, message in (
+                (three_models, "needs one A1 model"),
+                (lambda a1, receipt: receipt.pop("a1_gpu_observation"), "A1 observation only in the one-instance"),
+                (lambda a1, receipt: a1.update(result="cpu"), "one exact A1 observation"),
+                (lambda a1, receipt: a1.update(extra=1), "one exact A1 observation"),
+                (lambda a1, receipt: a1["play_end"].update(text="CPU audio"), "uninterrupted A1 audio"),
+                (lambda a1, receipt: a1["play_end"].update(text=line.format(400, 1, 384)), "uninterrupted A1 audio"),
+                (lambda a1, receipt: a1["play_end"].update(text=gate.a2_status(400, 768)), "uninterrupted A1 audio"),
+                (lambda a1, receipt: a1["play_end"].update(text=line.format(400, 0, 768)), "A1 added latency"),
+                (lambda a1, receipt: a1["play_end"].update(text=line.format(10, 0, 384)), "more GPU blocks"),
+                (lambda a1, receipt: a1["play_end"].update(screenshot=a1["play_start"]["screenshot"]), "new screenshot"),
+                (lambda a1, receipt: a1["play_end"].update(utc=a1["play_start"]["utc"]), "out of order"),
+                (lambda a1, receipt: a1["play_start"].update(
+                    utc=receipt["tier_observations"]["A2Full"]["instances"][0]["play_end"]["utc"]), "out of order"),
+                (lambda a1, receipt: a1["play_start"].update(
+                    screenshot=receipt["tier_observations"]["A2Full"]["instances"][0]["play_end"]["screenshot"]),
+                 "reuses a screenshot"),
+                (lambda a1, receipt: a1["a1_gpu_binding"].update(model_sha256="0" * 64), "unexpected A1 model"),
+                (lambda a1, receipt: a1.update(audio={"method": "ear", "no_audible_fault": False}), "heard no fault"),
+                (lambda a1, receipt: receipt.update(a1_gpu_binding=a1["a1_gpu_binding"]), "A1 observation only")):
+            with self.subTest(message=message):
+                self.refuse_cpu(edit(change), message)
+        self.refuse_cpu(lambda receipt: receipt.update(a1_gpu_observation={}), "A1 observation only",
+                        ("VST3", 44100, 32, 4))
 
     def test_every_combination_is_a_required_cell(self):
         self.assertEqual(gate.CELLS, set(product(gate.HOSTS, gate.RATES, gate.BLOCK_SIZES, gate.INSTANCE_COUNTS)))

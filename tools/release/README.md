@@ -48,7 +48,7 @@ BOM is a separate failure. Keep all native checks and leave attributes intact.
 
 **SDK eligibility for v0.0.4**
 
-Public v0.0.4 requires an official SDK containing calibrated realtime A2
+Public v0.0.4 requires an official SDK containing the A2 CPU reference program
 and the A1 reduction fixes. Pulp `1.319.0` was the previous pin. Both
 `1.319.0` and `1.320.0` are limited to diagnostic inspection. The validator also rejects
 the recorded `1.319.0` archive digest
@@ -83,10 +83,12 @@ even under a different name. The downloaded archive matched its
 of `b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be`.
 
 For v0.0.4, confirm CPU is selected by default with GPU support compiled in.
-Verify A2 Lite and Full individually on CPU and with GPU selected on calibrated
-hosts. Record eligibility, fallback reasons and independent instance results
-for every required rate and buffer size. A private diagnostic cannot qualify
-a configuration for release.
+This version runs A2 on the CPU, which `A2_ON_CPU` in `validate_v004.py` states.
+It ships no A2 calibration record or timing table. Verify A2 Lite and Full on
+the CPU with GPU off and on, and record the displayed reason. A release with A2
+on the GPU sets `A2_ON_CPU` to `False` and needs calibrated hosts, all 90 live
+cells and the measured pair described below. A private diagnostic cannot
+qualify a configuration for release.
 
 The [Pulp 1.317.0 source](https://github.com/Generous-Corp/pulp/commit/8b1b9422ff330b27eef47efd45978b03c2195ce4)
 predates the [CPU A2 reference merge](https://github.com/Generous-Corp/pulp/commit/be3106b6dcdcb996bd847bd686e01db59e38f266).
@@ -139,11 +141,6 @@ tools/release/validate-v004.sh "$PKG" --package-sha256 "$STAPLED_PACKAGE_SHA256"
   --sdk-archive-sha256 "$APPROVED_PULP_SDK_ARCHIVE_SHA256" \
   --vellum-version "$VELLUM_VERSION" --vellum-archive "$VELLUM_SDK_ARCHIVE" \
   --vellum-archive-sha256 "$APPROVED_VELLUM_ARCHIVE_SHA256" \
-  --a2-calibration-receipt "$APPROVED_A2_RECEIPT" \
-  --a2-calibration-receipt-sha256 "$APPROVED_A2_RECEIPT_SHA256" \
-  --a2-calibration-provider-build "$APPROVED_A2_PROVIDER_BUILD" \
-  --a2-timing-manifest "$APPROVED_A2_TIMING_MANIFEST" \
-  --a2-timing-manifest-sha256 "$APPROVED_A2_TIMING_MANIFEST_SHA256" \
   --pulp "$PULP_SOURCE_SHA" --team "$APPLE_TEAM_ID"
 ```
 
@@ -165,7 +162,13 @@ The [publication checker](verify_v004_publication.py) uses `ghread` for fresh
 tag and release metadata. Run it under the release workflow’s exclusive writer
 lock immediately before and after promotion. Pass the live-cell collection and
 its digest as `--live-collection` and `--live-collection-sha256`; the checker
-verifies every required cell before it reads GitHub. Supply the installer receipt,
+verifies every required cell before it reads GitHub. For v0.0.4 also pass the
+report of the A2 CPU sound check, its digest and the approved digest of the check
+itself as `--a2-cpu-report`, `--a2-cpu-report-sha256` and `--a2-cpu-check-sha256`.
+The report must have passed all 36 settings for exactly the VST3, CLAP and AU
+bundles in the installer receipt.
+
+For a release with A2 on the GPU, supply the installer receipt,
 five-format A2 staging receipt and timing manifest with their independent
 digests. Reuse the SDK provider build ID and point `--a2-calibration-dir` at
 one validated bundle’s absolute `A2Calibration` directory. Both phases check

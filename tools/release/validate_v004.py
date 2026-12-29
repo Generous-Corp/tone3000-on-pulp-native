@@ -1021,6 +1021,9 @@ APPROVED_SDK = ReleaseSDK(
     "0.2.13", "9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98",
 )
 
+# This version offers no A2 GPU audio. The next one sets this to False and needs the measured pair.
+A2_ON_CPU = True
+
 # Retain only independently checked historical combinations for inspection.
 # The SDK verifier runs the matching tagged source's provenance script.
 DIAGNOSTIC_SDKS = frozenset({
@@ -1187,6 +1190,11 @@ def validate(args, *, inspect_only=False):
                "bundle_sha256_by_format": bundle_inventory}
     require_retail_aax(receipt)
     require_retail_bundle_inventory(receipt)
+    if A2_ON_CPU:
+        # check_payloads already refused calibration records and timing tables in all five products.
+        require(a2_receipt is None, "v0.0.4 runs A2 on the CPU. Build and validate it without A2 calibration or timing.")
+        receipt["a2_execution"] = "cpu"
+        return receipt
     # Allow uncalibrated inspections and preserve package and PACE diagnostics.
     require(a2_receipt is not None,
             "Release requires a pinned A2 calibration staging receipt and timing manifest. "
