@@ -194,6 +194,21 @@ def path_name(value) -> str:
     return value.get("path", value.get("selected_path")).strip().casefold()
 
 
+# GpuStatusText.hpp names the A2 workers right after the block counts, and only
+# when a stage has one. Match its exact text, not the case-folded status.
+A2_WORKERS = re.compile(r" · Fallback [0-9]+( · A2 workers realtime (0|[1-9][0-9]*) · SDK fallback (0|[1-9][0-9]*))(?= · )")
+
+
+def a2_worker_counts(status: str):
+    """The (realtime, SDK fallback) stages in a full status, or None if it names no worker."""
+    if not re.search("a2 workers|sdk fallback", status, re.IGNORECASE):
+        return None
+    found = A2_WORKERS.search(status)
+    require(found is not None and status.casefold().count("a2 workers") == status.casefold().count("sdk fallback") == 1
+            and (found[2], found[3]) != ("0", "0"), "GPU status has malformed A2 worker counts")
+    return int(found[2]), int(found[3])
+
+
 def validate_gpu_status_observation(value, name: str):
     labels = {"cpu audio", "cpu fallback", "gpu audio", "gpu ready",
               "gpu + cpu fallback", "audio engine unknown"}
@@ -206,6 +221,10 @@ def validate_gpu_status_observation(value, name: str):
                        "audio processing has not started")
 
     def validate_status_text(status: str) -> str:
+        if a2_worker_counts(status) is not None:
+            require(not status.strip().casefold().startswith("cpu audio"),
+                    f"required observation {name} CPU audio status has unsupported detail")
+            status = status.replace(A2_WORKERS.search(status)[1], "")
         normalized = status.strip().casefold()
         label, separator, detail = normalized.partition(" · ")
         require(label in labels,
@@ -562,7 +581,7 @@ __all__ = [
     "object_value", "observation_value", "path_name", "present", "require",
     "text_value", "timestamp_value", "validate_a1_gpu_binding",
     "validate_deadline_observation",
-    "validate_eligibility_observation", "validate_gpu_status_observation",
+    "a2_worker_counts", "validate_eligibility_observation", "validate_gpu_status_observation",
     "validate_grouped_observation", "validate_path_observation",
     "validate_required_observation", "validate_sdk_archive_observation",
 ]
