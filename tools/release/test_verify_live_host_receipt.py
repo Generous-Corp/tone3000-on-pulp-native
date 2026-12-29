@@ -50,7 +50,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         self.approval = dict(schema="tone3000.installer-validation.v2", version="0.0.4",
-                             pace_verified_aax_sha256="1" * 64,
+                             pace_verified_aax_sha256="1" * 64, pace_verified=True, copy_protected=False,
                              bundle_sha256_by_format={fmt: "1" * 64 for fmt in gate.HOSTS},
                              team="A" * 10, package_sha256="a" * 64, package_size=1000,
                              source="c" * 40, sdk="9.9.9", pulp="d" * 40, sdk_archive_sha256="e" * 64,
@@ -312,7 +312,13 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         missing.pop("pace_verified_aax_sha256", None)
         incomplete = self.approval.copy()
         incomplete["bundle_sha256_by_format"] = {"AAX": "1" * 64}
-        for record in (legacy, missing, incomplete,
+        no_protection_verdict = self.approval.copy()
+        del no_protection_verdict["copy_protected"]
+        for record in (legacy, missing, incomplete, no_protection_verdict,
+                       {**self.approval, "pace_verified": False},
+                       {**self.approval, "pace_verified": 1},
+                       {**self.approval, "copy_protected": True},
+                       {**self.approval, "copy_protected": 0},
                        {**self.approval, "pace_verified_aax_sha256": "0" * 64}):
             pin = save(self.approval_path, record)
             with self.assertRaises(ValueError):

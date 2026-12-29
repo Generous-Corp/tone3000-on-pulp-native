@@ -33,7 +33,7 @@ class Publication(CalibrationFixture, unittest.TestCase):
         self.directory.mkdir()
         self.record = {
             "schema": "tone3000.installer-validation.v2", "version": "0.0.4", "team": "D" * 10,
-            "pace_verified_aax_sha256": "1" * 64,
+            "pace_verified_aax_sha256": "1" * 64, "pace_verified": True, "copy_protected": False,
             "bundle_sha256_by_format": {fmt: "1" * 64 for fmt in installer.BUNDLES.values()},
             "a2_release_pair": ["Mac123,4-25A100a-lite.json", "Mac123,4-25A100a-full.json"],
             "package_sha256": "f" * 64, "package_size": 23456, "source": "a" * 40,
@@ -277,11 +277,14 @@ class Publication(CalibrationFixture, unittest.TestCase):
                         {"schema": "tone3000.installer-inspection.v1"},
                         {"bundle_sha256_by_format": {"AAX": "1" * 64}},
                         {"bundle_sha256_by_format": {fmt: "2" * 64 for fmt in installer.BUNDLES.values()}},
+                        {"pace_verified": None}, {"pace_verified": False}, {"pace_verified": 1},
+                        {"copy_protected": True}, {"copy_protected": 0},
                         {"pace_verified_aax_sha256": None}, {"pace_verified_aax_sha256": True},
                         {"pace_verified_aax_sha256": "0" * 64}, {"pace_verified_aax_sha256": "abc"}):
             record = {**self.record, **invalid}
-            if invalid.get("pace_verified_aax_sha256", "") is None:
-                record.pop("pace_verified_aax_sha256", None)
+            for field, value in invalid.items():
+                if value is None:
+                    record.pop(field)
             self.receipt.write_text(json.dumps(record))
             self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
             for phase in ("draft", "public"):
