@@ -26,6 +26,13 @@ inline void writeAggregateProtection(std::ostream& out, std::uint64_t dropouts, 
     out << " total_dropout_blocks=" << dropouts << " total_protected_cpu_blocks=" << protectedCpu;
 }
 
+// One record for every rig with a prepared A2 stage. On the CPU both counts are zero.
+inline void writeA2Worker(std::ostream& out, std::size_t index, const Processor::GpuStatus& status) {
+  if (status.a2LiteStages + status.a2FullStages)
+    out << "a2_worker index=" << index << " lead_blocks=" << a2::providerConfig.lead
+        << " realtime=" << status.a2RealtimeWorkers << " sdk_fallback=" << status.a2FallbackWorkers << '\n';
+}
+
 // A2 evidence is only comparable when every measured callback has the host
 // block size. The renderer may still process a short tail for ordinary audio,
 // but that tail cannot be admitted as a full callback measurement.

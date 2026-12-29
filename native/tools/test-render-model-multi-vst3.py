@@ -302,7 +302,12 @@ def write_a2_model(path: Path) -> None:
 
 
 def expect_worker_records(result: subprocess.CompletedProcess, instances: int, label: str) -> None:
-    """Every instance reports its A2 workers once. A CPU render has none."""
+    """Every instance has a prepared A2 stage and reports its workers once. A CPU render has none.
+
+    test-a2-adapter checks the same record with running workers.
+    """
+    if len(re.findall(r" a2_(?:lite|full)_stages=1\b", result.stdout)) != (instances + 1 if instances > 1 else 1):
+        raise AssertionError(f"{label}: a rig has no prepared A2 stage: {result.stdout}")
     records = [line for line in result.stderr.splitlines() if line.startswith("a2_worker ")]
     if len(records) != instances or any(
             not re.fullmatch(rf"a2_worker index={index} lead_blocks=[0-9]+ realtime=0 sdk_fallback=0", line)

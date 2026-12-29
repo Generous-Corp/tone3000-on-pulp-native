@@ -268,6 +268,10 @@ but that cell does not qualify, even with uninterrupted GPU delivery. The
 measured timing evidence covers only the plug-in's own real-time worker.
 A CPU cell cannot name an A2 worker.
 
+At 44.1 kHz, restoring a state during playback can slightly change the model's
+high-frequency detail until playback is prepared again. The delay does not
+change.
+
 The operator still has to check the model selection in each open instance
 and compare the recorded audio to the saved digests. The verifier cannot
 observe the host's controls or rerender the session.
