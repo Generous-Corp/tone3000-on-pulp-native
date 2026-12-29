@@ -238,7 +238,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 for step, (name, seconds) in enumerate((("play_start", 1), ("play_end", 31),
                                                         ("restart_start", 32), ("restart_end", 62))):
                     row[name] = {"utc": stamp(number * 62 + seconds),
-                                 "text": f"GPU audio · GPU blocks {100 + step * 50} · Fallback 0 · +{added} samples",
+                                 "text": gate.a2_status(100 + step * 50, added),
                                  "screenshot": self.shot(f"{cell}-{tier}-{index}-{name}")}
                 if receipt["host"] == "standalone" and receipt["instance_count"] == 4:
                     row["process_id"] = receipt["loaded_module_identity"]["process_id"] + index - 1
@@ -622,9 +622,12 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         def edit(name, **changes):
             return lambda tiers, _: tiers["A2Lite"]["instances"][0][name].update(changes)
         added = gate.A2_ADDED_LATENCY[48000]
-        line = f"GPU audio · GPU blocks 150 · Fallback 0 · +{added} samples"
+        line = gate.a2_status(150, added)
         for text in ("CPU audio · GPU preferred", line.replace("Fallback 0", "Fallback 0 · CPU NAM 1"),
-                     "Dropout · CPU until audio restarts", line.replace("GPU audio", "GPU selected")):
+                     "Dropout · CPU until audio restarts", line.replace("GPU audio", "GPU selected"),
+                     f"GPU audio · GPU blocks 150 · Fallback 0 · +{added} samples",
+                     line.replace("realtime 1 · SDK fallback 0", "realtime 0 · SDK fallback 1"),
+                     line.replace("realtime 1", "realtime 2")):
             self.refuse("does not show A2 audio", edit("play_end", text=text))
         self.refuse("no new fallback", edit("play_end", text=line.replace("Fallback 0", "Fallback 1")))
         self.refuse("more GPU blocks", edit("play_end", text=line.replace("150", "100")))
@@ -675,7 +678,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
     def test_four_standalone_copies_share_one_gpu(self):
         added = gate.A2_ADDED_LATENCY[48000]
         busy = "CPU audio · GPU preferred · Another app is using A2 GPU audio. Using CPU."
-        gpu = f"GPU audio · GPU blocks 150 · Fallback 0 · +{added} samples"
+        gpu = gate.a2_status(150, added)
         manifest = self.inventory("Standalone")
         self.approval["bundle_sha256_by_format"]["Standalone"] = manifest["plugin"]["sha256"]
         self.pin = save(self.approval_path, self.approval)

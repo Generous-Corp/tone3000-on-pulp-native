@@ -24,7 +24,9 @@ SAMPLE_SPREAD_SECONDS = 10
 TIER_FIELDS = {"tier", "result", "model_sha256", "model_id", "restart", "instances", "audio"}
 INSTANCE_FIELDS = {"index", "instance_id", "tier_screenshot", *SAMPLES}
 OTHER_PROGRAM = ("Another app is using A2 GPU audio. Using CPU.", "A2 GPU in use")
-STATUS = r" · GPU blocks ([0-9]+) · Fallback ([0-9]+) · \+{added} samples"
+# The full Audio Stats line of one A2 stage on the plug-in's own worker (verifier: a2_status).
+STATUS = (r" · GPU blocks ([0-9]+) · Fallback ([0-9]+)"
+          r" · A2 workers realtime 1 · SDK fallback 0 · \+{added} samples")
 
 
 IMAGES = ((0, b"\x89PNG\r\n\x1a\n"), (0, b"\xff\xd8\xff"))

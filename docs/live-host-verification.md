@@ -388,7 +388,9 @@ Each tier observation has these fields.
 
 Each instance records `tier_screenshot` and four status samples, `play_start`,
 `play_end`, `restart_start` and `restart_end`. A sample has `utc`, the whole
-status line in `text`, and `screenshot`. Screenshots are `{"path","sha256"}` of a PNG or JPEG file. Each instance also
+Audio Stats line in `text`, and `screenshot`. Both tiers show
+`A2 workers realtime 1 · SDK fallback 0` in that line, and any other count fails
+the cell. The footer can show a shorter line without the counts. Screenshots are `{"path","sha256"}` of a PNG or JPEG file. Each instance also
 records `instance_id`, its identity from the cell's grouped membership, in the
 same order.
 Play for at least 30 seconds between `play_start` and `play_end`, stop and
