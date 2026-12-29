@@ -3162,3 +3162,120 @@ was repaired as follows.
 
 - The exact-head review of ledger commit `7350a9b7917b79bb933184915961eb63492e941a` passed after the A2 provenance correction. The review transcript is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/7350a9b-ledger-astra-review.log`, 5,872 bytes, SHA-256 `ce71e247edd07a02b49cd9f654c5e6db9c1b34a34364d0a0280d55bd759ea981`.
 - The A2 repair gate run for `abb22c5da607657d8d78054468e420365e69875b` completed with all runnable source, workflow, safety and sync suites passing. The durable transcript is `/Users/danielraffel/Library/Logs/tone3000-release/recovered-1227/merged-a2-proof-1516/gates-repair-1600.log`, 42,261 bytes, SHA-256 `253d3f25964fc7884af615f8bf9a0ca489982a2164deaea89e34a82546cb8d0c`. It is **passed with 30 not checked**, because this dev-overflow host refused configured-build, compile, diff-coverage and related consumer checks. CI or a light TARTCI host must cover those checks before admission. The run does not establish A2 realtime GPU support.
+
+## 2026-12-29 release-loop checkpoint — exact current gates
+
+The release loop was re-established from the merged TONE3000 source at
+`8ab090ee34af901f0d616bea0b4c2bcee4748322`. Pulp's A2 proof-contract change
+landed at `0e1efbb563a97a7294b56fbd4aac7ffbf0469c8e`, and the relevant TONE3000
+PRs are merged. The public release is still `v0.0.3`. No `v0.0.4` tag or public
+release exists.
+
+The official Pulp SDK archive is present at
+`/Users/danielraffel/Library/Logs/tone3000-release/lead-v004-2323/archives/pulp-sdk-darwin-arm64.tar.gz`
+with SHA-256
+`6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624`. The
+Vellum 0.2.13 archive has SHA-256
+`9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`. The
+private unsigned stage archive has SHA-256
+`ee220452d109c0d25132a3d9a2903274f38380c97461b79260759e0c8301e24e`.
+These are provenance inputs, not a release artifact.
+
+M5's 11-file timing kit is fully staged and all kit checks pass. It has not
+started a physical run. No qualifying live Logic, REAPER or Pro Tools receipt
+exists. The planned run needs about 40–45 minutes of setup and at least three
+hours of live playback across the required observations. The diagnostic kit
+cannot establish A2 realtime support by itself. A2 realtime remains unclaimed.
+
+The repaired signing script is
+`/Users/danielraffel/Library/Logs/tone3000-release/lead-v004-2323/private-five-0308/private_sign.py`
+with SHA-256
+`e9df69bec3c0850ddc44597aa091b9d7421f0e6710a6a45da59f66fc407f6ab3`. The
+private no-Fusion investigation is recorded in
+`/Users/danielraffel/Library/Logs/tone3000-release/lead-v004-2323/private-five-0308/no-fusion-signing-race-report-20261229T0558Z.md`
+with SHA-256
+`d6a4e13720f942836cdc57ed8ba35dfd88b9b754e729c0eef26e4eb637e87f72`. The
+original AAX race is understood. The only stable diagnostic receipt used a
+PACE sign-only helper under the Fusion installation, so it is excluded from
+release evidence under the current no-Fusion policy. The retail validator
+still requires a PACE-verified AAX for the release path.
+
+**Open gates** remain the physical A2 timing matrix, the exact live-host
+receipts, an approved no-Fusion PACE-signed AAX artifact or tool route,
+notarization/stapling/Gatekeeper for the corrected bytes, final Astra release
+review, and public publication. The best-case window is Tuesday Pacific only
+if the external signing route is supplied and the live run passes. This is a
+conditional estimate, not a release date.
+
+The 2026-12-29 private preflight replay passed the corrected SDK archive,
+117-library forbidden-marker scan, Vellum archive and five-format unsigned
+input checks. Its 580-byte transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/lead-v004-2323/private-five-0308/preflight-20261229T0604Z.log`
+with SHA-256
+`c6f013c3729e1b7282dbe11c4a8889abd843cc1ff9540aa9887e93e90d899b91`.
+This is preflight evidence only and does not create a signed or publishable
+artifact.
+
+### 2026-12-29 sign-only PACE receipt update
+
+The repository's documented default AAX path was used without a Fusion wrap
+operation. The pinned Pulp helper
+`/Users/danielraffel/agent-worktrees/t3k-release-pulp-v1321-2325/tools/scripts/sign_aax.sh`
+uses PACE `sign` with `--dsigharden`, verifies the vendor result as "signed, but
+not wrapped," and records `copy_protected: false`.
+
+The private five-format sign-only evaluation completed with signed receipt
+SHA-256 `8b33f95dff704621256ae384268d19c7d8e38180a38fcc5a10445a5bf6503e23` and
+approved-map SHA-256 `58f4073bd9b7e9d2ac0a3e12f92335f9e9fffe444960b0be5ed56adb3378c6b1`.
+The sign transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/lead-v004-2323/private-five-0308/sign-pulp-signonly-20261229T0608Z.log`
+with SHA-256 `7f49ac910e76c7c49273dd7be00b6901cd8fb82c9766fabd31a5eab76d6e5a45`.
+The AAX tree is `b528856b39b48fa5232b16ae8d5beec647dabb9bec97a04652b432673475a285`,
+with `pace_verified: true` and `copy_protected: false`.
+
+The independent Avid suite passed `describe_validation`, `load_unload`,
+`parameters`, `data_model`, and `parameter_traversal.random.fast`. Its
+transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/lead-v004-2323/private-five-0308/avid-pulp-signonly-20261229T0610Z.log`
+with SHA-256 `de4f368f3595af7b5737763440da401d6ac85f64cdebb6abf8009a23af342bfc`.
+The Avid result receipt has SHA-256
+`32d368ec1094a4f775a74b39ea1518733974eec5d7fa6de5183afcceba460ec8`.
+These are still private evaluation receipts until exact-head Astra review,
+notarization, live-host verification and publication are complete.
+
+### 2026-12-29 Astra receipt repair
+
+Astra HOLD `e61a072e4032794f2c840accc35cff9b9158210f2d7a3361ed59ea540dfcb42e`
+found that the earlier receipt described a six-argument adapter as discarding
+company and signer arguments. That receipt is superseded. The repaired private
+script removes the redundant adapter and calls the pinned Pulp helper directly.
+The repaired script SHA-256 is
+`d92e6fceee86851241cf07d1f1ada8351b05d6aedaa43056243bcc48d3151a05`.
+
+The fresh direct-helper sign-only evaluation has signed receipt SHA-256
+`f555f44440b3cac84cf30d00ece3b288017f40cdc800daa4a76859340c932985`, approved
+map SHA-256 `84fcf104c294c5dc173c834a07c56f1c120f62778ed93ce8cd0d7b62b8ec5fc0`,
+and AAX tree SHA-256
+`bbedf57640afa4da99c0d0a4810bb21d0a3be111fa24f7e39c230dfd4887ab2b`.
+The sign transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/lead-v004-2323/private-five-0308/sign-direct-helper-20261229T0614Z.log`
+with SHA-256 `bb3a2154184bea0d138a24f8355f4ba14f5104b2cf8a0dc7fbb46ab9c04ea0e1`.
+
+The direct-helper Avid suite passed all five checks. Its transcript is
+`/Users/danielraffel/Library/Logs/tone3000-release/lead-v004-2323/private-five-0308/avid-direct-helper-20261229T0615Z.log`
+with SHA-256 `358c11168f6ff264ecc893b9ad02c12196b87f0eadd5ed8f5be150c8e237d5ef`.
+The Avid result receipt has SHA-256
+`8d97e198041c08ca48b28cb1e482cfa0f1116d406b3a3c8dfaa40f28248890e5`.
+The new set records PACE signed/unwrapped, `copy_protected: false`, the exact
+helper path and hash, the full six-argument contract, vendor hash and driver
+hash. Astra exact-head re-review is required before this receipt set is treated
+as release evidence.
+
+Astra exact-head review of the direct-helper receipt set passed the contract
+repair. The report is
+`/Users/danielraffel/Library/Logs/tone3000-release/lead-v004-2323/private-five-0308/astra-review-direct-helper-20261229T0616Z.md`
+with SHA-256 `8cf9034fe3b80f50f8738b6a38447644c30198b7b64b356612b0025b5cd8720a`.
+It verified the driver, helper path/hash, complete six-argument contract,
+PACE signed/unwrapped state, `copy_protected: false`, and all five Avid groups.
+Its release verdict remains HOLD only for the physical A2/live-host receipts,
+corrected-byte notarization/stapling/Gatekeeper, and final publication.
