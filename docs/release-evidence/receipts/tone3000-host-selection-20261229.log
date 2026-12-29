@@ -5,3 +5,12 @@ owner_clearance=M5 timing matrix and live host run remain uncleared
 substitute=M1 cannot substitute for the M5 qualification target
 next_action=written M5 timing clearance in the lead coordination tab, then a2-split starts the matrix
 scope=read-only source and coordination recheck; no timing, DAW, build, install, or publication performed
+
+code_verification:
+  tools/release/a2_measured_timing.py sha256=b519e20be1b1752e10594967f23dc283de67399582ddfb669f0e95d15d0d2dcc lines=198-200,643-648
+    _EVIDENCE_ONLY = frozenset({"MacBookPro18,4-26C62-full.json", "MacBookPro18,4-26C62-lite.json"})
+    _cpp_record(... ) for filename ... if filename not in _EVIDENCE_ONLY
+  tools/release/a2_release_timing.py sha256=55271dece7e37596554c06becadccac58d1c4433eecc85ddc5cdb2ff04a9592d lines=35-45
+    supported_pair returns a Lite/Full pair only after excluding _EVIDENCE_ONLY and grouping by (model, build)
+  native/src/A2CalibrationResources.hpp sha256=d2adaa6b60157363029320ce3eaed2ac172022ba69e784f3147dce1110c1b895 lines=292-297
+    currentA2RecordId reads hw.model and kern.osversion before selecting the calibration record

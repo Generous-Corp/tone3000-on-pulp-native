@@ -3394,13 +3394,16 @@ notarization, or publication.
 
 The merged timing implementation explicitly marks the M1
 `MacBookPro18,4-26C62` Lite and Full records as `_EVIDENCE_ONLY` and omits them
-from measured approval output. M1 is therefore suitable for staging and
-inventory work only. It cannot substitute for the M5 qualification target.
+from measured approval output. The source-bound receipt includes the exact
+source file hashes and excerpts for that exclusion, the same-hardware pairing
+rule, and the `hw.model`/`kern.osversion` lookup. M1 is therefore suitable for
+staging and inventory work only. It cannot substitute for the M5 qualification
+target.
 The M5 coordinator still requires written timing clearance before the matrix
 or any live host run starts. The sanitized recheck is
 `docs/release-evidence/receipts/tone3000-host-selection-20261229.log` with
 SHA-256
-`dd8a07ecfc8849602dcb6f7b8cb40be70d245540d41ea105ef5ebbf8ab3f7aae`.
+`981ddfe22d0b72e1c17bb2b923ddec644d6fa076aeef4d533ae2c2b8f9e2b2b9`.
 
 This preserves the exact `hw.model` and `kern.osversion` ownership boundary.
 No timing, DAW, build, install, or publication was performed during this
