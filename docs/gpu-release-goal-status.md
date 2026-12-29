@@ -3280,3 +3280,30 @@ It verified the driver, helper path/hash, complete six-argument contract,
 PACE signed/unwrapped state, `copy_protected: false`, and all five Avid groups.
 Its release verdict remains HOLD only for the physical A2/live-host receipts,
 corrected-byte notarization/stapling/Gatekeeper, and final publication.
+
+### 2026-12-29 private installer preflight and notarization submission
+
+The direct-helper package driver passed its private-only checks with the
+corrected SDK, 117-library marker scan, Vellum archive, five-format inputs,
+PACE receipt, approved map and Avid result. Its driver SHA-256 is
+`2422d398a6461eaeb4e4344bdddf94352c15cfbc5f0e19c20018c1c8d171b910`. The
+unsigned assembly produced five clean components and 200 BOM records with no
+AppleDouble members. This private unsigned package is 93,199,637 bytes with
+SHA-256 `8ba6e6f22786ce4ddc27208cd06306e31854a1c10afbc818c40b4b178302437f`.
+
+The sign-only PACE package was created without a Fusion wrap operation. The
+private package is 93,212,732 bytes with SHA-256
+`6c6f4db86b51f5c1a2d51610825398ecb55203ba26f82eeb20dd878b7e3ae7dc` and its
+packaging receipt is 1,254 bytes with SHA-256
+`a8ae2c4456563c4b1de249bdd5ba1b707ff3dad2fc6de3a9b3ef1a2f87855153`. A
+second independent inspection passed all five strict codesign checks, the
+expanded 137-file marker scan, BOM checks, signed-tree pins, public-negative
+checks and staged/expanded PACE checks. Its unsigned-assembly transcript SHA-256
+is `0d7face9f25e1d0bc4e29f60398e2c5c93344f01737a185755dacaf4cef17e81` and
+its inspection transcript SHA-256 is
+`c5004d52f3b6ce952c7d5d4c16f1c9db0d383bc933c7672b3499376757b5cfbf`.
+
+This package retains the private evaluation title and CPU-A2/uncalibrated
+status. The public validator correctly rejects it for publication. Apple
+notarization submission has started for this private candidate. No submission
+acceptance, stapling, Gatekeeper result or public-release claim exists yet.
