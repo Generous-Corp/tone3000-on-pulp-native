@@ -3409,3 +3409,40 @@ SHA-256
 This preserves the exact `hw.model` and `kern.osversion` ownership boundary.
 No timing, DAW, build, install, or publication was performed during this
 recheck.
+
+## 2026-12-29 exact M5s four-format CPU-A2 package checkpoint
+
+M5s produced a separate four-format private package from the corrected CPU-A2
+source. This is a package-review checkpoint and does not replace the earlier
+five-format evidence or qualify v0.0.4 publication.
+
+- The package is identified by release-log name
+  `v004-cpu-f30ebb5/apple-only-package-no-aax-m5s/TONE3000-0.0.4-CPU-A2-Private-Test-0.0.4.pkg`.
+  It is 74,000,680 bytes with SHA-256
+  `253b14230db6294553d822649bba2ebd0d7d1208a55e89d6eb196df836f3f9c4`.
+- Astra exact-head review found exactly four payloads, AUv2, VST3, CLAP and
+  Standalone, with no AAX choice or payload. The expanded package has zero
+  AppleDouble files, zero `.DS_Store` files, zero unsafe BOM paths, zero
+  symlinks, zero setuid/setgid files and no installer scripts. All nested
+  Developer ID signatures and the Developer ID Installer signature validate.
+- Each payload embeds `pulp-build-info.json` with source
+  `f30ebb53f1eb366b551ec96a8cd4ff836a3a186f`, `source_git_dirty=false`, Pulp
+  SDK 1.321.0 archive
+  `6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624`, Pulp
+  source `235132f6f963a7aed8a2f1f8505a7eb780dca90f`, Vellum 0.2.13 archive
+  `9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`, and
+  `provenance_kind=release`. Shipping manifests make no A2, GPU or realtime
+  claim.
+- The exact package has no notarization ticket. `xcrun stapler validate`
+  reports no ticket and Gatekeeper rejects it as `Unnotarized Developer ID`.
+  It is held from installation, sharing and publication until notarization,
+  stapling, Gatekeeper validation and live-host checks pass. This package has
+  no AAX, so it cannot be the final five-format release.
+- PACE sign-only remains the approved route and explicitly does not use Fusion.
+  The package notarization and AAX signing gates are tracked separately. A
+  prior private five-format candidate has an accepted Apple ticket in the
+  historical evidence above, but that candidate is not interchangeable with
+  these corrected bytes.
+- The first documentation draft was closed because it was based on a stale
+  1,047-commit branch and produced a non-small diff. This checkpoint is based
+  directly on current `origin/main` and is intentionally a small unarmed PR.
