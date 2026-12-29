@@ -127,7 +127,10 @@ format, sample rate, block size and instance count. Use these fields in
 addition to every entry in the manifest's `matrix.required_receipts`, except
 `catalog_auth_persisted` and `explicit_logout`. The format's
 [sign-in record](#observe-sign-in-once-per-format) satisfies those two, and the
-cell names it in `signin_record_sha256`. The checker refuses a cell with any
+cell names it in `signin_record_sha256`. A release cell with
+[tier observations](#show-both-a2-tiers-in-every-release-cell) also leaves out
+`impulse_latency_frames`, `model_sha256` and `reported_pdc_samples`. Keep any
+impulse measurement in your own notes, not in the receipt. The checker refuses a cell with any
 other field, or with a sign-in or logout field at any depth.
 
 - Set `schema` to `tone3000.live-host-receipt.v1`, `status` to `verified`,
@@ -157,7 +160,8 @@ other field, or with a sign-in or logout field at any depth.
   `signin_record_sha256`. A cell carries no `catalog_auth_persisted`,
   `explicit_logout` or other sign-in or logout field.
   Exclude account data. Check audio independently of editor rendering.
-  Save the rendered output and its SHA-256, the measured impulse latency,
+  Save the rendered output and its SHA-256, the measured impulse latency (never in
+  a tier receipt),
   full tail, group membership, output order, deadlines and fallback results.
 - Record `GPU_or_CPU_path` and the exact `gpu_status_message`. In
   `fallback_eligibility_and_reason`, give a reason and set `eligible` to true

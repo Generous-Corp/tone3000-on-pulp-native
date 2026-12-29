@@ -69,7 +69,7 @@ def _audio(value, tier, host):
     if value.get("method") == "ear":
         require(set(value) == {"method", "no_audible_fault"} and value["no_audible_fault"] is True,
                 f"{tier} needs a listener who heard no fault")
-        return None
+        return None, None
     require(value.get("method") == "cpu_reference" and host != "standalone",
             f"{tier} needs a CPU reference comparison from a recording host, or a listener")
     require(set(value) == {"method", "capture", "reference", "residual_dbfs", "tolerance_dbfs"},
@@ -79,9 +79,9 @@ def _audio(value, tier, host):
             and residual <= tolerance <= MAX_TOLERANCE_DBFS,
             f"{tier} differs from the CPU reference beyond the stated tolerance")
     capture = _file(value["capture"], f"{tier} capture", RECORDINGS)
-    require(capture != _file(value["reference"], f"{tier} reference", RECORDINGS),
-            f"{tier} compares one file with itself")
-    return capture
+    reference = _file(value["reference"], f"{tier} reference", RECORDINGS)
+    require(capture != reference, f"{tier} compares one file with itself")
+    return capture, reference
 
 
 def _cpu_sample(value, name):
@@ -107,7 +107,7 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
     host, count = receipt["host"], receipt["instance_count"]
     separate = gpu_instances < count  # copies of the app, only some of which get the GPU
     previous_end, latest = created - MAX_FUTURE_SKEW, timestamp_value(receipt["receipt_timestamp_utc"])
-    screenshots, buttons, captures, last_text = set(), set(), [], None
+    screenshots, buttons, captures, references, last_text = set(), set(), [], set(), None
     copies = None  # process ids of the app copies, by instance, fixed by the first tier
     for tier in TIERS:
         row = object_value(tiers[tier], tier)
@@ -187,7 +187,9 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
             require(not screenshots & digests, f"{tier} reuses a screenshot")
             screenshots |= digests
         buttons |= shown["tier_screenshot"]
-        captures.append(_audio(row["audio"], tier, host))
+        capture, reference = _audio(row["audio"], tier, host)
+        captures.append(capture)
+        references.add(reference)
     require(captures[0] is None or captures[0] != captures[1], "Lite and Full name the same recording")
     status = receipt["gpu_status_message"]
     if isinstance(status, dict):
@@ -195,4 +197,4 @@ def check_tiers(receipt, *, created: datetime, added: int, model_sha256: str, mo
     require(status == last_text, "the cell status differs from its A2Full play_end status")
     # Two honest cells can show byte-identical crops of one selected button, so
     # only status screenshots, which carry counters, are compared across cells.
-    return screenshots - buttons, buttons, {capture for capture in captures if capture}
+    return screenshots - buttons, buttons, set(captures) - {None}, references - {None}

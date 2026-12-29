@@ -584,7 +584,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             for tier in ("A2Lite", "A2Full"):
                 for name in ("restart_start", "restart_end"):
                     sample = tiers[tier]["instances"][0][name]
-                    sample["text"] = sample["text"].replace("GPU audio", "GPU selected")
+                    sample["text"] = sample["text"].replace("GPU audio", "GPU selected").replace(
+                        "Fallback 0", "Fallback 1")
                 tiers[tier]["audio"] = {"method": "cpu_reference", "capture": self.recording(tier + "-capture"),
                                         "reference": self.recording(tier + "-reference"),
                                         "residual_dbfs": -101.0, "tolerance_dbfs": -95}
@@ -817,7 +818,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                                    for name, data in chunks)
             return b"FORM" + struct.pack(">I", len(body)) + body
         aiff = iff(b"AIFF", (b"COMM", struct.pack(">HIH", 1, 4, 16) + bytes(10)), (b"SSND", bytes(8 + 8)))
-        caf = (b"caff\0\1\0\0" + b"desc" + struct.pack(">q", 32) + bytes(32)
+        caf = (b"caff\0\1\0\0" + b"desc" + struct.pack(">qd4sIIIII", 32, 48000.0, b"lpcm", 0, 4, 1, 2, 16)
                + b"data" + struct.pack(">q", 12) + bytes(12))
         for whole, valid, empty in (
                 (is_image, (png("a"), jpeg), (b"\x89PNG\r\n\x1a\nshot", b"\xff\xd8\xff\xd9")),
@@ -831,6 +832,27 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             for data in empty:
                 with self.subTest(empty=data):
                     self.assertFalse(whole(data))
+        def wav_of(samples):
+            whole = bytearray(wav("ab"))
+            body = bytes(whole[8:-len(b"ab")])[:-4] + struct.pack("<I", len(samples)) + samples
+            return b"RIFF" + struct.pack("<I", len(body)) + body
+        self.assertTrue(is_recording(wav_of(b"abcd")))
+        self.assertFalse(is_recording(wav_of(b"abc")), "a partial frame")
+        self.assertFalse(is_recording(iff(b"AIFF", (b"COMM", struct.pack(">HIH", 1, 4, 16) + bytes(10)),
+                                          (b"SSND", struct.pack(">II", 8, 0) + bytes(8)))), "offset past the sound")
+        framed = (b"caff\0\1\0\0" + b"desc" + struct.pack(">qd4sIIIII", 32, 48000.0, b"lpcm", 0, 4, 1, 2, 16)[:]
+                  + b"data" + struct.pack(">q", -1) + bytes(4))
+        self.assertTrue(is_recording(framed + bytes(8)))
+        self.assertFalse(is_recording(framed + bytes(7)), "cut inside a frame")
+        padded = jpeg.replace(b"\xff\xc0", b"\xff\xff\xc0")
+        self.assertTrue(is_image(padded), "fill bytes before a marker are legal")
+        undefined = png("a").replace(zlib.compress(b"\0\0"), zlib.compress(b"\7\0"))
+        at = undefined.index(b"IDAT")
+        length = struct.unpack(">I", undefined[at - 4:at])[0]
+        undefined = (undefined[:at + 4 + length] + struct.pack(">I", zlib.crc32(undefined[at:at + 4 + length]))
+                     + undefined[at + 8 + length:])
+        self.assertFalse(is_image(undefined), "an undefined filter")
+
         broken = bytearray(png("a"))
         broken[-1] ^= 1
         self.assertFalse(is_image(bytes(broken)))
@@ -875,6 +897,16 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         entries[second] = compare(second, "take-one", "shared-cpu")
         with self.assertRaisesRegex(ValueError, "live recording is reused"):
             gate.verify_collection(self.approved, entries)
+        # One cell's recording is not another cell's CPU reference, in either order.
+        for captures in (("take-one", "take-two"), ("take-two", "take-one")):
+            entries[first] = compare(first, captures[0], "shared-cpu")
+            entries[second] = compare(second, captures[1], captures[0])
+            with self.subTest(captures=captures), self.assertRaisesRegex(ValueError, "live recording is reused"):
+                gate.verify_collection(self.approved, entries)
+            entries[first] = compare(first, captures[0], captures[1])
+            entries[second] = compare(second, captures[1], "shared-cpu")
+            with self.subTest(captures=captures), self.assertRaisesRegex(ValueError, "live recording is reused"):
+                gate.verify_collection(self.approved, entries)
 
     def test_every_combination_is_a_required_cell(self):
         self.assertEqual(gate.CELLS, set(product(gate.HOSTS, gate.RATES, gate.BLOCK_SIZES, gate.INSTANCE_COUNTS)))

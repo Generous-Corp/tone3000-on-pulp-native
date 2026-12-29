@@ -564,7 +564,7 @@ def _verify(approved, item, a2_binding):
     screenshots = None
     if "tier_observations" in receipt:
         created = re.sub(r"\+00:00$", "Z", text_value(manifest.get("created_utc"), "manifest creation time"))
-        screenshots, buttons, recorded = check_tiers(receipt, created=timestamp_value(created),
+        screenshots, buttons, recorded, references = check_tiers(receipt, created=timestamp_value(created),
                                   added=A2_ADDED_LATENCY[receipt["sample_rate"]],
                                   model_sha256=A2_MODEL_SHA256, model_ids=A2_MODEL_IDS,
                                   gpu_instances=gpu_instance_count(receipt["format"], receipt["instance_count"]),
@@ -605,7 +605,7 @@ def _verify(approved, item, a2_binding):
         "signin_record_sha256": item["signin_record_sha256"],
         **({"a2_capture_sha256": item["a2_capture_sha256"]} if a2_binding is not None else {}),
         **({"status_screenshot_sha256": sorted(screenshots), "tier_screenshot_sha256": sorted(buttons),
-           "live_capture_sha256": sorted(recorded)}
+           "live_capture_sha256": sorted(recorded), "cpu_reference_sha256": sorted(references)}
            if screenshots is not None else {}),
         "host": HOSTS[fmt], "host_identity": host_identity, "format": fmt,
         "sample_rate": receipt["sample_rate"], "block_size": receipt["block_size"],
@@ -621,7 +621,7 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
     require(isinstance(entries, list) and len(entries) == len(CELLS),
             f"expected exactly {len(CELLS)} release cells")
     binding = _a2_binding(approved, a2_tier, evidence)
-    observed, manifests, signins, hosts, results, shown, pressed, taken = set(), {}, {}, {}, [], set(), set(), set()
+    observed, manifests, signins, hosts, results, shown, pressed, taken, offline = set(), {}, {}, {}, [], set(), set(), set(), set()
     for item in entries:
         result = _verify(approved, object_value(item, "collection entry"), binding)
         fmt, host = result["format"], result["host"]
@@ -644,8 +644,11 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
                     "a status screenshot is reused as a tier button")
             # A CPU reference may serve several cells. A recording of the host may not.
             recorded = set(result["live_capture_sha256"])
-            require(not taken & recorded, "a live recording is reused between release cells")
+            references = set(result["cpu_reference_sha256"])
+            require(not taken & (recorded | references) and not offline & recorded,
+                    "a live recording is reused between release cells")
             taken |= recorded
+            offline |= references
             shown |= screenshots
             pressed |= buttons
         results.append(result)

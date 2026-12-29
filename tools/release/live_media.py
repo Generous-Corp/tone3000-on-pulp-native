@@ -37,17 +37,23 @@ def _png(data):
         return False
     stream = zlib.decompressobj()
     try:
-        rows = len(stream.decompress(pixels, 1 << 30))
+        rows = stream.decompress(pixels, 1 << 30)
     except zlib.error:
         return False
     # Interlaced passes add filter bytes, so only the plain layout has an exact size.
-    exact = height * (1 + (width * PNG_CHANNELS[color] * depth + 7) // 8)
-    return stream.eof and (rows >= exact if interlace else rows == exact)
+    line = 1 + (width * PNG_CHANNELS[color] * depth + 7) // 8
+    if interlace:
+        return stream.eof and len(rows) >= height * line
+    # Each line starts with one of the five filters the format defines.
+    return stream.eof and len(rows) == height * line and max(rows[::line]) <= 4
 
 
 def _jpeg(data):
     at, sized = 2, False
     while at + 4 <= len(data) and data[at] == 0xFF:
+        if data[at + 1] == 0xFF:  # a fill byte before the marker
+            at += 1
+            continue
         marker, length = data[at + 1], struct.unpack_from(">H", data, at + 2)[0]
         if length < 2 or at + 2 + length > len(data):
             return False
@@ -84,7 +90,8 @@ def _wav(data):
     if not found or len(found.get(b"fmt ", b"")) < 16:
         return False
     channels, rate, _, align = struct.unpack_from("<HIIH", found[b"fmt "], 2)
-    return bool(channels and rate and align) and len(found.get(b"data", b"")) >= align
+    sound = len(found.get(b"data", b""))
+    return bool(channels and rate and align) and sound > 0 and sound % align == 0
 
 
 def _aiff(data):
@@ -93,7 +100,9 @@ def _aiff(data):
     if not found or len(found.get(b"COMM", b"")) < 18:
         return False
     channels, frames, bits = struct.unpack_from(">HIH", found[b"COMM"])
-    sound = len(found.get(b"SSND", b"")) - 8
+    chunk = found.get(b"SSND", b"")
+    # The chunk opens with how far into itself the sound starts.
+    sound = len(chunk) - 8 - struct.unpack_from(">I", chunk)[0] if len(chunk) > 8 else 0
     if not (channels and frames and bits) or sound <= 0:
         return False
     # AIFC may compress, so only plain AIFF has a size the header fixes.
@@ -109,10 +118,14 @@ def _caf(data):
             length = len(data) - at
         if length < 0 or at + length > len(data):
             return False
-        found[kind] = length
+        found[kind] = data[at:at + length]
         at += length
-    # The data chunk starts with a four-byte edit count.
-    return found.get(b"desc") == 32 and found.get(b"data", 0) > 4
+    if len(found.get(b"desc", b"")) != 32:
+        return False
+    rate, _, _, packet, _, channels, _ = struct.unpack(">d4sIIIII", found[b"desc"])
+    # The data chunk starts with a four-byte edit count. A fixed packet size divides the rest.
+    sound = len(found.get(b"data", b"")) - 4
+    return rate > 0 and channels > 0 and sound > 0 and (not packet or sound % packet == 0)
 
 
 def is_recording(data):
