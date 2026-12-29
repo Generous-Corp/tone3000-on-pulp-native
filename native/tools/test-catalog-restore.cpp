@@ -111,6 +111,31 @@ int main() {
   require(!cancelled.update(Activity::catalogAction) && !cancelled.refreshing() &&
               cancelled.accessToken.empty() && cancelled.refreshToken.empty() && requests == 1 &&
               reads == 3, "cancelled lookup revived an old session");
+  int redirects = 0;
+  const auto redirected = t3k::downloadCatalogAsset(
+      "https://models.example.test/first.nam", {},
+      [&redirects](const std::string& endpoint, std::string_view) {
+        ++redirects;
+        if (redirects == 1) {
+          return pulp::runtime::HttpResponse{
+              .status_code = 302,
+              .headers = {{"LoCaTiOn", "https://models.example.test/final.nam"}}};
+        }
+        require(endpoint == "https://models.example.test/final.nam", "redirect target was not normalized");
+        return pulp::runtime::HttpResponse{.status_code = 200, .body = "model"};
+      },
+      [] { return false; });
+  require(redirected.error.empty() && redirected.bytes.size() == 5 && redirects == 2,
+          "mixed-case redirect header was not followed");
+  const auto failedRedirect = t3k::downloadCatalogAsset(
+      "https://models.example.test/fail.nam", {},
+      [](const std::string&, std::string_view) {
+        return pulp::runtime::HttpResponse{.status_code = 302,
+            .headers = {{"Location", "https://models.example.test/should-not-follow.nam"}},
+            .error = "transport failed"};
+      },
+      [] { return false; });
+  require(!failedRedirect.error.empty(), "transport error incorrectly followed redirect");
   for (auto submit : {
            +[](pulp::runtime::BackgroundJobFunction) -> pulp::runtime::BackgroundJobHandle { throw 1; },
            +[](pulp::runtime::BackgroundJobFunction) { return pulp::runtime::BackgroundJobHandle{}; }}) {

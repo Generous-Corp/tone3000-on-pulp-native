@@ -163,16 +163,6 @@ public:
     }
     if (!job_.is_finished()) return false;
     const auto response = std::exchange(response_, {});
-    if (!response->error.empty()) {
-      if (refreshing_) {
-        cancel();
-        refreshPolicy_.defer(now);
-        status = "Could not restore TONE3000 sign-in";
-      } else {
-        status = CatalogLoginIntent::startFailure(response->status_code, true, {});
-      }
-      return true;
-    }
     const auto reply = nlohmann::json::parse(response->body, nullptr, false);
     const auto text = [&reply](const char* key) -> std::string {
       if (!reply.is_object() || !reply.contains(key) || !reply[key].is_string()) return {};

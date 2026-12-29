@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -120,6 +121,7 @@ CatalogAsset downloadCatalogAsset(std::string url, std::string_view token,
     const bool firstParty = isCatalogAuthenticatedDownloadUrl(url);
     auto response = transfer(url, firstParty ? token : std::string_view{});
     if (cancelled()) break;
+    if (!response.error.empty()) break;
     if (response.ok() && !response.body.empty())
       return {.bytes = {response.body.begin(), response.body.end()}};
     if (firstParty && response.status_code == 401)
@@ -129,13 +131,27 @@ CatalogAsset downloadCatalogAsset(std::string url, std::string_view token,
     if (response.status_code == 429)
       return {.error = "TONE3000 is rate limiting downloads. Try again later."};
     if (response.status_code < 300 || response.status_code >= 400) break;
-    auto location = response.headers.find("location");
-    if (location == response.headers.end()) location = response.headers.find("Location");
-    if (location == response.headers.end()) break;
-    if (location->second.starts_with("/") && !location->second.starts_with("//"))
-      url = url.substr(0, url.find('/', 8)) + location->second;
+    std::string locationValue;
+    for (const auto& [key, value] : response.headers) {
+      if (key.size() != 8) continue;
+      bool matches = true;
+      constexpr std::string_view locationKey = "location";
+      for (std::size_t index = 0; index < locationKey.size(); ++index) {
+        if (std::tolower(static_cast<unsigned char>(key[index])) != locationKey[index]) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) {
+        locationValue = value;
+        break;
+      }
+    }
+    if (locationValue.empty()) break;
+    if (locationValue.starts_with("/") && !locationValue.starts_with("//"))
+      url = url.substr(0, url.find('/', 8)) + locationValue;
     else
-      url = location->second;
+      url = locationValue;
   }
   return {.error = "Could not download the model"};
 }

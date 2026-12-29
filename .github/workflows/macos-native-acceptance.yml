@@ -89,6 +89,9 @@ jobs:
           "$project/ci/test-catalog-http-linkage.sh" \
             "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" \
             "$T3K_SDK_ROOT"
+          "$project/ci/test-catalog-http-linkage.sh" \
+            "$build/AU/TONE3000 Native Preview.component/Contents/MacOS/TONE3000 Native Preview" \
+            "$T3K_SDK_ROOT"
       - name: Check hosted audio and state restore
         shell: bash
         run: |

@@ -6,7 +6,18 @@ sdk=${2:?usage: $0 <macOS-binary> <pulp-sdk-prefix>}
 
 test -f "$binary"
 test -f "$sdk/lib/cmake/Pulp/PulpTargets.cmake"
-if otool -L "$binary" | grep -q 'libcurl'; then
+otool_output=$(otool -L "$binary" 2>&1) || {
+  echo "FAIL: otool could not inspect $binary" >&2
+  printf '%s\n' "$otool_output" >&2
+  exit 1
+}
+dependency_rows=$(printf '%s\n' "$otool_output" | tail -n +2)
+if ! printf '%s\n' "$dependency_rows" | grep -Eq '^[[:space:]]+[^[:space:]].*\.dylib'; then
+  echo "FAIL: otool produced no dependency rows for $binary" >&2
+  printf '%s\n' "$otool_output" >&2
+  exit 1
+fi
+if printf '%s\n' "$dependency_rows" | grep -q 'libcurl'; then
   echo "FAIL: $binary still links libcurl" >&2
   exit 1
 fi
