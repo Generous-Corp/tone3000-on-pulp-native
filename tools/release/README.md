@@ -227,8 +227,13 @@ permitted link is `Contents/Resources/__Pace_Eden/Signatures/codesign.dsig`
 to the regular signature file inside that signed bundle. Both entries must
 appear in the BOM with matching modes, path spelling and link text. Regular
 payload files cannot have extra hardlinks. PackageInfo, Distribution and
-the embedded PACE plist must agree. The validator also requires a successful
-`wraptool verify` on the signed AAX. Only these PACE paths may use the
+the embedded PACE plist must agree. The read-only vendor verifier must exit
+successfully, confirm the digital signature and report “The binary was signed,
+but not wrapped.” A missing, contradictory or unrecognized report stops
+validation. The installer receipt binds `pace_verified: true` and
+`copy_protected: false` to the verified AAX bundle digest. Both the live and
+publication checks require those booleans, so earlier receipts need fresh
+validation of the same installer. Only these PACE paths may use the
 reserved names, including `Signatures`. Both subtrees have a fixed inventory. The nested bundle contains
 only its Info.plist, executable, CodeResources and regular signature file.
 

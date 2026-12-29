@@ -124,7 +124,11 @@ observations and verify the signing, SDK and provider evidence separately.
 
 Leave the prepared manifest unchanged. Write a separate JSON receipt per
 format, sample rate, block size and instance count. Use these fields in
-addition to every entry in the manifest's `matrix.required_receipts`.
+addition to every entry in the manifest's `matrix.required_receipts`, except
+`catalog_auth_persisted` and `explicit_logout`. The format's
+[sign-in record](#observe-sign-in-once-per-format) satisfies those two, and the
+cell names it in `signin_record_sha256`. The checker refuses a cell with any
+other field, or with a sign-in or logout field at any depth.
 
 - Set `schema` to `tone3000.live-host-receipt.v1`, `status` to `verified`,
   and `claims` to `{"live_host_verification": true, "realtime_a2": false}`
@@ -143,8 +147,11 @@ addition to every entry in the manifest's `matrix.required_receipts`.
   `loaded_module_identity.process_id`, `module_path`, `bundle_path` and
   `bundle_sha256` to the correct process and installed bundle. Record the
   executable digest in `loaded_module_sha256`.
-- Verify editor open, close and reopen, sign-in persistence after a fresh
-  host restart, model changes, explicit logout and state restoration.
+- Verify editor open, close and reopen, model changes and state restoration
+  after a fresh host restart. Name the format's
+  [sign-in record](#observe-sign-in-once-per-format) in
+  `signin_record_sha256`. A cell carries no `catalog_auth_persisted`,
+  `explicit_logout` or other sign-in or logout field.
   Exclude account data. Check audio independently of editor rendering.
   Save the rendered output and its SHA-256, the measured impulse latency,
   full tail, group membership, output order, deadlines and fallback results.
@@ -245,6 +252,15 @@ Use one row per independent instance, including for a single instance.
   Record the exact Audio Stats line and counts for each instance. The first
   instance supplies the top-level `gpu_status_message`. A missed deadline or
   fallback rejects the cell.
+
+The Audio Stats line also names the worker of the A2 stage, for example
+`GPU audio · GPU blocks 40 · Fallback 0 · A2 workers realtime 1 · SDK fallback 0 · +768 samples`.
+Copy it unchanged. `Fallback` counts audio blocks from the CPU, while
+`SDK fallback` counts A2 stages on the SDK's own worker because the system
+did not grant the plug-in's worker its priority. Every instance must show
+`A2 workers realtime 1 · SDK fallback 0`. A receipt can record another count,
+but that cell does not qualify, even with uninterrupted GPU delivery. The
+approved timing evidence does not cover the SDK's worker.
 
 The operator still has to check the model selection in each open instance
 and compare the recorded audio to the saved digests. The verifier cannot
@@ -353,6 +369,38 @@ Keep the exact text, callback trace and rendered audio hashes with the
 observation. If preparation or callback size cannot be established, mark
 it unknown. A loop test does not replace any required runtime cell.
 
+## Observe sign-in once per format
+
+Sign-in is observed once in each of the five formats, not once per cell. The
+person who owns the account signs in. Start signed out, sign in, load a catalog
+tone, restart the host and check that the session persisted. Then sign out,
+restart and check that the logout persisted. Write what was seen to one JSON
+record with exactly these fields.
+
+| Field | Value |
+| --- | --- |
+| `schema` | `tone3000.live-signin-record.v1` |
+| `status` | `verified` |
+| `format`, `host` | The pair from `matrix.host_formats` |
+| `plugin_bundle_sha256` | The installed bundle, as in the manifest's `plugin.sha256` |
+| `source_commit` | The approved source commit |
+| `manifest_sha256` | SHA-256 of the format's approved prepared manifest |
+| `recorded_timestamp_utc` | UTC ending in `Z`, after the manifest was prepared |
+| `catalog_auth_persisted` | `true` or `{"passed":true}` |
+| `explicit_logout` | `true` or `{"passed":true}` |
+
+Prepare the format's one manifest before signing in. The record names that
+manifest by SHA-256 and must be dated at or after it, so a manifest prepared
+again, for example for another host build, needs a new sign-in observation.
+
+Keep account names, codes, URLs, tokens and client identifiers out of it. Pin
+its SHA-256 like a receipt. The manifest's `required_receipts` still names the
+two sign-in fields, and this record supplies them for every cell of the format.
+The verifier refuses a cell without the record, a record of another format,
+host, installed bundle, source commit or manifest, a changed record, a cell that states
+sign-in or logout itself, and a collection with two records for one format.
+An observation of one format says nothing about another.
+
 ## Check the receipts on the installed machine
 
 ```sh
@@ -360,12 +408,13 @@ python3 -B tools/release/verify_live_host_receipt.py \
   --installer-receipt "$APPROVED_RECEIPT" \
   --installer-receipt-sha256 "$APPROVED_RECEIPT_SHA256" \
   --manifest "$MANIFEST" --manifest-sha256 "$MANIFEST_SHA256" \
-  --receipt "$RECEIPT" --receipt-sha256 "$RECEIPT_SHA256"
+  --receipt "$RECEIPT" --receipt-sha256 "$RECEIPT_SHA256" \
+  --signin-record "$SIGNIN_RECORD" --signin-record-sha256 "$SIGNIN_RECORD_SHA256"
 ```
 
 For the collection, prepare a JSON list of objects with `manifest`,
-`manifest_sha256`, `receipt` and `receipt_sha256`. Use absolute paths for
-the two files. Use the same approved manifest bytes across a format's 18
+`manifest_sha256`, `receipt`, `receipt_sha256`, `signin_record` and
+`signin_record_sha256`. Use absolute paths for the three files. Use the same approved manifest bytes across a format's 18
 observations and the same REAPER build in both sessions.
 
 ```sh
@@ -385,7 +434,8 @@ alone establishes neither realtime support nor release readiness.
 The ordinary collection above checks matrix coverage without requiring an
 A2 observation. For an A2 tier collection, add `a2_capture` (absolute file
 path) and `a2_capture_sha256` to **each** collection entry before pinning
-the collection. Use only those three file and digest pairs per entry.
+the collection. Use only those four file and digest pairs per entry: manifest,
+receipt, sign-in record and capture.
 The result includes the checked capture pin per cell.
 For one A2 cell, add the tier and three calibration options shown below
 to the single-cell command, plus

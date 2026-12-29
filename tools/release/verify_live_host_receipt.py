@@ -25,9 +25,10 @@ import live_a2_capture
 import validate_v004 as installer
 from live_receipt_schema import (
     BLOCK_SIZES, INSTANCE_COUNTS, MAX_FUTURE_SKEW, MAX_RECEIPT_AGE,
-    PINNED_FIXTURE_SHA256, RATES, REQUIRED_RECEIPT_FIELDS,
-    digest_value, object_value, observation_value, path_name, require, text_value, timestamp_value,
-    grouped_identities, validate_a1_gpu_binding, validate_required_observation,
+    PINNED_FIXTURE_SHA256, RATES, REQUIRED_RECEIPT_FIELDS, SIGNIN_FIELDS, SIGNIN_RECORD_FIELDS,
+    SIGNIN_SCHEMA, RESULT_FIELDS,
+    a2_worker_counts, digest_value, object_value, observation_value, path_name, require, text_value, timestamp_value,
+    grouped_identities, REQUIRED_PROVENANCE, validate_a1_gpu_binding, validate_required_observation, STRICT_OBSERVATIONS,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "native" / "tools"))
@@ -44,7 +45,18 @@ CELLS = set(product(HOSTS, RATES, BLOCK_SIZES, INSTANCE_COUNTS))
 HOST_IDS = {"standalone": installer.BUNDLE_ID, "logic": "com.apple.logic10",
             "reaper": "com.cockos.reaper", "pro_tools": "com.avid.ProTools"}
 HOST_FIELDS = ("path", "bundle_id", "version", "build")
-CELL_INPUTS = ("manifest", "manifest_sha256", "receipt", "receipt_sha256", "a2_capture", "a2_capture_sha256")
+ORDINARY_INPUTS = ("manifest", "manifest_sha256", "receipt", "receipt_sha256",
+                   "signin_record", "signin_record_sha256")
+CELL_INPUTS = ORDINARY_INPUTS + ("a2_capture", "a2_capture_sha256")
+# Matched against a key with its separators removed, so no spelling slips past.
+SIGNIN_CLAIM = re.compile(r"catalogauth|log(ged|s)?(in|out)|sign(ed|s)?(in|out)(?!g)")
+# What a cell records itself, and everything an ordinary cell may state.
+# A2 tier cells have their own closed set.
+CELL_RECEIPT_FIELDS = REQUIRED_RECEIPT_FIELDS.difference(SIGNIN_FIELDS) | {"signin_record_sha256"}
+ORDINARY_RECEIPT_FIELDS = CELL_RECEIPT_FIELDS | {
+    "schema", "status", "claims", "prepared_only", "diagnostic_only", "blocking_readback",
+    "diagnostic_probe", "private_probe", "host", "format", "package_sha256", "provenance",
+    "render_source", "model_sha256", "reported_pdc_samples", "a1_gpu_binding"}
 # The fixed qualification fixture contains both children. The file digest
 # alone cannot identify which child the operator selected.
 # One A2 stage per independent instance. Five lead quanta plus one
@@ -58,6 +70,22 @@ A2_MODEL_IDS = {
     "A2Full": "tone3000-a2-full-1-bfe83dd1e3054eedc1ac98c388735ddb379ce1ba70ce2359785d4b965aa73949",
 }
 UNINTERRUPTED_GPU = re.compile(r"GPU audio · GPU blocks [1-9][0-9]* · Fallback 0 · \+[1-9][0-9]* samples")
+
+
+def a2_status(blocks, added):
+    """The full Audio Stats line of a processor whose single A2 stage plays from the GPU."""
+    return f"GPU audio · GPU blocks {blocks} · Fallback 0 · A2 workers realtime 1 · SDK fallback 0 · +{added} samples"
+
+
+UNINTERRUPTED_A2 = re.compile(re.escape(a2_status("N", "N")).replace("N", "[1-9][0-9]*"))
+
+
+def check_a2_worker(status, stages=1):
+    """Every A2 stage needs its own worker. The timing evidence covers no other one."""
+    workers = a2_worker_counts(status)
+    require(workers is not None and sum(workers) == stages, "A2 status must name one worker for each A2 stage")
+    require(workers[1] == 0, "an A2 stream on the SDK's fallback worker does not qualify: "
+            "the approved timing evidence does not cover that worker")
 
 
 def read_json(path: Path, pin=None):
@@ -99,6 +127,9 @@ def read_installer(path, pin):
     return approved
 
 
+PROVENANCE_FIELDS = {*REQUIRED_PROVENANCE, "codesign_identity"}
+
+
 def check_provenance(approved, manifest, receipt):
     expected = dict(source_commit=approved.source, pulp_version=approved.sdk,
                     pulp_source_commit=approved.pulp, pulp_sdk_archive_sha256=approved.sdk_archive_sha256,
@@ -107,6 +138,8 @@ def check_provenance(approved, manifest, receipt):
             "receipt package SHA-256 differs from approved installer")
     for row in (manifest, receipt):
         provenance = object_value(row.get("provenance"), "provenance")
+        require(set(provenance) <= PROVENANCE_FIELDS and all(item is None or type(item) is str for item in provenance.values()),
+                "unexpected fields in provenance")
         observation_value(provenance, "provenance")
         for key, value in expected.items():
             require(provenance.get(key) == value, f"provenance {key} differs from approved installer")
@@ -153,7 +186,7 @@ def check_observations(manifest, receipt, provenance):
             and claims.get("live_host_verification") is True and type(claims.get("realtime_a2")) is bool,
             "expected explicit live host and A2 claims")
     check_matrix(object_value(manifest.get("matrix"), "matrix"))
-    for field in REQUIRED_RECEIPT_FIELDS:
+    for field in REQUIRED_RECEIPT_FIELDS.difference(SIGNIN_FIELDS):
         validate_required_observation(receipt.get(field), field, provenance, receipt.get("instance_count"))
 
     recorded = timestamp_value(receipt["receipt_timestamp_utc"])
@@ -193,11 +226,12 @@ def check_observations(manifest, receipt, provenance):
                 "A2 model SHA-256 cannot be zero")
         require(selected == "gpu" and label == "gpu audio"
                 and receipt.get("a2_model_variant") in A2_MODEL_IDS
-                and UNINTERRUPTED_GPU.fullmatch(status)
                 and receipt.get("a2_realtime_basis") == "live_host_observation"
                 and receipt.get("a2_execution_mode") == "live_realtime_host"
                 and receipt.get("render_source") == "live_realtime_host",
                 "A2 claims require a live GPU host observation")
+        check_a2_worker(status)
+        require(UNINTERRUPTED_A2.fullmatch(status), "A2 claims require an uninterrupted live GPU status")
         added = A2_ADDED_LATENCY[receipt["sample_rate"]]
         require(status.endswith(f" · +{added} samples"), "incorrect A2 added latency for host rate")
     else:
@@ -219,6 +253,109 @@ def check_observations(manifest, receipt, provenance):
     else:
         require(not a1_fields, "A1 binding requires GPU delivery without an A2 claim")
     return selected
+
+
+def _keys(value):
+    """Every object key in a JSON value, at any depth."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _keys(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _keys(item)
+
+
+# The only objects a cell may hold, each with its only keys, in every spelling
+# the validators accept. None is a plain value, a dict is a further closed
+# object and a list holds plain values or the objects its one shape names.
+_RESULT = dict.fromkeys(RESULT_FIELDS)
+_MEMBERS = [{**_RESULT, **dict.fromkeys(("instance_id", "instance", "id", "index", "name"))}]
+
+
+def _object(*keys, **nested):
+    return {**_RESULT, **dict.fromkeys(keys), **nested}
+
+
+CELL_SHAPES = {
+    "claims": dict.fromkeys(("live_host_verification", "realtime_a2")),
+    "host_version_and_build": _object("present", "path", "bundle_id", "version", "build"),
+    "plugin_format_and_path": _object("format", "path"),
+    "loaded_module_identity": _object("module_path", "bundle_path", "bundle_sha256", "process_id"),
+    "grouped_instance_membership_and_sequence": _object(**dict.fromkeys(
+        ("membership", "members", "groups", "instance_membership", "sequence", "output_sequence", "order"),
+        _MEMBERS)),
+    "fallback_eligibility_and_reason": _object("eligible", "gpu_eligible", "reason", "eligibility_reason"),
+    "grouped_deadline_and_fallback": _object("deadline_met", "within_deadline",
+                                             fallback=_RESULT, fallback_result=_RESULT),
+    "sdk_pulp_vellum_archive_digests": _object(
+        "pulp_sdk_archive_sha256", "vellum_archive_sha256",
+        pulp=_object("archive_sha256"), vellum=_object("archive_sha256")),
+    "gpu_status_message": _object("path", "selected_path", "message"),
+    "GPU_or_CPU_path": _object("path", "selected_path"),
+    "a1_gpu_binding": dict.fromkeys(("model_sha256", "model_sample_rate", "profile", "stage_count",
+                                     "lead_blocks", "stage_delay_samples", "reported_pdc_samples",
+                                     "gpu_added_latency_samples")),
+    **{name: _RESULT for name in STRICT_OBSERVATIONS.difference(SIGNIN_FIELDS)},
+}
+
+
+def _closed(value, shape, name):
+    """Refuse any key or nested value the shape does not name, so no second result fits."""
+    if isinstance(value, dict):
+        require(isinstance(shape, dict) and set(value) <= set(shape), f"unexpected fields in {name}")
+        for key, item in value.items():
+            _closed(item, shape[key], f"{name}.{key}")
+    elif isinstance(value, list):
+        require(isinstance(shape, list), f"unexpected list in {name}")
+        for item in value:
+            if isinstance(item, dict):
+                _closed(item, shape[0], name)
+            else:
+                require(type(item) in (str, int), f"unexpected list in {name}")
+
+
+def check_signin(approved, manifest, manifest_pin, receipt, record, pin, fmt):
+    """Bind a cell to the one sign-in observation of its format, build and source."""
+    claimed = sorted({key for key in _keys(receipt) if key != "signin_record_sha256"
+                      and SIGNIN_CLAIM.search(re.sub(r"[^a-z0-9]", "", key.casefold()))})
+    require(not claimed, f"a cell cannot carry sign-in observations: {', '.join(claimed)}")
+    if not receipt["claims"]["realtime_a2"]:
+        unknown = sorted(set(receipt) - ORDINARY_RECEIPT_FIELDS)
+        require(not unknown, f"unexpected receipt fields: {', '.join(unknown)}")
+    for name, value in receipt.items():
+        # The A2 rows are closed where they are checked; provenance in check_provenance.
+        if name != "provenance" and not (receipt["claims"]["realtime_a2"] and name.startswith("a2_")):
+            _closed(value, CELL_SHAPES.get(name), name)
+    if not receipt["claims"]["realtime_a2"] and "reported_pdc_samples" in receipt:
+        pdc = receipt["reported_pdc_samples"]
+        require(type(pdc) is int and pdc >= 0, "reported PDC must be a whole number of samples")
+        bound = receipt.get("a1_gpu_binding", {}).get("reported_pdc_samples", pdc)
+        require(pdc == bound, "receipt PDC contradicts the A1 binding")
+    stated = object_value(manifest.get("provenance"), "provenance")
+    require(all(key in stated and stated[key] == value for key, value in receipt["provenance"].items()),
+            "receipt provenance states something the manifest does not")
+    require(receipt.get("signin_record_sha256") == pin, "cell names another sign-in record")
+    require(set(record) == SIGNIN_RECORD_FIELDS, "expected exact sign-in record fields")
+    require(record["schema"] == SIGNIN_SCHEMA and record["status"] == "verified",
+            "expected a completed sign-in record")
+    require(record["format"] == fmt and record["host"] == HOSTS[fmt],
+            "sign-in record is for another format or host")
+    require(record["plugin_bundle_sha256"] == approved.bundle_sha256_by_format[fmt],
+            "sign-in record is for another installed bundle")
+    require(record["source_commit"] == approved.source, "sign-in record is for another source commit")
+    require(record["manifest_sha256"] == manifest_pin, "sign-in record is for another prepared manifest")
+    for field in SIGNIN_FIELDS:
+        value = record[field]
+        require(value is True or (isinstance(value, dict) and set(value) == {"passed"}
+                                  and value["passed"] is True),
+                f"sign-in record {field} must be true or {{\"passed\":true}}")
+    recorded = timestamp_value(record["recorded_timestamp_utc"])
+    created = timestamp_value(re.sub(r"\+00:00$", "Z", text_value(manifest.get("created_utc"), "manifest creation time")))
+    now = datetime.now(timezone.utc)
+    require(now - MAX_RECEIPT_AGE <= recorded <= now + MAX_FUTURE_SKEW
+            and created <= recorded,
+            "sign-in record time outside prepared observation window")
 
 
 def check_host(manifest, receipt, fmt):
@@ -372,8 +509,8 @@ def _verify_a2_receipt(receipt, tier):
         require(type(lane["fallback_blocks"]) is int and lane["fallback_blocks"] == 0,
                 f"A2 lane {index} reports fallback delivery")
         blocks = lane["gpu_blocks"]
-        require(type(blocks) is int and blocks > 0 and
-                lane["gpu_status"] == f"GPU audio · GPU blocks {blocks} · Fallback 0 · +{added} samples",
+        check_a2_worker(text_value(lane["gpu_status"], "A2 lane status"), binding["active_a2_gpu_stages"])
+        require(type(blocks) is int and blocks > 0 and lane["gpu_status"] == a2_status(blocks, added),
                 f"A2 lane {index} needs matching GPU blocks and status")
         require(lane["deadline_met"] is True, f"A2 lane {index} missed its deadline")
         outputs.add(output)
@@ -417,20 +554,24 @@ def _verify(approved, item, a2_binding):
                 "incorrect or missing A2 total host PDC")
         require(digest_value(receipt.get("rendered_output_sha256"), "A2 rendered output") != "0" * 64,
                 "expected nonzero A2 rendered output")
-        require(set(item) <= set(CELL_INPUTS), "unexpected A2 cell input fields")
         live_a2_capture.check_receipt_fields(receipt)
     else:
         require("a2_capture" not in item and "a2_capture_sha256" not in item,
                 "capture requires an explicit A2 tier")
+    require(set(item) <= set(CELL_INPUTS if a2_binding is not None else ORDINARY_INPUTS),
+            "unexpected cell input fields")
     fmt = text_value(receipt.get("format"), "format")
     require(fmt in HOSTS, "unsupported format")
     host_identity = check_host(manifest, receipt, fmt)
     check_installed(approved, manifest, receipt, fmt)
+    check_signin(approved, manifest, item["manifest_sha256"], receipt, pinned("signin_record"),
+                 item["signin_record_sha256"], fmt)
     if a2_binding is not None:
         live_a2_capture.verify(pinned("a2_capture"), receipt)
     return {
         "mechanical_schema_check": "passed",
         "manifest_sha256": item["manifest_sha256"], "receipt_sha256": item["receipt_sha256"],
+        "signin_record_sha256": item["signin_record_sha256"],
         **({"a2_capture_sha256": item["a2_capture_sha256"]} if a2_binding is not None else {}),
         "host": HOSTS[fmt], "host_identity": host_identity, "format": fmt,
         "sample_rate": receipt["sample_rate"], "block_size": receipt["block_size"],
@@ -446,12 +587,14 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
     require(isinstance(entries, list) and len(entries) == len(CELLS),
             f"expected exactly {len(CELLS)} release cells")
     binding = _a2_binding(approved, a2_tier, evidence)
-    observed, manifests, hosts, results = set(), {}, {}, []
+    observed, manifests, signins, hosts, results = set(), {}, {}, {}, []
     for item in entries:
         result = _verify(approved, object_value(item, "collection entry"), binding)
         fmt, host = result["format"], result["host"]
         require(manifests.setdefault(fmt, result["manifest_sha256"]) == result["manifest_sha256"],
                 "multiple inventories for one format")
+        require(signins.setdefault(fmt, result["signin_record_sha256"]) == result["signin_record_sha256"],
+                "multiple sign-in records for one format")
         require(hosts.setdefault(host, result["host_identity"]) == result["host_identity"],
                 "host build changed across formats")
         cell = (fmt, result["sample_rate"], result["block_size"], result["instance_count"])
