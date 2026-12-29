@@ -449,8 +449,11 @@ same order.
 Play for at least 30 seconds between `play_start` and `play_end`, stop and
 restart, then play for at least 30 seconds between `restart_start` and
 `restart_end`. In each pair GPU blocks must increase and Fallback must not. A
-playing sample reads `GPU audio`. After the restart `GPU selected` is also
-accepted, because an earlier fallback changes the label. Counts of late stops
+playing sample reads `GPU audio` with `Fallback 0`: the plug-in counts no CPU
+block while it starts. After the restart `GPU selected` is also
+accepted with a `Fallback` count above 0, because an earlier fallback changes the
+label. A line the plug-in cannot print, such as `GPU audio` with a fallback, is
+refused, and so is a count that rises between two samples. Counts of late stops
 are not shown by the plug-in and are not recorded.
 
 Screenshots must be whole PNG or JPEG images and recordings WAV, AIFF or CAF

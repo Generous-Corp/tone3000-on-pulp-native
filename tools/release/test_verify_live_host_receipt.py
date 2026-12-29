@@ -669,7 +669,25 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                      line.replace("realtime 1 · SDK fallback 0", "realtime 0 · SDK fallback 1"),
                      line.replace("realtime 1", "realtime 2")):
             self.refuse("does not show A2 audio", edit("play_end", text=text))
-        self.refuse("no new fallback", edit("play_end", text=line.replace("Fallback 0", "Fallback 1")))
+        selected = line.replace("GPU audio", "GPU selected")
+        for text in (line.replace("Fallback 0", "Fallback 1"), selected):
+            self.refuse("never prints together", edit("restart_end", text=text))
+        for text in (line.replace("blocks 150", "blocks 0150"), selected.replace("Fallback 0", "Fallback 01")):
+            self.refuse("does not show A2 audio", edit("restart_end", text=text))
+
+        def rising(tiers, _):
+            row = tiers["A2Lite"]["instances"][0]
+            for name, count in (("restart_start", 1), ("restart_end", 2)):
+                row[name]["text"] = row[name]["text"].replace("GPU audio", "GPU selected").replace(
+                    "Fallback 0", f"Fallback {count}")
+        self.refuse("no new fallback", rising)
+
+        def earlier(tiers, _):
+            row = tiers["A2Lite"]["instances"][0]
+            for name in ("restart_start", "restart_end"):
+                row[name]["text"] = row[name]["text"].replace("GPU audio", "GPU selected").replace(
+                    "Fallback 0", "Fallback 1")
+        self.tiers(earlier)
         self.refuse("more GPU blocks", edit("play_end", text=line.replace("150", "100")))
         def short(tiers, _):
             row = tiers["A2Lite"]["instances"][0]
@@ -750,7 +768,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 (sample(0, "play_end", busy + " · GPU blocks 5"), "another program uses"),
                 (sample(0, "play_end", "CPU audio · A2 failed · " + busy), "another program uses"),
                 (sample(0, "play_end", "CPU audio · GPU preferred · Not " + busy.split(" · ")[2]), "another program uses"),
-                (sample(0, "play_end", "CPU fallback · GPU blocks 05 · Fallback 1 · A2 GPU in use · +768 samples"),
+                (sample(0, "play_end", "CPU fallback · GPU blocks 01 · Fallback 1 · A2 GPU in use · +768 samples"),
                  "another program uses"),
                 (sample(0, "play_end", busy + " · A2 workers realtime 1 · SDK fallback 0"),
                  "another program uses"),

@@ -26,15 +26,15 @@ SAMPLE_SPREAD_SECONDS = 10
 TIER_FIELDS = {"tier", "result", "model_sha256", "model_id", "restart", "instances", "audio"}
 INSTANCE_FIELDS = {"index", "instance_id", "tier_screenshot", *SAMPLES}
 OTHER_PROGRAM = ("Another app is using A2 GPU audio. Using CPU.", "A2 GPU in use")
+COUNT = r"(?:0|[1-9][0-9]*)"  # as the plug-in prints a number
 _BUSY = "(?:" + "|".join(map(re.escape, OTHER_PROGRAM)) + ")"
 # The two full Audio Stats lines of a copy that another program keeps off the GPU.
 CPU_STATUS = (rf"CPU audio · GPU preferred · {_BUSY}",
-              rf"CPU fallback · GPU blocks (?P<blocks>[0-9]+) · Fallback [0-9]+(?: · CPU NAM [0-9]+)?"
-              rf" · {_BUSY} · \+[0-9]+ samples")
+              rf"CPU fallback · GPU blocks 0 · Fallback {COUNT}(?: · CPU NAM {COUNT})?"
+              rf" · {_BUSY} · \+{COUNT} samples")
 # The full Audio Stats line of one A2 stage on the plug-in's own worker (verifier: a2_status).
-STATUS = (r" · GPU blocks ([0-9]+) · Fallback ([0-9]+)"
+STATUS = (rf" · GPU blocks ({COUNT}) · Fallback ({COUNT})"
           r" · A2 workers realtime 1 · SDK fallback 0 · \+{added} samples")
-
 
 IMAGES = (is_image, "a whole PNG or JPEG image")
 RECORDINGS = (is_recording, "a WAV, AIFF or CAF recording with audio in it")
@@ -57,6 +57,9 @@ def _sample(value, name, labels, added):
     require(set(value) == {"utc", "text", "screenshot"}, f"expected exact fields in {name}")
     found = re.fullmatch(f"(?:{labels}){STATUS.format(added=added)}", text_value(value["text"], f"{name} text"))
     require(found, f"{name} does not show A2 audio on the GPU: {value['text']}")
+    # The plug-in says "GPU selected" from a stream's first CPU block on, and "GPU audio" only before it.
+    require(value["text"].startswith("GPU selected") == (found[2] != "0"),
+            f"{name} shows a label and a fallback count the plug-in never prints together: {value['text']}")
     return (timestamp_value(value["utc"]), int(found[1]), int(found[2]),
             _file(value["screenshot"], f"{name} screenshot", IMAGES))
 
@@ -87,7 +90,7 @@ def _cpu_sample(value, name):
     require(set(value) == {"utc", "text", "screenshot"}, f"expected exact fields in {name}")
     text = text_value(value["text"], f"{name} text")
     found = next(filter(None, (re.fullmatch(form, text) for form in CPU_STATUS)), None)
-    require(found and not int(found.groupdict().get("blocks") or 0),
+    require(found,
             f"{name} does not show that another program uses the GPU: {text}")
     return (timestamp_value(value["utc"]), None, None, _file(value["screenshot"], f"{name} screenshot", IMAGES))
 
