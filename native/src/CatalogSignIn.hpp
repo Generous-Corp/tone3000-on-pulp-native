@@ -83,6 +83,7 @@ public:
   std::string accessToken;
 
 private:
+  friend struct LevelControlsTestAccess;
   using Clock = std::chrono::steady_clock;
 
   void showSession() {
