@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -22,6 +23,7 @@
 #include <span>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -105,21 +107,21 @@ void idleClassification() {
         "An inactive provider was taken for a running one");
 }
 
-std::unique_ptr<nam::DSP> selected(const Bytes& bytes) {
+std::unique_ptr<nam::DSP> selected(const Bytes& bytes, float size = 0) {
   auto cpu = nam::get_dsp(Json::parse(bytes));
   cpu->Reset(48000, q);
-  dynamic_cast<nam::SlimmableModel&>(*cpu).SetSlimmableSize(0);
+  dynamic_cast<nam::SlimmableModel&>(*cpu).SetSlimmableSize(size);
   return cpu;
 }
 
 struct Trace final : NamShadowObserver {
   std::array<GpuAudioCallbackTiming, 1024> timing{};
-  unsigned blocks{}, shadowBlocks{}, offlineBlocks{};
+  unsigned blocks{}, shadowBlocks{}, offlineBlocks{}, teardowns{};
   std::atomic<bool>* offlineEntered = nullptr;
   bool beforeProcess() noexcept override { return true; }
   void afterProcess() noexcept override {}
   void startingTeardown() noexcept override {}
-  void finishedTeardown() noexcept override {}
+  void finishedTeardown() noexcept override { ++teardowns; }
   void beforeA2Block(const NamBlockTiming& block) noexcept override {
     if (blocks < timing.size()) timing[blocks] = block;
     ++blocks;
@@ -871,6 +873,57 @@ void stoppedStageStatus() {
 }
 
 #if T3K_HAS_A2_PROVIDER_API
+// Host::prepare normally catches these records before creating a node. Exercise
+// the real SDK factory too, including the return of the borrowed DSP to CPU use.
+void refusedAtCreation(const Bytes& bytes, const Json& document) {
+  GpuA2HostSetup setup{};
+  a2::prepareCallbackTiming(modelRate, q).applyTo(setup);
+  setup.instances = 4;
+  constexpr std::string_view truncated = "{";
+  const auto missing = read_gpu_a2_calibration({});
+  const auto damaged = read_gpu_a2_calibration(std::as_bytes(std::span(truncated)));
+  check(!missing.calibration && missing.refusal == GpuA2Refusal::NoRecord,
+        "SDK did not report missing calibration");
+  check(!damaged.calibration && damaged.refusal == GpuA2Refusal::UnreadableRecord,
+        "SDK did not reject truncated calibration");
+  for (const auto size : {0.0f, 1.0f}) {
+    for (const auto& record : {missing, damaged}) {
+      auto cpu = selected(bytes, size);
+      Trace trace;
+      std::string_view problem;
+      auto refusal = GpuA2Refusal::NotPrepared;
+      const auto node = GpuNam::createA2(bytes, size, *cpu, setup, record, a2::providerConfig,
+                                        problem, refusal, &trace);
+      check(!node && refusal == record.refusal && problem == explainA2Gpu(gpu_a2_refusal_name(refusal)).detail,
+            "createA2 did not preserve the calibration refusal");
+      check(trace.teardowns == 1 && !trace.blocks && !trace.shadowBlocks,
+            "refused node did not release the DSP before fallback");
+
+      // Follow NamStage's zero-delay CPU path. Compare to the child directly,
+      // so selecting the wrong sibling cannot also change the reference.
+      cpu->ResetAndPrewarm(modelRate, q);
+      dynamic_cast<nam::SlimmableModel&>(*cpu).SetSlimmableSize(size);
+      const auto index = static_cast<std::size_t>(size);
+      auto reference = nam::get_dsp(document.at("config").at("submodels").at(index).at("model"));
+      reference->ResetAndPrewarm(modelRate, q);
+      double peak = 0;
+      for (unsigned block = 0; block < 8; ++block) {
+        Audio in{};
+        for (unsigned i = 0; i < q; ++i) in[i] = signal(block * q + i, 0);
+        const auto actual = render(*cpu, in);
+        check(actual == render(*reference, in), "refused A2 changed the selected CPU output");
+        for (const auto sample : actual) {
+          check(std::isfinite(sample), "refused A2 produced non-finite CPU output");
+          peak = std::max(peak, std::abs(static_cast<double>(sample)));
+        }
+      }
+      check(peak > 1.e-6, "refused A2 produced silent CPU output");
+      std::cout << "a2_factory_refusal=" << gpu_a2_refusal_name(refusal)
+                << " tier=" << (index ? "full" : "lite") << " cpu_peak=" << peak << " cpu_error=0\n";
+    }
+  }
+}
+
 void refusedAfterActivation(const Bytes& bytes, const Json& tier) {
   HostCell cell(bytes, modelRate, q);
   GpuRigProtection protection;
@@ -1628,6 +1681,9 @@ void rateAdapterTiming(const Bytes& bytes, const Json& tier) {
 int main() try {
   const auto bytes = t3k::fixtures::a2SignalBytes();
   const auto document = Json::parse(bytes);
+#if T3K_HAS_A2_PROVIDER_API
+  refusedAtCreation(bytes, document);
+#endif
   rateAdapterTiming(bytes, document.at("config").at("submodels").front().at("model"));
   checkA2ProductionPath();
 #if T3K_HAS_A2_PROVIDER_API
