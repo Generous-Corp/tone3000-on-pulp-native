@@ -85,7 +85,7 @@ else()
         pulp_add_vellum_editor_package(tone3000-controls
             VIEW_HEADER src/LevelControls.hpp
             VIEW_TYPE t3k::LevelControls
-            SOURCES vendor/qrcodegen/qrcodegen.cpp)
+            SOURCES vendor/qrcodegen/qrcodegen.cpp src/CatalogSocket.cpp)
         pulp_add_binary_data(tone3000_tuner_font
             SOURCES assets/RobotoMono-Regular.ttf)
         target_link_libraries(tone3000-controls INTERFACE tone3000_tuner_font)
@@ -111,7 +111,8 @@ else()
         if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
             target_link_libraries(tone3000-controls INTERFACE "-framework Security")
 
-            add_executable(tone3000-test-catalog-restore EXCLUDE_FROM_ALL tools/test-catalog-restore.cpp)
+            add_executable(tone3000-test-catalog-restore EXCLUDE_FROM_ALL
+                tools/test-catalog-restore.cpp src/CatalogSocket.cpp)
             target_compile_features(tone3000-test-catalog-restore PRIVATE cxx_std_23)
             target_compile_definitions(tone3000-test-catalog-restore PRIVATE T3K_CATALOG_CLIENT_ID="offline-test")
             target_include_directories(tone3000-test-catalog-restore PRIVATE
