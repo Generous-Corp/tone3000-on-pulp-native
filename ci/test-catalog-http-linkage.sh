@@ -21,6 +21,15 @@ if printf '%s\n' "$dependency_rows" | grep -q 'libcurl'; then
   echo "FAIL: $binary still links libcurl" >&2
   exit 1
 fi
+# The plug-in's own send() keeps a reset connection from ending the host.
+imports=$(nm -u "$binary") || {
+  echo "FAIL: nm could not inspect $binary" >&2
+  exit 1
+}
+if printf '%s\n' "$imports" | grep -Eq '(^|[[:space:]])_send$'; then
+  echo "FAIL: $binary imports the system send() for its network code" >&2
+  exit 1
+fi
 if ! grep -q 'Pulp::mbedtls' "$sdk/lib/cmake/Pulp/PulpTargets.cmake"; then
   echo "FAIL: Pulp runtime target is missing its mbedTLS dependency" >&2
   exit 1
