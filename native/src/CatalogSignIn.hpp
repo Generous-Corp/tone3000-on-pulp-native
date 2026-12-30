@@ -38,12 +38,6 @@ public:
     return erased;
   }
 
-  // The server refused the token this editor used.
-  void expire() {
-    session_->reject(accessToken);
-    showSession();
-  }
-
   void start() {
     refreshPolicy_.discardRestore();
     cancel();
@@ -75,12 +69,13 @@ public:
 
   bool requesting() const { return response_ && deviceCode_.empty(); }
   bool refreshing() const { return refreshing_; }
+  bool signedIn() const { return signedIn_; }
+  const std::shared_ptr<CatalogSession>& session() const { return session_; }
 
   std::string status;
   std::string code;
   std::string verificationUrl;
   std::string verificationCompleteUrl;
-  std::string accessToken;
 
 private:
   friend struct LevelControlsTestAccess;
@@ -90,9 +85,9 @@ private:
     auto view = session_->view();
     shown_ = view.revision;
     refreshing_ = view.refreshing;
-    accessToken = std::move(view.access);
+    signedIn_ = view.signedIn;
     // Another editor signed in. This one's code has nothing left to do.
-    if (!accessToken.empty()) cancel();
+    if (signedIn_) cancel();
     if (deviceCode_.empty() && !response_) status = std::move(view.status);
   }
 
@@ -205,6 +200,7 @@ private:
   CatalogJobSubmit submitRequest_;
   std::uint64_t shown_ = 0;
   bool refreshing_ = false;
+  bool signedIn_ = false;
   std::shared_ptr<pulp::runtime::HttpResponse> response_;
   pulp::runtime::BackgroundJobHandle job_;
   std::string deviceCode_;

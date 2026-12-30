@@ -282,7 +282,7 @@ public:
       }
     });
     main_->addBlockInfoControls([this] { requestBlockInfo(); }, [this] {
-      if (!catalogAuth_.accessToken.empty()) return;
+      if (catalogAuth_.signedIn()) return;
       openCatalog();
       beginCatalogSignIn();
     });
@@ -480,8 +480,13 @@ public:
         }
       }
     }
+    const bool wasSignedIn = catalogAuth_.signedIn();
     if (refreshCatalogAuth()) {
-      if (signIn_ && signIn_->visible() && !catalogAuth_.accessToken.empty()) {
+      if (wasSignedIn && !catalogAuth_.signedIn() && catalog_->visible()) {
+        catalogSearch_->set_text("");
+        requestCatalog({}, 1);
+      }
+      if (signIn_ && signIn_->visible() && catalogAuth_.signedIn()) {
         showCatalogSignIn(false);
         requestCatalog(catalogQuery_, 1);
       }
@@ -499,7 +504,7 @@ public:
     if (catalogDownload_ && catalogJob_.is_finished()) {
       auto download = std::exchange(catalogDownload_, {});
       setCatalogPicking({});
-      if (download->asset.needsSignIn) expireCatalogSignIn();
+      if (download->asset.needsSignIn) refreshCatalogAuth();
       if (!download->asset.error.empty()) {
         catalogStatus_->set_visible(true);
         catalogStatus_->set_text(download->asset.error);
@@ -539,7 +544,7 @@ public:
 
 private:
   void applyCatalogResult(std::shared_ptr<CatalogResult> result) {
-    if (result->needsSignIn) expireCatalogSignIn();
+    if (result->needsSignIn) refreshCatalogAuth();
     vellum::view::View* gridRow = nullptr;
     for (std::size_t index = 0; index < result->tones.size(); ++index) {
       if (index % 2 == 0) {
@@ -554,7 +559,7 @@ private:
       auto& tone = result->tones[index];
       auto card = std::make_unique<CatalogCard>(tone, CatalogCard::Kind::tone, [this, tone] {
         if (tone.id > 0 && (tone.format == "nam" || tone.format == "ir")) {
-          if (catalogAuth_.accessToken.empty()) {
+          if (!catalogAuth_.signedIn()) {
             if constexpr (!CatalogSignIn::clientId.empty()) {
               beginCatalogSignIn();
             } else {
@@ -859,7 +864,7 @@ private:
 
     if constexpr (!CatalogSignIn::clientId.empty()) {
       catalogSignIn_ = addButton(*pages, "Sign In", [this] {
-        if (catalogAuth_.accessToken.empty()) beginCatalogSignIn();
+        if (!catalogAuth_.signedIn()) beginCatalogSignIn();
         else signOutCatalog();
       }, 110);
     }
@@ -956,7 +961,7 @@ private:
   void showAccountMenu() {
     MainScreen::MenuRows rows{{"Settings", [this] { showSettings(true); }}};
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      if (catalogAuth_.accessToken.empty())
+      if (!catalogAuth_.signedIn())
         rows.emplace_back("Login", [this] { openCatalog(); beginCatalogSignIn(); });
       else
         rows.emplace_back("Logout", [this] { signOutCatalog(); });
@@ -971,7 +976,7 @@ private:
   }
 
   void finishCatalogLoginRequest() {
-    if (!catalogLogin_.take(catalogAuth_.refreshing(), !catalogAuth_.accessToken.empty())) return;
+    if (!catalogLogin_.take(catalogAuth_.refreshing(), catalogAuth_.signedIn())) return;
     catalogAuth_.start();
     // Retry visibility depends on the panel already being open, including
     // when the request fails immediately and no worker will update it.
@@ -1035,7 +1040,7 @@ private:
   void requestCatalog(std::string query, int page) {
     refreshCatalogAuth();
     cancelCatalogRequest();
-    if (!query.empty() && catalogAuth_.accessToken.empty()) {
+    if (!query.empty() && !catalogAuth_.signedIn()) {
       catalogStatus_->set_visible(true);
       catalogStatus_->set_text(CatalogSignIn::clientId.empty() ?
           "Sign-in is unavailable in this build" : "Sign in to search TONE3000");
@@ -1046,7 +1051,7 @@ private:
   }
 
   void refreshCatalogFilters() {
-    const bool authenticated = !catalogAuth_.accessToken.empty();
+    const bool authenticated = catalogAuth_.signedIn();
     catalogSearchRow_->set_visible(authenticated);
     catalogBrowse_->set_label(authenticated ? "Browse" : "Trending");
     for (std::size_t i = 0; i < std::size(catalogGears); ++i) {
@@ -1058,7 +1063,7 @@ private:
   // Keep the signed-in row in place while loading and when a search has
   // only one page. TextButton and View gate separate paths for input.
   void refreshCatalogNavigation(int pages) {
-    const bool authenticated = !catalogAuth_.accessToken.empty();
+    const bool authenticated = catalogAuth_.signedIn();
     const auto update = [authenticated](ActionButton& button, bool canPage) {
       const bool enabled = authenticated && canPage;
       button.set_visible(authenticated);
@@ -1078,7 +1083,7 @@ private:
     catalogPage_ = page;
     refreshCatalogNavigation(0);
     catalogStatus_->set_text(!catalogPersistenceWarning_.empty() ? catalogPersistenceWarning_ :
-        catalogAuth_.accessToken.empty() ? "Loading trending tones…" : "Searching TONE3000…");
+        !catalogAuth_.signedIn() ? "Loading trending tones…" : "Searching TONE3000…");
   }
 
   void requestCatalogPage(int page) {
@@ -1087,19 +1092,16 @@ private:
     beginCatalogPage(page);
     catalogResult_ = std::make_shared<CatalogResult>();
     catalogJob_ = catalogJobs().submit({.name = "TONE3000 catalog"},
-        [result = catalogResult_, token = catalogAuth_.accessToken, query = catalogQuery_,
+        [result = catalogResult_, session = catalogAuth_.session(), query = catalogQuery_,
          gear = catalogGear_, page](auto& job) {
       try {
-        *result = fetchCatalogTones(job, query, page, token, gear);
+        *result = withCatalogToken(*session, [&](const std::string& token) {
+          return fetchCatalogTones(job, query, page, token, gear);
+        });
       } catch (const std::exception&) {
         result->error = "Could not load tones";
       }
     });
-  }
-
-  void expireCatalogSignIn() {
-    catalogAuth_.expire();
-    refreshCatalogSignIn();
   }
 
   void cancelCatalogRequest() {
@@ -1125,7 +1127,7 @@ private:
   void downloadCatalogModel(const CatalogTone& tone) {
     if (catalogDownload_) return;
     refreshCatalogAuth();
-    if (catalogAuth_.accessToken.empty()) {
+    if (!catalogAuth_.signedIn()) {
       catalogStatus_->set_visible(true);
       catalogStatus_->set_text("Sign in to download tones");
       return;
@@ -1138,12 +1140,17 @@ private:
     setCatalogPicking(tone.id);
     catalogDownload_ = download;
     catalogJob_ = catalogJobs().submit({.name = "TONE3000 model download"},
-        [download, token = catalogAuth_.accessToken](auto& job) {
+        [download, session = catalogAuth_.session()](auto& job) {
       try {
         auto fetchAsset = [&](const std::string& url) {
-          return downloadCatalogAsset(job, url, token);
+          return withCatalogToken(*session, [&](const std::string& token) {
+            return downloadCatalogAsset(job, url, token);
+          });
         };
-        auto result = downloadFirstCatalogModel(fetchCatalogModels(job, download->tone, 1, token), fetchAsset);
+        auto models = withCatalogToken(*session, [&](const std::string& token) {
+          return fetchCatalogModels(job, download->tone, 1, token);
+        });
+        auto result = downloadFirstCatalogModel(std::move(models), fetchAsset);
         download->hasOtherModels = result.hasOtherModels;
         download->model = std::move(result.model);
         download->asset = std::move(result.asset);
@@ -1184,7 +1191,7 @@ private:
       main_->setBlockInfo("Restoring TONE3000 sign-in…");
       return;
     }
-    if (catalogAuth_.accessToken.empty()) {
+    if (!catalogAuth_.signedIn()) {
       main_->setBlockInfo("Sign in to TONE3000 to see tone details.", true);
       return;
     }
@@ -1192,9 +1199,11 @@ private:
     pendingBlockInfo_ = std::make_shared<CatalogToneInfo>();
     blockInfoJob_ = catalogJobs().submit({.name = "TONE3000 tone details"},
         [result = pendingBlockInfo_, id = blockInfoToneId_,
-         token = catalogAuth_.accessToken](auto& job) {
+         session = catalogAuth_.session()](auto& job) {
       try {
-        *result = fetchCatalogToneInfo(job, id, token);
+        *result = withCatalogToken(*session, [&](const std::string& token) {
+          return fetchCatalogToneInfo(job, id, token);
+        });
       } catch (const std::exception&) {
         result->error = "Failed to load tone details.";
       }
@@ -1206,7 +1215,7 @@ private:
     auto result = std::exchange(pendingBlockInfo_, {});
     if (!main_->blockInfoOpen() || processor_.blockNames(selected_).toneId != blockInfoToneId_) return;
     if (result->needsSignIn) {
-      expireCatalogSignIn();
+      refreshCatalogAuth();
       main_->setBlockInfo("Sign in to TONE3000 to see tone details.", true);
     } else if (!result->error.empty()) {
       main_->setBlockInfo(std::move(result->error));
@@ -1228,7 +1237,7 @@ private:
 
   bool canChangeCatalogModel() {
     refreshCatalogAuth(CatalogActivity::catalogAction);
-    if (!catalogAuth_.accessToken.empty()) return true;
+    if (catalogAuth_.signedIn()) return true;
     showMainNotice(catalogAuth_.refreshing() ? "Restoring sign-in. Try again in a moment."
                                            : "Sign in to switch catalog models");
     return false;
@@ -1250,11 +1259,13 @@ private:
     modelPickerRequest_ = pending;
     main_->openModelPicker([this, pending](int id) { pickCatalogModel(*pending, id); });
     modelPickerJob_ = catalogJobs().submit({.name = "TONE3000 list block captures"},
-        [pending, tone = selectedTone(names), token = catalogAuth_.accessToken](auto& job) {
+        [pending, tone = selectedTone(names), session = catalogAuth_.session()](auto& job) {
       try {
         pending->result = collectCatalogModelPages([&](int page) {
           if (job.is_cancelled()) return CatalogResult{.error = "Could not load models"};
-          return fetchCatalogModels(job, tone, page, token, catalogModelPickerLimit);
+          return withCatalogToken(*session, [&](const std::string& token) {
+            return fetchCatalogModels(job, tone, page, token, catalogModelPickerLimit);
+          });
         });
       } catch (const std::exception&) {
         pending->result.error = "Could not load models";
@@ -1274,7 +1285,7 @@ private:
     if (!modelPickerJob_.is_finished()) return;
     auto pending = std::exchange(modelPickerRequest_, {});
     const auto& result = pending->result;
-    if (result.needsSignIn) expireCatalogSignIn();
+    if (result.needsSignIn) refreshCatalogAuth();
     if (!result.error.empty()) {
       picker->setStatus(result.error);
       return;
@@ -1308,9 +1319,11 @@ private:
     if (option->modelCount > 0) result->names.modelCount = option->modelCount;
     modelStep_ = result;
     modelStepJob_ = catalogJobs().submit({.name = "TONE3000 select block capture"},
-        [result, url = option->url, token = catalogAuth_.accessToken](auto& job) {
+        [result, url = option->url, session = catalogAuth_.session()](auto& job) {
       try {
-        result->asset = downloadCatalogAsset(job, url, token);
+        result->asset = withCatalogToken(*session, [&](const std::string& token) {
+          return downloadCatalogAsset(job, url, token);
+        });
       } catch (const std::exception&) {
         result->asset.error = "Could not switch the model";
       }
@@ -1329,9 +1342,14 @@ private:
         PendingModelStep{*target, names, {}, tone.format == "nam"});
     modelStepJob_ = catalogJobs().submit({.name = "TONE3000 switch model"},
         [result = modelStep_, tone = std::move(tone), direction,
-         token = catalogAuth_.accessToken](auto& job) {
+         session = catalogAuth_.session()](auto& job) {
       try {
-        const auto page = fetchCatalogModels(job, tone, result->names.modelPage, token);
+        const auto fetchPage = [&](int number) {
+          return withCatalogToken(*session, [&](const std::string& token) {
+            return fetchCatalogModels(job, tone, number, token);
+          });
+        };
+        const auto page = fetchPage(result->names.modelPage);
         if (!page.error.empty()) {
           result->asset = {.error = page.error, .needsSignIn = page.needsSignIn};
           return;
@@ -1340,7 +1358,7 @@ private:
         auto model = catalogModelNeighbor(page, result->names.modelId,
                                           result->names.modelPage, direction, adjoining);
         if (!model && adjoining > 0) {
-          const auto neighbor = fetchCatalogModels(job, tone, adjoining, token);
+          const auto neighbor = fetchPage(adjoining);
           if (!neighbor.error.empty()) {
             result->asset = {.error = neighbor.error, .needsSignIn = neighbor.needsSignIn};
             return;
@@ -1354,7 +1372,9 @@ private:
           result->asset.error = "Open the model list to choose another model";
           return;
         }
-        result->asset = downloadCatalogAsset(job, model->model.url, token);
+        result->asset = withCatalogToken(*session, [&](const std::string& token) {
+          return downloadCatalogAsset(job, model->model.url, token);
+        });
         result->names.model = std::move(model->model.title);
         result->names.modelId = model->model.id;
         result->names.modelPage = model->page;
@@ -1375,7 +1395,7 @@ private:
 
   friend struct LevelControlsTestAccess;
   void applyCatalogModelStep(std::shared_ptr<PendingModelStep> result) {
-    if (result->asset.needsSignIn) expireCatalogSignIn();
+    if (result->asset.needsSignIn) refreshCatalogAuth();
     if (!detailOpen_ || selected_ != result->target.index || !main_->visible()) {
       refreshBlock();
       return;
@@ -1396,7 +1416,7 @@ private:
     if (!catalogAuthStatus_) return;
     catalogSignIn_->set_enabled(!catalogAuth_.refreshing());
     catalogSignIn_->set_label(catalogAuth_.refreshing() ? "Restoring…"
-                              : catalogAuth_.accessToken.empty() ? "Sign In" : "Sign Out");
+                              : !catalogAuth_.signedIn() ? "Sign In" : "Sign Out");
     catalogAuthStatus_->set_text(catalogAuth_.status);
     if (signInCode_->text() != catalogAuth_.code)
       signInCode_->set_text(catalogAuth_.code);

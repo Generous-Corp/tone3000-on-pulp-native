@@ -157,7 +157,7 @@ struct LevelControlsTestAccess {
     editor.main_->set_visible(false);
     editor.controls_->set_visible(false);
     editor.catalog_->set_visible(true);
-    editor.catalogAuth_.accessToken = "offline";
+    editor.catalogAuth_.signedIn_ = true;
     editor.refreshCatalogSignIn();
     auto& prev = *editor.catalogPrevious_;
     auto& next = *editor.catalogNext_;
@@ -207,7 +207,7 @@ struct LevelControlsTestAccess {
     error->error = "Offline failure";
     editor.applyCatalogResult(std::move(error));
     check("error", false, false);
-    editor.catalogAuth_.accessToken.clear();
+    editor.catalogAuth_.signedIn_ = false;
     editor.refreshCatalogSignIn();
     if (prev.visible() || next.visible() || browse.label() != "Trending" ||
         prev.is_enabled() || next.is_enabled() || (account && account->label() != "Sign In"))
