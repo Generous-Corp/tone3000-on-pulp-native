@@ -24,6 +24,15 @@ building the GPU lane against an incomplete SDK while leaving product runtime
 CPU fallback and the CPU-default UI unchanged. Its provider test passed. PR 198
 is draft and unarmed, and it does not claim A2 realtime support.
 
+PR 197 at exact head `312c405ae5168eefc02733816ddc4673029f3dc2` has an
+Astra PASS receipt SHA-256
+`3a699bc02e6bdfdb9f38c34179c3558a53a208be425ad4ca9a541b9923f1e82e`.
+PR 198 at exact head `5ee7ea2efef8d0a3383119bb7a768a40ad12fc70` has an Astra
+PASS receipt SHA-256
+`c30d7202d9e9a097188b91d129721dd8a783850f7e5cb97fe2a951e38e30440`.
+These reviews cover test and CI guard correctness only. Neither receipt
+qualifies A2 realtime GPU performance or authorizes publication.
+
 These are compile-time and admission-guard proofs only. They do not qualify
 A2 realtime GPU performance or authorize a GPU release claim. The next build
 lane targets GPU-first A2 qualification with automatic CPU fallback. The product
