@@ -2,41 +2,59 @@
 
 ## 2026-12-30 v0.0.5 candidate build and A2 boundary
 
-After PR 208's sign-in retry fix, PR 209's version bump, PR 210's build-evidence
-ledger, and PR 212's offline catalog retry fix merged, `origin/main` is
-`c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f`. A governed Release arm64 build
-used the official Pulp v1.330.0 macOS SDK archive
-(`e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050`) with
-`T3K_REQUIRE_A2_PROVIDER=ON`, `T3K_BUILD_VERSION=0.0.5`, and the offline test
-catalog client. CMake defined `T3K_HAS_A2_PROVIDER_API=1`.
+The v0.0.5 candidate was built from merged `origin/main` at
+`c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f`, which includes PR 208's sign-in
+retry fix, PR 209's version bump, PR 210's build-evidence ledger and PR 212's
+catalog retry and token-renewal fix. The governed arm64 Release build used the
+official Pulp v1.330.0 SDK archive, 197,587,551 bytes with SHA-256
+`e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050`. Its
+`sdk-provenance.json` is SHA-256
+`4c7a2a76d6053440ba7268156562390b3b6d9133d9cfc204c311942f9ef60f15` and
+records `sdk_version=1.330.0`, `source_git_sha=4cecd5753c73022ff79d78e05cd6b81bcb584ed1`,
+`source_git_dirty=false`, `distribution_eligible=true` and
+`exact_provider_proof=false`. The configure used `T3K_BUILD_VERSION=0.0.5`,
+`T3K_REQUIRE_A2_PROVIDER=ON`, and the local `offline-test` catalog client.
+CMake defined `T3K_HAS_A2_PROVIDER_API=1`.
 
-The four previously captured candidate bundles all report version `0.0.5` and passed the
-SDK self-contained bundle checks. Their main executable sizes and SHA-256 pins
-are:
+The fresh four-format bundles are local validation bytes. Their main
+executables and whole-bundle fingerprints are:
 
-| Format | Bytes | SHA-256 |
-| --- | ---: | --- |
-| Standalone | 8,493,304 | `5d5bb32078cd50a5f0a7b0594916a5c2b86a89033a9ce0cc4f82c9e358d6299d` |
-| AUv2 | 6,541,608 | `796dc080763f7f6805bdde378d2b12d3a102ee54326a7eee9492b0622fffa4b5` |
-| VST3 | 6,598,248 | `426e64aea929c2d2478415cbe74ec6bc3a3229fff46f8447123c2796d412fd70` |
-| CLAP | 6,619,192 | `61a3f3a8bb83520653dd784f7711c1d064b281f60927ae88e7989623719f7d7b` |
+| Format | Main executable bytes | Main executable SHA-256 | Whole-bundle SHA-256 |
+| --- | ---: | --- | --- |
+| Standalone | 8,514,376 | `887093d946d3b1c510047563b0e694902d8ed9f53446d8b1f587373dd7237f87` | `c7ea9fa913826c3c2ff381055048397bcad18f55a9668269ae9e311c17841e9b` |
+| AUv2 | 6,562,680 | `39b5f7e96f7209e1dc9be4f147c0e9bb36dac78f13f08eb1deeed13509ee9a1b` | `42416439d239e96a906fdbc5d8e7baf47e61472294797bd5bbd9b55e0bdefe57` |
+| VST3 | 6,619,384 | `e097b397a38afb567db51f25ec7cf44950ec14404413c152de6851f5cd742b3e` | `648619a00b074045be455504c5baeac469ef9e4a0d4cee2ecc7f72ddf3315ecf` |
+| CLAP | 6,640,328 | `63834609840510b85ed5b035d3f4516c97b6d57a9719ef1fa2d9e9db38122794` | `e5c060a4c91895fd3e19603a9f411d47cb379d38c84319fdf7cff447baa8cc76` |
 
-The A2 request, adapter, worker, four-instance, callback-timing, lease and
-reserve tests passed. They cover 44.1, 48 and 96 kHz, 32 through 1024 frames,
-and four coincident CPU instances. The adapter output explicitly says
-`PASS CPU-only adapter and timed transport observer. No GPU admission.` The
-SDK provenance still reports `exact_provider_proof=false`, so these tests
-prove guarded API linkage and CPU/fallback behavior only. They do not qualify
-A2 realtime support, and the private blocking-readback probe remains excluded.
+Focused test executables all returned exit code 0. Receipts are retained under
+`docs/release-evidence/receipts/v005-candidate-20261230/` with these SHA-256 pins:
 
-No AAX bundle was built in this pass because the external AAX SDK is not
-present. These are local validation bytes without Apple Developer ID
-distribution signing, not a release package. A fresh candidate build from
-`c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f` is in progress. Its bundle hashes
-and focused test receipts will be added only after the governed build exits
-successfully.
+| Receipt | SHA-256 |
+| --- | --- |
+| `tone3000-test-catalog-restore.log` | `1c40153856fb65950d012ebf46078edaade508cccb30a0d588198180709b9f50` |
+| `tone3000-test-a2-request.log` | `b5bf6945e6c7f2cc6e1f24117b4daa002f037ba45e6ccd535ee1e8868efcf4dd` |
+| `tone3000-test-a2-adapter.log` | `9f700a3dade5ab7851230a0b5aff0d2d7b6eb571dcf32b5e3b3e879296b45aa2` |
+| `tone3000-test-a2-worker.log` | `86678da36d3879091ea6bc87c7a1f9ffb712a7f5d3092ad0ddc2cb58440752df` |
+| `tone3000-test-a2-multi-instance.log` | `8288aef4fbc045319c9df0309ae2a8df853ab3eb879d9145ea9461608e759213` |
+| `tone3000-test-a2-callback-timing.log` | `1780a38a17dd8547bc765ad296deef3859d1ffe93405faa605d6ad82a0903e75` |
+| `sdk-marker-scan.log` | `e91422c90c3fbb0f279a4dd2398416fc251f1f850844554f265d53d38fc8876e` |
+| `bundle-marker-scan.log` | `3ffd7f9b523e14784c6fa8dbc5d063a45dd734519c0a89db5f48145e79d9b5a0` |
+
+The catalog restore test passed the shared sign-in session and retry state
+cases. The A2 request, adapter, worker, four-instance and callback-timing tests
+cover 44.1, 48 and 96 kHz, 32 through 1024 frames, and four coincident CPU
+instances. The adapter receipt explicitly says `PASS CPU-only adapter and timed
+transport observer. No GPU admission.` These tests prove guarded API linkage,
+CPU/fallback behavior, sample-rate handling and instance isolation only. They
+do not qualify A2 realtime support. The private blocking-readback probe remains
+excluded.
+
+The local AAX configure also succeeded with the external Avid SDK at
+`/Users/danielraffel/SDKs/avid/aax-sdk/current`, but that build uses the same
+non-registered `offline-test` catalog client and is not a distributable release.
+No Apple Developer ID or PACE signature is present on these candidate bytes.
 Signing, notarization, live Logic/REAPER/Pro Tools receipts and publication
-remain open for the v0.0.5 release line.
+remain open for v0.0.5.
 
 ## 2026-12-30 official Pulp 1.328.0 SDK eligibility refresh
 
