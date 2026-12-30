@@ -45,11 +45,15 @@ struct PromptStore final : t3k::CatalogStore {
   std::string (*reader)();
 };
 
-std::string delayedRead() {
+void holdRead() {
   require(std::this_thread::get_id() != editorThread, "saved sign-in read blocked the editor");
   ++reads;
   entered.release();
   require(releaseRead.try_acquire_for(10s), "saved sign-in read was never released");
+}
+
+std::string delayedRead() {
+  holdRead();
   return "sample-saved";
 }
 
@@ -241,11 +245,17 @@ int main() {
   releaseRead.release();
   while (signedOut->view().refreshing) std::this_thread::sleep_for(1ms);
   require(signedOut->view().access.empty() && requests == 1 && reads == 2, "a lookup revived an old session");
-  for (auto reader : {+[] { return std::string{}; }, +[] { return std::string{"bad value"}; },
-                      +[]() -> std::string { throw 1; }}) {
+  // A fast denial can finish before the first editor update sees the lookup.
+  // Hold each read until Login is queued so this tests that exact ordering.
+  for (auto reader : {+[] { holdRead(); return std::string{}; },
+                      +[] { holdRead(); return std::string{"bad value"}; },
+                      +[]() -> std::string { holdRead(); throw 1; }}) {
     CatalogSignIn other(openSession(reader));
     require(other.update(Activity::catalogAction) && other.refreshing(), "missing restore status");
+    require(entered.try_acquire_for(10s), "denied lookup never started");
     login.request();
+    require(!login.take(other.refreshing(), false), "Login overtook a pending lookup");
+    releaseRead.release();
     settle(other);
     require(other.status.empty() && !other.signedIn() &&
                 !other.update(Activity::catalogAction), "denied lookup left stale state or retried");

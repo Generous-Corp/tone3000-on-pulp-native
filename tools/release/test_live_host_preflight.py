@@ -93,6 +93,27 @@ class LiveHostPreflight(unittest.TestCase):
         self.assertEqual(cells, preflight.gate.CELLS)
         self.assertEqual(len(cells), 90)
 
+    def test_v005_compares_receipt_plist_and_build_record_even_when_rehashed(self):
+        opts = {"release_version": "0.0.5"}
+        self.assertIn("expected installer receipt", self.run_preflight(blocked=True, **opts)["reason"])
+        self.sample.approval.update(version="0.0.5", a2_execution="cpu")
+        self.select("VST3")
+        self.assertIn("expected installer receipt", self.run_preflight(blocked=True)["reason"])
+        self.assertIn("wrong bundle identity", self.run_preflight(blocked=True, **opts)["reason"])
+        plist = self.bundle / "Contents/Info.plist"
+        info = plistlib.loads(plist.read_bytes())
+        info.update(CFBundleVersion="0.0.5", CFBundleShortVersionString="0.0.5")
+        plist.write_bytes(plistlib.dumps(info))
+        self.select("VST3")
+        self.assertIn("mismatched product provenance", self.run_preflight(blocked=True, **opts)["reason"])
+        build = self.bundle / "Contents/Resources/pulp-build-info.json"
+        record = json.loads(build.read_bytes())
+        record["product"]["version"] = "0.0.5"
+        samples.save(build, record)
+        self.select("VST3")
+        self.assertEqual(self.run_preflight(**opts)["required_collection_size"], 10)
+        self.assertIn("expected installer receipt", self.run_preflight(blocked=True)["reason"])
+
     def test_a_cpu_release_lists_its_two_tests_per_format(self):
         self.sample.approval["a2_execution"] = "cpu"
         self.select("VST3")

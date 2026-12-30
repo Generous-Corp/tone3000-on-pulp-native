@@ -139,13 +139,22 @@ def read_a2_nam(path: Path, pin: str) -> bytes:
     return read_regular_file(path, entry)
 
 
-def read_installer(path, pin):
+LIVE_RELEASE_VERSIONS = (installer.VERSION, "0.0.5")
+
+
+def add_release_version(parser):
+    parser.add_argument("--release-version", choices=LIVE_RELEASE_VERSIONS, default=installer.VERSION,
+                        help="Expected TONE3000 release version (default: %(default)s)")
+
+
+def read_installer(path, pin, *, release_version=installer.VERSION):
     digest_value(pin, "installer receipt SHA-256")
     record = object_value(read_json(path, pin), "installer receipt")
     installer.require_retail_aax(record)
     installer.require_retail_bundle_inventory(record)
-    require(record.get("version") == installer.VERSION
-            and type(record.get("package_size")) is int and record["package_size"] > 0
+    require(release_version in LIVE_RELEASE_VERSIONS and record.get("version") == release_version,
+            f"expected installer receipt for TONE3000 {release_version}")
+    require(type(record.get("package_size")) is int and record["package_size"] > 0
             and re.fullmatch("[A-Z0-9]{10}", record["team"])
             and record.get("a2_execution", "cpu") == "cpu", "invalid installer receipt")
     digest_value(record["package_sha256"], "package SHA-256")
@@ -402,7 +411,7 @@ def check_signin(approved, manifest, manifest_pin, receipt, record, pin, fmt):
             "sign-in record postdates the finalized cell receipt")
 
 
-def check_host(manifest, receipt, fmt):
+def check_host(manifest, receipt, fmt, *, release_version):
     host = HOSTS[fmt]
     require(receipt.get("host") == host, "wrong host for format")
     expected = object_value(object_value(manifest.get("hosts"), "hosts").get(host), "host")
@@ -420,7 +429,7 @@ def check_host(manifest, receipt, fmt):
     if fmt == "Standalone":
         require(expected["path"] == receipt["plugin_format_and_path"]["path"]
                 and expected["bundle_id"] == installer.BUNDLE_ID
-                and expected["version"] == expected["build"] == installer.VERSION,
+                and expected["version"] == expected["build"] == release_version,
                 "standalone must be its own host")
     return tuple(observed[key] for key in HOST_FIELDS)
 
@@ -449,12 +458,12 @@ def check_installed(approved, manifest, receipt, fmt):
     require(plist["CFBundleExecutable"] == installer.NAME
             and plist["CFBundleIdentifier"] == installer.bundle_identifier(fmt)
             and plist["CFBundlePackageType"] == installer.PACKAGE_TYPES[fmt]
-            and plist["CFBundleVersion"] == plist["CFBundleShortVersionString"] == installer.VERSION
+            and plist["CFBundleVersion"] == plist["CFBundleShortVersionString"] == approved.version
             and not any(key.startswith(installer.IDENTITY_QUALIFIERS) for key in plist),
             "installed plug-in identity differs from approved build")
     record = read_json(contents / "Resources/pulp-build-info.json")
     installer.check_build_info(record, fmt, approved, approved.sdk_archive_sha256,
-                               approved.vellum_archive_sha256)
+                               approved.vellum_archive_sha256, release_version=approved.version)
     executable = contents / "MacOS" / installer.NAME
     require(loaded["module_path"] == str(executable), "expected the exact format executable")
     info = executable.lstat()
@@ -620,7 +629,7 @@ def _verify(approved, item, a2_binding):
             "unexpected cell input fields")
     fmt = text_value(receipt.get("format"), "format")
     require(fmt in HOSTS, "unsupported format")
-    host_identity = check_host(manifest, receipt, fmt)
+    host_identity = check_host(manifest, receipt, fmt, release_version=approved.version)
     check_installed(approved, manifest, receipt, fmt)
     check_signin(approved, manifest, item["manifest_sha256"], receipt, pinned("signin_record"),
                  item["signin_record_sha256"], fmt)
@@ -693,6 +702,7 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    add_release_version(parser)
     parser.add_argument("--installer-receipt", type=Path, required=True)
     parser.add_argument("--installer-receipt-sha256", required=True)
     parser.add_argument("--collection", type=Path)
@@ -705,7 +715,8 @@ def main(argv=None):
         parser.add_argument("--" + key.replace("_", "-"))
     args = parser.parse_args(argv)
     try:
-        approved = read_installer(args.installer_receipt, args.installer_receipt_sha256)
+        approved = read_installer(args.installer_receipt, args.installer_receipt_sha256,
+                                  release_version=args.release_version)
         item = {key: getattr(args, key) for key in CELL_INPUTS if getattr(args, key) is not None}
         evidence = args if any(value is not None for value in (
             args.a2_calibration_receipt, args.a2_calibration_provider_build, args.a2_timing_manifest)) else None

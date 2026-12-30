@@ -96,7 +96,8 @@ def check_fixture(row):
 
 
 def check_inputs(args):
-    approved = gate.read_installer(args.installer_receipt, args.installer_receipt_sha256)
+    approved = gate.read_installer(args.installer_receipt, args.installer_receipt_sha256,
+                                   release_version=args.release_version)
     pin = digest_value(args.manifest_sha256, "manifest SHA-256")
     manifest = object_value(gate.read_json(args.manifest, pin), "manifest")
     claims = object_value(manifest["claims"], "inventory claims")
@@ -132,9 +133,10 @@ def check_inputs(args):
     require(stat.S_ISREG(entry.st_mode) and entry.st_mode & 0o111 and entry.st_size > 0,
             "expected a regular executable")
     module_sha = hashlib.sha256(gate.read_regular_file(module, entry)).hexdigest()
-    installer.check_bundle_identity(bundle, fmt)
+    installer.check_bundle_identity(bundle, fmt, release_version=approved.version)
     record = gate.read_json(bundle / "Contents/Resources/pulp-build-info.json")
-    installer.check_build_info(record, fmt, approved, approved.sdk_archive_sha256, approved.vellum_archive_sha256)
+    installer.check_build_info(record, fmt, approved, approved.sdk_archive_sha256,
+                               approved.vellum_archive_sha256, release_version=approved.version)
     check_signature(bundle, approved.team, authority)
     check_fixture(object_value(manifest["fixture"], "fixture"))
     host = check_host(manifest, fmt)
@@ -162,6 +164,7 @@ def check_inputs(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    gate.add_release_version(parser)
     parser.add_argument("--installer-receipt", type=Path, required=True)
     parser.add_argument("--installer-receipt-sha256", required=True)
     parser.add_argument("--manifest", type=Path, required=True)
