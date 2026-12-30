@@ -93,7 +93,17 @@ For an upstream preset with a supported serial NAM and IR chain, run `python3 to
 
 ## Performance
 
-The [benchmark page](docs/benchmarks.md) records matched upstream and port measurements, CPU/GPU tradeoffs, and the steps to repeat them for each release.
+The signed v0.0.4 candidate used **28.8% less render CPU** than upstream
+v0.0.14 in the median of three one-instance A2 preset comparisons where
+both builds matched audio and met every deadline. Callback p95 fell 32.4%.
+Only two of those presets also passed with four serial instances. Their
+median reductions were 24.8% for render CPU and 15.9% for callback p95.
+These short VST3 tests ran at 48 kHz and 128 frames on a busy M5 Max.
+Four instances of Ampeg Bass Drive missed deadlines in both attempts.
+See the
+[results, exclusions and repeatable test](docs/benchmarks.md#2026-12-30-signed-v004-candidate-against-upstream-v0014).
+
+### Historical preview measurements
 
 A local VST3 build from upstream v0.0.14 source and this port's CPU mode ran in the same offline Pulp v1.301.0 host on an Apple M5 Ultra. Each run used the same A2 Lite model, mono IR and stereo input at 48 kHz with 128-frame callbacks. Each result is the median of twelve runs per build after warmup. Process CPU and resident memory include the host and plugin threads.
 

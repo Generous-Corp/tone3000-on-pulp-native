@@ -1,5 +1,217 @@
 # TONE3000 benchmarks
 
+## 2026-12-30 signed v0.0.4 candidate against upstream v0.0.14
+
+On the three A2 factory presets where both builds matched audio and met
+every deadline with one instance, the signed v0.0.4 candidate used **28.8%
+less render CPU** in the median paired comparison. Only Bogner Fullstack
+and Matchless Crunch also passed with four instances in the primary batch.
+At four instances, callback p95 fell 32.7% for Bogner and rose 0.8% for
+Matchless.
+
+**Four instances of Ampeg Bass Drive missed deadlines in both tests.** The port
+missed eight scheduled deadlines on the first attempt. In a separate
+lower-load repeat it missed three and overran one processing budget.
+Upstream missed none in the repeat. These short headless VST3 tests on a
+busy Apple M5 Max (18 cores, macOS 27.3 build 26C62, arm64) do not establish
+sustained playback, DAW performance, editor speed or GPU delivery.
+
+| Paced CPU workload | Presets passing both checks on both builds in the primary batch | Median process CPU change | Median callback p95 change |
+| --- | --- | ---: | ---: |
+| One instance | Bogner Fullstack, Matchless Crunch, Mesa Pitch Shift | 28.8% lower | 32.4% lower |
+| Four instances, heavy load | Bogner Fullstack, Matchless Crunch | 24.8% lower | 15.9% lower |
+
+For each preset, take the median of four runs per build, calculate
+100 × (port − upstream) / upstream and take the median of the qualifying
+percentages. With two presets this is their arithmetic mean.
+The callback p95 uses inclusive interpolation within each
+run. Each included preset passed −95 dBFS over every sample without shifting
+or skipping startup. A late start can cause a scheduled deadline miss.
+Overruns count callbacks whose processing alone exceeded 2.667 ms.
+These counts overlap. Each preset had 3,000 callbacks per build per batch.
+
+### Exclusions from the paced comparisons
+
+Each pair shows **upstream → port**. A miss or overrun on either build
+excludes that preset from the corresponding comparison. Four instances
+also require a passing one-instance reference. Marshall Bluesbreaker met
+every deadline with four instances, but upstream missed one deadline and
+overran once with one instance. Both workloads are excluded for that preset.
+The final three presets also failed audio parity. No offline, control or
+repeat results enter either comparison.
+
+| Preset | Excluded workload | Scheduled misses | Processing overruns |
+| --- | --- | ---: | ---: |
+| Ampeg Bass Drive | One instance | 1 → 0 | 0 → 0 |
+| Ampeg Bass Drive | Four instances | 279 → 8 | 50 → 6 |
+| Ampeg Bass Drive | Four-instance repeat | 0 → 3 | 0 → 1 |
+| Marshall Bluesbreaker | One / four | 1 → 0 / 0 → 0 | 1 → 0 / 0 → 0 |
+| Mesa Pitch Shift | Four instances | 4 → 0 | 1 → 0 |
+| Dual Orange Merge | One / four | 0 → 0 / 5 → 13 | 0 → 0 / 2 → 2 |
+| Stereo Crunch Verb | One / four | 0 → 0 / 9 → 33 | 0 → 0 / 1 → 13 |
+| Stereo Fuzz | One / four | 83 → 145 / 0 → 1 | 6 → 4 / 0 → 0 |
+
+### All five audio-matched presets, including deadline failures
+
+| Preset | Peak difference (dBFS) | One instance CPU (ms) | Four instances CPU (ms) | One instance p95 (µs) | Four instances p95 (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ampeg Bass Drive | −110.13 | 239.94 → 170.89 | 926.55 → 597.65 | 480.84 → 374.47 | 1,780.25 → 1,157.58 |
+| Bogner Fullstack | −110.11 | 128.63 → 91.54 | 416.20 → 277.22 | 211.73 → 143.21 | 641.43 → 431.96 |
+| Marshall Bluesbreaker | −106.67 | 148.57 → 76.02 | 232.98 → 99.47 | 245.32 → 207.63 | 236.34 → 241.10 |
+| Matchless Crunch | −102.64 | 82.35 → 82.16 | 195.95 → 164.02 | 118.43 → 139.03 | 328.42 → 331.04 |
+| Mesa Pitch Shift | −106.86 | 87.63 → 51.42 | 327.74 → 142.78 | 131.01 → 83.36 | 528.14 → 272.09 |
+
+Each pair runs from upstream to port. Both paced runs reported 768 samples
+of latency for Mesa Pitch Shift and zero for the other presets. Peak audio
+difference includes every sample without shifting or dropping startup. Each
+build repeated its own WAV byte for byte. Matchless Crunch took longer at p95
+in all three batches, including 121.24 → 123.08 µs offline. Marshall
+Bluesbreaker also had a slightly higher p95 with four instances.
+
+In the first Ampeg batch with four instances, one upstream callback
+started 221.88 ms late. The separate Ampeg repeat ran at lower system
+load (24.76 → 23.35). Render CPU was 831.91 → 569.94 ms and callback p95
+was 1,481.82 → 1,010.51 µs. The port still missed deadlines.
+
+**Supplemental command check.** After the primary batches, we repeated
+the commands below with Bogner Fullstack. Both builds met every deadline
+with one instance. At four instances the port missed one of 3,000 deadlines,
+with a maximum start delay of 3.740 ms and completion lateness of 1.588 ms.
+Upstream missed none. Neither build overran the processing budget. Both
+matched their solo WAVs exactly and the cross-build peak was −110.11 dBFS.
+The four-instance command returned 1 as intended. These 24 additional
+renders are separate from the percentages and CSV. The four-instance
+summary SHA-256 is `39d1a482bdd4970277a9453042042a2b1cf3768a24ba96320ec7d6b23c49f97a`.
+
+The [per-run CSV](release-evidence/v004-factory-cpu.csv) includes all 192
+primary renders and the eight Ampeg repeat renders, including slower runs,
+mismatched stereo presets and first loads. Each row includes SHA-256 digests
+for the WAV and raw callback timings. Pairwise audio columns describe
+the entire preset comparison. Blank latency and scheduled-miss fields
+mean the renderer was offline.
+CPU and RSS include the host. Four-slot process CPU includes the
+host’s sample comparisons after each callback. Callback timings exclude
+those comparisons. Load measures instantiation of the first slot,
+excluding state restore. Initial offline loads were 689.025 → 343.808 ms.
+One-minute system load sampled at each preset boundary ranged from
+22.19–28.24 offline, 17.99–38.77 paced with one instance and
+28.19–118.77 paced with four. Treat small differences as inconclusive.
+
+Each preset ran twice in upstream/port/port/upstream order, each time in
+fresh processes with closed editors. Each render used 850 ms to settle,
+64 silent preroll blocks, then 96,000 stereo frames at 48 kHz in 128-frame
+blocks. In the four-instance run, each slot processed the same input
+serially in each callback. The renderer compared the extra slots with
+the first after timing.
+Dumble Spread was excluded because Wobble modulates it independently.
+
+### Where the routing differs
+
+Dual Orange Merge, Stereo Crunch Verb and Stereo Fuzz each use one shared
+amp head before the signal splits. On those presets
+[upstream selects the left input](https://github.com/tone-3000/tone3000-plugin/blob/39e00606870ef0532c8020a029fde9e1d922106f/plugin/include/Processor.h#L1113-L1122).
+[The port averages left and right](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/ddde6fd3e75fee6523d4854cf436ae772aa7c78a/native/src/Processor.hpp#L596-L601),
+just as it did in [v0.0.3](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/50bc021bc25b8461c84fa4c5fc9e2536145d7bda/native/src/Processor.hpp#L440-L445).
+A guitar duplicated across both inputs therefore reaches the same amp in both
+products. A second take on the right changes what the port sends to the amp.
+
+The table shows offline peak differences in dBFS. L and R are the two
+generated channels below. M is their average. The controls used a separate
+ABBA round per preset and input. The port produced byte-identical WAVs
+with (L,R), (R,L) and (M,M). Upstream produced byte-identical WAVs with
+(L,R) and (L,L). All three rigs stay out of the speed comparison.
+
+A separate one-round (M,M) control with one and four paced instances
+gave the same residuals as the last column. No single-slot callbacks
+missed a deadline on either product in this control. At four slots the
+port had 8, 1 and 1 scheduled misses respectively, with 4 processing
+overruns on Dual Orange Merge. Upstream had zero misses or overruns.
+These control runs stay separate from the primary timings.
+
+| Preset | Original L,R | Swapped R,L | Correlated L,L/2 | Dual mono L,L | Dual mono M,M |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dual Orange Merge | −14.19 | −15.98 | −22.00 | −105.31 | −111.05 |
+| Stereo Crunch Verb | −9.32 | −9.80 | −22.20 | −97.79 | −100.15 |
+| Stereo Fuzz | −5.31 | −4.80 | −20.82 | −102.99 | −102.52 |
+
+### Reproduce the signed VST3 comparison
+
+Both packages passed Apple's signature and notarization checks. The VST3
+bundles were extracted directly with `pkgutil --expand-full` and passed
+`codesign --verify --deep --strict`. The port used [Pulp 1.321.0 and
+Vellum 0.2.13](gpu-release-goal-status.md#2026-12-30-corrected-v004-package-handoff).
+The arm64 renderer was built from
+[the harness source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/45bf2df4fad04abbdfe1645c565ace2214017be1)
+with AppleClang 21.0.0.21000503. The original
+[measurement driver](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/b89d19a3f23b77012bbb7877e2d576e09167bded/native/tools/compare-vst3-releases.py)
+stored deadline counts separately. We recalculated the audio and deadline
+checks from those captures for both tables. Every extra slot matched the
+first exactly and every primary WAV matched its one-instance counterpart.
+The [Ampeg repeat](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/179f240da5e1c381c6a06ccb4f2bc17bebcd9e69)
+predates the requirement for a passing solo reference and remains diagnostic.
+
+The [current driver](../native/tools/compare-vst3-releases.py) checks the
+converted CPU preset before rendering. A paced run returns exit status 1
+if either `audio_passed` or `deadlines_passed` is false in `summary.json`.
+The four-slot command requires the same paths and a one-slot output
+directory with both fields set to JSON `true`. It rejects other values
+or missing fields before comparing WAVs. Older summaries need a fresh
+solo run. The example below skips four slots if the solo run fails.
+
+| Input | SHA-256 |
+| --- | --- |
+| [Upstream v0.0.14](https://github.com/tone-3000/tone3000-plugin/releases/tag/v0.0.14) installer · [source](https://github.com/tone-3000/tone3000-plugin/commit/39e00606870ef0532c8020a029fde9e1d922106f) | `803cbf97d9aca03a72e710a9a0836678328a4d048c5acd7d04585ccf1ea22cf0` |
+| [Port v0.0.4 candidate](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ddde6fd3e75fee6523d4854cf436ae772aa7c78a) installer | `b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae` |
+| Upstream VST3 executable | `9060886ed9d84d6da570ddf1a523df41d39cc63a1d13c4042cac07dcba673d32` |
+| Port VST3 executable | `c3a08f1385ab6fbbd4b625be9c4e77fc88079c6f1887b1acf37e1885d9fdd814` |
+| Renderer | `8f4744e028c2091905d9d1221f7a5e89e1bfe5f6595fee28dd4f2e0148a5b10c` |
+| Stereo signal | `1882b7260ca4f87357cde3fd2699d41baa360675f5fdef6b894d19e32e64353e` |
+| Per-run CSV | `ea1271700553d03f0487401ca3e9d1ba5d8ce1afa5709db735add3a0d31b1609` |
+| Factory file digest list | `975e4b77716f06e842f96b00e43ff41f457fd523a70bd51dbe74bf88cc6dd010` |
+
+To repeat one preset, set `UPSTREAM_VST3` and `PORT_VST3` to the extracted
+bundles. Set `PULP_SOURCE` and `PULP_SDK` as in the
+[build instructions](../README.md#build-on-macos-arm64). Run from this
+repository in Bash. Use the names in the results table for other presets.
+Compare the two conversion receipts against the [fixture SHA-256 digests](release-evidence/v004-factory-files.sha256).
+The primary measurement used a separate batch per mode, with presets
+in alphabetical order within each batch.
+
+```bash
+set -e
+cmake -S native -B build-compare -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.4 \
+  -DPulp_DIR="$PULP_SDK/lib/cmake/Pulp" -DT3K_FORMAT_TEST_ONLY=ON -DT3K_REQUIRE_A2_PROVIDER=ON
+"$PULP_SOURCE/tools/ci/governed-build.sh" cmake --build build-compare --target tone3000-render-model
+work=$(mktemp -d)
+rig='Bogner Fullstack'
+revision=39e00606870ef0532c8020a029fde9e1d922106f
+base="https://raw.githubusercontent.com/tone-3000/tone3000-plugin/$revision/resources/factory-presets"
+curl -fsSL "$base/${rig// /%20}.t3kpreset" -o "$work/rig.t3kpreset"
+python3 -B tools/inspect_upstream_preset.py "$work/rig.t3kpreset" --upstream-vst3-state "$work/rig.state"
+python3 -B tools/inspect_upstream_preset.py "$work/rig.t3kpreset" --output "$work/rig.tonepreset"
+PYTHONPATH=native/tools python3 -B - "$work/input.wav" <<'PY'
+from pathlib import Path
+import sys
+from benchmark_checks import write_wav
+write_wav(Path(sys.argv[1]), (((i%257-128)*18/32768, (i%113-56)*46/32768) for i in range(96000)))
+PY
+status=0
+for mode in offline 1 4; do
+  args=()
+  if [[ "$mode" != offline ]]; then args=(--paced-instances "$mode"); fi
+  if [[ "$mode" == 4 ]]; then args+=(--single-reference "$work/1"); fi
+  if ! python3 -B native/tools/compare-vst3-releases.py build-compare/tone3000-render-model \
+    "$UPSTREAM_VST3" "$PORT_VST3" "$work/rig.state" "$work/rig.tonepreset" \
+    "$work/input.wav" "$work/$mode" "${args[@]}"; then
+    status=1
+    if [[ "$mode" == 1 ]]; then break; fi
+  fi
+done
+echo "Results in $work"
+test "$status" = 0
+```
+
 ## Repeat for each release
 
 Pair the latest official [TONE3000 release](https://github.com/tone-3000/tone3000-plugin/releases/latest)

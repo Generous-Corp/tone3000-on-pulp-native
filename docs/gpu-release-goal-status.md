@@ -1,5 +1,35 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 A2 provider build-guard handoff
+
+Source commit `45bf2df4fad04abbdfe1645c565ace2214017be1` (PR 195) is the
+implementation reference for the A2 provider configure option and its CMake
+probe. The implementation and its tests live in that source change; this
+status ledger records the handoff and does not independently assert that those
+guards enforce a release decision.
+
+The PR 195 review packet records its isolated checks and native admission
+transcript (`05d8b9c22238f94f38d8f515909fa06b77c729c9da3fd7142f2d17b57222c105`).
+Those are review artifacts, not new verification performed by this document.
+
+The macOS acceptance workflow follow-up is PR 198. Its workflow commit is
+`5ee7ea2efef8d0a3383119bb7a768a40ad12fc70` and its current exact head is
+`7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35`. Consult that workflow and its
+current checks for the acceptance-build configuration; this ledger does not
+claim an independent workflow or SDK result. PR 198 remains open pending its
+standing review and steward admission, and it does not claim A2 realtime
+support.
+
+PR 197 was steward-merged as merge commit
+`268555ceffe00d9d40c7f418963faf34c4bc7181`. Review and steward handoff
+evidence remain outside this ledger, so an untracked receipt or historical
+handoff message is not current admission proof.
+
+These entries are compile-time handoff references only. They do not qualify A2
+realtime GPU performance or authorize a GPU release claim. Any A2 GPU status or
+eligibility copy remains withheld until calibrated timing and live-host proof
+exist.
+
 ## 2026-12-30 corrected v0.0.4 package handoff
 
 The corrected five-format installer is ready for live-host verification from the

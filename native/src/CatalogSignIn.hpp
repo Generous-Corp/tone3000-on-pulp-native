@@ -32,7 +32,6 @@ public:
 
   // Signs out every editor of this module.
   [[nodiscard]] bool signOut() {
-    refreshPolicy_.discardRestore();
     cancel();
     const bool erased = session_->signOut();
     showSession();
@@ -155,9 +154,7 @@ private:
 
     if (CatalogTokenReply token(*response); token.granted()) {
       cancel();
-      refreshPolicy_.discardRestore();
-      session_->accept(std::move(token.grant));
-      showSession();
+      session_->accept(std::move(token.grant));  // update() shows the outcome
       return true;
     }
     const auto error = text("error");
