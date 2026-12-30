@@ -27,7 +27,7 @@ failed. Ampeg missed four-instance deadlines in both attempts. These figures
 do not establish sustained DAW performance or GPU delivery.
 
 PR 196 merged the corrected A2 guard ledger at
-`bf1e88e4be9bd85d61530a0ba6e43bddf97e4ed`. PR 198 remains an approved,
+`bf1e88e4be9bd85d61530a0ba6e43bddf97e4ed8`. PR 198 remains an approved,
 green, unarmed workflow follow-up at head
 `7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35`, but Shipyard marks it
 `shipyard:unmanaged` and requires an authorized steward handoff. A2 realtime
