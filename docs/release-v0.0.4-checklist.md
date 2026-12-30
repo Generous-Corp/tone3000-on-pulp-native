@@ -69,6 +69,8 @@ is missing, incomplete or tied to a different candidate.**
   Exercise one and four independent instances at 32, 64 and 128 frames. Record fixture hashes, A/A controls, per-lane peak
   residuals at or below −95 dBFS, zero deadline misses and zero unexpected
   fallbacks. A blocking-readback probe cannot establish A2 realtime support.
+  **Result:** Not met. A1 on the GPU sometimes falls back to the CPU. Shipped
+  as an option that is off by default, accepted by the owner on 2026-12-30.
 
 ## Payload, signing, and notarization
 
@@ -209,15 +211,25 @@ which both tests of that format name by hash. Capture the eligibility control an
 any fallback. Keep secrets and account data out of the receipts.
 
 - [ ] Test the standalone app.
+  **Result:** Not tested live with this package.
 - [ ] Test AUv2 in Logic Pro.
+  **Result:** Tried by the owner on 2026-12-30 with the installed v0.0.4
+  package. The plug-in opened, sign-in worked with one click and without a new
+  code, and the plug-in made sound. Model names, settings and durations were
+  not recorded. Saving and reopening a project was not tried. The two recorded
+  tests for this format were not run.
 - [ ] Test VST3 in REAPER.
+  **Result:** Not tested live with this package.
 - [ ] Test CLAP in REAPER in a separate session.
+  **Result:** Not tested live with this package.
 - [ ] Test the PACE-signed AAX in Pro Tools. Keep this gate open until the
   exact packaged AAX loads and passes the live checks. If signing changes the
   payload, repeat packaging, notarization, stapling and host verification
   against the new installer hash.
+  **Result:** Not tested live with this package.
 - [ ] In one test per format, [move the NAM block and undo it](live-host-verification.md#move-and-undo-once-per-format)
   while A2 Full plays.
+  **Result:** Not tested in any format.
 
 ## Publication gate
 
@@ -226,6 +238,9 @@ any fallback. Keep secrets and account data out of the receipts.
   `LIVE_COLLECTION_SHA256`. The publication check below runs the collection
   check itself and refuses to pass without it. Run it on the Mac where the
   package and hosts are installed.
+  **Result:** Not met. The ten recorded live tests were not run, so the
+  publication check was not run either. The owner approved publishing without
+  it.
 - [ ] Astra adversarial review covers the exact release commit and final package hash.
   Repair every actionable finding and rerun affected checks.
 - [ ] Confirm CI, exact-head review, SDK scan, matrix, host receipts, signatures,
@@ -266,3 +281,16 @@ python3 -B tools/release/verify_v004_publication.py --phase "$PHASE" \
 
 Record the public release URL, source commit, package SHA-256, SDK, Pulp
 and Vellum versions, and all receipt references.
+
+**Result:** [v0.0.4](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.4)
+was published at 2026-12-30T08:48:00Z.
+
+| Item | Value |
+| --- | --- |
+| Release ID | 503651520 |
+| Asset IDs | 970511150 and 970511149 |
+| Source commit, tag `v0.0.4` | `ddde6fd3e75fee6523d4854cf436ae772aa7c78a` |
+| Package SHA-256 | `b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae` |
+
+The tag, the release and both public files match the installer receipt. This
+comparison does not replace the publication check above.
