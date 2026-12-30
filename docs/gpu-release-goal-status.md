@@ -1,5 +1,73 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 corrected v0.0.4 package handoff
+
+The corrected five-format installer is ready for live-host verification from the
+merged source head `ddde6fd3e75fee6523d4854cf436ae772aa7c78a`. The exact private
+package is `TONE3000-0.0.4.pkg` (private release artifact),
+95,230,327 bytes, SHA-256
+`b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae`.
+Its checksum file SHA-256 is
+`ebf5a006d3c0bc16c5b8dbccb1a85b6171dd2c85652132e811b1ecbe4f64d981`.
+
+The package receipt is
+`receipt.json` (private release artifact),
+SHA-256 `666ccd7c20a9d2cf3b55fe9f0140dd09968753d0051b5e24ae60f0875d8d891e`.
+It records Pulp SDK `1.321.0`, Pulp source
+`235132f6f963a7aed8a2f1f8505a7eb780dca90f`, SDK archive SHA-256
+`6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624`, Vellum
+`0.2.13`, Vellum archive SHA-256
+`9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`,
+`pace_verified=true`, `copy_protected=false`, and `a2_execution=cpu`.
+
+Apple notarization submission `1a213bb5-bcad-4f44-9c06-77e3d0b05cb8` was
+accepted. The package was stapled and rechecked at
+`2026-12-30T06:31:43Z`. The notarization record SHA-256 is
+`fe33a03f59a64d3c705f6a8c8b7750b713eedee2cf47bbda1459c2613a3d2d5f`.
+AAX uses the approved PACE sign-only flow. Fusion and wraptool copy-protection
+workflows were not used.
+
+The exact package was copied to M5s and installed through the scoped
+`claude-install-pkg` wrapper. The installed executable hashes match the
+package-expanded payload for Standalone, AUv2, VST3, CLAP and AAX. M5s has
+Logic Pro and REAPER installed. Pro Tools is not present on M5s, so the AAX
+host receipt still needs the M5 Pro Tools host.
+
+The earlier frozen M5s A2 CPU check is historical evidence only. Its report SHA-256
+`014440cd0cfd89bc508dac03acecfd81afdf5b20052a8535be13df5bfce240a8` and
+check-program SHA-256
+`faa1541efc0d9020ea2a7981bc191f8cc22b1fefcb7ade68661ec7092c2d4512` belong
+to an older installer and cannot certify this package.
+
+A fresh exact-package rerun started on M5s at 2026-12-30T06:32:39Z and ran
+for 809 seconds. It covered all 108 settings across 44.1, 48 and 96 kHz,
+32/64/128 frames, one/four instances and Lite/Full tiers. All 108 runs passed
+with zero status or bundle problems. The report SHA-256 is
+`7e8dd076206be040b2f0a4e618e8e467e5e0d5edb0426d8e4332fa86eb7db1c6`; the
+runner SHA-256 is
+`87a68965e56158f6bafc6ea5eca0333c578e313a9b16986792e65e309e07b2ae`. The
+publication checker is bound to receipt SHA-256
+`666ccd7c20a9d2cf3b55fe9f0140dd09968753d0051b5e24ae60f0875d8d891e`, package
+SHA-256 `b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae`,
+and source `ddde6fd3e75fee6523d4854cf436ae772aa7c78a`. The matrix log SHA-256 is
+`f0e8c7c1c18fdb9a9a5e50b741431aefec169902b71bef97b5ca66224ff6e25e`. This is CPU A2
+evidence only. It does not qualify A2 GPU realtime support.
+
+Remaining release gates are exact live receipts for Standalone, Logic AUv2,
+REAPER VST3, REAPER CLAP and Pro Tools AAX, including catalog sign-in,
+settings, model load, reopen and logout observations, followed by Astra final
+release review and the guarded public draft-to-public promotion. A2 GPU
+realtime remains unclaimed. The next engineering lane is the official A2 GPU
+provider and SDK, with calibrated timing and eligibility evidence required
+before any GPU claim. The CPU matrix is evidence for the CPU path only.
+The exact live UI wording remains part of host verification. When an approved
+A2 GPU provider and calibrated timing records exist, update
+the eligibility copy and release contract in a separate reviewed change.
+M5s has also marked the private handoff open pending the owner decision on the
+A1 opt-in and the fleet publication go. This is an ownership gate, not evidence
+that the CPU matrix failed.
+
+
 ## Evidence through 00:01 UTC on 2026-12-28
 
 **The five-format private installer passed signature and payload verification.** The public version
