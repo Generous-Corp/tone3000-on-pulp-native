@@ -1,0 +1,29 @@
+schema=tone3000.v005.benchmark-harness.v1
+source_merge=58f2383643fdc7c471d9273bc2e77544434988ed
+candidate_build_source=c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f
+host=BlackBook-Pro-5.local
+commands=python3 native/tools/test-benchmark-checks.py; python3 native/tools/test-check-gpu-rates.py; python3 native/tools/test-compare-hosted-gpu.py
+BEGIN native/tools/test-benchmark-checks.py
+...................................
+----------------------------------------------------------------------
+Ran 35 tests in 0.558s
+
+OK
+exit_code=0
+END native/tools/test-benchmark-checks.py
+BEGIN native/tools/test-check-gpu-rates.py
+................................................................
+----------------------------------------------------------------------
+Ran 64 tests in 29.067s
+
+OK
+exit_code=0
+END native/tools/test-check-gpu-rates.py
+BEGIN native/tools/test-compare-hosted-gpu.py
+.............................
+----------------------------------------------------------------------
+Ran 29 tests in 2.125s
+
+OK
+exit_code=0
+END native/tools/test-compare-hosted-gpu.py
