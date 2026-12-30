@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <cmath>
@@ -250,6 +251,16 @@ public:
 
   void showAccountMenu(MenuRows rows) {
     showHeaderMenu(std::move(rows), 810, 190, true);
+  }
+
+  void updateAccountLabel(std::string_view label) {
+    if (!accountRow_ || !headerMenu_->visible() || accountRow_->label() == label) return;
+    // Never change a Login click into a Logout while the menu is open.
+    if (label == "Logout" || accountRow_->label() == "Logout") {
+      closeHeaderMenu();
+      return;
+    }
+    accountRow_->set_label(std::string(label));
   }
 
   bool modelPickerOpen() const { return modelPicker_ && modelPicker_->visible(); }
@@ -2063,6 +2074,7 @@ private:
       return;
     }
     if (headerMenu_) {
+      accountRow_ = nullptr;
       remove_child(headerMenu_);
       remove_child(headerDismiss_);
     }
@@ -2093,6 +2105,7 @@ private:
       if (account) {
         const bool settings = name == "Settings";
         row = std::make_unique<AccountRow>(std::move(name), settings);
+        if (!settings) accountRow_ = row.get();
       } else {
         row = std::make_unique<vellum::view::TextButton>(std::move(name));
       }
@@ -2375,6 +2388,7 @@ private:
   Action* presetSave_ = nullptr;
   Action* headerDismiss_ = nullptr;
   View* headerMenu_ = nullptr;
+  vellum::view::TextButton* accountRow_ = nullptr;
   FixedRowScroll* headerScroll_ = nullptr;
   float headerRowHeight_ = 0;
   float headerMenuLeft_ = 0;

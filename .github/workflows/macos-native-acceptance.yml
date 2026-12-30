@@ -77,7 +77,7 @@ jobs:
           "$infra/tools/ci/governed-build.sh" cmake --build "$build" --target \
             Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP \
             tone3000-test-a2-callback-timing tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle \
-            tone3000-render-model tone3000-test-render-pacing tone3000-test-catalog-restore \
+            tone3000-render-model tone3000-test-render-pacing tone3000-test-catalog-restore tone3000-capture-main \
             tone3000-test-a2-gpu-lease tone3000-test-a2-multi-instance \
             tone3000-test-a2-adapter tone3000-test-a2-slot-handoff
       - name: Verify catalog transport and account-menu side effects
@@ -87,6 +87,7 @@ jobs:
           project="$GITHUB_WORKSPACE/project-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           build="$project/build-acceptance"
           "$project/ci/test-catalog-account-menu.sh"
+          "$build/tone3000-capture-main" --check-presets
           "$project/ci/test-catalog-http-linkage.sh" \
             "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" \
             "$T3K_SDK_ROOT"

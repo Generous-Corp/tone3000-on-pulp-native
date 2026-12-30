@@ -21,5 +21,15 @@ catalog = source[catalog_start:catalog_end]
 if "refreshCatalogAuth(CatalogActivity::catalogAction)" not in catalog:
     raise SystemExit("openCatalog no longer starts the explicit catalog auth refresh")
 
+# Session tests use an in-memory store. Guard the macOS implementation too.
+store = Path("native/src/CatalogKeychain.cpp").read_text()
+hint_start = store.index("  Read savedSignInHint() const override")
+hint = store[hint_start:store.index("  Read read(", hint_start)]
+if any(key not in hint for key in ("kSecClassGenericPassword", "kSecAttrAccount", "kSecAttrService",
+                                  "kSecUseAuthenticationUIFail", "SecItemCopyMatching(query, nullptr)")):
+    raise SystemExit("account hint must be a scoped, non-interactive existence check")
+if any(key in hint for key in ("SecKeychainFind", "kSecReturnData", "kSecValueData", "read(")):
+    raise SystemExit("account hint must not request a password")
+
 print("PASS: account menu does not enqueue catalog auth; catalog entry remains explicit")
 PY

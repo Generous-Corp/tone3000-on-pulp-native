@@ -1232,6 +1232,16 @@ int checkPresetControls() {
       target->on_mouse_up({bounds.width / 2, bounds.height / 2});
       return true;
     };
+    if (!click(956, 32)) return 1;
+    root.layout_children();
+    auto* account = dynamic_cast<vellum::view::TextButton*>(root.hit_test({905 * scale, 116 * scale}));
+    root.updateAccountLabel("Saved sign-in");
+    if (!account || account->label() != "Saved sign-in" || !click(905, 116) || action != 7) return 1;
+    if (!click(956, 32)) return 1;
+    root.layout_children();
+    account = dynamic_cast<vellum::view::TextButton*>(root.hit_test({905 * scale, 116 * scale}));
+    root.updateAccountLabel("Logout");
+    if (!account || root.hit_test({905 * scale, 116 * scale}) == account || action != 7) return 1;
     if (!click(330, 32) || action != -1 || !click(502, 32) || action != 1 ||
         !click(416, 32) || !click(416, 114) || action != 2 ||
         !click(539, 32) || action != 4 || !click(575, 32) || action != 5 ||

@@ -961,8 +961,8 @@ private:
   void showAccountMenu() {
     MainScreen::MenuRows rows{{"Settings", [this] { showSettings(true); }}};
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      if (!catalogAuth_.signedIn())
-        rows.emplace_back("Login", [this] { openCatalog(); beginCatalogSignIn(); });
+      if (!catalogAuth_.signedIn() || catalogAuth_.refreshing())
+        rows.emplace_back(catalogAuth_.accountLabel(), [this] { openCatalog(); beginCatalogSignIn(); });
       else
         rows.emplace_back("Logout", [this] { signOutCatalog(); });
     }
@@ -1427,6 +1427,7 @@ private:
 
   bool refreshCatalogAuth(CatalogActivity activity = CatalogActivity::idle) {
     if (!catalogAuth_.update(activity)) return false;
+    main_->updateAccountLabel(catalogAuth_.accountLabel());
     refreshCatalogSignIn();
     if (catalogAuth_.status == "Signed in to TONE3000")
       catalogPersistenceWarning_.clear();
