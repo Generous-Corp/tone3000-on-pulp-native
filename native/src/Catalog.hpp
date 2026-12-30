@@ -13,6 +13,7 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -426,6 +427,33 @@ inline std::optional<CatalogModelStep> catalogModelNeighbor(
 inline pulp::runtime::BackgroundJobService& catalogJobs() {
   static pulp::runtime::BackgroundJobService service;
   return service;
+}
+
+// Submitters must queue work asynchronously. Pulp can retain a callback and
+// then throw before returning a handle. A rejected job must never open a
+// Keychain prompt or send a request after its editor has gone away.
+using CatalogJobSubmit = pulp::runtime::BackgroundJobHandle (*)(pulp::runtime::BackgroundJobFunction);
+
+template <typename Work>
+[[nodiscard]] pulp::runtime::BackgroundJobHandle submitCatalogJob(
+    const char* name, Work work, CatalogJobSubmit enqueue = nullptr) noexcept {
+  try {
+    std::promise<void> accepted;
+    auto guarded = [ready = accepted.get_future().share(), work = std::move(work)](auto& job) {
+      try {
+        ready.get();
+      } catch (const std::future_error&) {
+        return; // No valid handle was returned to the editor.
+      }
+      if (!job.is_cancelled()) work(job);
+    };
+    auto handle = enqueue ? enqueue(std::move(guarded))
+                          : catalogJobs().submit({.name = name}, std::move(guarded));
+    if (handle.valid()) accepted.set_value();
+    return handle;
+  } catch (...) {
+    return {};
+  }
 }
 
 }  // namespace t3k

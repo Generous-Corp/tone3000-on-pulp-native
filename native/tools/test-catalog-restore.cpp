@@ -108,6 +108,82 @@ void checkResetConnections() {
   }
   close(server);
 }
+
+void checkRequestSubmission() {
+  using pulp::runtime::BackgroundJobFunction;
+  using pulp::runtime::BackgroundJobHandle;
+  const auto enqueue = +[](BackgroundJobFunction job) {
+    return t3k::catalogJobs().submit({}, std::move(job));
+  };
+  // A worker may be queued even when submission never returns a handle.
+  static BackgroundJobFunction retained;
+  static int attempts = 0;
+  const auto reject = +[](BackgroundJobFunction job) -> BackgroundJobHandle {
+    ++attempts;
+    retained = std::move(job);
+    throw 1;
+  };
+  {
+    CatalogSignIn login([] { return std::string{}; }, deviceFlowTransport, enqueue, reject);
+    login.start();
+    require(!login.requesting() && t3k::CatalogLoginIntent::canRetry(login, true) &&
+                !login.status.empty(), "failed device submission blocked retry");
+  }
+  auto orphan = enqueue(std::move(retained));
+  orphan.wait();
+  require(deviceRequests == 0, "failed submission still issued a device request");
+
+  CatalogSignIn restore([] { return std::string{"sample-saved"}; }, offlineRequest, enqueue, reject);
+  require(restore.update(Activity::catalogAction), "restore did not start");
+  settle(restore);
+  require(restore.refreshToken == "sample-saved" && restore.accessToken.empty() &&
+              !restore.requesting(), "failed refresh submission lost the saved sign-in");
+  for (int frame = 0; frame < 100; ++frame)
+    require(!restore.update(Activity::idle) && attempts == 2, "refresh queue failure caused a retry loop");
+  orphan = enqueue(std::move(retained));
+  orphan.wait();
+  require(requests == 1, "failed refresh submission still sent a request");
+
+  static int deviceAttempts = 0;
+  const auto sometimesUnavailable = +[](BackgroundJobFunction job) {
+    if (++deviceAttempts == 2) return t3k::catalogJobs().submit({}, std::move(job));
+    return BackgroundJobHandle{};
+  };
+  CatalogSignIn device([] { return std::string{}; }, deviceFlowTransport, enqueue, sometimesUnavailable);
+  device.start();
+  require(t3k::CatalogLoginIntent::retry(device, true), "empty handle blocked manual retry");
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  while (deviceAttempts < 3 && std::chrono::steady_clock::now() < deadline) {
+    device.update(Activity::idle);
+    std::this_thread::sleep_for(1ms);
+  }
+  for (int frame = 0; frame < 100; ++frame)
+    require(!device.update(Activity::idle) && deviceAttempts == 3 && device.code == "ABCD-1234" &&
+                deviceRequests == 1, "failed poll submission lost the code or retried without delay");
+  device.cancel();
+  deviceRequests = 0;
+
+  static std::atomic<int> workerCalls{0};
+  CatalogSignIn failed([] { return std::string{}; },
+      [](pulp::runtime::BackgroundJobContext&, std::string_view, std::string,
+         std::string_view) -> pulp::runtime::HttpResponse {
+        ++workerCalls;
+        throw 1;
+      });
+  failed.start();
+  require(failed.requesting(), "throwing request never reached the queue");
+  const auto finishBy = std::chrono::steady_clock::now() + 10s;
+  while (failed.requesting() && std::chrono::steady_clock::now() < finishBy) {
+    failed.update(Activity::idle);
+    std::this_thread::sleep_for(1ms);
+  }
+  require(workerCalls == 1 && t3k::CatalogLoginIntent::canRetry(failed, true) &&
+              failed.status == "Could not reach TONE3000. Check your connection.",
+          "throwing request did not allow a fresh sign-in");
+  for (int frame = 0; frame < 100; ++frame)
+    require(!failed.update(Activity::idle) && !failed.requesting() && workerCalls == 1,
+            "throwing worker caused a request loop");
+}
 } // namespace
 
 int main() {
@@ -199,6 +275,7 @@ int main() {
   require(!failedRedirect.error.empty(), "transport error incorrectly followed redirect");
   require(failedRedirectCalls == 1, "transport-error redirect issued a second transfer");
 
+  checkRequestSubmission();
   CatalogSignIn deviceFlow([]() -> std::string { return {}; }, deviceFlowTransport);
   deviceFlow.start();
   const auto deviceDeadline = std::chrono::steady_clock::now() + 10s;

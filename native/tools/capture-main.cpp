@@ -13,6 +13,7 @@
 #include <include/core/SkSurface.h>
 #include <include/encode/SkPngEncoder.h>
 
+#include <atomic>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -660,6 +661,38 @@ int checkGallery() {
 }
 
 int checkModelNavigation() {
+  {
+    using namespace pulp::runtime;
+    static BackgroundJobFunction retained;
+    static std::atomic<int> transfers{0};
+    const auto failTransfer = +[](BackgroundJobContext&, const std::string&, const std::string&,
+                                  std::string_view, std::size_t, int) -> HttpResponse {
+      ++transfers;
+      throw 1;
+    };
+    const std::string url = "https://assets.tone3000.com/offline.png";
+    {
+      t3k::CatalogArtwork rejected(url, [](BackgroundJobFunction job) -> BackgroundJobHandle {
+        retained = std::move(job);
+        throw 1;
+      }, failTransfer);
+      if (!retained || rejected.update()) return 1;
+    }
+    t3k::catalogJobs().submit({}, std::move(retained)).wait();
+    if (transfers != 0) return 1;
+    t3k::CatalogArtwork invalid(url, [](BackgroundJobFunction job) {
+      retained = std::move(job);
+      return BackgroundJobHandle{};
+    }, failTransfer);
+    if (!retained || invalid.update()) return 1;
+    t3k::catalogJobs().submit({}, std::move(retained)).wait();
+    if (transfers != 0 || invalid.update()) return 1;
+    t3k::CatalogArtwork failed(url, nullptr, failTransfer);
+    t3k::catalogJobs().wait_all();
+    if (transfers != 1 || failed.update()) return 1;
+    std::cout << "Rejected artwork work stayed idle and failed artwork left the editor usable.\n";
+  }
+
   if (t3k::isCatalogAuthenticatedDownloadUrl("https://files.tone3000.com/model.nam") ||
       !t3k::isCatalogAuthenticatedDownloadUrl("https://www.tone3000.com/api/v1/models/42") ||
       t3k::isCatalogAuthenticatedDownloadUrl("https://files.tone3000.com.example.org/model.nam") ||
