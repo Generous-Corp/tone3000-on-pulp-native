@@ -20,7 +20,9 @@
     "bom_artifact": "docs/release-evidence/v005-candidate-20261230/tone3000-v005-stage.bom",
     "bom_sha256": "b3ba6dfed7fda31d84436b554ea329f2ca6002576555546e200b4414c6176290",
     "bom_text_artifact": "docs/release-evidence/v005-candidate-20261230/tone3000-v005-stage.bom.txt",
-    "bundle_path_hash_manifest": "docs/release-evidence/v005-candidate-20261230/bundle-path-hash-manifest.json"
+    "bundle_path_hash_manifest": "docs/release-evidence/v005-candidate-20261230/bundle-path-hash-manifest.json",
+    "path_hash_manifest": "docs/release-evidence/v005-candidate-20261230/stage-path-hash-manifest.json",
+    "path_hash_manifest_sha256": "ff684a86fb37352caec32e17712be67e5c092dfc0fb54efae3bfbca4dd9cae95"
   },
   "bundle_main_sha256": {
     "AAX": "96540e563b1a44f529333b1d7db1ecfe3a26fcd074b4a6827c25fccd093be5d3",
@@ -37,7 +39,8 @@
     "temporary_package_checks": {
       "status": "superseded",
       "note": "pkgutil checks were run on a held Pulp 1.330.0/Vellum 0.2.15 candidate and are not evidence for this corrected stage-tree receipt."
-    }
+    },
+    "full_staged_file_hashes": "128 regular files hashed from corrected stage tree"
   },
   "release_gates": {
     "signed": false,

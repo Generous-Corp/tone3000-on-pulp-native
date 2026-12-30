@@ -26,9 +26,10 @@ SHA-256 `b3ba6dfed7fda31d84436b554ea329f2ca6002576555546e200b4414c6176290`
 and its full textual dump
 `docs/release-evidence/v005-candidate-20261230/tone3000-v005-stage.bom.txt`.
 The bundle path-to-main-executable mapping is
-`docs/release-evidence/v005-candidate-20261230/bundle-path-hash-manifest.json`.
-The evidence receipt is
-`docs/release-evidence/v005-package-repair-20261230.json`. This stage evidence
+`docs/release-evidence/v005-candidate-20261230/bundle-path-hash-manifest.json`, plus the full regular-file path/hash manifest
+`docs/release-evidence/v005-candidate-20261230/stage-path-hash-manifest.json`
+(SHA-256 `ff684a86fb37352caec32e17712be67e5c092dfc0fb54efae3bfbca4dd9cae95`). The evidence receipt is
+`docs/release-evidence/v005-package-repair-20261230.json` (SHA-256 `a9c19ff7a98881ae73f50f6e83eff23a39ab053d972601c327325274ec2f5a63`). This stage evidence
 remains unsigned and diagnostic. It is not a release artifact until the
 authorized PACE sign-only route, strict Apple signing, notarization, stapling,
 Gatekeeper verification and live Logic, REAPER and Pro Tools receipts are
