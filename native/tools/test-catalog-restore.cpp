@@ -225,8 +225,8 @@ int main() {
   login.request();
   releaseRead.release();
   settle(auth);
-  require(!login.take(auth.refreshing(), !auth.accessToken.empty()) &&
-              auth.accessToken == "sample-session" && reads == 1 && requests == 1,
+  require(!login.take(auth.refreshing(), auth.signedIn()) &&
+              session->view().access == "sample-session" && reads == 1 && requests == 1,
           "saved sign-in did not win over Login");
 
   const auto signedOut = openSession(delayedRead);
@@ -247,7 +247,7 @@ int main() {
     require(other.update(Activity::catalogAction) && other.refreshing(), "missing restore status");
     login.request();
     settle(other);
-    require(other.status.empty() && other.accessToken.empty() &&
+    require(other.status.empty() && !other.signedIn() &&
                 !other.update(Activity::catalogAction), "denied lookup left stale state or retried");
     require(login.take(other.refreshing(), false) && !login.take(false, false),
             "queued Login was lost or repeated");

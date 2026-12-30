@@ -28,7 +28,7 @@ public:
   template <typename SignIn>
   static bool canRetry(const SignIn& auth, bool promptVisible) {
     return promptVisible && !auth.requesting() && !auth.refreshing() &&
-           auth.accessToken.empty() && auth.code.empty();
+           !auth.signedIn() && auth.code.empty();
   }
 
   template <typename SignIn>

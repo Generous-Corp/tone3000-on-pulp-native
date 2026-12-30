@@ -64,6 +64,8 @@ public:
   struct View {
     std::string access;
     std::string status;
+    // Also true while the server cannot be reached and `access` is empty.
+    bool signedIn = false;
     bool refreshing = false;
     std::uint64_t revision = 0;
   };
@@ -77,9 +79,6 @@ public:
   // These return at once and leave the work to a background thread.
   void restore();
   void renewWhenDue();
-
-  // The server refused this access token. Ignored if a newer one is in use.
-  void reject(std::string_view access);
 
   // An editor finished a device sign-in. False if it could not be saved, which
   // leaves nobody signed in: a restart must not bring back the old account.
@@ -126,6 +125,33 @@ private:
   // thread because catalog requests wait for a renewal.
   pulp::runtime::BackgroundJobService jobs_;
 };
+
+inline constexpr const char* catalogUnreachable =
+    "Could not reach TONE3000. You are still signed in.";
+
+// Runs `fetch(token)` on a worker thread. If the server refuses the token, it
+// renews it and tries once more. `needsSignIn` in the result means that the
+// session has ended, not that one request was refused.
+template <typename Fetch>
+auto withCatalogToken(CatalogSession& session, Fetch fetch) {
+  const auto unreachable = [] {
+    decltype(fetch(std::string{})) result;
+    result.error = catalogUnreachable;
+    return result;
+  };
+  const auto token = session.token();
+  if (token.empty() && session.view().signedIn) return unreachable();
+  auto result = fetch(token);
+  if (!result.needsSignIn || token.empty()) return result;
+  const auto renewed = session.token(token);
+  if (renewed.empty()) return session.view().signedIn ? unreachable() : result;
+  result = fetch(renewed);
+  if (result.needsSignIn) {
+    result.needsSignIn = false;
+    result.error = "TONE3000 refused the request. Sign out and sign in again.";
+  }
+  return result;
+}
 
 // This module's session, on the platform's store. Tests never call it.
 std::shared_ptr<CatalogSession> catalogSession();

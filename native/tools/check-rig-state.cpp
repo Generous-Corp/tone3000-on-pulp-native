@@ -139,7 +139,9 @@ void checkCatalogLoginPrompt() {
   struct Prompt {
     bool busy = false;
     bool restoring = false;
-    std::string accessToken, code, status;
+    bool account = false;
+    std::string code, status;
+    bool signedIn() const { return account; }
     bool requesting() const { return busy; }
     bool refreshing() const { return restoring; }
     void cancel() { busy = restoring = false; code.clear(); }
@@ -163,7 +165,7 @@ void checkCatalogLoginPrompt() {
           "Dismissing the prompt interrupted a deferred restore");
   auth.busy = auth.restoring = false;
   require(!login.take(false, false), "Reopening the editor replayed a dismissed login");
-  auth.accessToken = "present";
+  auth.account = true;
   require(!Login::retry(auth, true), "A stale retry restarted sign-in after a restore");
 
   constexpr auto limit = "Too many sign-in requests. Try again later.";
