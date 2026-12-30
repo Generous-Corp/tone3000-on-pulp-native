@@ -1479,8 +1479,16 @@ private:
     gpu_->set_enabled(status.available || status.requested);
     // Keep both selectors on the saved preference, even while the status
     // text reports priming or CPU fallback.
-    main_->setGpuPreference(status.requested, describeGpuStatus(status),
-                            describeGpuStatus(status, GpuStatusDetail::Summary), status.available);
+    // A passive eligibility check is not a playback warning. Keep its reason
+    // on the unavailable GPU control and in Audio Stats. Never hide a stop,
+    // dropout, host override, or a fallback from a saved GPU preference.
+    const bool passiveA2 = !status.requested && !status.gpuStages && !status.dropoutBlocks &&
+        status.problemModel == GpuEligibility::A2 &&
+        (status.a2Refusal == "host_cell_not_measured" || status.a2Refusal == "waiting_host_shape" ||
+         status.a2Refusal == "no_record") && status.problem == explainA2Gpu(status.a2Refusal).detail;
+    main_->setGpuPreference(status.requested, passiveA2 ? "CPU audio · A2" : describeGpuStatus(status),
+                            passiveA2 ? "CPU audio · A2" : describeGpuStatus(status, GpuStatusDetail::Summary),
+                            status.available, passiveA2 && !status.available ? status.a2Summary : std::string_view{});
   }
 
   void showGpuStatus() {
