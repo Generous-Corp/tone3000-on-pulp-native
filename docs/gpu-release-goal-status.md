@@ -32,13 +32,12 @@ do not establish sustained DAW performance or GPU delivery.
 https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/196 merged the
 corrected A2 guard ledger at
 https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/bf1e88e4be9bd85d61530a0ba6e43bddf97e4ed8.
-https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/198 remains an
-approved, green, unarmed workflow follow-up at head
-https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35,
-but Shipyard marks it
-`shipyard:unmanaged` and requires an authorized steward handoff. A2 realtime
-GPU support remains unclaimed until the official corrected SDK and calibrated
-runtime proof exist.
+The macOS acceptance workflow follow-up, PR 198, was steward-merged at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ba1504c68b932dfe446b3018b814f36d0544376f,
+carrying the reviewed source head
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35.
+The merge records workflow enforcement only. A2 realtime GPU support remains
+unclaimed until the official corrected SDK and calibrated runtime proof exist.
 
 ## 2026-12-30 A2 provider build-guard handoff
 
@@ -52,12 +51,12 @@ The PR 195 review packet records its isolated checks and native admission
 transcript (`05d8b9c22238f94f38d8f515909fa06b77c729c9da3fd7142f2d17b57222c105`).
 Those are review artifacts, not new verification performed by this document.
 
-The macOS acceptance workflow follow-up is PR 198. Its workflow commit is
-`5ee7ea2efef8d0a3383119bb7a768a40ad12fc70` and its current exact head is
-`7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35`. Consult that workflow and its
-current checks for the acceptance-build configuration; this ledger does not
-claim an independent workflow or SDK result. PR 198 remains open pending its
-standing review and steward admission, and it does not claim A2 realtime
+The macOS acceptance workflow follow-up was PR 198. Its workflow commit is
+`5ee7ea2efef8d0a3383119bb7a768a40ad12fc70` and its reviewed exact head was
+`7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35`. The steward merged it at
+`ba1504c68b932dfe446b3018b814f36d0544376f`. Consult that workflow and its
+checks for the acceptance-build configuration. This ledger does not claim an
+independent workflow or SDK result, and the merge does not claim A2 realtime
 support.
 
 PR 197 was steward-merged as merge commit
