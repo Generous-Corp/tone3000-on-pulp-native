@@ -22,25 +22,16 @@ workflow commit is `5ee7ea2efef8d0a3383119bb7a768a40ad12fc70` and its current
 exact head is `7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35`. It configures the
 acceptance build with `T3K_REQUIRE_A2_PROVIDER=ON`, preventing CI from silently
 building the GPU lane against an incomplete SDK while leaving product runtime
-CPU fallback and the CPU-default UI unchanged. Its provider test passed. PR 198
-is ready after exact-head CI and Astra review, and it does not claim A2 realtime
-support.
+CPU fallback and the CPU-default UI unchanged. PR 198
+remains open at this exact head pending the standing reviewer and steward
+admission. It does not claim A2 realtime support.
 
 PR 197 was steward-merged as merge commit
 `268555ceffe00d9d40c7f418963faf34c4bc7181`.
-PR 198 at current exact head `7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35` has an
-Astra PASS with current diff SHA-256
-`d677f752fe9f7aa201e2fb19749ec31711c22a6096b4c72cec60f93fcba3a74a` and a
-prior receipt file `astra-pr198.md` was 935 bytes with SHA-256
-`c30d7202d9e9a097188b91d129721dd8a783850f7e5cb97fe2a951e38e30440a`.
-These reviews cover test and CI guard correctness only. Neither receipt
-qualifies A2 realtime GPU performance or authorizes publication. The earlier
-explicit steward-handoff attempt from
-the active M5 session used workstream `tone3000-pr198-gpu-guard-20261230`, exact
-head `c9a44f34a867ed6c3a689ab9659f41b51dd24cd0`, provider `codex`, session
-`01a2ac35-a2cd-79c3-9bfb-385df8244344`, and surface
-`AEE63269-333F-44E6-819A-5804D87CA712`; that c9a44f34 attempt was no-arm and
-cmux refused it with `NoMatch`.
+PR 198 remains a compile-time and admission-guard change only. Review and
+steward handoff evidence are maintained outside this ledger, so this document
+does not treat an untracked receipt or a historical handoff message as current
+admission proof.
 
 These are compile-time and admission-guard proofs only. They do not qualify
 A2 realtime GPU performance or authorize a GPU release claim. The next build
