@@ -27,7 +27,8 @@ def render_wav(path, rate, frames, delta=0.0):
 class FactoryComparisonTest(unittest.TestCase):
     def exercise(self, rate=48000, frames=257, delta=0.0, change_repeat=False,
                  render_rate=None, render_frames=None, float_input=False, missing_timing=False,
-                 timings=None):
+                 timings=None, paced=None, report_instances=None, bad_slot=None, latency=0,
+                 priority=31, dry=False, port_latency=None, misses=1):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             host, state, preset = (root / name for name in ("host", "upstream.state", "port.tonepreset"))
@@ -54,15 +55,40 @@ class FactoryComparisonTest(unittest.TestCase):
                 modes.append("upstream" if upstream else "port")
                 self.assertEqual(cmd[1], state if upstream else preset)
                 error = 0 if upstream or (change_repeat and len(modes) == 3) else delta
+                if paced:
+                    self.assertEqual(cmd[cmd.index("--pace") + 1], "on")
+                    self.assertEqual(cmd[cmd.index("--instances") + 1], str(paced))
+                    lag = latency if upstream or port_latency is None else port_latency
+                    count = misses if len(modes) == 1 else 0
+                    rows = [f"host_latency_samples={lag}", "callback_overruns=0",
+                            f"scheduled_deadline_misses={count} max_callback_start_delay_ns=20"]
+                    for i in range(1, paced):
+                        if i == 1 and bad_slot == "missing":
+                            continue
+                        diff = 0.01 if i == 1 and bad_slot == "audio" else 0
+                        slot_lag = lag + int(i == 1 and bad_slot == "latency")
+                        rows.append(f"vst3_slot index={i} latency_samples={slot_lag} max_difference={diff}")
+                    kwargs["stdout"].write(("\n".join(rows) + "\n").encode())
+                    cmd[cmd.index("--thread-report") + 1].write_text(json.dumps({
+                        "nice": 0, "darwin_background": 0,
+                        "threads": [{"render": True, "name": "renderer", "priority": priority,
+                                     "qos": "default"}]}))
+                    if not dry:
+                        error += 0.03
+                else:
+                    self.assertNotIn("--pace", cmd)
                 render_wav(cmd[3], render_rate or rate, render_frames or frames, error)
                 cmd[4].write_text(timings if timings is not None else
                                   "13000\n" * ((frames + 127) // 128 - int(missing_timing)))
                 cmd[cmd.index("--metrics") + 1].write_text(json.dumps({
                     "render_process_cpu_us": 500, "postrender_rss_bytes": 1024,
-                    "plugin_load_us": 12}))
+                    "plugin_load_us": 12, "plugin_instance_count": report_instances or paced or 1,
+                    "process_peak_rss_bytes": 2048}))
 
             argv = [sys.argv[0], *map(str, (host, *bundles, state, preset, source, output)),
                     "--rounds", "1"]
+            if paced:
+                argv.extend(["--paced-instances", str(paced)])
             with patch.object(sys, "argv", argv), patch("subprocess.run", side_effect=render):
                 code = driver["main"]()
             self.assertEqual(modes, ["upstream", "port", "port", "upstream"])
@@ -107,6 +133,29 @@ class FactoryComparisonTest(unittest.TestCase):
         code, summary = self.exercise(frames=49)
         self.assertEqual(code, 0)
         self.assertEqual(summary["median_by_build"]["port"]["callback_p95_us"], 13.0)
+
+    def test_paced_deadlines_are_counted_across_runs(self):
+        for count in (1, 4):
+            with self.subTest(count=count):
+                code, summary = self.exercise(paced=count, float_input=True)
+                self.assertEqual(code, 0)
+                self.assertEqual(summary["settings"]["instances"], count)
+                self.assertTrue(summary["settings"]["paced"])
+                self.assertEqual(summary["totals_by_build"]["upstream"],
+                                 {"overruns": 0, "deadline_misses": 1})
+                self.assertEqual(summary["totals_by_build"]["port"]["deadline_misses"], 0)
+
+    def test_paced_comparison_refuses_incomplete_and_unequal_work(self):
+        for change in ({"report_instances": 1}, {"bad_slot": "audio"}, {"bad_slot": "latency"},
+                       {"bad_slot": "missing"}, {"port_latency": 8}, {"dry": True}, {"priority": 20},
+                       {"misses": 4}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.exercise(paced=4, float_input=True, **change)
+
+    def test_paced_pitch_latency_may_match(self):
+        code, summary = self.exercise(paced=4, float_input=True, latency=8)
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["median_by_build"]["port"]["latency"], 8)
 
 
 if __name__ == "__main__":

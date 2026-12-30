@@ -2,29 +2,18 @@
 """Measure one matched factory rig in released upstream and port VST3 bundles."""
 
 import argparse
-import hashlib
 import json
 import math
-import plistlib
+import os
 import runpy
 import statistics
 import subprocess
 import wave
 from pathlib import Path
 
-
-def executable(bundle):
-    with (bundle / "Contents/Info.plist").open("rb") as plist:
-        name = plistlib.load(plist)["CFBundleExecutable"]
-    return bundle / "Contents/MacOS" / name
-
-
-def sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+from benchmark_checks import (MATCH_LIMIT_DBFS, RATE, check_output, check_threads, dbfs,
+                              metric, parse_paced_log, parse_slots, plugin_executable, read_wav,
+                              sha256)
 
 
 def input_shape(path, parity):
@@ -42,21 +31,48 @@ def input_shape(path, parity):
     return rate, frames
 
 
+def paced_metrics(stem, instances, data, source_frames, callbacks):
+    if type(data.get("plugin_instance_count")) is not int or data["plugin_instance_count"] != instances:
+        raise ValueError(f"wrong VST3 instance count for {stem.name}")
+    check_threads(json.loads(stem.with_suffix(".threads.json").read_text()))
+    log = stem.with_suffix(".log").read_text()
+    receipt = parse_paced_log(log)
+    if max(receipt["deadline_misses"], receipt["overruns"]) > callbacks:
+        raise ValueError(f"more deadline events than callbacks for {stem.name}")
+    difference = parse_slots(log, instances, receipt["latency"])
+    if dbfs(difference) > MATCH_LIMIT_DBFS:
+        raise ValueError(f"VST3 instances disagree for {stem.name}")
+    check_output(stem.with_suffix(".wav"), source_frames, receipt["latency"])
+    return dict(receipt, slot_max_difference=difference,
+                peak_rss_mib=metric(data, "process_peak_rss_bytes") / 2**20)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("host", "upstream", "port", "upstream_state", "port_preset", "input", "output"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--rounds", type=int, default=2, help="Number of CPU ABBA rounds")
+    parser.add_argument("--paced-instances", type=int, choices=(1, 4),
+                        help="Pace one or four VST3 slots on the same stereo 48 kHz float32 input")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be at least one")
     parity = runpy.run_path(str(Path(__file__).with_name("check-gpu-parity.py")))
     rate, frames = input_shape(args.input, parity)
+    if args.paced_instances:
+        if rate != RATE:
+            parser.error("paced comparisons require 48 kHz input")
+        _, source_frames = read_wav(args.input)
     args.output.mkdir(parents=True)
-    inputs = [args.host.resolve(), executable(args.upstream), executable(args.port),
+    home = args.output / "home"
+    home.mkdir()
+    environment = dict(os.environ, CFFIXED_USER_HOME=str(home.resolve()))
+    environment.pop("PULP_TRACE_PATH", None)
+    inputs = [args.host.resolve(), plugin_executable(args.upstream), plugin_executable(args.port),
               args.upstream_state, args.port_preset, args.input]
     summary = {"input_sha256": {str(path): sha256(path) for path in inputs},
                "settings": {"block_frames": 128, "settle_ms": 850, "preroll_blocks": 64,
+                            "paced": bool(args.paced_instances), "instances": args.paced_instances or 1,
                             "rounds": args.rounds, "sample_rate": rate, "input_frames": frames}}
     runs = {"upstream": [], "port": []}
     audio = {"upstream": [], "port": []}
@@ -70,26 +86,46 @@ def main():
             command = [args.host.resolve(), source, args.input, wav, timings, "--vst3", bundle,
                        "--block", "128", "--settle-ms", "850", "--preroll", "64",
                        "--metrics", metrics, *state]
-            with stem.with_suffix(".log").open("wb") as log:
-                subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=90)
+            log_path = stem.with_suffix(".log")
+            if args.paced_instances:
+                threads = stem.with_suffix(".threads.json")
+                command.extend(["--pace", "on", "--instances", str(args.paced_instances),
+                                "--thread-report", threads])
+            with log_path.open("wb") as log:
+                subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True,
+                               timeout=90, env=environment)
             durations = [int(value) / 1000 for value in timings.read_text().split()]
             if len(durations) != (frames + 127) // 128 or any(d <= 0 for d in durations):
                 raise ValueError(f"invalid callback timings for {wav.name}")
             data = json.loads(metrics.read_text())
-            runs[mode].append({
+            row = {
                 "callback_median_us": statistics.median(durations),
                 "callback_p95_us": (statistics.quantiles(durations, n=100, method="inclusive")[94]
                                     if len(durations) > 1 else durations[0]),
-                "render_cpu_ms": data["render_process_cpu_us"] / 1000,
-                "resident_mib": data["postrender_rss_bytes"] / 2**20,
-                "instantiation_ms": data["plugin_load_us"] / 1000,
-            })
+                "render_cpu_ms": metric(data, "render_process_cpu_us") / 1000,
+                "resident_mib": metric(data, "postrender_rss_bytes") / 2**20,
+                "instantiation_ms": metric(data, "plugin_load_us") / 1000,
+            }
+            if args.paced_instances:
+                row.update(paced_metrics(stem, args.paced_instances, data, source_frames, len(durations)))
+                # Pitch processing can add latency on CPU. Both builds must
+                # agree without a latency shift or skipping any audio.
+                if runs["upstream"] and row["latency"] != runs["upstream"][0]["latency"]:
+                    raise ValueError(f"VST3 latency changed for {wav.name}")
+            runs[mode].append(row)
             audio[mode].append(wav)
 
+    summary["runs_by_build"] = runs
     summary["median_by_build"] = {
-        mode: {metric: statistics.median(run[metric] for run in values) for metric in values[0]}
+        mode: {key: statistics.median(run[key] for run in values) for key in values[0]
+               if key not in ("deadline_misses", "overruns")}
         for mode, values in runs.items()
     }
+    if args.paced_instances:
+        summary["totals_by_build"] = {
+            mode: {key: sum(row[key] for row in values) for key in ("deadline_misses", "overruns")}
+            for mode, values in runs.items()
+        }
     summary["repeatability"] = {mode: len({sha256(wav) for wav in paths}) == 1
                                 for mode, paths in audio.items()}
     # CPU factory runs use no latency shift or startup exclusion. Bind both
