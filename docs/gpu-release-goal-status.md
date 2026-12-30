@@ -35,7 +35,12 @@ These reviews cover test and CI guard correctness only. Neither receipt
 qualifies A2 realtime GPU performance or authorizes publication. The current
 head received a no-arm Shipyard delegated validation receipt with the macOS
 opt-in target declared and the required-checks verdict owner. It was not armed
-or merged.
+or merged. The explicit steward-handoff attempt from the active M5 session used
+workstream `tone3000-pr198-gpu-guard-20261230`, exact head
+`c9a44f34a867ed6c3a689ab9659f41b51dd24cd0`, provider `codex`, session
+`01a2ac35-a2cd-79c3-9bfb-385df8244344`, and surface
+`AEE63269-333F-44E6-819A-5804D87CA712`; cmux refused it with `NoMatch`.
+The PR remains draft/unarmed while CI and Astra rerun.
 
 These are compile-time and admission-guard proofs only. They do not qualify
 A2 realtime GPU performance or authorize a GPU release claim. The next build
