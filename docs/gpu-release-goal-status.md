@@ -3967,3 +3967,33 @@ collection remains 0/10 for Standalone, Logic AUv2, REAPER VST3, REAPER CLAP,
 and Pro Tools AAX. The separate Logic crash at 14:37:15 was an
 `AU3PlugIn::Prime()` fault with no TONE3000 or catalog frames and is not
 attributed to this plugin. A2 realtime remains unclaimed.
+
+## 2026-12-30 branch hygiene process
+
+Branch cleanup is now part of each release cycle. After every meaningful merge or
+publication milestone, run a read-only audit before creating new work. The audit
+must read the open PR heads, remote refs, and every worktree HEAD. A remote ref is
+eligible only when its head is an ancestor of `origin/main`, it has no open PR,
+and that exact head is absent from every active worktree. Print a small candidate
+list, remove at most ten verified refs with `git push origin --delete`, and run
+`git fetch --prune origin` afterward. Preserve `main`, any release branch in use,
+and every ref with an active worktree or open PR. Record the deleted names and
+head SHAs in the next ledger update.
+
+This cycle removed these ten verified merged refs after the audit found no active
+worktree or open PR for any of them:
+
+- `onboard/managed-review` at `3b0cb6594d737cae288af7dfeb128efa2b9808f3`
+- `lane/tone3000-admission` at `254e98a318811164814ffd82ef2a55d686f573e8`
+- `docs/released-vst3-benchmark` at `e0dffe80d2c7bae16cc3a7332d8675cb4a25babe`
+- `ci/native-macos-acceptance` at `608543bb221fd70aa09716c7d481fc89e3ea59ce`
+- `feat/vellum-editor-parity` at `5bdaddb39ddbb5610b6262463c77c789a5100755`
+- `fix/au-editor-sizing-icon` at `d1f2aeb8486d9c452c13f428f499afd0c74f3709`
+- `feature/tone3000-aax-preview` at `1de5d63e0359835b8cf009c426d6caf421f79153`
+- `lane/t3k-desktop-engine` at `67485f527e66850d358002b7577ae06a26be20aa`
+- `docs/tone3000-pace-signing` at `9ce0848885c3e8ac5e048c1a0f7488fd98107951`
+- `lane/t3k-android-engine` at `70998edb4e42c5095ebb429b0b09d6e913b4e60e`
+
+The next audit must start from the merged `origin/main` head and must not delete
+branches solely because they are old or merged without checking worktree and PR
+ownership again.
