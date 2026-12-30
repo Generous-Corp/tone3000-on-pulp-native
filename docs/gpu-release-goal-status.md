@@ -17,8 +17,9 @@ inverted admission cases. The provider unit test and governed Darwin
 admission-renderer test passed with zero skips. The native admission transcript
 SHA-256 is
 `05d8b9c22238f94f38d8f515909fa06b77c729c9da3fd7142f2d17b57222c105`.
-The macOS acceptance workflow guard is tracked separately in PR 198 at
-exact head `5ee7ea2efef8d0a3383119bb7a768a40ad12fc70`. It configures the
+The macOS acceptance workflow guard is tracked separately in PR 198. Its
+workflow commit is `5ee7ea2efef8d0a3383119bb7a768a40ad12fc70` and its current
+exact head is `c9a44f34a867ed6c3a689ab9659f41b51dd24cd0`. It configures the
 acceptance build with `T3K_REQUIRE_A2_PROVIDER=ON`, preventing CI from silently
 building the GPU lane against an incomplete SDK while leaving product runtime
 CPU fallback and the CPU-default UI unchanged. Its provider test passed. PR 198
@@ -27,11 +28,14 @@ is draft and unarmed, and it does not claim A2 realtime support.
 PR 197 at exact head `312c405ae5168eefc02733816ddc4673029f3dc2` has an
 Astra PASS receipt SHA-256
 `3a699bc02e6bdfdb9f38c34179c3558a53a208be425ad4ca9a541b9923f1e82e`.
-PR 198 at exact head `5ee7ea2efef8d0a3383119bb7a768a40ad12fc70` has an Astra
-PASS receipt SHA-256
+PR 198 at current exact head `c9a44f34a867ed6c3a689ab9659f41b51dd24cd0` has the
+Astra PASS receipt from its prior reviewed head, SHA-256
 `c30d7202d9e9a097188b91d129721dd8a783850f7e5cb97fe2a951e38e30440`.
 These reviews cover test and CI guard correctness only. Neither receipt
-qualifies A2 realtime GPU performance or authorizes publication.
+qualifies A2 realtime GPU performance or authorizes publication. The current
+head received a no-arm Shipyard delegated validation receipt with the macOS
+opt-in target declared and the required-checks verdict owner. It was not armed
+or merged.
 
 These are compile-time and admission-guard proofs only. They do not qualify
 A2 realtime GPU performance or authorize a GPU release claim. The next build
