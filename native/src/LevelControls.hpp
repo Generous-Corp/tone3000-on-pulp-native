@@ -973,8 +973,10 @@ private:
   void finishCatalogLoginRequest() {
     if (!catalogLogin_.take(catalogAuth_.refreshing(), !catalogAuth_.accessToken.empty())) return;
     catalogAuth_.start();
-    refreshCatalogSignIn();
+    // Retry visibility depends on the panel already being open, including
+    // when the request fails immediately and no worker will update it.
     showCatalogSignIn(true);
+    refreshCatalogSignIn();
   }
 
   void signOutCatalog() {
