@@ -1,0 +1,12 @@
+rejected_pkg=TONE3000-0.0.5-unsigned.pkg
+rejected_pkg_sha256=62466ea226e5d751c4a2dc2f7c87050382cfd3ae28592109370115f4163164ef
+rejected_pkg_payload_entries=331
+rejected_pkg_appledouble_entries=165
+replacement_pkg=TONE3000-0.0.5-unsigned-clean.pkg
+artifacts/v005-candidate-20261230/TONE3000-0.0.5-unsigned-clean.pkg 95072371 bytes
+e59f702b21cf8b54debb1228a84531dd32a89154ed49375d0b20d93b7a9997f3  artifacts/v005-candidate-20261230/TONE3000-0.0.5-unsigned-clean.pkg
+replacement_payload_entries=166
+replacement_appledouble_entries=0
+Package "TONE3000-0.0.5-unsigned-clean.pkg":
+   Status: no signature
+package_note=unsigned diagnostic package only; AppleDouble were removed from the replacement payload; Developer ID, notarization and PACE remain absent

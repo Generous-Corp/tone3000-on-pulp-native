@@ -1,0 +1,46 @@
+normal -> reversed size 0 -> 1, imported child 1 Lite, expected 1 child 1 Lite
+reversed -> normal size 1 -> 0, imported child 0 Lite, expected 0 child 0 Lite
+normal -> reversed size 1 -> 0, imported child 0 Full, expected 0 child 0 Full
+reversed -> normal size 0.25 -> 1, imported child 1 Full, expected 1 child 1 Full
+middle -> normal size 0.5 -> 0.5, imported child 1 Full, expected 0.5 child 1 Full
+normal -> middle size 1 -> 0.25, imported child 1 Full, expected 0.25 child 1 Full
+A2 tier controls passed strict thresholds, single, reversed, repeated and generic sizes.
+44100 Hz / 32 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=29, gpu_latency=0, restore_direct_peak=0)
+44100 Hz / 64 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=29, gpu_latency=0, restore_direct_peak=0)
+44100 Hz / 128 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=29, gpu_latency=0, restore_direct_peak=0)
+44100 Hz / 256 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=29, gpu_latency=0, restore_direct_peak=0)
+44100 Hz / 512 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=29, gpu_latency=0, restore_direct_peak=0)
+44100 Hz / 1024 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=29, gpu_latency=0, restore_direct_peak=0)
+44100 Hz / 32 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=29, gpu_latency=0, restore_direct_peak=0)
+44100 Hz / 64 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=29, gpu_latency=0, restore_direct_peak=0)
+44100 Hz / 128 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=29, gpu_latency=0, restore_direct_peak=0)
+44100 Hz / 256 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=29, gpu_latency=0, restore_direct_peak=0)
+44100 Hz / 512 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=29, gpu_latency=0, restore_direct_peak=0)
+44100 Hz / 1024 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=29, gpu_latency=0, restore_direct_peak=0)
+48000 Hz / 32 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=0, gpu_latency=0, restore_direct_peak=0)
+48000 Hz / 64 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=0, gpu_latency=0, restore_direct_peak=0)
+48000 Hz / 128 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=0, gpu_latency=0, restore_direct_peak=0)
+48000 Hz / 256 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=0, gpu_latency=0, restore_direct_peak=0)
+48000 Hz / 512 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=0, gpu_latency=0, restore_direct_peak=0)
+48000 Hz / 1024 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=0, gpu_latency=0, restore_direct_peak=0)
+48000 Hz / 32 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=0, gpu_latency=0, restore_direct_peak=0)
+48000 Hz / 64 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=0, gpu_latency=0, restore_direct_peak=0)
+48000 Hz / 128 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=0, gpu_latency=0, restore_direct_peak=0)
+48000 Hz / 256 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=0, gpu_latency=0, restore_direct_peak=0)
+48000 Hz / 512 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=0, gpu_latency=0, restore_direct_peak=0)
+48000 Hz / 1024 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=0, gpu_latency=0, restore_direct_peak=0)
+96000 Hz / 32 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=76, gpu_latency=0, restore_direct_peak=7.82311e-08)
+96000 Hz / 64 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=76, gpu_latency=0, restore_direct_peak=7.82311e-08)
+96000 Hz / 128 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=76, gpu_latency=0, restore_direct_peak=7.82311e-08)
+96000 Hz / 256 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=76, gpu_latency=0, restore_direct_peak=7.82311e-08)
+96000 Hz / 512 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=76, gpu_latency=0, restore_direct_peak=7.82311e-08)
+96000 Hz / 1024 frames A2 Lite: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=76, gpu_latency=0, restore_direct_peak=7.82311e-08)
+96000 Hz / 32 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=76, gpu_latency=0, restore_direct_peak=1.58325e-07)
+96000 Hz / 64 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=76, gpu_latency=0, restore_direct_peak=1.58325e-07)
+96000 Hz / 128 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=76, gpu_latency=0, restore_direct_peak=1.58325e-07)
+96000 Hz / 256 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=76, gpu_latency=0, restore_direct_peak=1.58325e-07)
+96000 Hz / 512 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=76, gpu_latency=0, restore_direct_peak=1.58325e-07)
+96000 Hz / 1024 frames A2 Full: four independent CPU instances, divergent-history isolation, restore oracle and sibling teardown passed (host_src_latency=76, gpu_latency=0, restore_direct_peak=1.58325e-07)
+48000 Hz A2 Lite: fixture mutation sensitivity passed (zero_delayed_tap_peak=0.00364545, scaled_head_peak=0.00546448)
+48000 Hz A2 Full: fixture mutation sensitivity passed (zero_delayed_tap_peak=0.00364474, scaled_head_peak=0.00910589)
+A2 Lite/Full four-instance CPU matrix passed at 44.1/48/96 kHz, 32 through 1024 frames

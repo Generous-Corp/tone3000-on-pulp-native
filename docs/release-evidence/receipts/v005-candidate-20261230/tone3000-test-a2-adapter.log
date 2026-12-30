@@ -1,0 +1,39 @@
+a2_factory_refusal=no_record tier=lite cpu_peak=0.0599518 cpu_error=0
+a2_factory_refusal=unreadable_record tier=lite cpu_peak=0.0599518 cpu_error=0
+a2_factory_refusal=no_record tier=full cpu_peak=0.0999422 cpu_error=0
+a2_factory_refusal=unreadable_record tier=full cpu_peak=0.0999422 cpu_error=0
+sdk_refusal=no_record simulated_prior_activation=1 diagnostic_submissions=1 reserve_blocks=2
+a2_worker_selection=2 simulated_refusal=1
+a2_worker_rate=44100 frames=128 callbacks_with_0_1_2_blocks=0/274/26
+a2_worker_rate=44100 frames=64 callbacks_with_0_1_2_blocks=137/163/0
+a1_history_blocks=16 error=0 one_block_less=1.37091e-05
+delayed_callback_observer_deltas=2+2 diagnostic_window_rejected=1 repeated_timestamp_deadline_refused=1
+rate_cell=44100 frames=32 callbacks=296 blocks=80 model_frames=10310 steady_period=147/40 periods=2 carried_phase=70 steady_double_callbacks=0 resampler_calls=296
+coincident_instances=4 rate=44100 frames=32 earliest_read_callbacks=18 preparations=3
+rate_cell=44100 frames=64 callbacks=296 blocks=161 model_frames=20620 steady_period=147/80 periods=2 carried_phase=12 steady_double_callbacks=0 resampler_calls=296
+coincident_instances=4 rate=44100 frames=64 earliest_read_callbacks=9 preparations=3
+rate_cell=44100 frames=128 callbacks=296 blocks=322 model_frames=41239 steady_period=147/160 periods=2 carried_phase=23 steady_double_callbacks=26 resampler_calls=296
+coincident_instances=4 rate=44100 frames=128 earliest_read_callbacks=4 preparations=3
+rate_cell=48000 frames=32 callbacks=10 blocks=2 model_frames=320 steady_period=4/1 periods=2 carried_phase=64 steady_double_callbacks=0 resampler_calls=0
+coincident_instances=4 rate=48000 frames=32 earliest_read_callbacks=20 preparations=3
+rate_cell=48000 frames=64 callbacks=6 blocks=3 model_frames=384 steady_period=2/1 periods=2 carried_phase=0 steady_double_callbacks=0 resampler_calls=0
+coincident_instances=4 rate=48000 frames=64 earliest_read_callbacks=10 preparations=3
+rate_cell=48000 frames=128 callbacks=4 blocks=4 model_frames=512 steady_period=1/1 periods=2 carried_phase=0 steady_double_callbacks=0 resampler_calls=0
+coincident_instances=4 rate=48000 frames=128 earliest_read_callbacks=5 preparations=3
+rate_cell=96000 frames=32 callbacks=18 blocks=2 model_frames=288 steady_period=8/1 periods=2 carried_phase=32 steady_double_callbacks=0 resampler_calls=18
+coincident_instances=4 rate=96000 frames=32 earliest_read_callbacks=40 preparations=3
+rate_cell=96000 frames=64 callbacks=10 blocks=2 model_frames=320 steady_period=4/1 periods=2 carried_phase=64 steady_double_callbacks=0 resampler_calls=10
+coincident_instances=4 rate=96000 frames=64 earliest_read_callbacks=20 preparations=3
+rate_cell=96000 frames=128 callbacks=6 blocks=3 model_frames=384 steady_period=2/1 periods=2 carried_phase=0 steady_double_callbacks=0 resampler_calls=6
+coincident_instances=4 rate=96000 frames=128 earliest_read_callbacks=10 preparations=3
+stopped_host_callback=16 realtime=1 pending=91 crossed=0 resampler_calls=1 blocks_at_stop=0 steady_resumptions=0 fresh_blocks=1
+stopped_host_callback=127 realtime=1 pending=91 crossed=1 resampler_calls=1 blocks_at_stop=0 steady_resumptions=0 fresh_blocks=1
+stopped_host_callback=321 realtime=1 pending=91 crossed=3 resampler_calls=3 blocks_at_stop=0 steady_resumptions=0 fresh_blocks=1
+stopped_host_callback=128 realtime=0 pending=91 crossed=1 resampler_calls=1 blocks_at_stop=0 steady_resumptions=0 fresh_blocks=1
+serial_cpu_nodes=2 shared_outer_stamp=1 real_wet_delay=768 trimmed_model_frames=1536 fresh_reenable=2 retained_phase=65 resampler_calls=105 processor_integration=0
+trimmed_serial_startup rate=44100 frames=32 upstream_padding=768 zero_dispatch_callbacks=22 first_render=35-1=34 phase_periods=4
+trimmed_serial_startup rate=44100 frames=64 upstream_padding=768 zero_dispatch_callbacks=11 first_render=70-1=69 phase_periods=4
+rate_adapter_cells=9 cpu_only_host_timing=1
+a1_worker_selection=3 simulated_provider=1 simulated_refusal=1
+a2_production_path=1 simulated_provider=1 status_misses=0,1,2
+PASS CPU-only adapter and timed transport observer. No GPU admission.
