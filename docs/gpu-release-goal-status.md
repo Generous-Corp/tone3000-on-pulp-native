@@ -39,10 +39,10 @@ check-program SHA-256
 `faa1541efc0d9020ea2a7981bc191f8cc22b1fefcb7ade68661ec7092c2d4512` belong
 to an older installer and cannot certify this package.
 
-A fresh exact-package rerun completed on M5s at 2026-12-30T06:32:39Z. It
-covered all 108 settings across 44.1, 48 and 96 kHz, 32/64/128 frames, one/four
-instances and Lite/Full tiers. All 108 runs passed with zero status or bundle
-problems in 809 seconds. The report SHA-256 is
+A fresh exact-package rerun started on M5s at 2026-12-30T06:32:39Z and ran
+for 809 seconds. It covered all 108 settings across 44.1, 48 and 96 kHz,
+32/64/128 frames, one/four instances and Lite/Full tiers. All 108 runs passed
+with zero status or bundle problems. The report SHA-256 is
 `7e8dd076206be040b2f0a4e618e8e467e5e0d5edb0426d8e4332fa86eb7db1c6`; the
 runner SHA-256 is
 `87a68965e56158f6bafc6ea5eca0333c578e313a9b16986792e65e309e07b2ae`. The
@@ -62,6 +62,9 @@ provider and SDK, with calibrated timing and eligibility evidence required
 before any GPU claim. The CPU UI no longer reports “A2 setup untested”.
 When an approved A2 GPU provider and calibrated timing records exist, update
 the eligibility copy and release contract in a separate reviewed change.
+M5s has also marked the private handoff open pending the owner decision on the
+A1 opt-in and the fleet publication go. This is an ownership gate, not evidence
+that the CPU matrix failed.
 
 
 ## Evidence through 00:01 UTC on 2026-12-28
