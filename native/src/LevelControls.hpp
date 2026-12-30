@@ -357,6 +357,7 @@ public:
       }
     });
     const auto spread = main_->addSpreadControls([this] {
+      if (!processor_.supportsStereoOutput() || processor_.hasBranchedRouting()) return;
       params_.set_normalized(params_.resolve(std::to_string(spreadEnabledId)), 1.f);
       main_->setSpreadEnabled(true);
     });
@@ -378,9 +379,7 @@ public:
     bindControl(*pitch.tonality, pitchTonalityId);
     bindControl(*pitch.buffer, pitchWindowId);
     bindControl(*pitch.mix, pitchMixId);
-    main_->setSpreadAvailable(processor_.supportsStereoOutput() && !processor_.hasBranchedRouting(),
-                              processor_.hasBranchedRouting());
-    main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
+    refreshSpread();
     add_child(std::move(main));
     auto settings = std::make_unique<SettingsScreen>(offlineTierTest_ ? std::string{} : editorPreferencesPath(),
         [this] { showSettings(false); },
@@ -431,6 +430,7 @@ public:
   void editor_idle() {
     if (processor_.serviceA2Control()) refreshBlock();
     if (processor_.restoreGeneration() != lastRestoreGeneration_) refreshBlock();
+    refreshSpread();
     if (offlineTierTest_) return; // Never start catalog, artwork or saved sign-in work in the harness.
     updateGateVisibility();
     updatePitchVisibility();
@@ -439,9 +439,6 @@ public:
     main_->setLanePolarity(showLaneRail, processor_.lanePolarity());
     main_->setLaneSolo(showLaneRail, processor_.laneSolo());
     main_->setLanePan(showLaneRail, processor_.lanePanAvailable(), processor_.lanePan());
-    const bool branched = processor_.hasBranchedRouting();
-    main_->setSpreadAvailable(processor_.supportsStereoOutput() && !branched, branched);
-    main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
     finishCatalogModelStep();
     finishModelPicker();
     finishBlockInfo();
@@ -1519,6 +1516,11 @@ private:
   void refreshAlign() {
     const auto align = processor_.mergeAlignment();
     main_->setAlignState(align.has_value(), align && align->enabled, align ? align->offset : .5f);
+  }
+
+  void refreshSpread() {
+    main_->setSpreadAvailable(processor_.supportsStereoOutput(), processor_.hasBranchedRouting());
+    main_->setSpreadEnabled(processor_.state().get_value(spreadEnabledId) >= .5f);
   }
 
   void refreshBlock() {
