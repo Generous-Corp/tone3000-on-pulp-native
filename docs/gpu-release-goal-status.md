@@ -23,17 +23,13 @@ The merged ledger at that head had SHA-256
 
 PR 198 remains open at approved green head
 https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35.
-Its required steward handoff was retried with the exact head and workstream
-`TONE3000-PR198`, including the current parent session and Nightly surface,
-but the external cmux authority service returned `NoMatch` or `Unobservable`.
-No handoff write, label change or merge was performed. This is an admission
-service dependency. The workflow change remains compile-time/build-guard
+The exact-head steward handoff later succeeded with status context
+`shipyard/steward-handoff` at `2026-12-30T10:28:42Z`, description
+`Managed handoff TONE3000-PR198`. GitHub issue events record the
+`shipyard:managed` label at `2026-12-30T10:28:49Z` and removal of
+`shipyard:unmanaged` at `2026-12-30T10:28:54Z`. The PR remains open for the
+steward's merge decision. The workflow change remains compile-time/build-guard
 coverage only and does not qualify A2 realtime GPU support.
-
-The Nightly reply to the M5 audio orchestrator confirms that no governed
-TONE3000 audio build is scheduled now. Unsigned local validation continues,
-and a bounded low-priority M5 window will be requested before any governed
-Pulp audio build is needed.
 
 The remaining release follow-ups are the official corrected A2 provider and
 SDK with calibrated realtime timing evidence, eligibility UX update, and
