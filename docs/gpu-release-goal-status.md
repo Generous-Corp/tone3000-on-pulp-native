@@ -21,14 +21,16 @@ https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/bce4bd8f97405712
 The merged ledger at that head had SHA-256
 `4a563002c40b627f2d46d7eb67cfb5da081f0bc1b8036bf5d35fb8a075119919`.
 
-PR 198 remains open at approved green head
+PR 198 was steward-merged at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ba1504c68b932dfe446b3018b814f36d0544376f
+from approved head
 https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35.
-The exact-head steward handoff later succeeded with status context
+The exact-head steward handoff succeeded with status context
 `shipyard/steward-handoff` at `2026-12-30T10:28:42Z`, description
 `Managed handoff TONE3000-PR198`. GitHub issue events record the
-`shipyard:managed` label at `2026-12-30T10:28:49Z` and removal of
-`shipyard:unmanaged` at `2026-12-30T10:28:54Z`. The PR remains open for the
-steward's merge decision. The workflow change remains compile-time/build-guard
+`shipyard:managed` label at `2026-12-30T10:28:49Z`, removal of
+`shipyard:unmanaged` at `2026-12-30T10:28:54Z`, and merge/close at
+`2026-12-30T10:34:40Z`. The workflow change remains compile-time/build-guard
 coverage only and does not qualify A2 realtime GPU support.
 
 The remaining release follow-ups are the official corrected A2 provider and
@@ -70,12 +72,13 @@ do not establish sustained DAW performance or GPU delivery.
 https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/196 merged the
 corrected A2 guard ledger at
 https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/bf1e88e4be9bd85d61530a0ba6e43bddf97e4ed8.
-https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/198 remains an
-approved, green, unarmed workflow follow-up at head
-https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35,
-but Shipyard marks it
-`shipyard:unmanaged` and requires an authorized steward handoff. A2 realtime
-GPU support remains unclaimed until the official corrected SDK and calibrated
+https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/198 was
+steward-merged at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ba1504c68b932dfe446b3018b814f36d0544376f
+from approved head
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35.
+The change remains a compile-time/build-guard follow-up. A2 realtime GPU
+support remains unclaimed until the official corrected SDK and calibrated
 runtime proof exist.
 
 ## 2026-12-30 A2 provider build-guard handoff
@@ -90,13 +93,13 @@ The PR 195 review packet records its isolated checks and native admission
 transcript (`05d8b9c22238f94f38d8f515909fa06b77c729c9da3fd7142f2d17b57222c105`).
 Those are review artifacts, not new verification performed by this document.
 
-The macOS acceptance workflow follow-up is PR 198. Its workflow commit is
-`5ee7ea2efef8d0a3383119bb7a768a40ad12fc70` and its current exact head is
-`7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35`. Consult that workflow and its
-current checks for the acceptance-build configuration; this ledger does not
-claim an independent workflow or SDK result. PR 198 remains open pending its
-standing review and steward admission, and it does not claim A2 realtime
-support.
+The macOS acceptance workflow follow-up was PR 198. Its workflow commit was
+`5ee7ea2efef8d0a3383119bb7a768a40ad12fc70` and its approved exact head was
+`7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35`. It was steward-merged at
+`ba1504c68b932dfe446b3018b814f36d0544376f`. Consult the merged workflow and
+its current checks for the acceptance-build configuration. This ledger does
+not claim an independent workflow or SDK result, and the change does not
+claim A2 realtime support.
 
 PR 197 was steward-merged as merge commit
 `268555ceffe00d9d40c7f418963faf34c4bc7181`. Review and steward handoff
