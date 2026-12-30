@@ -19,28 +19,28 @@ SHA-256 is
 `05d8b9c22238f94f38d8f515909fa06b77c729c9da3fd7142f2d17b57222c105`.
 The macOS acceptance workflow guard is tracked separately in PR 198. Its
 workflow commit is `5ee7ea2efef8d0a3383119bb7a768a40ad12fc70` and its current
-exact head is `c9a44f34a867ed6c3a689ab9659f41b51dd24cd0`. It configures the
+exact head is `7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35`. It configures the
 acceptance build with `T3K_REQUIRE_A2_PROVIDER=ON`, preventing CI from silently
 building the GPU lane against an incomplete SDK while leaving product runtime
 CPU fallback and the CPU-default UI unchanged. Its provider test passed. PR 198
-is draft and unarmed, and it does not claim A2 realtime support.
+is ready after exact-head CI and Astra review, and it does not claim A2 realtime
+support.
 
-PR 197 at exact head `312c405ae5168eefc02733816ddc4673029f3dc2` has an
-Astra PASS receipt SHA-256
-`3a699bc02e6bdfdb9f38c34179c3558a53a208be425ad4ca9a541b9923f1e82e`.
-PR 198 at current exact head `c9a44f34a867ed6c3a689ab9659f41b51dd24cd0` has the
-Astra PASS receipt from its prior reviewed head, SHA-256
-`c30d7202d9e9a097188b91d129721dd8a783850f7e5cb97fe2a951e38e30440`.
+PR 197 was steward-merged as merge commit
+`268555ceffe00d9d40c7f418963faf34c4bc7181`.
+PR 198 at current exact head `7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35` has an
+Astra PASS with current diff SHA-256
+`d677f752fe9f7aa201e2fb19749ec31711c22a6096b4c72cec60f93fcba3a74a` and a
+prior receipt file `astra-pr198.md` was 935 bytes with SHA-256
+`c30d7202d9e9a097188b91d129721dd8a783850f7e5cb97fe2a951e38e30440a`.
 These reviews cover test and CI guard correctness only. Neither receipt
-qualifies A2 realtime GPU performance or authorizes publication. The current
-head received a no-arm Shipyard delegated validation receipt with the macOS
-opt-in target declared and the required-checks verdict owner. It was not armed
-or merged. The explicit steward-handoff attempt from the active M5 session used
-workstream `tone3000-pr198-gpu-guard-20261230`, exact head
-`c9a44f34a867ed6c3a689ab9659f41b51dd24cd0`, provider `codex`, session
+qualifies A2 realtime GPU performance or authorizes publication. The earlier
+explicit steward-handoff attempt from
+the active M5 session used workstream `tone3000-pr198-gpu-guard-20261230`, exact
+head `c9a44f34a867ed6c3a689ab9659f41b51dd24cd0`, provider `codex`, session
 `01a2ac35-a2cd-79c3-9bfb-385df8244344`, and surface
-`AEE63269-333F-44E6-819A-5804D87CA712`; cmux refused it with `NoMatch`.
-The PR remains draft/unarmed while CI and Astra rerun.
+`AEE63269-333F-44E6-819A-5804D87CA712`; that c9a44f34 attempt was no-arm and
+cmux refused it with `NoMatch`.
 
 These are compile-time and admission-guard proofs only. They do not qualify
 A2 realtime GPU performance or authorize a GPU release claim. The next build
