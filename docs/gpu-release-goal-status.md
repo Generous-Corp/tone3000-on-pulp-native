@@ -17,6 +17,13 @@ inverted admission cases. The provider unit test and governed Darwin
 admission-renderer test passed with zero skips. The native admission transcript
 SHA-256 is
 `05d8b9c22238f94f38d8f515909fa06b77c729c9da3fd7142f2d17b57222c105`.
+The macOS acceptance workflow guard is tracked separately in PR 198 at
+exact head `5ee7ea2efef8d0a3383119bb7a768a40ad12fc70`. It configures the
+acceptance build with `T3K_REQUIRE_A2_PROVIDER=ON`, preventing CI from silently
+building the GPU lane against an incomplete SDK while leaving product runtime
+CPU fallback and the CPU-default UI unchanged. Its provider test passed. PR 198
+is draft and unarmed, and it does not claim A2 realtime support.
+
 These are compile-time and admission-guard proofs only. They do not qualify
 A2 realtime GPU performance or authorize a GPU release claim. The next build
 lane targets GPU-first A2 qualification with automatic CPU fallback. The product
