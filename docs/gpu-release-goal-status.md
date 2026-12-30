@@ -1,5 +1,25 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 A2 provider build guard merged
+
+The next GPU lane is now guarded by merged source commit
+`45bf2df4fad04abbdfe1645c565ace2214017be1` (PR 195). The new
+`T3K_REQUIRE_A2_PROVIDER=ON` configure option fails closed unless the installed
+Pulp SDK exposes the calibrated A2 GPU provider API. It remains OFF by default,
+so the v0.0.4 CPU fallback is unchanged. Processor-only builds reject the
+option. The configure probe clears inherited normal and cache variables and
+returns the fresh result explicitly. The private admission renderer consumes
+that result instead of a shadowable helper variable.
+
+Astra's exact-head review passed all 21 isolated checks, the official Pulp
+SDK 1.321.0 full-product configuration, inherited-variable guard cases and
+inverted admission cases. The provider unit test and governed Darwin
+admission-renderer test passed with zero skips. The native admission transcript
+SHA-256 is
+`05d8b9c22238f94f38d8f515909fa06b77c729c9da3fd7142f2d17b57222c105`.
+These are compile-time and admission-guard proofs only. They do not qualify
+A2 realtime GPU performance or authorize a GPU release claim.
+
 ## 2026-12-30 corrected v0.0.4 package handoff
 
 The corrected five-format installer is ready for live-host verification from the
