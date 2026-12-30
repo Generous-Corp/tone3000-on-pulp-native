@@ -56,7 +56,16 @@ else()
                  "${{CMAKE_CURRENT_SOURCE_DIR}}/${{SDK}}")
 endif()
 include("{MODULE.as_posix()}")
+if(DEFINED INHERITED_NORMAL)
+    set(_t3k_a2_api "${{INHERITED_NORMAL}}")
+endif()
+if(DEFINED INHERITED_CACHE)
+    set(_t3k_a2_api "${{INHERITED_CACHE}}" CACHE INTERNAL "inherited A2 probe")
+endif()
 t3k_check_a2_provider(core)
+if(REQUIRE_PROVIDER AND NOT T3K_A2_PROVIDER_API_AVAILABLE)
+    message(FATAL_ERROR "T3K_REQUIRE_A2_PROVIDER requested, but this Pulp SDK lacks the calibrated A2 GPU provider API")
+endif()
 foreach(property COMPILE_DEFINITIONS INTERFACE_COMPILE_DEFINITIONS)
     get_target_property(defines core ${{property}})
     if(NOT defines STREQUAL "T3K_HAS_A2_PROVIDER_API=${{EXPECTED}}")
@@ -65,17 +74,30 @@ foreach(property COMPILE_DEFINITIONS INTERFACE_COMPILE_DEFINITIONS)
 endforeach()
 """)
             build = source / "build"
-            for package, local, expected in (("diagnostic", "OFF", 0), ("provider", "OFF", 1),
-                                             ("provider", "ON", 0), ("provider", "OFF", 1),
-                                             ("diagnostic", "OFF", 0)):
-                with self.subTest(package=package, local=local):
+            cases = (("diagnostic", "OFF", 0, "ON", "", "OFF", None),
+                     ("provider", "OFF", 1, "OFF", "", "OFF", None),
+                     ("provider", "ON", 0, "ON", "", "OFF", None),
+                     ("provider", "OFF", 1, "", "OFF", "OFF", None),
+                     ("diagnostic", "OFF", 0, "", "ON", "OFF", None),
+                     ("diagnostic", "OFF", 0, "ON", "", "ON", "provider API"),
+                     ("provider", "OFF", 1, "OFF", "", "ON", None))
+            for package, local, expected, inherited_normal, inherited_cache, require, failure in cases:
+                with self.subTest(package=package, local=local, inherited_normal=inherited_normal,
+                                  inherited_cache=inherited_cache, require=require):
                     result = subprocess.run(
                         ["cmake", "-G", "Ninja", "-S", source, "-B", build,
                          "-DCMAKE_BUILD_TYPE=Release", f"-DSDK={package}",
-                         f"-DSOURCE_BUILD={local}", f"-DEXPECTED={expected}"],
+                         f"-DSOURCE_BUILD={local}", f"-DEXPECTED={expected}",
+                         f"-DINHERITED_NORMAL={inherited_normal}",
+                         f"-DINHERITED_CACHE={inherited_cache}",
+                         f"-DREQUIRE_PROVIDER={require}"],
                         capture_output=True, text=True, timeout=60,
                     )
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    if failure is None:
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    else:
+                        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertIn(failure, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

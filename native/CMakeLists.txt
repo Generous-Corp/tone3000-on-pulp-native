@@ -233,7 +233,7 @@ endif()
 target_link_libraries(Tone3000Native_Core PUBLIC "$<LINK_LIBRARY:WHOLE_ARCHIVE,Tone3000Nam>" Pulp::gpu-audio)
 include(cmake/A2Provider.cmake)
 t3k_check_a2_provider(Tone3000Native_Core)
-if(T3K_REQUIRE_A2_PROVIDER AND NOT _t3k_a2_api)
+if(T3K_REQUIRE_A2_PROVIDER AND NOT T3K_A2_PROVIDER_API_AVAILABLE)
     message(FATAL_ERROR
         "T3K_REQUIRE_A2_PROVIDER requested, but this Pulp SDK lacks the calibrated A2 GPU provider API")
 endif()
