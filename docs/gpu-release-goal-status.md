@@ -1,5 +1,64 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 post-merge admission and public-byte verification
+
+The publication-verifier repair in PR 183 merged through the steward at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3b2e884f76b1b4bf97bcfbe89a9c4cc220815437.
+Its approved head was
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/22e7f1594fd0325f7255c03172aa7434dc085795.
+On the merged `origin/main` head, the focused publication suite passed 29/29
+with `PYTHONPATH=tools/release python3 -m unittest
+tools/release/test_verify_v004_publication.py`.
+
+The public v0.0.4 package was downloaded again from the release URL. It is
+95,230,327 bytes with SHA-256
+`b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae`.
+The 85-byte public checksum asset has SHA-256
+`ebf5a006d3c0bc16c5b8dbccb1a85b6171dd2c85652132e811b1ecbe4f64d981`.
+
+The exact public package was installed on `BlackBook-Pro-5.local` through the
+scoped installer wrapper. The private install and strict-codesign receipt is
+`/Users/danielraffel/Code/tone3000-live-receipts-20261230/exact-package-install-codesign.log`,
+990 bytes, SHA-256
+`0fb6d0509f47204f457d76d008b3a930026ff2bc0113a1a5b7bb77f577222286`.
+It records package version `0.0.4`, the public package hash above, and version
+`0.0.4` for Standalone, AUv2, VST3, CLAP and AAX. Independent checks passed
+`pkgutil --check-signature`, notarization trust, stapler validation, Gatekeeper
+assessment and `codesign --verify --deep --strict` for all five installed
+bundles.
+
+AUVal was run from a headless SSH session and failed to find the component. The
+unqualified diagnostic is recorded in
+`/Users/danielraffel/Code/tone3000-live-receipts-20261230/auval-aufx-TnPv-Gnrs.log`,
+511 bytes, SHA-256
+`e41c9727e280e115dc7a59cc905e4d0488e72b7206eb8abaa96dc126e0993c06`.
+No GUI host receipt was produced by that run, so it does not qualify live
+Logic, REAPER or Pro Tools verification.
+
+PR 202, the ledger and benchmark repair, is merged at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/bce4bd8f97405712b3c4ac5c5862e0cfa1bae828.
+The merged ledger at that head had SHA-256
+`4a563002c40b627f2d46d7eb67cfb5da081f0bc1b8036bf5d35fb8a075119919`.
+
+PR 198 was steward-merged at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ba1504c68b932dfe446b3018b814f36d0544376f
+from approved head
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35.
+The exact-head steward handoff succeeded with status context
+`shipyard/steward-handoff` at `2026-12-30T10:28:42Z`, description
+`Managed handoff TONE3000-PR198`. GitHub issue events record the
+`shipyard:managed` label at `2026-12-30T10:28:49Z`, removal of
+`shipyard:unmanaged` at `2026-12-30T10:28:54Z`, and merge/close at
+`2026-12-30T10:34:40Z`. The workflow change remains compile-time/build-guard
+coverage only and does not qualify A2 realtime GPU support.
+
+The remaining release follow-ups are the official corrected A2 provider and
+SDK with calibrated realtime timing evidence, eligibility UX update, and
+formal live Logic, REAPER and Pro Tools receipts against the exact public
+bytes. The CPU matrix and the private blocking-readback probe do not qualify
+A2 realtime GPU support.
+
+
 ## 2026-12-30 public v0.0.4 and benchmark status
 
 Public v0.0.4 is published at
@@ -32,12 +91,13 @@ do not establish sustained DAW performance or GPU delivery.
 https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/196 merged the
 corrected A2 guard ledger at
 https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/bf1e88e4be9bd85d61530a0ba6e43bddf97e4ed8.
-https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/198 remains an
-approved, green, unarmed workflow follow-up at head
-https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35,
-but Shipyard marks it
-`shipyard:unmanaged` and requires an authorized steward handoff. A2 realtime
-GPU support remains unclaimed until the official corrected SDK and calibrated
+https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/198 was
+steward-merged at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ba1504c68b932dfe446b3018b814f36d0544376f
+from approved head
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35.
+The change remains a compile-time/build-guard follow-up. A2 realtime GPU
+support remains unclaimed until the official corrected SDK and calibrated
 runtime proof exist.
 
 ## 2026-12-30 A2 provider build-guard handoff
@@ -52,13 +112,13 @@ The PR 195 review packet records its isolated checks and native admission
 transcript (`05d8b9c22238f94f38d8f515909fa06b77c729c9da3fd7142f2d17b57222c105`).
 Those are review artifacts, not new verification performed by this document.
 
-The macOS acceptance workflow follow-up is PR 198. Its workflow commit is
-`5ee7ea2efef8d0a3383119bb7a768a40ad12fc70` and its current exact head is
-`7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35`. Consult that workflow and its
-current checks for the acceptance-build configuration; this ledger does not
-claim an independent workflow or SDK result. PR 198 remains open pending its
-standing review and steward admission, and it does not claim A2 realtime
-support.
+The macOS acceptance workflow follow-up was PR 198. Its workflow commit was
+`5ee7ea2efef8d0a3383119bb7a768a40ad12fc70` and its approved exact head was
+`7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35`. It was steward-merged at
+`ba1504c68b932dfe446b3018b814f36d0544376f`. Consult the merged workflow and
+its current checks for the acceptance-build configuration. This ledger does
+not claim an independent workflow or SDK result, and the change does not
+claim A2 realtime support.
 
 PR 197 was steward-merged as merge commit
 `268555ceffe00d9d40c7f418963faf34c4bc7181`. Review and steward handoff
