@@ -272,10 +272,10 @@ void requestsRetryOnce() {
   f.store->saved = grant("a1", "r1");
   auto host = f.open();
   std::vector<std::string> used;
-  std::string accepted = "a2";
+  std::string accepted = "a2", answer;
   const auto fetch = [&](const std::string& token) {
     used.push_back(token);
-    return token == accepted ? Reply{} : Reply{"refused", true};
+    return token == accepted ? Reply{answer} : Reply{"refused", true};
   };
   const auto run = [&] {
     used.clear();
@@ -284,14 +284,21 @@ void requestsRetryOnce() {
   accepted.clear();
   require(run().error.empty() && used == std::vector<std::string>{""}, "a signed-out request was not sent once");
   accepted = "a2";
+  require(run().needsSignIn && used == std::vector<std::string>{""} && f.server->requests == 0,
+          "a refused signed-out request was tried again");
+  accepted = "a2";
   host.session->restore();
   settle(*host.session);
   auto reply = run();
   require(reply.error.empty() && used == std::vector<std::string>{"a1", "a2"} && f.server->requests == 1,
           "a refused token was not renewed for one more try");
+  answer = "no such tone";
+  reply = run();
+  require(reply.error == answer && used == std::vector<std::string>{"a2"} && f.server->requests == 1,
+          "an error other than a refusal was tried again");
   accepted = "none";
   reply = run();
-  require(!reply.needsSignIn && !reply.error.empty() && used.size() == 2 && host.session->view().signedIn,
+  require(!reply.needsSignIn && reply.error.starts_with("TONE3000 refused the request.") && used.size() == 2 && host.session->view().signedIn,
           "a second refusal was retried again or ended the session");
 
   f.server->offline = true;
@@ -515,8 +522,9 @@ void deviceSignIn() {
     showCode(editor);
     const int before = polls;
     updateUntil(editor, [&] { return editor.code.empty(); }, "an approved code stayed on screen");
-    require(editor.accessToken == (saves ? "d1" : "") && f.store->refresh() == (saves ? "r1" : ""),
+    require(editor.signedIn() == saves && host.session->view().access == (saves ? "d1" : "") && f.store->refresh() == (saves ? "r1" : ""),
             "the finished sign-in was not shown and saved at once");
+    require(t3k::CatalogLoginIntent::canRetry(editor, true) == !saves, "Login was offered while signed in");
     require(editor.status == (saves ? "Signed in to TONE3000" : "Could not finish TONE3000 sign-in"),
             "the finished sign-in has the wrong status");
     std::this_thread::sleep_for(1100ms);
@@ -547,8 +555,8 @@ void deviceCodeEnds() {
 
   showCode(editor);
   require(host.session->accept(grant("a1", "r1")) && editor.update(Activity::idle) && editor.code.empty() &&
-              editor.accessToken == "a1", "a sign-in in another editor left the code on screen");
-  require(editor.signOut() && editor.accessToken.empty(), "logout kept the token until the next frame");
+              editor.signedIn(), "a sign-in in another editor left the code on screen");
+  require(editor.signOut() && !editor.signedIn(), "logout showed only at the next frame");
 
   codeLifetime = 1;
   showCode(editor);
@@ -569,21 +577,14 @@ void loginReplacesRestore() {
   require(f.store->reads == 0 && !editor.code.empty(), "Login still looked for the older sign-in");
 }
 
-void editorsRenewRefusedTokens() {
+void editorsRenewByThemselves() {
   Fixture f;
-  f.store->saved = grant("a1", "r1");
   auto host = f.open();
   CatalogSignIn editor(host.session);
+  require(host.session->accept(grant("", "r1")), "the sign-in was not saved");
   editor.update(Activity::idle);
   settle(*host.session);
-  editor.update(Activity::idle);
-  editor.expire();
-  require(editor.accessToken.empty() && host.session->view().access.empty() &&
-              editor.status == "Sign-in expired", "a refused token stayed in use");
-  editor.update(Activity::idle);
-  settle(*host.session);
-  editor.update(Activity::idle);
-  require(editor.accessToken == "a2" && f.server->requests == 1, "a refused token was not renewed");
+  require(host.session->view().access == "a2" && f.server->requests == 1, "an open editor did not renew the token");
 }
 
 void closingEndsTheRequest() {
@@ -624,7 +625,7 @@ void checkCatalogSession() {
   deviceSignIn();
   deviceCodeEnds();
   loginReplacesRestore();
-  editorsRenewRefusedTokens();
+  editorsRenewByThemselves();
   closingEndsTheRequest();
   std::puts("PASS: shared sign-in session");
 }

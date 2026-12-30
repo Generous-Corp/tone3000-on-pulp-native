@@ -142,7 +142,7 @@ auto withCatalogToken(CatalogSession& session, Fetch fetch) {
   const auto token = session.token();
   if (token.empty() && session.view().signedIn) return unreachable();
   auto result = fetch(token);
-  if (!result.needsSignIn || token.empty()) return result;
+  if (!result.needsSignIn) return result;
   const auto renewed = session.token(token);
   if (renewed.empty()) return session.view().signedIn ? unreachable() : result;
   result = fetch(renewed);
