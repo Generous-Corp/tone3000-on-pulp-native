@@ -41,7 +41,7 @@ CatalogSession::View CatalogSession::view() const {
   std::lock_guard lock(stateMutex_);
   const auto& grant = state_.grant;
   return {grant.access, state_.status, !grant.access.empty() || !grant.refresh.empty(),
-          state_.working > 0, state_.revision};
+          state_.working > 0, state_.revision, state_.hint};
 }
 
 std::uint64_t CatalogSession::revision() const {
@@ -69,6 +69,29 @@ bool CatalogSession::submit(const char* name, std::function<void()> work) {
   return false;
 }
 
+void CatalogSession::checkSavedSignIn() {
+  {
+    std::lock_guard lock(stateMutex_);
+    if (state_.checkedHint || state_.revision != 0) return;
+    state_.checkedHint = true;
+  }
+  // The hint is independent of restore(). It never consumes the user's first
+  // explicit catalog action, even if that action races this job.
+  (void)submitCatalogJob("TONE3000 account menu",
+      [this](auto&) {
+        auto hint = CatalogStore::Read::unavailable;
+        try {
+          hint = store_->savedSignInHint();
+        } catch (...) {
+        }
+        std::lock_guard lock(stateMutex_);
+        if (state_.revision != 0 || state_.signedOut || state_.hint == hint) return;
+        state_.hint = hint;
+        ++state_.revision;
+      },
+      [this](pulp::runtime::BackgroundJobFunction job) { return jobs_.submit({}, std::move(job)); });
+}
+
 void CatalogSession::restore() {
   {
     std::lock_guard lock(stateMutex_);
@@ -77,6 +100,7 @@ void CatalogSession::restore() {
       return;
     ++state_.working;
     ++state_.revision;
+    state_.hint = CatalogStore::Read::empty;
     state_.status = "Restoring TONE3000 sign-in…";
   }
   if (!submit("TONE3000 saved sign-in", [this] { load(); })) {
@@ -146,6 +170,7 @@ bool CatalogSession::accept(CatalogGrant grant) {
   ++state_.revision;
   state_.nextRenewal = {};
   state_.saved = saved ? grant.refresh : std::string{};
+  state_.hint = CatalogStore::Read::empty;
   state_.grant = saved ? std::move(grant) : CatalogGrant{};
   state_.signedOut = !saved;
   state_.status = saved ? "Signed in to TONE3000" : "Could not finish TONE3000 sign-in";
@@ -159,6 +184,7 @@ bool CatalogSession::signOut() {
     ++state_.account;
     state_.grant = {};
     state_.saved.clear();
+    state_.hint = CatalogStore::Read::empty;
     state_.signedOut = true;
   }
   bool erased = false;

@@ -15,6 +15,24 @@ class CatalogKeychain final : public CatalogStore {
 public:
   bool readsSilently() const override { return false; }
 
+  Read savedSignInHint() const override {
+    // Ask only whether our item exists. Even a no-UI flag cannot make a
+    // legacy keychain password read safe in an arbitrary DAW on launch.
+    using String = std::unique_ptr<const void, decltype(&CFRelease)>;
+    String service(CFStringCreateWithCString(nullptr, service_, kCFStringEncodingUTF8), &CFRelease);
+    String account(CFStringCreateWithCString(nullptr, account_, kCFStringEncodingUTF8), &CFRelease);
+    if (!service || !account) return Read::unavailable;
+    const void* keys[] = {kSecClass, kSecAttrService, kSecAttrAccount, kSecUseAuthenticationUI};
+    const void* values[] = {kSecClassGenericPassword, service.get(), account.get(), kSecUseAuthenticationUIFail};
+    auto query = CFDictionaryCreate(nullptr, keys, values, 4,
+                                    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (!query) return Read::unavailable;
+    const auto status = SecItemCopyMatching(query, nullptr);
+    CFRelease(query);
+    if (status == errSecItemNotFound) return Read::empty;
+    return status == errSecSuccess ? Read::found : Read::unavailable;
+  }
+
   Read read(CatalogGrant& grant) override {
     UInt32 length = 0;
     void* data = nullptr;
@@ -71,6 +89,7 @@ private:
 class CatalogKeychain final : public CatalogStore {
 public:
   bool readsSilently() const override { return false; }
+  Read savedSignInHint() const override { return Read::empty; }
   Read read(CatalogGrant&) override { return Read::empty; }
   bool write(const CatalogGrant&) override { return true; }
   bool erase() override { return true; }

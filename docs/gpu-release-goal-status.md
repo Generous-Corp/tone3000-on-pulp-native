@@ -1,5 +1,35 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 follow-up for the account menu and Settings
+
+The [UI source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7d134ce11e14933de93000cdad468ade0a8093f7)
+recognizes a saved catalog entry without reading its password or renewing a
+token on startup. **Saved sign-in** identifies an entry. **Logout** appears
+after restoration. A plain Escape offered to the editor closes visible
+Settings. Embedded macOS delivery still needs live verification. The editor
+leaves keyboard ownership with the DAW.
+
+The governed arm64 Release checks used Pulp 1.321.0, Vellum 0.2.13 and an
+offline catalog fixture. The shared-session harness passed 10/10 runs
+and the recorded replay.
+The account-menu guard, preset and Settings controls, sign-in retry, catalog
+navigation and two-editor Escape routing all passed. These test executables
+are separate from the signed v0.0.5 package below. Its source and hashes
+are unchanged.
+
+The [focused test transcript](release-evidence/receipts/v005-ux-20261230/editor-checks.log)
+contains the commands, outputs, exit codes, build log hash and Settings
+fixture hash. It is 1,884 bytes, SHA-256
+`e367735ad158a0389a1a68ab36c25efaf621a92973f6aec947b7d3bb9056585f`.
+The lead's independent replay also passed. Its `focused-tests.log` is
+919 bytes, SHA-256
+`d609525bb677930e6e6c327e54d945eedcf4706970b52e3d8aa4d3e7f4d0f73f`.
+
+| Test executable | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `tone3000-test-catalog-restore` | 1,650,176 | `cb7f7d6e5dd81eb5770b674e424edfc30a132ad3add35a5c4d7f3224e2349682` |
+| `tone3000-capture-main` | 10,895,160 | `8a88e639afbbdadba3507c1ccd7298b32ead239d5b696a25680f012bec1d94e3` |
+
 ## 2026-12-30 v0.0.5 signed package and publication state
 
 The corrected v0.0.5 source is `c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f`.
@@ -38,11 +68,37 @@ Fresh installed-byte validators also pass. AUVal succeeded with receipt
 CLAP validator reported 16 passed, 0 failed, 5 skipped and 0 warnings in
 `recheck-mqgYnEcR/clap-validator-v005.log` at SHA-256
 `16fb055f6014761ae1f5631538b7a9bcf27d69034c3f535cab67902ef0cfc282`.
-These validator receipts do not substitute for live host proof. Logic still needs
-a fresh instantiation, and REAPER and Pro Tools still need independent
-instantiate receipts before draft publication becomes public. A2 realtime GPU
-support remains unclaimed.
 
+At 22:09:56 UTC Logic Pro loaded the installed AU and provider. Both mapped
+modules matched their installed files. The live receipt
+`recheck-mqgYnEcR/logic-v005-live-receipt.json` is 1,941 bytes, SHA-256
+`ceb97308831f8008fb7bba0b8499ddb69f58595f7d7206d3cdf76496bb3b21c4`.
+It records `host_verification=true` for the signed v0.0.5 package. REAPER and
+Pro Tools still need independent live receipts before publication.
+
+## 2026-12-30 private A2 worker preflight on M5
+
+The signed package runs A2 on CPU. The private worker kit from
+`37a9648d8c34f8fec1de1a212ecd965d8c2b947c` matched all 12 product
+inputs. Pulp 1.321.0 calibration records matched all 12 Lite and 12 Full
+cells on Mac17,7 with macOS build 26C62. At 22:42 UTC the plan verified
+36 planned trials and logged active ninja, cmake and clang builds with a
+load of 65.45. At 22:43:42 UTC the smoke check recorded load averages of
+39.59, 54.87 and 47.33 and found Logic Pro open. The guard blocked both
+48 kHz, 128-frame, four-instance trials before either ran. The manifest
+records zero attempts. A2 realtime GPU support remains unclaimed.
+
+The private check logs are in the M5 receipt directory
+`~/Library/Logs/tone3000-a2-next/verify-37a9648d-uccGmwOw/`.
+
+| Private M5 receipt | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `kit/kit.json` | 3,249 | `1721f723302f0c8adf067eb728e86c14d1456dfa250722ad089884b132011c08` |
+| `plan.log` | 1,248 | `fd2f193c76bd9fab4394564e53c0ef7ed1a36fd2a99c80577a76165ebe5d79ce` |
+| `guards.log` | 1,990 | `2029dc91d44fd44d6aafce37267bea5d5179de84c5205086ad9b2b185ae13579` |
+| `guarded-smoke.log` | 526 | `b394bffd3624a76cb64c9a61c8d4c224cdd5fef76a2c903cd1b98a53901b33ed` |
+| `smoke/quiet.log` | 116 | `745bd57f29d10c309efa2f07cb021b06cd57768c45b51601e5220751883ecbfb` |
+| `smoke/manifest.json` | 9,038 | `853b000ac68e6deea93624095537bbce6e62a6956eef680b9e75037b892b758a` |
 
 ## 2026-12-30 historical v0.0.5 exact-build package repair
 

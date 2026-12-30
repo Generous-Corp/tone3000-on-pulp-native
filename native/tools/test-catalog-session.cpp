@@ -38,8 +38,10 @@ struct Store final : CatalogStore {
   bool silent = true, failsToSave = false, failsToErase = false;
   int reads = 0, erases = 0;
   std::function<void()> whileSaving = [] {};
+  std::function<Read()> probe = [] { return Read::unavailable; };
 
   bool readsSilently() const override { return silent; }
+  Read savedSignInHint() const override { return probe(); }
   Read read(CatalogGrant& out) override {
     std::lock_guard lock(mutex);
     ++reads;
@@ -512,6 +514,83 @@ void showCode(CatalogSignIn& editor) {
   updateUntil(editor, [&] { return !editor.code.empty(); }, "no sign-in code appeared");
 }
 
+void savedSignInIsOnlyAHint() {
+  const auto ui = std::this_thread::get_id();
+  std::atomic<int> checks{0};
+  std::binary_semaphore entered{0}, release{0};
+  Fixture f;
+  f.store->silent = false;
+  f.store->saved = grant("", "r1");
+  f.store->probe = [&] {
+    require(std::this_thread::get_id() != ui, "account hint blocked the editor");
+    require(++checks == 1, "duplicate account hint lookup");
+    entered.release();
+    require(release.try_acquire_for(10s), "account hint was never released");
+    return CatalogStore::Read::found;
+  };
+  auto host = f.open();
+  CatalogSignIn first(host.session), other(host.session);
+  first.update(Activity::idle);
+  require(entered.try_acquire_for(10s), "account hint did not start");
+  other.update(Activity::idle);
+  require(first.accountLabel() == "Account" && other.accountLabel() == "Account" &&
+              !first.refreshing() && !other.refreshing(), "a pending hint claimed sign-in or started restore");
+  release.release();
+  updateUntil(first, [&] { return first.accountLabel() == "Saved sign-in"; }, "saved sign-in not recognized");
+  for (int i = 0; i < 100; ++i) other.update(Activity::idle);
+  require(other.accountLabel() == "Saved sign-in" && !first.signedIn() && !other.signedIn() &&
+              checks == 1 && f.store->reads == 0 && f.server->requests == 0 && f.store->refresh() == "r1",
+          "metadata triggered a password read, authenticated a session or renewed on idle");
+  f.server->held = true;
+  first.update(Activity::catalogAction);
+  require(f.server->entered.try_acquire_for(10s), "the hint consumed the catalog action");
+  other.update(Activity::catalogAction);
+  require(first.accountLabel() == "Restoring…" && other.accountLabel() == "Restoring…",
+          "Login was offered while restoring");
+  f.server->release.release();
+  settle(*host.session);
+  first.update(Activity::idle);
+  other.update(Activity::idle);
+  require(first.accountLabel() == "Logout" && other.accountLabel() == "Logout" &&
+              f.store->reads == 1 && f.server->requests == 1 && f.store->refresh() == "r2",
+          "catalog entry did not restore exactly once");
+  require(first.signOut() && other.update(Activity::idle) && other.accountLabel() == "Login",
+          "a saved sign-in hint survived logout");
+}
+
+void hintRacesAndFailures() {
+  {
+    Fixture f;
+    f.store->silent = false;
+    f.store->probe = [] { return CatalogStore::Read::empty; };
+    auto host = f.open();
+    CatalogSignIn editor(host.session);
+    updateUntil(editor, [&] { return editor.accountLabel() == "Login"; }, "missing item did not offer Login");
+    require(f.store->reads == 0 && f.server->requests == 0, "a missing item triggered authentication");
+  }
+  for (const bool fail : {true, false}) {
+    std::binary_semaphore entered{0}, release{0};
+    Fixture f;
+    f.store->silent = false;
+    f.store->probe = [&] {
+      entered.release();
+      require(release.try_acquire_for(10s), "racing account hint was never released");
+      if (fail) throw 1;
+      return CatalogStore::Read::found;
+    };
+    auto host = f.open();
+    CatalogSignIn editor(host.session);
+    editor.update(Activity::idle);
+    require(entered.try_acquire_for(10s), "racing account hint did not start");
+    editor.update(Activity::catalogAction);
+    release.release();
+    settle(*host.session);
+    editor.update(Activity::idle);
+    require(editor.accountLabel() == "Login" && !editor.signedIn() && f.store->reads == 1 &&
+                f.server->requests == 0, "late or failed account hint hid the explicit lookup result");
+  }
+}
+
 void deviceSignIn() {
   approved = true;
   for (const bool saves : {true, false}) {
@@ -619,6 +698,8 @@ void checkCatalogSession() {
   unusualReplies();
   editorsOpenSignedIn();
   editorsPromptOnlyOnAction();
+  savedSignInIsOnlyAHint();
+  hintRacesAndFailures();
   logoutReachesEveryEditor();
   renewalOutlivesEditor();
   newSignInReachesEveryEditor();

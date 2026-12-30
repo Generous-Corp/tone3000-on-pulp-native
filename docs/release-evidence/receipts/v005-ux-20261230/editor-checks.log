@@ -1,0 +1,42 @@
+TONE3000 follow-up UI source 7d134ce11e14933de93000cdad468ade0a8093f7
+macOS arm64 Release, Pulp 1.321.0, Vellum 0.2.13, offline-test catalog fixture
+
+$ sh ci/test-catalog-account-menu.sh
+PASS: account menu does not enqueue catalog auth; catalog entry remains explicit
+exit 0
+
+$ build-ux/tone3000-test-catalog-restore
+PASS: shared sign-in session
+PASS: reset connections, delayed restore, editor progress, independent catalog, Login, Back, cancellation, overlapping editors, teardown, missing or invalid sign-in, worker failure
+exit 0
+
+$ build-ux/tone3000-capture-main --check-settings build-ux/verified-settings.json
+Settings gate and A2 default persisted; scrolling, version, close and save failure passed.
+exit 0
+
+$ build-ux/tone3000-capture-main --check-editor-settings-escape
+PASS: offered Escape closes only visible Settings and leaves host shortcuts alone.
+exit 0
+
+$ build-ux/tone3000-capture-main --check-presets
+Preset and account menus passed at 1x and 1.5x.
+exit 0
+
+$ build-ux/tone3000-capture-main --check-editor-sign-in-retry
+PASS: a refused sign-in left Get a new code visible, retried once and closed cleanly.
+exit 0
+
+$ build-ux/tone3000-capture-main --check-editor-catalog-navigation
+Catalog footer stayed fixed across delayed, multi-page, single, empty and failed searches.
+exit 0
+
+$ shellcheck ci/test-catalog-account-menu.sh
+exit 0
+
+$ actionlint .github/workflows/macos-native-acceptance.yml
+exit 0
+
+build-ux/tone3000-test-catalog-restore 1650176 bytes SHA-256 cb7f7d6e5dd81eb5770b674e424edfc30a132ad3add35a5c4d7f3224e2349682
+build-ux/tone3000-capture-main 10895160 bytes SHA-256 8a88e639afbbdadba3507c1ccd7298b32ead239d5b696a25680f012bec1d94e3
+build-ux/verified-settings.json 179 bytes SHA-256 c90cef236b04bf9e35242dfc5ae6b84bbf71cdaf9706855d523a2d0de226fbf6
+build-ux/ux-final.log 1070 bytes SHA-256 267a44251c90de6dcb3569d9cacbe8df8f22c153c8b01e936785b06b207c6364

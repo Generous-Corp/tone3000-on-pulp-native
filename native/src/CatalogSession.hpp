@@ -34,6 +34,9 @@ public:
   // True only if read() can never open a system dialog. Otherwise it is called
   // for an explicit catalog action and nothing else.
   virtual bool readsSilently() const = 0;
+  // An optional metadata-only check. Never request a password or show UI.
+  // A matching entry does not establish an authenticated session.
+  virtual Read savedSignInHint() const { return Read::unavailable; }
   virtual Read read(CatalogGrant& grant) = 0;
   virtual bool write(const CatalogGrant& grant) = 0;
   virtual bool erase() = 0;
@@ -68,6 +71,7 @@ public:
     bool signedIn = false;
     bool refreshing = false;
     std::uint64_t revision = 0;
+    CatalogStore::Read hint = CatalogStore::Read::unavailable;
   };
 
   CatalogSession(std::shared_ptr<CatalogStore> store, Request request, std::string clientId);
@@ -77,6 +81,7 @@ public:
   std::uint64_t revision() const;
 
   // These return at once and leave the work to a background thread.
+  void checkSavedSignIn();
   void restore();
   void renewWhenDue();
 
@@ -100,6 +105,8 @@ private:
     std::uint64_t revision = 0;
     int working = 0;
     bool signedOut = false;
+    bool checkedHint = false;
+    CatalogStore::Read hint = CatalogStore::Read::unavailable;
     std::chrono::steady_clock::time_point nextRenewal{};
   };
   enum class Saved { same, changed };

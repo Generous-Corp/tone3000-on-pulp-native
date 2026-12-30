@@ -39,6 +39,7 @@ public:
   }
 
   void start() {
+    checkHint_ = false;
     refreshPolicy_.discardRestore();
     cancel();
     status = "Requesting a sign-in code…";
@@ -59,6 +60,8 @@ public:
   bool update(CatalogRefreshPolicy::Activity activity) {
     // Without a system dialog in the way, opening the editor is enough.
     if (session_->restoresSilently()) activity = CatalogRefreshPolicy::Activity::catalogAction;
+    if (std::exchange(checkHint_, false) && activity == CatalogRefreshPolicy::Activity::idle &&
+        !clientId.empty()) session_->checkSavedSignIn();
     if (refreshPolicy_.beginRestore(activity, !clientId.empty())) session_->restore();
     session_->renewWhenDue();
     const bool deviceChanged = updateDevice();
@@ -70,6 +73,13 @@ public:
   bool requesting() const { return response_ && deviceCode_.empty(); }
   bool refreshing() const { return refreshing_; }
   bool signedIn() const { return signedIn_; }
+  std::string_view accountLabel() const {
+    if (refreshing_) return "Restoring…";
+    if (signedIn_) return "Logout";
+    if (hint_ == CatalogStore::Read::found) return "Saved sign-in";
+    if (hint_ == CatalogStore::Read::empty) return "Login";
+    return "Account";
+  }
   const std::shared_ptr<CatalogSession>& session() const { return session_; }
 
   std::string status;
@@ -86,6 +96,7 @@ private:
     shown_ = view.revision;
     refreshing_ = view.refreshing;
     signedIn_ = view.signedIn;
+    hint_ = view.hint;
     // Another editor signed in. This one's code has nothing left to do.
     if (signedIn_) cancel();
     if (deviceCode_.empty() && !response_) status = std::move(view.status);
@@ -201,6 +212,8 @@ private:
   std::uint64_t shown_ = 0;
   bool refreshing_ = false;
   bool signedIn_ = false;
+  bool checkHint_ = true;
+  CatalogStore::Read hint_ = CatalogStore::Read::unavailable;
   std::shared_ptr<pulp::runtime::HttpResponse> response_;
   pulp::runtime::BackgroundJobHandle job_;
   std::string deviceCode_;

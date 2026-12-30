@@ -32,13 +32,16 @@ establish GPU delivery.
 
 ### Restoring catalog sign-in on macOS
 
-The first catalog action in each editor can ask macOS for access to the
-saved sign-in. The editor stays responsive while macOS waits for an answer.
-Lookups in the same plug-in module run one at a time, so another editor may
-also show **Restoring…** until the first prompt is resolved. Closing an
-editor discards its result. macOS can keep a prompt open, and unloading
-the plug-in module can wait for that prompt. Respond to the prompt before
-quitting the host. Declining access still lets you sign in manually.
+The account menu shows **Saved sign-in** when macOS reports an existing
+catalog entry, **Login** when it finds none and **Account** when the result
+is unknown. This check runs once per loaded plug-in module. It asks only
+whether the entry exists and sends nothing to TONE3000.
+
+Choose **Saved sign-in** or open the catalog to restore your session.
+macOS may ask for permission. Editors sharing the module can show
+**Restoring…** while the lookup runs. Once signed in, the menu shows
+**Logout**. Declining access still lets you sign in manually. The lookup
+can outlive the editor, so respond to the prompt before quitting the host.
 
 ### Build and install with AAX
 
