@@ -1,5 +1,14 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 post-merge v0.0.5 evidence
+
+The candidate evidence PR merged through the steward at `58f2383643fdc7c471d9273bc2e77544434988ed`. The release lane remains v0.0.5. Its product bytes were built from source `c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f`; the merge above adds the documentation receipts only.
+
+The reusable benchmark harness passed on `BlackBook-Pro-5.local` from the merged tree. `native/tools/test-benchmark-checks.py` passed 35 tests, `native/tools/test-check-gpu-rates.py` passed 64 tests, and `native/tools/test-compare-hosted-gpu.py` passed 29 tests. Every command returned exit code 0. The 1,059-byte transcript is `docs/release-evidence/receipts/v005-candidate-20261230/benchmark-harness.log` with SHA-256 `f80882df1dceaf39e63ba9948e7f904a687268d836589e816dee5ff870da40d4`. These are reusable harness checks and do not establish a same-host product performance claim.
+
+The clean unsigned diagnostic package contains all five format roots. `pkgutil --payload-files` found 166 payload entries and zero AppleDouble entries. The component receipt is `docs/release-evidence/receipts/v005-candidate-20261230/package-components.log` with SHA-256 `585fe3a9da61a96e93518570c7d9936d304387491f6b93d859a9ce93b6a1601a`. The package itself is 95,072,371 bytes with SHA-256 `e59f702b21cf8b54debb1228a84531dd32a89154ed49375d0b20d93b7a9997f3`, remains unsigned and diagnostic only, and is not eligible for publication.
+
+
 ## 2026-12-30 v0.0.5 candidate build and A2 boundary
 
 The v0.0.5 candidate was built from merged `origin/main` at
