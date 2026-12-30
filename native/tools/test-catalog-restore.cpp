@@ -16,6 +16,7 @@ void checkCatalogSession();
 
 namespace {
 using namespace std::chrono_literals;
+using t3k::CatalogSession;
 using t3k::CatalogSignIn;
 using Activity = t3k::CatalogRefreshPolicy::Activity;
 
@@ -30,6 +31,20 @@ std::binary_semaphore entered{0}, releaseRead{0};
 std::atomic<int> reads{0}, requests{0};
 std::atomic<int> deviceRequests{0};
 
+// A store whose read waits like an open system dialog.
+struct PromptStore final : t3k::CatalogStore {
+  explicit PromptStore(std::string (*reader)()) : reader(reader) {}
+  bool readsSilently() const override { return false; }
+  Read read(t3k::CatalogGrant& grant) override {
+    grant.refresh = reader();
+    return grant.refresh.empty() ? Read::empty : Read::found;
+  }
+  bool write(const t3k::CatalogGrant&) override { return true; }
+  bool erase() override { return true; }
+  Write replace(std::string_view, const t3k::CatalogGrant*) override { return Write::failed; }
+  std::string (*reader)();
+};
+
 std::string delayedRead() {
   require(std::this_thread::get_id() != editorThread, "saved sign-in read blocked the editor");
   ++reads;
@@ -38,15 +53,17 @@ std::string delayedRead() {
   return "sample-saved";
 }
 
-pulp::runtime::HttpResponse offlineRequest(pulp::runtime::BackgroundJobContext&,
-                                           std::string_view route, std::string form,
-                                           std::string_view) {
+pulp::runtime::HttpResponse offlineRequest(std::string_view route, std::string form) {
   require(route == "/api/v1/oauth/token" &&
               form == "grant_type=refresh_token&refresh_token=sample-saved&client_id=offline-test",
           "unexpected request or duplicate Login");
   ++requests;
   // A refresh with no replacement keeps the saved value without touching storage.
   return {.status_code = 200, .body = R"({"access_token":"sample-session"})"};
+}
+
+std::shared_ptr<CatalogSession> openSession(std::string (*reader)()) {
+  return std::make_shared<CatalogSession>(std::make_shared<PromptStore>(reader), offlineRequest, "offline-test");
 }
 
 void settle(CatalogSignIn& auth) {
@@ -114,6 +131,7 @@ void checkResetConnections() {
 void checkRequestSubmission() {
   using pulp::runtime::BackgroundJobFunction;
   using pulp::runtime::BackgroundJobHandle;
+  const auto nothing = +[] { return std::string{}; };
   const auto enqueue = +[](BackgroundJobFunction job) {
     return t3k::catalogJobs().submit({}, std::move(job));
   };
@@ -126,32 +144,21 @@ void checkRequestSubmission() {
     throw 1;
   };
   {
-    CatalogSignIn login([] { return std::string{}; }, deviceFlowTransport, enqueue, reject);
+    CatalogSignIn login(openSession(nothing), deviceFlowTransport, reject);
     login.start();
-    require(!login.requesting() && t3k::CatalogLoginIntent::canRetry(login, true) &&
+    require(attempts == 1 && !login.requesting() && t3k::CatalogLoginIntent::canRetry(login, true) &&
                 !login.status.empty(), "failed device submission blocked retry");
   }
   auto orphan = enqueue(std::move(retained));
   orphan.wait();
   require(deviceRequests == 0, "failed submission still issued a device request");
 
-  CatalogSignIn restore([] { return std::string{"sample-saved"}; }, offlineRequest, enqueue, reject);
-  require(restore.update(Activity::catalogAction), "restore did not start");
-  settle(restore);
-  require(restore.refreshToken == "sample-saved" && restore.accessToken.empty() &&
-              !restore.requesting(), "failed refresh submission lost the saved sign-in");
-  for (int frame = 0; frame < 100; ++frame)
-    require(!restore.update(Activity::idle) && attempts == 2, "refresh queue failure caused a retry loop");
-  orphan = enqueue(std::move(retained));
-  orphan.wait();
-  require(requests == 1, "failed refresh submission still sent a request");
-
   static int deviceAttempts = 0;
   const auto sometimesUnavailable = +[](BackgroundJobFunction job) {
     if (++deviceAttempts == 2) return t3k::catalogJobs().submit({}, std::move(job));
     return BackgroundJobHandle{};
   };
-  CatalogSignIn device([] { return std::string{}; }, deviceFlowTransport, enqueue, sometimesUnavailable);
+  CatalogSignIn device(openSession(nothing), deviceFlowTransport, sometimesUnavailable);
   device.start();
   require(t3k::CatalogLoginIntent::retry(device, true), "empty handle blocked manual retry");
   const auto deadline = std::chrono::steady_clock::now() + 10s;
@@ -166,7 +173,7 @@ void checkRequestSubmission() {
   deviceRequests = 0;
 
   static std::atomic<int> workerCalls{0};
-  CatalogSignIn failed([] { return std::string{}; },
+  CatalogSignIn failed(openSession(nothing),
       [](pulp::runtime::BackgroundJobContext&, std::string_view, std::string,
          std::string_view) -> pulp::runtime::HttpResponse {
         ++workerCalls;
@@ -191,7 +198,8 @@ void checkRequestSubmission() {
 int main() {
   checkResetConnections();
   checkCatalogSession();
-  CatalogSignIn auth(delayedRead, offlineRequest);
+  const auto session = openSession(delayedRead);
+  CatalogSignIn auth(session);
   t3k::CatalogLoginIntent login;
   require(!auth.update(Activity::idle) && reads == 0, "idle triggered a read");
   require(auth.update(Activity::catalogAction) && auth.refreshing(), "catalog did not start restore");
@@ -203,11 +211,11 @@ int main() {
   for (int frame = 0; frame < 100; ++frame)
     require(!auth.update(Activity::catalogAction) && auth.refreshing(), "duplicate read");
   {
-    CatalogSignIn other(delayedRead, offlineRequest);
+    CatalogSignIn other(session);
     require(other.update(Activity::catalogAction) && other.refreshing(),
-            "second editor did not enter restore while the first was pending");
+            "second editor did not show the restore in progress");
     require(!other.update(Activity::idle) && reads == 1, "unexpected overlapping OS prompts");
-  } // A queued read from a closed editor must not open a second prompt.
+  } // Closing it must neither cancel the shared lookup nor start another one.
   login.dismiss(auth);
   require(auth.refreshing(), "Back cancelled the saved sign-in lookup");
   std::binary_semaphore networkRan{0};
@@ -221,34 +229,29 @@ int main() {
               auth.accessToken == "sample-session" && reads == 1 && requests == 1,
           "saved sign-in did not win over Login");
 
-  CatalogSignIn cancelled(delayedRead, offlineRequest);
-  cancelled.update(Activity::catalogAction);
-  require(entered.try_acquire_for(10s), "second editor shared the previous lookup");
-  cancelled.cancel();
-  releaseRead.release();
+  const auto signedOut = openSession(delayedRead);
   {
-    CatalogSignIn closing(delayedRead, offlineRequest);
+    CatalogSignIn closing(signedOut);
     closing.update(Activity::catalogAction);
-    require(entered.try_acquire_for(10s), "closing editor did not start a read");
-    // Keep the deliberately non-cancellable read active through editor
-    // destruction. The release below proves teardown itself does not wait on
-    // a Keychain-style read that cannot observe the cancellation token.
+    require(entered.try_acquire_for(10s), "a second session shared the previous lookup");
+    require(closing.signOut(), "logout failed during a lookup");
+    // The read stays active. The release below proves that neither logout nor
+    // closing the editor waits for a dialog.
   }
   releaseRead.release();
+  while (signedOut->view().refreshing) std::this_thread::sleep_for(1ms);
+  require(signedOut->view().access.empty() && requests == 1 && reads == 2, "a lookup revived an old session");
   for (auto reader : {+[] { return std::string{}; }, +[] { return std::string{"bad value"}; },
                       +[]() -> std::string { throw 1; }}) {
-    CatalogSignIn other(reader, offlineRequest);
+    CatalogSignIn other(openSession(reader));
     require(other.update(Activity::catalogAction) && other.refreshing(), "missing restore status");
     login.request();
     settle(other);
-    require(other.status.empty() && other.refreshToken.empty() && other.accessToken.empty() &&
+    require(other.status.empty() && other.accessToken.empty() &&
                 !other.update(Activity::catalogAction), "denied lookup left stale state or retried");
     require(login.take(other.refreshing(), false) && !login.take(false, false),
             "queued Login was lost or repeated");
   }
-  require(!cancelled.update(Activity::catalogAction) && !cancelled.refreshing() &&
-              cancelled.accessToken.empty() && cancelled.refreshToken.empty() && requests == 1 &&
-              reads == 3, "cancelled lookup revived an old session");
   int redirects = 0;
   const auto redirected = t3k::downloadCatalogAsset(
       "https://models.example.test/first.nam", {},
@@ -279,7 +282,7 @@ int main() {
   require(failedRedirectCalls == 1, "transport-error redirect issued a second transfer");
 
   checkRequestSubmission();
-  CatalogSignIn deviceFlow([]() -> std::string { return {}; }, deviceFlowTransport);
+  CatalogSignIn deviceFlow(openSession([] { return std::string{}; }), deviceFlowTransport);
   deviceFlow.start();
   const auto deviceDeadline = std::chrono::steady_clock::now() + 10s;
   while (deviceFlow.code.empty() && std::chrono::steady_clock::now() < deviceDeadline) {
@@ -302,32 +305,6 @@ int main() {
     std::this_thread::sleep_for(1ms);
   }
   deviceFlow.cancel();
-  for (auto submit : {
-           +[](pulp::runtime::BackgroundJobFunction) -> pulp::runtime::BackgroundJobHandle { throw 1; },
-           +[](pulp::runtime::BackgroundJobFunction) { return pulp::runtime::BackgroundJobHandle{}; }}) {
-    CatalogSignIn unavailable(delayedRead, offlineRequest, submit);
-    login.request();
-    require(unavailable.update(Activity::catalogAction) && !unavailable.refreshing() &&
-                unavailable.status.empty() && login.take(unavailable.refreshing(), false) &&
-                !unavailable.update(Activity::catalogAction) && reads == 3 && requests == 1,
-            "failed worker submission blocked manual Login or retried");
-  }
-  // A queue can retain the work and then fail before returning a handle.
-  // Start that work only after the submitting editor is gone.
-  static pulp::runtime::BackgroundJobFunction retained;
-  {
-    CatalogSignIn failed([]() -> std::string {
-      require(false, "a retained job opened a prompt after failed submission");
-      return {};
-    }, offlineRequest, [](pulp::runtime::BackgroundJobFunction job) -> pulp::runtime::BackgroundJobHandle {
-      retained = std::move(job);
-      throw 1;
-    });
-    require(failed.update(Activity::catalogAction) && !failed.refreshing() && retained,
-            "enqueue-then-throw did not leave a usable editor");
-  }
-  auto orphan = t3k::catalogJobs().submit({}, std::move(retained));
-  orphan.wait();
   std::puts("PASS: reset connections, delayed restore, editor progress, independent catalog, Login, Back, cancellation, "
             "overlapping editors, teardown, missing or invalid sign-in, worker failure");
 }

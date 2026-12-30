@@ -90,7 +90,8 @@ else()
         pulp_add_vellum_editor_package(tone3000-controls
             VIEW_HEADER src/LevelControls.hpp
             VIEW_TYPE t3k::LevelControls
-            SOURCES vendor/qrcodegen/qrcodegen.cpp src/CatalogSocket.cpp)
+            SOURCES vendor/qrcodegen/qrcodegen.cpp src/CatalogSocket.cpp src/CatalogSession.cpp
+                src/CatalogKeychain.cpp)
         pulp_add_binary_data(tone3000_tuner_font
             SOURCES assets/RobotoMono-Regular.ttf)
         target_link_libraries(tone3000-controls INTERFACE tone3000_tuner_font)
@@ -123,7 +124,8 @@ else()
             target_compile_definitions(tone3000-test-catalog-restore PRIVATE T3K_CATALOG_CLIENT_ID="offline-test")
             target_include_directories(tone3000-test-catalog-restore PRIVATE
                 src "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
-            target_link_libraries(tone3000-test-catalog-restore PRIVATE Pulp::runtime "-framework Security")
+            # Without CatalogKeychain.cpp, so no test can reach a saved sign-in.
+            target_link_libraries(tone3000-test-catalog-restore PRIVATE Pulp::runtime)
         endif()
 
         set(_formats VST3 CLAP Standalone)
