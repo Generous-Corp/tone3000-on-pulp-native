@@ -1,0 +1,343 @@
+#include "CatalogSession.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <semaphore>
+#include <thread>
+
+namespace {
+using namespace std::chrono_literals;
+using t3k::CatalogGrant;
+using t3k::CatalogSession;
+using t3k::CatalogStore;
+using pulp::runtime::HttpResponse;
+
+void require(bool ok, const char* why) {
+  if (ok) return;
+  std::fprintf(stderr, "FAIL: %s\n", why);
+  std::_Exit(1);
+}
+
+CatalogGrant grant(std::string access, std::string refresh, std::chrono::seconds left = 1h) {
+  return {std::move(access), std::move(refresh), std::chrono::system_clock::now() + left};
+}
+
+// What several processes would share.
+struct Store final : CatalogStore {
+  std::mutex mutex;
+  std::optional<CatalogGrant> saved;
+  bool silent = true, failsToSave = false, failsToErase = false;
+  int reads = 0, erases = 0;
+  std::function<void()> whileSaving = [] {};
+
+  bool readsSilently() const override { return silent; }
+  Read read(CatalogGrant& out) override {
+    std::lock_guard lock(mutex);
+    ++reads;
+    if (!saved) return Read::empty;
+    out = *saved;
+    return Read::found;
+  }
+  bool write(const CatalogGrant& next) override {
+    std::lock_guard lock(mutex);
+    if (!failsToSave) saved = next;
+    return !failsToSave;
+  }
+  bool erase() override {
+    std::lock_guard lock(mutex);
+    ++erases;
+    if (!failsToErase) saved.reset();
+    return !failsToErase;
+  }
+  Write replace(std::string_view expected, const CatalogGrant* next) override {
+    std::lock_guard lock(mutex);
+    require(silent, "a store that can prompt was asked to compare");
+    if (!saved || saved->refresh != expected) return Write::changed;
+    whileSaving();
+    if (failsToSave) return Write::failed;
+    if (next) saved = *next;
+    else saved.reset();
+    return Write::done;
+  }
+  std::string refresh() {
+    std::lock_guard lock(mutex);
+    return saved ? saved->refresh : "";
+  }
+  void set(std::optional<CatalogGrant> next) {
+    std::lock_guard lock(mutex);
+    saved = std::move(next);
+  }
+};
+
+// Replaces the refresh token at every use and refuses the old one.
+struct Server {
+  std::mutex mutex;
+  std::string current = "r1";
+  int serial = 1;
+  std::atomic<int> requests{0};
+  std::atomic<bool> offline{false}, held{false};
+  std::counting_semaphore<8> entered{0}, release{0};
+
+  HttpResponse answer(std::string_view route, const std::string& form) {
+    require(route == "/api/v1/oauth/token" && form.ends_with("&client_id=offline-test"), "unexpected request");
+    ++requests;
+    HttpResponse response;
+    {
+      std::lock_guard lock(mutex);
+      if (offline) response = {.body = R"({"error":"invalid_grant"})", .error = "unreachable"};
+      else if (form != "grant_type=refresh_token&refresh_token=" + current + "&client_id=offline-test")
+        response = {.status_code = 400, .body = R"({"error":"invalid_grant"})"};
+      else {
+        const auto next = std::to_string(++serial);
+        current = "r" + next;
+        response = {.status_code = 200, .body = R"({"access_token":"a)" + next +
+                    R"(","refresh_token":"r)" + next + R"(","expires_in":3600})"};
+      }
+    }
+    if (held) {
+      entered.release();
+      require(release.try_acquire_for(10s), "a held request was never released");
+    }
+    return response;
+  }
+};
+
+struct Process {
+  std::shared_ptr<Store> store;
+  std::shared_ptr<Server> server;
+  std::shared_ptr<CatalogSession> session = std::make_shared<CatalogSession>(
+      store, [server = server](std::string_view route, std::string form) { return server->answer(route, form); },
+      "offline-test");
+};
+
+void settle(CatalogSession& session) {
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  while (session.view().refreshing) {
+    require(std::chrono::steady_clock::now() < deadline, "the session never settled");
+    std::this_thread::sleep_for(1ms);
+  }
+}
+
+struct Fixture {
+  std::shared_ptr<Store> store = std::make_shared<Store>();
+  std::shared_ptr<Server> server = std::make_shared<Server>();
+  Process open() const { return {store, server}; }
+};
+
+void logoutBeatsRenewal() {
+  for (const bool silent : {true, false}) {
+    Fixture f;
+    f.store->silent = silent;
+    f.store->saved = grant("", "r1");
+    f.server->held = true;
+    auto host = f.open();
+    host.session->restore();
+    require(f.server->entered.try_acquire_for(10s), "the renewal never started");
+    require(host.session->signOut(), "logout failed");
+    f.server->release.release();
+    settle(*host.session);
+    require(host.session->view().access.empty() && f.store->refresh().empty(),
+            "a running renewal brought the sign-in back");
+  }
+
+  // Logout while the renewed sign-in is being saved.
+  Fixture f;
+  f.store->saved = grant("a1", "r1");
+  auto host = f.open();
+  host.session->restore();
+  settle(*host.session);
+  std::thread logout;
+  f.store->whileSaving = [&] {
+    logout = std::thread([&] { (void)host.session->signOut(); });
+    while (!host.session->view().access.empty()) std::this_thread::sleep_for(1ms);
+  };
+  (void)host.session->token("a1");
+  logout.join();
+  require(host.session->view().access.empty() && f.store->refresh().empty(),
+          "a renewal being saved survived the logout");
+}
+
+void oneRenewalAtATime() {
+  Fixture f;
+  f.store->saved = grant("a1", "r1");
+  auto host = f.open();
+  host.session->restore();
+  settle(*host.session);
+  std::string first, second;
+  f.server->held = true;
+  std::thread one([&] { first = host.session->token("a1"); });
+  require(f.server->entered.try_acquire_for(10s), "the renewal never started");
+  std::thread two([&] { second = host.session->token("a1"); });
+  f.server->held = false;
+  f.server->release.release();
+  one.join();
+  two.join();
+  require(first == "a2" && second == "a2" && f.server->requests == 1, "two refused requests renewed twice");
+  host.session->reject("a1");
+  require(host.session->token("a1") == "a2" && host.session->view().access == "a2" && f.server->requests == 1,
+          "a late refusal of an old token cost the new one");
+}
+
+void processesShareTheStore() {
+  Fixture f;
+  f.store->saved = grant("a1", "r1");
+  auto one = f.open(), two = f.open();
+  one.session->restore();
+  two.session->restore();
+  settle(*one.session);
+  settle(*two.session);
+  require(one.session->token("a1") == "a2", "renewal failed");
+  require(two.session->token("a1") == "a2" && f.server->requests == 1,
+          "a process ignored the newer sign-in in the store");
+
+  // The newer token arrives only while our request with the old one is out.
+  f.server->held = true;
+  std::string renewed;
+  std::thread late([&] { renewed = two.session->token("a2"); });
+  require(f.server->entered.try_acquire_for(10s), "the renewal never started");
+  f.server->held = false;
+  {
+    std::lock_guard lock(f.server->mutex);
+    f.server->current = "r7";
+  }
+  f.store->set(grant("a7", "r7"));
+  f.server->release.release();
+  late.join();
+  require(renewed == "a7" && f.store->refresh() == "r7", "our late result replaced another process's sign-in");
+
+  // Refused, although another process has saved a good token meanwhile.
+  f.server->current = "r8";
+  f.server->held = true;
+  std::thread refused([&] { renewed = two.session->token("a7"); });
+  require(f.server->entered.try_acquire_for(10s), "the renewal never started");
+  f.server->held = false;
+  f.store->set(grant("a8", "r8"));
+  f.server->release.release();
+  refused.join();
+  require(renewed == "a8" && f.store->refresh() == "r8", "a refusal was final although the store had a newer token");
+
+  // Logout elsewhere during a renewal here.
+  f.server->held = true;
+  std::thread out([&] { renewed = two.session->token("a8"); });
+  require(f.server->entered.try_acquire_for(10s), "the renewal never started");
+  f.store->set({});
+  f.server->release.release();
+  out.join();
+  require(renewed.empty() && !f.store->saved && two.session->view().access.empty(),
+          "a renewal undid the logout of another process");
+}
+
+void rejectionAndNetwork() {
+  Fixture f;
+  f.store->saved = grant("", "r1");
+  f.server->offline = true;
+  auto host = f.open();
+  host.session->restore();
+  settle(*host.session);
+  for (int frame = 0; frame < 3; ++frame) {
+    host.session->renewWhenDue();
+    settle(*host.session);
+  }
+  require(f.server->requests == 1 && f.store->refresh() == "r1" && host.session->view().access.empty(),
+          "a network failure lost the sign-in or was retried on every frame");
+  f.server->offline = false;
+  require(host.session->token() == "a2", "the sign-in did not work again once online");
+
+  f.store->failsToSave = true;
+  require(host.session->token("a2") == "a3" && f.store->refresh() == "r2" && host.session->view().status ==
+              "Signed in, but could not save TONE3000 sign-in", "a failed save ended or hid the session");
+  f.store->failsToSave = false;
+  require(host.session->token("a3") == "a4" && f.store->refresh() == "r4", "a later save did not catch up");
+
+  f.server->current = "gone";
+  require(host.session->token("a4").empty() && !f.store->saved && host.session->view().access.empty(),
+          "a refused sign-in was kept");
+}
+
+void newSignIn() {
+  Fixture f;
+  auto host = f.open();
+  require(host.session->accept(grant("a1", "r1")) && host.session->view().access == "a1" &&
+              f.store->refresh() == "r1", "a new sign-in was not used and saved");
+  require(host.session->accept(grant("b1", "")) && !f.store->saved && host.session->view().access == "b1",
+          "a sign-in without a refresh token kept the previous account");
+  require(host.session->token("b1").empty() && host.session->view().access.empty(),
+          "a refused sign-in without a refresh token was kept");
+  f.store->failsToSave = true;
+  require(!host.session->accept(grant("c1", "r1")) && host.session->view().access.empty(),
+          "a sign-in that could not be saved was kept");
+}
+
+void restoreAndLogout() {
+  Fixture f;
+  f.store->saved = grant("a1", "r1");
+  auto host = f.open();
+  host.session->restore();
+  host.session->restore();
+  settle(*host.session);
+  require(host.session->view().access == "a1" && f.store->reads == 1 && f.server->requests == 0,
+          "a saved, unexpired sign-in was not used at once");
+  f.store->failsToErase = true;
+  require(!host.session->signOut() && host.session->view().access.empty(), "a failed erase kept the session");
+  host.session->restore();
+  require(!host.session->view().refreshing, "the session came back by itself after logout");
+
+  // A store that can open a dialog is read only when asked, not after a refusal.
+  Fixture prompting;
+  prompting.store->silent = false;
+  prompting.store->saved = grant("", "r1");
+  auto other = prompting.open();
+  other.session->renewWhenDue();
+  require(prompting.store->reads == 0, "an idle session read a store that can open a dialog");
+  other.session->restore();
+  settle(*other.session);
+  require(prompting.store->reads == 1 && prompting.store->refresh() == "r2", "the sign-in was not restored");
+  prompting.server->current = "r9";
+  prompting.store->set(grant("", "r9"));
+  require(other.session->token("a2").empty() && prompting.store->reads == 1 && prompting.store->erases == 0 &&
+              prompting.store->refresh() == "r9", "a refusal read or erased a store that can open a dialog");
+}
+
+void expiry() {
+  Fixture f;
+  f.store->saved = grant("old", "r1", -1s);
+  auto host = f.open();
+  host.session->restore();
+  settle(*host.session);
+  require(host.session->view().access == "a2" && f.store->refresh() == "r2", "an expired sign-in was not renewed");
+  host.session->reject("a2");
+  host.session->renewWhenDue();
+  settle(*host.session);
+  require(host.session->view().access == "a3" && f.server->requests == 2, "a refused token was not renewed");
+}
+
+void unusualReplies() {
+  const auto reply = [](int status, std::string body) {
+    return t3k::CatalogTokenReply({.status_code = status, .body = std::move(body)});
+  };
+  require(!reply(200, "[]").granted() && !reply(200, R"({"access_token":7})").granted() &&
+              !reply(200, R"({"access_token":"bad value"})").granted() &&
+              !reply(500, R"({"access_token":"a"})").granted() && reply(503, "<html>").error.empty(),
+          "an unusable reply was accepted");
+  const auto odd = reply(200, R"({"access_token":"a","refresh_token":"bad value","expires_in":-5})");
+  require(odd.granted() && odd.grant.refresh.empty(), "an unusable refresh token was accepted");
+}
+} // namespace
+
+void checkCatalogSession() {
+  restoreAndLogout();
+  expiry();
+  logoutBeatsRenewal();
+  oneRenewalAtATime();
+  processesShareTheStore();
+  rejectionAndNetwork();
+  newSignIn();
+  unusualReplies();
+  std::puts("PASS: shared sign-in session");
+}
