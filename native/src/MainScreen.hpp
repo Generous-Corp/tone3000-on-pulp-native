@@ -261,6 +261,7 @@ public:
       return;
     }
     accountRow_->set_label(std::string(label));
+    accountRow_->request_repaint_self();
   }
 
   bool modelPickerOpen() const { return modelPicker_ && modelPicker_->visible(); }

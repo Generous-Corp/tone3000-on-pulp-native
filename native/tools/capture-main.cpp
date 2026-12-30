@@ -1301,7 +1301,8 @@ int checkPresetControls() {
     root.layout_children();
     auto* account = dynamic_cast<vellum::view::TextButton*>(root.hit_test({905 * scale, 116 * scale}));
     root.updateAccountLabel("Saved sign-in");
-    if (!account || account->label() != "Saved sign-in" || !click(905, 116) || action != 7) return 1;
+    if (!account || account->label() != "Saved sign-in" || account->access_label() != account->label() ||
+        !click(905, 116) || action != 7) return 1;
     if (!click(956, 32)) return 1;
     root.layout_children();
     account = dynamic_cast<vellum::view::TextButton*>(root.hit_test({905 * scale, 116 * scale}));
