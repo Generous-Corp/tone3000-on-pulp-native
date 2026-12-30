@@ -34,6 +34,11 @@ option(T3K_FORMAT_TEST_ONLY "Build editor-free CLAP and VST3 modules for hosted 
 option(T3K_AAX_PREVIEW "Build the optional TONE3000 Native Preview AAX plug-in" OFF)
 option(T3K_A2_ADMISSION_RENDERER
     "Build the private calibrated A2 admission renderer evidence bundle" OFF)
+option(T3K_REQUIRE_A2_PROVIDER
+    "Fail configure unless the installed Pulp SDK exposes the calibrated A2 GPU provider API" OFF)
+if(T3K_REQUIRE_A2_PROVIDER AND T3K_PROCESSOR_ONLY)
+    message(FATAL_ERROR "T3K_REQUIRE_A2_PROVIDER requires a product or format build, not T3K_PROCESSOR_ONLY")
+endif()
 if(T3K_A2_ADMISSION_RENDERER AND
    (NOT APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR T3K_PROCESSOR_ONLY OR T3K_FORMAT_TEST_ONLY))
     message(FATAL_ERROR
@@ -228,6 +233,10 @@ endif()
 target_link_libraries(Tone3000Native_Core PUBLIC "$<LINK_LIBRARY:WHOLE_ARCHIVE,Tone3000Nam>" Pulp::gpu-audio)
 include(cmake/A2Provider.cmake)
 t3k_check_a2_provider(Tone3000Native_Core)
+if(T3K_REQUIRE_A2_PROVIDER AND NOT _t3k_a2_api)
+    message(FATAL_ERROR
+        "T3K_REQUIRE_A2_PROVIDER requested, but this Pulp SDK lacks the calibrated A2 GPU provider API")
+endif()
 if(DEFINED PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO AND NOT PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO)
     message(STATUS "TONE3000: installed Pulp SDK declares no Dawn shared-I/O WaveNet provider")
 endif()
