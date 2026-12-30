@@ -60,8 +60,14 @@ AAX preflight receipt is `aax-preflight.log`, SHA-256
 records an ad-hoc linker signature and the expected strict-codesign failure
 for unsigned validation bytes. The build uses the same non-registered
 `offline-test` catalog client and is not a distributable release. No Apple
-Developer ID or PACE signature is present. Signing, notarization, live
-Logic/REAPER/Pro Tools receipts and publication remain open for v0.0.5.
+Developer ID or PACE signature is present. A local five-format unsigned pkg was
+staged as `TONE3000-0.0.5-unsigned.pkg`, 95,099,393 bytes with SHA-256
+`00423b524c5728ba51617d424b4e8c991462d539578a80b095d92f945b0384e6`. Its
+preflight receipt is `package-preflight.log`, SHA-256
+`3467e4b3066440c1cab8b0a52f57202665cb7c4a61c7a2f43df9fbf75a9e275e`. The
+pkg has no signature and is retained for local inventory checks only. Signing,
+notarization, live Logic/REAPER/Pro Tools receipts and publication remain open
+for v0.0.5.
 
 ## 2026-12-30 official Pulp 1.328.0 SDK eligibility refresh
 

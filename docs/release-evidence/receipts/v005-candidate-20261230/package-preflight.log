@@ -1,0 +1,9 @@
+package=TONE3000-0.0.5-unsigned.pkg
+artifacts/v005-candidate-20261230/TONE3000-0.0.5-unsigned.pkg 95099393 bytes
+00423b524c5728ba51617d424b4e8c991462d539578a80b095d92f945b0384e6  artifacts/v005-candidate-20261230/TONE3000-0.0.5-unsigned.pkg
+Package "TONE3000-0.0.5-unsigned.pkg":
+   Status: no signature
+payload_components=
+Payload
+PackageInfo
+package_note=unsigned local validation only; no Developer ID, notarization or PACE signature
