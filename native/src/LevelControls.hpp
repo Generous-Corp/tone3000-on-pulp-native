@@ -1474,11 +1474,34 @@ private:
         });
   }
 
+  // The hover area has its own width budget. A mixed rig also needs room
+  // in the summary for the active engine, CPU stages and latency.
+  static std::string_view passiveA2Hint(std::string_view reason) {
+    if (reason == "host_cell_not_measured") return "A2 GPU unavailable at this rate or buffer size";
+    if (reason == "waiting_host_shape") return "A2 GPU waiting for a steady buffer size";
+    if (reason == "no_record") return "A2 GPU unavailable on this Mac";
+    if (reason == "no_timing_approval") return "A2 GPU timing unavailable";
+    return {};
+  }
+
   void updateMainGpuStatus(const Processor::GpuStatus& status) {
     gpu_->set_on(status.requested);
     gpu_->set_enabled(status.available || status.requested);
     // Keep both selectors on the saved preference, even while the status
     // text reports priming or CPU fallback.
+    // A passive eligibility check is not a playback warning. Keep its reason
+    // on the unavailable GPU control and in Audio Stats. Never hide a stop,
+    // dropout, host override, or a fallback from a saved GPU preference.
+    if (!status.requested && !status.gpuStages && !status.dropoutBlocks &&
+        status.problemModel == GpuEligibility::A2 &&
+        status.problem == explainA2Gpu(status.a2Refusal).detail) {
+      const auto hint = passiveA2Hint(status.a2Refusal);
+      if (!hint.empty()) {
+        main_->setGpuPreference(false, "CPU audio · A2", "CPU audio · A2", status.available,
+                                status.available ? std::string_view{} : hint);
+        return;
+      }
+    }
     main_->setGpuPreference(status.requested, describeGpuStatus(status),
                             describeGpuStatus(status, GpuStatusDetail::Summary), status.available);
   }

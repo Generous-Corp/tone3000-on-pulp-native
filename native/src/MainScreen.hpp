@@ -839,8 +839,14 @@ public:
     if (detail_) request_repaint();
   }
 
-  void setGpuPreference(bool requested, std::string text, std::string summary, bool available) {
+  void setGpuPreference(bool requested, std::string text, std::string summary, bool available,
+                        std::string_view unavailableHint = {}) {
     gpu_->set_enabled(available);
+    const std::string_view hint = unavailableHint.empty() ? std::string_view(gpu_->label()) : unavailableHint;
+    if (gpu_->access_label() != hint) {
+      gpu_->set_access_label(std::string(hint));
+      bindFaceplateHint(*gpu_, std::string(hint));
+    }
     if (gpuRequested_ == requested && gpuText_ == text && gpuSummary_ == summary &&
         gpuAvailable_ == available) return;
     gpuAvailable_ = available;

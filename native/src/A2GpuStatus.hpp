@@ -22,7 +22,7 @@ constexpr A2GpuExplanation explainA2Gpu(std::string_view reason) noexcept {
   if (reason == "stream_count_unavailable")
     return {"This host cannot check the A2 GPU stream count. Using CPU.", "A2 count unavailable"};
   if (reason == "no_record")
-    return {"No A2 GPU calibration was found for this Mac. Using CPU.", "A2 not tested"};
+    return {"No A2 GPU calibration was found for this Mac. Using CPU.", "A2 on CPU"};
   if (reason == "unreadable_record")
     return {"The A2 GPU calibration record is damaged or unreadable. Using CPU.",
             "A2 calibration unreadable"};
@@ -42,10 +42,10 @@ constexpr A2GpuExplanation explainA2Gpu(std::string_view reason) noexcept {
     return {"A2 GPU calibration does not match this GPU. Using CPU.", "A2 GPU changed"};
   if (reason == "waiting_host_shape")
     return {"Waiting for steady 32, 64 or 128-frame audio callbacks. Using CPU.",
-            "Waiting for A2 buffer size"};
+            "A2 GPU pending"};
   if (reason == "host_cell_not_measured")
     return {"This sample rate or buffer size has not been tested for A2 GPU. Using CPU.",
-            "A2 setup untested"};
+            "A2 on CPU"};
   if (reason == "more_instances_than_measured")
     return {"This number of A2 instances has not been tested. Using CPU.", "A2 instance limit"};
   if (reason == "too_few_samples")
