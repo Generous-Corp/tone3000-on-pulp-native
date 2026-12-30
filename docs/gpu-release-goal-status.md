@@ -3509,3 +3509,64 @@ and validated from source `f30ebb53f1eb366b551ec96a8cd4ff836a3a186f`.
   26.4.1.179 are present on M5. Live DAW observations, sign-in/session
   receipts and public publication remain open. PR 183 remains deliberately
   held until those exact-byte observations and final release review complete.
+
+## 2026-12-29 catalog shutdown investigation and repaired PR 185
+
+Three M5 AUHosting crash reports reproduced the same catalog background-worker
+failure while the user was navigating the TONE3000 UI and reopening Logic. The
+reports are retained under `m5:DiagnosticReports` with these exact SHA-256
+values:
+
+| Report | SHA-256 |
+|---|---|
+| `AUHostingServiceXPC_arrow-2026-12-29-142541.ips` | `734636892e6436f3b261c37277ca9ee831ec7efcafbadfa3e0ab719f4e07b73f` |
+| `AUHostingServiceXPC_arrow-2026-12-29-142751.ips` | `a86e3c5dbbdb097d0ef814c64e4a09f3372a44b759577a9edb2a769eae76a1b1` |
+| `AUHostingServiceXPC_arrow-2026-12-29-142807.ips` | `722a7214281aa0a18e8fb16588307eeecd9f25865e84b00aafa2ebd6791d1a63` |
+
+Each report is `EXC_CRASH/SIGABRT` with the faulting worker ending in
+`pulp::runtime::BackgroundJobService::~BackgroundJobService()` and
+`std::terminate`, after `CatalogSignIn::submit` called `catalogRequest`,
+`catalogTransfer`, and macOS `curl_easy_init`/OpenSSL initialization. The
+faulting worker was entering process teardown, so an unconditional editor
+`job_.wait()` was rejected by Astra because a legacy Keychain read can block
+without observing cancellation. The first repair therefore remains held and
+was superseded in-place by the transport repair below.
+
+PR 185 merged at exact head
+`ffa986a49b9a8c00c8ab83c7d81f7e400f665b66`. The repair removes the macOS
+libcurl/OpenSSL catalog branch and its direct CMake link, uses Pulp's verified
+mbedTLS `http_request` path with cancellation-aware chunk handling, and removes
+the account-menu auth refresh so opening Settings does not start a Keychain
+lookup. Explicit catalog entry still performs the auth refresh. The focused
+catalog harness passed 10/10 governed runs with test-binary SHA-256
+`b030ac4b498628127a1b8dd1c1a26c9f9c1444a67457a90a23df5b61699c9555`, and the
+linkage check passed with no `libcurl` dependency and Pulp mbedTLS present.
+Astra exact-head review PASSed on final head
+`ffa986a49b9a8c00c8ab83c7d81f7e400f665b66` with no actionable findings. The
+final repair wires account-menu and transport-linkage checks into macOS
+acceptance, rejects partial transport bodies before auth parsing, proves
+case-insensitive redirects stop after a failed transfer, and proves device-code
+retention with deferred polling after transport failure. The governed focused
+harness passed 10/10 runs with final binary SHA-256
+`1d5d3e6449d7796e24ad82eeebc3dfaec6952f3e34ebd2020aa197cf757db557`.
+The merge commit is `7dbccb586fa5761ce29af4a8e1b5f401d4256525`, with
+`ffa986a49b9a8c00c8ab83c7d81f7e400f665b66` as its reviewed second parent.
+The corrected catalog repair is now on `origin/main`. Rebuild the corrected
+release bytes, sign the exact five-format package, obtain notarization, staple
+the ticket, verify Gatekeeper acceptance, install those exact signed bytes, and
+then collect live catalog/sign-in proof before final publication.
+
+The following AU and module hashes are historical pre-PR185 bytes from source
+`f30ebb53f1eb366b551ec96a8cd4ff836a3a186f`; they are not corrected-head live
+receipts and must not be reused for publication. A corrected-head bundle hash
+must be recorded after the signed package is installed. The historical AU
+bundle is
+`c6f5388fc61232e4c0265fe686b778aa1af314ee80374b432287a8f90a7f57ae`, and its
+historical loaded module is
+`36b95137b9ed91d9994f0473a25cb130a448757bdb01d829e5f6a99c955b61e5`. An
+earlier whole-bundle value `eb9b4ac...` was unverified and is discarded.
+No live host receipt or sign-in record has been completed yet. The required
+collection remains 0/10 for Standalone, Logic AUv2, REAPER VST3, REAPER CLAP,
+and Pro Tools AAX. The separate Logic crash at 14:37:15 was an
+`AU3PlugIn::Prime()` fault with no TONE3000 or catalog frames and is not
+attributed to this plugin. A2 realtime remains unclaimed.
