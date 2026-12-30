@@ -1,5 +1,26 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 passive A2 eligibility wording repair
+
+A small source-owned UX repair keeps passive CPU-only A2 diagnostics clear. When
+A2 is refused for `wrong_model_or_slots` before any GPU stage starts, the GPU
+control now says `A2 GPU unavailable for this model or setup`. Audio Stats still
+retains the detailed provider reason, `A2 GPU calibration does not match this
+model or buffer setup. Using CPU.` No A2 GPU capability or realtime claim is
+added.
+
+The isolated build used the existing Pulp SDK at
+`/Users/danielraffel/Code/tone3000-v5-signin-retry/build-v5/sdk/pulp-sdk` and
+completed the governed `tone3000-capture-main` target with exit code 0. The
+build transcript is `docs/release-evidence/receipts/tone3000-passive-a2-build-20261230.log`,
+SHA-256 `429a79d8674dc7a1985e6e03a4253f1602342c8fdcf1f8f36ad75bdedc216651`.
+The focused `--check-editor-restore-tier-actions` run passed, including the
+passive CPU footer coverage, with transcript
+`docs/release-evidence/receipts/tone3000-passive-a2-ux-20261230.log`, SHA-256
+`459b10ce88cf219c6337683559a98d9582a8b40ca885aa8c681b3a89ec479c83`.
+This is a wording-only follow-up and does not alter release packaging or A2
+admission.
+
 ## 2026-12-30 follow-up for the account menu and Settings
 
 The [UI source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7d134ce11e14933de93000cdad468ade0a8093f7)

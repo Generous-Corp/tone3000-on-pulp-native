@@ -1544,6 +1544,7 @@ private:
     if (reason == "waiting_host_shape") return "A2 GPU waiting for a steady buffer size";
     if (reason == "no_record") return "A2 GPU unavailable on this Mac";
     if (reason == "no_timing_approval") return "A2 GPU timing unavailable";
+    if (reason == "wrong_model_or_slots") return "A2 GPU unavailable for this model or setup";
     return {};
   }
 
