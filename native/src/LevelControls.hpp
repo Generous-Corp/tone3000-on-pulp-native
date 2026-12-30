@@ -534,7 +534,11 @@ public:
       return;
     }
     if (!catalogResult_ || !catalogJob_.is_finished()) return;
-    auto result = std::exchange(catalogResult_, {});
+    applyCatalogResult(std::exchange(catalogResult_, {}));
+  }
+
+private:
+  void applyCatalogResult(std::shared_ptr<CatalogResult> result) {
     if (result->needsSignIn) expireCatalogSignIn();
     vellum::view::View* gridRow = nullptr;
     for (std::size_t index = 0; index < result->tones.size(); ++index) {
@@ -586,14 +590,10 @@ public:
           : catalogPersistenceWarning_ + (resultStatus.empty() ? "" : " · " + resultStatus));
     }
     catalogStatus_->set_visible(!catalogStatus_->text().empty());
-    const bool paginate = !catalogAuth_.accessToken.empty() &&
-                          result->error.empty() && result->totalPages > 1;
-    catalogPrevious_->set_visible(paginate);
-    catalogNext_->set_visible(paginate);
-    catalogPrevious_->set_enabled(paginate && catalogPage_ > 1);
-    catalogNext_->set_enabled(paginate && catalogPage_ < result->totalPages);
+    refreshCatalogNavigation(result->error.empty() && !result->tones.empty() ? result->totalPages : 0);
   }
 
+public:
   void editor_closing() {
     dialog_.cancel();
     modelPickerJob_.cancel();
@@ -845,14 +845,16 @@ private:
     pages->flex().flex_shrink = 0;
     pages->flex().preferred_height = 36;
     catalogPrevious_ = addButton(*pages, "Previous", [this] {
-      requestCatalogPage(catalogPage_ - 1);
+      if (catalog_->visible() && catalogPrevious_->is_enabled() && catalogPrevious_->effectively_enabled())
+        requestCatalogPage(catalogPage_ - 1);
     }, 100);
     catalogBrowse_ = addButton(*pages, "Trending", [this] {
       catalogSearch_->set_text("");
       requestCatalog({}, 1);
     }, 100);
     catalogNext_ = addButton(*pages, "Next", [this] {
-      requestCatalogPage(catalogPage_ + 1);
+      if (catalog_->visible() && catalogNext_->is_enabled() && catalogNext_->effectively_enabled())
+        requestCatalogPage(catalogPage_ + 1);
     }, 100);
 
     if constexpr (!CatalogSignIn::clientId.empty()) {
@@ -1048,21 +1050,39 @@ private:
     for (std::size_t i = 0; i < std::size(catalogGears); ++i) {
       catalogGearChips_[i]->set_on(catalogGear_ == catalogGears[i].id);
     }
+    if (catalogPrevious_->visible() != authenticated) refreshCatalogNavigation(0);
+  }
+
+  // Keep the signed-in row in place while loading and when a search has
+  // only one page. TextButton and View gate separate paths for input.
+  void refreshCatalogNavigation(int pages) {
+    const bool authenticated = !catalogAuth_.accessToken.empty();
+    const auto update = [authenticated](ActionButton& button, bool canPage) {
+      const bool enabled = authenticated && canPage;
+      button.set_visible(authenticated);
+      button.set_enabled(enabled);
+      button.View::set_enabled(enabled);
+      button.set_access_disabled(enabled ? "" : "true");
+      button.request_repaint();
+    };
+    update(*catalogPrevious_, pages > 1 && catalogPage_ > 1);
+    update(*catalogNext_, catalogPage_ < pages);
+  }
+
+  void beginCatalogPage(int page) {
+    refreshCatalogFilters();
+    clearCatalogCards();
+    catalogStatus_->set_visible(true);
+    catalogPage_ = page;
+    refreshCatalogNavigation(0);
+    catalogStatus_->set_text(!catalogPersistenceWarning_.empty() ? catalogPersistenceWarning_ :
+        catalogAuth_.accessToken.empty() ? "Loading trending tones…" : "Searching TONE3000…");
   }
 
   void requestCatalogPage(int page) {
     refreshCatalogAuth();
     cancelCatalogRequest();
-    refreshCatalogFilters();
-    clearCatalogCards();
-    catalogStatus_->set_visible(true);
-    catalogPage_ = page;
-    catalogPrevious_->set_visible(false);
-    catalogNext_->set_visible(false);
-    catalogPrevious_->set_enabled(false);
-    catalogNext_->set_enabled(false);
-    catalogStatus_->set_text(!catalogPersistenceWarning_.empty() ? catalogPersistenceWarning_ :
-        catalogAuth_.accessToken.empty() ? "Loading trending tones…" : "Searching TONE3000…");
+    beginCatalogPage(page);
     catalogResult_ = std::make_shared<CatalogResult>();
     catalogJob_ = catalogJobs().submit({.name = "TONE3000 catalog"},
         [result = catalogResult_, token = catalogAuth_.accessToken, query = catalogQuery_,
@@ -1482,11 +1502,34 @@ private:
         });
   }
 
+  // The hover area has its own width budget. A mixed rig also needs room
+  // in the summary for the active engine, CPU stages and latency.
+  static std::string_view passiveA2Hint(std::string_view reason) {
+    if (reason == "host_cell_not_measured") return "A2 GPU unavailable at this rate or buffer size";
+    if (reason == "waiting_host_shape") return "A2 GPU waiting for a steady buffer size";
+    if (reason == "no_record") return "A2 GPU unavailable on this Mac";
+    if (reason == "no_timing_approval") return "A2 GPU timing unavailable";
+    return {};
+  }
+
   void updateMainGpuStatus(const Processor::GpuStatus& status) {
     gpu_->set_on(status.requested);
     gpu_->set_enabled(status.available || status.requested);
     // Keep both selectors on the saved preference, even while the status
     // text reports priming or CPU fallback.
+    // A passive eligibility check is not a playback warning. Keep its reason
+    // on the unavailable GPU control and in Audio Stats. Never hide a stop,
+    // dropout, host override, or a fallback from a saved GPU preference.
+    if (!status.requested && !status.gpuStages && !status.dropoutBlocks &&
+        status.problemModel == GpuEligibility::A2 &&
+        status.problem == explainA2Gpu(status.a2Refusal).detail) {
+      const auto hint = passiveA2Hint(status.a2Refusal);
+      if (!hint.empty()) {
+        main_->setGpuPreference(false, "CPU audio · A2", "CPU audio · A2", status.available,
+                                status.available ? std::string_view{} : hint);
+        return;
+      }
+    }
     main_->setGpuPreference(status.requested, describeGpuStatus(status),
                             describeGpuStatus(status, GpuStatusDetail::Summary), status.available);
   }

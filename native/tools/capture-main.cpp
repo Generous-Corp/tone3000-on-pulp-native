@@ -26,6 +26,70 @@
 
 namespace t3k {
 struct MainScreenTestAccess {
+  static void verifyCpuFooter(MainScreen& screen, const auto& update) {
+    auto& gpu = *screen.gpu_;
+    const auto require = [](bool ok, const char* message) {
+      if (!ok) throw std::runtime_error(message);
+    };
+    auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(1024, 36));
+    require(static_cast<bool>(surface), "cannot measure the audio footer");
+    vellum::canvas::SkiaCanvas canvas(surface->getCanvas());
+    canvas.set_font("sans-serif", 12);
+    for (auto reason : {"host_cell_not_measured", "no_record", "waiting_host_shape", "no_timing_approval"}) {
+      Processor::GpuStatus cpu{.cpuStages = 1};
+      cpu.noteA2({.reason = reason, .explanation = explainA2Gpu(reason)}, 0);
+      update(cpu);
+      require(screen.gpuText_ == "CPU audio · A2" && screen.gpuSummary_ == screen.gpuText_,
+              "CPU selection displayed a GPU qualification warning");
+      require(!gpu.is_enabled() && describeGpuStatus(cpu).find(cpu.problem) != std::string::npos,
+              "A2 status enabled GPU or lost the Audio Stats detail");
+      gpu.set_hovered(true);
+      require(screen.faceplateHint_.starts_with("A2 GPU") && gpu.access_label() == screen.faceplateHint_,
+              "disabled GPU control did not explain A2 availability");
+      require(canvas.measure_text(screen.faceplateHint_) <= 300, "disabled GPU hint clipped");
+      gpu.set_hovered(false);
+      auto branched = cpu;
+      branched.problem = "Branched rigs use CPU audio";
+      update(branched);
+      require(screen.gpuText_ == "CPU audio · Branched rigs use CPU audio",
+              "a routing restriction was mistaken for passive A2 eligibility");
+      auto mixed = cpu;
+      mixed.noteModel(GpuEligibility::Eligible, {});
+      update(mixed);
+      require(gpu.is_enabled() && gpu.access_label() == gpu.label(),
+              "a passive A2 model disabled an eligible A1 sibling");
+      mixed.requested = true;
+      mixed.latencySamples = 768;
+      mixed.gpuStages = 2;
+      mixed.activeGpuStages = mixed.fallbackStages = 1;
+      mixed.mixedDeliveryHistory = true;
+      update(mixed);
+      require(screen.gpuSummary_.starts_with("GPU selected + CPU fallback") &&
+              canvas.measure_text(screen.gpuSummary_) <= 460, "mixed rig clipped the active engine");
+      cpu.requested = true;
+      update(cpu);
+      require(screen.gpuText_ == describeGpuStatus(cpu) &&
+              screen.gpuSummary_ == "CPU audio · GPU preferred · " + std::string(cpu.a2Summary),
+              "a saved GPU preference lost its explanation");
+      cpu.requested = false;
+      cpu.dropoutBlocks = 1;
+      update(cpu);
+      require(screen.gpuText_.starts_with("Dropouts") && screen.gpuSummary_.starts_with("Dropout"),
+              "A2 status hid a dropout");
+    }
+    Processor::GpuStatus stopped{.cpuStages = 1};
+    stopped.noteA2({.reason = "delivery_stopped", .explanation = explainA2Gpu("delivery_stopped")}, 0);
+    update(stopped);
+    require(screen.gpuText_ == describeGpuStatus(stopped) && screen.gpuSummary_.ends_with("A2 GPU stopped"),
+            "a real A2 delivery failure lost its warning");
+    Processor::GpuStatus a1{.available = true, .cpuStages = 1};
+    update(a1);
+    gpu.set_hovered(true);
+    require(gpu.is_enabled() && screen.gpuText_ == "CPU audio" && gpu.access_label() == gpu.label() &&
+            screen.faceplateHint_ == gpu.label(), "switching to A1 left the disabled A2 hint");
+    gpu.set_hovered(false);
+  }
+
   static const std::string& hint(const MainScreen& screen) { return screen.faceplateHint_; }
   static vellum::view::TextButton& spreadAdvert(MainScreen& screen) { return *screen.spreadAdvert_; }
   static const MainScreen::SpreadControls& spreadControls(const MainScreen& screen) {
@@ -34,6 +98,13 @@ struct MainScreenTestAccess {
 };
 
 struct LevelControlsTestAccess {
+  static void checkCpuFooter(LevelControls& editor) {
+    MainScreenTestAccess::verifyCpuFooter(*editor.main_, [&](const auto& status) {
+      editor.updateMainGpuStatus(status);
+    });
+    editor.updateMainGpuStatus(editor.processor_.gpuStatus());
+  }
+
   static MainScreen& mainScreen(LevelControls& editor) { return *editor.main_; }
   static void failModelSwitch(LevelControls& editor) {
     auto target = editor.processor_.catalogReplaceTarget(editor.selected_).value();
@@ -41,6 +112,68 @@ struct LevelControlsTestAccess {
         LevelControls::PendingModelStep{target, {}, {}, true});
     result->asset.error = "Could not switch the model";
     editor.applyCatalogModelStep(std::move(result));
+  }
+
+  static void checkNavigation(LevelControls& editor) {
+    editor.addCatalogView();
+    editor.main_->set_visible(false);
+    editor.controls_->set_visible(false);
+    editor.catalog_->set_visible(true);
+    editor.catalogAuth_.accessToken = "offline";
+    editor.refreshCatalogSignIn();
+    auto& prev = *editor.catalogPrevious_;
+    auto& next = *editor.catalogNext_;
+    auto& browse = *editor.catalogBrowse_;
+    auto* account = editor.catalogSignIn_;
+    const auto positions = [&] {
+      editor.layout_children_if_needed();
+      return std::array{prev.bounds().x, browse.bounds().x, next.bounds().x,
+                        account ? account->bounds().x : 1024.f};
+    };
+    const auto original = positions();
+    if (!(original[0] < original[1] && original[1] < original[2] && original[2] < original[3]) ||
+        !browse.visible() || browse.label() != "Browse" ||
+        (account && (!account->visible() || account->label() != "Sign Out")))
+      throw std::runtime_error("catalog footer was not laid out");
+    const auto check = [&](const char* state, bool previous, bool following) {
+      const auto matches = [](const auto& button, bool expected) {
+        return button.visible() && button.is_enabled() == expected && button.effectively_enabled() == expected &&
+               button.access_disabled() == (expected ? "" : "true");
+      };
+      if (positions() != original || !matches(prev, previous) || !matches(next, following) ||
+          !browse.visible() || (account && !account->visible()))
+        throw std::runtime_error(std::string(state) + " moved or incorrectly enabled catalog navigation");
+    };
+    const auto page = [&](int index, int total, bool previous, bool following) {
+      editor.beginCatalogPage(index);
+      check("loading", false, false);
+      if (!editor.catalogCards_.empty()) throw std::runtime_error("stale tone card during search");
+      auto result = std::make_shared<CatalogResult>();
+      result->totalPages = total;
+      result->tones.emplace_back().title = "Offline tone";
+      editor.applyCatalogResult(std::move(result));
+      check("results", previous, following);
+    };
+    page(1, 3, false, true);
+    page(2, 3, true, true);
+    page(3, 3, true, false);
+    page(1, 1, false, false);
+    editor.beginCatalogPage(1);
+    auto empty = std::make_shared<CatalogResult>();
+    empty->totalPages = 3;
+    editor.applyCatalogResult(std::move(empty));
+    check("no matches", false, false);
+    editor.beginCatalogPage(2);
+    auto error = std::make_shared<CatalogResult>();
+    error->totalPages = 3;
+    error->error = "Offline failure";
+    editor.applyCatalogResult(std::move(error));
+    check("error", false, false);
+    editor.catalogAuth_.accessToken.clear();
+    editor.refreshCatalogSignIn();
+    if (prev.visible() || next.visible() || browse.label() != "Trending" ||
+        prev.is_enabled() || next.is_enabled() || (account && account->label() != "Sign In"))
+      throw std::runtime_error("signed-out Trending navigation changed");
   }
 };
 } // namespace t3k
@@ -503,6 +636,7 @@ int checkEditorTierActions(TierCheck mode) try {
   t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest);
   editor.set_bounds({0, 0, 1024, 614});
   editor.editor_opened();
+  if (mode == TierCheck::restore) t3k::LevelControlsTestAccess::checkCpuFooter(editor);
   const auto button = [&](float x, float y, const char* label) {
     editor.layout_children_if_needed();
     auto* hit = editor.hit_test({x, y});
@@ -696,6 +830,26 @@ int checkEditorTierActions(TierCheck mode) try {
   return 0;
 } catch (const std::exception& error) {
   std::cerr << "Editor restore tier check failed: " << error.what() << '\n';
+  return 1;
+}
+
+int checkEditorCatalogNavigation() try {
+  const auto factory = []() -> std::unique_ptr<pulp::format::Processor> {
+    return std::make_unique<t3k::Processor>(std::string{});
+  };
+  pulp::format::HeadlessHost host(factory);
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  pulp::format::StateStoreParamPort port(processor.state());
+  pulp::vellum::ParamPortModel params(port);
+  CaptureEditorContext context(port);
+  pulp::vellum::EditorEnv env(context, params);
+  t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest);
+  editor.set_bounds({0, 0, 1024, 614});
+  t3k::LevelControlsTestAccess::checkNavigation(editor);
+  std::cout << "Catalog footer stayed fixed across delayed, multi-page, single, empty and failed searches.\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
   return 1;
 }
 
@@ -1140,6 +1294,8 @@ int checkBlockEqControls() {
 
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-block-options") return checkBlockOptions();
+  if (argc == 2 && std::string_view(argv[1]) == "--check-editor-catalog-navigation")
+    return checkEditorCatalogNavigation();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-spread") return checkEditorSpread();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-restore-tier-actions")
     return checkEditorTierActions(TierCheck::restore);
