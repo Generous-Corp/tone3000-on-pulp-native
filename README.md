@@ -95,9 +95,12 @@ For an upstream preset with a supported serial NAM and IR chain, run `python3 to
 
 The signed v0.0.4 candidate used **28.8% less render CPU** than upstream
 v0.0.14 in the median of three one-instance A2 preset comparisons where
-both builds matched audio and met every deadline. These short VST3 tests
-ran at 48 kHz and 128 frames on a busy M5 Max. Four instances of Ampeg
-Bass Drive missed deadlines in both attempts. See the
+both builds matched audio and met every deadline. Callback p95 fell 32.4%.
+Only two of those presets also passed with four serial instances. Their
+median reductions were 24.8% for render CPU and 15.9% for callback p95.
+These short VST3 tests ran at 48 kHz and 128 frames on a busy M5 Max.
+Four instances of Ampeg Bass Drive missed deadlines in both attempts.
+See the
 [results, exclusions and repeatable test](docs/benchmarks.md#2026-12-30-signed-v004-candidate-against-upstream-v0014).
 
 ### Historical preview measurements

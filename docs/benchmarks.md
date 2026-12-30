@@ -4,9 +4,10 @@
 
 On the three A2 factory presets where both builds matched audio and met
 every deadline with one instance, the signed v0.0.4 candidate used **28.8%
-less render CPU** in the median paired comparison. The four-instance run
-used a different set of three qualifying presets. Its callback p95 was
-slightly higher in the port.
+less render CPU** in the median paired comparison. Only Bogner Fullstack
+and Matchless Crunch also passed with four instances in the primary batch.
+At four instances, callback p95 fell 32.7% for Bogner and rose 0.8% for
+Matchless.
 
 **Four instances of Ampeg Bass Drive missed deadlines in both tests.** The port
 missed eight scheduled deadlines on the first attempt. In a separate
@@ -18,11 +19,12 @@ sustained playback, DAW performance, editor speed or GPU delivery.
 | Paced CPU workload | Presets passing both checks on both builds in the primary batch | Median process CPU change | Median callback p95 change |
 | --- | --- | ---: | ---: |
 | One instance | Bogner Fullstack, Matchless Crunch, Mesa Pitch Shift | 28.8% lower | 32.4% lower |
-| Four instances, heavy load | Bogner Fullstack, Marshall Bluesbreaker, Matchless Crunch | 33.4% lower | 0.8% higher |
+| Four instances, heavy load | Bogner Fullstack, Matchless Crunch | 24.8% lower | 15.9% lower |
 
 For each preset, take the median of four runs per build, calculate
-100 × (port − upstream) / upstream and take the median of the three
-percentages. The callback p95 uses inclusive interpolation within each
+100 × (port − upstream) / upstream and take the median of the qualifying
+percentages. With two presets this is their arithmetic mean.
+The callback p95 uses inclusive interpolation within each
 run. Each included preset passed −95 dBFS over every sample without shifting
 or skipping startup. A late start can cause a scheduled deadline miss.
 Overruns count callbacks whose processing alone exceeded 2.667 ms.
@@ -31,16 +33,19 @@ These counts overlap. Each preset had 3,000 callbacks per build per batch.
 ### Exclusions from the paced comparisons
 
 Each pair shows **upstream → port**. A miss or overrun on either build
-excludes that preset from the corresponding comparison. The final three
-presets also failed audio parity. No offline, control or repeat results
-enter either percentage.
+excludes that preset from the corresponding comparison. Four instances
+also require a passing one-instance reference. Marshall Bluesbreaker met
+every deadline with four instances, but upstream missed one deadline and
+overran once with one instance. Both workloads are excluded for that preset.
+The final three presets also failed audio parity. No offline, control or
+repeat results enter either comparison.
 
 | Preset | Excluded workload | Scheduled misses | Processing overruns |
 | --- | --- | ---: | ---: |
 | Ampeg Bass Drive | One instance | 1 → 0 | 0 → 0 |
 | Ampeg Bass Drive | Four instances | 279 → 8 | 50 → 6 |
 | Ampeg Bass Drive | Four-instance repeat | 0 → 3 | 0 → 1 |
-| Marshall Bluesbreaker | One instance | 1 → 0 | 1 → 0 |
+| Marshall Bluesbreaker | One / four | 1 → 0 / 0 → 0 | 1 → 0 / 0 → 0 |
 | Mesa Pitch Shift | Four instances | 4 → 0 | 1 → 0 |
 | Dual Orange Merge | One / four | 0 → 0 / 5 → 13 | 0 → 0 / 2 → 2 |
 | Stereo Crunch Verb | One / four | 0 → 0 / 9 → 33 | 0 → 0 / 1 → 13 |
@@ -139,15 +144,19 @@ The arm64 renderer was built from
 [the harness source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/45bf2df4fad04abbdfe1645c565ace2214017be1)
 with AppleClang 21.0.0.21000503. The original
 [measurement driver](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/b89d19a3f23b77012bbb7877e2d576e09167bded/native/tools/compare-vst3-releases.py)
-stored deadline counts separately. The [Ampeg repeat](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/179f240da5e1c381c6a06ccb4f2bc17bebcd9e69)
-used the stricter checks. The [current driver](../native/tools/compare-vst3-releases.py)
-writes the same timing data and checks the converted CPU preset before
-rendering. See `audio_passed` and `deadlines_passed` in each paced
-`summary.json`. A false value in either field now returns exit status 1.
-We rechecked all primary paced captures against the updated tests. Every
-extra slot matched the first exactly and every primary WAV matched its
-one-instance counterpart. The four-slot run needs the same paths and the
-one-slot output directory to verify these comparisons.
+stored deadline counts separately. We recalculated the audio and deadline
+checks from those captures for both tables. Every extra slot matched the
+first exactly and every primary WAV matched its one-instance counterpart.
+The [Ampeg repeat](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/179f240da5e1c381c6a06ccb4f2bc17bebcd9e69)
+predates the requirement for a passing solo reference and remains diagnostic.
+
+The [current driver](../native/tools/compare-vst3-releases.py) checks the
+converted CPU preset before rendering. A paced run returns exit status 1
+if either `audio_passed` or `deadlines_passed` is false in `summary.json`.
+The four-slot command requires the same paths and a one-slot output
+directory with both fields set to JSON `true`. It rejects other values
+or missing fields before comparing WAVs. Older summaries need a fresh
+solo run. The example below skips four slots if the solo run fails.
 
 | Input | SHA-256 |
 | --- | --- |
@@ -175,7 +184,7 @@ cmake -S native -B build-compare -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DPulp_DIR="$PULP_SDK/lib/cmake/Pulp" -DT3K_FORMAT_TEST_ONLY=ON -DT3K_REQUIRE_A2_PROVIDER=ON
 "$PULP_SOURCE/tools/ci/governed-build.sh" cmake --build build-compare --target tone3000-render-model
 work=$(mktemp -d)
-rig='Ampeg Bass Drive'
+rig='Bogner Fullstack'
 revision=39e00606870ef0532c8020a029fde9e1d922106f
 base="https://raw.githubusercontent.com/tone-3000/tone3000-plugin/$revision/resources/factory-presets"
 curl -fsSL "$base/${rig// /%20}.t3kpreset" -o "$work/rig.t3kpreset"
@@ -192,9 +201,12 @@ for mode in offline 1 4; do
   args=()
   if [[ "$mode" != offline ]]; then args=(--paced-instances "$mode"); fi
   if [[ "$mode" == 4 ]]; then args+=(--single-reference "$work/1"); fi
-  python3 -B native/tools/compare-vst3-releases.py build-compare/tone3000-render-model \
+  if ! python3 -B native/tools/compare-vst3-releases.py build-compare/tone3000-render-model \
     "$UPSTREAM_VST3" "$PORT_VST3" "$work/rig.state" "$work/rig.tonepreset" \
-    "$work/input.wav" "$work/$mode" "${args[@]}" || status=1
+    "$work/input.wav" "$work/$mode" "${args[@]}"; then
+    status=1
+    if [[ "$mode" == 1 ]]; then break; fi
+  fi
 done
 echo "Results in $work"
 test "$status" = 0
