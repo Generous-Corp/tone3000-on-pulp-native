@@ -21,6 +21,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__APPLE__)
+#include "CatalogSocket.hpp"
+#endif
+
 namespace t3k {
 
 struct CatalogGear {
@@ -66,6 +70,9 @@ inline pulp::runtime::HttpResponse catalogTransfer(pulp::runtime::BackgroundJobC
                                                    const std::string& endpoint, const std::string& form,
                                                     std::string_view accessToken,
                                                     std::size_t maxResponseBytes, int timeout) {
+#if defined(__APPLE__)
+  linkCatalogSocket();
+#endif
   std::string body;
   pulp::runtime::HttpHeaders headers;
   if (!accessToken.empty()) headers.emplace("Authorization", "Bearer " + std::string(accessToken));

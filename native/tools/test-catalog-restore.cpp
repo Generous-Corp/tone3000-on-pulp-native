@@ -1,11 +1,16 @@
 #include "CatalogSignIn.hpp"
 
+#include <arpa/inet.h>
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <netinet/in.h>
 #include <semaphore>
+#include <sys/socket.h>
 #include <thread>
+#include <unistd.h>
 
 namespace {
 using namespace std::chrono_literals;
@@ -71,9 +76,42 @@ pulp::runtime::HttpResponse deviceFlowTransport(pulp::runtime::BackgroundJobCont
   require(call == 2, "device poll was retried before transport backoff");
   return {.status_code = 0, .body = R"({"error":"invalid_grant"})", .error = "transport failed"};
 }
+
+// A server that resets the connection must not end the host with SIGPIPE.
+// The first request is reset before its first write, the second one in the
+// middle of an upload.
+void checkResetConnections() {
+  std::signal(SIGPIPE, SIG_DFL);
+  const int server = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in address{.sin_family = AF_INET, .sin_addr = {.s_addr = htonl(INADDR_LOOPBACK)}};
+  socklen_t length = sizeof(address);
+  require(server >= 0 && bind(server, reinterpret_cast<sockaddr*>(&address), length) == 0 &&
+              listen(server, 1) == 0 && getsockname(server, reinterpret_cast<sockaddr*>(&address), &length) == 0,
+          "could not start the resetting server");
+  const auto origin = "://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/";
+  for (const bool upload : {false, true}) {
+    std::thread reset([&] {
+      const int client = accept(server, nullptr, nullptr);
+      char bytes[4096];
+      if (upload) recv(client, bytes, sizeof(bytes), 0);
+      const linger now{.l_onoff = 1, .l_linger = 0};
+      setsockopt(client, SOL_SOCKET, SO_LINGER, &now, sizeof(now));
+      close(client);
+    });
+    pulp::runtime::HttpResponse response;
+    t3k::catalogJobs().submit({}, [&](auto& job) {
+      response = t3k::catalogTransfer(job, (upload ? "http" : "https") + origin,
+                                      std::string(upload ? 8 * 1024 * 1024 : 0, 'a'), {}, 1024, 5);
+    }).wait();
+    reset.join();
+    require(!response.error.empty() && response.body.empty(), "a reset connection did not report an error");
+  }
+  close(server);
+}
 } // namespace
 
 int main() {
+  checkResetConnections();
   CatalogSignIn auth(delayedRead, offlineRequest);
   t3k::CatalogLoginIntent login;
   require(!auth.update(Activity::idle) && reads == 0, "idle triggered a read");
@@ -210,6 +248,6 @@ int main() {
   }
   auto orphan = t3k::catalogJobs().submit({}, std::move(retained));
   orphan.wait();
-  std::puts("PASS: delayed restore, editor progress, independent catalog, Login, Back, cancellation, "
+  std::puts("PASS: reset connections, delayed restore, editor progress, independent catalog, Login, Back, cancellation, "
             "overlapping editors, teardown, missing or invalid sign-in, worker failure");
 }
