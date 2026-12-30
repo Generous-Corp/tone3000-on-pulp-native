@@ -105,6 +105,68 @@ struct LevelControlsTestAccess {
     result->asset.error = "Could not switch the model";
     editor.applyCatalogModelStep(std::move(result));
   }
+
+  static void checkNavigation(LevelControls& editor) {
+    editor.addCatalogView();
+    editor.main_->set_visible(false);
+    editor.controls_->set_visible(false);
+    editor.catalog_->set_visible(true);
+    editor.catalogAuth_.accessToken = "offline";
+    editor.refreshCatalogSignIn();
+    auto& prev = *editor.catalogPrevious_;
+    auto& next = *editor.catalogNext_;
+    auto& browse = *editor.catalogBrowse_;
+    auto* account = editor.catalogSignIn_;
+    const auto positions = [&] {
+      editor.layout_children_if_needed();
+      return std::array{prev.bounds().x, browse.bounds().x, next.bounds().x,
+                        account ? account->bounds().x : 1024.f};
+    };
+    const auto original = positions();
+    if (!(original[0] < original[1] && original[1] < original[2] && original[2] < original[3]) ||
+        !browse.visible() || browse.label() != "Browse" ||
+        (account && (!account->visible() || account->label() != "Sign Out")))
+      throw std::runtime_error("catalog footer was not laid out");
+    const auto check = [&](const char* state, bool previous, bool following) {
+      const auto matches = [](const auto& button, bool expected) {
+        return button.visible() && button.is_enabled() == expected && button.effectively_enabled() == expected &&
+               button.access_disabled() == (expected ? "" : "true");
+      };
+      if (positions() != original || !matches(prev, previous) || !matches(next, following) ||
+          !browse.visible() || (account && !account->visible()))
+        throw std::runtime_error(std::string(state) + " moved or incorrectly enabled catalog navigation");
+    };
+    const auto page = [&](int index, int total, bool previous, bool following) {
+      editor.beginCatalogPage(index);
+      check("loading", false, false);
+      if (!editor.catalogCards_.empty()) throw std::runtime_error("stale tone card during search");
+      auto result = std::make_shared<CatalogResult>();
+      result->totalPages = total;
+      result->tones.emplace_back().title = "Offline tone";
+      editor.applyCatalogResult(std::move(result));
+      check("results", previous, following);
+    };
+    page(1, 3, false, true);
+    page(2, 3, true, true);
+    page(3, 3, true, false);
+    page(1, 1, false, false);
+    editor.beginCatalogPage(1);
+    auto empty = std::make_shared<CatalogResult>();
+    empty->totalPages = 3;
+    editor.applyCatalogResult(std::move(empty));
+    check("no matches", false, false);
+    editor.beginCatalogPage(2);
+    auto error = std::make_shared<CatalogResult>();
+    error->totalPages = 3;
+    error->error = "Offline failure";
+    editor.applyCatalogResult(std::move(error));
+    check("error", false, false);
+    editor.catalogAuth_.accessToken.clear();
+    editor.refreshCatalogSignIn();
+    if (prev.visible() || next.visible() || browse.label() != "Trending" ||
+        prev.is_enabled() || next.is_enabled() || (account && account->label() != "Sign In"))
+      throw std::runtime_error("signed-out Trending navigation changed");
+  }
 };
 } // namespace t3k
 
@@ -601,6 +663,26 @@ int checkEditorTierActions(TierCheck mode) try {
   return 1;
 }
 
+int checkEditorCatalogNavigation() try {
+  const auto factory = []() -> std::unique_ptr<pulp::format::Processor> {
+    return std::make_unique<t3k::Processor>(std::string{});
+  };
+  pulp::format::HeadlessHost host(factory);
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  pulp::format::StateStoreParamPort port(processor.state());
+  pulp::vellum::ParamPortModel params(port);
+  CaptureEditorContext context(port);
+  pulp::vellum::EditorEnv env(context, params);
+  t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest);
+  editor.set_bounds({0, 0, 1024, 614});
+  t3k::LevelControlsTestAccess::checkNavigation(editor);
+  std::cout << "Catalog footer stayed fixed across delayed, multi-page, single, empty and failed searches.\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}
+
 int checkGallery() {
   std::optional<std::size_t> selected;
   t3k::ChainGallery gallery([&](std::size_t index) { selected = index; });
@@ -1042,6 +1124,8 @@ int checkBlockEqControls() {
 
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-block-options") return checkBlockOptions();
+  if (argc == 2 && std::string_view(argv[1]) == "--check-editor-catalog-navigation")
+    return checkEditorCatalogNavigation();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-restore-tier-actions")
     return checkEditorTierActions(TierCheck::restore);
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-tier-accessibility")
