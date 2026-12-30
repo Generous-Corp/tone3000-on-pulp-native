@@ -30,7 +30,10 @@ independent REAPER/Pro Tools instantiate receipts are required before draft
 publication becomes public. A2 realtime GPU support remains unclaimed.
 
 
-## 2026-12-30 v0.0.5 exact-build package repair
+## 2026-12-30 historical v0.0.5 exact-build package repair
+
+This package-repair entry is historical and superseded by the retained signed, notarized package documented above. Its stage-only evidence remains useful for provenance history, but it is not the current release state.
+
 
 The active release line is **v0.0.5**. The exact source head is
 `c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f`. The corrected governed arm64
@@ -46,9 +49,9 @@ preflight.
 The earlier Pulp `1.330.0` / Vellum `0.2.15` package candidate and its
 `95,073,498`-byte package hash are **held and superseded**. Its `pkgutil`
 results are retained only as historical diagnostics and are not evidence for
-this corrected release line. The current receipt intentionally describes the
-stage tree before packaging because no corrected package artifact has yet been
-retained.
+this corrected release line. The historical receipt for this stage-only entry intentionally described the
+stage tree before packaging. It predates the retained signed package documented
+above and must not be used for publication.
 
 The exact stage evidence is
 `docs/release-evidence/v005-candidate-20261230/tone3000-v005-stage.bom` with
@@ -59,12 +62,12 @@ The bundle path-to-main-executable mapping is
 `docs/release-evidence/v005-candidate-20261230/bundle-path-hash-manifest.json`, plus the full regular-file path/hash manifest
 `docs/release-evidence/v005-candidate-20261230/stage-path-hash-manifest.json`
 (SHA-256 `ff684a86fb37352caec32e17712be67e5c092dfc0fb54efae3bfbca4dd9cae95`). The evidence receipt is
-`docs/release-evidence/v005-package-repair-20261230.json` (SHA-256 `a9c19ff7a98881ae73f50f6e83eff23a39ab053d972601c327325274ec2f5a63`). This stage evidence
-remains unsigned and diagnostic. It is not a release artifact until the
-authorized PACE sign-only route, strict Apple signing, notarization, stapling,
-Gatekeeper verification and live Logic, REAPER and Pro Tools receipts are
-complete. A2 realtime GPU support remains unclaimed until calibrated provider
-timing and live proof pass.
+`docs/release-evidence/v005-package-repair-20261230.json` (SHA-256 `a9c19ff7a98881ae73f50f6e83eff23a39ab053d972601c327325274ec2f5a63`). This stage evidence remains unsigned and diagnostic. That statement applies only
+to this historical stage tree. The retained v0.0.5 package above has already
+passed the authorized PACE sign-only route, strict Apple signing, notarization,
+stapling and Gatekeeper verification. Live Logic, REAPER and Pro Tools receipts
+remain the current publication gate. A2 realtime GPU support remains unclaimed
+until calibrated provider timing and live proof pass.
 
 ## 2026-12-30 post-merge v0.0.5 evidence
 
