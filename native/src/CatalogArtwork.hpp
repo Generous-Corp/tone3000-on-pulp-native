@@ -11,16 +11,22 @@ namespace t3k {
 
 class CatalogArtwork {
 public:
-  explicit CatalogArtwork(const std::string& url) {
+  explicit CatalogArtwork(const std::string& url, CatalogJobSubmit enqueue = nullptr,
+                          decltype(&catalogTransfer) transfer = catalogTransfer) {
     if (!isArtworkUrl(url)) return;
     pending_ = std::make_shared<Image>();
-    job_ = catalogJobs().submit({.name = "TONE3000 cover art"},
-        [pending = pending_, url](auto& job) {
-          auto response = catalogTransfer(job, url, {}, {}, 1024 * 1024, 4);
-          if (!response.ok() || response.body.empty()) return;
-          pending->key = pulp::runtime::sha256_hex(response.body);
-          pending->bytes = std::move(response.body);
-        });
+    job_ = submitCatalogJob("TONE3000 cover art",
+        [pending = pending_, url, transfer](auto& job) {
+          try {
+            auto response = transfer(job, url, {}, {}, 1024 * 1024, 4);
+            if (!response.ok() || response.body.empty()) return;
+            pending->key = pulp::runtime::sha256_hex(response.body);
+            pending->bytes = std::move(response.body);
+          } catch (...) {
+            // A missing cover is harmless. Do not unwind through the host worker.
+          }
+        }, enqueue);
+    if (!job_.valid()) pending_.reset();
   }
 
   explicit CatalogArtwork(std::span<const char> bytes) {

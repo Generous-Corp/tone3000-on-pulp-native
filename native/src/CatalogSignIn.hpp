@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <future>
 #include <memory>
 #include <string>
 #if defined(__APPLE__)
@@ -24,12 +23,11 @@ public:
     return CatalogRefreshPolicy::signOutStatus(erased);
   }
 
-  using LookupSubmit = pulp::runtime::BackgroundJobHandle (*)(pulp::runtime::BackgroundJobFunction);
-
   CatalogSignIn() = default;
   CatalogSignIn(std::string (*readSaved)(), decltype(&catalogRequest) request,
-                LookupSubmit submitLookup = scheduleLookup)
-      : readSaved_(readSaved), request_(request), submitLookup_(submitLookup) {}
+                CatalogJobSubmit submitLookup = scheduleLookup, CatalogJobSubmit submitRequest = nullptr)
+      : readSaved_(readSaved), request_(request), submitLookup_(submitLookup),
+        submitRequest_(submitRequest) {}
   CatalogSignIn(const CatalogSignIn&) = delete;
   CatalogSignIn& operator=(const CatalogSignIn&) = delete;
   ~CatalogSignIn() { cancel(); }
@@ -60,22 +58,16 @@ private:
     try {
       auto saved = std::make_shared<std::string>();
       status = "Restoring TONE3000 sign-in…";
-      // Submission can fail after enqueueing. Only a returned handle
-      // authorizes the worker to open a prompt. Failure breaks the promise.
-      std::promise<void> submitted;
-      job_ = submitLookup_([saved, read = readSaved_, ready = submitted.get_future().share()](auto& job) {
+      job_ = submitCatalogJob("TONE3000 saved sign-in", [saved, read = readSaved_](auto& job) {
         try {
-          ready.get();
-          if (job.is_cancelled()) return;
           auto token = read();
           if (!job.is_cancelled() && CatalogRefreshPolicy::validToken(token))
             *saved = std::move(token);
         } catch (...) {
           // An unavailable store should still allow a manual sign-in.
         }
-      });
+      }, submitLookup_);
       if (job_.valid()) {
-        submitted.set_value();
         lookup_ = std::move(saved);
         return;
       }
@@ -88,7 +80,8 @@ private:
   std::shared_ptr<std::string> lookup_;
   std::string (*readSaved_)() = readSavedRefreshToken;
   decltype(&catalogRequest) request_ = catalogRequest;
-  LookupSubmit submitLookup_ = scheduleLookup;
+  CatalogJobSubmit submitLookup_ = scheduleLookup;
+  CatalogJobSubmit submitRequest_ = nullptr;
 
 public:
   [[nodiscard]] bool signOut() {
@@ -105,7 +98,8 @@ public:
     refreshPolicy_.discardRestore();
     cancel();
     status = "Requesting a sign-in code…";
-    submit("/api/v1/oauth/device_authorization", "client_id=" + std::string(clientId));
+    if (!submit("/api/v1/oauth/device_authorization", "client_id=" + std::string(clientId)))
+      status = "Could not start TONE3000 sign-in. Try again.";
   }
 
   void cancel() {
@@ -150,14 +144,21 @@ public:
                                     deviceCode_.empty(), !refreshing_)) {
         refreshing_ = true;
         status = "Restoring TONE3000 sign-in…";
-        submit("/api/v1/oauth/token", "grant_type=refresh_token&refresh_token=" +
-               pulp::runtime::form_encode(refreshToken) + "&client_id=" + std::string(clientId));
+        if (!submit("/api/v1/oauth/token", "grant_type=refresh_token&refresh_token=" +
+                    pulp::runtime::form_encode(refreshToken) + "&client_id=" + std::string(clientId))) {
+          refreshing_ = false;
+          refreshPolicy_.defer(now);
+          status = "Could not restore TONE3000 sign-in";
+        }
         return true;
       }
       if (!deviceCode_.empty() && now >= nextPoll_) {
-        submit("/api/v1/oauth/token",
-               "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=" +
-               pulp::runtime::form_encode(deviceCode_) + "&client_id=" + std::string(clientId));
+        if (!submit("/api/v1/oauth/token",
+                    "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=" +
+                    pulp::runtime::form_encode(deviceCode_) + "&client_id=" + std::string(clientId))) {
+          pollInterval_ += std::chrono::seconds(5);
+          nextPoll_ = now + pollInterval_;
+        }
       }
       return false;
     }
@@ -320,16 +321,23 @@ private:
            parsed->user.empty() && parsed->password.empty() && parsed->effective_port() == 443;
   }
 
-  void submit(std::string_view route, std::string form) {
-    response_ = std::make_shared<pulp::runtime::HttpResponse>();
-    job_ = catalogJobs().submit({.name = "TONE3000 sign-in"},
-        [reply = response_, request = request_, route, form = std::move(form)](auto& job) {
-          try {
-            *reply = request(job, route, std::move(form), {});
-          } catch (const std::exception&) {
-            reply->error = "Request failed";
-          }
-        });
+  [[nodiscard]] bool submit(std::string_view route, std::string form) noexcept {
+    try {
+      auto reply = std::make_shared<pulp::runtime::HttpResponse>();
+      job_ = submitCatalogJob("TONE3000 sign-in",
+          [reply, request = request_, route, form = std::move(form)](auto& job) {
+            try {
+              *reply = request(job, route, std::move(form), {});
+            } catch (...) {
+              reply->error = "Request failed";
+            }
+          }, submitRequest_);
+      if (!job_.valid()) return false;
+      response_ = std::move(reply);
+      return true;
+    } catch (...) {
+      return false;
+    }
   }
 
   std::shared_ptr<pulp::runtime::HttpResponse> response_;
