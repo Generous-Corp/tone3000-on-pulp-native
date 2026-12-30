@@ -562,7 +562,9 @@ public:
   };
 
   SpreadControls addSpreadControls(std::function<void()> enable) {
-    spreadAdvert_ = &addAction("Enable Spread", std::move(enable));
+    spreadAdvert_ = &addAction("Enable Spread", [this, enable = std::move(enable)] {
+      if (visible() && spreadAdvert_->visible() && spreadAvailable_) enable();
+    });
     spreadDismiss_ = &addAction("Close Spread controls", [this] { setSpreadDeck(false); });
     const auto addDeckPower = [this](const char* name) {
       auto power = std::make_unique<FaceplatePower>();
@@ -759,8 +761,10 @@ public:
 
   void setSpreadEnabled(bool enabled) {
     if (!spreadAdvert_ || spreadEnabled_ == enabled) return;
-    const bool transferFocus = enabled ? spreadAdvert_->has_focus() : spreadViews_.power->has_focus();
+    const bool transferFocus = spreadAvailable_ &&
+        (enabled ? spreadAdvert_->has_focus() : spreadViews_.power->has_focus());
     spreadEnabled_ = enabled;
+    spreadViews_.power->set_on(enabled);
     updateSpreadVisibility();
     if (transferFocus) {
       auto* focus = enabled ? static_cast<vellum::view::View*>(spreadViews_.power) : spreadAdvert_;
@@ -769,18 +773,29 @@ public:
     }
   }
 
-  void setSpreadAvailable(bool available, bool branched) {
+  void setSpreadAvailable(bool stereoOutput, bool branched) {
+    const bool available = stereoOutput && !branched;
     if (!spreadAdvert_ || (spreadAvailable_ == available && branchedImage_ == branched)) return;
     spreadAvailable_ = available;
     branchedImage_ = branched;
     if (!available) spreadDeckOpen_ = false;
+    if (branched) spreadAdvert_->set_hovered(false);
+    const char* hint = !stereoOutput && !branched ? "Spread unavailable. Requires stereo output" : "Enable Spread";
+    spreadAdvert_->set_access_label(hint);
+    spreadAdvert_->set_access_disabled(available ? "" : "true");
+    bindFaceplateHint(*spreadAdvert_, hint);
+    // TextButton and View separately gate button activation and tree input.
+    spreadAdvert_->set_enabled(available);
     for (auto* view : {static_cast<vellum::view::View*>(spreadAdvert_),
                        static_cast<vellum::view::View*>(spreadViews_.offset),
                        static_cast<vellum::view::View*>(spreadViews_.power)}) {
       view->set_enabled(available);
-      view->set_opacity(available ? 1.f : .4f);
     }
     updateSpreadVisibility();
+  }
+
+  void setSpreadEligibility(std::function<bool()> eligibility) {
+    spreadEligibility_ = std::move(eligibility);
   }
 
   void setMeterPeaks(float input, float output, float seconds) {
@@ -1133,22 +1148,30 @@ private:
   }
 
   void setSpreadDeck(bool open) {
-    if (open && !spreadAvailable_) return;
+    if (open && (!spreadAvailable_ || (spreadEligibility_ && !spreadEligibility_()))) return;
     if (open && pitchDeckOpen_) setPitchDeck(false);
     spreadDeckOpen_ = open;
     updateSpreadVisibility();
   }
 
   void updateSpreadVisibility() {
-    spreadAdvert_->set_visible(!branchedImage_ && !spreadEnabled_);
-    spreadViews_.offset->set_visible(!branchedImage_ && spreadEnabled_);
-    spreadViews_.power->set_visible(!branchedImage_ && spreadEnabled_);
-    spreadViews_.balance->set_visible(branchedImage_ || (spreadEnabled_ && spreadAvailable_));
+    const auto show = [](vellum::view::View& view, bool visible, bool interactive = true) {
+      if ((!visible || !interactive) && view.has_focus()) {
+        view.set_focus(false);
+        view.release_input_focus();
+      }
+      view.set_visible(visible);
+    };
+    const bool active = spreadEnabled_ && spreadAvailable_;
+    show(*spreadAdvert_, !branchedImage_ && !active, spreadAvailable_);
+    show(*spreadViews_.offset, active);
+    show(*spreadViews_.power, active);
+    show(*spreadViews_.balance, branchedImage_ || active);
     for (auto* view : {spreadViews_.wobble, spreadViews_.crossover})
-      view->set_visible(spreadDeckOpen_);
+      show(*view, spreadDeckOpen_);
     for (auto* view : {spreadViews_.wobblePower, spreadViews_.crossoverPower, spreadViews_.diffusePower})
-      view->set_visible(spreadDeckOpen_);
-    spreadDismiss_->set_visible(spreadDeckOpen_);
+      show(*view, spreadDeckOpen_);
+    show(*spreadDismiss_, spreadDeckOpen_);
     request_repaint();
   }
 
@@ -1169,21 +1192,23 @@ private:
   void paintSpread(vellum::canvas::Canvas& canvas, float stretch) {
     if (branchedImage_) return;
     using vellum::canvas::Color;
-    if (!spreadEnabled_) {
+    if (spreadAdvert_->visible()) {
       const float x = effectKnobX(707);
-      const float alpha = spreadAvailable_ ? 1.f : .4f;
-      canvas.set_stroke_color(Color::rgba(1, 1, 1, alpha));
+      canvas.set_stroke_color(Color::rgba(1, 1, 1, spreadAvailable_ ? 1.f : .4f));
       canvas.set_line_width(1);
       canvas.stroke_rounded_rect(x - 73.5f, 509.5f + stretch, 147, 24, 12);
-      canvas.set_fill_color(Color::rgba(1, 1, 1, alpha));
       canvas.set_text_align(vellum::canvas::TextAlign::center);
-      canvas.set_font("sans-serif", 12);
-      canvas.fill_text("SPREAD", x, 526 + stretch);
-      constexpr auto arrows = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10"><path d="M20 2 2 5l18 3zM80 2l18 3-18 3z" fill="none" stroke="#fff" stroke-width="1.15"/></svg>)svg";
-      canvas.save();
-      canvas.set_opacity(alpha);
-      canvas.draw_svg(arrows, x - 50, 517 + stretch, 100, 10);
-      canvas.restore();
+      if (spreadAvailable_) {
+        canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
+        canvas.set_font("sans-serif", 12);
+        canvas.fill_text("SPREAD", x, 526 + stretch);
+        constexpr auto arrows = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10"><path d="M20 2 2 5l18 3zM80 2l18 3-18 3z" fill="none" stroke="#fff" stroke-width="1.15"/></svg>)svg";
+        canvas.draw_svg(arrows, x - 50, 517 + stretch, 100, 10);
+      } else {
+        canvas.set_fill_color(Color::rgba(.68f, .68f, .70f, 1));
+        canvas.set_font("sans-serif", 11);
+        canvas.fill_text("SPREAD · STEREO ONLY", x, 526 + stretch);
+      }
     }
     if (!spreadDeckOpen_) return;
     paintDeckBackground(canvas, 628, 398 + stretch, 371);
@@ -2318,6 +2343,7 @@ private:
   bool spreadAvailable_ = true;
   bool branchedImage_ = false;
   bool spreadDeckOpen_ = false;
+  std::function<bool()> spreadEligibility_;
   Action* pitchDismiss_ = nullptr;
   vellum::view::View* pitchPanel_ = nullptr;
   PitchControls pitchViews_{};

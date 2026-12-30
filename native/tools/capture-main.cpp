@@ -13,7 +13,10 @@
 #include <include/core/SkSurface.h>
 #include <include/encode/SkPngEncoder.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -88,6 +91,10 @@ struct MainScreenTestAccess {
   }
 
   static const std::string& hint(const MainScreen& screen) { return screen.faceplateHint_; }
+  static vellum::view::TextButton& spreadAdvert(MainScreen& screen) { return *screen.spreadAdvert_; }
+  static const MainScreen::SpreadControls& spreadControls(const MainScreen& screen) {
+    return screen.spreadViews_;
+  }
 };
 
 struct LevelControlsTestAccess {
@@ -98,6 +105,7 @@ struct LevelControlsTestAccess {
     editor.updateMainGpuStatus(editor.processor_.gpuStatus());
   }
 
+  static MainScreen& mainScreen(LevelControls& editor) { return *editor.main_; }
   static void failModelSwitch(LevelControls& editor) {
     auto target = editor.processor_.catalogReplaceTarget(editor.selected_).value();
     auto result = std::make_shared<LevelControls::PendingModelStep>(
@@ -382,6 +390,168 @@ public:
 private:
   pulp::format::ParamPort& params_;
 };
+
+int checkEditorSpread() try {
+  using vellum::view::Point;
+  const auto require = [](bool pass, const char* message) {
+    if (!pass) throw std::runtime_error(message);
+  };
+  pulp::format::HeadlessHost host([]() -> std::unique_ptr<pulp::format::Processor> {
+    return std::make_unique<t3k::Processor>(std::string{});
+  });
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  host.prepare(48000, 128, 2, 2);
+  require(processor.supportsStereoOutput() && !processor.hasBranchedRouting(), "serial stereo fixture");
+  const auto serialRig = processor.serialize_plugin_state();
+  pulp::format::StateStoreParamPort port(processor.state());
+  pulp::vellum::ParamPortModel params(port);
+  CaptureEditorContext context(port);
+  pulp::vellum::EditorEnv env(context, params);
+  t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest);
+  editor.set_bounds({0, 0, 1024, 614});
+  editor.editor_opened();
+  auto& screen = t3k::LevelControlsTestAccess::mainScreen(editor);
+  auto& advert = t3k::MainScreenTestAccess::spreadAdvert(screen);
+  const auto& spread = t3k::MainScreenTestAccess::spreadControls(screen);
+  const auto readPower = [&] { return port.get(t3k::spreadEnabledId); };
+  const auto refresh = [&] {
+    editor.editor_idle();
+    editor.layout_children_if_needed();
+  };
+  const auto prepareOutput = [&](int channels) {
+    host.release();
+    host.prepare(48000, 128, channels, channels);
+    require(processor.supportsStereoOutput() == (channels == 2), "output layout did not change");
+  };
+  const auto deckClosed = [&] {
+    return !spread.wobble->visible() && !spread.crossover->visible() &&
+           !spread.wobblePower->visible() && !spread.crossoverPower->visible() &&
+           !spread.diffusePower->visible();
+  };
+  const auto brightestPillInk = [&](int left, int right) {
+    // Fixed design-size crop, rasterized at 2x to sample the thin arrow strokes.
+    auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(2048, 1228));
+    require(static_cast<bool>(surface), "cannot allocate Spread raster");
+    surface->getCanvas()->scale(2, 2);
+    vellum::canvas::SkiaCanvas canvas(surface->getCanvas());
+    editor.paint_all(canvas);
+    SkPixmap image;
+    require(surface->peekPixels(&image), "cannot read Spread raster");
+    unsigned int brightest = 0;
+    for (int y = 514 * 2; y < 529 * 2; ++y)
+      for (int x = left * 2; x < right * 2; ++x)
+        brightest = std::max(brightest, static_cast<unsigned int>(SkColorGetR(image.getColor(x, y))));
+    return brightest;
+  };
+  constexpr Point pill{707, 521}, power{751, 522}, wobble{741, 431};
+  const auto checkMono = [&](float savedPower) {
+    require(advert.visible() && !advert.is_enabled() && advert.access_disabled() == "true" &&
+            advert.access_label() == "Spread unavailable. Requires stereo output" &&
+            !advert.has_focus() && !spread.power->has_focus() &&
+            !spread.offset->visible() && !spread.power->visible() &&
+            !spread.balance->visible() && deckClosed(), "mono status, accessibility, or hidden controls");
+    require(editor.hit_test(pill) != &advert && !editor.simulate_context_click(pill), "mono accepts input");
+    editor.simulate_click(pill);
+    advert.on_click(); // Also cover a queued accessibility action.
+    require(readPower() == savedPower && deckClosed(), "mono input changed Spread");
+    const auto ink = brightestPillInk(645, 769);
+    require(ink >= 145 && ink <= 185 && brightestPillInk(650, 681) >= 120 &&
+                brightestPillInk(733, 764) >= 120,
+            "mono status text or white disabled ink");
+  };
+
+  refresh();
+  require(brightestPillInk(656, 676) > 205 && brightestPillInk(738, 758) > 205,
+          "stereo pill arrows missing");
+  require(editor.simulate_context_click(pill) && editor.hit_test(wobble) == spread.wobble &&
+          readPower() == 0, "right-click on the stereo pill did not open the deck without enabling Spread");
+  editor.simulate_click({600, 375});
+  require(deckClosed(), "outside click did not close the deck");
+
+  struct Size { float width, height, scale, left, stretch; };
+  for (const auto size : {Size{1024, 614, 1, 0, 0}, Size{1280, 614, 1, 128, 0},
+                          Size{1536, 1161, 1.5f, 0, 160}}) {
+    editor.set_bounds({0, 0, size.width, size.height});
+    refresh();
+    const auto at = [&](Point p) -> Point {
+      return {size.left + p.x * size.scale, (p.y + size.stretch) * size.scale};
+    };
+    require(editor.hit_test(at(pill)) == &advert && advert.is_enabled() && advert.access_disabled().empty() &&
+            advert.access_label() == "Enable Spread" && readPower() == 0, "stereo pill layout or eligibility");
+    // Seed keyboard focus, then let the root dispatch the pointer gesture.
+    advert.set_focus(true);
+    advert.claim_input_focus();
+    editor.simulate_click(at(pill));
+    editor.layout_children_if_needed();
+    require(readPower() == 1 && !advert.visible() && spread.power->is_on() &&
+            editor.hit_test(at({707, 513})) == spread.offset && editor.hit_test(at(power)) == spread.power &&
+            editor.hit_test(at({918, 513})) == spread.balance && spread.power->has_focus() &&
+            !advert.has_focus(), "stereo click did not enable the bound parameter, controls, or focus");
+    editor.simulate_click(at(power));
+    require(readPower() == 0, "power click did not turn off the real bound parameter");
+    refresh();
+    require(editor.hit_test(at(pill)) == &advert && !spread.offset->visible() && !spread.power->visible() &&
+            advert.has_focus() && !spread.power->has_focus(), "power-off did not restore pill and focus");
+  }
+
+  editor.set_bounds({0, 0, 1024, 614});
+  refresh();
+  prepareOutput(1);
+  editor.simulate_click(pill);
+  require(readPower() == 0, "stale stereo pill enabled Spread before the mono refresh");
+  refresh();
+  checkMono(0);
+  prepareOutput(2);
+  refresh();
+  editor.simulate_click(pill);
+  refresh();
+  require(editor.simulate_context_click(power) && editor.hit_test(wobble) == spread.wobble,
+          "right-click on active power did not open the deck");
+  editor.simulate_click({600, 375});
+  require(deckClosed(), "outside click did not close the active deck");
+  prepareOutput(1);
+  // The stale view still receives the context press. It must not open the deck.
+  const auto monoPowerBeforeRefresh = readPower();
+  editor.simulate_click(power);
+  editor.simulate_context_click(power);
+  require(readPower() == monoPowerBeforeRefresh && spread.power->is_on() && deckClosed(),
+          "stale mono power or deck changed Spread before refresh");
+  refresh();
+  checkMono(1);
+  prepareOutput(2);
+  refresh();
+  require(editor.hit_test(power) == spread.power && spread.power->is_on() && deckClosed(),
+          "stereo recovery did not restore saved power with the deck closed");
+
+  // Existing routed-state format with an empty chain and the branch flag set.
+  constexpr std::array<std::uint8_t, 12> branchedRig{'T', '3', 'R', '8', 0, 0, 0, 0, 1, 0, 0, 0};
+  require(processor.deserialize_plugin_state(branchedRig) && processor.hasBranchedRouting(), "branched fixture");
+  const auto branchedPowerBeforeRefresh = readPower();
+  editor.simulate_click(power);
+  editor.simulate_context_click(power);
+  require(readPower() == branchedPowerBeforeRefresh && spread.power->is_on() && deckClosed(),
+          "stale branched power or deck changed Spread before refresh");
+  refresh();
+  require(!advert.visible() && !spread.offset->visible() && !spread.power->visible() &&
+          spread.balance->visible() && deckClosed() && brightestPillInk(645, 769) < 45,
+          "branched faceplate did not hide Spread or preserve Balance");
+  require(readPower() == 1, "branching lost the saved Spread setting");
+  port.set(t3k::spreadEnabledId, 0);
+  refresh();
+  editor.simulate_click(pill);
+  require(!editor.simulate_context_click(pill) && readPower() == 0 && !advert.visible() && deckClosed(),
+          "branched controls responded to the hidden pill");
+  require(processor.deserialize_plugin_state(serialRig) && !processor.hasBranchedRouting(), "serial fixture restore");
+  refresh();
+  require(editor.hit_test(pill) == &advert && advert.is_enabled(), "unbranching did not restore the stereo pill");
+  editor.editor_closing();
+  host.release();
+  std::cout << "Spread passed stereo clicks, parameter binding, focus, context deck, mono, branched, and resize checks.\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << "Spread check failed: " << error.what() << '\n';
+  return 1;
+}
 
 enum class TierCheck { restore, accessibility, gpuLite, gpuFull };
 
@@ -1126,6 +1296,7 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-block-options") return checkBlockOptions();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-catalog-navigation")
     return checkEditorCatalogNavigation();
+  if (argc == 2 && std::string_view(argv[1]) == "--check-editor-spread") return checkEditorSpread();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-restore-tier-actions")
     return checkEditorTierActions(TierCheck::restore);
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-tier-accessibility")
@@ -1184,6 +1355,7 @@ int main(int argc, char** argv) {
   if (argc != 2 && !detail && !resize && !account && !artwork && !tuner && !settings &&
       !mono && !catalogCards && !routed) {
     std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--tuner|--settings] or --check-gallery or --check-presets or --check-editor-restore-tier-actions\n"
+                 "       tone3000-capture-main --check-editor-spread\n"
                  "       tone3000-capture-main --check-editor-tier-accessibility\n"
                  "       tone3000-capture-main --check-editor-tier-after-gpu lite|full\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"
