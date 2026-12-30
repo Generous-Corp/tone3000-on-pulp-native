@@ -22,12 +22,26 @@ https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/untagged-a
 with the package, checksum and receipt assets. The v0.0.5 tag points to the
 exact source commit above.
 
-Live host verification is still open. Logic and AUHostingService were already
-running before installation and still map the prior AU inode
-`1588333502`, while the installed v0.0.5 AU maps inode `1589300041`. REAPER and
-Pro Tools were closed during the non-disruptive check. A fresh Logic session and
-independent REAPER/Pro Tools instantiate receipts are required before draft
-publication becomes public. A2 realtime GPU support remains unclaimed.
+Live host verification is still open. The initial non-disruptive inventory found
+Logic and AUHostingService still mapped the pre-install AU inode `1588333502`.
+A recheck at 2026-12-30 21:33:38 UTC confirmed that Logic and the old helper were
+closed, with no stale TONE3000 module mapped. The installed v0.0.5 AU remains
+inode `1589300041`, with bundle SHA-256
+`163d78e0474ef7a6a9f735c44ed7f90c3c397fc2d4a2c8fc8eaa9c531e909fc3` and main
+executable SHA-256 `220d8752f901dfeb851d1f210663b5a4dd5034f39a3ae8a06695bf1e97cf5ac1`.
+The recheck identity receipt is
+`/Users/danielraffel/Library/Logs/tone3000-release/live-v005-sIRWHjUT/recheck-mqgYnEcR/identity.json`
+with SHA-256 `2a0d70e858f7b1a0b28742cb7eb4bbd06f6b2fd68762d0ff7eb5640ded1638dc`.
+Fresh installed-byte validators also pass. AUVal succeeded with receipt
+`recheck-mqgYnEcR/auval-v005.log` at SHA-256
+`7c75fa237c46c510dede8d92571692ece7e2549e2e01ed44437c16954067b916`, and the
+CLAP validator reported 16 passed, 0 failed, 5 skipped and 0 warnings in
+`recheck-mqgYnEcR/clap-validator-v005.log` at SHA-256
+`16fb055f6014761ae1f5631538b7a9bcf27d69034c3f535cab67902ef0cfc282`.
+These validator receipts do not substitute for live host proof. Logic still needs
+a fresh instantiation, and REAPER and Pro Tools still need independent
+instantiate receipts before draft publication becomes public. A2 realtime GPU
+support remains unclaimed.
 
 
 ## 2026-12-30 historical v0.0.5 exact-build package repair
