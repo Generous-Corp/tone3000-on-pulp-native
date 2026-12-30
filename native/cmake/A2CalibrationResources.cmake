@@ -277,7 +277,7 @@ function(t3k_add_a2_admission_renderer target renderer version)
                 "T3K_A2_ADMISSION_RENDERER requires all production calibration and timing inputs")
         endif()
         string(TOUPPER "${PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO}" _a2_shared_io)
-        if(NOT _t3k_a2_api OR NOT _a2_shared_io MATCHES "^(1|ON|YES|TRUE)$")
+        if(NOT T3K_A2_PROVIDER_API_AVAILABLE OR NOT _a2_shared_io MATCHES "^(1|ON|YES|TRUE)$")
             message(FATAL_ERROR "A2 admission requires a calibrated provider and shared I/O")
         endif()
         add_executable(${target}_A2AdmissionImage EXCLUDE_FROM_ALL MACOSX_BUNDLE

@@ -460,7 +460,7 @@ class StagingTest(unittest.TestCase):
             "target_link_libraries(tone3000-render-model PRIVATE Tone3000Native_Core)\n"
             "add_library(Tone3000Native::Processor ALIAS Tone3000Native_Core)\n"
             "add_library(Pulp::host INTERFACE IMPORTED)\n"
-            "option(_t3k_a2_api \"fixture provider\" ON)\n"
+            "set(T3K_A2_PROVIDER_API_AVAILABLE ON CACHE BOOL \"fixture provider\")\n"
             "if(NOT T3K_FORMAT_TEST_ONLY)\n"
             "  t3k_add_a2_admission_renderer(Tone3000Native renderer.cpp 0.0.4)\n"
             "endif()\n"
@@ -504,13 +504,14 @@ class StagingTest(unittest.TestCase):
         configure("requires all production calibration", T3K_A2_TIMING_MANIFEST="",
                   T3K_A2_TIMING_MANIFEST_SHA256="")
         # Missing, disabled and unrecognized declarations must fail closed.
-        configure("requires a calibrated provider", _t3k_a2_api="ON")
+        configure("requires a calibrated provider", T3K_A2_PROVIDER_API_AVAILABLE="ON")
         for declaration in ("OFF", "", "unknown"):
-            configure("requires a calibrated provider", _t3k_a2_api="ON",
+            configure("requires a calibrated provider", T3K_A2_PROVIDER_API_AVAILABLE="ON",
                       PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO=declaration)
-        configure("requires a calibrated provider", _t3k_a2_api="OFF",
-                  PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON")
-        configure(_t3k_a2_api="ON", PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON")
+        configure("requires a calibrated provider", T3K_A2_PROVIDER_API_AVAILABLE="OFF",
+                  _t3k_a2_api="ON", PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON")
+        configure(T3K_A2_PROVIDER_API_AVAILABLE="ON",
+                  _t3k_a2_api="OFF", PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO="ON")
         private = build / f"A2AdmissionEvidence/{ADMISSION_EXECUTABLE_NAME}.app/Contents"
         result = build_targets("all")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
