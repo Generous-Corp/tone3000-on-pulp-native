@@ -3552,12 +3552,17 @@ harness passed 10/10 runs with final binary SHA-256
 The merge commit is `7dbccb586fa5761ce29af4a8e1b5f401d4256525`, with
 `ffa986a49b9a8c00c8ab83c7d81f7e400f665b66` as its reviewed second parent.
 The corrected catalog repair is now on `origin/main`. Rebuild the corrected
-release bytes, install them, and then collect live catalog/sign-in proof before
-final publication.
+release bytes, sign the exact five-format package, obtain notarization, staple
+the ticket, verify Gatekeeper acceptance, install those exact signed bytes, and
+then collect live catalog/sign-in proof before final publication.
 
-The canonical installed and signed AU bundle is
+The following AU and module hashes are historical pre-PR185 bytes from source
+`f30ebb53f1eb366b551ec96a8cd4ff836a3a186f`; they are not corrected-head live
+receipts and must not be reused for publication. A corrected-head bundle hash
+must be recorded after the signed package is installed. The historical AU
+bundle is
 `c6f5388fc61232e4c0265fe686b778aa1af314ee80374b432287a8f90a7f57ae`, and its
-loaded module is
+historical loaded module is
 `36b95137b9ed91d9994f0473a25cb130a448757bdb01d829e5f6a99c955b61e5`. An
 earlier whole-bundle value `eb9b4ac...` was unverified and is discarded.
 No live host receipt or sign-in record has been completed yet. The required
