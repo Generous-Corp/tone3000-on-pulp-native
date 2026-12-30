@@ -1,0 +1,930 @@
+{
+  "entries": [
+    {
+      "path": "Applications",
+      "type": "directory"
+    },
+    {
+      "path": "Applications/TONE3000 Native Preview.app",
+      "type": "directory"
+    },
+    {
+      "path": "Applications/TONE3000 Native Preview.app/Contents",
+      "type": "directory"
+    },
+    {
+      "bytes": 1040,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Info.plist",
+      "sha256": "38dd981578d6caf9a5e7a1d81d4ebbb3c8397566659daf4618ac103551a3bfd0",
+      "type": "file"
+    },
+    {
+      "path": "Applications/TONE3000 Native Preview.app/Contents/MacOS",
+      "type": "directory"
+    },
+    {
+      "bytes": 8456120,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/MacOS/TONE3000 Native Preview",
+      "sha256": "c909f88956d6f2f39f85bb91327d47b2625a221090dfd49e7d892252d4d28527",
+      "type": "file"
+    },
+    {
+      "bytes": 40067872,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/MacOS/libvellum-skia-dawn-provider-d7578929598a.dylib",
+      "sha256": "8ec77457224ea5eaab4c15b063ab595116709523f3c260a67603831483b2576c",
+      "type": "file"
+    },
+    {
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources",
+      "type": "directory"
+    },
+    {
+      "bytes": 99863,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/AppIcon.icns",
+      "sha256": "89956d9e94353a6f91d4bb44376dc74d6a82c6e6b3e4daea7435bf304e31742c",
+      "type": "file"
+    },
+    {
+      "bytes": 1066,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/LICENSE",
+      "sha256": "88d4908d7343898f682e47e70f4288728006ed650dbf79e8940c709d55b76326",
+      "type": "file"
+    },
+    {
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices",
+      "type": "directory"
+    },
+    {
+      "bytes": 11362,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt",
+      "sha256": "03379001a7b12a2ec997a25554247d985270b353c10d5bafee9ac8d6519820b7",
+      "type": "file"
+    },
+    {
+      "bytes": 1517,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt",
+      "sha256": "51928dce36213c5333ba3172e847d735d4c6e9b7ff2722a326c49067155b82eb",
+      "type": "file"
+    },
+    {
+      "bytes": 2193,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt",
+      "sha256": "c87b7f8ee88f6195e91743820c00354833583aef091b72e2d4a49c8e28e798a0",
+      "type": "file"
+    },
+    {
+      "bytes": 16727,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt",
+      "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172",
+      "type": "file"
+    },
+    {
+      "bytes": 264,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt",
+      "sha256": "db640ff2bd90c6abd6a4d3fbb351e0ee4d555417cf840492054d1cbb2ea85644",
+      "type": "file"
+    },
+    {
+      "bytes": 1065,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/NAM-A2-License.txt",
+      "sha256": "bbb84aa0a04089376ba052ea319fa025dbde1dfe01f25d4f209b8eb8f412f1b9",
+      "type": "file"
+    },
+    {
+      "bytes": 1845,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/NAM-A2-Notice.txt",
+      "sha256": "989cc98ff7cb62683a0236c5fc8fc5ebb879565fb35f24f592df2c3269df55bd",
+      "type": "file"
+    },
+    {
+      "bytes": 1072,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt",
+      "sha256": "ba9624e2138bc70749ccf6742b14ec9fac26b2197ca8de85c4d0bd4eeafa0a21",
+      "type": "file"
+    },
+    {
+      "bytes": 1170,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/QRCodeGenerator.txt",
+      "sha256": "ed2519cc763fe69c5cedceff0b69ea74f3d3a0b4cfa98e845ba1688469d0f433",
+      "type": "file"
+    },
+    {
+      "bytes": 11358,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/RobotoMono.txt",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "type": "file"
+    },
+    {
+      "bytes": 5563,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt",
+      "sha256": "79e349e71c7c849e238e0ad8c25af1dd8087af8010fc4a381b0178ef63bad816",
+      "type": "file"
+    },
+    {
+      "bytes": 3208,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/lucide.txt",
+      "sha256": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+      "type": "file"
+    },
+    {
+      "bytes": 1075,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/nlohmann-json.txt",
+      "sha256": "c0d068392ea65358b798b8c165103560f06e9e3b38c4ab4e2d8810a7b931af86",
+      "type": "file"
+    },
+    {
+      "bytes": 252227,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ThirdPartyNotices.json",
+      "sha256": "51c844de774bb17125c0c687ffe7db93aacbfca758d28f1bfa2774c5dee3d1b4",
+      "type": "file"
+    },
+    {
+      "bytes": 243105,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/ThirdPartyNotices.txt",
+      "sha256": "8e615344caeb44c55f5f58ce1e380f62f3a13cdd630949c5589302f08682eabe",
+      "type": "file"
+    },
+    {
+      "bytes": 508,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/Tone3000Native.Standalone.control-shipping-report.json",
+      "sha256": "dffc11f28b1e35a5945245ebea8798204bd270f482ff3626461faade40585977",
+      "type": "file"
+    },
+    {
+      "bytes": 427,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/Tone3000Native.Standalone.control-shipping.json",
+      "sha256": "1a2f43a8a497d4cfc5a247480cae242e3ff4d1cae58141eb601284a0bde01b52",
+      "type": "file"
+    },
+    {
+      "bytes": 615,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/Tone3000Native.inspector-capabilities.json",
+      "sha256": "1c8424fc5e8ed243243a49242539ddbb58e6a37727584bee9d21c5c038dcd3da",
+      "type": "file"
+    },
+    {
+      "bytes": 2660,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/pulp-build-info.json",
+      "sha256": "e3b040e43cef9569d8a7b4a1c6158194beca59a997fa6187a68286970610c560",
+      "type": "file"
+    },
+    {
+      "bytes": 281,
+      "path": "Applications/TONE3000 Native Preview.app/Contents/Resources/upstream-source.json",
+      "sha256": "686a612c13199c7c4dd66a0d5d2e7459ec45eefc2dab136f0d8ad84acf5606d7",
+      "type": "file"
+    },
+    {
+      "path": "Library",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Application Support",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Application Support/Avid",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Application Support/Avid/Audio",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Factory Presets",
+      "type": "directory"
+    },
+    {
+      "bytes": 1137,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Info.plist",
+      "sha256": "f20280aaf62807b1fc46b4411055e1e04ad76b091594dec8bf0d7d245fde246a",
+      "type": "file"
+    },
+    {
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/MacOS",
+      "type": "directory"
+    },
+    {
+      "bytes": 7543064,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/MacOS/TONE3000 Native Preview",
+      "sha256": "96540e563b1a44f529333b1d7db1ecfe3a26fcd074b4a6827c25fccd093be5d3",
+      "type": "file"
+    },
+    {
+      "bytes": 40067872,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/MacOS/libvellum-skia-dawn-provider-d7578929598a.dylib",
+      "sha256": "8ec77457224ea5eaab4c15b063ab595116709523f3c260a67603831483b2576c",
+      "type": "file"
+    },
+    {
+      "bytes": 9,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/PkgInfo",
+      "sha256": "9804ec111405ba770baec8f00f1f6a789a3800a5bde46c6ecf543ee474db2a48",
+      "type": "file"
+    },
+    {
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources",
+      "type": "directory"
+    },
+    {
+      "bytes": 1066,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/LICENSE",
+      "sha256": "88d4908d7343898f682e47e70f4288728006ed650dbf79e8940c709d55b76326",
+      "type": "file"
+    },
+    {
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices",
+      "type": "directory"
+    },
+    {
+      "bytes": 11362,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt",
+      "sha256": "03379001a7b12a2ec997a25554247d985270b353c10d5bafee9ac8d6519820b7",
+      "type": "file"
+    },
+    {
+      "bytes": 1517,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt",
+      "sha256": "51928dce36213c5333ba3172e847d735d4c6e9b7ff2722a326c49067155b82eb",
+      "type": "file"
+    },
+    {
+      "bytes": 2193,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt",
+      "sha256": "c87b7f8ee88f6195e91743820c00354833583aef091b72e2d4a49c8e28e798a0",
+      "type": "file"
+    },
+    {
+      "bytes": 16727,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt",
+      "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172",
+      "type": "file"
+    },
+    {
+      "bytes": 264,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt",
+      "sha256": "db640ff2bd90c6abd6a4d3fbb351e0ee4d555417cf840492054d1cbb2ea85644",
+      "type": "file"
+    },
+    {
+      "bytes": 1065,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/NAM-A2-License.txt",
+      "sha256": "bbb84aa0a04089376ba052ea319fa025dbde1dfe01f25d4f209b8eb8f412f1b9",
+      "type": "file"
+    },
+    {
+      "bytes": 1845,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/NAM-A2-Notice.txt",
+      "sha256": "989cc98ff7cb62683a0236c5fc8fc5ebb879565fb35f24f592df2c3269df55bd",
+      "type": "file"
+    },
+    {
+      "bytes": 1072,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt",
+      "sha256": "ba9624e2138bc70749ccf6742b14ec9fac26b2197ca8de85c4d0bd4eeafa0a21",
+      "type": "file"
+    },
+    {
+      "bytes": 1170,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/QRCodeGenerator.txt",
+      "sha256": "ed2519cc763fe69c5cedceff0b69ea74f3d3a0b4cfa98e845ba1688469d0f433",
+      "type": "file"
+    },
+    {
+      "bytes": 11358,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/RobotoMono.txt",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "type": "file"
+    },
+    {
+      "bytes": 5563,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt",
+      "sha256": "79e349e71c7c849e238e0ad8c25af1dd8087af8010fc4a381b0178ef63bad816",
+      "type": "file"
+    },
+    {
+      "bytes": 3208,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/lucide.txt",
+      "sha256": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+      "type": "file"
+    },
+    {
+      "bytes": 1075,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/nlohmann-json.txt",
+      "sha256": "c0d068392ea65358b798b8c165103560f06e9e3b38c4ab4e2d8810a7b931af86",
+      "type": "file"
+    },
+    {
+      "bytes": 252213,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ThirdPartyNotices.json",
+      "sha256": "c407a3a024a0198cd8dbedff6c1dbd7c1426559b4b94f7583a90bf755310af96",
+      "type": "file"
+    },
+    {
+      "bytes": 243098,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ThirdPartyNotices.txt",
+      "sha256": "d1c68006a4f357a475b136ff7fad520f67a39bcfb6dd433626b24e7437828242",
+      "type": "file"
+    },
+    {
+      "bytes": 511,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/Tone3000Native.AAX.control-shipping-report.json",
+      "sha256": "ce79e595f06caeac5ceb3d6c76976945c90cd2982c3155d078bc0bd1ea2022ad",
+      "type": "file"
+    },
+    {
+      "bytes": 413,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/Tone3000Native.AAX.control-shipping.json",
+      "sha256": "df60392d5a8aec2449b20dcbb820d1c501c8ed6adf1487a7c4fdf0a17a7a4445",
+      "type": "file"
+    },
+    {
+      "bytes": 615,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/Tone3000Native.inspector-capabilities.json",
+      "sha256": "1c8424fc5e8ed243243a49242539ddbb58e6a37727584bee9d21c5c038dcd3da",
+      "type": "file"
+    },
+    {
+      "bytes": 2653,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/pulp-build-info.json",
+      "sha256": "72e4398b568e3b84461e54434c0c232d661f90b67a892b30e2eabf3d878e0930",
+      "type": "file"
+    },
+    {
+      "bytes": 281,
+      "path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/upstream-source.json",
+      "sha256": "686a612c13199c7c4dd66a0d5d2e7459ec45eefc2dab136f0d8ad84acf5606d7",
+      "type": "file"
+    },
+    {
+      "path": "Library/Audio",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/CLAP",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents",
+      "type": "directory"
+    },
+    {
+      "bytes": 887,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Info.plist",
+      "sha256": "c73b0514b392b9a1be10313730fd768a27989bb8c0df0166e6cdb5bbfabfe761",
+      "type": "file"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/MacOS",
+      "type": "directory"
+    },
+    {
+      "bytes": 6598440,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview",
+      "sha256": "d9454fa9ba5c654c5bc40d07cebb236272a2b0f7f75df85b78bb0f12120751e5",
+      "type": "file"
+    },
+    {
+      "bytes": 40067872,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/libvellum-skia-dawn-provider-d7578929598a.dylib",
+      "sha256": "8ec77457224ea5eaab4c15b063ab595116709523f3c260a67603831483b2576c",
+      "type": "file"
+    },
+    {
+      "bytes": 9,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/PkgInfo",
+      "sha256": "2dd3e1e3827dc32b1cebae2ef19750f5019320fe632b9641dcad8566044926b1",
+      "type": "file"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources",
+      "type": "directory"
+    },
+    {
+      "bytes": 99863,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/AppIcon.icns",
+      "sha256": "89956d9e94353a6f91d4bb44376dc74d6a82c6e6b3e4daea7435bf304e31742c",
+      "type": "file"
+    },
+    {
+      "bytes": 1066,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/LICENSE",
+      "sha256": "88d4908d7343898f682e47e70f4288728006ed650dbf79e8940c709d55b76326",
+      "type": "file"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices",
+      "type": "directory"
+    },
+    {
+      "bytes": 11362,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt",
+      "sha256": "03379001a7b12a2ec997a25554247d985270b353c10d5bafee9ac8d6519820b7",
+      "type": "file"
+    },
+    {
+      "bytes": 1517,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt",
+      "sha256": "51928dce36213c5333ba3172e847d735d4c6e9b7ff2722a326c49067155b82eb",
+      "type": "file"
+    },
+    {
+      "bytes": 2193,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt",
+      "sha256": "c87b7f8ee88f6195e91743820c00354833583aef091b72e2d4a49c8e28e798a0",
+      "type": "file"
+    },
+    {
+      "bytes": 16727,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt",
+      "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172",
+      "type": "file"
+    },
+    {
+      "bytes": 264,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt",
+      "sha256": "db640ff2bd90c6abd6a4d3fbb351e0ee4d555417cf840492054d1cbb2ea85644",
+      "type": "file"
+    },
+    {
+      "bytes": 1065,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/NAM-A2-License.txt",
+      "sha256": "bbb84aa0a04089376ba052ea319fa025dbde1dfe01f25d4f209b8eb8f412f1b9",
+      "type": "file"
+    },
+    {
+      "bytes": 1845,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/NAM-A2-Notice.txt",
+      "sha256": "989cc98ff7cb62683a0236c5fc8fc5ebb879565fb35f24f592df2c3269df55bd",
+      "type": "file"
+    },
+    {
+      "bytes": 1072,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt",
+      "sha256": "ba9624e2138bc70749ccf6742b14ec9fac26b2197ca8de85c4d0bd4eeafa0a21",
+      "type": "file"
+    },
+    {
+      "bytes": 1170,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/QRCodeGenerator.txt",
+      "sha256": "ed2519cc763fe69c5cedceff0b69ea74f3d3a0b4cfa98e845ba1688469d0f433",
+      "type": "file"
+    },
+    {
+      "bytes": 11358,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/RobotoMono.txt",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "type": "file"
+    },
+    {
+      "bytes": 5563,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt",
+      "sha256": "79e349e71c7c849e238e0ad8c25af1dd8087af8010fc4a381b0178ef63bad816",
+      "type": "file"
+    },
+    {
+      "bytes": 3208,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/lucide.txt",
+      "sha256": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+      "type": "file"
+    },
+    {
+      "bytes": 1075,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/nlohmann-json.txt",
+      "sha256": "c0d068392ea65358b798b8c165103560f06e9e3b38c4ab4e2d8810a7b931af86",
+      "type": "file"
+    },
+    {
+      "bytes": 253540,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ThirdPartyNotices.json",
+      "sha256": "ed7919f720d17b42f9ea1333a8273e1a693695e824df6ed2b51b73c2557c3959",
+      "type": "file"
+    },
+    {
+      "bytes": 244295,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ThirdPartyNotices.txt",
+      "sha256": "a628430b5c6cf1c0b2edc82c8e74493d1706054de61947a2a4b2e1d86e8e1d3c",
+      "type": "file"
+    },
+    {
+      "bytes": 508,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/Tone3000Native.CLAP.control-shipping-report.json",
+      "sha256": "bf911561fd51cbddfe8aa375fe03a661d9759139191e80d47e6a4a9a8b407abe",
+      "type": "file"
+    },
+    {
+      "bytes": 415,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/Tone3000Native.CLAP.control-shipping.json",
+      "sha256": "1e12b6104bccd0133da848c231c3004b781a6ea24b5ef37b0a599c66a14e0964",
+      "type": "file"
+    },
+    {
+      "bytes": 615,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/Tone3000Native.inspector-capabilities.json",
+      "sha256": "1c8424fc5e8ed243243a49242539ddbb58e6a37727584bee9d21c5c038dcd3da",
+      "type": "file"
+    },
+    {
+      "bytes": 2654,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/pulp-build-info.json",
+      "sha256": "939f5e2488e95d43075ffad47fdd62281436d005f00871167de0dc48f355c0c3",
+      "type": "file"
+    },
+    {
+      "bytes": 281,
+      "path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/upstream-source.json",
+      "sha256": "686a612c13199c7c4dd66a0d5d2e7459ec45eefc2dab136f0d8ad84acf5606d7",
+      "type": "file"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/Components",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents",
+      "type": "directory"
+    },
+    {
+      "bytes": 1564,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Info.plist",
+      "sha256": "b9c17b15c82d19729cd3c01e9b7b219e74ce8310b0299e7e41e6adc11dc6fd2f",
+      "type": "file"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/MacOS",
+      "type": "directory"
+    },
+    {
+      "bytes": 6520168,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/MacOS/TONE3000 Native Preview",
+      "sha256": "e6bcda394e01efc287b558b32136a14fa0e38f583e5883c3f4c8588023cc0fcf",
+      "type": "file"
+    },
+    {
+      "bytes": 40067872,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/MacOS/libvellum-skia-dawn-provider-d7578929598a.dylib",
+      "sha256": "8ec77457224ea5eaab4c15b063ab595116709523f3c260a67603831483b2576c",
+      "type": "file"
+    },
+    {
+      "bytes": 9,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/PkgInfo",
+      "sha256": "2dd3e1e3827dc32b1cebae2ef19750f5019320fe632b9641dcad8566044926b1",
+      "type": "file"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources",
+      "type": "directory"
+    },
+    {
+      "bytes": 99863,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/AppIcon.icns",
+      "sha256": "89956d9e94353a6f91d4bb44376dc74d6a82c6e6b3e4daea7435bf304e31742c",
+      "type": "file"
+    },
+    {
+      "bytes": 1066,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/LICENSE",
+      "sha256": "88d4908d7343898f682e47e70f4288728006ed650dbf79e8940c709d55b76326",
+      "type": "file"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices",
+      "type": "directory"
+    },
+    {
+      "bytes": 11362,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt",
+      "sha256": "03379001a7b12a2ec997a25554247d985270b353c10d5bafee9ac8d6519820b7",
+      "type": "file"
+    },
+    {
+      "bytes": 1517,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt",
+      "sha256": "51928dce36213c5333ba3172e847d735d4c6e9b7ff2722a326c49067155b82eb",
+      "type": "file"
+    },
+    {
+      "bytes": 2193,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt",
+      "sha256": "c87b7f8ee88f6195e91743820c00354833583aef091b72e2d4a49c8e28e798a0",
+      "type": "file"
+    },
+    {
+      "bytes": 16727,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt",
+      "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172",
+      "type": "file"
+    },
+    {
+      "bytes": 264,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt",
+      "sha256": "db640ff2bd90c6abd6a4d3fbb351e0ee4d555417cf840492054d1cbb2ea85644",
+      "type": "file"
+    },
+    {
+      "bytes": 1065,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/NAM-A2-License.txt",
+      "sha256": "bbb84aa0a04089376ba052ea319fa025dbde1dfe01f25d4f209b8eb8f412f1b9",
+      "type": "file"
+    },
+    {
+      "bytes": 1845,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/NAM-A2-Notice.txt",
+      "sha256": "989cc98ff7cb62683a0236c5fc8fc5ebb879565fb35f24f592df2c3269df55bd",
+      "type": "file"
+    },
+    {
+      "bytes": 1072,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt",
+      "sha256": "ba9624e2138bc70749ccf6742b14ec9fac26b2197ca8de85c4d0bd4eeafa0a21",
+      "type": "file"
+    },
+    {
+      "bytes": 1170,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/QRCodeGenerator.txt",
+      "sha256": "ed2519cc763fe69c5cedceff0b69ea74f3d3a0b4cfa98e845ba1688469d0f433",
+      "type": "file"
+    },
+    {
+      "bytes": 11358,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/RobotoMono.txt",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "type": "file"
+    },
+    {
+      "bytes": 5563,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt",
+      "sha256": "79e349e71c7c849e238e0ad8c25af1dd8087af8010fc4a381b0178ef63bad816",
+      "type": "file"
+    },
+    {
+      "bytes": 3208,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/lucide.txt",
+      "sha256": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+      "type": "file"
+    },
+    {
+      "bytes": 1075,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/nlohmann-json.txt",
+      "sha256": "c0d068392ea65358b798b8c165103560f06e9e3b38c4ab4e2d8810a7b931af86",
+      "type": "file"
+    },
+    {
+      "bytes": 252211,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ThirdPartyNotices.json",
+      "sha256": "8cf6c9a4fbc3a4d8bda5e94aec2db789d344715172999c4d35da7a67758c32f0",
+      "type": "file"
+    },
+    {
+      "bytes": 243097,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ThirdPartyNotices.txt",
+      "sha256": "bdb2e598f35cb5bc81ea3f08926fb835ecfc90a29d5142f5cad2a78845a2cc1a",
+      "type": "file"
+    },
+    {
+      "bytes": 511,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/Tone3000Native.AUv2.control-shipping-report.json",
+      "sha256": "8bdb51935fb8c3939932b02d47b7ef44f9677be005b29733a24206fd66b00fb1",
+      "type": "file"
+    },
+    {
+      "bytes": 413,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/Tone3000Native.AUv2.control-shipping.json",
+      "sha256": "10766b6a550aa1fb168f1a377297b37d5a0f5c79b1be13b62b99fb18070e492b",
+      "type": "file"
+    },
+    {
+      "bytes": 615,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/Tone3000Native.inspector-capabilities.json",
+      "sha256": "1c8424fc5e8ed243243a49242539ddbb58e6a37727584bee9d21c5c038dcd3da",
+      "type": "file"
+    },
+    {
+      "bytes": 2652,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/pulp-build-info.json",
+      "sha256": "d6d9b0eea28af6cdd7a373ae616ae7a880ce703e554c791816d968c7d2352bd9",
+      "type": "file"
+    },
+    {
+      "bytes": 281,
+      "path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/upstream-source.json",
+      "sha256": "686a612c13199c7c4dd66a0d5d2e7459ec45eefc2dab136f0d8ad84acf5606d7",
+      "type": "file"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/VST3",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3",
+      "type": "directory"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents",
+      "type": "directory"
+    },
+    {
+      "bytes": 887,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Info.plist",
+      "sha256": "d7d1adf20f31f5da2ec0b8e84632714005078355a75bf11ea56c166a12dea624",
+      "type": "file"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/MacOS",
+      "type": "directory"
+    },
+    {
+      "bytes": 6572056,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/MacOS/TONE3000 Native Preview",
+      "sha256": "0e56a2ad3328b934848c56c3d7561725dec10b9a64b3b9766af09361469393e2",
+      "type": "file"
+    },
+    {
+      "bytes": 40067872,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/MacOS/libvellum-skia-dawn-provider-d7578929598a.dylib",
+      "sha256": "8ec77457224ea5eaab4c15b063ab595116709523f3c260a67603831483b2576c",
+      "type": "file"
+    },
+    {
+      "bytes": 9,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/PkgInfo",
+      "sha256": "2dd3e1e3827dc32b1cebae2ef19750f5019320fe632b9641dcad8566044926b1",
+      "type": "file"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources",
+      "type": "directory"
+    },
+    {
+      "bytes": 99863,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/AppIcon.icns",
+      "sha256": "89956d9e94353a6f91d4bb44376dc74d6a82c6e6b3e4daea7435bf304e31742c",
+      "type": "file"
+    },
+    {
+      "bytes": 1066,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/LICENSE",
+      "sha256": "88d4908d7343898f682e47e70f4288728006ed650dbf79e8940c709d55b76326",
+      "type": "file"
+    },
+    {
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices",
+      "type": "directory"
+    },
+    {
+      "bytes": 11362,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt",
+      "sha256": "03379001a7b12a2ec997a25554247d985270b353c10d5bafee9ac8d6519820b7",
+      "type": "file"
+    },
+    {
+      "bytes": 1517,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt",
+      "sha256": "51928dce36213c5333ba3172e847d735d4c6e9b7ff2722a326c49067155b82eb",
+      "type": "file"
+    },
+    {
+      "bytes": 2193,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt",
+      "sha256": "c87b7f8ee88f6195e91743820c00354833583aef091b72e2d4a49c8e28e798a0",
+      "type": "file"
+    },
+    {
+      "bytes": 16727,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt",
+      "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172",
+      "type": "file"
+    },
+    {
+      "bytes": 264,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt",
+      "sha256": "db640ff2bd90c6abd6a4d3fbb351e0ee4d555417cf840492054d1cbb2ea85644",
+      "type": "file"
+    },
+    {
+      "bytes": 1065,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/NAM-A2-License.txt",
+      "sha256": "bbb84aa0a04089376ba052ea319fa025dbde1dfe01f25d4f209b8eb8f412f1b9",
+      "type": "file"
+    },
+    {
+      "bytes": 1845,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/NAM-A2-Notice.txt",
+      "sha256": "989cc98ff7cb62683a0236c5fc8fc5ebb879565fb35f24f592df2c3269df55bd",
+      "type": "file"
+    },
+    {
+      "bytes": 1072,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt",
+      "sha256": "ba9624e2138bc70749ccf6742b14ec9fac26b2197ca8de85c4d0bd4eeafa0a21",
+      "type": "file"
+    },
+    {
+      "bytes": 1170,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/QRCodeGenerator.txt",
+      "sha256": "ed2519cc763fe69c5cedceff0b69ea74f3d3a0b4cfa98e845ba1688469d0f433",
+      "type": "file"
+    },
+    {
+      "bytes": 11358,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/RobotoMono.txt",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "type": "file"
+    },
+    {
+      "bytes": 5563,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt",
+      "sha256": "79e349e71c7c849e238e0ad8c25af1dd8087af8010fc4a381b0178ef63bad816",
+      "type": "file"
+    },
+    {
+      "bytes": 3208,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/lucide.txt",
+      "sha256": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+      "type": "file"
+    },
+    {
+      "bytes": 1075,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/nlohmann-json.txt",
+      "sha256": "c0d068392ea65358b798b8c165103560f06e9e3b38c4ab4e2d8810a7b931af86",
+      "type": "file"
+    },
+    {
+      "bytes": 252215,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ThirdPartyNotices.json",
+      "sha256": "dd70b001d7a733ce954191c149d742ec26410213146055cff5793071d22722f5",
+      "type": "file"
+    },
+    {
+      "bytes": 243099,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ThirdPartyNotices.txt",
+      "sha256": "f96740c6374ef22f4d1ef80704a51b9ea4ace2cd6f881dea056e6baec542e396",
+      "type": "file"
+    },
+    {
+      "bytes": 508,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/Tone3000Native.VST3.control-shipping-report.json",
+      "sha256": "d1369a23727743c1a7d8ed06154a8b791d0e9d93607ff0324d16797f6796cef3",
+      "type": "file"
+    },
+    {
+      "bytes": 415,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/Tone3000Native.VST3.control-shipping.json",
+      "sha256": "11a6e6c698d6c5177f979307dca3cba088ed1103e5c1ca4fc75e39602d62bda8",
+      "type": "file"
+    },
+    {
+      "bytes": 615,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/Tone3000Native.inspector-capabilities.json",
+      "sha256": "1c8424fc5e8ed243243a49242539ddbb58e6a37727584bee9d21c5c038dcd3da",
+      "type": "file"
+    },
+    {
+      "bytes": 2654,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/pulp-build-info.json",
+      "sha256": "c54f99d03782eff5722ca84738406cacab08912ca00bdab6038e9aec51f169db",
+      "type": "file"
+    },
+    {
+      "bytes": 281,
+      "path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/upstream-source.json",
+      "sha256": "686a612c13199c7c4dd66a0d5d2e7459ec45eefc2dab136f0d8ad84acf5606d7",
+      "type": "file"
+    }
+  ],
+  "pulp_sdk": {
+    "source_commit": "235132f6f963a7aed8a2f1f8505a7eb780dca90f",
+    "version": "1.321.0"
+  },
+  "schema": "tone3000.v005.stage-manifest.v1",
+  "source_commit": "c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f",
+  "stage_root": "tone3000-v005-cpu-stage-c5f4044e73f9",
+  "vellum": {
+    "version": "0.2.13"
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "bundles": {
+    "AAX": {
+      "bundle_path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin",
+      "main_executable_bytes": 7543064,
+      "main_executable_path": "Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/MacOS/TONE3000 Native Preview",
+      "main_executable_sha256": "96540e563b1a44f529333b1d7db1ecfe3a26fcd074b4a6827c25fccd093be5d3"
+    },
+    "AUv2": {
+      "bundle_path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component",
+      "main_executable_bytes": 6520168,
+      "main_executable_path": "Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/MacOS/TONE3000 Native Preview",
+      "main_executable_sha256": "e6bcda394e01efc287b558b32136a14fa0e38f583e5883c3f4c8588023cc0fcf"
+    },
+    "CLAP": {
+      "bundle_path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap",
+      "main_executable_bytes": 6598440,
+      "main_executable_path": "Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview",
+      "main_executable_sha256": "d9454fa9ba5c654c5bc40d07cebb236272a2b0f7f75df85b78bb0f12120751e5"
+    },
+    "Standalone": {
+      "bundle_path": "Applications/TONE3000 Native Preview.app",
+      "main_executable_bytes": 8456120,
+      "main_executable_path": "Applications/TONE3000 Native Preview.app/Contents/MacOS/TONE3000 Native Preview",
+      "main_executable_sha256": "c909f88956d6f2f39f85bb91327d47b2625a221090dfd49e7d892252d4d28527"
+    },
+    "VST3": {
+      "bundle_path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3",
+      "main_executable_bytes": 6572056,
+      "main_executable_path": "Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/MacOS/TONE3000 Native Preview",
+      "main_executable_sha256": "0e56a2ad3328b934848c56c3d7561725dec10b9a64b3b9766af09361469393e2"
+    }
+  },
+  "pulp_sdk": {
+    "source_commit": "235132f6f963a7aed8a2f1f8505a7eb780dca90f",
+    "version": "1.321.0"
+  },
+  "schema": "tone3000.v005.bundle-map.v1",
+  "source_commit": "c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f",
+  "vellum": {
+    "version": "0.2.13"
+  }
+}

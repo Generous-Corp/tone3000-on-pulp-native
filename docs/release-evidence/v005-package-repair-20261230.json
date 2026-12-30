@@ -4,26 +4,31 @@
   "version": "0.0.5",
   "source_commit": "c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f",
   "pulp_sdk": {
-    "version": "1.330.0",
-    "archive_sha256": "e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050",
-    "source_commit": "4cecd5753c73022ff79d78e05cd6b81bcb584ed1",
-    "vellum_version": "0.2.15",
-    "vellum_archive_sha256": "fbadf81bcfe043f301a6212d7ea6dce6d4cfd24db620c11cf1e47cd5f133ec1a"
+    "version": "1.321.0",
+    "archive_sha256": "6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624",
+    "source_commit": "235132f6f963a7aed8a2f1f8505a7eb780dca90f",
+    "vellum_version": "0.2.13",
+    "vellum_archive_sha256": "9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98"
   },
   "package": {
-    "file": "TONE3000-0.0.5-unsigned-cpio-fullbom-20261230122308.pkg",
-    "bytes": 95073498,
-    "sha256": "ef2bf8fcd30fe892bc9f32761298dc0473fe28b6822532f77aee6a956bcaccbc",
+    "file": "stage tree only before signing",
+    "bytes": null,
+    "sha256": null,
     "payload_entries": 166,
     "appledouble_entries": 0,
-    "bom": "mkbom full manifest from expanded payload, with modes and ownership"
+    "bom": "mkbom full manifest from expanded payload, with modes and ownership",
+    "bom_artifact": "docs/release-evidence/v005-candidate-20261230/tone3000-v005-stage.bom",
+    "bom_sha256": "b3ba6dfed7fda31d84436b554ea329f2ca6002576555546e200b4414c6176290",
+    "bom_text_artifact": "docs/release-evidence/v005-candidate-20261230/tone3000-v005-stage.bom.txt",
+    "path_hash_manifest": "docs/release-evidence/v005-candidate-20261230/stage-path-hash-manifest.json",
+    "bundle_path_hash_manifest": "docs/release-evidence/v005-candidate-20261230/bundle-path-hash-manifest.json"
   },
   "bundle_main_sha256": {
-    "Standalone": "1c1537167a30b3375a6ba49a09509ab5ac78e7f57308a73599122a4c339757a4",
-    "AUv2": "91e81eed9d5919c56df5d948fe9c5ca45b6c0e0d08c2921649f1e3228fc4f2b5",
-    "VST3": "81d3d62af1ddfc28d5e338c2f44969722b36a32b4da07d23e9d3f08d1521fa8c",
-    "CLAP": "163d54c8a205977e3553cdf0d7fbe166d9c5efb37da6c43553929f7b06a38496",
-    "AAX": "e7fe89ffc97e506d71d0cc2b1c0adadfc5428df36bc68f786a22e7b0fb360906"
+    "AAX": "96540e563b1a44f529333b1d7db1ecfe3a26fcd074b4a6827c25fccd093be5d3",
+    "AUv2": "e6bcda394e01efc287b558b32136a14fa0e38f583e5883c3f4c8588023cc0fcf",
+    "CLAP": "d9454fa9ba5c654c5bc40d07cebb236272a2b0f7f75df85b78bb0f12120751e5",
+    "Standalone": "c909f88956d6f2f39f85bb91327d47b2625a221090dfd49e7d892252d4d28527",
+    "VST3": "0e56a2ad3328b934848c56c3d7561725dec10b9a64b3b9766af09361469393e2"
   },
   "verification": {
     "pkgutil_payload_files_exit": 0,
@@ -33,7 +38,8 @@
     "expanded_appledouble_count": 0,
     "all_five_bundle_roots_present": true,
     "all_five_main_hashes_match_build": true,
-    "forbidden_marker_scan": "passed on governed v0.0.5 build"
+    "forbidden_marker_scan": "passed on governed v0.0.5 build",
+    "source_to_binary_manifest": "docs/release-evidence/v005-candidate-20261230/bundle-path-hash-manifest.json"
   },
   "release_gates": {
     "signed": false,
