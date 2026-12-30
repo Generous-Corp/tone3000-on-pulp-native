@@ -72,7 +72,8 @@ jobs:
           python3 -B "$project/tools/release/test_a2_provider.py"
           cmake -S "$project/native" -B "$build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.4 -DPulp_DIR="$T3K_SDK_ROOT/lib/cmake/Pulp"
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.4 -DPulp_DIR="$T3K_SDK_ROOT/lib/cmake/Pulp" \
+            -DT3K_REQUIRE_A2_PROVIDER=ON
           "$infra/tools/ci/governed-build.sh" cmake --build "$build" --target \
             Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP \
             tone3000-test-a2-callback-timing tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle \

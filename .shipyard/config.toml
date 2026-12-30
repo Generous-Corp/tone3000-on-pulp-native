@@ -9,6 +9,15 @@ base_branch = "main"
 [validation]
 pr_gates = false
 
+# GitHub Actions owns the required macOS verdict for this repository. Keep a
+# local target declared so Shipyard can hand off and track PRs without silently
+# treating the repository as targetless. It remains opt-in because the hosted
+# acceptance workflow is the release gate.
+[targets.mac]
+backend = "local"
+platform = "macos-arm64"
+default = false
+
 [auto_merge]
 fleet_review_required = true
 reviewer_signers = ["pulp-review", "infra-review2"]
