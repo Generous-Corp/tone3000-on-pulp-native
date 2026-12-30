@@ -1,5 +1,39 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 v0.0.5 exact-build package repair
+
+The active release line is **v0.0.5**. The exact source head is
+`c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f`, with Pulp SDK `1.330.0` and
+Vellum `0.2.15`. The governed arm64 build produced all five formats, each with
+bundle version `0.0.5`. The package repair retained those exact bundle bytes
+while rebuilding the component payload without the `com.apple.provenance`
+AppleDouble members that `pkgbuild` placed in the original cpio archive.
+
+The repaired diagnostic package is
+`TONE3000-0.0.5-unsigned-cpio-fullbom-20261230122308.pkg`, 95,073,498 bytes,
+SHA-256 `ef2bf8fcd30fe892bc9f32761298dc0473fe28b6822532f77aee6a956bcaccbc`.
+`pkgutil --payload-files` reports 166 entries with zero `._*` members, and
+`pkgutil --expand-full` reproduces zero AppleDouble files. Its full BOM retains
+file modes and ownership. The five main executable hashes match the governed
+build exactly:
+
+| Format | Main executable SHA-256 |
+| --- | --- |
+| Standalone | `1c1537167a30b3375a6ba49a09509ab5ac78e7f57308a73599122a4c339757a4` |
+| AUv2 | `91e81eed9d5919c56df5d948fe9c5ca45b6c0e0d08c2921649f1e3228fc4f2b5` |
+| VST3 | `81d3d62af1ddfc28d5e338c2f44969722b36a32b4da07d23e9d3f08d1521fa8c` |
+| CLAP | `163d54c8a205977e3553cdf0d7fbe166d9c5efb37da6c43553929f7b06a38496` |
+| AAX | `e7fe89ffc97e506d71d0cc2b1c0adadfc5428df36bc68f786a22e7b0fb360906` |
+
+The evidence receipt is
+`docs/release-evidence/v005-package-repair-20261230.json`, SHA-256
+`515a598c6e62f7fc13d9eb7442d7b3bc52aa4ebb026be0eb5669fe0376761d4d`.
+This package is diagnostic and unsigned. It is not a release artifact until
+the authorized no-Fusion PACE sign-only route, strict Apple signing,
+notarization, stapling, Gatekeeper verification and live Logic, REAPER and Pro
+Tools receipts are complete. A2 realtime GPU support remains unclaimed until
+the calibrated provider timing and live proof pass.
+
 ## 2026-12-30 v0.0.5 candidate build and A2 boundary
 
 After PR 208's sign-in retry fix and PR 209's version bump merged, `origin/main`

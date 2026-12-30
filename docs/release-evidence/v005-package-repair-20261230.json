@@ -1,0 +1,47 @@
+{
+  "schema": "tone3000.v005.package-repair.v1",
+  "status": "diagnostic_unsigned_only",
+  "version": "0.0.5",
+  "source_commit": "c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f",
+  "pulp_sdk": {
+    "version": "1.330.0",
+    "archive_sha256": "e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050",
+    "source_commit": "4cecd5753c73022ff79d78e05cd6b81bcb584ed1",
+    "vellum_version": "0.2.15",
+    "vellum_archive_sha256": "fbadf81bcfe043f301a6212d7ea6dce6d4cfd24db620c11cf1e47cd5f133ec1a"
+  },
+  "package": {
+    "file": "TONE3000-0.0.5-unsigned-cpio-fullbom-20261230122308.pkg",
+    "bytes": 95073498,
+    "sha256": "ef2bf8fcd30fe892bc9f32761298dc0473fe28b6822532f77aee6a956bcaccbc",
+    "payload_entries": 166,
+    "appledouble_entries": 0,
+    "bom": "mkbom full manifest from expanded payload, with modes and ownership"
+  },
+  "bundle_main_sha256": {
+    "Standalone": "1c1537167a30b3375a6ba49a09509ab5ac78e7f57308a73599122a4c339757a4",
+    "AUv2": "91e81eed9d5919c56df5d948fe9c5ca45b6c0e0d08c2921649f1e3228fc4f2b5",
+    "VST3": "81d3d62af1ddfc28d5e338c2f44969722b36a32b4da07d23e9d3f08d1521fa8c",
+    "CLAP": "163d54c8a205977e3553cdf0d7fbe166d9c5efb37da6c43553929f7b06a38496",
+    "AAX": "e7fe89ffc97e506d71d0cc2b1c0adadfc5428df36bc68f786a22e7b0fb360906"
+  },
+  "verification": {
+    "pkgutil_payload_files_exit": 0,
+    "pkgutil_payload_files_count": 166,
+    "pkgutil_appledouble_count": 0,
+    "pkgutil_expand_full_exit": 0,
+    "expanded_appledouble_count": 0,
+    "all_five_bundle_roots_present": true,
+    "all_five_main_hashes_match_build": true,
+    "forbidden_marker_scan": "passed on governed v0.0.5 build"
+  },
+  "release_gates": {
+    "signed": false,
+    "notarized": false,
+    "stapled": false,
+    "gatekeeper_verified": false,
+    "pace_sign_only": "external authorized route still required",
+    "a2_realtime_gpu": "unclaimed pending calibrated provider timing and live proof",
+    "live_logic_reaper_pro_tools": "open"
+  }
+}
