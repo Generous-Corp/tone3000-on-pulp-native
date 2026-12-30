@@ -59,8 +59,9 @@ settings, model load, reopen and logout observations, followed by Astra final
 release review and the guarded public draft-to-public promotion. A2 GPU
 realtime remains unclaimed. The next engineering lane is the official A2 GPU
 provider and SDK, with calibrated timing and eligibility evidence required
-before any GPU claim. The CPU UI no longer reports “A2 setup untested”.
-When an approved A2 GPU provider and calibrated timing records exist, update
+before any GPU claim. The CPU matrix is evidence for the CPU path only.
+The exact live UI wording remains part of host verification. When an approved
+A2 GPU provider and calibrated timing records exist, update
 the eligibility copy and release contract in a separate reviewed change.
 M5s has also marked the private handoff open pending the owner decision on the
 A1 opt-in and the fleet publication go. This is an ownership gate, not evidence
