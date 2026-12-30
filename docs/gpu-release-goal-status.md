@@ -2,14 +2,15 @@
 
 ## 2026-12-30 v0.0.5 candidate build and A2 boundary
 
-After PR 208's sign-in retry fix and PR 209's version bump merged, `origin/main`
-is `f55122528ae9eb71524b00b9f37b6573af0863f8`. A governed Release arm64 build
+After PR 208's sign-in retry fix, PR 209's version bump, PR 210's build-evidence
+ledger, and PR 212's offline catalog retry fix merged, `origin/main` is
+`c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f`. A governed Release arm64 build
 used the official Pulp v1.330.0 macOS SDK archive
 (`e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050`) with
 `T3K_REQUIRE_A2_PROVIDER=ON`, `T3K_BUILD_VERSION=0.0.5`, and the offline test
 catalog client. CMake defined `T3K_HAS_A2_PROVIDER_API=1`.
 
-The four locally available bundles all report version `0.0.5` and passed the
+The four previously captured candidate bundles all report version `0.0.5` and passed the
 SDK self-contained bundle checks. Their main executable sizes and SHA-256 pins
 are:
 
@@ -30,7 +31,10 @@ A2 realtime support, and the private blocking-readback probe remains excluded.
 
 No AAX bundle was built in this pass because the external AAX SDK is not
 present. These are local validation bytes without Apple Developer ID
-distribution signing, not a release package.
+distribution signing, not a release package. A fresh candidate build from
+`c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f` is in progress. Its bundle hashes
+and focused test receipts will be added only after the governed build exits
+successfully.
 Signing, notarization, live Logic/REAPER/Pro Tools receipts and publication
 remain open for the v0.0.5 release line.
 
