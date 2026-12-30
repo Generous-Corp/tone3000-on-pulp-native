@@ -39,7 +39,9 @@ CatalogSession::State CatalogSession::snapshot() const {
 
 CatalogSession::View CatalogSession::view() const {
   std::lock_guard lock(stateMutex_);
-  return {state_.grant.access, state_.status, state_.working > 0, state_.revision};
+  const auto& grant = state_.grant;
+  return {grant.access, state_.status, !grant.access.empty() || !grant.refresh.empty(),
+          state_.working > 0, state_.revision};
 }
 
 std::uint64_t CatalogSession::revision() const {
@@ -130,14 +132,6 @@ void CatalogSession::renewWhenDue() {
   if (!submit("TONE3000 sign-in", [this] { token(); })) defer(snapshot().account);
 }
 
-void CatalogSession::reject(std::string_view access) {
-  std::lock_guard lock(stateMutex_);
-  if (access.empty() || state_.grant.access != access) return;
-  state_.grant.access.clear();
-  state_.status = "Sign-in expired";
-  ++state_.revision;
-}
-
 bool CatalogSession::accept(CatalogGrant grant) {
   std::lock_guard store(storeMutex_);
   bool saved = false;
@@ -196,7 +190,7 @@ void CatalogSession::defer(std::uint64_t account) {
   if (state_.account != account) return;
   ++state_.revision;
   state_.nextRenewal = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-  state_.status = "Could not restore TONE3000 sign-in";
+  state_.status = catalogUnreachable;
 }
 
 CatalogSession::Saved CatalogSession::syncWithStore(const State& seen) {

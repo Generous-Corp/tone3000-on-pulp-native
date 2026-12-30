@@ -3,10 +3,41 @@
 #include <json.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 namespace t3k::fixtures {
 using Json = nlohmann::json;
+
+// A small two-layer WaveNet. The SDK checks the weight count, so grow the
+// list until the caller's check accepts it.
+template <class Accepts>
+std::vector<std::uint8_t> a1Bytes(Accepts accepts) {
+  Json layer = {{"input_size", 1}, {"condition_size", 1}, {"channels", 2}, {"kernel_size", 3},
+                {"head_size", 1}, {"head_bias", false}, {"activation", "Tanh"}, {"gated", false},
+                {"dilations", {1, 64, 512, 130}}};
+  auto second = layer;
+  second["dilations"] = {2, 300};
+  second["head_bias"] = true;
+  second["head_size"] = 1;
+  layer["head_size"] = 2;
+  second["input_size"] = 2;
+  Json model = {{"version", "0.5.4"}, {"architecture", "WaveNet"}, {"sample_rate", 48000},
+                {"config", {{"layers", {layer, second}}, {"head", nullptr}, {"head_scale", 1.0}}}};
+  Json weights = Json::array();
+  std::vector<std::uint8_t> bytes;
+  std::uint32_t seed = 1;
+  do {
+    seed = seed * 1664525u + 1013904223u;
+    weights.push_back(0.9f * (static_cast<float>(seed >> 8) / 8388608.0f - 1.0f));
+    model["weights"] = weights;
+    model["weights"].push_back(1.0f);
+    const auto text = model.dump();
+    bytes.assign(text.begin(), text.end());
+    if (weights.size() >= 1000) throw std::runtime_error("no weight count was accepted");
+  } while (!accepts(bytes));
+  return bytes;
+}
 
 inline Json a2WaveNet(int channels) {
   Json layer = {

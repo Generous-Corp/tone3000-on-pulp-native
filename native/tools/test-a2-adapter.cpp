@@ -233,7 +233,7 @@ struct NamStageTestAccess {
               node->a2Status().refusal == GpuA2Refusal::NoRecord,
           "diagnostic node must remain an uncalibrated CPU model");
     check(node->prepareReserve(Json::parse(bytes), index) &&
-              (worker ? node->startA2Transport(runtime.lead, runtime.ring, worker)
+              (worker ? node->startOwnTransport(runtime.lead, runtime.ring, worker)
                       : node->startTransport(runtime.lead, runtime.ring, false)),
           "could not prepare diagnostic delay path");
     return node;
@@ -1328,30 +1328,9 @@ void poisonClears(nam::DSP& poisoned, nam::DSP& clean, unsigned history) {
 
 // The history an A1 model needs follows its layers. One block less must show.
 void a1History() {
-  Json layer = {{"input_size", 1}, {"condition_size", 1}, {"channels", 2}, {"kernel_size", 3},
-                {"head_size", 1}, {"head_bias", false}, {"activation", "Tanh"}, {"gated", false},
-                {"dilations", {1, 64, 512, 130}}};
-  auto second = layer;
-  second["dilations"] = {2, 300};
-  second["head_bias"] = true;
-  second["head_size"] = 1;
-  layer["head_size"] = 2;
-  second["input_size"] = 2;
-  Json model = {{"version", "0.5.4"}, {"architecture", "WaveNet"}, {"sample_rate", 48000},
-                {"config", {{"layers", {layer, second}}, {"head", nullptr}, {"head_scale", 1.0}}}};
-  Json weights = Json::array();
-  Bytes bytes;
-  // The SDK checks the weight count, so grow the list until it accepts.
-  std::uint32_t seed = 1;
-  do {
-    seed = seed * 1664525u + 1013904223u;
-    weights.push_back(0.9f * (static_cast<float>(seed >> 8) / 8388608.0f - 1.0f));
-    model["weights"] = weights;
-    model["weights"].push_back(1.0f);
-    const auto text = model.dump();
-    bytes.assign(text.begin(), text.end());
-    check(weights.size() < 1000, "no weight count was accepted");
-  } while (describeGpuModel(bytes).eligibility != GpuEligibility::Eligible);
+  const auto bytes = t3k::fixtures::a1Bytes(
+      [](const Bytes& candidate) { return describeGpuModel(candidate).eligibility == GpuEligibility::Eligible; });
+  const auto model = Json::parse(bytes);
   // 2 * (1 + 64 + 512 + 130 + 2 + 300) = 2018 samples.
   const auto blocks = NamStageTestAccess::warmBlocks(bytes);
   check(blocks == 16 && NamStageTestAccess::warmBlocks(1, {1}) == 1, "wrong A1 history length");

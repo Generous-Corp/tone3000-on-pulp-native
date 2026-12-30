@@ -17,10 +17,10 @@
 
 namespace t3k {
 
-// Which thread hands A2 blocks to the GPU. The SDK's own worker runs at the
+// Which thread hands blocks to the GPU. The SDK's own worker runs at the
 // user-interactive class and can wake several milliseconds late.
 enum class A2WorkerMode : std::uint8_t {
-  none,        // no A2 transport
+  none,        // no transport, or a test that drives it
   realtime,    // this file's thread, with a time constraint policy
   sdk_fallback // the system refused the policy or the thread
 };
@@ -34,9 +34,9 @@ constexpr const char* a2WorkerModeName(A2WorkerMode mode) noexcept {
   return "none";
 }
 
-// One thread per prepared A2 node. A shared thread would let one instance's
+// One thread per prepared GPU node. A shared thread would let one instance's
 // slow hand-over delay the others, and would need its own lifetime across
-// instances. Four threads at most, because A2GpuLease admits four streams.
+// instances. A2GpuLease admits four A2 streams. A1 streams have no such limit.
 //
 // start() and stop() belong to the control thread, post() to the audio writer.
 // The step runs only between begin() and the return of stop(), so its context
@@ -52,7 +52,7 @@ public:
   ~A2Worker() { stop(); }
 
   // Calling thread only. An eighth of a block to collect and submit, finished
-  // within a quarter. Four instances then ask for at most half of one core.
+  // within a quarter. Every four instances ask for at most half of one core.
   // macOS raises a computation below half the constraint, so keep that ratio.
   //
   // The SDK wants an external pump on the audio workgroup or at the
@@ -98,7 +98,8 @@ public:
 
   // Creates the thread and waits until it holds the policy. False leaves no
   // thread behind, and the caller uses the SDK's worker instead.
-  bool start(std::uint64_t blockNs, Policy policy = setTimeConstraint) noexcept {
+  bool start(std::uint64_t blockNs, Policy policy = setTimeConstraint,
+             const char* name = "tone3000.a2.worker") noexcept {
 #if defined(__APPLE__)
     if (thread_.joinable() || !blockNs || !policy) return false;
     wake_ = dispatch_semaphore_create(0);
@@ -113,7 +114,7 @@ public:
     running_.store(true, std::memory_order_relaxed);
     admitted_ = false;
     try {
-      thread_ = std::thread([this, blockNs, policy] { run(blockNs, policy); });
+      thread_ = std::thread([this, blockNs, policy, name] { run(blockNs, policy, name); });
     } catch (const std::exception&) {
       running_.store(false, std::memory_order_relaxed);
       freeSemaphores();
@@ -128,6 +129,7 @@ public:
 #else
     (void)blockNs;
     (void)policy;
+    (void)name;
     return false;
 #endif
   }
@@ -186,8 +188,8 @@ private:
       if (*semaphore) dispatch_release(std::exchange(*semaphore, nullptr));
   }
 
-  void run(std::uint64_t blockNs, Policy policy) noexcept {
-    pthread_setname_np("tone3000.a2.worker");
+  void run(std::uint64_t blockNs, Policy policy, const char* name) noexcept {
+    pthread_setname_np(name);
     admitted_ = policy(blockNs);
     const bool admitted = admitted_;
     dispatch_semaphore_signal(admission_);

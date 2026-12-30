@@ -186,6 +186,13 @@ struct RenderShadowReport {
     return "unavailable";
   }
 
+  // Which thread drives the transport. The flag above stays 0 beside our own.
+  template <typename Node>
+  static const char* transportWorker(const Node& node) noexcept {
+    if constexpr (requires { node.workerMode(); }) return a2WorkerModeName(node.workerMode());
+    return "unavailable";
+  }
+
   static const char* renderQos() noexcept {
 #if defined(__APPLE__)
     switch (qos_class_self()) {
@@ -227,6 +234,7 @@ struct RenderShadowReport {
                << " input_dropped=" << shadow.shadow_input_dropped
                << " resyncs=" << shadow.shadow_resyncs
                << " worker_interactive_qos=" << transportQos(transport)
+               << " transport_worker=" << transportWorker(node)
                << " render_thread_qos=" << renderThreadQos << '\n';
       }
     }

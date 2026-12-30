@@ -7,10 +7,14 @@
 #include <NAM/get_dsp.h>
 #include <NAM/slimmable.h>
 #include <json.hpp>
+#include <algorithm>
+#include <array>
+#include <chrono>
 #include <iostream>
 #include <pulp/gpu_audio/gpu_audio_transport.hpp>
 #include <pulp/gpu_audio/gpu_neural_model.hpp>
 #include <stdexcept>
+#include <thread>
 
 void checkA2ProductionPath();
 
@@ -41,6 +45,20 @@ struct ControlledTransport : GpuAudioTransport {
 #undef GpuNeuralRealtimeNode
 #include "A2Fixture.hpp"
 
+namespace t3k {
+struct NamStageTestAccess {
+  static std::unique_ptr<GpuNam> createA1(const std::vector<std::uint8_t>& bytes, nam::DSP& cpu, bool run,
+                                          A2Worker::Policy policy) {
+    std::string_view problem;
+    auto node = GpuNam::create(bytes, cpu, problem, GpuNam::ShadowPolicy::Worker, run, nullptr, false, policy);
+    if (!node || !problem.empty()) throw std::runtime_error("create refused a running provider");
+    return node;
+  }
+  static bool ownWorkerRuns(const GpuNam& node) { return node.worker_.active(); }
+  static auto transport(const GpuNam& node) { return node.transport_.stats(); }
+};
+} // namespace t3k
+
 namespace {
 using namespace t3k;
 using namespace pulp::gpu_audio;
@@ -61,9 +79,72 @@ std::unique_ptr<GpuNam> create(const std::vector<std::uint8_t>& bytes, nam::DSP&
   check(node && refusal == GpuA2Refusal::None && problem.empty(), "createA2 refused a running provider");
   return node;
 }
+
+bool eventually(auto condition) {
+  for (int i = 0; i < 5000 && !condition(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  return condition();
+}
+
+// An A1 stream runs on our thread too, or on the SDK's when macOS refuses the
+// policy. Either one must serve each block, and neither counts as an A2 worker.
+void checkA1Worker() {
+  const auto bytes = fixtures::a1Bytes([](const std::vector<std::uint8_t>& candidate) {
+    return describeGpuModel(candidate).eligibility == GpuEligibility::Eligible;
+  });
+  const auto run = [&](bool worker, A2Worker::Policy policy) {
+    auto cpu = nam::get_dsp(nlohmann::json::parse(bytes));
+    cpu->ResetAndPrewarm(48000, A2Model::blockSize);
+    auto node = NamStageTestAccess::createA1(bytes, *cpu, worker, policy);
+    const auto mode = node->workerMode();
+    check(NamStageTestAccess::ownWorkerRuns(*node) == (mode == A2WorkerMode::realtime) &&
+              eventually([&] {
+                return NamStageTestAccess::transport(*node).worker_interactive_qos ==
+                       (mode == A2WorkerMode::sdk_fallback);
+              }),
+          "an A1 transport had no worker or two");
+    check(node->a2WorkerMode() == A2WorkerMode::none && a2::Host{}.status(node.get()).worker == A2WorkerMode::none,
+          "an A1 stream counted as an A2 worker");
+    check(node->latencySamples() == GpuNam::latency, "the worker changed the A1 latency");
+    GpuRigProtection protection;
+    unsigned sent = 0;
+    const auto serve = [&] {
+      std::array<NAM_SAMPLE, A2Model::blockSize> input{}, output{};
+      input.fill(0.1f);
+      node->processBlock(input.data(), output.data(), A2Model::blockSize, protection);
+      ++sent;
+      // Wait for the work, not the clock, so a busy Mac cannot fail this.
+      return !worker || eventually([&] { return NamStageTestAccess::transport(*node).produced_blocks >= sent; });
+    };
+    for (unsigned block = 0; block < 40; ++block) check(serve(), "a worker did not serve an A1 block");
+    if (mode == A2WorkerMode::realtime) {
+      // An idle thread looks again only after 250 ms. A post must wake it. The
+      // best of three keeps one late wake-up on a busy Mac from failing this.
+      auto fastest = std::chrono::steady_clock::duration::max();
+      for (int i = 0; i < 3; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        const auto start = std::chrono::steady_clock::now();
+        check(serve(), "an idle worker did not serve an A1 block");
+        fastest = std::min(fastest, std::chrono::steady_clock::now() - start);
+      }
+      check(fastest < std::chrono::milliseconds(100), "an A1 block did not wake its idle worker");
+    }
+    if (!worker) check(!NamStageTestAccess::transport(*node).produced_blocks, "a transport ran without a worker");
+    node->stopWorker();
+    check(!NamStageTestAccess::ownWorkerRuns(*node), "the A1 worker outlived its transport");
+    return mode;
+  };
+  check(run(true, [](std::uint64_t) noexcept { return false; }) == A2WorkerMode::sdk_fallback,
+        "a refused time constraint did not leave A1 on the SDK worker");
+  check(run(false, A2Worker::setTimeConstraint) == A2WorkerMode::none, "a test without a worker got one");
+#if defined(__APPLE__)
+  check(run(true, A2Worker::setTimeConstraint) == A2WorkerMode::realtime, "A1 did not start the real-time worker");
+#endif
+  std::cout << "a1_worker_selection=3 simulated_provider=1 simulated_refusal=1\n";
+}
 } // namespace
 
 void checkA2ProductionPath() {
+  checkA1Worker();
   const auto bytes = fixtures::a2SignalBytes();
   auto cpu = nam::get_dsp(nlohmann::json::parse(bytes));
   cpu->Reset(48000, A2Model::blockSize);

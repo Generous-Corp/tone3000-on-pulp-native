@@ -10,6 +10,7 @@
 #include <optional>
 #include <semaphore>
 #include <thread>
+#include <vector>
 
 namespace {
 using namespace std::chrono_literals;
@@ -181,7 +182,6 @@ void oneRenewalAtATime() {
   one.join();
   two.join();
   require(first == "a2" && second == "a2" && f.server->requests == 1, "two refused requests renewed twice");
-  host.session->reject("a1");
   require(host.session->token("a1") == "a2" && host.session->view().access == "a2" && f.server->requests == 1,
           "a late refusal of an old token cost the new one");
 }
@@ -246,7 +246,7 @@ void rejectionAndNetwork() {
     host.session->renewWhenDue();
     settle(*host.session);
   }
-  require(f.server->requests == 1 && f.store->refresh() == "r1" && host.session->view().access.empty(),
+  require(f.server->requests == 1 && f.store->refresh() == "r1" && host.session->view().signedIn,
           "a network failure lost the sign-in or was retried on every frame");
   f.server->offline = false;
   require(host.session->token() == "a2", "the sign-in did not work again once online");
@@ -260,6 +260,65 @@ void rejectionAndNetwork() {
   f.server->current = "gone";
   require(host.session->token("a4").empty() && !f.store->saved && host.session->view().access.empty(),
           "a refused sign-in was kept");
+}
+
+struct Reply {
+  std::string error;
+  bool needsSignIn = false;
+};
+
+void requestsRetryOnce() {
+  Fixture f;
+  f.store->saved = grant("a1", "r1");
+  auto host = f.open();
+  std::vector<std::string> used;
+  std::string accepted = "a2", answer;
+  const auto fetch = [&](const std::string& token) {
+    used.push_back(token);
+    return token == accepted ? Reply{answer} : Reply{"refused", true};
+  };
+  const auto run = [&] {
+    used.clear();
+    return withCatalogToken(*host.session, fetch);
+  };
+  accepted.clear();
+  require(run().error.empty() && used == std::vector<std::string>{""}, "a signed-out request was not sent once");
+  accepted = "a2";
+  require(run().needsSignIn && used == std::vector<std::string>{""} && f.server->requests == 0,
+          "a refused signed-out request was tried again");
+  accepted = "a2";
+  host.session->restore();
+  settle(*host.session);
+  auto reply = run();
+  require(reply.error.empty() && used == std::vector<std::string>{"a1", "a2"} && f.server->requests == 1,
+          "a refused token was not renewed for one more try");
+  answer = "no such tone";
+  reply = run();
+  require(reply.error == answer && used == std::vector<std::string>{"a2"} && f.server->requests == 1,
+          "an error other than a refusal was tried again");
+  accepted = "none";
+  reply = run();
+  require(!reply.needsSignIn && reply.error.starts_with("TONE3000 refused the request.") && used.size() == 2 && host.session->view().signedIn,
+          "a second refusal was retried again or ended the session");
+
+  f.server->offline = true;
+  reply = run();
+  require(!reply.needsSignIn && reply.error == t3k::catalogUnreachable && used.size() == 1 &&
+              host.session->view().signedIn && f.store->saved, "being offline ended the session");
+  f.store->set(grant("", "r3", -1s));
+  auto offline = f.open();
+  offline.session->restore();
+  settle(*offline.session);
+  used.clear();
+  reply = withCatalogToken(*offline.session, fetch);
+  require(used.empty() && reply.error == t3k::catalogUnreachable && offline.session->view().signedIn,
+          "a request went out without its token");
+  f.server->offline = false;
+
+  f.server->current = "gone";
+  reply = run();
+  require(reply.needsSignIn && used.size() == 1 && !host.session->view().signedIn && !f.store->saved,
+          "a refused sign-in was not reported");
 }
 
 void newSignIn() {
@@ -313,10 +372,6 @@ void expiry() {
   host.session->restore();
   settle(*host.session);
   require(host.session->view().access == "a2" && f.store->refresh() == "r2", "an expired sign-in was not renewed");
-  host.session->reject("a2");
-  host.session->renewWhenDue();
-  settle(*host.session);
-  require(host.session->view().access == "a3" && f.server->requests == 2, "a refused token was not renewed");
 }
 
 void unusualReplies() {
@@ -339,7 +394,7 @@ void editorsOpenSignedIn() {
   settle(*host.session);
   first.update(Activity::idle);
   second.update(Activity::idle);
-  require(first.accessToken == "a1" && second.accessToken == "a1" && f.store->reads == 1 &&
+  require(first.signedIn() && second.signedIn() && host.session->view().access == "a1" && f.store->reads == 1 &&
               f.server->requests == 0, "a saved, unexpired sign-in was not used at once by both editors");
 
   f.store->set(grant("old", "r1", -1s));
@@ -348,7 +403,7 @@ void editorsOpenSignedIn() {
   editor.update(Activity::idle);
   settle(*later.session);
   editor.update(Activity::idle);
-  require(editor.accessToken == "a2" && f.store->refresh() == "r2" && f.server->requests == 1,
+  require(editor.signedIn() && later.session->view().access == "a2" && f.store->refresh() == "r2" && f.server->requests == 1,
           "an expired sign-in was not renewed and saved");
 }
 
@@ -368,9 +423,7 @@ void editorsPromptOnlyOnAction() {
   f.server->current = "r9";
   f.store->set(grant("", "r9"));
   editor.update(Activity::idle);
-  host.session->reject("a2");
-  editor.update(Activity::idle);
-  settle(*host.session);
+  (void)host.session->token("a2");
   require(host.session->view().access.empty() && f.store->reads == 1 && f.store->erases == 0 &&
               f.store->refresh() == "r9", "a rejection read or erased a store that can open a dialog");
 }
@@ -384,11 +437,11 @@ void logoutReachesEveryEditor() {
   settle(*host.session);
   first.update(Activity::idle);
   second.update(Activity::idle);
-  require(first.signOut() && second.update(Activity::idle) && second.accessToken.empty() &&
+  require(first.signOut() && second.update(Activity::idle) && !second.signedIn() &&
               !f.store->saved, "another editor kept the sign-in after logout");
   CatalogSignIn third(host.session);
   for (int frame = 0; frame < 100; ++frame) third.update(Activity::catalogAction);
-  require(!host.session->view().refreshing && third.accessToken.empty(), "an editor signed in again by itself");
+  require(!host.session->view().refreshing && !third.signedIn(), "an editor signed in again by itself");
 
   f.store->failsToErase = true;
   f.store->saved = grant("a1", "r1");
@@ -399,7 +452,7 @@ void logoutReachesEveryEditor() {
   require(!editor.signOut(), "a failed erase was reported as success");
   CatalogSignIn next(stubborn.session);
   next.update(Activity::idle);
-  require(!next.refreshing() && next.accessToken.empty(), "a failed erase let the next editor sign in");
+  require(!next.refreshing() && !next.signedIn(), "a failed erase let the next editor sign in");
 }
 
 void renewalOutlivesEditor() {
@@ -424,7 +477,7 @@ void newSignInReachesEveryEditor() {
   other.update(Activity::idle);
   settle(*host.session);
   other.update(Activity::idle);
-  require(host.session->accept(grant("a1", "r1")) && other.update(Activity::idle) && other.accessToken == "a1",
+  require(host.session->accept(grant("a1", "r1")) && other.update(Activity::idle) && other.signedIn(),
           "a new sign-in did not reach the other editor");
 }
 
@@ -469,8 +522,9 @@ void deviceSignIn() {
     showCode(editor);
     const int before = polls;
     updateUntil(editor, [&] { return editor.code.empty(); }, "an approved code stayed on screen");
-    require(editor.accessToken == (saves ? "d1" : "") && f.store->refresh() == (saves ? "r1" : ""),
+    require(editor.signedIn() == saves && host.session->view().access == (saves ? "d1" : "") && f.store->refresh() == (saves ? "r1" : ""),
             "the finished sign-in was not shown and saved at once");
+    require(t3k::CatalogLoginIntent::canRetry(editor, true) == !saves, "Login was offered while signed in");
     require(editor.status == (saves ? "Signed in to TONE3000" : "Could not finish TONE3000 sign-in"),
             "the finished sign-in has the wrong status");
     std::this_thread::sleep_for(1100ms);
@@ -501,8 +555,8 @@ void deviceCodeEnds() {
 
   showCode(editor);
   require(host.session->accept(grant("a1", "r1")) && editor.update(Activity::idle) && editor.code.empty() &&
-              editor.accessToken == "a1", "a sign-in in another editor left the code on screen");
-  require(editor.signOut() && editor.accessToken.empty(), "logout kept the token until the next frame");
+              editor.signedIn(), "a sign-in in another editor left the code on screen");
+  require(editor.signOut() && !editor.signedIn(), "logout showed only at the next frame");
 
   codeLifetime = 1;
   showCode(editor);
@@ -523,21 +577,14 @@ void loginReplacesRestore() {
   require(f.store->reads == 0 && !editor.code.empty(), "Login still looked for the older sign-in");
 }
 
-void editorsRenewRefusedTokens() {
+void editorsRenewByThemselves() {
   Fixture f;
-  f.store->saved = grant("a1", "r1");
   auto host = f.open();
   CatalogSignIn editor(host.session);
+  require(host.session->accept(grant("", "r1")), "the sign-in was not saved");
   editor.update(Activity::idle);
   settle(*host.session);
-  editor.update(Activity::idle);
-  editor.expire();
-  require(editor.accessToken.empty() && host.session->view().access.empty() &&
-              editor.status == "Sign-in expired", "a refused token stayed in use");
-  editor.update(Activity::idle);
-  settle(*host.session);
-  editor.update(Activity::idle);
-  require(editor.accessToken == "a2" && f.server->requests == 1, "a refused token was not renewed");
+  require(host.session->view().access == "a2" && f.server->requests == 1, "an open editor did not renew the token");
 }
 
 void closingEndsTheRequest() {
@@ -567,6 +614,7 @@ void checkCatalogSession() {
   oneRenewalAtATime();
   processesShareTheStore();
   rejectionAndNetwork();
+  requestsRetryOnce();
   newSignIn();
   unusualReplies();
   editorsOpenSignedIn();
@@ -577,7 +625,7 @@ void checkCatalogSession() {
   deviceSignIn();
   deviceCodeEnds();
   loginReplacesRestore();
-  editorsRenewRefusedTokens();
+  editorsRenewByThemselves();
   closingEndsTheRequest();
   std::puts("PASS: shared sign-in session");
 }

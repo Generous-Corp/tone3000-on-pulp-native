@@ -139,7 +139,9 @@ void checkCatalogLoginPrompt() {
   struct Prompt {
     bool busy = false;
     bool restoring = false;
-    std::string accessToken, code, status;
+    bool account = false;
+    std::string code, status;
+    bool signedIn() const { return account; }
     bool requesting() const { return busy; }
     bool refreshing() const { return restoring; }
     void cancel() { busy = restoring = false; code.clear(); }
@@ -163,7 +165,7 @@ void checkCatalogLoginPrompt() {
           "Dismissing the prompt interrupted a deferred restore");
   auth.busy = auth.restoring = false;
   require(!login.take(false, false), "Reopening the editor replayed a dismissed login");
-  auth.accessToken = "present";
+  auth.account = true;
   require(!Login::retry(auth, true), "A stale retry restarted sign-in after a restore");
 
   constexpr auto limit = "Too many sign-in requests. Try again later.";
@@ -1427,7 +1429,7 @@ void checkGpuOptOut(const std::filesystem::path& model) {
             !status.cpuStages && status.gpuBlocks == renderInputBlocks - 2 && !status.fallbackBlocks &&
             status.recovery == pulp::gpu_audio::GpuAudioRecoveryReason::None &&
             status.latencySamples == 384 && processor.latency_samples() == 384 &&
-            status.workerShadowStages == 1,
+            status.workerShadowStages == 1 && !status.a2RealtimeWorkers && !status.a2FallbackWorkers,
             "GPU opt-out requires uninterrupted 48 kHz A1 hardware delivery, a worker shadow and 384 samples of PDC");
     return playback;
   };

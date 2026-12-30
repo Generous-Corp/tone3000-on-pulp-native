@@ -1,5 +1,123 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 v0.0.5 candidate build and A2 boundary
+
+After PR 208's sign-in retry fix and PR 209's version bump merged, `origin/main`
+is `f55122528ae9eb71524b00b9f37b6573af0863f8`. A governed Release arm64 build
+used the official Pulp v1.330.0 macOS SDK archive
+(`e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050`) with
+`T3K_REQUIRE_A2_PROVIDER=ON`, `T3K_BUILD_VERSION=0.0.5`, and the offline test
+catalog client. CMake defined `T3K_HAS_A2_PROVIDER_API=1`.
+
+The four locally available bundles all report version `0.0.5` and passed the
+SDK self-contained bundle checks. Their main executable sizes and SHA-256 pins
+are:
+
+| Format | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Standalone | 8,493,304 | `5d5bb32078cd50a5f0a7b0594916a5c2b86a89033a9ce0cc4f82c9e358d6299d` |
+| AUv2 | 6,541,608 | `796dc080763f7f6805bdde378d2b12d3a102ee54326a7eee9492b0622fffa4b5` |
+| VST3 | 6,598,248 | `426e64aea929c2d2478415cbe74ec6bc3a3229fff46f8447123c2796d412fd70` |
+| CLAP | 6,619,192 | `61a3f3a8bb83520653dd784f7711c1d064b281f60927ae88e7989623719f7d7b` |
+
+The A2 request, adapter, worker, four-instance, callback-timing, lease and
+reserve tests passed. They cover 44.1, 48 and 96 kHz, 32 through 1024 frames,
+and four coincident CPU instances. The adapter output explicitly says
+`PASS CPU-only adapter and timed transport observer. No GPU admission.` The
+SDK provenance still reports `exact_provider_proof=false`, so these tests
+prove guarded API linkage and CPU/fallback behavior only. They do not qualify
+A2 realtime support, and the private blocking-readback probe remains excluded.
+
+No AAX bundle was built in this pass because the external AAX SDK is not
+present. These are local validation bytes without Apple Developer ID
+distribution signing, not a release package.
+Signing, notarization, live Logic/REAPER/Pro Tools receipts and publication
+remain open for the v0.0.5 release line.
+
+## 2026-12-30 official Pulp 1.328.0 SDK eligibility refresh
+
+The newest official macOS arm64 SDK was downloaded directly from the tagged
+Pulp v1.328.0 release and verified before any consumer build. The archive is
+197,543,164 bytes with SHA-256
+`cfb6c399d2595148ee1bbae583869565b983116df6d660b3b928b37ee5559b2f`.
+Its provenance file is 1,295 bytes with SHA-256
+`f8b15327db24f18f4a74ad5eaeca2e6b2aa33d8557c772a21524b7b2d902ac7d` and
+records SDK `1.328.0`, source commit
+`ffc0e4a0b82b343e713ed0b6dd24d6ebf386814f`, `source_git_dirty=false` and
+`distribution_eligible=true`.
+
+The archive contains `include/pulp/gpu_audio/gpu_a2.hpp` and
+`lib/libpulp-gpu-audio.a`. The tracked library is 1,672,272 bytes with
+SHA-256 `daa04e0930b10fe08c2d6367cec64e84c28da796500f26944618bcbbf2ce892d`.
+The A2 header is 11,049 bytes with SHA-256
+`ad0bed368f4474c9f0ffa413ce9b4fc2569fdb260be1a5473393f2ff12d91034`.
+The SDK provenance reports `shared_provider=true` and
+`exact_provider_proof=false`. The header labels `GpuA2Session` diagnostic and
+uncalibrated, serialized non-realtime work. It explicitly requires a
+non-realtime dispatcher and does not qualify a realtime deadline. This SDK is
+therefore not a corrected A2 realtime provider artifact and was not used to
+rebuild or publish v0.0.4. The private blocking-readback probe remains
+non-qualifying evidence.
+
+## 2026-12-30 post-merge admission and public-byte verification
+
+The publication-verifier repair in PR 183 merged through the steward at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3b2e884f76b1b4bf97bcfbe89a9c4cc220815437.
+Its approved head was
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/22e7f1594fd0325f7255c03172aa7434dc085795.
+On the merged `origin/main` head, the focused publication suite passed 29/29
+with `PYTHONPATH=tools/release python3 -m unittest
+tools/release/test_verify_v004_publication.py`.
+
+The public v0.0.4 package was downloaded again from the release URL. It is
+95,230,327 bytes with SHA-256
+`b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae`.
+The 85-byte public checksum asset has SHA-256
+`ebf5a006d3c0bc16c5b8dbccb1a85b6171dd2c85652132e811b1ecbe4f64d981`.
+
+The exact public package was installed on `BlackBook-Pro-5.local` through the
+scoped installer wrapper. The private install and strict-codesign receipt is
+`/Users/danielraffel/Code/tone3000-live-receipts-20261230/exact-package-install-codesign.log`,
+990 bytes, SHA-256
+`0fb6d0509f47204f457d76d008b3a930026ff2bc0113a1a5b7bb77f577222286`.
+It records package version `0.0.4`, the public package hash above, and version
+`0.0.4` for Standalone, AUv2, VST3, CLAP and AAX. Independent checks passed
+`pkgutil --check-signature`, notarization trust, stapler validation, Gatekeeper
+assessment and `codesign --verify --deep --strict` for all five installed
+bundles.
+
+AUVal was run from a headless SSH session and failed to find the component. The
+unqualified diagnostic is recorded in
+`/Users/danielraffel/Code/tone3000-live-receipts-20261230/auval-aufx-TnPv-Gnrs.log`,
+511 bytes, SHA-256
+`e41c9727e280e115dc7a59cc905e4d0488e72b7206eb8abaa96dc126e0993c06`.
+No GUI host receipt was produced by that run, so it does not qualify live
+Logic, REAPER or Pro Tools verification.
+
+PR 202, the ledger and benchmark repair, is merged at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/bce4bd8f97405712b3c4ac5c5862e0cfa1bae828.
+The merged ledger at that head had SHA-256
+`4a563002c40b627f2d46d7eb67cfb5da081f0bc1b8036bf5d35fb8a075119919`.
+
+PR 198 was steward-merged at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ba1504c68b932dfe446b3018b814f36d0544376f
+from approved head
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35.
+The exact-head steward handoff succeeded with status context
+`shipyard/steward-handoff` at `2026-12-30T10:28:42Z`, description
+`Managed handoff TONE3000-PR198`. GitHub issue events record the
+`shipyard:managed` label at `2026-12-30T10:28:49Z`, removal of
+`shipyard:unmanaged` at `2026-12-30T10:28:54Z`, and merge/close at
+`2026-12-30T10:34:40Z`. The workflow change remains compile-time/build-guard
+coverage only and does not qualify A2 realtime GPU support.
+
+The remaining release follow-ups are the official corrected A2 provider and
+SDK with calibrated realtime timing evidence, eligibility UX update, and
+formal live Logic, REAPER and Pro Tools receipts against the exact public
+bytes. The CPU matrix and the private blocking-readback probe do not qualify
+A2 realtime GPU support.
+
+
 ## 2026-12-30 public v0.0.4 and benchmark status
 
 Public v0.0.4 is published at
@@ -32,12 +150,14 @@ do not establish sustained DAW performance or GPU delivery.
 https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/196 merged the
 corrected A2 guard ledger at
 https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/bf1e88e4be9bd85d61530a0ba6e43bddf97e4ed8.
-The macOS acceptance workflow follow-up, PR 198, was steward-merged at
-https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ba1504c68b932dfe446b3018b814f36d0544376f,
-carrying the reviewed source head
+https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/198 was
+steward-merged at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ba1504c68b932dfe446b3018b814f36d0544376f
+from approved head
 https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35.
-The merge records workflow enforcement only. A2 realtime GPU support remains
-unclaimed until the official corrected SDK and calibrated runtime proof exist.
+The change remains a compile-time/build-guard follow-up. A2 realtime GPU
+support remains unclaimed until the official corrected SDK and calibrated
+runtime proof exist.
 
 ## 2026-12-30 A2 provider build-guard handoff
 
@@ -51,13 +171,13 @@ The PR 195 review packet records its isolated checks and native admission
 transcript (`05d8b9c22238f94f38d8f515909fa06b77c729c9da3fd7142f2d17b57222c105`).
 Those are review artifacts, not new verification performed by this document.
 
-The macOS acceptance workflow follow-up was PR 198. Its workflow commit is
-`5ee7ea2efef8d0a3383119bb7a768a40ad12fc70` and its reviewed exact head was
-`7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35`. The steward merged it at
-`ba1504c68b932dfe446b3018b814f36d0544376f`. Consult that workflow and its
-checks for the acceptance-build configuration. This ledger does not claim an
-independent workflow or SDK result, and the merge does not claim A2 realtime
-support.
+The macOS acceptance workflow follow-up was PR 198. Its workflow commit was
+`5ee7ea2efef8d0a3383119bb7a768a40ad12fc70` and its approved exact head was
+`7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35`. It was steward-merged at
+`ba1504c68b932dfe446b3018b814f36d0544376f`. Consult the merged workflow and
+its current checks for the acceptance-build configuration. This ledger does
+not claim an independent workflow or SDK result, and the change does not
+claim A2 realtime support.
 
 PR 197 was steward-merged as merge commit
 `268555ceffe00d9d40c7f418963faf34c4bc7181`. Review and steward handoff
@@ -167,6 +287,31 @@ running system. TONE3000 must supply host timing and count concurrent GPU
 streams across hosts. A fifth stream, unavailable count or missing timing
 must leave the new request on CPU. This contract still needs verification
 against the official SDK.
+
+### Official Pulp 1.330.0 SDK refresh (2026-12-30)
+
+The official macOS arm64 SDK archive is
+[`pulp-sdk-darwin-arm64.tar.gz`](https://github.com/Generous-Corp/pulp/releases/download/v1.330.0/pulp-sdk-darwin-arm64.tar.gz),
+197,587,551 bytes, SHA-256
+`e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050`.
+Its release tag resolves to Pulp source commit
+`4cecd5753c73022ff79d78e05cd6b81bcb584ed1`. The extracted
+`sdk-provenance.json` has SHA-256
+`4c7a2a76d6053440ba7268156562390b3b6d9133d9cfc204c311942f9ef60f15` and
+records `sdk_version=1.330.0`, `source_git_ref=v1.330.0`,
+`source_git_sha=4cecd5753c73022ff79d78e05cd6b81bcb584ed1`,
+`distribution_eligible=true`, `platform=darwin-arm64`, and
+`profile=official-release`.
+
+The SDK provenance and `PulpConfig.cmake` report
+`PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO=TRUE`,
+`PULP_GPU_AUDIO_SHARED_CONVOLVER_ENABLED=ON`, and
+`PULP_GPU_AUDIO_EXACT_PROVIDER_PROOF_ENABLED=OFF`.
+The shared-I/O flag is a producer capability only; it does not establish an
+authenticated A2 provider, calibration, realtime scheduling, deadline
+determinism, or live-host qualification. The A2 GPU gate therefore remains
+closed, and v0.0.4 must continue to describe A2 as CPU-only until those
+independent records exist.
 
 ### Package rehearsal
 

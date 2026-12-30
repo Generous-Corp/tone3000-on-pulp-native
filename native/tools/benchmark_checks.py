@@ -369,8 +369,11 @@ def parse_delivery(log: str, instances: int, quanta: int) -> dict:
     double_miss = 0
     for index, line in shadow:
         fields = dict(re.findall(r"(\w+)=(\S+)", line))
-        if fields.get("mode") != "worker" or fields.get("worker_interactive_qos") != "1":
-            raise Refused("GPU transport worker did not get interactive QoS")
+        # Our own thread holds a time constraint and the SDK's worker then never
+        # starts. Renderers before that thread report the SDK's class only.
+        own = fields.get("transport_worker") == "realtime"
+        if fields.get("mode") != "worker" or fields.get("worker_interactive_qos") != ("0" if own else "1"):
+            raise Refused("GPU transport worker did not get interactive QoS or a time constraint")
         if fields.get("render_thread_qos") in (None, "utility", "background", "unknown"):
             raise Refused("headless render thread QoS is lowered or unknown")
         if not re.fullmatch(r"\d+", fields.get("double_miss", "")):
