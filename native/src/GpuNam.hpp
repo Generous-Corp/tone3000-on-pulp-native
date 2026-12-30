@@ -309,10 +309,10 @@ private:
   // The time constraint must be granted before the transport is prepared,
   // because that decides which thread drives it. Without the grant the SDK's
   // worker runs and applies its own priority check.
-  bool startA2Transport(uint32_t leadBlocks, uint32_t ring, A2Worker::Policy policy) {
+  bool startOwnTransport(uint32_t leadBlocks, uint32_t ring, A2Worker::Policy policy) {
     constexpr std::uint64_t blockNs = 1'000'000'000ULL * quantum / A2Model::sampleRate;
-    const bool realtime = worker_.start(blockNs, policy);
-    a2WorkerMode_ = realtime ? A2WorkerMode::realtime : A2WorkerMode::sdk_fallback;
+    const bool realtime = worker_.start(blockNs, policy, a2_ ? "tone3000.a2.worker" : "tone3000.a1.worker");
+    workerMode_ = realtime ? A2WorkerMode::realtime : A2WorkerMode::sdk_fallback;
     if (!startTransport(leadBlocks, ring, !realtime)) return false;
     worker_.begin(this, [](void* node) noexcept { static_cast<GpuNam*>(node)->workerStep(); });
     return true;
@@ -391,7 +391,11 @@ private:
   static std::unique_ptr<GpuNam> create(std::span<const uint8_t> bytes, nam::DSP& cpu,
                                         std::string_view& problem,
                                         ShadowPolicy shadowPolicy, bool runTransportWorker,
-                                        NamShadowObserver* observer, bool preserveGpuDelay) {
+                                        NamShadowObserver* observer, bool preserveGpuDelay
+#if T3K_HAS_A2_PROVIDER_API
+                                        , A2Worker::Policy workerPolicy = A2Worker::setTimeConstraint
+#endif
+                                        ) {
     using namespace pulp::gpu_audio;
     const auto model = describeGpuModel(bytes);
     problem = gpuEligibilityText(model.eligibility);
@@ -473,7 +477,15 @@ private:
       return {};
     }
     gpu->warmBlocks_ = historyBlocksOf(model);
-    if (!gpu->startTransport(lead, capacity, runTransportWorker)) {
+#if T3K_HAS_A2_PROVIDER_API
+    // A test that drives the transport itself passes false.
+    const bool started = runTransportWorker
+        ? gpu->startOwnTransport(lead, capacity, workerPolicy)
+        : gpu->startTransport(lead, capacity, false);
+#else
+    const bool started = gpu->startTransport(lead, capacity, runTransportWorker);
+#endif
+    if (!started) {
       problem = "GPU audio transport preparation failed";
       return {};
     }
@@ -531,7 +543,7 @@ public:
           !gpu->gpu_kernel_available() || !gpu->cpu_fallback_prepared())
         return reject(initial.refusal);
       if (!gpu->prepareReserve(nlohmann::json::parse(bytes.begin(), bytes.end()), selected) ||
-          !gpu->startA2Transport(runtime.lead, runtime.ring, workerPolicy))
+          !gpu->startOwnTransport(runtime.lead, runtime.ring, workerPolicy))
         return reject(GpuA2Refusal::ProviderUnavailable);
       // Worker startup itself can revoke admission, e.g. no audio priority.
       const auto running = gpu->a2Status();
@@ -550,7 +562,9 @@ public:
   }
 
   // Fixed at preparation. A stopped stream keeps the mode it ran with.
-  [[nodiscard]] A2WorkerMode a2WorkerMode() const noexcept { return a2WorkerMode_; }
+  [[nodiscard]] A2WorkerMode workerMode() const noexcept { return workerMode_; }
+  // An A1 stream must not count as an A2 worker.
+  [[nodiscard]] A2WorkerMode a2WorkerMode() const noexcept { return a2_ ? workerMode_ : A2WorkerMode::none; }
 
   static bool a2Running(const pulp::gpu_audio::GpuA2Status& status) noexcept {
     static_assert(std::atomic<pulp::gpu_audio::GpuA2Refusal>::is_always_lock_free);
@@ -873,7 +887,12 @@ private:
       }
     } else
 #endif
+    {
       transport_.process(input, wet, quantum);
+#if T3K_HAS_A2_PROVIDER_API
+      worker_.post(); // does nothing beside the SDK's worker
+#endif
+    }
     return !missedDelivery(static_cast<const GpuNeuralRealtimeNode&>(*this));
 #endif
   }
@@ -1078,7 +1097,7 @@ private:
 #if T3K_HAS_A2_PROVIDER_API
   std::mutex workerTurn_;
   std::atomic<bool> offlineRender_{false};
-  A2WorkerMode a2WorkerMode_ = A2WorkerMode::none;
+  A2WorkerMode workerMode_ = A2WorkerMode::none;
   A2Worker worker_; // Last, so that it joins before the transport it drives.
 #endif
 };

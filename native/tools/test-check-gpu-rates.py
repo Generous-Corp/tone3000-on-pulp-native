@@ -588,6 +588,17 @@ transport missed_blocks=0 worker_output_blocks=0 silence_blocks=0 priming_blocks
             with self.assertRaises(ValueError):
                 parse(GPU + bad + suffix, 4)
 
+    def test_shadow_report_names_the_transport_worker(self):
+        parse = rates["shadow_reports"]
+        _, rows = parse(GPU + shadow_rows(1), 1)
+        self.assertIsNone(rows[0]["transport_worker"])
+        for name in ("realtime", "sdk_fallback", "none", "unavailable"):
+            _, rows = parse(GPU + shadow_rows(1).replace(" render_", f" transport_worker={name} render_"), 1)
+            self.assertEqual(rows[0]["transport_worker"], name)
+        for bad in ("transport_worker=other ", "transport_worker= ", "worker=realtime "):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(GPU + shadow_rows(1).replace(" render_", f" {bad}render_"), 1)
+
     def test_shadow_qos_preserves_worker_variation_and_unknown_priority(self):
         parse = rates["shadow_reports"]
         suffix = "instance\n" * 5

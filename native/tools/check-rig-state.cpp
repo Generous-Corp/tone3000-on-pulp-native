@@ -1427,7 +1427,7 @@ void checkGpuOptOut(const std::filesystem::path& model) {
             !status.cpuStages && status.gpuBlocks == renderInputBlocks - 2 && !status.fallbackBlocks &&
             status.recovery == pulp::gpu_audio::GpuAudioRecoveryReason::None &&
             status.latencySamples == 384 && processor.latency_samples() == 384 &&
-            status.workerShadowStages == 1,
+            status.workerShadowStages == 1 && !status.a2RealtimeWorkers && !status.a2FallbackWorkers,
             "GPU opt-out requires uninterrupted 48 kHz A1 hardware delivery, a worker shadow and 384 samples of PDC");
     return playback;
   };

@@ -162,6 +162,7 @@ def shadow_reports(log, instances):
             r"delivered=([0-9]+) late=([0-9]+) double_miss=([0-9]+) "
             r"input_dropped=([0-9]+) resyncs=([0-9]+) "
             r"worker_interactive_qos=(?P<worker>0|1|unavailable) "
+            r"(?:transport_worker=(?P<thread>realtime|sdk_fallback|none|unavailable) )?"
             r"render_thread_qos=(?P<render>user_interactive|user_initiated|default|utility|background|"
             r"unspecified|unknown|unavailable)", line)
         if not match or not math.isfinite(float(match[2])):
@@ -172,7 +173,8 @@ def shadow_reports(log, instances):
         if snapshots and match["render"] != snapshots[0]["render_thread_qos"]:
             raise ValueError("inconsistent render thread QoS in one callback loop")
         snapshots.append(dict(index=index, mode=match[1], inline_cost_total_pct=float(match[2]),
-                              worker_interactive_qos=worker_qos, render_thread_qos=match["render"],
+                              worker_interactive_qos=worker_qos, transport_worker=match["thread"],
+                              render_thread_qos=match["render"],
                               **counters))
     return "\n".join(lines[:start] + lines[end:]), snapshots
 

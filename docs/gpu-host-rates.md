@@ -134,7 +134,7 @@ every shared distortion that preserves the measured features.
 ## Scheduling evidence
 
 Use the matching renderer and checker. With `--shadow-report on`, each GPU
-stage records two observations in `shadow_snapshots`. They help explain
+stage records three observations in `shadow_snapshots`. They help explain
 differences between runs. The timing, audio and delivery checks still apply.
 
 - `render_thread_qos` samples the headless render thread once before the
@@ -145,8 +145,13 @@ differences between runs. The timing, audio and delivery checks still apply.
   other platforms or if the worker joined an audio workgroup. A missing
   SDK field yields JSON `null`. The separate CPU shadow worker has its
   own scheduling policy.
+- `transport_worker` names the thread that hands blocks to the GPU.
+  `realtime` is this plug-in's thread, which macOS granted a time constraint.
+  The Pulp worker then never starts and `worker_interactive_qos` is false.
+  `sdk_fallback` is the Pulp worker, used when macOS refuses that policy.
+  A renderer without this field yields JSON `null`.
 
-Neither observation establishes the effective priority throughout a render,
+None of them establishes the effective priority throughout a render,
 GPU execution time or the scheduling policy of a live host. Keep runs under
 a utility or background clamp separate from normal host measurements.
 
