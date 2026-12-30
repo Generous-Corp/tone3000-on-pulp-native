@@ -254,6 +254,31 @@ streams across hosts. A fifth stream, unavailable count or missing timing
 must leave the new request on CPU. This contract still needs verification
 against the official SDK.
 
+### Official Pulp 1.330.0 SDK refresh (2026-12-30)
+
+The official macOS arm64 SDK archive is
+[`pulp-sdk-darwin-arm64.tar.gz`](https://github.com/Generous-Corp/pulp/releases/download/v1.330.0/pulp-sdk-darwin-arm64.tar.gz),
+197,587,551 bytes, SHA-256
+`e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050`.
+Its release tag resolves to Pulp source commit
+`4cecd5753c73022ff79d78e05cd6b81bcb584ed1`. The extracted
+`sdk-provenance.json` has SHA-256
+`4c7a2a76d6053440ba7268156562390b3b6d9133d9cfc204c311942f9ef60f15` and
+records `sdk_version=1.330.0`, `source_git_ref=v1.330.0`,
+`source_git_sha=4cecd5753c73022ff79d78e05cd6b81bcb584ed1`,
+`distribution_eligible=true`, `platform=darwin-arm64`, and
+`profile=official-release`.
+
+The SDK provenance and `PulpConfig.cmake` report
+`PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO=TRUE`,
+`PULP_GPU_AUDIO_SHARED_CONVOLVER_ENABLED=ON`, and
+`PULP_GPU_AUDIO_EXACT_PROVIDER_PROOF_ENABLED=OFF`.
+The shared-I/O flag is a producer capability only; it does not establish an
+authenticated A2 provider, calibration, realtime scheduling, deadline
+determinism, or live-host qualification. The A2 GPU gate therefore remains
+closed, and v0.0.4 must continue to describe A2 as CPU-only until those
+independent records exist.
+
 ### Package rehearsal
 
 The [readable-resource repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/105)
