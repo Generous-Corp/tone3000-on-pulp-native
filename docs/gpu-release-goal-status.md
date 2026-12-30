@@ -4,7 +4,8 @@
 
 Public v0.0.4 is published at
 https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.4.
-The tag points to source `ddde6fd3e75fee6523d4854cf436ae772aa7c78a`.
+The tag points to source
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ddde6fd3e75fee6523d4854cf436ae772aa7c78a.
 The published `TONE3000-0.0.4.pkg` is 95,230,327 bytes with SHA-256
 `b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae`.
 Its public checksum asset has SHA-256
@@ -16,8 +17,10 @@ records Pulp SDK 1.321.0, Vellum 0.2.13, `pace_verified=true`,
 Fusion and wraptool were not used. The package signature, stapling and
 Gatekeeper checks passed on the public download.
 
-The benchmark update merged as PR 199 at
-`05dfcf8d82b2512e41bdda7fcda9fdd1a0639ab6`. The merged benchmark page
+The benchmark update merged as
+https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/199 at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/05dfcf8d82b2512e41bdda7fcda9fdd1a0639ab6.
+The merged benchmark page
 SHA-256 is `f3545789c6e864d3620742defad9d011843c394b57e55da03e5c069dfe7bdb37`.
 The short 48 kHz, 128-frame VST3 comparison reports 28.8% lower render CPU
 and 32.4% lower callback p95 for three qualifying one-instance presets. Two
@@ -26,10 +29,13 @@ presets also qualify with four serial instances at 24.8% lower render CPU and
 failed. Ampeg missed four-instance deadlines in both attempts. These figures
 do not establish sustained DAW performance or GPU delivery.
 
-PR 196 merged the corrected A2 guard ledger at
-`bf1e88e4be9bd85d61530a0ba6e43bddf97e4ed8`. PR 198 remains an approved,
-green, unarmed workflow follow-up at head
-`7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35`, but Shipyard marks it
+https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/196 merged the
+corrected A2 guard ledger at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/bf1e88e4be9bd85d61530a0ba6e43bddf97e4ed8.
+https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/198 remains an
+approved, green, unarmed workflow follow-up at head
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35,
+but Shipyard marks it
 `shipyard:unmanaged` and requires an authorized steward handoff. A2 realtime
 GPU support remains unclaimed until the official corrected SDK and calibrated
 runtime proof exist.
