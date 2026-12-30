@@ -346,6 +346,22 @@ class Publication(CalibrationFixture, unittest.TestCase):
         self.pin = hashlib.sha256(raw).hexdigest()
         self.assert_local_failure("FAIL: .*nesting")
 
+    def test_receipt_nesting_boundary_is_enforced_before_publication(self):
+        def receipt_with_depth(depth):
+            nested = 0
+            for _ in range(depth - 1):
+                nested = {"nested": nested}
+            return {**self.record, "nested": nested}
+
+        for depth, reason in ((128, None), (129, "FAIL: .*nesting")):
+            with self.subTest(depth=depth):
+                self.receipt.write_text(json.dumps(receipt_with_depth(depth)))
+                self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+                if reason is None:
+                    self.check(self.release, [])
+                else:
+                    self.assertEqual(self.check(self.release, [], reject=reason), 0)
+
     def test_otherwise_valid_receipt_change_rejected_before_api_access(self):
         self.receipt.write_text(json.dumps(dict(self.record, team="E" * 10)))
         self.assertEqual(self.check(self.release, [], reject=True), 0)

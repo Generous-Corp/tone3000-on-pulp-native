@@ -39,6 +39,7 @@ LATE = re.compile(r"[a-z0-9 _-]+: [1-9][0-9]* late callbacks \(longest took [0-9
 CPU_CHECK_FORMATS = {".vst3": "VST3", ".clap": "CLAP", ".component": "AU"}
 CPU_CHECK_SETTINGS = {f"{tier}-{rate}-{frames}-{instances}" for tier in ("lite", "full")
                       for rate in (44100, 48000, 96000) for frames in (32, 64, 128) for instances in (1, 4)}
+MAX_JSON_NESTING = 128
 
 
 def github(path):
@@ -48,6 +49,18 @@ def github(path):
 
 def positive(value):
     return type(value) is int and value > 0
+
+
+def check_json_nesting(value):
+    """Reject deeply nested receipt values before schema validation or API access."""
+    pending = [(value, 0)]
+    while pending:
+        current, depth = pending.pop()
+        require(depth <= MAX_JSON_NESTING, "JSON nesting exceeds the parser limit")
+        if isinstance(current, dict):
+            pending.extend((child, depth + 1) for child in current.values())
+        elif isinstance(current, list):
+            pending.extend((child, depth + 1) for child in current)
 
 
 def checked_tag(refs, tag):
@@ -130,6 +143,7 @@ def verify(args):
     data = args.receipt.read_bytes()
     require(hashlib.sha256(data).hexdigest() == args.receipt_sha256, "installer receipt SHA-256 mismatch")
     receipt = json.loads(data, object_pairs_hook=unique_fields)
+    check_json_nesting(receipt)
     require(isinstance(receipt, dict) and receipt["version"] == VERSION and positive(receipt["package_size"])
             and HEX64.fullmatch(receipt["package_sha256"]) and re.fullmatch("[A-Z0-9]{10}", receipt["team"]),
             "invalid installer receipt")
