@@ -22,7 +22,7 @@ contains the commands, outputs, exit codes, build log hash and Settings
 fixture hash. It is 1,884 bytes, SHA-256
 `e367735ad158a0389a1a68ab36c25efaf621a92973f6aec947b7d3bb9056585f`.
 The lead's independent replay also passed. Its `focused-tests.log` is
-1,059 bytes, SHA-256
+919 bytes, SHA-256
 `d609525bb677930e6e6c327e54d945eedcf4706970b52e3d8aa4d3e7f4d0f73f`.
 
 | Test executable | Bytes | SHA-256 |
