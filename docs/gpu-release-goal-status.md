@@ -1,5 +1,27 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 v0.0.5 installed-bundle preflight on M5
+
+The preflight previously rejected all five v0.0.5 inputs as an invalid
+installer receipt. With `--release-version 0.0.5`, it checked the pinned
+receipt `11cc0c7b6967b2d8322f5ad477d614cdba8f6c6b4bddf65a745e84d31b5fe48c`
+against the installed Standalone, AU, VST3, CLAP and AAX bundles. All five
+returned `ready_for_manual_observation`. The default v0.0.4 check still
+rejects those inputs. All ten CPU A2 live cells remain pending in these
+reports. They make no realtime A2 claim.
+
+The private M5 directory `~/Library/Logs/tone3000-release/fleet-preflight-v005-ujc4U9qo/`
+contains the five reports under `after/`. Their verified index
+`after.SHA256SUMS` is 413 bytes, SHA-256
+`5508a8332a74e1683f44cf844f13518138e9d26f424b2c5a268edae1d1b54a3b`.
+The 18 focused checks passed on Python 3.9.6. The broader Python 3.14.6
+run completed 411 tests in 438.447 seconds, with 408 passes and three skips.
+The three native packaging tests passed separately over clean SSH with
+`/usr/bin/python3`. The logs in the same directory are `validation-suite.log`
+(SHA-256 `9f88a681048b5b13afb3b7ee7d6fa0e10d8b31b3c0b0ff76b018b52710bd939a`)
+and `apple-packaging-39.log`
+(SHA-256 `b3931d5d78fa4e24cdf6a9144f005d9dff4f42c960a6ecf8791584fb64e804fd`).
+
 ## 2026-12-30 follow-up for the account menu and Settings
 
 The [UI source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7d134ce11e14933de93000cdad468ade0a8093f7)

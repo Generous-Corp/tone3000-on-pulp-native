@@ -111,6 +111,13 @@ check that A2 keeps playing on the CPU through the same events.
 
 ## Establish the approved input identities
 
+For v0.0.5, pass `--release-version 0.0.5` to both
+`tools/release/live_host_preflight.py` and `tools/release/verify_live_host_receipt.py`.
+Use the same version for single cells and collections. Both commands default to
+v0.0.4 and compare the selected version against the pinned installer receipt,
+the installed bundle and the embedded build record. This option applies only to
+live checks. The v0.0.4 packaging and publication commands remain version-specific.
+
 Use the approved installer validation receipt from the
 [release checklist](release-v0.0.4-checklist.md#live-host-receipts). Keep the
 installer receipt, source and archive pins, and the signed payload fingerprints
