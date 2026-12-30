@@ -49,12 +49,19 @@ CPU/fallback behavior, sample-rate handling and instance isolation only. They
 do not qualify A2 realtime support. The private blocking-readback probe remains
 excluded.
 
-The local AAX configure also succeeded with the external Avid SDK at
-`/Users/danielraffel/SDKs/avid/aax-sdk/current`, but that build uses the same
-non-registered `offline-test` catalog client and is not a distributable release.
-No Apple Developer ID or PACE signature is present on these candidate bytes.
-Signing, notarization, live Logic/REAPER/Pro Tools receipts and publication
-remain open for v0.0.5.
+The local AAX configure and governed `Tone3000Native_AAX` build also
+succeeded with the external Avid SDK at `/Users/danielraffel/SDKs/avid/aax-sdk/current`.
+The candidate AAX bundle is 46 MiB with whole-bundle SHA-256
+`f5481e134ad756fb6ea1073b4dd9e44ccf43530129389ac1caa8a7d8b03d7078` and its
+main executable is 7,583,736 bytes with SHA-256
+`6cdce65c35cbb49fff28033af564ae8390ef4f7a499b4607f3b4550469cd288b`. The
+AAX preflight receipt is `aax-preflight.log`, SHA-256
+`22824c7aedca7b48c1cb23903e5b98370e3c0875ace5508a15705c97c062c4c6`. It
+records an ad-hoc linker signature and the expected strict-codesign failure
+for unsigned validation bytes. The build uses the same non-registered
+`offline-test` catalog client and is not a distributable release. No Apple
+Developer ID or PACE signature is present. Signing, notarization, live
+Logic/REAPER/Pro Tools receipts and publication remain open for v0.0.5.
 
 ## 2026-12-30 official Pulp 1.328.0 SDK eligibility refresh
 
