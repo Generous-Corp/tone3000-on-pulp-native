@@ -8,6 +8,7 @@
 #include <pulp/runtime/trace_session.hpp>
 
 #include <vellum/canvas/skia_canvas.hpp>
+#include <vellum/view/plugin_key_routing.hpp>
 #include <include/core/SkCanvas.h>
 #include <include/core/SkData.h>
 #include <include/core/SkSurface.h>
@@ -98,6 +99,46 @@ struct MainScreenTestAccess {
 };
 
 struct LevelControlsTestAccess {
+  static void checkSettingsEscape(LevelControls& editor, LevelControls& other) {
+    using namespace vellum::view;
+    const auto require = [](bool ok, const char* why) {
+      if (!ok) throw std::runtime_error(why);
+    };
+    const auto offered = [](LevelControls& root, KeyEvent key) {
+      return route_plugin_key(root, {.key = key, .offer_global_hook = true});
+    };
+    const auto host = PluginKeyDisposition::forward_to_host;
+    const auto escape = KeyEvent{.key = KeyCode::escape};
+    require(offered(editor, escape) == host, "main screen took Escape");
+    editor.addAboutView();
+    editor.showSettings(true);
+    other.showSettings(true);
+    require(!root_overlay_owns_keyboard(editor) && !focused_input_under_root(editor),
+            "Settings claimed the keyboard");
+    for (auto key : {KeyCode::space, KeyCode::enter, KeyCode::a, KeyCode::tab, KeyCode::left,
+                     KeyCode::right, KeyCode::up, KeyCode::down, KeyCode::home, KeyCode::end_})
+      require(offered(editor, {.key = key}) == host, "Settings took a host key");
+    for (auto mod : {kModShift, kModCtrl, kModAlt, kModMeta, kModCmd})
+      require(offered(editor, {.key = KeyCode::escape, .modifiers = mod}) == host,
+              "Settings took a modified Escape");
+    require(offered(editor, {.key = KeyCode::escape, .is_down = false}) == host &&
+                offered(editor, {.key = KeyCode::escape, .is_repeat = true}) == host &&
+                editor.settings_->visible(), "Settings closed on key up or repeat");
+    editor.showAbout(true);
+    require(offered(editor, escape) == host && editor.about_->visible(), "About took a Settings key");
+    editor.showAbout(false);
+    require(offered(editor, escape) == PluginKeyDisposition::consumed && editor.main_->visible() &&
+                !editor.settings_->visible() && other.settings_->visible() &&
+                offered(editor, escape) == host, "Escape did not close just the active Settings once");
+    other.layout_children_if_needed();
+    auto* close = other.settings_->hit_test({714, 42});
+    require(close && close != other.settings_, "missing Settings close button");
+    close->on_mouse_down({14, 14});
+    close->on_mouse_up({14, 14});
+    require(!other.settings_->visible() && other.main_->visible() && offered(other, escape) == host,
+            "the X button left a Settings shortcut active");
+  }
+
   static void checkSignInRetry(LevelControls& editor) {
     // No real requests, storage access, or user preferences in this test.
     // Reject the initial submit with no handle and the retry by throwing.
@@ -428,6 +469,30 @@ public:
 private:
   pulp::format::ParamPort& params_;
 };
+
+int checkEditorSettingsEscape() try {
+  pulp::format::HeadlessHost host([]() -> std::unique_ptr<pulp::format::Processor> {
+    return std::make_unique<t3k::Processor>(std::string{});
+  });
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  host.prepare(48000, 128, 2, 2);
+  pulp::format::StateStoreParamPort port(processor.state());
+  pulp::vellum::ParamPortModel params(port);
+  CaptureEditorContext context(port);
+  pulp::vellum::EditorEnv env(context, params);
+  t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest);
+  t3k::LevelControls other(env, processor, t3k::LevelControls::Context::offlineTierTest);
+  for (auto* root : {&editor, &other}) {
+    root->set_bounds({0, 0, 1024, 614});
+    root->editor_opened();
+  }
+  t3k::LevelControlsTestAccess::checkSettingsEscape(editor, other);
+  std::cout << "PASS: offered Escape closes only visible Settings and leaves host shortcuts alone.\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << "Settings Escape: " << error.what() << '\n';
+  return 1;
+}
 
 int checkEditorSignInRetry() try {
   if (t3k::CatalogSignIn::clientId != "offline-test")
@@ -1364,6 +1429,7 @@ int checkBlockEqControls() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--check-editor-settings-escape") return checkEditorSettingsEscape();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-sign-in-retry") return checkEditorSignInRetry();
   if (argc == 2 && std::string_view(argv[1]) == "--check-block-options") return checkBlockOptions();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-catalog-navigation")
@@ -1428,6 +1494,7 @@ int main(int argc, char** argv) {
       !mono && !catalogCards && !routed) {
     std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--tuner|--settings] or --check-gallery or --check-presets or --check-editor-restore-tier-actions\n"
                  "       tone3000-capture-main --check-editor-spread\n"
+                 "       tone3000-capture-main --check-editor-settings-escape\n"
                  "       tone3000-capture-main --check-editor-tier-accessibility\n"
                  "       tone3000-capture-main --check-editor-tier-after-gpu lite|full\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"

@@ -88,6 +88,8 @@ jobs:
           build="$project/build-acceptance"
           "$project/ci/test-catalog-account-menu.sh"
           "$build/tone3000-capture-main" --check-presets
+          "$build/tone3000-capture-main" --check-settings "$build/settings-fixture.json"
+          "$build/tone3000-capture-main" --check-editor-settings-escape
           "$project/ci/test-catalog-http-linkage.sh" \
             "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" \
             "$T3K_SDK_ROOT"

@@ -54,11 +54,19 @@ AU on the right. The port lacks Show Info Bar and places Show Pitch Shift
 below the model controls. Both items affect what is visible before scrolling.
 
 The later port added Show Info Bar and matched the visible Settings row
-order and spacing. Escape dismissal remains unverified. The offscreen AU
+order and spacing. The offscreen AU
 probe opened Settings and recorded the synthetic Escape event, but the
 main header did not return. The installed Pulp editor's host-offered key
 route accepts Space only, so a hosted keyboard parity test must exercise
 the native key route and verify the resulting screen and focus.
+
+Run `tone3000-capture-main --check-editor-settings-escape` to test how the
+editor handles a key offered through Vellum. Only the first plain Escape
+press closes visible Settings. The test covers two editors, the About
+screen, the X button, transport, musical typing, arrows and modified keys.
+Live AU delivery remains unverified. Vellum 0.2.13 forwards plain keys to
+the DAW unless the editor claims keyboard focus. Settings leaves that focus
+with the host so Space and Return remain available for transport.
 
 ## Branch-and-merge fixture
 

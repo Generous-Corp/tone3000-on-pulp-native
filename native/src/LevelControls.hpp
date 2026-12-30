@@ -17,8 +17,10 @@
 #include <vellum/platform/clipboard.hpp>
 #include <vellum/platform/file_dialog.hpp>
 #include <vellum/view/buttons.hpp>
+#include <vellum/view/overlay_dismissal.hpp>
 #include <vellum/view/parameter_binding.hpp>
 #include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/widgets.hpp>
 
@@ -403,6 +405,17 @@ public:
     updatePitchVisibility();
     settings_->set_visible(false);
     add_child(std::move(settings));
+    // Handle only keys the host offers this editor. Claiming dialog focus
+    // here would take Space and Return away from DAW transport on macOS.
+    on_global_key = [this](const vellum::view::KeyEvent& key) {
+      if (key.key != vellum::view::KeyCode::escape || !key.is_down || key.is_repeat ||
+          key.modifiers != 0 || !visible() || !settings_->visible() || dialog_.open() ||
+          vellum::view::root_overlay_owns_keyboard(*this)) return false;
+      auto* focus = vellum::view::focused_input_under_root(*this);
+      if (focus && (focus->accepts_text_input() || focus->accepts_navigation_input())) return false;
+      showSettings(false);
+      return true;
+    };
     if (!offlineTierTest_) {
       addAboutView();
       addCatalogView();
