@@ -29,7 +29,8 @@ prove guarded API linkage and CPU/fallback behavior only. They do not qualify
 A2 realtime support, and the private blocking-readback probe remains excluded.
 
 No AAX bundle was built in this pass because the external AAX SDK is not
-present. These are unsigned local validation bytes, not a release package.
+present. These are local validation bytes without Apple Developer ID
+distribution signing, not a release package.
 Signing, notarization, live Logic/REAPER/Pro Tools receipts and publication
 remain open for the v0.0.5 release line.
 
