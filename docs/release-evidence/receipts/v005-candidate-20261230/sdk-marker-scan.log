@@ -1,0 +1,5 @@
+sdk=/Users/danielraffel/Code/tone3000-v5-signin-retry/build-v5/sdk/pulp-sdk
+sdk-provenance-sha256:
+4c7a2a76d6053440ba7268156562390b3b6d9133d9cfc204c311942f9ef60f15  /Users/danielraffel/Code/tone3000-v5-signin-retry/build-v5/sdk/pulp-sdk/sdk-provenance.json
+library_files=79
+forbidden_marker_hits=

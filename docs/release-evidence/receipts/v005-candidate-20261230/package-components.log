@@ -1,0 +1,15 @@
+schema=tone3000.v005.package-components.v1
+artifact=TONE3000-0.0.5-unsigned-clean.pkg
+bytes=95072371
+sha256=e59f702b21cf8b54debb1228a84531dd32a89154ed49375d0b20d93b7a9997f3
+payload_entries=166
+appledouble_entries=0
+inspection_command=pkgutil --payload-files TONE3000-0.0.5-unsigned-clean.pkg
+format_roots=
+Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin
+Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3
+Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component
+Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap
+Applications/TONE3000 Native Preview.app
+signing_state=unsigned diagnostic only
+release_eligibility=false

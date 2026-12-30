@@ -1,0 +1,14 @@
+format=AAX
+ 46M	build-v005-aax/AAX/TONE3000 Native Preview.aaxplugin
+build-v005-aax/AAX/TONE3000 Native Preview.aaxplugin/Contents/MacOS/TONE3000 Native Preview 7583736 bytes
+6cdce65c35cbb49fff28033af564ae8390ef4f7a499b4607f3b4550469cd288b  build-v005-aax/AAX/TONE3000 Native Preview.aaxplugin/Contents/MacOS/TONE3000 Native Preview
+bundle_sha256=f5481e134ad756fb6ea1073b4dd9e44ccf43530129389ac1caa8a7d8b03d7078
+Identifier=TONE3000 Native Preview
+Format=bundle with Mach-O thin (arm64)
+CodeDirectory v=20400 size=58928 flags=0x20002(adhoc,linker-signed) hashes=1838+0 location=embedded
+Signature=adhoc
+TeamIdentifier=not set
+strict_codesign=
+build-v005-aax/AAX/TONE3000 Native Preview.aaxplugin: code has no resources but signature indicates they must be present
+strict_codesign_rc=1
+forbidden_marker_hits=
