@@ -2,6 +2,7 @@
 
 #include "Catalog.hpp"
 #include "CatalogRefreshPolicy.hpp"
+#include "CatalogSession.hpp"
 
 #include <pulp/runtime/url.hpp>
 
@@ -9,12 +10,10 @@
 #include <chrono>
 #include <memory>
 #include <string>
-#if defined(__APPLE__)
-#include <Security/Security.h>
-#endif
 
 namespace t3k {
 
+// One editor's view of the shared session, and its own device sign-in.
 class CatalogSignIn {
 public:
   static constexpr std::string_view clientId = T3K_CATALOG_CLIENT_ID;
@@ -23,75 +22,26 @@ public:
     return CatalogRefreshPolicy::signOutStatus(erased);
   }
 
-  CatalogSignIn() = default;
-  CatalogSignIn(std::string (*readSaved)(), decltype(&catalogRequest) request,
-                CatalogJobSubmit submitLookup = scheduleLookup, CatalogJobSubmit submitRequest = nullptr)
-      : readSaved_(readSaved), request_(request), submitLookup_(submitLookup),
-        submitRequest_(submitRequest) {}
+  explicit CatalogSignIn(std::shared_ptr<CatalogSession> session = catalogSession(),
+                         decltype(&catalogRequest) request = catalogRequest,
+                         CatalogJobSubmit submitRequest = nullptr)
+      : session_(std::move(session)), request_(request), submitRequest_(std::move(submitRequest)) {}
   CatalogSignIn(const CatalogSignIn&) = delete;
   CatalogSignIn& operator=(const CatalogSignIn&) = delete;
   ~CatalogSignIn() { cancel(); }
 
-private:
-  static std::string readSavedRefreshToken() {
-#if defined(__APPLE__)
-    UInt32 length = 0;
-    void* data = nullptr;
-    if (SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
-                                       sizeof(account_) - 1, account_, &length, &data, nullptr) == errSecSuccess) {
-      const auto freeData = [](void* p) { SecKeychainItemFreeContent(nullptr, p); };
-      std::unique_ptr<void, decltype(freeData)> stored(data, freeData);
-      if (data && length <= 8192) return std::string(static_cast<const char*>(data), length);
-    }
-#endif
-    return {};
-  }
-
-  // An OS approval dialog can outlive this editor. Keep it off the editor
-  // thread and leave the catalog worker available to other instances.
-  static pulp::runtime::BackgroundJobHandle scheduleLookup(pulp::runtime::BackgroundJobFunction read) {
-    static pulp::runtime::BackgroundJobService lookups;
-    return lookups.submit({.name = "TONE3000 saved sign-in"}, std::move(read));
-  }
-
-  void beginLookup() noexcept {
-    try {
-      auto saved = std::make_shared<std::string>();
-      status = "Restoring TONE3000 sign-in…";
-      job_ = submitCatalogJob("TONE3000 saved sign-in", [saved, read = readSaved_](auto& job) {
-        try {
-          auto token = read();
-          if (!job.is_cancelled() && CatalogRefreshPolicy::validToken(token))
-            *saved = std::move(token);
-        } catch (...) {
-          // An unavailable store should still allow a manual sign-in.
-        }
-      }, submitLookup_);
-      if (job_.valid()) {
-        lookup_ = std::move(saved);
-        return;
-      }
-    } catch (...) {
-      // Worker creation or submission can fail before a handle is returned.
-    }
-    status.clear();
-  }
-
-  std::shared_ptr<std::string> lookup_;
-  std::string (*readSaved_)() = readSavedRefreshToken;
-  decltype(&catalogRequest) request_ = catalogRequest;
-  CatalogJobSubmit submitLookup_ = scheduleLookup;
-  CatalogJobSubmit submitRequest_ = nullptr;
-
-public:
+  // Signs out every editor of this module.
   [[nodiscard]] bool signOut() {
-    refreshPolicy_.discardRestore();
     cancel();
-    accessToken.clear();
-    refreshToken.clear();
-    const bool erased = eraseSavedRefreshToken();
-    status = signOutStatus(erased);
+    const bool erased = session_->signOut();
+    showSession();
     return erased;
+  }
+
+  // The server refused the token this editor used.
+  void expire() {
+    session_->reject(accessToken);
+    showSession();
   }
 
   void start() {
@@ -103,10 +53,7 @@ public:
   }
 
   void cancel() {
-    refreshing_ = false;
     job_.cancel();
-    if (lookup_) status.clear();
-    lookup_.reset();
     response_.reset();
     deviceCode_.clear();
     code.clear();
@@ -114,44 +61,48 @@ public:
     verificationCompleteUrl.clear();
   }
 
+  // Runs on the editor thread. True if the editor has something new to show.
   bool update(CatalogRefreshPolicy::Activity activity) {
-    if (refreshPolicy_.beginRestore(activity, !clientId.empty())) {
-      beginLookup();
-      return true;
-    }
-    if (lookup_) {
-      if (!job_.is_finished()) return false;
-      refreshToken = std::move(*lookup_);
-      lookup_.reset();
-      if (refreshToken.empty()) {
-        status.clear();
-        return true;
-      }
-    }
+    // Without a system dialog in the way, opening the editor is enough.
+    if (session_->restoresSilently()) activity = CatalogRefreshPolicy::Activity::catalogAction;
+    if (refreshPolicy_.beginRestore(activity, !clientId.empty())) session_->restore();
+    session_->renewWhenDue();
+    const bool deviceChanged = updateDevice();
+    if (session_->revision() == shown_) return deviceChanged;
+    showSession();
+    return true;
+  }
+
+  bool requesting() const { return response_ && deviceCode_.empty(); }
+  bool refreshing() const { return refreshing_; }
+
+  std::string status;
+  std::string code;
+  std::string verificationUrl;
+  std::string verificationCompleteUrl;
+  std::string accessToken;
+
+private:
+  using Clock = std::chrono::steady_clock;
+
+  void showSession() {
+    auto view = session_->view();
+    shown_ = view.revision;
+    refreshing_ = view.refreshing;
+    accessToken = std::move(view.access);
+    // Another editor signed in. This one's code has nothing left to do.
+    if (!accessToken.empty()) cancel();
+    if (deviceCode_.empty() && !response_) status = std::move(view.status);
+  }
+
+  bool updateDevice() {
     const auto now = Clock::now();
-    if (!accessToken.empty() && now >= tokenExpires_) {
-      accessToken.clear();
-      status = "Sign-in expired";
-      return true;
-    }
     if (!deviceCode_.empty() && now >= codeExpires_) {
       cancel();
       status = "Sign-in code expired";
       return true;
     }
     if (!response_) {
-      if (refreshPolicy_.canRefresh(now, accessToken.empty(), !refreshToken.empty(),
-                                    deviceCode_.empty(), !refreshing_)) {
-        refreshing_ = true;
-        status = "Restoring TONE3000 sign-in…";
-        if (!submit("/api/v1/oauth/token", "grant_type=refresh_token&refresh_token=" +
-                    pulp::runtime::form_encode(refreshToken) + "&client_id=" + std::string(clientId))) {
-          refreshing_ = false;
-          refreshPolicy_.defer(now);
-          status = "Could not restore TONE3000 sign-in";
-        }
-        return true;
-      }
       if (!deviceCode_.empty() && now >= nextPoll_) {
         if (!submit("/api/v1/oauth/token",
                     "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=" +
@@ -181,7 +132,7 @@ public:
                                              std::int64_t{86400}));
     };
 
-    if (deviceCode_.empty() && !refreshing_) {
+    if (deviceCode_.empty()) {
       auto deviceCode = text("device_code");
       auto userCode = text("user_code");
       auto url = text("verification_uri");
@@ -205,113 +156,21 @@ public:
       return true;
     }
 
-    if (auto token = text("access_token"); response->ok() && CatalogRefreshPolicy::validToken(token)) {
-      accessToken = std::move(token);
-      tokenExpires_ = now + seconds("expires_in", 3600);
-      const auto storage = CatalogRefreshPolicy::acceptGrant(refreshing_, text("refresh_token"), refreshToken);
-      const auto persistence = storage == CatalogRefreshPolicy::Storage::erase
-          ? eraseSavedRefreshToken()
-          : storage == CatalogRefreshPolicy::Storage::write
-              ? writeSavedRefreshToken(refreshToken)
-              : true;
-      switch (CatalogRefreshPolicy::grantPersistenceOutcome(refreshing_, storage, persistence)) {
-      case CatalogRefreshPolicy::GrantPersistenceOutcome::reject:
-        accessToken.clear();
-        refreshToken.clear();
-        cancel();
-        status = "Could not finish TONE3000 sign-in";
-        return true;
-      case CatalogRefreshPolicy::GrantPersistenceOutcome::retainSession:
-        cancel();
-        refreshPolicy_.defer(now);
-        status = "Signed in, but could not save TONE3000 sign-in";
-        return true;
-      case CatalogRefreshPolicy::GrantPersistenceOutcome::complete:
-        break;
-      }
+    if (CatalogTokenReply token(*response); token.granted()) {
       cancel();
-      status = "Signed in to TONE3000";
+      session_->accept(std::move(token.grant));  // update() shows the outcome
       return true;
     }
     const auto error = text("error");
-    if (refreshing_) {
-      if (error == "invalid_grant") {
-        const bool erased = signOut();
-        if (!erased) {
-          status = signOutStatus(false);
-          return true;
-        }
-      }
-      else {
-        cancel();
-        refreshPolicy_.defer(now);
-      }
-      status = "Could not restore TONE3000 sign-in";
-      return true;
-    }
     if (error == "slow_down" || !response->error.empty()) pollInterval_ += std::chrono::seconds(5);
     if (error == "authorization_pending" || error == "slow_down" || !response->error.empty()) {
       nextPoll_ = now + pollInterval_;
       return false;
     }
-    refreshing_ = false;
     cancel();
     status = error == "access_denied" ? "Sign-in declined" : "Could not sign in to TONE3000";
     return true;
   }
-
-  bool requesting() const { return response_ && deviceCode_.empty(); }
-  bool refreshing() const { return lookup_ || refreshing_; }
-
-  std::string status;
-  std::string code;
-  std::string verificationUrl;
-  std::string verificationCompleteUrl;
-  std::string accessToken;
-  std::string refreshToken;
-
-private:
-  bool refreshing_ = false;
-  static constexpr char service_[] = "com.generouscorp.tone3000.oauth";
-  static constexpr char account_[] = "catalog";
-  static bool eraseSavedRefreshToken() {
-#if defined(__APPLE__)
-    SecKeychainItemRef item = nullptr;
-    const auto lookup = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
-        sizeof(account_) - 1, account_, nullptr, nullptr, &item);
-    if (lookup == errSecItemNotFound) return true;
-    if (lookup != errSecSuccess) return false;
-    const auto deletion = SecKeychainItemDelete(item);
-    CFRelease(item);
-    return CatalogRefreshPolicy::persistentEraseSucceeded(
-        true, deletion == errSecSuccess || deletion == errSecItemNotFound);
-#else
-    return true;
-#endif
-  }
-
-  static bool writeSavedRefreshToken(std::string_view token) {
-#if defined(__APPLE__)
-    SecKeychainItemRef item = nullptr;
-    const auto lookup = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
-        sizeof(account_) - 1, account_, nullptr, nullptr, &item);
-    if (lookup == errSecSuccess) {
-      const auto result = SecKeychainItemModifyAttributesAndData(
-          item, nullptr, static_cast<UInt32>(token.size()), token.data());
-      CFRelease(item);
-      return result == errSecSuccess;
-    }
-    if (lookup != errSecItemNotFound) return false;
-    return SecKeychainAddGenericPassword(nullptr, sizeof(service_) - 1, service_,
-        sizeof(account_) - 1, account_, static_cast<UInt32>(token.size()), token.data(), nullptr) ==
-        errSecSuccess;
-#else
-    (void)token;
-    return true;
-#endif
-  }
-
-  using Clock = std::chrono::steady_clock;
 
   static bool isVerificationUrl(std::string_view url) {
     if (url.empty() || url.size() > 512) return false;
@@ -340,6 +199,11 @@ private:
     }
   }
 
+  const std::shared_ptr<CatalogSession> session_;
+  decltype(&catalogRequest) request_;
+  CatalogJobSubmit submitRequest_;
+  std::uint64_t shown_ = 0;
+  bool refreshing_ = false;
   std::shared_ptr<pulp::runtime::HttpResponse> response_;
   pulp::runtime::BackgroundJobHandle job_;
   std::string deviceCode_;
@@ -347,7 +211,6 @@ private:
   CatalogRefreshPolicy refreshPolicy_;
   Clock::time_point nextPoll_;
   Clock::time_point codeExpires_;
-  Clock::time_point tokenExpires_;
 };
 
 }  // namespace t3k

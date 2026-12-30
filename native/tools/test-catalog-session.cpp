@@ -1,4 +1,4 @@
-#include "CatalogSession.hpp"
+#include "CatalogSignIn.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -15,7 +15,9 @@ namespace {
 using namespace std::chrono_literals;
 using t3k::CatalogGrant;
 using t3k::CatalogSession;
+using t3k::CatalogSignIn;
 using t3k::CatalogStore;
+using Activity = t3k::CatalogRefreshPolicy::Activity;
 using pulp::runtime::HttpResponse;
 
 void require(bool ok, const char* why) {
@@ -328,6 +330,234 @@ void unusualReplies() {
   const auto odd = reply(200, R"({"access_token":"a","refresh_token":"bad value","expires_in":-5})");
   require(odd.granted() && odd.grant.refresh.empty(), "an unusable refresh token was accepted");
 }
+void editorsOpenSignedIn() {
+  Fixture f;
+  f.store->saved = grant("a1", "r1");
+  auto host = f.open();
+  CatalogSignIn first(host.session), second(host.session);
+  require(first.update(Activity::idle), "opening the editor did not look for a sign-in");
+  settle(*host.session);
+  first.update(Activity::idle);
+  second.update(Activity::idle);
+  require(first.accessToken == "a1" && second.accessToken == "a1" && f.store->reads == 1 &&
+              f.server->requests == 0, "a saved, unexpired sign-in was not used at once by both editors");
+
+  f.store->set(grant("old", "r1", -1s));
+  auto later = f.open();
+  CatalogSignIn editor(later.session);
+  editor.update(Activity::idle);
+  settle(*later.session);
+  editor.update(Activity::idle);
+  require(editor.accessToken == "a2" && f.store->refresh() == "r2" && f.server->requests == 1,
+          "an expired sign-in was not renewed and saved");
+}
+
+void editorsPromptOnlyOnAction() {
+  Fixture f;
+  f.store->silent = false;
+  f.store->saved = grant("", "r1");
+  auto host = f.open();
+  CatalogSignIn editor(host.session);
+  for (int frame = 0; frame < 100; ++frame) editor.update(Activity::idle);
+  require(f.store->reads == 0, "an idle editor read a store that can open a dialog");
+  editor.update(Activity::catalogAction);
+  settle(*host.session);
+  require(f.store->reads == 1 && f.store->refresh() == "r2", "a catalog action did not restore the sign-in");
+
+  // Another process has renewed since. This session cannot find out by reading.
+  f.server->current = "r9";
+  f.store->set(grant("", "r9"));
+  editor.update(Activity::idle);
+  host.session->reject("a2");
+  editor.update(Activity::idle);
+  settle(*host.session);
+  require(host.session->view().access.empty() && f.store->reads == 1 && f.store->erases == 0 &&
+              f.store->refresh() == "r9", "a rejection read or erased a store that can open a dialog");
+}
+
+void logoutReachesEveryEditor() {
+  Fixture f;
+  f.store->saved = grant("a1", "r1");
+  auto host = f.open();
+  CatalogSignIn first(host.session), second(host.session);
+  first.update(Activity::idle);
+  settle(*host.session);
+  first.update(Activity::idle);
+  second.update(Activity::idle);
+  require(first.signOut() && second.update(Activity::idle) && second.accessToken.empty() &&
+              !f.store->saved, "another editor kept the sign-in after logout");
+  CatalogSignIn third(host.session);
+  for (int frame = 0; frame < 100; ++frame) third.update(Activity::catalogAction);
+  require(!host.session->view().refreshing && third.accessToken.empty(), "an editor signed in again by itself");
+
+  f.store->failsToErase = true;
+  f.store->saved = grant("a1", "r1");
+  auto stubborn = f.open();
+  CatalogSignIn editor(stubborn.session);
+  editor.update(Activity::idle);
+  settle(*stubborn.session);
+  require(!editor.signOut(), "a failed erase was reported as success");
+  CatalogSignIn next(stubborn.session);
+  next.update(Activity::idle);
+  require(!next.refreshing() && next.accessToken.empty(), "a failed erase let the next editor sign in");
+}
+
+void renewalOutlivesEditor() {
+  Fixture f;
+  f.store->saved = grant("", "r1");
+  f.server->held = true;
+  auto host = f.open();
+  {
+    CatalogSignIn editor(host.session);
+    editor.update(Activity::idle);
+    require(f.server->entered.try_acquire_for(10s), "the renewal never started");
+  }
+  f.server->release.release();
+  settle(*host.session);
+  require(f.store->refresh() == "r2", "closing the editor lost the replaced refresh token");
+}
+
+void newSignInReachesEveryEditor() {
+  Fixture f;
+  auto host = f.open();
+  CatalogSignIn other(host.session);
+  other.update(Activity::idle);
+  settle(*host.session);
+  other.update(Activity::idle);
+  require(host.session->accept(grant("a1", "r1")) && other.update(Activity::idle) && other.accessToken == "a1",
+          "a new sign-in did not reach the other editor");
+}
+
+// The device sign-in endpoints. Each test sets what they answer.
+std::atomic<int> codesIssued{0}, polls{0};
+std::atomic<int> codeLifetime{60};
+std::atomic<bool> approved{false};
+
+HttpResponse deviceServer(pulp::runtime::BackgroundJobContext&, std::string_view route, std::string,
+                          std::string_view) {
+  if (route == "/api/v1/oauth/device_authorization")
+    return {.status_code = 200, .body = R"({"device_code":"d","user_code":"CODE-)" +
+            std::to_string(++codesIssued) + R"(","verification_uri":"https://www.tone3000.com/activate",)" +
+            R"("interval":1,"expires_in":)" + std::to_string(codeLifetime) + "}"};
+  ++polls;
+  if (!approved) return {.status_code = 400, .body = R"({"error":"authorization_pending"})"};
+  return {.status_code = 200, .body = R"({"access_token":"d1","refresh_token":"r1","expires_in":3600})"};
+}
+
+template <class Done>
+void updateUntil(CatalogSignIn& editor, Done done, const char* why) {
+  const auto limit = std::chrono::steady_clock::now() + 10s;
+  while (!done()) {
+    require(std::chrono::steady_clock::now() < limit, why);
+    std::this_thread::sleep_for(1ms);
+    editor.update(Activity::idle);
+  }
+}
+
+void showCode(CatalogSignIn& editor) {
+  editor.start();
+  updateUntil(editor, [&] { return !editor.code.empty(); }, "no sign-in code appeared");
+}
+
+void deviceSignIn() {
+  approved = true;
+  for (const bool saves : {true, false}) {
+    Fixture f;
+    f.store->failsToSave = !saves;
+    auto host = f.open();
+    CatalogSignIn editor(host.session, deviceServer);
+    showCode(editor);
+    const int before = polls;
+    updateUntil(editor, [&] { return editor.code.empty(); }, "an approved code stayed on screen");
+    require(editor.accessToken == (saves ? "d1" : "") && f.store->refresh() == (saves ? "r1" : ""),
+            "the finished sign-in was not shown and saved at once");
+    require(editor.status == (saves ? "Signed in to TONE3000" : "Could not finish TONE3000 sign-in"),
+            "the finished sign-in has the wrong status");
+    std::this_thread::sleep_for(1100ms);
+    editor.update(Activity::idle);
+    require(polls == before + 1 && !editor.requesting(), "a used code was sent again");
+  }
+  approved = false;
+}
+
+void deviceCodeEnds() {
+  Fixture f;
+  auto host = f.open();
+  CatalogSignIn editor(host.session, deviceServer), other(host.session);
+
+  showCode(editor);
+  const auto older = editor.code;
+  editor.start();
+  require(editor.code.empty() && editor.requesting(), "a new sign-in kept the older code");
+  updateUntil(editor, [&] { return !editor.code.empty(); }, "no second code appeared");
+  require(editor.code != older, "a new sign-in showed the older code");
+
+  require(other.signOut(), "logout failed");
+  editor.update(Activity::idle);
+  require(!editor.code.empty() && editor.status == "Enter this code on TONE3000",
+          "a change in the session hid the instructions for the code");
+  require(editor.signOut() && editor.code.empty() && editor.status == "Signed out",
+          "logout kept this editor's code");
+
+  showCode(editor);
+  require(host.session->accept(grant("a1", "r1")) && editor.update(Activity::idle) && editor.code.empty() &&
+              editor.accessToken == "a1", "a sign-in in another editor left the code on screen");
+  require(editor.signOut() && editor.accessToken.empty(), "logout kept the token until the next frame");
+
+  codeLifetime = 1;
+  showCode(editor);
+  updateUntil(editor, [&] { return editor.code.empty(); }, "an expired code stayed on screen");
+  require(editor.status == "Sign-in code expired", "an expired code was not explained");
+  codeLifetime = 60;
+}
+
+void loginReplacesRestore() {
+  Fixture f;
+  f.store->silent = false;
+  f.store->saved = grant("", "r1");
+  auto host = f.open();
+  CatalogSignIn editor(host.session, deviceServer);
+  showCode(editor);
+  editor.update(Activity::catalogAction);
+  settle(*host.session);
+  require(f.store->reads == 0 && !editor.code.empty(), "Login still looked for the older sign-in");
+}
+
+void editorsRenewRefusedTokens() {
+  Fixture f;
+  f.store->saved = grant("a1", "r1");
+  auto host = f.open();
+  CatalogSignIn editor(host.session);
+  editor.update(Activity::idle);
+  settle(*host.session);
+  editor.update(Activity::idle);
+  editor.expire();
+  require(editor.accessToken.empty() && host.session->view().access.empty() &&
+              editor.status == "Sign-in expired", "a refused token stayed in use");
+  editor.update(Activity::idle);
+  settle(*host.session);
+  editor.update(Activity::idle);
+  require(editor.accessToken == "a2" && f.server->requests == 1, "a refused token was not renewed");
+}
+
+void closingEndsTheRequest() {
+  static std::binary_semaphore started{0}, cancelled{0};
+  Fixture f;
+  auto host = f.open();
+  {
+    CatalogSignIn editor(host.session, [](pulp::runtime::BackgroundJobContext& job, std::string_view, std::string,
+                                          std::string_view) -> HttpResponse {
+      started.release();
+      const auto limit = std::chrono::steady_clock::now() + 5s;
+      while (!job.is_cancelled() && std::chrono::steady_clock::now() < limit) std::this_thread::sleep_for(1ms);
+      if (job.is_cancelled()) cancelled.release();
+      return {.error = "ended"};
+    });
+    editor.start();
+    require(started.try_acquire_for(10s), "the request never started");
+  }
+  require(cancelled.try_acquire_for(6s), "closing the editor did not end its request");
+}
 } // namespace
 
 void checkCatalogSession() {
@@ -339,5 +569,15 @@ void checkCatalogSession() {
   rejectionAndNetwork();
   newSignIn();
   unusualReplies();
+  editorsOpenSignedIn();
+  editorsPromptOnlyOnAction();
+  logoutReachesEveryEditor();
+  renewalOutlivesEditor();
+  newSignInReachesEveryEditor();
+  deviceSignIn();
+  deviceCodeEnds();
+  loginReplacesRestore();
+  editorsRenewRefusedTokens();
+  closingEndsTheRequest();
   std::puts("PASS: shared sign-in session");
 }

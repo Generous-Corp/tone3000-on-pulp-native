@@ -127,4 +127,7 @@ private:
   pulp::runtime::BackgroundJobService jobs_;
 };
 
+// This module's session, on the platform's store. Tests never call it.
+std::shared_ptr<CatalogSession> catalogSession();
+
 } // namespace t3k

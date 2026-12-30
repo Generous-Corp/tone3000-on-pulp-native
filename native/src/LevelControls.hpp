@@ -1096,8 +1096,7 @@ private:
   }
 
   void expireCatalogSignIn() {
-    catalogAuth_.accessToken.clear();
-    catalogAuth_.status = "Sign-in expired";
+    catalogAuth_.expire();
     refreshCatalogSignIn();
   }
 

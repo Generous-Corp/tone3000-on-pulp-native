@@ -1,20 +1,4 @@
 #include "src/CatalogRefreshPolicy.hpp"
-
-// Exercise the same scheduling predicate used by the live editor.
-static_assert([] {
-  using namespace std::chrono_literals;
-  t3k::CatalogRefreshPolicy policy;
-  const auto now = t3k::CatalogRefreshPolicy::Clock::time_point{};
-  if (!policy.canRefresh(now, true, true, true, true)) return false;
-  if (policy.canRefresh(now, true, true, false, true)) return false;
-  if (policy.canRefresh(now, true, true, true, false)) return false;
-  if (policy.canRefresh(now, false, true, true, true)) return false;
-  if (policy.canRefresh(now, true, false, true, true)) return false;
-  policy.defer(now);
-  return !policy.canRefresh(now + 29s, true, true, true, true) &&
-         policy.canRefresh(now + 30s, true, true, true, true) &&
-         !policy.canRefresh(now + 30s, true, true, false, true);
-}());
 #include "src/Catalog.hpp"
 #include "src/PresetFolder.hpp"
 #include "src/Processor.hpp"
@@ -221,39 +205,6 @@ void checkCatalogGrant() {
   login.request();
   login.cancel();
   require(!login.take(false, false), "Closing the catalog must cancel deferred login");
-  using Storage = Policy::Storage;
-  std::string current = "prior";
-  require(Policy::acceptGrant(true, {}, current) == Storage::unchanged && current == "prior",
-          "A non-rotating refresh must preserve this session without rewriting the saved token");
-  require(Policy::acceptGrant(true, "rotated", current) == Storage::write && current == "rotated",
-          "A rotating refresh must replace the previous token");
-  require(Policy::acceptGrant(false, {}, current) == Storage::erase && current.empty(),
-          "An access-only device grant must discard the previous account in memory and storage");
-  require(Policy::acceptGrant(false, "replacement", current) == Storage::write && current == "replacement",
-          "A device grant must store its own refresh token");
-  require(Policy::acceptGrant(false, "invalid value", current) == Storage::erase && current.empty(),
-          "A malformed replacement must not revive the previous account");
-  require(Policy::persistentEraseSucceeded(false, false),
-          "A missing saved token is already erased");
-  require(Policy::persistentEraseSucceeded(true, true),
-          "A successfully deleted saved token is erased");
-  require(!Policy::persistentEraseSucceeded(true, false),
-          "A failed saved-token deletion must block account-switch completion");
-  require(Policy::grantPersistenceOutcome(false, Storage::erase, true) ==
-              Policy::GrantPersistenceOutcome::complete,
-          "A successful account-switch erase may complete");
-  require(Policy::grantPersistenceOutcome(false, Storage::erase, false) ==
-              Policy::GrantPersistenceOutcome::reject,
-          "A failed account-switch erase must reject completion");
-  require(Policy::grantPersistenceOutcome(false, Storage::write, false) ==
-              Policy::GrantPersistenceOutcome::reject,
-          "A failed account-switch write must reject completion");
-  require(Policy::grantPersistenceOutcome(true, Storage::write, false) ==
-              Policy::GrantPersistenceOutcome::retainSession,
-          "A failed refresh write must retain the current in-memory session");
-  require(Policy::grantPersistenceOutcome(true, Storage::unchanged, false) ==
-              Policy::GrantPersistenceOutcome::complete,
-          "A refresh without token rotation needs no persistent write");
   require(Policy::signOutStatus(true) == "Signed out",
           "Successful explicit logout must report signed out");
   require(Policy::signOutStatus(false) == "Could not clear TONE3000 sign-in",
