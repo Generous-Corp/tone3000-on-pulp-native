@@ -367,6 +367,16 @@ class ReceiptTest(unittest.TestCase):
                                                                             "gpu_blocks=744")
         self.assertEqual(BENCH.parse_delivery(dropped, 1, 750)["double_miss"], 3)
 
+    def test_accepts_only_a_started_transport_worker(self):
+        def report(qos, worker):
+            return PROBE_ONE.replace("worker_interactive_qos=1", f"worker_interactive_qos={qos} transport_worker={worker}")
+        for qos, worker in ((0, "realtime"), (1, "sdk_fallback")):
+            self.assertEqual(BENCH.parse_delivery(report(qos, worker), 1, 750)["delivered"], 748)
+        for qos, worker in ((1, "realtime"), ("unavailable", "realtime"), (0, "sdk_fallback"), (0, "none"),
+                            (0, "unavailable"), (0, "Realtime")):
+            with self.subTest(qos=qos, worker=worker), self.assertRaisesRegex(BENCH.Refused, "time constraint"):
+                BENCH.parse_delivery(report(qos, worker), 1, 750)
+
     def test_refuses_each_bad_delivery_receipt(self):
         cases = {
             "no delivery receipt": PROBE_ONE.replace("gpu_blocks=748 ", "gpu_blocks= "),
