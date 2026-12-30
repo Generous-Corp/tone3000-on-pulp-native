@@ -1,5 +1,30 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 official Pulp 1.328.0 SDK eligibility refresh
+
+The newest official macOS arm64 SDK was downloaded directly from the tagged
+Pulp v1.328.0 release and verified before any consumer build. The archive is
+197,543,164 bytes with SHA-256
+`cfb6c399d2595148ee1bbae583869565b983116df6d660b3b928b37ee5559b2f`.
+Its provenance file is 1,295 bytes with SHA-256
+`f8b15327db24f18f4a74ad5eaeca2e6b2aa33d8557c772a21524b7b2d902ac7d` and
+records SDK `1.328.0`, source commit
+`ffc0e4a0b82b343e713ed0b6dd24d6ebf386814f`, `source_git_dirty=false` and
+`distribution_eligible=true`.
+
+The archive contains `include/pulp/gpu_audio/gpu_a2.hpp` and
+`lib/libpulp-gpu-audio.a`. The tracked library is 1,672,272 bytes with
+SHA-256 `daa04e0930b10fe08c2d6367cec64e84c28da796500f26944618bcbbf2ce892d`.
+The A2 header is 11,049 bytes with SHA-256
+`ad0bed368f4474c9f0ffa413ce9b4fc2569fdb260be1a5473393f2ff12d91034`.
+The SDK provenance reports `shared_provider=true` and
+`exact_provider_proof=false`. The header labels `GpuA2Session` diagnostic and
+uncalibrated, serialized non-realtime work. It explicitly requires a
+non-realtime dispatcher and does not qualify a realtime deadline. This SDK is
+therefore not a corrected A2 realtime provider artifact and was not used to
+rebuild or publish v0.0.4. The private blocking-readback probe remains
+non-qualifying evidence.
+
 ## 2026-12-30 post-merge admission and public-byte verification
 
 The publication-verifier repair in PR 183 merged through the steward at
