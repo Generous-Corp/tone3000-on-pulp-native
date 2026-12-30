@@ -1,5 +1,35 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 v0.0.5 signed package and publication state
+
+The corrected v0.0.5 source is `c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f`.
+The governed package uses Pulp SDK 1.321.0 from source
+`235132f6f963a7aed8a2f1f8505a7eb780dca90f` with archive SHA-256
+`6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624`, and
+Vellum 0.2.13 with archive SHA-256
+`9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`.
+
+The exact five-format installer is
+`TONE3000-0.0.5.pkg`, 95,324,063 bytes, SHA-256
+`ca4bf9f9f94d199cf42ae76f7fa52d94c954ecf7dfa6192316459f4c7a529a6a`.
+PACE sign-only verification passed with copy protection disabled. Apple
+Developer ID Installer signing, notarization acceptance, stapling, Gatekeeper
+assessment and strict codesign passed for Standalone, AUv2, VST3, CLAP and AAX.
+The receipt JSON is SHA-256
+`11cc0c7b6967b2d8322f5ad477d614cdba8f6c6b4bddf65a745e84d31b5fe48c`.
+A draft GitHub release is prepared at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/untagged-aaa5f25f0fadf53025a7
+with the package, checksum and receipt assets. The v0.0.5 tag points to the
+exact source commit above.
+
+Live host verification is still open. Logic and AUHostingService were already
+running before installation and still map the prior AU inode
+`1588333502`, while the installed v0.0.5 AU maps inode `1589300041`. REAPER and
+Pro Tools were closed during the non-disruptive check. A fresh Logic session and
+independent REAPER/Pro Tools instantiate receipts are required before draft
+publication becomes public. A2 realtime GPU support remains unclaimed.
+
+
 ## 2026-12-30 v0.0.5 exact-build package repair
 
 The active release line is **v0.0.5**. The exact source head is
