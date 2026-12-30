@@ -98,6 +98,44 @@ struct MainScreenTestAccess {
 };
 
 struct LevelControlsTestAccess {
+  static void checkSignInRetry(LevelControls& editor) {
+    // No real requests, storage access, or user preferences in this test.
+    // Reject the initial submit with no handle and the retry by throwing.
+    static int attempts = 0;
+    attempts = 0;
+    editor.catalogAuth_.submitRequest_ = +[](pulp::runtime::BackgroundJobFunction)
+        -> pulp::runtime::BackgroundJobHandle {
+      if (++attempts == 1) return {};
+      throw std::runtime_error("test submission failed");
+    };
+    editor.addCatalogView();
+    editor.main_->set_visible(false);
+    editor.catalog_->set_visible(true);
+    editor.catalogFromMain_ = true;
+    editor.layout_children_if_needed();
+    const auto click = [&](vellum::view::TextButton* button) {
+      if (!button || !button->visible() || !button->is_enabled())
+        throw std::runtime_error("expected a visible, enabled sign-in action");
+      button->on_mouse_down({6, 6});
+      button->on_mouse_up({6, 6});
+      editor.layout_children_if_needed();
+    };
+    const auto checkFailure = [&](int expected) {
+      if (attempts != expected || editor.catalogAuth_.requesting() || !editor.signIn_->visible() ||
+          editor.catalog_->visible() || !editor.signInRetry_->visible() ||
+          editor.catalogAuthStatus_->text() != "Could not start TONE3000 sign-in. Try again.")
+        throw std::runtime_error("failed sign-in did not leave a visible retry");
+    };
+    click(editor.catalogSignIn_);
+    checkFailure(1);
+    click(editor.signInRetry_);
+    checkFailure(2);
+    editor.editor_closing();
+    if (editor.signIn_->visible() || editor.catalog_->visible() || !editor.main_->visible() ||
+        !editor.catalogAuth_.status.empty() || attempts != 2)
+      throw std::runtime_error("closing did not clear the failed sign-in");
+  }
+
   static void checkCpuFooter(LevelControls& editor) {
     MainScreenTestAccess::verifyCpuFooter(*editor.main_, [&](const auto& status) {
       editor.updateMainGpuStatus(status);
@@ -390,6 +428,29 @@ public:
 private:
   pulp::format::ParamPort& params_;
 };
+
+int checkEditorSignInRetry() try {
+  if (t3k::CatalogSignIn::clientId != "offline-test")
+    throw std::runtime_error("configure the editor with the offline-test catalog client");
+  pulp::format::HeadlessHost host([]() -> std::unique_ptr<pulp::format::Processor> {
+    return std::make_unique<t3k::Processor>(std::string{});
+  });
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  host.prepare(48000, 128, 2, 2);
+  pulp::format::StateStoreParamPort port(processor.state());
+  pulp::vellum::ParamPortModel params(port);
+  CaptureEditorContext context(port);
+  pulp::vellum::EditorEnv env(context, params);
+  t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest);
+  editor.set_bounds({0, 0, 1024, 614});
+  editor.editor_opened();
+  t3k::LevelControlsTestAccess::checkSignInRetry(editor);
+  std::cout << "PASS: a refused sign-in left Get a new code visible, retried once and closed cleanly.\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << "Sign-in retry: " << error.what() << '\n';
+  return 1;
+}
 
 int checkEditorSpread() try {
   using vellum::view::Point;
@@ -1293,6 +1354,7 @@ int checkBlockEqControls() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--check-editor-sign-in-retry") return checkEditorSignInRetry();
   if (argc == 2 && std::string_view(argv[1]) == "--check-block-options") return checkBlockOptions();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-catalog-navigation")
     return checkEditorCatalogNavigation();
