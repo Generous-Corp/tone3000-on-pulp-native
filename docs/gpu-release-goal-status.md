@@ -18,7 +18,11 @@ admission-renderer test passed with zero skips. The native admission transcript
 SHA-256 is
 `05d8b9c22238f94f38d8f515909fa06b77c729c9da3fd7142f2d17b57222c105`.
 These are compile-time and admission-guard proofs only. They do not qualify
-A2 realtime GPU performance or authorize a GPU release claim.
+A2 realtime GPU performance or authorize a GPU release claim. The next build
+lane targets GPU-first A2 qualification with automatic CPU fallback. The product
+still starts with the CPU toggle selected, and GPU support remains built in for
+eligible configurations. Any A2 GPU status or eligibility copy stays withheld
+until calibrated timing and live host proof exist.
 
 ## 2026-12-30 corrected v0.0.4 package handoff
 
