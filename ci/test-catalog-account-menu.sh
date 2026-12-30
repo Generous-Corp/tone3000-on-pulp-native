@@ -3,7 +3,7 @@ set -eu
 
 # Keep account/settings navigation side-effect free. Catalog authentication is
 # started only when the user enters the catalog or explicitly chooses Login.
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 cd "$script_dir/.."
 python3 - <<'PY'
 from pathlib import Path
