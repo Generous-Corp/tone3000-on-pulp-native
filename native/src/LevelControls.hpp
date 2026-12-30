@@ -372,6 +372,17 @@ public:
     bindControl(*spread.crossoverPower, spreadCrossoverEnabledId);
     bindControl(*spread.diffusePower, spreadDiffuseEnabledId);
     bindControl(*spread.balance, outputBalanceId);
+    const auto spreadPowerToggle = spread.power->on_toggle;
+    spread.power->on_toggle = [this, power = spread.power, spreadPowerToggle](bool on) {
+      if (!processor_.supportsStereoOutput() || processor_.hasBranchedRouting()) {
+        power->set_on(!on);
+        return;
+      }
+      spreadPowerToggle(on);
+    };
+    main_->setSpreadEligibility([this] {
+      return processor_.supportsStereoOutput() && !processor_.hasBranchedRouting();
+    });
     const auto pitch = main_->addPitchControls();
     bindControl(*pitch.semitones, pitchSemitonesId);
     bindControl(*pitch.power, pitchEnabledId);

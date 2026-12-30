@@ -794,6 +794,10 @@ public:
     updateSpreadVisibility();
   }
 
+  void setSpreadEligibility(std::function<bool()> eligibility) {
+    spreadEligibility_ = std::move(eligibility);
+  }
+
   void setMeterPeaks(float input, float output, float seconds) {
     setMeterPeaks(input, output, 0, false, seconds);
   }
@@ -1138,7 +1142,7 @@ private:
   }
 
   void setSpreadDeck(bool open) {
-    if (open && !spreadAvailable_) return;
+    if (open && (!spreadAvailable_ || (spreadEligibility_ && !spreadEligibility_()))) return;
     if (open && pitchDeckOpen_) setPitchDeck(false);
     spreadDeckOpen_ = open;
     updateSpreadVisibility();
@@ -2333,6 +2337,7 @@ private:
   bool spreadAvailable_ = true;
   bool branchedImage_ = false;
   bool spreadDeckOpen_ = false;
+  std::function<bool()> spreadEligibility_;
   Action* pitchDismiss_ = nullptr;
   vellum::view::View* pitchPanel_ = nullptr;
   PitchControls pitchViews_{};

@@ -322,7 +322,9 @@ int checkEditorSpread() try {
     advert.on_click(); // Also cover a queued accessibility action.
     require(readPower() == savedPower && deckClosed(), "mono input changed Spread");
     const auto ink = brightestPillInk(645, 769);
-    require(ink >= 145 && ink <= 185, "mono status text or white disabled ink");
+    require(ink >= 145 && ink <= 185 && brightestPillInk(650, 681) >= 120 &&
+                brightestPillInk(733, 764) >= 120,
+            "mono status text or white disabled ink");
   };
 
   refresh();
@@ -372,7 +374,15 @@ int checkEditorSpread() try {
   refresh();
   require(editor.simulate_context_click(power) && editor.hit_test(wobble) == spread.wobble,
           "right-click on active power did not open the deck");
+  editor.simulate_click({600, 375});
+  require(deckClosed(), "outside click did not close the active deck");
   prepareOutput(1);
+  // The stale view still receives the context press. It must not open the deck.
+  const auto monoPowerBeforeRefresh = readPower();
+  editor.simulate_click(power);
+  editor.simulate_context_click(power);
+  require(readPower() == monoPowerBeforeRefresh && spread.power->is_on() && deckClosed(),
+          "stale mono power or deck changed Spread before refresh");
   refresh();
   checkMono(1);
   prepareOutput(2);
@@ -383,6 +393,11 @@ int checkEditorSpread() try {
   // Existing routed-state format with an empty chain and the branch flag set.
   constexpr std::array<std::uint8_t, 12> branchedRig{'T', '3', 'R', '8', 0, 0, 0, 0, 1, 0, 0, 0};
   require(processor.deserialize_plugin_state(branchedRig) && processor.hasBranchedRouting(), "branched fixture");
+  const auto branchedPowerBeforeRefresh = readPower();
+  editor.simulate_click(power);
+  editor.simulate_context_click(power);
+  require(readPower() == branchedPowerBeforeRefresh && spread.power->is_on() && deckClosed(),
+          "stale branched power or deck changed Spread before refresh");
   refresh();
   require(!advert.visible() && !spread.offset->visible() && !spread.power->visible() &&
           spread.balance->visible() && deckClosed() && brightestPillInk(645, 769) < 45,
