@@ -16,6 +16,25 @@ The public v0.0.4 package was downloaded again from the release URL. It is
 The 85-byte public checksum asset has SHA-256
 `ebf5a006d3c0bc16c5b8dbccb1a85b6171dd2c85652132e811b1ecbe4f64d981`.
 
+The exact public package was installed on `BlackBook-Pro-5.local` through the
+scoped installer wrapper. The private install and strict-codesign receipt is
+`/Users/danielraffel/Code/tone3000-live-receipts-20261230/exact-package-install-codesign.log`,
+990 bytes, SHA-256
+`0fb6d0509f47204f457d76d008b3a930026ff2bc0113a1a5b7bb77f577222286`.
+It records package version `0.0.4`, the public package hash above, and version
+`0.0.4` for Standalone, AUv2, VST3, CLAP and AAX. Independent checks passed
+`pkgutil --check-signature`, notarization trust, stapler validation, Gatekeeper
+assessment and `codesign --verify --deep --strict` for all five installed
+bundles.
+
+AUVal was run from a headless SSH session and failed to find the component. The
+unqualified diagnostic is recorded in
+`/Users/danielraffel/Code/tone3000-live-receipts-20261230/auval-aufx-TnPv-Gnrs.log`,
+511 bytes, SHA-256
+`e41c9727e280e115dc7a59cc905e4d0488e72b7206eb8abaa96dc126e0993c06`.
+No GUI host receipt was produced by that run, so it does not qualify live
+Logic, REAPER or Pro Tools verification.
+
 PR 202, the ledger and benchmark repair, is merged at
 https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/bce4bd8f97405712b3c4ac5c5862e0cfa1bae828.
 The merged ledger at that head had SHA-256
