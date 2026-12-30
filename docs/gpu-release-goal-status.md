@@ -1,5 +1,39 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 public v0.0.4 and benchmark status
+
+Public v0.0.4 is published at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.4.
+The tag points to source `ddde6fd3e75fee6523d4854cf436ae772aa7c78a`.
+The published `TONE3000-0.0.4.pkg` is 95,230,327 bytes with SHA-256
+`b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae`.
+Its public checksum asset has SHA-256
+`ebf5a006d3c0bc16c5b8dbccb1a85b6171dd2c85652132e811b1ecbe4f64d981`.
+The package receipt has SHA-256
+`666ccd7c20a9d2cf3b55fe9f0140dd09968753d0051b5e24ae60f0875d8d891e` and
+records Pulp SDK 1.321.0, Vellum 0.2.13, `pace_verified=true`,
+`copy_protected=false` and `a2_execution=cpu`. PACE sign-only was used.
+Fusion and wraptool were not used. The package signature, stapling and
+Gatekeeper checks passed on the public download.
+
+The benchmark update merged as PR 199 at
+`05dfcf8d82b2512e41bdda7fcda9fdd1a0639ab6`. The merged benchmark page
+SHA-256 is `f3545789c6e864d3620742defad9d011843c394b57e55da03e5c069dfe7bdb37`.
+The short 48 kHz, 128-frame VST3 comparison reports 28.8% lower render CPU
+and 32.4% lower callback p95 for three qualifying one-instance presets. Two
+presets also qualify with four serial instances at 24.8% lower render CPU and
+15.9% lower callback p95. Marshall is excluded after its upstream solo gate
+failed. Ampeg missed four-instance deadlines in both attempts. These figures
+do not establish sustained DAW performance or GPU delivery.
+
+PR 196 merged the corrected A2 guard ledger at
+`bf1e88e4be9bd85d61530a0ba6e43bddf97e4ed`. PR 198 remains an approved,
+green, unarmed workflow follow-up at head
+`7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35`, but Shipyard marks it
+`shipyard:unmanaged` and requires an authorized steward handoff. A2 realtime
+GPU support remains unclaimed until the official corrected SDK and calibrated
+runtime proof exist.
+
 ## 2026-12-30 A2 provider build-guard handoff
 
 Source commit `45bf2df4fad04abbdfe1645c565ace2214017be1` (PR 195) is the
@@ -83,13 +117,12 @@ and source `ddde6fd3e75fee6523d4854cf436ae772aa7c78a`. The matrix log SHA-256 is
 `f0e8c7c1c18fdb9a9a5e50b741431aefec169902b71bef97b5ca66224ff6e25e`. This is CPU A2
 evidence only. It does not qualify A2 GPU realtime support.
 
-Remaining release gates are exact live receipts for Standalone, Logic AUv2,
-REAPER VST3, REAPER CLAP and Pro Tools AAX, including catalog sign-in,
-settings, model load, reopen and logout observations, followed by Astra final
-release review and the guarded public draft-to-public promotion. A2 GPU
-realtime remains unclaimed. The next engineering lane is the official A2 GPU
-provider and SDK, with calibrated timing and eligibility evidence required
-before any GPU claim. The CPU matrix is evidence for the CPU path only.
+Public publication is complete. Remaining follow-ups are exact live receipts
+for Standalone, Logic AUv2, REAPER VST3, REAPER CLAP and Pro Tools AAX,
+including catalog sign-in, settings, model load, reopen and logout
+observations, plus the official A2 GPU provider and SDK with calibrated timing
+and eligibility evidence. A2 GPU realtime remains unclaimed. The CPU matrix is
+evidence for the CPU path only.
 The exact live UI wording remains part of host verification. When an approved
 A2 GPU provider and calibrated timing records exist, update
 the eligibility copy and release contract in a separate reviewed change.
