@@ -69,6 +69,8 @@ def paced_metrics(stem, instances, data, source_frames, callbacks):
 def compare_single_reference(reference, summary, audio):
     """Every CPU slot is identical, so compare the primary WAV with each solo run."""
     solo = json.loads((reference / "summary.json").read_text())
+    if solo.get("audio_passed") is not True or solo.get("deadlines_passed") is not True:
+        raise ValueError("one-instance reference did not pass audio and deadline gates")
     if (solo["settings"] != dict(summary["settings"], instances=1) or
             solo["input_sha256"] != summary["input_sha256"]):
         raise ValueError("one-instance reference used different settings or inputs")

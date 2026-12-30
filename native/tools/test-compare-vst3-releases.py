@@ -37,7 +37,7 @@ class FactoryComparisonTest(unittest.TestCase):
                  render_rate=None, render_frames=None, float_input=False, missing_timing=False,
                  timings=None, paced=None, report_instances=None, bad_slot=None, latency=0,
                  priority=31, dry=False, port_latency=None, misses=0, overruns=0, gpu=False,
-                 different_solo=False):
+                 different_solo=False, solo_status=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             host, state, preset = (root / name for name in ("host", "upstream.state", "port.tonepreset"))
@@ -63,6 +63,7 @@ class FactoryComparisonTest(unittest.TestCase):
             output = root / "summary"
             modes = []
             expected_slots = paced
+            solo_phase = [paced == 4]
 
             def render(cmd, **kwargs):
                 upstream = "--state" in cmd
@@ -73,7 +74,7 @@ class FactoryComparisonTest(unittest.TestCase):
                     self.assertEqual(cmd[cmd.index("--pace") + 1], "on")
                     self.assertEqual(cmd[cmd.index("--instances") + 1], str(expected_slots))
                     lag = latency if upstream or port_latency is None else port_latency
-                    count = misses if len(modes) == 1 else 0
+                    count = 0 if solo_phase[0] else (misses if len(modes) == 1 else 0)
                     rows = [f"host_latency_samples={lag}", f"callback_overruns={overruns}",
                             f"scheduled_deadline_misses={count} max_callback_start_delay_ns=20"]
                     for i in range(1, expected_slots):
@@ -111,6 +112,11 @@ class FactoryComparisonTest(unittest.TestCase):
                 solo_args = [*base, str(solo), "--rounds", "1", "--paced-instances", "1"]
                 with patch.object(sys, "argv", solo_args), patch("subprocess.run", side_effect=render):
                     driver["main"]()
+                if solo_status is not None:
+                    solo_summary = json.loads((solo / "summary.json").read_text())
+                    solo_summary.update(solo_status)
+                    (solo / "summary.json").write_text(json.dumps(solo_summary) + "\n")
+                solo_phase[0] = False
                 modes.clear()
                 expected_slots = 4
                 argv.extend(["--single-reference", str(solo)])
@@ -194,6 +200,13 @@ class FactoryComparisonTest(unittest.TestCase):
                        {"misses": 4}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.exercise(paced=4, float_input=True, **change)
+
+    def test_four_instance_comparison_refuses_failed_solo_reference(self):
+        for status in ({"audio_passed": False}, {"deadlines_passed": False},
+                       {"audio_passed": True, "deadlines_passed": False}):
+            with self.subTest(status=status), self.assertRaisesRegex(
+                    ValueError, "audio and deadline gates"):
+                self.exercise(paced=4, float_input=True, solo_status=status)
 
     def test_paced_pitch_latency_may_match(self):
         code, summary = self.exercise(paced=4, float_input=True, latency=8)
