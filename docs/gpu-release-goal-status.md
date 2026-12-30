@@ -1,5 +1,47 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 post-merge admission and public-byte verification
+
+The publication-verifier repair in PR 183 merged through the steward at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3b2e884f76b1b4bf97bcfbe89a9c4cc220815437.
+Its approved head was
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/22e7f1594fd0325f7255c03172aa7434dc085795.
+On the merged `origin/main` head, the focused publication suite passed 29/29
+with `PYTHONPATH=tools/release python3 -m unittest
+tools/release/test_verify_v004_publication.py`.
+
+The public v0.0.4 package was downloaded again from the release URL. It is
+95,230,327 bytes with SHA-256
+`b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae`.
+The 85-byte public checksum asset has SHA-256
+`ebf5a006d3c0bc16c5b8dbccb1a85b6171dd2c85652132e811b1ecbe4f64d981`.
+
+PR 202, the ledger and benchmark repair, is merged at
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/bce4bd8f97405712b3c4ac5c5862e0cfa1bae828.
+The merged ledger at that head had SHA-256
+`4a563002c40b627f2d46d7eb67cfb5da081f0bc1b8036bf5d35fb8a075119919`.
+
+PR 198 remains open at approved green head
+https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7c4ea72cddd8e57ac2c6b1e4106bc669b071ad35.
+Its required steward handoff was retried with the exact head and workstream
+`TONE3000-PR198`, including the current parent session and Nightly surface,
+but the external cmux authority service returned `NoMatch` or `Unobservable`.
+No handoff write, label change or merge was performed. This is an admission
+service dependency. The workflow change remains compile-time/build-guard
+coverage only and does not qualify A2 realtime GPU support.
+
+The Nightly reply to the M5 audio orchestrator confirms that no governed
+TONE3000 audio build is scheduled now. Unsigned local validation continues,
+and a bounded low-priority M5 window will be requested before any governed
+Pulp audio build is needed.
+
+The remaining release follow-ups are the official corrected A2 provider and
+SDK with calibrated realtime timing evidence, eligibility UX update, and
+formal live Logic, REAPER and Pro Tools receipts against the exact public
+bytes. The CPU matrix and the private blocking-readback probe do not qualify
+A2 realtime GPU support.
+
+
 ## 2026-12-30 public v0.0.4 and benchmark status
 
 Public v0.0.4 is published at
