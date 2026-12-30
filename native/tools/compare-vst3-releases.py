@@ -11,7 +11,7 @@ import subprocess
 import wave
 from pathlib import Path
 
-from benchmark_checks import (MATCH_LIMIT_DBFS, RATE, check_output, check_threads, dbfs,
+from benchmark_checks import (RATE, check_output, check_threads, converter,
                               metric, parse_paced_log, parse_slots, plugin_executable, read_wav,
                               sha256)
 
@@ -31,6 +31,25 @@ def input_shape(path, parity):
     return rate, frames
 
 
+def require_cpu_pair(state, preset):
+    """Only the converter's matching CPU preset qualifies for a paced factory run."""
+    reader = converter()
+    raw = reader.read_preset_bytes(state)
+    if raw[:4] != b"T3KB" or preset.suffix != ".tonepreset":
+        raise ValueError("expected a factory component state and native preset")
+    root, end = reader.read_node(raw, 4)
+    if (end != len(raw) or root["type"] != "TONE3000State" or
+            root["properties"] != {"schemaVersion": 1, "inputMode": "Stereo"} or
+            [child["type"] for child in root["children"]] != ["PARAMETERS", "ChainSnapshot"]):
+        raise ValueError("expected the converter's stereo component state")
+    # Reverse the converter's VST3 envelope and regenerate the port preset.
+    # This binds the exact rig and excludes saved GPU requests even on a CPU fallback.
+    root["children"][0]["type"] = "Params"
+    body = {"type": "T3KPreset", "properties": {"schemaVersion": 1}, "children": root["children"]}
+    if reader.native_preset(body) != reader.read_preset_bytes(preset):
+        raise ValueError("port preset differs from the matching CPU conversion")
+
+
 def paced_metrics(stem, instances, data, source_frames, callbacks):
     if type(data.get("plugin_instance_count")) is not int or data["plugin_instance_count"] != instances:
         raise ValueError(f"wrong VST3 instance count for {stem.name}")
@@ -40,11 +59,26 @@ def paced_metrics(stem, instances, data, source_frames, callbacks):
     if max(receipt["deadline_misses"], receipt["overruns"]) > callbacks:
         raise ValueError(f"more deadline events than callbacks for {stem.name}")
     difference = parse_slots(log, instances, receipt["latency"])
-    if dbfs(difference) > MATCH_LIMIT_DBFS:
+    if difference != 0:
         raise ValueError(f"VST3 instances disagree for {stem.name}")
     check_output(stem.with_suffix(".wav"), source_frames, receipt["latency"])
     return dict(receipt, slot_max_difference=difference,
                 peak_rss_mib=metric(data, "process_peak_rss_bytes") / 2**20)
+
+
+def compare_single_reference(reference, summary, audio):
+    """Every CPU slot is identical, so compare the primary WAV with each solo run."""
+    solo = json.loads((reference / "summary.json").read_text())
+    if (solo["settings"] != dict(summary["settings"], instances=1) or
+            solo["input_sha256"] != summary["input_sha256"]):
+        raise ValueError("one-instance reference used different settings or inputs")
+    matches = {}
+    for mode, paths in audio.items():
+        originals = sorted(reference.glob(f"*-{mode}.wav"))
+        if len(originals) != len(paths):
+            raise ValueError(f"incomplete one-instance reference for {mode}")
+        matches[mode] = len({sha256(wav) for wav in originals + paths}) == 1
+    return matches
 
 
 def main():
@@ -54,7 +88,11 @@ def main():
     parser.add_argument("--rounds", type=int, default=2, help="Number of CPU ABBA rounds")
     parser.add_argument("--paced-instances", type=int, choices=(1, 4),
                         help="Pace one or four VST3 slots on the same stereo 48 kHz float32 input")
+    parser.add_argument("--single-reference", type=Path,
+                        help="Matching paced one-instance output directory, required for four slots")
     args = parser.parse_args()
+    if bool(args.single_reference) != (args.paced_instances == 4):
+        parser.error("--single-reference is required only with --paced-instances 4")
     if args.rounds < 1:
         parser.error("--rounds must be at least one")
     parity = runpy.run_path(str(Path(__file__).with_name("check-gpu-parity.py")))
@@ -62,6 +100,7 @@ def main():
     if args.paced_instances:
         if rate != RATE:
             parser.error("paced comparisons require 48 kHz input")
+        require_cpu_pair(args.upstream_state, args.port_preset)
         _, source_frames = read_wav(args.input)
     args.output.mkdir(parents=True)
     home = args.output / "home"
@@ -121,11 +160,13 @@ def main():
                if key not in ("deadline_misses", "overruns")}
         for mode, values in runs.items()
     }
+    missed = False
     if args.paced_instances:
         summary["totals_by_build"] = {
             mode: {key: sum(row[key] for row in values) for key in ("deadline_misses", "overruns")}
             for mode, values in runs.items()
         }
+        missed = any(count for totals in summary["totals_by_build"].values() for count in totals.values())
     summary["repeatability"] = {mode: len({sha256(wav) for wav in paths}) == 1
                                 for mode, paths in audio.items()}
     # CPU factory runs use no latency shift or startup exclusion. Bind both
@@ -136,8 +177,15 @@ def main():
     )
     summary["audio"] = {"peak_residual_dbfs": 20 * math.log10(peak) if peak else None,
                         "peak_frame": peak_sample // 2, "outside_tolerance_samples": outside}
+    summary["audio_passed"] = outside == 0 and all(summary["repeatability"].values())
+    if args.single_reference:
+        matches = compare_single_reference(args.single_reference, summary, audio)
+        summary["matches_single_instance"] = matches
+        summary["audio_passed"] &= all(matches.values())
+    if args.paced_instances:
+        summary["deadlines_passed"] = not missed
     (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    return int(outside != 0 or not all(summary["repeatability"].values()))
+    return int(not summary["audio_passed"] or missed)
 
 
 if __name__ == "__main__":
