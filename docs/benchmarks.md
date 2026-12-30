@@ -15,7 +15,7 @@ Upstream missed none in the repeat. These short headless VST3 tests on a
 busy Apple M5 Max (18 cores, macOS 27.3 build 26C62, arm64) do not establish
 sustained playback, DAW performance, editor speed or GPU delivery.
 
-| Paced CPU workload | Presets passing both checks on both builds | Median process CPU change | Median callback p95 change |
+| Paced CPU workload | Presets passing both checks on both builds in the primary batch | Median process CPU change | Median callback p95 change |
 | --- | --- | ---: | ---: |
 | One instance | Bogner Fullstack, Matchless Crunch, Mesa Pitch Shift | 28.8% lower | 32.4% lower |
 | Four instances, heavy load | Bogner Fullstack, Marshall Bluesbreaker, Matchless Crunch | 33.4% lower | 0.8% higher |
@@ -67,6 +67,16 @@ In the first Ampeg batch with four instances, one upstream callback
 started 221.88 ms late. The separate Ampeg repeat ran at lower system
 load (24.76 → 23.35). Render CPU was 831.91 → 569.94 ms and callback p95
 was 1,481.82 → 1,010.51 µs. The port still missed deadlines.
+
+**Supplemental command check.** After the primary batches, we repeated
+the commands below with Bogner Fullstack. Both builds met every deadline
+with one instance. At four instances the port missed one of 3,000 deadlines,
+with a maximum start delay of 3.740 ms and completion lateness of 1.588 ms.
+Upstream missed none. Neither build overran the processing budget. Both
+matched their solo WAVs exactly and the cross-build peak was −110.11 dBFS.
+The four-instance command returned 1 as intended. These 24 additional
+renders are separate from the percentages and CSV. The four-instance
+summary SHA-256 is `39d1a482bdd4970277a9453042042a2b1cf3768a24ba96320ec7d6b23c49f97a`.
 
 The [per-run CSV](release-evidence/v004-factory-cpu.csv) includes all 192
 primary renders and the eight Ampeg repeat renders, including slower runs,
