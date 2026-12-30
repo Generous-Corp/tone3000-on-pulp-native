@@ -162,6 +162,27 @@ void checkRequestSubmission() {
                 deviceRequests == 1, "failed poll submission lost the code or retried without delay");
   device.cancel();
   deviceRequests = 0;
+
+  static std::atomic<int> workerCalls{0};
+  CatalogSignIn failed([] { return std::string{}; },
+      [](pulp::runtime::BackgroundJobContext&, std::string_view, std::string,
+         std::string_view) -> pulp::runtime::HttpResponse {
+        ++workerCalls;
+        throw 1;
+      });
+  failed.start();
+  require(failed.requesting(), "throwing request never reached the queue");
+  const auto finishBy = std::chrono::steady_clock::now() + 10s;
+  while (failed.requesting() && std::chrono::steady_clock::now() < finishBy) {
+    failed.update(Activity::idle);
+    std::this_thread::sleep_for(1ms);
+  }
+  require(workerCalls == 1 && t3k::CatalogLoginIntent::canRetry(failed, true) &&
+              failed.status == "Could not reach TONE3000. Check your connection.",
+          "throwing request did not allow a fresh sign-in");
+  for (int frame = 0; frame < 100; ++frame)
+    require(!failed.update(Activity::idle) && !failed.requesting() && workerCalls == 1,
+            "throwing worker caused a request loop");
 }
 } // namespace
 

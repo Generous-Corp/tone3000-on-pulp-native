@@ -680,6 +680,13 @@ int checkModelNavigation() {
     }
     t3k::catalogJobs().submit({}, std::move(retained)).wait();
     if (transfers != 0) return 1;
+    t3k::CatalogArtwork invalid(url, [](BackgroundJobFunction job) {
+      retained = std::move(job);
+      return BackgroundJobHandle{};
+    }, failTransfer);
+    if (!retained || invalid.update()) return 1;
+    t3k::catalogJobs().submit({}, std::move(retained)).wait();
+    if (transfers != 0 || invalid.update()) return 1;
     t3k::CatalogArtwork failed(url, nullptr, failTransfer);
     t3k::catalogJobs().wait_all();
     if (transfers != 1 || failed.update()) return 1;
