@@ -22,6 +22,20 @@ The three native packaging tests passed separately over clean SSH with
 and `apple-packaging-39.log`
 (SHA-256 `b3931d5d78fa4e24cdf6a9144f005d9dff4f42c960a6ecf8791584fb64e804fd`).
 
+The initial [preflight change](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/048ab9afdeea225c59e8148e667fcbcab5039bd4)
+received an advisory Astra PASS. Its `astra-review.md` is 1,165 bytes,
+SHA-256 `4856e85dd68af3e90e9926228d46355edc1a1efce93c67ccf58ceaf709a49a6a`.
+That review predates the test repair. The [macOS run](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52861332449/job/163643341029)
+failed with `missing restore status`. M5 reproduced the failure on attempt
+five. The isolated loop showed that an empty lookup had already finished
+when the test checked for progress. The test now holds each unsuccessful
+lookup until Login is queued, then checks that Login proceeds exactly once.
+The product sign-in code is unchanged. The governed arm64 test executable
+(1,650,176 bytes, SHA-256 `98807277a7ecce7aaa7eede8ed9622d45b05028a227cea4630560a07bb09ef30`)
+passed ten consecutive runs. In the same directory, `catalog-fixed.log`
+is 2,261 bytes, SHA-256
+`95c2301f28f57821135419ade6c5a380b70a9d0b90d153d3ae678c0dc939188e`.
+
 ## 2026-12-30 follow-up for the account menu and Settings
 
 The [UI source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7d134ce11e14933de93000cdad468ade0a8093f7)
