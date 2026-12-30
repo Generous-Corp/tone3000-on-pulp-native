@@ -1,5 +1,41 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 v0.0.5 exact-build package repair
+
+The active release line is **v0.0.5**. The exact source head is
+`c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f`. The corrected governed arm64
+release uses Pulp SDK `1.321.0` from source
+`235132f6f963a7aed8a2f1f8505a7eb780dca90f` (archive SHA-256
+`6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624`) and
+Vellum `0.2.13` (archive SHA-256
+`9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`).
+The governed arm64 build produced all five formats, each with bundle version
+`0.0.5`, and M5 staging passed the corrected archive and forbidden-marker
+preflight.
+
+The earlier Pulp `1.330.0` / Vellum `0.2.15` package candidate and its
+`95,073,498`-byte package hash are **held and superseded**. Its `pkgutil`
+results are retained only as historical diagnostics and are not evidence for
+this corrected release line. The current receipt intentionally describes the
+stage tree before packaging because no corrected package artifact has yet been
+retained.
+
+The exact stage evidence is
+`docs/release-evidence/v005-candidate-20261230/tone3000-v005-stage.bom` with
+SHA-256 `b3ba6dfed7fda31d84436b554ea329f2ca6002576555546e200b4414c6176290`
+and its full textual dump
+`docs/release-evidence/v005-candidate-20261230/tone3000-v005-stage.bom.txt`.
+The bundle path-to-main-executable mapping is
+`docs/release-evidence/v005-candidate-20261230/bundle-path-hash-manifest.json`, plus the full regular-file path/hash manifest
+`docs/release-evidence/v005-candidate-20261230/stage-path-hash-manifest.json`
+(SHA-256 `ff684a86fb37352caec32e17712be67e5c092dfc0fb54efae3bfbca4dd9cae95`). The evidence receipt is
+`docs/release-evidence/v005-package-repair-20261230.json` (SHA-256 `a9c19ff7a98881ae73f50f6e83eff23a39ab053d972601c327325274ec2f5a63`). This stage evidence
+remains unsigned and diagnostic. It is not a release artifact until the
+authorized PACE sign-only route, strict Apple signing, notarization, stapling,
+Gatekeeper verification and live Logic, REAPER and Pro Tools receipts are
+complete. A2 realtime GPU support remains unclaimed until calibrated provider
+timing and live proof pass.
+
 ## 2026-12-30 post-merge v0.0.5 evidence
 
 The candidate evidence PR merged through the steward at `58f2383643fdc7c471d9273bc2e77544434988ed`. The release lane remains v0.0.5. Its product bytes were built from source `c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f`; the merge above adds the documentation receipts only.
@@ -7,6 +43,7 @@ The candidate evidence PR merged through the steward at `58f2383643fdc7c471d9273
 The reusable benchmark harness passed on `BlackBook-Pro-5.local` from the merged tree. `native/tools/test-benchmark-checks.py` passed 35 tests, `native/tools/test-check-gpu-rates.py` passed 64 tests, and `native/tools/test-compare-hosted-gpu.py` passed 29 tests. Every command returned exit code 0. The 1,059-byte transcript is `docs/release-evidence/receipts/v005-candidate-20261230/benchmark-harness.log` with SHA-256 `f80882df1dceaf39e63ba9948e7f904a687268d836589e816dee5ff870da40d4`. These are reusable harness checks and do not establish a same-host product performance claim.
 
 The clean unsigned diagnostic package contains all five format roots. `pkgutil --payload-files` found 166 payload entries and zero AppleDouble entries. The component receipt is `docs/release-evidence/receipts/v005-candidate-20261230/package-components.log` with SHA-256 `585fe3a9da61a96e93518570c7d9936d304387491f6b93d859a9ce93b6a1601a`. The package itself is 95,072,371 bytes with SHA-256 `e59f702b21cf8b54debb1228a84531dd32a89154ed49375d0b20d93b7a9997f3`, remains unsigned and diagnostic only, and is not eligible for publication.
+
 
 
 ## 2026-12-30 v0.0.5 candidate build and A2 boundary

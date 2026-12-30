@@ -1,0 +1,166 @@
+.	40755	501/20
+./Applications	40755	501/20
+./Applications/TONE3000 Native Preview.app	40755	501/20
+./Applications/TONE3000 Native Preview.app/Contents	40755	501/20
+./Applications/TONE3000 Native Preview.app/Contents/Info.plist	100644	501/20	1040	2311916577	Wed Dec 30 12:29:46 2026
+./Applications/TONE3000 Native Preview.app/Contents/MacOS	40755	501/20
+./Applications/TONE3000 Native Preview.app/Contents/MacOS/TONE3000 Native Preview	100755	501/20	8456120	925492296	Wed Dec 30 12:36:12 2026
+./Applications/TONE3000 Native Preview.app/Contents/MacOS/libvellum-skia-dawn-provider-d7578929598a.dylib	100755	501/20	40067872	934772204	Wed Dec 30 12:36:12 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources	40755	501/20
+./Applications/TONE3000 Native Preview.app/Contents/Resources/AppIcon.icns	100644	501/20	99863	64561504	Wed Dec 30 12:32:53 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/LICENSE	100644	501/20	1066	2805340079	Wed Dec 30 12:32:52 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices	40755	501/20
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt	100644	501/20	11362	1693862874	Wed Dec 30 12:32:52 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt	100644	501/20	1517	1416109402	Wed Dec 30 12:32:52 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt	100644	501/20	2193	3088933784	Wed Dec 30 12:32:52 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt	100644	501/20	16727	1815809395	Wed Dec 30 12:32:52 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt	100644	501/20	264	1726840180	Wed Dec 30 12:32:52 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/NAM-A2-License.txt	100644	501/20	1065	2973400817	Wed Dec 30 12:32:52 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/NAM-A2-Notice.txt	100644	501/20	1845	1624720574	Wed Dec 30 12:32:52 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt	100644	501/20	1072	3448264732	Wed Dec 30 12:32:52 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/QRCodeGenerator.txt	100644	501/20	1170	3239610164	Wed Dec 30 12:32:52 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/RobotoMono.txt	100644	501/20	11358	1627374496	Wed Dec 30 12:32:53 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt	100644	501/20	5563	3783228881	Wed Dec 30 12:32:52 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/lucide.txt	100644	501/20	3208	715405755	Wed Dec 30 12:32:52 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ModelNotices/nlohmann-json.txt	100644	501/20	1075	3078705007	Wed Dec 30 12:32:52 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ThirdPartyNotices.json	100644	501/20	252227	1015056466	Wed Dec 30 12:36:17 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/ThirdPartyNotices.txt	100644	501/20	243105	1043267475	Wed Dec 30 12:36:17 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/Tone3000Native.Standalone.control-shipping-report.json	100644	501/20	508	194609321	Wed Dec 30 12:50:01 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/Tone3000Native.Standalone.control-shipping.json	100644	501/20	427	1255024725	Wed Dec 30 12:36:12 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/Tone3000Native.inspector-capabilities.json	100644	501/20	615	3118000391	Wed Dec 30 12:36:12 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/pulp-build-info.json	100644	501/20	2660	182435899	Wed Dec 30 12:52:12 2026
+./Applications/TONE3000 Native Preview.app/Contents/Resources/upstream-source.json	100644	501/20	281	1981378065	Wed Dec 30 12:32:52 2026
+./Library	40755	501/20
+./Library/Application Support	40755	501/20
+./Library/Application Support/Avid	40755	501/20
+./Library/Application Support/Avid/Audio	40755	501/20
+./Library/Application Support/Avid/Audio/Plug-Ins	40755	501/20
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin	40755	501/20
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents	40755	501/20
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Factory Presets	40755	501/20
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Info.plist	100644	501/20	1137	1811532996	Wed Dec 30 12:29:46 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/MacOS	40755	501/20
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/MacOS/TONE3000 Native Preview	100755	501/20	7543064	16476954	Wed Dec 30 12:36:08 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/MacOS/libvellum-skia-dawn-provider-d7578929598a.dylib	100755	501/20	40067872	934772204	Wed Dec 30 12:36:08 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/PkgInfo	100644	501/20	9	703062916	Wed Dec 30 12:36:08 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources	40755	501/20
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/LICENSE	100644	501/20	1066	2805340079	Wed Dec 30 12:32:52 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices	40755	501/20
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt	100644	501/20	11362	1693862874	Wed Dec 30 12:32:52 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt	100644	501/20	1517	1416109402	Wed Dec 30 12:32:52 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt	100644	501/20	2193	3088933784	Wed Dec 30 12:32:52 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt	100644	501/20	16727	1815809395	Wed Dec 30 12:32:52 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt	100644	501/20	264	1726840180	Wed Dec 30 12:32:52 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/NAM-A2-License.txt	100644	501/20	1065	2973400817	Wed Dec 30 12:32:52 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/NAM-A2-Notice.txt	100644	501/20	1845	1624720574	Wed Dec 30 12:32:52 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt	100644	501/20	1072	3448264732	Wed Dec 30 12:32:52 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/QRCodeGenerator.txt	100644	501/20	1170	3239610164	Wed Dec 30 12:32:52 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/RobotoMono.txt	100644	501/20	11358	1627374496	Wed Dec 30 12:32:52 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt	100644	501/20	5563	3783228881	Wed Dec 30 12:32:52 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/lucide.txt	100644	501/20	3208	715405755	Wed Dec 30 12:32:52 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/nlohmann-json.txt	100644	501/20	1075	3078705007	Wed Dec 30 12:32:52 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ThirdPartyNotices.json	100644	501/20	252213	601101938	Wed Dec 30 12:36:13 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/ThirdPartyNotices.txt	100644	501/20	243098	3756653272	Wed Dec 30 12:36:13 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/Tone3000Native.AAX.control-shipping-report.json	100644	501/20	511	3537611565	Wed Dec 30 12:50:01 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/Tone3000Native.AAX.control-shipping.json	100644	501/20	413	1532966130	Wed Dec 30 12:36:08 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/Tone3000Native.inspector-capabilities.json	100644	501/20	615	3118000391	Wed Dec 30 12:36:08 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/pulp-build-info.json	100644	501/20	2653	2722209435	Wed Dec 30 12:52:12 2026
+./Library/Application Support/Avid/Audio/Plug-Ins/TONE3000 Native Preview.aaxplugin/Contents/Resources/upstream-source.json	100644	501/20	281	1981378065	Wed Dec 30 12:32:52 2026
+./Library/Audio	40755	501/20
+./Library/Audio/Plug-Ins	40755	501/20
+./Library/Audio/Plug-Ins/CLAP	40755	501/20
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap	40755	501/20
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents	40755	501/20
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Info.plist	100644	501/20	887	502895896	Wed Dec 30 12:29:46 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/MacOS	40755	501/20
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview	100755	501/20	6598440	4154660107	Wed Dec 30 12:35:59 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/libvellum-skia-dawn-provider-d7578929598a.dylib	100755	501/20	40067872	934772204	Wed Dec 30 12:35:59 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/PkgInfo	100644	501/20	9	668541015	Wed Dec 30 12:35:59 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources	40755	501/20
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/AppIcon.icns	100644	501/20	99863	64561504	Wed Dec 30 12:32:41 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/LICENSE	100644	501/20	1066	2805340079	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices	40755	501/20
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt	100644	501/20	11362	1693862874	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt	100644	501/20	1517	1416109402	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt	100644	501/20	2193	3088933784	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt	100644	501/20	16727	1815809395	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt	100644	501/20	264	1726840180	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/NAM-A2-License.txt	100644	501/20	1065	2973400817	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/NAM-A2-Notice.txt	100644	501/20	1845	1624720574	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt	100644	501/20	1072	3448264732	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/QRCodeGenerator.txt	100644	501/20	1170	3239610164	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/RobotoMono.txt	100644	501/20	11358	1627374496	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt	100644	501/20	5563	3783228881	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/lucide.txt	100644	501/20	3208	715405755	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/nlohmann-json.txt	100644	501/20	1075	3078705007	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ThirdPartyNotices.json	100644	501/20	253540	3313369650	Wed Dec 30 12:36:06 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/ThirdPartyNotices.txt	100644	501/20	244295	2710147632	Wed Dec 30 12:36:06 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/Tone3000Native.CLAP.control-shipping-report.json	100644	501/20	508	2990726796	Wed Dec 30 12:50:01 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/Tone3000Native.CLAP.control-shipping.json	100644	501/20	415	3398190661	Wed Dec 30 12:35:59 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/Tone3000Native.inspector-capabilities.json	100644	501/20	615	3118000391	Wed Dec 30 12:35:59 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/pulp-build-info.json	100644	501/20	2654	3526382554	Wed Dec 30 12:52:12 2026
+./Library/Audio/Plug-Ins/CLAP/TONE3000 Native Preview.clap/Contents/Resources/upstream-source.json	100644	501/20	281	1981378065	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components	40755	501/20
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component	40755	501/20
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents	40755	501/20
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Info.plist	100644	501/20	1564	236204462	Wed Dec 30 12:29:46 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/MacOS	40755	501/20
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/MacOS/TONE3000 Native Preview	100755	501/20	6520168	373019584	Wed Dec 30 12:36:05 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/MacOS/libvellum-skia-dawn-provider-d7578929598a.dylib	100755	501/20	40067872	934772204	Wed Dec 30 12:36:05 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/PkgInfo	100644	501/20	9	668541015	Wed Dec 30 12:36:05 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources	40755	501/20
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/AppIcon.icns	100644	501/20	99863	64561504	Wed Dec 30 12:32:41 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/LICENSE	100644	501/20	1066	2805340079	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices	40755	501/20
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt	100644	501/20	11362	1693862874	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt	100644	501/20	1517	1416109402	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt	100644	501/20	2193	3088933784	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt	100644	501/20	16727	1815809395	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt	100644	501/20	264	1726840180	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/NAM-A2-License.txt	100644	501/20	1065	2973400817	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/NAM-A2-Notice.txt	100644	501/20	1845	1624720574	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt	100644	501/20	1072	3448264732	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/QRCodeGenerator.txt	100644	501/20	1170	3239610164	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/RobotoMono.txt	100644	501/20	11358	1627374496	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt	100644	501/20	5563	3783228881	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/lucide.txt	100644	501/20	3208	715405755	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/nlohmann-json.txt	100644	501/20	1075	3078705007	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ThirdPartyNotices.json	100644	501/20	252211	1510592834	Wed Dec 30 12:36:10 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/ThirdPartyNotices.txt	100644	501/20	243097	373536577	Wed Dec 30 12:36:10 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/Tone3000Native.AUv2.control-shipping-report.json	100644	501/20	511	1047729482	Wed Dec 30 12:50:01 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/Tone3000Native.AUv2.control-shipping.json	100644	501/20	413	822875699	Wed Dec 30 12:36:05 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/Tone3000Native.inspector-capabilities.json	100644	501/20	615	3118000391	Wed Dec 30 12:36:05 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/pulp-build-info.json	100644	501/20	2652	3519588877	Wed Dec 30 12:52:12 2026
+./Library/Audio/Plug-Ins/Components/TONE3000 Native Preview.component/Contents/Resources/upstream-source.json	100644	501/20	281	1981378065	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/VST3	40755	501/20
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3	40755	501/20
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents	40755	501/20
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Info.plist	100644	501/20	887	3184818775	Wed Dec 30 12:29:46 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/MacOS	40755	501/20
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/MacOS/TONE3000 Native Preview	100755	501/20	6572056	1409002584	Wed Dec 30 12:35:52 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/MacOS/libvellum-skia-dawn-provider-d7578929598a.dylib	100755	501/20	40067872	934772204	Wed Dec 30 12:35:52 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/PkgInfo	100644	501/20	9	668541015	Wed Dec 30 12:35:52 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources	40755	501/20
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/AppIcon.icns	100644	501/20	99863	64561504	Wed Dec 30 12:32:41 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/LICENSE	100644	501/20	1066	2805340079	Wed Dec 30 12:32:19 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices	40755	501/20
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt	100644	501/20	11362	1693862874	Wed Dec 30 12:32:19 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt	100644	501/20	1517	1416109402	Wed Dec 30 12:32:19 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt	100644	501/20	2193	3088933784	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt	100644	501/20	16727	1815809395	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt	100644	501/20	264	1726840180	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/NAM-A2-License.txt	100644	501/20	1065	2973400817	Wed Dec 30 12:32:19 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/NAM-A2-Notice.txt	100644	501/20	1845	1624720574	Wed Dec 30 12:32:19 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt	100644	501/20	1072	3448264732	Wed Dec 30 12:32:19 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/QRCodeGenerator.txt	100644	501/20	1170	3239610164	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/RobotoMono.txt	100644	501/20	11358	1627374496	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt	100644	501/20	5563	3783228881	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/lucide.txt	100644	501/20	3208	715405755	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/nlohmann-json.txt	100644	501/20	1075	3078705007	Wed Dec 30 12:32:20 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ThirdPartyNotices.json	100644	501/20	252215	1803755481	Wed Dec 30 12:35:57 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/ThirdPartyNotices.txt	100644	501/20	243099	1539866950	Wed Dec 30 12:35:57 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/Tone3000Native.VST3.control-shipping-report.json	100644	501/20	508	2506999596	Wed Dec 30 12:50:01 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/Tone3000Native.VST3.control-shipping.json	100644	501/20	415	2890661968	Wed Dec 30 12:35:52 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/Tone3000Native.inspector-capabilities.json	100644	501/20	615	3118000391	Wed Dec 30 12:35:52 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/pulp-build-info.json	100644	501/20	2654	3430553872	Wed Dec 30 12:52:12 2026
+./Library/Audio/Plug-Ins/VST3/TONE3000 Native Preview.vst3/Contents/Resources/upstream-source.json	100644	501/20	281	1981378065	Wed Dec 30 12:32:19 2026
