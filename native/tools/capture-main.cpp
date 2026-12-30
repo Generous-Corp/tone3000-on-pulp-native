@@ -28,7 +28,11 @@ struct MainScreenTestAccess {
     const auto require = [](bool ok, const char* message) {
       if (!ok) throw std::runtime_error(message);
     };
-    for (auto reason : {"host_cell_not_measured", "no_record", "waiting_host_shape"}) {
+    auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(1024, 36));
+    require(static_cast<bool>(surface), "cannot measure the audio footer");
+    vellum::canvas::SkiaCanvas canvas(surface->getCanvas());
+    canvas.set_font("sans-serif", 12);
+    for (auto reason : {"host_cell_not_measured", "no_record", "waiting_host_shape", "no_timing_approval"}) {
       Processor::GpuStatus cpu{.cpuStages = 1};
       cpu.noteA2({.reason = reason, .explanation = explainA2Gpu(reason)}, 0);
       update(cpu);
@@ -39,6 +43,7 @@ struct MainScreenTestAccess {
       gpu.set_hovered(true);
       require(screen.faceplateHint_.starts_with("A2 GPU") && gpu.access_label() == screen.faceplateHint_,
               "disabled GPU control did not explain A2 availability");
+      require(canvas.measure_text(screen.faceplateHint_) <= 300, "disabled GPU hint clipped");
       gpu.set_hovered(false);
       auto branched = cpu;
       branched.problem = "Branched rigs use CPU audio";
@@ -50,10 +55,18 @@ struct MainScreenTestAccess {
       update(mixed);
       require(gpu.is_enabled() && gpu.access_label() == gpu.label(),
               "a passive A2 model disabled an eligible A1 sibling");
+      mixed.requested = true;
+      mixed.latencySamples = 768;
+      mixed.gpuStages = 2;
+      mixed.activeGpuStages = mixed.fallbackStages = 1;
+      mixed.mixedDeliveryHistory = true;
+      update(mixed);
+      require(screen.gpuSummary_.starts_with("GPU selected + CPU fallback") &&
+              canvas.measure_text(screen.gpuSummary_) <= 460, "mixed rig clipped the active engine");
       cpu.requested = true;
       update(cpu);
       require(screen.gpuText_ == describeGpuStatus(cpu) &&
-              screen.gpuSummary_.starts_with("CPU audio · GPU preferred · A2 GPU"),
+              screen.gpuSummary_ == "CPU audio · GPU preferred · " + std::string(cpu.a2Summary),
               "a saved GPU preference lost its explanation");
       cpu.requested = false;
       cpu.dropoutBlocks = 1;
