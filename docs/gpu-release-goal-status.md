@@ -1,5 +1,27 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 live preflight and restore test merged
+
+The steward merged [the preflight and test repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/221)
+at 23:46:02 UTC. The [merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3a5d91cbf7dec81e08e2ac3d779b768dca6d225d)
+has the [reviewed head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/96d0556a2053935fed8b15837f52ac3ef36251a2)
+as its second parent and an identical tree. All seven checks passed,
+including the [macOS rerun](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52862849401/job/163648495470).
+The [standing reviewer](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/221#issuecomment-8238355366)
+approved that head. Astra returned an advisory PASS for the same head
+after the test repair. Its private M5 report
+`fleet-preflight-v005-ujc4U9qo/astra-repair-review.md` is 830 bytes,
+SHA-256 `6af797bf0d914f86f47347d3d7cffa1348b433a1506dd69ec86f3957f8cfe131`.
+
+The earlier installer predates the account and Settings changes. A new
+signed, notarized installer needs fresh checks of all five installed bundles
+and live receipts from Standalone, Logic (AU), separate REAPER sessions
+(VST3 and CLAP) and Pro Tools (AAX). Verify saved sign-in and Settings
+keyboard handling in the updated editor. No earlier host receipt transfers.
+Realtime A2 GPU remains unverified. It needs paced Lite and Full runs with
+one and four independent instances at 44.1, 48 and 96 kHz and 32, 64 and
+128 frames, followed by observations in the live hosts.
+
 ## 2026-12-30 v0.0.5 installed-bundle preflight on M5
 
 The preflight previously rejected all five v0.0.5 inputs as an invalid
