@@ -20,7 +20,6 @@
     "bom_artifact": "docs/release-evidence/v005-candidate-20261230/tone3000-v005-stage.bom",
     "bom_sha256": "b3ba6dfed7fda31d84436b554ea329f2ca6002576555546e200b4414c6176290",
     "bom_text_artifact": "docs/release-evidence/v005-candidate-20261230/tone3000-v005-stage.bom.txt",
-    "path_hash_manifest": "docs/release-evidence/v005-candidate-20261230/stage-path-hash-manifest.json",
     "bundle_path_hash_manifest": "docs/release-evidence/v005-candidate-20261230/bundle-path-hash-manifest.json"
   },
   "bundle_main_sha256": {
@@ -31,15 +30,14 @@
     "VST3": "0e56a2ad3328b934848c56c3d7561725dec10b9a64b3b9766af09361469393e2"
   },
   "verification": {
-    "pkgutil_payload_files_exit": 0,
-    "pkgutil_payload_files_count": 166,
-    "pkgutil_appledouble_count": 0,
-    "pkgutil_expand_full_exit": 0,
-    "expanded_appledouble_count": 0,
     "all_five_bundle_roots_present": true,
     "all_five_main_hashes_match_build": true,
     "forbidden_marker_scan": "passed on governed v0.0.5 build",
-    "source_to_binary_manifest": "docs/release-evidence/v005-candidate-20261230/bundle-path-hash-manifest.json"
+    "source_to_binary_manifest": "docs/release-evidence/v005-candidate-20261230/bundle-path-hash-manifest.json",
+    "temporary_package_checks": {
+      "status": "superseded",
+      "note": "pkgutil checks were run on a held Pulp 1.330.0/Vellum 0.2.15 candidate and are not evidence for this corrected stage-tree receipt."
+    }
   },
   "release_gates": {
     "signed": false,
