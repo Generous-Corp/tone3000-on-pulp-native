@@ -13,6 +13,7 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <iterator>
 #include <memory>
@@ -432,7 +433,7 @@ inline pulp::runtime::BackgroundJobService& catalogJobs() {
 // Submitters must queue work asynchronously. Pulp can retain a callback and
 // then throw before returning a handle. A rejected job must never open a
 // Keychain prompt or send a request after its editor has gone away.
-using CatalogJobSubmit = pulp::runtime::BackgroundJobHandle (*)(pulp::runtime::BackgroundJobFunction);
+using CatalogJobSubmit = std::function<pulp::runtime::BackgroundJobHandle(pulp::runtime::BackgroundJobFunction)>;
 
 template <typename Work>
 [[nodiscard]] pulp::runtime::BackgroundJobHandle submitCatalogJob(

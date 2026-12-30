@@ -12,6 +12,8 @@
 #include <thread>
 #include <unistd.h>
 
+void checkCatalogSession();
+
 namespace {
 using namespace std::chrono_literals;
 using t3k::CatalogSignIn;
@@ -188,6 +190,7 @@ void checkRequestSubmission() {
 
 int main() {
   checkResetConnections();
+  checkCatalogSession();
   CatalogSignIn auth(delayedRead, offlineRequest);
   t3k::CatalogLoginIntent login;
   require(!auth.update(Activity::idle) && reads == 0, "idle triggered a read");

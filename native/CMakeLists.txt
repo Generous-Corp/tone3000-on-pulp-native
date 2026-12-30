@@ -117,7 +117,8 @@ else()
             target_link_libraries(tone3000-controls INTERFACE "-framework Security")
 
             add_executable(tone3000-test-catalog-restore EXCLUDE_FROM_ALL
-                tools/test-catalog-restore.cpp src/CatalogSocket.cpp)
+                tools/test-catalog-restore.cpp tools/test-catalog-session.cpp
+                src/CatalogSocket.cpp src/CatalogSession.cpp)
             target_compile_features(tone3000-test-catalog-restore PRIVATE cxx_std_23)
             target_compile_definitions(tone3000-test-catalog-restore PRIVATE T3K_CATALOG_CLIENT_ID="offline-test")
             target_include_directories(tone3000-test-catalog-restore PRIVATE
