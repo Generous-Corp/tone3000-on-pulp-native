@@ -1,5 +1,38 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 v0.0.5 candidate build and A2 boundary
+
+After PR 208's sign-in retry fix and PR 209's version bump merged, `origin/main`
+is `f55122528ae9eb71524b00b9f37b6573af0863f8`. A governed Release arm64 build
+used the official Pulp v1.330.0 macOS SDK archive
+(`e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050`) with
+`T3K_REQUIRE_A2_PROVIDER=ON`, `T3K_BUILD_VERSION=0.0.5`, and the offline test
+catalog client. CMake defined `T3K_HAS_A2_PROVIDER_API=1`.
+
+The four locally available bundles all report version `0.0.5` and passed the
+SDK self-contained bundle checks. Their main executable sizes and SHA-256 pins
+are:
+
+| Format | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Standalone | 8,493,304 | `5d5bb32078cd50a5f0a7b0594916a5c2b86a89033a9ce0cc4f82c9e358d6299d` |
+| AUv2 | 6,541,608 | `796dc080763f7f6805bdde378d2b12d3a102ee54326a7eee9492b0622fffa4b5` |
+| VST3 | 6,598,248 | `426e64aea929c2d2478415cbe74ec6bc3a3229fff46f8447123c2796d412fd70` |
+| CLAP | 6,619,192 | `61a3f3a8bb83520653dd784f7711c1d064b281f60927ae88e7989623719f7d7b` |
+
+The A2 request, adapter, worker, four-instance, callback-timing, lease and
+reserve tests passed. They cover 44.1, 48 and 96 kHz, 32 through 1024 frames,
+and four coincident CPU instances. The adapter output explicitly says
+`PASS CPU-only adapter and timed transport observer. No GPU admission.` The
+SDK provenance still reports `exact_provider_proof=false`, so these tests
+prove guarded API linkage and CPU/fallback behavior only. They do not qualify
+A2 realtime support, and the private blocking-readback probe remains excluded.
+
+No AAX bundle was built in this pass because the external AAX SDK is not
+present. These are unsigned local validation bytes, not a release package.
+Signing, notarization, live Logic/REAPER/Pro Tools receipts and publication
+remain open for the v0.0.5 release line.
+
 ## 2026-12-30 official Pulp 1.328.0 SDK eligibility refresh
 
 The newest official macOS arm64 SDK was downloaded directly from the tagged
