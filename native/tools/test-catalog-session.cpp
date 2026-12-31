@@ -541,8 +541,8 @@ void savedSignInIsOnlyAHint() {
   first.update(Activity::idle);
   require(entered.try_acquire_for(10s), "account hint did not start");
   other.update(Activity::idle);
-  require(first.accountLabel() == "Sign In" && other.accountLabel() == "Sign In" &&
-              !first.refreshing() && !other.refreshing(), "a pending hint claimed sign-in or started restore");
+  require(first.accountLabel().empty() && other.accountLabel().empty() &&
+              !first.refreshing() && !other.refreshing(), "a pending hint exposed an account action or started restore");
   release.release();
   updateUntil(first, [&] { return probeDone.load(); }, "account hint did not complete");
   first.update(Activity::idle);

@@ -72,6 +72,7 @@ public:
     bool refreshing = false;
     std::uint64_t revision = 0;
     CatalogStore::Read hint = CatalogStore::Read::unavailable;
+    bool hintReady = false;
   };
 
   CatalogSession(std::shared_ptr<CatalogStore> store, Request request, std::string clientId);
@@ -106,6 +107,7 @@ private:
     int working = 0;
     bool signedOut = false;
     bool checkedHint = false;
+    bool hintReady = false;
     CatalogStore::Read hint = CatalogStore::Read::unavailable;
     std::chrono::steady_clock::time_point nextRenewal{};
   };

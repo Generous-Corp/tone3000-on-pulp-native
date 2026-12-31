@@ -41,7 +41,7 @@ CatalogSession::View CatalogSession::view() const {
   std::lock_guard lock(stateMutex_);
   const auto& grant = state_.grant;
   return {grant.access, state_.status, !grant.access.empty() || !grant.refresh.empty(),
-          state_.working > 0, state_.revision, state_.hint};
+          state_.working > 0, state_.revision, state_.hint, state_.hintReady};
 }
 
 std::uint64_t CatalogSession::revision() const {
@@ -85,8 +85,9 @@ void CatalogSession::checkSavedSignIn() {
         } catch (...) {
         }
         std::lock_guard lock(stateMutex_);
-        if (state_.revision != 0 || state_.signedOut || state_.hint == hint) return;
+        if (state_.revision != 0 || state_.signedOut) return;
         state_.hint = hint;
+        state_.hintReady = true;
         ++state_.revision;
       },
       [this](pulp::runtime::BackgroundJobFunction job) { return jobs_.submit({}, std::move(job)); });
@@ -101,6 +102,7 @@ void CatalogSession::restore() {
     ++state_.working;
     ++state_.revision;
     state_.hint = CatalogStore::Read::empty;
+    state_.hintReady = true;
     state_.status = "Restoring TONE3000 sign-in…";
   }
   if (!submit("TONE3000 saved sign-in", [this] { load(); })) {
@@ -185,6 +187,7 @@ bool CatalogSession::signOut() {
     state_.grant = {};
     state_.saved.clear();
     state_.hint = CatalogStore::Read::empty;
+    state_.hintReady = true;
     state_.signedOut = true;
   }
   bool erased = false;

@@ -257,6 +257,7 @@ struct LevelControlsTestAccess {
     editor.applyCatalogResult(std::move(error));
     check("error", false, false);
     editor.catalogAuth_.signedIn_ = false;
+    editor.catalogAuth_.hint_ = CatalogStore::Read::empty;
     editor.refreshCatalogSignIn();
     if (prev.visible() || next.visible() || browse.label() != "Trending" ||
         prev.is_enabled() || next.is_enabled() || (account && account->label() != "Sign In"))

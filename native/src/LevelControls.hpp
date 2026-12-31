@@ -977,10 +977,13 @@ private:
   void showAccountMenu() {
     MainScreen::MenuRows rows{{"Settings", [this] { showSettings(true); }}};
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      if (catalogAuth_.accountLabel() == "Sign Out")
-        rows.emplace_back("Sign Out", [this] { signOutCatalog(); });
-      else
-        rows.emplace_back("Sign In", [this] { openCatalog(); beginCatalogSignIn(); });
+      const auto accountLabel = catalogAuth_.accountLabel();
+      if (!accountLabel.empty()) {
+        if (accountLabel == "Sign Out")
+          rows.emplace_back("Sign Out", [this] { signOutCatalog(); });
+        else
+          rows.emplace_back("Sign In", [this] { openCatalog(); beginCatalogSignIn(); });
+      }
     }
     main_->showAccountMenu(std::move(rows));
   }
@@ -1431,8 +1434,10 @@ private:
   void refreshCatalogSignIn() {
     refreshCatalogFilters();
     if (!catalogAuthStatus_) return;
-    catalogSignIn_->set_enabled(!catalogAuth_.refreshing());
-    catalogSignIn_->set_label(std::string(catalogAuth_.accountLabel()));
+    const auto accountLabel = catalogAuth_.accountLabel();
+    catalogSignIn_->set_enabled(!catalogAuth_.refreshing() && !accountLabel.empty());
+    catalogSignIn_->set_visible(!accountLabel.empty());
+    catalogSignIn_->set_label(std::string(accountLabel));
     catalogAuthStatus_->set_text(catalogAuth_.refreshing() || catalogAuth_.signedIn() ? ""
                                                                                        : catalogAuth_.status);
     if (signInCode_->text() != catalogAuth_.code)
