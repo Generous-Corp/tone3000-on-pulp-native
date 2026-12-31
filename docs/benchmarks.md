@@ -185,6 +185,15 @@ Compare the two conversion receipts against the [fixture SHA-256 digests](releas
 The primary measurement used a separate batch per mode, with presets
 in alphabetical order within each batch.
 
+The example below reproduces v0.0.4. For the updated stereo routing in
+v0.0.5, omit `--legacy-branch-input` and use the
+[updated fixture digests](release-evidence/v005-factory-files.sha256).
+The comparison checks the conversion against the port VST3 version.
+Only Dual Orange Merge, Stereo Crunch Verb and Stereo Fuzz change. Their
+new conversions select the left input before branching. Run paced comparisons
+at normal priority. On macOS, `nohup` can give the renderer a nice value of
+5, which invalidates the timing check.
+
 ```bash
 set -e
 cmake -S native -B build-compare -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -197,7 +206,7 @@ revision=39e00606870ef0532c8020a029fde9e1d922106f
 base="https://raw.githubusercontent.com/tone-3000/tone3000-plugin/$revision/resources/factory-presets"
 curl -fsSL "$base/${rig// /%20}.t3kpreset" -o "$work/rig.t3kpreset"
 python3 -B tools/inspect_upstream_preset.py "$work/rig.t3kpreset" --upstream-vst3-state "$work/rig.state"
-python3 -B tools/inspect_upstream_preset.py "$work/rig.t3kpreset" --output "$work/rig.tonepreset"
+python3 -B tools/inspect_upstream_preset.py "$work/rig.t3kpreset" --legacy-branch-input --output "$work/rig.tonepreset"
 PYTHONPATH=native/tools python3 -B - "$work/input.wav" <<'PY'
 from pathlib import Path
 import sys

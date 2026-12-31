@@ -36,7 +36,7 @@ def input_shape(path, parity):
     return rate, frames
 
 
-def require_cpu_pair(state, preset):
+def require_cpu_pair(state, preset, port_version):
     """Only the converter's matching CPU preset qualifies for a factory run."""
     reader = converter()
     raw = reader.read_preset_bytes(state)
@@ -51,7 +51,9 @@ def require_cpu_pair(state, preset):
     # This binds the exact rig and excludes saved GPU requests even on a CPU fallback.
     root["children"][0]["type"] = "Params"
     body = {"type": "T3KPreset", "properties": {"schemaVersion": 1}, "children": root["children"]}
-    if reader.native_preset(body) != reader.read_preset_bytes(preset):
+    # Replay the historical downmix only for the v0.0.4 bundle.
+    expected = reader.native_preset(body, legacy_branch_input=port_version == "0.0.4")
+    if expected != reader.read_preset_bytes(preset):
         raise ValueError("port preset differs from the matching CPU conversion")
 
 
@@ -229,7 +231,7 @@ def main():
     parity = runpy.run_path(str(Path(__file__).with_name("check-gpu-parity.py")))
     rate, frames = input_shape(args.input, parity)
     inputs = comparison_inputs(args)
-    require_cpu_pair(args.upstream_state, args.port_preset)
+    require_cpu_pair(args.upstream_state, args.port_preset, inputs["bundles"]["port"]["version"])
     source_audio = None
     if args.paced_instances:
         if rate != RATE:
