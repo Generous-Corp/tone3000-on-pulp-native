@@ -24,6 +24,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -321,7 +322,40 @@ void checkBranchInput() {
     }
   };
 
+  // Opposite input channels cancel only when the saved route averages them.
+  // Read from the same headless host through the editor-facing tuner API.
+  const auto checkTuner = [&](bool leftOnly, bool opposite) {
+    for (int rate : {44100, 48000, 96000}) {
+      HeadlessHost host(createTone3000);
+      require(host.load_state(source.save_state()), "Could not restore the tuner input route");
+      host.prepare(rate, renderBlockFrames, 2, 2);
+      auto& tuner = static_cast<t3k::Processor&>(*host.processor()).tuner();
+      require(tuner.open(), "Could not open the branch tuner");
+      pulp::audio::Buffer<float> in(2, renderBlockFrames), out(2, renderBlockFrames);
+      auto output = out.view();
+      t3k::TunerInput::Reading reading;
+      for (unsigned start = 0; start < static_cast<unsigned>(rate) / 5; start += renderBlockFrames) {
+        for (unsigned i = 0; i < renderBlockFrames; ++i) {
+          const auto sample = static_cast<float>(.2 * std::sin(2 * std::numbers::pi * 110 * (start + i) / rate));
+          in.channel(0)[i] = sample;
+          in.channel(1)[i] = opposite ? -sample : static_cast<float>(
+              .2 * std::sin(2 * std::numbers::pi * 220 * (start + i) / rate));
+        }
+        host.process(output, std::as_const(in).view());
+        reading = tuner.read();
+      }
+      tuner.close();
+      if (leftOnly)
+        require(reading.note == 9 && std::abs(reading.frequency - 110) < .5,
+                opposite ? "Flagged branch tuner lost the left note to phase cancellation"
+                         : "Flagged branch tuner did not select 110 Hz on Left over 220 Hz on Right");
+      else
+        require(reading.frequency == 0, "Legacy tuner did not average opposite inputs");
+    }
+  };
+
   check(false);  // Empty serial rig.
+  checkTuner(false, true);
   for (uint32_t route : {branch, branch | fromRight, branch | merge,
                          branch | fromRight | merge | mergeFromRight}) {
     for (uint32_t flag : {0u, leftInput}) {
@@ -329,6 +363,9 @@ void checkBranchInput() {
       require(rig.deserialize_plugin_state(bytes) && rig.serialize_plugin_state() == bytes,
               "Empty T3R8 branch did not round trip");
       check(flag != 0);
+      checkTuner(flag != 0, true);
+      // Polarity alone cannot distinguish the two channels by pitch.
+      if (flag) checkTuner(true, false);
     }
   }
 

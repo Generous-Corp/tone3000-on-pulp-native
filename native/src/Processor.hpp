@@ -581,9 +581,9 @@ public:
 
     const auto* left = input.num_channels() > 0 ? input.channel_ptr(0) : nullptr;
     const auto* right = input.num_channels() > 1 ? input.channel_ptr(1) : nullptr;
-    tuner_.capture(left, right, input.num_samples());
     // Upstream branches select Left before the head. Older rigs keep the stereo average.
     const bool foldDown = right && !(read.rig->route & leftInputRoute);
+    tuner_.capture(left, foldDown ? right : nullptr, input.num_samples());
     if (meterAudio && left) {
       float peak = 0;
       if (foldDown) {
