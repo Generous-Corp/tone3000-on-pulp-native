@@ -37,21 +37,24 @@ class FactoryComparisonTest(unittest.TestCase):
                  render_rate=None, render_frames=None, float_input=False, missing_timing=False,
                  timings=None, paced=None, report_instances=None, bad_slot=None, latency=0,
                  priority=31, dry=False, port_latency=None, misses=0, overruns=0, gpu=False,
-                 different_solo=False, solo_status=None):
+                 different_solo=False, solo_status=None, mismatch_port_preset=False,
+                 change_resource=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             host, state, preset = (root / name for name in ("host", "upstream.state", "port.tonepreset"))
             for path in (host, state, preset):
                 path.write_bytes(path.name.encode())
-            if paced:
-                upstream, converted = factory_pair()
-                state.write_bytes(upstream)
-                preset.write_bytes(converted.replace(b"T3R1", b"T3G1T3R1") if gpu else converted)
+            upstream, converted = factory_pair()
+            state.write_bytes(upstream)
+            converted = converted.replace(b"T3R1", b"T3G1T3R1") if gpu else converted
+            preset.write_bytes(converted + (b"mismatch" if mismatch_port_preset else b""))
             bundles = [root / f"{name}.vst3" for name in ("upstream", "port")]
             for bundle in bundles:
                 contents = bundle / "Contents"
                 (contents / "MacOS").mkdir(parents=True)
-                (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "module"}))
+                (contents / "Info.plist").write_bytes(plistlib.dumps({
+                    "CFBundleExecutable": "module", "CFBundleShortVersionString": "0.0.14" if bundle == bundles[0] else "0.0.5",
+                    "CFBundleVersion": "12"}))
                 (contents / "MacOS" / "module").write_bytes(bundle.name.encode())
             source = root / "source.wav"
             if float_input:
@@ -68,6 +71,8 @@ class FactoryComparisonTest(unittest.TestCase):
             def render(cmd, **kwargs):
                 upstream = "--state" in cmd
                 modes.append("upstream" if upstream else "port")
+                if change_resource == "during" and len(modes) == 2:
+                    (bundles[1] / "Contents/extra").write_bytes(b"changed")
                 self.assertEqual(cmd[1], state if upstream else preset)
                 error = 0 if upstream or (change_repeat and len(modes) == 3) else delta
                 if paced:
@@ -116,6 +121,8 @@ class FactoryComparisonTest(unittest.TestCase):
                     solo_summary = json.loads((solo / "summary.json").read_text())
                     solo_summary.update(solo_status)
                     (solo / "summary.json").write_text(json.dumps(solo_summary) + "\n")
+                if change_resource == "between":
+                    (bundles[1] / "Contents/extra").write_bytes(b"changed")
                 solo_phase[0] = False
                 modes.clear()
                 expected_slots = 4
@@ -186,6 +193,26 @@ class FactoryComparisonTest(unittest.TestCase):
     def test_paced_cpu_comparison_cannot_load_a_saved_gpu_request(self):
         with self.assertRaisesRegex(ValueError, "matching CPU conversion"):
             self.exercise(paced=4, float_input=True, gpu=True)
+
+    def test_offline_comparison_refuses_mismatched_state_and_preset(self):
+        with self.assertRaisesRegex(ValueError, "matching CPU conversion"):
+            self.exercise(mismatch_port_preset=True)
+
+    def test_bundle_identity_includes_resources_version_and_build(self):
+        code, summary = self.exercise()
+        self.assertEqual(code, 0)
+        for key, version in (("upstream", "0.0.14"), ("port", "0.0.5")):
+            bundle = summary["bundles"][key]
+            self.assertEqual((bundle["version"], bundle["build"]), (version, "12"))
+            self.assertRegex(bundle["sha256"], r"^[a-f0-9]{64}$")
+        with self.assertRaisesRegex(ValueError, "changed during"):
+            self.exercise(change_resource="during")
+
+    def test_four_instances_require_the_identical_solo_bundles(self):
+        with self.assertRaisesRegex(ValueError, "different settings or inputs"):
+            self.exercise(paced=4, float_input=True, change_resource="between")
+        with self.assertRaisesRegex(ValueError, "different settings or inputs"):
+            self.exercise(paced=4, float_input=True, solo_status={"bundles": None})
 
     def test_both_builds_changing_audio_with_four_instances_fails(self):
         code, summary = self.exercise(paced=4, float_input=True, different_solo=True)

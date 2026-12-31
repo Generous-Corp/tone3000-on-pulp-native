@@ -5,13 +5,14 @@ import argparse
 import json
 import math
 import os
+import plistlib
 import runpy
 import statistics
 import subprocess
 import wave
 from pathlib import Path
 
-from benchmark_checks import (RATE, check_output, check_threads, converter,
+from benchmark_checks import (RATE, bundle_sha256, check_output, check_threads, converter,
                               metric, parse_paced_log, parse_slots, plugin_executable, read_wav,
                               sha256)
 
@@ -32,7 +33,7 @@ def input_shape(path, parity):
 
 
 def require_cpu_pair(state, preset):
-    """Only the converter's matching CPU preset qualifies for a paced factory run."""
+    """Only the converter's matching CPU preset qualifies for a factory run."""
     reader = converter()
     raw = reader.read_preset_bytes(state)
     if raw[:4] != b"T3KB" or preset.suffix != ".tonepreset":
@@ -66,12 +67,27 @@ def paced_metrics(stem, instances, data, source_frames, callbacks):
                 peak_rss_mib=metric(data, "process_peak_rss_bytes") / 2**20)
 
 
+def comparison_inputs(args):
+    """Fingerprint the entire VST3, including its provider and resources."""
+    inputs = [args.host.resolve(), args.upstream_state, args.port_preset, args.input]
+    bundles = {}
+    for mode, path in (("upstream", args.upstream), ("port", args.port)):
+        inputs.append(plugin_executable(path))
+        info = plistlib.loads((path / "Contents/Info.plist").read_bytes())
+        version, build = info.get("CFBundleShortVersionString"), info.get("CFBundleVersion")
+        if not all(isinstance(v, str) and v.strip() for v in (version, build)):
+            raise ValueError(f"missing VST3 version or build for {mode}")
+        bundles[mode] = {"version": version, "build": build, "sha256": bundle_sha256(path)}
+    return {"bundles": bundles, "input_sha256": {str(path): sha256(path) for path in inputs}}
+
+
 def compare_single_reference(reference, summary, audio):
     """Every CPU slot is identical, so compare the primary WAV with each solo run."""
     solo = json.loads((reference / "summary.json").read_text())
     if solo.get("audio_passed") is not True or solo.get("deadlines_passed") is not True:
         raise ValueError("one-instance reference did not pass audio and deadline gates")
-    if (solo["settings"] != dict(summary["settings"], instances=1) or
+    if (solo.get("bundles") != summary["bundles"] or
+            solo["settings"] != dict(summary["settings"], instances=1) or
             solo["input_sha256"] != summary["input_sha256"]):
         raise ValueError("one-instance reference used different settings or inputs")
     matches = {}
@@ -99,19 +115,18 @@ def main():
         parser.error("--rounds must be at least one")
     parity = runpy.run_path(str(Path(__file__).with_name("check-gpu-parity.py")))
     rate, frames = input_shape(args.input, parity)
+    inputs = comparison_inputs(args)
+    require_cpu_pair(args.upstream_state, args.port_preset)
     if args.paced_instances:
         if rate != RATE:
             parser.error("paced comparisons require 48 kHz input")
-        require_cpu_pair(args.upstream_state, args.port_preset)
         _, source_frames = read_wav(args.input)
     args.output.mkdir(parents=True)
     home = args.output / "home"
     home.mkdir()
     environment = dict(os.environ, CFFIXED_USER_HOME=str(home.resolve()))
     environment.pop("PULP_TRACE_PATH", None)
-    inputs = [args.host.resolve(), plugin_executable(args.upstream), plugin_executable(args.port),
-              args.upstream_state, args.port_preset, args.input]
-    summary = {"input_sha256": {str(path): sha256(path) for path in inputs},
+    summary = {**inputs,
                "settings": {"block_frames": 128, "settle_ms": 850, "preroll_blocks": 64,
                             "paced": bool(args.paced_instances), "instances": args.paced_instances or 1,
                             "rounds": args.rounds, "sample_rate": rate, "input_frames": frames}}
@@ -156,6 +171,8 @@ def main():
             runs[mode].append(row)
             audio[mode].append(wav)
 
+    if comparison_inputs(args) != inputs:
+        raise ValueError("benchmark inputs or VST3 bundles changed during rendering")
     summary["runs_by_build"] = runs
     summary["median_by_build"] = {
         mode: {key: statistics.median(run[key] for run in values) for key in values[0]

@@ -155,8 +155,9 @@ converted CPU preset before rendering. A paced run returns exit status 1
 if either `audio_passed` or `deadlines_passed` is false in `summary.json`.
 The four-slot command requires the same paths and a one-slot output
 directory with both fields set to JSON `true`. It rejects other values
-or missing fields before comparing WAVs. Older summaries need a fresh
-solo run. The example below skips four slots if the solo run fails.
+or missing fields before comparing WAVs. The driver also compares each bundle's version, build number and
+SHA-256 digest, including its resources, with the one-instance reference.
+Older summaries without these fields need a fresh solo run. The example below skips four slots if the solo run fails.
 
 | Input | SHA-256 |
 | --- | --- |
@@ -297,6 +298,11 @@ The upstream v0.0.14 VST3 and the port at revision `7c8bd2c6f65f4d61c21dc8758e74
 The peak audio differences were −115.47 dBFS and −101.19 dBFS respectively. Plugin load measures instantiation. First editor content and live resize require a separate host capture.
 
 For a repeat with your own fixtures, load the same A2 capture and IR in both builds. Use a raw upstream VST3 component state containing that rig for `UPSTREAM_STATE`. Set `UPSTREAM` and `PORT` to the plugin bundles and `HOST` to the built `tone3000-render-model` executable. Repeat these invocations in ABBA order under similar host load. Each invocation writes float32 audio, callback durations in nanoseconds, and process metrics. Restore settling and silent preroll occur before timing.
+
+For an exact upstream-versus-port comparison, use the converted `.tonepreset`
+and the `compare-vst3-releases.py` driver in the release procedure above. The
+manual `--model` and `--cabinet` form below is a lower-level render example. It
+does not prove that the port's controls and saved rig match the upstream state.
 
 ```sh
 "$HOST" - "$INPUT" upstream.wav upstream.ns \
