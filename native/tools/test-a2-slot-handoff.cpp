@@ -6,6 +6,7 @@
 #error "This test needs its own Processor.cpp compiled with T3K_TEST_A2_HANDOFF"
 #endif
 #include "src/Processor.hpp"
+#include "src/A2ModelIdentity.hpp"
 #include "src/GpuStatusText.hpp"
 #include "src/A2GpuLease.hpp"
 #include "tools/A2Fixture.hpp"
@@ -2316,6 +2317,116 @@ void startObservedForResume(Host& host, const Bytes& bytes) {
         Access::observation(p) && p.latency_samples() == delay, "Missing confirmed A2 stage");
 }
 
+void checkA2CaptureActivation(const Bytes& bytes) {
+  for (bool release : {false, true}) {
+    Host host(makeObservedProcessor);
+    auto& p = static_cast<Processor&>(*host.processor());
+    startObservedForResume(host, bytes);
+    check(p.armA2Capture(1), "Could not arm before host reconfiguration");
+    processHostBlock(host, 64);
+    if (release) {
+      p.release();
+      check(!p.takeA2Capture(true), "Capture survived host release");
+    }
+    host.prepare(48000, 128, 2, 2);
+    check(!p.takeA2Capture(true), "Capture survived host preparation");
+    slots.simulateNext = true;
+    for (int i = 0; i < 4; ++i) processHostBlock(host, 64);
+    Access::awaitIdle(p);
+    check(p.armA2Capture(1), "Cannot start a fresh capture after host reconfiguration");
+    processHostBlock(host, 64);
+    auto fresh = p.takeA2Capture(true);
+    check(fresh && fresh->singleRig && fresh->timing->count == 1 &&
+          fresh->timing->blocks[0].rigGeneration == fresh->rigGeneration,
+          "New activation included a callback from the previous one");
+  }
+}
+
+void checkA2CaptureOversize(const Bytes& bytes) {
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  startObservedForResume(host, bytes);
+  check(p.armA2Capture(1), "Could not arm before oversized callback");
+  processHostBlock(host, 256);
+  auto failed = p.takeA2Capture(true);
+  check(failed && failed->timing->count == 1 && failed->timing->blocks[0].frames == 256 &&
+        !failed->timing->blocks[0].realtime && !failed->timing->blocks[0].discontinuity,
+        "Oversized callback marked eligible for realtime delivery");
+}
+
+// Exercise the actual process() boundaries with the simulated transport.
+// Its worker mode and calibration must stay visibly unqualified.
+void checkA2Capture(const Bytes& bytes) {
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  check(!p.armA2Capture(1) && !p.takeA2Capture(true), "Captured an empty or unprepared rig");
+  startObservedForResume(host, bytes);
+  // A prior handoff can leave a nonzero lifetime count after delivery has recovered.
+  Access::protection(p).protectedCpuBlocks.store(1);
+  check(!p.armA2Capture(0) && p.armA2Capture(1) && !p.armA2Capture(1),
+        "Capture did not require one explicit request");
+  const auto now = [] {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+  };
+  const auto earliest = now();
+  for (int i = 0; i < 512; ++i) {
+    pulp::format::ProcessContext context{};
+    context.sample_rate = 48000;
+    context.num_samples = 64;
+    context.position_samples = i * 64;
+    context.host_time_ns = 1'000'000'000LL + i * 64'000'000'000LL / 48000;
+    processHostContext(host, 64, context, i * 64);
+    if (i == 510) check(!p.takeA2Capture(), "Returned an unfinished interval");
+  }
+  const auto latest = now();
+  auto captured = p.takeA2Capture();
+  check(captured && captured->singleRig && captured->timing && !p.takeA2Capture(true) && captured->rigGeneration &&
+        captured->calibration.empty() && captured->worker == t3k::A2WorkerMode::none &&
+        captured->addedLatency == delay && captured->reportedLatency == delay &&
+        captured->modelSha256 == pulp::runtime::sha256_hex(bytes.data(), bytes.size()) &&
+        captured->child == Access::stage(p, 0).a2Status().tier->index,
+        "Wrong capture binding or simulated transport acquired a real approval");
+  const auto model = t3k::importA2Model(bytes, p.blockSettings(0)->modelSize);
+  check(model && captured->modelId == t3k::a2TierId(*model), "Capture used a different tier identity");
+  const auto& window = *captured->timing;
+  check(window.count == 512 && window.count == window.target && window.rate == 48000 && window.frames == 64,
+        "Wrong host shape in capture");
+  auto previous = static_cast<std::uint64_t>(earliest);
+  for (std::size_t i = 0; i < window.count; ++i) {
+    const auto& row = window.blocks[i];
+    check(row.startNs >= previous && row.endNs > row.startNs &&
+          row.endNs <= static_cast<std::uint64_t>(latest) &&
+          row.rigGeneration == captured->rigGeneration && row.frames == 64 &&
+          row.sampleRate == 48000 && row.realtime && !row.discontinuity &&
+          row.position == static_cast<std::int64_t>(i * 64) &&
+          row.hostTimeNs == 1'000'000'000LL + static_cast<std::int64_t>(i) * 64'000'000'000LL / 48000 &&
+          row.before.protectedCpuBlocks == 1 && row.after.protectedCpuBlocks == 1 &&
+          row.before.live && row.after.live && !row.before.protectedAudio && !row.after.protectedAudio,
+          "Capture lost host context or borrowed the simulated admission clock");
+    previous = row.endNs;
+  }
+  check(p.armA2Capture(1), "Could not rearm after consuming capture");
+  processHostBlock(host, 64);
+  processHostBlock(host, 64, false, true);
+  pulp::format::ProcessContext jump{};
+  jump.num_samples = 64;
+  jump.transport_jump = true;
+  processHostContext(host, 64, jump, 0);
+  processHostBlock(host, 64, true);
+  p.setGpuRequested(false);
+  processHostBlock(host, 64);
+  auto failed = p.takeA2Capture(true);
+  check(failed && !failed->singleRig && failed->timing->count == 5,
+        "Capture accepted callbacks from two rigs as one");
+  const auto& rows = failed->timing->blocks;
+  check(rows[0].before.live && rows[1].realtime && rows[1].discontinuity &&
+        rows[2].realtime && rows[2].discontinuity && !rows[3].realtime && !rows[3].discontinuity &&
+        rows[3].after.protectedAudio && rows[4].rigGeneration != failed->rigGeneration &&
+        !rows[4].after.live && !p.armA2Capture(1),
+        "Transport, offline, protected delivery or rig replacement concealed by capture");
+}
+
 void resumeAfterIdle(Host& host, int frames = 64) {
   auto& p = static_cast<Processor&>(*host.processor());
   const auto starts = slots.starts;
@@ -3786,9 +3897,9 @@ void checkFailures(const Bytes& bytes) {
 int main(int argc, char** argv) {
   try {
     check(argc == 2 || argc == 3,
-          "Supply a new preset path and optionally pdc, held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, idle-resume, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
+          "Supply a new preset path and optionally capture, pdc, held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, idle-resume, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
     const std::string_view which = argc == 3 ? argv[2] : "";
-    check(which.empty() || which == "pdc" || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
+    check(which.empty() || which == "capture" || which == "pdc" || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
           which == "tier" || which == "preset" || which == "preset-reserve" ||
           which == "control-history" || which == "mix-preset" || which == "eq-history" ||
           which == "concurrent" || which == "process-clock" ||
@@ -3799,6 +3910,11 @@ int main(int argc, char** argv) {
           "Unknown handoff case");
     const auto bytes = t3k::fixtures::a2SignalBytes();
     const auto history = t3k::fixtures::a2HistoryBytes();
+    if (which.empty() || which == "capture") {
+      checkA2Capture(bytes);
+      checkA2CaptureActivation(bytes);
+      checkA2CaptureOversize(bytes);
+    }
     if (which.empty() || which == "pdc") checkParallelPdc(bytes);
     if (which.empty() || which == "tier") {
       checkPlaying(bytes, 4, 0);

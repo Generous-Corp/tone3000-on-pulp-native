@@ -19,6 +19,7 @@ public:
     std::uint64_t gpuBlocks = 0;
     std::uint64_t fallbackBlocks = 0;
     std::uint64_t dropouts = 0;
+    std::uint64_t protectedCpuBlocks = 0;
     bool live = false;
     bool protectedAudio = false;
   };
@@ -28,6 +29,8 @@ public:
     std::uint64_t endNs = 0;
     std::int64_t hostTimeNs = 0;
     std::int64_t position = 0;
+    std::uint64_t rigGeneration = 0;
+    double sampleRate = 0;
     std::uint32_t frames = 0;
     bool realtime = false;
     bool discontinuity = false;

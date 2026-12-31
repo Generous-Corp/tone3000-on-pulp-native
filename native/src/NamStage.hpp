@@ -1,5 +1,6 @@
 #pragma once
 
+#include "A2CallbackWindow.hpp"
 #include "A2ObservedBlock.hpp"
 #include "GpuNam.hpp"
 #include "NamTiers.hpp"
@@ -203,6 +204,26 @@ public:
     return gpu_ && !a2_.admitted() && gpu_->reserveOnly_;
   }
   bool a2Prepared() const noexcept { return gpu_ && a2_.admitted(); }
+  std::string_view a2AdmissionId() const noexcept {
+#if T3K_HAS_A2_PROVIDER_API
+    return a2_.admissionId();
+#else
+    return {};
+#endif
+  }
+
+  // Audio writer only. Include every transport fallback after priming,
+  // even if a missing block did not produce an audible shadow substitution.
+  a2::CallbackWindow::Delivery a2CallbackDelivery() const noexcept {
+    if (!a2Prepared()) return {};
+    const auto counts = gpu_->audibleDelivery(UINT64_MAX);
+    const bool protectedAudio = gpu_->usingReserve() || gpu_->path_ == GpuNam::Path::Warming ||
+                                !gpu_->a2CanSubmit();
+    return {.gpuBlocks = counts.gpu_blocks, .fallbackBlocks = counts.cpu_fallback_blocks,
+            .live = !protectedAudio && gpu_->path_ == GpuNam::Path::Live,
+            .protectedAudio = protectedAudio};
+  }
+
   // Recover only a known host interruption or a specifically identified
   // late block. A generic stop can also mean a real provider failure.
   enum class IdleAction { keep, park, late };

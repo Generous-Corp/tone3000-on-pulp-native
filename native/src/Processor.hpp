@@ -324,6 +324,23 @@ public:
     }
   };
   GpuStatus gpuStatus() const;
+
+  // Control thread. A capture can describe a failure. The operator supplies
+  // the host schedule and audio evidence independently after playback.
+  struct A2Capture {
+    std::uint64_t rigGeneration = 0;
+    std::size_t child = 0;
+    std::string modelId, modelSha256, calibration;
+    A2WorkerMode worker = A2WorkerMode::none;
+    int addedLatency = 0, reportedLatency = 0;
+    // A failed capture is still useful for diagnosis. Its counters cannot be
+    // attributed to the armed model if the rig changed during the window.
+    bool singleRig = false;
+    std::unique_ptr<a2::CallbackWindow::Window> timing;
+  };
+  bool armA2Capture(std::uint64_t earliestNs);
+  std::unique_ptr<A2Capture> takeA2Capture(bool includePartial = false);
+
   void setGpuRequested(bool requested);
   // Control/UI idle service for a retry deferred by retired-reader quiescence.
   bool serviceA2Control();
@@ -455,15 +472,35 @@ public:
                const pulp::audio::BufferView<const float>& input,
                pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
                const pulp::format::ProcessContext& context) override {
+    // The capture clock is independent of the admission clock and the
+    // editor meter. The inactive path only checks the request flag.
+    const auto captureNow = []() noexcept {
+      return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch()).count());
+    };
+    auto capture = callbackWindow_.begin(captureNow);
     // Require four stable callbacks before admission. Once confirmed, keep
     // processing the incoming samples across seeks and resets just as the CPU
     // does. A changed size, invalid frame report or offline mode still stops it.
+    const bool realtimeBlock = context.is_realtime() && context.num_samples > 0 &&
+        context.num_samples <= rigFrames_ && static_cast<std::size_t>(context.num_samples) == output.num_samples();
     const auto observed = observeHost_ ? published_.observe(observedBlock_,
-        output.num_samples(), context.is_realtime() &&
-        context.num_samples == static_cast<int>(output.num_samples()) && context.num_samples <= rigFrames_,
+        output.num_samples(), realtimeBlock,
         context.reset_requested || context.transport_jump) : 0;
     const bool meterAudio = meterReaders_.load(std::memory_order_relaxed) != 0;
     RigRead read(*this);
+    if (capture) {
+      auto& row = capture.block();
+      row.hostTimeNs = context.host_time_ns;
+      row.position = context.position_samples;
+      row.rigGeneration = read.rig->captureGeneration;
+      row.sampleRate = context.sample_rate;
+      row.frames = output.num_samples();
+      row.realtime = realtimeBlock;
+      row.discontinuity = context.reset_requested || context.transport_jump || context.is_bypassed ||
+                          context.is_tail_drain;
+      row.before = captureDelivery(*read.rig);
+    }
     // Take the ticket inside the reader lifetime. A control thread that
     // observes this ticket must see either our reader or our finished audio.
     if (observeHost_) a2Callbacks_.fetch_add(1);
@@ -771,6 +808,11 @@ public:
                                    std::memory_order_relaxed);
       }
     }
+    if (capture) {
+      auto& row = capture.block();
+      row.after = captureDelivery(*read.rig);
+      row.endNs = captureNow();
+    }
   }
 
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
@@ -935,6 +977,7 @@ private:
     bool legacyCpuState = false;
     int gpuChainSamples = 0;
     bool hasA2Gpu = false;
+    std::uint64_t captureGeneration = 0;
     // The late limit when the edit that builds this rig began. Control only.
     bool a2AtLimit = false;
     uint32_t route = 0;
@@ -1007,6 +1050,17 @@ private:
     }
   };
 
+  a2::CallbackWindow::Delivery captureDelivery(const Rig& rig) const noexcept {
+    a2::CallbackWindow::Delivery delivery;
+    if (rig.hasA2Gpu && rig.blocks.size() == 1)
+      if (const auto* model = std::get_if<ModelAsset>(&rig.blocks.front().asset))
+        delivery = (*model)->stage.a2CallbackDelivery();
+    delivery.dropouts = gpuProtection_.dropouts.load(std::memory_order_relaxed);
+    // Keep the lifetime count separate from the current stage's delivery mode.
+    delivery.protectedCpuBlocks = gpuProtection_.protectedCpuBlocks.load(std::memory_order_relaxed);
+    return delivery;
+  }
+
   struct RigRead {
     explicit RigRead(Processor& owner) : processor(owner) {
       processor.readers_.fetch_add(1);
@@ -1020,6 +1074,7 @@ private:
     Rig* rig;
   };
 
+  void cancelA2Capture();
   void prepareRig(double rate, int frames, int conversionLatency);
   void prepareRestoredRig(Rig& rig, bool preset);
   void inheritControlEq(Block& block, const Block& previous) const;
@@ -1105,6 +1160,9 @@ private:
   std::atomic<int> tailSamples_{0};
   std::atomic<int> latency_{0};
   GpuRigProtection gpuProtection_;
+  a2::CallbackWindow callbackWindow_;
+  std::unique_ptr<A2Capture> activeCapture_; // Control only, guarded by rigMutex_.
+  std::uint64_t captureGeneration_ = 0;
   double rigRate_ = 48000.0;
   int rigFrames_ = 128;
   int conversionLatency_ = 0;
