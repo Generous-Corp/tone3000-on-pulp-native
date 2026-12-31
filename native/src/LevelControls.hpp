@@ -1185,6 +1185,14 @@ private:
   }
 
   void queueCatalogToneForSignIn(const CatalogTone& tone) {
+    if (catalogAuth_.accountLabel() == "Sign Out") {
+      // A retained account that could not be restored must be repaired or
+      // signed out explicitly. Do not keep retrying a catalog card every idle
+      // pass while the saved-sign-in error is visible.
+      pendingCatalogTone_.reset();
+      if (!signIn_ || !signIn_->visible()) beginCatalogSignIn();
+      return;
+    }
     // Keep the card selection while the user completes manual sign-in.
     // Without this assignment a failed saved-account restore consumes the
     // pending tone before the device-code flow can finish.
@@ -1194,13 +1202,12 @@ private:
 
   void finishCatalogSignIn() {
     // A tone card can have queued a download while the user completed device
-    // sign-in. Refreshing the catalog cancels its request state, so carry the
-    // selected tone across that refresh and let the idle pass start the
-    // download against the new session.
-    const auto pendingTone = pendingCatalogTone_;
+    // sign-in. Keep the existing cards in place and let the idle pass start
+    // the download against the new session. Refreshing here would clear the
+    // cards before the download starts, leaving an empty catalog on failure.
     showCatalogSignIn(false);
+    if (pendingCatalogTone_) return;
     requestCatalog(catalogQuery_, 1);
-    pendingCatalogTone_ = pendingTone;
   }
 
   void clearCatalogCards() {
