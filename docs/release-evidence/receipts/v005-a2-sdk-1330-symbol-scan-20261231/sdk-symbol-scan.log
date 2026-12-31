@@ -1,0 +1,24 @@
+TONE3000 A2 SDK symbol scan (bounded capability check)
+Date: 2026-12-31 UTC
+Archive: Pulp v1.330.0 darwin-arm64 SDK
+Download URL: https://github.com/Generous-Corp/pulp/releases/download/v1.330.0/pulp-sdk-darwin-arm64.tar.gz
+Archive size: 197587551 bytes
+Archive SHA-256: e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050
+SHA256SUMS entry: e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050  pulp-sdk-darwin-arm64.tar.gz
+
+Command summary:
+  tar -xOf <archive> pulp-sdk/lib/libpulp-gpu-audio.a | strings | rg -i 'GpuA2|A2|gpu.*provider|provider.*gpu|calibration'
+
+Observed symbols in libpulp-gpu-audio.a include:
+  pulp::gpu_audio::GpuA2Session::{create,prepare,submit_block,receive,service,service_until,reset,release,release_bounded}
+  pulp::gpu_audio::GpuA2CalibrationResult
+  pulp::gpu_audio::detail::A2StreamingBackend::{prepare,enqueue_validated,service_until,receive,release,quiesce}
+  pulp::gpu_audio::detail::A2StreamingBackend::calibration_refusal
+  pulp::gpu_audio::detail::GpuA2SessionAccess::{create,provider_identity,dawn_revision,program_sha256}
+  pulp::gpu_audio::GpuNeuralRealtimeNode::{a2_status,authenticated_provider}
+
+Result: the public SDK archive contains A2 API and calibration/provider symbols.
+This is capability and archive-identity evidence only. It does not prove a
+calibration record is admitted, a worker meets realtime deadlines, a model runs
+on GPU, live host behavior, package provenance, signing, notarization or release
+publication. Do not use this scan to claim A2 realtime support.

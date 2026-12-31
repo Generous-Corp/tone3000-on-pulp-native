@@ -1,0 +1,16 @@
+artifact=pulp-sdk-darwin-arm64.tar.gz
+release=v1.331.0
+source_commit=fea47dece38bdcf15feada15d20718e798d45e4e
+archive_bytes=197620857
+archive_sha256=a93ca1911e207836b4ad5705f437e85686c3d0e6bcd1ee1f15f18ceda2d36135
+sdk_provenance_bytes=1295
+sdk_provenance_sha256=7e809b2c0370004b06a28920b015f5c7dccdf198a63a1fee0962c32ba1bb3f22
+platform=darwin-arm64
+source_git_dirty=false
+distribution_eligible=true
+shared_provider=true
+exact_provider_proof=false
+gpu_a2_header_sha256=ad0bed368f4474c9f0ffa413ce9b4fc256f9db260be1a5473393f2ff12d91034
+qualification=blocked
+reason=GpuA2Session is diagnostic and uncalibrated; non-realtime session and dispatcher; no product calibration or host delivery proof
+claim_boundary=This artifact does not qualify A2 realtime GPU support and was not used for a release build or publication.
