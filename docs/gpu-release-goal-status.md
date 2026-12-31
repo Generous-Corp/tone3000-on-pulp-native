@@ -2,6 +2,23 @@
 
 ## 2026-12-31 v0.0.5 verification in progress
 
+## 2026-12-31 PR284 merged and benchmark harness rerun
+
+The steward merged PR284 at exact reviewed source head
+`b46e1ed3f555e106cd634f3113f61f3f5424426f` as merge commit
+`3d864f14b587d642cb1e375cd56d86e2bcdf47b8`. Astra returned an exact-head
+PASS, and all seven required checks were green before admission.
+
+From that merged source, the reusable benchmark harness passed 35 benchmark
+checks, 64 GPU-rate checks and 29 hosted-GPU comparison checks. The retained
+transcript is
+`docs/release-evidence/receipts/v005-postmerge-benchmark-20261231.log`,
+481 bytes, SHA-256
+`f66742f18a4e491a531627735bf15b48879826f71595fc907bc3b5ab04889b3d`.
+These are harness checks only. They do not establish a same-host product
+performance claim, A2 realtime GPU support, signing, live DAW behavior or
+publication.
+
 ## 2026-12-31 provenance and diagnostics repairs in flight
 
 The five-format diagnostic receipt was repaired at source head `ba9eb6a67529d03b2aae924911e07f5917eb2ea3`.
