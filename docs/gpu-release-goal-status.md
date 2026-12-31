@@ -1,5 +1,27 @@
 # TONE3000 GPU release status
 
+## 2026-12-31 public Pulp 1.331.0 A2 preflight
+
+The public Pulp v1.331.0 Darwin arm64 SDK was inspected without using it for a
+TONE3000 build or publication. The archive is 197,620,857 bytes with SHA-256
+`a93ca1911e207836b4ad5705f437e85686c3d0e6bcd1ee1f15f18ceda2d36135` and is
+from source commit
+`fea47dece38bdcf15feada15d20718e798d45e4e`. Its `sdk-provenance.json` is
+1,295 bytes, SHA-256
+`7e809b2c0370004b06a28920b015f5c7dccdf198a63a1fee0962c32ba1bb3f22`, with
+`distribution_eligible=true`, `source_git_dirty=false`, and
+`shared_provider=true`, but `exact_provider_proof=false`. The reusable receipt
+is `docs/release-evidence/receipts/v005-a2-sdk-1331-preflight-20261231.log`,
+SHA-256 `e8ba16c2e9b27ee6fc4dc870ac3ad2f35e5737e57495f06af23c39f64bc2322d`.
+
+The SDK's `gpu_a2.hpp` is SHA-256
+`ad0bed368f4474c9f0ffa413ce9b4fc256f9db260be1a5473393f2ff12d91034`. The
+provider comments and Pulp's blocker document classify `GpuA2Session` as
+diagnostic and uncalibrated, with a non-realtime session and dispatcher. No
+calibration records or host delivery proof are present. This is a clean public
+SDK preflight only. It does not qualify A2 realtime GPU support and it was not
+used for a release build or publication.
+
 ## 2026-12-30 diagnostic A2 provider adapter evidence
 
 An isolated governed arm64 build checked the current A2 consumer against the
