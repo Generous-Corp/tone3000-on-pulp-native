@@ -145,8 +145,12 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         module = contents / "MacOS" / installer.NAME
         module.write_bytes(b"synthetic module " + fmt.encode())
         module.chmod(0o755)
+        icon = {}
+        if fmt != "AAX":
+            icon["CFBundleIconFile"] = "AppIcon.icns"
+            (contents / "Resources/AppIcon.icns").write_bytes(b"synthetic icon")
         (contents / "Info.plist").write_bytes(plistlib.dumps({
-            "CFBundleExecutable": installer.NAME, "CFBundleIdentifier": installer.bundle_identifier(fmt),
+            **icon, "CFBundleExecutable": installer.NAME, "CFBundleIdentifier": installer.bundle_identifier(fmt),
             "CFBundlePackageType": installer.PACKAGE_TYPES[fmt], "CFBundleVersion": version,
             "CFBundleShortVersionString": version}))
         a = self.approved

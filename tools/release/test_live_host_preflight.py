@@ -93,6 +93,12 @@ class LiveHostPreflight(unittest.TestCase):
         self.assertEqual(cells, preflight.gate.CELLS)
         self.assertEqual(len(cells), 90)
 
+    def test_rehash_cannot_hide_missing_bundle_artwork(self):
+        icon = self.bundle / "Contents/Resources/AppIcon.icns"
+        icon.unlink()
+        self.select("VST3")
+        self.assertIn("expected the bundle icon", self.run_preflight(blocked=True)["reason"])
+
     def test_v005_compares_receipt_plist_and_build_record_even_when_rehashed(self):
         opts = {"release_version": "0.0.5"}
         self.assertIn("expected installer receipt", self.run_preflight(blocked=True, **opts)["reason"])
