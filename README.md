@@ -91,7 +91,9 @@ Click an empty signal-chain slot to browse the public Trending feed. Configure w
 
 The editor browses saved user presets from its per-user preset folder. The header arrows step through the list and wrap at either end. **New rig** clears the chain and restores the audio controls to their defaults while retaining the CPU/GPU choice.
 
-For an upstream preset with a supported serial NAM and IR chain, run `python3 tools/inspect_upstream_preset.py input.t3kpreset --output output.tonepreset`. The converter embeds the active assets and reports unsupported routing, effects, and parameters. Open the resulting file with **Open Preset**. Ampeg Bass Drive, Bogner Fullstack, Marshall Bluesbreaker, and Matchless Crunch from upstream v0.0.14 convert and render locally. Bogner matches after audio preroll. The other five factory presets require additional routing or effect support.
+To convert a supported upstream preset, run `python3 tools/inspect_upstream_preset.py input.t3kpreset --output output.tonepreset`, then use **Open Preset**. The converter embeds active assets and reports unsupported routing, effects and parameters. All nine upstream v0.0.14 factory presets convert. The repeatable audio comparison covers eight. Dumble Spread uses independent Wobble modulation, so its unmodified renders can differ even on the same build.
+
+Newly converted stereo branches take the left input before the head, as in the original. This affects Dual Orange Merge, Stereo Crunch Verb and Stereo Fuzz. Previously saved rigs keep their stereo downmix. To use the updated routing, convert the upstream preset to a new file. See the [factory benchmark](docs/benchmarks.md) for historical replay.
 
 ## Performance
 

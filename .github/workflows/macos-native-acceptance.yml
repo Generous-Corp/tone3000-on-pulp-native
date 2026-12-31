@@ -123,6 +123,8 @@ jobs:
           "$build/tone3000-test-render-pacing"
           "$build/tone3000-test-catalog-restore"
           "$build/tone3000-test-multi-instance-lifecycle" "$T3K_INPUTS_ROOT/model.nam"
+          python3 -B "$project/tools/test_upstream_branch_input.py"
+          "$build/tone3000-check-rig-state" --check-branch-input
           "$build/tone3000-check-rig-state" "$T3K_INPUTS_ROOT/model.nam" "$T3K_INPUTS_ROOT/cabinet.wav" \
             "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" \
             "$build/VST3/TONE3000 Native Preview.vst3"

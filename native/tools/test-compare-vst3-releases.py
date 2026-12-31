@@ -15,12 +15,18 @@ import wave
 driver = runpy.run_path(str(Path(__file__).with_name("compare-vst3-releases.py")))
 
 
-def factory_pair():
+def factory_pair(*, branch=False, legacy=False):
     """Minimal schema-1 factory state, converted by the same tool as real fixtures."""
     reader = driver["converter"]()
     raw = (b"T3KPreset\0\x01\x01schemaVersion\0\x01\x05\x01\x01\0\0\0\x01\x02"
            b"Params\0\0\0ChainSnapshot\0\0\x01\x01ChainBlocks\0\0\0")
-    return reader.upstream_vst3_state(raw, 0), reader.native_preset(reader.read_node(raw)[0])
+    if branch:
+        raw = raw.split(b"ChainSnapshot\0")[0] + (
+            b"ChainSnapshot\0\x01\x03stereoEnabled\0\x01\x01\x02branched\0\x01\x01\x02"
+            b"branchSide\0\x01\x07\x05right\0\x01\x03ChainBlocks\0\0\0"
+            b"HeadChainBlocks\0\0\0RightChainBlocks\0\0\0")
+    return (reader.upstream_vst3_state(raw, 0),
+            reader.native_preset(reader.read_node(raw)[0], legacy_branch_input=legacy))
 
 
 def render_wav(path, rate, frames, delta=0.0):
@@ -39,13 +45,14 @@ class FactoryComparisonTest(unittest.TestCase):
                  priority=31, dry=False, port_latency=None, misses=0, overruns=0, gpu=False,
                  different_solo=False, solo_status=None, mismatch_port_preset=False,
                  change_resource=None, offline_status=None, paced_change=0.0,
-                 mutate_offline=None, solo_misses=0, input_name="source.wav"):
+                 mutate_offline=None, solo_misses=0, input_name="source.wav",
+                 branch=False, legacy=False, version="0.0.5"):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             host, state, preset = (root / name for name in ("host", "upstream.state", "port.tonepreset"))
             for path in (host, state, preset):
                 path.write_bytes(path.name.encode())
-            upstream, converted = factory_pair()
+            upstream, converted = factory_pair(branch=branch, legacy=legacy)
             state.write_bytes(upstream)
             converted = converted.replace(b"T3R1", b"T3G1T3R1") if gpu else converted
             preset.write_bytes(converted + (b"mismatch" if mismatch_port_preset else b""))
@@ -54,7 +61,7 @@ class FactoryComparisonTest(unittest.TestCase):
                 contents = bundle / "Contents"
                 (contents / "MacOS").mkdir(parents=True)
                 (contents / "Info.plist").write_bytes(plistlib.dumps({
-                    "CFBundleExecutable": "module", "CFBundleShortVersionString": "0.0.14" if bundle == bundles[0] else "0.0.5",
+                    "CFBundleExecutable": "module", "CFBundleShortVersionString": "0.0.14" if bundle == bundles[0] else version,
                     "CFBundleVersion": "12"}))
                 (contents / "MacOS" / "module").write_bytes(bundle.name.encode())
             source = root / input_name
@@ -255,6 +262,14 @@ class FactoryComparisonTest(unittest.TestCase):
     def test_offline_comparison_refuses_mismatched_state_and_preset(self):
         with self.assertRaisesRegex(ValueError, "matching CPU conversion"):
             self.exercise(mismatch_port_preset=True)
+
+    def test_stereo_branch_must_match_the_port_bundle_version(self):
+        for version, legacy in (("0.0.4", True), ("0.0.5", False)):
+            with self.subTest(version=version):
+                code, _ = self.exercise(branch=True, version=version, legacy=legacy)
+                self.assertEqual(code, 0)
+                with self.assertRaisesRegex(ValueError, "matching CPU conversion"):
+                    self.exercise(branch=True, version=version, legacy=not legacy)
 
     def test_bundle_identity_includes_resources_version_and_build(self):
         code, summary = self.exercise()

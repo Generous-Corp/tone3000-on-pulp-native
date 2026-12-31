@@ -451,7 +451,7 @@ def number(value: object, low: float, high: float, field: str) -> float:
     return float(value)
 
 
-def native_preset(body: dict) -> bytes:
+def native_preset(body: dict, *, legacy_branch_input: bool = False) -> bytes:
     """Encode supported serial rigs and tone controls in the native preset format."""
     diagnostics = conversion_diagnostics(body)
     if diagnostics:
@@ -520,6 +520,10 @@ def native_preset(body: dict) -> bytes:
     encoded = bytearray(header + struct.pack("<4sI", tag, len(blocks)))
     if branch:
         route = 1 | (2 if snapshot["properties"]["branchSide"] == "right" else 0)
+        # A stereo branch takes the left input before the head, even when
+        # branching from the right. Preserve the old downmix on v0.0.4 replay.
+        if not legacy_branch_input:
+            route |= 0x100
         route |= (4 if values.get("chainInvertLeft") else 0) | (8 if values.get("chainInvertRight") else 0)
         route |= 16 if values.get("alignEnabled") else 0
         if merge:
@@ -624,11 +628,15 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preflight", action="store_true")
     mode.add_argument("--output", type=Path, help="write one supported preset as .tonepreset")
+    parser.add_argument("--legacy-branch-input", action="store_true",
+                        help="with --output, reproduce the v0.0.4 stereo fold-down for benchmark replay")
     mode.add_argument("--upstream-vst3-state", type=Path,
                       help="write one stereo reference state for the upstream VST3")
     mode.add_argument("--extract-assets", type=Path,
                       help="extract active NAM and IR fixtures into a new directory")
     args = parser.parse_args()
+    if args.legacy_branch_input and not args.output:
+        parser.error("--legacy-branch-input requires --output")
     if args.extract_assets:
         try:
             extract_assets(args.paths, args.extract_assets)
@@ -646,7 +654,8 @@ def main() -> int:
             item, header, body = parse_preset(data, path)
             if body is None:
                 raise ValueError("legacy framing has no supported conversion path")
-            output = native_preset(body) if args.output else upstream_vst3_state(data, item["body_offset"])
+            output = (native_preset(body, legacy_branch_input=args.legacy_branch_input)
+                      if args.output else upstream_vst3_state(data, item["body_offset"]))
             identity = header["properties"]
             receipt = {
                 "source_sha256": item["sha256"],
