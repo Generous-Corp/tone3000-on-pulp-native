@@ -65,8 +65,10 @@ Astra returned an exact-head PASS for `178f39b4b1821a4122b1b903c666e3d62b670339`
 The Astra receipt SHA-256 is
 `1aaa3ae5de68e327660fb9a08aa730d9f3550345e6ef25ed9fcf54b5f24d3bcb`.
 At this update, CodeQL, native macOS, Linux, Python, C/C++ and Actions checks
-are green. Windows x64 acceptance remains in progress. PR 282 remains ready
-for review and unarmed pending the standing reviewer and steward. This repair
+are green. Windows x64 acceptance remains in progress. The standing reviewer
+has now APPROVE exact head `178f39b4b1821a4122b1b903c666e3d62b670339`, and
+the required `review-verdict` is successful. PR 282 remains ready for review
+and unarmed pending steward admission. This repair
 strengthens evidence validation only and does not provide calibration bytes,
 admit a realtime GPU stream, or establish A2 realtime support, signing,
 notarization or publication.
