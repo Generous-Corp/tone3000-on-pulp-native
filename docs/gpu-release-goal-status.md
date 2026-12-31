@@ -1,5 +1,29 @@
 # TONE3000 GPU release status
 
+## 2026-12-31 merged-main non-provider checks
+
+The clean `origin/main` source head `4ffe470d34697db3f642bed619ea70e9feb10701`
+passed the host-independent validator and benchmark checks. The release
+validator ran 334 tests in 277.628 seconds with two documented skips and exit
+code 0. The benchmark harness ran 35 tests in 1.832 seconds with exit code 0,
+and the hosted-GPU comparison harness ran 29 tests in 7.800 seconds with exit
+code 0. The retained combined receipt is the external artifact
+`artifacts/nonprovider-check-20261231/validator.log`, 4,438 bytes, SHA-256
+`ef10d048025c4b8c46be44103c5a81f8e0a4d52925c20523f05888cf8c27b342`.
+These are validator, benchmark and host-independent checks only. They do not
+provide an admitted A2 provider, realtime GPU support, live-host behavior,
+signing, notarization or publication evidence.
+
+The clean-main UX and bundle-hash harnesses also passed without making live
+claims. `test_prepare_live_host_verification.py` passed 52 tests and
+`test_tone3000_bundle_hash.py` passed 15 tests. Its manifest is explicitly
+`prepared_only` with `live_host_verification=false` and `realtime_a2=false`.
+The retained external receipt is
+`artifacts/nonprovider-check-20261231/ux-harness.log`, 9,492 bytes, SHA-256
+`254cbea2f146a1d79b68ebfac827b486a8961ab6230b39cbb7f4a45426c52aee`. It
+records inventory and a test matrix only. It does not launch Logic, REAPER or
+Pro Tools, render audio, or qualify A2 realtime support.
+
 ## 2026-12-31 PR235 and PR236 exact-head admission
 
 PR236 (`fix/t3k-manual-signin-preserve`) is merged. Its original exact reviewed
