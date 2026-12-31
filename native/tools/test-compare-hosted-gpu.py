@@ -104,7 +104,7 @@ class MatrixTest(unittest.TestCase):
                             run["max_completion_lateness_ns"] == 0
                             for cell in cells for run in cell["runs"]))
 
-    def test_process_cpu_and_rss_metrics_are_recorded_for_each_lane(self):
+    def test_process_cpu_and_rss_metrics_are_recorded_for_four_instance_runs(self):
         summary = self.exercise()
         runs = [run for cell in summary["cells"] if cell["instances"] == 4
                 for run in cell["runs"]]
@@ -121,6 +121,15 @@ class MatrixTest(unittest.TestCase):
 
         with self.assertRaisesRegex(SystemExit, "missing or invalid process metrics"):
             self.exercise(metrics_change=remove_cpu)
+
+    def test_invalid_process_metric_types_and_sign_fail_closed(self):
+        for value in (1.25, "1000", True, -1):
+            with self.subTest(value=repr(value)):
+                def mutate(metrics, value=value):
+                    metrics["render_process_cpu_us"] = value
+
+                with self.assertRaisesRegex(SystemExit, "missing or invalid process metrics"):
+                    self.exercise(metrics_change=mutate)
 
     def test_each_paced_trial_ignores_inherited_trace_path(self):
         environments = []
