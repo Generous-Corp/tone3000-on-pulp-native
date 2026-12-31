@@ -1,5 +1,35 @@
 # TONE3000 GPU release status
 
+## 2026-12-31 merged PR240 retained-account restore repair
+
+PR240 (`fix/t3k-retained-tone-restore-race-20261231`) merged through the
+steward at `00cd6f70b859b4271f8d50958fe6016278ab2837`. Its reviewed source
+head was `7e3ef8bcaf8ae1777b492c20948726afab075b31`. The repair keeps a
+catalog tone queued while a retained saved sign-in is still restoring, then
+preserves the existing refusal path after restoration has stopped. The new
+focused assertion fails on the pre-repair code and passes on the repaired
+head.
+
+The exact governed capture build used Pulp 1.321.0 and Vellum 0.2.13. The
+`tone3000-capture-main` executable is 10,920,472 bytes with SHA-256
+`fd9e14c2f10446731b3531a415e9049e2e27de0b29da72e450d972a36b430422`. The
+`tone3000-test-catalog-restore` executable is 1,658,560 bytes with SHA-256
+`d7d4c79c6d8342887f5add80fe91ff04c1336ef4d4df77e7f47cc6662f8954a0`.
+Focused manual-sign-in tone, sign-in retry, Settings Escape, catalog
+navigation and restore checks all returned exit code 0. The combined 907-byte
+receipt is `/Users/danielraffel/Code/agent-artifacts/t3k-auth-race-repair-20261231.log`
+with SHA-256
+`b12e66e256b4edb7cfc3b4d370a060eab7e6ef830e2f0de757ea6c2d71ac0119`.
+
+Astra exact-head review found no actionable regressions. The complete review
+log is
+`/Users/danielraffel/Code/agent-artifacts/astra-pr240-review-7e3ef8bcaf8ae1777b492c20948726afab075b31.log`,
+227,255 bytes, SHA-256
+`691575f79af49ef0dfd78d2257b29469e254a371ba1e33ed0581de5406c7b3dc`.
+This repair restores the original catalog selection behavior only. It does
+not qualify A2 realtime GPU support, package signing, notarization, live-host
+verification or publication.
+
 ## 2026-12-31 merged-main non-provider checks
 
 The clean `origin/main` source head `4ffe470d34697db3f642bed619ea70e9feb10701`
