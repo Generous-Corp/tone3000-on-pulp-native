@@ -10,6 +10,268 @@ A successor needs a distinct, reviewed source reference and new signing,
 notarization, stapling, Gatekeeper and live Logic, REAPER and Pro Tools checks
 against the same installed bytes. No v0.0.5 publication is recorded.
 
+### Rebuilt all five formats from merged main at 14:43 UTC
+
+The governed arm64 build on M3 completed 249 steps at the
+[merged source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/9bb8972284f5794a14313f635fc7e246dcad710c).
+Pulp 1.333.0, Vellum 0.2.16 and the registered catalog configuration passed
+preflight. Each executable passed the marker and client checks. The
+test build is unsigned, without calibration records or timing approvals.
+
+| Product | Executable bytes | SHA-256 |
+| --- | ---: | --- |
+| Standalone | 8,608,568 | `00bdde4981a438ecefee9205a7ef3abdbcb6cb31d02cf51b752ef12bce7c1905` |
+| AUv2 | 6,655,352 | `1e527cba64620a3ad6b42a6fcaf66c645ded424abee641d9ec4dd392f9801165` |
+| VST3 | 6,694,296 | `5474e5136b66fb455410c6b0a80f18decb32ad889d44a40ee04fcadf43c3ce3d` |
+| CLAP | 6,731,880 | `e3195d87c9976a38852d8822c5ce72e0cce86b542d308e038000d89ce7c19f88` |
+| AAX | 7,678,728 | `79bfd794bcef1d7f7e3a659eeda98e7763165ee7ad08c1b1818b144d153a0161` |
+
+All 28 follow-up tests passed, including remembered account restore,
+catalog navigation and retry, Settings, Escape, SPREAD, lifecycle,
+eligibility, the CPU matrix and protection after GPU misses.
+Executable hashes matched before and after. Build log SHA-256
+`0a759e606bfdab03241291e88ec436ea1df734f2c3a335575f2d03156e6d8d22`.
+Acceptance log SHA-256
+`b44c36c3f7dd81e95058d863dbd012a4cbc6197bc2f949be3be9e1a3993d6860`.
+
+The original app PNG has SHA-256
+`26a3b85d670cf9327a65ad75dd6a9ff45037f7352b8f47c0822285473b74ac85`.
+The new Standalone, AU, VST3 and CLAP icon files match the installed
+Standalone icon, SHA-256
+`89956d9e94353a6f91d4bb44376dc74d6a82c6e6b3e4daea7435bf304e31742c`.
+macOS showed the same file icons as upstream v0.0.14 for all five
+formats. The original CLAP embeds CLAP artwork, and its AAX contains
+T3K artwork. The preview embeds T3K artwork in CLAP and leaves the
+AAX icon to Pro Tools. The running app's Dock icon remains unverified.
+
+### Merged SDK and provider refusal checks at 14:38 UTC
+
+The [Pulp 1.333.0 approval](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/9bb8972284f5794a14313f635fc7e246dcad710c)
+passed all seven checks and merged. Each of its five files matches the
+reviewed revision. Both files in the [Dawn harness merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/358446001311e480a87580579f02c3492fd4618f)
+also match the reviewed contents.
+
+M3 built the private worker test with the official SDK. The SDK and the
+product adapter both reported `no_record` for the missing calibration.
+The SDK rejected an unreadable record. Missing files also failed.
+The 1,670,016-byte executable had SHA-256
+`c5307695ee228fbbdb90c0d468786e5b0223a479399f09692939f0102d34b63b`.
+Log SHA-256 `a16b45b7218ff87aa3c74e745022794162ffc1113739948dedf1b6f3ed740eaf`.
+The refusal tests exercised no admitted GPU stream. Both real calibration
+records are required before the worker can produce usable measurements.
+
+The [shared Standalone callback proposal](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/277)
+passed Astra review at the [tested revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/abdd9027fb3a6a74aebb4260923c55edbfed93ac).
+The [minimum supported SDK](https://github.com/Generous-Corp/pulp/blob/v1.300.3/core/audio/include/pulp/audio/buffer.hpp#L74)
+supports the channel check. After adding null array and null channel
+tests, all 36 CPU comparisons passed again. The 4,811,488-byte executable
+had SHA-256 `b01803f9147db5ad6c894deea20098ebe8129fd2e7017917ce6a7ff27e109d53`.
+Log SHA-256 `ccdb07a55d5a363de7dbd0e9c5f05edf4b9e7ec1293a86bb8e58adf980d86a23`.
+The helper has no live audio-device receipt. The M5 interval ending at
+14:34 UTC never reached the agreed load threshold. No job was paused.
+
+### Shared callback and SDK review at 14:26 UTC
+
+The [SDK proposal](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/276)
+passed Astra review at the [tested revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/632158fb87cb57b4a8581a27ab5ff7599b6962cf).
+All 39 publication tests passed. The new regression regenerates both
+calibration files, timing, staging and installer hashes for a substituted
+Dawn revision and requires rejection before GitHub access. Log SHA-256
+`7c5c225135f5bcaf7ddeaf94478f8c555dd789abf29f6a8d438051118e2d15ad`.
+The editor harness change passed all seven checks and is ready for the
+standing reviewer.
+
+M3 passed 36 headless CPU controls for the proposed shared Standalone
+callback. Four processors loaded the same A2 model. Each output matched
+its independently rendered reference to within 0.000001 for Lite and Full
+at 44.1, 48 and 96 kHz, at 32, 64, 128, 256, 512 and 1024 frames.
+The 4,811,488-byte test executable had SHA-256
+`e320f90ea22b1818d7ce941d918fb570a4303647560014fc4b8e72f284f65b60`.
+Log SHA-256 `8a15f531908c17514f3dc203aa095ec6f9d8b311334c5ebe32b493acb0eb2644`.
+An audio device, the installed app and GPU execution remain unverified.
+
+Astra held the private worker observer because the tests exercised only
+its synthetic events. The next test must link the SDK transport and
+exercise both refused and admitted streams. Both tiers on MacBookPro18,4
+build 26C62 remain evidence-only under the [selection rules](../native/src/A2TimingSelection.hpp).
+A quiet interval on that machine cannot qualify another target.
+
+### Five-format diagnostic build and callback capture at 14:16 UTC
+
+M3 completed 249 of 249 governed build steps with the registered catalog
+configuration, Pulp 1.333.0 and Vellum 0.2.16. The client configuration
+matched all five previously signed v0.0.4 products. The build used the
+proposed [SDK pins](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b4408b350c0cfa64bceac59ce13e0107ce622bb8).
+It predates the callback changes below. These are executable hashes for an
+unsigned, uncalibrated integration test. Do not distribute these binaries.
+
+| Format | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Standalone | 8,607,608 | `3324b47819d25b06838b06f87d19cb9f641aff5f137c0cc3bc205f7f0a46dd27` |
+| AUv2 | 6,654,968 | `e2c99955be52527abae56fadabd7a3f3cd590a849a6a513f2257f95d4caf35d5` |
+| VST3 | 6,693,912 | `cc1c20961eb69208cbdf8f18adf526241a8a149f0351dc7c78b0f5e2c90d143b` |
+| CLAP | 6,731,496 | `4910162489f719624dc0368ce19ee1488e7eb458e1768d846d32a73d3f478707` |
+| AAX | 7,677,672 | `28fb7cfedc5e64750eb0e73d4f139ad289da5d0876a535725699b0e7c1918d49` |
+
+All five executables passed the configuration and marker checks. The 28
+follow-up cases covered catalog restore and retry, Settings and Escape,
+SPREAD, registration of the HTTPS transport, state and fallback. These
+automated checks do not establish a live sign-in in a DAW. The release
+suites ran 507 tests with four skips. All four passed separately.
+
+| Check | Log SHA-256 |
+| --- | --- |
+| Integration | `ef5eb4207497aeb98fbe4d2fd5bef6fb05773f349c27edb558d2e50c7da66544` |
+| Follow-up | `69802c4829edf7f7c1150de61b9eaff8260973df535f553481a6d41e5e5fdbaa` |
+| Release suites | `79275197b9639a16de8694c7554ca9a4cd0071d37caec23232960df7b72cad4b` |
+| Four skipped checks | `db739f28c856de11cc2edf8d585c1e26ff202fb617a9fbd01dd402d900786576` |
+
+The [processor callback capture](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/274)
+passed Astra review and all seven CI checks. The
+[merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/163ea15a9f552d20478ff485683d0f49cf900e4d)
+preserved all five reviewed files. The [editor harness fix](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/275)
+imports the shared Dawn provider and passed the Lite, Full and Settings
+checks on both SDKs without the original warning. The 1.333.0 and 1.321.0
+logs have SHA-256 `423e0e264df4041d87f70bd033ce1b26e3721c9130d53f3f338838cd627a1781`
+and `161da44af0c02328e5a8e8fab7dd293bf05c8fa37b7ed1a963b60bbf033a40c8`.
+
+M3 also passed the first private worker observer tests in Release mode
+and under ThreadSanitizer, including 512 concurrent publications. Log
+SHA-256 `ba5ef5644ffc55b3d2f6708d93315486417d366526fcd766d97aff5f7310e552`.
+Those tests used synthetic times. The target still needs real Lite and Full
+calibration, 36 worker trials, and live receipts on the signed products.
+
+### Verified SDK inputs and capture work at 13:58 UTC
+
+[Pulp 1.333.0](https://github.com/Generous-Corp/pulp/releases/tag/v1.333.0)
+was published at 13:47:44 UTC. The
+[official macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/download/v1.333.0/pulp-sdk-darwin-arm64.tar.gz)
+has 213,253,275 bytes and SHA-256
+`0727fa699459c67834e62dc4644e01f1c6a196af6c943f77989f1987258dedb2`.
+It matches the tarball in the [CI ZIP](https://github.com/Generous-Corp/pulp/actions/runs/52964455228/artifacts/18330929147).
+The ZIP has 212,092,028 bytes and SHA-256
+`80fcd6f4b70d02e7b37c552ec72ec3a49ec6692ffd44c4c9828bf55eb0233735`.
+All 128 Pulp libraries passed the marker scan. The GPU library carries the
+[release source](https://github.com/Generous-Corp/pulp/commit/ea830d94af0ac49c5d88d86804153b318785a8be)
+and Dawn revision `34b40be8613254ef6e726db2c1f856707f9fbfb5`. The provider
+matches the Vellum 0.2.16 archive below. The SDK reports a shared provider
+and convolver with `exact_provider_proof=false`. The SDK check alone
+establishes no realtime support.
+
+The M5 tagged-source preflight passed with the proposed pins. Its log
+SHA-256 was `94d3b8475de6dc54c5eaf96f3220930c1d28afe7e011ff0805b562514d3e44ec`.
+The two new pin tests failed before the change. All 47 focused tests passed
+afterward, log SHA-256 `e0cfb252020f1ab3fdd75ccb090a25cc4177c16ad5107095d7ea1239429fcd58`.
+On M3 use a clean tagged checkout without generated external SDK links and
+extract in a private parent with `tar -xzpf` to preserve archive modes.
+The verifier rejected both problems.
+
+The steward merged the [callback recorder](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/5bc1354f7192465bdb56686554ad6e9880c4560b),
+[host preflight](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/998385bb591c4be822d55c06ed43da201aad2c68)
+and [GPU actions](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/cb9a5e460b29b3ba20904cbca45ffd7dd419d3cf).
+Each merge preserved the reviewed files. In the editor harness on 1.321.0
+both tier-action checks emitted Dawn initialization warnings. In the
+processor and loaded VST3 the same A1 input and the standard fixture produced
+no such warnings, scheduled misses or overruns at 48 kHz and 128 frames.
+This was a hosted diagnostic. Log SHA-256
+`7ba2af71e3bcae4fbf3408c4756af5c417901c401aa604be68dd9dbd66804e95`.
+
+During review of the processor integration, tests reproduced four issues
+before repair. Host release and preparation retained previous timing,
+oversized callbacks looked valid and a prior protected CPU block masked
+subsequent live delivery. The M3 simulated transport suite passed on the
+1.333.0 SDK after the repairs. Its 5,213,632-byte test executable had SHA-256
+`0e1e8f608cae67b990406b8644625cc1be2695edf66d0a0c10bd965532ac80f5`.
+These tests used simulated admission and delayed CPU audio.
+
+| Test run | Log SHA-256 |
+| --- | --- |
+| Three host boundary failures | `0bcae5a943fdb460e260918180bf4cb96a17031aa072ebfcfd207a8a0792ddec` |
+| Historical protection failure | `97dd115df2f995afef69ece0eab55991f959c071fb637cfd65f851be4c4d0e31` |
+| Repaired callback and handoff tests | `b811a89f097ea856d0d522a3a0e83ae0cfe0415a58a1aeac0d2722407af3f7b2` |
+
+Pulp owns the source-built Lite and Full calibration records. TONE3000
+owns the separate 36 worker trials, including one and four independent
+processors. No target has a complete accepted pair yet. The M5 check
+ending at 13:54 UTC saw a minimum load of 43.66 and started no additional
+private measurements. No other jobs were paused.
+
+### Callback measurements at 13:30 UTC
+
+The [stereo IR tests merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ac80e0869cb9951d391838bd5e57c36d723bf79a).
+The test source matches the reviewed revision. All seven CI checks passed.
+
+Astra reviewed the [timing recorder](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/271)
+at the [tested revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/21bed91115ada7f38989baddfe5cd29168682089).
+The M3 arm64 component checks passed with the 1.321.0 fixture configuration,
+both normally and with ThreadSanitizer. The tests cover four independent
+windows at all nine host settings. They cancel a pending start, rearm
+and read the completed entry before joining the writer.
+
+| Timing test | Executable bytes | Executable SHA-256 | Log SHA-256 |
+| --- | ---: | --- | --- |
+| Release configuration | 1,741,216 | `a24f28f058d85f819a24b0bd94e4b0ee4a1d40b473b1fc908765e0c4cba537de` | `a13d4830052f68f87e8b6537eb5a8b8502fa7a9f750ece413f2aaaa167b4eab8` |
+| ThreadSanitizer | 1,774,768 | `7bebf434995f2c88b7343bac7a5f024d9060a3cf4f5457d8312a391c9e467a65` | `21c4c49b58ea24d9fd5590cebb865c458af74e0752b322586130d39a4c4d7d03` |
+
+The [account lease](a2-gpu-lease.md) allows only one process to own the
+GPU. Four open copies of Standalone can prove one GPU and three CPU
+instances for the baseline. The explicit Lite and Full captures each need
+four independent GPU processors in one process. Nine cells per tier need
+that route. All 90 cells in each of the three collections remain required.
+After the preflight repairs the four release-tool suites passed 175 tests,
+log SHA-256 `1b2f4df1ef02b209cc16d7c7909d2c23e04d8580fb51d16ce323f021042a5ba7`.
+These checks use synthetic evidence. No live host receipt has been issued.
+
+The M5 low-load check that ended at 13:27 UTC saw a minimum load of 53.20.
+It started no further Lite measurements and interrupted no other work.
+Pulp 1.333.0 completed the CLI builds and entered smoke testing.
+The public SDK archive, both approved calibration records and the measured
+timing handoff still need verification.
+
+### Calibration and host verification at 13:06 UTC
+
+The [configuration check](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/5fe7964132f35b86ef743fb009af117d5bca80db)
+and [calibration change](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/025424757c09249a7c8ef75662da4b4cc324443f)
+merged with the reviewed files intact. CMake and the direct staging tool
+now select the installer SDK approval by product version. Four negative
+cases reproduced the old behavior. The [reviewed fix](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/0f98f8a4fefdb05e7b339baa98333e7fd9c6f718)
+passed five focused checks, Astra review and all seven CI checks. The
+v0.0.5 approval remains unset.
+
+An earlier M5 run timed out in three governed builds. All three passed
+on M3 with the reviewed revision. The nine offline suites ran 505 tests
+in 256.561 seconds with four skips and no failures. All four skipped
+checks then passed separately. The tagged verifier used synthetic fixture
+data and the actual verifier scripts at each tag.
+
+| Check | Log SHA-256 |
+| --- | --- |
+| M3 suites | `19553fb4491f39de0112500a06144d9a03319be5749b8a2ac17ebfa14b049d1c` |
+| M3 native installer tests | `33bd265cef694a2789547aa6c71ed973b29caa69046e7fb4b88972ea80b5d1a3` |
+| Pulp 1.321.0 verifier fixture | `8c553b2aa00a0643b1c9f3245a08cc55eecff70f2eaab80b2f0c32679593a3ba` |
+| Pulp 1.333.0 verifier fixture | `02e12ebb2db2d33e4e0b69f6fc63ec533500b9e2fc08cfda6015c74fe18cfe5c` |
+
+The [stereo tail tests](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/270)
+passed on M3 at −100 dBFS. A second build omitting the filter's two-sample
+feedforward term failed the 96 kHz assertion as expected. The [reviewed
+test source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/60804f9f80c59aba4426dce3dfc314503d254938)
+changes no production DSP. The combined log SHA-256 was
+`cb16142abd9d3179de30dd83ab61706adf1632e06e486d32441387d584094ef8`.
+
+Two of five requested four-lane M5 A2 Lite diagnostics at 44.1 kHz and
+128 frames completed without a callback refusal or missed deadline. Their
+3,600-callback output hashes were
+`9b5df70a57c8d0407c4741d1416b163264b3ea9d274dd64902cadcccdea6da65`
+and `9c3e8b4772c5a0f100adc1f6c8827cf5946f1a0de5971038c45e87747521932a`.
+The next run paused before measurement when load rose. These private
+observations cannot supply the required provider or live host evidence.
+
+The [live verifier](../tools/release/live_a2_capture.py) checks per-lane
+measurements. The shipped processor still needs a way to retain the
+original callback times and delivery counters. Preserve recordings and
+the actual host schedule independently. A reconstructed timeline from
+receipt fields cannot qualify a cell.
+
 ### Corrected build and SDK inputs at 12:35 UTC
 
 The [publication change](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/262),
@@ -213,8 +475,13 @@ had 82,972,750 bytes and SHA-256
 The two standalone icons contain byte-identical 1024-pixel images with
 SHA-256 `52bd49ee7cb6681c03e37a2dabff3765514eb6d5a4eb467f4e7f93e63f71e816`.
 Their 512-pixel images differ. The upstream CLAP includes CLAP artwork and
-its AAX includes TONE3000 artwork. The two distributions therefore differ
-by format.
+its AAX includes TONE3000 artwork. Our CLAP carries the app icon and AAX
+has an empty icon declaration. Despite those packaging differences, the
+five icons returned by macOS on M5 matched the corresponding JUCE icons
+pixel for pixel. Both show T3K for the app, generic documents for AUv2,
+VST3 and CLAP, and the Pro Tools icon for AAX. The editor's T3K SVG also
+matches the [original](https://github.com/tone-3000/tone3000-plugin/blob/39e00606870ef0532c8020a029fde9e1d922106f/plugin/ui/assets/t3k.svg),
+SHA-256 `9d1f34399f91a6a99f0b9182fac8f068714e79a57d638ed72ea651731db2f35b`.
 
 The governed M3 AUv3 build completed 81 of 81 steps. The app and embedded
 extension resolved the same ICNS. The build log SHA-256 was
