@@ -738,6 +738,40 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
                     with self.assertRaisesRegex(ValueError, "PULP_ENABLE_AAX"):
                         stage.verify_build_configuration(self.args)
 
+    def _set_v005_a2_cache(self, *settings):
+        self.args.release_version = "0.0.5"
+        cache = "\n".join(line for line in self.cache.read_text().splitlines()
+                             if not line.startswith(("T3K_REQUIRE_A2_PROVIDER:", "_t3k_a2_api:"))) + "\n"
+        cache = cache.replace(
+            "T3K_BUILD_VERSION:STRING=0.0.4", "T3K_BUILD_VERSION:STRING=0.0.5")
+        self.cache.write_text(cache + "".join(setting + "\n" for setting in settings))
+
+    def test_v004_does_not_require_a2_provider_cache_settings(self):
+        stage.verify_build_configuration(self.args)
+
+    def test_v005_requires_active_a2_provider_and_successful_probe_cache_settings(self):
+        valid = ("T3K_REQUIRE_A2_PROVIDER:BOOL=ON", "_t3k_a2_api:INTERNAL=1")
+        self._set_v005_a2_cache(*valid)
+        stage.verify_build_configuration(self.args)
+
+        cases = (
+            ("missing provider", ("_t3k_a2_api:INTERNAL=1",), "T3K_REQUIRE_A2_PROVIDER"),
+            ("untyped provider", ("T3K_REQUIRE_A2_PROVIDER:UNINITIALIZED=ON", "_t3k_a2_api:INTERNAL=1"),
+             "T3K_REQUIRE_A2_PROVIDER"),
+            ("duplicate provider", ("T3K_REQUIRE_A2_PROVIDER:BOOL=ON", "T3K_REQUIRE_A2_PROVIDER:BOOL=ON",
+                                     "_t3k_a2_api:INTERNAL=1"), "T3K_REQUIRE_A2_PROVIDER"),
+            ("missing probe", ("T3K_REQUIRE_A2_PROVIDER:BOOL=ON",), "_t3k_a2_api"),
+            ("stale probe", ("T3K_REQUIRE_A2_PROVIDER:BOOL=ON", "_t3k_a2_api:INTERNAL=0"), "_t3k_a2_api"),
+            ("untyped probe", ("T3K_REQUIRE_A2_PROVIDER:BOOL=ON", "_t3k_a2_api:STRING=1"), "_t3k_a2_api"),
+            ("duplicate probe", ("T3K_REQUIRE_A2_PROVIDER:BOOL=ON", "_t3k_a2_api:INTERNAL=1",
+                                  "_t3k_a2_api:INTERNAL=1"), "_t3k_a2_api"),
+        )
+        for label, settings, expected in cases:
+            with self.subTest(case=label):
+                self._set_v005_a2_cache(*settings)
+                with self.assertRaisesRegex(ValueError, expected):
+                    stage.verify_build_configuration(self.args)
+
     def test_resource_inventory_excludes_unrelated_and_wrong_format_files(self):
         folder = self.records["AU"].parent
         for name in ("unreviewed.bin", "Tone3000Native.AAX.control-shipping.json", "modelnotices-old"):
@@ -1112,6 +1146,8 @@ file(WRITE "${REPORT}" "${REPORT_JSON}")
         self.args.release_version = "0.0.5"
         self.cache.write_text(self.cache.read_text().replace(
             "T3K_BUILD_VERSION:STRING=0.0.4", "T3K_BUILD_VERSION:STRING=0.0.5"))
+        with self.cache.open("a") as cache:
+            cache.write("T3K_REQUIRE_A2_PROVIDER:BOOL=ON\n_t3k_a2_api:INTERNAL=1\n")
         for record in self.records.values():
             info = stage.read_record(record)
             info["product"]["version"] = "0.0.5"
