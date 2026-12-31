@@ -1,0 +1,8 @@
+source_commit=7b8f4ec123fb299e67700993792f5b050a48bdf8
+restore_binary_sha256=63be92041d95e044efc6a3a6d275f64415af268c0b0739b4eaa9170a48fcfca7
+capture_binary_sha256=11e3602abc8d13e4cf3243165e063dffa2fa75f7dfe30731b8b06e3bf2fe4213
+capture_checks=--check-presets,--check-eq,--check-editor-catalog-navigation,--check-editor-settings-escape,--check-editor-tier-accessibility,--check-editor-restore-tier-actions
+capture_result=all passed, exit_code=0
+restore_checks=--check-labels,--check-offline-retained-refresh,--check-network-recovery
+restore_result=all passed, exit_code=0
+behavior=pre-probe account action hidden; retained refresh grant shows Sign Out while offline or restoring; metadata hint propagates to every editor; Sign Out clears store and cancels restore

@@ -1,0 +1,14 @@
+source_commit=e5a48c0e4a5a36d03308e953519ec4592a2e4d71
+capture_binary_sha256=e5a14a2ebc7d96ece394a886663f95272a3a594541cc28e3a99c0d671fe70d09
+restore_binary_sha256=b49be0c9c79936ab6f5318b119f20f45a6b8c25682fb42d0b947829db2571616
+capture_checks=--check-presets,--check-eq,--check-editor-catalog-navigation,--check-editor-settings-escape,--check-editor-tier-accessibility,--check-editor-restore-tier-actions
+capture_result=all passed, exit_code=0
+capture_focused_log_bytes=1934
+capture_focused_log_sha256=8feccd9a93fa9d00a8ae03c05d68f9cb088aa1e5a448d68144cb75f4407374ce
+restore_checks=--check-labels,--check-offline-retained-refresh,--check-network-recovery
+restore_result=all passed, exit_code=0
+restore_focused_log_bytes=210
+restore_focused_log_sha256=1c40153856fb65950d012ebf46078edaade508cccb30a0d588198180709b9f50
+behavior=pre-probe account action hidden; saved account shows Sign Out before token load and offline; Sign Out clears saved state; catalog restore continuation reissues browsing after session restore
+capture_receipt=docs/release-evidence/receipts/account-capture-e5a48c0e.log
+restore_receipt=docs/release-evidence/receipts/account-restore-e5a48c0e.log

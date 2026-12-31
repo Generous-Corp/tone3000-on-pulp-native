@@ -40,8 +40,11 @@ CatalogSession::State CatalogSession::snapshot() const {
 CatalogSession::View CatalogSession::view() const {
   std::lock_guard lock(stateMutex_);
   const auto& grant = state_.grant;
-  return {grant.access, state_.status, !grant.access.empty() || !grant.refresh.empty(),
-          state_.working > 0, state_.revision, state_.hint};
+  const bool signedIn = !grant.access.empty() || !grant.refresh.empty();
+  const auto account = signedIn ? Account::saved
+      : !state_.answered ? Account::checking
+      : state_.hint == CatalogStore::Read::found ? Account::saved : Account::none;
+  return {grant.access, state_.status, signedIn, state_.working > 0, state_.revision, account};
 }
 
 std::uint64_t CatalogSession::revision() const {
@@ -72,24 +75,33 @@ bool CatalogSession::submit(const char* name, std::function<void()> work) {
 void CatalogSession::checkSavedSignIn() {
   {
     std::lock_guard lock(stateMutex_);
-    if (state_.checkedHint || state_.revision != 0) return;
+    if (state_.checkedHint || state_.answered || state_.working > 0) return;
     state_.checkedHint = true;
   }
   // The hint is independent of restore(). It never consumes the user's first
   // explicit catalog action, even if that action races this job.
-  (void)submitCatalogJob("TONE3000 account menu",
+  const auto job = submitCatalogJob("TONE3000 account menu",
       [this](auto&) {
         auto hint = CatalogStore::Read::unavailable;
         try {
           hint = store_->savedSignInHint();
         } catch (...) {
         }
-        std::lock_guard lock(stateMutex_);
-        if (state_.revision != 0 || state_.signedOut || state_.hint == hint) return;
-        state_.hint = hint;
-        ++state_.revision;
+        answerHint(hint);
       },
       [this](pulp::runtime::BackgroundJobFunction job) { return jobs_.submit({}, std::move(job)); });
+  if (!job.valid()) answerHint(CatalogStore::Read::unavailable);
+}
+
+// A failed check counts as "nothing saved": Sign In still tries the store
+// first, while Sign Out would claim an account that nobody has seen.
+void CatalogSession::answerHint(CatalogStore::Read hint) {
+  std::lock_guard lock(stateMutex_);
+  // A running restore will know better than a failed check.
+  if (state_.answered || (state_.working > 0 && hint == CatalogStore::Read::unavailable)) return;
+  state_.hint = hint;
+  state_.answered = true;
+  ++state_.revision;
 }
 
 void CatalogSession::restore() {
@@ -100,30 +112,36 @@ void CatalogSession::restore() {
       return;
     ++state_.working;
     ++state_.revision;
-    state_.hint = CatalogStore::Read::empty;
     state_.status = "Restoring TONE3000 sign-in…";
   }
   if (!submit("TONE3000 saved sign-in", [this] { load(); })) {
     std::lock_guard lock(stateMutex_);
     state_.status.clear();
+    state_.answered = true;
+    ++state_.revision;
   }
 }
 
 void CatalogSession::load() {
   const auto seen = snapshot();
   CatalogGrant saved;
-  bool found = false;
+  auto result = CatalogStore::Read::unavailable;
   try {
     // Without storeMutex_: a dialog may be open, and a logout must not wait for it.
-    found = store_->read(saved) == CatalogStore::Read::found &&
-            CatalogRefreshPolicy::validToken(saved.refresh);
+    result = store_->read(saved);
+    if (result == CatalogStore::Read::found && !CatalogRefreshPolicy::validToken(saved.refresh))
+      result = CatalogStore::Read::empty;
   } catch (...) {
     // An unavailable store still allows a manual sign-in.
   }
   {
     std::lock_guard lock(stateMutex_);
     if (state_.account != seen.account) return;
-    if (!found) {
+    state_.answered = true;
+    ++state_.revision;
+    // An item that could not be read is still saved if the check found it.
+    if (result != CatalogStore::Read::unavailable) state_.hint = result;
+    if (result != CatalogStore::Read::found) {
       state_.status.clear();
       return;
     }
@@ -171,6 +189,7 @@ bool CatalogSession::accept(CatalogGrant grant) {
   state_.nextRenewal = {};
   state_.saved = saved ? grant.refresh : std::string{};
   state_.hint = CatalogStore::Read::empty;
+  state_.answered = true;
   state_.grant = saved ? std::move(grant) : CatalogGrant{};
   state_.signedOut = !saved;
   state_.status = saved ? "Signed in to TONE3000" : "Could not finish TONE3000 sign-in";
@@ -185,6 +204,7 @@ bool CatalogSession::signOut() {
     state_.grant = {};
     state_.saved.clear();
     state_.hint = CatalogStore::Read::empty;
+    state_.answered = true;
     state_.signedOut = true;
   }
   bool erased = false;
@@ -208,6 +228,7 @@ void CatalogSession::end(std::uint64_t account, std::string_view status) {
   ++state_.revision;
   state_.grant = {};
   state_.saved.clear();
+  state_.hint = CatalogStore::Read::empty;
   state_.status = status;
 }
 

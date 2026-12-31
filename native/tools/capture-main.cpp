@@ -36,7 +36,8 @@ struct MainScreenTestAccess {
     require(static_cast<bool>(surface), "cannot measure the audio footer");
     vellum::canvas::SkiaCanvas canvas(surface->getCanvas());
     canvas.set_font("sans-serif", 12);
-    for (auto reason : {"host_cell_not_measured", "no_record", "waiting_host_shape", "no_timing_approval"}) {
+    for (auto reason : {"host_cell_not_measured", "no_record", "waiting_host_shape", "no_timing_approval",
+                        "wrong_model_or_slots"}) {
       Processor::GpuStatus cpu{.cpuStages = 1};
       cpu.noteA2({.reason = reason, .explanation = explainA2Gpu(reason)}, 0);
       update(cpu);
@@ -93,6 +94,10 @@ struct MainScreenTestAccess {
 
   static const std::string& hint(const MainScreen& screen) { return screen.faceplateHint_; }
   static vellum::view::TextButton& spreadAdvert(MainScreen& screen) { return *screen.spreadAdvert_; }
+  static vellum::view::TextButton* accountRow(MainScreen& screen) { return screen.accountRow_; }
+  static vellum::view::TextButton* detailInfoSignIn(MainScreen& screen) {
+    return screen.detailInfoSignIn_;
+  }
   static const MainScreen::SpreadControls& spreadControls(const MainScreen& screen) {
     return screen.spreadViews_;
   }
@@ -149,6 +154,7 @@ struct LevelControlsTestAccess {
       if (++attempts == 1) return {};
       throw std::runtime_error("test submission failed");
     };
+    editor.catalogAuth_.account_ = CatalogSession::Account::none;
     editor.addCatalogView();
     editor.main_->set_visible(false);
     editor.catalog_->set_visible(true);
@@ -198,7 +204,11 @@ struct LevelControlsTestAccess {
     editor.main_->set_visible(false);
     editor.controls_->set_visible(false);
     editor.catalog_->set_visible(true);
+    editor.refreshCatalogSignIn();
+    if (editor.catalogSignIn_ && editor.catalogSignIn_->visible())
+      throw std::runtime_error("an account action was offered before the check had answered");
     editor.catalogAuth_.signedIn_ = true;
+    editor.catalogAuth_.account_ = CatalogSession::Account::saved;
     editor.refreshCatalogSignIn();
     auto& prev = *editor.catalogPrevious_;
     auto& next = *editor.catalogNext_;
@@ -210,9 +220,10 @@ struct LevelControlsTestAccess {
                         account ? account->bounds().x : 1024.f};
     };
     const auto original = positions();
+    // Signed in without an access token, as while offline.
     if (!(original[0] < original[1] && original[1] < original[2] && original[2] < original[3]) ||
         !browse.visible() || browse.label() != "Browse" ||
-        (account && (!account->visible() || account->label() != "Sign Out")))
+        (account && (!account->visible() || !account->is_enabled() || account->label() != "Sign Out")))
       throw std::runtime_error("catalog footer was not laid out");
     const auto check = [&](const char* state, bool previous, bool following) {
       const auto matches = [](const auto& button, bool expected) {
@@ -249,10 +260,23 @@ struct LevelControlsTestAccess {
     editor.applyCatalogResult(std::move(error));
     check("error", false, false);
     editor.catalogAuth_.signedIn_ = false;
+    editor.catalogAuth_.account_ = CatalogSession::Account::none;
     editor.refreshCatalogSignIn();
     if (prev.visible() || next.visible() || browse.label() != "Trending" ||
         prev.is_enabled() || next.is_enabled() || (account && account->label() != "Sign In"))
       throw std::runtime_error("signed-out Trending navigation changed");
+    if (account) {
+      // A saved sign-in appears after this footer was painted. signOutCatalog()
+      // throws in this harness, so a wrong route cannot reach a real sign-in.
+      // Nor can a wrong one reach the network.
+      editor.catalogAuth_.submitRequest_ = +[](pulp::runtime::BackgroundJobFunction) {
+        return pulp::runtime::BackgroundJobHandle{};
+      };
+      editor.catalogAuth_.account_ = CatalogSession::Account::saved;
+      account->on_mouse_down({account->local_bounds().width / 2, account->local_bounds().height / 2});
+      account->on_mouse_up({account->local_bounds().width / 2, account->local_bounds().height / 2});
+      if (editor.signIn_->visible()) throw std::runtime_error("a stale Sign In click opened the sign-in page");
+    }
   }
 };
 } // namespace t3k
@@ -1278,9 +1302,13 @@ int checkModelNavigation() {
 int checkPresetControls() {
   for (const float scale : {1.0f, 1.5f}) {
     int action = 0;
+    bool signedIn = false;
     t3k::MainScreen root([](std::size_t) {}, [&] {
       root.showAccountMenu({{"Settings", [&] { action = 6; }},
-                            {"Login", [&] { action = 7; }}});
+                            {signedIn ? "Sign Out" : "Sign In", [&] {
+                              action = 7;
+                              signedIn = !signedIn;
+                            }}});
     }, [](bool) {}, [&] { action = 5; });
     root.addPresetControls([&] { action = -1; }, [&] { action = 1; }, [&] {
       root.showPresetMenu({{"First preset", [&] { action = 2; }}}, [&] { action = 3; });
@@ -1300,14 +1328,18 @@ int checkPresetControls() {
     if (!click(956, 32)) return 1;
     root.layout_children();
     auto* account = dynamic_cast<vellum::view::TextButton*>(root.hit_test({905 * scale, 116 * scale}));
-    root.updateAccountLabel("Saved sign-in");
-    if (!account || account->label() != "Saved sign-in" || account->access_label() != account->label() ||
-        !click(905, 116) || action != 7) return 1;
+    root.updateAccountLabel("Sign In");
+    if (!account || account->label() != "Sign In" || account->access_label() != account->label()) return 1;
+    // A restore can finish while the account menu is open. The stale Sign In
+    // row must be removed before it can turn into a Sign Out action in place.
+    signedIn = true;
+    root.updateAccountLabel("Sign Out");
+    if (root.hit_test({905 * scale, 116 * scale}) == account) return 1;
     if (!click(956, 32)) return 1;
     root.layout_children();
     account = dynamic_cast<vellum::view::TextButton*>(root.hit_test({905 * scale, 116 * scale}));
-    root.updateAccountLabel("Logout");
-    if (!account || root.hit_test({905 * scale, 116 * scale}) == account || action != 7) return 1;
+    if (!account || account->label() != "Sign Out" || account->access_label() != account->label() ||
+        !click(905, 116) || action != 7 || signedIn) return 1;
     if (!click(330, 32) || action != -1 || !click(502, 32) || action != 1 ||
         !click(416, 32) || !click(416, 114) || action != 2 ||
         !click(539, 32) || action != 4 || !click(575, 32) || action != 5 ||
@@ -1379,7 +1411,9 @@ int checkBlockEqControls() {
     root.layout_children_if_needed();
     if (!click(795, 150) || shares != 1 || root.blockEqOpen() ||
         !click(707, 150) || !root.blockEqOpen() ||
-        !click(753, 150) || !root.blockInfoOpen() || root.blockEqOpen() ||
+        !click(753, 150) || !root.blockInfoOpen() || root.blockEqOpen()) return 1;
+    auto* infoSignIn = t3k::MainScreenTestAccess::detailInfoSignIn(root);
+    if (!infoSignIn || infoSignIn->label() != "Sign In" || infoSignIn->access_label() != "Sign In" ||
         !click(604, 430) || infoLogins != 1 ||
         !click(707, 150) || !root.blockEqOpen() || root.blockInfoOpen()) return 1;
 
@@ -1513,7 +1547,7 @@ int main(int argc, char** argv) {
   bool redoClicked = false;
   bool settingsRequested = false;
   t3k::MainScreen root([&](std::size_t index) { selectedBlock = index; }, [&] {
-    root.showAccountMenu({{"Settings", [&] { settingsRequested = true; }}, {"Login", [] {}}});
+    root.showAccountMenu({{"Settings", [&] { settingsRequested = true; }}, {"Sign In", [] {}}});
   }, [](bool) {}, [] {});
   root.addPresetControls([] {}, [] {}, [] {}, [] {});
   root.addTunerControls([] {}, [] {});

@@ -255,9 +255,11 @@ public:
 
   void updateAccountLabel(std::string_view label) {
     if (!accountRow_ || !headerMenu_->visible() || accountRow_->label() == label) return;
-    // Never change a Login click into a Logout while the menu is open.
-    if (label == "Logout" || accountRow_->label() == "Logout") {
+    // Never change a Sign In click into a Sign Out while the menu is open.
+    if (label == "Sign Out" || accountRow_->label() == "Sign Out") {
       closeHeaderMenu();
+      accountRow_->set_label(std::string(label));
+      accountRow_->request_repaint_self();
       return;
     }
     accountRow_->set_label(std::string(label));
@@ -368,7 +370,7 @@ public:
       }
       updateDetailEqControls();
     });
-    detailInfoSignIn_ = &addAction("Log In", std::move(signIn));
+    detailInfoSignIn_ = &addAction("Sign In", std::move(signIn));
     detailInfoMore_ = &addAction("More", [this] {
       infoExpanded_ = !infoExpanded_;
       detailInfoMore_->set_label(infoExpanded_ ? "Less" : "More");
@@ -1518,7 +1520,7 @@ private:
       if (infoNeedsSignIn_) {
         canvas.fill_rounded_rect(565, 413 + stretch, 78, 36, 18);
         canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
-        canvas.fill_text("Log In", 604, 435 + stretch);
+        canvas.fill_text("Sign In", 604, 435 + stretch);
       }
       return;
     }
@@ -2048,7 +2050,7 @@ private:
         }
         canvas.stroke_path(outline.data(), outline.size());
       } else {
-        const bool logout = label() == "Logout";
+        const bool logout = label() == "Sign Out";
         const float tip = logout ? 13 : 22;
         const float wing = logout ? 17 : 18;
         canvas.stroke_line(13, 19, 22, 19);
