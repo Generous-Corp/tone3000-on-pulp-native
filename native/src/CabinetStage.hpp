@@ -52,6 +52,9 @@ public:
       }
     }
 
+    // Loading changes the tail shape. Keep all processing out of the old
+    // players until both channels have prepared the replacement kernels.
+    active_ = false;
     stereo_ = ir->channels.size() == 2;
     for (std::size_t channel = 0; channel < ir->channels.size(); ++channel) {
       const std::span samples(ir->channels[channel].data(), frames);
@@ -91,6 +94,7 @@ public:
   }
 
   float processWet(float sample, std::size_t channel = 0) {
+    if (!active_) return sample;
     const float wet = players_[channel].process(sample, isLong_) * normalization_;
     return isLong_ ? wet : wet * cabinetPad;
   }

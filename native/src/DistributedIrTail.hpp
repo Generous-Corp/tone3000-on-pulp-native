@@ -38,6 +38,7 @@ public:
     impulse_.resize(partitions_ * bins);
     history_.assign(partitions_ * bins, Complex{});
     sum_.resize(bins);
+    inverse_.resize(bins);
     window_.resize(2 * group);
     output_.resize(2 * group);
     for (std::size_t p = 0; p < partitions_; ++p) {
@@ -64,19 +65,25 @@ public:
       newest_ = (newest_ + 1) % partitions_;
       fft_.forward_real_half(window_.data(), history_.data() + newest_ * bins);
       std::copy_n(window_.data() + group, group, window_.data());
-      std::fill(sum_.begin(), sum_.end(), Complex{});
+      std::fill(sum_.begin(), sum_.end(), Wide{});
       started_ = true;
     }
     if (!started_) return;
     const auto phase = offset_ / Block;
     accumulate(phase * partitions_ / k, (phase + 1) * partitions_ / k);
-    if (phase == k - 1) fft_.inverse_real_half(sum_.data(), output_.data());
+    if (phase == k - 1) {
+      for (std::size_t i = 0; i < bins; ++i) inverse_[i] = static_cast<Complex>(sum_[i]);
+      fft_.inverse_real_half(inverse_.data(), output_.data());
+    }
   }
 
 private:
   // Same finite-input arithmetic as Pulp's PartitionedConvolver. Grouping
   // products saves accumulator traffic and keeps the inner loop vectorizable.
-  static Complex product(Complex a, Complex b) noexcept {
+  // Keep the FFT and stored spectra in float. Widen each product before
+  // summation so quiet reflections survive cancellation across partitions.
+  using Wide = std::complex<double>;
+  static Wide product(Complex a, Complex b) noexcept {
     return {a.real() * b.real() - a.imag() * b.imag(),
             a.real() * b.imag() + a.imag() * b.real()};
   }
@@ -105,7 +112,8 @@ private:
 
   pulp::signal::Fft fft_;
   pulp::signal::AlignedBuffer window_, output_;
-  std::vector<Complex> impulse_, history_, sum_;
+  std::vector<Complex> impulse_, history_, inverse_;
+  std::vector<Wide> sum_;
   std::size_t partitions_{}, newest_{}, offset_{};
   bool started_{};
 };
