@@ -281,13 +281,13 @@ def archive_provider(snapshot):
     return result
 
 
-def check_build_info(record, fmt, args, sdk_hash, vellum_hash):
+def check_build_info(record, fmt, args, sdk_hash, vellum_hash, *, release_version=VERSION):
     product, sdk, pins = record["product"], record["pulp_sdk"], record["runtime_pins"]["pulp"]
     build = record["build"]
     require(record["schema"] == "pulp.build-info.v1" and product["name"] == NAME
             and product.get("target") == TARGET
             and product["bundle_id"] == BUNDLE_ID and product["format"] == fmt
-            and product["version"] == VERSION and product["source_git_sha"] == args.source
+            and product["version"] == release_version and product["source_git_sha"] == args.source
             and product["source_git_dirty"] is False and build["type"] == "Release"
             and type(build.get("archs")) is list and build["archs"] == ["arm64"]
             and isinstance(build.get("min_os"), dict)
@@ -378,13 +378,13 @@ def read_info_plist(path):
     return info
 
 
-def check_bundle_identity(bundle, fmt):
+def check_bundle_identity(bundle, fmt, *, release_version=VERSION):
     contents = bundle / "Contents"
     info = read_info_plist(contents / "Info.plist")
     require(info.get("CFBundlePackageType") == PACKAGE_TYPES[fmt], f"{fmt}: missing or wrong package type")
     binary = contents / "MacOS" / NAME
     require(info["CFBundleIdentifier"] == bundle_identifier(fmt)
-            and info["CFBundleVersion"] == info["CFBundleShortVersionString"] == VERSION
+            and info["CFBundleVersion"] == info["CFBundleShortVersionString"] == release_version
             and info["CFBundleExecutable"] == NAME and binary.is_file()
             and os.access(binary, os.X_OK) and binary.stat().st_size > 0,
             f"{fmt}: wrong bundle identity, version or executable")

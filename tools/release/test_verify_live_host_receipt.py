@@ -136,7 +136,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         nam_pin.start()
         self.addCleanup(nam_pin.stop)
 
-    def inventory(self, fmt):
+    def inventory(self, fmt, *, version=installer.VERSION):
         """Produce a real preparation manifest for a synthetic signed-payload layout."""
         bundle = gate.INSTALLED[fmt]
         contents = bundle / "Contents"
@@ -147,14 +147,14 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         module.chmod(0o755)
         (contents / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleExecutable": installer.NAME, "CFBundleIdentifier": installer.bundle_identifier(fmt),
-            "CFBundlePackageType": installer.PACKAGE_TYPES[fmt], "CFBundleVersion": installer.VERSION,
-            "CFBundleShortVersionString": installer.VERSION}))
+            "CFBundlePackageType": installer.PACKAGE_TYPES[fmt], "CFBundleVersion": version,
+            "CFBundleShortVersionString": version}))
         a = self.approved
         save(contents / "Resources/pulp-build-info.json", {
             "schema": "pulp.build-info.v1", "build": {"type": "Release", "archs": ["arm64"],
                                                         "min_os": {"platform": "macos", "version": "13.4"}},
             "product": dict(name=installer.NAME, target="Tone3000Native", bundle_id=installer.BUNDLE_ID, format=fmt,
-                            version=installer.VERSION, source_git_sha=a.source, source_git_dirty=False),
+                            version=version, source_git_sha=a.source, source_git_dirty=False),
             "pulp_sdk": dict(version=a.sdk, provenance_kind="release", source_git_sha=a.pulp,
                              archive_sha256=a.sdk_archive_sha256, vellum_version=a.vellum_version,
                              vellum_archive_sha256=a.vellum_archive_sha256),
@@ -312,6 +312,25 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         self.assertEqual(result["package_sha256"], self.approved.package_sha256)
         with self.assertRaises(SystemExit):
             self.cli(*args, "--collection", "different")
+
+    def test_v005_requires_explicit_selection_and_checks_standalone_version(self):
+        manifest = self.inventory("Standalone", version="0.0.5")
+        self.approval["version"] = "0.0.5"
+        self.approval["bundle_sha256_by_format"]["Standalone"] = manifest["plugin"]["sha256"]
+        self.pin = save(self.approval_path, self.approval)
+        item = self.entry(manifest, self.observation(manifest, 48000, 128, 1))
+        args = [arg for key, value in item.items() for arg in ("--" + key.replace("_", "-"), value)]
+        self.assertEqual(self.cli("--release-version", "0.0.5", *args)["mechanical_schema_check"], "passed")
+        with self.assertRaisesRegex(SystemExit, "expected installer receipt for TONE3000 0.0.4"):
+            self.cli(*args)
+        with self.assertRaisesRegex(ValueError, "installed plug-in identity"):
+            gate.verify(gate.read_installer(self.approval_path, self.pin, release_version="0.0.5"),
+                        self.entry(self.manifest, self.receipt))
+
+    def test_unrecognized_release_version_cannot_admit_an_installer(self):
+        pin = save(self.approval_path, {**self.approval, "version": "0.0.3"})
+        with self.assertRaises(ValueError):
+            gate.read_installer(self.approval_path, pin, release_version="0.0.3")
 
     def test_pins_and_installer_checks(self):
         with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):

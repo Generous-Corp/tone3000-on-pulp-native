@@ -1,25 +1,62 @@
 # TONE3000 GPU release status
 
-## 2026-12-30 passive A2 eligibility wording repair
+## 2026-12-30 live preflight and restore test merged
 
-A small source-owned UX repair keeps passive CPU-only A2 diagnostics clear. When
-A2 is refused for `wrong_model_or_slots` before any GPU stage starts, the GPU
-control now says `A2 GPU unavailable for this model or setup`. Audio Stats still
-retains the detailed provider reason, `A2 GPU calibration does not match this
-model or buffer setup. Using CPU.` No A2 GPU capability or realtime claim is
-added.
+The steward merged [the preflight and test repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/221)
+at 23:46:02 UTC. The [merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3a5d91cbf7dec81e08e2ac3d779b768dca6d225d)
+has the [reviewed head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/96d0556a2053935fed8b15837f52ac3ef36251a2)
+as its second parent and an identical tree. All seven checks passed,
+including the [macOS rerun](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52862849401/job/163648495470).
+The [standing reviewer](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/221#issuecomment-8238355366)
+approved that head. Astra returned an advisory PASS for the same head
+after the test repair. Its private M5 report
+`fleet-preflight-v005-ujc4U9qo/astra-repair-review.md` is 830 bytes,
+SHA-256 `6af797bf0d914f86f47347d3d7cffa1348b433a1506dd69ec86f3957f8cfe131`.
 
-The isolated build used the existing Pulp SDK at
-`/Users/danielraffel/Code/tone3000-v5-signin-retry/build-v5/sdk/pulp-sdk` and
-completed the governed `tone3000-capture-main` target with exit code 0. The
-build transcript is `docs/release-evidence/receipts/tone3000-passive-a2-build-20261230.log`,
-SHA-256 `429a79d8674dc7a1985e6e03a4253f1602342c8fdcf1f8f36ad75bdedc216651`.
-The focused `--check-editor-restore-tier-actions` run passed, including the
-passive CPU footer coverage, with transcript
-`docs/release-evidence/receipts/tone3000-passive-a2-ux-20261230.log`, SHA-256
-`459b10ce88cf219c6337683559a98d9582a8b40ca885aa8c681b3a89ec479c83`.
-This is a wording-only follow-up and does not alter release packaging or A2
-admission.
+The earlier installer predates the account and Settings changes. A new
+signed, notarized installer needs fresh checks of all five installed bundles
+and live receipts from Standalone, Logic (AU), separate REAPER sessions
+(VST3 and CLAP) and Pro Tools (AAX). Verify saved sign-in and Settings
+keyboard handling in the updated editor. No earlier host receipt transfers.
+Realtime A2 GPU remains unverified. It needs paced Lite and Full runs with
+one and four independent instances at 44.1, 48 and 96 kHz and 32, 64 and
+128 frames, followed by observations in the live hosts.
+
+## 2026-12-30 v0.0.5 installed-bundle preflight on M5
+
+The preflight previously rejected all five v0.0.5 inputs as an invalid
+installer receipt. With `--release-version 0.0.5`, it checked the pinned
+receipt `11cc0c7b6967b2d8322f5ad477d614cdba8f6c6b4bddf65a745e84d31b5fe48c`
+against the installed Standalone, AU, VST3, CLAP and AAX bundles. All five
+returned `ready_for_manual_observation`. The default v0.0.4 check still
+rejects those inputs. All ten CPU A2 live cells remain pending in these
+reports. They make no realtime A2 claim.
+
+The private M5 directory `~/Library/Logs/tone3000-release/fleet-preflight-v005-ujc4U9qo/`
+contains the five reports under `after/`. Their verified index
+`after.SHA256SUMS` is 413 bytes, SHA-256
+`5508a8332a74e1683f44cf844f13518138e9d26f424b2c5a268edae1d1b54a3b`.
+The 18 focused checks passed on Python 3.9.6. The broader Python 3.14.6
+run completed 411 tests in 438.447 seconds, with 408 passes and three skips.
+The three native packaging tests passed separately over clean SSH with
+`/usr/bin/python3`. The logs in the same directory are `validation-suite.log`
+(SHA-256 `9f88a681048b5b13afb3b7ee7d6fa0e10d8b31b3c0b0ff76b018b52710bd939a`)
+and `apple-packaging-39.log`
+(SHA-256 `b3931d5d78fa4e24cdf6a9144f005d9dff4f42c960a6ecf8791584fb64e804fd`).
+
+The initial [preflight change](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/048ab9afdeea225c59e8148e667fcbcab5039bd4)
+received an advisory Astra PASS. Its `astra-review.md` is 1,165 bytes,
+SHA-256 `4856e85dd68af3e90e9926228d46355edc1a1efce93c67ccf58ceaf709a49a6a`.
+That review predates the test repair. The [macOS run](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52861332449/job/163643341029)
+failed with `missing restore status`. M5 reproduced the failure on attempt
+five. The isolated loop showed that an empty lookup had already finished
+when the test checked for progress. The test now holds each unsuccessful
+lookup until Login is queued, then checks that Login proceeds exactly once.
+The product sign-in code is unchanged. The governed arm64 test executable
+(1,650,176 bytes, SHA-256 `98807277a7ecce7aaa7eede8ed9622d45b05028a227cea4630560a07bb09ef30`)
+passed ten consecutive runs. In the same directory, `catalog-fixed.log`
+is 2,261 bytes, SHA-256
+`95c2301f28f57821135419ade6c5a380b70a9d0b90d153d3ae678c0dc939188e`.
 
 ## 2026-12-30 follow-up for the account menu and Settings
 
