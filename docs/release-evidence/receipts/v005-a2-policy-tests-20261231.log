@@ -1,24 +1,320 @@
-.................................................s..........................s.............................................................................................PASS: Pulp SDK archive SHA-256 2dbf63a914486f2f4c58077b0ff15e94a586a85016b6f9dbcf8b8a0892a02f07  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpfydz42jv/Pulp SDK.tar.gz
+TONE3000 A2 policy and release-validator rerun receipt
+source_revision=23fd2ecc73250b9aa742bcf1eac07f83dd186e23
+source_worktree_clean=true
+source_worktree_status_command=git status --porcelain=v1 (empty before invocation)
+invocation=PYTHONPATH=tools/release /usr/bin/python3 -m unittest -v tools.release.test_a2_provider tools.release.test_a2_measured_timing tools.release.test_stage_a2_timing tools.release.test_verify_sdk_v004 tools.release.test_validate_v004
+exit_code=0
+tests_run=261
+passed=257
+skipped=4
+skip_1=test_governed_incremental_build_checks_the_table_and_can_retire_it; reason=set T3K_GOVERNED_BUILD for the incremental CMake check
+skip_2=test_real_tagged_verifier_accepts_complete_fixture_and_rejects_stale_gpu_receipt; reason=set the approved Pulp source and tag pins for release
+skip_3=test_native_pace_link_and_nested_metadata_survive_packaging; reason=run with /usr/bin/python3 over clean SSH to isolate the PACE link
+skip_4=test_native_unrelated_empty_directory_survives_packaging_and_is_rejected; reason=run with /usr/bin/python3 over clean SSH to isolate unrelated directories
+--- unittest -v output ---
+test_reconfigure_detects_api_not_filename_or_a_cached_answer (tools.release.test_a2_provider.ProviderProbeTests) ... ok
+test_44100_terminal_example_cannot_report_three_submissions (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_at_start_refusal_has_zero_samples_but_retains_its_shape (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_cell_set_and_pass_criteria (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_checksum_rejects_wrong_magic_with_valid_version_and_rows (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_counts_shared_callbacks_and_clips_exact_last_submission (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_cross_target_revision_mismatch_is_rejected_by_both_outputs (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_each_record_needs_a_passed_baseline_and_exact_four_at_the_same_rate (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_early_refusal_is_not_counted_and_warmup_only_is_preserved (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_emits_sorted_records_cells_and_timings_deterministically (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_explicit_worker_exclusion_binds_digest_to_one_tier_and_shape (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_failed_four_preserves_record_identity_and_linked_observations (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_failed_terminal_capacity_tracks_phase_for_every_shape_and_lane_count (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_failure_does_not_excuse_other_cells_or_excluded_worker_timings (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_full_length_failure_stays_false_only_on_its_host_and_tier (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_generated_table_initializes_the_real_selector_types (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_held_tiers_are_checked_even_when_neither_can_be_emitted (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_histogram_order_and_independent_percentiles (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_keep_observation_above_nominal_for_selector_clamp (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_last_pair_caps_both_delivery_dependencies_at_the_host_period (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_last_worker_pair_needs_a_strict_integer_window (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_malformed_failed_observations (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_match_the_sdk_record_size_string_and_histogram_limits (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_missing_and_invalid_deliveries_share_the_inflight_slots (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_only_inflight_work_can_fail_after_the_first_error (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_partial_first_callback_keeps_warmup_in_silent_lanes (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_passing_longer_run_tracks_converter_phase (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_passing_observations_have_exact_per_stream_callback_counts (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_quanta_floor_scales_with_lane_count (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_registry_id_changes_at_restart_but_stable_device_identity_is_required (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_rejects_duplicate_members_and_invalid_measurement_time (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_rejects_duplicate_noncanonical_and_bool_numeric_entries (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_rejects_synthetic_or_corrupted_delivery_summary (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_rejects_unrepresentable_or_inconsistent_observations (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_release_labels_and_record_identity (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_requires_common_allowance_for_each_target_and_both_tiers (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_requires_manifest_pin_and_staged_record_bijection (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_runtime_outputs_require_a_strict_worker_window (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_same_tier_program_must_agree_across_targets (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_tight_measurements_are_preserved_only_with_a_usable_neighbor (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_undelivered_warmup_can_still_be_in_flight (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_worker_exclusion_cannot_hide_the_last_good_calibration_pair (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_worker_lead_is_mandatory_and_matches_runtime (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_worker_unavailable_rejects_absent_or_contradictory_proof (tools.release.test_a2_measured_timing.MeasuredTimingHeaderTest) ... ok
+test_both_digests_and_the_target_are_independent_requirements (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_case_folded_stage_alias_is_not_an_external_approval (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_cmake_rejects_zero_timing_digest_before_python_or_staging (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_cmake_requires_paired_timing_inputs (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_darwin_image_requires_the_actual_linked_section (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_governed_incremental_build_checks_the_table_and_can_retire_it (tools.release.test_stage_a2_timing.TimingStaging) ... skipped 'set T3K_GOVERNED_BUILD for the incremental CMake check'
+test_input_replacement_and_record_changes_are_detected (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_linked_table_requires_approved_pulp_and_recorded_dawn (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_marker_only_does_not_prove_a_linked_table (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_missing_linked_section_is_rejected (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_python_free_opt_out_detects_timing_without_resource_directory (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_raw_marker_wrong_segment_and_overlapping_signature_are_rejected (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_re_pinned_manifest_rejects_stale_numeric_rows (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_reproducible_table_and_read_only_audit (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_stage_may_not_supply_its_own_approval (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_symlinks_are_never_accepted_or_written_through (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_timing_approval_is_recorded_and_retirement_rejects_withdrawal_or_rotation (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_unrelated_universal_helper_is_retired_only_without_timing_evidence (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_withdrawal_rejects_a_stranded_marker_without_a_section (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_worker_digest_bytes_are_not_independent_approval_markers (tools.release.test_stage_a2_timing.TimingStaging) ... ok
+test_accepts_clean_sources_and_exact_provider_and_pins (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_bundled_vellum_must_restate_its_locked_identity (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_conflicting_root_archive_digest_cannot_be_overridden (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_dawn_commit_is_bound_to_frozen_tar_during_prefix_swap (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_dawn_stamp_must_match_the_verified_runtime_pin (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_diagnostic_only_selects_local_pin_mode (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_directory_slashes_in_tar_do_not_hide_duplicate_members (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_frozen_pins_reject_duplicate_and_nonfinite_values (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_inspected_bytes_match_the_frozen_sdk_tar (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_matching_malformed_vellum_manifest_hash_is_rejected (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_only_exact_historical_diagnostics_can_inspect_an_unstamped_sdk (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_provider_subtype_is_checked_before_building (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_real_tagged_verifier_accepts_complete_fixture_and_rejects_stale_gpu_receipt (tools.release.test_verify_sdk_v004.SDKChecks) ... skipped 'set the approved Pulp source and tag pins for release'
+test_rejects_a_dirty_or_moved_checkout_after_tagged_verification (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_rejects_checkout_subdirectory (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_rejects_dirty_sources_and_mismatched_tag (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_rejects_duplicate_or_nonfinite_values_in_records (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_rejects_extra_and_missing_prefix_members (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_rejects_held_release_before_running_tools (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_rejects_hidden_index_entries_without_splitting_filenames (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_rejects_identical_archive_replacement_during_stamp_check (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_rejects_mutation_or_identical_replacement_during_tagged_verification (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_rejects_provider_with_a_forbidden_marker (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_rejects_runtime_pins_inconsistent_with_verified_release (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_rejects_stale_source_even_with_matching_archive_digest (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_rejects_symlinked_prefix_and_hardlinked_inputs (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_release_profile_and_disabled_feature_evidence_are_required (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_requires_both_stamp_symbols_even_when_text_is_present (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_requires_runtime_source_and_dawn_commit (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_sdk_files_and_directories_require_exact_archive_permissions (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_sdk_must_match_vellum_including_original_signature_bytes (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_second_vellum_directory_is_rejected_even_without_a_record (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_shared_provider_does_not_require_the_separate_convolver_or_pulp_owned_dawn (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_shared_provider_required_even_for_a_distributable_sdk (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_source_install_cannot_be_promoted (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_staging_parser_and_default_api_cannot_inherit_diagnostics (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_stamp_check_follows_tree_and_tagged_verification (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_swapping_the_file_after_hashing_cannot_authorize_a_different_prefix (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_symlinked_vellum_paths_in_the_archive_are_rejected (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_unapproved_archive_or_tampered_install (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_unrelated_sibling_creation_does_not_invalidate_the_sdk (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_vellum_must_match_pinned_release (tools.release.test_verify_sdk_v004.SDKChecks) ... ok
+test_aliased_or_differently_cased_calibration_names_are_rejected (tools.release.test_validate_v004.A2CalibrationEvidence) ... ok
+test_duplicate_receipt_keys_are_rejected (tools.release.test_validate_v004.A2CalibrationEvidence) ... ok
+test_each_extracted_executable_must_match_the_reviewed_table (tools.release.test_validate_v004.A2CalibrationEvidence) ... ok
+test_each_tier_needs_both_measured_lanes_on_every_shape (tools.release.test_validate_v004.A2CalibrationEvidence) ... ok
+test_exact_five_bundle_receipt_and_resources_pass (tools.release.test_validate_v004.A2CalibrationEvidence) ... ok
+test_installed_dawn_must_match_receipt (tools.release.test_validate_v004.A2CalibrationEvidence) ... ok
+test_missing_format_and_cross_format_hash_are_rejected (tools.release.test_validate_v004.A2CalibrationEvidence) ... ok
+test_receipt_and_digest_are_an_atomic_cli_pair (tools.release.test_validate_v004.A2CalibrationEvidence) ... ok
+test_receipt_digest_is_checked_before_parse (tools.release.test_validate_v004.A2CalibrationEvidence) ... ok
+test_receipt_requires_independent_timing_manifest (tools.release.test_validate_v004.A2CalibrationEvidence) ... ok
+test_record_replacement_and_extra_record_are_rejected (tools.release.test_validate_v004.A2CalibrationEvidence) ... ok
+test_release_margin_matches_strict_native_gap_boundary (tools.release.test_validate_v004.A2CalibrationEvidence) ... ok
+test_resource_path_is_bound_to_the_exact_extracted_bundle (tools.release.test_validate_v004.A2CalibrationEvidence) ... ok
+test_resources_without_receipt_cannot_prove_release (tools.release.test_validate_v004.A2CalibrationEvidence) ... ok
+test_a_cpu_release_receipt_says_so_and_names_no_gpu_evidence (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_a_cpu_release_refuses_calibration_and_timing (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_all_bundles_and_package_checked_during_apple_only_inspection (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_altered_archive_fails_even_when_all_five_records_match_approved_hash (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_ambiguous_record (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_apple_only_aax_still_requires_full_bom_modes (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_apple_only_cannot_issue_a_release_receipt_via_the_api (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_apple_only_cli_requires_inspection (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_appledouble_only_in_second_component_bom (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_au_cannot_declare_a_pace_signatures_file (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_binary_marker (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_bom_rejects_untrusted_owner_or_group (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_calibrated_cli_rejects_changed_resources_or_linked_timing_in_each_payload (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_calibrated_cli_requires_each_independent_input (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_changed_archive_and_updated_pin_cannot_reuse_old_build_info (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_cli_emits_exactly_one_receipt_on_success_and_none_on_failure (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_complete_tiers_cannot_be_combined_across_builds_or_models (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_dirty_runtime (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_distribution_only_supports_the_script_free_arm64_product (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_distribution_rejects_an_unrecognized_namespace (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_distribution_rejects_unrecognized_installer_directives (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_distribution_validates_attributes_and_content_at_every_level (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_distribution_version_is_checked (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_duplicate_bundle (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_each_component_must_be_reachable_from_its_own_choice (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_empty_or_missing_archive_is_rejected (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_every_productbuild_metadata_record_is_required (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_evidence_only_target_cannot_generate_a_release_table (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_excluded_worker_full_44100_128 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_full_44100_32 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_full_44100_64 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_full_48000_128 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_full_48000_32 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_full_48000_64 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_full_96000_128 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_full_96000_32 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_full_96000_64 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_lite_44100_128 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_lite_44100_32 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_lite_44100_64 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_lite_48000_128 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_lite_48000_32 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_lite_48000_64 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_lite_96000_128 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_lite_96000_32 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_excluded_worker_lite_96000_64 (tools.release.test_validate_v004.InstallerChecks)
+partial(func, *args, **keywords) - new function with partial application ... ok
+test_executable_header_must_match_format_and_arm64 (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_expansion_substitutions_leave_no_receipt (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_extra_top_level_component_is_rejected (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_failed_verification_stops_release (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_held_archive_rejected_under_an_allowed_version (tools.release.test_validate_v004.InstallerChecks) ... PASS: Pulp SDK archive SHA-256 460cc1e4d67262acd76fee25513b92c4b4bfc29b0f306d66bea4c9d031b2252b  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpe0swatat/Pulp SDK.tar.gz
 PASS: checked 2 Pulp SDK library files for forbidden byte markers
-PASS: Vellum SDK archive SHA-256 3d70bc6c78439c97511b9144a13d3e4bfc548d44c46329ad168696e95670041e  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpfydz42jv/Vellum SDK.tar.gz
-...................PASS: Pulp SDK archive SHA-256 c9ecf5e54c7b3f2640ecca21f96d4c3625a2b7935104f41c5ede29935a9e52c9  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpc637baf2/Pulp SDK.tar.gz
-PASS: Pulp SDK archive SHA-256 e509a3fe36b808065bc651839e384dc5155c9a338fb9429f3b51c4591ca016e9  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpc637baf2/Pulp SDK.tar.gz
-PASS: Pulp SDK archive SHA-256 4b0e4dbca63714386416c4aae47124afd598e47e47a83499df3d9437fa929fbe  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpc637baf2/Pulp SDK.tar.gz
-......s.s.................................PASS: Pulp SDK archive SHA-256 afe92bcfe70d4aa72d4267acd1988fedd2aaa7b65ad4542934dcc4a8172a9c07  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpd9m_m33j/Pulp SDK.tar.gz
-PASS: Pulp SDK archive SHA-256 de753e65c926611c550e10915435a19062696a93ce3c403e3d07916bc16c3ed1  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpd9m_m33j/Pulp SDK.tar.gz
-PASS: Pulp SDK archive SHA-256 ca6de323dd3a2a85951eb680ed753e0a16072f2102cd7d748607e29094a166db  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpd9m_m33j/Pulp SDK.tar.gz
-......PASS: Pulp SDK archive SHA-256 9d4082c8e6e4780cc3ac242b2584ce460779e740cb9ab25b685f6c9eb494c80d  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpq54a_ner/Pulp SDK.tar.gz
-PASS: Pulp SDK archive SHA-256 6d26166f4d0a3abb682ef3b862525b8c2df9e783dce759bf49eb19931df69f65  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpq54a_ner/Pulp SDK.tar.gz
-PASS: Pulp SDK archive SHA-256 46a146cfcfe24dc99401d58b18140c667321edf7ec0dfedd27c5321ac05d485e  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpq54a_ner/Pulp SDK.tar.gz
-PASS: Pulp SDK archive SHA-256 8f9d853df3d4b9c24e0cb08a009a7e4b02d9a062ce0ae9d3501992cc0eaae83f  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpq54a_ner/Pulp SDK.tar.gz
-PASS: Pulp SDK archive SHA-256 f5f6fb9fd1e65b70d1e20498ea72579a31cdafe721862ffc3aa364d31e47a0db  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpq54a_ner/Pulp SDK.tar.gz
-.PASS: Pulp SDK archive SHA-256 d848dc41c0d50d04f4e859b00ced533c39ccf8c00e2271b1925840f953744951  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpag8q4nbs/Pulp SDK.tar.gz
-PASS: Pulp SDK archive SHA-256 8178261d07a6d6e3bcf4fdb61a6c1cbb35e22359afaba2d036a0bb5e5982b484  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpag8q4nbs/Pulp SDK.tar.gz
-PASS: Pulp SDK archive SHA-256 e8a1da17503abee77419d4141abad19dcd471ffd0efd2522ece1388bdfbfd9f2  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpag8q4nbs/Pulp SDK.tar.gz
-PASS: Pulp SDK archive SHA-256 05df8b20ebc44a9534e4cafe89f6ca289f78c731ab860f6d2248eb7abe5806dd  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpag8q4nbs/Pulp SDK.tar.gz
-PASS: Pulp SDK archive SHA-256 2229b667fd46f5248bcf2dd7bb6a19c75b1a1f0f9c51795797691e2218a44b16  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpag8q4nbs/Pulp SDK.tar.gz
-.......................
+PASS: Vellum SDK archive SHA-256 8bcba7efbadb70516d1a82438727429935c7a1caa0e9f49b28e308364d0caaca  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpe0swatat/Vellum SDK.tar.gz
+ok
+test_held_sdk_digest_is_rejected_even_if_relabelled (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_held_versions_fail_even_if_every_record_agrees (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_inconsistent_bom (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_info_plist_comparison_preserves_nested_scalar_types (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_info_plist_rejects_ambiguous_xml_and_binary_keys (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_info_plist_rejects_bounded_structure_in_xml_and_binary (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_info_plist_rejects_case_colliding_siblings (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_info_plist_rejects_invalid_xml_accepted_by_plistlib (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_info_plist_rejects_keys_colliding_only_in_native_xml (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_info_plist_rejects_non_finite_reals_in_xml_and_binary (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_info_plist_rejects_oversize_input_before_native_conversion (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_info_plist_rejects_qualified_product_and_pace_identities (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_info_plist_requires_a_literal_regular_file_in_each_bundle (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_info_plist_requires_native_validation_of_the_same_bytes (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_install_scripts_cannot_change_the_verified_payload (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_installer_ignores_process_selected_temp_root (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_installer_rejects_untrusted_or_linked_snapshot_root (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_main_load_commands_must_exactly_fill_the_declared_region (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_malformed_or_concatenated_sdk_archive_is_rejected_even_when_pinned (tools.release.test_validate_v004.InstallerChecks) ... PASS: Pulp SDK archive SHA-256 c9ecf5e54c7b3f2640ecca21f96d4c3625a2b7935104f41c5ede29935a9e52c9  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpq973pa3c/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 85eed59664bab6350a2c59ecd532a6983781f4a0fc7c582bc8574ce481461158  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpq973pa3c/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 1ce0b9145e1dade408139dd71e9ec35aaa5c13f78f2aa7301b7bc6d4d8b142dd  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpq973pa3c/Pulp SDK.tar.gz
+ok
+test_matching_bom_cannot_authorize_setuid_or_setgid (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_matching_bom_cannot_authorize_world_writable_members (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_missing_archive_identity_is_rejected (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_missing_au (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_native_bom_must_match_link_type_and_exact_destination (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_native_pace_link_and_nested_metadata_survive_packaging (tools.release.test_validate_v004.InstallerChecks) ... skipped 'run with /usr/bin/python3 over clean SSH to isolate the PACE link'
+test_native_productbuild_manifest_with_synthetic_payloads (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_native_unrelated_empty_directory_survives_packaging_and_is_rejected (tools.release.test_validate_v004.InstallerChecks) ... skipped 'run with /usr/bin/python3 over clean SSH to isolate unrelated directories'
+test_no_alternate_link_or_pace_target (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_no_undeclared_pace_members_in_any_format (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_one_failed_original_cell_prevents_release (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_one_provider_required_per_bundle (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_only_exact_top_level_targets_are_allowed (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_only_expected_empty_factory_preset_directory_is_allowed (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_pace_case_variants_do_not_match_literal_bundle_entries (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_pace_hardlinked_files_are_rejected (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_pace_link_and_nested_signature_are_checked_only_in_aax (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_pace_link_rejects_hardlinked_or_indirect_signature (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_pace_metadata_and_signed_bundle_must_match (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_pace_package_info_must_match_distribution_and_plist (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_pace_short_version_must_match_native_xml (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_pace_verification_failure_stops_release (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_package_info_declares_each_exact_bundle_once (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_package_info_rejects_directives_hidden_by_elementtree (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_package_receipt_must_match_choice (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_package_rejects_privileged_mode_bits_before_copy (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_package_requires_regular_files_and_the_digest_of_the_actual_copy (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_package_type_required_for_each_product_and_pace (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_positive_worker_timing_that_native_selector_refuses_cannot_ship (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_productbuild_metadata_cannot_supply_or_redirect_a_target (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_productbuild_metadata_must_match_the_bundle_and_version_exactly (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_provider_code_must_match_the_verified_archive_even_after_signing (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_provider_comes_from_the_archive_snapshot_that_was_hashed (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_provider_load_commands_must_be_aligned_individually_and_in_total (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_provider_record_must_match_the_shipped_binary (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_provider_rejects_arm64e_subtype_even_with_matching_archive (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_provider_segment_must_contain_its_own_header (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_publication_uses_the_validator_digest_even_after_replacement (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_real_invocation_collects_vendor_stderr_without_echoing_it (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_replaced_package_path_never_mixes_check_results (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_replaced_private_snapshot_rejected_before_receipt (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_required_sdk_library_must_be_a_static_archive (tools.release.test_validate_v004.InstallerChecks) ... PASS: Pulp SDK archive SHA-256 d6015ec93338508a0fe6519bb745de89dc7f8a6993cfbc3455abc1ad6639a1c5  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpa8grgeym/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 a7e055298109155f3caeedc17efc6d90db3322b3f995a5dbc4519cf8da4306f3  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpa8grgeym/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 b31d7ec799da4e7ac43aa02fdea69f023e84fc2117c1b7e12f49c993258b7527  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpa8grgeym/Pulp SDK.tar.gz
+ok
+test_resources_accept_the_format_allowlist_and_distribution_material (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_resources_reject_unapproved_siblings_nested_directories_and_links (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_restored_snapshot_ancestor_is_rejected_at_each_installer_step (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_retail_aax_requires_both_sign_only_booleans (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_root_owned_payload_requires_ordinary_user_access (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_sdk_archive_requires_unique_canonical_libraries (tools.release.test_validate_v004.InstallerChecks) ... PASS: Pulp SDK archive SHA-256 f63fe8ff3138c983ad3494889e2cb8d67c575dd0e897d97cad9b2e79f22fc773  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpte_q_kfr/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 767ff405a88c67f42d3a16cb9afdc52f4606932a573e0aa529217b0e4d26f9ef  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpte_q_kfr/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 564c1df355c3ae78de0cc9b243ca5fd4249885582bce6e1004ba77acb86c9117  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpte_q_kfr/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 d86ea5285f198431c479767c9fa8f06490bd025e81cfdf5ed68237c68cdc7a7a  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpte_q_kfr/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 1402ad58b36eae1331af95a8a86f91785a1c6e6859fcd13a8d8cc7f1c10a5876  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpte_q_kfr/Pulp SDK.tar.gz
+ok
+test_sdk_library_markers_rejected_before_package_checks (tools.release.test_validate_v004.InstallerChecks) ... PASS: Pulp SDK archive SHA-256 4b874c78db3ea544aad2a90ac88d0fa993028e8f3060a7d7a34400f49b09ce3e  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpsvqtfhqa/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 d43c8d4135a9d0e3043507012b3acbb7a0537524a1eaf9acfd984b1d52545f74  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpsvqtfhqa/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 71c5d1623dc44cbaecb64152933c614d240331bc367b519fe0f16918ab656cb8  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpsvqtfhqa/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 abbd41035dd0b296aa34d041d82934c08878c0341424155cae8e9d3f919c9885  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpsvqtfhqa/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 24b11336c63042e9a4989c7b11f68f89bf3a85b5cff4ba44e9e17164f8075d9a  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpsvqtfhqa/Pulp SDK.tar.gz
+ok
+test_sdk_scan_uses_the_pulp_snapshot_that_was_hashed (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_signing_size_fields_must_agree_with_file_layout (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_supported_pair_qualifies_alongside_evidence_only_target (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_unapproved_sdk_or_vellum_archive_is_rejected (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_unauthorized_payload_directories_are_rejected (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_uncalibrated_inspection_rejects_retained_timing (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_uncalibrated_pace_cli_and_api_cannot_issue_a_release_receipt (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_uncalibrated_pace_inspection_verifies_signature_without_receipt (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_unrelated_expanded_root_entries_are_rejected (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_vellum_archive_requires_one_provider (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_vendor_output_stays_private_and_sign_only (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_vendor_success_exit_alone_cannot_prove_sign_only (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_wrong_provenance_in_one_bundle (tools.release.test_validate_v004.InstallerChecks) ... ok
+test_historical_archives_are_explicitly_blocked (tools.release.test_validate_v004.ReleaseGuidance) ... ok
+test_macos_and_aax_examples_use_the_approved_sdk (tools.release.test_validate_v004.ReleaseGuidance) ... ok
+test_readmes_track_held_sdks (tools.release.test_validate_v004.ReleaseGuidance) ... ok
+test_sdk_comparison_names_the_member_inside_the_ci_zip (tools.release.test_validate_v004.ReleaseGuidance) ... ok
+test_arbitrary_well_formed_pins_do_not_authorize_a_release (tools.release.test_validate_v004.ReleasePinChecks) ... ok
+test_diagnostic_mode_accepts_a_historic_input_without_release_authority (tools.release.test_validate_v004.ReleasePinChecks) ... ok
+test_each_approved_release_field_is_required (tools.release.test_validate_v004.ReleasePinChecks) ... ok
+test_only_published_arm64_sdk_and_locked_vellum_match (tools.release.test_validate_v004.ReleasePinChecks) ... ok
+test_patch_release_requires_only_the_independently_approved_exact_pin (tools.release.test_validate_v004.ReleasePinChecks) ... ok
+
 ----------------------------------------------------------------------
-Ran 261 tests in 123.781s
+Ran 261 tests in 117.176s
 
 OK (skipped=4)
+
+run_wall_seconds=117
+exit_code=0

@@ -3,15 +3,12 @@
 ## 2026-12-31 merged-main A2 policy and release-validator rerun
 
 The clean merged source head `23fd2ecc73250b9aa742bcf1eac07f83dd186e23`
-passed the fast A2 policy and release-validator suite with exit code 0. The
-command was
-`PYTHONPATH=tools/release /usr/bin/python3 -m unittest
-tools.release.test_a2_provider tools.release.test_a2_measured_timing
-tools.release.test_stage_a2_timing tools.release.test_verify_sdk_v004
-tools.release.test_validate_v004`. It ran 261 tests with 4 documented skips
-in 123.781 seconds. The retained 3,577-byte transcript is
+passed the verbose A2 policy and release-validator suite with exit code 0. The
+clean worktree was at the exact merged source head. The command and named skip
+reasons are retained in the receipt. It ran 261 tests with 257 passes and 4
+skips in 117.176 seconds. The retained receipt is
 `docs/release-evidence/receipts/v005-a2-policy-tests-20261231.log`, SHA-256
-`8b3eaf6c8d5d19b7a0e21070bb79d35c808a88b0e18a31549d2ae98bcc3ba70b`.
+`c67adadb97a80c6986b2c1f05af5c6b6a5cf338aab805eed64372ab2b8a70820`.
 These tests verify the fail-closed A2 policy and evidence validators only.
 They do not provide an admitted provider, realtime GPU support, live-host
 behavior, signing, notarization or publication evidence.
