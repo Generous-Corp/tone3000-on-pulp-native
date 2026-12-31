@@ -1118,7 +1118,11 @@ file(WRITE "${REPORT}" "${REPORT_JSON}")
             if gate.BUNDLES[relative] == "AU":
                 info["AudioComponents"][0]["version"] = 5
             path.write_bytes(plistlib.dumps(info))
-        self.check()
+        with self.assertRaisesRegex(ValueError, "approved SDK pin for installer 0.0.5"):
+            self.check()
+        self.assertFalse(self.args.stage.exists())
+        with self.fixture.successor_sdk_approval():
+            self.check()
         self.assertEqual(
             stage.read_record(self.args.stage / next(path for path, fmt in gate.BUNDLES.items()
                                                      if fmt == "AU")

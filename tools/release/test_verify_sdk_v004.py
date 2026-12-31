@@ -1,6 +1,7 @@
 """Tests use synthetic bundles. No signing, installation or release evidence."""
 import argparse
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 import a2_sdk_stamps as stamps
@@ -241,9 +243,36 @@ class SDKChecks(SDKFixture):
         parser = argparse.ArgumentParser(allow_abbrev=False)
         sdk.add_sdk_arguments(parser)
         self.assertNotIn("--diagnostic-only", parser.format_help())
+        self.assertNotIn("--release-version", parser.format_help())
         self.args.diagnostic_only = True
         with patch.object(gate, "APPROVED_SDK", None), self.assertRaisesRegex(ValueError, "approved SDK"):
             self.check()
+
+    def test_cli_selects_release_pin_and_distinguishes_inspection(self):
+        argv = []
+        for key in ("source", "pulp", "pulp_source", "sdk", "sdk_prefix", "sdk_archive",
+                    "sdk_archive_sha256", "vellum_version", "vellum_archive", "vellum_archive_sha256"):
+            argv.extend(["--" + key.replace("_", "-"), str(getattr(self.args, key))])
+        successor = [*argv, "--release-version", "0.0.5"]
+        with patch.object(gate, "run", side_effect=self.fake_sdk_run), redirect_stderr(io.StringIO()):
+            with redirect_stdout(io.StringIO()) as output:
+                sdk.main(argv)
+            self.assertIn("PASS: release SDK", output.getvalue())
+            for flags in ([], ["--diagnostic-only"]):
+                with self.subTest(flags=flags), self.assertRaisesRegex(
+                        SystemExit, "approved SDK pin for installer 0.0.5"):
+                    sdk.main([*successor, *flags])
+            with self.fixture.successor_sdk_approval(), redirect_stdout(io.StringIO()) as output:
+                sdk.main(successor)
+            self.assertIn("PASS: release SDK", output.getvalue())
+            with self.fixture.successor_sdk_approval(), redirect_stdout(io.StringIO()) as output:
+                sdk.main([*successor, "--diagnostic-only"])
+            self.assertIn("No release authority", output.getvalue())
+            self.assertNotIn("PASS", output.getvalue())
+        with redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as raised:
+            sdk.main([*argv, "--release-version", "0.0.6"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("invalid choice", error.getvalue())
 
     @unittest.skipUnless(os.environ.get("PULP_SOURCE"), "set the approved Pulp source and tag pins for release")
     def test_real_tagged_verifier_accepts_complete_fixture_and_rejects_stale_gpu_receipt(self):

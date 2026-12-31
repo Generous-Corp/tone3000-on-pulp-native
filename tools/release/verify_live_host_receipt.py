@@ -139,7 +139,7 @@ def read_a2_nam(path: Path, pin: str) -> bytes:
     return read_regular_file(path, entry)
 
 
-LIVE_RELEASE_VERSIONS = (installer.VERSION, "0.0.5")
+LIVE_RELEASE_VERSIONS = installer.RELEASE_VERSIONS
 
 
 def add_release_version(parser):
@@ -159,8 +159,14 @@ def read_installer(path, pin, *, release_version=installer.VERSION):
             and record.get("a2_execution", "cpu") == "cpu", "invalid installer receipt")
     digest_value(record["package_sha256"], "package SHA-256")
     observation_value(record, "installer receipt")
+    # The selected version is caller input. A rehashed receipt cannot
+    # select a different SDK policy or shorten a GPU release to CPU cells.
+    require("release_version" not in record, "unexpected installer release_version override")
+    installer.verify_archive_pins(SimpleNamespace(**record, release_version=release_version))
     approved = SimpleNamespace(**record)
-    installer.verify_archive_pins(approved)
+    if release_version == "0.0.5":
+        require("a2_execution" not in record, "v0.0.5 requires A2 GPU evidence")
+        check_a2_installer_pins(approved)
     return approved
 
 
@@ -479,26 +485,33 @@ def check_installed(approved, manifest, receipt, fmt):
     require(int(fields["pid"]) == loaded["process_id"], "loaded module PID mismatch")
 
 
+def check_a2_installer_pins(approved):
+    pair = getattr(approved, "a2_release_pair", None)
+    require(isinstance(pair, list) and len(pair) == 2 and all(isinstance(name, str) for name in pair)
+            and pair == a2_release_timing.supported_pair(pair),
+            "expected an approved, ordered Lite/Full pair for one model and OS build")
+    for key, name in (("a2_calibration_receipt_sha256", "installer A2 calibration receipt SHA-256"),
+                      ("a2_timing_manifest_sha256", "installer A2 timing manifest SHA-256")):
+        digest = digest_value(getattr(approved, key, None), name)
+        require(digest != "0" * 64, f"{name} cannot be zero")
+    return pair
+
+
 def _a2_binding(approved, tier, evidence):
     """Recheck the installer pins against the five installed products once per invocation."""
     if tier is None:
         require(evidence is None, "A2 calibration arguments require an explicit tier")
         return None
     require(tier in A2_MODEL_IDS, "unsupported A2 tier")
-    pair = getattr(approved, "a2_release_pair", None)
-    require(isinstance(pair, list) and len(pair) == 2 and all(isinstance(name, str) for name in pair)
-            and pair == a2_release_timing.supported_pair(pair),
-            "expected an approved, ordered Lite/Full pair for one model and OS build")
+    pair = check_a2_installer_pins(approved)
     require(evidence is not None, "A2 tier requires calibration receipt, provider build and timing manifest")
     args = SimpleNamespace(
         source=approved.source, sdk=approved.sdk, pulp=approved.pulp, vellum_version=approved.vellum_version,
         a2_calibration_receipt=evidence.a2_calibration_receipt,
         a2_calibration_provider_build=evidence.a2_calibration_provider_build,
         a2_timing_manifest=evidence.a2_timing_manifest,
-        a2_calibration_receipt_sha256=digest_value(getattr(approved, "a2_calibration_receipt_sha256", None),
-                                                   "installer A2 calibration receipt SHA-256"),
-        a2_timing_manifest_sha256=digest_value(getattr(approved, "a2_timing_manifest_sha256", None),
-                                               "installer A2 timing manifest SHA-256"))
+        a2_calibration_receipt_sha256=approved.a2_calibration_receipt_sha256,
+        a2_timing_manifest_sha256=approved.a2_timing_manifest_sha256)
     checked = installer._read_a2_calibration_receipt(
         args, approved.sdk_archive_sha256, approved.vellum_archive_sha256)
     found = {path: (INSTALLED[fmt], False) for path, fmt in installer.BUNDLES.items()}
