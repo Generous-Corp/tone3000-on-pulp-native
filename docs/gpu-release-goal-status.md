@@ -19,19 +19,21 @@ the test-only `native/tools/capture-main.cpp` overlay left uncommitted. Its
 worktree was therefore intentionally dirty. The exact overlay is identified
 by the retained patch
 `docs/release-evidence/receipts/t3k-auth-race-pre-repair-overlay-20261231.patch`,
-890 bytes, SHA-256
+648 bytes, SHA-256
+`fbaf185d83dc2d20b3c41e48d7ee536b0879897312df81b0cb977a60d75266d8`. This is
+a context-free unified-0 Git patch that applies cleanly to the recorded parent.
+The raw worktree diff identity remains
 `51019a1f5d30e6eb340616681cd712c7f904df2d0c0884bc86325b08f4ef5d0e`.
-The same digest is recorded as the source-tree diff identity. Its governed build
-transcript is
+Its governed build transcript is
 `/Users/danielraffel/Code/t3k-pre-repair-assertion-build.log`, 21,889 bytes,
 SHA-256
 `b278f772bd1259713b32cedba256a419891d537f6a5ec041e8a87b65e4b3ce93`.
 The repaired exact head passed that assertion with exit code 0.
 
 The corrected governed receipt is
-`docs/release-evidence/receipts/t3k-auth-race-repair-20261231-v2.log`, 4,664
+`docs/release-evidence/receipts/t3k-auth-race-repair-20261231-v2.log`, 4,725
 bytes, SHA-256
-`15e9a7afe4b505f1136267e1d46d0b8959369c01a895022af8b8e4ee06a8a95c`.
+`11ed4de818db1012776951aeb7451b04d9b8d154aadc16b8f46ae35f3e66c61c`.
 It records the pre-repair failure log and binary hash, repaired binary hashes,
 explicit exit codes, an explicit `PASS: catalog footer stayed fixed` result,
 and the complete source and SDK identities. The repaired capture executable is
