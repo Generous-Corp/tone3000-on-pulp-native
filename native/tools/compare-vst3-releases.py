@@ -17,6 +17,9 @@ from benchmark_checks import (RATE, bundle_sha256, check_output, check_threads, 
                               sha256)
 
 
+ABBA = ("upstream", "port", "port", "upstream")
+
+
 def input_shape(path, parity):
     try:
         with wave.open(str(path), "rb") as wav:
@@ -77,26 +80,43 @@ def comparison_inputs(args):
         version, build = info.get("CFBundleShortVersionString"), info.get("CFBundleVersion")
         if not all(isinstance(v, str) and v.strip() for v in (version, build)):
             raise ValueError(f"missing VST3 version or build for {mode}")
-        bundles[mode] = {"version": version, "build": build, "sha256": bundle_sha256(path)}
+        bundles[mode] = {"path": str(path), "version": version, "build": build,
+                         "sha256": bundle_sha256(path)}
     return {"bundles": bundles, "input_sha256": {str(path): sha256(path) for path in inputs}}
 
 
-def compare_single_reference(reference, summary, audio):
-    """Every CPU slot is identical, so compare the primary WAV with each solo run."""
-    solo = json.loads((reference / "summary.json").read_text())
-    if solo.get("audio_passed") is not True or solo.get("deadlines_passed") is not True:
+def rendered_hashes(audio):
+    return {mode: [sha256(wav) for wav in paths] for mode, paths in audio.items()}
+
+
+def reference_hashes(reference, summary, *, paced):
+    """Require the exact passing solo or offline reference, including every WAV."""
+    label = "one-instance" if paced else "offline"
+    try:
+        ref = json.loads((reference / "summary.json").read_text())
+    except (FileNotFoundError, json.JSONDecodeError) as error:
+        raise ValueError(f"{label} reference is missing a valid summary") from error
+    if not isinstance(ref, dict) or ref.get("audio_passed") is not True:
+        raise ValueError(f"{label} reference did not pass audio and deadline gates" if paced
+                         else "offline reference did not pass audio")
+    both = {"upstream": True, "port": True}
+    if paced and (ref.get("deadlines_passed") is not True or ref.get("matches_offline_reference") != both):
         raise ValueError("one-instance reference did not pass audio and deadline gates")
-    if (solo.get("bundles") != summary["bundles"] or
-            solo["settings"] != dict(summary["settings"], instances=1) or
-            solo["input_sha256"] != summary["input_sha256"]):
-        raise ValueError("one-instance reference used different settings or inputs")
-    matches = {}
-    for mode, paths in audio.items():
-        originals = sorted(reference.glob(f"*-{mode}.wav"))
-        if len(originals) != len(paths):
-            raise ValueError(f"incomplete one-instance reference for {mode}")
-        matches[mode] = len({sha256(wav) for wav in originals + paths}) == 1
-    return matches
+    if ref.get("bundles") != summary["bundles"]:
+        raise ValueError(f"{label} reference used different bundle identity")
+    expected = dict(summary["settings"], paced=paced, instances=1)
+    if ref.get("input_sha256") != summary["input_sha256"] or ref.get("settings") != expected:
+        raise ValueError(f"{label} reference used different settings or inputs")
+    audio = {"upstream": [], "port": []}
+    for index in range(1, expected["rounds"] + 1):
+        for trial, mode in enumerate(ABBA, start=1):
+            audio[mode].append(reference / f"{index}-{trial}-{mode}.wav")
+    if set(reference.glob("*.wav")) != set(audio["upstream"] + audio["port"]):
+        raise ValueError(f"{label} reference has incomplete or unexpected WAV outputs")
+    hashes = rendered_hashes(audio)
+    if hashes != ref.get("output_sha256") or any(len(set(values)) != 1 for values in hashes.values()):
+        raise ValueError(f"{label} reference WAV outputs changed or did not repeat")
+    return hashes
 
 
 def main():
@@ -108,9 +128,13 @@ def main():
                         help="Pace one or four VST3 slots on the same stereo 48 kHz float32 input")
     parser.add_argument("--single-reference", type=Path,
                         help="Matching paced one-instance output directory, required for four slots")
+    parser.add_argument("--offline-reference", type=Path,
+                        help="Matching offline output directory, required for paced runs")
     args = parser.parse_args()
     if bool(args.single_reference) != (args.paced_instances == 4):
         parser.error("--single-reference is required only with --paced-instances 4")
+    if bool(args.offline_reference) != bool(args.paced_instances):
+        parser.error("--offline-reference is required only with --paced-instances")
     if args.rounds < 1:
         parser.error("--rounds must be at least one")
     parity = runpy.run_path(str(Path(__file__).with_name("check-gpu-parity.py")))
@@ -130,10 +154,15 @@ def main():
                "settings": {"block_frames": 128, "settle_ms": 850, "preroll_blocks": 64,
                             "paced": bool(args.paced_instances), "instances": args.paced_instances or 1,
                             "rounds": args.rounds, "sample_rate": rate, "input_frames": frames}}
+    references = {}
+    for label, path, paced in (("offline_reference", args.offline_reference, False),
+                               ("single_instance", args.single_reference, True)):
+        if path:
+            references[label] = reference_hashes(path, summary, paced=paced)
     runs = {"upstream": [], "port": []}
     audio = {"upstream": [], "port": []}
     for round_index in range(args.rounds):
-        for trial, mode in enumerate(("upstream", "port", "port", "upstream"), start=1):
+        for trial, mode in enumerate(ABBA, start=1):
             stem = args.output / f"{round_index + 1}-{trial}-{mode}"
             wav, timings, metrics = (stem.with_suffix(suffix) for suffix in (".wav", ".ns", ".json"))
             source = args.upstream_state if mode == "upstream" else args.port_preset
@@ -186,8 +215,8 @@ def main():
             for mode, values in runs.items()
         }
         missed = any(count for totals in summary["totals_by_build"].values() for count in totals.values())
-    summary["repeatability"] = {mode: len({sha256(wav) for wav in paths}) == 1
-                                for mode, paths in audio.items()}
+    outputs = summary["output_sha256"] = rendered_hashes(audio)
+    summary["repeatability"] = {mode: len(set(hashes)) == 1 for mode, hashes in outputs.items()}
     # CPU factory runs use no latency shift or startup exclusion. Bind both
     # outputs to the source so two identically truncated renders cannot pass.
     peak, _, peak_sample, outside, _ = max(
@@ -197,9 +226,9 @@ def main():
     summary["audio"] = {"peak_residual_dbfs": 20 * math.log10(peak) if peak else None,
                         "peak_frame": peak_sample // 2, "outside_tolerance_samples": outside}
     summary["audio_passed"] = outside == 0 and all(summary["repeatability"].values())
-    if args.single_reference:
-        matches = compare_single_reference(args.single_reference, summary, audio)
-        summary["matches_single_instance"] = matches
+    for label, hashes in references.items():
+        matches = {mode: values == hashes[mode] for mode, values in outputs.items()}
+        summary["matches_" + label] = matches
         summary["audio_passed"] &= all(matches.values())
     if args.paced_instances:
         summary["deadlines_passed"] = not missed

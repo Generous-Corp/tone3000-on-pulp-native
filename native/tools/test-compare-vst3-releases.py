@@ -38,7 +38,8 @@ class FactoryComparisonTest(unittest.TestCase):
                  timings=None, paced=None, report_instances=None, bad_slot=None, latency=0,
                  priority=31, dry=False, port_latency=None, misses=0, overruns=0, gpu=False,
                  different_solo=False, solo_status=None, mismatch_port_preset=False,
-                 change_resource=None):
+                 change_resource=None, offline_status=None, paced_change=0.0,
+                 mutate_offline=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             host, state, preset = (root / name for name in ("host", "upstream.state", "port.tonepreset"))
@@ -64,9 +65,10 @@ class FactoryComparisonTest(unittest.TestCase):
                     stream.setparams((2, 2, rate, 0, "NONE", ""))
                     stream.writeframes(struct.pack("<hh", 4096, -4096) * frames)
             output = root / "summary"
+            offline = root / "offline"
             modes = []
+            phase = ["offline"]
             expected_slots = paced
-            solo_phase = [paced == 4]
 
             def render(cmd, **kwargs):
                 upstream = "--state" in cmd
@@ -75,11 +77,15 @@ class FactoryComparisonTest(unittest.TestCase):
                     (bundles[1] / "Contents/extra").write_bytes(b"changed")
                 self.assertEqual(cmd[1], state if upstream else preset)
                 error = 0 if upstream or (change_repeat and len(modes) == 3) else delta
-                if paced:
+                if float_input and not dry:
+                    error += 0.03
+                if phase[0] == "paced":
+                    error += paced_change
+                if paced and "--pace" in cmd:
                     self.assertEqual(cmd[cmd.index("--pace") + 1], "on")
                     self.assertEqual(cmd[cmd.index("--instances") + 1], str(expected_slots))
                     lag = latency if upstream or port_latency is None else port_latency
-                    count = 0 if solo_phase[0] else (misses if len(modes) == 1 else 0)
+                    count = 0 if phase[0] == "solo" else (misses if len(modes) == 1 else 0)
                     rows = [f"host_latency_samples={lag}", f"callback_overruns={overruns}",
                             f"scheduled_deadline_misses={count} max_callback_start_delay_ns=20"]
                     for i in range(1, expected_slots):
@@ -93,9 +99,7 @@ class FactoryComparisonTest(unittest.TestCase):
                         "nice": 0, "darwin_background": 0,
                         "threads": [{"render": True, "name": "renderer", "priority": priority,
                                      "qos": "default"}]}))
-                    if not dry:
-                        error += 0.03
-                    if different_solo and expected_slots == 1:
+                    if different_solo and phase[0] == "paced" and expected_slots == 4:
                         error += 0.01
                 else:
                     self.assertNotIn("--pace", cmd)
@@ -108,13 +112,36 @@ class FactoryComparisonTest(unittest.TestCase):
                     "process_peak_rss_bytes": 2048}))
 
             base = [sys.argv[0], *map(str, (host, *bundles, state, preset, source))]
+            offline_args = [*base, str(offline), "--rounds", "1"]
+            with patch.object(sys, "argv", offline_args), patch("subprocess.run", side_effect=render):
+                driver["main"]()
+            self.assertEqual(modes, ["upstream", "port", "port", "upstream"])
+            if offline_status is not None:
+                offline_summary = json.loads((offline / "summary.json").read_text())
+                offline_summary.update(offline_status)
+                (offline / "summary.json").write_text(json.dumps(offline_summary) + "\n")
+            if mutate_offline == "wav":
+                render_wav(offline / "1-1-upstream.wav", rate, frames, 0.01)
+            elif mutate_offline == "missing":
+                (offline / "1-1-upstream.wav").unlink()
+            elif mutate_offline == "extra":
+                render_wav(offline / "extra.wav", rate, frames)
+            elif mutate_offline == "all":
+                for wav in offline.glob("*.wav"):
+                    render_wav(wav, rate, frames, 0.04)
+            elif mutate_offline == "summary":
+                (offline / "summary.json").write_text("{}\n")
+
+            phase[0] = "solo"
+            modes.clear()
             argv = [*base, str(output), "--rounds", "1"]
             if paced:
                 argv.extend(["--paced-instances", str(paced)])
             if paced == 4:
                 solo = root / "solo"
                 expected_slots = 1
-                solo_args = [*base, str(solo), "--rounds", "1", "--paced-instances", "1"]
+                solo_args = [*base, str(solo), "--rounds", "1", "--paced-instances", "1",
+                             "--offline-reference", str(offline)]
                 with patch.object(sys, "argv", solo_args), patch("subprocess.run", side_effect=render):
                     driver["main"]()
                 if solo_status is not None:
@@ -123,10 +150,12 @@ class FactoryComparisonTest(unittest.TestCase):
                     (solo / "summary.json").write_text(json.dumps(solo_summary) + "\n")
                 if change_resource == "between":
                     (bundles[1] / "Contents/extra").write_bytes(b"changed")
-                solo_phase[0] = False
-                modes.clear()
                 expected_slots = 4
                 argv.extend(["--single-reference", str(solo)])
+            phase[0] = "paced"
+            modes.clear()
+            if paced:
+                argv.extend(["--offline-reference", str(offline)])
             with patch.object(sys, "argv", argv), patch("subprocess.run", side_effect=render):
                 code = driver["main"]()
             self.assertEqual(modes, ["upstream", "port", "port", "upstream"])
@@ -209,10 +238,32 @@ class FactoryComparisonTest(unittest.TestCase):
             self.exercise(change_resource="during")
 
     def test_four_instances_require_the_identical_solo_bundles(self):
-        with self.assertRaisesRegex(ValueError, "different settings or inputs"):
+        with self.assertRaisesRegex(ValueError, "offline reference used different bundle identity"):
             self.exercise(paced=4, float_input=True, change_resource="between")
-        with self.assertRaisesRegex(ValueError, "different settings or inputs"):
+        with self.assertRaisesRegex(ValueError, "one-instance reference used different bundle identity"):
             self.exercise(paced=4, float_input=True, solo_status={"bundles": None})
+
+    def test_paced_audio_must_match_offline_when_both_builds_change_identically(self):
+        code, summary = self.exercise(paced=1, float_input=True, paced_change=0.01)
+        self.assertEqual(code, 1)
+        self.assertEqual(summary["audio_passed"], False)
+        self.assertEqual(summary["matches_offline_reference"],
+                         {"upstream": False, "port": False})
+
+    def test_paced_comparison_rejects_mutated_offline_reference_identity(self):
+        with self.assertRaisesRegex(ValueError, "offline reference did not pass audio"):
+            self.exercise(paced=1, float_input=True, offline_status={"audio_passed": False})
+
+    def test_paced_comparison_rejects_changed_and_incomplete_reference_audio(self):
+        for mutation in ("wav", "missing", "extra", "summary", "all"):
+            with self.subTest(mutation=mutation), self.assertRaisesRegex(ValueError, "offline reference"):
+                self.exercise(paced=1, float_input=True, mutate_offline=mutation, paced_change=0.01)
+
+    def test_solo_reference_requires_source_identity_and_offline_match(self):
+        for change in ({"matches_offline_reference": None}, {"input_sha256": {}},
+                       {"settings": {}}, {"output_sha256": {}}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "one-instance reference"):
+                self.exercise(paced=4, float_input=True, solo_status=change)
 
     def test_both_builds_changing_audio_with_four_instances_fails(self):
         code, summary = self.exercise(paced=4, float_input=True, different_solo=True)

@@ -30,18 +30,25 @@ The factory comparison measures CPU processing. The upstream v0.0.14 plug-in has
 `--paced-instances` does not request the port's GPU mode. Use the separate
 [GPU evaluation](gpu-evaluation.md) procedure for A1 CPU/GPU work.
 
-Run the one-instance test first. Proceed to four only if both audio and
-deadlines pass. Keep the paths unchanged and use new output directories.
+Run the offline reference first. Every paced run requires that passing
+reference. Proceed to four only if the one-instance audio and deadline gates
+pass. Keep the paths unchanged and use new output directories.
 
 ```sh
 set -e
 python3 -B native/tools/compare-vst3-releases.py \
   "$HOST" "$UPSTREAM_VST3" "$PORT_VST3" "$UPSTREAM_STATE" "$PORT_PRESET" \
-  "$INPUT_WAV" "$SOLO_OUTPUT_DIR" --paced-instances 1
+  "$INPUT_WAV" "$OFFLINE_OUTPUT_DIR"
+
+python3 -B native/tools/compare-vst3-releases.py \
+  "$HOST" "$UPSTREAM_VST3" "$PORT_VST3" "$UPSTREAM_STATE" "$PORT_PRESET" \
+  "$INPUT_WAV" "$SOLO_OUTPUT_DIR" --paced-instances 1 \
+  --offline-reference "$OFFLINE_OUTPUT_DIR"
 
 python3 -B native/tools/compare-vst3-releases.py \
   "$HOST" "$UPSTREAM_VST3" "$PORT_VST3" "$UPSTREAM_STATE" "$PORT_PRESET" \
   "$INPUT_WAV" "$FOUR_OUTPUT_DIR" --paced-instances 4 \
+  --offline-reference "$OFFLINE_OUTPUT_DIR" \
   --single-reference "$SOLO_OUTPUT_DIR"
 ```
 
