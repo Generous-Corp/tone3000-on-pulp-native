@@ -39,10 +39,30 @@ struct MainScreenTestAccess {
     require(static_cast<bool>(surface), "cannot measure the audio footer");
     vellum::canvas::SkiaCanvas canvas(surface->getCanvas());
     canvas.set_font("sans-serif", 12);
+    const auto checkAction = [&](std::string_view expected) {
+      gpu.set_hovered(true);
+      require(gpu.label() == expected && gpu.access_label() == expected && screen.faceplateHint_ == expected,
+              "GPU action, accessibility and hover hint disagree with eligibility");
+      require(canvas.measure_text(screen.faceplateHint_) <= 300, "GPU hint clipped");
+    };
+    for (auto kind : {A2Model::Kind::Lite, A2Model::Kind::Full}) {
+      Processor::GpuStatus measured{.cpuStages = 1};
+      measured.noteA2({.tier = a2::SelectedTier{kind, 0}, .eligible = true}, 0);
+      update(measured);
+      require(gpu.is_enabled() && !screen.gpuRequested_ && screen.gpuText_ == "CPU audio",
+              "eligible A2 did not offer GPU while keeping CPU selected");
+      checkAction("Use GPU audio · A2 eligible for this setup");
+      measured.available = false;
+      measured.problem = "Branched rigs use CPU audio";
+      update(measured);
+      checkAction("GPU audio unavailable");
+    }
+    gpu.set_hovered(false);
     for (auto reason : {"host_cell_not_measured", "no_record", "waiting_host_shape", "no_timing_approval",
                         "wrong_model_or_slots", "sdk_unavailable"}) {
       Processor::GpuStatus cpu{.cpuStages = 1};
-      cpu.noteA2({.reason = reason, .explanation = explainA2Gpu(reason)}, 0);
+      cpu.noteA2({.tier = a2::SelectedTier{A2Model::Kind::Lite, 0},
+                  .reason = reason, .explanation = explainA2Gpu(reason)}, 0);
       update(cpu);
       require(screen.gpuText_ == "CPU audio · A2" && screen.gpuSummary_ == screen.gpuText_,
               "CPU selection displayed a GPU qualification warning");
@@ -51,7 +71,8 @@ struct MainScreenTestAccess {
       gpu.set_hovered(true);
       require(screen.faceplateHint_.starts_with("A2 GPU") && gpu.access_label() == screen.faceplateHint_,
               "disabled GPU control did not explain A2 availability");
-      require(canvas.measure_text(screen.faceplateHint_) <= 300, "disabled GPU hint clipped");
+      const auto refusal = screen.faceplateHint_;
+      checkAction(refusal);
       gpu.set_hovered(false);
       auto branched = cpu;
       branched.problem = "Branched rigs use CPU audio";
@@ -63,6 +84,7 @@ struct MainScreenTestAccess {
       update(mixed);
       require(gpu.is_enabled() && gpu.access_label() == gpu.label(),
               "a passive A2 model disabled an eligible A1 sibling");
+      checkAction("Use GPU for eligible models");
       mixed.requested = true;
       mixed.latencySamples = 768;
       mixed.gpuStages = 2;
@@ -73,6 +95,7 @@ struct MainScreenTestAccess {
               canvas.measure_text(screen.gpuSummary_) <= 460, "mixed rig clipped the active engine");
       cpu.requested = true;
       update(cpu);
+      checkAction(refusal);
       require(screen.gpuText_ == describeGpuStatus(cpu) &&
               screen.gpuSummary_ == "CPU audio · GPU preferred · " + std::string(cpu.a2Summary),
               "a saved GPU preference lost its explanation");
@@ -89,9 +112,8 @@ struct MainScreenTestAccess {
             "a real A2 delivery failure lost its warning");
     Processor::GpuStatus a1{.available = true, .cpuStages = 1};
     update(a1);
-    gpu.set_hovered(true);
-    require(gpu.is_enabled() && screen.gpuText_ == "CPU audio" && gpu.access_label() == gpu.label() &&
-            screen.faceplateHint_ == gpu.label(), "switching to A1 left the disabled A2 hint");
+    require(gpu.is_enabled() && screen.gpuText_ == "CPU audio", "switching to A1 left GPU disabled");
+    checkAction("GPU for 48 kHz A1 · 44.1, 48 or 96 kHz host");
     gpu.set_hovered(false);
   }
 
@@ -985,7 +1007,7 @@ int checkEditorTierActions(TierCheck mode) try {
     auto [liteAction, fullAction] = check("before selecting GPU", true, startsFull, startsFull ? 0.25f : 1.0f);
     const auto generation = processor.restoreGeneration();
     const auto before = processor.catalogReplaceTarget(0).value().identity.lock();
-    click(button(972, 595, "GPU for 48 kHz A1 · 44.1, 48 or 96 kHz host"));
+    click(button(972, 595, "Use GPU for eligible models"));
     const auto after = processor.catalogReplaceTarget(0).value().identity.lock();
     if (!processor.gpuStatus().requested || !before || !after || before == after ||
         processor.restoreGeneration() != generation)

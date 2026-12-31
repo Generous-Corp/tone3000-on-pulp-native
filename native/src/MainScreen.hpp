@@ -46,7 +46,7 @@ public:
       : resetRig_(&addAction("New rig", std::move(resetRig))),
         account_(&addAction("Account menu", std::move(account))),
         cpu_(&addAction("Use CPU audio", [selectGpu] { selectGpu(false); })),
-        gpu_(&addAction("GPU for 48 kHz A1 · 44.1, 48 or 96 kHz host", [selectGpu] { selectGpu(true); })),
+        gpu_(&addAction("Use GPU for eligible models", [selectGpu] { selectGpu(true); })),
         inputClip_(&addAction("Clear input clipping", [this] { clearClip(inputMeter_, *inputClip_, inputMeterX); })),
         outputClip_(&addAction("Clear output clipping", [this] {
           clearClip(outputMeter_, *outputClip_, stereoMeters_ ? outputMeterLeftX : outputMeterX);
@@ -877,11 +877,10 @@ public:
   }
 
   void setGpuPreference(bool requested, std::string text, std::string summary, bool available,
-                        std::string_view unavailableHint = {}) {
+                        std::string_view hint) {
     gpu_->set_enabled(available);
-    const std::string_view hint = unavailableHint.empty() ? std::string_view(gpu_->label()) : unavailableHint;
-    if (gpu_->access_label() != hint) {
-      gpu_->set_access_label(std::string(hint));
+    if (gpu_->label() != hint) {
+      gpu_->set_label(std::string(hint));
       bindFaceplateHint(*gpu_, std::string(hint));
     }
     if (gpuRequested_ == requested && gpuText_ == text && gpuSummary_ == summary &&
