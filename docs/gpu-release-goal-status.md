@@ -1,5 +1,36 @@
 # TONE3000 GPU release status
 
+## 2026-12-31 PR235 and PR236 exact-head admission
+
+PR236 (`fix/t3k-manual-signin-preserve`) is merged. Its original exact reviewed
+head was `e12c97904eefc947399ee7c48edabd56671c9048`, and its merge commit on
+`origin/main` is `e736a8cd2f2294fe95c8433fd3c455f403848a38`. The focused
+governed capture proof reported `--check-editor-manual-sign-in-tone PASS`,
+`--check-editor-sign-in-retry PASS`, `--check-editor-settings-escape PASS`,
+and `--check-editor-catalog-navigation PASS`. The capture binary used for that
+proof was SHA-256
+`ada7aac3cb0fa2fc44b49b4bb070edbb40b81e7b6b7c5cce711ef2f7f0700456`.
+
+The follow-up repair is PR238 (`Stop retrying refused saved catalog sign-in`)
+at current exact head `54a8d1b2e88c052eab96ddae9266783b9bae55bf`. It removes
+the idle-pass requeue and extends the focused test to successful refresh, Back
+cancellation and refusal. PR238 is open and awaiting its exact-head review.
+The earlier PR236 head and merge remain historical provenance for the initial
+manual-sign-in behavior. These changes preserve the literal `Sign In` /
+`Sign Out` interaction and make no A2 realtime claim.
+
+PR235 (`docs/t3k-a2-policy-rerun-repair-20261231`) remains open at exact head
+`95242f1b2405fee50630740bcf17e30e027ab22e`. Its committed receipt
+`docs/release-evidence/receipts/v005-a2-policy-tests-20261231.log` is 35,753
+bytes with SHA-256
+`c67adadb97a80c6986b2c1f05af5c6b6a5cf338aab805eed64372ab2b8a70820` and
+records 261 tests in 117.176 seconds with four documented skips and exit code
+0. The standing reviewer posted `APPROVE` for that exact head. No Astra
+exact-head verdict is present in the PR's review or issue-comment records, so
+PR235 is not recorded here as Astra-approved or merged. Its evidence remains
+policy and validator evidence only and does not qualify A2 realtime GPU
+support, signing, notarization or publication.
+
 ## 2026-12-31 merged-main A2 policy and release-validator rerun
 
 The clean merged source head `23fd2ecc73250b9aa742bcf1eac07f83dd186e23`
