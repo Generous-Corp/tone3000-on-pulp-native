@@ -1,0 +1,32 @@
+TONE3000 v0.0.5 A2 SDK preflight
+UTC: 2026-12-31
+
+Artifact
+  release: Pulp v1.332.0
+  platform: darwin-arm64
+  archive: pulp-sdk-darwin-arm64.tar.gz
+  archive_sha256: 06d02fd96575b429745ebe386a3cccfb2e3dfd1fa6b363628e1be7b398ff26d9
+  archive_size_bytes: 197663002
+  SHA256SUMS_match: true
+  source_git_ref: v1.332.0
+  source_git_sha: 4526689db5f9a031493c60088a3fdc69ff5a1e8f
+  provenance_sha256: bc39ebe604b9e7de568d53a16b34091b86ff741e9fc41be4096096b848091ce1
+  distribution_eligible: true
+  source_git_dirty: false
+  shared_provider: true
+  exact_provider_proof: false
+
+Checks
+  read-only archive download and SHA256SUMS verification: PASS
+  sdk-provenance.json parse: PASS
+  PulpConfig exact-provider-proof flag: OFF
+  gpu_a2.hpp classification: DIAGNOSTIC AND UNCALIBRATED
+  GpuA2Session: serialized non-realtime one-stream session
+  realtime A2 support: UNVERIFIED
+  release-build use: NO
+  publication use: NO
+
+Conclusion
+  This public SDK is clean and distribution-eligible for ordinary SDK use, but it
+  does not satisfy TONE3000's corrected A2 provider gate. It must not be used to
+  claim A2 realtime support or to publish a GPU-qualified TONE3000 release.
