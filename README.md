@@ -32,13 +32,14 @@ establish GPU delivery.
 
 ### Restoring catalog sign-in on macOS
 
-The account menu keeps the original two actions. It shows **Sign In** while
-signed out or while a saved token is being restored, then shows **Sign Out**
-only after a usable access token is ready. Restore status stays internal and
-never replaces those account actions with **Saved sign-in**, **Login**,
-**Logout**, or a restoring label. Declining access still lets you sign in
-manually. The lookup can outlive the editor, so respond to the prompt before
-quitting the host.
+The account menu keeps the original two actions. It stays empty until the
+saved-account check answers. A saved sign-in shows **Sign Out** before an access
+token is loaded and while the network is unavailable. With no saved sign-in it
+shows **Sign In**. Restore status stays internal and never replaces those
+account actions with **Saved sign-in**, **Login**, **Logout**, or a restoring
+label. Signing out clears the saved grant and stops restore. Declining access
+still lets you sign in manually. The lookup can outlive the editor, so respond
+to the prompt before quitting the host.
 
 ### Build and install with AAX
 

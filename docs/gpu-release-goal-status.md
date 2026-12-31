@@ -3,31 +3,31 @@
 
 ## 2026-12-31 retained account action and silent restore repair
 
-The account controls now show only `Sign In` or `Sign Out`. A retained refresh
-grant is treated as a saved account even while its access token is being loaded,
-expired, or temporarily unreachable. The metadata hint propagates to every
-editor so the action does not flicker between editors before catalog restore.
-`Sign Out` cancels pending restore work, erases the saved grant, and returns all
-editors to `Sign In`. Opening the catalog still performs the allowed silent
-restore and continues browsing when the grant is available.
+The account controls now expose no action until the saved-account probe answers.
+After that check, a saved refresh grant is shown as `Sign Out` even before an
+access token is loaded, during silent restore, or while offline. A missing grant
+shows `Sign In`. `Sign Out` cancels pending restore work, erases the saved grant,
+and returns all editors to `Sign In`. Opening the catalog performs the allowed
+silent restore. If the first request showed Trending while restore was pending,
+the editor reissues the catalog request after the shared session becomes
+signed in, so browsing continues authenticated.
 
-Source commit `7b8f4ec123fb299e67700993792f5b050a48bdf8` was created after
-merging `origin/main` with `rerere` disabled. It has no transport, storage, or
-A2/GPU provider change.
+Source commit `e5a48c0e4a5a36d03308e953519ec4592a2e4d71` was created after
+merging `origin/main` with `rerere` disabled. It has no A2/GPU provider change.
 The governed build passed with exit code 0. The build transcript is
-`docs/release-evidence/receipts/tone3000-account-signout-build-20261231.log`,
-SHA-256 `99cfe6e6fce1fb0aef9582e5a0aa151d9c03075b30ec43491061ec28c29fadb6`.
-The capture binary is 10,917,672 bytes, SHA-256
-`11e3602abc8d13e4cf3243165e063dffa2fa75f7dfe30731b8b06e3bf2fe4213`.
-The restore binary is 1,655,664 bytes, SHA-256
-`63be92041d95e044efc6a3a6d275f64415af268c0b0739b4eaa9170a48fcfca7`.
+`docs/release-evidence/receipts/tone3000-account-saved-state-build-20261231.log`,
+SHA-256 `5c15b98c5f7ca0d657045f2775c792d069c2e3e31b543b189baafbab58df13b8`.
+The capture binary is 10,925,672 bytes, SHA-256
+`e5a14a2ebc7d96ece394a886663f95272a3a594541cc28e3a99c0d671fe70d09`.
+The restore binary is 1,680,560 bytes, SHA-256
+`b49be0c9c79936ab6f5318b119f20f45a6b8c25682fb42d0b947829db2571616`.
 
 Capture checks passed with exit code 0 for presets, EQ, catalog navigation,
 Settings Escape, tier accessibility, and restored tier actions. Restore checks
 passed with exit code 0 for shared labels, offline retained refresh, and network
 recovery. The test receipt is
-`docs/release-evidence/receipts/tone3000-account-signout-tests-20261231.log`,
-SHA-256 `3adc92c0eacdf3633dabd9191ba9b90c826db6e40cc6b9b3c58d304287ce6d33`.
+`docs/release-evidence/receipts/tone3000-account-saved-state-tests-20261231.log`,
+SHA-256 `35027365d751ba88ef26a1f8402f8c629412bda0965db0244596010e89462e8a`.
 This evidence does not qualify A2 realtime GPU support, live-host behavior,
 package provenance, signing, notarization, or publication.
 
@@ -38,7 +38,7 @@ available. That behavior is superseded by the retained-account repair above.
 The current product requirement is `Sign Out` whenever a saved account exists,
 including while offline or while restore is pending. The prior review artifacts
 remain historical evidence only and are not a release verdict for source
-commit `37d7baeb7e52de0a5eaf11a2b3af7c84d9f0b4b4`. A fresh Astra exact-head
+commits before `e5a48c0e4a5a36d03308e953519ec4592a2e4d71`. A fresh Astra exact-head
 review is required for the retained-account state machine.
 
 ## 2026-12-30 diagnostic A2 provider adapter evidence
