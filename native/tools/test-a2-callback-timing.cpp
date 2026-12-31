@@ -1,4 +1,5 @@
 #include "A2CallbackTiming.hpp"
+#include "A2CallbackWindow.hpp"
 #include "A2GpuStatus.hpp"
 #include "A2TimingSelection.hpp"
 #include "ChainRate.hpp"
@@ -36,6 +37,67 @@ constexpr std::array<CellExpectation, 9> expected_cells{
 
 void require(bool condition, const char* message) {
   if (!condition) throw std::runtime_error(message);
+}
+
+void checkCallbackWindows() {
+  using Recorder = t3k::a2::CallbackWindow;
+  std::array<Recorder, 4> lanes;
+  auto& first = lanes.front();
+  require(first.idle() && !first.requested() && !first.begin(7) && !first.take(true),
+          "unrequested timing collection");
+  require(!first.arm(0, 44100, 32) && !first.arm(1, 44101, 128) &&
+              !first.arm(1, 48000, 256), "unsupported timing window");
+  for (const auto& cell : expected_cells) {
+    constexpr std::uint64_t start = 1'000'000;
+    for (auto& lane : lanes) {
+      require(lane.arm(start, cell.rate, cell.host_frames) && lane.requested(),
+              "timing request not armed");
+      require(!lane.begin(start - 1) && !lane.take(), "window included a callback before the request");
+    }
+    const unsigned count = cell.rate == 44100 ? 588 : 512;
+    for (unsigned index = 0; index < count; ++index) {
+      for (unsigned i = 0; i < lanes.size(); ++i) {
+        auto& lane = lanes[i];
+        auto writer = lane.begin(start + 100 * index + i);
+        require(writer && !lane.take(true) && !lane.begin(start), "callback lost exclusive ownership");
+        auto& row = writer.block();
+        row.frames = cell.host_frames;
+        row.endNs = row.startNs + 5;
+        row.before.gpuBlocks = index + 1000 * i;
+        row.after.gpuBlocks = row.before.gpuBlocks + 1;
+        // Failures are observations too. Never resample them away.
+        row.after.protectedAudio = i == 3 && index == 7;
+      }
+    }
+    for (unsigned i = 0; i < lanes.size(); ++i) {
+      auto& lane = lanes[i];
+      require(!lane.requested() && !lane.begin(start) && !lane.arm(start, 44100, 32),
+              "overwrote completed timing evidence");
+      auto snapshot = lane.take();
+      require(snapshot && snapshot->count == count && snapshot->target == count &&
+                  snapshot->rate == cell.rate && snapshot->frames == cell.host_frames &&
+                  snapshot->earliestNs == start && lane.idle() && !lane.take(),
+              "timing window was incomplete or consumed twice");
+      const auto scaled = std::uint64_t{count} * snapshot->frames * 48000;
+      require(scaled % (cell.rate * 128) == 0 && scaled / (cell.rate * 128) >= 2,
+              "measurement must span multiple whole model quanta");
+      for (unsigned j = 0; j < count; ++j) {
+        const auto& row = snapshot->blocks[j];
+        require(row.startNs == start + 100 * j + i && row.endNs == row.startNs + 5 &&
+                    row.frames == cell.host_frames && row.before.gpuBlocks == j + 1000 * i &&
+                    row.after.gpuBlocks == row.before.gpuBlocks + 1 &&
+                    row.after.protectedAudio == (i == 3 && j == 7),
+                "changed, reordered or cross-instance timing evidence");
+      }
+    }
+  }
+  require(first.arm(10, 48000, 128), "could not rearm the first lane");
+  { auto unfinished = first.begin(12); }
+  require(!first.take(), "partial timing evidence reported complete");
+  auto partial = first.take(true);
+  require(partial && partial->count == 1 && partial->target > 1 &&
+              partial->blocks[0].startNs == 12 && !partial->blocks[0].endNs && first.idle(),
+          "a partial callback disappeared or acquired a false end time");
 }
 
 // Synthetic unit data only. Follow the producer's interleaved calibration
@@ -990,6 +1052,8 @@ void checkCell(const CellExpectation& cell) {
 } // namespace
 
 int main() try {
+  checkCallbackWindows();
+  std::cout << "A2 callback window storage passed for four independent lanes at all nine shapes\n";
   checkRejectedInputs();
   checkMeasuredTimingSelector();
   checkTimingApprovalIdentity();
