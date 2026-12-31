@@ -2,6 +2,18 @@
 
 ## 2026-12-31 v0.0.5 verification in progress
 
+## 2026-12-31 Astra receipt for PR284
+
+Astra returned an exact-head PASS for draft PR284 at head
+`a17053bc125253fec0d278f2af804a9cdc3f1f90`. The review checked the recorded
+PR281 and PR282 heads, their merge commits and seven green checks. It found no
+actionable HOLD and confirmed that the ledger makes no A2 realtime, live-host,
+signing, notarization or publication claim. The local receipt is
+`docs/release-evidence/reviews/pr284-astra-exact-head-pass.md`, 1,030 bytes,
+SHA-256 `097c58c8fbab2c1a527a450b9647ab824f54966b8f04da3b0cb552c0286d3ae2`.
+The PR remains draft and unarmed pending the standing reviewer and steward.
+
+
 [Public v0.0.4](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.4)
 is still the latest release. The existing v0.0.5 tag object `2b21ab860e1b4472e01f8bab202349fa197058fc`
 points at [an earlier candidate](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f).
