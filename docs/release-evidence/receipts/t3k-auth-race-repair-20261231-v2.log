@@ -1,0 +1,68 @@
+t3k auth/catalog retained-account restore governed receipt v2
+source_head=7e3ef8bcaf8ae1777b492c20948726afab075b31
+source_tree=/Users/danielraffel/Code/t3k-pr240-clean
+source_tree_dirty=false
+pulp_sdk_version=1.321.0
+pulp_sdk_archive=/Users/danielraffel/Code/t3k-pr240-stage-sdk-20261231/pulp-sdk-darwin-arm64.tar.gz
+pulp_sdk_archive_bytes=197282009
+pulp_sdk_archive_sha256=6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624
+pulp_sdk_source_commit=235132f6f963a7aed8a2f1f8505a7eb780dca90f
+pulp_sdk_provenance_schema=pulp.sdk-provenance.v1
+pulp_sdk_provenance_source_git_dirty=false
+pulp_sdk_provenance_distribution_eligible=true
+vellum_sdk_version=0.2.13
+vellum_sdk_archive=/Users/danielraffel/Code/t3k-pr240-stage-sdk-20261231/vellum-sdk-0.2.13-darwin-arm64.tar.gz
+vellum_sdk_archive_bytes=75520545
+vellum_sdk_archive_sha256=9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98
+vellum_sdk_lock_tag=v0.2.13
+vellum_sdk_manifest_sha256=79860fa1d7b0374f761690a20fd4faad02076189cec6d501306adaafa72dc788
+vellum_sdk_provenance_verified=true
+configure_transcript=/Users/danielraffel/Code/t3k-pr240-stage/build-pr240-1321-configure.log
+configure_transcript_sha256=238dde1ec6f6a135ce261b5278873bb33dc74c4d0881820bb864a1e3914e0386
+build_transcript=/Users/danielraffel/Code/t3k-pr240-stage/build-pr240-1321-capture-build.log
+build_transcript_bytes=9945
+build_transcript_sha256=ce108da2e998a5b857c2d300813fe20192d7ab4e42ce42717b39ff8b76e8006e
+cmake_cache=/Users/danielraffel/Code/t3k-pr240-stage/build-pr240-1321-stage-arm64/CMakeCache.txt
+cmake_cache_sha256=f37ef4c807c2742c17085aecbc9bf1d26d959901a40161139775079286471f81
+cmake_build_type=Release
+cmake_architecture=arm64
+pulp_sdk_source_git_sha_from_cache=235132f6f963a7aed8a2f1f8505a7eb780dca90f
+repaired_capture_binary_bytes=10920472
+repaired_capture_binary_sha256=08a053ae2f2ad6674a8c7fb06ca675743adffd10cdf0567acbf188742f028219
+repaired_restore_binary_bytes=1658560
+repaired_restore_binary_sha256=d7d4c79c6d8342887f5add80fe91ff04c1336ef4d4df77e7f47cc6662f8954a0
+pre_repair_source_head=1465a1b486d2fc99cc2d826f5ad725034676b53f
+pre_repair_assertion_build_transcript=/Users/danielraffel/Code/t3k-pre-repair-build.log
+pre_repair_assertion_build_transcript_bytes=21886
+pre_repair_assertion_build_transcript_sha256=442c91de5bfbc17534fb9934020c7f1b6518fb34e7833fe190399eb6a1c39edb
+pre_repair_assertion_binary=/Users/danielraffel/Code/t3k-pre-repair-assertion-build-1321-arm64/tone3000-capture-main
+pre_repair_assertion_binary_sha256=779bb6d233b95465047073bbb10ff5b1929c03e838b7e83ecc560c077db80509
+pre_repair_new_assertion_log=/Users/danielraffel/Code/t3k-pre-repair-new-assertion.log
+pre_repair_new_assertion_log_bytes=98
+pre_repair_new_assertion_log_sha256=596a8ea0244060ca4b1278fdd54a06954ca3579a5e6f4656589307dab0b90afa
+pre_repair_new_assertion_exit=1
+pre_repair_new_assertion_result=EXPECTED_FAILURE
+>>> --check-editor-manual-sign-in-tone (pre-repair new retained-refresh assertion)
+EXPECTED FAILURE: Manual sign-in tone: retained catalog tone was lost during saved-sign-in restore
+exit_code=1
+>>> --check-editor-manual-sign-in-tone (repaired exact head)
+PASS: manual sign-in kept the selected catalog tone queued for download, including retained saved-sign-in restore.
+exit_code=0
+>>> --check-editor-sign-in-retry
+PASS: a refused sign-in left Get a new code visible, retried once and closed cleanly.
+exit_code=0
+>>> --check-editor-settings-escape
+PASS: offered Escape closes only visible Settings and leaves host shortcuts alone.
+exit_code=0
+>>> --check-editor-catalog-navigation
+PASS: catalog footer stayed fixed across delayed, multi-page, single, empty and failed searches.
+exit_code=0
+>>> tone3000-test-catalog-restore
+PASS: shared sign-in session; reset connections, delayed restore, editor progress, independent catalog, Login, Back, cancellation, overlapping editors, teardown, missing or invalid sign-in, worker failure.
+exit_code=0
+review_scope=diagnostic UX repair only
+realtime_a2=false
+package_signing=false
+notarization=false
+live_host_verification=false
+publication=false
