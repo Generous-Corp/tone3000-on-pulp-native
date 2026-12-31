@@ -246,8 +246,8 @@ void rejectionAndNetwork() {
   host.session->restore();
   settle(*host.session);
   editor.update(t3k::CatalogRefreshPolicy::Activity::idle);
-  require(editor.accountLabel() == "Sign In" && editor.signedIn() && host.session->view().access.empty(),
-          "an offline saved refresh token exposed Sign Out without an access token");
+  require(editor.accountLabel() == "Sign Out" && editor.signedIn() && host.session->view().access.empty(),
+          "an offline saved refresh token did not expose Sign Out");
   for (int frame = 0; frame < 3; ++frame) {
     host.session->renewWhenDue();
     settle(*host.session);
@@ -547,17 +547,17 @@ void savedSignInIsOnlyAHint() {
   updateUntil(first, [&] { return probeDone.load(); }, "account hint did not complete");
   first.update(Activity::idle);
   other.update(Activity::idle);
-  require(first.accountLabel() == "Sign In", "saved sign-in changed the signed-out account action");
+  require(first.accountLabel() == "Sign Out", "saved sign-in did not expose Sign Out");
   for (int i = 0; i < 100; ++i) other.update(Activity::idle);
-  require(other.accountLabel() == "Sign In" && !first.signedIn() && !other.signedIn() &&
+  require(other.accountLabel() == "Sign Out" && !first.signedIn() && !other.signedIn() &&
               checks == 1 && f.store->reads == 0 && f.server->requests == 0 && f.store->refresh() == "r1",
-          "metadata triggered a password read, authenticated a session or renewed on idle");
+          "metadata failed to expose the saved account or renewed on idle");
   f.server->held = true;
   first.update(Activity::catalogAction);
   require(f.server->entered.try_acquire_for(10s), "the hint consumed the catalog action");
   other.update(Activity::catalogAction);
-  require(first.accountLabel() == "Sign In" && other.accountLabel() == "Sign In",
-          "signed-out account action changed while checking the saved token");
+  require(first.accountLabel() == "Sign Out" && other.accountLabel() == "Sign Out",
+          "saved account action flickered while checking the saved token");
   f.server->release.release();
   settle(*host.session);
   first.update(Activity::idle);
@@ -565,8 +565,9 @@ void savedSignInIsOnlyAHint() {
   require(first.accountLabel() == "Sign Out" && other.accountLabel() == "Sign Out" &&
               f.store->reads == 1 && f.server->requests == 1 && f.store->refresh() == "r2",
           "catalog entry did not restore exactly once");
-  require(first.signOut() && other.update(Activity::idle) && other.accountLabel() == "Sign In",
-          "a saved sign-in hint survived logout");
+  require(first.signOut() && !first.refreshing() && first.accountLabel() == "Sign In" &&
+              !f.store->saved && other.update(Activity::idle) && other.accountLabel() == "Sign In",
+          "Sign Out did not clear the saved grant and stop restore");
 }
 
 void hintRacesAndFailures() {

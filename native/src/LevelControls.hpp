@@ -992,9 +992,8 @@ private:
   }
 
   void finishCatalogLoginRequest() {
-    // A retained refresh grant can leave the shared session signed in while
-    // offline. It is still a visible Sign In action until an access token is
-    // ready, so allow that rendered action to start a new device sign-in.
+    // The rendered Sign Out action owns a retained refresh grant, even while
+    // its access token is being restored or the network is unavailable.
     if (!catalogLogin_.take(catalogAuth_.refreshing(), catalogAuth_.accountLabel() == "Sign Out")) return;
     catalogAuth_.start();
     // Retry visibility depends on the panel already being open, including

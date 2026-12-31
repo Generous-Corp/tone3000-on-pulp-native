@@ -216,22 +216,12 @@ struct LevelControlsTestAccess {
     };
     const auto original = positions();
     // This fixture marks the shared session signed in without an access token
-    // to model an offline retained refresh grant. The footer must remain Sign
-    // In until a usable access token exists, even though the session can retry.
+    // to model an offline retained refresh grant. The footer remains Sign Out
+    // because the saved account can be explicitly cleared while offline.
     if (!(original[0] < original[1] && original[1] < original[2] && original[2] < original[3]) ||
         !browse.visible() || browse.label() != "Browse" ||
-        (account && (!account->visible() || account->label() != "Sign In")))
+        (account && (!account->visible() || account->label() != "Sign Out")))
       throw std::runtime_error("catalog footer was not laid out");
-    if (account) {
-      // The rendered footer action is Sign In while the shared session is
-      // still waiting for a usable access token. Clicking that stale row must
-      // not route to sign-out merely because another editor changed session
-      // state in the meantime.
-      account->on_mouse_down({account->local_bounds().width / 2, account->local_bounds().height / 2});
-      account->on_mouse_up({account->local_bounds().width / 2, account->local_bounds().height / 2});
-      if (!editor.catalogAuth_.signedIn_ || account->label() != "Sign In")
-        throw std::runtime_error("a stale Sign In footer action signed out the shared session");
-    }
     const auto check = [&](const char* state, bool previous, bool following) {
       const auto matches = [](const auto& button, bool expected) {
         return button.visible() && button.is_enabled() == expected && button.effectively_enabled() == expected &&

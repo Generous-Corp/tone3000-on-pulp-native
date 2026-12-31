@@ -74,11 +74,13 @@ public:
   bool refreshing() const { return refreshing_; }
   bool signedIn() const { return signedIn_; }
   std::string_view accountLabel() const {
-    // The account control has only two steady-state actions. Saved-token
-    // probing and silent renewal stay transient implementation details.
-    // A retained refresh token means the account is still known while offline,
-    // but it does not make Sign Out available until an access token is ready.
-    return (!refreshing_ && signedIn_ && !session_->view().access.empty()) ? "Sign Out" : "Sign In";
+    // The account control has only two steady-state actions. A saved refresh
+    // grant is an account, even while its access token is being restored or a
+    // network outage leaves it temporarily unusable. Sign Out always clears
+    // that grant and cancels the pending restore. A metadata hint is enough to
+    // avoid a Sign In/Sign Out flicker before the explicit catalog restore.
+    return (signedIn_ || refreshing_ || hint_ == CatalogStore::Read::found ||
+            session_->view().hint == CatalogStore::Read::found) ? "Sign Out" : "Sign In";
   }
   const std::shared_ptr<CatalogSession>& session() const { return session_; }
 
