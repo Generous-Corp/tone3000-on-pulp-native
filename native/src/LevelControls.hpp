@@ -499,6 +499,13 @@ public:
         catalogSearch_->set_text("");
         requestCatalog({}, 1);
       }
+      if (!wasSignedIn && catalogAuth_.signedIn() && catalog_->visible() &&
+          (!signIn_ || !signIn_->visible())) {
+        // Opening the catalog may have started a silent restore while the
+        // first request showed Trending. Reissue that request once the shared
+        // session has an access token so browsing continues authenticated.
+        requestCatalog(catalogQuery_, 1);
+      }
       if (signIn_ && signIn_->visible() && catalogAuth_.signedIn()) {
         showCatalogSignIn(false);
         requestCatalog(catalogQuery_, 1);
