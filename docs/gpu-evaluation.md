@@ -32,6 +32,35 @@ four VST3 slots. Repeat the four-instance measurements with a recorded count
 of four VST3 slots and zero headless hosts before drawing performance conclusions.
 Keep the smaller-buffer regressions visible in the historical record.
 
+## When the GPU earns a recommendation
+
+The existence of a GPU path is not a performance result. The report may
+recommend GPU for a workload only when the same build, model, input, host,
+sample rate and callback sequence have a passing CPU baseline and a passing
+GPU run. A passing run has the required audio residual, no silent or nonfinite
+samples, no unreported fallback, and no deadline miss or device xrun.
+
+For each instance count, report the total process CPU, GPU execution time,
+resident memory, callback p95 and p99, worst lateness, reported latency and
+stable run duration. Repeat one, four and eight instances with the same model
+and with distinct models. Include the cost of model load and teardown in a
+separate cold-start table. Do not average away a failed lane or replace a
+failed run with a favorable retry.
+
+The useful-GPU claim is a workload-specific comparison. It requires lower
+aggregate CPU or higher stable instance capacity at the same audio result and
+latency budget. If GPU uses more CPU, adds latency, misses deadlines or needs
+fallback in a case where CPU passes, mark that case **GPU not useful**. If the
+GPU only wins at a larger callback, state that limit beside the result. A
+shared model or grouped submission may be credited only when the receipt shows
+the number of plugin instances, the number of model loads and the per-lane
+audio checks.
+
+The summary must list the passing cases, the rejected cases and the reason for
+each rejection. A synthetic host run can select cases for follow-up, but it
+cannot support a realtime claim. A2 GPU remains unclaimed until the admitted
+provider, calibration, timing and live-host gates are all satisfied.
+
 ## Comparisons to ship with the evaluation
 
 | Comparison | Fixture | What it establishes |
