@@ -34,6 +34,12 @@ from stage_a2_calibration import (BUILD_ID as A2_BUILD_ID,
                                   open_directory as a2_open_directory,
                                   open_file as a2_open_file)
 
+
+def release_version(args):
+    version = getattr(args, "release_version", gate.VERSION)
+    require(gate.RELEASE_VERSION.fullmatch(version), "invalid release version")
+    return version
+
 # All five rehearsal formats contained this test client. A match blocks release.
 CATALOG_FIXTURE_SHA256 = "8c39d93572ea4a8dbcbf4cf2c433b5435a5e384fe15dbebc48543062396cd405"
 
@@ -70,12 +76,13 @@ DISTRIBUTION_RESOURCES = {
 
 
 def verify_build_configuration(args):
+    version = release_version(args)
     expected = {
         "CMAKE_HOME_DIRECTORY": str(SOURCE / "native"),
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_OSX_ARCHITECTURES": "arm64",
         "Pulp_DIR": str(args.sdk_prefix / "lib/cmake/Pulp"),
-        "T3K_BUILD_VERSION": gate.VERSION,
+        "T3K_BUILD_VERSION": version,
         "T3K_REQUIRE_CATALOG_SIGN_IN": "ON",
         "T3K_AAX_PREVIEW": "ON",
         "T3K_MACOS_AUV3": "OFF",
@@ -167,12 +174,12 @@ def check_unsigned(bundle):
             f"expected an unsigned or linker-signed build before PACE and Developer ID signing: {bundle}")
 
 
-def preflight_bom(root):
+def preflight_bom(root, version=gate.VERSION):
     """Exercise native packaging before spending a signing or notarization attempt."""
     package = root.parent / "preflight.pkg"
     component = root.parent / "expanded"
     gate.run("pkgbuild", "--root", root, "--identifier", gate.BUNDLE_ID + ".preflight",
-             "--version", gate.VERSION, "--install-location", "/", package)
+             "--version", version, "--install-location", "/", package)
     gate.run("pkgutil", "--expand", package, component)
     paths = gate.check_bom(component, root, gate.run,
                            appledouble_hint=". On macOS, rerun staging from scratch with /usr/bin/python3.")
@@ -786,6 +793,7 @@ def write_staged_record(path, data):
 
 
 def stage(args):
+    version = release_version(args)
     destination = args.stage.parent.resolve(strict=True) / args.stage.name
     require(not os.path.lexists(destination), f"staging output already exists: {destination}")
     a2_pins, a2_provenance = read_a2_pins(args)
@@ -839,7 +847,10 @@ def stage(args):
                     if path not in expected_code:
                         require(binaries not in path.parents and (path.stat().st_mode & 0o111) == 0
                                 and data[:4] not in MACH_HEADERS, f"unexpected nested code: {path}")
-            gate.check_bundle_identity(copy, fmt)
+            if version == gate.VERSION:
+                gate.check_bundle_identity(copy, fmt)
+            else:
+                gate.check_bundle_identity(copy, fmt, release_version=version)
             if fmt == "AU":
                 check_au_registration(copy)
             image = expected_code[0].read_bytes()
@@ -878,7 +889,11 @@ def stage(args):
                 if record["pulp_sdk"].get(key) is None:
                     record["pulp_sdk"][key] = value
                     enriched = True
-            gate.check_build_info(record, fmt, args, sdk.sdk_hash, sdk.vellum_hash)
+            if version == gate.VERSION:
+                gate.check_build_info(record, fmt, args, sdk.sdk_hash, sdk.vellum_hash)
+            else:
+                gate.check_build_info(record, fmt, args, sdk.sdk_hash, sdk.vellum_hash,
+                                      release_version=version)
             serialized = (json.dumps(record, indent=2) + "\n").encode("utf-8")
             require(not gate.FORBIDDEN.search(serialized), f"forbidden marker in serialized record: {path}")
             records[path] = serialized if enriched else path.read_bytes()
@@ -904,7 +919,10 @@ def stage(args):
             require(gate.package_sha256(binaries / gate.NAME) == checksums[fmt]
                     and (binaries / name).read_bytes() == sdk.provider_bytes
                     and path.read_bytes() == records[path], f"{fmt}: staged payload changed before BOM preflight")
-        preflight_bom(root)
+        if version == gate.VERSION:
+            preflight_bom(root)
+        else:
+            preflight_bom(root, version)
         after = gate.expansion_identity(root)
         # pkgbuild and pkgutil create their own siblings of the payload.
         del before[root.parent], after[root.parent]
@@ -930,6 +948,8 @@ if __name__ == "__main__":
     parser.add_argument("--build-checksums", type=Path, required=True, help="governed build executable checksums")
     parser.add_argument("--build-checksums-sha256", required=True, help="independently retained checksum file digest")
     parser.add_argument("--stage", type=Path, required=True, help="new output directory")
+    parser.add_argument("--release-version", default=gate.VERSION,
+                        help="bundle and package version (defaults to the v0.0.4 gate version)")
     parser.add_argument("--a2-calibration-manifest", type=Path,
                         help="absolute approved A2 calibration manifest")
     parser.add_argument("--a2-calibration-manifest-sha256",
