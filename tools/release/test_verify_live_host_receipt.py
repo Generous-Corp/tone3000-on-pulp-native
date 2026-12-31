@@ -317,9 +317,37 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.cli(*args, "--collection", "different")
 
+    def select_successor(self):
+        self.approval.update(version="0.0.5", a2_release_pair=self.A2_PAIR,
+                             a2_calibration_receipt_sha256="2" * 64, a2_timing_manifest_sha256="3" * 64)
+        approval = mock.patch.object(installer, "APPROVED_SDK_V005", installer.APPROVED_SDK)
+        approval.start()
+        self.addCleanup(approval.stop)
+
+    def test_v005_rejects_a_v4_sdk_even_with_a_rehashed_receipt(self):
+        self.select_successor()
+        other = installer.APPROVED_SDK._replace(sdk="9.9.8")
+        with mock.patch.object(installer, "APPROVED_SDK_V005", other):
+            for injected in ({}, {"release_version": "0.0.4"}):
+                with self.subTest(injected=injected), self.assertRaises(ValueError):
+                    pin = save(self.approval_path, {**self.approval, **injected})
+                    gate.read_installer(self.approval_path, pin, release_version="0.0.5")
+
+    def test_v005_requires_the_ordered_gpu_pair_and_both_receipt_pins(self):
+        self.select_successor()
+        for change in ({"a2_execution": "cpu"}, {"a2_release_pair": self.A2_PAIR[::-1]},
+                       {"a2_release_pair": [self.A2_PAIR[0]] * 2}, {"a2_release_pair": None},
+                       {"a2_release_pair": [self.A2_PAIR[0], "Mac98,1-25A100a-full.json"]},
+                       {"a2_calibration_receipt_sha256": None}, {"a2_timing_manifest_sha256": None},
+                       {"a2_timing_manifest_sha256": "0" * 64}, {"a2_calibration_receipt_sha256": "x"}):
+            changed = {**self.approval, **change}
+            pin = save(self.approval_path, {key: value for key, value in changed.items() if value is not None})
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                gate.read_installer(self.approval_path, pin, release_version="0.0.5")
+
     def test_v005_requires_explicit_selection_and_checks_standalone_version(self):
+        self.select_successor()
         manifest = self.inventory("Standalone", version="0.0.5")
-        self.approval["version"] = "0.0.5"
         self.approval["bundle_sha256_by_format"]["Standalone"] = manifest["plugin"]["sha256"]
         self.pin = save(self.approval_path, self.approval)
         item = self.entry(manifest, self.observation(manifest, 48000, 128, 1))

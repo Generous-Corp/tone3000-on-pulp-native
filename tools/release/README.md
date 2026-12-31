@@ -85,10 +85,14 @@ of `b5ec0380491de70abaebb54f9d39ad5b7c513cead557977d84467c77858830be`.
 For v0.0.4, confirm CPU is selected by default with GPU support compiled in.
 This version runs A2 on the CPU, which `A2_ON_CPU` in `validate_v004.py` states.
 It ships no A2 calibration record or timing table. Verify A2 Lite and Full on
-the CPU with GPU off and on, and record the displayed reason. A release with A2
-on the GPU sets `A2_ON_CPU` to `False` and needs calibrated hosts, all 90 live
-cells and the measured pair described below. A private diagnostic cannot
-qualify a configuration for release.
+the CPU with GPU off and on, and record the displayed reason.
+
+For v0.0.5, pass `--release-version 0.0.5` explicitly to the SDK preflight,
+staging tool, installer validator, live preflight and live receipt verifier.
+Keep the historical v0.0.4 setting and SDK pin unchanged. The successor requires
+its own SDK approval, the ordered Lite/Full calibration pair, the measured
+timing manifest, and all 90 live cells for each required collection. A private
+diagnostic cannot qualify a configuration for release.
 
 The [Pulp 1.317.0 source](https://github.com/Generous-Corp/pulp/commit/8b1b9422ff330b27eef47efd45978b03c2195ce4)
 predates the [CPU A2 reference merge](https://github.com/Generous-Corp/pulp/commit/be3106b6dcdcb996bd847bd686e01db59e38f266).
@@ -127,7 +131,8 @@ passes the [shipping scan](https://github.com/Generous-Corp/pulp/issues/14167).
 
 **Changing the approved SDK**
 
-Set `APPROVED_SDK` in `validate_v004.py` to one `ReleaseSDK` with the official
+For v0.0.5 set `APPROVED_SDK_V005` in `validate_v004.py` only after independent
+verification. Keep `APPROVED_SDK` for v0.0.4. Record one `ReleaseSDK` with the official
 version, tagged source commit, macOS arm64 archive digest, locked Vellum
 version and Vellum archive digest. Verify the capabilities against that
 specific release, including its source and Dawn stamps. Update the five expected fields in

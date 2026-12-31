@@ -102,7 +102,11 @@ class LiveHostPreflight(unittest.TestCase):
     def test_v005_compares_receipt_plist_and_build_record_even_when_rehashed(self):
         opts = {"release_version": "0.0.5"}
         self.assertIn("expected installer receipt", self.run_preflight(blocked=True, **opts)["reason"])
-        self.sample.approval.update(version="0.0.5", a2_execution="cpu")
+        self.sample.select_successor()
+        self.sample.approval["a2_execution"] = "cpu"
+        self.select("VST3")
+        self.assertIn("requires A2 GPU", self.run_preflight(blocked=True, **opts)["reason"])
+        del self.sample.approval["a2_execution"]
         self.select("VST3")
         self.assertIn("expected installer receipt", self.run_preflight(blocked=True)["reason"])
         self.assertIn("wrong bundle identity", self.run_preflight(blocked=True, **opts)["reason"])
@@ -117,7 +121,9 @@ class LiveHostPreflight(unittest.TestCase):
         record["product"]["version"] = "0.0.5"
         samples.save(build, record)
         self.select("VST3")
-        self.assertEqual(self.run_preflight(**opts)["required_collection_size"], 10)
+        report = self.run_preflight(**opts)
+        self.assertEqual(report["required_collection_size"], 90)
+        self.assertEqual(len(report["cells"]), 18)
         self.assertIn("expected installer receipt", self.run_preflight(blocked=True)["reason"])
 
     def test_a_cpu_release_lists_its_two_tests_per_format(self):

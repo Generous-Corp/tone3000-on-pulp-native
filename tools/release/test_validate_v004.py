@@ -90,6 +90,35 @@ class ReleasePinChecks(unittest.TestCase):
                                     sdk_archive_sha256="3" * 64, vellum_version="0.2.13",
                                     vellum_archive_sha256="4" * 64)
 
+    def test_a2_policy_is_version_specific(self):
+        self.assertIs(gate.A2_ON_CPU, True)
+        self.assertIs(gate.a2_on_cpu_for_version("0.0.4"), True)
+        self.assertIs(gate.a2_on_cpu_for_version("0.0.5"), False)
+        with self.assertRaisesRegex(ValueError, "unsupported installer release version"):
+            gate.a2_on_cpu_for_version("0.0.6")
+
+    def test_v005_has_no_approved_sdk_or_historical_fallback(self):
+        self.assertIsNone(gate.APPROVED_SDK_V005)
+        for pin in (gate.APPROVED_SDK, *gate.DIAGNOSTIC_SDKS):
+            args = SimpleNamespace(source=self.args.source, release_version="0.0.5", **pin._asdict())
+            for release in (False, True):
+                with self.subTest(sdk=pin.sdk, release=release), self.assertRaisesRegex(
+                        ValueError, "held Pulp SDK|approved SDK pin for installer 0.0.5"):
+                    gate.verify_archive_pins(args, release=release)
+
+    def test_sdk_approvals_are_independent_in_both_modes(self):
+        successor = gate.ReleaseSDK("9.9.9", "2" * 40, "3" * 64, "0.2.13", "4" * 64)
+        with patch.object(gate, "APPROVED_SDK_V005", successor):
+            for version, pin, other in (("0.0.4", gate.APPROVED_SDK, successor),
+                                        ("0.0.5", successor, gate.APPROVED_SDK)):
+                args = SimpleNamespace(source=self.args.source, release_version=version, **pin._asdict())
+                wrong = SimpleNamespace(source=self.args.source, release_version=version, **other._asdict())
+                for release in (False, True):
+                    with self.subTest(version=version, release=release):
+                        gate.verify_archive_pins(args, release=release)
+                        with self.assertRaisesRegex(ValueError, "approved SDK pin"):
+                            gate.verify_archive_pins(wrong, release=release)
+
     def test_only_published_arm64_sdk_and_locked_vellum_match(self):
         args = SimpleNamespace(source=self.args.source, sdk="1.319.0",
                                pulp="e3d16c0cebd363d1f00bffdcb79ac0c023924c36",
@@ -420,7 +449,8 @@ class A2CalibrationEvidence(CalibrationFixture, unittest.TestCase):
 
 class InstallerChecks(CalibrationFixture, unittest.TestCase):
     def setUp(self):
-        # A release with A2 on the GPU. test_a_cpu_release_* switch this version's setting back on.
+        # Exercise the GPU checks with the legacy fixtures. Restore the shipped
+        # policy for the CPU tests and explicit successor fixtures.
         on_cpu = patch.object(gate, "A2_ON_CPU", False)
         on_cpu.start()
         self.addCleanup(on_cpu.stop)
@@ -514,14 +544,19 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
             }))
         ET.ElementTree(document).write(self.distribution)
 
+    def fixture_sdk_pin(self):
+        a = self.args
+        return gate.ReleaseSDK(a.sdk, a.pulp, a.sdk_archive_sha256,
+                               a.vellum_version, a.vellum_archive_sha256)
+
     def pin_fixture(self):
         # Repacked parser fixtures deliberately exercise validation after pinning.
-        a = self.args
-        pin = gate.ReleaseSDK(a.sdk, a.pulp, a.sdk_archive_sha256,
-                              a.vellum_version, a.vellum_archive_sha256)
-        approval = patch.object(gate, "APPROVED_SDK", pin)
+        approval = patch.object(gate, "APPROVED_SDK", self.fixture_sdk_pin())
         approval.start()
         self.addCleanup(approval.stop)
+
+    def successor_sdk_approval(self):
+        return patch.object(gate, "APPROVED_SDK_V005", self.fixture_sdk_pin())
 
     def pack_sdk(self):
         with tarfile.open(self.args.sdk_archive, "w:gz") as archive:
@@ -1697,7 +1732,9 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
     def test_replaced_private_snapshot_rejected_before_receipt(self):
         def replace(cmd):
             if cmd[:2] == ("pkgutil", "--expand-full"):
-                replacement = self.root / "altered.pkg"
+                # The normal temporary directory can be on another volume.
+                # Use the snapshot's directory so replacement stays atomic.
+                replacement = cmd[-2].with_name("altered.pkg")
                 replacement.write_bytes(b"alternate package")
                 replacement.replace(cmd[-2])
         with self.assertRaisesRegex(ValueError, "snapshot changed"):
@@ -2308,6 +2345,101 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         for tool in ("pkgutil", "lsbom", "codesign", "xcrun", "spctl"):
             with self.subTest(tool=tool), self.assertRaises(subprocess.CalledProcessError):
                 self.check(fail=tool)
+
+    def set_fixture_release_version(self, version):
+        shipped = patch.object(gate, "A2_ON_CPU", A2_ON_CPU)
+        shipped.start()
+        self.addCleanup(shipped.stop)
+        self.args.release_version = version
+        self.distribution.write_bytes(self.distribution.read_bytes().replace(b"0.0.4", version.encode()))
+        for fmt, bundle in self.bundles.items():
+            info_path = bundle / "Contents/Info.plist"
+            info = plistlib.loads(info_path.read_bytes())
+            info.update(CFBundleVersion=version, CFBundleShortVersionString=version)
+            info_path.write_bytes(plistlib.dumps(info))
+            build_info = json.loads(self.record(fmt).read_text())
+            build_info["product"]["version"] = version
+            self.record(fmt).write_text(json.dumps(build_info))
+            suffix = "app" if fmt == "Standalone" else fmt.lower()
+            package = self.root / "expanded" / f"{gate.NAME}.{suffix}.pkg" / "PackageInfo"
+            package.write_bytes(package.read_bytes().replace(b"0.0.4", version.encode()))
+
+    def test_v005_checks_all_five_formats_with_one_expected_version(self):
+        self.set_fixture_release_version("0.0.5")
+        self.add_release_evidence()
+        with self.successor_sdk_approval(), redirect_stdout(io.StringIO()) as output:
+            self.check(argv=self.cli_args())
+            self.check()
+        self.assertEqual(json.loads(output.getvalue()), self.receipt)
+        self.assertEqual(self.receipt["version"], "0.0.5")
+        self.assertEqual(set(self.receipt["bundle_sha256_by_format"]), set(gate.BUNDLES.values()))
+        self.assertEqual({k: v for k, v in self.receipt.items() if k.startswith("a2_")}, {
+            "a2_release_pair": [LITE, FULL],
+            "a2_calibration_receipt_sha256": self.args.a2_calibration_receipt_sha256,
+            "a2_timing_manifest_sha256": self.args.a2_timing_manifest_sha256,
+        })
+
+    def test_v005_rejects_a_mixed_build_info_version_in_each_format(self):
+        self.set_fixture_release_version("0.0.5")
+        self.add_release_evidence()
+        with self.successor_sdk_approval():
+            for fmt in self.bundles:
+                path = self.record(fmt)
+                original = path.read_text()
+                info = json.loads(original)
+                info["product"]["version"] = "0.0.4"
+                path.write_text(json.dumps(info))
+                with self.subTest(fmt=fmt), self.assertRaisesRegex(ValueError, "product provenance"):
+                    self.check()
+                path.write_text(original)
+
+    def test_v005_rejects_incomplete_gpu_inputs(self):
+        self.set_fixture_release_version("0.0.5")
+        self.add_pace_signature()
+        with self.successor_sdk_approval(), self.assertRaisesRegex(
+                ValueError, "pinned A2 calibration.*timing"):
+            self.check()
+
+    def test_v005_rejects_incomplete_or_unordered_release_pair(self):
+        self.set_fixture_release_version("0.0.5")
+        self.add_release_evidence()
+        with self.successor_sdk_approval():
+            for pair in ([LITE], [FULL, LITE], [LITE, LITE],
+                         ["Mac9,6-25A100a-lite.json", "Mac9,6-25A100a-full.json"]):
+                with self.subTest(pair=pair), patch.object(gate.timing_gate, "release_pair", return_value=pair), \
+                        self.assertRaisesRegex(ValueError, "supported A2 Lite/Full pair"):
+                    self.check()
+
+    def test_v005_failed_cell_is_inspection_only(self):
+        self.set_fixture_release_version("0.0.5")
+        with self.successor_sdk_approval():
+            self.assert_inspection_only((MODEL, OS_BUILD, "full"))
+
+    def test_v005_unmeasured_worker_is_inspection_only(self):
+        self.set_fixture_release_version("0.0.5")
+        with self.successor_sdk_approval():
+            self.assert_excluded_worker_blocks_release(0, 48000, 64)
+
+    def test_v005_requires_independent_timing_pin(self):
+        self.set_fixture_release_version("0.0.5")
+        self.add_release_evidence()
+        del self.args.a2_timing_manifest_sha256
+        with self.successor_sdk_approval(), self.assertRaisesRegex(ValueError, "independently approved timing"):
+            self.check()
+
+    def test_v005_cannot_reuse_the_v004_fixture_approval(self):
+        self.set_fixture_release_version("0.0.5")
+        with self.assertRaisesRegex(ValueError, "approved SDK pin for installer 0.0.5"):
+            self.check()
+
+    def test_unknown_release_version_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "unsupported installer release version"):
+            gate.expected_release_version(SimpleNamespace(release_version="0.0.6"))
+        error = io.StringIO()
+        with redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+            gate.main([str(self.args.package), "--release-version", "0.0.6"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("invalid choice", error.getvalue())
 
 
 # An installer fixture writes all five bundles. Give every exclusion its

@@ -200,12 +200,14 @@ def add_sdk_arguments(parser):
     parser.add_argument("--pulp-source", type=Path, required=True, help="clean tagged checkout of Pulp")
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     add_sdk_arguments(parser)
+    parser.add_argument("--release-version", choices=gate.RELEASE_VERSIONS, default=gate.VERSION,
+                        help="installer release whose SDK pin to verify")
     parser.add_argument("--diagnostic-only", action="store_true",
-                        help="permit historic SDK inputs for local diagnostics without release authority")
-    args = parser.parse_args()
+                        help="inspect without release authority (historical SDKs only for v0.0.4)")
+    args = parser.parse_args(argv)
     try:
         verify(args, diagnostic_only=args.diagnostic_only)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, EOFError,
@@ -215,3 +217,7 @@ if __name__ == "__main__":
         print("Internal SDK inspection only. No release authority.")
     else:
         print("PASS: release SDK inputs and source checkouts")
+
+
+if __name__ == "__main__":
+    main()

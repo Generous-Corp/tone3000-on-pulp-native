@@ -1,4 +1,4 @@
-"""Read-only macOS installer checks for the signed, stapled TONE3000 v0.0.4."""
+"""Read-only macOS installer checks for signed, stapled TONE3000 releases."""
 import argparse
 from contextlib import nullcontext
 import hashlib
@@ -32,6 +32,7 @@ INSTALLER_SCHEMA = "tone3000.installer-validation.v2"
 TARGET = "Tone3000Native"
 BUNDLE_ID = "com.generouscorp.tone3000.preview"
 VERSION = "0.0.4"
+RELEASE_VERSIONS = ("0.0.4", "0.0.5")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 RELEASE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 # Inspected macOS arm64 SDKs from 1.313.0 through 1.315.0 contain development reload hooks.
@@ -412,11 +413,12 @@ def provider_path(bundle, fmt, record, name):
     return library
 
 
-def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, invoke, *, wrapped):
-    check_bundle_identity(bundle, fmt)
+def check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, invoke, *, wrapped,
+                 release_version=VERSION):
+    check_bundle_identity(bundle, fmt, release_version=release_version)
     record = json.loads((bundle / "Contents/Resources/pulp-build-info.json").read_bytes(),
                         object_pairs_hook=unique_fields)
-    check_build_info(record, fmt, args, sdk_hash, vellum_hash)
+    check_build_info(record, fmt, args, sdk_hash, vellum_hash, release_version=release_version)
 
     name, digest = provider
     library = provider_path(bundle, fmt, record, name)
@@ -466,7 +468,7 @@ def parse_installer_xml(path):
     return ET.parse(path, parser=ET.XMLParser(target=InstallerTree(path.name))).getroot()
 
 
-def check_distribution(root):
+def check_distribution(root, *, release_version=VERSION):
     distribution = root / "Distribution"
     require(distribution.is_file() and not distribution.is_symlink(), "missing outer Distribution manifest")
     document = parse_installer_xml(distribution)
@@ -478,7 +480,7 @@ def check_distribution(root):
     # Pulp's combined arm64 product has no JavaScript layer, custom resources
     # or conditional selections. Validate every node and attribute it emits.
     for tag, text, attributes in (
-            ("title", f"TONE3000 {VERSION}", {}),
+            ("title", f"TONE3000 {release_version}", {}),
             ("organization", "com.pulp", {}),
             ("options", "", {"customize": "always", "require-scripts": "false",
                              "hostArchitectures": "arm64"})):
@@ -520,7 +522,7 @@ def check_distribution(root):
         # productbuild emits a second metadata-only reference for each bundle.
         if not target:
             expected = {"path": str(bundle), "id": bundle_identifier(BUNDLES[bundle]),
-                        "CFBundleVersion": VERSION, "CFBundleShortVersionString": VERSION}
+                        "CFBundleVersion": release_version, "CFBundleShortVersionString": release_version}
             require(receipt not in metadata and ref.attrib == {"id": receipt}
                     and not "".join(ref.itertext()).strip() and len(ref) == 1
                     and ref[0].tag == "bundle-version" and not ref[0].attrib
@@ -536,7 +538,7 @@ def check_distribution(root):
                         and all(value.strip() for value in pace.values()), "Distribution metadata for PACE mismatch")
             metadata[receipt] = pace
             continue
-        require(receipt not in seen and not len(ref) and ref.get("version") == VERSION
+        require(receipt not in seen and not len(ref) and ref.get("version") == release_version
                 and set(ref.attrib) == {"id", "version", "installKBytes", "updateKBytes"}
                 and re.fullmatch(r"[1-9][0-9]*", ref.get("installKBytes")) and ref.get("updateKBytes") == "0"
                 and ref.text == "#" + quote(filename),
@@ -657,17 +659,17 @@ def check_resource_inventory(bundle, fmt, *, a2_enabled, pace_enabled):
                     f"{fmt}: invalid Resources file: {entry.name}")
 
 
-def check_package_info(component, receipt, path, pace):
+def check_package_info(component, receipt, path, pace, *, release_version=VERSION):
     package = parse_installer_xml(component / "PackageInfo")
     require(package.find(".//scripts") is None, f"{component.name}: unexpected install scripts")
     require(package.tag == "pkg-info" and package.attrib == {
-        "identifier": receipt, "version": VERSION, "install-location": "/", "auth": "root", "format-version": "2",
+        "identifier": receipt, "version": release_version, "install-location": "/", "auth": "root", "format-version": "2",
         "relocatable": "false", "postinstall-action": "none", "overwrite-permissions": "true",
         "generator-version": package.get("generator-version")}, f"{component.name}: PackageInfo component identity")
     fmt = BUNDLES[path]
     identifier = bundle_identifier(fmt)
-    declaration = {"path": "./" + str(path), "id": identifier, "CFBundleVersion": VERSION,
-                   "CFBundleShortVersionString": VERSION}
+    declaration = {"path": "./" + str(path), "id": identifier, "CFBundleVersion": release_version,
+                   "CFBundleShortVersionString": release_version}
     expected = [declaration]
     if pace is not None:
         require(fmt == "AAX" and "path" in pace, "invalid PACE bundle path in Distribution metadata")
@@ -934,7 +936,8 @@ def _check_a2_calibration_evidence(receipt, found):
     return timing_gate.release_pair(receipt["timing"], records)
 
 
-def check_payloads(root, args, sdk_hash, vellum_hash, provider, *, a2_receipt=None):
+def check_payloads(root, args, sdk_hash, vellum_hash, provider, *, a2_receipt=None,
+                   release_version=VERSION):
     expected = expansion_identity(root)
 
     def unchanged():
@@ -946,7 +949,7 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider, *, a2_receipt=No
         unchanged()
         return result
 
-    components = check_distribution(root)
+    components = check_distribution(root, release_version=release_version)
     require({entry.name for entry in root.iterdir()} == {"Distribution", *components},
             "unexpected top-level component set")
     found = {}
@@ -959,7 +962,7 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider, *, a2_receipt=No
                         for item in (component / "Bom", component / "PackageInfo")),
                 f"{component.name}: unexpected component files")
         payload = component / "Payload"
-        check_package_info(component, receipt, expected_bundle, pace)
+        check_package_info(component, receipt, expected_bundle, pace, release_version=release_version)
         paths = check_bom(component, payload, inspect)
         check_bom_types(component, payload, paths, inspect)
         allowed_pace = {expected_bundle / entry for entry in PACE_ENTRIES} if pace is not None else set()
@@ -998,7 +1001,8 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider, *, a2_receipt=No
     verified_aax = None
     for path, fmt in BUNDLES.items():
         bundle, wrapped = found[path]
-        check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, inspect, wrapped=wrapped)
+        check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, inspect, wrapped=wrapped,
+                     release_version=release_version)
         check_resource_inventory(bundle, fmt, a2_enabled=a2_receipt is not None,
                                  pace_enabled=wrapped)
         # Hash the actual verified expanded bundle with the same shared
@@ -1022,15 +1026,17 @@ class ReleaseSDK(NamedTuple):
     vellum_archive_sha256: str
 
 
-# These pins identify the official build inputs. Delivery still requires
-# separately approved calibration and timing records for the actual host.
+# Official build inputs for the shipped v0.0.4 installer.
 APPROVED_SDK = ReleaseSDK(
     "1.321.0", "235132f6f963a7aed8a2f1f8505a7eb780dca90f",
     "6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624",
     "0.2.13", "9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98",
 )
+# The corrected successor SDK is intentionally closed until its independent
+# source-controlled pin is approved.
+APPROVED_SDK_V005 = None
 
-# This version offers no A2 GPU audio. The next one sets this to False and needs the measured pair.
+# Historical v0.0.4 policy. Successors have their own execution requirements.
 A2_ON_CPU = True
 
 # Retain only independently checked historical combinations for inspection.
@@ -1045,13 +1051,25 @@ DIAGNOSTIC_SDKS = frozenset({
 })
 
 
+def expected_release_version(args):
+    release_version = getattr(args, "release_version", VERSION)
+    require(release_version in RELEASE_VERSIONS, "unsupported installer release version")
+    return release_version
+
+
+def a2_on_cpu_for_version(version):
+    require(version in RELEASE_VERSIONS, "unsupported installer release version")
+    return version == "0.0.4" and A2_ON_CPU
+
+
 def verify_archive_pins(args, *, release=True):
+    release_version = expected_release_version(args)
     require(re.fullmatch("[0-9a-f]{40}", args.source) and re.fullmatch("[0-9a-f]{40}", args.pulp),
             "expected full source and Pulp commit IDs")
     require(RELEASE_VERSION.fullmatch(args.sdk), "invalid or held Pulp SDK version")
     supplied = ReleaseSDK(args.sdk, args.pulp, args.sdk_archive_sha256,
                           args.vellum_version, args.vellum_archive_sha256)
-    if not release and supplied in DIAGNOSTIC_SDKS:
+    if not release and release_version == "0.0.4" and supplied in DIAGNOSTIC_SDKS:
         return
     require(args.sdk not in HELD_SDK_VERSIONS, "held Pulp SDK version")
     require(RELEASE_VERSION.fullmatch(args.vellum_version)
@@ -1060,8 +1078,9 @@ def verify_archive_pins(args, *, release=True):
     require(HEX64.fullmatch(args.sdk_archive_sha256) and HEX64.fullmatch(args.vellum_archive_sha256),
             "expected lowercase SHA-256 SDK and Vellum archive digests")
     require(args.sdk_archive_sha256 not in HELD_SDK_ARCHIVE_SHA256, "held Pulp SDK archive")
-    require(APPROVED_SDK is not None and supplied == APPROVED_SDK,
-            "expected an approved SDK pin from an independently verified official release")
+    approved = {"0.0.4": APPROVED_SDK, "0.0.5": APPROVED_SDK_V005}[release_version]
+    require(approved is not None and supplied == approved and supplied not in DIAGNOSTIC_SDKS,
+            f"expected an approved SDK pin for installer {release_version} from an independently verified official release")
 
 
 def verify_archives(args, sdk_snapshot=None, *, release=True):
@@ -1149,12 +1168,14 @@ def require_retail_aax(record):
 
 
 def validate(args, *, inspect_only=False):
+    release_version = expected_release_version(args)
     require(re.fullmatch("[A-Z0-9]{10}", args.team), "invalid Developer ID team")
     sdk_hash, vellum_hash, (name, image) = verify_archives(args, release=not inspect_only)
     provider = name, provider_digest(image)
     a2_receipt = _read_a2_calibration_receipt(args, sdk_hash, vellum_hash)
     ancestors = snapshot_root_identity()
-    with tempfile.TemporaryDirectory(prefix="tone3000-v004-", dir=SNAPSHOT_ROOT) as directory:
+    prefix = f"tone3000-v{release_version.replace('.', '')}-"
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=SNAPSHOT_ROOT) as directory:
         pkg = Path(directory) / "installer.pkg"
         # Isolate extraction writes one level below the pinned directory so
         # its change time stays stable for the entire validation.
@@ -1182,7 +1203,8 @@ def validate(args, *, inspect_only=False):
         installer("spctl", "--assess", "--type", "install", pkg)
         installer("pkgutil", "--expand-full", pkg, root)
         bundle_inventory, verified_aax, release_pair = check_payloads(
-            root, args, sdk_hash, vellum_hash, provider, a2_receipt=a2_receipt)
+            root, args, sdk_hash, vellum_hash, provider, a2_receipt=a2_receipt,
+            release_version=release_version)
         assert_pinned()
         require(package_sha256(pkg) == digest, "package snapshot changed during validation")
         assert_pinned()
@@ -1190,7 +1212,7 @@ def validate(args, *, inspect_only=False):
     if inspect_only:
         print("Internal inspection only. No release receipt issued.", file=sys.stderr)
         return None
-    receipt = {"schema": INSTALLER_SCHEMA, "version": VERSION, "source": args.source,
+    receipt = {"schema": INSTALLER_SCHEMA, "version": release_version, "source": args.source,
                "package_size": snapshot[2], "package_sha256": digest, "pulp": args.pulp, "sdk": args.sdk,
                "sdk_archive_sha256": sdk_hash, "vellum_version": args.vellum_version,
                "vellum_archive_sha256": vellum_hash, "team": args.team,
@@ -1199,7 +1221,7 @@ def validate(args, *, inspect_only=False):
                "bundle_sha256_by_format": bundle_inventory}
     require_retail_aax(receipt)
     require_retail_bundle_inventory(receipt)
-    if A2_ON_CPU:
+    if a2_on_cpu_for_version(release_version):
         # check_payloads already refused calibration records and timing tables in all five products.
         require(a2_receipt is None, "v0.0.4 runs A2 on the CPU. Build and validate it without A2 calibration or timing.")
         receipt["a2_execution"] = "cpu"
@@ -1208,7 +1230,10 @@ def validate(args, *, inspect_only=False):
     require(a2_receipt is not None,
             "Release requires a pinned A2 calibration staging receipt and timing manifest. "
             "Use --inspect-only for uncalibrated rehearsals.")
-    require(release_pair is not None,
+    verified_names = {name for name, _ in a2_receipt["records"].values()}
+    require(isinstance(release_pair, list) and len(release_pair) == 2
+            and all(isinstance(name, str) and name in verified_names for name in release_pair)
+            and release_pair == timing_gate.supported_pair(release_pair),
             "Release requires a supported A2 Lite/Full pair on one hardware model and macOS build "
             "with 12 passing cells and 9 measured worker shapes per tier. Use --inspect-only for diagnostics.")
     receipt["a2_release_pair"] = release_pair
@@ -1243,6 +1268,8 @@ def add_calibration_arguments(parser):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("package", type=Path)
+    parser.add_argument("--release-version", choices=RELEASE_VERSIONS, default=VERSION,
+                        help="installer release version to validate")
     parser.add_argument("--package-sha256", required=True, help="pinned post-staple installer SHA-256")
     add_provenance_arguments(parser)
     add_calibration_arguments(parser)
