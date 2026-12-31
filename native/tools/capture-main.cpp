@@ -222,6 +222,16 @@ struct LevelControlsTestAccess {
         !browse.visible() || browse.label() != "Browse" ||
         (account && (!account->visible() || account->label() != "Sign In")))
       throw std::runtime_error("catalog footer was not laid out");
+    if (account) {
+      // The rendered footer action is Sign In while the shared session is
+      // still waiting for a usable access token. Clicking that stale row must
+      // not route to sign-out merely because another editor changed session
+      // state in the meantime.
+      account->on_mouse_down({account->local_bounds().width / 2, account->local_bounds().height / 2});
+      account->on_mouse_up({account->local_bounds().width / 2, account->local_bounds().height / 2});
+      if (!editor.catalogAuth_.signedIn_ || account->label() != "Sign In")
+        throw std::runtime_error("a stale Sign In footer action signed out the shared session");
+    }
     const auto check = [&](const char* state, bool previous, bool following) {
       const auto matches = [](const auto& button, bool expected) {
         return button.visible() && button.is_enabled() == expected && button.effectively_enabled() == expected &&

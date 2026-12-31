@@ -877,7 +877,10 @@ private:
 
     if constexpr (!CatalogSignIn::clientId.empty()) {
       catalogSignIn_ = addButton(*pages, "Sign In", [this] {
-        if (catalogAuth_.accountLabel() == "Sign Out") signOutCatalog();
+        // Route from the action that was rendered for this footer. A shared
+        // session may finish restoring in another editor after this button
+        // was painted, and a stale Sign In row must never sign the account out.
+        if (catalogSignIn_ && catalogSignIn_->label() == "Sign Out") signOutCatalog();
         else beginCatalogSignIn();
       }, 110);
     }
