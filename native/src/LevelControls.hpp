@@ -874,12 +874,8 @@ private:
     }, 100);
 
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      catalogSignIn_ = addButton(*pages, "Sign In", [this] {
-        // Route from the action that was rendered for this footer. A shared
-        // session may finish restoring in another editor after this button
-        // was painted, and a stale Sign In row must never sign the account out.
-        if (catalogSignIn_ && catalogSignIn_->label() == "Sign Out") signOutCatalog();
-        else beginCatalogSignIn();
+      catalogSignIn_ = addButton(*pages, "", [this] {
+        if (catalogSignIn_) activateAccount(catalogSignIn_->label(), false);
       }, 110);
     }
     catalog->add_child(std::move(pages));
@@ -973,14 +969,24 @@ private:
     refreshCatalogSignIn();
   }
 
+  void activateAccount(std::string_view displayed, bool fromMenu) {
+    // A shared session may change after painting. Never turn a stale click
+    // into the opposite action, especially a logout.
+    if (displayed.empty() || displayed != catalogAuth_.accountLabel()) return;
+    if (catalogAuth_.hasAccount()) {
+      signOutCatalog();
+      return;
+    }
+    if (fromMenu) openCatalog();
+    beginCatalogSignIn();
+  }
+
   void showAccountMenu() {
     MainScreen::MenuRows rows{{"Settings", [this] { showSettings(true); }}};
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      const auto label = catalogAuth_.accountLabel();
-      if (label == "Sign Out")
-        rows.emplace_back("Sign Out", [this] { signOutCatalog(); });
-      else if (label == "Sign In")
-        rows.emplace_back("Sign In", [this] { openCatalog(); beginCatalogSignIn(); });
+      rows.emplace_back(catalogAuth_.accountLabel(), [this] {
+        activateAccount(main_->displayedAccountLabel(), true);
+      });
     }
     main_->showAccountMenu(std::move(rows));
   }
@@ -994,7 +1000,7 @@ private:
   void finishCatalogLoginRequest() {
     const auto label = catalogAuth_.accountLabel();
     if (!catalogLogin_.take(catalogAuth_.refreshing() || label.empty(), catalogAuth_.signedIn())) return;
-    if (label == "Sign Out") {
+    if (catalogAuth_.hasAccount()) {
       // A saved account is never replaced by a new sign-in behind the user's back.
       catalogStatus_->set_visible(true);
       catalogStatus_->set_text(savedSignInUnreadable);
@@ -1185,7 +1191,7 @@ private:
   }
 
   void queueCatalogToneForSignIn(const CatalogTone& tone) {
-    if (catalogAuth_.accountLabel() == "Sign Out" && !catalogAuth_.refreshing()) {
+    if (catalogAuth_.hasAccount() && !catalogAuth_.refreshing()) {
       // A retained account that could not be restored must be repaired or
       // signed out explicitly. Do not keep retrying a catalog card every idle
       // pass while the saved-sign-in error is visible.
@@ -1242,7 +1248,7 @@ private:
       return;
     }
     if (!catalogAuth_.signedIn()) {
-      if (catalogAuth_.accountLabel() == "Sign Out") main_->setBlockInfo(savedSignInUnreadable);
+      if (catalogAuth_.hasAccount()) main_->setBlockInfo(savedSignInUnreadable);
       else main_->setBlockInfo("Sign in to TONE3000 to see tone details.", true);
       return;
     }
@@ -1297,8 +1303,7 @@ private:
       };
       return false;
     }
-    showMainNotice(catalogAuth_.accountLabel() == "Sign Out" ? savedSignInUnreadable
-                                                             : "Sign in to switch catalog models");
+    showMainNotice(catalogAuth_.hasAccount() ? savedSignInUnreadable : "Sign in to switch catalog models");
     return false;
   }
 
