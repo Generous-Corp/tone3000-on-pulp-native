@@ -1,5 +1,20 @@
 # TONE3000 GPU release status
 
+## 2026-12-31 bounded A2 provider status sweep
+
+A bounded read-only sweep of M5, M5s and public Pulp found no newer admitted
+A2 calibration or measured-timing handoff. The latest public Pulp release is
+v1.331.0, published at 2026-12-31T00:29:31Z, with Darwin arm64 asset digest
+`sha256:4649274062832e76a13a3bb969804704bfbcfaaf7dda00f0aa6ecccbe8eef153`.
+Its release notes contain no A2/provider/calibration change, and the bounded
+open-PR title scan found zero matching Pulp PRs. The owner remains the
+M5s/Pulp provider coordinator. The next required artifact is a corrected
+SDK/provider handoff containing an admitted calibration record, measured timing
+table and host-delivery proof. No ETA is recorded. The 6,386-byte receipt is
+`docs/release-evidence/receipts/v005-a2-provider-status-sweep-20261231.log`,
+SHA-256 `0b7c5f2f7b47cac4875cac7d1f0c07aee210bf68273fe216d91ecfbbcdb75ee3`.
+This sweep does not qualify A2 realtime GPU support.
+
 ## 2026-12-31 merged-main benchmark harness rerun
 
 The reusable benchmark harness was rerun from source
