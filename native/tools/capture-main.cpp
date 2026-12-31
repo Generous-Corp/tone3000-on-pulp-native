@@ -226,6 +226,13 @@ struct LevelControlsTestAccess {
 
     editor.catalogAuth_.signedIn_ = false;
     editor.catalogAuth_.account_ = CatalogSession::Account::saved;
+    editor.catalogAuth_.refreshing_ = true;
+    editor.queueCatalogToneForSignIn(tone);
+    if (!editor.pendingCatalogTone_ || editor.pendingCatalogTone_->id != tone.id ||
+        editor.pendingCatalogTone_->title != tone.title)
+      throw std::runtime_error("retained catalog tone was lost during saved-sign-in restore");
+    editor.catalogAuth_.refreshing_ = false;
+    editor.pendingCatalogTone_.reset();
     editor.signIn_->set_visible(true);
     editor.catalog_->set_visible(false);
     editor.queueCatalogToneForSignIn(tone);
