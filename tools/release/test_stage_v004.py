@@ -1089,6 +1089,16 @@ file(WRITE "${REPORT}" "${REPORT_JSON}")
                 self.check()
             self.assertFalse(self.args.stage.exists())
 
+    def test_au_registration_tracks_explicit_release_version(self):
+        bundle = self.records["AU"].parents[2]
+        path = bundle / "Contents/Info.plist"
+        info = plistlib.loads(path.read_bytes())
+        info["AudioComponents"][0]["version"] = 5
+        path.write_bytes(plistlib.dumps(info))
+        with self.assertRaisesRegex(ValueError, "AUv2 registration"):
+            stage.check_au_registration(bundle)
+        stage.check_au_registration(bundle, release_version="0.0.5")
+
     def test_required_distribution_material_must_match_source(self):
         self.assertEqual(len(stage.DISTRIBUTION_RESOURCES), 15)
         for name in ("LICENSE", "upstream-source.json", "ModelNotices/NAM-A2-Notice.txt"):

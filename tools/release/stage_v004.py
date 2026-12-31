@@ -647,7 +647,7 @@ def a2_calibration_receipt(args, sdk, provenance, inventories):
     return (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
-def check_au_registration(bundle):
+def check_au_registration(bundle, *, release_version=gate.VERSION):
     info = gate.read_info_plist(bundle / "Contents/Info.plist")
     require(not any(key.startswith(("AudioComponents-", "AudioComponents~")) for key in info),
             "unexpected qualified AUv2 registration")
@@ -655,9 +655,10 @@ def check_au_registration(bundle):
     require(info.get("CFBundlePackageType") == "BNDL" and isinstance(units, list)
             and len(units) == 1 and isinstance(units[0], dict), "expected one AUv2 registration")
     unit = units[0]
+    au_version = int(release_version.rsplit(".", 1)[1])
     require(unit.get("type") == "aufx" and unit.get("subtype") == "TnPv"
             and unit.get("manufacturer") == "Gnrs" and unit.get("factoryFunction") == "Tone3000NativeAUFactory"
-            and type(unit.get("version")) is int and unit["version"] == 4
+            and type(unit.get("version")) is int and unit["version"] == au_version
             and unit.get("sandboxSafe") is True, "incorrect AUv2 registration")
 
 
@@ -852,7 +853,7 @@ def stage(args):
             else:
                 gate.check_bundle_identity(copy, fmt, release_version=version)
             if fmt == "AU":
-                check_au_registration(copy)
+                check_au_registration(copy, release_version=version)
             image = expected_code[0].read_bytes()
             require(hashlib.sha256(image).hexdigest() == checksums[fmt],
                     f"{fmt}: executable differs from the governed build")
