@@ -32,19 +32,25 @@ Astra also returned an exact-head PASS for this revision. Its review receipt
 SHA-256 is
 `3f0267c71f5ac96b29d4645134b5d06fb07319e4e8e28ac28b8100cbb0c3d918`.
 
-Ready-for-review and unarmed [PR 282](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/282)
-is at repaired head
+The initial [PR 282](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/282)
+head
 [`f6ef108682419757c4bd181907ed70b7b19332a0`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f6ef108682419757c4bd181907ed70b7b19332a0)
-for the bytes-only A2 worker-review verifier. The focused command
+for the bytes-only A2 worker-review verifier was superseded by the coverage
+repair recorded below. Its focused command
 `PYTHONPATH=tools python3 -B -m unittest -v tools.release.test_a2_worker_review tools.release.test_a2_measured_timing tools.release.test_stage_a2_timing tools.release.test_verify_v004_publication`
 ran 121 tests with one documented incremental-build skip and no failures.
 The transcript SHA-256 is
 `94e41cee3567c19009988523ce4dd00296b98496fe8bdf7667e7bc47ea3950e5`.
-At this head CodeQL, Linux and all three analysis jobs are green, while the
-native macOS and Windows checks remain pending. Astra returned an exact-head
-PASS for the repaired revision. Its review receipt SHA-256 is
+The initial Astra review receipt SHA-256 is
 `ffa8df73afcbc9bf3e6b5d3d007ed82309a0726c2c7c109b38d807d264794319`.
-PR 282 remains unarmed pending standing exact-head review. These plan and verifier tests are
+The repaired head's exact verifier receipt SHA-256 is
+`01ca3b12642a97ad79145e0524ae22ea061ed928ed454fcb822eb22461c0bba4`, its
+expanded test receipt SHA-256 is
+`11b9f899f94fa1dbf81d6c3c821393b7753787fb157307db98bffaedc866385e`, and
+the governed build log SHA-256 is
+`9c2b7155333d9df11dc4a14f725ab29bbf52bcafe5b082c6b5fc92b9374cb0de`.
+PR 282 was merged after the repaired exact-head review as recorded below.
+These plan and verifier tests are
 provenance and fail-closed checks only. They do not provide calibration bytes,
 admit a realtime GPU stream, or establish A2 realtime support, live-host
 behavior, signing, notarization or publication.
