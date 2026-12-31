@@ -42,10 +42,21 @@ class Checklist(unittest.TestCase):
                 result = subprocess.run([sys.executable, "-E", "-s", "-B", str(Path(__file__).with_name(name + ".py")),
                                          "--help"], text=True, capture_output=True, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                if name in ("validate_v004", "verify_v004_publication"):
+                if name == "verify_v004_publication":
+                    self.assertIn("--a2-cpu-check-sha256", result.stdout)
+                    self.assertNotIn("--a2-timing-manifest-sha256", result.stdout)
+                    successor = subprocess.run(
+                        [*result.args[:-1], "--release-version", "0.0.5", "--help"],
+                        text=True, capture_output=True, check=False)
+                    self.assertEqual(successor.returncode, 0, successor.stderr)
+                    for option in ("--a2-timing-manifest-sha256", "--a2-calibration-receipt-sha256",
+                                   "--a2-lite-collection-sha256", "--a2-full-collection-sha256"):
+                        self.assertIn(option, successor.stdout)
+                        self.assertNotIn(option, result.stdout)
+                elif name == "validate_v004":
                     self.assertIn("--a2-timing-manifest-sha256", result.stdout)
                     self.assertIn("--a2-calibration-receipt-sha256", result.stdout)
-                    self.assertEqual("--a2-cpu-check-sha256" in result.stdout, name == "verify_v004_publication")
+                    self.assertNotIn("--a2-cpu-check-sha256", result.stdout)
                 elif name == "stage_v004":
                     for flag in ("--a2-timing-manifest", "--a2-timing-manifest-sha256",
                                  "--a2-calibration-manifest", "--a2-calibration-manifest-sha256",

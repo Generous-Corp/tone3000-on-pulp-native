@@ -5,8 +5,8 @@ versions without `v`, and the expected Developer ID team. Retain both original a
 Take approved SHA-256 values from the Pulp release record and its Vellum lock file.
 Never derive them from the inputs under test.
 
-The build, staging, installer, live-host and publication checks share one
-`APPROVED_SDK` entry. [Pulp 1.321.0](https://github.com/Generous-Corp/pulp/releases/tag/v1.321.0)
+The v0.0.4 build, staging, installer, live-host and publication checks use
+the historical `APPROVED_SDK` entry. [Pulp 1.321.0](https://github.com/Generous-Corp/pulp/releases/tag/v1.321.0)
 [locks Vellum 0.2.13](https://github.com/Generous-Corp/pulp/blob/235132f6f963a7aed8a2f1f8505a7eb780dca90f/pulp.lock).
 Keep both the source and Dawn stamp checks and the full marker scan.
 The SDK pin alone does not qualify realtime A2 on any host.
@@ -88,7 +88,8 @@ It ships no A2 calibration record or timing table. Verify A2 Lite and Full on
 the CPU with GPU off and on, and record the displayed reason.
 
 For v0.0.5, pass `--release-version 0.0.5` explicitly to the SDK preflight,
-staging tool, installer validator, live preflight and live receipt verifier.
+staging tool, installer validator, live preflight, live receipt verifier
+and publication checker.
 Keep the historical v0.0.4 setting and SDK pin unchanged. The successor requires
 its own SDK approval, the ordered Lite/Full calibration pair, the measured
 timing manifest, and all 90 live cells for each required collection. A private
@@ -135,7 +136,10 @@ For v0.0.5 set `APPROVED_SDK_V005` in `validate_v004.py` only after independent
 verification. Keep `APPROVED_SDK` for v0.0.4. Record one `ReleaseSDK` with the official
 version, tagged source commit, macOS arm64 archive digest, locked Vellum
 version and Vellum archive digest. Verify the capabilities against that
-specific release, including its source and Dawn stamps. Update the five expected fields in
+specific release, including its source and Dawn stamps. Record the independently
+verified SDK version, Pulp commit and Dawn revision in
+`APPROVED_SDK_STAMPS_V005` in [the publication checker](verify_v004_publication.py).
+Both successor approvals start unset. Update the five expected fields in
 `test_validate_v004.py`, add the verified archive evidence to this README, and
 retain the historical 1.319.0 and 1.320.0 evidence. Do not authorize a later
 version by changing test fixtures or by rehashing an input archive.
@@ -182,8 +186,17 @@ timing table and compare the eligible pair with the installer receipt. Each
 tier must pass all 12 cells and have nine usable worker shapes on the same
 hardware model and macOS build.
 
-The checker requires the release ID, both asset IDs and exact names `TONE3000-0.0.4.pkg` and
-`TONE3000-0.0.4.pkg.sha256`. The checksum must contain the lowercase package
+For v0.0.5, pass the ordinary collection and its digest as above. Also pass
+`--a2-lite-collection`, `--a2-lite-collection-sha256`, `--a2-full-collection`
+and `--a2-full-collection-sha256`. Supply independent pins for both collections.
+Each collection must cover 90 cells on the same installer. The tier checks
+also verify callback captures against the installed calibration and timing.
+Run `python3 -B tools/release/verify_v004_publication.py --release-version 0.0.5 --help`
+for the complete argument list. CPU sound reports cannot qualify this release.
+
+The checker requires the release ID, both asset IDs and exact names
+`TONE3000-<version>.pkg` and `TONE3000-<version>.pkg.sha256`.
+The checksum must contain the lowercase package
 digest, two spaces, the package name and one newline. A draft may lack a tag.
 The published tag must point directly to the approved commit. This check never
 uploads, edits, publishes or locks a release.
