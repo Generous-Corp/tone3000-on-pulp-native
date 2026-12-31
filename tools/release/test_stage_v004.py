@@ -1098,6 +1098,9 @@ file(WRITE "${REPORT}" "${REPORT_JSON}")
         with self.assertRaisesRegex(ValueError, "AUv2 registration"):
             stage.check_au_registration(bundle)
         stage.check_au_registration(bundle, release_version="0.0.5")
+        info["AudioComponents"][0]["version"] = 1 * 65536 + 2 * 256 + 3
+        path.write_bytes(plistlib.dumps(info))
+        stage.check_au_registration(bundle, release_version="1.2.3")
 
     def test_required_distribution_material_must_match_source(self):
         self.assertEqual(len(stage.DISTRIBUTION_RESOURCES), 15)
