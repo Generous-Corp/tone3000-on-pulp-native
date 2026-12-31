@@ -1,10 +1,176 @@
 # TONE3000 GPU release status
 
+## 2026-12-31 v0.0.5 verification in progress
+
+[Public v0.0.4](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.4)
+is still the latest release. The existing v0.0.5 tag object `2b21ab860e1b4472e01f8bab202349fa197058fc`
+points at [an earlier candidate](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f).
+It predates the account and Settings repairs. Keep its receipts separate.
+A successor needs a distinct, reviewed source reference and new signing,
+notarization, stapling, Gatekeeper and live Logic, REAPER and Pro Tools checks
+against the same installed bytes. No v0.0.5 publication is recorded.
+
+### Catalog and package checks
+
+The registered client configuration matched all five signed v0.0.4
+executables. The clean [validation source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3c5fd81f3b60875f2a23f32dc126608a5cc3c0ab)
+passed the pinned SDK preflight and all 117 library marker checks. Pulp
+1.321.0 came from [the approved commit](https://github.com/Generous-Corp/pulp/commit/235132f6f963a7aed8a2f1f8505a7eb780dca90f)
+with archive SHA-256 `6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624`.
+The Vellum 0.2.13 archive SHA-256 was
+`9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`.
+The preflight log SHA-256 was `450aa60213d37250d51373fcd476b71881624ae4bb3516d74055035755060bfe`.
+
+[The account menu repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/253)
+restores the original Login and Logout labels and fills the open menu after
+the account check returns. On the parent with only the new tests applied,
+catalog restore, delayed menu navigation, presets and Block Info each exited 1.
+The full-index test diff SHA-256 was `9c36e3fbd070710a1e4476146ea280971196ccb0e2fa1c6d86d68bd9723b5978`.
+The [first repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/aafcb89906fc05f15fa6e9ef8d41ae390dd00704)
+passed the governed arm64 M3 build, side-effect guard, catalog restore and
+11 editor checks. The before and after logs had SHA-256
+`a2216f641f4f60891c84b1af78b38defcfdbbe34a03b5c73c41bd79076e46880` and
+`0b1a085553343c99dea232081fe88b2dc2b683c06be0c0b31862ebef1c92bc61`.
+The [second repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/33b7548fc36ee0fc76c1a4fa68bb58e161b00710)
+isolated the offline editor client from the product definition and guarded
+stale actions after another instance changes the shared session. All seven
+CI checks passed on this revision. The [next test](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/6199a5321ed48ed681cf95a6bd76c9937e7ec601)
+clicked the actual account menu before the next editor refresh. A peer signed
+in or out after the row appeared. Each stale click dismissed the menu without
+starting authorization, opening the catalog or signing out. Both governed
+M3 runs passed the catalog guard, restore and 11 editor checks. Their log
+SHA-256 values were `e50f2ee9048fdd8428e70f152b2adb359e321baffff3b8b645606a433598d2e5`
+and `3cf5e17884a9a9744e5c4ab7d40368963fc1c1d4fe9a772580b8e05b7434d7b0`.
+These runs used an offline test client. Check a retained account in a fresh
+host process before publication.
+
+The [account changes merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/5b54c5c962a9ec8de0f12689f1a1b0a72bf7350e)
+with all seven checks passing and the reviewed source tree intact. For the
+successor, use the first official macOS SDK containing the
+[Pulp HTTPS response and upload fixes](https://github.com/Generous-Corp/pulp/pull/14603).
+Repeat the archive, provider, marker and provenance checks on that SDK and
+its own locked Vellum release. Treat the earlier 1.321.0 run as a rehearsal.
+
+### macOS artwork
+
+The [bundle icon repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/254)
+binds both optional AUv3 targets and checks the icon declaration in each
+shipped format that supplies its own artwork. The [reviewed source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b4d33a8dd12c5fd13ee5f088a13d23c6246456d8)
+passed Astra review. The original [macOS artwork](https://github.com/tone-3000/tone3000-plugin/blob/39e00606870ef0532c8020a029fde9e1d922106f/plugin/icon/icon-macos.png)
+and native PNG have SHA-256 `26a3b85d670cf9327a65ad75dd6a9ff45037f7352b8f47c0822285473b74ac85`.
+The v0.0.4 installer and installed v0.0.5 candidate already contain matching
+99,863-byte ICNS files in Standalone, AUv2, VST3 and CLAP, with SHA-256
+`89956d9e94353a6f91d4bb44376dc74d6a82c6e6b3e4daea7435bf304e31742c`.
+AAX leaves the file icon to Pro Tools. macOS resolved the expected icon for the
+standalone and a generic one for an older v0.0.1 AUv3 test host lacking both
+the resource and the declaration.
+
+The [upstream v0.0.14 installer](https://github.com/tone-3000/tone3000-plugin/releases/tag/v0.0.14)
+had 82,972,750 bytes and SHA-256
+`803cbf97d9aca03a72e710a9a0836678328a4d048c5acd7d04585ccf1ea22cf0`.
+The two standalone icons contain byte-identical 1024-pixel images with
+SHA-256 `52bd49ee7cb6681c03e37a2dabff3765514eb6d5a4eb467f4e7f93e63f71e816`.
+Their 512-pixel images differ. The upstream CLAP includes CLAP artwork and
+its AAX includes TONE3000 artwork. The two distributions therefore differ
+by format.
+
+The governed M3 AUv3 build completed 81 of 81 steps. The app and embedded
+extension resolved the same ICNS. The build log SHA-256 was
+`ed8b04f6fa7f243b05f6a66a664b86e226b74b431660ea34621020fbaad804ab`.
+The offline distribution, staging and validation suite ran 234 tests with
+three skips and zero failures. Log SHA-256
+`5212323722ddb6190679e40f668b362e5a151a3488d310eafdc3474d1fc97261`.
+The five-format release excludes this optional AUv3 preview.
+The [merged change](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/4503be9843e8da65560c8ab688fd216441aa213a)
+has the same patch as the reviewed branch.
+
+### GPU status and worker lifetime
+
+[CPU status](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/255)
+keeps the passive A2 footer neutral when the provider API is unavailable.
+Audio Stats retains the reason. The editor assertion failed before the
+repair and passed on the [reviewed head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c716322302d9ff0b87494fbe79b065b338059135).
+The [merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/6b99d0faefda01aa1bd3376a4587ae9e87077c19)
+preserves the same patch. The before and after logs had SHA-256
+`06cf47169dbc892a657f9554150317789efa620ec38d6c1d64126ad959a84dad` and
+`3be828a07b38ab2d2a77dff0f836dd0af3b3e8b3982881d7e1a0cb39ba8e0edb`.
+
+The [worker shutdown repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/256)
+joins the worker before destroying the members its last pump can use.
+Direct reset previously reached member destruction with the worker running.
+The [reviewed change](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c517ff79109c59cfd0fc0f618d0dc9d7d35925c3)
+passed both worker and adapter checks under ThreadSanitizer, including
+2,048 lifecycle iterations and nine CPU timing cases. Before and after
+log SHA-256 values were
+`6947fcc82140ff8f9dbc8de6dd1d62e462545f2b227134592b715cb7ab0003f9` and
+`41ae222bb53645f928fa9bc39c2494cf68370fc6b6e304f29d0af8cd21bf9769`.
+The [merged patch](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b3ec7fb61b0a4ec7c1f6b80be67ad5c6426d1232)
+matches the reviewed patch. These checks do not reproduce a host crash or
+qualify GPU playback.
+
+### Five-format integration rehearsal
+
+The [integration receipt](release-evidence/receipts/v005-20261231-integration.log)
+(SHA-256 `b028a7a5bb739798c8943a3ca26542dd2b8309c4be38350409edd201b12fe5b2`) covers
+that merge on Mac15,14 with macOS 27.3.1 build 26C91, Pulp 1.321.0 and
+Vellum 0.2.13. The governed build completed 249 steps. The first receipt
+script looked for the standalone in a subdirectory. After correcting that
+path, all five executables passed the registered client and marker checks.
+Their hashes matched before and after 32 checks. These included Settings,
+Escape, SPREAD, offline account restoration, CLAP and VST3 state restoration,
+and A2 Lite and Full CPU restoration at 44.1, 48 and 96 kHz. The GPU
+double-miss test exercises deliberate faults. Live DAW checks, signing and
+release qualification remain open.
+
+### A2 delivery remains unqualified
+
+The diagnostic session API and the calibrated realtime node have different
+contracts. The SDK flag `exact_provider_proof` selects a separate proof test.
+Neither that flag nor a private probe establishes delivery in a plugin.
+The release still needs reviewed calibration and timing evidence for each
+enabled target, the full runtime matrix and live plugin results. Keep CPU as
+the default and do not advertise A2 GPU.
+
+A private 48 kHz, 128-frame, four-instance smoke passed both tiers for 256
+callbacks. Its manifest SHA-256 was `d87125e321c5978c26412687d5671a4be36fa4267aa0332b0323479f8833836f`.
+A [separate loaded-system diagnostic](release-evidence/receipts/v005-20261231-loaded-smoke.log)
+on Mac17,7 with macOS build 26C62 passed 24 of 36 short cells. Twelve cells
+reported GPU deadline refusals. Two had dropouts. The lane sums were 21
+dropouts and 1,671 fallback blocks despite zero synthetic host callback
+overruns. These runs used a diagnostic gap of one second. They cannot qualify
+a timing table or identify the cause of the failures. Preserve all failed
+cells and distinguish worker timing from host callback time in the next run.
+
+A [second loaded-system run](release-evidence/receipts/v005-20261231-loaded-delivery.log)
+on the same earlier product with additional counters passed 23 of 36 cells.
+Of 90 lanes, 30 reported a missing result at callback start. Each affected
+lane had three more submissions than recorded worker enqueues. Across the
+run, 26,395 recorded enqueues were accepted, zero were rejected, and none
+of the late reports came from the worker. The totals were 119 dropout
+blocks, 1,294 fallback blocks and zero synthetic callback overruns. The
+one-minute load average at cell start ranged from 150.82 to 200.43.
+
+The new counters locate the point of refusal. They cannot separate GPU
+execution time from delays in collecting or publishing a result. Following
+review, the diagnostic rejects contradictory pairing counts and impossible
+enqueue timings even during a disturbance. The offline suite passed 103 tests
+(log SHA-256 `819d16d9ac5d470cbb05088660e1df894b016a6e118fa66829b8cbcd8830e974`).
+Rechecking every captured row preserved all 13 failures. Further review
+found a remaining classification issue with malformed traces during a
+disturbance. Neither short run can replace a qualified 36-cell measurement
+on the target build.
+
+The first run recorded 5,032 protected CPU blocks across the affected
+lanes and the second recorded 5,862. Of the 43 lanes with exactly 51 fallback
+blocks across both runs, 42 entered protected CPU processing. Fallback
+counts alone understate the time spent off the GPU. Failure in the same
+test case does not establish simultaneous refusal across instances.
+
 ## 2026-12-31 public v0.0.4 reconciliation
 
 TONE3000 v0.0.4 is publicly published at https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.4. The exact macOS arm64 installer is `TONE3000-0.0.4.pkg`, 95,230,327 bytes, SHA-256 `b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae`, built from source `ddde6fd3e75fee6523d4854cf436ae772aa7c78a` with Pulp SDK 1.321.0 and Vellum 0.2.13. The release package contains Standalone, AUv2, VST3, CLAP and AAX. Apple notarization and stapling passed, and the AAX carries the PACE signature without Fusion copy protection. Exact metadata is retained in `docs/release-evidence/receipts/v004-public-reconciliation-20261231.log`.
 
-The public release scope is A2 on CPU and optional A1 GPU with CPU fallback. A2 realtime GPU remains unclaimed because the public Pulp 1.332.0 SDK still reports `exact_provider_proof=false` and its A2 session is diagnostic and uncalibrated. The release notes report a Logic hand-check and the automated CPU matrix. They do not report manual REAPER, Pro Tools or Standalone checks. The current-main diagnostic build and later workflow repair are follow-up work and must not be confused with the published v0.0.4 bytes.
+The public release scope is A2 on CPU and optional A1 GPU with CPU fallback. A2 realtime GPU delivery lacks the required calibration, timing and host receipts. The release notes report a Logic hand-check and the automated CPU matrix. They do not report manual REAPER, Pro Tools or Standalone checks. The current-main diagnostic build and later workflow repair are follow-up work and must not be confused with the published v0.0.4 bytes.
 
 ## 2026-12-31 current-main validation and PR249
 
@@ -12,7 +178,7 @@ The validation source head was `0261d8a2a58a959105c0d459bac25a46f4c7686a`. Its f
 
 PR249 merged at exact reviewed head `6fe181aeaff17b59a4a7ee6261316a7497f26096`. It repairs AUv2 release-version packing to Pulp's `major*65536 + minor*256 + patch` representation and adds direct `1.2.3 => 66051` coverage. Astra passed the exact head. The standing reviewer approved the code, while macOS and Windows checks were still running when recorded. The steward merged the approved green head. No self-merge was performed.
 
-A governed v0.0.4 format and test build was started from the pre-merge validation source with an explicitly non-registered `local-development` catalog identifier for diagnostic compilation only. It is not a shippable build and no completion artifact is reported yet. A registered-client rebuild from current main is still required. The public Pulp 1.332.0 preflight still has `exact_provider_proof=false`, so A2 realtime remains unclaimed. Corrected-head signing, notarization, stapling, Gatekeeper verification, exact-byte Logic/REAPER/Pro Tools receipts and publication remain open.
+A governed v0.0.4 format and test build was started from the pre-merge validation source with an explicitly non-registered `local-development` catalog identifier for diagnostic compilation only. It is not a shippable build and no completion artifact is reported yet. A registered-client rebuild from current main is still required. The public Pulp 1.332.0 preflight alone cannot establish A2 realtime delivery. Corrected-head signing, notarization, stapling, Gatekeeper verification, exact-byte Logic/REAPER/Pro Tools receipts and publication remain open.
 
 ## 2026-12-31 public Pulp 1.332.0 A2 preflight
 
@@ -696,9 +862,8 @@ The A2 header is 11,049 bytes with SHA-256
 The SDK provenance reports `shared_provider=true` and
 `exact_provider_proof=false`. The header labels `GpuA2Session` diagnostic and
 uncalibrated, serialized non-realtime work. It explicitly requires a
-non-realtime dispatcher and does not qualify a realtime deadline. This SDK is
-therefore not a corrected A2 realtime provider artifact and was not used to
-rebuild or publish v0.0.4. The private blocking-readback probe remains
+non-realtime dispatcher and does not qualify a realtime deadline. This inspection did not verify the separate calibrated realtime node.
+The SDK was not used to rebuild or publish v0.0.4. The private blocking-readback probe remains
 non-qualifying evidence.
 
 ## 2026-12-30 post-merge admission and public-byte verification
