@@ -1,5 +1,62 @@
 # TONE3000 GPU release status
 
+## 2026-12-31 merged-main non-provider checks
+
+The clean `origin/main` source head `4ffe470d34697db3f642bed619ea70e9feb10701`
+passed the host-independent validator and benchmark checks. The release
+validator ran 334 tests in 277.628 seconds with two documented skips and exit
+code 0. The benchmark harness ran 35 tests in 1.832 seconds with exit code 0,
+and the hosted-GPU comparison harness ran 29 tests in 7.800 seconds with exit
+code 0. The retained combined receipt is the external artifact
+`artifacts/nonprovider-check-20261231/validator.log`, 4,438 bytes, SHA-256
+`ef10d048025c4b8c46be44103c5a81f8e0a4d52925c20523f05888cf8c27b342`.
+These are validator, benchmark and host-independent checks only. They do not
+provide an admitted A2 provider, realtime GPU support, live-host behavior,
+signing, notarization or publication evidence.
+
+The clean-main UX and bundle-hash harnesses also passed without making live
+claims. `test_prepare_live_host_verification.py` passed 52 tests and
+`test_tone3000_bundle_hash.py` passed 15 tests. Its manifest is explicitly
+`prepared_only` with `live_host_verification=false` and `realtime_a2=false`.
+The retained external receipt is
+`artifacts/nonprovider-check-20261231/ux-harness.log`, 9,492 bytes, SHA-256
+`254cbea2f146a1d79b68ebfac827b486a8961ab6230b39cbb7f4a45426c52aee`. It
+records inventory and a test matrix only. It does not launch Logic, REAPER or
+Pro Tools, render audio, or qualify A2 realtime support.
+
+## 2026-12-31 PR235 and PR236 exact-head admission
+
+PR236 (`fix/t3k-manual-signin-preserve`) is merged. Its original exact reviewed
+head was `e12c97904eefc947399ee7c48edabd56671c9048`, and its merge commit on
+`origin/main` is `e736a8cd2f2294fe95c8433fd3c455f403848a38`. The focused
+governed capture proof reported `--check-editor-manual-sign-in-tone PASS`,
+`--check-editor-sign-in-retry PASS`, `--check-editor-settings-escape PASS`,
+and `--check-editor-catalog-navigation PASS`. The capture binary used for that
+proof was SHA-256
+`ada7aac3cb0fa2fc44b49b4bb070edbb40b81e7b6b7c5cce711ef2f7f0700456`.
+
+The follow-up repair was PR238 (`Stop retrying refused saved catalog sign-in`)
+at exact head `54a8d1b2e88c052eab96ddae9266783b9bae55bf`. It removes the
+idle-pass requeue and extends the focused test to successful refresh, Back
+cancellation and refusal. The steward merged it at
+`4ffe470d34697db3f642bed619ea70e9feb10701`. The earlier PR236 head and merge
+remain historical provenance for the initial manual-sign-in behavior. These
+changes preserve the literal `Sign In` / `Sign Out` interaction and make no A2
+realtime claim.
+
+PR235 (`docs/t3k-a2-policy-rerun-repair-20261231`) was merged at
+`34a7813d6e973b53cd83f159bcf912f8455023b8` from exact reviewed head
+`95242f1b2405fee50630740bcf17e30e027ab22e`. Its committed receipt
+`docs/release-evidence/receipts/v005-a2-policy-tests-20261231.log` is 35,753
+bytes with SHA-256
+`c67adadb97a80c6986b2c1f05af5c6b6a5cf338aab805eed64372ab2b8a70820` and
+records 261 tests in 117.176 seconds with four documented skips and exit code
+0. The standing reviewer posted `APPROVE` for that exact head. No Astra
+exact-head verdict is present in the PR's review or issue-comment records, so
+this ledger does not record an Astra verdict for PR235. Its evidence remains
+policy and validator evidence only and does not qualify A2 realtime GPU
+support, signing, notarization or publication.
+
 ## 2026-12-31 merged-main A2 policy and release-validator rerun
 
 The clean merged source head `23fd2ecc73250b9aa742bcf1eac07f83dd186e23`
