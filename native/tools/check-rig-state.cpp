@@ -304,6 +304,7 @@ void checkSparseIrTails() {
         {0, {.75f, -.5f}}, {127, {-.25f, .125f}}, {128, {.5f, .25f}}, {129, {.125f, -.375f}},
         {block - 1, {.25f, -.5f}}, {block, {-.125f, .25f}},
         {split - 1, {-.375f, .5f}}, {split, {.25f, -.125f}}, {split + 1, {.5f, .375f}},
+        {6144, {-.25f, .5f}}, {8192, {.125f, .375f}}, {10240, {.375f, -.25f}},
         {late - 1, {.125f, -.25f}}, {late, {-.5f, .375f}}, {frames - 1, {.375f, -.625f}}});
     for (std::size_t i = 0; i < taps.size(); ++i) {
       require(taps[i].frame < frames, "Sparse IR tap fell outside the kernel");
@@ -356,6 +357,55 @@ void checkSparseIrTails() {
         start = stop;
       }
     }
+  }
+}
+
+// Large opposite sections cancel at steady state. Losing every small
+// contribution in a float accumulator exceeds the wet and mixed tolerances.
+void checkLongIrCancellation() {
+  constexpr unsigned length = 462848;
+  auto wav = stereoWav(length);
+  for (unsigned channel : {0u, 1u}) {
+    setSample(wav, 0, channel, -.125f);
+    setSample(wav, length - 1, channel, .125f);
+    for (unsigned i = 0; i < 2048; ++i) {
+      setSample(wav, 128 + i, channel, -1.f / 128);
+      setSample(wav, 6144 + i, channel, 1.f / 128);
+    }
+    for (unsigned j = 1; j <= 54; ++j)
+      setSample(wav, 4224 + j * 8192, channel, 0x1p-20f);
+  }
+  t3k::CabinetStage stage;
+  stage.load(wav);
+  stage.prepare(48000);
+  constexpr float wet = .5f * 54 * 0x1p-20f;  // Stereo energy is below one.
+  constexpr float mixed = (.5f + wet) * .5f;
+  double worstWet = 0, worstMixed = 0;
+  for (unsigned frame = 0; frame <= 480000; ++frame) {
+    const double left = stage.processWet(.5f, 0);
+    const double right = stage.process(.5f, 1);
+    if (frame + 1 < length) continue;
+    require(std::isfinite(left) && std::isfinite(right), "Nonfinite long IR output");
+    worstWet = std::max(worstWet, std::abs(left - wet));
+    worstMixed = std::max(worstMixed, std::abs(right - mixed));
+  }
+  std::cout << "Long IR cancellation error wet=" << worstWet << " mixed=" << worstMixed << '\n';
+  require(worstWet <= tolerance && worstMixed <= tolerance, "Long IR lost quiet taps under cancellation");
+}
+
+void checkIrReloadBeforePrepare() {
+  t3k::CabinetStage stage;
+  for (const auto length : {129u, 48001u, 129u}) {
+    auto wav = stereoWav(length);
+    setSample(wav, 0, 0, .25f);
+    setSample(wav, length - 1, 1, -.25f);
+    stage.load(wav);
+    require(!stage.active(), "Reload left stale convolution active");
+    for (unsigned i = 0; i < 256; ++i)
+      require(stage.process(.5f, 0) == .5f && stage.processWet(-.25f, 1) == -.25f,
+              "Unprepared reload entered previous convolver");
+    stage.prepare(48000);
+    require(stage.active(), "Valid IR did not reactivate");
   }
 }
 
@@ -2825,6 +2875,8 @@ int main(int argc, char** argv) {
   }
   try {
     ir_test::checkSparseIrTails();
+    ir_test::checkLongIrCancellation();
+    ir_test::checkIrReloadBeforePrepare();
     ir_test::checkIrReprepareAtPartitionBoundary();
     ir_test::checkResampledIrTail();
     ir_test::checkDenseIrMix();
