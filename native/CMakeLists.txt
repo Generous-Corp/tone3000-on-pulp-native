@@ -102,7 +102,12 @@ else()
                 "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
             target_link_libraries(tone3000-capture-main PRIVATE tone3000-controls skia::skia Tone3000Native_Core Pulp::host)
             target_compile_features(tone3000-capture-main PRIVATE cxx_std_23)
-            target_compile_definitions(tone3000-capture-main PRIVATE PULP_PLUGIN_VERSION="${_plugin_version}")
+            # The capture harness must exercise the catalog footer and its
+            # stale-session click path. Keep the registered client out of this
+            # test binary and use the existing offline fixture instead.
+            target_compile_definitions(tone3000-capture-main PRIVATE
+                PULP_PLUGIN_VERSION="${_plugin_version}"
+                T3K_CATALOG_CLIENT_ID="offline-test")
         endif()
         set(T3K_CATALOG_CLIENT_ID "$ENV{T3K_CATALOG_CLIENT_ID}" CACHE STRING "Public TONE3000 OAuth client identifier")
         if(NOT T3K_CATALOG_CLIENT_ID MATCHES "^[A-Za-z0-9._~-]*$")

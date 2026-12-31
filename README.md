@@ -32,16 +32,13 @@ establish GPU delivery.
 
 ### Restoring catalog sign-in on macOS
 
-The account menu shows **Saved sign-in** when macOS reports an existing
-catalog entry, **Login** when it finds none and **Account** when the result
-is unknown. This check runs once per loaded plug-in module. It asks only
-whether the entry exists and sends nothing to TONE3000.
-
-Choose **Saved sign-in** or open the catalog to restore your session.
-macOS may ask for permission. Editors sharing the module can show
-**Restoring…** while the lookup runs. Once signed in, the menu shows
-**Logout**. Declining access still lets you sign in manually. The lookup
-can outlive the editor, so respond to the prompt before quitting the host.
+The account menu keeps the original two actions. It shows **Sign In** while
+signed out or while a saved token is being restored, then shows **Sign Out**
+only after a usable access token is ready. Restore status stays internal and
+never replaces those account actions with **Saved sign-in**, **Login**,
+**Logout**, or a restoring label. Declining access still lets you sign in
+manually. The lookup can outlive the editor, so respond to the prompt before
+quitting the host.
 
 ### Build and install with AAX
 
