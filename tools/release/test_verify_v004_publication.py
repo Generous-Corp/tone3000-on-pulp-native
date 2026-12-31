@@ -179,6 +179,12 @@ class Publication(CalibrationFixture, unittest.TestCase):
                         self.assertIn("duplicate --release-version", error.getvalue())
                     api.assert_not_called()
 
+    def test_v005_publication_matches_verified_dawn_and_installer(self):
+        stamps = gate.APPROVED_SDK_STAMPS_V005
+        self.assertEqual(stamps, ("1.333.0", "ea830d94af0ac49c5d88d86804153b318785a8be",
+                                  "34b40be8613254ef6e726db2c1f856707f9fbfb5"))
+        self.assertEqual(stamps[:2], (installer.APPROVED_SDK_V005.sdk, installer.APPROVED_SDK_V005.pulp))
+
     def test_unapproved_v005_sdk_stays_blocked_before_publication(self):
         self.receipt.write_text(json.dumps(dict(self.record, version="0.0.5")))
         self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()

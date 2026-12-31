@@ -1032,9 +1032,13 @@ APPROVED_SDK = ReleaseSDK(
     "6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624",
     "0.2.13", "9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98",
 )
-# The corrected successor SDK is intentionally closed until its independent
-# source-controlled pin is approved.
-APPROVED_SDK_V005 = None
+# These pins cover the SDK inputs only. Both A2 tiers still need measured
+# worker timing, calibration and live receipts on the release artifacts.
+APPROVED_SDK_V005 = ReleaseSDK(
+    "1.333.0", "ea830d94af0ac49c5d88d86804153b318785a8be",
+    "0727fa699459c67834e62dc4644e01f1c6a196af6c943f77989f1987258dedb2",
+    "0.2.16", "446ed864392c89651d533dcb76edd68bfee3b1ae9480d417003b9f45104de242",
+)
 
 # Historical v0.0.4 policy. Successors have their own execution requirements.
 A2_ON_CPU = True
