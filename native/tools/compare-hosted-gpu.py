@@ -105,14 +105,16 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
              bound_host_identity):
     stem = directory / f"{instances}inst-{block}frames-{mode}-{trial}"
     deadline_path = stem.with_suffix(".deadline")
+    metrics_path = stem.with_suffix(".metrics.json")
     for path in (stem.with_suffix(".wav"), stem.with_suffix(".ns"), stem.with_suffix(".log"),
-                 deadline_path):
+                 deadline_path, metrics_path):
         path.unlink(missing_ok=True)
     for lane in range(2, instances + 1):
         (Path(f"{stem}-lane-{lane}.wav")).unlink(missing_ok=True)
     command = [str(host), str(model), str(input_path), str(stem.with_suffix(".wav")),
                str(stem.with_suffix(".ns")), "--block", str(block), "--pace", "on",
-               "--instances", str(instances), "--deadline-telemetry", str(deadline_path)]
+               "--instances", str(instances), "--deadline-telemetry", str(deadline_path),
+               "--metrics", str(metrics_path)]
     if instances > 1:
         command += ["--lane-output-prefix", str(stem) + "-lane"]
     if mode == "gpu":
@@ -132,6 +134,18 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
             post_bind_identity = executable_identity(host)
             if post_bind_identity != pre_bind_identity:
                 raise SystemExit(f"renderer executable changed after bind: {host}")
+    try:
+        metrics = json.loads(metrics_path.read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise SystemExit(f"invalid process metrics: {metrics_path} ({error})")
+    if not isinstance(metrics, dict):
+        raise SystemExit(f"invalid process metrics object: {metrics_path}")
+    metric_fields = ("render_process_cpu_us", "prerender_rss_bytes",
+                     "postrender_rss_bytes", "process_peak_rss_bytes")
+    if any(field not in metrics or isinstance(metrics[field], bool) or
+           not isinstance(metrics[field], int) or metrics[field] < 0
+           for field in metric_fields):
+        raise SystemExit(f"missing or invalid process metrics: {metrics_path}")
     timing_path = stem.with_suffix(".ns")
     if not timing_path.is_file():
         raise SystemExit(f"renderer did not produce timing telemetry: {timing_path}")
@@ -231,6 +245,10 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
         "completed_blocks": completed,
         "recovery_reason": recovery,
         "fallback_blocks": fallback,
+        "render_process_cpu_us": metrics["render_process_cpu_us"],
+        "prerender_rss_bytes": metrics["prerender_rss_bytes"],
+        "postrender_rss_bytes": metrics["postrender_rss_bytes"],
+        "process_peak_rss_bytes": metrics["process_peak_rss_bytes"],
         "log": str(stem.with_suffix(".log")),
         "lane_prefix": str(stem) + "-lane",
     }
