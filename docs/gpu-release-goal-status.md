@@ -20,7 +20,9 @@ and its output log SHA-256 is
 `61e234976e353544343e95adce081c4c727d42b7fa0266a7fb9b1f22b532cfed`.
 The test passed all nine rate/block cells. The output now distinguishes
 `shortest_gap_callbacks` from `max_blocks_per_callback`, so callback-gap and
-block-count measurements cannot be misread as one range.
+block-count measurements cannot be misread as one range. The standing reviewer
+approved the exact head, and the steward merged PR 286 as
+`40075969301b04e9237805043bdf43b32a36207c`.
 
 ## 2026-12-31 Astra receipt for PR284 head 64d138a3
 
