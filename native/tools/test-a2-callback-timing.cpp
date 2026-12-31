@@ -10,7 +10,9 @@
 #include <initializer_list>
 #include <iostream>
 #include <numeric>
+#include <semaphore>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -41,25 +43,28 @@ void require(bool condition, const char* message) {
 
 void checkCallbackWindows() {
   using Recorder = t3k::a2::CallbackWindow;
+  const auto at = [](std::uint64_t stamp) { return [stamp]() noexcept { return stamp; }; };
   std::array<Recorder, 4> lanes;
   auto& first = lanes.front();
-  require(first.idle() && !first.requested() && !first.begin(7) && !first.take(true),
+  bool readClock = false;
+  auto inactive = first.begin([&]() noexcept { readClock = true; return 7u; });
+  require(first.idle() && !inactive && !readClock && !first.take(true),
           "unrequested timing collection");
   require(!first.arm(0, 44100, 32) && !first.arm(1, 44101, 128) &&
               !first.arm(1, 48000, 256), "unsupported timing window");
   for (const auto& cell : expected_cells) {
     constexpr std::uint64_t start = 1'000'000;
     for (auto& lane : lanes) {
-      require(lane.arm(start, cell.rate, cell.host_frames) && lane.requested(),
+      require(lane.arm(start, cell.rate, cell.host_frames) && !lane.idle(),
               "timing request not armed");
-      require(!lane.begin(start - 1) && !lane.take(), "window included a callback before the request");
+      require(!lane.begin(at(start - 1)) && !lane.take(), "window included a callback before the request");
     }
     const unsigned count = cell.rate == 44100 ? 588 : 512;
     for (unsigned index = 0; index < count; ++index) {
       for (unsigned i = 0; i < lanes.size(); ++i) {
         auto& lane = lanes[i];
-        auto writer = lane.begin(start + 100 * index + i);
-        require(writer && !lane.take(true) && !lane.begin(start), "callback lost exclusive ownership");
+        auto writer = lane.begin(at(start + 100 * index + i));
+        require(writer && !lane.take(true) && !lane.begin(at(start)), "callback lost exclusive ownership");
         auto& row = writer.block();
         row.frames = cell.host_frames;
         row.endNs = row.startNs + 5;
@@ -71,7 +76,7 @@ void checkCallbackWindows() {
     }
     for (unsigned i = 0; i < lanes.size(); ++i) {
       auto& lane = lanes[i];
-      require(!lane.requested() && !lane.begin(start) && !lane.arm(start, 44100, 32),
+      require(!lane.begin(at(start)) && !lane.arm(start, 44100, 32),
               "overwrote completed timing evidence");
       auto snapshot = lane.take();
       require(snapshot && snapshot->count == count && snapshot->target == count &&
@@ -92,12 +97,48 @@ void checkCallbackWindows() {
     }
   }
   require(first.arm(10, 48000, 128), "could not rearm the first lane");
-  { auto unfinished = first.begin(12); }
+  { auto unfinished = first.begin(at(12)); }
   require(!first.take(), "partial timing evidence reported complete");
   auto partial = first.take(true);
   require(partial && partial->count == 1 && partial->target > 1 &&
               partial->blocks[0].startNs == 12 && !partial->blocks[0].endNs && first.idle(),
           "a partial callback disappeared or acquired a false end time");
+}
+
+// Force both cancellation races with a real writer. No timing assumptions,
+// busy loops or sleeps. The semaphores are only part of this test fixture.
+void checkCallbackHandoff() {
+  t3k::a2::CallbackWindow lane;
+  std::binary_semaphore entered(0), resume(0);
+  require(lane.arm(1, 48000, 32), "initial arm failed");
+  bool staleAccepted = false, freshAccepted = false;
+  std::thread audio([&] {
+    {
+      auto stale = lane.begin([&]() noexcept {
+        entered.release();
+        resume.acquire();
+        return 100u;
+      });
+      staleAccepted = static_cast<bool>(stale);
+    }
+    auto active = lane.begin([]() noexcept { return 101u; });
+    freshAccepted = static_cast<bool>(active);
+    entered.release();
+    resume.acquire();
+    if (active) active.block().endNs = 135;
+  });
+  entered.acquire();
+  auto cancelled = lane.take(true);
+  const bool armed = lane.arm(2, 44100, 128);
+  resume.release();
+  entered.acquire();
+  auto busy = lane.take(true);
+  resume.release();
+  audio.join();
+  auto result = lane.take(true);
+  require(cancelled && cancelled->count == 0 && armed && !staleAccepted && freshAccepted && !busy &&
+              result && result->count == 1 && result->rate == 44100 && result->blocks[0].startNs == 101 &&
+              result->blocks[0].endNs == 135 && lane.idle(), "control and writer crossed timing windows");
 }
 
 // Synthetic unit data only. Follow the producer's interleaved calibration
@@ -1053,6 +1094,7 @@ void checkCell(const CellExpectation& cell) {
 
 int main() try {
   checkCallbackWindows();
+  checkCallbackHandoff();
   std::cout << "A2 callback window storage passed for four independent lanes at all nine shapes\n";
   checkRejectedInputs();
   checkMeasuredTimingSelector();
