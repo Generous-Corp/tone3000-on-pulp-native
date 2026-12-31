@@ -5,7 +5,8 @@
 ## 2026-12-31 provenance and diagnostics repairs in flight
 
 The five-format diagnostic receipt was repaired at source head `ba9eb6a67529d03b2aae924911e07f5917eb2ea3`.
-It now binds Vellum 0.2.16 to source commit
+The current PR284 ledger head is `88aa9832` and includes the merged timing-label
+repair record below. It now binds Vellum 0.2.16 to source commit
 `7e34218e2b8d48c04fedac31e7374fee9d87382c` and metadata SHA-256
 `b5f4b64c470f77e331f8a9c874b54d5163aadc351634d5ae47bc3452a9e2a546`.
 The receipt SHA-256 is `4651f6daac1f5107a6595e3afad5ae0183f7798fae94602752b33b06427489bc`. The receipt also records annotated tag object
