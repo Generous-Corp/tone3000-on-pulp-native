@@ -76,6 +76,44 @@ void refusalAndRestart() {
   check(probe.realtime && !probe.wrongThread, "worker lost its time constraint or ran on the caller");
 }
 
+// Use a test policy here so stress runs exercise publication and join without
+// requesting real-time priority for thousands of short-lived threads.
+void publishAndStop() {
+  struct Context {
+    unsigned generation = 0;
+    unsigned observed = 0;
+    unsigned calls = 0;
+  };
+  const auto accept = +[](std::uint64_t) noexcept { return true; };
+  t3k::A2Worker worker;
+  std::array<Context, 2> contexts{};
+  for (unsigned i = 1; i <= 2048; ++i) {
+    auto& current = contexts[i % 2];
+    current = {i};
+    if (i % 16 == 0) {
+      check(!worker.start(blockNs, refuse) && !worker.active() && !worker.post(),
+            "refused worker kept a previous admission");
+    }
+    check(worker.start(blockNs, accept), "worker did not start with test policy");
+    if (i % 17 == 0) {
+      worker.stop();
+      check(!current.calls, "worker ran before begin");
+      continue;
+    }
+    // State prepared after start must reach the worker before the first step.
+    current.generation = i + 2048;
+    worker.begin(&current, [](void* raw) noexcept {
+      auto& context = *static_cast<Context*>(raw);
+      context.observed = context.generation;
+      ++context.calls;
+    });
+    check(worker.post(), "accepted worker refused a post");
+    worker.stop();
+    check(current.calls && current.observed == i + 2048 && !worker.post(),
+          "restart lost the callback or used the previous context");
+  }
+}
+
 void idleWithoutSpinning() {
   Probe probe;
   t3k::A2Worker worker;
@@ -194,6 +232,7 @@ void severalInstances() {
 
 int main() try {
   refusalAndRestart();
+  publishAndStop();
   idleWithoutSpinning();
   resampledCallbacks(128);
   resampledCallbacks(64);

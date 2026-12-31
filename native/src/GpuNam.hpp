@@ -172,7 +172,13 @@ public:
   using ShadowPolicy = pulp::gpu_audio::GpuNeuralRealtimeNode::ShadowPolicy;
 
   ~GpuNam() override {
+    // The observer may need to release a parked shadow before we can join.
     if (state_->observer) state_->observer->startingTeardown();
+#if T3K_HAS_A2_PROVIDER_API
+    // Direct resets can skip stopWorker(). Its last pump still calls into
+    // this node, so finish it before any of the members start destruction.
+    worker_.stop();
+#endif
   }
 
   // Control thread, once no callback can reach this node. Join the worker, so
