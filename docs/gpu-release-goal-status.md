@@ -1,5 +1,19 @@
 # TONE3000 GPU release status
 
+## 2026-12-31 merged-main benchmark harness rerun
+
+The reusable benchmark harness was rerun from source
+`f21a351cbdbf86f176996d595a38b5b589a90168`. `native/tools/test-benchmark-checks.py`
+passed 35 tests in 0.945 seconds,
+`native/tools/test-check-gpu-rates.py` passed 64 tests in 78.417 seconds, and
+`native/tools/test-compare-hosted-gpu.py` passed 29 tests in 7.995 seconds.
+All commands returned exit code 0. The 540-byte receipt is
+`docs/release-evidence/receipts/v005-current-main-benchmark-20261231.log`,
+SHA-256 `c9f87b5cbd28f328263de136e7facab74b66730266c4f7ee7ab43a588b8ea9e9`.
+These are reusable harness checks only. They do not establish a same-host
+product performance claim, A2 realtime GPU support, a signed package, live DAW
+behavior or publication.
+
 ## 2026-12-31 merged-main release validation rerun
 
 The release validation suite was rerun from the exact merged source head
