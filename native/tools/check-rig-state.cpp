@@ -1,3 +1,4 @@
+#include "src/CabinetStage.hpp"
 #include "src/CatalogRefreshPolicy.hpp"
 #include "src/Catalog.hpp"
 #include "src/PresetFolder.hpp"
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -29,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #if defined(T3K_CHECK_PLUGIN_FORMATS)
 #include <clap/clap.h>
@@ -248,6 +251,190 @@ std::vector<float> renderBlocks(Process process, unsigned tailFrames = 0) {
 std::vector<float> render(pulp::format::HeadlessHost& host, unsigned tailFrames = 0) {
   return renderBlocks([&](auto& out, const auto& in) { host.process(out, in); }, tailFrames);
 }
+
+namespace ir_test {
+
+constexpr double tolerance = 1e-5;  // -100 dBFS
+
+// Stereo IEEE float WAV.
+std::vector<uint8_t> stereoWav(unsigned frames, unsigned sampleRate = 48000) {
+  std::vector<uint8_t> wav(44 + frames * 8);
+  const auto put = [&](unsigned offset, uint32_t value, unsigned bytes = 4) {
+    for (unsigned i = 0; i < bytes; ++i) wav[offset + i] = static_cast<uint8_t>(value >> (8 * i));
+  };
+  std::memcpy(wav.data(), "RIFF", 4);
+  put(4, 36 + frames * 8);
+  std::memcpy(wav.data() + 8, "WAVEfmt ", 8);
+  put(16, 16);
+  put(20, 3, 2);
+  put(22, 2, 2);
+  put(24, sampleRate);
+  put(28, sampleRate * 8);
+  put(32, 8, 2);
+  put(34, 32, 2);
+  std::memcpy(wav.data() + 36, "data", 4);
+  put(40, frames * 8);
+  return wav;
+}
+
+void setSample(std::vector<uint8_t>& wav, unsigned frame, unsigned channel, float sample) {
+  const auto bits = std::bit_cast<uint32_t>(sample);
+  for (unsigned b = 0; b < 4; ++b)
+    wav[44 + frame * 8 + channel * 4 + b] = static_cast<uint8_t>(bits >> (8 * b));
+}
+
+void checkSparseIrTails() {
+  struct Event {
+    unsigned frame;
+    std::array<float, 2> value;
+  };
+  constexpr auto impulses = std::to_array<Event>({
+      {13, {.5f, -.25f}}, {141, {-.25f, .75f}}, {1023, {.375f, 0}},
+      {2051, {0, -.5f}}, {4093, {-.625f, .25f}}, {8205, {.25f, -.375f}}});
+  constexpr std::array groups{1u, 73u, 257u, 31u, 511u, 127u};
+  t3k::CabinetStage stage;
+  // Total IR frames are 48001, 96127, 96128, 96129, and 480000.
+  for (unsigned remainder : {47873u, 95999u, 96000u, 96001u, 479872u}) {
+    // Exercise late partition edges after the direct FIR head.
+    const unsigned frames = 128 + remainder;
+    const unsigned block = remainder < 96000 ? 2048 : 4096;
+    const unsigned split = 128 + block;
+    const unsigned late = std::min(frames - 2, 128u + 22 * 4096);
+    const auto taps = std::to_array<Event>({
+        {0, {.75f, -.5f}}, {127, {-.25f, .125f}}, {128, {.5f, .25f}}, {129, {.125f, -.375f}},
+        {block - 1, {.25f, -.5f}}, {block, {-.125f, .25f}},
+        {split - 1, {-.375f, .5f}}, {split, {.25f, -.125f}}, {split + 1, {.5f, .375f}},
+        {late - 1, {.125f, -.25f}}, {late, {-.5f, .375f}}, {frames - 1, {.375f, -.625f}}});
+    for (std::size_t i = 0; i < taps.size(); ++i) {
+      require(taps[i].frame < frames, "Sparse IR tap fell outside the kernel");
+      for (std::size_t j = 0; j < i; ++j)
+        require(taps[i].frame != taps[j].frame, "Sparse IR fixture reused a tap offset");
+    }
+
+    auto wav = stereoWav(frames);
+    // Direct sparse convolution, including overlapping responses and a silent guard.
+    const unsigned count = impulses.back().frame + frames + 128;
+    std::vector<std::array<float, 2>> input(count);
+    std::vector<std::array<double, 2>> expected(count);
+    for (const auto& impulse : impulses) input[impulse.frame] = impulse.value;
+    double energy = 0;
+    for (const auto& tap : taps) {
+      for (unsigned c : {0u, 1u}) {
+        setSample(wav, tap.frame, c, tap.value[c]);
+        const double weight = tap.value[c];
+        energy += weight * weight;
+        for (const auto& impulse : impulses)
+          expected[impulse.frame + tap.frame][c] += impulse.value[c] * weight;
+      }
+    }
+    const double gain = 1.0 / std::sqrt(energy);  // Shared stereo energy exceeds unity.
+    stage.load(wav);
+    for (unsigned pass : {0u, 1u}) {
+      if (pass) {
+        // Reprepare mid-partition with both recent input and delayed work outstanding.
+        for (unsigned i = 0; i < 4119; ++i)
+          for (unsigned c : {0u, 1u}) stage.processWet(input[i][c], c);
+      }
+      stage.prepare(48000);
+      require(stage.stereo() && stage.tailSamples() == static_cast<int>(frames - 1),
+              "Long stereo IR lost a channel or changed length");
+      unsigned group = pass;
+      for (unsigned start = 0; start < count;) {
+        const unsigned stop = std::min(count, start + groups[group++ % groups.size()]);
+        // Process one channel per group so group sizes vary the channel interleaving.
+        for (unsigned c : {0u, 1u}) {
+          for (unsigned i = start; i < stop; ++i) {
+            const float actual = stage.processWet(input[i][c], c);
+            const double target = expected[i][c] * gain;
+            if (!(std::abs(actual - target) <= tolerance)) {
+              std::cerr << "IR frames=" << frames << " pass=" << pass << " channel=" << c
+                        << " frame=" << i << " expected=" << target << " actual=" << actual << '\n';
+              throw std::runtime_error("Stereo IR residual exceeded -100 dBFS or was nonfinite");
+            }
+          }
+        }
+        start = stop;
+      }
+    }
+  }
+}
+
+// A 96 kHz IR is trimmed before conversion to the 48 kHz chain. At this
+// exact 2:1 ratio the Butterworth even and odd phases each decay geometrically.
+// Check the decimated impulse directly, independently of the production filter.
+void checkResampledIrTail() {
+  constexpr unsigned lead = 37, frames = 48001, trail = 91;
+  auto wav = stereoWav(lead + 2 * frames + trail, 96000);
+  setSample(wav, lead, 0, .375f);
+  setSample(wav, lead + 257, 1, -.25f);
+  setSample(wav, lead + 2 * frames - 2, 0, .125f);
+  setSample(wav, lead + 2 * frames - 1, 1, -.125f);  // Last odd tap fixes trim length.
+
+  t3k::CabinetStage stage;
+  stage.load(wav);
+  stage.prepare(48000);
+  require(stage.stereo() && stage.tailSamples() == static_cast<int>(frames - 1),
+          "96 kHz IR did not trim and resample to the expected duration");
+  // The fixture's joint energy after conversion is below one, so gain is unity.
+  constexpr double b0 = 1.0 - std::numbers::sqrt2 / 2.0;
+  constexpr double decay = 2.0 * std::numbers::sqrt2 - 3.0;
+  double left = .375 * b0, right = 0;
+  for (unsigned i = 0; i < frames + 128; ++i) {
+    if (i == 129) right = -.25 * 2 * b0;  // Odd tap 257 first contributes at 258.
+    if (i == frames - 1) left += .125 * b0;
+    const float impulse = i == 0 ? 1.f : 0.f;
+    require(std::abs(stage.processWet(impulse, 0) - (i < frames ? 2 * left : 0)) <= tolerance &&
+                std::abs(stage.processWet(impulse, 1) - (i < frames ? 2 * right : 0)) <= tolerance,
+            "96 kHz stereo IR residual exceeded -100 dBFS or was nonfinite");
+    // At source sample 2 the first tap still contributes through b2 = b0.
+    // Subsequent even samples have only the feedback term until the final tap.
+    left = decay * left + (i == 0 ? .375 * b0 : 0.0);
+    right *= decay;
+  }
+}
+
+void checkDenseIrMix() {
+  // A dense long kernel and dense input use a sliding sum for the direct
+  // double reference, avoiding a dense O(N^2) convolution in the test.
+  constexpr unsigned frames = 48001;
+  constexpr unsigned inputFrames = 4096;
+  constexpr std::array taps{.005f, -.003f};
+  const unsigned outputFrames = inputFrames + frames - 1;
+  auto wav = stereoWav(frames);
+  for (unsigned i = 0; i < frames; ++i)
+    for (unsigned c : {0u, 1u}) setSample(wav, i, c, taps[c]);
+
+  std::vector<float> input(outputFrames);
+  for (unsigned frame = 0; frame < inputFrames; ++frame) {
+    input[frame] = static_cast<float>(.021 * std::sin(.013 * frame) +
+                                           .017 * std::cos(.037 * frame) +
+                                           .0003 * (frame % 19));
+  }
+  input[inputFrames - 1] = .25f;
+  const double energy = frames *
+      (static_cast<double>(taps[0]) * taps[0] +
+       static_cast<double>(taps[1]) * taps[1]);
+  const double gain = 1.0 / std::sqrt(energy);
+  t3k::CabinetStage stage;
+  stage.load(wav);
+  stage.prepare(48000);
+  require(stage.stereo() && stage.defaultMix() == .5f, "Long IR lost its stereo mix");
+  double window = 0;
+  for (unsigned i = 0; i < outputFrames; ++i) {
+    window += input[i];
+    if (i >= frames) window -= input[i - frames];
+    for (unsigned c : {0u, 1u}) {
+      const float sign = c == 0 ? 1.f : -1.f;
+      const double expected = .5 * sign * (input[i] + window * taps[c] * gain);
+      if (i == outputFrames - 1)
+        require(std::abs(expected) > 1e-4, "Dense reference did not reach the final tap");
+      require(std::abs(stage.process(sign * input[i], c) - expected) <= tolerance,
+              "Dense stereo IR mix exceeded -100 dBFS residual or was nonfinite");
+    }
+  }
+}
+
+}  // namespace ir_test
 
 void checkBranchInput() {
   using pulp::format::HeadlessHost;
@@ -2571,7 +2758,8 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
-  if (argc != 3
+  const bool irTailOnly = argc == 2 && std::string_view(argv[1]) == "--check-ir-tail";
+  if (!irTailOnly && argc != 3
 #if defined(T3K_CHECK_PLUGIN_FORMATS)
       && argc != 4 && argc != 5
 #if defined(T3K_CHECK_AUV2)
@@ -2588,10 +2776,16 @@ int main(int argc, char** argv) {
               << "]]"
 #endif
               << "\n       " << argv[0] << " --verify-preset <file.tonepreset>"
-              << "\n       " << argv[0] << " --check-branch-input\n";
+              << "\n       " << argv[0] << " --check-branch-input"
+              << "\n       " << argv[0] << " --check-ir-tail\n";
     return 2;
   }
   try {
+    ir_test::checkSparseIrTails();
+    ir_test::checkResampledIrTail();
+    ir_test::checkDenseIrMix();
+    std::cout << "Stereo IR tail, 96 kHz resampling and mix checks passed at -100 dBFS.\n";
+    if (irTailOnly) return 0;
     checkCatalogGrant();
     std::cout << "Catalog device login dropped prior state and same-session refresh handled rotation.\n";
     checkA2GpuPreference();
