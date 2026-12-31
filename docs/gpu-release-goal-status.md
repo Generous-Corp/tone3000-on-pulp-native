@@ -2,6 +2,25 @@
 
 ## 2026-12-31 v0.0.5 verification in progress
 
+## 2026-12-31 provenance and diagnostics repairs in flight
+
+The five-format diagnostic receipt was repaired at source head `ba9eb6a67529d03b2aae924911e07f5917eb2ea3`.
+It now binds Vellum 0.2.16 to source commit
+`7e34218e2b8d48c04fedac31e7374fee9d87382c` and metadata SHA-256
+`b5f4b64c470f77e331f8a9c874b54d5163aadc351634d5ae47bc3452a9e2a546`.
+The receipt SHA-256 is `5012c90aed0afb8c188f7884cc3872f941e0575f9ee0be45671d4648b99fd78e`.
+This remains unsigned diagnostic evidence and does not establish A2 realtime
+support or release readiness.
+
+PR 286 separately repairs ambiguous callback timing labels at exact head
+`7b22d233026f5251a1cc0b070f455225b5cb7cc3`. Its governed test executable
+SHA-256 is `acd420c9ee127945dbd03d7f0fc9ebb40533d622d512f484fde67416ed676c85`,
+and its output log SHA-256 is
+`61e234976e353544343e95adce081c4c727d42b7fa0266a7fb9b1f22b532cfed`.
+The test passed all nine rate/block cells. The output now distinguishes
+`shortest_gap_callbacks` from `max_blocks_per_callback`, so callback-gap and
+block-count measurements cannot be misread as one range.
+
 ## 2026-12-31 Astra receipt for PR284 head 64d138a3
 
 Astra returned an exact-head PASS for PR284 at head
