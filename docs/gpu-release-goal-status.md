@@ -22,6 +22,54 @@ Realtime A2 GPU remains unverified. It needs paced Lite and Full runs with
 one and four independent instances at 44.1, 48 and 96 kHz and 32, 64 and
 128 frames, followed by observations in the live hosts.
 
+### 2026-12-31 M3 preparation for the replacement installer
+
+At 00:13 UTC M3 had no TONE3000 installation. It verified the 22 files in
+the private test kit, checked REAPER's signature and confirmed a second
+runner could not acquire the same lock. The 124 local checks covered
+isolated project handling (52),
+the runner and private output files (23), simulated module mappings (30)
+and invalid installer inputs (19). Astra's final advisory PASS covered the
+repaired failure reporting and configuration checks. No host was launched.
+VST3 and CLAP still need separate live sessions after verification and
+installation of the replacement package.
+
+The M5 evidence directory is `~/Library/Logs/tone3000-release/fleet-preflight-v005-ujc4U9qo/`.
+
+| Private receipt | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `m3-kit-3/SHA256SUMS` | 2,061 | `11e106ab4f78587cdffd1f70c148220761f087e6b6bd874e9a3c12972900802d` |
+| `m3-kit-review3.md` | 799 | `0c2ecf00eb3751bb103c9ee7282e6b3acedd9d498dc07fcdfd4fced757286212` |
+| `m3-kit-transfer3.log` | 898 | `01abe967c80338f591cb7895a94ec5aed76b5d0d22e1d6ccec6f294a9612abf7` |
+| `reaper-reference/test-capture-3.log` | 79 | `e656e197d4cd024e83d549554db8995db52374eae51990beb6574c6aac40f20e` |
+| `reaper-reference/test-load-3.log` | 69 | `2404d0c111e3a00cc2b9e0d31b3e3eded2994c3458549a0486309529aaaff1d6` |
+| `reaper-reference/test-package-proof-3.log` | 467 | `040f5c97a6551d2b0bdf9b17a49fff46f34ece152c8cdfbfb0af70063447e4d9` |
+| `reaper-reference/test-session-3.log` | 79 | `e8b1262bb1ec27e9634e795506a0c05e3a8a5b76e6e1c194fdfd79256a328afd` |
+| `branch-hygiene-0010/verified.json` | 2,145 | `7a69c903eaf72a12c1567b3786a9a0c7adaf5ecd3571701b809821c7a49a1af1` |
+
+### 2026-12-31 merged branch cleanup
+
+At 00:12 UTC, the remote had 209 branches before cleanup and 199 after.
+[Main](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/9e9189ac43967f71860e295e80520e96f16340ee) stayed at the
+[reviewed ledger merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/222).
+Each removed tip was the second parent of a merge into main. The audit
+excluded open PRs, release branches and every branch or tip checked out
+in either local TONE3000 clone. A fresh remote inventory after pruning
+confirmed that only the following ten refs disappeared.
+
+| Removed remote branch | Merged tip |
+| --- | --- |
+| [`lane/t3k-ios-engine`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/14) | [`c3ef57c5efa1a95ca8686f75442f901b6515fcc0`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c3ef57c5efa1a95ca8686f75442f901b6515fcc0) |
+| [`fix/catalog-keychain-session`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/15) | [`91b6e754546257ef28e9dfffdfb398415b363537`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/91b6e754546257ef28e9dfffdfb398415b363537) |
+| [`feat/gpu-eligibility-ui`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/16) | [`d82ecf308da3728fb8d6beaf44893032d0f113c5`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/d82ecf308da3728fb8d6beaf44893032d0f113c5) |
+| [`feat/a2-container-validation`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/26) | [`c205d99635bc6644493607e89b57096813acf6d0`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c205d99635bc6644493607e89b57096813acf6d0) |
+| [`fix/tone-v004-pace-policy`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/25) | [`e939f65cf284cd81d9e861a7b691a584269d3964`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/e939f65cf284cd81d9e861a7b691a584269d3964) |
+| [`fix/bundle-descriptor-reads`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/29) | [`43ea8ca3d08ecacf5b1325f9f96002f111d00440`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/43ea8ca3d08ecacf5b1325f9f96002f111d00440) |
+| [`fix/t3k-96-phase`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/33) | [`3662f001802a7c32434796bc9dda3218a62453b2`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3662f001802a7c32434796bc9dda3218a62453b2) |
+| [`fix/v004-arm64-command-walker`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/34) | [`3e9cd0bba41d1d557fe54b15eff1c7bd3280d701`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3e9cd0bba41d1d557fe54b15eff1c7bd3280d701) |
+| [`fix/restore-canonical-0605`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/35) | [`0c7e0f9cc6b556f1020b5f1e926990d2652c81ad`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/0c7e0f9cc6b556f1020b5f1e926990d2652c81ad) |
+| [`docs/gpu-recovery-0604`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/37) | [`f8e4214d76dbdbac6ff24e987de0a99264221f25`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f8e4214d76dbdbac6ff24e987de0a99264221f25) |
+
 ## 2026-12-30 v0.0.5 installed-bundle preflight on M5
 
 The preflight previously rejected all five v0.0.5 inputs as an invalid
