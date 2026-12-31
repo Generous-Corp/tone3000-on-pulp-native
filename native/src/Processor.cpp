@@ -463,6 +463,7 @@ void Processor::release() {
   {
     std::lock_guard lock(rigMutex_);
     rigPrepared_ = false;
+    cancelA2Capture();
     rig_->captureGeneration = ++captureGeneration_;
     deferredA2_.reset();
     observedBlock_.reset();
@@ -742,8 +743,18 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2Capture(bool includeParti
   std::lock_guard lock(rigMutex_);
   auto snapshot = callbackWindow_.take(includePartial);
   if (!snapshot) return {};
+  activeCapture_->singleRig = snapshot->count != 0 &&
+      std::all_of(snapshot->blocks.begin(), snapshot->blocks.begin() + snapshot->count,
+                  [&](const auto& row) { return row.rigGeneration == activeCapture_->rigGeneration; });
   activeCapture_->timing = std::move(snapshot);
   return std::move(activeCapture_);
+}
+
+// Called with rigMutex_ held and audio quiescent at both host lifecycle boundaries.
+// Also discard completed, unread windows so they cannot outlive their activation.
+void Processor::cancelA2Capture() {
+  callbackWindow_.take(true);
+  activeCapture_.reset();
 }
 
 Processor::GpuStatus Processor::gpuStatus() const {
@@ -989,6 +1000,7 @@ void Processor::prepareRestoredRig(Rig& rig, bool preset) {
 
 void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   std::lock_guard lock(rigMutex_);
+  cancelA2Capture();
   observedBlock_.reset();
   a2ParkedAt_.reset();
   a2Callbacks_.store(0);

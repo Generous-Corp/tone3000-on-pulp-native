@@ -2317,6 +2317,43 @@ void startObservedForResume(Host& host, const Bytes& bytes) {
         Access::observation(p) && p.latency_samples() == delay, "Missing confirmed A2 stage");
 }
 
+void checkA2CaptureActivation(const Bytes& bytes) {
+  for (bool release : {false, true}) {
+    Host host(makeObservedProcessor);
+    auto& p = static_cast<Processor&>(*host.processor());
+    startObservedForResume(host, bytes);
+    check(p.armA2Capture(1), "Could not arm before host reconfiguration");
+    processHostBlock(host, 64);
+    if (release) {
+      p.release();
+      check(!p.takeA2Capture(true), "Capture survived host release");
+    }
+    host.prepare(48000, 128, 2, 2);
+    check(!p.takeA2Capture(true), "Capture survived host preparation");
+    slots.simulateNext = true;
+    for (int i = 0; i < 4; ++i) processHostBlock(host, 64);
+    Access::awaitIdle(p);
+    check(p.armA2Capture(1), "Cannot start a fresh capture after host reconfiguration");
+    processHostBlock(host, 64);
+    auto fresh = p.takeA2Capture(true);
+    check(fresh && fresh->singleRig && fresh->timing->count == 1 &&
+          fresh->timing->blocks[0].rigGeneration == fresh->rigGeneration,
+          "New activation included a callback from the previous one");
+  }
+}
+
+void checkA2CaptureOversize(const Bytes& bytes) {
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  startObservedForResume(host, bytes);
+  check(p.armA2Capture(1), "Could not arm before oversized callback");
+  processHostBlock(host, 256);
+  auto failed = p.takeA2Capture(true);
+  check(failed && failed->timing->count == 1 && failed->timing->blocks[0].frames == 256 &&
+        !failed->timing->blocks[0].realtime && !failed->timing->blocks[0].discontinuity,
+        "Oversized callback marked eligible for realtime delivery");
+}
+
 // Exercise the actual process() boundaries with the simulated transport.
 // Its worker mode and calibration must stay visibly unqualified.
 void checkA2Capture(const Bytes& bytes) {
@@ -2342,7 +2379,7 @@ void checkA2Capture(const Bytes& bytes) {
   }
   const auto latest = now();
   auto captured = p.takeA2Capture();
-  check(captured && captured->timing && !p.takeA2Capture(true) && captured->rigGeneration &&
+  check(captured && captured->singleRig && captured->timing && !p.takeA2Capture(true) && captured->rigGeneration &&
         captured->calibration.empty() && captured->worker == t3k::A2WorkerMode::none &&
         captured->addedLatency == delay && captured->reportedLatency == delay &&
         captured->modelSha256 == pulp::runtime::sha256_hex(bytes.data(), bytes.size()) &&
@@ -2368,16 +2405,23 @@ void checkA2Capture(const Bytes& bytes) {
   }
   check(p.armA2Capture(1), "Could not rearm after consuming capture");
   processHostBlock(host, 64);
-  processHostBlock(host, 64, true, true);
+  processHostBlock(host, 64, false, true);
+  pulp::format::ProcessContext jump{};
+  jump.num_samples = 64;
+  jump.transport_jump = true;
+  processHostContext(host, 64, jump, 0);
+  processHostBlock(host, 64, true);
   p.setGpuRequested(false);
   processHostBlock(host, 64);
   auto failed = p.takeA2Capture(true);
-  check(failed && failed->timing->count == 3 &&
-        failed->timing->blocks[0].before.live && !failed->timing->blocks[1].realtime &&
-        failed->timing->blocks[1].discontinuity && failed->timing->blocks[1].after.protectedAudio &&
-        failed->timing->blocks[2].rigGeneration != failed->rigGeneration &&
-        !failed->timing->blocks[2].after.live && !p.armA2Capture(1),
-        "Offline callback, protected delivery or rig replacement concealed by capture");
+  check(failed && !failed->singleRig && failed->timing->count == 5,
+        "Capture accepted callbacks from two rigs as one");
+  const auto& rows = failed->timing->blocks;
+  check(rows[0].before.live && rows[1].realtime && rows[1].discontinuity &&
+        rows[2].realtime && rows[2].discontinuity && !rows[3].realtime && !rows[3].discontinuity &&
+        rows[3].after.protectedAudio && rows[4].rigGeneration != failed->rigGeneration &&
+        !rows[4].after.live && !p.armA2Capture(1),
+        "Transport, offline, protected delivery or rig replacement concealed by capture");
 }
 
 void resumeAfterIdle(Host& host, int frames = 64) {
@@ -3863,7 +3907,11 @@ int main(int argc, char** argv) {
           "Unknown handoff case");
     const auto bytes = t3k::fixtures::a2SignalBytes();
     const auto history = t3k::fixtures::a2HistoryBytes();
-    if (which.empty() || which == "capture") checkA2Capture(bytes);
+    if (which.empty() || which == "capture") {
+      checkA2Capture(bytes);
+      checkA2CaptureActivation(bytes);
+      checkA2CaptureOversize(bytes);
+    }
     if (which.empty() || which == "pdc") checkParallelPdc(bytes);
     if (which.empty() || which == "tier") {
       checkPlaying(bytes, 4, 0);

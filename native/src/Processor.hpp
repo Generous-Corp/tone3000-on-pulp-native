@@ -333,6 +333,9 @@ public:
     std::string modelId, modelSha256, calibration;
     A2WorkerMode worker = A2WorkerMode::none;
     int addedLatency = 0, reportedLatency = 0;
+    // A failed capture is still useful for diagnosis. Its counters cannot be
+    // attributed to the armed model if the rig changed during the window.
+    bool singleRig = false;
     std::unique_ptr<a2::CallbackWindow::Window> timing;
   };
   bool armA2Capture(std::uint64_t earliestNs);
@@ -479,9 +482,10 @@ public:
     // Require four stable callbacks before admission. Once confirmed, keep
     // processing the incoming samples across seeks and resets just as the CPU
     // does. A changed size, invalid frame report or offline mode still stops it.
+    const bool realtimeBlock = context.is_realtime() && context.num_samples > 0 &&
+        context.num_samples <= rigFrames_ && static_cast<std::size_t>(context.num_samples) == output.num_samples();
     const auto observed = observeHost_ ? published_.observe(observedBlock_,
-        output.num_samples(), context.is_realtime() &&
-        context.num_samples == static_cast<int>(output.num_samples()) && context.num_samples <= rigFrames_,
+        output.num_samples(), realtimeBlock,
         context.reset_requested || context.transport_jump) : 0;
     const bool meterAudio = meterReaders_.load(std::memory_order_relaxed) != 0;
     RigRead read(*this);
@@ -492,7 +496,7 @@ public:
       row.rigGeneration = read.rig->captureGeneration;
       row.sampleRate = context.sample_rate;
       row.frames = output.num_samples();
-      row.realtime = context.is_realtime() && context.num_samples == static_cast<int>(output.num_samples());
+      row.realtime = realtimeBlock;
       row.discontinuity = context.reset_requested || context.transport_jump || context.is_bypassed ||
                           context.is_tail_drain;
       row.before = captureDelivery(*read.rig);
@@ -1069,6 +1073,7 @@ private:
     Rig* rig;
   };
 
+  void cancelA2Capture();
   void prepareRig(double rate, int frames, int conversionLatency);
   void prepareRestoredRig(Rig& rig, bool preset);
   void inheritControlEq(Block& block, const Block& previous) const;
