@@ -297,13 +297,14 @@ void checkSparseIrTails() {
   for (unsigned remainder : {47873u, 95999u, 96000u, 96001u, 479872u}) {
     // Exercise late partition edges after the direct FIR head.
     const unsigned frames = 128 + remainder;
-    const unsigned block = remainder < 96000 ? 2048 : 4096;
-    const unsigned split = 128 + block;
+    constexpr unsigned block = 2048;
+    constexpr unsigned split = 4096;
     const unsigned late = std::min(frames - 2, 128u + 22 * 4096);
     const auto taps = std::to_array<Event>({
         {0, {.75f, -.5f}}, {127, {-.25f, .125f}}, {128, {.5f, .25f}}, {129, {.125f, -.375f}},
         {block - 1, {.25f, -.5f}}, {block, {-.125f, .25f}},
         {split - 1, {-.375f, .5f}}, {split, {.25f, -.125f}}, {split + 1, {.5f, .375f}},
+        {6144, {-.25f, .5f}}, {8192, {.125f, .375f}}, {10240, {.375f, -.25f}},
         {late - 1, {.125f, -.25f}}, {late, {-.5f, .375f}}, {frames - 1, {.375f, -.625f}}});
     for (std::size_t i = 0; i < taps.size(); ++i) {
       require(taps[i].frame < frames, "Sparse IR tap fell outside the kernel");
@@ -354,6 +355,98 @@ void checkSparseIrTails() {
           }
         }
         start = stop;
+      }
+    }
+  }
+}
+
+// Large opposite sections cancel at steady state. Losing every small
+// contribution in a float accumulator exceeds the wet and mixed tolerances.
+void checkLongIrCancellation() {
+  constexpr unsigned length = 462848;
+  auto wav = stereoWav(length);
+  for (unsigned channel : {0u, 1u}) {
+    setSample(wav, 0, channel, -.125f);
+    setSample(wav, length - 1, channel, .125f);
+    for (unsigned i = 0; i < 2048; ++i) {
+      setSample(wav, 128 + i, channel, -1.f / 128);
+      setSample(wav, 6144 + i, channel, 1.f / 128);
+    }
+    for (unsigned j = 1; j <= 54; ++j)
+      setSample(wav, 4224 + j * 8192, channel, 0x1p-20f);
+  }
+  t3k::CabinetStage stage;
+  stage.load(wav);
+  stage.prepare(48000);
+  constexpr float wet = .5f * 54 * 0x1p-20f;  // Stereo energy is below one.
+  constexpr float mixed = (.5f + wet) * .5f;
+  double worstWet = 0, worstMixed = 0;
+  for (unsigned frame = 0; frame <= 480000; ++frame) {
+    const double left = stage.processWet(.5f, 0);
+    const double right = stage.process(.5f, 1);
+    if (frame + 1 < length) continue;
+    require(std::isfinite(left) && std::isfinite(right), "Nonfinite long IR output");
+    worstWet = std::max(worstWet, std::abs(left - wet));
+    worstMixed = std::max(worstMixed, std::abs(right - mixed));
+  }
+  std::cout << "Long IR cancellation error wet=" << worstWet << " mixed=" << worstMixed << '\n';
+  require(worstWet <= tolerance && worstMixed <= tolerance, "Long IR lost quiet taps under cancellation");
+}
+
+void checkIrReloadBeforePrepare() {
+  t3k::CabinetStage stage;
+  for (const auto length : {129u, 48001u, 129u}) {
+    auto wav = stereoWav(length);
+    setSample(wav, 0, 0, .25f);
+    setSample(wav, length - 1, 1, -.25f);
+    stage.load(wav);
+    require(!stage.active(), "Reload left stale convolution active");
+    for (unsigned i = 0; i < 256; ++i)
+      require(stage.process(.5f, 0) == .5f && stage.processWet(-.25f, 1) == -.25f,
+              "Unprepared reload entered previous convolver");
+    stage.prepare(48000);
+    require(stage.active(), "Valid IR did not reactivate");
+  }
+}
+
+void checkIrReprepareAtPartitionBoundary() {
+  constexpr unsigned frames = 48001;
+  auto wav = stereoWav(frames);
+  for (unsigned c : {0u, 1u}) {
+    const float sign = c == 0 ? 1.0f : -1.0f;
+    setSample(wav, 0, c, sign * .5f);
+    setSample(wav, 127, c, sign * .125f);
+    setSample(wav, 128, c, sign * .375f);
+    setSample(wav, 4096, c, sign * .25f);
+    setSample(wav, frames - 1, c, sign * .25f);
+  }
+
+  for (const bool useStereo : {true, false}) {
+    t3k::CabinetStage reset;
+    t3k::CabinetStage fresh;
+    reset.load(wav);
+    fresh.load(wav);
+    reset.prepare(48000, useStereo);
+    fresh.prepare(48000, useStereo);
+    require(reset.stereo() == useStereo, "IR reprepare changed stereo playback mode");
+
+    // Reset with a partially accumulated large transform and old output pending.
+    for (unsigned frame = 0; frame < 5248; ++frame) {
+      reset.processWet(frame == 0 ? .2f : 0.0f, 0);
+      reset.processWet(frame == 0 ? -.3f : 0.0f, 1);
+    }
+    reset.prepare(48000, useStereo);
+
+    for (unsigned frame = 0; frame < 8192; ++frame) {
+      const std::array input{
+          frame == 11 ? .35f : 0.0f,
+          frame == 23 ? -.45f : 0.0f,
+      };
+      for (unsigned c : {0u, 1u}) {
+        const auto actual = reset.processWet(input[c], c);
+        const auto expected = fresh.processWet(input[c], c);
+        require(std::abs(actual - expected) <= tolerance,
+                "IR reprepare at a 128-frame boundary retained stale channel tail state");
       }
     }
   }
@@ -2782,6 +2875,9 @@ int main(int argc, char** argv) {
   }
   try {
     ir_test::checkSparseIrTails();
+    ir_test::checkLongIrCancellation();
+    ir_test::checkIrReloadBeforePrepare();
+    ir_test::checkIrReprepareAtPartitionBoundary();
     ir_test::checkResampledIrTail();
     ir_test::checkDenseIrMix();
     std::cout << "Stereo IR tail, 96 kHz resampling and mix checks passed at -100 dBFS.\n";
