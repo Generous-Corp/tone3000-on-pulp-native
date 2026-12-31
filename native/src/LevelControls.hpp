@@ -877,8 +877,8 @@ private:
 
     if constexpr (!CatalogSignIn::clientId.empty()) {
       catalogSignIn_ = addButton(*pages, "Sign In", [this] {
-        if (!catalogAuth_.signedIn()) beginCatalogSignIn();
-        else signOutCatalog();
+        if (catalogAuth_.accountLabel() == "Sign Out") signOutCatalog();
+        else beginCatalogSignIn();
       }, 110);
     }
     catalog->add_child(std::move(pages));

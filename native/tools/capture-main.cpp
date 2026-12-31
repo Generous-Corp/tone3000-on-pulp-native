@@ -215,9 +215,12 @@ struct LevelControlsTestAccess {
                         account ? account->bounds().x : 1024.f};
     };
     const auto original = positions();
+    // This fixture marks the shared session signed in without an access token
+    // to model an offline retained refresh grant. The footer must remain Sign
+    // In until a usable access token exists, even though the session can retry.
     if (!(original[0] < original[1] && original[1] < original[2] && original[2] < original[3]) ||
         !browse.visible() || browse.label() != "Browse" ||
-        (account && (!account->visible() || account->label() != "Sign Out")))
+        (account && (!account->visible() || account->label() != "Sign In")))
       throw std::runtime_error("catalog footer was not laid out");
     const auto check = [&](const char* state, bool previous, bool following) {
       const auto matches = [](const auto& button, bool expected) {
