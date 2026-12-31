@@ -1,5 +1,11 @@
 # TONE3000 GPU release status
 
+## 2026-12-31 public v0.0.4 reconciliation
+
+TONE3000 v0.0.4 is publicly published at https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.4. The exact macOS arm64 installer is `TONE3000-0.0.4.pkg`, 95,230,327 bytes, SHA-256 `b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae`, built from source `ddde6fd3e75fee6523d4854cf436ae772aa7c78a` with Pulp SDK 1.321.0 and Vellum 0.2.13. The release package contains Standalone, AUv2, VST3, CLAP and AAX. Apple notarization and stapling passed, and the AAX carries the PACE signature without Fusion copy protection. Exact metadata is retained in `docs/release-evidence/receipts/v004-public-reconciliation-20261231.log`.
+
+The public release scope is A2 on CPU and optional A1 GPU with CPU fallback. A2 realtime GPU remains unclaimed because the public Pulp 1.332.0 SDK still reports `exact_provider_proof=false` and its A2 session is diagnostic and uncalibrated. The release notes report a Logic hand-check and the automated CPU matrix. They do not report manual REAPER, Pro Tools or Standalone checks. The current-main diagnostic build and later workflow repair are follow-up work and must not be confused with the published v0.0.4 bytes.
+
 ## 2026-12-31 current-main validation and PR249
 
 The validation source head was `0261d8a2a58a959105c0d459bac25a46f4c7686a`. Its focused staging suite passed 76 tests with one documented skip, and the release-validation command passed 168 tests with two documented skips. PR249 then merged the same repair into current `origin/main` at merge commit `91142de8d114237a7436602c9ebe410221c69c69`. The exact command output is retained in `docs/release-evidence/receipts/v005-cycle-20261231.log`.

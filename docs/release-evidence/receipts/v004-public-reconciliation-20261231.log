@@ -1,0 +1,20 @@
+TONE3000 v0.0.4 public reconciliation
+UTC recorded: 2026-12-31T08:18:42Z
+release_url: https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.4
+published_at: 2026-12-30T08:48:00Z
+target_source_commit: ddde6fd3e75fee6523d4854cf436ae772aa7c78a
+package: TONE3000-0.0.4.pkg
+package_size: 95230327
+package_sha256: b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae
+checksum_asset_sha256: ebf5a006d3c0bc16c5b8dbccb1a85b6171dd2c85652132e811b1ecbe4f64d981
+pulp_sdk: 1.321.0
+pulp_sdk_archive_sha256: 6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624
+vellum_version: 0.2.13
+vellum_archive_sha256: 9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98
+formats: Standalone, AUv2, VST3, CLAP, AAX
+signing: Apple Developer ID plus PACE AAX signature, no Fusion copy protection
+notarization: accepted and stapled
+release_scope: A2 CPU, A1 GPU opt-in and CPU fallback
+live_scope: Logic hand-check recorded by release, REAPER/Pro Tools/Standalone manual checks remain unreported in the public release notes
+realtime_a2_gpu: false
+note: This reconciliation corrects stale pre-publication ledger wording. It does not create or alter release bytes.
