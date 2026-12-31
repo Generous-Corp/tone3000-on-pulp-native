@@ -64,7 +64,7 @@ void checkAllCells() {
     const auto cumulativeFrames = callbacks * cell.host_frames;
     const auto timerOffset = cumulativeFrames * kNanosecondsPerSecond / cell.sample_rate;
     const auto samples = referenceModelSamples(cell, callbacks);
-    const auto quanta = samples / model_quantum_frames;
+    const auto quanta = samples / t3k::a2::model_quantum_frames;
     const auto allLaneQuanta = quanta * cell.lanes;
 
     require(callbacks == cell.outer_callbacks,
@@ -92,6 +92,11 @@ void checkAllCells() {
 }
 
 void checkShapeCompleteness() {
+  // Natural tier/rate/block/lane indexes. The first three priority cells
+  // are moved to the front, all 33 remaining indexes stay in order.
+  constexpr std::array<std::size_t, 36> orderByShape{
+      3, 5, 13, 0, 1, 2, 4, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17,
+      18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35};
   std::array<bool, 36> seen{};
   std::size_t priorityCount = 0;
 
@@ -99,6 +104,7 @@ void checkShapeCompleteness() {
     const auto& cell = workerTrialPlan()[order];
     const auto index = shapeIndex(cell);
     require(index < seen.size() && !seen[index], "duplicate or invalid shape");
+    require(index == orderByShape[order], "cell order differs from the measurement runner");
     seen[index] = true;
     if (cell.priority) ++priorityCount;
   }
@@ -144,7 +150,7 @@ void checkCumulativeRoundingAndResamplerPhase() {
               priority->expected_model_quanta_all_lanes == 270'000,
           "priority resampler phase or lane total changed");
 
-  const auto exact = makeWorkerTrialCell(Tier::full, 48'000, 32, 4, 15, false);
+  const auto exact = makeWorkerTrialCell(Tier::full, 48'000, 32, 1, 15, false);
   require(exact.has_value() && exact->outer_callbacks == 22'500 &&
               exact->cumulative_outer_frames == 720'000 &&
               exact->nominal_timer_offset_ns == 15'000'000'000ULL,
@@ -154,6 +160,16 @@ void checkCumulativeRoundingAndResamplerPhase() {
 void checkInvalidIndexesAndEdgeCases() {
   require(!makeWorkerTrialCell(static_cast<Tier>(2), 48'000, 32, 1, 15, false),
           "invalid model tier was accepted");
+  require(!makeWorkerTrialCell(Tier::lite, 44'100, 64, 4, 60, false),
+          "a priority cell was demoted");
+  require(!makeWorkerTrialCell(Tier::full, 44'100, 64, 4, 180, true),
+          "a regular cell was promoted");
+  require(!makeWorkerTrialCell(Tier::lite, 96'000, 32, 4, 60, true),
+          "a priority cell was shortened");
+  require(!makeWorkerTrialCell(Tier::full, 48'000, 32, 4, 15, false),
+          "a four-lane cell used a single-lane duration");
+  require(!makeWorkerTrialCell(Tier::full, 48'000, 32, 1, 60, false),
+          "a single-lane cell used a four-lane duration");
   require(!modelProgressMatchesPerLane({}, 0), "empty trial was counted as progress");
   require(cellAt(-1) == nullptr, "negative cell index was accepted");
   require(cellAt(static_cast<std::ptrdiff_t>(kWorkerTrialCellCount)) == nullptr,

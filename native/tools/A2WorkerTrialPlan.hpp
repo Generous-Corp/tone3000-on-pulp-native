@@ -122,6 +122,9 @@ constexpr CheckedU64 expectedModelQuanta(std::uint64_t rate,
   return {true, samples.value / model_quantum_frames};
 }
 
+// A nominal plan has no timing measurements or release authority. The
+// measurement runner must bind its calibration to the actual SDK, machine
+// and tier before starting a cell. A model family alone is insufficient.
 struct WorkerTrialCell {
   Tier tier = Tier::lite;
   std::uint32_t sample_rate = 0;
@@ -150,7 +153,9 @@ constexpr std::optional<WorkerTrialCell> makeWorkerTrialCell(
     std::uint32_t measurementSeconds, bool priority) noexcept {
   if ((tier != Tier::lite && tier != Tier::full) || !supportedRate(rate) ||
       !supportedHostFrames(hostFrames) || !supportedLanes(lanes) ||
-      !measurementSeconds)
+      priority != isPriorityCell(tier, rate, hostFrames, lanes) ||
+      measurementSeconds != (priority ? kPrioritySeconds
+                                      : lanes == 1 ? kSingleLaneSeconds : kFourLaneSeconds))
     return std::nullopt;
 
   const auto callbacks = expectedOuterCallbacks(rate, measurementSeconds, hostFrames);
