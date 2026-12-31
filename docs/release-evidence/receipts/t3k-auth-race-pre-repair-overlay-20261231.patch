@@ -2,7 +2,9 @@ diff --git a/native/tools/capture-main.cpp b/native/tools/capture-main.cpp
 index a9961f59..2712e125 100644
 --- a/native/tools/capture-main.cpp
 +++ b/native/tools/capture-main.cpp
-@@ -228,0 +229,7 @@ struct LevelControlsTestAccess {
+@@ -227,4 +227,11 @@ struct LevelControlsTestAccess {
+     editor.catalogAuth_.signedIn_ = false;
+     editor.catalogAuth_.account_ = CatalogSession::Account::saved;
 +    editor.catalogAuth_.refreshing_ = true;
 +    editor.queueCatalogToneForSignIn(tone);
 +    if (!editor.pendingCatalogTone_ || editor.pendingCatalogTone_->id != tone.id ||
@@ -10,3 +12,5 @@ index a9961f59..2712e125 100644
 +      throw std::runtime_error("retained catalog tone was lost during saved-sign-in restore");
 +    editor.catalogAuth_.refreshing_ = false;
 +    editor.pendingCatalogTone_.reset();
+     editor.signIn_->set_visible(true);
+     editor.catalog_->set_visible(false);
