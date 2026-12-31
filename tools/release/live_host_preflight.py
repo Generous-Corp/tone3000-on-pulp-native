@@ -35,6 +35,12 @@ CHECKLIST = (
 )
 
 A2_TIERS = tuple(gate.A2_MODEL_IDS)
+BLOCKED_TIER_CELLS = {cell for cell in gate.CELLS if cell[0] == "Standalone" and cell[3] == 4}
+STANDALONE_TIER_REASON = (
+    "Four-instance Standalone tier cells require four independent GPU processors in one app process. "
+    "Four app copies have only one GPU owner and prove the baseline only. "
+    "Standalone one-instance rows remain usable."
+)
 
 
 def receipt_field_sets(fmt, on_cpu, a2_tier):
@@ -58,20 +64,26 @@ def collection_requirements(release_version, a2_tier):
         {"name": name, "a2_tier": tier, "cell_count": len(gate.CELLS),
          "capture_required": tier is not None,
          "collection_entry_fields": sorted(gate.CELL_INPUTS if tier is not None else gate.ORDINARY_INPUTS),
-         "requested": tier == a2_tier, "status": "pending"}
+         "requested": tier == a2_tier, "status": "blocked" if tier else "pending",
+         "blocked_cell_count": len(BLOCKED_TIER_CELLS) if tier else 0,
+         **({"reason": STANDALONE_TIER_REASON} if tier else {})}
         for name, tier in (("baseline", None), ("A2Lite", "A2Lite"), ("A2Full", "A2Full"))
     ]
 
 
 def manual_checklist(fmt, on_cpu, a2_tier=None):
     """The steps for one format. A test of A2 on the CPU records only what the operator sees and hears."""
+    alone = fmt == "Standalone"
     if a2_tier is not None:
+        scope = "Use only the pending one-instance rows. " if alone else ""
         return (*CHECKLIST[:2],
-                f"Observe {a2_tier} on the GPU. Pin the independent callback capture for every lane.",
+                f"{scope}Observe {a2_tier} on the GPU. Pin the independent callback capture for every lane.",
                 *CHECKLIST[3:])
     if not on_cpu:
+        if alone:
+            return (*CHECKLIST[:2], CHECKLIST[2] + " For four-instance baseline rows, use four app copies "
+                    "with one GPU owner and three on CPU.", *CHECKLIST[3:])
         return CHECKLIST
-    alone = fmt == "Standalone"
     changed = {
         CHECKLIST[2]: CHECKLIST[2] + " In the one-instance test, then play the A1 model with GPU on.",
         CHECKLIST[3]: ("Play a live input. Listen until the tail has ended." if alone else
@@ -132,6 +144,11 @@ def check_inputs(args):
             "an A2 tier preflight requires release version 0.0.5")
     approved = gate.read_installer(args.installer_receipt, args.installer_receipt_sha256,
                                    release_version=args.release_version)
+    # The live verifier also reads historical generic fixtures. Publication is stricter.
+    on_cpu = installer.a2_on_cpu_for_version(args.release_version)
+    if on_cpu:
+        require({k: v for k, v in vars(approved).items() if k.startswith("a2_")} == {"a2_execution": "cpu"},
+                "v0.0.4 requires a2_execution=cpu and no other a2_ installer fields")
     pin = digest_value(args.manifest_sha256, "manifest SHA-256")
     manifest = object_value(gate.read_json(args.manifest, pin), "manifest")
     claims = object_value(manifest["claims"], "inventory claims")
@@ -143,6 +160,8 @@ def check_inputs(args):
     require(timestamp <= datetime.now(timezone.utc) + gate.MAX_FUTURE_SKEW, "inventory is in the future")
     gate.check_matrix(object_value(manifest["matrix"], "matrix"))
     source = object_value(manifest["provenance"], "provenance")
+    require(set(source) <= gate.PROVENANCE_FIELDS and all(v is None or type(v) is str for v in source.values()),
+            "unexpected fields in provenance")
     observation_value(source, "provenance")
     expected = dict(source_commit=approved.source, pulp_version=approved.sdk, pulp_source_commit=approved.pulp,
                     pulp_sdk_archive_sha256=approved.sdk_archive_sha256, vellum_version=approved.vellum_version,
@@ -177,7 +196,18 @@ def check_inputs(args):
     require(gate.bundle_sha256(bundle) == payload and os.path.samestat(module.lstat(), entry),
             "bundle changed during preflight")
     a2_tier = args.a2_tier
-    required_fields, allowed_fields = receipt_field_sets(fmt, gate.a2_on_cpu(approved), a2_tier)
+    required_fields, allowed_fields = receipt_field_sets(fmt, on_cpu, a2_tier)
+    required_cells = gate.release_cells(approved)
+    cells = []
+    for cell in sorted(required_cells):
+        name, rate, block, instances = cell
+        if name != fmt:
+            continue
+        row = {"sample_rate": rate, "block_size": block, "instance_count": instances,
+               "result": "pending", "a1_gpu_observation": on_cpu and instances == 1}
+        if a2_tier is not None and cell in BLOCKED_TIER_CELLS:
+            row.update(result="blocked", reason=STANDALONE_TIER_REASON)
+        cells.append(row)
     report = {
         "status": "ready_for_manual_observation",
         "installer_receipt_sha256": args.installer_receipt_sha256, "manifest_sha256": pin,
@@ -188,15 +218,15 @@ def check_inputs(args):
         "installed_module": {"path": str(module), "sha256": module_sha,
                              "device": entry.st_dev, "inode": entry.st_ino},
         "manual_checklist": [{"instruction": step, "result": "pending"}
-                             for step in manual_checklist(fmt, gate.a2_on_cpu(approved), a2_tier)],
-        "cells": [{"sample_rate": rate, "block_size": block, "instance_count": instances, "result": "pending",
-                   "a1_gpu_observation": gate.a2_on_cpu(approved) and instances == 1}
-                  for name, rate, block, instances in sorted(gate.release_cells(approved)) if name == fmt],
+                             for step in manual_checklist(fmt, on_cpu, a2_tier)],
+        "cells": cells,
         "required_receipt_fields": sorted(required_fields),
         "allowed_receipt_fields": sorted(allowed_fields),
         "required_collection_entry_fields": sorted(gate.CELL_INPUTS if a2_tier else gate.ORDINARY_INPUTS),
-        "required_collection_size": len(gate.release_cells(approved)),
+        "required_collection_size": len(required_cells),
     }
+    if any(row["result"] == "blocked" for row in cells):
+        report.update(status="blocked", reason=STANDALONE_TIER_REASON)
     if a2_tier is not None:
         report.update(
             a2_tier=a2_tier,
