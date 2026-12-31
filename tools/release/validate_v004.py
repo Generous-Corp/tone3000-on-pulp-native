@@ -1062,6 +1062,16 @@ def a2_on_cpu_for_version(version):
     return version == "0.0.4" and A2_ON_CPU
 
 
+def approved_sdk_for_version(release_version):
+    require(release_version in RELEASE_VERSIONS, "unsupported installer release version")
+    approved = {"0.0.4": APPROVED_SDK, "0.0.5": APPROVED_SDK_V005}[release_version]
+    require(approved is not None and approved not in DIAGNOSTIC_SDKS
+            and approved.sdk not in HELD_SDK_VERSIONS
+            and approved.sdk_archive_sha256 not in HELD_SDK_ARCHIVE_SHA256,
+            f"expected an approved SDK pin for installer {release_version} from an independently verified official release")
+    return approved
+
+
 def verify_archive_pins(args, *, release=True):
     release_version = expected_release_version(args)
     require(re.fullmatch("[0-9a-f]{40}", args.source) and re.fullmatch("[0-9a-f]{40}", args.pulp),
@@ -1078,8 +1088,7 @@ def verify_archive_pins(args, *, release=True):
     require(HEX64.fullmatch(args.sdk_archive_sha256) and HEX64.fullmatch(args.vellum_archive_sha256),
             "expected lowercase SHA-256 SDK and Vellum archive digests")
     require(args.sdk_archive_sha256 not in HELD_SDK_ARCHIVE_SHA256, "held Pulp SDK archive")
-    approved = {"0.0.4": APPROVED_SDK, "0.0.5": APPROVED_SDK_V005}[release_version]
-    require(approved is not None and supplied == approved and supplied not in DIAGNOSTIC_SDKS,
+    require(supplied == approved_sdk_for_version(release_version),
             f"expected an approved SDK pin for installer {release_version} from an independently verified official release")
 
 

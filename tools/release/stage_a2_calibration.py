@@ -286,7 +286,17 @@ def install_generation(inputs, destination, metadata, receipt, pins, *, bundle=F
             generated.write(lookup_header(pins).encode("utf-8"))
 
 
+def check_release_sdk(release_version, sdk_version):
+    # The installer imports this module through the timing verifier.
+    from validate_v004 import approved_sdk_for_version
+
+    approved = approved_sdk_for_version(release_version)
+    require(sdk_version == approved.sdk,
+            f"A2 release approvals require Pulp_VERSION {approved.sdk} (got {sdk_version})")
+
+
 def stage(args):
+    check_release_sdk(args.release_version, args.sdk_version)
     require(SHA256.fullmatch(args.manifest_sha256), "expected an independently supplied manifest SHA-256")
     manifest_dir, manifest_name = os.path.split(args.manifest)
     require(manifest_name not in ("", ".", ".."), "expected a manifest filename")
@@ -339,6 +349,7 @@ def main():
     prepare.add_argument("--manifest", required=True)
     prepare.add_argument("--manifest-sha256", required=True)
     prepare.add_argument("--sdk-version", required=True)
+    prepare.add_argument("--release-version", required=True, help="check the product SDK pin before generating resources")
     prepare.add_argument("--provider-build", required=True)
     prepare.add_argument("--output", required=True)
     for mode in ("populate", "audit"):
