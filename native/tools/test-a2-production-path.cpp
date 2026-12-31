@@ -38,9 +38,20 @@ struct ControlledTransport : GpuAudioTransport {
 
 #define t3k t3k_controlled
 #include "src/A2GpuPreparation.hpp"
+#include "src/A2Worker.hpp"
+namespace t3k {
+// Detect a join left to member destruction. The test uses the real worker,
+// including its final call into the enclosing GpuNam.
+struct ObservedWorker : A2Worker {
+  static inline unsigned stillRunning = 0;
+  ~ObservedWorker() { stillRunning += active(); }
+};
+} // namespace t3k
+#define A2Worker ObservedWorker
 #define GpuNeuralRealtimeNode ControlledNode
 #define GpuAudioTransport ControlledTransport
 #include "src/A2Host.hpp"
+#undef A2Worker
 #undef GpuAudioTransport
 #undef GpuNeuralRealtimeNode
 #include "A2Fixture.hpp"
@@ -55,6 +66,7 @@ struct NamStageTestAccess {
     return node;
   }
   static bool ownWorkerRuns(const GpuNam& node) { return node.worker_.active(); }
+  static bool post(GpuNam& node) { return node.worker_.post(); }
   static auto transport(const GpuNam& node) { return node.transport_.stats(); }
 };
 } // namespace t3k
@@ -165,6 +177,28 @@ void checkA2ProductionPath() {
     check((status.selected_engine == GpuAudioEngine::Unknown) == (misses == 2),
           misses == 1 ? "a missed status read was not repeated" : "wrong engine after the status reads");
   }
+  // A direct reset, as on reprepare or release, skips the retired-node path.
+  node.reset();
+  check(!ObservedWorker::stillRunning, "GpuNam left its worker running into member destruction");
+#if defined(__APPLE__)
+  for (unsigned round = 0; round < 8; ++round) {
+    node = create(bytes, *cpu, [](std::uint64_t) noexcept { return true; });
+    check(NamStageTestAccess::ownWorkerRuns(*node), "accepted worker did not start");
+    bool posted = true;
+    std::thread producer([&] {
+      for (unsigned i = 0; i < 128; ++i) posted &= NamStageTestAccess::post(*node);
+    });
+    producer.join(); // No post is allowed to race a control-thread stop.
+    check(posted, "worker refused a post before quiescence");
+    if (round % 2) {
+      node->stopWorker();
+      node->stopWorker();
+      check(!NamStageTestAccess::post(*node), "retired worker accepted a post");
+    }
+    node.reset();
+    check(!ObservedWorker::stillRunning, "restarted worker outlived its owning node");
+  }
+#endif
   std::cout << "a2_production_path=1 simulated_provider=1 status_misses=0,1,2\n";
 }
 #else
