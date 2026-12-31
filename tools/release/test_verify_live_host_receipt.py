@@ -1646,7 +1646,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                            for i, start in enumerate(schedule)]))
         return capture
 
-    def collection(self, tier=None, inputs=None, *, cells=None):
+    def collection(self, tier=None, inputs=None, *, cells=None, version=installer.VERSION):
         if not hasattr(self, "manifests"):
             self.manifests = {fmt: self.manifest if fmt == "VST3" else self.inventory(fmt)
                               for fmt in gate.HOSTS}
@@ -1665,7 +1665,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             fmt: manifest["plugin"]["sha256"] for fmt, manifest in manifests.items()
         }
         self.pin = save(self.approval_path, self.approval)
-        self.approved = gate.read_installer(self.approval_path, self.pin)
+        self.approved = gate.read_installer(self.approval_path, self.pin, release_version=version)
         entries = []
         for i, (fmt, rate, block, count) in enumerate(sorted(gate.CELLS if cells is None else cells)):
             receipt = self.observation(manifests[fmt], rate, block, count)
@@ -1780,6 +1780,78 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
     def changed_item(self, item, key, data):
         path = self.root / f"changed-{key}.json"
         return {**item, key: str(path), key + "_sha256": save(path, data)}
+
+    def test_v005_standalone_a2_requires_four_processors_in_one_process(self):
+        self.select_successor()
+        # Leave setUp's synthetic v0.0.4 VST3 intact and prepare all five v0.0.5 products.
+        gate.INSTALLED["VST3"] = self.root / "v005" / self.bundle.name
+        self.manifests = {fmt: self.inventory(fmt, version="0.0.5") for fmt in gate.HOSTS}
+        cells = [("Standalone", 96000, 32, 1), ("Standalone", 96000, 32, 4), ("VST3", 96000, 32, 4)]
+        for tier in ("A2Lite", "A2Full"):
+            single, item, plugin = self.collection(tier, cells=cells, version="0.0.5")
+            verify = partial(gate.verify, self.approved, a2_tier=tier, evidence=self.args)
+            with self.subTest(tier=tier, case="unchanged layouts"):
+                self.assertTrue(verify(single)["realtime_a2_claim"])
+                self.assertTrue(verify(plugin)["realtime_a2_claim"])
+            # Four group labels and one top-level PID alone cannot establish ownership.
+            with self.subTest(tier=tier, case="unbound"), self.assertRaisesRegex(ValueError, "loaded app process"):
+                verify(item)
+            receipt = json.loads(Path(item["receipt"]).read_bytes())
+            capture = json.loads(Path(item["a2_capture"]).read_bytes())
+            owner = receipt["loaded_module_identity"]["process_id"]
+            for index, (binding, lane) in enumerate(zip(receipt["a2_instance_bindings"], capture["lanes"])):
+                for row in (binding, lane):
+                    row.update(process_id=owner, processor_id=101 + index)
+
+            def check(r, c):
+                changed = self.changed_item(item, "receipt", r)
+                return verify(self.changed_item(changed, "a2_capture", c))
+
+            with self.subTest(tier=tier, case="one owner"):
+                self.assertTrue(check(receipt, capture)["realtime_a2_claim"])
+            for field, values, reason in (
+                    ("process_id", range(owner, owner + 4), "loaded app process"),
+                    ("process_id", [owner + 1] * 4, "loaded app process"),
+                    ("process_id", [owner] * 3 + [float(owner)], "loaded app process"),
+                    ("processor_id", [101, 102, 103, 101], "distinct positive processor IDs"),
+                    ("processor_id", [101, 102, 103, True], "distinct positive processor IDs"),
+                    ("processor_id", [101, 102, 103, 0], "distinct positive processor IDs")):
+                r, c = deepcopy(receipt), deepcopy(capture)
+                for binding, lane, value in zip(r["a2_instance_bindings"], c["lanes"], values):
+                    binding[field] = lane[field] = value
+                with self.subTest(tier=tier, field=field, values=values), self.assertRaisesRegex(ValueError, reason):
+                    check(r, c)
+
+            # Even when the receipt and capture agree, each processor needs its own audio and GPU delivery.
+            first = capture["lanes"][0]
+            for field, value, reason in (
+                    ("excitation_sha256", first["excitation_sha256"], "distinct lane output"),
+                    ("output_sha256", first["output_sha256"], "distinct lane output"),
+                    ("output_sha256", first["excitation_sha256"], "distinct lane output"),
+                    ("fallback_blocks", 1, "fallback delivery")):
+                r, c = deepcopy(receipt), deepcopy(capture)
+                r["a2_lane_evidence"][3][field] = c["lanes"][3][field] = value
+                with self.subTest(tier=tier, field=field, value=value), self.assertRaisesRegex(ValueError, reason):
+                    check(r, c)
+
+            def separate_window(lane):
+                # Still valid on its own, but a second after the other processors played.
+                for callback in lane["callbacks"]:
+                    callback["scheduled_start_ns"] += 1_000_000_000
+                    callback["actual_start_ns"] += 1_000_000_000
+
+            for case, mutate, reason in (
+                    ("missing owner", lambda lane: lane.pop("process_id"), "exact A2 capture lane"),
+                    ("other owner", lambda lane: lane.update(process_id=owner + 1), "mismatch for process_id"),
+                    ("missing processor", lambda lane: lane.pop("processor_id"), "exact A2 capture lane"),
+                    ("other processor", lambda lane: lane.update(processor_id=105), "mismatch for processor_id"),
+                    ("short delivery", lambda lane: lane.update(initial_gpu_blocks=33), "GPU delivery"),
+                    ("separate window", separate_window, "scheduled_start_ns"),
+                    ("late", lambda lane: lane["callbacks"][-1].update(execution_ns=333334), "deadline")):
+                changed = deepcopy(capture)
+                mutate(changed["lanes"][3])
+                with self.subTest(tier=tier, case=case), self.assertRaisesRegex(ValueError, reason):
+                    check(receipt, changed)
 
     def test_a2_capture_requires_one_independent_pinned_read(self):
         item = self.collection("A2Lite", cells=[("VST3", 96000, 32, 4)])[0]

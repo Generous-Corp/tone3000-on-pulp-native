@@ -283,6 +283,13 @@ Use one row per independent instance, including for a single instance.
 - `a2_instance_bindings` records `serialized_model_sha256`, `selected_child_index`,
   `model_id` and `active_a2_gpu_stages`. Each instance must have exactly one
   active GPU stage for the selected child.
+  For a v0.0.5 four-instance Standalone GPU capture, include the app's
+  positive integer `process_id` and a distinct positive integer `processor_id`
+  for each live processor in both its binding and its capture lane. Copy the
+  process ID from the observed owner of the loaded module. Preserve the
+  processor IDs from the same run through capture. Four open copies with
+  one GPU owner can only prove the ordinary baseline. Keep this cell
+  blocked until the app captures all four processors in the same window.
 - `a2_lane_evidence` records `excitation_sha256`, `output_sha256`, `gpu_status`,
   `added_latency_samples`, `fallback_blocks`, `gpu_blocks` and `deadline_met`.
   Use distinct inputs and retain their recordings and the corresponding outputs.

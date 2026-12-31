@@ -63,7 +63,7 @@ def a2_on_cpu(approved):
 
 
 def gpu_instance_count(fmt, instances):
-    """Copies of the app share the GPU, so one Standalone copy gets it. Instances in one host all do."""
+    """Ordinary tier observations use separate Standalone copies. Explicit A2 captures check every lane."""
     return 1 if fmt == "Standalone" else instances
 
 
@@ -528,7 +528,7 @@ def _a2_rows(receipt, key, count):
     return rows
 
 
-def _verify_a2_receipt(receipt, tier):
+def _verify_a2_receipt(receipt, tier, *, require_processor_ids):
     """Bind each observed lane to the reference child, status and playback order."""
     nam = object_value(receipt.get("a2_nam"), "a2_nam")
     require(set(nam) == {"path", "sha256"}, "expected one A2 NAM path and digest")
@@ -549,6 +549,12 @@ def _verify_a2_receipt(receipt, tier):
     require(receipt.get("a2_model_id") == identity.model_id and receipt.get("a2_model_variant") == tier,
             "A2 model is not bound to the verified serialized child")
     added = A2_ADDED_LATENCY[receipt["sample_rate"]]
+    binding_fields = {"index", "group_identity", "serialized_model_sha256",
+                      "selected_child_index", "model_id", "active_a2_gpu_stages"}
+    if require_processor_ids:
+        binding_fields.update({"process_id", "processor_id"})
+        owner = receipt["loaded_module_identity"]["process_id"]
+        processors = set()
     outputs, excitations = set(), set()
     for index, group in enumerate(groups):
         binding = object_value(bindings[index], "A2 instance binding")
@@ -556,9 +562,15 @@ def _verify_a2_receipt(receipt, tier):
         for row in (binding, lane):
             require(type(row.get("index")) is int and row["index"] == index and
                     row.get("group_identity") == group, f"A2 lane {index} is not bound to its group")
-        require(set(binding) == {"index", "group_identity", "serialized_model_sha256",
-                                 "selected_child_index", "model_id", "active_a2_gpu_stages"} and
-                type(binding.get("active_a2_gpu_stages")) is int and binding["active_a2_gpu_stages"] == 1,
+        if require_processor_ids:
+            require(type(binding.get("process_id")) is int and binding["process_id"] == owner,
+                    f"Standalone A2 lane {index} must belong to the loaded app process")
+            processor = binding.get("processor_id")
+            require(type(processor) is int and processor > 0 and processor not in processors,
+                    "Standalone A2 lanes require distinct positive processor IDs")
+            processors.add(processor)
+        require(set(binding) == binding_fields and type(binding.get("active_a2_gpu_stages")) is int
+                and binding["active_a2_gpu_stages"] == 1,
                 "A2 evidence requires one stage per instance, never a serial chain")
         require(binding["model_id"] == expected_id and binding["serialized_model_sha256"] == pin and
                 type(binding["selected_child_index"]) is int and binding["selected_child_index"] == child,
@@ -622,7 +634,10 @@ def _verify(approved, item, a2_binding):
                                       "grouped_instance_membership_and_sequence", receipt["instance_count"]))
     if a2_binding is not None:
         tier, calibration, digest = a2_binding
-        identity = _verify_a2_receipt(receipt, tier)
+        # Four explicit Standalone lanes must run in one GPU owner, unlike the ordinary four-copy test.
+        require_processor_ids = (approved.version == "0.0.5" and receipt.get("format") == "Standalone"
+                                 and receipt["instance_count"] == 4)
+        identity = _verify_a2_receipt(receipt, tier, require_processor_ids=require_processor_ids)
         require(receipt.get("a2_model_variant") == tier
                 and receipt.get("a2_calibration_record") == calibration
                 and receipt.get("a2_calibration_record_sha256") == digest
@@ -647,7 +662,7 @@ def _verify(approved, item, a2_binding):
     check_signin(approved, manifest, item["manifest_sha256"], receipt, pinned("signin_record"),
                  item["signin_record_sha256"], fmt)
     if a2_binding is not None:
-        live_a2_capture.verify(pinned("a2_capture"), receipt)
+        live_a2_capture.verify(pinned("a2_capture"), receipt, require_processor_ids=require_processor_ids)
     return {
         "mechanical_schema_check": "passed",
         "manifest_sha256": item["manifest_sha256"], "receipt_sha256": item["receipt_sha256"],
