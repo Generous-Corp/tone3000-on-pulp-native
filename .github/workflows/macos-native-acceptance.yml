@@ -85,7 +85,7 @@ jobs:
             -DT3K_REQUIRE_CATALOG_SIGN_IN=ON -DT3K_REQUIRE_A2_PROVIDER=ON
           "$infra/tools/ci/governed-build.sh" cmake --build "$build" --target \
             Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP \
-            tone3000-test-a2-callback-timing tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle \
+            tone3000-test-a2-callback-timing tone3000-test-a2-worker-plan tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle \
             tone3000-render-model tone3000-test-render-pacing tone3000-test-catalog-restore tone3000-capture-main \
             tone3000-test-a2-gpu-lease tone3000-test-a2-multi-instance \
             tone3000-test-a2-adapter tone3000-test-a2-slot-handoff
@@ -132,6 +132,7 @@ jobs:
           build="$project/build-acceptance"
           "$build/tone3000-test-gpu-eligibility"
           "$build/tone3000-test-a2-callback-timing"
+          "$build/tone3000-test-a2-worker-plan"
           "$build/tone3000-test-render-pacing"
           "$build/tone3000-test-catalog-restore"
           "$build/tone3000-test-multi-instance-lifecycle" "$T3K_INPUTS_ROOT/model.nam"
