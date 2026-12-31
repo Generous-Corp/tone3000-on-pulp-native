@@ -1,0 +1,75 @@
+{
+  "artifacts": {
+    "executable": {
+      "bytes": 4848120,
+      "path": "tone3000-test-a2-adapter",
+      "sha256": "c18829d6c4395a24508aefa3709ff696c58401a56d727509b70150568162cf59"
+    },
+    "transcript": {
+      "bytes": 4032,
+      "path": "tone3000-test-a2-adapter.log",
+      "sha256": "aa1801fcd47e99a69ff97fe4d0e7ae99c2829a794188eaf14a7449330811d5bb"
+    }
+  },
+  "build": {
+    "architecture": "arm64",
+    "command": "/Users/danielraffel/Code/pulp/tools/ci/governed-build.sh cmake --build build-provider-required --target tone3000-test-a2-adapter",
+    "compiler": "AppleClang 21.0.0.21000503",
+    "result": "PASS",
+    "steps": 28,
+    "target": "tone3000-test-a2-adapter"
+  },
+  "claims": {
+    "a2_api_wiring": true,
+    "a2_realtime_gpu": false,
+    "blocking_readback_probe_used": false,
+    "cpu_adapter_and_timed_transport_observer": true,
+    "gpu_admission": false
+  },
+  "limitations": [
+    "The SDK API is present, but no admitted calibration or measured timing approval was supplied to this build.",
+    "This diagnostic does not qualify A2 realtime GPU support.",
+    "Do not use this receipt for package publication or live-host claims."
+  ],
+  "schema": "tone3000.a2-adapter-evidence.v1",
+  "sdk": {
+    "archive_sha256": "e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050",
+    "gpu_capabilities": {
+      "exact_provider_proof": false,
+      "shared_provider": true
+    },
+    "sdk_provenance_sha256": "4c7a2a76d6053440ba7268156562390b3b6d9133d9cfc204c311942f9ef60f15",
+    "source_git_sha": "4cecd5753c73022ff79d78e05cd6b81bcb584ed1",
+    "version": "1.330.0"
+  },
+  "source": {
+    "description": "Source head used when this diagnostic build was compiled. This receipt is not product provenance.",
+    "git_sha": "eb5234991d9b38e5d84fd44149a2e3316953c39f",
+    "worktree": "a2-v5-provider"
+  },
+  "status": "diagnostic_only",
+  "test_summary": {
+    "coincident_instances": 4,
+    "exit_code": 0,
+    "factory_refusals": [
+      "no_record",
+      "unreadable_record"
+    ],
+    "final_line": "PASS CPU-only adapter and timed transport observer. No GPU admission.",
+    "host_frames": [
+      32,
+      64,
+      128
+    ],
+    "rates_hz": [
+      44100,
+      48000,
+      96000
+    ]
+  },
+  "vellum": {
+    "archive_sha256": "fbadf81bcfe043f301a6212d7ea6dce6d4cfd24db620c11cf1e47cd5f133ec1a",
+    "provenance_sha256": "841d0a0dc4cf83b8eb8497009249d3eb8b830e11829511300cd30220aa27cb07",
+    "version": "0.2.15"
+  }
+}
