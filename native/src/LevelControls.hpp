@@ -499,13 +499,6 @@ public:
         catalogSearch_->set_text("");
         requestCatalog({}, 1);
       }
-      if (!wasSignedIn && catalogAuth_.signedIn() && catalog_->visible() &&
-          (!signIn_ || !signIn_->visible())) {
-        // Opening the catalog may have started a silent restore while the
-        // first request showed Trending. Reissue that request once the shared
-        // session has an access token so browsing continues authenticated.
-        requestCatalog(catalogQuery_, 1);
-      }
       if (signIn_ && signIn_->visible() && catalogAuth_.signedIn()) {
         showCatalogSignIn(false);
         requestCatalog(catalogQuery_, 1);
@@ -517,7 +510,8 @@ public:
       if (main_->blockInfoOpen() && processor_.blockNames(selected_).toneId == blockInfoToneId_)
         requestBlockInfo();
     }
-    if (pendingCatalogTone_) {
+    if (afterRestore_ && !catalogAuth_.refreshing()) std::exchange(afterRestore_, {})();
+    if (pendingCatalogTone_ && (catalogAuth_.signedIn() || !catalogAuth_.refreshing())) {
       const auto tone = std::exchange(pendingCatalogTone_, {});
       downloadCatalogModel(*tone);
     }
@@ -579,15 +573,13 @@ private:
       auto& tone = result->tones[index];
       auto card = std::make_unique<CatalogCard>(tone, CatalogCard::Kind::tone, [this, tone] {
         if (tone.id > 0 && (tone.format == "nam" || tone.format == "ir")) {
-          if (!catalogAuth_.signedIn()) {
-            if constexpr (!CatalogSignIn::clientId.empty()) {
-              beginCatalogSignIn();
-            } else {
-              catalogStatus_->set_visible(true);
-              catalogStatus_->set_text("Sign-in is unavailable in this build");
-            }
-          } else {
+          // Kept until a restore has finished. Only then is it known whether
+          // the user has to sign in.
+          if constexpr (!CatalogSignIn::clientId.empty()) {
             pendingCatalogTone_ = tone;
+          } else {
+            catalogStatus_->set_visible(true);
+            catalogStatus_->set_text("Sign-in is unavailable in this build");
           }
         }
       });
@@ -984,13 +976,11 @@ private:
   void showAccountMenu() {
     MainScreen::MenuRows rows{{"Settings", [this] { showSettings(true); }}};
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      const auto accountLabel = catalogAuth_.accountLabel();
-      if (!accountLabel.empty()) {
-        if (accountLabel == "Sign Out")
-          rows.emplace_back("Sign Out", [this] { signOutCatalog(); });
-        else
-          rows.emplace_back("Sign In", [this] { openCatalog(); beginCatalogSignIn(); });
-      }
+      const auto label = catalogAuth_.accountLabel();
+      if (label == "Sign Out")
+        rows.emplace_back("Sign Out", [this] { signOutCatalog(); });
+      else if (label == "Sign In")
+        rows.emplace_back("Sign In", [this] { openCatalog(); beginCatalogSignIn(); });
     }
     main_->showAccountMenu(std::move(rows));
   }
@@ -1002,9 +992,14 @@ private:
   }
 
   void finishCatalogLoginRequest() {
-    // The rendered Sign Out action owns a retained refresh grant, even while
-    // its access token is being restored or the network is unavailable.
-    if (!catalogLogin_.take(catalogAuth_.refreshing(), catalogAuth_.accountLabel() == "Sign Out")) return;
+    const auto label = catalogAuth_.accountLabel();
+    if (!catalogLogin_.take(catalogAuth_.refreshing() || label.empty(), catalogAuth_.signedIn())) return;
+    if (label == "Sign Out") {
+      // A saved account is never replaced by a new sign-in behind the user's back.
+      catalogStatus_->set_visible(true);
+      catalogStatus_->set_text(savedSignInUnreadable);
+      return;
+    }
     catalogAuth_.start();
     // Retry visibility depends on the panel already being open, including
     // when the request fails immediately and no worker will update it.
@@ -1013,7 +1008,9 @@ private:
   }
 
   void signOutCatalog() {
+    if (offlineTierTest_) throw std::logic_error("the harness must not erase a real sign-in");
     catalogLogin_.cancel();
+    afterRestore_ = {};
     const bool signedOut = catalogAuth_.signOut();
     if (signedOut) {
       catalogAuth_.status = CatalogSignIn::signOutStatus(true);
@@ -1154,10 +1151,10 @@ private:
 
   void downloadCatalogModel(const CatalogTone& tone) {
     if (catalogDownload_) return;
-    refreshCatalogAuth();
+    refreshCatalogAuth(CatalogActivity::catalogAction);
     if (!catalogAuth_.signedIn()) {
-      catalogStatus_->set_visible(true);
-      catalogStatus_->set_text("Sign in to download tones");
+      if (catalogAuth_.refreshing()) pendingCatalogTone_ = tone;
+      else beginCatalogSignIn();
       return;
     }
     cancelCatalogRequest();
@@ -1220,7 +1217,8 @@ private:
       return;
     }
     if (!catalogAuth_.signedIn()) {
-      main_->setBlockInfo("Sign in to TONE3000 to see tone details.", true);
+      if (catalogAuth_.accountLabel() == "Sign Out") main_->setBlockInfo(savedSignInUnreadable);
+      else main_->setBlockInfo("Sign in to TONE3000 to see tone details.", true);
       return;
     }
     main_->setBlockInfo("Loading tone details…");
@@ -1263,10 +1261,19 @@ private:
             .gear = names.gear, .artwork = names.artwork, .modelCount = names.modelCount};
   }
 
-  bool canChangeCatalogModel() {
+  // `action` runs again after a restore, if the same tone is still selected.
+  bool canChangeCatalogModel(std::function<void()> action) {
     refreshCatalogAuth(CatalogActivity::catalogAction);
     if (catalogAuth_.signedIn()) return true;
-    showMainNotice("Sign in to switch catalog models");
+    if (catalogAuth_.refreshing()) {
+      afterRestore_ = [this, action = std::move(action), block = selected_,
+                       tone = processor_.blockNames(selected_).toneId] {
+        if (main_->visible() && selected_ == block && processor_.blockNames(selected_).toneId == tone) action();
+      };
+      return false;
+    }
+    showMainNotice(catalogAuth_.accountLabel() == "Sign Out" ? savedSignInUnreadable
+                                                             : "Sign in to switch catalog models");
     return false;
   }
 
@@ -1280,7 +1287,8 @@ private:
     if (modelStep_) return;
     const auto names = processor_.blockNames(selected_);
     const auto target = processor_.catalogReplaceTarget(selected_);
-    if (!target || names.toneId <= 0 || !canChangeCatalogModel()) return;
+    if (!target || names.toneId <= 0 ||
+        !canChangeCatalogModel([this] { chooseCatalogModel(); })) return;
     modelPickerJob_.cancel();
     auto pending = std::make_shared<PendingModelPicker>(PendingModelPicker{*target, names, {}});
     modelPickerRequest_ = pending;
@@ -1333,7 +1341,7 @@ private:
 
   void pickCatalogModel(const PendingModelPicker& picker, int id) {
     if (modelStep_ || id == picker.names.modelId || selected_ != picker.target.index ||
-        !canChangeCatalogModel()) return;
+        !canChangeCatalogModel([this, picker, id] { pickCatalogModel(picker, id); })) return;
     const auto option = std::ranges::find(picker.result.tones, id, &CatalogTone::id);
     if (option == picker.result.tones.end()) return;
     auto result = std::make_shared<PendingModelStep>(
@@ -1363,7 +1371,8 @@ private:
     if (modelStep_) return;
     const auto names = processor_.blockNames(selected_);
     const auto target = processor_.catalogReplaceTarget(selected_);
-    if (!target || names.toneId <= 0 || names.modelId <= 0 || !canChangeCatalogModel()) return;
+    if (!target || names.toneId <= 0 || names.modelId <= 0 ||
+        !canChangeCatalogModel([this, direction] { stepCatalogModel(direction); })) return;
     auto tone = selectedTone(names);
     modelStep_ = std::make_shared<PendingModelStep>(
         PendingModelStep{*target, names, {}, tone.format == "nam"});
@@ -1441,10 +1450,9 @@ private:
   void refreshCatalogSignIn() {
     refreshCatalogFilters();
     if (!catalogAuthStatus_) return;
-    const auto accountLabel = catalogAuth_.accountLabel();
-    catalogSignIn_->set_enabled(!catalogAuth_.refreshing() && !accountLabel.empty());
-    catalogSignIn_->set_visible(!accountLabel.empty());
-    catalogSignIn_->set_label(std::string(accountLabel));
+    const auto label = catalogAuth_.accountLabel();
+    catalogSignIn_->set_visible(!label.empty());
+    catalogSignIn_->set_label(std::string(label));
     catalogAuthStatus_->set_text(catalogAuth_.refreshing() || catalogAuth_.signedIn() ? ""
                                                                                        : catalogAuth_.status);
     if (signInCode_->text() != catalogAuth_.code)
@@ -1946,7 +1954,10 @@ private:
   ActionButton* signInRetry_ = nullptr;
   CatalogSignIn catalogAuth_;
   CatalogLoginIntent catalogLogin_;
+  static constexpr const char* savedSignInUnreadable =
+      "Could not read the saved TONE3000 sign-in. Sign out, then sign in again.";
   bool awaitingBlockInfoSignIn_ = false;
+  std::function<void()> afterRestore_;
   std::optional<CatalogTone> pendingCatalogTone_;
   std::shared_ptr<CatalogDownload> catalogDownload_;
   CatalogPurpose catalogPurpose_ = CatalogPurpose::browse;
