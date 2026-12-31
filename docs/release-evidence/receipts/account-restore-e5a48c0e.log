@@ -1,0 +1,2 @@
+PASS: shared sign-in session
+PASS: reset connections, delayed restore, editor progress, independent catalog, Login, Back, cancellation, overlapping editors, teardown, missing or invalid sign-in, worker failure

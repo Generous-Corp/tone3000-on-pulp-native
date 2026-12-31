@@ -205,7 +205,8 @@ int main() {
   const auto session = openSession(delayedRead);
   CatalogSignIn auth(session);
   t3k::CatalogLoginIntent login;
-  require(!auth.update(Activity::idle) && reads == 0, "idle triggered a read");
+  auth.update(Activity::idle);
+  require(!auth.refreshing() && reads == 0, "idle triggered a read");
   require(auth.update(Activity::catalogAction) && auth.refreshing(), "catalog did not start restore");
   require(entered.try_acquire_for(10s), "reader was not started");
   login.request();

@@ -35,19 +35,22 @@ CatalogGrant grant(std::string access, std::string refresh, std::chrono::seconds
 struct Store final : CatalogStore {
   std::mutex mutex;
   std::optional<CatalogGrant> saved;
-  bool silent = true, failsToSave = false, failsToErase = false;
+  bool silent = true, locked = false, failsToSave = false, failsToErase = false;
   int reads = 0, erases = 0;
-  std::function<void()> whileSaving = [] {};
+  std::function<void()> whileSaving = [] {}, whileReading = [] {};
   std::function<Read()> probe = [] { return Read::unavailable; };
 
   bool readsSilently() const override { return silent; }
   Read savedSignInHint() const override { return probe(); }
   Read read(CatalogGrant& out) override {
-    std::lock_guard lock(mutex);
-    ++reads;
-    if (!saved) return Read::empty;
-    out = *saved;
-    return Read::found;
+    auto result = Read::empty;
+    {
+      std::lock_guard lock(mutex);
+      ++reads;
+      if (saved) out = *saved, result = Read::found;
+    }
+    whileReading();
+    return locked ? Read::unavailable : result;
   }
   bool write(const CatalogGrant& next) override {
     std::lock_guard lock(mutex);
@@ -242,8 +245,12 @@ void rejectionAndNetwork() {
   f.store->saved = grant("", "r1");
   f.server->offline = true;
   auto host = f.open();
+  CatalogSignIn editor(host.session);
   host.session->restore();
   settle(*host.session);
+  editor.update(t3k::CatalogRefreshPolicy::Activity::idle);
+  require(editor.accountLabel() == "Sign Out" && editor.signedIn() && host.session->view().access.empty(),
+          "a saved account did not offer Sign Out while offline");
   for (int frame = 0; frame < 3; ++frame) {
     host.session->renewWhenDue();
     settle(*host.session);
@@ -252,6 +259,8 @@ void rejectionAndNetwork() {
           "a network failure lost the sign-in or was retried on every frame");
   f.server->offline = false;
   require(host.session->token() == "a2", "the sign-in did not work again once online");
+  editor.update(t3k::CatalogRefreshPolicy::Activity::idle);
+  require(editor.accountLabel() == "Sign Out", "a restored account did not offer Sign Out");
 
   f.store->failsToSave = true;
   require(host.session->token("a2") == "a3" && f.store->refresh() == "r2" && host.session->view().status ==
@@ -262,6 +271,8 @@ void rejectionAndNetwork() {
   f.server->current = "gone";
   require(host.session->token("a4").empty() && !f.store->saved && host.session->view().access.empty(),
           "a refused sign-in was kept");
+  editor.update(t3k::CatalogRefreshPolicy::Activity::idle);
+  require(editor.accountLabel() == "Sign In", "a refused account did not offer Sign In");
 }
 
 struct Reply {
@@ -533,48 +544,114 @@ void savedSignInIsOnlyAHint() {
   first.update(Activity::idle);
   require(entered.try_acquire_for(10s), "account hint did not start");
   other.update(Activity::idle);
-  require(first.accountLabel() == "Account" && other.accountLabel() == "Account" &&
+  require(first.accountLabel().empty() && other.accountLabel().empty() &&
               !first.refreshing() && !other.refreshing(), "a pending hint claimed sign-in or started restore");
   release.release();
-  updateUntil(first, [&] { return first.accountLabel() == "Saved sign-in"; }, "saved sign-in not recognized");
+  updateUntil(first, [&] { return !first.accountLabel().empty(); }, "account hint did not complete");
+  require(first.accountLabel() == "Sign Out", "a saved sign-in did not offer Sign Out");
   for (int i = 0; i < 100; ++i) other.update(Activity::idle);
-  require(other.accountLabel() == "Saved sign-in" && !first.signedIn() && !other.signedIn() &&
+  require(other.accountLabel() == "Sign Out" && !first.signedIn() && !other.signedIn() &&
               checks == 1 && f.store->reads == 0 && f.server->requests == 0 && f.store->refresh() == "r1",
           "metadata triggered a password read, authenticated a session or renewed on idle");
   f.server->held = true;
+  t3k::CatalogLoginIntent login;
+  login.request();
   first.update(Activity::catalogAction);
   require(f.server->entered.try_acquire_for(10s), "the hint consumed the catalog action");
   other.update(Activity::catalogAction);
-  require(first.accountLabel() == "Restoring…" && other.accountLabel() == "Restoring…",
-          "Login was offered while restoring");
+  require(first.accountLabel() == "Sign Out" && other.accountLabel() == "Sign Out" &&
+              !login.take(first.refreshing(), first.signedIn()), "the account action changed during the restore");
   f.server->release.release();
   settle(*host.session);
   first.update(Activity::idle);
   other.update(Activity::idle);
-  require(first.accountLabel() == "Logout" && other.accountLabel() == "Logout" &&
+  require(first.accountLabel() == "Sign Out" && other.accountLabel() == "Sign Out" &&
               f.store->reads == 1 && f.server->requests == 1 && f.store->refresh() == "r2",
           "catalog entry did not restore exactly once");
-  require(first.signOut() && other.update(Activity::idle) && other.accountLabel() == "Login",
+  require(!login.take(first.refreshing(), first.signedIn()), "a restored account still asked for a new sign-in");
+  require(first.signOut() && other.update(Activity::idle) && other.accountLabel() == "Sign In",
           "a saved sign-in hint survived logout");
+}
+
+void signOutBeforeAToken() {
+  for (const bool restoring : {false, true}) {
+    std::binary_semaphore entered{0}, release{0};
+    Fixture f;
+    f.store->silent = false;
+    f.store->saved = grant("", "r1");
+    f.store->probe = [] { return CatalogStore::Read::found; };
+    f.store->whileReading = [&] {
+      entered.release();
+      require(release.try_acquire_for(10s), "a held read was never released");
+    };
+    auto host = f.open();
+    CatalogSignIn editor(host.session);
+    updateUntil(editor, [&] { return editor.accountLabel() == "Sign Out"; }, "no saved sign-in was found");
+    if (restoring) {
+      editor.update(Activity::catalogAction);
+      require(entered.try_acquire_for(10s), "the restore never started");
+    }
+    require(editor.signOut() && editor.accountLabel() == "Sign In" && f.store->refresh().empty(),
+            "Sign Out before a token was loaded kept the saved sign-in");
+    release.release();
+    settle(*host.session);
+    editor.update(Activity::catalogAction);
+    require(!editor.refreshing() && !editor.signedIn() && editor.accountLabel() == "Sign In" &&
+                f.store->reads == (restoring ? 1 : 0) && f.server->requests == 0,
+            "a late restore signed the user in again");
+  }
+}
+
+void savedButUnusable() {
+  for (const bool locked : {true, false}) {
+    Fixture f;
+    f.store->silent = false;
+    f.store->locked = locked;
+    f.store->saved = grant("", "old");  // which the server refuses
+    f.store->probe = [] { return CatalogStore::Read::found; };
+    auto host = f.open();
+    CatalogSignIn editor(host.session);
+    updateUntil(editor, [&] { return editor.accountLabel() == "Sign Out"; }, "no saved sign-in was found");
+    editor.update(Activity::catalogAction);
+    settle(*host.session);
+    editor.update(Activity::idle);
+    require(!editor.signedIn() && editor.accountLabel() == (locked ? "Sign Out" : "Sign In"),
+            "an unreadable sign-in was hidden or a refused one was kept");
+  }
 }
 
 void hintRacesAndFailures() {
   {
     Fixture f;
     f.store->silent = false;
+    f.store->saved = grant("", "r1");
+    f.store->probe = []() -> CatalogStore::Read { throw 1; };
+    auto host = f.open();
+    CatalogSignIn editor(host.session);
+    updateUntil(editor, [&] { return editor.accountLabel() == "Sign In"; }, "a failed check left no account action");
+    editor.update(Activity::catalogAction);
+    settle(*host.session);
+    editor.update(Activity::idle);
+    require(editor.signedIn() && editor.accountLabel() == "Sign Out", "a failed check blocked the restore");
+  }
+  {
+    Fixture f;
+    f.store->silent = false;
     f.store->probe = [] { return CatalogStore::Read::empty; };
     auto host = f.open();
     CatalogSignIn editor(host.session);
-    updateUntil(editor, [&] { return editor.accountLabel() == "Login"; }, "missing item did not offer Login");
+    updateUntil(editor, [&] { return editor.accountLabel() == "Sign In"; }, "missing item did not offer Sign In");
     require(f.store->reads == 0 && f.server->requests == 0, "a missing item triggered authentication");
   }
   for (const bool fail : {true, false}) {
     std::binary_semaphore entered{0}, release{0};
+    std::atomic<bool> probeDone{false};
     Fixture f;
     f.store->silent = false;
     f.store->probe = [&] {
       entered.release();
       require(release.try_acquire_for(10s), "racing account hint was never released");
+      probeDone = true;
       if (fail) throw 1;
       return CatalogStore::Read::found;
     };
@@ -585,8 +662,9 @@ void hintRacesAndFailures() {
     editor.update(Activity::catalogAction);
     release.release();
     settle(*host.session);
+    updateUntil(editor, [&] { return probeDone.load(); }, "racing account hint did not complete");
     editor.update(Activity::idle);
-    require(editor.accountLabel() == "Login" && !editor.signedIn() && f.store->reads == 1 &&
+    require(editor.accountLabel() == "Sign In" && !editor.signedIn() && f.store->reads == 1 &&
                 f.server->requests == 0, "late or failed account hint hid the explicit lookup result");
   }
 }
@@ -699,6 +777,8 @@ void checkCatalogSession() {
   editorsOpenSignedIn();
   editorsPromptOnlyOnAction();
   savedSignInIsOnlyAHint();
+  signOutBeforeAToken();
+  savedButUnusable();
   hintRacesAndFailures();
   logoutReachesEveryEditor();
   renewalOutlivesEditor();

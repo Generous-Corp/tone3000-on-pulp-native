@@ -1,0 +1,16 @@
+TONE3000 account-label and editor capture proving receipt
+source_commit=2593fbf5b36da31ffbb390b9b8ee9dbb872d7591
+source_tree_source_files_clean=true
+binary=/Users/danielraffel/Code/t3k-passive-a2-copy-build/tone3000-capture-main
+binary_bytes=10883384
+binary_sha256=40e2b4ae06d48294877a7e7b459ad59a89e1e8476742a539d8ccc8ae7d268f7c
+build_transcript=docs/release-evidence/receipts/tone3000-account-capture-build-20261231.log
+build_transcript_sha256=d89f3d4bccf78e51fbeb2c44971936521ddc2f8cc689e553abed0b6899c3c747
+
+checks:
+  --check-presets: rc=0, Preset and account menus passed at 1x and 1.5x.
+  --check-eq: rc=0, EQ controls, active/bypassed paint, Catalog header hit targets, and Info scrolling passed at 1x and 1.5x.
+  --check-editor-catalog-navigation: rc=0, Catalog footer stayed fixed across delayed, multi-page, single, empty and failed searches.
+  --check-editor-settings-escape: rc=0, offered Escape closes only visible Settings and leaves host shortcuts alone.
+  --check-editor-tier-accessibility: rc=0, tier actions remained visible and accessible.
+  --check-editor-restore-tier-actions: rc=0, stale actions were ignored and restored actions remained correct.

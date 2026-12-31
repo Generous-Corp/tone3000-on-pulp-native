@@ -1,0 +1,11 @@
+source_commit=e5a48c0e4a5a36d03308e953519ec4592a2e4d71
+build_command=/Users/danielraffel/Code/pulp/tools/ci/governed-build.sh cmake --build /Users/danielraffel/Code/t3k-passive-a2-copy-build --target tone3000-capture-main tone3000-test-catalog-restore
+build_transcript=/Users/danielraffel/Code/t3k-passive-a2-copy-build/governed-build-account-e5a48c0.log
+build_transcript_sha256=5f2a664404c8666a0724f8d4b0e1f42fbd2217163617b3a0e720863d0a1604f0
+build_rc=0
+capture_binary=/Users/danielraffel/Code/t3k-passive-a2-copy-build/tone3000-capture-main
+capture_binary_bytes=10925672
+capture_binary_sha256=e5a14a2ebc7d96ece394a886663f95272a3a594541cc28e3a99c0d671fe70d09
+restore_binary=/Users/danielraffel/Code/t3k-passive-a2-copy-build/tone3000-test-catalog-restore
+restore_binary_bytes=1680560
+restore_binary_sha256=b49be0c9c79936ab6f5318b119f20f45a6b8c25682fb42d0b947829db2571616

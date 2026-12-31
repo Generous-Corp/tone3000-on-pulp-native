@@ -1,0 +1,10 @@
+source_commit=2593fbf5b36da31ffbb390b9b8ee9dbb872d7591
+[governed-build] lease denied, no capacity reported — proceeding leaseless at -j2 (floor)
+[1/5] cd /Users/danielraffel/Code/t3k-passive-a2-copy-build && /opt/homebrew/bin/cmake -DT3K_A2_EVIDENCE_ROOT=/Users/danielraffel/Code/t3k-passive-a2-copy-build -DT3K_A2_CONFIGURED_EVIDENCE= -P /Users/danielraffel/agent-worktrees/t3k-passive-a2-copy/native/cmake/A2CalibrationResources.cmake
+[2/5] cd /Users/danielraffel/Code/t3k-passive-a2-copy-build && /opt/homebrew/bin/cmake -DT3K_A2_BUNDLE_ROOT=/Users/danielraffel/Code/t3k-passive-a2-copy-build -P /Users/danielraffel/agent-worktrees/t3k-passive-a2-copy/native/cmake/A2CalibrationResources.cmake
+[3/5] Building CXX object CMakeFiles/tone3000-capture-main.dir/src/CatalogSession.cpp.o
+[4/5] Building CXX object CMakeFiles/tone3000-capture-main.dir/tools/capture-main.cpp.o
+[5/5] Linking CXX executable tone3000-capture-main
+build_rc=0
+10883384
+40e2b4ae06d48294877a7e7b459ad59a89e1e8476742a539d8ccc8ae7d268f7c

@@ -1,0 +1,4 @@
+[governed-build] lease denied, no capacity reported — proceeding leaseless at -j2 (floor)
+[1/2] cd /Users/danielraffel/Code/t3k-passive-a2-copy-build && /opt/homebrew/bin/cmake -DT3K_A2_EVIDENCE_ROOT=/Users/danielraffel/Code/t3k-passive-a2-copy-build -DT3K_A2_CONFIGURED_EVIDENCE= -P /Users/danielraffel/agent-worktrees/t3k-passive-a2-copy/native/cmake/A2CalibrationResources.cmake
+[2/2] cd /Users/danielraffel/Code/t3k-passive-a2-copy-build && /opt/homebrew/bin/cmake -DT3K_A2_BUNDLE_ROOT=/Users/danielraffel/Code/t3k-passive-a2-copy-build -P /Users/danielraffel/agent-worktrees/t3k-passive-a2-copy/native/cmake/A2CalibrationResources.cmake
+build_rc=0

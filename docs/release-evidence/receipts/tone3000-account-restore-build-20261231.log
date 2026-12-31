@@ -1,0 +1,10 @@
+source_commit=051aa6a23d7985e7c559ea25638f2aaa539c41bf
+[governed-build] lease denied, no capacity reported — proceeding leaseless at -j2 (floor)
+[1/4] Building CXX object CMakeFiles/tone3000-test-catalog-restore.dir/tools/test-catalog-restore.cpp.o
+[2/4] Building CXX object CMakeFiles/tone3000-test-catalog-restore.dir/tools/test-catalog-session.cpp.o
+[3/4] Building CXX object CMakeFiles/tone3000-test-catalog-restore.dir/src/CatalogSession.cpp.o
+[4/4] Linking CXX executable tone3000-test-catalog-restore
+build_rc=0
+binary_path=/Users/danielraffel/Code/t3k-passive-a2-copy-build/tone3000-test-catalog-restore
+1655664
+ec839e0e9d8a15687e2d0540ed6fe9af2b665123d6363b3e2a1e1dac43a06cdb
