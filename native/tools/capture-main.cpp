@@ -183,6 +183,30 @@ struct LevelControlsTestAccess {
       throw std::runtime_error("closing did not clear the failed sign-in");
   }
 
+  static void checkManualSignInKeepsCatalogTone(LevelControls& editor) {
+    editor.addCatalogView();
+    editor.main_->set_visible(false);
+    editor.catalog_->set_visible(true);
+    editor.catalogFromMain_ = true;
+    editor.catalogAuth_.signedIn_ = false;
+    editor.catalogAuth_.refreshing_ = false;
+    editor.catalogAuth_.account_ = CatalogSession::Account::none;
+    editor.signIn_->set_visible(true);
+    editor.catalog_->set_visible(false);
+    editor.catalogQuery_ = "manual sign-in";
+
+    CatalogTone tone;
+    tone.id = 42;
+    tone.title = "Manual sign-in tone";
+    tone.format = "nam";
+    editor.queueCatalogToneForSignIn(tone);
+    editor.finishCatalogSignIn();
+    if (!editor.pendingCatalogTone_ || editor.pendingCatalogTone_->id != tone.id ||
+        editor.pendingCatalogTone_->title != tone.title)
+      throw std::runtime_error("catalog refresh discarded the selected tone after manual sign-in");
+    editor.editor_closing();
+  }
+
   static void checkCpuFooter(LevelControls& editor) {
     MainScreenTestAccess::verifyCpuFooter(*editor.main_, [&](const auto& status) {
       editor.updateMainGpuStatus(status);
@@ -538,6 +562,29 @@ int checkEditorSignInRetry() try {
   return 0;
 } catch (const std::exception& error) {
   std::cerr << "Sign-in retry: " << error.what() << '\n';
+  return 1;
+}
+
+int checkEditorManualSignInKeepsCatalogTone() try {
+  if (t3k::CatalogSignIn::clientId != "offline-test")
+    throw std::runtime_error("configure the editor with the offline-test catalog client");
+  pulp::format::HeadlessHost host([]() -> std::unique_ptr<pulp::format::Processor> {
+    return std::make_unique<t3k::Processor>(std::string{});
+  });
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  host.prepare(48000, 128, 2, 2);
+  pulp::format::StateStoreParamPort port(processor.state());
+  pulp::vellum::ParamPortModel params(port);
+  CaptureEditorContext context(port);
+  pulp::vellum::EditorEnv env(context, params);
+  t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest);
+  editor.set_bounds({0, 0, 1024, 614});
+  editor.editor_opened();
+  t3k::LevelControlsTestAccess::checkManualSignInKeepsCatalogTone(editor);
+  std::cout << "PASS: manual sign-in kept the selected catalog tone queued for download.\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << "Manual sign-in tone: " << error.what() << '\n';
   return 1;
 }
 
@@ -1466,6 +1513,8 @@ int checkBlockEqControls() {
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-settings-escape") return checkEditorSettingsEscape();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-sign-in-retry") return checkEditorSignInRetry();
+  if (argc == 2 && std::string_view(argv[1]) == "--check-editor-manual-sign-in-tone")
+    return checkEditorManualSignInKeepsCatalogTone();
   if (argc == 2 && std::string_view(argv[1]) == "--check-block-options") return checkBlockOptions();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-catalog-navigation")
     return checkEditorCatalogNavigation();
@@ -1530,6 +1579,7 @@ int main(int argc, char** argv) {
     std::cerr << "Usage: tone3000-capture-main <capture.png> [--detail|--detail-bypassed|--detail-block-options|--detail-catalog|--detail-share|--detail-model-select|--detail-model-search|--detail-info-signed-out|--eq|--eq-curve|--resize|--resize-eq-curve|--tuner|--settings] or --check-gallery or --check-presets or --check-editor-restore-tier-actions\n"
                  "       tone3000-capture-main --check-editor-spread\n"
                  "       tone3000-capture-main --check-editor-settings-escape\n"
+                 "       tone3000-capture-main --check-editor-manual-sign-in-tone\n"
                  "       tone3000-capture-main --check-editor-tier-accessibility\n"
                  "       tone3000-capture-main --check-editor-tier-after-gpu lite|full\n"
                  "       tone3000-capture-main <capture.png> --artwork <public cover URL>\n"
