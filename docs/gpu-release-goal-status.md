@@ -2,6 +2,78 @@
 
 ## 2026-12-31 v0.0.5 verification in progress
 
+## 2026-12-31 provenance and diagnostics repairs in flight
+
+The five-format diagnostic receipt was repaired at source head `ba9eb6a67529d03b2aae924911e07f5917eb2ea3`.
+The current PR284 ledger head is `e922f4db` and includes the merged timing-label
+repair record below. The previous ledger-only head was `88aa9832`. It now binds Vellum 0.2.16 to source commit
+`7e34218e2b8d48c04fedac31e7374fee9d87382c` and metadata SHA-256
+`b5f4b64c470f77e331f8a9c874b54d5163aadc351634d5ae47bc3452a9e2a546`.
+The receipt SHA-256 is `4651f6daac1f5107a6595e3afad5ae0183f7798fae94602752b33b06427489bc`. The receipt also records annotated tag object
+`df2b614b72f2be1d24d3c6ad560aae1fd1f303e9`.
+This remains unsigned diagnostic evidence and does not establish A2 realtime
+support or release readiness.
+
+PR 286 separately repairs ambiguous callback timing labels at exact head
+`7b22d233026f5251a1cc0b070f455225b5cb7cc3`. Its governed test executable
+SHA-256 is `acd420c9ee127945dbd03d7f0fc9ebb40533d622d512f484fde67416ed676c85`,
+and its output log SHA-256 is
+`61e234976e353544343e95adce081c4c727d42b7fa0266a7fb9b1f22b532cfed`.
+The test passed all nine rate/block cells. The output now distinguishes
+`shortest_gap_callbacks` from `max_blocks_per_callback`, so callback-gap and
+block-count measurements cannot be misread as one range. The standing reviewer
+approved the exact head, and the steward merged PR 286 as
+`40075969301b04e9237805043bdf43b32a36207c`.
+
+## 2026-12-31 Astra receipt for PR284 head 64d138a3
+
+Astra returned an exact-head PASS for PR284 at head
+`64d138a3949e5cafc00c2d1de516d721d8639a1c`. The receipt is
+`docs/release-evidence/reviews/pr284-astra-exact-head-pass-64d138a3.md`,
+1,051 bytes, SHA-256 `5c53b8b75ca53cfed516a7e6b2eaa10f7b3d0e9210f879d8f602e1fe60f0808d`. It verified the four-format receipt and
+found no actionable HOLD. A fresh exact-head review is required for the later
+head that adds the five-format diagnostic receipt below.
+
+## 2026-12-31 five-format AAX diagnostic build
+
+A governed arm64 Release build also completed with the locally available AAX
+SDK at `/Users/danielraffel/SDKs/avid/aax-sdk/current`. Standalone, AUv2, VST3,
+CLAP and AAX bundles passed the build relocatability checks. The retained
+receipt is
+`docs/release-evidence/receipts/v005-corrected-five-format-build-20261231/receipt.md`,
+1,821 bytes, SHA-256
+`4651f6daac1f5107a6595e3afad5ae0183f7798fae94602752b33b06427489bc`. The
+receipt now binds Vellum 0.2.16 to source commit
+`7e34218e2b8d48c04fedac31e7374fee9d87382c` and records the release metadata
+hash. This is unsigned diagnostic evidence. It has no PACE or Apple signature, no Fusion or
+wraptool processing, no calibration or timing approval, no live-host receipt
+and no publication authority.
+
+## 2026-12-31 corrected SDK four-format diagnostic build
+
+From merged source `e01c67d3fafb1c953b8cf7a7327c3e78d75e5306`, a governed arm64
+Release build completed for Standalone, AUv2, VST3 and CLAP with Pulp 1.333.0
+and Vellum 0.2.16. The retained receipt is
+`docs/release-evidence/receipts/v005-corrected-four-format-build-20261231/receipt.md`,
+1,557 bytes, SHA-256
+`e021742081416d21ac253b614a16badb515b72c0b2ba0e8cabaca807b03a338f`. Its
+build log, control-scan log, focused-test log, four-format manifest and SDK
+preflight log retain the exact hashes and executable hashes. This is unsigned
+diagnostic evidence with no AAX bundle, no calibration or timing approval, no
+live-host receipt and no publication authority.
+
+## 2026-12-31 Astra receipt for PR284
+
+Astra returned an exact-head PASS for draft PR284 at head
+`a17053bc125253fec0d278f2af804a9cdc3f1f90`. The review checked the recorded
+PR281 and PR282 heads, their merge commits and seven green checks. It found no
+actionable HOLD and confirmed that the ledger makes no A2 realtime, live-host,
+signing, notarization or publication claim. The local receipt is
+`docs/release-evidence/reviews/pr284-astra-exact-head-pass.md`, 1,030 bytes,
+SHA-256 `097c58c8fbab2c1a527a450b9647ab824f54966b8f04da3b0cb552c0286d3ae2`.
+The PR remains draft and unarmed pending the standing reviewer and steward.
+
+
 [Public v0.0.4](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.4)
 is still the latest release. The existing v0.0.5 tag object `2b21ab860e1b4472e01f8bab202349fa197058fc`
 points at [an earlier candidate](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f).
@@ -9,6 +81,77 @@ It predates the account and Settings repairs. Keep its receipts separate.
 A successor needs a distinct, reviewed source reference and new signing,
 notarization, stapling, Gatekeeper and live Logic, REAPER and Pro Tools checks
 against the same installed bytes. No v0.0.5 publication is recorded.
+
+### 2026-12-31 exact-head review and worker-plan checks
+
+Merged [PR 281](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/281)
+was reviewed at exact head
+[`6b28b86eef68c1de8b9e20bb88bd4ffef7caaa6f`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/6b28b86eef68c1de8b9e20bb88bd4ffef7caaa6f)
+for the long-IR scheduling repair. All seven CI checks are green, including
+native macOS acceptance, Linux, Windows and the three static-analysis jobs.
+The standing reviewer admitted that exact head and the steward merged it as
+`60a0e5f9f50b6aeae69cce5cfc819faf324449d4`. An independent C++23 check of the
+36-cell worker plan passed with
+the message `A2 worker trial plan checked 36 cells, priority order, rounding,
+phase, and bounds`. Its test executable SHA-256 is
+`9d816ea40c6db721e93d1110c5bad7ddc712dce4a32662046c81ce188269cc66` and its
+one-line output SHA-256 is
+`a6a4c4fa70107976a1dde81b19a2d1b457291c550d18b4bb75059969ff84f669`.
+A fresh Codex exact-head review reported no actionable findings. The review
+transcript SHA-256 is
+`6619a292e0386fcde9f00f672e783fdf55edaeda738bfb0fc813544010721b87`.
+Astra also returned an exact-head PASS for this revision. Its review receipt
+SHA-256 is
+`3f0267c71f5ac96b29d4645134b5d06fb07319e4e8e28ac28b8100cbb0c3d918`.
+
+The initial [PR 282](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/282)
+head
+[`f6ef108682419757c4bd181907ed70b7b19332a0`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f6ef108682419757c4bd181907ed70b7b19332a0)
+for the bytes-only A2 worker-review verifier was superseded by the coverage
+repair recorded below. Its focused command
+`PYTHONPATH=tools python3 -B -m unittest -v tools.release.test_a2_worker_review tools.release.test_a2_measured_timing tools.release.test_stage_a2_timing tools.release.test_verify_v004_publication`
+ran 121 tests with one documented incremental-build skip and no failures.
+The transcript SHA-256 is
+`94e41cee3567c19009988523ce4dd00296b98496fe8bdf7667e7bc47ea3950e5`.
+The initial Astra review receipt SHA-256 is
+`ffa8df73afcbc9bf3e6b5d3d007ed82309a0726c2c7c109b38d807d264794319`.
+The repaired head's exact verifier receipt SHA-256 is
+`01ca3b12642a97ad79145e0524ae22ea061ed928ed454fcb822eb22461c0bba4`, its
+expanded test receipt SHA-256 is
+`11b9f899f94fa1dbf81d6c3c821393b7753787fb157307db98bffaedc866385e`, and
+the governed build log SHA-256 is
+`9c2b7155333d9df11dc4a14f725ab29bbf52bcafe5b082c6b5fc92b9374cb0de`.
+PR 282 was merged after the repaired exact-head review as recorded below.
+These plan and verifier tests are
+provenance and fail-closed checks only. They do not provide calibration bytes,
+admit a realtime GPU stream, or establish A2 realtime support, live-host
+behavior, signing, notarization or publication.
+
+### 2026-12-31 PR 282 coverage repair and exact-head review
+
+PR 282's blocking review finding was repaired at exact head
+[`178f39b4b1821a4122b1b903c666e3d62b670339`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/178f39b4b1821a4122b1b903c666e3d62b670339),
+with `origin/main` merged as parent `aa9dbb47fe8ed1586d9ad3587bebc166cc406653`.
+The verifier now independently requires all nine rate/block windows, both lane
+records, all nine four-instance calibration cells and the three 128-frame
+single-instance baselines for each tier. The focused worker and release suite
+ran 123 tests with one documented incremental-build skip and no failures. Its
+transcript SHA-256 is
+`c4d47f9388daa5ee2161593d5591482cb5c59c3e06c70cc7241b872b770ab489`.
+
+Astra returned an exact-head PASS for `178f39b4b1821a4122b1b903c666e3d62b670339`.
+The Astra receipt SHA-256 is
+`1aaa3ae5de68e327660fb9a08aa730d9f3550345e6ef25ed9fcf54b5f24d3bcb`.
+At this update, CodeQL, native macOS, Linux, Python, C/C++ and Actions checks
+are green. Windows x64 acceptance has now completed successfully, so all seven
+checks are green. The standing reviewer has now APPROVE exact head
+`178f39b4b1821a4122b1b903c666e3d62b670339`, and the required `review-verdict`
+is successful. The steward merged PR 282 at
+`e01c67d3fafb1c953b8cf7a7327c3e78d75e5306` on 2026-12-31 21:59 UTC. The
+reviewed worker repair is now on `origin/main`. This repair
+strengthens evidence validation only and does not provide calibration bytes,
+admit a realtime GPU stream, or establish A2 realtime support, signing,
+notarization or publication.
 
 ### Rebuilt all five formats from merged main at 14:43 UTC
 

@@ -1,0 +1,4 @@
+PASS: Pulp SDK archive SHA-256 0727fa699459c67834e62dc4644e01f1c6a196af6c943f77989f1987258dedb2  /Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk-darwin-arm64.tar.gz
+PASS: checked 128 Pulp SDK library files for forbidden byte markers
+PASS: Vellum SDK archive SHA-256 446ed864392c89651d533dcb76edd68bfee3b1ae9480d417003b9f45104de242  /Users/danielraffel/Code/forge-release-assets/vellum-0.2.16/vellum-sdk-0.2.16-darwin-arm64.tar.gz
+PASS: release SDK inputs and source checkouts
