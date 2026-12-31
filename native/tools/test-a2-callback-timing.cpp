@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <initializer_list>
 #include <iostream>
@@ -105,8 +106,8 @@ void checkCallbackWindows() {
           "a partial callback disappeared or acquired a false end time");
 }
 
-// Force both cancellation races with a real writer. No timing assumptions,
-// busy loops or sleeps. The semaphores are only part of this test fixture.
+// Force both cancellation races with a real writer. Only the fixture uses
+// semaphores. Nothing signals from the writer after its final block update.
 void checkCallbackHandoff() {
   t3k::a2::CallbackWindow lane;
   std::binary_semaphore entered(0), resume(0);
@@ -134,11 +135,18 @@ void checkCallbackHandoff() {
   entered.acquire();
   auto busy = lane.take(true);
   resume.release();
-  audio.join();
+  // Read before joining. Only the handoff itself can publish endNs to us.
+  const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
   auto result = lane.take(true);
+  while (!result && std::chrono::steady_clock::now() < limit) {
+    std::this_thread::yield();
+    result = lane.take(true);
+  }
+  const bool published = result && result->count == 1 && result->rate == 44100 &&
+                         result->blocks[0].startNs == 101 && result->blocks[0].endNs == 135;
+  audio.join();
   require(cancelled && cancelled->count == 0 && armed && !staleAccepted && freshAccepted && !busy &&
-              result && result->count == 1 && result->rate == 44100 && result->blocks[0].startNs == 101 &&
-              result->blocks[0].endNs == 135 && lane.idle(), "control and writer crossed timing windows");
+              published && lane.idle(), "control and writer crossed timing windows");
 }
 
 // Synthetic unit data only. Follow the producer's interleaved calibration
