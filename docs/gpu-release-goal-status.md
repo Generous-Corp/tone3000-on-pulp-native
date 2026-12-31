@@ -1,5 +1,6 @@
 # TONE3000 GPU release status
 
+
 ## 2026-12-31 account action labels and silent restore
 
 A focused UX repair preserves the original account actions. The main header,
@@ -53,40 +54,169 @@ The superseded exact-head Astra HOLD is retained at
 An independent fresh-eyes HOLD on the same pre-repair head is retained at
 `docs/release-evidence/reviews/pr225-fresh-eyes.md`, SHA-256
 `e07223c5d608138425f6a97396fddc783e821b43e5a340a6afa0b03cccf13953`.
-Its four findings are addressed in the current source and proving tests. A
-fresh exact-head Astra review is required before the PR can leave hold.
+Its four findings are addressed in the current source and proving tests. The
+fresh exact-head Astra review of `45801e6aa0a05f1f21b2e3c9dc8a406a80fbe6b2`
+returned PASS with no actionable findings. The review artifact is
+`docs/release-evidence/reviews/pr225-astra-repair.md`, SHA-256
+`83507a4316d9ded0fae633c9d84d641b77a44971272395ef02d99a38b4961df8`.
 
-## 2026-12-30 passive A2 eligibility wording repair
+## 2026-12-30 diagnostic A2 provider adapter evidence
 
-A small source-owned UX repair keeps passive CPU-only A2 diagnostics clear. When
-A2 is refused for `wrong_model_or_slots` before any GPU stage starts, the GPU
-control now says `A2 GPU unavailable for this model or setup`. Audio Stats still
-retains the detailed provider reason, `A2 GPU calibration does not match this
-model or buffer setup. Using CPU.` No A2 GPU capability or realtime claim is
-added.
+An isolated governed arm64 build checked the current A2 consumer against the
+Pulp GPU provider API. The build used source head
+`eb5234991d9b38e5d84fd44149a2e3316953c39f`, Pulp SDK 1.330.0 from source
+`4cecd5753c73022ff79d78e05cd6b81bcb584ed1` (archive SHA-256
+`e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050`), and
+Vellum 0.2.15 (archive SHA-256
+`fbadf81bcfe043f301a6212d7ea6dce6d4cfd24db620c11cf1e47cd5f133ec1a`). The
+SDK exposed `T3K_HAS_A2_PROVIDER_API=1`, but no admitted calibration or
+measured timing approval was supplied.
 
-The isolated build used the existing Pulp SDK at
-`/Users/danielraffel/Code/tone3000-v5-signin-retry/build-v5/sdk/pulp-sdk` and
-completed the governed `tone3000-capture-main` target with exit code 0. The
-build transcript is `docs/release-evidence/receipts/tone3000-passive-a2-build-20261230.log`,
-SHA-256 `429a79d8674dc7a1985e6e03a4253f1602342c8fdcf1f8f36ad75bdedc216651`.
-The focused `--check-editor-restore-tier-actions` run passed, including the
-passive CPU footer coverage, with transcript
-`docs/release-evidence/receipts/tone3000-passive-a2-ux-20261230.log`, SHA-256
-`459b10ce88cf219c6337683559a98d9582a8b40ca885aa8c681b3a89ec479c83`.
-This is a wording-only follow-up and does not alter release packaging or A2
-admission.
+The governed command completed all 28 build steps. The executable used for
+this run was 4,848,120 bytes, SHA-256
+`c18829d6c4395a24508aefa3709ff696c58401a56d727509b70150568162cf59`, and
+exited 0. The executable is retained as an external build artifact and is
+intentionally not committed to this repository. Its transcript is 4,032 bytes,
+SHA-256 `aa1801fcd47e99a69ff97fe4d0e7ae99c2829a794188eaf14a7449330811d5bb`.
+The machine-readable receipt at
+`docs/release-evidence/receipts/v005-a2-adapter-20261230/receipt.json` is 2,470 bytes,
+SHA-256 `186763862dda6fad4cb4705b8d14fb08e53a3a9ac984e013e50fd91d29a63dae`.
+
+The adapter covered 44.1, 48 and 96 kHz at 32, 64 and 128 frames with four
+coincident CPU instances. Lite and Full provider construction refused with
+`no_record` or `unreadable_record`. The final line was
+`PASS CPU-only adapter and timed transport observer. No GPU admission.` This is
+diagnostic CPU and API-wiring evidence only. It does not qualify A2 realtime
+GPU support, live-host behavior, package provenance or publication.
+
+## 2026-12-31 A2 adapter evidence split merged
+
+The standing reviewer quarantined the original aggregate PR because its packet
+included a prebuilt executable. It was split into [PR226](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/226),
+the 2,470-byte receipt, and [PR227](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/227),
+the text transcript and this ledger entry. PR226 merged at
+`0a6add58dda72db6c01b8259b7e04ad8b0a1c144` from reviewed head
+`f55aa76a9c76464f238c7dd71d39e47415966f7d`. PR227 merged at
+`01c06b6bffe74d5db1b61c49bab399bb3524546c` from reviewed head
+`e1a74eced86df5194f470abe7e06d77ad12dd6d3`. The executable remains an
+external build artifact and is not committed to Git. These merges preserve
+diagnostic CPU/API-wiring evidence only. They do not qualify A2 realtime GPU,
+live-host behavior, package provenance, signing, notarization or publication.
+
+## 2026-12-30 live preflight and restore test merged
+
+The steward merged [the preflight and test repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/221)
+at 23:46:02 UTC. The [merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3a5d91cbf7dec81e08e2ac3d779b768dca6d225d)
+has the [reviewed head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/96d0556a2053935fed8b15837f52ac3ef36251a2)
+as its second parent and an identical tree. All seven checks passed,
+including the [macOS rerun](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52862849401/job/163648495470).
+The [standing reviewer](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/221#issuecomment-8238355366)
+approved that head. Astra returned an advisory PASS for the same head
+after the test repair. Its private M5 report
+`fleet-preflight-v005-ujc4U9qo/astra-repair-review.md` is 830 bytes,
+SHA-256 `6af797bf0d914f86f47347d3d7cffa1348b433a1506dd69ec86f3957f8cfe131`.
+
+The earlier installer predates the account and Settings changes. A new
+signed, notarized installer needs fresh checks of all five installed bundles
+and live receipts from Standalone, Logic (AU), separate REAPER sessions
+(VST3 and CLAP) and Pro Tools (AAX). Verify saved sign-in and Settings
+keyboard handling in the updated editor. No earlier host receipt transfers.
+Realtime A2 GPU remains unverified. It needs paced Lite and Full runs with
+one and four independent instances at 44.1, 48 and 96 kHz and 32, 64 and
+128 frames, followed by observations in the live hosts.
+
+### 2026-12-31 M3 preparation for the replacement installer
+
+At 00:13 UTC M3 had no TONE3000 installation. It verified the 22 files in
+the private test kit, checked REAPER's signature and confirmed a second
+runner could not acquire the same lock. The 124 local checks covered
+isolated project handling (52),
+the runner and private output files (23), simulated module mappings (30)
+and invalid installer inputs (19). Astra's final advisory PASS covered the
+repaired failure reporting and configuration checks. No host was launched.
+VST3 and CLAP still need separate live sessions after verification and
+installation of the replacement package.
+
+The M5 evidence directory is `~/Library/Logs/tone3000-release/fleet-preflight-v005-ujc4U9qo/`.
+
+| Private receipt | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `m3-kit-3/SHA256SUMS` | 2,061 | `11e106ab4f78587cdffd1f70c148220761f087e6b6bd874e9a3c12972900802d` |
+| `m3-kit-review3.md` | 799 | `0c2ecf00eb3751bb103c9ee7282e6b3acedd9d498dc07fcdfd4fced757286212` |
+| `m3-kit-transfer3.log` | 898 | `01abe967c80338f591cb7895a94ec5aed76b5d0d22e1d6ccec6f294a9612abf7` |
+| `reaper-reference/test-capture-3.log` | 79 | `e656e197d4cd024e83d549554db8995db52374eae51990beb6574c6aac40f20e` |
+| `reaper-reference/test-load-3.log` | 69 | `2404d0c111e3a00cc2b9e0d31b3e3eded2994c3458549a0486309529aaaff1d6` |
+| `reaper-reference/test-package-proof-3.log` | 467 | `040f5c97a6551d2b0bdf9b17a49fff46f34ece152c8cdfbfb0af70063447e4d9` |
+| `reaper-reference/test-session-3.log` | 79 | `e8b1262bb1ec27e9634e795506a0c05e3a8a5b76e6e1c194fdfd79256a328afd` |
+| `branch-hygiene-0010/verified.json` | 2,145 | `7a69c903eaf72a12c1567b3786a9a0c7adaf5ecd3571701b809821c7a49a1af1` |
+
+### 2026-12-31 merged branch cleanup
+
+At 00:12 UTC, the remote had 209 branches before cleanup and 199 after.
+[Main](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/9e9189ac43967f71860e295e80520e96f16340ee) stayed at the
+[reviewed ledger merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/222).
+Each removed tip was the second parent of a merge into main. The audit
+excluded open PRs, release branches and every branch or tip checked out
+in either local TONE3000 clone. A fresh remote inventory after pruning
+confirmed that only the following ten refs disappeared.
+
+| Removed remote branch | Merged tip |
+| --- | --- |
+| [`lane/t3k-ios-engine`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/14) | [`c3ef57c5efa1a95ca8686f75442f901b6515fcc0`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c3ef57c5efa1a95ca8686f75442f901b6515fcc0) |
+| [`fix/catalog-keychain-session`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/15) | [`91b6e754546257ef28e9dfffdfb398415b363537`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/91b6e754546257ef28e9dfffdfb398415b363537) |
+| [`feat/gpu-eligibility-ui`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/16) | [`d82ecf308da3728fb8d6beaf44893032d0f113c5`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/d82ecf308da3728fb8d6beaf44893032d0f113c5) |
+| [`feat/a2-container-validation`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/26) | [`c205d99635bc6644493607e89b57096813acf6d0`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c205d99635bc6644493607e89b57096813acf6d0) |
+| [`fix/tone-v004-pace-policy`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/25) | [`e939f65cf284cd81d9e861a7b691a584269d3964`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/e939f65cf284cd81d9e861a7b691a584269d3964) |
+| [`fix/bundle-descriptor-reads`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/29) | [`43ea8ca3d08ecacf5b1325f9f96002f111d00440`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/43ea8ca3d08ecacf5b1325f9f96002f111d00440) |
+| [`fix/t3k-96-phase`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/33) | [`3662f001802a7c32434796bc9dda3218a62453b2`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3662f001802a7c32434796bc9dda3218a62453b2) |
+| [`fix/v004-arm64-command-walker`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/34) | [`3e9cd0bba41d1d557fe54b15eff1c7bd3280d701`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3e9cd0bba41d1d557fe54b15eff1c7bd3280d701) |
+| [`fix/restore-canonical-0605`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/35) | [`0c7e0f9cc6b556f1020b5f1e926990d2652c81ad`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/0c7e0f9cc6b556f1020b5f1e926990d2652c81ad) |
+| [`docs/gpu-recovery-0604`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/37) | [`f8e4214d76dbdbac6ff24e987de0a99264221f25`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f8e4214d76dbdbac6ff24e987de0a99264221f25) |
+
+## 2026-12-30 v0.0.5 installed-bundle preflight on M5
+
+The preflight previously rejected all five v0.0.5 inputs as an invalid
+installer receipt. With `--release-version 0.0.5`, it checked the pinned
+receipt `11cc0c7b6967b2d8322f5ad477d614cdba8f6c6b4bddf65a745e84d31b5fe48c`
+against the installed Standalone, AU, VST3, CLAP and AAX bundles. All five
+returned `ready_for_manual_observation`. The default v0.0.4 check still
+rejects those inputs. All ten CPU A2 live cells remain pending in these
+reports. They make no realtime A2 claim.
+
+The private M5 directory `~/Library/Logs/tone3000-release/fleet-preflight-v005-ujc4U9qo/`
+contains the five reports under `after/`. Their verified index
+`after.SHA256SUMS` is 413 bytes, SHA-256
+`5508a8332a74e1683f44cf844f13518138e9d26f424b2c5a268edae1d1b54a3b`.
+The 18 focused checks passed on Python 3.9.6. The broader Python 3.14.6
+run completed 411 tests in 438.447 seconds, with 408 passes and three skips.
+The three native packaging tests passed separately over clean SSH with
+`/usr/bin/python3`. The logs in the same directory are `validation-suite.log`
+(SHA-256 `9f88a681048b5b13afb3b7ee7d6fa0e10d8b31b3c0b0ff76b018b52710bd939a`)
+and `apple-packaging-39.log`
+(SHA-256 `b3931d5d78fa4e24cdf6a9144f005d9dff4f42c960a6ecf8791584fb64e804fd`).
+
+The initial [preflight change](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/048ab9afdeea225c59e8148e667fcbcab5039bd4)
+received an advisory Astra PASS. Its `astra-review.md` is 1,165 bytes,
+SHA-256 `4856e85dd68af3e90e9926228d46355edc1a1efce93c67ccf58ceaf709a49a6a`.
+That review predates the test repair. The [macOS run](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52861332449/job/163643341029)
+failed with `missing restore status`. M5 reproduced the failure on attempt
+five. The isolated loop showed that an empty lookup had already finished
+when the test checked for progress. The test now holds each unsuccessful
+lookup until Login is queued, then checks that Login proceeds exactly once.
+The product sign-in code is unchanged. The governed arm64 test executable
+(1,650,176 bytes, SHA-256 `98807277a7ecce7aaa7eede8ed9622d45b05028a227cea4630560a07bb09ef30`)
+passed ten consecutive runs. In the same directory, `catalog-fixed.log`
+is 2,261 bytes, SHA-256
+`95c2301f28f57821135419ade6c5a380b70a9d0b90d153d3ae678c0dc939188e`.
 
 ## 2026-12-30 follow-up for the account menu and Settings
 
-The account control now keeps the original two-action contract everywhere. It
-shows **Sign In** while signed out, while a saved token is being checked, and
-while silent restoration is still in progress. It shows **Sign Out** only after
-an access token is ready. The saved-token probe and restoration status remain
-internal and do not replace the account action with **Saved sign-in**,
-**Logout**, or a restoration label. A plain Escape offered to the editor closes
-visible Settings. Embedded macOS delivery still needs live verification. The
-editor leaves keyboard ownership with the DAW.
+The [UI source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7d134ce11e14933de93000cdad468ade0a8093f7)
+recognizes a saved catalog entry without reading its password or renewing a
+token on startup. **Saved sign-in** identifies an entry. **Logout** appears
+after restoration. A plain Escape offered to the editor closes visible
+Settings. Embedded macOS delivery still needs live verification. The editor
+leaves keyboard ownership with the DAW.
 
 The governed arm64 Release checks used Pulp 1.321.0, Vellum 0.2.13 and an
 offline catalog fixture. The shared-session harness passed 10/10 runs
@@ -4132,8 +4262,8 @@ list, remove at most ten verified refs with `git push origin --delete`, and run
 and every ref with an active worktree or open PR. Record the deleted names and
 head SHAs in the next ledger update.
 
-This cycle removed these ten verified merged refs after the audit found no active
-worktree or open PR for any of them:
+The 2026-12-30 cleanup removed the ten merged branches below. The audit
+found no active worktree or open PR for any of them.
 
 - `onboard/managed-review` at `3b0cb6594d737cae288af7dfeb128efa2b9808f3`
 - `lane/tone3000-admission` at `254e98a318811164814ffd82ef2a55d686f573e8`
