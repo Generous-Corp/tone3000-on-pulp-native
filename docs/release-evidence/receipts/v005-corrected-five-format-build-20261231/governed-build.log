@@ -1,0 +1,582 @@
+governed-build: warning: checkout /Users/danielraffel/agent-worktrees/pulp-1.333.0-source-20261231 is outside ccache base_dir /Users/danielraffel/Code; its compiles can only hit cache entries this tree wrote itself. Move the worktree below base_dir to share the host cache.
+[governed-build] interactive lease acquired id=pulp-shipyard-local-29678-1798756544 cores=8 (asked 14, normal QoS)
+[governed-build] heartbeat every 60s for lease id=pulp-shipyard-local-29678-1798756544
+[1/210] cd /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333 && /opt/homebrew/bin/cmake -DT3K_A2_EVIDENCE_ROOT=/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333 -DT3K_A2_CONFIGURED_EVIDENCE= -P /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/cmake/A2CalibrationResources.cmake
+[2/210] Encoding binary asset RobotoMono-Regular.ttf into tone3000_tuner_font
+[3/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/container.cpp.o
+[4/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/lstm.cpp.o
+[5/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/activations.cpp.o
+[6/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/conv1d.cpp.o
+[7/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/linear.cpp.o
+[8/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/dsp.cpp.o
+[9/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/get_dsp.cpp.o
+[10/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/convnet.cpp.o
+[11/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/ring_buffer.cpp.o
+[12/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/wav.cpp.o
+[13/210] Building C object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/nam-a2-engine/engines/simd/a2lite/nam_a2lite.c.o
+[14/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/util.cpp.o
+[15/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/nam_file.cpp.o
+[16/210] Building CXX object CMakeFiles/tone3000_tuner_font.dir/tone3000_tuner_font_data_RobotoMono_Regular_ttf.cpp.o
+[17/210] cd /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333 && /opt/homebrew/bin/cmake -DT3K_A2_BUNDLE_ROOT=/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333 -P /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/cmake/A2CalibrationResources.cmake
+[18/210] Linking CXX static library libtone3000_tuner_font.a
+[19/210] Building C object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/nam-a2-engine/engines/simd/a2full/nam_a2full.c.o
+[20/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/sequential.cpp.o
+[21/210] cd /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333 && /opt/homebrew/bin/cmake "-DT3K_A2_OPT_OUT_BUNDLE_CONTENTS=/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/TONE3000 Native Preview.app/Contents" -P /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/cmake/A2CalibrationResources.cmake
+[22/210] cd /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333 && /opt/homebrew/bin/cmake "-DT3K_A2_OPT_OUT_BUNDLE_CONTENTS=/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/AU/TONE3000 Native Preview.component/Contents" -P /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/cmake/A2CalibrationResources.cmake
+[23/210] cd /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333 && /opt/homebrew/bin/cmake "-DT3K_A2_OPT_OUT_BUNDLE_CONTENTS=/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/CLAP/TONE3000 Native Preview.clap/Contents" -P /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/cmake/A2CalibrationResources.cmake
+[24/210] cd /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333 && /opt/homebrew/bin/cmake "-DT3K_A2_OPT_OUT_BUNDLE_CONTENTS=/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/VST3/TONE3000 Native Preview.vst3/Contents" -P /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/cmake/A2CalibrationResources.cmake
+[25/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/LICENSE'
+[26/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/upstream-source.json'
+[27/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt'
+[28/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/NAM-A2-License.txt'
+[29/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/NAM-A2-Notice.txt'
+[30/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt'
+[31/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt'
+[32/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt'
+[33/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt'
+[34/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt'
+[35/210] Building CXX object CMakeFiles/Tone3000Native_Core.dir/src/PitchStage.cpp.o
+[36/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/QRCodeGenerator.txt'
+[37/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/nlohmann-json.txt'
+[38/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt'
+[39/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/lucide.txt'
+[40/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/ModelNotices/RobotoMono.txt'
+[41/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/LICENSE'
+[42/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/upstream-source.json'
+[43/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt'
+[44/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/NAM-A2-License.txt'
+[45/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/NAM-A2-Notice.txt'
+[46/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt'
+[47/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt'
+[48/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt'
+[49/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt'
+[50/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt'
+[51/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/QRCodeGenerator.txt'
+[52/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/nlohmann-json.txt'
+[53/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/lucide.txt'
+[54/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt'
+[55/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/ModelNotices/RobotoMono.txt'
+[56/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/LICENSE'
+[57/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt'
+[58/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/upstream-source.json'
+[59/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/NAM-A2-License.txt'
+[60/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/NAM-A2-Notice.txt'
+[61/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt'
+[62/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt'
+[63/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt'
+[64/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt'
+[65/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/QRCodeGenerator.txt'
+[66/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt'
+[67/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/nlohmann-json.txt'
+[68/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt'
+[69/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/lucide.txt'
+[70/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/ModelNotices/RobotoMono.txt'
+[71/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CACFUnknown.cpp.o
+[72/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/src/NamA2Engine.cpp.o
+[73/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/nam-a2-engine/adapters/nam-core/a2_engine_dsp.cpp.o
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/nam-a2-engine/adapters/nam-core/a2_engine_dsp.cpp:88:16: warning: 'prewarm' overrides a member function but is not marked 'override' [-Winconsistent-missing-override]
+   88 |   virtual void prewarm(const NAM_SAMPLE* constantInput, NAM_SAMPLE* constantOutput = nullptr)
+      |                ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__type_traits/is_convertible.h:22:101: note: in instantiation of template class 'nam_a2_engine::(anonymous namespace)::EngineDSP<nam_a2_engine::(anonymous namespace)::Lite>' requested here
+   22 | struct _LIBCPP_NO_SPECIALIZATIONS is_convertible : integral_constant<bool, __is_convertible(_T1, _T2)> {};
+      |                                                                                                     ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/unique_ptr.h:172:22: note: in instantiation of template class 'std::is_convertible<nam_a2_engine::(anonymous namespace)::EngineDSP<nam_a2_engine::(anonymous namespace)::Lite> *, nam::DSP *>' requested here
+  172 |       __enable_if_t< is_convertible<typename _UPtr::pointer, pointer>::value && !is_array<_Up>::value >;
+      |                      ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/unique_ptr.h:215:21: note: in instantiation of template type alias '_EnableIfMoveConvertible' requested here
+  215 |             class = _EnableIfMoveConvertible<unique_ptr<_Up, _Ep>, _Up>,
+      |                     ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/unique_ptr.h:217:55: note: in instantiation of default argument for 'unique_ptr<nam_a2_engine::(anonymous namespace)::EngineDSP<nam_a2_engine::(anonymous namespace)::Lite>, std::default_delete<nam_a2_engine::(anonymous namespace)::EngineDSP<nam_a2_engine::(anonymous namespace)::Lite>>>' required here
+  217 |   _LIBCPP_HIDE_FROM_ABI _LIBCPP_CONSTEXPR_SINCE_CXX23 unique_ptr(unique_ptr<_Up, _Ep>&& __u) _NOEXCEPT
+      |                                                       ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  218 |       : __ptr_(__u.release()),
+      |       ~~~~~~~~~~~~~~~~~~~~~~~~
+  219 |         __deleter_(std::forward<_Ep>(__u.get_deleter())) {}
+      |         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/nam-a2-engine/adapters/nam-core/a2_engine_dsp.cpp:127:12: note: while substituting deduced template arguments into function template 'unique_ptr' [with _Up = nam_a2_engine::(anonymous namespace)::EngineDSP<nam_a2_engine::(anonymous namespace)::Lite>, _Ep = std::default_delete<nam_a2_engine::(anonymous namespace)::EngineDSP<nam_a2_engine::(anonymous namespace)::Lite>>, $2 = (no value), $3 = (no value)]
+  127 |     return std::make_unique<EngineDSP<Lite>>(weights, sampleRate);
+      |            ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/cmake/../../plugin/NeuralAmpModelerCore/NAM/dsp.h:94:16: note: overridden virtual function is here
+   94 |   virtual void prewarm(const NAM_SAMPLE* constantInput, NAM_SAMPLE* constantOutput = nullptr);
+      |                ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/nam-a2-engine/adapters/nam-core/a2_engine_dsp.cpp:96:16: warning: 'ConstantInputGivesConstantOutput' overrides a member function but is not marked 'override' [-Winconsistent-missing-override]
+   96 |   virtual bool ConstantInputGivesConstantOutput() const { return true; }
+      |                ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/cmake/../../plugin/NeuralAmpModelerCore/NAM/dsp.h:97:16: note: overridden virtual function is here
+   97 |   virtual bool ConstantInputGivesConstantOutput() const { return false; }
+      |                ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/nam-a2-engine/adapters/nam-core/a2_engine_dsp.cpp:88:16: warning: 'prewarm' overrides a member function but is not marked 'override' [-Winconsistent-missing-override]
+   88 |   virtual void prewarm(const NAM_SAMPLE* constantInput, NAM_SAMPLE* constantOutput = nullptr)
+      |                ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__type_traits/is_convertible.h:22:101: note: in instantiation of template class 'nam_a2_engine::(anonymous namespace)::EngineDSP<nam_a2_engine::(anonymous namespace)::Full>' requested here
+   22 | struct _LIBCPP_NO_SPECIALIZATIONS is_convertible : integral_constant<bool, __is_convertible(_T1, _T2)> {};
+      |                                                                                                     ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/unique_ptr.h:172:22: note: in instantiation of template class 'std::is_convertible<nam_a2_engine::(anonymous namespace)::EngineDSP<nam_a2_engine::(anonymous namespace)::Full> *, nam::DSP *>' requested here
+  172 |       __enable_if_t< is_convertible<typename _UPtr::pointer, pointer>::value && !is_array<_Up>::value >;
+      |                      ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/unique_ptr.h:215:21: note: in instantiation of template type alias '_EnableIfMoveConvertible' requested here
+  215 |             class = _EnableIfMoveConvertible<unique_ptr<_Up, _Ep>, _Up>,
+      |                     ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/unique_ptr.h:217:55: note: in instantiation of default argument for 'unique_ptr<nam_a2_engine::(anonymous namespace)::EngineDSP<nam_a2_engine::(anonymous namespace)::Full>, std::default_delete<nam_a2_engine::(anonymous namespace)::EngineDSP<nam_a2_engine::(anonymous namespace)::Full>>>' required here
+  217 |   _LIBCPP_HIDE_FROM_ABI _LIBCPP_CONSTEXPR_SINCE_CXX23 unique_ptr(unique_ptr<_Up, _Ep>&& __u) _NOEXCEPT
+      |                                                       ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  218 |       : __ptr_(__u.release()),
+      |       ~~~~~~~~~~~~~~~~~~~~~~~~
+  219 |         __deleter_(std::forward<_Ep>(__u.get_deleter())) {}
+      |         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/nam-a2-engine/adapters/nam-core/a2_engine_dsp.cpp:129:12: note: while substituting deduced template arguments into function template 'unique_ptr' [with _Up = nam_a2_engine::(anonymous namespace)::EngineDSP<nam_a2_engine::(anonymous namespace)::Full>, _Ep = std::default_delete<nam_a2_engine::(anonymous namespace)::EngineDSP<nam_a2_engine::(anonymous namespace)::Full>>, $2 = (no value), $3 = (no value)]
+  129 |     return std::make_unique<EngineDSP<Full>>(weights, sampleRate);
+      |            ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/cmake/../../plugin/NeuralAmpModelerCore/NAM/dsp.h:94:16: note: overridden virtual function is here
+   94 |   virtual void prewarm(const NAM_SAMPLE* constantInput, NAM_SAMPLE* constantOutput = nullptr);
+      |                ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/nam-a2-engine/adapters/nam-core/a2_engine_dsp.cpp:96:16: warning: 'ConstantInputGivesConstantOutput' overrides a member function but is not marked 'override' [-Winconsistent-missing-override]
+   96 |   virtual bool ConstantInputGivesConstantOutput() const { return true; }
+      |                ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/cmake/../../plugin/NeuralAmpModelerCore/NAM/dsp.h:97:16: note: overridden virtual function is here
+   97 |   virtual bool ConstantInputGivesConstantOutput() const { return false; }
+      |                ^
+4 warnings generated.
+[74/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CEffectDirectData.cpp.o
+[75/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CChunkDataParser.cpp.o
+[76/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CHostProcessor.cpp.o
+[77/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CMutex.cpp.o
+[78/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CEffectGUI.cpp.o
+[79/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CHostServices.cpp.o
+[80/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CommonConversions.cpp.o
+[81/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/wavenet/slimmable.cpp.o
+[82/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CEffectParameters.cpp.o
+[83/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/standard/a2/model.cpp.o
+[84/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CParameter.cpp.o
+[85/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CUIDs.cpp.o
+[86/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CPacketDispatcher.cpp.o
+[87/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CTask.cpp.o
+[88/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CParameterManager.cpp.o
+[89/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CString.cpp.o
+[90/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CTaskAgent.cpp.o
+[91/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_IEffectDirectData.cpp.o
+[92/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_Properties.cpp.o
+[93/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_IEffectGUI.cpp.o
+[94/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_IEffectParameters.cpp.o
+[95/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_IHostProcessor.cpp.o
+[96/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_ITaskAgent.cpp.o
+[97/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VAutomationDelegate.cpp.o
+[98/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VController.cpp.o
+[99/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_SliderConversions.cpp.o
+[100/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_Init.cpp.o
+[101/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VDescriptionHost.cpp.o
+[102/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VCollection.cpp.o
+[103/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VComponentDescriptor.cpp.o
+[104/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VHostProcessorDelegate.cpp.o
+[105/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VHostServices.cpp.o
+[106/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VHostTaskAgent.cpp.o
+[107/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VPageTable.cpp.o
+[108/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VFeatureInfo.cpp.o
+[109/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VEffectDescriptor.cpp.o
+[110/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VPrivateDataAccess.cpp.o
+[111/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Interfaces/ACF/CACFClassFactory.cpp.o
+[112/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/LICENSE'
+[113/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VTask.cpp.o
+[114/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/upstream-source.json'
+[115/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt'
+[116/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/NAM-A2-License.txt'
+[117/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/NAM-A2-Notice.txt'
+[118/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt'
+[119/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt'
+[120/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt'
+[121/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt'
+[122/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VTransport.cpp.o
+[123/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VViewContainer.cpp.o
+[124/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt'
+[125/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/QRCodeGenerator.txt'
+[126/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/nlohmann-json.txt'
+[127/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/lucide.txt'
+[128/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt'
+[129/210] Copying OS X Content 'AAX/TONE3000 Native Preview.aaxplugin/Contents/Resources/ModelNotices/RobotoMono.txt'
+[130/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/LICENSE'
+[131/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/upstream-source.json'
+[132/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/ModelNotices/NeuralAmpModelerCore.txt'
+[133/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/ModelNotices/NAM-A2-Notice.txt'
+[134/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/ModelNotices/NAM-A2-License.txt'
+[135/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.APACHE.txt'
+[136/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.BSD.txt'
+[137/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.MPL2.txt'
+[138/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.MINPACK.txt'
+[139/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/ModelNotices/Eigen-COPYING.README.txt'
+[140/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/ModelNotices/QRCodeGenerator.txt'
+[141/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/ModelNotices/audio-dsp-tools-resampling.txt'
+[142/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/ModelNotices/nlohmann-json.txt'
+[143/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/ModelNotices/lucide.txt'
+[144/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/ModelNotices/RobotoMono.txt'
+[145/210] cd /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333 && /opt/homebrew/bin/cmake "-DT3K_A2_OPT_OUT_BUNDLE_CONTENTS=/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/AAX/TONE3000 Native Preview.aaxplugin/Contents" -P /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/cmake/A2CalibrationResources.cmake
+[146/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_VPropertyMap.cpp.o
+[147/210] Building CXX object CMakeFiles/Tone3000Nam.dir/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/plugin/NeuralAmpModelerCore/NAM/wavenet/model.cpp.o
+[148/210] Building CXX object CMakeFiles/pulp-aax-library.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Libs/AAXLibrary/source/AAX_CAutoreleasePool.OSX.mm.o
+[149/210] Linking CXX static library libTone3000Nam.a
+[150/210] Linking CXX static library libpulp-aax-library.a
+[151/210] Building CXX object CMakeFiles/pulp-aax-export.dir/Users/danielraffel/SDKs/avid/aax-sdk/current/Interfaces/AAX_Exports.cpp.o
+[152/210] Building CXX object CMakeFiles/Tone3000Native_AAX.dir/Tone3000Native_Tone3000Native_AAX_AAX_control_shipping_marker.cpp.o
+[153/210] Building CXX object CMakeFiles/Tone3000Native_AAX.dir/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/src/pulp/format/aax_midi_node.cpp.o
+[154/210] Building CXX object CMakeFiles/Tone3000Native_AAX.dir/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/src/pulp/format/aax_native_view_mac.mm.o
+[155/210] Building CXX object CMakeFiles/Tone3000Native_AAX.dir/src/CatalogSocket.cpp.o
+[156/210] Building CXX object CMakeFiles/Tone3000Native_AAX.dir/vendor/qrcodegen/qrcodegen.cpp.o
+[157/210] Building CXX object CMakeFiles/Tone3000Native_AAX.dir/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/src/pulp/format/aax_effect_gui.cpp.o
+[158/210] Building CXX object CMakeFiles/Tone3000Native_AAX.dir/src/CatalogKeychain.cpp.o
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:26:85: warning: 'kSecUseAuthenticationUIFail' is deprecated: first deprecated in macOS 11.0 - Instead of kSecUseAuthenticationUI, use kSecUseAuthenticationContext and set LAContext.interactionNotAllowed property [-Wdeprecated-declarations]
+   26 |     const void* values[] = {kSecClassGenericPassword, service.get(), account.get(), kSecUseAuthenticationUIFail};
+      |                                                                                     ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecItem.h:1078:26: note: 'kSecUseAuthenticationUIFail' has been explicitly marked deprecated here
+ 1078 | extern const CFStringRef kSecUseAuthenticationUIFail
+      |                          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:39:25: warning: 'SecKeychainFindGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   39 |     const auto result = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |                         ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:628:10: note: 'SecKeychainFindGenericPassword' has been explicitly marked deprecated here
+  628 | OSStatus SecKeychainFindGenericPassword(CFTypeRef __nullable keychainOrArray,  UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 * __nullable passwordLength, void * __nullable * __nullable passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:43:41: warning: 'SecKeychainItemFreeContent' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   43 |     const auto freeData = [](void* p) { SecKeychainItemFreeContent(nullptr, p); };
+      |                                         ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:220:10: note: 'SecKeychainItemFreeContent' has been explicitly marked deprecated here
+  220 | OSStatus SecKeychainItemFreeContent(SecKeychainAttributeList * __nullable attrList, void * __nullable data)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:54:27: warning: 'SecKeychainItemModifyAttributesAndData' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   54 |       const auto result = SecKeychainItemModifyAttributesAndData(
+      |                           ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:165:10: note: 'SecKeychainItemModifyAttributesAndData' has been explicitly marked deprecated here
+  165 | OSStatus SecKeychainItemModifyAttributesAndData(SecKeychainItemRef itemRef, const SecKeychainAttributeList * __nullable attrList, UInt32 length, const void * __nullable data)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:60:12: warning: 'SecKeychainAddGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   60 |     return SecKeychainAddGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |            ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:610:10: note: 'SecKeychainAddGenericPassword' has been explicitly marked deprecated here
+  610 | OSStatus SecKeychainAddGenericPassword(SecKeychainRef __nullable keychain, UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 passwordLength, const void *passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:70:27: warning: 'SecKeychainItemDelete' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   70 |     const auto deletion = SecKeychainItemDelete(item);
+      |                           ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:257:10: note: 'SecKeychainItemDelete' has been explicitly marked deprecated here
+  257 | OSStatus SecKeychainItemDelete(SecKeychainItemRef itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:80:12: warning: 'SecKeychainFindGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   80 |     return SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |            ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:628:10: note: 'SecKeychainFindGenericPassword' has been explicitly marked deprecated here
+  628 | OSStatus SecKeychainFindGenericPassword(CFTypeRef __nullable keychainOrArray,  UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 * __nullable passwordLength, void * __nullable * __nullable passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+7 warnings generated.
+[159/210] Building CXX object CMakeFiles/Tone3000Native_AAX.dir/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/src/pulp/format/aax_runtime.cpp.o
+[160/210] Building CXX object CMakeFiles/Tone3000Native_AAX.dir/src/CatalogSession.cpp.o
+[161/210] Building CXX object CMakeFiles/Tone3000Native_AAX.dir/src/aax_entry.cpp.o
+[162/210] Building CXX object CMakeFiles/Tone3000Native_Core.dir/src/Processor.cpp.o
+[163/210] Generating app icon bundle for Tone3000Native_CLAP
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_CLAP/AppIcon.iconset/icon_16x16.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_CLAP/AppIcon.iconset/icon_16x16@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_CLAP/AppIcon.iconset/icon_32x32.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_CLAP/AppIcon.iconset/icon_32x32@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_CLAP/AppIcon.iconset/icon_128x128.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_CLAP/AppIcon.iconset/icon_128x128@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_CLAP/AppIcon.iconset/icon_256x256.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_CLAP/AppIcon.iconset/icon_256x256@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_CLAP/AppIcon.iconset/icon_512x512.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_CLAP/AppIcon.iconset/icon_512x512@2x.png
+[164/210] Generating app icon bundle for Tone3000Native_AU
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_AU/AppIcon.iconset/icon_16x16.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_AU/AppIcon.iconset/icon_16x16@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_AU/AppIcon.iconset/icon_32x32.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_AU/AppIcon.iconset/icon_32x32@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_AU/AppIcon.iconset/icon_128x128.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_AU/AppIcon.iconset/icon_128x128@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_AU/AppIcon.iconset/icon_256x256.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_AU/AppIcon.iconset/icon_256x256@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_AU/AppIcon.iconset/icon_512x512.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_AU/AppIcon.iconset/icon_512x512@2x.png
+[165/210] Generating app icon bundle for Tone3000Native_Standalone
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_Standalone/AppIcon.iconset/icon_16x16.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_Standalone/AppIcon.iconset/icon_16x16@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_Standalone/AppIcon.iconset/icon_32x32.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_Standalone/AppIcon.iconset/icon_32x32@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_Standalone/AppIcon.iconset/icon_128x128.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_Standalone/AppIcon.iconset/icon_128x128@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_Standalone/AppIcon.iconset/icon_256x256.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_Standalone/AppIcon.iconset/icon_256x256@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_Standalone/AppIcon.iconset/icon_512x512.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_Standalone/AppIcon.iconset/icon_512x512@2x.png
+[166/210] Generating app icon bundle for Tone3000Native_VST3
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_VST3/AppIcon.iconset/icon_16x16.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_VST3/AppIcon.iconset/icon_16x16@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_VST3/AppIcon.iconset/icon_32x32.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_VST3/AppIcon.iconset/icon_32x32@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_VST3/AppIcon.iconset/icon_128x128.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_VST3/AppIcon.iconset/icon_128x128@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_VST3/AppIcon.iconset/icon_256x256.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_VST3/AppIcon.iconset/icon_256x256@2x.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_VST3/AppIcon.iconset/icon_512x512.png
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/assets/icon/tone3000.png
+  /Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/build-v005-five-pulp1333/pulp_icons/Tone3000Native_VST3/AppIcon.iconset/icon_512x512@2x.png
+[167/210] Copying OS X Content 'CLAP/TONE3000 Native Preview.clap/Contents/Resources/AppIcon.icns'
+[168/210] Copying OS X Content 'AU/TONE3000 Native Preview.component/Contents/Resources/AppIcon.icns'
+[169/210] Copying OS X Content 'TONE3000 Native Preview.app/Contents/Resources/AppIcon.icns'
+[170/210] Copying OS X Content 'VST3/TONE3000 Native Preview.vst3/Contents/Resources/AppIcon.icns'
+[171/210] Building CXX object CMakeFiles/Tone3000Native_CLAP.dir/Tone3000Native_Tone3000Native_CLAP_CLAP_control_shipping_marker.cpp.o
+[172/210] Building CXX object CMakeFiles/Tone3000Native_CLAP.dir/src/CatalogSocket.cpp.o
+[173/210] Building CXX object CMakeFiles/Tone3000Native_VST3.dir/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/external/vst3sdk/public.sdk/source/main/macmain.cpp.o
+[174/210] Building CXX object CMakeFiles/Tone3000Native_VST3.dir/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/external/vst3sdk/public.sdk/source/main/pluginfactory.cpp.o
+[175/210] Building CXX object CMakeFiles/Tone3000Native_CLAP.dir/vendor/qrcodegen/qrcodegen.cpp.o
+[176/210] Building CXX object CMakeFiles/Tone3000Native_VST3.dir/Tone3000Native_Tone3000Native_VST3_VST3_control_shipping_marker.cpp.o
+[177/210] Building CXX object CMakeFiles/Tone3000Native_VST3.dir/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/external/vst3sdk/public.sdk/source/main/moduleinit.cpp.o
+[178/210] Building CXX object CMakeFiles/Tone3000Native_VST3.dir/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/src/pulp/format/vst3_no_editor.cpp.o
+[179/210] Building CXX object CMakeFiles/Tone3000Native_VST3.dir/src/CatalogSocket.cpp.o
+[180/210] Building CXX object CMakeFiles/Tone3000Native_VST3.dir/vendor/qrcodegen/qrcodegen.cpp.o
+[181/210] Building CXX object CMakeFiles/Tone3000Native_CLAP.dir/src/CatalogSession.cpp.o
+[182/210] Building CXX object CMakeFiles/Tone3000Native_VST3.dir/src/CatalogSession.cpp.o
+[183/210] Building CXX object CMakeFiles/Tone3000Native_VST3.dir/src/CatalogKeychain.cpp.o
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:26:85: warning: 'kSecUseAuthenticationUIFail' is deprecated: first deprecated in macOS 11.0 - Instead of kSecUseAuthenticationUI, use kSecUseAuthenticationContext and set LAContext.interactionNotAllowed property [-Wdeprecated-declarations]
+   26 |     const void* values[] = {kSecClassGenericPassword, service.get(), account.get(), kSecUseAuthenticationUIFail};
+      |                                                                                     ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecItem.h:1078:26: note: 'kSecUseAuthenticationUIFail' has been explicitly marked deprecated here
+ 1078 | extern const CFStringRef kSecUseAuthenticationUIFail
+      |                          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:39:25: warning: 'SecKeychainFindGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   39 |     const auto result = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |                         ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:628:10: note: 'SecKeychainFindGenericPassword' has been explicitly marked deprecated here
+  628 | OSStatus SecKeychainFindGenericPassword(CFTypeRef __nullable keychainOrArray,  UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 * __nullable passwordLength, void * __nullable * __nullable passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:43:41: warning: 'SecKeychainItemFreeContent' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   43 |     const auto freeData = [](void* p) { SecKeychainItemFreeContent(nullptr, p); };
+      |                                         ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:220:10: note: 'SecKeychainItemFreeContent' has been explicitly marked deprecated here
+  220 | OSStatus SecKeychainItemFreeContent(SecKeychainAttributeList * __nullable attrList, void * __nullable data)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:54:27: warning: 'SecKeychainItemModifyAttributesAndData' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   54 |       const auto result = SecKeychainItemModifyAttributesAndData(
+      |                           ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:165:10: note: 'SecKeychainItemModifyAttributesAndData' has been explicitly marked deprecated here
+  165 | OSStatus SecKeychainItemModifyAttributesAndData(SecKeychainItemRef itemRef, const SecKeychainAttributeList * __nullable attrList, UInt32 length, const void * __nullable data)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:60:12: warning: 'SecKeychainAddGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   60 |     return SecKeychainAddGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |            ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:610:10: note: 'SecKeychainAddGenericPassword' has been explicitly marked deprecated here
+  610 | OSStatus SecKeychainAddGenericPassword(SecKeychainRef __nullable keychain, UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 passwordLength, const void *passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:70:27: warning: 'SecKeychainItemDelete' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   70 |     const auto deletion = SecKeychainItemDelete(item);
+      |                           ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:257:10: note: 'SecKeychainItemDelete' has been explicitly marked deprecated here
+  257 | OSStatus SecKeychainItemDelete(SecKeychainItemRef itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:80:12: warning: 'SecKeychainFindGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   80 |     return SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |            ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:628:10: note: 'SecKeychainFindGenericPassword' has been explicitly marked deprecated here
+  628 | OSStatus SecKeychainFindGenericPassword(CFTypeRef __nullable keychainOrArray,  UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 * __nullable passwordLength, void * __nullable * __nullable passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+7 warnings generated.
+[184/210] Building CXX object CMakeFiles/Tone3000Native_CLAP.dir/src/CatalogKeychain.cpp.o
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:26:85: warning: 'kSecUseAuthenticationUIFail' is deprecated: first deprecated in macOS 11.0 - Instead of kSecUseAuthenticationUI, use kSecUseAuthenticationContext and set LAContext.interactionNotAllowed property [-Wdeprecated-declarations]
+   26 |     const void* values[] = {kSecClassGenericPassword, service.get(), account.get(), kSecUseAuthenticationUIFail};
+      |                                                                                     ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecItem.h:1078:26: note: 'kSecUseAuthenticationUIFail' has been explicitly marked deprecated here
+ 1078 | extern const CFStringRef kSecUseAuthenticationUIFail
+      |                          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:39:25: warning: 'SecKeychainFindGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   39 |     const auto result = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |                         ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:628:10: note: 'SecKeychainFindGenericPassword' has been explicitly marked deprecated here
+  628 | OSStatus SecKeychainFindGenericPassword(CFTypeRef __nullable keychainOrArray,  UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 * __nullable passwordLength, void * __nullable * __nullable passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:43:41: warning: 'SecKeychainItemFreeContent' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   43 |     const auto freeData = [](void* p) { SecKeychainItemFreeContent(nullptr, p); };
+      |                                         ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:220:10: note: 'SecKeychainItemFreeContent' has been explicitly marked deprecated here
+  220 | OSStatus SecKeychainItemFreeContent(SecKeychainAttributeList * __nullable attrList, void * __nullable data)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:54:27: warning: 'SecKeychainItemModifyAttributesAndData' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   54 |       const auto result = SecKeychainItemModifyAttributesAndData(
+      |                           ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:165:10: note: 'SecKeychainItemModifyAttributesAndData' has been explicitly marked deprecated here
+  165 | OSStatus SecKeychainItemModifyAttributesAndData(SecKeychainItemRef itemRef, const SecKeychainAttributeList * __nullable attrList, UInt32 length, const void * __nullable data)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:60:12: warning: 'SecKeychainAddGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   60 |     return SecKeychainAddGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |            ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:610:10: note: 'SecKeychainAddGenericPassword' has been explicitly marked deprecated here
+  610 | OSStatus SecKeychainAddGenericPassword(SecKeychainRef __nullable keychain, UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 passwordLength, const void *passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:70:27: warning: 'SecKeychainItemDelete' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   70 |     const auto deletion = SecKeychainItemDelete(item);
+      |                           ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:257:10: note: 'SecKeychainItemDelete' has been explicitly marked deprecated here
+  257 | OSStatus SecKeychainItemDelete(SecKeychainItemRef itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:80:12: warning: 'SecKeychainFindGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   80 |     return SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |            ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:628:10: note: 'SecKeychainFindGenericPassword' has been explicitly marked deprecated here
+  628 | OSStatus SecKeychainFindGenericPassword(CFTypeRef __nullable keychainOrArray,  UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 * __nullable passwordLength, void * __nullable * __nullable passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+7 warnings generated.
+[185/210] Building CXX object CMakeFiles/Tone3000Native_AU.dir/Tone3000Native_Tone3000Native_AU_AUV2_control_shipping_marker.cpp.o
+[186/210] Building CXX object CMakeFiles/Tone3000Native_VST3.dir/src/vst3_entry.cpp.o
+[187/210] Building CXX object CMakeFiles/Tone3000Native_CLAP.dir/src/clap_entry.cpp.o
+[188/210] Building CXX object CMakeFiles/Tone3000Native_AU.dir/src/CatalogSocket.cpp.o
+[189/210] Building CXX object CMakeFiles/Tone3000Native_AU.dir/vendor/qrcodegen/qrcodegen.cpp.o
+[190/210] Building CXX object CMakeFiles/Tone3000Native_AAX.dir/pulp_editor_package/Tone3000Native.cpp.o
+[191/210] Building CXX object CMakeFiles/Tone3000Native_AU.dir/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/src/pulp/format/au_v2_contract_view.mm.o
+[192/210] Building CXX object CMakeFiles/Tone3000Native_AU.dir/src/CatalogKeychain.cpp.o
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:26:85: warning: 'kSecUseAuthenticationUIFail' is deprecated: first deprecated in macOS 11.0 - Instead of kSecUseAuthenticationUI, use kSecUseAuthenticationContext and set LAContext.interactionNotAllowed property [-Wdeprecated-declarations]
+   26 |     const void* values[] = {kSecClassGenericPassword, service.get(), account.get(), kSecUseAuthenticationUIFail};
+      |                                                                                     ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecItem.h:1078:26: note: 'kSecUseAuthenticationUIFail' has been explicitly marked deprecated here
+ 1078 | extern const CFStringRef kSecUseAuthenticationUIFail
+      |                          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:39:25: warning: 'SecKeychainFindGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   39 |     const auto result = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |                         ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:628:10: note: 'SecKeychainFindGenericPassword' has been explicitly marked deprecated here
+  628 | OSStatus SecKeychainFindGenericPassword(CFTypeRef __nullable keychainOrArray,  UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 * __nullable passwordLength, void * __nullable * __nullable passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:43:41: warning: 'SecKeychainItemFreeContent' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   43 |     const auto freeData = [](void* p) { SecKeychainItemFreeContent(nullptr, p); };
+      |                                         ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:220:10: note: 'SecKeychainItemFreeContent' has been explicitly marked deprecated here
+  220 | OSStatus SecKeychainItemFreeContent(SecKeychainAttributeList * __nullable attrList, void * __nullable data)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:54:27: warning: 'SecKeychainItemModifyAttributesAndData' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   54 |       const auto result = SecKeychainItemModifyAttributesAndData(
+      |                           ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:165:10: note: 'SecKeychainItemModifyAttributesAndData' has been explicitly marked deprecated here
+  165 | OSStatus SecKeychainItemModifyAttributesAndData(SecKeychainItemRef itemRef, const SecKeychainAttributeList * __nullable attrList, UInt32 length, const void * __nullable data)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:60:12: warning: 'SecKeychainAddGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   60 |     return SecKeychainAddGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |            ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:610:10: note: 'SecKeychainAddGenericPassword' has been explicitly marked deprecated here
+  610 | OSStatus SecKeychainAddGenericPassword(SecKeychainRef __nullable keychain, UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 passwordLength, const void *passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:70:27: warning: 'SecKeychainItemDelete' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   70 |     const auto deletion = SecKeychainItemDelete(item);
+      |                           ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:257:10: note: 'SecKeychainItemDelete' has been explicitly marked deprecated here
+  257 | OSStatus SecKeychainItemDelete(SecKeychainItemRef itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:80:12: warning: 'SecKeychainFindGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   80 |     return SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |            ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:628:10: note: 'SecKeychainFindGenericPassword' has been explicitly marked deprecated here
+  628 | OSStatus SecKeychainFindGenericPassword(CFTypeRef __nullable keychainOrArray,  UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 * __nullable passwordLength, void * __nullable * __nullable passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+7 warnings generated.
+[193/210] Building CXX object CMakeFiles/Tone3000Native_Standalone.dir/Tone3000Native_Tone3000Native_Standalone_STANDALONE_control_shipping_marker.cpp.o
+[194/210] Building CXX object CMakeFiles/Tone3000Native_AU.dir/src/CatalogSession.cpp.o
+[195/210] Building CXX object CMakeFiles/Tone3000Native_Standalone.dir/Tone3000Native_Standalone_standalone_panel_registrar.cpp.o
+[196/210] Building CXX object CMakeFiles/Tone3000Native_Standalone.dir/src/CatalogSocket.cpp.o
+[197/210] Building CXX object CMakeFiles/Tone3000Native_AU.dir/src/au_v2_entry.cpp.o
+[198/210] Building CXX object CMakeFiles/Tone3000Native_Standalone.dir/vendor/qrcodegen/qrcodegen.cpp.o
+[199/210] Building CXX object CMakeFiles/Tone3000Native_Standalone.dir/src/CatalogKeychain.cpp.o
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:26:85: warning: 'kSecUseAuthenticationUIFail' is deprecated: first deprecated in macOS 11.0 - Instead of kSecUseAuthenticationUI, use kSecUseAuthenticationContext and set LAContext.interactionNotAllowed property [-Wdeprecated-declarations]
+   26 |     const void* values[] = {kSecClassGenericPassword, service.get(), account.get(), kSecUseAuthenticationUIFail};
+      |                                                                                     ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecItem.h:1078:26: note: 'kSecUseAuthenticationUIFail' has been explicitly marked deprecated here
+ 1078 | extern const CFStringRef kSecUseAuthenticationUIFail
+      |                          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:39:25: warning: 'SecKeychainFindGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   39 |     const auto result = SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |                         ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:628:10: note: 'SecKeychainFindGenericPassword' has been explicitly marked deprecated here
+  628 | OSStatus SecKeychainFindGenericPassword(CFTypeRef __nullable keychainOrArray,  UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 * __nullable passwordLength, void * __nullable * __nullable passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:43:41: warning: 'SecKeychainItemFreeContent' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   43 |     const auto freeData = [](void* p) { SecKeychainItemFreeContent(nullptr, p); };
+      |                                         ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:220:10: note: 'SecKeychainItemFreeContent' has been explicitly marked deprecated here
+  220 | OSStatus SecKeychainItemFreeContent(SecKeychainAttributeList * __nullable attrList, void * __nullable data)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:54:27: warning: 'SecKeychainItemModifyAttributesAndData' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   54 |       const auto result = SecKeychainItemModifyAttributesAndData(
+      |                           ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:165:10: note: 'SecKeychainItemModifyAttributesAndData' has been explicitly marked deprecated here
+  165 | OSStatus SecKeychainItemModifyAttributesAndData(SecKeychainItemRef itemRef, const SecKeychainAttributeList * __nullable attrList, UInt32 length, const void * __nullable data)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:60:12: warning: 'SecKeychainAddGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   60 |     return SecKeychainAddGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |            ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:610:10: note: 'SecKeychainAddGenericPassword' has been explicitly marked deprecated here
+  610 | OSStatus SecKeychainAddGenericPassword(SecKeychainRef __nullable keychain, UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 passwordLength, const void *passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:70:27: warning: 'SecKeychainItemDelete' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   70 |     const auto deletion = SecKeychainItemDelete(item);
+      |                           ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychainItem.h:257:10: note: 'SecKeychainItemDelete' has been explicitly marked deprecated here
+  257 | OSStatus SecKeychainItemDelete(SecKeychainItemRef itemRef)
+      |          ^
+/Users/danielraffel/agent-worktrees/t3k-v005-corrected-build-20261231/native/src/CatalogKeychain.cpp:80:12: warning: 'SecKeychainFindGenericPassword' is deprecated: first deprecated in macOS 10.10 - SecKeychain is deprecated [-Wdeprecated-declarations]
+   80 |     return SecKeychainFindGenericPassword(nullptr, sizeof(service_) - 1, service_,
+      |            ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Security.framework/Headers/SecKeychain.h:628:10: note: 'SecKeychainFindGenericPassword' has been explicitly marked deprecated here
+  628 | OSStatus SecKeychainFindGenericPassword(CFTypeRef __nullable keychainOrArray,  UInt32 serviceNameLength, const char * __nullable serviceName, UInt32 accountNameLength, const char * __nullable accountName, UInt32 * __nullable passwordLength, void * __nullable * __nullable passwordData, SecKeychainItemRef * __nullable CF_RETURNS_RETAINED itemRef)
+      |          ^
+7 warnings generated.
+[200/210] Building CXX object CMakeFiles/Tone3000Native_Standalone.dir/src/CatalogSession.cpp.o
+[201/210] Building CXX object CMakeFiles/Tone3000Native_Standalone.dir/src/main.cpp.o
+[202/210] Linking CXX CFBundle shared module "AAX/TONE3000 Native Preview.aaxplugin/Contents/MacOS/TONE3000 Native Preview"; Writing PkgInfo into TONE3000 Native Preview.aaxplugin bundle; Staging libvellum-skia-dawn-provider-2c1717bf17ee.dylib beside Tone3000Native_AAX; Writing pulp-build-info.json into Tone3000Native_AAX; Staging AAX factory preset directory; Verifying Tone3000Native_AAX bundle is self-contained (relocatable)
+ld: warning: ignoring duplicate libraries: '/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/lib/libpulp-format-core.a'
+check_bundle_relocatable: Tone3000Native_AAX is self-contained ✅
+[203/210] Building CXX object CMakeFiles/Tone3000Native_CLAP.dir/pulp_editor_package/Tone3000Native.cpp.o
+[204/210] Building CXX object CMakeFiles/Tone3000Native_VST3.dir/pulp_editor_package/Tone3000Native.cpp.o
+[205/210] Linking CXX CFBundle shared module "CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview"; Writing PkgInfo into TONE3000 Native Preview.clap bundle; Staging libvellum-skia-dawn-provider-2c1717bf17ee.dylib beside Tone3000Native_CLAP; Writing pulp-build-info.json into Tone3000Native_CLAP; Verifying Tone3000Native_CLAP bundle is self-contained (relocatable)
+ld: warning: ignoring duplicate libraries: '/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/lib/libpulp-format-core.a'
+check_bundle_relocatable: Tone3000Native_CLAP is self-contained ✅
+[206/210] Building CXX object CMakeFiles/Tone3000Native_AU.dir/pulp_editor_package/Tone3000Native.cpp.o
+[207/210] Linking CXX CFBundle shared module "VST3/TONE3000 Native Preview.vst3/Contents/MacOS/TONE3000 Native Preview"; Writing PkgInfo into TONE3000 Native Preview.vst3 bundle; Staging libvellum-skia-dawn-provider-2c1717bf17ee.dylib beside Tone3000Native_VST3; Writing pulp-build-info.json into Tone3000Native_VST3; Verifying Tone3000Native_VST3 bundle is self-contained (relocatable)
+ld: warning: ignoring duplicate libraries: '/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/lib/libpulp-format-core.a', '/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/lib/libvst3-sdk.a'
+check_bundle_relocatable: Tone3000Native_VST3 is self-contained ✅
+[208/210] Building CXX object CMakeFiles/Tone3000Native_Standalone.dir/pulp_editor_package/Tone3000Native.cpp.o
+[209/210] Linking CXX CFBundle shared module "AU/TONE3000 Native Preview.component/Contents/MacOS/TONE3000 Native Preview"; Writing PkgInfo into TONE3000 Native Preview.component bundle; Staging libvellum-skia-dawn-provider-2c1717bf17ee.dylib beside Tone3000Native_AU; Verifying Tone3000Native_AU bundle is self-contained (relocatable); Writing pulp-build-info.json into Tone3000Native_AU
+ld: warning: duplicate -rpath '@loader_path' ignored
+ld: warning: ignoring duplicate libraries: '/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/lib/libausdk.a', '/Users/danielraffel/Code/forge-release-assets/pulp-1.333.0/pulp-sdk/lib/libpulp-format-core.a'
+check_bundle_relocatable: Tone3000Native_AU is self-contained ✅
+[210/210] Linking CXX executable "TONE3000 Native Preview.app/Contents/MacOS/TONE3000 Native Preview"; Checking whether Tone3000Native_Standalone needs libvellum-skia-dawn-provider-2c1717bf17ee.dylib; Staging libvellum-skia-dawn-provider-2c1717bf17ee.dylib beside Tone3000Native_Standalone; Portability check: Tone3000Native_Standalone must not bake build-tree paths; Writing pulp-build-info.json into Tone3000Native_Standalone; Verifying Tone3000Native_Standalone bundle is self-contained (relocatable)
+-- pulp-runtime-staging: Tone3000Native_Standalone: verified libvellum-skia-dawn-provider-2c1717bf17ee.dylib
+check_bundle_relocatable: Tone3000Native_Standalone is self-contained ✅

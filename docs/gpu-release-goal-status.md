@@ -2,6 +2,28 @@
 
 ## 2026-12-31 v0.0.5 verification in progress
 
+## 2026-12-31 Astra receipt for PR284 head 64d138a3
+
+Astra returned an exact-head PASS for PR284 at head
+`64d138a3949e5cafc00c2d1de516d721d8639a1c`. The receipt is
+`docs/release-evidence/reviews/pr284-astra-exact-head-pass-64d138a3.md`,
+1,051 bytes, SHA-256 `5c53b8b75ca53cfed516a7e6b2eaa10f7b3d0e9210f879d8f602e1fe60f0808d`. It verified the four-format receipt and
+found no actionable HOLD. A fresh exact-head review is required for the later
+head that adds the five-format diagnostic receipt below.
+
+## 2026-12-31 five-format AAX diagnostic build
+
+A governed arm64 Release build also completed with the locally available AAX
+SDK at `/Users/danielraffel/SDKs/avid/aax-sdk/current`. Standalone, AUv2, VST3,
+CLAP and AAX bundles passed the build relocatability checks. The retained
+receipt is
+`docs/release-evidence/receipts/v005-corrected-five-format-build-20261231/receipt.md`,
+1,570 bytes, SHA-256
+`a4413e5a9f0d78bfc2ad0497f1aa38190be861b151acadcb86fecf80d10a13ee`. This is
+unsigned diagnostic evidence. It has no PACE or Apple signature, no Fusion or
+wraptool processing, no calibration or timing approval, no live-host receipt
+and no publication authority.
+
 ## 2026-12-31 corrected SDK four-format diagnostic build
 
 From merged source `e01c67d3fafb1c953b8cf7a7327c3e78d75e5306`, a governed arm64
