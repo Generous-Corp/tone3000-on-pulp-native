@@ -189,7 +189,7 @@ else()
                 "$<TARGET_BUNDLE_CONTENT_DIR:Tone3000Native_AAX>/Factory Presets"
             COMMENT "Staging AAX factory preset directory")
     endif()
-    if(APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/tone3000.png")
+    if(APPLE)
         foreach(_icon_target IN ITEMS Tone3000Native_Standalone Tone3000Native_AU
                                      Tone3000Native_VST3 Tone3000Native_CLAP)
             if(TARGET ${_icon_target})

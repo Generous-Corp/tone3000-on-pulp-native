@@ -495,7 +495,10 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
             (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
                 CFBundleIdentifier=bundle_id, CFBundleVersion="0.0.4",
                 CFBundlePackageType={"Standalone": "APPL", "AAX": "TDMw"}.get(fmt, "BNDL"),
+                CFBundleIconFile="" if fmt == "AAX" else "AppIcon.icns",
                 CFBundleShortVersionString="0.0.4", CFBundleExecutable=gate.NAME)))
+            if fmt != "AAX":
+                (contents / "Resources/AppIcon.icns").write_bytes(b"fixture icon")
             self.record(fmt).write_text(json.dumps({
                 "schema": "pulp.build-info.v1", "build": {"type": "Release", "archs": ["arm64"],
                                 "min_os": {"platform": "macos", "version": "13.4"}},
@@ -1380,8 +1383,6 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
                 f"Tone3000Native.{control_fmt}.control-shipping.json",
                 f"Tone3000Native.{control_fmt}.control-shipping-report.json",
             })
-            if fmt != "AAX":
-                files.add("AppIcon.icns")
             created = []
             for name in files:
                 path = resources / name
@@ -1970,6 +1971,40 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
                 with patch.object(subprocess, "run", return_value=SimpleNamespace(stdout=native)):
                     with self.assertRaisesRegex(ValueError, "nesting is too deep"):
                         gate.read_info_plist(info)
+
+    def test_product_icon_must_resolve_to_the_bundled_resource(self):
+        for fmt, bundle in self.bundles.items():
+            info = bundle / "Contents/Info.plist"
+            icon = bundle / "Contents/Resources/AppIcon.icns"
+            original = info.read_bytes()
+            fields = plistlib.loads(original)
+            gate.check_bundle_identity(bundle, fmt)
+            if fmt == "AAX":
+                self.assertFalse(icon.exists())  # Pro Tools owns the TDMw icon.
+                continue
+            for encoding in (plistlib.FMT_XML, plistlib.FMT_BINARY):
+                for value in (None, "", "Other.icns", "appicon.icns", ["AppIcon.icns"]):
+                    with self.subTest(fmt=fmt, encoding=encoding, icon=value):
+                        changed = dict(fields)
+                        if value is None:
+                            del changed["CFBundleIconFile"]
+                        else:
+                            changed["CFBundleIconFile"] = value
+                        info.write_bytes(plistlib.dumps(changed, fmt=encoding))
+                        with self.assertRaisesRegex(ValueError, "icon"):
+                            gate.check_bundle_identity(bundle, fmt)
+                for key in ("CFBundleIconName", "CFBundleIcons", "CFBundleIconFile-macos"):
+                    with self.subTest(fmt=fmt, encoding=encoding, key=key):
+                        info.write_bytes(plistlib.dumps({**fields, key: "Other"}, fmt=encoding))
+                        with self.assertRaisesRegex(ValueError, "icon|qualified Info.plist"):
+                            gate.check_bundle_identity(bundle, fmt)
+            info.write_bytes(original)
+            icon.unlink()
+            with self.assertRaisesRegex(ValueError, "icon"):
+                gate.check_bundle_identity(bundle, fmt)
+            icon.touch()
+            with self.assertRaisesRegex(ValueError, "icon"):
+                gate.check_bundle_identity(bundle, fmt)
 
     def test_package_type_required_for_each_product_and_pace(self):
         self.add_release_evidence()
