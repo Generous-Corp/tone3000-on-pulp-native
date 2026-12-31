@@ -26,6 +26,9 @@
 #include <utility>
 
 namespace t3k {
+
+static_assert(CatalogSignIn::clientId == "offline-test", "editor harness requires the offline catalog fixture");
+
 struct MainScreenTestAccess {
   static void verifyCpuFooter(MainScreen& screen, const auto& update) {
     auto& gpu = *screen.gpu_;
@@ -257,7 +260,7 @@ struct LevelControlsTestAccess {
     editor.applyCatalogModelStep(std::move(result));
   }
 
-  static void checkNavigation(LevelControls& editor) {
+  static void checkNavigation(LevelControls& editor, LevelControls& peer) {
     // Open the account menu immediately in a new project. A delayed account
     // check must fill the open menu without a click, including while offline.
     if constexpr (!CatalogSignIn::clientId.empty()) {
@@ -361,6 +364,34 @@ struct LevelControlsTestAccess {
       account->on_mouse_down({account->local_bounds().width / 2, account->local_bounds().height / 2});
       account->on_mouse_up({account->local_bounds().width / 2, account->local_bounds().height / 2});
       if (editor.signIn_->visible()) throw std::runtime_error("a stale Login click opened the sign-in page");
+
+      // A different instance signs in after Login was painted but before
+      // this editor's next idle pass. Vellum activates on mouse down.
+      auto& session = *peer.catalogAuth_.session();
+      if (!session.signOut()) throw std::runtime_error("offline account could not be cleared");
+      editor.catalogAuth_.showSession();
+      editor.refreshCatalogSignIn();
+      static int requests;
+      requests = 0;
+      editor.catalogAuth_.submitRequest_ = +[](pulp::runtime::BackgroundJobFunction) {
+        ++requests;
+        return pulp::runtime::BackgroundJobHandle{};
+      };
+      if (account->label() != "Login" || !session.accept({"offline", "fixture"}))
+        throw std::runtime_error("failed to set up a shared account");
+      const auto clickAccount = [&] {
+        const vellum::view::Point center{account->local_bounds().width / 2, account->local_bounds().height / 2};
+        account->on_mouse_down(center);
+        account->on_mouse_up(center);
+        if (requests || editor.signIn_->visible() || editor.catalogLogin_.take(false, false))
+          throw std::runtime_error("stale account action started or queued device sign-in");
+      };
+      clickAccount();
+      editor.catalogAuth_.showSession();
+      editor.refreshCatalogSignIn();
+      if (account->label() != "Logout" || !session.signOut())
+        throw std::runtime_error("failed to sign out the shared account");
+      clickAccount(); // signOutCatalog throws if this stale Logout is dispatched.
     }
   }
 };
@@ -604,8 +635,6 @@ int checkEditorSettingsEscape() try {
 }
 
 int checkEditorSignInRetry() try {
-  if (t3k::CatalogSignIn::clientId != "offline-test")
-    throw std::runtime_error("configure the editor with the offline-test catalog client");
   pulp::format::HeadlessHost host([]() -> std::unique_ptr<pulp::format::Processor> {
     return std::make_unique<t3k::Processor>(std::string{});
   });
@@ -627,8 +656,6 @@ int checkEditorSignInRetry() try {
 }
 
 int checkEditorManualSignInKeepsCatalogTone() try {
-  if (t3k::CatalogSignIn::clientId != "offline-test")
-    throw std::runtime_error("configure the editor with the offline-test catalog client");
   pulp::format::HeadlessHost host([]() -> std::unique_ptr<pulp::format::Processor> {
     return std::make_unique<t3k::Processor>(std::string{});
   });
@@ -1101,9 +1128,19 @@ int checkEditorCatalogNavigation() try {
   pulp::vellum::ParamPortModel params(port);
   CaptureEditorContext context(port);
   pulp::vellum::EditorEnv env(context, params);
-  t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest);
+  struct OfflineStore final : t3k::CatalogStore {
+    bool readsSilently() const override { return false; }
+    Read read(t3k::CatalogGrant&) override { return Read::empty; }
+    bool write(const t3k::CatalogGrant&) override { return true; }
+    bool erase() override { return true; }
+    Write replace(std::string_view, const t3k::CatalogGrant*) override { return Write::failed; }
+  };
+  auto session = std::make_shared<t3k::CatalogSession>(
+      std::make_shared<OfflineStore>(), t3k::CatalogSession::Request{}, "offline-test");
+  t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest, session);
+  t3k::LevelControls peer(env, processor, t3k::LevelControls::Context::offlineTierTest, session);
   editor.set_bounds({0, 0, 1024, 614});
-  t3k::LevelControlsTestAccess::checkNavigation(editor);
+  t3k::LevelControlsTestAccess::checkNavigation(editor, peer);
   std::cout << "Catalog footer stayed fixed across delayed, multi-page, single, empty and failed searches.\n";
   return 0;
 } catch (const std::exception& error) {

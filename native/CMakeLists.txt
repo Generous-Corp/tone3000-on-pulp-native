@@ -102,12 +102,7 @@ else()
                 "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
             target_link_libraries(tone3000-capture-main PRIVATE tone3000-controls skia::skia Tone3000Native_Core Pulp::host)
             target_compile_features(tone3000-capture-main PRIVATE cxx_std_23)
-            # The capture harness must exercise the catalog footer and its
-            # stale-session click path. Keep the registered client out of this
-            # test binary and use the existing offline fixture instead.
-            target_compile_definitions(tone3000-capture-main PRIVATE
-                PULP_PLUGIN_VERSION="${_plugin_version}"
-                T3K_CATALOG_CLIENT_ID="offline-test")
+            target_compile_definitions(tone3000-capture-main PRIVATE PULP_PLUGIN_VERSION="${_plugin_version}")
         endif()
         set(T3K_CATALOG_CLIENT_ID "$ENV{T3K_CATALOG_CLIENT_ID}" CACHE STRING "Public TONE3000 OAuth client identifier")
         if(NOT T3K_CATALOG_CLIENT_ID MATCHES "^[A-Za-z0-9._~-]*$")
@@ -117,8 +112,12 @@ else()
         if(T3K_REQUIRE_CATALOG_SIGN_IN AND T3K_CATALOG_CLIENT_ID STREQUAL "")
             message(FATAL_ERROR "Catalog sign-in is required for this build. Set T3K_CATALOG_CLIENT_ID to the registered public OAuth client ID.")
         endif()
+        # Sources in this interface compile in each consumer. Set a single ID
+        # there so compiler definition order can never select the product ID
+        # for the offline editor harness.
+        set(_capture "$<STREQUAL:$<TARGET_PROPERTY:NAME>,tone3000-capture-main>")
         target_compile_definitions(tone3000-controls INTERFACE
-            T3K_CATALOG_CLIENT_ID="${T3K_CATALOG_CLIENT_ID}")
+            T3K_CATALOG_CLIENT_ID="$<IF:${_capture},offline-test,${T3K_CATALOG_CLIENT_ID}>")
         if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
             target_link_libraries(tone3000-controls INTERFACE "-framework Security")
 

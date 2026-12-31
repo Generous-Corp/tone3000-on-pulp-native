@@ -36,9 +36,10 @@ class LevelControls final : public vellum::view::View {
 public:
   enum class Context { plugin, offlineTierTest };
   LevelControls(pulp::vellum::EditorEnv& env, pulp::format::Processor& processor,
-                Context context = Context::plugin)
+                Context context = Context::plugin, std::shared_ptr<CatalogSession> session = catalogSession())
       : processor_(static_cast<Processor&>(processor)), offlineTierTest_(context == Context::offlineTierTest),
-        presetFolder_(offlineTierTest_ ? std::filesystem::path{} : userPresetDirectory()), params_(env.params) {
+        presetFolder_(offlineTierTest_ ? std::filesystem::path{} : userPresetDirectory()), params_(env.params),
+        catalogAuth_(std::move(session)) {
     PULP_TRACE_SCOPE_NAMED("lifecycle", "tone3000_editor_construct");
     flex().direction = vellum::view::FlexDirection::column;
     auto controls = std::make_unique<vellum::view::View>();
@@ -959,7 +960,8 @@ private:
     signInCards_ = cards.get();
     content->add_child(std::move(cards));
     signInRetry_ = addButton(*content, "Get a new code", [this] {
-      if (CatalogLoginIntent::retry(catalogAuth_, signIn_->visible())) refreshCatalogSignIn();
+      if (catalogAuth_.sessionCurrent() && CatalogLoginIntent::retry(catalogAuth_, signIn_->visible()))
+        refreshCatalogSignIn();
     }, 180);
     signInRetry_->flex().preferred_height = 34;
     panel->add_child(std::move(content));
@@ -972,7 +974,7 @@ private:
   void activateAccount(std::string_view displayed, bool fromMenu) {
     // A shared session may change after painting. Never turn a stale click
     // into the opposite action, especially a logout.
-    if (displayed.empty() || displayed != catalogAuth_.accountLabel()) return;
+    if (displayed.empty() || displayed != catalogAuth_.accountLabel() || !catalogAuth_.sessionCurrent()) return;
     if (catalogAuth_.hasAccount()) {
       signOutCatalog();
       return;
@@ -999,7 +1001,8 @@ private:
 
   void finishCatalogLoginRequest() {
     const auto label = catalogAuth_.accountLabel();
-    if (!catalogLogin_.take(catalogAuth_.refreshing() || label.empty(), catalogAuth_.signedIn())) return;
+    if (!catalogLogin_.take(catalogAuth_.refreshing() || label.empty() || !catalogAuth_.sessionCurrent(),
+                            catalogAuth_.signedIn())) return;
     if (catalogAuth_.hasAccount()) {
       // A saved account is never replaced by a new sign-in behind the user's back.
       catalogStatus_->set_visible(true);

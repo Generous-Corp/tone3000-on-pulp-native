@@ -65,7 +65,7 @@ public:
     if (refreshPolicy_.beginRestore(activity, !clientId.empty())) session_->restore();
     session_->renewWhenDue();
     const bool deviceChanged = updateDevice();
-    if (session_->revision() == shown_) return deviceChanged;
+    if (sessionCurrent()) return deviceChanged;
     showSession();
     return true;
   }
@@ -73,6 +73,7 @@ public:
   bool requesting() const { return response_ && deviceCode_.empty(); }
   bool refreshing() const { return refreshing_; }
   bool signedIn() const { return signedIn_; }
+  bool sessionCurrent() const { return shown_ == session_->revision(); }
   // A saved account counts before the token is loaded and while offline.
   bool hasAccount() const { return account_ == CatalogSession::Account::saved; }
   std::string_view accountLabel() const {
