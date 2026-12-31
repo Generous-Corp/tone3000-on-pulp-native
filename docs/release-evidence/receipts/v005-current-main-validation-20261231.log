@@ -1,0 +1,7 @@
+source_commit=f21a351cbdbf86f176996d595a38b5b589a90168
+command=PYTHONPATH=tools/release /usr/bin/python3 -m unittest tools.release.test_verify_v004_publication tools.release.test_verify_sdk_v004 tools.release.test_v004_checklist tools.release.test_stage_v004 tools.release.test_live_host_preflight
+.........................................s......................................................................s....................................................
+----------------------------------------------------------------------
+Ran 165 tests in 324.940s
+
+OK (skipped=2)
