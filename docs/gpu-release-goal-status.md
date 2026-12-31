@@ -12,14 +12,15 @@ Vellum 0.2.15 (archive SHA-256
 SDK exposed `T3K_HAS_A2_PROVIDER_API=1`, but no admitted calibration or
 measured timing approval was supplied.
 
-The governed command completed all 28 build steps. The executable
-`release-evidence/receipts/v005-a2-adapter-20261230/tone3000-test-a2-adapter`
-is 4,848,120 bytes, SHA-256
-`c18829d6c4395a24508aefa3709ff696c58401a56d727509b70150568162cf59`. Running
-it exited 0. Its transcript is 4,032 bytes, SHA-256
-`aa1801fcd47e99a69ff97fe4d0e7ae99c2829a794188eaf14a7449330811d5bb`, and the
-machine-readable receipt is 2,470 bytes, SHA-256
-`186763862dda6fad4cb4705b8d14fb08e53a3a9ac984e013e50fd91d29a63dae`.
+The governed command completed all 28 build steps. The executable used for
+this run was 4,848,120 bytes, SHA-256
+`c18829d6c4395a24508aefa3709ff696c58401a56d727509b70150568162cf59`, and
+exited 0. The executable is retained as an external build artifact and is
+intentionally not committed to this repository. Its transcript is 4,032 bytes,
+SHA-256 `aa1801fcd47e99a69ff97fe4d0e7ae99c2829a794188eaf14a7449330811d5bb`.
+The machine-readable receipt at
+`release-evidence/receipts/v005-a2-adapter-20261230/receipt.json` is 2,470 bytes,
+SHA-256 `186763862dda6fad4cb4705b8d14fb08e53a3a9ac984e013e50fd91d29a63dae`.
 
 The adapter covered 44.1, 48 and 96 kHz at 32, 64 and 128 frames with four
 coincident CPU instances. Lite and Full provider construction refused with
