@@ -1,10 +1,182 @@
 # TONE3000 GPU release status
 
+## 2026-12-31 v0.0.5 verification in progress
+
+[Public v0.0.4](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.4)
+is still the latest release. The existing v0.0.5 tag object `2b21ab860e1b4472e01f8bab202349fa197058fc`
+points at [an earlier candidate](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f).
+It predates the account and Settings repairs. Keep its receipts separate.
+A successor needs a distinct, reviewed source reference and new signing,
+notarization, stapling, Gatekeeper and live Logic, REAPER and Pro Tools checks
+against the same installed bytes. No v0.0.5 publication is recorded.
+
+### Catalog and package checks
+
+The registered client configuration matched all five signed v0.0.4
+executables. The clean [validation source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/3c5fd81f3b60875f2a23f32dc126608a5cc3c0ab)
+passed the pinned SDK preflight and all 117 library marker checks. Pulp
+1.321.0 came from [the approved commit](https://github.com/Generous-Corp/pulp/commit/235132f6f963a7aed8a2f1f8505a7eb780dca90f)
+with archive SHA-256 `6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624`.
+The Vellum 0.2.13 archive SHA-256 was
+`9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`.
+The preflight log SHA-256 was `450aa60213d37250d51373fcd476b71881624ae4bb3516d74055035755060bfe`.
+
+[The account menu repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/253)
+restores the original Login and Logout labels and fills the open menu after
+the account check returns. On the parent with only the new tests applied,
+catalog restore, delayed menu navigation, presets and Block Info each exited 1.
+The full-index test diff SHA-256 was `9c36e3fbd070710a1e4476146ea280971196ccb0e2fa1c6d86d68bd9723b5978`.
+The [first repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/aafcb89906fc05f15fa6e9ef8d41ae390dd00704)
+passed the governed arm64 M3 build, side-effect guard, catalog restore and
+11 editor checks. The before and after logs had SHA-256
+`a2216f641f4f60891c84b1af78b38defcfdbbe34a03b5c73c41bd79076e46880` and
+`0b1a085553343c99dea232081fe88b2dc2b683c06be0c0b31862ebef1c92bc61`.
+The [second repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/33b7548fc36ee0fc76c1a4fa68bb58e161b00710)
+isolated the offline editor client from the product definition and guarded
+stale actions after another instance changes the shared session. All seven
+CI checks passed on this revision. The [next test](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/6199a5321ed48ed681cf95a6bd76c9937e7ec601)
+clicked the actual account menu before the next editor refresh. A peer signed
+in or out after the row appeared. Each stale click dismissed the menu without
+starting authorization, opening the catalog or signing out. Both governed
+M3 runs passed the catalog guard, restore and 11 editor checks. Their log
+SHA-256 values were `e50f2ee9048fdd8428e70f152b2adb359e321baffff3b8b645606a433598d2e5`
+and `3cf5e17884a9a9744e5c4ab7d40368963fc1c1d4fe9a772580b8e05b7434d7b0`.
+These runs used an offline test client. Check a retained account in a fresh
+host process before publication.
+
+The [account changes merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/5b54c5c962a9ec8de0f12689f1a1b0a72bf7350e)
+with all seven checks passing and the reviewed source tree intact. For the
+successor, use the first official macOS SDK containing the
+[Pulp HTTPS response and upload fixes](https://github.com/Generous-Corp/pulp/pull/14603).
+The [HTTPS repair merged](https://github.com/Generous-Corp/pulp/commit/16fed7f2ddaf5bcabd67dcea30472857bf0cc19a)
+at 10:07:57 UTC. Its source lock selects Vellum 0.2.15.
+Repeat the archive, provider, marker and provenance checks on that SDK and
+its own locked Vellum release. Treat the earlier 1.321.0 run as a rehearsal.
+
+### macOS artwork
+
+The [bundle icon repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/254)
+binds both optional AUv3 targets and checks the icon declaration in each
+shipped format that supplies its own artwork. The [reviewed source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b4d33a8dd12c5fd13ee5f088a13d23c6246456d8)
+passed Astra review. The original [macOS artwork](https://github.com/tone-3000/tone3000-plugin/blob/39e00606870ef0532c8020a029fde9e1d922106f/plugin/icon/icon-macos.png)
+and native PNG have SHA-256 `26a3b85d670cf9327a65ad75dd6a9ff45037f7352b8f47c0822285473b74ac85`.
+The v0.0.4 installer and installed v0.0.5 candidate already contain matching
+99,863-byte ICNS files in Standalone, AUv2, VST3 and CLAP, with SHA-256
+`89956d9e94353a6f91d4bb44376dc74d6a82c6e6b3e4daea7435bf304e31742c`.
+AAX leaves the file icon to Pro Tools. macOS resolved the expected icon for the
+standalone and a generic one for an older v0.0.1 AUv3 test host lacking both
+the resource and the declaration.
+
+The [upstream v0.0.14 installer](https://github.com/tone-3000/tone3000-plugin/releases/tag/v0.0.14)
+had 82,972,750 bytes and SHA-256
+`803cbf97d9aca03a72e710a9a0836678328a4d048c5acd7d04585ccf1ea22cf0`.
+The two standalone icons contain byte-identical 1024-pixel images with
+SHA-256 `52bd49ee7cb6681c03e37a2dabff3765514eb6d5a4eb467f4e7f93e63f71e816`.
+Their 512-pixel images differ. The upstream CLAP includes CLAP artwork and
+its AAX includes TONE3000 artwork. The two distributions therefore differ
+by format.
+
+The governed M3 AUv3 build completed 81 of 81 steps. The app and embedded
+extension resolved the same ICNS. The build log SHA-256 was
+`ed8b04f6fa7f243b05f6a66a664b86e226b74b431660ea34621020fbaad804ab`.
+The offline distribution, staging and validation suite ran 234 tests with
+three skips and zero failures. Log SHA-256
+`5212323722ddb6190679e40f668b362e5a151a3488d310eafdc3474d1fc97261`.
+The five-format release excludes this optional AUv3 preview.
+The [merged change](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/4503be9843e8da65560c8ab688fd216441aa213a)
+has the same patch as the reviewed branch.
+
+### GPU status and worker lifetime
+
+[CPU status](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/255)
+keeps the passive A2 footer neutral when the provider API is unavailable.
+Audio Stats retains the reason. The editor assertion failed before the
+repair and passed on the [reviewed head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c716322302d9ff0b87494fbe79b065b338059135).
+The [merge](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/6b99d0faefda01aa1bd3376a4587ae9e87077c19)
+preserves the same patch. The before and after logs had SHA-256
+`06cf47169dbc892a657f9554150317789efa620ec38d6c1d64126ad959a84dad` and
+`3be828a07b38ab2d2a77dff0f836dd0af3b3e8b3982881d7e1a0cb39ba8e0edb`.
+
+The [worker shutdown repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/256)
+joins the worker before destroying the members its last pump can use.
+Direct reset previously reached member destruction with the worker running.
+The [reviewed change](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/c517ff79109c59cfd0fc0f618d0dc9d7d35925c3)
+passed both worker and adapter checks under ThreadSanitizer, including
+2,048 lifecycle iterations and nine CPU timing cases. Before and after
+log SHA-256 values were
+`6947fcc82140ff8f9dbc8de6dd1d62e462545f2b227134592b715cb7ab0003f9` and
+`41ae222bb53645f928fa9bc39c2494cf68370fc6b6e304f29d0af8cd21bf9769`.
+The [merged patch](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b3ec7fb61b0a4ec7c1f6b80be67ad5c6426d1232)
+matches the reviewed patch. These checks do not reproduce a host crash or
+qualify GPU playback.
+
+### Five-format integration rehearsal
+
+The [integration receipt](release-evidence/receipts/v005-20261231-integration.log)
+(SHA-256 `b028a7a5bb739798c8943a3ca26542dd2b8309c4be38350409edd201b12fe5b2`) covers
+that merge on Mac15,14 with macOS 27.3.1 build 26C91, Pulp 1.321.0 and
+Vellum 0.2.13. The governed build completed 249 steps. The first receipt
+script looked for the standalone in a subdirectory. After correcting that
+path, all five executables passed the registered client and marker checks.
+Their hashes matched before and after 32 checks. These included Settings,
+Escape, SPREAD, offline account restoration, CLAP and VST3 state restoration,
+and A2 Lite and Full CPU restoration at 44.1, 48 and 96 kHz. The GPU
+double-miss test exercises deliberate faults. Live DAW checks, signing and
+release qualification remain open.
+
+### A2 delivery remains unqualified
+
+The diagnostic session API and the calibrated realtime node have different
+contracts. The SDK flag `exact_provider_proof` selects a separate proof test.
+Neither that flag nor a private probe establishes delivery in a plugin.
+The release still needs reviewed calibration and timing evidence for each
+enabled target, the full runtime matrix and live plugin results. Keep CPU as
+the default and do not advertise A2 GPU.
+
+A private 48 kHz, 128-frame, four-instance smoke passed both tiers for 256
+callbacks. Its manifest SHA-256 was `d87125e321c5978c26412687d5671a4be36fa4267aa0332b0323479f8833836f`.
+A [separate loaded-system diagnostic](release-evidence/receipts/v005-20261231-loaded-smoke.log)
+on Mac17,7 with macOS build 26C62 passed 24 of 36 short cells. Twelve cells
+reported GPU deadline refusals. Two had dropouts. The lane sums were 21
+dropouts and 1,671 fallback blocks despite zero synthetic host callback
+overruns. These runs used a diagnostic gap of one second. They cannot qualify
+a timing table or identify the cause of the failures. Preserve all failed
+cells and distinguish worker timing from host callback time in the next run.
+
+A [second loaded-system run](release-evidence/receipts/v005-20261231-loaded-delivery.log)
+on the same earlier product with additional counters passed 23 of 36 cells.
+Of 90 lanes, 30 reported a missing result at callback start. Each affected
+lane had three more submissions than recorded worker enqueues. Across the
+run, 26,395 recorded enqueues were accepted, zero were rejected, and none
+of the late reports came from the worker. The totals were 119 dropout
+blocks, 1,294 fallback blocks and zero synthetic callback overruns. The
+one-minute load average at cell start ranged from 150.82 to 200.43.
+
+The callback reported a missing result despite zero recorded enqueue
+rejections. The counters cannot separate GPU execution time from delays in
+collecting or publishing a result. Following
+review, the diagnostic rejects contradictory pairing counts and impossible
+enqueue timings even during a disturbance. The offline suite passed 103 tests
+(log SHA-256 `819d16d9ac5d470cbb05088660e1df894b016a6e118fa66829b8cbcd8830e974`).
+Rechecking every captured row preserved all 13 failures. Further review found that a disturbance could mask malformed counts in a
+different lane. Validating the original counts before classifying the delay
+passed 105 tests and the quiet guards, retaining all 13 failures on replay
+(log SHA-256 `d44e6113a9314d42a9b63d4ba139b0ec99edc23dea63afd17b8cdbed017238e6`).
+Independent review of that follow-up is pending. Neither short run can replace a qualified 36-cell measurement
+on the target build.
+
+The [lane counts](release-evidence/receipts/v005-20261231-loaded-protected.log)
+(SHA-256 `7c85bf7c36f8a14c656eeb5a403eea43290d48515da85f9d5038312ec35ba3c8`) show
+5,032 protected CPU blocks in the first run and 5,862 in the second. Of the 43 lanes with exactly 51 fallback
+blocks across both runs, 42 entered protected CPU processing. Fallback
+counts alone understate the time spent off the GPU. Failure in the same
+test case does not establish simultaneous refusal across instances.
+
 ## 2026-12-31 public v0.0.4 reconciliation
 
 TONE3000 v0.0.4 is publicly published at https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.4. The exact macOS arm64 installer is `TONE3000-0.0.4.pkg`, 95,230,327 bytes, SHA-256 `b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae`, built from source `ddde6fd3e75fee6523d4854cf436ae772aa7c78a` with Pulp SDK 1.321.0 and Vellum 0.2.13. The release package contains Standalone, AUv2, VST3, CLAP and AAX. Apple notarization and stapling passed, and the AAX carries the PACE signature without Fusion copy protection. Exact metadata is retained in `docs/release-evidence/receipts/v004-public-reconciliation-20261231.log`.
 
-The public release scope is A2 on CPU and optional A1 GPU with CPU fallback. A2 realtime GPU remains unclaimed because the public Pulp 1.332.0 SDK still reports `exact_provider_proof=false` and its A2 session is diagnostic and uncalibrated. The release notes report a Logic hand-check and the automated CPU matrix. They do not report manual REAPER, Pro Tools or Standalone checks. The current-main diagnostic build and later workflow repair are follow-up work and must not be confused with the published v0.0.4 bytes.
+The public release scope is A2 on CPU and optional A1 GPU with CPU fallback. A2 realtime GPU delivery lacks the required calibration, timing and host receipts. The release notes report a Logic hand-check and the automated CPU matrix. They do not report manual REAPER, Pro Tools or Standalone checks. The current-main diagnostic build and later workflow repair are follow-up work and must not be confused with the published v0.0.4 bytes.
 
 ## 2026-12-31 current-main validation and PR249
 
@@ -12,7 +184,7 @@ The validation source head was `0261d8a2a58a959105c0d459bac25a46f4c7686a`. Its f
 
 PR249 merged at exact reviewed head `6fe181aeaff17b59a4a7ee6261316a7497f26096`. It repairs AUv2 release-version packing to Pulp's `major*65536 + minor*256 + patch` representation and adds direct `1.2.3 => 66051` coverage. Astra passed the exact head. The standing reviewer approved the code, while macOS and Windows checks were still running when recorded. The steward merged the approved green head. No self-merge was performed.
 
-A governed v0.0.4 format and test build was started from the pre-merge validation source with an explicitly non-registered `local-development` catalog identifier for diagnostic compilation only. It is not a shippable build and no completion artifact is reported yet. A registered-client rebuild from current main is still required. The public Pulp 1.332.0 preflight still has `exact_provider_proof=false`, so A2 realtime remains unclaimed. Corrected-head signing, notarization, stapling, Gatekeeper verification, exact-byte Logic/REAPER/Pro Tools receipts and publication remain open.
+A governed v0.0.4 format and test build was started from the pre-merge validation source with an explicitly non-registered `local-development` catalog identifier for diagnostic compilation only. It is not a shippable build and no completion artifact is reported yet. A registered-client rebuild from current main is still required. The public Pulp 1.332.0 preflight alone cannot establish A2 realtime delivery. Corrected-head signing, notarization, stapling, Gatekeeper verification, exact-byte Logic/REAPER/Pro Tools receipts and publication remain open.
 
 ## 2026-12-31 public Pulp 1.332.0 A2 preflight
 
@@ -48,8 +220,7 @@ was clean, while the assertion build used an explicitly recorded test-only
 overlay. The new retained-
 refresh assertion failed as expected with exit code 1 and
 `Manual sign-in tone: retained catalog tone was lost during saved-sign-in
-restore`. The assertion was built from the pre-repair parent in
-`/Users/danielraffel/agent-worktrees/t3k-pre-repair-assertion-20261231` with
+restore`. The assertion was built from the pre-repair parent in an isolated worktree with
 the test-only `native/tools/capture-main.cpp` overlay left uncommitted. Its
 worktree was therefore intentionally dirty. The exact overlay is identified
 by the retained patch
@@ -62,7 +233,7 @@ the recorded parent and reconstructs the overlay file hash
 The raw worktree diff identity remains
 `51019a1f5d30e6eb340616681cd712c7f904df2d0c0884bc86325b08f4ef5d0e`.
 Its governed build transcript is
-`/Users/danielraffel/Code/t3k-pre-repair-assertion-build.log`, 21,889 bytes,
+`t3k-pre-repair-assertion-build.log`, 21,889 bytes,
 SHA-256
 `b278f772bd1259713b32cedba256a419891d537f6a5ec041e8a87b65e4b3ce93`.
 The repaired exact head passed that assertion with exit code 0.
@@ -102,7 +273,7 @@ verification or publication.
 
 Astra exact-head review found no actionable regressions on PR240. The complete
 review log is
-`/Users/danielraffel/Code/agent-artifacts/astra-pr240-review-7e3ef8bcaf8ae1777b492c20948726afab075b31.log`,
+`astra-pr240-review-7e3ef8bcaf8ae1777b492c20948726afab075b31.log`,
 227,255 bytes, SHA-256
 `691575f79af49ef0dfd78d2257b29469e254a371ba1e33ed0581de5406c7b3dc`.
 
@@ -381,7 +552,7 @@ repaired failure reporting and configuration checks. No host was launched.
 VST3 and CLAP still need separate live sessions after verification and
 installation of the replacement package.
 
-The M5 evidence directory is `~/Library/Logs/tone3000-release/fleet-preflight-v005-ujc4U9qo/`.
+The private M5 receipts are listed below.
 
 | Private receipt | Bytes | SHA-256 |
 | --- | ---: | --- |
@@ -427,8 +598,7 @@ returned `ready_for_manual_observation`. The default v0.0.4 check still
 rejects those inputs. All ten CPU A2 live cells remain pending in these
 reports. They make no realtime A2 claim.
 
-The private M5 directory `~/Library/Logs/tone3000-release/fleet-preflight-v005-ujc4U9qo/`
-contains the five reports under `after/`. Their verified index
+M5 retains all five reports privately. Their verified index
 `after.SHA256SUMS` is 413 bytes, SHA-256
 `5508a8332a74e1683f44cf844f13518138e9d26f424b2c5a268edae1d1b54a3b`.
 The 18 focused checks passed on Python 3.9.6. The broader Python 3.14.6
@@ -513,7 +683,7 @@ inode `1589300041`, with bundle SHA-256
 `163d78e0474ef7a6a9f735c44ed7f90c3c397fc2d4a2c8fc8eaa9c531e909fc3` and main
 executable SHA-256 `220d8752f901dfeb851d1f210663b5a4dd5034f39a3ae8a06695bf1e97cf5ac1`.
 The recheck identity receipt is
-`/Users/danielraffel/Library/Logs/tone3000-release/live-v005-sIRWHjUT/recheck-mqgYnEcR/identity.json`
+`identity.json`
 with SHA-256 `2a0d70e858f7b1a0b28742cb7eb4bbd06f6b2fd68762d0ff7eb5640ded1638dc`.
 Fresh installed-byte validators also pass. AUVal succeeded with receipt
 `recheck-mqgYnEcR/auval-v005.log` at SHA-256
@@ -541,8 +711,7 @@ load of 65.45. At 22:43:42 UTC the smoke check recorded load averages of
 48 kHz, 128-frame, four-instance trials before either ran. The manifest
 records zero attempts. A2 realtime GPU support remains unclaimed.
 
-The private check logs are in the M5 receipt directory
-`~/Library/Logs/tone3000-a2-next/verify-37a9648d-uccGmwOw/`.
+M5 retains the following logs privately.
 
 | Private M5 receipt | Bytes | SHA-256 |
 | --- | ---: | --- |
@@ -596,7 +765,7 @@ until calibrated provider timing and live proof pass.
 
 The candidate evidence PR merged through the steward at `58f2383643fdc7c471d9273bc2e77544434988ed`. The release lane remains v0.0.5. Its product bytes were built from source `c5f4044e73f998a5589a87d6ec03b9e3b1c6d42f`; the merge above adds the documentation receipts only.
 
-The reusable benchmark harness passed on `BlackBook-Pro-5.local` from the merged tree. `native/tools/test-benchmark-checks.py` passed 35 tests, `native/tools/test-check-gpu-rates.py` passed 64 tests, and `native/tools/test-compare-hosted-gpu.py` passed 29 tests. Every command returned exit code 0. The 1,059-byte transcript is `docs/release-evidence/receipts/v005-candidate-20261230/benchmark-harness.log` with SHA-256 `f80882df1dceaf39e63ba9948e7f904a687268d836589e816dee5ff870da40d4`. These are reusable harness checks and do not establish a same-host product performance claim.
+The reusable benchmark harness passed on M5 from the merged tree. `native/tools/test-benchmark-checks.py` passed 35 tests, `native/tools/test-check-gpu-rates.py` passed 64 tests, and `native/tools/test-compare-hosted-gpu.py` passed 29 tests. Every command returned exit code 0. The 1,059-byte transcript is `docs/release-evidence/receipts/v005-candidate-20261230/benchmark-harness.log` with SHA-256 `f80882df1dceaf39e63ba9948e7f904a687268d836589e816dee5ff870da40d4`. These are reusable harness checks and do not establish a same-host product performance claim.
 
 The clean unsigned diagnostic package contains all five format roots. `pkgutil --payload-files` found 166 payload entries and zero AppleDouble entries. The component receipt is `docs/release-evidence/receipts/v005-candidate-20261230/package-components.log` with SHA-256 `585fe3a9da61a96e93518570c7d9936d304387491f6b93d859a9ce93b6a1601a`. The package itself is 95,072,371 bytes with SHA-256 `e59f702b21cf8b54debb1228a84531dd32a89154ed49375d0b20d93b7a9997f3`, remains unsigned and diagnostic only, and is not eligible for publication.
 
@@ -652,7 +821,7 @@ do not qualify A2 realtime support. The private blocking-readback probe remains
 excluded.
 
 The local AAX configure and governed `Tone3000Native_AAX` build also
-succeeded with the external Avid SDK at `/Users/danielraffel/SDKs/avid/aax-sdk/current`.
+succeeded with the external Avid SDK supplied separately.
 The candidate AAX bundle is 46 MiB with whole-bundle SHA-256
 `f5481e134ad756fb6ea1073b4dd9e44ccf43530129389ac1caa8a7d8b03d7078` and its
 main executable is 7,583,736 bytes with SHA-256
@@ -696,9 +865,8 @@ The A2 header is 11,049 bytes with SHA-256
 The SDK provenance reports `shared_provider=true` and
 `exact_provider_proof=false`. The header labels `GpuA2Session` diagnostic and
 uncalibrated, serialized non-realtime work. It explicitly requires a
-non-realtime dispatcher and does not qualify a realtime deadline. This SDK is
-therefore not a corrected A2 realtime provider artifact and was not used to
-rebuild or publish v0.0.4. The private blocking-readback probe remains
+non-realtime dispatcher and does not qualify a realtime deadline. This inspection did not verify the separate calibrated realtime node.
+The SDK was not used to rebuild or publish v0.0.4. The private blocking-readback probe remains
 non-qualifying evidence.
 
 ## 2026-12-30 post-merge admission and public-byte verification
@@ -717,9 +885,9 @@ The public v0.0.4 package was downloaded again from the release URL. It is
 The 85-byte public checksum asset has SHA-256
 `ebf5a006d3c0bc16c5b8dbccb1a85b6171dd2c85652132e811b1ecbe4f64d981`.
 
-The exact public package was installed on `BlackBook-Pro-5.local` through the
+The exact public package was installed on M5 through the
 scoped installer wrapper. The private install and strict-codesign receipt is
-`/Users/danielraffel/Code/tone3000-live-receipts-20261230/exact-package-install-codesign.log`,
+`exact-package-install-codesign.log`,
 990 bytes, SHA-256
 `0fb6d0509f47204f457d76d008b3a930026ff2bc0113a1a5b7bb77f577222286`.
 It records package version `0.0.4`, the public package hash above, and version
@@ -730,7 +898,7 @@ bundles.
 
 AUVal was run from a headless SSH session and failed to find the component. The
 unqualified diagnostic is recorded in
-`/Users/danielraffel/Code/tone3000-live-receipts-20261230/auval-aufx-TnPv-Gnrs.log`,
+`auval-aufx-TnPv-Gnrs.log`,
 511 bytes, SHA-256
 `e41c9727e280e115dc7a59cc905e4d0488e72b7206eb8abaa96dc126e0993c06`.
 No GUI host receipt was produced by that run, so it does not qualify live
@@ -1743,7 +1911,7 @@ Rebuild five formats together on M5. Verify the dependency trace, clean
 payload, signatures, notarization, staple, Gatekeeper and loaded bytes
 in Logic, REAPER and Pro Tools before release. Fusion is off.
 
-Receipts relative to `~/Library/Logs/tone3000-release/recovered-1227/`
+Private receipts from the December 27 recovery
 
 | Receipt | Bytes | SHA-256 |
 |---|---:|---|
@@ -1892,7 +2060,7 @@ recorded 168 passes and four skips. The subsequent six-suite run recorded
 172 passes and three skips across 175 cases. Its transcript does not
 record the source commit. These results cover release tooling only.
 
-Receipts relative to `~/Library/Logs/tone3000-release/recovered-1227/`
+Private receipts from the December 27 recovery
 
 | Receipt | Bytes | SHA-256 |
 |---|---:|---|
@@ -2017,7 +2185,7 @@ The release validator correctly rejected its missing installer signature.
 No signing, notarization, installation or publication took place in this
 rehearsal.
 
-Local evidence under `~/Library/Logs/tone3000-release/recovered-1227/`
+Private receipts from the December 27 recovery
 
 | Receipt | Bytes | SHA-256 |
 |---|---:|---|
@@ -2104,7 +2272,7 @@ result. A2 realtime, the full independent matrix, editor behavior in live
 hosts, Logic, REAPER and Pro Tools receipts on the final bytes, final
 release review and publication remain open.
 
-Local receipts under `~/Library/Logs/tone3000-release/recovered-1227/`
+Private receipts from the December 27 recovery
 
 | Receipt | Bytes | SHA-256 |
 |---|---:|---|
@@ -2122,10 +2290,10 @@ The narrow p95 estimator repair on existing PR73 is at exact head
 `b7f90cf5fcd8936942592b46c438b998e945d939`, still draft and unarmed. Hosted
 native macOS acceptance passed on this commit. Separate synthetic tests
 exercised the repaired p95 estimator. The exact advisory Astra receipt is
-`~/Library/Logs/tone3000-release/recovered-1227/drain-1119/parity-1149/a1-consumer-1213/runtime/factory-exact-b7f90cf5fcd8936942592b46c438b998e945d939.md`
+`factory-exact-b7f90cf5fcd8936942592b46c438b998e945d939.md`
 with SHA-256 `b865365ca85ce9d57c64cb9fdfe4464b9238d3844354e001907cf2610f76bcb0`.
 The factory test receipt is
-`~/Library/Logs/tone3000-release/recovered-1227/drain-1119/parity-1149/a1-consumer-1213/runtime/factory-p95-tests.log`
+`factory-p95-tests.log`
 with SHA-256 `2fe9e49e5bd4ae6414f63854fced4472ca3888460fa1ef255b504cf1a0416c24`.
 [Windows CI](https://github.com/Generous-Corp/tone3000-on-pulp-native/actions/runs/52111216236/job/161134433759)
 completed successfully at 12:58:22 UTC. This diagnostic evidence does not
@@ -2137,11 +2305,11 @@ The exact installed AUv2 now has a successful Aqua-session receipt. Running
 `auval -v aufx TnPv Gnrs` through `launchctl asuser` with `launchctl managername=Aqua`
 passed Cocoa view discovery, callbacks, parameter checks, 44.1/48/96 kHz
 render tests, channel handling and the final `AU VALIDATION SUCCEEDED` gate.
-Receipt `~/Library/Logs/tone3000-release/recovered-1227/auval-aqua-t3k-v004.log`
+Receipt `auval-aqua-t3k-v004.log`
 is 9,684 bytes with SHA-256
 `5cb9021a1407d84eb58e52a5113e56a62e7a7b1ff223ce8093e0d28d4b401806`. A
 repeated as-user receipt is
-`~/Library/Logs/tone3000-release/recovered-1227/auval-launchctl-asuser.log`
+`auval-launchctl-asuser.log`
 with SHA-256 `a8c784da372dad36eecfb61d922250033261bfab078f41e2c4c7d02ff46edfc0`.
 The ordinary SSH Background namespace still reports no third-party Audio Units,
 so this host result must remain bound to the Aqua session.
@@ -2158,7 +2326,7 @@ process presence.
 The focused tests covered [the original validator repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/84cc594e910f1d5cb643f3af8955b736bea4b813).
 The [Astra advisory approval](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/76#issuecomment-8120840364)
 was posted at 12:56:51 UTC. The 31-test transcript is
-`~/Library/Logs/tone3000-release/recovered-1227/pr76-84cc594-tests.log` with
+`pr76-84cc594-tests.log` with
 SHA-256 `df2a6a2a1468a796eb97b29bcbc4945ef82f40c5d2d0126e61340cf203557314`;
 all 31 tests passed in 4.961 seconds. PR76 remains draft because the
 repository's Shipyard App allowlist refuses the ready-for-review mutation for
@@ -2169,7 +2337,7 @@ posting the fleet verdict, after which hosted native/macOS checks can run.
 
 The exact stapled package still passes the repaired validator. The updated
 validator transcript is
-`~/Library/Logs/tone3000-release/recovered-1227/validate-v004-v1317-pace-optional-84cc594.log`
+`validate-v004-v1317-pace-optional-84cc594.log`
 with SHA-256 `f4038d29138c00a5a32073fef87ff49c824932a1e0e366935f1ffb096488777e`.
 
 ## 2026-12-27 at 12:46 UTC
@@ -2207,7 +2375,7 @@ PACE metadata against the nested Info.plist. The exact-head 29-test suite passes
 Fresh Astra review is running on this head. The exact stapled-package validator
 receipt for the preceding repair passed all five formats and recorded the
 Apple-only AAX policy at
-`~/Library/Logs/tone3000-release/recovered-1227/validate-v004-v1317-pace-optional-f047c1d.log`
+`validate-v004-v1317-pace-optional-f047c1d.log`
 with SHA-256 `08ec32bd3a94ae7adbaad2ac761cdb04e9045d9bcce409a7739687bb155c5e22`.
 
 The public v1.317.0 SDK is marker-clean but its public contract still rejects
@@ -3098,8 +3266,8 @@ The 12:03 UTC local synthetic release recheck on source head `6b6bfa02c6ed0a5b55
 
 The 11:32 UTC release-validator rerun recorded 68 passed, 2 skipped (70 total) and exit code 0. Its transcript is `release-validator-1132.log`, SHA-256 `72db47ecde7364e08f57d73e30aececff9c7c2519e0dc9b3e099643ebd53f592`. The run exercised synthetic fixtures and negative controls, including held-SDK rejection. It did not build, sign, notarize, install or publish a release package, and it does not change the held SDK or live-host gates.
 
-A separate M5 host inventory at `host-readiness-m5-1127.md`, 1,054 bytes, SHA-256 `d899cd44225121722555f43f6823546c508a34ce583a5314b2212cc6319d03d9`, found signed Logic Pro 13.0.1, REAPER 7.86.0_f6d0464u and Pro Tools 26.4.1.179/26.4.1d179 on BlackBook-Pro-5.local. This is inventory-only readiness evidence and does not establish plugin load, audio execution or any live-host release receipt.
-The 13:19 UTC read-only M5 host inventory is `host-inventory-1319.md`, 985 bytes, SHA-256 `f99480f45e8d76b873ca486d5c4120ff56df0cf9bdb6f5f63420e340e4fd5403`. On Daniels-M5-Studio and BlackBook-Pro-5.local it checked four named system-wide paths only and found no TONE3000 component, VST3, CLAP or AAX payload there. It did not inspect user-level paths. This is read-only readiness evidence, not live-host verification.
+A separate M5 host inventory at `host-readiness-m5-1127.md`, 1,054 bytes, SHA-256 `d899cd44225121722555f43f6823546c508a34ce583a5314b2212cc6319d03d9`, found signed Logic Pro 13.0.1, REAPER 7.86.0_f6d0464u and Pro Tools 26.4.1.179/26.4.1d179 on the M5 laptop. This is inventory-only readiness evidence and does not establish plugin load, audio execution or any live-host release receipt.
+The 13:19 UTC read-only M5 host inventory is `host-inventory-1319.md`, 985 bytes, SHA-256 `f99480f45e8d76b873ca486d5c4120ff56df0cf9bdb6f5f63420e340e4fd5403`. On M5s and the M5 laptop it checked four named system-wide paths only and found no TONE3000 component, VST3, CLAP or AAX payload there. It did not inspect user-level paths. This is read-only readiness evidence, not live-host verification.
 A separate 13:25 UTC inventory at `host-preview-inventory-1325.md`, 5,434 bytes, SHA-256 `5ef839a61ab1e5a12fbcbc252ae7efc0cf55b1da4fd107f60c339d71833ea4e5`, found `TONE3000 Native Preview` bundles on the hosts. Those are distinct preview/prepared bytes and are not live v0.0.4 payload or host receipts.
 
 At 11:43 UTC, the M5 ownership scan observed workspace `55E23091-2959-4880-9955-13FD91499808` active while its Claude cwd was `drain-lead-2`; Codex TONE sessions last updated 2026-12-25 21:03 UTC. This historical scan found no live TONE-specific M5 agent or log activity. Host and signing inventories remain readiness-only, with no live Logic, REAPER or Pro Tools receipts.
@@ -3107,7 +3275,7 @@ The recovered M5s workspace `55E23091-2959-4880-9955-13FD91499808` on surface `1
 M5s Vellum source proofs are recorded at `vellum-release-legs-test-recovered-1322.log`, 18,103 bytes, SHA-256 `4a5274d995a6b450b5a2ec7b321fb646057e674fd3205297885d14456121158f` (109 tests), and `vellum-editor-async-tests-recovered-1322.log`, 1,750 bytes, SHA-256 `554c133253474ad4ddac171420b7f66e82b91d181a1aee0fad9ec433787835e6` (6 tests). These are source/unit proofs only and do not establish a live host or shipped SDK.
 
 The M5 signing-readiness inventory at `signing-readiness-m5-1133.md`, 1,593 bytes, SHA-256 `d8e00aa4b60e2f39cb63567198bee1f9b77666524dceb6f423db5782cb0d5260`, found Apple `codesign`, `xcrun`, `stapler`, `notarytool`, Developer ID Application identity `D10A184D5A207EAA926955447DC27E2AD965DFB8` and `/usr/local/bin/iloktool` version 6.0.1 GM. This confirms tool readiness only. No signing, notarization, stapling or Gatekeeper action has been performed.
-A 13:31 UTC signing-readiness receipt is `signing-readiness-1331.md`, 2,624 bytes, SHA-256 `229ed3b323d69131ae9f95f910c3de7e20c5194cfa8b51c41070c78d91d3a9dd`. It confirms Developer ID, notarytool, stapler and iloktool availability on m3 and BlackBook only. No signing, notarization, stapling, installation or Gatekeeper verification has occurred.
+A 13:31 UTC signing-readiness receipt is `signing-readiness-1331.md`, 2,624 bytes, SHA-256 `229ed3b323d69131ae9f95f910c3de7e20c5194cfa8b51c41070c78d91d3a9dd`. It confirms Developer ID, notarytool, stapler and iloktool availability on M3 and the M5 laptop only. No signing, notarization, stapling, installation or Gatekeeper verification has occurred.
 
 At the 2026-12-26 10:00 UTC recovery pass, the recovered M5s editor-contract lane was
 reviewed at exact head 8883640b6d27bbd4ecf4a8bb90fa0a7a6ac44b7d. Astra found one
@@ -3308,7 +3476,7 @@ These runs used TONE3000 `395a14dfe471247e8e8cda123a2703b9c19afa8e`,
 Pulp `c52ff8cf53c330a88c4da3a7a824140908c3db0e`, Vellum 0.2.13
 and a non-distributable source build. The 8,248,296-byte renderer hashes to
 `d19662d75f98902af1ac4bb7e51f937fddeb05cbff2c050b617790c7b11d0d21`.
-The M3 receipt root is `$HOME/Library/Logs/tone3000-release/a1-telemetry-0616`.
+The M3 receipt root is `a1-telemetry-0616`.
 
 The 265,655-byte headless rate receipt `rates/summary.json` hashes to
 `916055b3a4e515b607f5adf2d768ae4098fe6b7c2656e9f7733785c3114976cd`.
@@ -3423,7 +3591,7 @@ approved SDK and independently verify live hosts.
   3,554 assertions in 73 transport cases and 61,110 assertions in the private
   GPU group (188 passed, one provider-disabled case skipped). The 95-target
   census passed. In the private M5 log directory
-  `$HOME/Library/Logs/tone3000-release/recovered-0312`, the 6,212-byte
+  `recovered-0312`, the 6,212-byte
   `pulp14187-0e7ac32-focused-tests.log` has SHA-256
   `1e0b43318abe1f6fb30595447ff9b63dc958305d15fd6dede2339d45086afd14`.
   The 117-byte `pulp14187-0e7ac32-census.log` hashes to
@@ -3443,7 +3611,7 @@ approved SDK and independently verify live hosts.
   GPU latency was 382, 384 and 844 host frames including conversion.
   Each GPU log reported 748 GPU blocks, zero fallback blocks and zero
   scheduled misses. The 3,242-byte M3 receipt
-  `$HOME/Library/Logs/tone3000-release/a1-integrated-0549/rate-baseline/diagnostics.json`
+  `a1-integrated-0549/rate-baseline/diagnostics.json`
   hashes to `715ef237137855ba706d326f39491ffbe9c56882afd48444b5cfa954b23deb0d`.
   The provider dropped the requested arithmetic mode during setup.
   Repeat this control with verified kernel selection, the full recording and
@@ -3453,7 +3621,7 @@ approved SDK and independently verify live hosts.
   T3R2 and T3R3 rigs and compared all 8,193 frames of the GPU-requested
   seed and restore with zero peak difference. A saved preference alone
   cannot establish GPU delivery. The M3 transcript
-  `$HOME/Library/Logs/tone3000-release/restore-canonical-0607/compact.log`
+  `restore-canonical-0607/compact.log`
   is 1,278 bytes, SHA-256
   `d85027d9b2b5f3ee37a449bd2e767ec23b661b41ece35c0b8c35290af0f2df0e`.
   This preceded the output checks above.
@@ -3542,14 +3710,14 @@ cells failed the −95 dBFS criterion. None qualifies for release.
 
 ### Recheck or repeat the historical diagnostic
 
-The M3 evidence directory is
-`$HOME/Library/Logs/tone3000-release/matrix-pacer-0350`. Keep its audio private.
+Set `T3K_RECEIPTS` to the absolute path of the private M3 receipt directory
+containing `matrix-pacer-0350`. Keep its audio private.
 In that directory, verify the saved receipt and each driver, input, executable
 and library it names. This checks the original evidence without launching a host.
 
 ```sh
 set -eu
-cd "$HOME/Library/Logs/tone3000-release/matrix-pacer-0350"
+cd "${T3K_RECEIPTS:?Set T3K_RECEIPTS to the receipt directory}/matrix-pacer-0350"
 printf '%s  %s\n' f0b5eb5573e8b109188a02e6d8720ef0dfc7f2fc657ff4dfb11f44dfb1464cfb diagnostic/diagnostic-results.json | shasum -a 256 -c -
 python3 - <<'PYTHON'
 import hashlib, json, pathlib
@@ -3573,7 +3741,7 @@ Keep the original receipt. Timings and absolute paths will change on a new run.
 
 ```sh
 set -eu
-run=$(mktemp -d "$HOME/Library/Logs/tone3000-release/repeat.XXXXXXXX")
+run=$(mktemp -d "${T3K_RECEIPTS:?Set T3K_RECEIPTS to the receipt directory}/repeat.XXXXXXXX")
 cp tone3000-render-model libvellum-skia-dawn-provider-d7578929598a.dylib \
    wavenet_a1_standard.nam input.wav check-gpu-parity.py compare-hosted-gpu.py \
    diagnose-matrix.py "$run/"
@@ -4078,7 +4246,7 @@ The preceding 15:31 update is backed by the following immutable receipts.
 The exact-head Astra HOLD on commit `37eaa76423a4024c2b872030ddf8cacdc2062772`
 was repaired as follows.
 
-- The installed sweep was performed on **Daniels-M5-Studio (M5s)**. It was not the BlackBook M5 that previously held the r3 package. The host identity receipt is `m5s-host-inventory-1538.log`, 85 bytes, SHA-256 `bea6ae1e4bd487f8e18848e115878940097a91dda3126436c0d35210b4c50d33`. The detailed M5s bundle sweep is `m5s-installed-sweep-1536.log`, 4,743 bytes, SHA-256 `7e5414be458598059c4c0a4c8f2fea13c120b6573c56436126be8d97f859b856`, and the build-info record is `m5s-installed-build-info-1536.log`, 9,203 bytes, SHA-256 `d00ed1bed05e1dedce1e74e6052750d22529f1790afe9e4510899a20e24a4561`. Those files report v0.0.1 with Pulp 1.301.0, so they remain installed-identity diagnostics and are not v0.0.4 receipts.
+- The installed sweep was performed on **M5s**. It was not the M5 laptop that previously held the r3 package. The host identity receipt is `m5s-host-inventory-1538.log`, 85 bytes, SHA-256 `bea6ae1e4bd487f8e18848e115878940097a91dda3126436c0d35210b4c50d33`. The detailed M5s bundle sweep is `m5s-installed-sweep-1536.log`, 4,743 bytes, SHA-256 `7e5414be458598059c4c0a4c8f2fea13c120b6573c56436126be8d97f859b856`, and the build-info record is `m5s-installed-build-info-1536.log`, 9,203 bytes, SHA-256 `d00ed1bed05e1dedce1e74e6052750d22529f1790afe9e4510899a20e24a4561`. Those files report v0.0.1 with Pulp 1.301.0, so they remain installed-identity diagnostics and are not v0.0.4 receipts.
 - The 400-assertion convolution-session transcript is `session-guard-fix-tests.log`, 68 bytes, SHA-256 `73ee828a834b693a016c1f6aa083e4398c398bc4e63ad1ef8ab84ffd019d3de1`. The 7-assertion release-refusal regression is `release-refusal-7-tests.log`, 1,829 bytes, SHA-256 `5bc6d70d69734ec3a5c525c5d0f51ed76bc41751e6d79045677c39e0e32339a1`. The 27-assertion lifecycle tag run is `lifecycle-tag-tests.log`, 196 bytes, SHA-256 `62ba726d26f3a6be1555659d166b381c2016dc12cbb56513a2831f0f8404ac37`. The 4,834-assertion merged-A2 filter transcript is `a2-merged-be3106-tests.log`, 83 bytes, SHA-256 `f150e0896626e9ad5aae71e474c16cf25868e65f980de11969e84ecded51c314`. `governed-proof.sh` and `receipt.log` bind these transcripts to source `be3106b6dcdcb996bd847bd686e01db59e38f266`, the merged A2 contract. They do not establish that the binaries came from repair head `abb22c5da607657d8d78054468e420365e69875b`; that repair remains pending its own gates and source-to-binary receipt. These tests do not claim A2 realtime GPU support.
 - The Shipyard bounded wait receipt for [Pulp PR 14361](https://github.com/Generous-Corp/pulp/pull/14361) is `shipyard-pr14361-wait.json`, 1,641 bytes, SHA-256 `6fba14b5579280fb0589a9ece9406206700ffdf3588a628ceb0b2411d887c255`. It records exact head `7c339ec82fd6424b265096a62abd967286fadcba`, `blocked_on` `unmanaged:automation`, `merge_state` `CLEAN`, and next actor `automation` with the message that the release automation lands it. No author action is pending in that receipt.
 

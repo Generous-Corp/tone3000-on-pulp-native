@@ -1,0 +1,81 @@
+Diagnostic arm64 rehearsal only, macOS 27.3.1 26C91 Mac15,14
+source b3ec7fb61b0a4ec7c1f6b80be67ad5c6426d1232
+Pulp SDK 1.321.0 source 235132f6f963a7aed8a2f1f8505a7eb780dca90f
+Vellum 0.2.13
+No installer, signing, live DAW or A2 realtime qualification.
+SHA-256 of original logs before removing machine paths and build-worker details
+initial build and failed standalone path lookup 4d0bd0d7a3f836d00715a3a7bbfd796c9a3f4f1ae1b9951a90df136c3be416fd
+corrected executable verification 11bc762671aa522091782c345e3a8d6819e14fd1d6bd037231c3d3612de5b667
+suite 590f98a261cf7f6a0ff384250392352d13dc258f5a7773eca5cc04deb63ac6eb
+rig state fbd2688f998bdf7be77ac9d20521d318f2e42249f62b5924d9ef0a84df8ac35c
+
+Format, executable bytes, SHA-256 and checks
+Standalone 8525800 b7ced257b484e43987be2936165e5d2d03a2caca34edf74f28955641db23c662 registered public configuration present; executable clean
+AU 6589656 08127914c9386edf421cdcac77261ee52cbd5c5f3d3538a08bbf78128e363bb3 registered public configuration present; executable clean
+VST3 6641672 0bbf52a65ed0787b792132e76baa8039662d74fb278862e16962ceb60f044b2c registered public configuration present; executable clean
+CLAP 6668184 99da4cc96d53a6b09e63590028589866adc98ce16873e237fcad5727acf651d5 registered public configuration present; executable clean
+AAX 7612936 c92f06d5f6b8546ed15f9b81b6f84ee4def77adf0c6e5753ee6bcb91463d8da2 registered public configuration present; executable clean
+TONE3000 Native Preview.app/Contents/MacOS/TONE3000 Native Preview: OK
+AU/TONE3000 Native Preview.component/Contents/MacOS/TONE3000 Native Preview: OK
+VST3/TONE3000 Native Preview.vst3/Contents/MacOS/TONE3000 Native Preview: OK
+CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview: OK
+AAX/TONE3000 Native Preview.aaxplugin/Contents/MacOS/TONE3000 Native Preview: OK
+c06aeab214b3002795b864e55d21fcc91211b81d7827d364cb4808366ea65745  tone3000-render-model
+2883ed29b61345f38e58e7b991062efb00736e07f786b30c3f9a10fc7f387e05  tone3000-capture-main
+PASS governed integration build (diagnostic SDK only).
+
+Suite results
+PASS account
+PASS http-TONE3000 Native Preview.app
+PASS http-AU
+PASS http-VST3
+PASS http-CLAP
+PASS http-AAX
+PASS catalog-restore
+PASS gpu-eligibility
+PASS a2-callback-timing
+PASS render-pacing
+PASS a2-multi-instance
+PASS a2-gpu-lease
+PASS a2-adapter
+PASS a2-worker
+PASS a2-slot-handoff
+PASS a2-calibration-resources
+PASS presets
+PASS editor-catalog-navigation
+PASS editor-settings-escape
+PASS editor-sign-in-retry
+PASS editor-manual-sign-in-tone
+PASS eq
+PASS editor-spread
+PASS block-options
+PASS editor-tier-accessibility
+PASS editor-restore-tier-actions
+PASS settings
+PASS nonwave
+PASS multi-vst3
+PASS multi-instance-lifecycle
+PASS rig-state
+PASS gpu-double-miss
+Suite result 0
+
+Rig state
+[pulp:warn]  Could not restore TONE3000 rig: Invalid rig asset length
+Catalog device login dropped prior state and same-session refresh handled rotation.
+44100 Hz: A2 Lite/Full CPU restore matched with GPU preference off and on (compact and edited serial)
+48000 Hz: A2 Lite/Full CPU restore matched with GPU preference off and on (compact and edited serial)
+96000 Hz: A2 Lite/Full CPU restore matched with GPU preference off and on (compact and edited serial)
+Block spectrum captured audio, preserved samples, and rejected stale packets.
+Block EQ passed pre/post processing, partial NAM and IR mix, bypass and state restore.
+New instance, legacy CPU, explicit CPU/GPU and same-session preference restores passed.
+Tuner resolved in-tune, flat, sharp and accidental input, muted output, and restored it on close.
+Chain history restored block order, settings and removed assets, and reset on host restore.
+Restore fade preserved across all 44.1, 48 and 96 kHz rate pairs.
+Selected block reported peaks without changing audio and stopped when closed.
+Host state restored both parameters and rendered identical model/cabinet output. Truncated processor state was rejected.
+Loaded rig rendered at 44100 Hz with 29 samples of latency.
+Loaded rig rendered at 96000 Hz with 76 samples of latency.
+Hosted CLAP rendered identical samples, preserved state, and rejected truncation.
+A fresh VST3 instance restored its saved rig and rendered identical samples.
+Hosted comparison included 1280 silent-input frames after the initial signal.
+New rig cleared the chain and preserved the GPU preference.

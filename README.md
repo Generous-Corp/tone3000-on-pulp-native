@@ -61,13 +61,17 @@ omit both catalog options.
 
 ### Install a published macOS release
 
-For [v0.0.3 on Apple silicon](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3),
-download [TONE3000-0.0.3.pkg](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/download/v0.0.3/TONE3000-0.0.3.pkg)
-and [its checksum](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/download/v0.0.3/TONE3000-0.0.3.pkg.sha256)
-to the same folder. Run `shasum -a 256 -c TONE3000-0.0.3.pkg.sha256` there.
-The installer SHA-256 is `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`.
-This release has a notarized installer. Its AAX lacks PACE wrapping and
-Pro Tools compatibility remains unverified.
+For [v0.0.4 on Apple silicon](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.4),
+download [TONE3000-0.0.4.pkg](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/download/v0.0.4/TONE3000-0.0.4.pkg)
+and [its checksum](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/download/v0.0.4/TONE3000-0.0.4.pkg.sha256)
+to the same folder. Run `shasum -a 256 -c TONE3000-0.0.4.pkg.sha256` there.
+The installer SHA-256 is `b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae`.
+
+The notarized installer includes the standalone app, AUv2, VST3, CLAP and a
+PACE-signed AAX without Fusion copy protection. The release notes report a
+Logic check. Live REAPER and Pro Tools checks remain unverified. In v0.0.4,
+choose **Sign In** once after a restart to restore a saved session. A2 runs
+on CPU. GPU audio is optional for eligible A1 models.
 
 For a fresh install, quit your DAWs and remove any installed bundles named
 **TONE3000 Native Preview** from Applications and the AU, VST3, CLAP, and AAX
