@@ -139,7 +139,13 @@ version and Vellum archive digest. Verify the capabilities against that
 specific release, including its source and Dawn stamps. Record the independently
 verified SDK version, Pulp commit and Dawn revision in
 `APPROVED_SDK_STAMPS_V005` in [the publication checker](verify_v004_publication.py).
-Both successor approvals start unset. Update the five expected fields in
+Both successor approvals start unset. When calibration is enabled,
+[CMake](../../native/cmake/A2CalibrationResources.cmake) passes
+`T3K_BUILD_VERSION` to [the staging helper](stage_a2_calibration.py). It
+checks the exact Pulp package version against the same installer approval
+before generating resources. Direct calls to `stage_a2_calibration.py stage`
+also require `--release-version`. The archive, source and Dawn checks still
+run separately. Update the five expected fields in
 `test_validate_v004.py`, add the verified archive evidence to this README, and
 retain the historical 1.319.0 and 1.320.0 evidence. Do not authorize a later
 version by changing test fixtures or by rehashing an input archive.

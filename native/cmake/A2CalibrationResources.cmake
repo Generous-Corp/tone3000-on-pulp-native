@@ -181,7 +181,6 @@ set(T3K_A2_CALIBRATION_PROVIDER_BUILD "" CACHE STRING "Expected provider build I
 
 set(T3K_A2_TIMING_MANIFEST "" CACHE STRING "Absolute path to approved A2 worker timing observations")
 set(T3K_A2_TIMING_MANIFEST_SHA256 "" CACHE STRING "Independent SHA-256 of the approved A2 timing manifest")
-set(_t3k_a2_release_sdk_version "1.321.0")
 set(_a2_timing FALSE)
 
 function(_t3k_require_a2_sha256 value label)
@@ -216,9 +215,6 @@ if(NOT T3K_A2_CALIBRATION_MANIFEST STREQUAL "" OR
        NOT Pulp_VERSION)
         message(FATAL_ERROR "A2 calibration requires a manifest, its independent SHA-256, a provider build pin, and the exact Pulp package version")
     endif()
-    if(NOT "${Pulp_VERSION}" STREQUAL "${_t3k_a2_release_sdk_version}")
-        message(FATAL_ERROR "A2 release approvals require Pulp_VERSION ${_t3k_a2_release_sdk_version} (got ${Pulp_VERSION})")
-    endif()
     if(T3K_A2_CALIBRATION_MANIFEST MATCHES "[;\r\n]")
         message(FATAL_ERROR "A2 calibration manifest path contains a CMake list separator or newline")
     endif()
@@ -232,6 +228,7 @@ if(_a2_enabled)
     set(_a2_timing_helper "${_a2_script_dir}/stage_a2_timing.py")
     execute_process(
         COMMAND "${Python3_EXECUTABLE}" -B "${_a2_helper}" stage
+            "--release-version=${T3K_BUILD_VERSION}"
             "--manifest=${T3K_A2_CALIBRATION_MANIFEST}"
             "--manifest-sha256=${T3K_A2_CALIBRATION_MANIFEST_SHA256}"
             "--sdk-version=${Pulp_VERSION}"
@@ -242,7 +239,8 @@ if(_a2_enabled)
         COMMAND_ERROR_IS_FATAL ANY)
     string(REPLACE "\n" ";" _a2_pins "${_a2_pin_lines}")
     cmake_path(GET T3K_A2_CALIBRATION_MANIFEST PARENT_PATH _a2_input_dir)
-    set(_a2_inputs "${_a2_helper}" "${T3K_A2_CALIBRATION_MANIFEST}")
+    set(_a2_inputs "${_a2_helper}" "${_a2_script_dir}/validate_v004.py"
+        "${T3K_A2_CALIBRATION_MANIFEST}")
     foreach(_a2_pin IN LISTS _a2_pins)
         string(REGEX REPLACE ":[a-f0-9]+$" "" _a2_name "${_a2_pin}")
         list(APPEND _a2_inputs "${_a2_input_dir}/${_a2_name}")

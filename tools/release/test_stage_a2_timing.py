@@ -108,7 +108,7 @@ class TimingStaging(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             records.stage(argparse.Namespace(
                 manifest=self.args.calibration, manifest_sha256=self.args.calibration_sha256,
-                sdk_version=SDK, provider_build=PROVIDER, output=str(self.stage)))
+                release_version="0.0.4", sdk_version=SDK, provider_build=PROVIDER, output=str(self.stage)))
 
     def invoke(self, mode="audit", **changed):
         args = vars(self.args).copy()
@@ -434,7 +434,8 @@ class TimingStaging(unittest.TestCase):
     def test_cmake_requires_paired_timing_inputs(self):
         script = self.root / "check.cmake"
         module = Path(__file__).resolve().parents[2] / "native/cmake/A2CalibrationResources.cmake"
-        script.write_text(f'cmake_minimum_required(VERSION 3.24)\nset(Pulp_VERSION "{SDK}")\n'
+        script.write_text('cmake_minimum_required(VERSION 3.24)\nset(T3K_BUILD_VERSION "0.0.4")\n'
+                          f'set(Pulp_VERSION "{SDK}")\n'
                           f'include("{module}")\n')
         for omit in ("T3K_A2_TIMING_MANIFEST", "T3K_A2_TIMING_MANIFEST_SHA256",
                      "T3K_A2_CALIBRATION_MANIFEST", None):
@@ -477,6 +478,7 @@ class TimingStaging(unittest.TestCase):
         (generated / timing.TIMING_HEADER).write_text("#error shadow timing table won the search order\n")
         (self.root / "CMakeLists.txt").write_text(
             f'cmake_minimum_required(VERSION 3.24)\nproject(TimingFixture LANGUAGES CXX)\n'
+            'set(T3K_BUILD_VERSION "0.0.4")\n'
             f'set(Pulp_VERSION "{SDK}")\ninclude("{module}")\n'
             'add_library(Fixture_Core STATIC main.cpp)\n'
             'target_compile_features(Fixture_Core PRIVATE cxx_std_23)\n'

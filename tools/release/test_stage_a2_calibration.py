@@ -12,8 +12,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from stage_a2_calibration import HEADER_NAME, MAX_RECORD_BYTES, RESOURCE_NAME, parse_pin
+import validate_v004 as installer
+from stage_a2_calibration import HEADER_NAME, MAX_RECORD_BYTES, RESOURCE_NAME, check_release_sdk, parse_pin
 from stage_a2_timing import check_bundle
 from validate_v004 import APPROVED_SDK
 
@@ -64,6 +66,7 @@ class StagingTest(unittest.TestCase):
             "manifest": self.manifest,
             "manifest-sha256": self.manifest_hash,
             "sdk-version": SDK,
+            "release-version": "0.0.4",
             "provider-build": PROVIDER,
             "output": self.output,
         }
@@ -113,10 +116,14 @@ class StagingTest(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_exact_sdk_and_provider_are_required(self):
-        for field, expected in (("sdk-version", "sdk_version"), ("provider-build", "provider_build")):
+        for field, expected in (("sdk-version", "require Pulp_VERSION"),
+                                ("release-version", "unsupported installer release version"),
+                                ("provider-build", "expected provider_build")):
             with self.subTest(field=field):
                 self.command(self.stage_args(**{field: None}), "required")
-                self.command(self.stage_args(**{field: "wrong.456"}), f"expected {expected}")
+                self.command(self.stage_args(**{field: "wrong.456"}), expected)
+        digest = self.write_manifest(dict(self.approvals, sdk_version="1.2.3"))
+        self.command(self.stage_args(**{"manifest-sha256": digest}), "expected sdk_version")
         self.assertFalse(self.header.exists())
 
     def test_manifest_rejects_duplicate_keys_and_record_alias_fields(self):
@@ -365,6 +372,7 @@ class StagingTest(unittest.TestCase):
     def test_cmake_stages_explicit_inputs_and_reports_exact_paths(self):
         export = self.root / "resources.txt"
         result = self.cmake(
+            'set(T3K_BUILD_VERSION "0.0.4")\n'
             f'set(Pulp_VERSION "{SDK}")\n'
             f'include("{CMAKE_MODULE}")\n'
             f'file(WRITE "{export}" "${{_a2_resources}}")',
@@ -409,6 +417,7 @@ class StagingTest(unittest.TestCase):
             f"-DT3K_A2_CALIBRATION_PROVIDER_BUILD={PROVIDER}",
         )
         held = self.cmake(
+            'set(T3K_BUILD_VERSION "0.0.4")\n'
             'set(Pulp_VERSION "1.320.0")\n'
             f'include("{CMAKE_MODULE}")', *options,
         )
@@ -420,6 +429,38 @@ class StagingTest(unittest.TestCase):
             f'include("{CMAKE_MODULE}")',
         )
         self.assertEqual(generic.returncode, 0, generic.stderr)
+
+    def test_cmake_rejects_calibration_for_other_product_versions(self):
+        for product in ("0.0.5", "0.0.50", "0.0.5-r1", ""):
+            with self.subTest(product=product):
+                result = self.cmake(
+                    f'set(T3K_BUILD_VERSION "{product}")\n'
+                    f'set(Pulp_VERSION "{SDK}")\ninclude("{CMAKE_MODULE}")',
+                    f"-DPython3_EXECUTABLE={sys.executable}",
+                    f"-DT3K_A2_CALIBRATION_MANIFEST={self.manifest}",
+                    f"-DT3K_A2_CALIBRATION_MANIFEST_SHA256={self.manifest_hash}",
+                    f"-DT3K_A2_CALIBRATION_PROVIDER_BUILD={PROVIDER}",
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("A2 calibration:", result.stderr)
+                self.assertFalse((self.root / "Tone3000A2Calibration").exists())
+
+    def test_calibration_uses_exact_successor_pin(self):
+        successor = APPROVED_SDK._replace(sdk="9.8.7")
+        with patch.object(installer, "APPROVED_SDK_V005", successor):
+            check_release_sdk("0.0.5", successor.sdk)
+            check_release_sdk("0.0.4", SDK)
+            for product, sdk in (("0.0.5", SDK), ("0.0.4", successor.sdk),
+                                 ("0.0.5", "9.8.70"), ("0.0.5", "9.8.7-rc1")):
+                with self.subTest(product=product, sdk=sdk), self.assertRaisesRegex(
+                        ValueError, "require Pulp_VERSION"):
+                    check_release_sdk(product, sdk)
+        held = successor._replace(sdk="1.320.0")
+        renamed = successor._replace(sdk_archive_sha256=next(iter(installer.HELD_SDK_ARCHIVE_SHA256)))
+        for pin in (None, held, renamed, *installer.DIAGNOSTIC_SDKS):
+            with self.subTest(pin=pin), patch.object(installer, "APPROVED_SDK_V005", pin):
+                with self.assertRaisesRegex(ValueError, "approved SDK"):
+                    check_release_sdk("0.0.5", pin.sdk if pin else SDK)
 
     def test_cmake_opt_out_rejects_a_stale_bundle_without_python(self):
         args = ["cmake", f"-DT3K_A2_OPT_OUT_BUNDLE_CONTENTS={self.bundle}", "-P", CMAKE_MODULE]
@@ -449,6 +490,7 @@ class StagingTest(unittest.TestCase):
         project.write_text(
             "cmake_minimum_required(VERSION 3.24)\n"
             "project(A2AdmissionFixture LANGUAGES CXX)\n"
+            'set(T3K_BUILD_VERSION "0.0.4")\n'
             f'set(Pulp_VERSION "{SDK}")\n'
             f'include("{CMAKE_MODULE}")\n'
             "option(T3K_A2_ADMISSION_RENDERER \"private renderer\" OFF)\n"
@@ -691,6 +733,7 @@ class StagingTest(unittest.TestCase):
         project.write_text(
             "cmake_minimum_required(VERSION 3.24)\n"
             "project(A2BundleFixture LANGUAGES C)\n"
+            'set(T3K_BUILD_VERSION "0.0.4")\n'
             f'set(Pulp_VERSION "{SDK}")\n'
             f'include("{CMAKE_MODULE}")\n'
             "option(T3K_AAX_PREVIEW \"Build the optional AAX preview\" OFF)\n"
