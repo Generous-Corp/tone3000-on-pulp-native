@@ -41,12 +41,16 @@ class Publication(CalibrationFixture, unittest.TestCase):
         }
         self.args = SimpleNamespace(**self.record)
         # A release with A2 on the GPU. CpuPublication covers this version's own setting.
-        for module in (gate, installer):
-            setting = patch.object(module, "A2_ON_CPU", False)
-            setting.start()
-            self.addCleanup(setting.stop)
-        # The live cells have their own tests; test_verify_live_host_receipt runs this step for real.
-        live = patch.object(gate, "verify_live_cells", return_value="9" * 64)
+        setting = patch.object(installer, "A2_ON_CPU", False)
+        setting.start()
+        self.addCleanup(setting.stop)
+        # Exercise publication's pinned reads. Only the host checks use stand-ins.
+        self.collections = {}
+        for name in ("live", "lite", "full"):
+            path = self.root / (name + ".json")
+            path.write_text(json.dumps([name]))
+            self.collections[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        live = patch.object(gate.live_gate, "verify_collection", autospec=True)
         self.live = live.start()
         self.addCleanup(live.stop)
         self.prepare_evidence()
@@ -87,7 +91,9 @@ class Publication(CalibrationFixture, unittest.TestCase):
                 "--a2-calibration-dir", str(self.directory),
                 "--a2-timing-manifest", str(self.args.a2_timing_manifest),
                 "--a2-calibration-receipt-sha256", calibration, "--a2-timing-manifest-sha256", timing,
-                "--live-collection", str(self.root / "live.json"), "--live-collection-sha256", "9" * 64,
+                "--live-collection", str(self.root / "live.json"), "--live-collection-sha256", self.collections["live"],
+                "--a2-lite-collection", str(self.root / "lite.json"), "--a2-lite-collection-sha256", self.collections["lite"],
+                "--a2-full-collection", str(self.root / "full.json"), "--a2-full-collection-sha256", self.collections["full"],
                 "--release-id", "34", "--package-id", "35", "--checksum-id", "36"]
 
     def check(self, release, refs, phase="draft", reject=False, calibration=None, timing=None):
@@ -112,6 +118,9 @@ class Publication(CalibrationFixture, unittest.TestCase):
         self.assertEqual((result["phase"], result["release_id"], result["receipt_sha256"]), (phase, 34, self.pin))
         self.assertEqual(result["a2_calibration_receipt_sha256"], calibration)
         self.assertEqual(result["a2_timing_manifest_sha256"], timing)
+        self.assertEqual(result["live_collection_sha256"], self.collections["live"])
+        self.assertEqual(result["a2_lite_collection_sha256"], self.collections["lite"])
+        self.assertEqual(result["a2_full_collection_sha256"], self.collections["full"])
         self.assertEqual({item[0] for item in result["assets"].values()}, {35, 36})
 
     def assert_local_failure(self, reason):
@@ -120,9 +129,120 @@ class Publication(CalibrationFixture, unittest.TestCase):
                 self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
                                             [self.tag], phase, reject=reason), 0)
 
+    def assert_cli_usage_failure(self, argv, text):
+        error = io.StringIO()
+        with patch.object(subprocess, "check_output") as api, redirect_stderr(error), \
+                self.assertRaises(SystemExit) as raised:
+            gate.main(argv)
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn(text, error.getvalue())
+        api.assert_not_called()
+
+    def test_v004_receipt_cannot_be_verified_as_v005(self):
+        with patch.object(subprocess, "check_output") as api, redirect_stderr(io.StringIO()), \
+                self.assertRaisesRegex(SystemExit, "requested release 0.0.5"):
+            gate.main([*self.arguments("draft", self.args.a2_calibration_receipt_sha256,
+                                      self.args.a2_timing_manifest_sha256),
+                       "--release-version", "0.0.5"])
+        api.assert_not_called()
+
+    def test_unapproved_v005_sdk_stays_blocked_before_publication(self):
+        self.receipt.write_text(json.dumps(dict(self.record, version="0.0.5")))
+        self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+        with patch.object(subprocess, "check_output") as api, redirect_stderr(io.StringIO()), \
+                self.assertRaisesRegex(SystemExit, "approved SDK pin for installer 0.0.5"):
+            gate.main([*self.arguments("draft", self.args.a2_calibration_receipt_sha256,
+                                      self.args.a2_timing_manifest_sha256),
+                       "--release-version", "0.0.5"])
+        api.assert_not_called()
+
+    def test_successor_needs_its_own_dawn_stamp_tag_and_assets(self):
+        # The fixture deliberately reuses historical SDK data. Even a matching
+        # archive approval cannot carry the historical Dawn approval forward.
+        self.receipt.write_text(json.dumps(dict(self.record, version="0.0.5")))
+        self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+        args = self.arguments("public", self.args.a2_calibration_receipt_sha256,
+                              self.args.a2_timing_manifest_sha256) + ["--release-version", "0.0.5"]
+        with patch.object(installer, "A2_ON_CPU", True), \
+                patch.object(installer, "APPROVED_SDK_V005", installer.APPROVED_SDK), \
+                patch.object(subprocess, "check_output") as api:
+            with self.assertRaisesRegex(SystemExit, "approved SDK version, Pulp source and Dawn revision"):
+                gate.main(args)
+            api.assert_not_called()
+            release = deepcopy(self.release)
+            release.update(draft=False, tag_name="v0.0.5")
+            refs = json.dumps([tag_row("v0.0.5")])
+            with patch.object(gate, "APPROVED_SDK_STAMPS_V005", gate.APPROVED_SDK_STAMPS):
+                api.side_effect = [refs, json.dumps(release)]
+                with self.assertRaisesRegex(SystemExit, "asset inventory changed"):
+                    gate.main(args)
+                package = "TONE3000-0.0.5.pkg"
+                checksum = (self.record["package_sha256"] + "  " + package + "\n").encode()
+                release["assets"][0]["name"] = package
+                release["assets"][1].update(name=package + ".sha256", size=len(checksum),
+                                            digest="sha256:" + hashlib.sha256(checksum).hexdigest())
+                api.side_effect = [json.dumps([tag_row("v0.0.5", kind="tag")])]
+                with self.assertRaisesRegex(SystemExit, "tag does not match approved source"):
+                    gate.main(args)
+                self.live.reset_mock()
+                api.side_effect = [refs, json.dumps(release)]
+                with redirect_stdout(io.StringIO()) as out:
+                    gate.main(args)
+                result = json.loads(out.getvalue())
+                self.assertEqual(result["tag"], "v0.0.5")
+                self.assertEqual(set(result["assets"]), {package, package + ".sha256"})
+                self.assertEqual(api.call_args_list[-2].args[0][-1], gate.REPO + "/git/matching-refs/tags/v0.0.5")
+                self.assertEqual([c.kwargs.get("a2_tier") for c in self.live.call_args_list],
+                                 [None, "A2Lite", "A2Full"])
+
+    def test_v005_requires_complete_gpu_evidence_and_rejects_cpu_evidence(self):
+        argv = self.arguments("draft", self.args.a2_calibration_receipt_sha256,
+                              self.args.a2_timing_manifest_sha256)
+        missing = argv[:]
+        index = missing.index("--a2-full-collection")
+        del missing[index:index + 2]
+        self.assert_cli_usage_failure([*missing, "--release-version", "0.0.5"],
+                                      "--a2-full-collection")
+        mixed = [*argv, "--a2-cpu-report", str(self.root / "cpu.json"),
+                 "--a2-cpu-report-sha256", "1" * 64, "--a2-cpu-check-sha256", "2" * 64]
+        with patch.object(subprocess, "check_output") as api, redirect_stderr(io.StringIO()), \
+                self.assertRaisesRegex(SystemExit, "cannot stand in"):
+            gate.main(mixed)
+        api.assert_not_called()
+
     def test_a_live_collection_that_does_not_pass_stops_before_github(self):
-        self.live.side_effect = ValueError("incomplete release matrix")
-        self.assert_local_failure("incomplete release matrix")
+        for index in range(3):
+            with self.subTest(collection=index):
+                self.live.side_effect = ([None] * index + [ValueError("incomplete release matrix")]) * 2
+                self.assert_local_failure("incomplete release matrix")
+
+    def test_gpu_checks_the_ordinary_matrix_and_both_tiers_against_one_installer(self):
+        for phase in ("draft", "public"):
+            self.live.reset_mock()
+            with patch.object(gate.live_gate, "read_installer", wraps=gate.live_gate.read_installer) as read:
+                self.check(dict(self.release, draft=phase == "draft"), [self.tag], phase)
+            read.assert_called_once_with(self.receipt, self.pin, release_version=self.record["version"])
+            ordinary, lite, full = self.live.call_args_list
+            approved, entries = ordinary.args
+            self.assertEqual(vars(approved), self.record)
+            self.assertEqual((entries, ordinary.kwargs), (["live"], {}))
+            for check, tier, name in ((lite, "A2Lite", "lite"), (full, "A2Full", "full")):
+                self.assertIs(check.args[0], approved)
+                self.assertEqual((check.args[1], check.kwargs["a2_tier"]), ([name], tier))
+                evidence = check.kwargs["evidence"]
+                self.assertEqual(evidence.a2_calibration_dir, self.directory)
+                for field in ("a2_calibration_receipt", "a2_calibration_provider_build",
+                              "a2_calibration_receipt_sha256", "a2_timing_manifest", "a2_timing_manifest_sha256"):
+                    self.assertEqual(getattr(evidence, field), getattr(self.args, field))
+
+    def test_each_collection_pin_is_checked_before_github(self):
+        for name in self.collections:
+            with self.subTest(collection=name):
+                path = self.root / (name + ".json")
+                original = path.read_bytes()
+                path.write_bytes(original + b" ")
+                self.assert_local_failure("SHA-256 mismatch")
+                path.write_bytes(original)
 
     def test_evidence_options_required_exactly_once(self):
         with patch.object(gate, "verify", side_effect=AssertionError), redirect_stderr(io.StringIO()):
@@ -410,10 +530,9 @@ class CpuPublication(unittest.TestCase):
         self.base = base = Publication()
         self.addCleanup(base.doCleanups)
         base.setUp()
-        for module in (gate, installer):
-            setting = patch.object(module, "A2_ON_CPU", True)
-            setting.start()
-            self.addCleanup(setting.stop)
+        setting = patch.object(installer, "A2_ON_CPU", True)
+        setting.start()
+        self.addCleanup(setting.stop)
         self.record = {k: v for k, v in base.record.items() if not k.startswith("a2_")}
         self.record.update(a2_execution="cpu", bundle_sha256_by_format={
             **self.record["bundle_sha256_by_format"], "VST3": "2" * 64, "CLAP": "3" * 64, "AU": "4" * 64})
@@ -433,7 +552,8 @@ class CpuPublication(unittest.TestCase):
                    "--receipt-sha256": hashlib.sha256(base.receipt.read_bytes()).hexdigest(),
                    "--a2-cpu-report": path, "--a2-cpu-report-sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                    "--a2-cpu-check-sha256": check, "--live-collection": base.root / "live.json",
-                   "--live-collection-sha256": "9" * 64, "--release-id": 34, "--package-id": 35, "--checksum-id": 36}
+                   "--live-collection-sha256": base.collections["live"],
+                   "--release-id": 34, "--package-id": 35, "--checksum-id": 36}
         argv = [str(item) for flag, value in options.items() if flag not in drop for item in (flag, value)]
         replies = [json.dumps([base.tag]), json.dumps(dict(base.release, draft=phase == "draft"))]
         with patch.object(subprocess, "check_output", side_effect=replies) as api, \
@@ -495,17 +615,23 @@ class CpuPublication(unittest.TestCase):
                 self.publish(report={**self.report, **change}, reject=reason)
 
     def test_cpu_and_gpu_evidence_do_not_mix(self):
+        result = self.publish()
+        self.base.live.assert_called_once_with(SimpleNamespace(**self.record), ["live"])
+        self.assertEqual(result["live_collection_sha256"], self.base.collections["live"])
+        for tier in ("lite", "full"):
+            self.assertNotIn(f"a2_{tier}_collection_sha256", result)
+            self.publish(extra=(f"--a2-{tier}-collection", "unused"), reject="2")
         for change in ({"a2_execution": None}, {"a2_execution": "gpu"}, {"a2_release_pair": ["a", "b"]},
                        {"a2_timing_manifest_sha256": "a" * 64}, {"a2_gpu_audio": True}, {"a2_gpu_audio": None}):
             with self.subTest(change=change):
                 self.publish(record={**self.record, **change}, reject="receipt for A2 on the CPU")
         self.publish(record=self.base.record, reject="receipt for A2 on the CPU")
-        self.publish(extra=("--a2-timing-manifest-sha256", "a" * 64), reject="receipt for A2 on the CPU")
+        self.publish(extra=("--a2-timing-manifest-sha256", "a" * 64), reject="2")
 
     def test_a_cpu_report_cannot_stand_in_for_a2_on_the_gpu(self):
         gpu = self.base.arguments("draft", self.base.args.a2_calibration_receipt_sha256,
                                   self.base.args.a2_timing_manifest_sha256)
-        with patch.object(gate, "A2_ON_CPU", False), redirect_stdout(io.StringIO()), \
+        with patch.object(installer, "A2_ON_CPU", False), redirect_stdout(io.StringIO()), \
                 self.assertRaisesRegex(SystemExit, "cannot stand in"):
             gate.main([*gpu, "--a2-cpu-check-sha256", "5" * 64])
 
@@ -514,7 +640,7 @@ class CpuPublication(unittest.TestCase):
         self.base.pin = hashlib.sha256(self.base.receipt.read_bytes()).hexdigest()
         gpu = self.base.arguments("draft", self.base.args.a2_calibration_receipt_sha256,
                                   self.base.args.a2_timing_manifest_sha256)
-        with patch.object(gate, "A2_ON_CPU", False), redirect_stdout(io.StringIO()), \
+        with patch.object(installer, "A2_ON_CPU", False), redirect_stdout(io.StringIO()), \
                 self.assertRaisesRegex(SystemExit, "for A2 on the CPU"):
             gate.main(gpu)
 

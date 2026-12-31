@@ -1,4 +1,4 @@
-"""Read-only GitHub check for the approved v0.0.4 release and its two pinned assets."""
+"""Read-only GitHub check for an approved TONE3000 release and its pinned assets."""
 import argparse
 from collections import Counter
 import hashlib
@@ -17,22 +17,24 @@ if __name__ == "__main__":
 from a2_measured_timing import measured_header
 from a2_release_timing import release_pair
 import verify_live_host_receipt as live_gate
+import validate_v004 as installer
 from stage_a2_calibration import MAX_RECORD_BYTES, checked_pins, open_directory, open_file
-from validate_v004 import (A2_ON_CPU, BUNDLES, HEX64, VERSION, _read_a2_calibration_receipt, require,
+from validate_v004 import (BUNDLES, HEX64, VERSION, _read_a2_calibration_receipt, require,
                            require_retail_aax, require_retail_bundle_inventory, unique_fields, verify_archive_pins)
 
 REPO = "repos/Generous-Corp/tone3000-on-pulp-native"
 API = "https://api.github.com/" + REPO
-TAG = "v" + VERSION
-PACKAGE = f"TONE3000-{VERSION}.pkg"
 # Source and Dawn stamps from the official SDK in the release README.
 # A new SDK must explicitly qualify its own stamp before publication.
 APPROVED_SDK_STAMPS = (
     "1.321.0", "235132f6f963a7aed8a2f1f8505a7eb780dca90f", "34b40be8613254ef6e726db2c1f856707f9fbfb5",
 )
 
+APPROVED_SDK_STAMPS_V005 = None
+
 A2_INPUTS = ("a2_calibration_receipt", "a2_calibration_receipt_sha256", "a2_calibration_provider_build",
              "a2_calibration_dir", "a2_timing_manifest", "a2_timing_manifest_sha256")
+A2_COLLECTIONS = (("A2Lite", "a2_lite_collection"), ("A2Full", "a2_full_collection"))
 CPU_CHECK_INPUTS = ("a2_cpu_report", "a2_cpu_report_sha256", "a2_cpu_check_sha256")
 # The only problem that allows a repeat, as the check writes it. Wrong sound never does.
 LATE = re.compile(r"[a-z0-9 _-]+: [1-9][0-9]* late callbacks \(longest took [0-9]+ us, latest began [0-9]+ us late\)")
@@ -87,11 +89,12 @@ def checked_tag(refs, tag):
     return objects.get(prefix)
 
 
-def verify_a2_pair(args, receipt):
+def verify_a2_pair(args, receipt, release_version):
     # Only the pinned installer supplies release provenance. Evidence paths
     # and independent approval pins come from the publication invocation.
     inputs = SimpleNamespace(**vars(args))
-    for field in ("source", "pulp", "sdk", "vellum_version"):
+    for field in ("source", "pulp", "sdk", "sdk_archive_sha256", "vellum_version",
+                  "vellum_archive_sha256"):
         setattr(inputs, field, receipt[field])
     evidence = _read_a2_calibration_receipt(
         inputs, receipt["sdk_archive_sha256"], receipt["vellum_archive_sha256"])
@@ -120,7 +123,10 @@ def verify_a2_pair(args, receipt):
         sdk = json.loads(raw)["sdk"]
         require(sdk["revision"] == inputs.pulp and sdk["dawn_revision"] == approval["dawn_revision"],
                 "A2 calibration does not match the Pulp and Dawn revisions")
-    require((inputs.sdk, inputs.pulp, approval["dawn_revision"]) == APPROVED_SDK_STAMPS,
+    inputs.release_version = release_version
+    verify_archive_pins(inputs, release=True)
+    stamps = {"0.0.4": APPROVED_SDK_STAMPS, "0.0.5": APPROVED_SDK_STAMPS_V005}[release_version]
+    require(stamps is not None and (inputs.sdk, inputs.pulp, approval["dawn_revision"]) == stamps,
             "A2 calibration does not match the approved SDK version, Pulp source and Dawn revision")
     pair = release_pair(timing, records)
     require(pair is not None and pair == receipt.get("a2_release_pair"),
@@ -132,39 +138,59 @@ def verify_live_cells(args):
 
     The collection check binds every cell to the receipt's package hash and source commit.
     """
-    approved = live_gate.read_installer(args.receipt, args.receipt_sha256)
+    release_version = installer.expected_release_version(args)
+    on_cpu = installer.a2_on_cpu_for_version(release_version)
+    approved = live_gate.read_installer(args.receipt, args.receipt_sha256, release_version=release_version)
     require(HEX64.fullmatch(args.live_collection_sha256), "invalid live collection SHA-256")
     entries = live_gate.read_json(args.live_collection, args.live_collection_sha256)
     live_gate.verify_collection(approved, entries)
+    # The ordinary matrix checks both tiers' UI and audio observations. Each
+    # explicit tier additionally binds callback captures to installed calibration.
+    if not on_cpu:
+        for tier, field in A2_COLLECTIONS:
+            pin = getattr(args, field + "_sha256")
+            require(isinstance(pin, str) and HEX64.fullmatch(pin) and pin != "0" * 64,
+                    f"invalid {tier} collection SHA-256")
+            entries = live_gate.read_json(getattr(args, field), pin)
+            live_gate.verify_collection(approved, entries, a2_tier=tier, evidence=args)
     return args.live_collection_sha256
 
 
 def verify(args):
+    release_version = installer.expected_release_version(args)
+    on_cpu = installer.a2_on_cpu_for_version(release_version)
     data = args.receipt.read_bytes()
     require(hashlib.sha256(data).hexdigest() == args.receipt_sha256, "installer receipt SHA-256 mismatch")
     receipt = json.loads(data, object_pairs_hook=unique_fields)
     check_json_nesting(receipt)
-    require(isinstance(receipt, dict) and receipt["version"] == VERSION and positive(receipt["package_size"])
+    require(isinstance(receipt, dict) and receipt.get("version") == release_version
+            and positive(receipt["package_size"])
             and HEX64.fullmatch(receipt["package_sha256"]) and re.fullmatch("[A-Z0-9]{10}", receipt["team"]),
-            "invalid installer receipt")
+            f"installer receipt does not match requested release {release_version}")
     require_retail_aax(receipt)
     require_retail_bundle_inventory(receipt)
-    verify_archive_pins(SimpleNamespace(**receipt), release=True)
+    require("release_version" not in receipt, "unexpected installer release_version override")
+    verify_archive_pins(SimpleNamespace(**receipt, release_version=release_version), release=True)
     # Recheck both independent pins here so a legacy installer receipt
     # cannot qualify an uncalibrated rehearsal for publication.
-    calibration, timing = args.a2_calibration_receipt_sha256, args.a2_timing_manifest_sha256
-    if A2_ON_CPU:
+    calibration = getattr(args, "a2_calibration_receipt_sha256", None)
+    timing = getattr(args, "a2_timing_manifest_sha256", None)
+    if on_cpu:
         require({k: v for k, v in receipt.items() if k.startswith("a2_")} == {"a2_execution": "cpu"}
-                and all(getattr(args, name) is None for name in A2_INPUTS),
-                "v0.0.4 needs an installer receipt for A2 on the CPU and no A2 calibration or timing")
+                and all(getattr(args, name, None) is None for name in A2_INPUTS),
+                f"{release_version} needs an installer receipt for A2 on the CPU and no A2 calibration or timing")
         verify_cpu_report(args, receipt)
     else:
         require("a2_execution" not in receipt, "the installer receipt is for A2 on the CPU")
-        require(all(getattr(args, name) is None for name in CPU_CHECK_INPUTS),
+        require(all(getattr(args, name, None) is None for name in CPU_CHECK_INPUTS),
                 "an A2 CPU sound report cannot stand in for A2 on the GPU")
-        verify_a2_pins(args, receipt, calibration, timing)
+        verify_a2_pins(args, receipt, calibration, timing, release_version)
     live = verify_live_cells(args)
-    return verify_release(args, receipt, calibration, timing, live)
+    result = verify_release(args, receipt, calibration, timing, live, release_version)
+    if not on_cpu:
+        for _, field in A2_COLLECTIONS:
+            result[field + "_sha256"] = getattr(args, field + "_sha256")
+    return result
 
 
 def only_late(problems):
@@ -208,25 +234,27 @@ def verify_cpu_report(args, receipt):
             "the A2 CPU sound report needs all 36 settings passed for each format")
 
 
-def verify_a2_pins(args, receipt, calibration, timing):
+def verify_a2_pins(args, receipt, calibration, timing, release_version):
     require(isinstance(calibration, str) and HEX64.fullmatch(calibration)
             and calibration != "0" * 64 and receipt.get("a2_calibration_receipt_sha256") == calibration,
             "missing or mismatched A2 calibration staging receipt SHA-256")
     require(isinstance(timing, str) and HEX64.fullmatch(timing) and timing != "0" * 64 and
             receipt.get("a2_timing_manifest_sha256") == timing,
             "missing or mismatched A2 timing manifest SHA-256")
-    verify_a2_pair(args, receipt)
+    verify_a2_pair(args, receipt, release_version)
 
 
-def verify_release(args, receipt, calibration, timing, live):
+def verify_release(args, receipt, calibration, timing, live, release_version):
     source = receipt["source"]
+    tag = "v" + release_version
+    package = f"TONE3000-{release_version}.pkg"
     release_id = args.release_id
     require(all(map(positive, (release_id, args.package_id, args.checksum_id)))
             and args.package_id != args.checksum_id, "invalid release or asset IDs")
 
     # target_commitish is ignored if a tag already exists. A draft can still
     # lack a tag. The published tag must resolve directly to the approved SHA.
-    target = checked_tag(github(f"git/matching-refs/tags/{TAG}"), TAG)
+    target = checked_tag(github(f"git/matching-refs/tags/{tag}"), tag)
     draft = args.phase == "draft"
     require((draft and target is None) or (target is not None and target["type"] == "commit"
             and target["sha"] == source), "release tag does not match approved source")
@@ -236,13 +264,13 @@ def verify_release(args, receipt, calibration, timing, live):
     release = github(f"releases/{release_id}")
     require(positive(release["id"]) and release["id"] == release_id
             and release["url"] == f"{API}/releases/{release_id}" and release["draft"] is draft
-            and release["prerelease"] is False and release["tag_name"] == TAG
+            and release["prerelease"] is False and release["tag_name"] == tag
             and release["target_commitish"] == source, "release identity or state changed")
     digest = receipt["package_sha256"]
-    checksum = f"{digest}  {PACKAGE}\n".encode("ascii")
+    checksum = f"{digest}  {package}\n".encode("ascii")
     expected = {
-        PACKAGE: (args.package_id, receipt["package_size"], digest),
-        PACKAGE + ".sha256": (args.checksum_id, len(checksum), hashlib.sha256(checksum).hexdigest()),
+        package: (args.package_id, receipt["package_size"], digest),
+        package + ".sha256": (args.checksum_id, len(checksum), hashlib.sha256(checksum).hexdigest()),
     }
     assets = release["assets"]
     require(isinstance(assets, list) and len(assets) == 2
@@ -252,9 +280,10 @@ def verify_release(args, receipt, calibration, timing, live):
         require(positive(asset["id"]) and asset["id"] == asset_id and positive(asset["size"])
                 and asset["url"] == f"{API}/releases/assets/{asset_id}" and asset["state"] == "uploaded"
                 and asset["size"] == size and asset["digest"] == f"sha256:{sha}", "release asset changed")
-    return {"phase": args.phase, "release_id": release_id, "source": source, "tag": TAG,
+    return {"phase": args.phase, "release_id": release_id, "source": source, "tag": tag,
             "receipt_sha256": args.receipt_sha256, "a2_calibration_receipt_sha256": calibration,
-            "a2_timing_manifest_sha256": timing, "a2_cpu_report_sha256": args.a2_cpu_report_sha256,
+            "a2_timing_manifest_sha256": timing,
+            "a2_cpu_report_sha256": getattr(args, "a2_cpu_report_sha256", None),
             "live_collection_sha256": live, "assets": expected}
 
 
@@ -266,33 +295,64 @@ class EvidenceInput(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-def main(argv=None):
+def publication_parser(on_cpu):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--release-version", choices=installer.RELEASE_VERSIONS, default=None,
+                        action=EvidenceInput, help="expected TONE3000 release version")
     parser.add_argument("--phase", required=True, action=EvidenceInput, choices=("draft", "public"))
     parser.add_argument("--receipt", required=True, action=EvidenceInput, type=Path)
     parser.add_argument("--receipt-sha256", required=True, action=EvidenceInput)
-    parser.add_argument("--a2-calibration-receipt", required=not A2_ON_CPU, action=EvidenceInput, type=Path)
-    parser.add_argument("--a2-calibration-receipt-sha256", required=not A2_ON_CPU, action=EvidenceInput,
-                        help="independently approved digest of the five-format A2 staging receipt")
-    parser.add_argument("--a2-calibration-provider-build", required=not A2_ON_CPU, action=EvidenceInput)
-    parser.add_argument("--a2-calibration-dir", required=not A2_ON_CPU, action=EvidenceInput, type=Path,
-                        help="absolute A2Calibration directory containing exactly the pinned records")
-    parser.add_argument("--a2-timing-manifest", required=not A2_ON_CPU, action=EvidenceInput, type=Path)
-    parser.add_argument("--a2-timing-manifest-sha256", required=not A2_ON_CPU, action=EvidenceInput,
-                        help="independent SHA-256 of the approved A2 observations")
-    parser.add_argument("--a2-cpu-report", required=A2_ON_CPU, action=EvidenceInput, type=Path,
-                        help="report of the A2 CPU sound check on the shipped VST3, CLAP and AU bundles")
-    parser.add_argument("--a2-cpu-report-sha256", required=A2_ON_CPU, action=EvidenceInput)
-    parser.add_argument("--a2-cpu-check-sha256", required=A2_ON_CPU, action=EvidenceInput,
-                        help="independently approved SHA-256 of the check that wrote the report")
+    if on_cpu:
+        parser.add_argument("--a2-cpu-report", required=True, action=EvidenceInput, type=Path,
+                            help="report of the A2 CPU sound check on the shipped VST3, CLAP and AU bundles")
+        parser.add_argument("--a2-cpu-report-sha256", required=True, action=EvidenceInput)
+        parser.add_argument("--a2-cpu-check-sha256", required=True, action=EvidenceInput,
+                            help="independent SHA-256 of the check that wrote the report")
+    else:
+        parser.add_argument("--a2-calibration-receipt", required=True, action=EvidenceInput, type=Path)
+        parser.add_argument("--a2-calibration-receipt-sha256", required=True, action=EvidenceInput,
+                            help="independently approved digest of the five-format A2 staging receipt")
+        parser.add_argument("--a2-calibration-provider-build", required=True, action=EvidenceInput)
+        parser.add_argument("--a2-calibration-dir", required=True, action=EvidenceInput, type=Path,
+                            help="absolute A2Calibration directory containing exactly the pinned records")
+        parser.add_argument("--a2-timing-manifest", required=True, action=EvidenceInput, type=Path)
+        parser.add_argument("--a2-timing-manifest-sha256", required=True, action=EvidenceInput,
+                            help="independent SHA-256 of the approved A2 observations")
+        # Keep the legacy CPU route parseable so verify() can report a clear
+        # mixed-evidence failure instead of silently selecting the last route.
+        parser.add_argument("--a2-cpu-report", action=EvidenceInput, type=Path)
+        parser.add_argument("--a2-cpu-report-sha256", action=EvidenceInput)
+        parser.add_argument("--a2-cpu-check-sha256", action=EvidenceInput)
     parser.add_argument("--live-collection", required=True, action=EvidenceInput, type=Path,
                         help="live-host collection of every required live cell")
     parser.add_argument("--live-collection-sha256", required=True, action=EvidenceInput)
+    if not on_cpu:
+        for tier, field in A2_COLLECTIONS:
+            option = "--" + field.replace("_", "-")
+            parser.add_argument(option, required=True, action=EvidenceInput, type=Path,
+                                help=f"complete {tier} live collection with callback captures")
+            parser.add_argument(option + "-sha256", required=True, action=EvidenceInput,
+                                help=f"independently approved SHA-256 of the {tier} collection")
     parser.add_argument("--release-id", required=True, action=EvidenceInput, type=int)
     parser.add_argument("--package-id", required=True, action=EvidenceInput, type=int)
     parser.add_argument("--checksum-id", required=True, action=EvidenceInput, type=int)
+    return parser
+
+
+def selected_release_version(argv):
+    preliminary = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    preliminary.add_argument("--release-version", choices=installer.RELEASE_VERSIONS, default=None,
+                             action=EvidenceInput)
+    return preliminary.parse_known_args(argv)[0].release_version or VERSION
+
+
+def main(argv=None):
+    release_version = selected_release_version(argv)
+    parser = publication_parser(installer.a2_on_cpu_for_version(release_version))
     try:
-        result = verify(parser.parse_args(argv))
+        args = parser.parse_args(argv)
+        args.release_version = args.release_version or VERSION
+        result = verify(args)
     except RecursionError:
         sys.exit("FAIL: JSON nesting exceeds the parser limit")
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
