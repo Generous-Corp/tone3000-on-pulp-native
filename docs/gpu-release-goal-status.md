@@ -1,64 +1,45 @@
 # TONE3000 GPU release status
 
 
-## 2026-12-31 account action labels and silent restore
+## 2026-12-31 retained account action and silent restore repair
 
-A focused UX repair preserves the original account actions. The main header,
-catalog footer and account menu use `Sign In` while signed out or while a saved
-token is silently restoring, then switch to `Sign Out` only after the session
-has an access token. The existing `Restoring TONE3000 sign-in…` session string
-remains internal and is hidden from the account controls during the refresh.
-Signed-in status text is hidden after the action changes to `Sign Out`. This
-change does not alter auth transport, token storage, or A2/GPU behavior.
+The account controls now show only `Sign In` or `Sign Out`. A retained refresh
+grant is treated as a saved account even while its access token is being loaded,
+expired, or temporarily unreachable. The metadata hint propagates to every
+editor so the action does not flicker between editors before catalog restore.
+`Sign Out` cancels pending restore work, erases the saved grant, and returns all
+editors to `Sign In`. Opening the catalog still performs the allowed silent
+restore and continues browsing when the grant is available.
 
-The governed `tone3000-test-catalog-restore` target passed with exit code 0.
-Its build transcript is
-`docs/release-evidence/receipts/tone3000-account-restore-build-20261230.log`,
-SHA-256 `f58a411a76386d5728d9ad01f192fed21f0425d98d53dbbc70c696d91d4a5a36`.
-The exact-label and silent-restore test passed with exit code 0. Its transcript
-is `docs/release-evidence/receipts/tone3000-account-label-test-20261231.log`,
-SHA-256 `09504dc783b3697ec87d94a1bf75e95b49f926a01781f94df266c04f2f13d1f0`.
-The corrected source commit is `2593fbf5b36da31ffbb390b9b8ee9dbb872d7591`.
-It includes the rendered-action stale-click repair and the capture regression.
-The governed capture-main rebuild completed with exit code 0 from this source.
-Its transcript is
-`docs/release-evidence/receipts/tone3000-account-capture-build-20261231.log`,
-SHA-256 `d89f3d4bccf78e51fbeb2c44971936521ddc2f8cc689e553abed0b6899c3c747`.
-The resulting binary is 10,883,384 bytes with SHA-256
-`40e2b4ae06d48294877a7e7b459ad59a89e1e8476742a539d8ccc8ae7d268f7c`.
-The account-menu, Settings Escape, tier accessibility and restore-action checks
-all passed with exit code 0. Their transcript is
-`docs/release-evidence/receipts/tone3000-account-capture-tests-20261231.log`,
-SHA-256 `e1757c220f8353cabfe2e2f0ddbd268e6e79c7dfe69c7cbf0cb06644bae432fe`.
-The shared-session restore target was rebuilt from the same source and passed
-all listed cases. Its build transcript is
-`docs/release-evidence/receipts/tone3000-account-restore-build-20261231.log`,
-SHA-256 `4c3d3b7d069dd8cb241e3efdb2349089156cceb4b4a2434dc30ec76d6f830f5b`.
-The restore test transcript is
-`docs/release-evidence/receipts/tone3000-account-restore-test-20261231.log`,
-SHA-256 `62d3ca91928f2822d07d3d0c0fe4adc5dc8812cac51bfe02e4928648f8eeb48d`.
+Source commit `7b8f4ec123fb299e67700993792f5b050a48bdf8` was created after
+merging `origin/main` with `rerere` disabled. It has no transport, storage, or
+A2/GPU provider change.
+The governed build passed with exit code 0. The build transcript is
+`docs/release-evidence/receipts/tone3000-account-signout-build-20261231.log`,
+SHA-256 `99cfe6e6fce1fb0aef9582e5a0aa151d9c03075b30ec43491061ec28c29fadb6`.
+The capture binary is 10,917,672 bytes, SHA-256
+`11e3602abc8d13e4cf3243165e063dffa2fa75f7dfe30731b8b06e3bf2fe4213`.
+The restore binary is 1,655,664 bytes, SHA-256
+`63be92041d95e044efc6a3a6d275f64415af268c0b0739b4eaa9170a48fcfca7`.
 
-## 2026-12-31 retained-refresh-token label repair
+Capture checks passed with exit code 0 for presets, EQ, catalog navigation,
+Settings Escape, tier accessibility, and restored tier actions. Restore checks
+passed with exit code 0 for shared labels, offline retained refresh, and network
+recovery. The test receipt is
+`docs/release-evidence/receipts/tone3000-account-signout-tests-20261231.log`,
+SHA-256 `3adc92c0eacdf3633dabd9191ba9b90c826db6e40cc6b9b3c58d304287ce6d33`.
+This evidence does not qualify A2 realtime GPU support, live-host behavior,
+package provenance, signing, notarization, or publication.
 
-Astra's exact-head review identified one edge case in which a retained refresh
-token after a network failure could expose `Sign Out` before an access token was
-available. `CatalogSignIn::accountLabel()` now requires a non-empty access token
-as well as a completed refresh and signed-in session. The focused rejection and
-network test covers the offline retained-token state and the subsequent online
-transition to `Sign Out`. The repair makes no transport, storage or A2/GPU
-change. A fresh Astra review is required on the repaired head.
+## 2026-12-31 superseded retained-refresh-token review
 
-The superseded exact-head Astra HOLD is retained at
-`docs/release-evidence/reviews/pr225-astra-hold-3a4286e.md`, SHA-256
-`acb0f5761635d766018310613a9b2896ad2a7551011511491e1f3c2cedbd3758`.
-An independent fresh-eyes HOLD on the same pre-repair head is retained at
-`docs/release-evidence/reviews/pr225-fresh-eyes.md`, SHA-256
-`e07223c5d608138425f6a97396fddc783e821b43e5a340a6afa0b03cccf13953`.
-Its four findings are addressed in the current source and proving tests. The
-fresh exact-head Astra review of `45801e6aa0a05f1f21b2e3c9dc8a406a80fbe6b2`
-returned PASS with no actionable findings. The review artifact is
-`docs/release-evidence/reviews/pr225-astra-repair.md`, SHA-256
-`83507a4316d9ded0fae633c9d84d641b77a44971272395ef02d99a38b4961df8`.
+The earlier Astra HOLD proposed keeping `Sign In` until an access token was
+available. That behavior is superseded by the retained-account repair above.
+The current product requirement is `Sign Out` whenever a saved account exists,
+including while offline or while restore is pending. The prior review artifacts
+remain historical evidence only and are not a release verdict for source
+commit `37d7baeb7e52de0a5eaf11a2b3af7c84d9f0b4b4`. A fresh Astra exact-head
+review is required for the retained-account state machine.
 
 ## 2026-12-30 diagnostic A2 provider adapter evidence
 
