@@ -24,6 +24,9 @@ from validate_v004 import (BUNDLES, HEX64, VERSION, _read_a2_calibration_receipt
 
 REPO = "repos/Generous-Corp/tone3000-on-pulp-native"
 API = "https://api.github.com/" + REPO
+# The annotated v0.0.5 tag identifies the earlier test candidate. Preserve it.
+# Product versions and installer filenames stay numeric across release revisions.
+RELEASE_TAGS = {"0.0.4": "v0.0.4", "0.0.5": "v0.0.5-r1"}
 # Source and Dawn stamps from the official SDK in the release README.
 # A new SDK must explicitly qualify its own stamp before publication.
 APPROVED_SDK_STAMPS = (
@@ -246,7 +249,7 @@ def verify_a2_pins(args, receipt, calibration, timing, release_version):
 
 def verify_release(args, receipt, calibration, timing, live, release_version):
     source = receipt["source"]
-    tag = "v" + release_version
+    tag = RELEASE_TAGS[release_version]
     package = f"TONE3000-{release_version}.pkg"
     release_id = args.release_id
     require(all(map(positive, (release_id, args.package_id, args.checksum_id)))

@@ -194,6 +194,13 @@ also verify callback captures against the installed calibration and timing.
 Run `python3 -B tools/release/verify_v004_publication.py --release-version 0.0.5 --help`
 for the complete argument list. CPU sound reports cannot qualify this release.
 
+Use the GitHub tag `v0.0.5-r1` for both the draft and the public release.
+The existing annotated `v0.0.5` tag identifies an earlier test candidate.
+Leave it untouched. Keep the release marked stable and set its target to
+the full verified source commit. The product version stays `0.0.5`, so the
+two assets are `TONE3000-0.0.5.pkg` and `TONE3000-0.0.5.pkg.sha256`.
+Historical v0.0.4 verification still uses the `v0.0.4` tag.
+
 The checker requires the release ID, both asset IDs and exact names
 `TONE3000-<version>.pkg` and `TONE3000-<version>.pkg.sha256`.
 The checksum must contain the lowercase package
