@@ -14,7 +14,7 @@ change does not alter auth transport, token storage, or A2/GPU behavior.
 The governed `tone3000-test-catalog-restore` target passed with exit code 0.
 Its build transcript is
 `docs/release-evidence/receipts/tone3000-account-restore-build-20261230.log`,
-SHA-256 `d6e2caf4f79ae5a10d63a986010c5e1bf69d56f3168eaf0f06ff33fc45f511ee`.
+SHA-256 `f58a411a76386d5728d9ad01f192fed21f0425d98d53dbbc70c696d91d4a5a36`.
 The exact-label and silent-restore test passed with exit code 0. Its transcript
 is `docs/release-evidence/receipts/tone3000-account-label-test-20261231.log`,
 SHA-256 `09504dc783b3697ec87d94a1bf75e95b49f926a01781f94df266c04f2f13d1f0`.
