@@ -655,7 +655,9 @@ def check_au_registration(bundle, *, release_version=gate.VERSION):
     require(info.get("CFBundlePackageType") == "BNDL" and isinstance(units, list)
             and len(units) == 1 and isinstance(units[0], dict), "expected one AUv2 registration")
     unit = units[0]
-    au_version = int(release_version.rsplit(".", 1)[1])
+    major, minor, patch = (int(part) for part in release_version.split("."))
+    # Pulp encodes Audio Unit versions as major*65536 + minor*256 + patch.
+    au_version = major * 65536 + minor * 256 + patch
     require(unit.get("type") == "aufx" and unit.get("subtype") == "TnPv"
             and unit.get("manufacturer") == "Gnrs" and unit.get("factoryFunction") == "Tone3000NativeAUFactory"
             and type(unit.get("version")) is int and unit["version"] == au_version
