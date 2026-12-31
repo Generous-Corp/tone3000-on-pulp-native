@@ -1,7 +1,13 @@
-source_commit=051aa6a23d7985e7c559ea25638f2aaa539c41bf
-source_tree_source_files_clean=0
+source_commit=2593fbf5b36da31ffbb390b9b8ee9dbb872d7591
+40e2b4ae06d48294877a7e7b459ad59a89e1e8476742a539d8ccc8ae7d268f7c
 == --check-presets ==
 Preset and account menus passed at 1x and 1.5x.
+rc=0
+== --check-eq ==
+EQ controls, active/bypassed paint, Catalog header hit targets, and Info scrolling passed at 1x and 1.5x.
+rc=0
+== --check-editor-catalog-navigation ==
+Catalog footer stayed fixed across delayed, multi-page, single, empty and failed searches.
 rc=0
 == --check-editor-settings-escape ==
 PASS: offered Escape closes only visible Settings and leaves host shortcuts alone.
@@ -31,7 +37,4 @@ same-size source size 1, Use A2-Lite for this block checked
 replacement source size 1, Use A2-Lite for this block checked
 Single-child A2-Lite and A2-Full quality stayed visible and accessible without tier actions.
 rc=0
-binary_path=/Users/danielraffel/Code/t3k-passive-a2-copy-build/tone3000-capture-main
-10883288
-22532af5380593408bc2c013ac5defa72b1a5d462fde38669ad5537037b3a90b
-8ea9d30b14586efe7d785251e1ee8f366eccdcbd827014a31ba5b028c57df54a
+48cd825aa652a1ec75d080593cd89004a0ed37e4f43c631c6a0e7566fa1391a4

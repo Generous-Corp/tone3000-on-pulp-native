@@ -1,16 +1,10 @@
-source_commit=051aa6a23d7985e7c559ea25638f2aaa539c41bf
- M docs/release-evidence/receipts/tone3000-account-capture-tests-20261231.log
-?? docs/release-evidence/receipts/tone3000-account-capture-build-20261231.log
-?? docs/release-evidence/receipts/tone3000-account-label-capture-test-20261231.log
-?? docs/release-evidence/receipts/tone3000-account-restore-test-20261231.log
-?? docs/release-evidence/reviews/pr225-astra-c5bca.md
-?? docs/release-evidence/reviews/pr225-astra-c5bca.run
-?? docs/release-evidence/reviews/pr225-astra.md
-?? docs/release-evidence/reviews/pr225-astra.run
-?? docs/release-evidence/reviews/pr225-fresh-eyes.run
+source_commit=2593fbf5b36da31ffbb390b9b8ee9dbb872d7591
 [governed-build] lease denied, no capacity reported — proceeding leaseless at -j2 (floor)
-[1/2] cd /Users/danielraffel/Code/t3k-passive-a2-copy-build && /opt/homebrew/bin/cmake -DT3K_A2_EVIDENCE_ROOT=/Users/danielraffel/Code/t3k-passive-a2-copy-build -DT3K_A2_CONFIGURED_EVIDENCE= -P /Users/danielraffel/agent-worktrees/t3k-passive-a2-copy/native/cmake/A2CalibrationResources.cmake
-[2/2] cd /Users/danielraffel/Code/t3k-passive-a2-copy-build && /opt/homebrew/bin/cmake -DT3K_A2_BUNDLE_ROOT=/Users/danielraffel/Code/t3k-passive-a2-copy-build -P /Users/danielraffel/agent-worktrees/t3k-passive-a2-copy/native/cmake/A2CalibrationResources.cmake
+[1/5] cd /Users/danielraffel/Code/t3k-passive-a2-copy-build && /opt/homebrew/bin/cmake -DT3K_A2_EVIDENCE_ROOT=/Users/danielraffel/Code/t3k-passive-a2-copy-build -DT3K_A2_CONFIGURED_EVIDENCE= -P /Users/danielraffel/agent-worktrees/t3k-passive-a2-copy/native/cmake/A2CalibrationResources.cmake
+[2/5] cd /Users/danielraffel/Code/t3k-passive-a2-copy-build && /opt/homebrew/bin/cmake -DT3K_A2_BUNDLE_ROOT=/Users/danielraffel/Code/t3k-passive-a2-copy-build -P /Users/danielraffel/agent-worktrees/t3k-passive-a2-copy/native/cmake/A2CalibrationResources.cmake
+[3/5] Building CXX object CMakeFiles/tone3000-capture-main.dir/src/CatalogSession.cpp.o
+[4/5] Building CXX object CMakeFiles/tone3000-capture-main.dir/tools/capture-main.cpp.o
+[5/5] Linking CXX executable tone3000-capture-main
 build_rc=0
-/Users/danielraffel/Code/t3k-passive-a2-copy-build/tone3000-capture-main 10883288 bytes
-22532af5380593408bc2c013ac5defa72b1a5d462fde38669ad5537037b3a90b  /Users/danielraffel/Code/t3k-passive-a2-copy-build/tone3000-capture-main
+10883384
+40e2b4ae06d48294877a7e7b459ad59a89e1e8476742a539d8ccc8ae7d268f7c
