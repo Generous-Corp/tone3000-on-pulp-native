@@ -1,5 +1,13 @@
 # TONE3000 GPU release status
 
+## 2026-12-31 current-main validation and PR249
+
+The current merged source head is `0261d8a2a58a959105c0d459bac25a46f4c7686a`. Its focused staging suite passed 76 tests with one documented skip, and the release-validation command passed 168 tests with two documented skips. The exact command output is retained in `docs/release-evidence/receipts/v005-cycle-20261231.log`.
+
+PR249 is open at exact head `6fe181aeaff17b59a4a7ee6261316a7497f26096`. It repairs AUv2 release-version packing to Pulp's `major*65536 + minor*256 + patch` representation and adds direct `1.2.3 => 66051` coverage. Astra passed the exact head. The standing reviewer approved the code, while macOS and Windows checks were still running when recorded. The PR remains unarmed for the steward.
+
+A governed v0.0.4 format and test build has started from current merged source. No completion artifact is reported yet. The public Pulp 1.332.0 preflight still has `exact_provider_proof=false`, so A2 realtime remains unclaimed. Corrected-head signing, notarization, stapling, Gatekeeper verification, exact-byte Logic/REAPER/Pro Tools receipts and publication remain open.
+
 ## 2026-12-31 public Pulp 1.332.0 A2 preflight
 
 Pulp v1.332.0 was published at 2026-12-31T06:57:35Z. The Darwin arm64
