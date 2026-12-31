@@ -1281,7 +1281,7 @@ int checkPresetControls() {
     int action = 0;
     t3k::MainScreen root([](std::size_t) {}, [&] {
       root.showAccountMenu({{"Settings", [&] { action = 6; }},
-                            {"Login", [&] { action = 7; }}});
+                            {"Sign In", [&] { action = 7; }}});
     }, [](bool) {}, [&] { action = 5; });
     root.addPresetControls([&] { action = -1; }, [&] { action = 1; }, [&] {
       root.showPresetMenu({{"First preset", [&] { action = 2; }}}, [&] { action = 3; });
@@ -1301,14 +1301,15 @@ int checkPresetControls() {
     if (!click(956, 32)) return 1;
     root.layout_children();
     auto* account = dynamic_cast<vellum::view::TextButton*>(root.hit_test({905 * scale, 116 * scale}));
-    root.updateAccountLabel("Saved sign-in");
-    if (!account || account->label() != "Saved sign-in" || account->access_label() != account->label() ||
+    root.updateAccountLabel("Sign In");
+    if (!account || account->label() != "Sign In" || account->access_label() != account->label() ||
         !click(905, 116) || action != 7) return 1;
     if (!click(956, 32)) return 1;
     root.layout_children();
     account = dynamic_cast<vellum::view::TextButton*>(root.hit_test({905 * scale, 116 * scale}));
-    root.updateAccountLabel("Logout");
-    if (!account || root.hit_test({905 * scale, 116 * scale}) == account || action != 7) return 1;
+    root.updateAccountLabel("Sign Out");
+    if (!account || account->label() != "Sign Out" || root.hit_test({905 * scale, 116 * scale}) == account ||
+        action != 7) return 1;
     if (!click(330, 32) || action != -1 || !click(502, 32) || action != 1 ||
         !click(416, 32) || !click(416, 114) || action != 2 ||
         !click(539, 32) || action != 4 || !click(575, 32) || action != 5 ||
@@ -1514,7 +1515,7 @@ int main(int argc, char** argv) {
   bool redoClicked = false;
   bool settingsRequested = false;
   t3k::MainScreen root([&](std::size_t index) { selectedBlock = index; }, [&] {
-    root.showAccountMenu({{"Settings", [&] { settingsRequested = true; }}, {"Login", [] {}}});
+    root.showAccountMenu({{"Settings", [&] { settingsRequested = true; }}, {"Sign In", [] {}}});
   }, [](bool) {}, [] {});
   root.addPresetControls([] {}, [] {}, [] {}, [] {});
   root.addTunerControls([] {}, [] {});

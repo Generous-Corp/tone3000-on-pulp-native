@@ -255,9 +255,11 @@ public:
 
   void updateAccountLabel(std::string_view label) {
     if (!accountRow_ || !headerMenu_->visible() || accountRow_->label() == label) return;
-    // Never change a Login click into a Logout while the menu is open.
-    if (label == "Logout" || accountRow_->label() == "Logout") {
+    // Never change a Sign In click into a Sign Out while the menu is open.
+    if (label == "Sign Out" || accountRow_->label() == "Sign Out") {
       closeHeaderMenu();
+      accountRow_->set_label(std::string(label));
+      accountRow_->request_repaint_self();
       return;
     }
     accountRow_->set_label(std::string(label));
@@ -2048,7 +2050,7 @@ private:
         }
         canvas.stroke_path(outline.data(), outline.size());
       } else {
-        const bool logout = label() == "Logout";
+        const bool logout = label() == "Sign Out";
         const float tip = logout ? 13 : 22;
         const float wing = logout ? 17 : 18;
         canvas.stroke_line(13, 19, 22, 19);

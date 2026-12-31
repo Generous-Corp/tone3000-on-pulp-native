@@ -974,10 +974,10 @@ private:
   void showAccountMenu() {
     MainScreen::MenuRows rows{{"Settings", [this] { showSettings(true); }}};
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      if (!catalogAuth_.signedIn() || catalogAuth_.refreshing())
-        rows.emplace_back(catalogAuth_.accountLabel(), [this] { openCatalog(); beginCatalogSignIn(); });
+      if (!catalogAuth_.refreshing() && catalogAuth_.signedIn())
+        rows.emplace_back("Sign Out", [this] { signOutCatalog(); });
       else
-        rows.emplace_back("Logout", [this] { signOutCatalog(); });
+        rows.emplace_back("Sign In", [this] { openCatalog(); beginCatalogSignIn(); });
     }
     main_->showAccountMenu(std::move(rows));
   }
@@ -1201,7 +1201,7 @@ private:
     refreshCatalogAuth(CatalogActivity::catalogAction);
     if (catalogAuth_.refreshing()) {
       awaitingBlockInfoSignIn_ = true;
-      main_->setBlockInfo("Restoring TONE3000 sign-in…");
+      main_->setBlockInfo("Loading tone details…");
       return;
     }
     if (!catalogAuth_.signedIn()) {
@@ -1251,8 +1251,7 @@ private:
   bool canChangeCatalogModel() {
     refreshCatalogAuth(CatalogActivity::catalogAction);
     if (catalogAuth_.signedIn()) return true;
-    showMainNotice(catalogAuth_.refreshing() ? "Restoring sign-in. Try again in a moment."
-                                           : "Sign in to switch catalog models");
+    showMainNotice("Sign in to switch catalog models");
     return false;
   }
 
@@ -1428,9 +1427,9 @@ private:
     refreshCatalogFilters();
     if (!catalogAuthStatus_) return;
     catalogSignIn_->set_enabled(!catalogAuth_.refreshing());
-    catalogSignIn_->set_label(catalogAuth_.refreshing() ? "Restoring…"
-                              : !catalogAuth_.signedIn() ? "Sign In" : "Sign Out");
-    catalogAuthStatus_->set_text(catalogAuth_.status);
+    catalogSignIn_->set_label(std::string(catalogAuth_.accountLabel()));
+    catalogAuthStatus_->set_text(catalogAuth_.refreshing() || catalogAuth_.signedIn() ? ""
+                                                                                       : catalogAuth_.status);
     if (signInCode_->text() != catalogAuth_.code)
       signInCode_->set_text(catalogAuth_.code);
     signInQr_->setUrl(catalogAuth_.verificationCompleteUrl);

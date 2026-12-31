@@ -74,11 +74,9 @@ public:
   bool refreshing() const { return refreshing_; }
   bool signedIn() const { return signedIn_; }
   std::string_view accountLabel() const {
-    if (refreshing_) return "Restoring…";
-    if (signedIn_) return "Logout";
-    if (hint_ == CatalogStore::Read::found) return "Saved sign-in";
-    if (hint_ == CatalogStore::Read::empty) return "Login";
-    return "Account";
+    // The account control has only two steady-state actions. Saved-token
+    // probing and silent renewal stay transient implementation details.
+    return (!refreshing_ && signedIn_) ? "Sign Out" : "Sign In";
   }
   const std::shared_ptr<CatalogSession>& session() const { return session_; }
 

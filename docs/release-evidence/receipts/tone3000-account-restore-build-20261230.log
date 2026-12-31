@@ -1,0 +1,12 @@
+[governed-build] lease denied, no capacity reported — proceeding leaseless at -j2 (floor)
+[governed-build] denial detail: used_cores=6/14 non_gate_available=0 holders=5
+[governed-build]   holder id=pulp-shipyard-local-55479-1798669159 kind=shipyard-local cores=1 owner=governed-build pid=55479 alive=yes created=2026-12-30T22:19:19Z
+[governed-build]   holder id=pulp-shipyard-local-86933-1798672964 kind=shipyard-local cores=1 owner=governed-build pid=86933 alive=yes created=2026-12-30T23:22:45Z
+[governed-build]   holder id=pulp-shipyard-local-6064-1798673501 kind=shipyard-local cores=4 owner=governed-build pid=6064 alive=yes created=2026-12-30T23:31:43Z
+[governed-build]   holder id=pulp-shipyard-local-30424-1798674143 kind=shipyard-local cores=1 owner=governed-build pid=30424 alive=yes created=2026-12-30T23:42:24Z
+[governed-build]   holder id=pulp-shipyard-local-73110-1798674465 kind=shipyard-local cores=1 owner=governed-build pid=73110 alive=yes created=2026-12-30T23:47:46Z
+[1/4] Building CXX object CMakeFiles/tone3000-test-catalog-restore.dir/tools/test-catalog-restore.cpp.o
+[2/4] Building CXX object CMakeFiles/tone3000-test-catalog-restore.dir/tools/test-catalog-session.cpp.o
+[3/4] Building CXX object CMakeFiles/tone3000-test-catalog-restore.dir/src/CatalogSession.cpp.o
+[4/4] Linking CXX executable tone3000-test-catalog-restore
+build_rc=0

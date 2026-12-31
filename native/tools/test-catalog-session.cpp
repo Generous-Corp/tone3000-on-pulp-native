@@ -533,28 +533,28 @@ void savedSignInIsOnlyAHint() {
   first.update(Activity::idle);
   require(entered.try_acquire_for(10s), "account hint did not start");
   other.update(Activity::idle);
-  require(first.accountLabel() == "Account" && other.accountLabel() == "Account" &&
+  require(first.accountLabel() == "Sign In" && other.accountLabel() == "Sign In" &&
               !first.refreshing() && !other.refreshing(), "a pending hint claimed sign-in or started restore");
   release.release();
-  updateUntil(first, [&] { return first.accountLabel() == "Saved sign-in"; }, "saved sign-in not recognized");
+  updateUntil(first, [&] { return first.accountLabel() == "Sign In"; }, "saved sign-in changed the signed-out account action");
   for (int i = 0; i < 100; ++i) other.update(Activity::idle);
-  require(other.accountLabel() == "Saved sign-in" && !first.signedIn() && !other.signedIn() &&
+  require(other.accountLabel() == "Sign In" && !first.signedIn() && !other.signedIn() &&
               checks == 1 && f.store->reads == 0 && f.server->requests == 0 && f.store->refresh() == "r1",
           "metadata triggered a password read, authenticated a session or renewed on idle");
   f.server->held = true;
   first.update(Activity::catalogAction);
   require(f.server->entered.try_acquire_for(10s), "the hint consumed the catalog action");
   other.update(Activity::catalogAction);
-  require(first.accountLabel() == "Restoring…" && other.accountLabel() == "Restoring…",
-          "Login was offered while restoring");
+  require(first.accountLabel() == "Sign In" && other.accountLabel() == "Sign In",
+          "signed-out account action changed while checking the saved token");
   f.server->release.release();
   settle(*host.session);
   first.update(Activity::idle);
   other.update(Activity::idle);
-  require(first.accountLabel() == "Logout" && other.accountLabel() == "Logout" &&
+  require(first.accountLabel() == "Sign Out" && other.accountLabel() == "Sign Out" &&
               f.store->reads == 1 && f.server->requests == 1 && f.store->refresh() == "r2",
           "catalog entry did not restore exactly once");
-  require(first.signOut() && other.update(Activity::idle) && other.accountLabel() == "Login",
+  require(first.signOut() && other.update(Activity::idle) && other.accountLabel() == "Sign In",
           "a saved sign-in hint survived logout");
 }
 
@@ -565,7 +565,7 @@ void hintRacesAndFailures() {
     f.store->probe = [] { return CatalogStore::Read::empty; };
     auto host = f.open();
     CatalogSignIn editor(host.session);
-    updateUntil(editor, [&] { return editor.accountLabel() == "Login"; }, "missing item did not offer Login");
+    updateUntil(editor, [&] { return editor.accountLabel() == "Sign In"; }, "missing item did not offer Sign In");
     require(f.store->reads == 0 && f.server->requests == 0, "a missing item triggered authentication");
   }
   for (const bool fail : {true, false}) {
@@ -586,7 +586,7 @@ void hintRacesAndFailures() {
     release.release();
     settle(*host.session);
     editor.update(Activity::idle);
-    require(editor.accountLabel() == "Login" && !editor.signedIn() && f.store->reads == 1 &&
+    require(editor.accountLabel() == "Sign In" && !editor.signedIn() && f.store->reads == 1 &&
                 f.server->requests == 0, "late or failed account hint hid the explicit lookup result");
   }
 }
