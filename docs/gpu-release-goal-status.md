@@ -1,5 +1,21 @@
 # TONE3000 GPU release status
 
+## 2026-12-31 merged-main release validation rerun
+
+The release validation suite was rerun from the exact merged source head
+`f21a351cbdbf86f176996d595a38b5b589a90168`, after the retained-account and
+public SDK evidence merges. The governed-independent validator command was
+`PYTHONPATH=tools/release /usr/bin/python3 -m unittest
+tools.release.test_verify_v004_publication tools.release.test_verify_sdk_v004
+tools.release.test_v004_checklist tools.release.test_stage_v004
+tools.release.test_live_host_preflight`. It ran 165 tests in 324.940 seconds,
+with 2 documented skips, and returned `OK`. The 577-byte receipt is
+`docs/release-evidence/receipts/v005-current-main-validation-20261231.log`,
+SHA-256 `4828d816d003dc0e1e8b62fb3eb07dccbc5ed2366884bc38f89d6d6913d17f3c`.
+This is validator evidence only. It does not establish a native build, A2
+realtime GPU support, package provenance, signing, notarization, live-host
+behavior or publication.
+
 ## 2026-12-31 public Pulp 1.331.0 A2 preflight
 
 The public Pulp v1.331.0 Darwin arm64 SDK was inspected without using it for a
