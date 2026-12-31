@@ -19,7 +19,8 @@ class MatrixTest(unittest.TestCase):
                  frames=500, corrupt_lane=None, elapsed_ns=12000, fewer=0,
                  first_delay_ns=1, final_delay_ns=1, extra_budget_ns=0,
                  mutate_after_validation=None, deadline_change=None, input_path=None, model_path=None,
-                 captured_inputs=None, zero_callback=False, captured_environments=None):
+                 captured_inputs=None, zero_callback=False, captured_environments=None,
+                 metrics_change=None):
         def render(cmd, stdout, **kwargs):
             wav, timing = Path(cmd[3]), Path(cmd[4])
             if captured_environments is not None:
@@ -62,6 +63,16 @@ class MatrixTest(unittest.TestCase):
                 lines.append(f"{elapsed} {start_delay} {budget} {budget - start_delay - elapsed}")
             text = "\n".join(lines) + "\n"
             deadline.write_text(deadline_change(text) if deadline_change else text)
+            metrics_path = Path(cmd[cmd.index("--metrics") + 1])
+            metrics = {
+                "render_process_cpu_us": 1000 + count,
+                "prerender_rss_bytes": 10_000 + count,
+                "postrender_rss_bytes": 11_000 + count,
+                "process_peak_rss_bytes": 12_000 + count,
+            }
+            if metrics_change:
+                metrics_change(metrics)
+            metrics_path.write_text(json.dumps(metrics))
             max_start_delay = max(start_delays)
             log = (f"scheduled_deadline_misses=0 max_callback_start_delay_ns={max_start_delay} max_completion_lateness_ns=0\n"
                    f"host_rate=48000 total_latency_samples={384 * gpu} gpu_stages={gpu} reference_chain_delay=0\n")
@@ -92,6 +103,33 @@ class MatrixTest(unittest.TestCase):
         self.assertTrue(all(run["max_callback_start_delay_ns"] == 1 and
                             run["max_completion_lateness_ns"] == 0
                             for cell in cells for run in cell["runs"]))
+
+    def test_process_cpu_and_rss_metrics_are_recorded_for_four_instance_runs(self):
+        summary = self.exercise()
+        runs = [run for cell in summary["cells"] if cell["instances"] == 4
+                for run in cell["runs"]]
+        self.assertEqual(len(runs), 12)
+        for run in runs:
+            self.assertGreaterEqual(run["render_process_cpu_us"], 1004)
+            self.assertGreaterEqual(run["prerender_rss_bytes"], 10004)
+            self.assertGreaterEqual(run["postrender_rss_bytes"], 11004)
+            self.assertGreaterEqual(run["process_peak_rss_bytes"], 12004)
+
+    def test_missing_process_metric_fails_closed(self):
+        def remove_cpu(metrics):
+            metrics.pop("render_process_cpu_us")
+
+        with self.assertRaisesRegex(SystemExit, "missing or invalid process metrics"):
+            self.exercise(metrics_change=remove_cpu)
+
+    def test_invalid_process_metric_types_and_sign_fail_closed(self):
+        for value in (1.25, "1000", True, -1):
+            with self.subTest(value=repr(value)):
+                def mutate(metrics, value=value):
+                    metrics["render_process_cpu_us"] = value
+
+                with self.assertRaisesRegex(SystemExit, "missing or invalid process metrics"):
+                    self.exercise(metrics_change=mutate)
 
     def test_each_paced_trial_ignores_inherited_trace_path(self):
         environments = []

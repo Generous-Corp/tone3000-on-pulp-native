@@ -89,6 +89,13 @@ that they shared one model or one submission. A future grouped provider earns a
 positive result only when it beats the independent CPU and GPU controls on the
 same host and preserves every lane's audio, timing, and recovery gates.
 
+The headless matrix now records `render_process_cpu_us`,
+`prerender_rss_bytes`, `postrender_rss_bytes`, and `process_peak_rss_bytes` for
+every CPU and GPU trial, including each four-instance aggregate process. A
+missing, malformed, negative, or non-integer field rejects the matrix before a
+summary is written. These are process-level measurements. They do not imply
+GPU execution time or model sharing.
+
 ### Current decision ledger
 
 These rows make the present evidence easy to interpret. They are historical
