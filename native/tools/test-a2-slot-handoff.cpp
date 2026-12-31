@@ -2361,6 +2361,8 @@ void checkA2Capture(const Bytes& bytes) {
   auto& p = static_cast<Processor&>(*host.processor());
   check(!p.armA2Capture(1) && !p.takeA2Capture(true), "Captured an empty or unprepared rig");
   startObservedForResume(host, bytes);
+  // A prior handoff can leave a nonzero lifetime count after delivery has recovered.
+  Access::protection(p).protectedCpuBlocks.store(1);
   check(!p.armA2Capture(0) && p.armA2Capture(1) && !p.armA2Capture(1),
         "Capture did not require one explicit request");
   const auto now = [] {
@@ -2399,7 +2401,8 @@ void checkA2Capture(const Bytes& bytes) {
           row.sampleRate == 48000 && row.realtime && !row.discontinuity &&
           row.position == static_cast<std::int64_t>(i * 64) &&
           row.hostTimeNs == 1'000'000'000LL + static_cast<std::int64_t>(i) * 64'000'000'000LL / 48000 &&
-          row.before.live && row.after.live && !row.after.protectedAudio,
+          row.before.protectedCpuBlocks == 1 && row.after.protectedCpuBlocks == 1 &&
+          row.before.live && row.after.live && !row.before.protectedAudio && !row.after.protectedAudio,
           "Capture lost host context or borrowed the simulated admission clock");
     previous = row.endNs;
   }

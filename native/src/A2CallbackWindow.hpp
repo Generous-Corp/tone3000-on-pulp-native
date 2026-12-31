@@ -19,6 +19,7 @@ public:
     std::uint64_t gpuBlocks = 0;
     std::uint64_t fallbackBlocks = 0;
     std::uint64_t dropouts = 0;
+    std::uint64_t protectedCpuBlocks = 0;
     bool live = false;
     bool protectedAudio = false;
   };

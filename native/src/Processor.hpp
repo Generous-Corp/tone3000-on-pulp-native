@@ -1056,7 +1056,8 @@ private:
       if (const auto* model = std::get_if<ModelAsset>(&rig.blocks.front().asset))
         delivery = (*model)->stage.a2CallbackDelivery();
     delivery.dropouts = gpuProtection_.dropouts.load(std::memory_order_relaxed);
-    delivery.protectedAudio |= gpuProtection_.protectedCpuBlocks.load(std::memory_order_relaxed) != 0;
+    // Keep the lifetime count separate from the current stage's delivery mode.
+    delivery.protectedCpuBlocks = gpuProtection_.protectedCpuBlocks.load(std::memory_order_relaxed);
     return delivery;
   }
 
