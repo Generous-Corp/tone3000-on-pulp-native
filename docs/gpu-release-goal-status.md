@@ -17,13 +17,24 @@ SHA-256 `d6e2caf4f79ae5a10d63a986010c5e1bf69d56f3168eaf0f06ff33fc45f511ee`.
 The exact-label and silent-restore test passed with exit code 0. Its transcript
 is `docs/release-evidence/receipts/tone3000-account-label-test-20261231.log`,
 SHA-256 `09504dc783b3697ec87d94a1bf75e95b49f926a01781f94df266c04f2f13d1f0`.
-The governed capture-main rebuild completed with exit code 0. Its transcript is
+The corrected source commit is `051aa6a23d7985e7c559ea25638f2aaa539c41bf`.
+The governed capture-main rebuild completed with exit code 0 from that source.
+Its transcript is
 `docs/release-evidence/receipts/tone3000-account-capture-build-20261231.log`,
-SHA-256 `05744b68f1405d1da588e01a6b865df00a54dcd659b27dc53252d9877822d9ce`.
+SHA-256 `8ea9d30b14586efe7d785251e1ee8f366eccdcbd827014a31ba5b028c57df54a`.
+The resulting binary is 10,883,288 bytes with SHA-256
+`22532af5380593408bc2c013ac5defa72b1a5d462fde38669ad5537037b3a90b`.
 The account-menu, Settings Escape, tier accessibility and restore-action checks
 all passed with exit code 0. Their transcript is
 `docs/release-evidence/receipts/tone3000-account-capture-tests-20261231.log`,
-SHA-256 `ec1cf3a3371a5d438d978badc28bbb8df5b52674857ae60e82c785583956ec6d`.
+SHA-256 `155115781f61b171950e232427ada4ed90a3d9a6126a670e53b1719086915645`.
+The shared-session restore target was rebuilt from the same source and passed
+all listed cases. Its build transcript is
+`docs/release-evidence/receipts/tone3000-account-restore-build-20261231.log`,
+SHA-256 `4c3d3b7d069dd8cb241e3efdb2349089156cceb4b4a2434dc30ec76d6f830f5b`.
+The restore test transcript is
+`docs/release-evidence/receipts/tone3000-account-restore-test-20261231.log`,
+SHA-256 `62d3ca91928f2822d07d3d0c0fe4adc5dc8812cac51bfe02e4928648f8eeb48d`.
 
 ## 2026-12-31 retained-refresh-token label repair
 

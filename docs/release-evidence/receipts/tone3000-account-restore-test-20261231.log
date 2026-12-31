@@ -1,0 +1,8 @@
+source_commit=051aa6a23d7985e7c559ea25638f2aaa539c41bf
+binary_path=/Users/danielraffel/Code/t3k-passive-a2-copy-build/tone3000-test-catalog-restore
+1655664
+ec839e0e9d8a15687e2d0540ed6fe9af2b665123d6363b3e2a1e1dac43a06cdb
+PASS: shared sign-in session
+PASS: reset connections, delayed restore, editor progress, independent catalog, Login, Back, cancellation, overlapping editors, teardown, missing or invalid sign-in, worker failure
+test_rc=0
+4c3d3b7d069dd8cb241e3efdb2349089156cceb4b4a2434dc30ec76d6f830f5b

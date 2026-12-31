@@ -1,3 +1,5 @@
+source_commit=051aa6a23d7985e7c559ea25638f2aaa539c41bf
+source_tree_source_files_clean=0
 == --check-presets ==
 Preset and account menus passed at 1x and 1.5x.
 rc=0
@@ -29,3 +31,7 @@ same-size source size 1, Use A2-Lite for this block checked
 replacement source size 1, Use A2-Lite for this block checked
 Single-child A2-Lite and A2-Full quality stayed visible and accessible without tier actions.
 rc=0
+binary_path=/Users/danielraffel/Code/t3k-passive-a2-copy-build/tone3000-capture-main
+10883288
+22532af5380593408bc2c013ac5defa72b1a5d462fde38669ad5537037b3a90b
+8ea9d30b14586efe7d785251e1ee8f366eccdcbd827014a31ba5b028c57df54a
