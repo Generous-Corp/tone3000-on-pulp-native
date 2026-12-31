@@ -6,29 +6,70 @@ PR240 (`fix/t3k-retained-tone-restore-race-20261231`) merged through the
 steward at `00cd6f70b859b4271f8d50958fe6016278ab2837`. Its reviewed source
 head was `7e3ef8bcaf8ae1777b492c20948726afab075b31`. The repair keeps a
 catalog tone queued while a retained saved sign-in is still restoring, then
-preserves the existing refusal path after restoration has stopped. The new
-focused assertion fails on the pre-repair code and passes on the repaired
-head.
+preserves the existing refusal path after restoration has stopped. The
+pre-repair parent `1465a1b486d2fc99cc2d826f5ad725034676b53f` was rebuilt in a
+separate arm64 worktree with the same governed inputs. The runtime source parent
+was clean, while the assertion build used an explicitly recorded test-only
+overlay. The new retained-
+refresh assertion failed as expected with exit code 1 and
+`Manual sign-in tone: retained catalog tone was lost during saved-sign-in
+restore`. The assertion was built from the pre-repair parent in
+`/Users/danielraffel/agent-worktrees/t3k-pre-repair-assertion-20261231` with
+the test-only `native/tools/capture-main.cpp` overlay left uncommitted. Its
+worktree was therefore intentionally dirty. The exact overlay is identified
+by the retained patch
+`docs/release-evidence/receipts/t3k-auth-race-pre-repair-overlay-20261231.patch`,
+843 bytes, SHA-256
+`883e5e3e776a83756a63b58ddc2ef03ae25ef687cb2fcd607387264cd5398b76`. This is
+a context-bearing Git patch with no trailing whitespace. It applies cleanly to
+the recorded parent and reconstructs the overlay file hash
+`2712e12569faf4616b14181466683d23a25dd1c4`.
+The raw worktree diff identity remains
+`51019a1f5d30e6eb340616681cd712c7f904df2d0c0884bc86325b08f4ef5d0e`.
+Its governed build transcript is
+`/Users/danielraffel/Code/t3k-pre-repair-assertion-build.log`, 21,889 bytes,
+SHA-256
+`b278f772bd1259713b32cedba256a419891d537f6a5ec041e8a87b65e4b3ce93`.
+The repaired exact head passed that assertion with exit code 0.
 
-The exact governed capture build used Pulp 1.321.0 and Vellum 0.2.13. The
-`tone3000-capture-main` executable is 10,920,472 bytes with SHA-256
-`fd9e14c2f10446731b3531a415e9049e2e27de0b29da72e450d972a36b430422`. The
-`tone3000-test-catalog-restore` executable is 1,658,560 bytes with SHA-256
+The corrected governed receipt is
+`docs/release-evidence/receipts/t3k-auth-race-repair-20261231-v2.log`, 4,723
+bytes, SHA-256
+`7dec44274092be1412560ad1978197d98b4aff2ec8455de821838acc17d59d58`.
+It records the pre-repair failure log and binary hash, repaired binary hashes,
+explicit exit codes, an explicit `PASS: catalog footer stayed fixed` result,
+and the complete source and SDK identities. The repaired capture executable is
+10,920,472 bytes with SHA-256
+`08a053ae2f2ad6674a8c7fb06ca675743adffd10cdf0567acbf188742f028219`. The
+restore executable is 1,658,560 bytes with SHA-256
 `d7d4c79c6d8342887f5add80fe91ff04c1336ef4d4df77e7f47cc6662f8954a0`.
-Focused manual-sign-in tone, sign-in retry, Settings Escape, catalog
-navigation and restore checks all returned exit code 0. The combined 907-byte
-receipt is `/Users/danielraffel/Code/agent-artifacts/t3k-auth-race-repair-20261231.log`
-with SHA-256
-`b12e66e256b4edb7cfc3b4d370a060eab7e6ef830e2f0de757ea6c2d71ac0119`.
 
-Astra exact-head review found no actionable regressions. The complete review
-log is
+The governed build used Pulp SDK 1.321.0 from source commit
+`235132f6f963a7aed8a2f1f8505a7eb780dca90f`, archive SHA-256
+`6a31b32f0846da7576731eba28e23fc060f18947820a7c9f9c9bc90d0f457624`, with
+`source_git_dirty=false` and `distribution_eligible=true`. It used Vellum SDK
+0.2.13, archive SHA-256
+`9a2816e76281687a830b39cf7e9b9bd8a585ea642b4aef70549f01b63054cd98`, lock
+manifest SHA-256
+`79860fa1d7b0374f761690a20fd4faad02076189cec6d501306adaafa72dc788`, and
+`verified=true`. The build transcript is 9,945 bytes with SHA-256
+`ce108da2e998a5b857c2d300813fe20192d7ab4e42ce42717b39ff8b76e8006e` and the
+CMake cache SHA-256 is
+`f37ef4c807c2742c17085aecbc9bf1d26d959901a40161139775079286471f81`.
+
+Focused repaired checks passed with exit code 0 for manual sign-in tone,
+sign-in retry, Settings Escape, catalog navigation, and the catalog restore
+harness. The catalog navigation line now has an explicit PASS marker. These
+checks preserve the literal original `Sign In` / `Sign Out` interaction and
+CPU-default behavior. They are diagnostic UX evidence only. They do not
+qualify A2 realtime GPU support, package signing, notarization, live-host
+verification or publication.
+
+Astra exact-head review found no actionable regressions on PR240. The complete
+review log is
 `/Users/danielraffel/Code/agent-artifacts/astra-pr240-review-7e3ef8bcaf8ae1777b492c20948726afab075b31.log`,
 227,255 bytes, SHA-256
 `691575f79af49ef0dfd78d2257b29469e254a371ba1e33ed0581de5406c7b3dc`.
-This repair restores the original catalog selection behavior only. It does
-not qualify A2 realtime GPU support, package signing, notarization, live-host
-verification or publication.
 
 ## 2026-12-31 merged-main non-provider checks
 
