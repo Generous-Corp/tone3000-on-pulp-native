@@ -29,6 +29,20 @@ coincident CPU instances. Lite and Full provider construction refused with
 diagnostic CPU and API-wiring evidence only. It does not qualify A2 realtime
 GPU support, live-host behavior, package provenance or publication.
 
+## 2026-12-31 A2 adapter evidence split merged
+
+The standing reviewer quarantined the original aggregate PR because its packet
+included a prebuilt executable. It was split into [PR226](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/226),
+the 2,470-byte receipt, and [PR227](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/227),
+the text transcript and this ledger entry. PR226 merged at
+`0a6add58dda72db6c01b8259b7e04ad8b0a1c144` from reviewed head
+`f55aa76a9c76464f238c7dd71d39e47415966f7d`. PR227 merged at
+`01c06b6bffe74d5db1b61c49bab399bb3524546c` from reviewed head
+`e1a74eced86df5194f470abe7e06d77ad12dd6d3`. The executable remains an
+external build artifact and is not committed to Git. These merges preserve
+diagnostic CPU/API-wiring evidence only. They do not qualify A2 realtime GPU,
+live-host behavior, package provenance, signing, notarization or publication.
+
 ## 2026-12-30 live preflight and restore test merged
 
 The steward merged [the preflight and test repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/221)
