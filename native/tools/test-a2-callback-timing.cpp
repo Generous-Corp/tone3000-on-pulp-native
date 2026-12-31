@@ -12,6 +12,7 @@
 #include <iostream>
 #include <numeric>
 #include <semaphore>
+#include <string>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -1032,9 +1033,6 @@ void checkCell(const CellExpectation& cell) {
   bool saw_block = false;
   std::uint32_t last = 0, shortest = UINT32_MAX;
   std::uint32_t multiple = 0;
-  std::cout << cell.rate << '/' << cell.host_frames << " gap_ns=" << prepared.min_callback_gap_ns
-            << " steady_ns=" << prepared.steady_callback_gap_ns;
-
   // This covers the resampler's startup phase and a long sequence of callback
   // boundaries. The converter remains continuous across every host callback.
   for (std::uint32_t callback = 0; callback < 32768; ++callback) {
@@ -1085,8 +1083,23 @@ void checkCell(const CellExpectation& cell) {
     accumulated_model_frames += current_model_frames;
   }
 
-  std::cout << " first=" << first_block_callback << " minimum=" << shortest << " maximum=" <<
-      observed_maximum << " double=" << multiple << " frames=" << accumulated_model_frames << std::endl;
+  // Keep the receipt self-describing. `shortest` is a callback-count gap,
+  // while `observed_maximum` is a block count. The old minimum/maximum labels
+  // made those unrelated units look like one range and produced misleading
+  // rows such as `minimum=3 maximum=1`.
+  const std::string summary =
+      " first=" + std::to_string(first_block_callback) +
+      " shortest_gap_callbacks=" + std::to_string(shortest) +
+      " max_blocks_per_callback=" + std::to_string(observed_maximum) +
+      " double=" + std::to_string(multiple) +
+      " frames=" + std::to_string(accumulated_model_frames);
+  require(summary.find("shortest_gap_callbacks=") != std::string::npos &&
+              summary.find("max_blocks_per_callback=") != std::string::npos &&
+              summary.find(" minimum=") == std::string::npos &&
+              summary.find(" maximum=") == std::string::npos,
+          "callback timing summary labels have ambiguous units");
+  std::cout << cell.rate << '/' << cell.host_frames << " gap_ns=" << prepared.min_callback_gap_ns
+            << " steady_ns=" << prepared.steady_callback_gap_ns << summary << std::endl;
   require(shortest == cell.callbacks_per_gap, "wrong measured minimum callbacks between emitted blocks");
   require(saw_block && first_block_callback == cell.first_block_callback,
           "first model block arrived at the wrong callback");
