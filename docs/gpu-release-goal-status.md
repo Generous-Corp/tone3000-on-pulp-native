@@ -1,5 +1,27 @@
 # TONE3000 GPU release status
 
+## 2026-12-31 approved-source catalog and editor build receipt
+
+The governed build completed with exit code 0 from source commit
+`f21a351cbdbf86f176996d595a38b5b589a90168`, using the approved Pulp 1.321.0
+and Vellum 0.2.13 SDK pair. The resulting `tone3000-capture-main` executable
+is 10,919,720 bytes with SHA-256
+`7c2f299b9a85994b9ba4bc655c73df3f40b95f86c5b75b163fa9dcc93a96a0a3`. The
+`tone3000-test-catalog-restore` executable is 1,658,560 bytes with SHA-256
+`d7d4c79c6d8342887f5add80fe91ff04c1336ef4d4df77e7f47cc6662f8954a0`.
+
+Focused checks returned exit code 0 for manual catalog sign-in tone
+preservation, refused sign-in retry, Settings Escape routing, catalog
+navigation, and the restore checks `--check-labels`,
+`--check-offline-retained-refresh`, and `--check-network-recovery`. The
+combined external receipt is
+`/Users/danielraffel/Code/agent-artifacts/t3k-approved-auth-build-receipt-20261231.log`,
+1,058 bytes, SHA-256
+`9ef5ed168b4cb2a3a0879cf59eddb7e45e741465fd259e82881d3647fd358b5a`.
+This is approved-source and editor/auth evidence only. It does not establish
+live-host behavior, A2 realtime GPU support, package signing, notarization or
+publication.
+
 ## 2026-12-31 merged-main non-provider checks
 
 The clean `origin/main` source head `4ffe470d34697db3f642bed619ea70e9feb10701`
