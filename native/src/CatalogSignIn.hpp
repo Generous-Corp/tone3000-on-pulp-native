@@ -73,12 +73,11 @@ public:
   bool requesting() const { return response_ && deviceCode_.empty(); }
   bool refreshing() const { return refreshing_; }
   bool signedIn() const { return signedIn_; }
+  // A saved sign-in counts, also before it is loaded and while offline. Empty
+  // until the check for one has answered: then neither action is offered.
   std::string_view accountLabel() const {
-    // The account control has only two steady-state actions. Saved-token
-    // probing and silent renewal stay transient implementation details.
-    // A retained refresh token means the account is still known while offline,
-    // but it does not make Sign Out available until an access token is ready.
-    return (!refreshing_ && signedIn_ && !session_->view().access.empty()) ? "Sign Out" : "Sign In";
+    if (account_ == CatalogSession::Account::checking) return {};
+    return account_ == CatalogSession::Account::saved ? "Sign Out" : "Sign In";
   }
   const std::shared_ptr<CatalogSession>& session() const { return session_; }
 
@@ -96,7 +95,7 @@ private:
     shown_ = view.revision;
     refreshing_ = view.refreshing;
     signedIn_ = view.signedIn;
-    hint_ = view.hint;
+    account_ = view.account;
     // Another editor signed in. This one's code has nothing left to do.
     if (signedIn_) cancel();
     if (deviceCode_.empty() && !response_) status = std::move(view.status);
@@ -213,7 +212,7 @@ private:
   bool refreshing_ = false;
   bool signedIn_ = false;
   bool checkHint_ = true;
-  CatalogStore::Read hint_ = CatalogStore::Read::unavailable;
+  CatalogSession::Account account_ = CatalogSession::Account::checking;
   std::shared_ptr<pulp::runtime::HttpResponse> response_;
   pulp::runtime::BackgroundJobHandle job_;
   std::string deviceCode_;

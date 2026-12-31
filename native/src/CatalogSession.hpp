@@ -64,6 +64,9 @@ class CatalogSession {
 public:
   using Request = std::function<pulp::runtime::HttpResponse(std::string_view route, std::string form)>;
 
+  // Whether this Mac has a saved sign-in, whatever tokens are loaded.
+  enum class Account { checking, none, saved };
+
   struct View {
     std::string access;
     std::string status;
@@ -71,7 +74,7 @@ public:
     bool signedIn = false;
     bool refreshing = false;
     std::uint64_t revision = 0;
-    CatalogStore::Read hint = CatalogStore::Read::unavailable;
+    Account account = Account::checking;
   };
 
   CatalogSession(std::shared_ptr<CatalogStore> store, Request request, std::string clientId);
@@ -106,6 +109,7 @@ private:
     int working = 0;
     bool signedOut = false;
     bool checkedHint = false;
+    bool answered = false;  // `hint` is known, or cannot be found out
     CatalogStore::Read hint = CatalogStore::Read::unavailable;
     std::chrono::steady_clock::time_point nextRenewal{};
   };
@@ -113,6 +117,7 @@ private:
 
   bool submit(const char* name, std::function<void()> work);
   void load();
+  void answerHint(CatalogStore::Read hint);
   Saved syncWithStore(const State& seen);
   bool commit(const State& seen, CatalogGrant next);
   void end(std::uint64_t account, std::string_view status);
