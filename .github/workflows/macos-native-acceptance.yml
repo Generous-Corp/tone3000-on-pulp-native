@@ -62,18 +62,21 @@ jobs:
           echo '85931647992bb5035d9c29e5da1b4f410402b801b171923bc015bb4a0cde9da6  '"$inputs_root/cabinet.wav" | shasum -a 256 -c
       - name: Build local plugin formats
         shell: bash
+        env:
+          T3K_CATALOG_CLIENT_ID: ${{ secrets.T3K_CATALOG_CLIENT_ID }}
         run: |
           set -euo pipefail
           project="$GITHUB_WORKSPACE/project-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           infra="$GITHUB_WORKSPACE/pulp-infra-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           build="$project/build-acceptance"
+          test -n "$T3K_CATALOG_CLIENT_ID"
           test -f "$T3K_SDK_ROOT/lib/cmake/Pulp/PulpConfig.cmake"
           python3 -B "$project/tools/release/test_distribution_resources.py"
           python3 -B "$project/tools/release/test_a2_provider.py"
           cmake -S "$project/native" -B "$build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.4 -DPulp_DIR="$T3K_SDK_ROOT/lib/cmake/Pulp" \
-            -DT3K_REQUIRE_A2_PROVIDER=ON
+            -DT3K_REQUIRE_CATALOG_SIGN_IN=ON -DT3K_REQUIRE_A2_PROVIDER=ON
           "$infra/tools/ci/governed-build.sh" cmake --build "$build" --target \
             Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP \
             tone3000-test-a2-callback-timing tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle \
