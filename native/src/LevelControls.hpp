@@ -1185,7 +1185,7 @@ private:
   }
 
   void queueCatalogToneForSignIn(const CatalogTone& tone) {
-    if (catalogAuth_.accountLabel() == "Sign Out") {
+    if (catalogAuth_.accountLabel() == "Sign Out" && !catalogAuth_.refreshing()) {
       // A retained account that could not be restored must be repaired or
       // signed out explicitly. Do not keep retrying a catalog card every idle
       // pass while the saved-sign-in error is visible.
