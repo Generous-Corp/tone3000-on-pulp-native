@@ -1732,7 +1732,9 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
     def test_replaced_private_snapshot_rejected_before_receipt(self):
         def replace(cmd):
             if cmd[:2] == ("pkgutil", "--expand-full"):
-                replacement = self.root / "altered.pkg"
+                # The normal temporary directory can be on another volume.
+                # Use the snapshot's directory so replacement stays atomic.
+                replacement = cmd[-2].with_name("altered.pkg")
                 replacement.write_bytes(b"alternate package")
                 replacement.replace(cmd[-2])
         with self.assertRaisesRegex(ValueError, "snapshot changed"):
