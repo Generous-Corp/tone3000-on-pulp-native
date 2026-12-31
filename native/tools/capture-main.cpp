@@ -40,7 +40,7 @@ struct MainScreenTestAccess {
     vellum::canvas::SkiaCanvas canvas(surface->getCanvas());
     canvas.set_font("sans-serif", 12);
     for (auto reason : {"host_cell_not_measured", "no_record", "waiting_host_shape", "no_timing_approval",
-                        "wrong_model_or_slots"}) {
+                        "wrong_model_or_slots", "sdk_unavailable"}) {
       Processor::GpuStatus cpu{.cpuStages = 1};
       cpu.noteA2({.reason = reason, .explanation = explainA2Gpu(reason)}, 0);
       update(cpu);

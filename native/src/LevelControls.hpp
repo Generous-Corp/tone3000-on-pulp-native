@@ -1598,6 +1598,7 @@ private:
   // The hover area has its own width budget. A mixed rig also needs room
   // in the summary for the active engine, CPU stages and latency.
   static std::string_view passiveA2Hint(std::string_view reason) {
+    if (reason == "sdk_unavailable") return "A2 GPU unavailable in this build";
     if (reason == "host_cell_not_measured") return "A2 GPU unavailable at this rate or buffer size";
     if (reason == "waiting_host_shape") return "A2 GPU waiting for a steady buffer size";
     if (reason == "no_record") return "A2 GPU unavailable on this Mac";
