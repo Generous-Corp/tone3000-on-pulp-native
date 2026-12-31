@@ -1,0 +1,5 @@
+[governed-build] lease acquired id=pulp-shipyard-local-56214-1798677218 cores=6 (host profile)
+[governed-build] heartbeat every 60s for lease id=pulp-shipyard-local-56214-1798677218
+[1/2] Building CXX object CMakeFiles/tone3000-test-catalog-restore.dir/tools/test-catalog-session.cpp.o
+[2/2] Linking CXX executable tone3000-test-catalog-restore
+build_rc=0

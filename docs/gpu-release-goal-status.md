@@ -13,13 +13,36 @@ change does not alter auth transport, token storage, or A2/GPU behavior.
 The governed `tone3000-test-catalog-restore` target passed with exit code 0.
 Its build transcript is
 `docs/release-evidence/receipts/tone3000-account-restore-build-20261230.log`,
-SHA-256 `f58a411a76386d5728d9ad01f192fed21f0425d98d53dbbc70c696d91d4a5a36`.
+SHA-256 `d6e2caf4f79ae5a10d63a986010c5e1bf69d56f3168eaf0f06ff33fc45f511ee`.
 The exact-label and silent-restore test passed with exit code 0. Its transcript
 is `docs/release-evidence/receipts/tone3000-account-label-test-20261231.log`,
 SHA-256 `09504dc783b3697ec87d94a1bf75e95b49f926a01781f94df266c04f2f13d1f0`.
-The capture-main rebuild was attempted against the same source and stopped after
-the host remained heavily contended. No capture-main result is claimed for this
-final source head until CI or a fresh governed build completes.
+The governed capture-main rebuild completed with exit code 0. Its transcript is
+`docs/release-evidence/receipts/tone3000-account-capture-build-20261231.log`,
+SHA-256 `05744b68f1405d1da588e01a6b865df00a54dcd659b27dc53252d9877822d9ce`.
+The account-menu, Settings Escape, tier accessibility and restore-action checks
+all passed with exit code 0. Their transcript is
+`docs/release-evidence/receipts/tone3000-account-capture-tests-20261231.log`,
+SHA-256 `ec1cf3a3371a5d438d978badc28bbb8df5b52674857ae60e82c785583956ec6d`.
+
+## 2026-12-31 retained-refresh-token label repair
+
+Astra's exact-head review identified one edge case in which a retained refresh
+token after a network failure could expose `Sign Out` before an access token was
+available. `CatalogSignIn::accountLabel()` now requires a non-empty access token
+as well as a completed refresh and signed-in session. The focused rejection and
+network test covers the offline retained-token state and the subsequent online
+transition to `Sign Out`. The repair makes no transport, storage or A2/GPU
+change. A fresh Astra review is required on the repaired head.
+
+The superseded exact-head Astra HOLD is retained at
+`docs/release-evidence/reviews/pr225-astra-hold-3a4286e.md`, SHA-256
+`acb0f5761635d766018310613a9b2896ad2a7551011511491e1f3c2cedbd3758`.
+An independent fresh-eyes HOLD on the same pre-repair head is retained at
+`docs/release-evidence/reviews/pr225-fresh-eyes.md`, SHA-256
+`e07223c5d608138425f6a97396fddc783e821b43e5a340a6afa0b03cccf13953`.
+Its four findings are addressed in the current source and proving tests. A
+fresh exact-head Astra review is required before the PR can leave hold.
 
 ## 2026-12-30 passive A2 eligibility wording repair
 

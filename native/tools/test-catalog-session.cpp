@@ -242,8 +242,12 @@ void rejectionAndNetwork() {
   f.store->saved = grant("", "r1");
   f.server->offline = true;
   auto host = f.open();
+  CatalogSignIn editor(host.session);
   host.session->restore();
   settle(*host.session);
+  editor.update(t3k::CatalogRefreshPolicy::Activity::idle);
+  require(editor.accountLabel() == "Sign In" && editor.signedIn() && host.session->view().access.empty(),
+          "an offline saved refresh token exposed Sign Out without an access token");
   for (int frame = 0; frame < 3; ++frame) {
     host.session->renewWhenDue();
     settle(*host.session);
@@ -252,6 +256,8 @@ void rejectionAndNetwork() {
           "a network failure lost the sign-in or was retried on every frame");
   f.server->offline = false;
   require(host.session->token() == "a2", "the sign-in did not work again once online");
+  editor.update(t3k::CatalogRefreshPolicy::Activity::idle);
+  require(editor.accountLabel() == "Sign Out", "a usable access token did not expose Sign Out");
 
   f.store->failsToSave = true;
   require(host.session->token("a2") == "a3" && f.store->refresh() == "r2" && host.session->view().status ==
@@ -517,6 +523,7 @@ void showCode(CatalogSignIn& editor) {
 void savedSignInIsOnlyAHint() {
   const auto ui = std::this_thread::get_id();
   std::atomic<int> checks{0};
+  std::atomic<bool> probeDone{false};
   std::binary_semaphore entered{0}, release{0};
   Fixture f;
   f.store->silent = false;
@@ -526,6 +533,7 @@ void savedSignInIsOnlyAHint() {
     require(++checks == 1, "duplicate account hint lookup");
     entered.release();
     require(release.try_acquire_for(10s), "account hint was never released");
+    probeDone = true;
     return CatalogStore::Read::found;
   };
   auto host = f.open();
@@ -536,7 +544,10 @@ void savedSignInIsOnlyAHint() {
   require(first.accountLabel() == "Sign In" && other.accountLabel() == "Sign In" &&
               !first.refreshing() && !other.refreshing(), "a pending hint claimed sign-in or started restore");
   release.release();
-  updateUntil(first, [&] { return first.accountLabel() == "Sign In"; }, "saved sign-in changed the signed-out account action");
+  updateUntil(first, [&] { return probeDone.load(); }, "account hint did not complete");
+  first.update(Activity::idle);
+  other.update(Activity::idle);
+  require(first.accountLabel() == "Sign In", "saved sign-in changed the signed-out account action");
   for (int i = 0; i < 100; ++i) other.update(Activity::idle);
   require(other.accountLabel() == "Sign In" && !first.signedIn() && !other.signedIn() &&
               checks == 1 && f.store->reads == 0 && f.server->requests == 0 && f.store->refresh() == "r1",
@@ -562,19 +573,28 @@ void hintRacesAndFailures() {
   {
     Fixture f;
     f.store->silent = false;
-    f.store->probe = [] { return CatalogStore::Read::empty; };
+    std::atomic<bool> probeDone{false};
+    f.store->probe = [&] {
+      probeDone = true;
+      return CatalogStore::Read::empty;
+    };
     auto host = f.open();
     CatalogSignIn editor(host.session);
-    updateUntil(editor, [&] { return editor.accountLabel() == "Sign In"; }, "missing item did not offer Sign In");
+    editor.update(Activity::idle);
+    updateUntil(editor, [&] { return probeDone.load(); }, "missing account hint did not complete");
+    editor.update(Activity::idle);
+    require(editor.accountLabel() == "Sign In", "missing item did not offer Sign In");
     require(f.store->reads == 0 && f.server->requests == 0, "a missing item triggered authentication");
   }
   for (const bool fail : {true, false}) {
     std::binary_semaphore entered{0}, release{0};
+    std::atomic<bool> probeDone{false};
     Fixture f;
     f.store->silent = false;
     f.store->probe = [&] {
       entered.release();
       require(release.try_acquire_for(10s), "racing account hint was never released");
+      probeDone = true;
       if (fail) throw 1;
       return CatalogStore::Read::found;
     };
@@ -585,6 +605,7 @@ void hintRacesAndFailures() {
     editor.update(Activity::catalogAction);
     release.release();
     settle(*host.session);
+    updateUntil(editor, [&] { return probeDone.load(); }, "racing account hint did not complete");
     editor.update(Activity::idle);
     require(editor.accountLabel() == "Sign In" && !editor.signedIn() && f.store->reads == 1 &&
                 f.server->requests == 0, "late or failed account hint hid the explicit lookup result");

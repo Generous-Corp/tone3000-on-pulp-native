@@ -974,7 +974,7 @@ private:
   void showAccountMenu() {
     MainScreen::MenuRows rows{{"Settings", [this] { showSettings(true); }}};
     if constexpr (!CatalogSignIn::clientId.empty()) {
-      if (!catalogAuth_.refreshing() && catalogAuth_.signedIn())
+      if (catalogAuth_.accountLabel() == "Sign Out")
         rows.emplace_back("Sign Out", [this] { signOutCatalog(); });
       else
         rows.emplace_back("Sign In", [this] { openCatalog(); beginCatalogSignIn(); });

@@ -94,6 +94,10 @@ struct MainScreenTestAccess {
 
   static const std::string& hint(const MainScreen& screen) { return screen.faceplateHint_; }
   static vellum::view::TextButton& spreadAdvert(MainScreen& screen) { return *screen.spreadAdvert_; }
+  static vellum::view::TextButton* accountRow(MainScreen& screen) { return screen.accountRow_; }
+  static vellum::view::TextButton* detailInfoSignIn(MainScreen& screen) {
+    return screen.detailInfoSignIn_;
+  }
   static const MainScreen::SpreadControls& spreadControls(const MainScreen& screen) {
     return screen.spreadViews_;
   }
@@ -1279,9 +1283,13 @@ int checkModelNavigation() {
 int checkPresetControls() {
   for (const float scale : {1.0f, 1.5f}) {
     int action = 0;
+    bool signedIn = false;
     t3k::MainScreen root([](std::size_t) {}, [&] {
       root.showAccountMenu({{"Settings", [&] { action = 6; }},
-                            {"Sign In", [&] { action = 7; }}});
+                            {signedIn ? "Sign Out" : "Sign In", [&] {
+                              action = 7;
+                              signedIn = !signedIn;
+                            }}});
     }, [](bool) {}, [&] { action = 5; });
     root.addPresetControls([&] { action = -1; }, [&] { action = 1; }, [&] {
       root.showPresetMenu({{"First preset", [&] { action = 2; }}}, [&] { action = 3; });
@@ -1302,14 +1310,17 @@ int checkPresetControls() {
     root.layout_children();
     auto* account = dynamic_cast<vellum::view::TextButton*>(root.hit_test({905 * scale, 116 * scale}));
     root.updateAccountLabel("Sign In");
-    if (!account || account->label() != "Sign In" || account->access_label() != account->label() ||
-        !click(905, 116) || action != 7) return 1;
+    if (!account || account->label() != "Sign In" || account->access_label() != account->label()) return 1;
+    // A restore can finish while the account menu is open. The stale Sign In
+    // row must be removed before it can turn into a Sign Out action in place.
+    signedIn = true;
+    root.updateAccountLabel("Sign Out");
+    if (root.hit_test({905 * scale, 116 * scale}) == account) return 1;
     if (!click(956, 32)) return 1;
     root.layout_children();
     account = dynamic_cast<vellum::view::TextButton*>(root.hit_test({905 * scale, 116 * scale}));
-    root.updateAccountLabel("Sign Out");
-    if (!account || account->label() != "Sign Out" || root.hit_test({905 * scale, 116 * scale}) == account ||
-        action != 7) return 1;
+    if (!account || account->label() != "Sign Out" || account->access_label() != account->label() ||
+        !click(905, 116) || action != 7 || signedIn) return 1;
     if (!click(330, 32) || action != -1 || !click(502, 32) || action != 1 ||
         !click(416, 32) || !click(416, 114) || action != 2 ||
         !click(539, 32) || action != 4 || !click(575, 32) || action != 5 ||
@@ -1381,7 +1392,9 @@ int checkBlockEqControls() {
     root.layout_children_if_needed();
     if (!click(795, 150) || shares != 1 || root.blockEqOpen() ||
         !click(707, 150) || !root.blockEqOpen() ||
-        !click(753, 150) || !root.blockInfoOpen() || root.blockEqOpen() ||
+        !click(753, 150) || !root.blockInfoOpen() || root.blockEqOpen()) return 1;
+    auto* infoSignIn = t3k::MainScreenTestAccess::detailInfoSignIn(root);
+    if (!infoSignIn || infoSignIn->label() != "Sign In" || infoSignIn->access_label() != "Sign In" ||
         !click(604, 430) || infoLogins != 1 ||
         !click(707, 150) || !root.blockEqOpen() || root.blockInfoOpen()) return 1;
 

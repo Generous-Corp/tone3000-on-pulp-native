@@ -370,7 +370,7 @@ public:
       }
       updateDetailEqControls();
     });
-    detailInfoSignIn_ = &addAction("Log In", std::move(signIn));
+    detailInfoSignIn_ = &addAction("Sign In", std::move(signIn));
     detailInfoMore_ = &addAction("More", [this] {
       infoExpanded_ = !infoExpanded_;
       detailInfoMore_->set_label(infoExpanded_ ? "Less" : "More");
@@ -1520,7 +1520,7 @@ private:
       if (infoNeedsSignIn_) {
         canvas.fill_rounded_rect(565, 413 + stretch, 78, 36, 18);
         canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
-        canvas.fill_text("Log In", 604, 435 + stretch);
+        canvas.fill_text("Sign In", 604, 435 + stretch);
       }
       return;
     }

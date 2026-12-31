@@ -76,7 +76,9 @@ public:
   std::string_view accountLabel() const {
     // The account control has only two steady-state actions. Saved-token
     // probing and silent renewal stay transient implementation details.
-    return (!refreshing_ && signedIn_) ? "Sign Out" : "Sign In";
+    // A retained refresh token means the account is still known while offline,
+    // but it does not make Sign Out available until an access token is ready.
+    return (!refreshing_ && signedIn_ && !session_->view().access.empty()) ? "Sign Out" : "Sign In";
   }
   const std::shared_ptr<CatalogSession>& session() const { return session_; }
 
