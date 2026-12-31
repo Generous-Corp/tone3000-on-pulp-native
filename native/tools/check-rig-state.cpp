@@ -386,7 +386,9 @@ void checkResampledIrTail() {
     require(std::abs(stage.processWet(impulse, 0) - (i < frames ? 2 * left : 0)) <= tolerance &&
                 std::abs(stage.processWet(impulse, 1) - (i < frames ? 2 * right : 0)) <= tolerance,
             "96 kHz stereo IR residual exceeded -100 dBFS or was nonfinite");
-    left *= i == 0 ? 1 + decay : decay;
+    // At source sample 2 the first tap still contributes through b2 = b0.
+    // Subsequent even samples have only the feedback term until the final tap.
+    left = decay * left + (i == 0 ? .375 * b0 : 0.0);
     right *= decay;
   }
 }
