@@ -112,6 +112,18 @@ jobs:
           "$project/ci/test-catalog-http-linkage.sh" \
             "$build/VST3/TONE3000 Native Preview.vst3/Contents/MacOS/TONE3000 Native Preview" \
             "$T3K_SDK_ROOT"
+      - name: Check editor GPU actions with the product's shared Dawn provider
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$GITHUB_WORKSPACE/project-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/build-acceptance"
+          nm -m "$build/tone3000-capture-main" | grep -E '\(undefined\).*_wgpuCreateInstance \(from libvellum-skia-dawn-provider-'
+          for tier in lite full; do
+            "$build/tone3000-capture-main" --check-editor-tier-after-gpu "$tier" 2>&1 | tee "$build/$tier-editor.log"
+            if grep -F 'null' "$build/$tier-editor.log" | grep -F 'wgpuCreateInstance'; then
+              exit 1
+            fi
+          done
       - name: Check hosted audio and state restore
         shell: bash
         run: |

@@ -100,7 +100,21 @@ else()
             target_include_directories(tone3000-capture-main PRIVATE
                 "${CMAKE_CURRENT_BINARY_DIR}/generated"
                 "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
-            target_link_libraries(tone3000-capture-main PRIVATE tone3000-controls skia::skia Tone3000Native_Core Pulp::host)
+            # Keep the raster and PNG libraries, but use the product's WebGPU
+            # entry points. A second static Dawn has an uninitialized proc table.
+            if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET Vellum::SkiaDawnProvider
+                    AND PULP_SKIA_PROVIDES_DAWN)
+                get_target_property(_raster_links skia::skia INTERFACE_LINK_LIBRARIES)
+                list(REMOVE_ITEM _raster_links "${PULP_SKIA_DAWN_ARCHIVE}")
+                target_include_directories(tone3000-capture-main SYSTEM PRIVATE
+                    "$<TARGET_PROPERTY:skia::skia,INTERFACE_INCLUDE_DIRECTORIES>")
+                target_compile_definitions(tone3000-capture-main PRIVATE
+                    "$<TARGET_PROPERTY:skia::skia,INTERFACE_COMPILE_DEFINITIONS>")
+                target_link_libraries(tone3000-capture-main PRIVATE Vellum::SkiaDawnProvider ${_raster_links})
+            else()
+                target_link_libraries(tone3000-capture-main PRIVATE skia::skia)
+            endif()
+            target_link_libraries(tone3000-capture-main PRIVATE tone3000-controls Tone3000Native_Core Pulp::host)
             target_compile_features(tone3000-capture-main PRIVATE cxx_std_23)
             target_compile_definitions(tone3000-capture-main PRIVATE PULP_PLUGIN_VERSION="${_plugin_version}")
         endif()
