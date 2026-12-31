@@ -1,0 +1,20 @@
+TONE3000 release cycle receipt
+UTC: 2026-12-31T07:50:59Z
+source_commit: 0261d8a2a58a959105c0d459bac25a46f4c7686a
+
+focused_stage_command:
+PYTHONPATH=tools/release /usr/bin/python3 -m unittest tools.release.test_stage_v004
+result: Ran 76 tests in 151.163s, OK (skipped=1)
+
+release_validation_command:
+PYTHONPATH=tools/release /usr/bin/python3 -m unittest tools.release.test_verify_v004_publication tools.release.test_verify_sdk_v004 tools.release.test_v004_checklist tools.release.test_stage_v004 tools.release.test_live_host_preflight
+result: Ran 168 tests in 250.669s, OK (skipped=2)
+
+PR249: 6fe181aeaff17b59a4a7ee6261316a7497f26096
+PR249_scope: Pulp-compatible AU version packing and direct 1.2.3 regression coverage. Astra exact-head verdict: PASS. Standing reviewer verdict: APPROVE. CI: macOS and Windows still in progress when recorded.
+
+build_status: governed current-main v0.0.4 format/test build started from this source; completion not yet recorded.
+a2_status: no admitted realtime A2 provider, calibration, or host-delivery proof. No A2 realtime claim.
+signing_status: corrected-head package not yet rebuilt or signed. Existing historical package bytes are not reused.
+live_hosts: Logic, REAPER, and Pro Tools exact-byte receipts remain open.
+publication_status: not public.
