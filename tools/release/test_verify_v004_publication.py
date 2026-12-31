@@ -146,6 +146,39 @@ class Publication(CalibrationFixture, unittest.TestCase):
                        "--release-version", "0.0.5"])
         api.assert_not_called()
 
+    def test_repinned_receipt_cannot_override_the_selected_release(self):
+        for version in ("0.0.4", "0.0.5"):
+            for override in ("0.0.4", "0.0.5"):
+                with self.subTest(version=version, override=override):
+                    self.receipt.write_text(json.dumps(dict(self.record, version=version,
+                                                           release_version=override)))
+                    self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+                    argv = self.arguments("draft", self.args.a2_calibration_receipt_sha256,
+                                          self.args.a2_timing_manifest_sha256)
+                    with patch.object(gate, "github") as api, \
+                            self.assertRaisesRegex(SystemExit, "unexpected installer release_version override"):
+                        gate.main([*argv, "--release-version", version])
+                    api.assert_not_called()
+
+    def test_duplicate_release_version_is_rejected_by_both_parsers(self):
+        argv = self.arguments("draft", self.args.a2_calibration_receipt_sha256,
+                              self.args.a2_timing_manifest_sha256)
+        for first in ("0.0.4", "0.0.5"):
+            for last in ("0.0.4", "0.0.5"):
+                invalid = ["--release-version", first, *argv, f"--release-version={last}"]
+                with self.subTest(first=first, last=last), patch.object(gate, "github") as api:
+                    # Neither parser may rely on the other to reject ambiguity.
+                    with patch.object(gate, "publication_parser") as final:
+                        self.assert_cli_usage_failure(invalid, "duplicate --release-version")
+                        final.assert_not_called()
+                    for cpu in (False, True):
+                        error = io.StringIO()
+                        with redirect_stderr(error), self.assertRaises(SystemExit) as failure:
+                            gate.publication_parser(cpu).parse_args(invalid)
+                        self.assertEqual(failure.exception.code, 2)
+                        self.assertIn("duplicate --release-version", error.getvalue())
+                    api.assert_not_called()
+
     def test_unapproved_v005_sdk_stays_blocked_before_publication(self):
         self.receipt.write_text(json.dumps(dict(self.record, version="0.0.5")))
         self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
@@ -196,16 +229,19 @@ class Publication(CalibrationFixture, unittest.TestCase):
                                  [None, "A2Lite", "A2Full"])
 
     def test_v005_requires_complete_gpu_evidence_and_rejects_cpu_evidence(self):
+        self.receipt.write_text(json.dumps(dict(self.record, version="0.0.5")))
+        self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
         argv = self.arguments("draft", self.args.a2_calibration_receipt_sha256,
-                              self.args.a2_timing_manifest_sha256)
+                              self.args.a2_timing_manifest_sha256) + ["--release-version", "0.0.5"]
         missing = argv[:]
         index = missing.index("--a2-full-collection")
         del missing[index:index + 2]
-        self.assert_cli_usage_failure([*missing, "--release-version", "0.0.5"],
-                                      "--a2-full-collection")
+        self.assert_cli_usage_failure(missing, "--a2-full-collection")
         mixed = [*argv, "--a2-cpu-report", str(self.root / "cpu.json"),
                  "--a2-cpu-report-sha256", "1" * 64, "--a2-cpu-check-sha256", "2" * 64]
-        with patch.object(subprocess, "check_output") as api, redirect_stderr(io.StringIO()), \
+        with patch.object(installer, "A2_ON_CPU", True), \
+                patch.object(installer, "APPROVED_SDK_V005", installer.APPROVED_SDK), \
+                patch.object(gate, "github") as api, \
                 self.assertRaisesRegex(SystemExit, "cannot stand in"):
             gate.main(mixed)
         api.assert_not_called()
