@@ -157,8 +157,14 @@ class ReleaseVersionChecks(unittest.TestCase):
     def test_default_and_explicit_versions(self):
         self.assertEqual(stage.release_version(Namespace()), gate.VERSION)
         self.assertEqual(stage.release_version(Namespace(release_version="0.0.5")), "0.0.5")
-        with self.assertRaisesRegex(ValueError, "invalid release version"):
-            stage.release_version(Namespace(release_version="0.0.5-dev"))
+        for version in gate.RELEASE_VERSIONS:
+            args = Namespace(release_version=version)
+            self.assertEqual(stage.release_version(args), gate.expected_release_version(args))
+
+    def test_rejects_versions_outside_installer_policy(self):
+        for version in ("0.0.5-dev", "9.9.9", "0.0.3", "0.0.6", "", None):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "unsupported installer release version"):
+                stage.release_version(Namespace(release_version=version))
 
 
 class StageChecks(SDKFixture):

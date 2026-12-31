@@ -36,9 +36,7 @@ from stage_a2_calibration import (BUILD_ID as A2_BUILD_ID,
 
 
 def release_version(args):
-    version = getattr(args, "release_version", gate.VERSION)
-    require(gate.RELEASE_VERSION.fullmatch(version), "invalid release version")
-    return version
+    return gate.expected_release_version(args)
 
 # All five rehearsal formats contained this test client. A match blocks release.
 CATALOG_FIXTURE_SHA256 = "8c39d93572ea4a8dbcbf4cf2c433b5435a5e384fe15dbebc48543062396cd405"
@@ -951,7 +949,7 @@ if __name__ == "__main__":
     parser.add_argument("--build-checksums", type=Path, required=True, help="governed build executable checksums")
     parser.add_argument("--build-checksums-sha256", required=True, help="independently retained checksum file digest")
     parser.add_argument("--stage", type=Path, required=True, help="new output directory")
-    parser.add_argument("--release-version", default=gate.VERSION,
+    parser.add_argument("--release-version", default=gate.VERSION, choices=gate.RELEASE_VERSIONS,
                         help="bundle and package version (defaults to the v0.0.4 gate version)")
     parser.add_argument("--a2-calibration-manifest", type=Path,
                         help="absolute approved A2 calibration manifest")
