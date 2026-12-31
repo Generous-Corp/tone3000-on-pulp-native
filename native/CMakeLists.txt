@@ -188,14 +188,9 @@ else()
                 "$<TARGET_BUNDLE_CONTENT_DIR:Tone3000Native_AAX>/Factory Presets"
             COMMENT "Staging AAX factory preset directory")
     endif()
-    if(APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/tone3000.png")
-        foreach(_icon_target IN ITEMS Tone3000Native_Standalone Tone3000Native_AU
-                                     Tone3000Native_VST3 Tone3000Native_CLAP)
-            if(TARGET ${_icon_target})
-                pulp_app_icon(${_icon_target} SOURCE
-                    "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/tone3000.png")
-            endif()
-        endforeach()
+    if(APPLE)
+        include(cmake/BundleIcons.cmake)
+        t3k_bundle_icons(Tone3000Native "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/tone3000.png")
     endif()
     if(TARGET Tone3000Native_Standalone AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         if(T3K_SPARKLE_FEED_URL)

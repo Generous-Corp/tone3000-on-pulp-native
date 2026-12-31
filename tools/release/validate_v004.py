@@ -388,6 +388,15 @@ def check_bundle_identity(bundle, fmt, *, release_version=VERSION):
             and info["CFBundleExecutable"] == NAME and binary.is_file()
             and os.access(binary, os.X_OK) and binary.stat().st_size > 0,
             f"{fmt}: wrong bundle identity, version or executable")
+    # Staging validates the generated ICNS bytes. Also check the declaration
+    # macOS uses to find them, including after packaging. AAX uses Pro Tools'
+    # own icon for TDMw bundles.
+    if fmt != "AAX":
+        icons = {key: value for key, value in info.items() if key.startswith("CFBundleIcon")}
+        icon = contents / "Resources/AppIcon.icns"
+        require(icons == {"CFBundleIconFile": icon.name}
+                and icon.is_file() and not icon.is_symlink() and icon.stat().st_size > 0,
+                f"{fmt}: expected the bundle icon to resolve to Resources/AppIcon.icns")
     expected_kind = 2 if fmt == "Standalone" else 8  # MH_EXECUTE or MH_BUNDLE
     with binary.open("rb") as stream:
         walk_arm64_commands(stream, expected_kind, f"{fmt}: expected a thin arm64 Mach-O executable for this format")

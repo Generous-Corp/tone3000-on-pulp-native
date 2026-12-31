@@ -956,8 +956,8 @@ file(WRITE "${REPORT}" "${REPORT_JSON}")
                 path = folder / name
                 original = path.read_bytes()
                 path.unlink()
-                with self.subTest(fmt=fmt, name=name), self.assertRaisesRegex(
-                        ValueError, "missing or incomplete control manifest set"):
+                message = "bundle icon" if name == "AppIcon.icns" else "missing or incomplete control manifest set"
+                with self.subTest(fmt=fmt, name=name), self.assertRaisesRegex(ValueError, message):
                     self.check()
                 self.assertFalse(self.args.stage.exists())
                 path.write_bytes(original)

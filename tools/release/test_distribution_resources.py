@@ -1,5 +1,7 @@
 """Reproduce owner-only checkout permissions without changing the checkout."""
 import os
+import plistlib
+import sys
 from pathlib import Path
 import stat
 import subprocess
@@ -14,6 +16,47 @@ CMAKE = PROJECT / "native/cmake"
 
 @unittest.skipUnless(os.name == "posix", "requires POSIX file permissions")
 class DistributionResourcesTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS plutil")
+    def test_mac_bundle_icons_include_both_auv3_targets_and_leave_aax_alone(self):
+        with tempfile.TemporaryDirectory(prefix="mac icons ") as folder:
+            root = Path(folder)
+            fields = {"CFBundleIdentifier": "fixture", "NSExtension": {"test": True}}
+            template = root / "SDK template.plist"
+            original = plistlib.dumps(fields)
+            template.write_bytes(original)
+            (root / "CMakeLists.txt").write_text(f"""cmake_minimum_required(VERSION 3.24)
+project(IconBinding NONE)
+include("{CMAKE.as_posix()}/BundleIcons.cmake")
+function(pulp_app_icon target type artwork)
+    if(NOT type STREQUAL "SOURCE" OR NOT artwork STREQUAL "original.png")
+        message(FATAL_ERROR "unexpected icon source")
+    endif()
+    set_property(TARGET "${{target}}" PROPERTY MACOSX_BUNDLE_ICON_FILE "AppIcon.icns")
+endfunction()
+foreach(format IN ITEMS Standalone AU VST3 CLAP AAX AUv3 AUv3Host)
+    add_custom_target(Preview_${{format}})
+    set_property(TARGET Preview_${{format}} PROPERTY MACOSX_BUNDLE_INFO_PLIST "{template.as_posix()}")
+endforeach()
+t3k_bundle_icons(Preview original.png)
+foreach(format IN ITEMS Standalone AU VST3 CLAP AAX AUv3 AUv3Host)
+    get_target_property(icon Preview_${{format}} MACOSX_BUNDLE_ICON_FILE)
+    get_target_property(plist Preview_${{format}} MACOSX_BUNDLE_INFO_PLIST)
+    file(WRITE "${{CMAKE_BINARY_DIR}}/${{format}}.txt" "${{icon}}\n${{plist}}")
+endforeach()
+""")
+            build = root / "build"
+            subprocess.run(["cmake", "-S", root, "-B", build, "-G", "Ninja"], check=True)
+            for fmt in ("Standalone", "AU", "VST3", "CLAP", "AAX", "AUv3", "AUv3Host"):
+                with self.subTest(fmt=fmt):
+                    icon, plist = (build / f"{fmt}.txt").read_text().splitlines()
+                    self.assertEqual(icon, "icon-NOTFOUND" if fmt == "AAX" else "AppIcon.icns")
+                    if fmt in ("AUv3", "AUv3Host"):
+                        self.assertEqual(plistlib.loads(Path(plist).read_bytes()),
+                                         dict(fields, CFBundleIconFile="AppIcon.icns"))
+                    else:
+                        self.assertEqual(Path(plist), template)
+            self.assertEqual(template.read_bytes(), original)
+
     def test_private_checkout_creates_readable_receipts_and_notices(self):
         with tempfile.TemporaryDirectory(prefix="private source ") as folder:
             root = Path(folder)
