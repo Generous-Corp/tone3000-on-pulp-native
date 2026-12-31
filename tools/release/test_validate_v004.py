@@ -97,8 +97,29 @@ class ReleasePinChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsupported installer release version"):
             gate.a2_on_cpu_for_version("0.0.6")
 
-    def test_v005_has_no_approved_sdk_or_historical_fallback(self):
-        self.assertIsNone(gate.APPROVED_SDK_V005)
+    def test_v005_requires_exact_official_inputs_in_both_modes(self):
+        expected = gate.ReleaseSDK(
+            "1.333.0", "ea830d94af0ac49c5d88d86804153b318785a8be",
+            "0727fa699459c67834e62dc4644e01f1c6a196af6c943f77989f1987258dedb2",
+            "0.2.16", "446ed864392c89651d533dcb76edd68bfee3b1ae9480d417003b9f45104de242")
+        self.assertEqual(gate.APPROVED_SDK_V005, expected)
+        args = SimpleNamespace(source=self.args.source, release_version="0.0.5", **expected._asdict())
+        for release in (False, True):
+            gate.verify_archive_pins(args, release=release)
+            for field, value in (
+                ("sdk", "1.332.0"),
+                ("pulp", "4d070ade1d352c016be08ec62a8dcc372606e658"),  # Tag object
+                ("sdk_archive_sha256", "80fcd6f4b70d02e7b37c552ec72ec3a49ec6692ffd44c4c9828bf55eb0233735"),  # CI ZIP
+                ("vellum_version", "0.2.15"),
+                ("vellum_archive_sha256", "c18815a8f805e71d159b5ad53323f60aef4f350a88855578609e3d358e685a7f"),  # Manifest
+            ):
+                changed = SimpleNamespace(**{**vars(args), field: value})
+                with self.subTest(field=field, release=release), self.assertRaisesRegex(ValueError, "approved SDK"):
+                    gate.verify_archive_pins(changed, release=release)
+            with patch.object(gate, "APPROVED_SDK_V005", None), self.assertRaisesRegex(ValueError, "approved SDK"):
+                gate.verify_archive_pins(args, release=release)
+
+    def test_v005_has_no_historical_fallback(self):
         for pin in (gate.APPROVED_SDK, *gate.DIAGNOSTIC_SDKS):
             args = SimpleNamespace(source=self.args.source, release_version="0.0.5", **pin._asdict())
             for release in (False, True):

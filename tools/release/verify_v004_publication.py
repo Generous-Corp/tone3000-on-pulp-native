@@ -33,7 +33,9 @@ APPROVED_SDK_STAMPS = (
     "1.321.0", "235132f6f963a7aed8a2f1f8505a7eb780dca90f", "34b40be8613254ef6e726db2c1f856707f9fbfb5",
 )
 
-APPROVED_SDK_STAMPS_V005 = None
+APPROVED_SDK_STAMPS_V005 = (
+    "1.333.0", "ea830d94af0ac49c5d88d86804153b318785a8be", "34b40be8613254ef6e726db2c1f856707f9fbfb5",
+)
 
 A2_INPUTS = ("a2_calibration_receipt", "a2_calibration_receipt_sha256", "a2_calibration_provider_build",
              "a2_calibration_dir", "a2_timing_manifest", "a2_timing_manifest_sha256")

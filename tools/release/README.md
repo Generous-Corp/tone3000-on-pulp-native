@@ -130,6 +130,31 @@ The [1.312.0 lock](https://github.com/Generous-Corp/pulp/blob/dd72be54ebc01cf663
 still uses Vellum 0.2.12. Require Vellum 0.2.13 or newer and verify the provider
 passes the [shipping scan](https://github.com/Generous-Corp/pulp/issues/14167).
 
+**Verified macOS inputs for v0.0.5**
+
+The [1.333.0 source](https://github.com/Generous-Corp/pulp/commit/ea830d94af0ac49c5d88d86804153b318785a8be)
+contains the [HTTPS repair](https://github.com/Generous-Corp/pulp/commit/16fed7f2ddaf5bcabd67dcea30472857bf0cc19a).
+The public SDK matched the [published checksum](https://github.com/Generous-Corp/pulp/releases/download/v1.333.0/SHA256SUMS)
+and the tarball inside the CI ZIP byte for byte. Its [lock](https://github.com/Generous-Corp/pulp/blob/ea830d94af0ac49c5d88d86804153b318785a8be/pulp.lock)
+selects [Vellum 0.2.16](https://github.com/Generous-Corp/vellum/commit/7e34218e2b8d48c04fedac31e7374fee9d87382c).
+
+| Input | Bytes | SHA-256 |
+| --- | ---: | --- |
+| [Pulp macOS arm64 SDK](https://github.com/Generous-Corp/pulp/releases/download/v1.333.0/pulp-sdk-darwin-arm64.tar.gz) | 213,253,275 | `0727fa699459c67834e62dc4644e01f1c6a196af6c943f77989f1987258dedb2` |
+| [CI ZIP](https://github.com/Generous-Corp/pulp/actions/runs/52964455228/artifacts/18330929147) | 212,092,028 | `80fcd6f4b70d02e7b37c552ec72ec3a49ec6692ffd44c4c9828bf55eb0233735` |
+| [Vellum arm64 SDK](https://github.com/Generous-Corp/vellum/releases/download/v0.2.16/vellum-sdk-0.2.16-darwin-arm64.tar.gz) | 91,077,179 | `446ed864392c89651d533dcb76edd68bfee3b1ae9480d417003b9f45104de242` |
+| [Vellum GPU runtime](https://github.com/Generous-Corp/vellum/releases/download/v0.2.16/vellum-gpu-runtime-0.2.16-darwin-arm64.tar.gz) | 11,191,395 | `a820f274e017794ee381b30657ed336f562dfee5c68e2e093ed4948f2e0663d3` |
+| Embedded Skia/Dawn provider | 40,055,760 | `8f432d776a792df6b7cf531d880c59147ea20457cac13dbfe576fe0eb7a68f86` |
+| Pulp GPU audio library | 1,672,272 | `8d443b7a7fd24da8f530a4a0a6118c2db9124b82a9212ec9221dda948cbeffc1` |
+
+The tagged verifier accepted the official SDK provenance. The 128 Pulp,
+38 Vellum and four GPU runtime libraries passed the forbidden-marker scans.
+The embedded provider matches the Vellum archive. The GPU audio library
+carries the Pulp source stamp above and Dawn revision
+`34b40be8613254ef6e726db2c1f856707f9fbfb5`. The SDK declares a shared
+provider and convolver with `exact_provider_proof=false`. Keep calibration,
+timing and live host verification separate from this input check.
+
 **Changing the approved SDK**
 
 For v0.0.5 set `APPROVED_SDK_V005` in `validate_v004.py` only after independent
@@ -139,7 +164,7 @@ version and Vellum archive digest. Verify the capabilities against that
 specific release, including its source and Dawn stamps. Record the independently
 verified SDK version, Pulp commit and Dawn revision in
 `APPROVED_SDK_STAMPS_V005` in [the publication checker](verify_v004_publication.py).
-Both successor approvals start unset. When calibration is enabled,
+Update both approvals together. When calibration is enabled,
 [CMake](../../native/cmake/A2CalibrationResources.cmake) passes
 `T3K_BUILD_VERSION` to [the staging helper](stage_a2_calibration.py). It
 checks the exact Pulp package version against the same installer approval

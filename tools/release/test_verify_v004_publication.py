@@ -179,6 +179,12 @@ class Publication(CalibrationFixture, unittest.TestCase):
                         self.assertIn("duplicate --release-version", error.getvalue())
                     api.assert_not_called()
 
+    def test_v005_publication_matches_verified_dawn_and_installer(self):
+        stamps = gate.APPROVED_SDK_STAMPS_V005
+        self.assertEqual(stamps, ("1.333.0", "ea830d94af0ac49c5d88d86804153b318785a8be",
+                                  "34b40be8613254ef6e726db2c1f856707f9fbfb5"))
+        self.assertEqual(stamps[:2], (installer.APPROVED_SDK_V005.sdk, installer.APPROVED_SDK_V005.pulp))
+
     def test_unapproved_v005_sdk_stays_blocked_before_publication(self):
         self.receipt.write_text(json.dumps(dict(self.record, version="0.0.5")))
         self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
@@ -189,7 +195,7 @@ class Publication(CalibrationFixture, unittest.TestCase):
                        "--release-version", "0.0.5"])
         api.assert_not_called()
 
-    def test_successor_needs_its_own_dawn_stamp_tag_and_assets(self):
+    def test_successor_cannot_inherit_an_earlier_dawn_approval(self):
         # The fixture deliberately reuses historical SDK data. Even a matching
         # archive approval cannot carry the historical Dawn approval forward.
         self.receipt.write_text(json.dumps(dict(self.record, version="0.0.5")))
@@ -202,54 +208,70 @@ class Publication(CalibrationFixture, unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "approved SDK version, Pulp source and Dawn revision"):
                 gate.main(args)
             api.assert_not_called()
+
+    def test_successor_accepts_only_verified_dawn_with_corrected_assets(self):
+        self.record.update(version="0.0.5", **installer.APPROVED_SDK_V005._asdict())
+        self.args = SimpleNamespace(**self.record)
+
+        def public_args(dawn):
+            # Rehash both records and every dependent receipt, even for the
+            # substituted revision. Internal consistency alone must not pass.
+            self.prepare_evidence(dawn=dawn)
+            return [*self.arguments("public", self.args.a2_calibration_receipt_sha256,
+                                    self.args.a2_timing_manifest_sha256), "--release-version", "0.0.5"]
+
+        with patch.object(subprocess, "check_output") as api:
+            with self.assertRaisesRegex(SystemExit, "approved SDK.*Dawn"):
+                gate.main(public_args("e" * 40))
+            api.assert_not_called()
+            args = public_args(gate.APPROVED_SDK_STAMPS_V005[2])
             release = deepcopy(self.release)
             release.update(draft=False, tag_name="v0.0.5-r1")
             refs = json.dumps([tag_row("v0.0.5-r1")])
-            with patch.object(gate, "APPROVED_SDK_STAMPS_V005", gate.APPROVED_SDK_STAMPS):
-                api.side_effect = [refs, json.dumps(release)]
-                with self.assertRaisesRegex(SystemExit, "asset inventory changed"):
+            api.side_effect = [refs, json.dumps(release)]
+            with self.assertRaisesRegex(SystemExit, "asset inventory changed"):
+                gate.main(args)
+            package = "TONE3000-0.0.5.pkg"
+            checksum = (self.record["package_sha256"] + "  " + package + "\n").encode()
+            release["assets"][0]["name"] = package
+            release["assets"][1].update(name=package + ".sha256", size=len(checksum),
+                                        digest="sha256:" + hashlib.sha256(checksum).hexdigest())
+            for invalid in (tag_row("v0.0.5-r1", kind="tag"),
+                            tag_row("v0.0.5-r1", sha="b" * 40), tag_row("v0.0.5-r10")):
+                api.side_effect = [json.dumps([invalid])]
+                with self.subTest(ref=invalid), self.assertRaisesRegex(
+                        SystemExit, "tag does not match approved source"):
                     gate.main(args)
-                package = "TONE3000-0.0.5.pkg"
-                checksum = (self.record["package_sha256"] + "  " + package + "\n").encode()
-                release["assets"][0]["name"] = package
-                release["assets"][1].update(name=package + ".sha256", size=len(checksum),
-                                            digest="sha256:" + hashlib.sha256(checksum).hexdigest())
-                for invalid in (tag_row("v0.0.5-r1", kind="tag"),
-                                tag_row("v0.0.5-r1", sha="b" * 40), tag_row("v0.0.5-r10")):
-                    api.side_effect = [json.dumps([invalid])]
-                    with self.subTest(ref=invalid), self.assertRaisesRegex(
-                            SystemExit, "tag does not match approved source"):
-                        gate.main(args)
-                for invalid in (dict(release, tag_name="v0.0.5"), dict(release, prerelease=True),
-                                dict(release, target_commitish="b" * 40)):
-                    api.side_effect = [refs, json.dumps(invalid)]
-                    with self.subTest(release=invalid), self.assertRaisesRegex(
-                            SystemExit, "release identity or state changed"):
-                        gate.main(args)
-                # A not-yet-tagged draft must use the same corrected reference.
-                draft_args = self.arguments("draft", self.args.a2_calibration_receipt_sha256,
-                                            self.args.a2_timing_manifest_sha256) + ["--release-version", "0.0.5"]
-                for tag in ("v0.0.5", "v0.0.5-r1"):
-                    api.side_effect = ["[]", json.dumps(dict(release, draft=True, tag_name=tag))]
-                    if tag == "v0.0.5":
-                        with self.assertRaisesRegex(SystemExit, "release identity or state changed"):
-                            gate.main(draft_args)
-                    else:
-                        with redirect_stdout(io.StringIO()) as out:
-                            gate.main(draft_args)
-                        self.assertEqual(json.loads(out.getvalue())["tag"], tag)
-                        self.assertEqual(api.call_args_list[-2].args[0][-1],
-                                         gate.REPO + "/git/matching-refs/tags/v0.0.5-r1")
-                self.live.reset_mock()
-                api.side_effect = [refs, json.dumps(release)]
-                with redirect_stdout(io.StringIO()) as out:
+            for invalid in (dict(release, tag_name="v0.0.5"), dict(release, prerelease=True),
+                            dict(release, target_commitish="b" * 40)):
+                api.side_effect = [refs, json.dumps(invalid)]
+                with self.subTest(release=invalid), self.assertRaisesRegex(
+                        SystemExit, "release identity or state changed"):
                     gate.main(args)
-                result = json.loads(out.getvalue())
-                self.assertEqual(result["tag"], "v0.0.5-r1")
-                self.assertEqual(set(result["assets"]), {package, package + ".sha256"})
-                self.assertEqual(api.call_args_list[-2].args[0][-1], gate.REPO + "/git/matching-refs/tags/v0.0.5-r1")
-                self.assertEqual([c.kwargs.get("a2_tier") for c in self.live.call_args_list],
-                                 [None, "A2Lite", "A2Full"])
+            # A not-yet-tagged draft must use the same corrected reference.
+            draft_args = self.arguments("draft", self.args.a2_calibration_receipt_sha256,
+                                        self.args.a2_timing_manifest_sha256) + ["--release-version", "0.0.5"]
+            for tag in ("v0.0.5", "v0.0.5-r1"):
+                api.side_effect = ["[]", json.dumps(dict(release, draft=True, tag_name=tag))]
+                if tag == "v0.0.5":
+                    with self.assertRaisesRegex(SystemExit, "release identity or state changed"):
+                        gate.main(draft_args)
+                else:
+                    with redirect_stdout(io.StringIO()) as out:
+                        gate.main(draft_args)
+                    self.assertEqual(json.loads(out.getvalue())["tag"], tag)
+                    self.assertEqual(api.call_args_list[-2].args[0][-1],
+                                     gate.REPO + "/git/matching-refs/tags/v0.0.5-r1")
+            self.live.reset_mock()
+            api.side_effect = [refs, json.dumps(release)]
+            with redirect_stdout(io.StringIO()) as out:
+                gate.main(args)
+            result = json.loads(out.getvalue())
+            self.assertEqual(result["tag"], "v0.0.5-r1")
+            self.assertEqual(set(result["assets"]), {package, package + ".sha256"})
+            self.assertEqual(api.call_args_list[-2].args[0][-1], gate.REPO + "/git/matching-refs/tags/v0.0.5-r1")
+            self.assertEqual([c.kwargs.get("a2_tier") for c in self.live.call_args_list],
+                             [None, "A2Lite", "A2Full"])
 
     def test_v005_requires_complete_gpu_evidence_and_rejects_cpu_evidence(self):
         self.receipt.write_text(json.dumps(dict(self.record, version="0.0.5")))
