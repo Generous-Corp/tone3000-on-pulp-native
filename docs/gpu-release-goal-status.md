@@ -1,5 +1,33 @@
 # TONE3000 GPU release status
 
+## 2026-12-30 diagnostic A2 provider adapter evidence
+
+An isolated governed arm64 build checked the current A2 consumer against the
+Pulp GPU provider API. The build used source head
+`eb5234991d9b38e5d84fd44149a2e3316953c39f`, Pulp SDK 1.330.0 from source
+`4cecd5753c73022ff79d78e05cd6b81bcb584ed1` (archive SHA-256
+`e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050`), and
+Vellum 0.2.15 (archive SHA-256
+`fbadf81bcfe043f301a6212d7ea6dce6d4cfd24db620c11cf1e47cd5f133ec1a`). The
+SDK exposed `T3K_HAS_A2_PROVIDER_API=1`, but no admitted calibration or
+measured timing approval was supplied.
+
+The governed command completed all 28 build steps. The executable
+`release-evidence/receipts/v005-a2-adapter-20261230/tone3000-test-a2-adapter`
+is 4,848,120 bytes, SHA-256
+`c18829d6c4395a24508aefa3709ff696c58401a56d727509b70150568162cf59`. Running
+it exited 0. Its transcript is 4,032 bytes, SHA-256
+`aa1801fcd47e99a69ff97fe4d0e7ae99c2829a794188eaf14a7449330811d5bb`, and the
+machine-readable receipt is 2,470 bytes, SHA-256
+`186763862dda6fad4cb4705b8d14fb08e53a3a9ac984e013e50fd91d29a63dae`.
+
+The adapter covered 44.1, 48 and 96 kHz at 32, 64 and 128 frames with four
+coincident CPU instances. Lite and Full provider construction refused with
+`no_record` or `unreadable_record`. The final line was
+`PASS CPU-only adapter and timed transport observer. No GPU admission.` This is
+diagnostic CPU and API-wiring evidence only. It does not qualify A2 realtime
+GPU support, live-host behavior, package provenance or publication.
+
 ## 2026-12-30 v0.0.5 installed-bundle preflight on M5
 
 The preflight previously rejected all five v0.0.5 inputs as an invalid
