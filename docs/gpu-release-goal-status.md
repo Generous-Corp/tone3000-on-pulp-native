@@ -18,9 +18,11 @@ SDK at `/Users/danielraffel/SDKs/avid/aax-sdk/current`. Standalone, AUv2, VST3,
 CLAP and AAX bundles passed the build relocatability checks. The retained
 receipt is
 `docs/release-evidence/receipts/v005-corrected-five-format-build-20261231/receipt.md`,
-1,570 bytes, SHA-256
-`a4413e5a9f0d78bfc2ad0497f1aa38190be861b151acadcb86fecf80d10a13ee`. This is
-unsigned diagnostic evidence. It has no PACE or Apple signature, no Fusion or
+1,739 bytes, SHA-256
+`5012c90aed0afb8c188f7884cc3872f941e0575f9ee0be45671d4648b99fd78e`. The
+receipt now binds Vellum 0.2.16 to source commit
+`7e34218e2b8d48c04fedac31e7374fee9d87382c` and records the release metadata
+hash. This is unsigned diagnostic evidence. It has no PACE or Apple signature, no Fusion or
 wraptool processing, no calibration or timing approval, no live-host receipt
 and no publication authority.
 
