@@ -27,6 +27,9 @@ one-line output SHA-256 is
 A fresh Codex exact-head review reported no actionable findings. The review
 transcript SHA-256 is
 `6619a292e0386fcde9f00f672e783fdf55edaeda738bfb0fc813544010721b87`.
+Astra also returned an exact-head PASS for this revision. Its review receipt
+SHA-256 is
+`3f0267c71f5ac96b29d4645134b5d06fb07319e4e8e28ac28b8100cbb0c3d918`.
 
 Draft [PR 282](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/282)
 is at repaired head
@@ -37,8 +40,10 @@ ran 121 tests with one documented incremental-build skip and no failures.
 The transcript SHA-256 is
 `94e41cee3567c19009988523ce4dd00296b98496fe8bdf7667e7bc47ea3950e5`.
 At this head CodeQL, Linux and all three analysis jobs are green, while the
-native macOS and Windows checks and the standing Astra re-review remain
-pending. Both PRs stay draft and unarmed. These plan and verifier tests are
+native macOS and Windows checks remain pending. Astra returned an exact-head
+PASS for the repaired revision. Its review receipt SHA-256 is
+`ffa8df73afcbc9bf3e6b5d3d007ed82309a0726c2c7c109b38d807d264794319`.
+Both PRs stay draft and unarmed. These plan and verifier tests are
 provenance and fail-closed checks only. They do not provide calibration bytes,
 admit a realtime GPU stream, or establish A2 realtime support, live-host
 behavior, signing, notarization or publication.
