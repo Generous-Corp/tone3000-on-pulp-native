@@ -5,6 +5,7 @@
 - Pulp SDK: 1.333.0, archive SHA-256 `0727fa699459c67834e62dc4644e01f1c6a196af6c943f77989f1987258dedb2`
 - Vellum SDK: 0.2.16, archive SHA-256 `446ed864392c89651d533dcb76edd68bfee3b1ae9480d417003b9f45104de242`
 - Vellum source commit: `7e34218e2b8d48c04fedac31e7374fee9d87382c`
+- Vellum v0.2.16 annotated tag object: `df2b614b72f2be1d24d3c6ad560aae1fd1f303e9`
 - Vellum release metadata SHA-256: `b5f4b64c470f77e331f8a9c874b54d5163aadc351634d5ae47bc3452a9e2a546`
 - AAX SDK input: `/Users/danielraffel/SDKs/avid/aax-sdk/current`
 - Build: governed arm64 Release build of Standalone, AUv2, VST3, CLAP and AAX

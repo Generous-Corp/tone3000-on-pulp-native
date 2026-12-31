@@ -8,7 +8,8 @@ The five-format diagnostic receipt was repaired at source head `ba9eb6a67529d03b
 It now binds Vellum 0.2.16 to source commit
 `7e34218e2b8d48c04fedac31e7374fee9d87382c` and metadata SHA-256
 `b5f4b64c470f77e331f8a9c874b54d5163aadc351634d5ae47bc3452a9e2a546`.
-The receipt SHA-256 is `5012c90aed0afb8c188f7884cc3872f941e0575f9ee0be45671d4648b99fd78e`.
+The receipt SHA-256 is `4651f6daac1f5107a6595e3afad5ae0183f7798fae94602752b33b06427489bc`. The receipt also records annotated tag object
+`df2b614b72f2be1d24d3c6ad560aae1fd1f303e9`.
 This remains unsigned diagnostic evidence and does not establish A2 realtime
 support or release readiness.
 
@@ -37,8 +38,8 @@ SDK at `/Users/danielraffel/SDKs/avid/aax-sdk/current`. Standalone, AUv2, VST3,
 CLAP and AAX bundles passed the build relocatability checks. The retained
 receipt is
 `docs/release-evidence/receipts/v005-corrected-five-format-build-20261231/receipt.md`,
-1,739 bytes, SHA-256
-`5012c90aed0afb8c188f7884cc3872f941e0575f9ee0be45671d4648b99fd78e`. The
+1,821 bytes, SHA-256
+`4651f6daac1f5107a6595e3afad5ae0183f7798fae94602752b33b06427489bc`. The
 receipt now binds Vellum 0.2.16 to source commit
 `7e34218e2b8d48c04fedac31e7374fee9d87382c` and records the release metadata
 hash. This is unsigned diagnostic evidence. It has no PACE or Apple signature, no Fusion or
