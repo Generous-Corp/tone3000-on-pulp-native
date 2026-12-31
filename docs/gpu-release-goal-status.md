@@ -4159,8 +4159,8 @@ list, remove at most ten verified refs with `git push origin --delete`, and run
 and every ref with an active worktree or open PR. Record the deleted names and
 head SHAs in the next ledger update.
 
-This cycle removed these ten verified merged refs after the audit found no active
-worktree or open PR for any of them:
+The 2026-12-30 cleanup removed the ten merged branches below. The audit
+found no active worktree or open PR for any of them.
 
 - `onboard/managed-review` at `3b0cb6594d737cae288af7dfeb128efa2b9808f3`
 - `lane/tone3000-admission` at `254e98a318811164814ffd82ef2a55d686f573e8`
