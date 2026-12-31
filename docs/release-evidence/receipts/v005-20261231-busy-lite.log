@@ -1,0 +1,10 @@
+BUSY M5 diagnostic only. One run, no system trace, no timing or release qualification.
+run 751380268bd70a2c66b9b72b4641f40a0980cbeaf9acdbb4ace13cc0c0689b2d load 49.51708984375 55.57763671875 missed callback deadlines 0 worker refusals [0, 0, 0, 0]
+Times in microseconds, callback numbered from zero. Receipt time is the host observation. GPU times unknown.
+lane source_cb refused_cb due_seq origin_to_enqueue prior3_to_enqueue enqueue_time remaining_to_cb receipt_after_refusal last_service_before_refusal zero_progress_services_in_wait fallback protected drops
+1 1125 1130 1274 1396.875 1.5 79.625 13035.625 695.292 171.708 45 51 2637 0
+2 798 802 918 13.541 5933.875 30.042 11570.458 8.875 178.5 39 51 2993 0
+3 798 802 918 14.667 5944.083 29.458 11571.375 6.75 188.833 38 51 2993 0
+4 1125 1130 1274 1375.541 1.25 29.792 13119.167 682.833 176.042 45 51 2637 0
+refused callbacks [(802, 2), (1130, 2)]
+totals [('gpu_blocks', 4184), ('fallback_blocks', 204), ('protected', 11260), ('dropouts', 0)]
