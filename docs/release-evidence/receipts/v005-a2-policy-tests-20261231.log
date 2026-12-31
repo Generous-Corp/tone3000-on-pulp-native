@@ -1,0 +1,24 @@
+.................................................s..........................s.............................................................................................PASS: Pulp SDK archive SHA-256 2dbf63a914486f2f4c58077b0ff15e94a586a85016b6f9dbcf8b8a0892a02f07  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpfydz42jv/Pulp SDK.tar.gz
+PASS: checked 2 Pulp SDK library files for forbidden byte markers
+PASS: Vellum SDK archive SHA-256 3d70bc6c78439c97511b9144a13d3e4bfc548d44c46329ad168696e95670041e  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpfydz42jv/Vellum SDK.tar.gz
+...................PASS: Pulp SDK archive SHA-256 c9ecf5e54c7b3f2640ecca21f96d4c3625a2b7935104f41c5ede29935a9e52c9  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpc637baf2/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 e509a3fe36b808065bc651839e384dc5155c9a338fb9429f3b51c4591ca016e9  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpc637baf2/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 4b0e4dbca63714386416c4aae47124afd598e47e47a83499df3d9437fa929fbe  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpc637baf2/Pulp SDK.tar.gz
+......s.s.................................PASS: Pulp SDK archive SHA-256 afe92bcfe70d4aa72d4267acd1988fedd2aaa7b65ad4542934dcc4a8172a9c07  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpd9m_m33j/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 de753e65c926611c550e10915435a19062696a93ce3c403e3d07916bc16c3ed1  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpd9m_m33j/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 ca6de323dd3a2a85951eb680ed753e0a16072f2102cd7d748607e29094a166db  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpd9m_m33j/Pulp SDK.tar.gz
+......PASS: Pulp SDK archive SHA-256 9d4082c8e6e4780cc3ac242b2584ce460779e740cb9ab25b685f6c9eb494c80d  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpq54a_ner/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 6d26166f4d0a3abb682ef3b862525b8c2df9e783dce759bf49eb19931df69f65  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpq54a_ner/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 46a146cfcfe24dc99401d58b18140c667321edf7ec0dfedd27c5321ac05d485e  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpq54a_ner/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 8f9d853df3d4b9c24e0cb08a009a7e4b02d9a062ce0ae9d3501992cc0eaae83f  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpq54a_ner/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 f5f6fb9fd1e65b70d1e20498ea72579a31cdafe721862ffc3aa364d31e47a0db  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpq54a_ner/Pulp SDK.tar.gz
+.PASS: Pulp SDK archive SHA-256 d848dc41c0d50d04f4e859b00ced533c39ccf8c00e2271b1925840f953744951  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpag8q4nbs/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 8178261d07a6d6e3bcf4fdb61a6c1cbb35e22359afaba2d036a0bb5e5982b484  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpag8q4nbs/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 e8a1da17503abee77419d4141abad19dcd471ffd0efd2522ece1388bdfbfd9f2  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpag8q4nbs/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 05df8b20ebc44a9534e4cafe89f6ca289f78c731ab860f6d2248eb7abe5806dd  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpag8q4nbs/Pulp SDK.tar.gz
+PASS: Pulp SDK archive SHA-256 2229b667fd46f5248bcf2dd7bb6a19c75b1a1f0f9c51795797691e2218a44b16  /var/folders/xj/nll023g11_v2c7n0kkcj4cww0000gn/T/tmpag8q4nbs/Pulp SDK.tar.gz
+.......................
+----------------------------------------------------------------------
+Ran 261 tests in 123.781s
+
+OK (skipped=4)
