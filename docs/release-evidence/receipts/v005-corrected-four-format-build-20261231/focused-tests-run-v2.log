@@ -1,0 +1,24 @@
+
+== tone3000-test-gpu-eligibility ==
+GPU eligibility: 213/213 cases passed
+
+== tone3000-test-a2-worker-plan ==
+A2 worker trial plan checked 36 cells, priority order, rounding, phase, and bounds
+
+== tone3000-test-a2-callback-timing ==
+A2 callback window storage passed for four independent lanes at all nine shapes
+44100/32 gap_ns=2176870 steady_ns=725623 first=3 minimum=3 maximum=1 double=0 frames=1141308
+44100/64 gap_ns=1451247 steady_ns=1451247 first=1 minimum=1 maximum=1 double=0 frames=2282615
+44100/128 gap_ns=2902494 steady_ns=2902494 first=0 minimum=1 maximum=2 double=2897 frames=4565230
+48000/32 gap_ns=2666666 steady_ns=666666 first=3 minimum=4 maximum=1 double=0 frames=1048576
+48000/64 gap_ns=2666666 steady_ns=1333333 first=1 minimum=2 maximum=1 double=0 frames=2097152
+48000/128 gap_ns=2666666 steady_ns=2666666 first=0 minimum=1 maximum=1 double=0 frames=4194304
+96000/32 gap_ns=2666666 steady_ns=333333 first=7 minimum=8 maximum=1 double=0 frames=524288
+96000/64 gap_ns=2666666 steady_ns=666666 first=3 minimum=4 maximum=1 double=0 frames=1048576
+96000/128 gap_ns=2666666 steady_ns=1333333 first=1 minimum=2 maximum=1 double=0 frames=2097152
+A2 callback timing passed for 9 cells, serial starts, resets, mixed double dispatches, drift, measured jitter and long trains
+
+== tone3000-test-render-pacing ==
+47 checks, 0 failures
+
+status=0

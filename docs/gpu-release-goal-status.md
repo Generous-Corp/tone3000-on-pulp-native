@@ -2,6 +2,19 @@
 
 ## 2026-12-31 v0.0.5 verification in progress
 
+## 2026-12-31 corrected SDK four-format diagnostic build
+
+From merged source `e01c67d3fafb1c953b8cf7a7327c3e78d75e5306`, a governed arm64
+Release build completed for Standalone, AUv2, VST3 and CLAP with Pulp 1.333.0
+and Vellum 0.2.16. The retained receipt is
+`docs/release-evidence/receipts/v005-corrected-four-format-build-20261231/receipt.md`,
+1,557 bytes, SHA-256
+`e021742081416d21ac253b614a16badb515b72c0b2ba0e8cabaca807b03a338f`. Its
+build log, control-scan log, focused-test log, four-format manifest and SDK
+preflight log retain the exact hashes and executable hashes. This is unsigned
+diagnostic evidence with no AAX bundle, no calibration or timing approval, no
+live-host receipt and no publication authority.
+
 ## 2026-12-31 Astra receipt for PR284
 
 Astra returned an exact-head PASS for draft PR284 at head
