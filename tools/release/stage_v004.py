@@ -88,6 +88,8 @@ def verify_build_configuration(args):
         "T3K_FORMAT_TEST_ONLY": "OFF",
         "PULP_ENABLE_AAX": "ON",
     }
+    if version == "0.0.5":
+        expected["T3K_REQUIRE_A2_PROVIDER"] = "ON"
     lines = (args.build / "CMakeCache.txt").read_text().splitlines()
     clients = [line for line in lines if line.startswith("T3K_CATALOG_CLIENT_ID:")]
     require(len(clients) == 1 and re.fullmatch(r"T3K_CATALOG_CLIENT_ID:STRING=[A-Za-z0-9._~-]+", clients[0]),
@@ -106,6 +108,10 @@ def verify_build_configuration(args):
                     "invalid CMake setting: PULP_ENABLE_AAX")
         if name.startswith("T3K_") and value in ("ON", "OFF"):
             require(actual[0] == f"{name}:BOOL={value}", f"unused or untyped CMake setting: {name}")
+    if version == "0.0.5":
+        a2_probe = [line for line in lines if line.startswith("_t3k_a2_api:")]
+        require(a2_probe == ["_t3k_a2_api:INTERNAL=1"],
+                "missing, stale, duplicate or untyped CMake setting: _t3k_a2_api")
     return client
 
 
