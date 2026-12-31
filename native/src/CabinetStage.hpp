@@ -4,9 +4,10 @@
 #include <pulp/audio/wav_decoder.hpp>
 #include <pulp/runtime/log.hpp>
 #include <pulp/signal/convolver.hpp>
-#include <pulp/signal/convolver_non_uniform.hpp>
 #include <pulp/signal/fir_filter.hpp>
 #include <pulp/signal/biquad.hpp>
+
+#include "DistributedIrTail.hpp"
 
 #include <algorithm>
 #include <array>
@@ -140,15 +141,12 @@ private:
 
   struct KernelPlayer {
     void prepare(std::span<const float> kernel, bool longIr) {
-      const auto headLength = std::min(kernel.size(), partition);
-      head.set_coefficients({kernel.begin(), kernel.begin() + headLength});
-      const auto remainder = kernel.subspan(headLength);
-      hasTail = !remainder.empty();
-      if (longIr) {
-        longTail.load_ir(remainder.data(), remainder.size(), partition);
-      } else if (hasTail) {
-        tail.load_ir(remainder.data(), remainder.size(), partition);
-      }
+      const auto direct = std::min(kernel.size(), partition);
+      head.set_coefficients({kernel.begin(), kernel.begin() + direct});
+      const auto split = longIr ? std::min(kernel.size(), LongTail::firstTap) : kernel.size();
+      hasTail = split > direct;
+      if (hasTail) tail.load_ir(kernel.data() + direct, split - direct, partition);
+      if (split < kernel.size()) longTail.prepare(kernel.subspan(split));
       pendingOutput.fill(0.0f);
       position = 0;
     }
@@ -156,15 +154,14 @@ private:
     float process(float sample, bool longIr) {
       float convolved = head.process(sample);
       if (hasTail) {
-        // The fixed-block engine renders the remainder one partition later.
-        // Its tap offset matches that delay, so the complete IR adds no latency.
         convolved += pendingOutput[position];
         pendingInput[position] = sample;
         if (++position == partition) {
+          tail.process(pendingInput.data(), pendingOutput.data(), partition);
           if (longIr) {
-            longTail.process(pendingInput.data(), pendingOutput.data(), partition);
-          } else {
-            tail.process(pendingInput.data(), pendingOutput.data(), partition);
+            std::array<float, partition> late;
+            longTail.process(pendingInput, late);
+            for (std::size_t i = 0; i < partition; ++i) pendingOutput[i] += late[i];
           }
           position = 0;
         }
@@ -172,9 +169,11 @@ private:
       return convolved;
     }
 
+    using LongTail = DistributedIrTail<partition>;
+    static_assert(LongTail::firstTap < chainRate);
     pulp::signal::FirFilter head;
     pulp::signal::PartitionedConvolver tail;
-    pulp::signal::NonUniformPartitionedConvolver longTail;
+    LongTail longTail;
     std::array<float, partition> pendingInput{}, pendingOutput{};
     std::size_t position = 0;
     bool hasTail = false;

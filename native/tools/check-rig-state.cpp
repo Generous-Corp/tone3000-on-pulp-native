@@ -297,8 +297,8 @@ void checkSparseIrTails() {
   for (unsigned remainder : {47873u, 95999u, 96000u, 96001u, 479872u}) {
     // Exercise late partition edges after the direct FIR head.
     const unsigned frames = 128 + remainder;
-    const unsigned block = remainder < 96000 ? 2048 : 4096;
-    const unsigned split = 128 + block;
+    constexpr unsigned block = 2048;
+    constexpr unsigned split = 4096;
     const unsigned late = std::min(frames - 2, 128u + 22 * 4096);
     const auto taps = std::to_array<Event>({
         {0, {.75f, -.5f}}, {127, {-.25f, .125f}}, {128, {.5f, .25f}}, {129, {.125f, -.375f}},
@@ -354,6 +354,49 @@ void checkSparseIrTails() {
           }
         }
         start = stop;
+      }
+    }
+  }
+}
+
+void checkIrReprepareAtPartitionBoundary() {
+  constexpr unsigned frames = 48001;
+  auto wav = stereoWav(frames);
+  for (unsigned c : {0u, 1u}) {
+    const float sign = c == 0 ? 1.0f : -1.0f;
+    setSample(wav, 0, c, sign * .5f);
+    setSample(wav, 127, c, sign * .125f);
+    setSample(wav, 128, c, sign * .375f);
+    setSample(wav, 4096, c, sign * .25f);
+    setSample(wav, frames - 1, c, sign * .25f);
+  }
+
+  for (const bool useStereo : {true, false}) {
+    t3k::CabinetStage reset;
+    t3k::CabinetStage fresh;
+    reset.load(wav);
+    fresh.load(wav);
+    reset.prepare(48000, useStereo);
+    fresh.prepare(48000, useStereo);
+    require(reset.stereo() == useStereo, "IR reprepare changed stereo playback mode");
+
+    // Reset with a partially accumulated large transform and old output pending.
+    for (unsigned frame = 0; frame < 5248; ++frame) {
+      reset.processWet(frame == 0 ? .2f : 0.0f, 0);
+      reset.processWet(frame == 0 ? -.3f : 0.0f, 1);
+    }
+    reset.prepare(48000, useStereo);
+
+    for (unsigned frame = 0; frame < 8192; ++frame) {
+      const std::array input{
+          frame == 11 ? .35f : 0.0f,
+          frame == 23 ? -.45f : 0.0f,
+      };
+      for (unsigned c : {0u, 1u}) {
+        const auto actual = reset.processWet(input[c], c);
+        const auto expected = fresh.processWet(input[c], c);
+        require(std::abs(actual - expected) <= tolerance,
+                "IR reprepare at a 128-frame boundary retained stale channel tail state");
       }
     }
   }
@@ -2782,6 +2825,7 @@ int main(int argc, char** argv) {
   }
   try {
     ir_test::checkSparseIrTails();
+    ir_test::checkIrReprepareAtPartitionBoundary();
     ir_test::checkResampledIrTail();
     ir_test::checkDenseIrMix();
     std::cout << "Stereo IR tail, 96 kHz resampling and mix checks passed at -100 dBFS.\n";
