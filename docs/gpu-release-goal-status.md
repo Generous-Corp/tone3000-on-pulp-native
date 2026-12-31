@@ -10,6 +10,78 @@ A successor needs a distinct, reviewed source reference and new signing,
 notarization, stapling, Gatekeeper and live Logic, REAPER and Pro Tools checks
 against the same installed bytes. No v0.0.5 publication is recorded.
 
+### Corrected build and SDK inputs at 12:35 UTC
+
+The [publication change](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/262),
+[tuner fix](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/263),
+[staging version check](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/265)
+and [release tag fix](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/266)
+merged. Each merge preserved all changed files from its reviewed head.
+The [tag fix](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/9ccdda90db316741a35ad302122fda899dda288d)
+reserves `v0.0.5-r1` for the corrected release and keeps the installer version
+at `0.0.5`. The publication, live receipt and checklist suites passed 152 tests.
+Log SHA-256 `2aa36c30060bffd9db6e08eda9c84c40bd840df94a1493239623d033887beed3`.
+
+The [A2 configuration check](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/267)
+passed all seven CI checks and Astra review at the
+[reviewed revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/1e2adb344e530431a63ff955eec0a409ad403d0d).
+The staging and SDK suites ran 122 tests with two skips and no failures.
+Log SHA-256 `f47ab35d6233b370594995851bbd501ac921ec65bf60a9909c079933efed9f83`.
+The compile probe checks interface availability only.
+
+The [Pulp 1.333.0 source](https://github.com/Generous-Corp/pulp/commit/ea830d94af0ac49c5d88d86804153b318785a8be)
+includes the HTTPS repair and [locks Vellum 0.2.16](https://github.com/Generous-Corp/pulp/blob/ea830d94af0ac49c5d88d86804153b318785a8be/pulp.lock).
+The Vellum SDK and GPU runtime archives matched the lock and upstream checksums.
+All 38 SDK libraries and four runtime libraries passed the forbidden-marker scan.
+
+| Vellum input | Bytes | SHA-256 |
+| --- | ---: | --- |
+| [arm64 SDK](https://github.com/Generous-Corp/vellum/releases/download/v0.2.16/vellum-sdk-0.2.16-darwin-arm64.tar.gz) | 91,077,179 | `446ed864392c89651d533dcb76edd68bfee3b1ae9480d417003b9f45104de242` |
+| [GPU runtime](https://github.com/Generous-Corp/vellum/releases/download/v0.2.16/vellum-gpu-runtime-0.2.16-darwin-arm64.tar.gz) | 11,191,395 | `a820f274e017794ee381b30657ed336f562dfee5c68e2e093ed4948f2e0663d3` |
+| Vellum shared provider | 40,055,760 | `8f432d776a792df6b7cf531d880c59147ea20457cac13dbfe576fe0eb7a68f86` |
+
+The [Pulp release workflow](https://github.com/Generous-Corp/pulp/actions/runs/52964455228)
+was still pending. Compare its macOS arm64 tarball with the public archive.
+Verify the source, provider, Dawn stamp and markers before proposing a new SDK pin.
+
+### Four-instance A2 Lite follow-up
+
+The [busy-system diagnostic](release-evidence/receipts/v005-20261231-busy-lite.log)
+has SHA-256 `9ee3145d02c5c99c986f52d9210ebdd6ab3d8a9f0cecac201d8d0dbbba8367b6`.
+Each of four lanes refused one late result in 3,600 synthetic callbacks at
+44.1 kHz and 128 frames. The one-minute load rose from 49.52 to 55.58.
+The run had zero missed callback deadlines and zero dropout blocks, with
+204 CPU substitutions and 11,260 protected CPU blocks. No GPU intervals were
+recorded. The earlier SDK and five-block lead remain diagnostic only.
+
+### Release branches
+
+Keep ongoing work on [main](https://github.com/Generous-Corp/tone3000-on-pulp-native/tree/main).
+[Stable](https://github.com/Generous-Corp/tone3000-on-pulp-native/tree/stable)
+matches the [public v0.0.4 source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ddde6fd3e75fee6523d4854cf436ae772aa7c78a).
+At each release, have the steward advance stable to the exact reviewed source
+after publication. Verify that stable, the release tag and the installer
+receipt agree. Preserve earlier tags and keep drafts off stable.
+
+The 12:26 UTC audit recorded 239 remote branches before cleanup and 229 after.
+The ten removed tips were second parents of merges into main. No removed
+branch or tip matched the open PRs or worktree inventories checked at cleanup.
+All remaining refs retained the same commits. Creating stable then brought
+the count to 230.
+
+| Removed branch and merged PR | Merged tip |
+| --- | --- |
+| [`fix/host-receipt-publication`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/36) | [`6589b70e14e08dc104daf85a5e59fd9631fd47a7`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/6589b70e14e08dc104daf85a5e59fd9631fd47a7) |
+| [`fix/hold-format-sdk-0709`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/38) | [`f88c7c50dc99efb189fc077c3f9906490677cc6e`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f88c7c50dc99efb189fc077c3f9906490677cc6e) |
+| [`fix/v004-plist-identity`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/39) | [`e7748ba4420d4a7cd8f3c28dd6a3c3363636f07e`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/e7748ba4420d4a7cd8f3c28dd6a3c3363636f07e) |
+| [`ci/t3k-eligibility-workflow-1030`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/45) | [`bdefe8fd2979d010c381101e8f61a26df6861528`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/bdefe8fd2979d010c381101e8f61a26df6861528) |
+| [`fix/t3k-footer-main-1058`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/46) | [`2ddd159aa70728033c2dacea4dd07762f9762a7a`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/2ddd159aa70728033c2dacea4dd07762f9762a7a) |
+| [`fix/t3k-sdk-marker-1111`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/47) | [`878dd1477097cb0b430f482d898a97b646434b1f`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/878dd1477097cb0b430f482d898a97b646434b1f) |
+| [`docs/release-validation-1545`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/50) | [`cabfbfba154e50d58be51e1eb96a98b552235f90`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/cabfbfba154e50d58be51e1eb96a98b552235f90) |
+| [`fix/t3k-hold-13170-1628`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/84) | [`231cebb1c07a9e2c9a73f8dff9ce4fc83694662e`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/231cebb1c07a9e2c9a73f8dff9ce4fc83694662e) |
+| [`docs/t3k-ledger-v004-1631`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/85) | [`29431796e531820ace484325cfe64f52c7ac7b9d`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/29431796e531820ace484325cfe64f52c7ac7b9d) |
+| [`test/t3k-a2-consumer-boundary-1636`](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/86) | [`8822e87d2ac0c820c0f95cbf8dda362d9381cda8`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/8822e87d2ac0c820c0f95cbf8dda362d9381cda8) |
+
 ### Installer checks and outstanding inputs
 
 The [version-specific installer checks](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/259)
