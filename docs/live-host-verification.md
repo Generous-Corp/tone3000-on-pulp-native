@@ -117,6 +117,16 @@ Use the same version for single cells and collections. Both commands default to
 v0.0.4 and compare the selected version against the pinned installer receipt,
 the installed bundle and the embedded build record. This option applies only to
 live checks. The v0.0.4 packaging and publication commands remain version-specific.
+For v0.0.5, omit `--a2-tier` for baseline or select `--a2-tier A2Lite` or
+`--a2-tier A2Full` for a separate tier report. Preflight checks inventory
+only. It creates no receipt or capture. Readiness applies to the requested
+format and collection only. Check `required_collections` for blockers across
+formats before collecting evidence.
+
+The manifest's `provenance` must contain exactly `source_commit`,
+`pulp_version`, `pulp_source_commit`, `pulp_sdk_archive_sha256`,
+`vellum_version`, `vellum_archive_sha256` and `codesign_identity`. Extra
+fields fail preflight even if the manifest hash matches.
 
 Use the approved installer validation receipt from the
 [release checklist](release-v0.0.4-checklist.md#live-host-receipts). Keep the
@@ -438,8 +448,12 @@ An observation of one format says nothing about another.
 
 ## Ten tests for v0.0.4
 
-This version runs A2 on the CPU. Its installer receipt says `a2_execution` is
-`cpu`, and the release collection then has ten cells, two in each format.
+The only supported v0.0.4 publishing configuration runs A2 on the CPU
+and requires ten cells, two in each format. The installer receipt must
+include `"a2_execution": "cpu"` and no other `a2_*` fields. Historical
+generic preflight fixtures without that selection used a 90-cell matrix.
+They cannot publish as v0.0.4. Preflight blocks them even when the receipt
+has a matching hash.
 
 | Test | Rate | Buffer | Instances | GPU setting for A2 | Then |
 | --- | --- | --- | --- | --- | --- |
@@ -502,7 +516,7 @@ any other rate, buffer size or instance count.
 
 ## Show both A2 tiers in every release cell
 
-A release with A2 on the GPU has 90 cells. Each one shows A2 Lite and then A2
+The v0.0.5 baseline has 90 cells. Each one shows A2 Lite and then A2
 Full on the same instances. Load Lite, observe, switch each instance to Full
 and observe again. The switch is the cell's model change. A cell carries the
 two observations in `tier_observations`, keyed `A2Lite` and `A2Full`. It keeps
@@ -579,30 +593,49 @@ samples or two cells. One capture may show the same sample of several instances,
 and crops of a tier button may repeat between cells. It cannot tell whether a screenshot shows what the
 receipt says. A person has to check that.
 
-The `--a2-tier` collections below remain in the checker and are not part of a
-release: they need callback traces from a real host, which no tool in
-this repository records. A receipt with only an A1 binding or a CPU path can
-still be checked alone, but it does not count in the release collection.
+For v0.0.5, the verifier requires three 90-cell collections on the same
+approved installer. The baseline collection contains the ordinary host
+receipts and the Lite and Full observations. The `A2Lite` and `A2Full`
+collections each contain one explicit tier, one independently pinned callback
+capture per cell and the corresponding calibration and model identity. Use
+`--a2-tier A2Lite` or `--a2-tier A2Full` when checking one of those collections.
+These collections are checked separately because a prepared manifest or a
+receipt without its capture cannot establish the tier evidence. A receipt with
+only an A1 binding or a CPU path can still be checked alone, but it does not
+satisfy an A2 tier collection.
 
 ### Required cells and the four Standalone copies
 
-A release with A2 on the GPU needs all 90 cells, each with both tiers: every format at 44.1, 48
-and 96 kHz, 32, 64 and 128 frames, with one and four instances. The checker
-derives them from those values and refuses a collection that lacks any one. In a
-DAW format every instance must run A2 on the GPU; in Standalone exactly one does.
+Each v0.0.5 collection requires all 90 cells across five formats, 44.1, 48
+and 96 kHz, 32, 64 and 128 frames, with one and four instances. No blocked
+cell can be skipped or replaced with a baseline receipt.
 
-Only one program at a time can run A2 on the GPU, and it can run at most four A2
-blocks. A Standalone cell with four instances is therefore four copies of the
-app. In each sample exactly one copy runs on the GPU, and the other three play
+**Explicit Standalone tiers.** Before collection, preflight marks the nine
+four-instance cells in each of `A2Lite` and `A2Full` as `blocked`. Each
+requires four independent GPU processors in one app process, with one active
+A2 stage per processor and uninterrupted GPU delivery on every lane. Four
+stages in series cannot qualify. The current app cannot provide that setup.
+Four application copies have only one GPU owner and provide baseline proof only.
+
+With valid inputs the explicit Standalone preflight exits 2 with status
+`blocked` and retains all 18 rows. The nine one-instance rows remain
+`pending` and can be collected independently with their own tier captures.
+Both explicit collections remain blocked at 81 usable cells out of 90 each.
+
+**DAW formats.** For baseline and both explicit tiers, every instance must
+run A2 on the GPU. Use four independent processors in one host process for
+four-instance cells. Run one host at a time.
+
+**Standalone baseline only.** Use four copies of the app for a four-instance
+cell. In each sample exactly one copy runs on the GPU, and the other three play
 on the CPU and show that another app is using A2 GPU audio. Which copy holds the
 GPU is not fixed, but it stays the same between the two samples of a play
 window. Each instance records the `process_id` of its copy. Lite and Full use the
 same four copies, and one of them is the cell's recorded app process. Take each
 sample of the four copies within 10 seconds, for example with one screen
 capture, and keep all four playing together for at least 30 seconds in each
-play window. Listen to all four.
-These cells do not prove four GPU instances. In the DAW formats, four instances
-are four GPU instances in one host process. Run one host at a time.
+play window. Listen to all four. For a one-instance baseline cell, the sole
+copy runs both tiers in sequence on the GPU.
 
 For Standalone, stop and restart audio in the app's own settings. Change no
 system audio device.
@@ -645,16 +678,18 @@ python3 -B tools/release/verify_live_host_receipt.py \
   --collection "$COLLECTION" --collection-sha256 "$COLLECTION_SHA256"
 ```
 
-The collection requires the [ten cells](#ten-tests-for-v004) of a release with A2
-on the CPU, or the 90 unique cells of a release with A2 on the GPU: five formats,
-44.1/48/96 kHz, 32/64/128 frames and one/four instances. The checker reads the host plist,
+The baseline collection requires the [ten cells](#ten-tests-for-v004) of a release
+with A2 on the CPU, or the 90 unique cells of a release with A2 on the GPU: five
+formats, 44.1/48/96 kHz, 32/64/128 frames and one/four instances. For v0.0.5,
+the baseline and both explicit A2 tier collections each cover those 90 cells.
+The checker reads the host plist,
 fixture, installed bundle, build record and executable. It compares them with
 the pinned records. Process mapping, rendered output, playback, UI, sign-in,
 fallback and A2 observations remain operator evidence. A successful check
 alone establishes neither realtime support nor release readiness.
 
-The release collection above requires the Lite and Full observations but no
-callback capture. For an A2 tier collection, add `a2_capture` (absolute file
+The v0.0.5 baseline collection requires the Lite and Full observations but no
+callback capture. Each A2 tier collection requires `a2_capture` (absolute file
 path) and `a2_capture_sha256` to **each** collection entry before pinning
 the collection. Use only those four file and digest pairs per entry: manifest,
 receipt, sign-in record and capture.
@@ -679,7 +714,7 @@ python3 -B tools/release/verify_live_host_receipt.py \
   --a2-calibration-receipt "$A2_CALIBRATION_RECEIPT" \
   --a2-calibration-provider-build "$A2_PROVIDER_BUILD" \
   --a2-timing-manifest "$A2_TIMING_MANIFEST" \
-  --a2-tier A2Lite
+  --release-version 0.0.5 --a2-tier A2Lite
 
 python3 -B tools/release/verify_live_host_receipt.py \
   --installer-receipt "$APPROVED_RECEIPT" \
@@ -689,7 +724,7 @@ python3 -B tools/release/verify_live_host_receipt.py \
   --a2-calibration-receipt "$A2_CALIBRATION_RECEIPT" \
   --a2-calibration-provider-build "$A2_PROVIDER_BUILD" \
   --a2-timing-manifest "$A2_TIMING_MANIFEST" \
-  --a2-tier A2Full
+  --release-version 0.0.5 --a2-tier A2Full
 ```
 
 Each A2 collection must contain exactly the same 90 format, rate, block and
