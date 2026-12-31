@@ -1099,6 +1099,29 @@ file(WRITE "${REPORT}" "${REPORT_JSON}")
             stage.check_au_registration(bundle)
         stage.check_au_registration(bundle, release_version="0.0.5")
 
+    def test_explicit_release_version_stages_matching_auv2_registration(self):
+        self.args.release_version = "0.0.5"
+        self.cache.write_text(self.cache.read_text().replace(
+            "T3K_BUILD_VERSION:STRING=0.0.4", "T3K_BUILD_VERSION:STRING=0.0.5"))
+        for record in self.records.values():
+            info = stage.read_record(record)
+            info["product"]["version"] = "0.0.5"
+            write(record, info)
+        for relative, fmt in gate.BUNDLES.items():
+            bundle = (self.args.build if fmt == "Standalone" else self.args.build / fmt) / relative.name
+            path = bundle / "Contents/Info.plist"
+            info = plistlib.loads(path.read_bytes())
+            info["CFBundleVersion"] = info["CFBundleShortVersionString"] = "0.0.5"
+            if gate.BUNDLES[relative] == "AU":
+                info["AudioComponents"][0]["version"] = 5
+            path.write_bytes(plistlib.dumps(info))
+        self.check()
+        self.assertEqual(
+            stage.read_record(self.args.stage / next(path for path, fmt in gate.BUNDLES.items()
+                                                     if fmt == "AU")
+                              / "Contents/Resources/pulp-build-info.json")["product"]["version"],
+            "0.0.5")
+
     def test_required_distribution_material_must_match_source(self):
         self.assertEqual(len(stage.DISTRIBUTION_RESOURCES), 15)
         for name in ("LICENSE", "upstream-source.json", "ModelNotices/NAM-A2-Notice.txt"):
