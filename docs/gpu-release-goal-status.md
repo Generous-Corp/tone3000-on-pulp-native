@@ -2,11 +2,11 @@
 
 ## 2026-12-31 current-main validation and PR249
 
-The current merged source head is `0261d8a2a58a959105c0d459bac25a46f4c7686a`. Its focused staging suite passed 76 tests with one documented skip, and the release-validation command passed 168 tests with two documented skips. The exact command output is retained in `docs/release-evidence/receipts/v005-cycle-20261231.log`.
+The validation source head was `0261d8a2a58a959105c0d459bac25a46f4c7686a`. Its focused staging suite passed 76 tests with one documented skip, and the release-validation command passed 168 tests with two documented skips. PR249 then merged the same repair into current `origin/main` at merge commit `91142de8d114237a7436602c9ebe410221c69c69`. The exact command output is retained in `docs/release-evidence/receipts/v005-cycle-20261231.log`.
 
-PR249 is open at exact head `6fe181aeaff17b59a4a7ee6261316a7497f26096`. It repairs AUv2 release-version packing to Pulp's `major*65536 + minor*256 + patch` representation and adds direct `1.2.3 => 66051` coverage. Astra passed the exact head. The standing reviewer approved the code, while macOS and Windows checks were still running when recorded. The PR remains unarmed for the steward.
+PR249 merged at exact reviewed head `6fe181aeaff17b59a4a7ee6261316a7497f26096`. It repairs AUv2 release-version packing to Pulp's `major*65536 + minor*256 + patch` representation and adds direct `1.2.3 => 66051` coverage. Astra passed the exact head. The standing reviewer approved the code, while macOS and Windows checks were still running when recorded. The steward merged the approved green head. No self-merge was performed.
 
-A governed v0.0.4 format and test build has started from current merged source. No completion artifact is reported yet. The public Pulp 1.332.0 preflight still has `exact_provider_proof=false`, so A2 realtime remains unclaimed. Corrected-head signing, notarization, stapling, Gatekeeper verification, exact-byte Logic/REAPER/Pro Tools receipts and publication remain open.
+A governed v0.0.4 format and test build was started from the pre-merge validation source with an explicitly non-registered `local-development` catalog identifier for diagnostic compilation only. It is not a shippable build and no completion artifact is reported yet. A registered-client rebuild from current main is still required. The public Pulp 1.332.0 preflight still has `exact_provider_proof=false`, so A2 realtime remains unclaimed. Corrected-head signing, notarization, stapling, Gatekeeper verification, exact-byte Logic/REAPER/Pro Tools receipts and publication remain open.
 
 ## 2026-12-31 public Pulp 1.332.0 A2 preflight
 
