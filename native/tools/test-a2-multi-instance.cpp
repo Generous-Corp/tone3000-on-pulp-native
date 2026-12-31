@@ -517,6 +517,16 @@ void checkStandaloneLanes(const std::vector<std::uint8_t>& state, int rate, std:
   for (const auto* processor : processors)
     requireCpuA2Status(static_cast<const t3k::Processor&>(*processor), rate,
                        "Standalone CPU control delivered GPU work or wrong latency", false);
+  // BufferView provides a channel-storage check as of the minimum SDK.
+  // Reject malformed views before reading even the other, valid lanes.
+  inputs[3] = Lanes::Input(nullptr, 2, frames);
+  require(!lanes.process(inputs, context) && !lanes.output(0).num_samples(),
+          "Missing channel array exposed stale samples");
+  const float* malformed[] = {inputs[0].channel_ptr(0), nullptr};
+  inputs[3] = Lanes::Input(malformed, 2, frames);
+  require(!lanes.process(inputs, context) && !lanes.output(3).num_samples(),
+          "Missing channel pointer accepted");
+  inputs[3] = std::as_const(sources[3]).view();
   context.num_samples /= 2;
   require(!lanes.process(inputs, context) && !lanes.output(0).num_samples(),
           "Mismatched input exposed stale samples");
