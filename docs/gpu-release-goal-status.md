@@ -1,5 +1,26 @@
 # TONE3000 GPU release status
 
+## 2026-12-31 public Pulp 1.332.0 A2 preflight
+
+Pulp v1.332.0 was published at 2026-12-31T06:57:35Z. The Darwin arm64
+archive was downloaded read-only and matched its `SHA256SUMS` entry. The
+archive is 197,663,002 bytes with SHA-256
+`06d02fd96575b429745ebe386a3cccfb2e3dfd1fa6b363628e1be7b398ff26d9` and is
+from source commit `4526689db5f9a031493c60088a3fdc69ff5a1e8f`. Its
+`sdk-provenance.json` is 1,295 bytes with SHA-256 `bc39ebe604b9e7de568d53a16b34091b86ff741e9fc41be4096096b848091ce1`. It records
+`distribution_eligible=true`, `source_git_dirty=false`, and
+`shared_provider=true`, but `exact_provider_proof=false`.
+
+The installed `PulpConfig.cmake` keeps
+`PULP_GPU_AUDIO_EXACT_PROVIDER_PROOF_ENABLED` set to `OFF`. The public
+`gpu_a2.hpp` still labels `GpuA2Session` **DIAGNOSTIC AND UNCALIBRATED** and
+describes a serialized non-realtime one-stream session. No corrected A2
+calibration, measured timing table, or host-delivery proof is present. The
+reusable receipt is
+`docs/release-evidence/receipts/v005-a2-sdk-1332-preflight-20261231/preflight.log`,
+1,167 bytes, SHA-256 `d9bbce9b94917f2cf76195008681a41e4b48268f054cdedf97482f83ad637d33`. This SDK was not used for a TONE3000 build or
+publication. It does not qualify A2 realtime GPU support.
+
 ## 2026-12-31 merged PR240 retained-account restore repair
 
 PR240 (`fix/t3k-retained-tone-restore-race-20261231`) merged through the
