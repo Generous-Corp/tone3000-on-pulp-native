@@ -582,9 +582,11 @@ public:
     const auto* left = input.num_channels() > 0 ? input.channel_ptr(0) : nullptr;
     const auto* right = input.num_channels() > 1 ? input.channel_ptr(1) : nullptr;
     tuner_.capture(left, right, input.num_samples());
+    // Upstream branches select Left before the head. Older rigs keep the stereo average.
+    const bool foldDown = right && !(read.rig->route & leftInputRoute);
     if (meterAudio && left) {
       float peak = 0;
-      if (right) {
+      if (foldDown) {
         for (std::size_t i = 0; i < input.num_samples(); ++i)
           peak = std::max(peak, std::abs(left[i] * 0.5f + right[i] * 0.5f));
       } else {
@@ -594,9 +596,8 @@ public:
       accumulatePeak(inputMeterPeak_, peak * inputGain);
     }
     auto gateInput = [&](std::size_t sample) {
-      // The default rig has one mono chain fed by the stereo fold-down.
       float mono = left ? left[sample] : 0.0f;
-      if (right) mono = mono * 0.5f + right[sample] * 0.5f;
+      if (foldDown) mono = mono * 0.5f + right[sample] * 0.5f;
       const float driven = mono * inputGain;
       return gateEnabled ? gate_.processMono(driven) : driven;
     };
@@ -885,6 +886,7 @@ private:
   static constexpr uint32_t mergeRoute = 32;
   static constexpr uint32_t mergeFromRightRoute = 64;
   static constexpr uint32_t storedPanRoute = 128;
+  static constexpr uint32_t leftInputRoute = 0x100;
   struct Block {
     BlockAsset asset;
     BlockSettings settings{};

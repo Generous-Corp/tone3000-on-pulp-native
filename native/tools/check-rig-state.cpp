@@ -248,6 +248,106 @@ std::vector<float> render(pulp::format::HeadlessHost& host, unsigned tailFrames 
   return renderBlocks([&](auto& out, const auto& in) { host.process(out, in); }, tailFrames);
 }
 
+void checkBranchInput() {
+  using pulp::format::HeadlessHost;
+  constexpr uint32_t branch = 1, fromRight = 2, merge = 32, mergeFromRight = 64, leftInput = 0x100;
+  const auto emptyBranch = [](uint32_t route) {
+    std::vector<uint8_t> bytes{'T', '3', 'R', '8', 0, 0, 0, 0};
+    for (unsigned shift = 0; shift < 32; shift += 8)
+      bytes.push_back(static_cast<uint8_t>(route >> shift));
+    if (route & merge) bytes.resize(16);  // Zero merge offset.
+    return bytes;
+  };
+
+  HeadlessHost source(createTone3000);
+  auto& rig = static_cast<t3k::Processor&>(*source.processor());
+  enum class Feed { stereo, leftPair, meanPair, antiPhase, mono };
+  struct Playback {
+    std::vector<float> samples;
+    float inputPeak;
+    bool operator==(const Playback&) const = default;
+  };
+  const auto play = [&](int rate, Feed feed) {
+    HeadlessHost host(createTone3000);
+    auto& restored = static_cast<t3k::Processor&>(*host.processor());
+    require(host.load_state(source.save_state()) && restored.serialize_plugin_state() == rig.serialize_plugin_state(),
+            "Host round trip changed the input route");
+    const int channels = feed == Feed::mono ? 1 : 2;
+    host.prepare(rate, renderBlockFrames, channels, channels);
+    restored.setMetering(true);
+    pulp::audio::Buffer<float> input(channels, renderBlockFrames), output(channels, renderBlockFrames);
+    auto out = output.view();
+    Playback result;
+    for (unsigned block = 0; block < renderInputBlocks; ++block) {
+      for (unsigned i = 0; i < renderBlockFrames; ++i) {
+        const float frame = static_cast<float>(block * renderBlockFrames + i);
+        const float l = .2f * std::sin(frame * .025f);
+        const float r = .1f * std::sin(frame * .067f);
+        input.channel(0)[i] = feed == Feed::meanPair ? (l + r) * .5f : l;
+        if (channels == 2)
+          input.channel(1)[i] = feed == Feed::stereo ? r :
+              feed == Feed::antiPhase ? -l : input.channel(0)[i];
+      }
+      host.process(out, std::as_const(input).view());
+      // Duplicate mono output for comparison with the same signal on both lanes.
+      for (int channel : {0, channels - 1}) {
+        const auto data = output.channel(channel);
+        result.samples.insert(result.samples.end(), data.begin(), data.end());
+      }
+    }
+    restored.setMetering(false);
+    result.inputPeak = restored.takeMeterPeaks().input;
+    return result;
+  };
+  const auto check = [&](bool leftOnly) {
+    for (int rate : {44100, 48000, 96000}) {
+      const auto left = play(rate, Feed::leftPair);
+      const auto stereo = play(rate, Feed::stereo);
+      require(stereo.inputPeak > .01f &&
+              std::ranges::all_of(stereo.samples, [](float x) { return std::isfinite(x); }) &&
+              std::ranges::any_of(stereo.samples, [](float x) { return std::abs(x) > .001f; }),
+              "Stereo input or output was silent or nonfinite");
+      require(play(rate, Feed::mono) == left, "Mono input changed audio or input metering");
+      const auto opposite = play(rate, Feed::antiPhase);
+      if (leftOnly) {
+        require(stereo == left && opposite == left, "Flagged branch did not use Left for audio and meter");
+      } else {
+        require(stereo == play(rate, Feed::meanPair) && stereo != left,
+                "Legacy or serial audio and meter did not use the stereo average");
+        require(opposite.inputPeak == 0 &&
+                std::ranges::all_of(opposite.samples, [](float x) { return x == 0; }),
+                "Averaged anti-phase input did not cancel");
+      }
+    }
+  };
+
+  check(false);  // Empty serial rig.
+  for (uint32_t route : {branch, branch | fromRight, branch | merge,
+                         branch | fromRight | merge | mergeFromRight}) {
+    for (uint32_t flag : {0u, leftInput}) {
+      const auto bytes = emptyBranch(route | flag);
+      require(rig.deserialize_plugin_state(bytes) && rig.serialize_plugin_state() == bytes,
+              "Empty T3R8 branch did not round trip");
+      check(flag != 0);
+    }
+  }
+
+  require(rig.deserialize_plugin_state(emptyBranch(branch | fromRight | leftInput)),
+          "Could not restore the right branch for the bypass check");
+  constexpr std::string_view linear = R"({"version":"0.5.0","architecture":"Linear","sample_rate":48000,
+      "config":{"receptive_field":1,"bias":false},"weights":[1.0]})";
+  rig.loadCatalogAsset({linear.begin(), linear.end()}, true, true);
+  auto settings = rig.blockSettings(0);
+  require(settings.has_value(), "Missing branch test model");
+  settings->enabled = false;
+  require(rig.setBlockSettings(0, *settings), "Could not bypass the branch test model");
+  check(true);
+  const auto before = rig.serialize_plugin_state();
+  for (uint32_t route : {leftInput, branch | leftInput | mergeFromRight, branch | leftInput | 0x200u})
+    require(!rig.deserialize_plugin_state(emptyBranch(route)) && rig.serialize_plugin_state() == before,
+            "Invalid T3R8 route was accepted or damaged the active rig");
+}
+
 void checkGpuPreferenceState(const std::filesystem::path& model) {
   using pulp::format::HeadlessHost;
   HeadlessHost original(createTone3000), reopened(createTone3000);
@@ -1951,6 +2051,17 @@ void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--check-branch-input") {
+    try {
+      checkBranchInput();
+      std::cout << "Branch input, metering and state checks passed at 44.1, 48 and 96 kHz.\n";
+      return 0;
+    } catch (const std::exception& error) {
+      std::cerr << error.what() << '\n';
+      return 1;
+    }
+  }
+
   if (argc == 3 && (std::string_view(argv[1]) == "--verify-gpu-eligibility" ||
                     std::string_view(argv[1]) == "--verify-gpu-double-miss" ||
                     std::string_view(argv[1]) == "--verify-gpu-opt-out")) {
@@ -2439,7 +2550,8 @@ int main(int argc, char** argv) {
 #endif
               << "]]"
 #endif
-              << "\n       " << argv[0] << " --verify-preset <file.tonepreset>\n";
+              << "\n       " << argv[0] << " --verify-preset <file.tonepreset>"
+              << "\n       " << argv[0] << " --check-branch-input\n";
     return 2;
   }
   try {
