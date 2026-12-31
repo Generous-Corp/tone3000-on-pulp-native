@@ -28,6 +28,8 @@ public:
     std::uint64_t endNs = 0;
     std::int64_t hostTimeNs = 0;
     std::int64_t position = 0;
+    std::uint64_t rigGeneration = 0;
+    double sampleRate = 0;
     std::uint32_t frames = 0;
     bool realtime = false;
     bool discontinuity = false;

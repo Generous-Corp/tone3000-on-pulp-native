@@ -6,6 +6,7 @@
 #error "This test needs its own Processor.cpp compiled with T3K_TEST_A2_HANDOFF"
 #endif
 #include "src/Processor.hpp"
+#include "src/A2ModelIdentity.hpp"
 #include "src/GpuStatusText.hpp"
 #include "src/A2GpuLease.hpp"
 #include "tools/A2Fixture.hpp"
@@ -2316,6 +2317,69 @@ void startObservedForResume(Host& host, const Bytes& bytes) {
         Access::observation(p) && p.latency_samples() == delay, "Missing confirmed A2 stage");
 }
 
+// Exercise the actual process() boundaries with the simulated transport.
+// Its worker mode and calibration must stay visibly unqualified.
+void checkA2Capture(const Bytes& bytes) {
+  Host host(makeObservedProcessor);
+  auto& p = static_cast<Processor&>(*host.processor());
+  check(!p.armA2Capture(1) && !p.takeA2Capture(true), "Captured an empty or unprepared rig");
+  startObservedForResume(host, bytes);
+  check(!p.armA2Capture(0) && p.armA2Capture(1) && !p.armA2Capture(1),
+        "Capture did not require one explicit request");
+  const auto now = [] {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+  };
+  const auto earliest = now();
+  for (int i = 0; i < 512; ++i) {
+    pulp::format::ProcessContext context{};
+    context.sample_rate = 48000;
+    context.num_samples = 64;
+    context.position_samples = i * 64;
+    context.host_time_ns = 1'000'000'000LL + i * 64'000'000'000LL / 48000;
+    processHostContext(host, 64, context, i * 64);
+    if (i == 510) check(!p.takeA2Capture(), "Returned an unfinished interval");
+  }
+  const auto latest = now();
+  auto captured = p.takeA2Capture();
+  check(captured && captured->timing && !p.takeA2Capture(true) && captured->rigGeneration &&
+        captured->calibration.empty() && captured->worker == t3k::A2WorkerMode::none &&
+        captured->addedLatency == delay && captured->reportedLatency == delay &&
+        captured->modelSha256 == pulp::runtime::sha256_hex(bytes.data(), bytes.size()) &&
+        captured->child == Access::stage(p, 0).a2Status().tier->index,
+        "Wrong capture binding or simulated transport acquired a real approval");
+  const auto model = t3k::importA2Model(bytes, p.blockSettings(0)->modelSize);
+  check(model && captured->modelId == t3k::a2TierId(*model), "Capture used a different tier identity");
+  const auto& window = *captured->timing;
+  check(window.count == 512 && window.count == window.target && window.rate == 48000 && window.frames == 64,
+        "Wrong host shape in capture");
+  auto previous = static_cast<std::uint64_t>(earliest);
+  for (std::size_t i = 0; i < window.count; ++i) {
+    const auto& row = window.blocks[i];
+    check(row.startNs >= previous && row.endNs > row.startNs &&
+          row.endNs <= static_cast<std::uint64_t>(latest) &&
+          row.rigGeneration == captured->rigGeneration && row.frames == 64 &&
+          row.sampleRate == 48000 && row.realtime && !row.discontinuity &&
+          row.position == static_cast<std::int64_t>(i * 64) &&
+          row.hostTimeNs == 1'000'000'000LL + static_cast<std::int64_t>(i) * 64'000'000'000LL / 48000 &&
+          row.before.live && row.after.live && !row.after.protectedAudio,
+          "Capture lost host context or borrowed the simulated admission clock");
+    previous = row.endNs;
+  }
+  check(p.armA2Capture(1), "Could not rearm after consuming capture");
+  processHostBlock(host, 64);
+  processHostBlock(host, 64, true, true);
+  p.setGpuRequested(false);
+  processHostBlock(host, 64);
+  auto failed = p.takeA2Capture(true);
+  check(failed && failed->timing->count == 3 &&
+        failed->timing->blocks[0].before.live && !failed->timing->blocks[1].realtime &&
+        failed->timing->blocks[1].discontinuity && failed->timing->blocks[1].after.protectedAudio &&
+        failed->timing->blocks[2].rigGeneration != failed->rigGeneration &&
+        !failed->timing->blocks[2].after.live && !p.armA2Capture(1),
+        "Offline callback, protected delivery or rig replacement concealed by capture");
+}
+
 void resumeAfterIdle(Host& host, int frames = 64) {
   auto& p = static_cast<Processor&>(*host.processor());
   const auto starts = slots.starts;
@@ -3786,9 +3850,9 @@ void checkFailures(const Bytes& bytes) {
 int main(int argc, char** argv) {
   try {
     check(argc == 2 || argc == 3,
-          "Supply a new preset path and optionally pdc, held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, idle-resume, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
+          "Supply a new preset path and optionally capture, pdc, held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, idle-resume, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
     const std::string_view which = argc == 3 ? argv[2] : "";
-    check(which.empty() || which == "pdc" || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
+    check(which.empty() || which == "capture" || which == "pdc" || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
           which == "tier" || which == "preset" || which == "preset-reserve" ||
           which == "control-history" || which == "mix-preset" || which == "eq-history" ||
           which == "concurrent" || which == "process-clock" ||
@@ -3799,6 +3863,7 @@ int main(int argc, char** argv) {
           "Unknown handoff case");
     const auto bytes = t3k::fixtures::a2SignalBytes();
     const auto history = t3k::fixtures::a2HistoryBytes();
+    if (which.empty() || which == "capture") checkA2Capture(bytes);
     if (which.empty() || which == "pdc") checkParallelPdc(bytes);
     if (which.empty() || which == "tier") {
       checkPlaying(bytes, 4, 0);
