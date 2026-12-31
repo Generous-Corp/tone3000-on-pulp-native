@@ -10,6 +10,39 @@ A successor needs a distinct, reviewed source reference and new signing,
 notarization, stapling, Gatekeeper and live Logic, REAPER and Pro Tools checks
 against the same installed bytes. No v0.0.5 publication is recorded.
 
+### 2026-12-31 exact-head review and worker-plan checks
+
+Draft [PR 281](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/281)
+is at exact head
+[`6b28b86eef68c1de8b9e20bb88bd4ffef7caaa6f`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/6b28b86eef68c1de8b9e20bb88bd4ffef7caaa6f)
+for the long-IR scheduling repair. All seven CI checks are green, including
+native macOS acceptance, Linux, Windows and the three static-analysis jobs.
+The PR remains draft and unarmed while the required standing review verdict is
+pending. An independent C++23 check of the 36-cell worker plan passed with
+the message `A2 worker trial plan checked 36 cells, priority order, rounding,
+phase, and bounds`. Its test executable SHA-256 is
+`9d816ea40c6db721e93d1110c5bad7ddc712dce4a32662046c81ce188269cc66` and its
+one-line output SHA-256 is
+`a6a4c4fa70107976a1dde81b19a2d1b457291c550d18b4bb75059969ff84f669`.
+A fresh Codex exact-head review reported no actionable findings. The review
+transcript SHA-256 is
+`6619a292e0386fcde9f00f672e783fdf55edaeda738bfb0fc813544010721b87`.
+
+Draft [PR 282](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/282)
+is at repaired head
+[`f6ef108682419757c4bd181907ed70b7b19332a0`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f6ef108682419757c4bd181907ed70b7b19332a0)
+for the bytes-only A2 worker-review verifier. The focused command
+`PYTHONPATH=tools python3 -B -m unittest -v tools.release.test_a2_worker_review tools.release.test_a2_measured_timing tools.release.test_stage_a2_timing tools.release.test_verify_v004_publication`
+ran 121 tests with one documented incremental-build skip and no failures.
+The transcript SHA-256 is
+`94e41cee3567c19009988523ce4dd00296b98496fe8bdf7667e7bc47ea3950e5`.
+At this head CodeQL, Linux and all three analysis jobs are green, while the
+native macOS and Windows checks and the standing Astra re-review remain
+pending. Both PRs stay draft and unarmed. These plan and verifier tests are
+provenance and fail-closed checks only. They do not provide calibration bytes,
+admit a realtime GPU stream, or establish A2 realtime support, live-host
+behavior, signing, notarization or publication.
+
 ### Rebuilt all five formats from merged main at 14:43 UTC
 
 The governed arm64 build on M3 completed 249 steps at the
