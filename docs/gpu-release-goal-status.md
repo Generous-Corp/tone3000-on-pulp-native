@@ -12,13 +12,14 @@ against the same installed bytes. No v0.0.5 publication is recorded.
 
 ### 2026-12-31 exact-head review and worker-plan checks
 
-Draft [PR 281](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/281)
-is at exact head
+Merged [PR 281](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/281)
+was reviewed at exact head
 [`6b28b86eef68c1de8b9e20bb88bd4ffef7caaa6f`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/6b28b86eef68c1de8b9e20bb88bd4ffef7caaa6f)
 for the long-IR scheduling repair. All seven CI checks are green, including
 native macOS acceptance, Linux, Windows and the three static-analysis jobs.
-The PR remains draft and unarmed while the required standing review verdict is
-pending. An independent C++23 check of the 36-cell worker plan passed with
+The standing reviewer admitted that exact head and the steward merged it as
+`60a0e5f9f50b6aeae69cce5cfc819faf324449d4`. An independent C++23 check of the
+36-cell worker plan passed with
 the message `A2 worker trial plan checked 36 cells, priority order, rounding,
 phase, and bounds`. Its test executable SHA-256 is
 `9d816ea40c6db721e93d1110c5bad7ddc712dce4a32662046c81ce188269cc66` and its
@@ -31,7 +32,7 @@ Astra also returned an exact-head PASS for this revision. Its review receipt
 SHA-256 is
 `3f0267c71f5ac96b29d4645134b5d06fb07319e4e8e28ac28b8100cbb0c3d918`.
 
-Draft [PR 282](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/282)
+Ready-for-review and unarmed [PR 282](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/282)
 is at repaired head
 [`f6ef108682419757c4bd181907ed70b7b19332a0`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/f6ef108682419757c4bd181907ed70b7b19332a0)
 for the bytes-only A2 worker-review verifier. The focused command
@@ -43,7 +44,7 @@ At this head CodeQL, Linux and all three analysis jobs are green, while the
 native macOS and Windows checks remain pending. Astra returned an exact-head
 PASS for the repaired revision. Its review receipt SHA-256 is
 `ffa8df73afcbc9bf3e6b5d3d007ed82309a0726c2c7c109b38d807d264794319`.
-Both PRs stay draft and unarmed. These plan and verifier tests are
+PR 282 remains unarmed pending standing exact-head review. These plan and verifier tests are
 provenance and fail-closed checks only. They do not provide calibration bytes,
 admit a realtime GPU stream, or establish A2 realtime support, live-host
 behavior, signing, notarization or publication.
