@@ -154,6 +154,13 @@ The [current driver](../native/tools/compare-vst3-releases.py) checks the
 converted CPU preset before rendering. Create a passing offline reference
 first. Every paced run requires the same bundle hashes, exact input paths and
 input hashes, compatible settings, and byte-identical WAVs for each build.
+A run also requires an exact integer VST3 instance count in its metrics
+receipt, including one instance for offline renders. The driver checks every
+callback timing sidecar against the renderer's frame-sized processing budget,
+including a partial final callback, and rejects a logged overrun count that
+does not match. Reference summaries are revalidated from their per-run
+metrics, timing sidecars and paced logs, so their stored deadline totals and
+`deadlines_passed` value cannot authorize a four-slot run by themselves.
 A paced run returns exit status 1 if either `audio_passed` or
 `deadlines_passed` is false in `summary.json`. The four-slot command also
 requires a passing one-slot paced reference. Older references need a fresh

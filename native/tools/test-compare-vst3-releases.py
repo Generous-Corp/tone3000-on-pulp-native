@@ -39,7 +39,7 @@ class FactoryComparisonTest(unittest.TestCase):
                  priority=31, dry=False, port_latency=None, misses=0, overruns=0, gpu=False,
                  different_solo=False, solo_status=None, mismatch_port_preset=False,
                  change_resource=None, offline_status=None, paced_change=0.0,
-                 mutate_offline=None):
+                 mutate_offline=None, solo_misses=0, input_name="source.wav"):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             host, state, preset = (root / name for name in ("host", "upstream.state", "port.tonepreset"))
@@ -57,7 +57,7 @@ class FactoryComparisonTest(unittest.TestCase):
                     "CFBundleExecutable": "module", "CFBundleShortVersionString": "0.0.14" if bundle == bundles[0] else "0.0.5",
                     "CFBundleVersion": "12"}))
                 (contents / "MacOS" / "module").write_bytes(bundle.name.encode())
-            source = root / "source.wav"
+            source = root / input_name
             if float_input:
                 render_wav(source, rate, frames)
             else:
@@ -85,7 +85,7 @@ class FactoryComparisonTest(unittest.TestCase):
                     self.assertEqual(cmd[cmd.index("--pace") + 1], "on")
                     self.assertEqual(cmd[cmd.index("--instances") + 1], str(expected_slots))
                     lag = latency if upstream or port_latency is None else port_latency
-                    count = 0 if phase[0] == "solo" else (misses if len(modes) == 1 else 0)
+                    count = solo_misses if phase[0] == "solo" else (misses if len(modes) == 1 else 0)
                     rows = [f"host_latency_samples={lag}", f"callback_overruns={overruns}",
                             f"scheduled_deadline_misses={count} max_callback_start_delay_ns=20"]
                     for i in range(1, expected_slots):
@@ -106,9 +106,11 @@ class FactoryComparisonTest(unittest.TestCase):
                 render_wav(cmd[3], render_rate or rate, render_frames or frames, error)
                 cmd[4].write_text(timings if timings is not None else
                                   "13000\n" * ((frames + 127) // 128 - int(missing_timing)))
+                reported_instances = report_instances if report_instances is not None else (
+                    expected_slots if phase[0] != "offline" and expected_slots is not None else 1)
                 cmd[cmd.index("--metrics") + 1].write_text(json.dumps({
                     "render_process_cpu_us": 500, "postrender_rss_bytes": 1024,
-                    "plugin_load_us": 12, "plugin_instance_count": report_instances or expected_slots or 1,
+                    "plugin_load_us": 12, "plugin_instance_count": reported_instances,
                     "process_peak_rss_bytes": 2048}))
 
             base = [sys.argv[0], *map(str, (host, *bundles, state, preset, source))]
@@ -201,6 +203,11 @@ class FactoryComparisonTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(summary["median_by_build"]["port"]["callback_p95_us"], 13.0)
 
+    def test_reference_uses_the_actual_input_even_without_wav_suffix(self):
+        code, result = self.exercise(paced=4, float_input=True, input_name="recording")
+        self.assertEqual(code, 0)
+        self.assertTrue(result["audio_passed"])
+
     def test_paced_deadlines_are_counted_across_runs(self):
         for count in (1, 4):
             with self.subTest(count=count):
@@ -214,8 +221,30 @@ class FactoryComparisonTest(unittest.TestCase):
                                  {"overruns": 0, "deadline_misses": 1})
                 self.assertEqual(summary["totals_by_build"]["port"]["deadline_misses"], 0)
 
+    def test_plugin_instance_count_is_exact_for_offline_and_paced_modes(self):
+        with self.assertRaisesRegex(ValueError, "wrong VST3 instance count"):
+            self.exercise(paced=4, float_input=True, report_instances=4)
+
+    def test_partial_callback_timing_must_agree_with_logged_overruns(self):
+        with self.assertRaisesRegex(ValueError, "overrun count disagrees"):
+            self.exercise(paced=1, float_input=True,
+                          timings="13000\n13000\n100000\n", overruns=0)
+
+    def test_partial_callback_timing_accepts_the_renderer_overrun_count(self):
+        code, summary = self.exercise(paced=1, float_input=True,
+                                      timings="13000\n13000\n100000\n", overruns=1)
+        self.assertEqual(code, 1)
+        self.assertFalse(summary["deadlines_passed"])
+        self.assertEqual(summary["totals_by_build"]["upstream"]["overruns"], 2)
+
+    def test_solo_deadline_summary_cannot_override_two_misses_per_build(self):
+        with self.assertRaisesRegex(ValueError, "inconsistent deadline measurements"):
+            self.exercise(paced=4, float_input=True, solo_misses=2,
+                          solo_status={"deadlines_passed": True})
+
     def test_overruns_fail_even_without_reported_scheduled_misses(self):
-        code, summary = self.exercise(paced=1, float_input=True, overruns=1)
+        code, summary = self.exercise(paced=1, float_input=True,
+                                      timings="13000\n13000\n100000\n", overruns=1)
         self.assertEqual(code, 1)
         self.assertFalse(summary["deadlines_passed"])
 

@@ -18,6 +18,7 @@ from benchmark_checks import (RATE, bundle_sha256, check_output, check_threads, 
 
 
 ABBA = ("upstream", "port", "port", "upstream")
+BLOCK_FRAMES = 128
 
 
 def input_shape(path, parity):
@@ -54,20 +55,103 @@ def require_cpu_pair(state, preset):
         raise ValueError("port preset differs from the matching CPU conversion")
 
 
-def paced_metrics(stem, instances, data, source_frames, callbacks):
+def load_json(path, description):
+    try:
+        value = json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise ValueError(f"{description} is missing or malformed") from error
+    if not isinstance(value, dict):
+        raise ValueError(f"{description} is missing or malformed")
+    return value
+
+
+def callback_timings(path, source_frames):
+    expected = (source_frames + BLOCK_FRAMES - 1) // BLOCK_FRAMES
+    try:
+        values = [int(value) for value in path.read_text().split()]
+    except (FileNotFoundError, ValueError, UnicodeDecodeError) as error:
+        raise ValueError(f"callback timings are missing or malformed for {path.stem}") from error
+    if len(values) != expected or any(value <= 0 for value in values):
+        raise ValueError(f"invalid callback timings for {path.stem}")
+    return values
+
+
+def callback_overruns(timings, frame_count, sample_rate):
+    frames = [min(BLOCK_FRAMES, frame_count - index * BLOCK_FRAMES)
+              for index in range(len(timings))]
+    return sum(duration * sample_rate > count * 1_000_000_000
+               for duration, count in zip(timings, frames))
+
+
+def require_instance_count(data, instances, stem):
     if type(data.get("plugin_instance_count")) is not int or data["plugin_instance_count"] != instances:
-        raise ValueError(f"wrong VST3 instance count for {stem.name}")
-    check_threads(json.loads(stem.with_suffix(".threads.json").read_text()))
-    log = stem.with_suffix(".log").read_text()
+        raise ValueError(f"wrong VST3 instance count for {stem.name}: "
+                         f"expected {instances}, got {data.get('plugin_instance_count')!r}")
+
+
+def paced_metrics(stem, instances, data, source_audio, sample_rate, timings):
+    check_threads(load_json(stem.with_suffix(".threads.json"),
+                            f"thread report for {stem.name}"))
+    try:
+        log = stem.with_suffix(".log").read_text()
+    except (FileNotFoundError, UnicodeDecodeError) as error:
+        raise ValueError(f"paced log is missing or malformed for {stem.name}") from error
     receipt = parse_paced_log(log)
-    if max(receipt["deadline_misses"], receipt["overruns"]) > callbacks:
+    if max(receipt["deadline_misses"], receipt["overruns"]) > len(timings):
         raise ValueError(f"more deadline events than callbacks for {stem.name}")
+    expected_overruns = callback_overruns(timings, len(source_audio), sample_rate)
+    if receipt["overruns"] != expected_overruns:
+        raise ValueError(f"callback overrun count disagrees with timings for {stem.name}")
     difference = parse_slots(log, instances, receipt["latency"])
     if difference != 0:
         raise ValueError(f"VST3 instances disagree for {stem.name}")
-    check_output(stem.with_suffix(".wav"), source_frames, receipt["latency"])
+    check_output(stem.with_suffix(".wav"), source_audio, receipt["latency"])
     return dict(receipt, slot_max_difference=difference,
                 peak_rss_mib=metric(data, "process_peak_rss_bytes") / 2**20)
+
+
+def render_row(stem, data, timings, instances, source_audio, sample_rate):
+    require_instance_count(data, instances, stem)
+    durations = [value / 1000 for value in timings]
+    row = {
+        "callback_median_us": statistics.median(durations),
+        "callback_p95_us": (statistics.quantiles(durations, n=100, method="inclusive")[94]
+                            if len(durations) > 1 else durations[0]),
+        "render_cpu_ms": metric(data, "render_process_cpu_us") / 1000,
+        "resident_mib": metric(data, "postrender_rss_bytes") / 2**20,
+        "instantiation_ms": metric(data, "plugin_load_us") / 1000,
+    }
+    if source_audio is not None:
+        row.update(paced_metrics(stem, instances, data, source_audio, sample_rate, timings))
+    return row
+
+
+def validated_runs(reference, settings, source_audio):
+    source_frames = settings["input_frames"]
+    sample_rate = settings["sample_rate"]
+    runs = {"upstream": [], "port": []}
+    for round_index in range(1, settings["rounds"] + 1):
+        for trial, mode in enumerate(ABBA, start=1):
+            stem = reference / f"{round_index}-{trial}-{mode}"
+            timings = callback_timings(stem.with_suffix(".ns"), source_frames)
+            data = load_json(stem.with_suffix(".json"), f"metrics for {stem.name}")
+            row = render_row(stem, data, timings, 1, source_audio, sample_rate)
+            runs[mode].append(row)
+    return runs
+
+
+def median_runs(runs):
+    return {
+        mode: {key: statistics.median(run[key] for run in values)
+               for key in values[0] if key not in ("deadline_misses", "overruns")}
+        for mode, values in runs.items()
+    }
+
+
+def deadline_totals(runs):
+    return {mode: {key: sum(row[key] for row in values)
+                   for key in ("deadline_misses", "overruns")}
+            for mode, values in runs.items()}
 
 
 def comparison_inputs(args):
@@ -89,14 +173,11 @@ def rendered_hashes(audio):
     return {mode: [sha256(wav) for wav in paths] for mode, paths in audio.items()}
 
 
-def reference_hashes(reference, summary, *, paced):
+def reference_hashes(reference, summary, *, paced, source_audio):
     """Require the exact passing solo or offline reference, including every WAV."""
     label = "one-instance" if paced else "offline"
-    try:
-        ref = json.loads((reference / "summary.json").read_text())
-    except (FileNotFoundError, json.JSONDecodeError) as error:
-        raise ValueError(f"{label} reference is missing a valid summary") from error
-    if not isinstance(ref, dict) or ref.get("audio_passed") is not True:
+    ref = load_json(reference / "summary.json", f"{label} reference summary")
+    if ref.get("audio_passed") is not True:
         raise ValueError(f"{label} reference did not pass audio and deadline gates" if paced
                          else "offline reference did not pass audio")
     both = {"upstream": True, "port": True}
@@ -107,6 +188,14 @@ def reference_hashes(reference, summary, *, paced):
     expected = dict(summary["settings"], paced=paced, instances=1)
     if ref.get("input_sha256") != summary["input_sha256"] or ref.get("settings") != expected:
         raise ValueError(f"{label} reference used different settings or inputs")
+    runs = validated_runs(reference, expected, source_audio if paced else None)
+    if ref.get("runs_by_build") != runs or ref.get("median_by_build") != median_runs(runs):
+        raise ValueError(f"{label} reference has inconsistent run measurements")
+    if paced:
+        totals = deadline_totals(runs)
+        if ref.get("totals_by_build") != totals or ref.get("deadlines_passed") is not (not any(
+                count for values in totals.values() for count in values.values())):
+            raise ValueError(f"{label} reference has inconsistent deadline measurements")
     audio = {"upstream": [], "port": []}
     for index in range(1, expected["rounds"] + 1):
         for trial, mode in enumerate(ABBA, start=1):
@@ -141,10 +230,11 @@ def main():
     rate, frames = input_shape(args.input, parity)
     inputs = comparison_inputs(args)
     require_cpu_pair(args.upstream_state, args.port_preset)
+    source_audio = None
     if args.paced_instances:
         if rate != RATE:
             parser.error("paced comparisons require 48 kHz input")
-        _, source_frames = read_wav(args.input)
+        _, source_audio = read_wav(args.input)
     args.output.mkdir(parents=True)
     home = args.output / "home"
     home.mkdir()
@@ -158,7 +248,7 @@ def main():
     for label, path, paced in (("offline_reference", args.offline_reference, False),
                                ("single_instance", args.single_reference, True)):
         if path:
-            references[label] = reference_hashes(path, summary, paced=paced)
+            references[label] = reference_hashes(path, summary, paced=paced, source_audio=source_audio)
     runs = {"upstream": [], "port": []}
     audio = {"upstream": [], "port": []}
     for round_index in range(args.rounds):
@@ -179,20 +269,11 @@ def main():
             with log_path.open("wb") as log:
                 subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True,
                                timeout=90, env=environment)
-            durations = [int(value) / 1000 for value in timings.read_text().split()]
-            if len(durations) != (frames + 127) // 128 or any(d <= 0 for d in durations):
-                raise ValueError(f"invalid callback timings for {wav.name}")
-            data = json.loads(metrics.read_text())
-            row = {
-                "callback_median_us": statistics.median(durations),
-                "callback_p95_us": (statistics.quantiles(durations, n=100, method="inclusive")[94]
-                                    if len(durations) > 1 else durations[0]),
-                "render_cpu_ms": metric(data, "render_process_cpu_us") / 1000,
-                "resident_mib": metric(data, "postrender_rss_bytes") / 2**20,
-                "instantiation_ms": metric(data, "plugin_load_us") / 1000,
-            }
+            timing_values = callback_timings(timings, frames)
+            data = load_json(metrics, f"metrics for {stem.name}")
+            instances = args.paced_instances or 1
+            row = render_row(stem, data, timing_values, instances, source_audio, rate)
             if args.paced_instances:
-                row.update(paced_metrics(stem, args.paced_instances, data, source_frames, len(durations)))
                 # Pitch processing can add latency on CPU. Both builds must
                 # agree without a latency shift or skipping any audio.
                 if runs["upstream"] and row["latency"] != runs["upstream"][0]["latency"]:
@@ -203,17 +284,10 @@ def main():
     if comparison_inputs(args) != inputs:
         raise ValueError("benchmark inputs or VST3 bundles changed during rendering")
     summary["runs_by_build"] = runs
-    summary["median_by_build"] = {
-        mode: {key: statistics.median(run[key] for run in values) for key in values[0]
-               if key not in ("deadline_misses", "overruns")}
-        for mode, values in runs.items()
-    }
+    summary["median_by_build"] = median_runs(runs)
     missed = False
     if args.paced_instances:
-        summary["totals_by_build"] = {
-            mode: {key: sum(row[key] for row in values) for key in ("deadline_misses", "overruns")}
-            for mode, values in runs.items()
-        }
+        summary["totals_by_build"] = deadline_totals(runs)
         missed = any(count for totals in summary["totals_by_build"].values() for count in totals.values())
     outputs = summary["output_sha256"] = rendered_hashes(audio)
     summary["repeatability"] = {mode: len(set(hashes)) == 1 for mode, hashes in outputs.items()}
