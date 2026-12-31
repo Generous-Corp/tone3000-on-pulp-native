@@ -27,7 +27,12 @@ Settings Escape, tier accessibility, and restored tier actions. Restore checks
 passed with exit code 0 for shared labels, offline retained refresh, and network
 recovery. The test receipt is
 `docs/release-evidence/receipts/tone3000-account-saved-state-tests-20261231.log`,
-SHA-256 `35027365d751ba88ef26a1f8402f8c629412bda0965db0244596010e89462e8a`.
+SHA-256 `4ada77047c30a630f5709894903ec9b82941f42819dbf99ce3ee2f8436d3d943`. The
+individual capture and restore receipts are committed as
+`docs/release-evidence/receipts/account-capture-e5a48c0e.log` (SHA-256
+`8feccd9a93fa9d00a8ae03c05d68f9cb088aa1e5a448d68144cb75f4407374ce`) and
+`docs/release-evidence/receipts/account-restore-e5a48c0e.log` (SHA-256
+`1c40153856fb65950d012ebf46078edaade508cccb30a0d588198180709b9f50`).
 This evidence does not qualify A2 realtime GPU support, live-host behavior,
 package provenance, signing, notarization, or publication.
 

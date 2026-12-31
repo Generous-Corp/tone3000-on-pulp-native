@@ -10,3 +10,5 @@ restore_result=all passed, exit_code=0
 restore_focused_log_bytes=210
 restore_focused_log_sha256=1c40153856fb65950d012ebf46078edaade508cccb30a0d588198180709b9f50
 behavior=pre-probe account action hidden; saved account shows Sign Out before token load and offline; Sign Out clears saved state; catalog restore continuation reissues browsing after session restore
+capture_receipt=docs/release-evidence/receipts/account-capture-e5a48c0e.log
+restore_receipt=docs/release-evidence/receipts/account-restore-e5a48c0e.log

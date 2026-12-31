@@ -1,0 +1,31 @@
+== --check-presets
+Preset and account menus passed at 1x and 1.5x.
+== --check-eq
+EQ controls, active/bypassed paint, Catalog header hit targets, and Info scrolling passed at 1x and 1.5x.
+== --check-editor-catalog-navigation
+Catalog footer stayed fixed across delayed, multi-page, single, empty and failed searches.
+== --check-editor-settings-escape
+PASS: offered Escape closes only visible Settings and leaves host shortcuts alone.
+== --check-editor-tier-accessibility
+visible accessibility actions size 1, Use A2-Lite for this block checked
+direct Full activation size 0, Use A2-Full for this block checked
+direct Lite activation size 1, Use A2-Lite for this block checked
+direct Lite activation after restore refresh size 1, Use A2-Lite for this block checked
+== --check-editor-restore-tier-actions
+generic restore size 0, Use minimum size for this block checked
+maximum click size 1, Use maximum size for this block checked
+reversed restore size 1, Use A2-Lite for this block checked
+Full click size 0, Use A2-Full for this block checked
+pre-idle click ignored size 0.25, Use A2-Full for this block checked
+restored Full size 0.25, Use A2-Full for this block checked
+keyboard source size 1, Use A2-Lite for this block checked
+cancelled pointer release size 1, Use A2-Lite for this block checked
+release outside tier control size 1, Use A2-Lite for this block checked
+press before release size 1, Use A2-Lite for this block checked
+Full click across failed model switch size 0, Use A2-Full for this block checked
+Lite key across failed model switch size 1, Use A2-Lite for this block checked
+stale activation ignored size 0.25, Use A2-Full for this block checked
+Lite click size 1, Use A2-Lite for this block checked
+same-size source size 1, Use A2-Lite for this block checked
+replacement source size 1, Use A2-Lite for this block checked
+Single-child A2-Lite and A2-Full quality stayed visible and accessible without tier actions.
