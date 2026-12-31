@@ -61,13 +61,17 @@ omit both catalog options.
 
 ### Install a published macOS release
 
-For [v0.0.3 on Apple silicon](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.3),
-download [TONE3000-0.0.3.pkg](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/download/v0.0.3/TONE3000-0.0.3.pkg)
-and [its checksum](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/download/v0.0.3/TONE3000-0.0.3.pkg.sha256)
-to the same folder. Run `shasum -a 256 -c TONE3000-0.0.3.pkg.sha256` there.
-The installer SHA-256 is `9f145e62e5f84cc73be79da6a7707520fafc4f4474ed57e3234508c5b3ff63d3`.
-This release has a notarized installer. Its AAX lacks PACE wrapping and
-Pro Tools compatibility remains unverified.
+For [v0.0.4 on Apple silicon](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/tag/v0.0.4),
+download [TONE3000-0.0.4.pkg](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/download/v0.0.4/TONE3000-0.0.4.pkg)
+and [its checksum](https://github.com/Generous-Corp/tone3000-on-pulp-native/releases/download/v0.0.4/TONE3000-0.0.4.pkg.sha256)
+to the same folder. Run `shasum -a 256 -c TONE3000-0.0.4.pkg.sha256` there.
+The installer SHA-256 is `b3621b8f67873eb8407c5ae2ed6b4aabba7a09a2590efd3f1b9805bf59a977ae`.
+
+The notarized installer includes the standalone app, AUv2, VST3, CLAP and a
+PACE-signed AAX without Fusion copy protection. The release notes report a
+Logic check. Live REAPER and Pro Tools checks remain unverified. In v0.0.4,
+choose **Sign In** once after a restart to restore a saved session. A2 runs
+on CPU. GPU audio is optional for eligible A1 models.
 
 For a fresh install, quit your DAWs and remove any installed bundles named
 **TONE3000 Native Preview** from Applications and the AU, VST3, CLAP, and AAX
@@ -87,7 +91,9 @@ Click an empty signal-chain slot to browse the public Trending feed. Configure w
 
 The editor browses saved user presets from its per-user preset folder. The header arrows step through the list and wrap at either end. **New rig** clears the chain and restores the audio controls to their defaults while retaining the CPU/GPU choice.
 
-For an upstream preset with a supported serial NAM and IR chain, run `python3 tools/inspect_upstream_preset.py input.t3kpreset --output output.tonepreset`. The converter embeds the active assets and reports unsupported routing, effects, and parameters. Open the resulting file with **Open Preset**. Ampeg Bass Drive, Bogner Fullstack, Marshall Bluesbreaker, and Matchless Crunch from upstream v0.0.14 convert and render locally. Bogner matches after audio preroll. The other five factory presets require additional routing or effect support.
+To convert a supported upstream preset, run `python3 tools/inspect_upstream_preset.py input.t3kpreset --output output.tonepreset`, then use **Open Preset**. The converter embeds active assets and reports unsupported routing, effects and parameters. All nine upstream v0.0.14 factory presets convert. The repeatable audio comparison covers eight. Dumble Spread uses independent Wobble modulation, so its unmodified renders can differ even on the same build.
+
+Newly converted stereo branches take the left input before the head, as in the original. This affects Dual Orange Merge, Stereo Crunch Verb and Stereo Fuzz. Previously saved rigs keep their stereo downmix. To use the updated routing, convert the upstream preset to a new file. See the [factory benchmark](docs/benchmarks.md) for historical replay.
 
 ## Performance
 

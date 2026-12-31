@@ -1926,7 +1926,8 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
         if (routed) {
           rig->route = takeU32(bytes);
           constexpr auto allowed = branchRoute | branchFromRightRoute | invertLeftRoute |
-              invertRightRoute | alignRoute | mergeRoute | mergeFromRightRoute | storedPanRoute;
+              invertRightRoute | alignRoute | mergeRoute | mergeFromRightRoute | storedPanRoute |
+              leftInputRoute;
           if (!(rig->route & branchRoute) || (rig->route & ~allowed)) return false;
           if (rig->route & mergeRoute) {
             rig->mergeOffset = std::bit_cast<float>(takeU32(bytes));

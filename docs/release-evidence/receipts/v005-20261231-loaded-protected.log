@@ -1,0 +1,80 @@
+Private, uncalibrated A2 diagnostics. No realtime or host claim.
+One row per affected lane. Lane numbers start at zero. All other lanes had zero fallback, dropout and protected CPU blocks.
+The probe records protected_cpu_blocks as protected. Cell names and SHA-256 values key into the corresponding loaded run receipt.
+
+smoke diagnostic SHA-256 e72780a9ad47b2a4c65809be0a3607d41a62cf7c22bddda05fac986c4137e111
+cell lane fallback_blocks dropout_blocks protected_cpu_blocks
+full-48000-32-1 0 51 0 127
+full-96000-32-4 0 15 0 0
+full-96000-32-4 1 15 0 0
+full-96000-32-4 2 15 0 0
+full-96000-32-4 3 15 0 0
+full-96000-64-4 0 51 0 0
+full-96000-64-4 1 50 0 0
+full-96000-64-4 2 51 0 5
+full-96000-64-4 3 50 0 0
+lite-44100-128-4 0 51 0 213
+lite-44100-128-4 1 51 0 205
+lite-44100-128-4 2 51 0 213
+lite-44100-128-4 3 51 0 215
+lite-44100-32-1 0 50 1 299
+lite-44100-32-4 0 51 0 93
+lite-44100-32-4 1 51 0 17
+lite-44100-32-4 2 51 0 96
+lite-44100-32-4 3 51 0 96
+lite-48000-128-1 0 51 0 71
+lite-48000-128-4 0 51 0 137
+lite-48000-128-4 1 51 0 137
+lite-48000-128-4 2 51 0 137
+lite-48000-128-4 3 51 0 148
+lite-48000-32-4 0 51 0 317
+lite-48000-32-4 1 51 0 317
+lite-48000-32-4 2 51 0 317
+lite-48000-32-4 3 51 0 317
+lite-96000-128-4 0 51 0 317
+lite-96000-128-4 1 25 6 201
+lite-96000-128-4 2 42 9 181
+lite-96000-128-4 3 17 5 210
+lite-96000-32-4 1 51 0 40
+lite-96000-32-4 2 51 0 40
+lite-96000-64-4 0 51 0 142
+lite-96000-64-4 1 51 0 142
+lite-96000-64-4 2 51 0 140
+lite-96000-64-4 3 51 0 142
+totals 37 1671 21 5032
+lanes with 51 fallback blocks 27, of which 26 entered protected CPU
+
+delivery diagnostic SHA-256 3df20f3356c81fcc36927486bdc22270338228600c0f8d49ba69f255354fb9c1
+cell lane fallback_blocks dropout_blocks protected_cpu_blocks
+full-44100-32-1 0 51 0 268
+full-44100-32-4 0 51 0 80
+full-44100-32-4 1 51 0 82
+full-44100-32-4 2 51 0 81
+full-44100-32-4 3 51 0 82
+full-48000-32-4 0 48 2 262
+full-48000-32-4 1 51 0 260
+full-48000-32-4 2 51 0 260
+full-48000-32-4 3 51 0 261
+full-48000-64-4 0 51 0 223
+full-48000-64-4 1 51 0 222
+full-48000-64-4 2 51 0 223
+full-96000-32-4 0 51 0 216
+full-96000-32-4 2 51 0 215
+lite-44100-128-1 0 33 13 170
+lite-44100-32-1 0 50 1 185
+lite-44100-32-4 1 51 0 86
+lite-44100-32-4 2 51 0 86
+lite-48000-128-4 0 44 7 318
+lite-48000-128-4 1 43 5 322
+lite-48000-128-4 2 42 6 322
+lite-48000-128-4 3 40 7 323
+lite-48000-32-1 0 0 50 159
+lite-96000-128-4 0 25 7 227
+lite-96000-128-4 1 31 7 224
+lite-96000-128-4 2 25 7 225
+lite-96000-128-4 3 30 7 225
+lite-96000-32-4 0 34 0 0
+lite-96000-32-4 2 33 0 0
+lite-96000-64-1 0 51 0 255
+totals 30 1294 119 5862
+lanes with 51 fallback blocks 16, of which 16 entered protected CPU
