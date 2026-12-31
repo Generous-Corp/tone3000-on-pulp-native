@@ -34,9 +34,41 @@ CHECKLIST = (
     "Pin a separate completed observation for this format, rate, block size and instance count.",
 )
 
+A2_TIERS = tuple(gate.A2_MODEL_IDS)
 
-def manual_checklist(fmt, on_cpu):
+
+def receipt_field_sets(fmt, on_cpu, a2_tier):
+    """Return the verifier's required and allowed top-level receipt fields."""
+    if a2_tier is not None:
+        # Every key in the closed tier schema is checked in a completed cell.
+        return gate.live_a2_capture.RECEIPT_FIELDS, gate.live_a2_capture.RECEIPT_FIELDS
+    required = (gate.ORDINARY_RECEIPT_FIELDS.difference(
+        gate.TIER_STATED_FIELDS, gate.cpu_absent_fields(fmt) if on_cpu else (),
+        {"a1_gpu_binding", "a1_gpu_observation", "render_source"}))
+    # The CPU release adds an A1 observation only in its one-instance cell.
+    allowed = required | {"render_source"} | ({"a1_gpu_observation"} if on_cpu else set())
+    return required, allowed
+
+
+def collection_requirements(release_version, a2_tier):
+    """Describe collection inputs without claiming any collection evidence exists."""
+    if release_version != "0.0.5":
+        return None
+    return [
+        {"name": name, "a2_tier": tier, "cell_count": len(gate.CELLS),
+         "capture_required": tier is not None,
+         "collection_entry_fields": sorted(gate.CELL_INPUTS if tier is not None else gate.ORDINARY_INPUTS),
+         "requested": tier == a2_tier, "status": "pending"}
+        for name, tier in (("baseline", None), ("A2Lite", "A2Lite"), ("A2Full", "A2Full"))
+    ]
+
+
+def manual_checklist(fmt, on_cpu, a2_tier=None):
     """The steps for one format. A test of A2 on the CPU records only what the operator sees and hears."""
+    if a2_tier is not None:
+        return (*CHECKLIST[:2],
+                f"Observe {a2_tier} on the GPU. Pin the independent callback capture for every lane.",
+                *CHECKLIST[3:])
     if not on_cpu:
         return CHECKLIST
     alone = fmt == "Standalone"
@@ -96,6 +128,8 @@ def check_fixture(row):
 
 
 def check_inputs(args):
+    require(args.a2_tier is None or args.release_version == "0.0.5",
+            "an A2 tier preflight requires release version 0.0.5")
     approved = gate.read_installer(args.installer_receipt, args.installer_receipt_sha256,
                                    release_version=args.release_version)
     pin = digest_value(args.manifest_sha256, "manifest SHA-256")
@@ -142,7 +176,9 @@ def check_inputs(args):
     host = check_host(manifest, fmt)
     require(gate.bundle_sha256(bundle) == payload and os.path.samestat(module.lstat(), entry),
             "bundle changed during preflight")
-    return {
+    a2_tier = args.a2_tier
+    required_fields, allowed_fields = receipt_field_sets(fmt, gate.a2_on_cpu(approved), a2_tier)
+    report = {
         "status": "ready_for_manual_observation",
         "installer_receipt_sha256": args.installer_receipt_sha256, "manifest_sha256": pin,
         "package_sha256": approved.package_sha256, "provenance": expected,
@@ -152,14 +188,29 @@ def check_inputs(args):
         "installed_module": {"path": str(module), "sha256": module_sha,
                              "device": entry.st_dev, "inode": entry.st_ino},
         "manual_checklist": [{"instruction": step, "result": "pending"}
-                             for step in manual_checklist(fmt, gate.a2_on_cpu(approved))],
+                             for step in manual_checklist(fmt, gate.a2_on_cpu(approved), a2_tier)],
         "cells": [{"sample_rate": rate, "block_size": block, "instance_count": instances, "result": "pending",
                    "a1_gpu_observation": gate.a2_on_cpu(approved) and instances == 1}
                   for name, rate, block, instances in sorted(gate.release_cells(approved)) if name == fmt],
-        "required_receipt_fields": sorted(gate.CELL_RECEIPT_FIELDS.difference(
-            gate.TIER_STATED_FIELDS, gate.cpu_absent_fields(fmt) if gate.a2_on_cpu(approved) else ()) | {"tier_observations"}),
+        "required_receipt_fields": sorted(required_fields),
+        "allowed_receipt_fields": sorted(allowed_fields),
+        "required_collection_entry_fields": sorted(gate.CELL_INPUTS if a2_tier else gate.ORDINARY_INPUTS),
         "required_collection_size": len(gate.release_cells(approved)),
     }
+    if a2_tier is not None:
+        report.update(
+            a2_tier=a2_tier,
+            a2_capture={"required": True, "status": "pending"},
+            a2_model_identity={
+                "tier": a2_tier, "model_id": gate.A2_MODEL_IDS[a2_tier],
+                "model_sha256": gate.A2_MODEL_SHA256,
+                "status": "expected_pinned_identity",
+            },
+        )
+    collections = collection_requirements(args.release_version, a2_tier)
+    if collections is not None:
+        report["required_collections"] = collections
+    return report
 
 
 def main(argv=None):
@@ -171,6 +222,8 @@ def main(argv=None):
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--payload-bundle-sha256", required=True,
                         help="independent signed bundle fingerprint from the approved expanded package")
+    parser.add_argument("--a2-tier", choices=A2_TIERS,
+                        help="request a prepared preflight for one explicit A2 tier")
     args = parser.parse_args(argv)
     try:
         report = check_inputs(args)

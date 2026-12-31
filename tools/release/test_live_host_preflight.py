@@ -1,5 +1,5 @@
 """Synthetic inventory checks only. No live host or real signing evidence."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 import io
 import json
@@ -71,6 +71,19 @@ class LiveHostPreflight(unittest.TestCase):
             self.assertNotIn("cells", result)
         return result
 
+    def prepare_v005(self):
+        self.sample.select_successor()
+        self.select("VST3")
+        plist = self.bundle / "Contents/Info.plist"
+        info = plistlib.loads(plist.read_bytes())
+        info.update(CFBundleVersion="0.0.5", CFBundleShortVersionString="0.0.5")
+        plist.write_bytes(plistlib.dumps(info))
+        build = self.bundle / "Contents/Resources/pulp-build-info.json"
+        record = json.loads(build.read_bytes())
+        record["product"]["version"] = "0.0.5"
+        samples.save(build, record)
+        self.select("VST3")
+
     def test_five_format_inventory_only_and_all_cells_pending(self):
         cells = set()
         for fmt, host in preflight.gate.HOSTS.items():
@@ -125,6 +138,57 @@ class LiveHostPreflight(unittest.TestCase):
         self.assertEqual(report["required_collection_size"], 90)
         self.assertEqual(len(report["cells"]), 18)
         self.assertIn("expected installer receipt", self.run_preflight(blocked=True)["reason"])
+
+    def test_v005_explains_baseline_and_both_capture_collections(self):
+        self.prepare_v005()
+        report = self.run_preflight(release_version="0.0.5")
+        self.assertEqual([row["name"] for row in report["required_collections"]],
+                         ["baseline", "A2Lite", "A2Full"])
+        self.assertEqual([row["cell_count"] for row in report["required_collections"]], [90, 90, 90])
+        self.assertFalse(report["required_collections"][0]["capture_required"])
+        self.assertTrue(all(row["capture_required"] for row in report["required_collections"][1:]))
+        self.assertEqual([row["requested"] for row in report["required_collections"]], [True, False, False])
+        cell = self.sample.add_tiers(self.sample.observation(self.manifest, 48000, 128, 1))
+        self.assertEqual(set(report["required_receipt_fields"]), set(cell))
+        self.assertEqual(set(report["allowed_receipt_fields"]), set(cell) | {"render_source"})
+        self.assertNotIn("a2_capture", report["required_collection_entry_fields"])
+        self.assertNotIn("a2_tier", report["allowed_receipt_fields"])
+
+    def test_a2_tier_preflight_reports_pending_capture_and_pinned_model(self):
+        self.prepare_v005()
+        report = self.run_preflight(release_version="0.0.5", a2_tier="A2Lite")
+        self.assertEqual(report["a2_tier"], "A2Lite")
+        self.assertEqual(report["a2_capture"], {"required": True, "status": "pending"})
+        self.assertEqual(report["a2_model_identity"], {
+            "tier": "A2Lite", "model_id": preflight.gate.A2_MODEL_IDS["A2Lite"],
+            "model_sha256": preflight.gate.A2_MODEL_SHA256,
+            "status": "expected_pinned_identity",
+        })
+        self.assertIn("a2_capture", report["required_collection_entry_fields"])
+        self.assertIn("a2_capture_sha256", report["required_collection_entry_fields"])
+        self.assertIn("a2_nam", report["required_receipt_fields"])
+        self.assertIn("a2_model_id", report["required_receipt_fields"])
+        self.assertNotIn("tier_observations", report["required_receipt_fields"])
+        self.assertNotIn("a2_tier", report["allowed_receipt_fields"])
+        self.assertIn("Observe A2Lite on the GPU", report["manual_checklist"][2]["instruction"])
+
+    def test_both_tiers_describe_the_exact_capture_contract(self):
+        self.prepare_v005()
+        for tier, identity in preflight.gate.A2_MODEL_IDS.items():
+            with self.subTest(tier=tier):
+                report = self.run_preflight(release_version="0.0.5", a2_tier=tier)
+                self.assertEqual(set(report["required_receipt_fields"]), preflight.gate.live_a2_capture.RECEIPT_FIELDS)
+                self.assertEqual(report["allowed_receipt_fields"], report["required_receipt_fields"])
+                self.assertEqual(report["a2_model_identity"]["model_id"], identity)
+                self.assertEqual([r["name"] for r in report["required_collections"] if r["requested"]], [tier])
+                self.assertEqual(set(report["required_collection_entry_fields"]), set(preflight.gate.CELL_INPUTS))
+                self.assertTrue(all(r["result"] == "pending" for r in report["cells"]))
+
+    def test_a2_tier_is_rejected_for_v004_and_unknown_selector_is_not_accepted(self):
+        self.assertIn("requires release version 0.0.5",
+                      self.run_preflight(blocked=True, a2_tier="A2Lite")["reason"])
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_preflight(a2_tier="A2")
 
     def test_a_cpu_release_lists_its_two_tests_per_format(self):
         self.sample.approval["a2_execution"] = "cpu"

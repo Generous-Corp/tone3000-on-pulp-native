@@ -117,6 +117,9 @@ Use the same version for single cells and collections. Both commands default to
 v0.0.4 and compare the selected version against the pinned installer receipt,
 the installed bundle and the embedded build record. This option applies only to
 live checks. The v0.0.4 packaging and publication commands remain version-specific.
+The live preflight also accepts `--a2-tier A2Lite` or `--a2-tier A2Full` to
+prepare the report for one tier collection. It remains inventory-only and does
+not create a receipt or capture.
 
 Use the approved installer validation receipt from the
 [release checklist](release-v0.0.4-checklist.md#live-host-receipts). Keep the
@@ -579,10 +582,16 @@ samples or two cells. One capture may show the same sample of several instances,
 and crops of a tier button may repeat between cells. It cannot tell whether a screenshot shows what the
 receipt says. A person has to check that.
 
-The `--a2-tier` collections below remain in the checker and are not part of a
-release: they need callback traces from a real host, which no tool in
-this repository records. A receipt with only an A1 binding or a CPU path can
-still be checked alone, but it does not count in the release collection.
+For v0.0.5, the verifier requires three 90-cell collections on the same
+approved installer. The baseline collection contains the ordinary host
+receipts and the Lite and Full observations. The `A2Lite` and `A2Full`
+collections each contain one explicit tier, one independently pinned callback
+capture per cell and the corresponding calibration and model identity. Use
+`--a2-tier A2Lite` or `--a2-tier A2Full` when checking one of those collections.
+These collections are checked separately because a prepared manifest or a
+receipt without its capture cannot establish the tier evidence. A receipt with
+only an A1 binding or a CPU path can still be checked alone, but it does not
+satisfy an A2 tier collection.
 
 ### Required cells and the four Standalone copies
 
@@ -645,16 +654,18 @@ python3 -B tools/release/verify_live_host_receipt.py \
   --collection "$COLLECTION" --collection-sha256 "$COLLECTION_SHA256"
 ```
 
-The collection requires the [ten cells](#ten-tests-for-v004) of a release with A2
-on the CPU, or the 90 unique cells of a release with A2 on the GPU: five formats,
-44.1/48/96 kHz, 32/64/128 frames and one/four instances. The checker reads the host plist,
+The baseline collection requires the [ten cells](#ten-tests-for-v004) of a release
+with A2 on the CPU, or the 90 unique cells of a release with A2 on the GPU: five
+formats, 44.1/48/96 kHz, 32/64/128 frames and one/four instances. For v0.0.5,
+the baseline and both explicit A2 tier collections each cover those 90 cells.
+The checker reads the host plist,
 fixture, installed bundle, build record and executable. It compares them with
 the pinned records. Process mapping, rendered output, playback, UI, sign-in,
 fallback and A2 observations remain operator evidence. A successful check
 alone establishes neither realtime support nor release readiness.
 
-The release collection above requires the Lite and Full observations but no
-callback capture. For an A2 tier collection, add `a2_capture` (absolute file
+The v0.0.5 baseline collection requires the Lite and Full observations but no
+callback capture. Each A2 tier collection requires `a2_capture` (absolute file
 path) and `a2_capture_sha256` to **each** collection entry before pinning
 the collection. Use only those four file and digest pairs per entry: manifest,
 receipt, sign-in record and capture.
