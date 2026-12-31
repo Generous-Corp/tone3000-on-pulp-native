@@ -500,8 +500,7 @@ public:
         requestCatalog({}, 1);
       }
       if (signIn_ && signIn_->visible() && catalogAuth_.signedIn()) {
-        showCatalogSignIn(false);
-        requestCatalog(catalogQuery_, 1);
+        finishCatalogSignIn();
       }
     }
     finishCatalogLoginRequest();
@@ -903,6 +902,7 @@ private:
 
     auto back = addButton(*panel, "← Back to tones", [this] {
       if (!signIn_->visible()) return;
+      pendingCatalogTone_.reset();
       catalogLogin_.dismiss(catalogAuth_);
       showCatalogSignIn(false);
       refreshCatalogSignIn();
@@ -1153,8 +1153,7 @@ private:
     if (catalogDownload_) return;
     refreshCatalogAuth(CatalogActivity::catalogAction);
     if (!catalogAuth_.signedIn()) {
-      if (catalogAuth_.refreshing()) pendingCatalogTone_ = tone;
-      else beginCatalogSignIn();
+      queueCatalogToneForSignIn(tone);
       return;
     }
     cancelCatalogRequest();
@@ -1183,6 +1182,25 @@ private:
         download->asset.error = "Could not download the model";
       }
     });
+  }
+
+  void queueCatalogToneForSignIn(const CatalogTone& tone) {
+    // Keep the card selection while the user completes manual sign-in.
+    // Without this assignment a failed saved-account restore consumes the
+    // pending tone before the device-code flow can finish.
+    pendingCatalogTone_ = tone;
+    if (!catalogAuth_.refreshing() && (!signIn_ || !signIn_->visible())) beginCatalogSignIn();
+  }
+
+  void finishCatalogSignIn() {
+    // A tone card can have queued a download while the user completed device
+    // sign-in. Refreshing the catalog cancels its request state, so carry the
+    // selected tone across that refresh and let the idle pass start the
+    // download against the new session.
+    const auto pendingTone = pendingCatalogTone_;
+    showCatalogSignIn(false);
+    requestCatalog(catalogQuery_, 1);
+    pendingCatalogTone_ = pendingTone;
   }
 
   void clearCatalogCards() {
