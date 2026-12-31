@@ -19,7 +19,7 @@ exited 0. The executable is retained as an external build artifact and is
 intentionally not committed to this repository. Its transcript is 4,032 bytes,
 SHA-256 `aa1801fcd47e99a69ff97fe4d0e7ae99c2829a794188eaf14a7449330811d5bb`.
 The machine-readable receipt at
-`release-evidence/receipts/v005-a2-adapter-20261230/receipt.json` is 2,470 bytes,
+`docs/release-evidence/receipts/v005-a2-adapter-20261230/receipt.json` is 2,470 bytes,
 SHA-256 `186763862dda6fad4cb4705b8d14fb08e53a3a9ac984e013e50fd91d29a63dae`.
 
 The adapter covered 44.1, 48 and 96 kHz at 32, 64 and 128 frames with four
