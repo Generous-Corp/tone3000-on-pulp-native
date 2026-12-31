@@ -1793,6 +1793,15 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             with self.subTest(tier=tier, case="unchanged layouts"):
                 self.assertTrue(verify(single)["realtime_a2_claim"])
                 self.assertTrue(verify(plugin)["realtime_a2_claim"])
+            for name, unchanged in (("one Standalone", single), ("four VST3", plugin)):
+                # Additional identity fields belong only to explicit four-lane Standalone.
+                for key, array, reason in (("receipt", "a2_instance_bindings", "one stage per instance"),
+                                           ("a2_capture", "lanes", "exact A2 capture lane")):
+                    data = json.loads(Path(unchanged[key]).read_bytes())
+                    for index, row in enumerate(data[array]):
+                        row.update(process_id=123, processor_id=index + 1)
+                    with self.subTest(tier=tier, case=name, extra=key), self.assertRaisesRegex(ValueError, reason):
+                        verify(self.changed_item(unchanged, key, data))
             # Four group labels and one top-level PID alone cannot establish ownership.
             with self.subTest(tier=tier, case="unbound"), self.assertRaisesRegex(ValueError, "loaded app process"):
                 verify(item)
