@@ -1,4 +1,5 @@
 #include "src/Processor.hpp"
+#include "src/StandaloneLanes.hpp"
 #include "A2Fixture.hpp"
 #include "A2AdmissionReport.hpp"
 
@@ -463,6 +464,81 @@ void runBlockSize(const std::vector<std::uint8_t>& bytes, const std::vector<std:
             << ", restore_direct_peak=" << maxDirectDifference << ")\n";
 }
 
+// Exercise the shared callback with real processors and one model, against
+// independently rendered CPU oracles. This does not exercise an audio device.
+void checkStandaloneLanes(const std::vector<std::uint8_t>& state, int rate, std::size_t frames,
+                          const Reference& reference) {
+  using Lanes = t3k::StandaloneLanes;
+  static_assert(Lanes::count == instanceCount);
+  std::array<HostPtr, instanceCount> hosts;
+  std::array<pulp::audio::Buffer<float>, instanceCount> sources;
+  Lanes::Processors processors{};
+  Lanes::Inputs inputs{};
+  pulp::format::PrepareContext setup;
+  setup.sample_rate = rate;
+  setup.max_buffer_size = static_cast<int>(frames);
+  for (std::size_t i = 0; i < instanceCount; ++i) {
+    hosts[i] = std::make_unique<Host>(createTone3000);
+    require(hosts[i]->load_state(state), "Standalone lane restore failed");
+    hosts[i]->prepare(rate, setup.max_buffer_size, 2, 2);
+    processors[i] = hosts[i]->processor();
+    sources[i].resize(2, frames);
+    inputs[i] = std::as_const(sources[i]).view();
+  }
+  Lanes lanes;
+  auto invalid = processors;
+  invalid[3] = invalid[0];
+  require(!lanes.prepare(invalid, setup), "Standalone accepted duplicate processors");
+  invalid[3] = nullptr;
+  require(!lanes.prepare(invalid, setup), "Standalone accepted a missing processor");
+  require(lanes.prepare(processors, setup) && !lanes.output(0).num_samples(),
+          "Unrendered Standalone audio was available");
+  pulp::format::ProcessContext context;
+  context.sample_rate = rate;
+  context.num_samples = setup.max_buffer_size;
+  for (std::size_t offset = 0; offset < warmFrames + continuationFrames; offset += frames) {
+    context.position_samples = offset;
+    for (std::size_t i = 0; i < instanceCount; ++i) {
+      const auto data = input(i, offset / frames, frames);
+      for (std::size_t j = 0; j < frames; ++j)
+        for (std::size_t ch = 0; ch < 2; ++ch) sources[i].channel(ch)[j] = data[2 * j + ch];
+    }
+    require(lanes.process(inputs, context), "Standalone shared callback failed");
+    if (offset < warmFrames) continue;
+    for (std::size_t i = 0; i < instanceCount; ++i) {
+      const auto out = lanes.output(i);
+      require(out.num_samples() == frames && out.num_channels() == 2, "Wrong lane output size");
+      for (std::size_t j = 0; j < frames; ++j)
+        for (std::size_t ch = 0; ch < 2; ++ch)
+          require(std::abs(out.channel(ch)[j] - reference[i][2 * (offset - warmFrames + j) + ch]) <= 1e-6f,
+                  "Standalone output differed from independent playback");
+    }
+  }
+  for (const auto* processor : processors)
+    requireCpuA2Status(static_cast<const t3k::Processor&>(*processor), rate,
+                       "Standalone CPU control delivered GPU work or wrong latency", false);
+  // BufferView provides a channel-storage check as of the minimum SDK.
+  // Reject malformed views before reading even the other, valid lanes.
+  inputs[3] = Lanes::Input(nullptr, 2, frames);
+  require(!lanes.process(inputs, context) && !lanes.output(0).num_samples(),
+          "Missing channel array exposed stale samples");
+  const float* malformed[] = {inputs[0].channel_ptr(0), nullptr};
+  inputs[3] = Lanes::Input(malformed, 2, frames);
+  require(!lanes.process(inputs, context) && !lanes.output(3).num_samples(),
+          "Missing channel pointer accepted");
+  inputs[3] = std::as_const(sources[3]).view();
+  context.num_samples /= 2;
+  require(!lanes.process(inputs, context) && !lanes.output(0).num_samples(),
+          "Mismatched input exposed stale samples");
+  inputs.fill(inputs[0].slice(0, frames / 2));
+  require(lanes.process(inputs, context) && lanes.output(3).num_samples() == frames / 2,
+          "Short shared input exposed stale samples");
+  lanes.clear();
+  require(!lanes.output(1).num_samples() && !lanes.process(inputs, context),
+          "Cleared Standalone lanes accepted work");
+  for (auto& host : hosts) host->release();
+}
+
 void runTierAtRate(const std::vector<std::uint8_t>& bytes, float modelSize, int rate) {
   auto source = seed(bytes, modelSize);
   const auto state = source->save_state();
@@ -472,6 +548,7 @@ void runTierAtRate(const std::vector<std::uint8_t>& bytes, float modelSize, int 
   for (const auto frames : hostBlocks) {
     try {
       runBlockSize(bytes, state, modelSize, rate, frames, reference);
+      checkStandaloneLanes(state, rate, frames, reference);
     } catch (const std::exception& error) {
       std::cerr << rate << " Hz / " << frames << " frames A2 "
                 << (modelSize == 0.0f ? "Lite" : "Full") << ": ";
