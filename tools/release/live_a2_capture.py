@@ -83,7 +83,7 @@ def _check_trace(callbacks, count, block, rate, epoch, lane):
                 f"{label} {index} has invalid timing or exceeded its deadline")
 
 
-def verify(capture, receipt):
+def verify(capture, receipt, *, require_processor_ids):
     expected = {key: receipt[key] for key in CELL_FIELDS}
     loaded = receipt["loaded_module_identity"]
     expected.update(schema="tone3000.live-a2-capture.v1", process_id=loaded["process_id"],
@@ -105,6 +105,8 @@ def verify(capture, receipt):
         binding = receipt["a2_instance_bindings"][index]
         observed = receipt["a2_lane_evidence"][index]
         expected = {key: binding[key] for key in ("index", "group_identity", "selected_child_index", "model_id")}
+        if require_processor_ids:
+            expected.update(process_id=loaded["process_id"], processor_id=binding["processor_id"])
         expected.update({key: observed[key] for key in ("excitation_sha256", "output_sha256", "gpu_status",
                                                        "added_latency_samples", "deadline_met", "fallback_blocks")})
         expected["final_gpu_blocks"] = observed["gpu_blocks"]
