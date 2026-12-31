@@ -26,6 +26,9 @@
 #include <utility>
 
 namespace t3k {
+
+static_assert(CatalogSignIn::clientId == "offline-test", "editor harness requires the offline catalog fixture");
+
 struct MainScreenTestAccess {
   static void verifyCpuFooter(MainScreen& screen, const auto& update) {
     auto& gpu = *screen.gpu_;
@@ -257,7 +260,34 @@ struct LevelControlsTestAccess {
     editor.applyCatalogModelStep(std::move(result));
   }
 
-  static void checkNavigation(LevelControls& editor) {
+  static void checkNavigation(LevelControls& editor, LevelControls& peer) {
+    // Open the account menu immediately in a new project. A delayed account
+    // check must fill the open menu without a click, including while offline.
+    if constexpr (!CatalogSignIn::clientId.empty()) {
+      auto& main = *editor.main_;
+      const auto row = [&] { return MainScreenTestAccess::accountRow(main); };
+      for (const bool saved : {true, false}) {
+        editor.catalogAuth_.account_ = CatalogSession::Account::checking;
+        editor.showAccountMenu();
+        editor.layout_children_if_needed();
+        if (row() && (row()->visible() || row()->is_enabled() || row()->effectively_enabled()))
+          throw std::runtime_error("account action offered while checking a new project");
+        editor.catalogAuth_.account_ = saved ? CatalogSession::Account::saved : CatalogSession::Account::none;
+        main.updateAccountLabel(editor.catalogAuth_.accountLabel());
+        editor.layout_children_if_needed();
+        if (!row() || !row()->effectively_enabled() || !row()->visible() ||
+            main.hit_test({905, 116}) != row() || row()->label() != (saved ? "Logout" : "Login") || row()->access_label() != row()->label())
+          throw std::runtime_error("delayed account check did not populate the open menu");
+        main.updateAccountLabel(saved ? "Login" : "Logout");
+        if (main.hit_test({905, 116}) == row())
+          throw std::runtime_error("stale account menu stayed open after changing actions");
+        editor.showAccountMenu();
+        if (!row() || row()->label() != editor.catalogAuth_.accountLabel())
+          throw std::runtime_error("reopened account menu lost its action");
+        main.closeHeaderMenu();
+      }
+      editor.catalogAuth_.account_ = CatalogSession::Account::checking;
+    }
     editor.addCatalogView();
     editor.main_->set_visible(false);
     editor.controls_->set_visible(false);
@@ -281,7 +311,7 @@ struct LevelControlsTestAccess {
     // Signed in without an access token, as while offline.
     if (!(original[0] < original[1] && original[1] < original[2] && original[2] < original[3]) ||
         !browse.visible() || browse.label() != "Browse" ||
-        (account && (!account->visible() || !account->is_enabled() || account->label() != "Sign Out")))
+        (account && (!account->visible() || !account->is_enabled() || account->label() != "Logout")))
       throw std::runtime_error("catalog footer was not laid out");
     const auto check = [&](const char* state, bool previous, bool following) {
       const auto matches = [](const auto& button, bool expected) {
@@ -321,7 +351,7 @@ struct LevelControlsTestAccess {
     editor.catalogAuth_.account_ = CatalogSession::Account::none;
     editor.refreshCatalogSignIn();
     if (prev.visible() || next.visible() || browse.label() != "Trending" ||
-        prev.is_enabled() || next.is_enabled() || (account && account->label() != "Sign In"))
+        prev.is_enabled() || next.is_enabled() || (account && account->label() != "Login"))
       throw std::runtime_error("signed-out Trending navigation changed");
     if (account) {
       // A saved sign-in appears after this footer was painted. signOutCatalog()
@@ -333,7 +363,57 @@ struct LevelControlsTestAccess {
       editor.catalogAuth_.account_ = CatalogSession::Account::saved;
       account->on_mouse_down({account->local_bounds().width / 2, account->local_bounds().height / 2});
       account->on_mouse_up({account->local_bounds().width / 2, account->local_bounds().height / 2});
-      if (editor.signIn_->visible()) throw std::runtime_error("a stale Sign In click opened the sign-in page");
+      if (editor.signIn_->visible()) throw std::runtime_error("a stale Login click opened the sign-in page");
+
+      // A different instance signs in after Login was painted but before
+      // this editor's next idle pass. Vellum activates on mouse down.
+      auto& session = *peer.catalogAuth_.session();
+      if (!session.signOut()) throw std::runtime_error("offline account could not be cleared");
+      editor.catalogAuth_.showSession();
+      editor.refreshCatalogSignIn();
+      static int requests;
+      requests = 0;
+      editor.catalogAuth_.submitRequest_ = +[](pulp::runtime::BackgroundJobFunction) {
+        ++requests;
+        return pulp::runtime::BackgroundJobHandle{};
+      };
+      if (account->label() != "Login" || !session.accept({"offline", "fixture"}))
+        throw std::runtime_error("failed to set up a shared account");
+      const auto clickAccount = [&] {
+        const vellum::view::Point center{account->local_bounds().width / 2, account->local_bounds().height / 2};
+        account->on_mouse_down(center);
+        account->on_mouse_up(center);
+        if (requests || editor.signIn_->visible() || editor.catalogLogin_.take(false, false))
+          throw std::runtime_error("stale account action started or queued device sign-in");
+      };
+      clickAccount();
+      editor.catalogAuth_.showSession();
+      editor.refreshCatalogSignIn();
+      if (account->label() != "Logout" || !session.signOut())
+        throw std::runtime_error("failed to sign out the shared account");
+      clickAccount(); // signOutCatalog throws if this stale Logout is dispatched.
+
+      // Repeat through the actual header menu before this editor's next idle.
+      // Both openCatalog and signOutCatalog reject real work in this harness.
+      editor.catalog_->set_visible(false);
+      auto& main = *editor.main_;
+      main.set_visible(true);
+      for (const bool login : {true, false}) {
+        editor.catalogAuth_.showSession();
+        editor.showAccountMenu();
+        editor.layout_children_if_needed();
+        auto* row = MainScreenTestAccess::accountRow(main);
+        if (!row || main.hit_test({905, 116}) != row || row->label() != (login ? "Login" : "Logout"))
+          throw std::runtime_error("missing shared account menu action");
+        if (!(login ? session.accept({"offline", "fixture"}) : session.signOut()))
+          throw std::runtime_error("failed to change account in peer editor");
+        const vellum::view::Point center{row->local_bounds().width / 2, row->local_bounds().height / 2};
+        row->on_mouse_down(center);
+        row->on_mouse_up(center);
+        if (main.hit_test({905, 116}) == row || !main.visible() || editor.catalog_->visible() ||
+            editor.signIn_->visible() || requests || editor.catalogLogin_.take(false, false))
+          throw std::runtime_error("stale account menu action did not dismiss safely");
+      }
     }
   }
 };
@@ -577,8 +657,6 @@ int checkEditorSettingsEscape() try {
 }
 
 int checkEditorSignInRetry() try {
-  if (t3k::CatalogSignIn::clientId != "offline-test")
-    throw std::runtime_error("configure the editor with the offline-test catalog client");
   pulp::format::HeadlessHost host([]() -> std::unique_ptr<pulp::format::Processor> {
     return std::make_unique<t3k::Processor>(std::string{});
   });
@@ -600,8 +678,6 @@ int checkEditorSignInRetry() try {
 }
 
 int checkEditorManualSignInKeepsCatalogTone() try {
-  if (t3k::CatalogSignIn::clientId != "offline-test")
-    throw std::runtime_error("configure the editor with the offline-test catalog client");
   pulp::format::HeadlessHost host([]() -> std::unique_ptr<pulp::format::Processor> {
     return std::make_unique<t3k::Processor>(std::string{});
   });
@@ -1074,9 +1150,19 @@ int checkEditorCatalogNavigation() try {
   pulp::vellum::ParamPortModel params(port);
   CaptureEditorContext context(port);
   pulp::vellum::EditorEnv env(context, params);
-  t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest);
+  struct OfflineStore final : t3k::CatalogStore {
+    bool readsSilently() const override { return false; }
+    Read read(t3k::CatalogGrant&) override { return Read::empty; }
+    bool write(const t3k::CatalogGrant&) override { return true; }
+    bool erase() override { return true; }
+    Write replace(std::string_view, const t3k::CatalogGrant*) override { return Write::failed; }
+  };
+  auto session = std::make_shared<t3k::CatalogSession>(
+      std::make_shared<OfflineStore>(), t3k::CatalogSession::Request{}, "offline-test");
+  t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest, session);
+  t3k::LevelControls peer(env, processor, t3k::LevelControls::Context::offlineTierTest, session);
   editor.set_bounds({0, 0, 1024, 614});
-  t3k::LevelControlsTestAccess::checkNavigation(editor);
+  t3k::LevelControlsTestAccess::checkNavigation(editor, peer);
   std::cout << "Catalog footer stayed fixed across delayed, multi-page, single, empty and failed searches.\n";
   return 0;
 } catch (const std::exception& error) {
@@ -1386,7 +1472,7 @@ int checkPresetControls() {
     bool signedIn = false;
     t3k::MainScreen root([](std::size_t) {}, [&] {
       root.showAccountMenu({{"Settings", [&] { action = 6; }},
-                            {signedIn ? "Sign Out" : "Sign In", [&] {
+                            {signedIn ? "Logout" : "Login", [&] {
                               action = 7;
                               signedIn = !signedIn;
                             }}});
@@ -1406,20 +1492,34 @@ int checkPresetControls() {
       target->on_mouse_up({bounds.width / 2, bounds.height / 2});
       return true;
     };
+    // Settings still works without an account client. A late update must
+    // neither insert an action into this menu nor affect a different menu.
+    root.showAccountMenu({{"Settings", [&] { action = 6; }}});
+    root.updateAccountLabel("Logout");
+    if (t3k::MainScreenTestAccess::accountRow(root) || !click(905, 84) || action != 6) return 1;
+    for (const auto* label : {"Login", "Logout"}) {
+      action = 0;
+      root.showAccountMenu({{"Settings", [&] { action = 6; }}, {"", [&] { action = 7; }}});
+      root.layout_children();
+      auto* row = t3k::MainScreenTestAccess::accountRow(root);
+      if (row && root.hit_test({905 * scale, 116 * scale}) == row) return 1;
+      root.updateAccountLabel(label);
+      if (!click(905, 116) || action != 7) return 1;
+    }
     if (!click(956, 32)) return 1;
     root.layout_children();
     auto* account = dynamic_cast<vellum::view::TextButton*>(root.hit_test({905 * scale, 116 * scale}));
-    root.updateAccountLabel("Sign In");
-    if (!account || account->label() != "Sign In" || account->access_label() != account->label()) return 1;
-    // A restore can finish while the account menu is open. The stale Sign In
-    // row must be removed before it can turn into a Sign Out action in place.
+    root.updateAccountLabel("Login");
+    if (!account || account->label() != "Login" || account->access_label() != account->label()) return 1;
+    // A restore can finish while the account menu is open. The stale Login
+    // row must be removed before it can turn into a Logout action in place.
     signedIn = true;
-    root.updateAccountLabel("Sign Out");
+    root.updateAccountLabel("Logout");
     if (root.hit_test({905 * scale, 116 * scale}) == account) return 1;
     if (!click(956, 32)) return 1;
     root.layout_children();
     account = dynamic_cast<vellum::view::TextButton*>(root.hit_test({905 * scale, 116 * scale}));
-    if (!account || account->label() != "Sign Out" || account->access_label() != account->label() ||
+    if (!account || account->label() != "Logout" || account->access_label() != account->label() ||
         !click(905, 116) || action != 7 || signedIn) return 1;
     if (!click(330, 32) || action != -1 || !click(502, 32) || action != 1 ||
         !click(416, 32) || !click(416, 114) || action != 2 ||
@@ -1494,7 +1594,7 @@ int checkBlockEqControls() {
         !click(707, 150) || !root.blockEqOpen() ||
         !click(753, 150) || !root.blockInfoOpen() || root.blockEqOpen()) return 1;
     auto* infoSignIn = t3k::MainScreenTestAccess::detailInfoSignIn(root);
-    if (!infoSignIn || infoSignIn->label() != "Sign In" || infoSignIn->access_label() != "Sign In" ||
+    if (!infoSignIn || infoSignIn->label() != "Log In" || infoSignIn->access_label() != "Log In" ||
         !click(604, 430) || infoLogins != 1 ||
         !click(707, 150) || !root.blockEqOpen() || root.blockInfoOpen()) return 1;
 
@@ -1631,7 +1731,7 @@ int main(int argc, char** argv) {
   bool redoClicked = false;
   bool settingsRequested = false;
   t3k::MainScreen root([&](std::size_t index) { selectedBlock = index; }, [&] {
-    root.showAccountMenu({{"Settings", [&] { settingsRequested = true; }}, {"Sign In", [] {}}});
+    root.showAccountMenu({{"Settings", [&] { settingsRequested = true; }}, {"Login", [] {}}});
   }, [](bool) {}, [] {});
   root.addPresetControls([] {}, [] {}, [] {}, [] {});
   root.addTunerControls([] {}, [] {});

@@ -32,14 +32,11 @@ establish GPU delivery.
 
 ### Restoring catalog sign-in on macOS
 
-The account menu keeps the original two actions. It stays empty until the
-saved-account check answers. A saved sign-in shows **Sign Out** before an access
-token is loaded and while the network is unavailable. With no saved sign-in it
-shows **Sign In**. Restore status stays internal and never replaces those
-account actions with **Saved sign-in**, **Login**, **Logout**, or a restoring
-label. Signing out clears the saved grant and stops restore. Declining access
-still lets you sign in manually. The lookup can outlive the editor, so respond
-to the prompt before quitting the host.
+The account menu shows **Settings** immediately. It checks for a saved account
+without reading the token or prompting for Keychain access. The open menu adds
+**Logout** for a saved account, even offline, or **Login** if none is saved.
+Opening the catalog restores the saved session and can prompt for Keychain
+access. Logging out clears the saved grant and stops restoration.
 
 ### Build and install with AAX
 

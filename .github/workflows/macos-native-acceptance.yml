@@ -91,6 +91,10 @@ jobs:
           build="$project/build-acceptance"
           "$project/ci/test-catalog-account-menu.sh"
           "$build/tone3000-capture-main" --check-presets
+          "$build/tone3000-capture-main" --check-editor-catalog-navigation
+          "$build/tone3000-capture-main" --check-editor-sign-in-retry
+          "$build/tone3000-capture-main" --check-editor-manual-sign-in-tone
+          "$build/tone3000-capture-main" --check-eq
           "$build/tone3000-capture-main" --check-settings "$build/settings-fixture.json"
           "$build/tone3000-capture-main" --check-editor-settings-escape
           "$project/ci/test-catalog-http-linkage.sh" \

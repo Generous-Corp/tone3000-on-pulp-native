@@ -253,17 +253,25 @@ public:
     showHeaderMenu(std::move(rows), 810, 190, true);
   }
 
+  std::string_view displayedAccountLabel() const {
+    if (!accountRow_) return {};
+    return accountRow_->label();
+  }
+
   void updateAccountLabel(std::string_view label) {
-    if (!accountRow_ || !headerMenu_->visible() || accountRow_->label() == label) return;
-    // Never change a Sign In click into a Sign Out while the menu is open.
-    if (label == "Sign Out" || accountRow_->label() == "Sign Out") {
+    if (!accountRow_ || !headerMenu_->visible() || displayedAccountLabel() == label) return;
+    // Fill an unanswered account check in place. Once an action is offered,
+    // dismiss it on any change instead of switching it under the pointer.
+    if (!displayedAccountLabel().empty()) {
       closeHeaderMenu();
-      accountRow_->set_label(std::string(label));
-      accountRow_->request_repaint_self();
       return;
     }
     accountRow_->set_label(std::string(label));
-    accountRow_->request_repaint_self();
+    accountRow_->set_enabled(true);
+    accountRow_->View::set_enabled(true);
+    accountRow_->set_visible(true);
+    headerRowHeight_ = 0;
+    invalidate_layout();
   }
 
   bool modelPickerOpen() const { return modelPicker_ && modelPicker_->visible(); }
@@ -370,7 +378,7 @@ public:
       }
       updateDetailEqControls();
     });
-    detailInfoSignIn_ = &addAction("Sign In", std::move(signIn));
+    detailInfoSignIn_ = &addAction("Log In", std::move(signIn));
     detailInfoMore_ = &addAction("More", [this] {
       infoExpanded_ = !infoExpanded_;
       detailInfoMore_->set_label(infoExpanded_ ? "Less" : "More");
@@ -1026,16 +1034,17 @@ public:
       headerDismiss_->set_bounds(local_bounds());
       const float rowHeight = headerDesignRowHeight_ * fit.scale;
       auto& rows = headerScroll_->content();
+      const auto count = rows.child_count() - (accountRow_ && !accountRow_->visible() ? 1u : 0u);
       if (headerRowHeight_ != rowHeight) {
         headerRowHeight_ = rowHeight;
         for (std::size_t i = 0; i < rows.child_count(); ++i)
           rows.child_at(i)->flex().preferred_height = rowHeight;
-        headerScroll_->setRows(rows.child_count(), rowHeight);
+        headerScroll_->setRows(count, rowHeight);
       }
       headerMenu_->flex().padding = headerMenuPadding_ * fit.scale;
       position(*headerMenu_, fit, headerMenuLeft_, headerMenuTop_, headerMenuWidth_,
                2 * headerMenuPadding_ + headerDesignRowHeight_ *
-                   std::min<std::size_t>(11, rows.child_count()));
+                   std::min<std::size_t>(11, count));
       headerMenu_->layout_children_if_needed();
     }
     if (tunerButton_) {
@@ -1520,7 +1529,7 @@ private:
       if (infoNeedsSignIn_) {
         canvas.fill_rounded_rect(565, 413 + stretch, 78, 36, 18);
         canvas.set_fill_color(Color::rgba(0, 0, 0, 1));
-        canvas.fill_text("Sign In", 604, 435 + stretch);
+        canvas.fill_text("Log In", 604, 435 + stretch);
       }
       return;
     }
@@ -2050,7 +2059,7 @@ private:
         }
         canvas.stroke_path(outline.data(), outline.size());
       } else {
-        const bool logout = label() == "Sign Out";
+        const bool logout = label() == "Logout";
         const float tip = logout ? 13 : 22;
         const float wing = logout ? 17 : 18;
         canvas.stroke_line(13, 19, 22, 19);
@@ -2108,13 +2117,21 @@ private:
       if (account) {
         const bool settings = name == "Settings";
         row = std::make_unique<AccountRow>(std::move(name), settings);
-        if (!settings) accountRow_ = row.get();
+        if (!settings) {
+          accountRow_ = row.get();
+          if (row->label().empty()) {
+            row->set_visible(false);
+            row->set_enabled(false);
+            row->View::set_enabled(false);
+          }
+        }
       } else {
         row = std::make_unique<vellum::view::TextButton>(std::move(name));
       }
       row->flex().flex_shrink = 0;
       row->set_style(vellum::view::TextButton::Style::ghost);
       row->on_click = [this, activate = std::move(activate)] {
+        if (!headerMenu_->visible()) return;
         closeHeaderMenu();
         activate();
       };
