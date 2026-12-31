@@ -10,6 +10,19 @@ A successor needs a distinct, reviewed source reference and new signing,
 notarization, stapling, Gatekeeper and live Logic, REAPER and Pro Tools checks
 against the same installed bytes. No v0.0.5 publication is recorded.
 
+### Installer checks and outstanding inputs
+
+The [version-specific installer checks](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/259)
+[merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/e555c137869d80acdc2d9f4d82e529638fdd4e38).
+All nine release-tool files match the [reviewed head](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/97a03b8bc454c2e1613954853875a5d7930134bc).
+The offline suite ran 599 tests with seven skips and no failures. The log
+SHA-256 was `1ceeec900c2c9f13c495b70b8b24e78256e9af988af6bd1af26b7a835da38cc8`.
+The verifier requires a separately approved SDK, calibration for both A2
+tiers, measured timing and 90 cells per live collection. The v0.0.5 SDK
+pin is unset. [Pulp 1.332.0](https://github.com/Generous-Corp/pulp/releases/tag/v1.332.0)
+predates the HTTPS repair. Check the next official archive for that merge,
+its locked Vellum release, provider identity and forbidden markers.
+
 ### Catalog and package checks
 
 The registered client configuration matched all five signed v0.0.4
@@ -171,6 +184,41 @@ The [lane counts](release-evidence/receipts/v005-20261231-loaded-protected.log)
 blocks across both runs, 42 entered protected CPU processing. Fallback
 counts alone understate the time spent off the GPU. Failure in the same
 test case does not establish simultaneous refusal across instances.
+
+### A2 callback timing on a busy Mac
+
+The [per-lane receipt](release-evidence/receipts/v005-20261231-loaded-origins.log)
+has SHA-256 `122742073a9e65c6288c92e01c1f5b2fc7ba47bd26699a3a2881148a19cd859e`.
+Three short runs used the same earlier product, provider, model and five-block
+lead on a Mac17,7. Each covered Lite and Full at 44.1, 48 and 96 kHz with
+one and four instances at 32, 64 and 128 frames. All 108 cell hashes and
+the associated stderr and kit hashes were checked. Each run used synthetic
+callbacks with a one-second diagnostic gap.
+
+| Run | Cells passed | Lanes with a late result | Fallback blocks | Protected CPU blocks | Dropout blocks |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 32/36 | 11 | 537 | 1,386 | 0 |
+| 2 | 24/36 | 25 | 1,208 | 5,279 | 3 |
+| 3 | 35/36 | 4 | 204 | 1,196 | 0 |
+
+No synthetic host callback overran its deadline. In all 40 affected lanes
+the host had observed the result three sequences earlier before attempting
+to enqueue the due block. The third run also captured the original callback.
+All four Full lanes at 96 kHz and 128 frames reached the worker check within
+15.959–20.375 µs of that callback. Enqueue returned 13.238–13.281 ms before
+the callback that needed the result. The host observed each result
+16.375–3,361.208 µs after refusal. These are host observations. Separating
+GPU execution from completion delivery requires an independent Metal trace.
+The changing number of failures across runs does not establish improvement.
+
+The first harness read shadow counters before joining the worker. Subsequent
+runs joined first. Adversarial review also found contradictory intervals
+and an invalid rejection of leading warmup markers. The warmup regression
+test failed before the correction, then passed with the other native tests
+and 107 Python tests. The before and after log SHA-256 values were
+`7dfc7dde4bf9702682521e376dde494729a34b955074f4479b8a74e198bdb6e6` and
+`b14396b7280c26cfbe127075f556d4c4e9eaef6cdbe09a327ffb014af0096cd8`.
+The harness fixes leave the measured failures in the record.
 
 ## 2026-12-31 public v0.0.4 reconciliation
 
