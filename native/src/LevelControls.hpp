@@ -1610,23 +1610,35 @@ private:
   void updateMainGpuStatus(const Processor::GpuStatus& status) {
     gpu_->set_on(status.requested);
     gpu_->set_enabled(status.available || status.requested);
+    // Availability can come from an A1 sibling even when A2 was refused.
+    std::string_view action = "GPU audio unavailable";
+    if (status.available) {
+      if (!status.a2Refusal.empty() || status.problemModel == GpuEligibility::A2)
+        action = "Use GPU for eligible models";
+      else if (status.a2LiteStages || status.a2FullStages)
+        action = "Use GPU audio · A2 eligible for this setup";
+      else
+        action = "GPU for 48 kHz A1 · 44.1, 48 or 96 kHz host";
+    }
     // Keep both selectors on the saved preference, even while the status
     // text reports priming or CPU fallback.
     // A passive eligibility check is not a playback warning. Keep its reason
     // on the unavailable GPU control and in Audio Stats. Never hide a stop,
     // dropout, host override, or a fallback from a saved GPU preference.
-    if (!status.requested && !status.gpuStages && !status.dropoutBlocks &&
+    if (!status.gpuStages && !status.dropoutBlocks &&
         status.problemModel == GpuEligibility::A2 &&
         status.problem == explainA2Gpu(status.a2Refusal).detail) {
       const auto hint = passiveA2Hint(status.a2Refusal);
       if (!hint.empty()) {
-        main_->setGpuPreference(false, "CPU audio · A2", "CPU audio · A2", status.available,
-                                status.available ? std::string_view{} : hint);
-        return;
+        if (!status.available) action = hint;
+        if (!status.requested) {
+          main_->setGpuPreference(false, "CPU audio · A2", "CPU audio · A2", status.available, action);
+          return;
+        }
       }
     }
     main_->setGpuPreference(status.requested, describeGpuStatus(status),
-                            describeGpuStatus(status, GpuStatusDetail::Summary), status.available);
+                            describeGpuStatus(status, GpuStatusDetail::Summary), status.available, action);
   }
 
   void showGpuStatus() {
