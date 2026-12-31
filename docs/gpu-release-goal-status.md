@@ -11,15 +11,17 @@ and `--check-editor-catalog-navigation PASS`. The capture binary used for that
 proof was SHA-256
 `ada7aac3cb0fa2fc44b49b4bb070edbb40b81e7b6b7c5cce711ef2f7f0700456`.
 
-The follow-up repair is PR238 (`Stop retrying refused saved catalog sign-in`)
-at current exact head `54a8d1b2e88c052eab96ddae9266783b9bae55bf`. It removes
-the idle-pass requeue and extends the focused test to successful refresh, Back
-cancellation and refusal. PR238 is open and awaiting its exact-head review.
-The earlier PR236 head and merge remain historical provenance for the initial
-manual-sign-in behavior. These changes preserve the literal `Sign In` /
-`Sign Out` interaction and make no A2 realtime claim.
+The follow-up repair was PR238 (`Stop retrying refused saved catalog sign-in`)
+at exact head `54a8d1b2e88c052eab96ddae9266783b9bae55bf`. It removes the
+idle-pass requeue and extends the focused test to successful refresh, Back
+cancellation and refusal. The steward merged it at
+`4ffe470d34697db3f642bed619ea70e9feb10701`. The earlier PR236 head and merge
+remain historical provenance for the initial manual-sign-in behavior. These
+changes preserve the literal `Sign In` / `Sign Out` interaction and make no A2
+realtime claim.
 
-PR235 (`docs/t3k-a2-policy-rerun-repair-20261231`) remains open at exact head
+PR235 (`docs/t3k-a2-policy-rerun-repair-20261231`) was merged at
+`34a7813d6e973b53cd83f159bcf912f8455023b8` from exact reviewed head
 `95242f1b2405fee50630740bcf17e30e027ab22e`. Its committed receipt
 `docs/release-evidence/receipts/v005-a2-policy-tests-20261231.log` is 35,753
 bytes with SHA-256
@@ -27,7 +29,7 @@ bytes with SHA-256
 records 261 tests in 117.176 seconds with four documented skips and exit code
 0. The standing reviewer posted `APPROVE` for that exact head. No Astra
 exact-head verdict is present in the PR's review or issue-comment records, so
-PR235 is not recorded here as Astra-approved or merged. Its evidence remains
+this ledger does not record an Astra verdict for PR235. Its evidence remains
 policy and validator evidence only and does not qualify A2 realtime GPU
 support, signing, notarization or publication.
 
