@@ -61,6 +61,50 @@ each rejection. A synthetic host run can select cases for follow-up, but it
 cannot support a realtime claim. A2 GPU remains unclaimed until the admitted
 provider, calibration, timing and live-host gates are all satisfied.
 
+## How to state the result
+
+Use a decision row for every measured workload. The row must say **GPU useful**,
+**GPU not useful**, or **inconclusive**, followed by the limiting evidence. Do
+not turn a lower callback p95 into a general GPU recommendation. Callback
+headroom, total process CPU, memory, added latency, deadline misses, fallback
+count and audio residual answer different questions.
+
+The current historical evidence illustrates the distinction. The private A1
+four-lane paced matrix showed much lower callback p95 in GPU mode at 48 kHz and
+128 frames, with zero substitutions in that run, but it did not record an
+aggregate process-CPU comparison. It therefore supports **inconclusive for
+overall realtime efficiency**, while supporting a narrower statement about
+audio-thread headroom. The earlier independent-session scaling sweep reached
+64 lanes without GPU substitutions but missed the realtime budget and used
+more process CPU and memory. That case is **GPU not useful for that live
+workload**. A grouped offline A1 reamp prototype cut batch wall time on its
+synthetic fixture, while a real guitar-DI follow-up failed the per-sample
+residual gate. The former is **promising offline evidence**, and the latter is
+**rejected pending numerical repair**. Neither result qualifies A2 or a DAW.
+
+For shared-model claims, include `model_load_count`, `instance_count`, and a
+per-lane audio result in the receipt. If each plugin owns an independent GPU
+session, say so explicitly. “Several plugins used the GPU” does not establish
+that they shared one model or one submission. A future grouped provider earns a
+positive result only when it beats the independent CPU and GPU controls on the
+same host and preserves every lane's audio, timing, and recovery gates.
+
+### Current decision ledger
+
+These rows make the present evidence easy to interpret. They are historical
+diagnostics and inherit the evidence boundary at the top of this document.
+
+| Workload | Observed comparison | Decision | Limitation |
+|---|---|---|---|
+| Four independent A1 realtime lanes, 48 kHz / 128 frames | Callback p95 was 879/1,009 µs CPU versus 23/26 µs GPU in the two paired runs, with zero GPU substitutions | Inconclusive for overall efficiency | Aggregate process CPU and memory were not captured in that matrix |
+| Independent A1 sessions at 64 lanes | 6.57 s CPU versus 16.87 s GPU process CPU, 132 MiB versus 549 MiB RSS, and 750/750 late periods | GPU not useful at this measured scale | The serial headless host did not reach realtime in either mode |
+| Grouped offline A1 reamp, 64 synthetic tracks | 2,146 ms CPU versus 1,198 ms grouped GPU end-to-end batch time, −105.60 dBFS peak residual | Promising offline evidence | No DAW callback or A2 qualification |
+| Grouped GPU with real guitar-DI windows | 1,888 ms CPU versus 1,106 ms GPU setup/render/write, but −85.57 dBFS peak residual | Rejected pending numerical repair | Fails the −95 dBFS per-sample gate |
+
+Do not collapse these rows into a single “GPU is faster” headline. The first
+row concerns callback headroom, the second concerns a failed realtime scale,
+and the last two concern offline throughput with different audio gates.
+
 ## Comparisons to ship with the evaluation
 
 | Comparison | Fixture | What it establishes |
