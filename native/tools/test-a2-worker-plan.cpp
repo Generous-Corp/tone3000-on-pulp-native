@@ -128,6 +128,10 @@ void checkShapeCompleteness() {
 }
 
 void checkCumulativeRoundingAndResamplerPhase() {
+  // The initial phase contributes one extra sample at this boundary.
+  // Removing it yields 209. The full-length cells alone cannot prove this.
+  const auto sixth = expectedModelSamples(44'100, 32, 6);
+  require(sixth.valid && sixth.value == 210, "44.1 kHz initial phase was lost");
   const auto cell = makeWorkerTrialCell(Tier::lite, 44'100, 32, 1, 15, false);
   require(cell.has_value(), "rounded 44.1 kHz cell was rejected");
   require(cell->outer_callbacks == 20'672, "44.1 kHz callback ceiling changed");
