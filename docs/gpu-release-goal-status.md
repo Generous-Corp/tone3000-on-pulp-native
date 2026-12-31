@@ -68,8 +68,9 @@ At this update, CodeQL, native macOS, Linux, Python, C/C++ and Actions checks
 are green. Windows x64 acceptance has now completed successfully, so all seven
 checks are green. The standing reviewer has now APPROVE exact head
 `178f39b4b1821a4122b1b903c666e3d62b670339`, and the required `review-verdict`
-is successful. PR 282 remains ready for review and unarmed pending steward
-admission. This repair
+is successful. The steward merged PR 282 at
+`e01c67d3fafb1c953b8cf7a7327c3e78d75e5306` on 2026-12-31 21:59 UTC. The
+reviewed worker repair is now on `origin/main`. This repair
 strengthens evidence validation only and does not provide calibration bytes,
 admit a realtime GPU stream, or establish A2 realtime support, signing,
 notarization or publication.
