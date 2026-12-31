@@ -199,11 +199,38 @@ struct LevelControlsTestAccess {
     tone.id = 42;
     tone.title = "Manual sign-in tone";
     tone.format = "nam";
+    auto result = std::make_shared<CatalogResult>();
+    result->tones.push_back(tone);
+    editor.applyCatalogResult(std::move(result));
+    if (editor.catalogCards_.size() != 1 || editor.catalogTones_->child_count() == 0)
+      throw std::runtime_error("catalog fixture did not create a selectable tone card");
+    // The card is selected before the device flow completes.
     editor.queueCatalogToneForSignIn(tone);
+    editor.signIn_->set_visible(true);
+    editor.catalog_->set_visible(false);
+    editor.catalogAuth_.signedIn_ = true;
+    editor.catalogAuth_.account_ = CatalogSession::Account::saved;
     editor.finishCatalogSignIn();
-    if (!editor.pendingCatalogTone_ || editor.pendingCatalogTone_->id != tone.id ||
-        editor.pendingCatalogTone_->title != tone.title)
-      throw std::runtime_error("catalog refresh discarded the selected tone after manual sign-in");
+    if (editor.signIn_->visible() || !editor.catalog_->visible() || editor.catalogCards_.size() != 1 ||
+        editor.catalogTones_->child_count() == 0 || !editor.pendingCatalogTone_ ||
+        editor.pendingCatalogTone_->id != tone.id || editor.pendingCatalogTone_->title != tone.title)
+      throw std::runtime_error("successful sign-in discarded the selected catalog tone or cards");
+    editor.signIn_->set_visible(true);
+    editor.catalog_->set_visible(false);
+    auto* back = editor.signIn_->child_at(1);
+    if (!back) throw std::runtime_error("missing catalog sign-in Back action");
+    back->on_mouse_down({6, 6});
+    back->on_mouse_up({6, 6});
+    if (editor.pendingCatalogTone_ || editor.signIn_->visible() || !editor.catalog_->visible())
+      throw std::runtime_error("Back did not cancel the pending catalog download");
+
+    editor.catalogAuth_.signedIn_ = false;
+    editor.catalogAuth_.account_ = CatalogSession::Account::saved;
+    editor.signIn_->set_visible(true);
+    editor.catalog_->set_visible(false);
+    editor.queueCatalogToneForSignIn(tone);
+    if (editor.pendingCatalogTone_)
+      throw std::runtime_error("refused saved sign-in kept retrying the selected catalog tone");
     editor.editor_closing();
   }
 
