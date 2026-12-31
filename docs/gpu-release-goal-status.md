@@ -49,6 +49,28 @@ provenance and fail-closed checks only. They do not provide calibration bytes,
 admit a realtime GPU stream, or establish A2 realtime support, live-host
 behavior, signing, notarization or publication.
 
+### 2026-12-31 PR 282 coverage repair and exact-head review
+
+PR 282's blocking review finding was repaired at exact head
+[`178f39b4b1821a4122b1b903c666e3d62b670339`](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/178f39b4b1821a4122b1b903c666e3d62b670339),
+with `origin/main` merged as parent `aa9dbb47fe8ed1586d9ad3587bebc166cc406653`.
+The verifier now independently requires all nine rate/block windows, both lane
+records, all nine four-instance calibration cells and the three 128-frame
+single-instance baselines for each tier. The focused worker and release suite
+ran 123 tests with one documented incremental-build skip and no failures. Its
+transcript SHA-256 is
+`c4d47f9388daa5ee2161593d5591482cb5c59c3e06c70cc7241b872b770ab489`.
+
+Astra returned an exact-head PASS for `178f39b4b1821a4122b1b903c666e3d62b670339`.
+The Astra receipt SHA-256 is
+`1aaa3ae5de68e327660fb9a08aa730d9f3550345e6ef25ed9fcf54b5f24d3bcb`.
+At this update, CodeQL, native macOS, Linux, Python, C/C++ and Actions checks
+are green. Windows x64 acceptance remains in progress. PR 282 remains ready
+for review and unarmed pending the standing reviewer and steward. This repair
+strengthens evidence validation only and does not provide calibration bytes,
+admit a realtime GPU stream, or establish A2 realtime support, signing,
+notarization or publication.
+
 ### Rebuilt all five formats from merged main at 14:43 UTC
 
 The governed arm64 build on M3 completed 249 steps at the
