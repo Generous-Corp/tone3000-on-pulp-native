@@ -8,15 +8,27 @@ head was `7e3ef8bcaf8ae1777b492c20948726afab075b31`. The repair keeps a
 catalog tone queued while a retained saved sign-in is still restoring, then
 preserves the existing refusal path after restoration has stopped. The
 pre-repair parent `1465a1b486d2fc99cc2d826f5ad725034676b53f` was rebuilt in a
-separate clean arm64 worktree with the same governed inputs. The new retained-
+separate arm64 worktree with the same governed inputs. The runtime source parent
+was clean, while the assertion build used an explicitly recorded test-only
+overlay. The new retained-
 refresh assertion failed as expected with exit code 1 and
 `Manual sign-in tone: retained catalog tone was lost during saved-sign-in
-restore`. The repaired exact head passed that assertion with exit code 0.
+restore`. The assertion was built from the pre-repair parent in
+`/Users/danielraffel/agent-worktrees/t3k-pre-repair-assertion-20261231` with
+the test-only `native/tools/capture-main.cpp` overlay left uncommitted. Its
+worktree was therefore intentionally dirty. The exact overlay is identified
+by SHA-256
+`51019a1f5d30e6eb340616681cd712c7f904df2d0c0884bc86325b08f4ef5d0e`, and its
+governed build transcript is
+`/Users/danielraffel/Code/t3k-pre-repair-assertion-build.log`, 21,889 bytes,
+SHA-256
+`b278f772bd1259713b32cedba256a419891d537f6a5ec041e8a87b65e4b3ce93`.
+The repaired exact head passed that assertion with exit code 0.
 
 The corrected governed receipt is
-`docs/release-evidence/receipts/t3k-auth-race-repair-20261231-v2.log`, 4,056
+`docs/release-evidence/receipts/t3k-auth-race-repair-20261231-v2.log`, 4,398
 bytes, SHA-256
-`e463eb396b48720e5a5651698d7bab6b5658abf42f1badc9c2a0d4065f0bbd7c`.
+`406d7d364a5593ed7ad37b076dc4664898cbe4998a3a5fac7a0685ef360a62ec`.
 It records the pre-repair failure log and binary hash, repaired binary hashes,
 explicit exit codes, an explicit `PASS: catalog footer stayed fixed` result,
 and the complete source and SDK identities. The repaired capture executable is
