@@ -151,12 +151,20 @@ The [Ampeg repeat](https://github.com/Generous-Corp/tone3000-on-pulp-native/comm
 predates the requirement for a passing solo reference and remains diagnostic.
 
 The [current driver](../native/tools/compare-vst3-releases.py) checks the
-converted CPU preset before rendering. A paced run returns exit status 1
-if either `audio_passed` or `deadlines_passed` is false in `summary.json`.
-The four-slot command requires the same paths and a one-slot output
-directory with both fields set to JSON `true`. It rejects other values
-or missing fields before comparing WAVs. Older summaries need a fresh
-solo run. The example below skips four slots if the solo run fails.
+converted CPU preset before rendering. Create a passing offline reference
+first. Every paced run requires the same bundle hashes, exact input paths and
+input hashes, compatible settings, and byte-identical WAVs for each build.
+A run also requires an exact integer VST3 instance count in its metrics
+receipt, including one instance for offline renders. The driver checks every
+callback timing sidecar against the renderer's frame-sized processing budget,
+including a partial final callback, and rejects a logged overrun count that
+does not match. Reference summaries are revalidated from their per-run
+metrics, timing sidecars and paced logs, so their stored deadline totals and
+`deadlines_passed` value cannot authorize a four-slot run by themselves.
+A paced run returns exit status 1 if either `audio_passed` or
+`deadlines_passed` is false in `summary.json`. The four-slot command also
+requires a passing one-slot paced reference. Older references need a fresh
+run.
 
 | Input | SHA-256 |
 | --- | --- |
@@ -197,17 +205,27 @@ from benchmark_checks import write_wav
 write_wav(Path(sys.argv[1]), (((i%257-128)*18/32768, (i%113-56)*46/32768) for i in range(96000)))
 PY
 status=0
-for mode in offline 1 4; do
-  args=()
-  if [[ "$mode" != offline ]]; then args=(--paced-instances "$mode"); fi
-  if [[ "$mode" == 4 ]]; then args+=(--single-reference "$work/1"); fi
-  if ! python3 -B native/tools/compare-vst3-releases.py build-compare/tone3000-render-model \
-    "$UPSTREAM_VST3" "$PORT_VST3" "$work/rig.state" "$work/rig.tonepreset" \
-    "$work/input.wav" "$work/$mode" "${args[@]}"; then
-    status=1
-    if [[ "$mode" == 1 ]]; then break; fi
-  fi
-done
+if ! python3 -B native/tools/compare-vst3-releases.py build-compare/tone3000-render-model \
+  "$UPSTREAM_VST3" "$PORT_VST3" "$work/rig.state" "$work/rig.tonepreset" \
+  "$work/input.wav" "$work/offline"
+then
+  status=1
+fi
+if test "$status" = 0 && ! python3 -B native/tools/compare-vst3-releases.py \
+  build-compare/tone3000-render-model "$UPSTREAM_VST3" "$PORT_VST3" \
+  "$work/rig.state" "$work/rig.tonepreset" "$work/input.wav" "$work/1" \
+  --paced-instances 1 --offline-reference "$work/offline"
+then
+  status=1
+fi
+if test "$status" = 0 && ! python3 -B native/tools/compare-vst3-releases.py \
+  build-compare/tone3000-render-model "$UPSTREAM_VST3" "$PORT_VST3" \
+  "$work/rig.state" "$work/rig.tonepreset" "$work/input.wav" "$work/4" \
+  --paced-instances 4 --offline-reference "$work/offline" \
+  --single-reference "$work/1"
+then
+  status=1
+fi
 echo "Results in $work"
 test "$status" = 0
 ```
@@ -297,6 +315,11 @@ The upstream v0.0.14 VST3 and the port at revision `7c8bd2c6f65f4d61c21dc8758e74
 The peak audio differences were −115.47 dBFS and −101.19 dBFS respectively. Plugin load measures instantiation. First editor content and live resize require a separate host capture.
 
 For a repeat with your own fixtures, load the same A2 capture and IR in both builds. Use a raw upstream VST3 component state containing that rig for `UPSTREAM_STATE`. Set `UPSTREAM` and `PORT` to the plugin bundles and `HOST` to the built `tone3000-render-model` executable. Repeat these invocations in ABBA order under similar host load. Each invocation writes float32 audio, callback durations in nanoseconds, and process metrics. Restore settling and silent preroll occur before timing.
+
+For an exact upstream-versus-port comparison, use the converted `.tonepreset`
+and the `compare-vst3-releases.py` driver in the release procedure above. The
+manual `--model` and `--cabinet` form below is a lower-level render example. It
+does not prove that the port's controls and saved rig match the upstream state.
 
 ```sh
 "$HOST" - "$INPUT" upstream.wav upstream.ns \
@@ -1189,18 +1212,27 @@ so that run provides no per-block GPU delivery or fallback evidence.
 
 ### Repeat a CPU factory comparison for a new release
 
-Run the driver once per matched rig using the upstream VST3 component state
+Run the driver first in offline mode using the upstream VST3 component state
 and the corresponding converted port preset. Supply the exact VST3 bundles
-from the releases under test and a fresh output directory.
+from the releases under test and fresh output directories. Use the offline
+summary as the reference for each paced measurement.
 
 ```sh
-python3 native/tools/compare-vst3-releases.py \
+set -e
+python3 -B native/tools/compare-vst3-releases.py \
   "$HOST" "$UPSTREAM_VST3" "$PORT_VST3" "$UPSTREAM_STATE" "$PORT_PRESET" \
-  "$INPUT_WAV" "$OUTPUT_DIR"
+  "$INPUT_WAV" "$OFFLINE_OUTPUT_DIR"
+
+python3 -B native/tools/compare-vst3-releases.py \
+  "$HOST" "$UPSTREAM_VST3" "$PORT_VST3" "$UPSTREAM_STATE" "$PORT_PRESET" \
+  "$INPUT_WAV" "$PACED_OUTPUT_DIR" --paced-instances 1 \
+  --offline-reference "$OFFLINE_OUTPUT_DIR"
 ```
 
-It runs two CPU ABBA rounds by default and records input and executable hashes
-alongside per-run logs. Supply a stereo WAV at 44.1, 48 or 96 kHz. The driver
+The driver runs two CPU ABBA rounds by default. It records the input,
+executable, bundle and output WAV hashes alongside the per-run logs. Offline
+comparisons accept stereo WAVs at 44.1, 48 or 96 kHz. For the paced example
+above, use a stereo 48 kHz float32 WAV for both commands. The driver
 checks each render against the input rate and frame count and includes the
 last partial callback. Callback p95 uses inclusive linear interpolation
 between observed durations. A single callback supplies its own p95. The driver
