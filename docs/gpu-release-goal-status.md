@@ -43,6 +43,22 @@ external build artifact and is not committed to Git. These merges preserve
 diagnostic CPU/API-wiring evidence only. They do not qualify A2 realtime GPU,
 live-host behavior, package provenance, signing, notarization or publication.
 
+## 2026-12-31 public SDK A2 capability scan
+
+The public Pulp v1.330.0 Darwin arm64 SDK archive was independently downloaded
+and matched its `SHA256SUMS` entry. The archive is 197,587,551 bytes with
+SHA-256 `e7cd70812ffde20404ec6ba63435abc5e3e8bb2869d1137490c31c9b42a1c050`.
+A bounded `strings` scan of `libpulp-gpu-audio.a` found `GpuA2Session`,
+`GpuA2CalibrationResult`, `A2StreamingBackend`, calibration-refusal, provider
+identity and A2 status symbols. The reusable transcript is
+`docs/release-evidence/receipts/v005-a2-sdk-1330-symbol-scan-20261231/sdk-symbol-scan.log`,
+1,547 bytes, SHA-256
+`71697e496ac2ec911b10f0c00517aad1c3b701afb195d9f58f89987cd4d56d62`.
+This confirms SDK capability and archive identity only. It does not establish
+calibration admission, realtime deadlines, GPU model execution, live hosts,
+signing, notarization or publication. Do not use it to claim A2 realtime
+support.
+
 ## 2026-12-30 live preflight and restore test merged
 
 The steward merged [the preflight and test repair](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/221)
