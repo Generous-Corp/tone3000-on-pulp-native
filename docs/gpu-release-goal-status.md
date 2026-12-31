@@ -422,7 +422,7 @@ is 2,261 bytes, SHA-256
 
 The [UI source](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/7d134ce11e14933de93000cdad468ade0a8093f7)
 recognizes a saved catalog entry without reading its password or renewing a
-token on startup. **Saved sign-in** identifies an entry. **Logout** appears
+token on startup. **Saved sign-in** identifies an entry. **Sign Out** appears
 after restoration. A plain Escape offered to the editor closes visible
 Settings. Embedded macOS delivery still needs live verification. The editor
 leaves keyboard ownership with the DAW.
