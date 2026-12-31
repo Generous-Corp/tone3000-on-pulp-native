@@ -25,6 +25,53 @@ REVIEWER = "independent-reviewer"
 RATES = (44_100, 48_000, 96_000)
 BLOCKS = (32, 64, 128)
 
+# Pinned directly from Clang's evaluated kWorkerTrialPlan in
+# native/tools/A2WorkerTrialPlan.hpp. Keep this independent of the Python
+# verifier, including the order, resampler phase and all per-lane counts.
+_PLAN_FIELDS = (
+    "tier", "sample_rate", "block_frames", "lanes", "measurement_seconds", "priority",
+    "outer_callbacks", "cumulative_outer_frames", "nominal_timer_offset_ns",
+    "expected_model_samples", "expected_model_quanta_per_lane", "expected_model_quanta_all_lanes",
+)
+_NATIVE_PLAN = (
+    ("lite", 44100, 64, 4, 180, True, 124032, 7938048, 180001088435, 8640053, 67500, 270000),
+    ("lite", 44100, 128, 4, 180, True, 62016, 7938048, 180001088435, 8640053, 67500, 270000),
+    ("lite", 96000, 32, 4, 180, True, 540000, 17280000, 180000000000, 8640000, 67500, 270000),
+    ("lite", 44100, 32, 1, 15, False, 20672, 661504, 15000090702, 720005, 5625, 5625),
+    ("lite", 44100, 32, 4, 60, False, 82688, 2646016, 60000362811, 2880018, 22500, 90000),
+    ("lite", 44100, 64, 1, 15, False, 10336, 661504, 15000090702, 720005, 5625, 5625),
+    ("lite", 44100, 128, 1, 15, False, 5168, 661504, 15000090702, 720005, 5625, 5625),
+    ("lite", 48000, 32, 1, 15, False, 22500, 720000, 15000000000, 720000, 5625, 5625),
+    ("lite", 48000, 32, 4, 60, False, 90000, 2880000, 60000000000, 2880000, 22500, 90000),
+    ("lite", 48000, 64, 1, 15, False, 11250, 720000, 15000000000, 720000, 5625, 5625),
+    ("lite", 48000, 64, 4, 60, False, 45000, 2880000, 60000000000, 2880000, 22500, 90000),
+    ("lite", 48000, 128, 1, 15, False, 5625, 720000, 15000000000, 720000, 5625, 5625),
+    ("lite", 48000, 128, 4, 60, False, 22500, 2880000, 60000000000, 2880000, 22500, 90000),
+    ("lite", 96000, 32, 1, 15, False, 45000, 1440000, 15000000000, 720000, 5625, 5625),
+    ("lite", 96000, 64, 1, 15, False, 22500, 1440000, 15000000000, 720000, 5625, 5625),
+    ("lite", 96000, 64, 4, 60, False, 90000, 5760000, 60000000000, 2880000, 22500, 90000),
+    ("lite", 96000, 128, 1, 15, False, 11250, 1440000, 15000000000, 720000, 5625, 5625),
+    ("lite", 96000, 128, 4, 60, False, 45000, 5760000, 60000000000, 2880000, 22500, 90000),
+    ("full", 44100, 32, 1, 15, False, 20672, 661504, 15000090702, 720005, 5625, 5625),
+    ("full", 44100, 32, 4, 60, False, 82688, 2646016, 60000362811, 2880018, 22500, 90000),
+    ("full", 44100, 64, 1, 15, False, 10336, 661504, 15000090702, 720005, 5625, 5625),
+    ("full", 44100, 64, 4, 60, False, 41344, 2646016, 60000362811, 2880018, 22500, 90000),
+    ("full", 44100, 128, 1, 15, False, 5168, 661504, 15000090702, 720005, 5625, 5625),
+    ("full", 44100, 128, 4, 60, False, 20672, 2646016, 60000362811, 2880018, 22500, 90000),
+    ("full", 48000, 32, 1, 15, False, 22500, 720000, 15000000000, 720000, 5625, 5625),
+    ("full", 48000, 32, 4, 60, False, 90000, 2880000, 60000000000, 2880000, 22500, 90000),
+    ("full", 48000, 64, 1, 15, False, 11250, 720000, 15000000000, 720000, 5625, 5625),
+    ("full", 48000, 64, 4, 60, False, 45000, 2880000, 60000000000, 2880000, 22500, 90000),
+    ("full", 48000, 128, 1, 15, False, 5625, 720000, 15000000000, 720000, 5625, 5625),
+    ("full", 48000, 128, 4, 60, False, 22500, 2880000, 60000000000, 2880000, 22500, 90000),
+    ("full", 96000, 32, 1, 15, False, 45000, 1440000, 15000000000, 720000, 5625, 5625),
+    ("full", 96000, 32, 4, 60, False, 180000, 5760000, 60000000000, 2880000, 22500, 90000),
+    ("full", 96000, 64, 1, 15, False, 22500, 1440000, 15000000000, 720000, 5625, 5625),
+    ("full", 96000, 64, 4, 60, False, 90000, 5760000, 60000000000, 2880000, 22500, 90000),
+    ("full", 96000, 128, 1, 15, False, 11250, 1440000, 15000000000, 720000, 5625, 5625),
+    ("full", 96000, 128, 4, 60, False, 45000, 5760000, 60000000000, 2880000, 22500, 90000),
+)
+
 
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -104,7 +151,8 @@ def _fixture():
     }
     records = {names[tier]: calibration_values[tier] for tier in ("lite", "full")}
     trials = []
-    for index, row in enumerate(verifier._PLAN):
+    for index, values in enumerate(_NATIVE_PLAN):
+        row = dict(zip(_PLAN_FIELDS, values, strict=True))
         trials.append(_plan_trial(row, calibration_digests[row["tier"]], index))
     worker = {
         "schema": verifier._WORKER_SCHEMA,
@@ -202,15 +250,15 @@ class WorkerReviewTests(unittest.TestCase):
         self.verify()
 
     def test_plan_matches_native_reference(self):
-        # Independent reference values from native/tools/test-a2-worker-plan.cpp.
-        plan = verifier._PLAN
-        shapes = [(tier, rate, block, lanes) for tier in ("lite", "full") for rate in RATES
-                  for block in BLOCKS for lanes in (1, 4)]
-        indexes = [shapes.index((r["tier"], r["sample_rate"], r["block_frames"], r["lanes"])) for r in plan]
-        self.assertEqual(indexes, [3, 5, 13, *[i for i in range(36) if i not in (3, 5, 13)]])
-        self.assertEqual(sum(r["outer_callbacks"] for r in plan), 2_027_042)
-        self.assertEqual(plan[1]["expected_model_samples"], 8_640_053)
-        self.assertEqual(plan[3]["nominal_timer_offset_ns"], 15_000_090_702)
+        self.assertEqual(len(verifier._PLAN), 36)
+        self.assertEqual(len(_NATIVE_PLAN), 36)
+        for i, (actual, values) in enumerate(zip(verifier._PLAN, _NATIVE_PLAN)):
+            self.assertEqual(set(actual), set(_PLAN_FIELDS))
+            for field, expected in zip(_PLAN_FIELDS, values, strict=True):
+                with self.subTest(index=i, field=field):
+                    self.assertIs(type(actual[field]), type(expected))
+                    self.assertEqual(actual[field], expected)
+        self.assertEqual(sum(r["outer_callbacks"] for r in verifier._PLAN), 2_027_042)
         self.assertEqual(verifier._expected_model_samples(44_100, 32, 6), 210)
 
     def test_exact_plan_order_and_nominal_counts_are_required(self):
