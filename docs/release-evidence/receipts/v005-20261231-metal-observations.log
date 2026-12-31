@@ -1,0 +1,22 @@
+PRIVATE TRACE ONLY. Metal trace. No live audio, no pass/fail or release timing. Target stdout was empty. GPU dates from active compute intervals only.
+Submission matched by same target thread and exactly one application command buffer submission end within the paired signposts. Joined by command buffer ID to device and completion. Rejected ambiguous/unobserved rows.
+Warmup excluded. Counts by lane [(1, 675), (2, 675), (3, 675), (4, 675)]
+signpost triplets 2900 refusal events 0 live 2700 matched 2518 unknown 182 {'missing_compute_interval': 55, 'no_unique_same_thread_submission': 127}
+Observed post-warmup submission to terminal durations, all lanes, p50 p95 p99 max in microseconds. Percentiles use nearest rank.
+all 792.917 2133.333 3443.833 7460.083
+Matched subset only
+start_to_gpu 346.333 1078.458 1956.167 4727.333
+commit_to_gpu 273.541 1001.959 1899.875 4635.791
+gpu_elapsed 83.958 116.208 155.041 239.250
+end_to_completion 132.958 467.458 1046.792 3583.958
+completion_to_receipt 263.750 628.125 677.292 1094.709
+end_to_receipt 399.125 983.666 1463.125 3719.375
+start_to_receipt 792.500 2124.333 3442.625 7460.083
+Longest 6 matched cases in trace-relative nanoseconds. Other channel counts indicate temporal overlap only.
+lane seq submit_start commit submit_return compute_start compute_end completed terminal refusal other_channels_overlapping_commit_to_start
+3 245 2934367833 2934459375 2934490833 2939095166 2939178708 2941578125 2941827916 None {'Fragment': 27, 'Vertex': 20}
+4 385 3307703500 3307758291 3307776791 3310088166 3310169625 3313228375 3313799708 None {'Vertex': 48, 'Fragment': 48}
+1 346 3203682625 3203753291 3203770833 3204692250 3204780583 3208364541 3208499958 None {}
+2 372 3273026250 3273081250 3273098625 3274810875 3274894833 3276745291 3277840000 None {'Vertex': 2, 'Fragment': 2}
+2 346 3203693083 3203753083 3203770291 3204771541 3204858458 3208336541 3208492208 None {}
+1 459 3505015166 3505085250 3505103375 3506806375 3506884875 3508696666 3509166958 None {'Vertex': 39, 'Fragment': 39}

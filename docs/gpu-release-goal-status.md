@@ -23,6 +23,61 @@ pin is unset. [Pulp 1.332.0](https://github.com/Generous-Corp/pulp/releases/tag/
 predates the HTTPS repair. Check the next official archive for that merge,
 its locked Vellum release, provider identity and forbidden markers.
 
+The [publication verifier](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/262) passed all seven checks and
+Astra review on the [reviewed revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/31e5d725961600e4f7fcfc157300baa466da871c).
+The publication, live receipt and checklist suites passed 150 tests. Log
+SHA-256 `5a68acfad320e4a1b552a3ff42e2370b876c9169ea3c53a8738e9d8c587b33f0`.
+The installer, repository release, source, public assets and baseline,
+Lite and Full host collections must agree. The SDK and Dawn approval
+are still open. [Pulp's next version change](https://github.com/Generous-Corp/pulp/pull/14612)
+alone cannot qualify an SDK.
+
+### Comparison with the original
+
+The [benchmark checks](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/260) [merged](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/b7ccbc2fca4be3c1d01bbe659d3ea13fb3a2d207).
+All four files match the [reviewed revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/d13494a110f2a2b5f44a94664ddef74f1a75bc88).
+Each comparison checks CPU mode, instance counts and repeatable offline
+references. The time budget uses the actual length of each callback.
+Each four-instance run needs a passing one-instance result first.
+
+The [stereo input change](https://github.com/Generous-Corp/tone3000-on-pulp-native/pull/261) takes the left channel before
+the head for newly converted stereo branches. Unflagged saved rigs retain
+their original average. The [reviewed revision](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/ac7bf4afc4f0588413d62fccbe0c8d7543bd9e23)
+passed Astra review, all seven CI checks, 249 governed build steps, two
+scans of 117 SDK libraries, registered client checks and native input,
+meter and state tests at 44.1, 48 and 96 kHz. The four Python suites
+passed 3, 26, 35 and 31 tests. Build and test log SHA-256 values were
+`cbbc7596e7bae189566fc9e24a4f5232292412c07291892165b8975819c36c67` and
+`71547f4fdaf4a8ffd6e28cea8ddeac7fd6c5aeeed938f5999cfb71ad537da451`.
+The five rehearsal [stereo executables](release-evidence/receipts/v005-20261231-stereo-executables.log) have manifest SHA-256
+`cd2121d7c6bc2ea60fde9a4840ee96a1eb16cd6c5fb414c4e7652f1b9cc11575`.
+
+The separate [factory comparison](release-evidence/receipts/v005-20261231-factory-comparison.log) has SHA-256
+`ce778ee05b85f8f6c84ce6801c537745856eb879862448e0cd1a1ea6ebfe08ea`.
+Two CPU-only M3 runs compared the original v0.0.14 VST3 with an
+[earlier build](https://github.com/Generous-Corp/tone3000-on-pulp-native/commit/5dc2b9f26aeec3f80803b11ff0c9e2521ac2cca1)
+with identical DSP source on the rehearsal SDK. The eight deterministic
+presets passed the −95 dBFS offline limit in both runs. Dumble Spread uses
+independent Wobble modulation and was excluded. At 48 kHz and 128 frames
+the port used less median render CPU in all 24 paced comparisons, but
+missed deadlines in both runs. Solo checks passed for both builds on
+three of eight rigs, then five of eight. None of the eight subsequent
+four-instance comparisons cleared timing on both builds.
+
+| Instances | Comparisons | Original missed deadlines | Port missed deadlines |
+| --- | ---: | ---: | ---: |
+| One | 16 | 11 | 29 |
+| Four | 8 | 152 | 88 |
+
+The [callback phases](release-evidence/receipts/v005-20261231-callback-phases.log) receipt has SHA-256
+`82fcb53be24a64357499cb471aef407766bda9226531586eac592d06df2a70da`.
+Across 320 files and 240,000 callbacks, three rigs showed a repeating
+cost every fourth block. In paced solo runs the ratio of that median to
+the other blocks was 7.80 for Stereo Crunch Verb, 3.57 for Marshall
+Bluesbreaker and 2.30 for Dual Orange Merge. The original ratios were
+1.02, 1.01 and 1.00. Compare long impulse response schedules and verify
+full tails before attributing the cause or claiming an improvement.
+
 ### Catalog and package checks
 
 The registered client configuration matched all five signed v0.0.4
@@ -219,6 +274,34 @@ and 107 Python tests. The before and after log SHA-256 values were
 `7dfc7dde4bf9702682521e376dde494729a34b955074f4479b8a74e198bdb6e6` and
 `b14396b7280c26cfbe127075f556d4c4e9eaef6cdbe09a327ffb014af0096cd8`.
 The harness fixes leave the measured failures in the record.
+
+### A2 Metal trace
+
+An interrupted 44.1 kHz capture did not yield a readable trace. The
+shorter Lite run at 48 kHz, 64 frames and four lanes recorded no refusal.
+The target wrote no stdout. Its signposts and the [metal observations](release-evidence/receipts/v005-20261231-metal-observations.log)
+(SHA-256 `0ca321fd22290683a78150e6f89535494812480f82a0ae3e8fa3020f3ffbba15`)
+matched 2,518 of 2,700 post-warmup submissions to GPU intervals.
+The other 182 were ambiguous or missing. Median times in the matched
+subset were 346.333 µs from submit to GPU start, 83.958 µs for GPU work
+and 399.125 µs from GPU end to host receipt. The longest observed
+submit-to-receipt time was 7.460 ms. This explains no specific refusal.
+The private interval digest was
+`4f523169ad19179c273cbb6af4b7ceaa13dcf00c6821412a8edecbb91ed7d6af`.
+
+A later harness revision fixed the first refusal sequence calculation
+when warmup markers precede live input. Its regression test failed before
+the fix, then passed alongside 107 Python tests. The red and green build
+log SHA-256 values were
+`0cc6b54e2d31e970f5241abdf1882caec0ba82efa603b9e71754f49d08c2b1f7` and
+`f8f01684171e8aca84ac60b4c48fb9a70f7934d983468c98520f43a9ce025578`.
+The corrected diagnostic kit manifest had SHA-256
+`4ac4cb206f7c9a630b0e66a8cd18b9eec95a1c69dc5fc5ea0dc1f24c4d8f0136`.
+The provider owner requested five untraced Lite runs at 44.1 kHz and
+128 frames with four lanes once the one-minute load falls below 30.
+Trace that case only after a refusal. Keep the provider, five-block
+lead and slot count unchanged. Neither the trace nor the synthetic
+callbacks qualify A2 for release.
 
 ## 2026-12-31 public v0.0.4 reconciliation
 
