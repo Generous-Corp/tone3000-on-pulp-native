@@ -379,6 +379,57 @@ class WorkerReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify()
 
+    def assert_incomplete_tier(self, entry):
+        # Exercise both the public API with fresh pins and the independent
+        # release check, even though the generator already rejects missing keys.
+        with self.assertRaises(ValueError):
+            self.verify()
+        name = entry["filename"]
+        cells = json.loads(self.records[name])["cells"]
+        with self.assertRaises(ValueError):
+            verifier._require_tier_coverage(name, cells, entry["timings"])
+
+    def test_missing_duplicate_and_incomplete_timing_rows_in_either_tier(self):
+        for entry in self.timing["records"]:
+            rows = entry["timings"]
+            last = rows.pop()
+            with self.subTest(tier=entry["filename"], missing="row"):
+                self.assert_incomplete_tier(entry)
+            rows.append(rows[0])
+            with self.subTest(tier=entry["filename"], duplicate="row"):
+                self.assert_incomplete_tier(entry)
+            rows.append(last)
+            with self.subTest(tier=entry["filename"], extra="row"):
+                self.assert_incomplete_tier(entry)
+            rows.pop()
+            for lane in ("single", "four"):
+                rows[-1] = {key: value for key, value in last.items() if key != lane}
+                with self.subTest(tier=entry["filename"], missing=lane):
+                    self.assert_incomplete_tier(entry)
+            rows[-1] = last
+        self.verify()
+
+    def test_missing_or_duplicate_calibration_keys_in_either_tier(self):
+        for entry in self.timing["records"]:
+            name = entry["filename"]
+            tier = json.loads(self.records[name])["model"]["kind"]
+            original = json.loads(self.records[name])["cells"]
+            self.replace_record(tier, lambda record: record["cells"].append(original[0]))
+            with self.subTest(tier=tier, extra="cell"):
+                self.assert_incomplete_tier(entry)
+            for index in range(len(original)):
+                cells = original.copy()
+                cells.pop(index)
+                self.replace_record(tier, lambda record: record.update(cells=cells))
+                with self.subTest(tier=tier, missing=index):
+                    self.assert_incomplete_tier(entry)
+                cells.append(cells[-1])
+                self.replace_record(tier, lambda record: record.update(cells=cells))
+                with self.subTest(tier=tier, duplicate=index):
+                    self.assert_incomplete_tier(entry)
+            self.replace_record(tier, lambda record: record.update(cells=original))
+        self.verify()
+
     def test_one_real_calibration_failure_rejects_the_full_review(self):
         def fail(record):
             record["cells"][5].update(passed=False, paced_callbacks=0, missed=1, delivery_us=[],

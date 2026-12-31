@@ -33,6 +33,9 @@ _RATES = (44_100, 48_000, 96_000)
 _BLOCKS = (32, 64, 128)
 _LANES = (1, 4)
 _MODEL_QUANTUM_FRAMES = 128
+_REQUIRED_WINDOWS = frozenset(product(_RATES, _BLOCKS))
+_REQUIRED_CELLS = (frozenset((rate, block, 4) for rate, block in _REQUIRED_WINDOWS)
+                   | frozenset((rate, 128, 1) for rate in _RATES))
 
 _DIAGNOSTIC_FIELDS = (
     "deadline_misses",
@@ -150,6 +153,20 @@ def _validate_trials(trials: Any, pins: dict[str, str]) -> tuple[dict[_Shape, in
     return gaps, _ceil_div(global_max * 120, 100)
 
 
+def _require_tier_coverage(filename: str, cells: list[dict[str, Any]], rows: list[dict[str, Any]]) -> None:
+    """Require a complete, measured release matrix even if the generator evolves."""
+    cell_keys = {(c["host_sample_rate"], c["host_block_size"], c["instances"]) for c in cells}
+    if len(cells) != len(_REQUIRED_CELLS) or cell_keys != _REQUIRED_CELLS:
+        raise ValueError(f"{filename} requires 9 four-stream cells and 3 single-stream baselines")
+    if not all(cell["passed"] is True for cell in cells):
+        raise ValueError(f"{filename} has a failed calibration cell")
+    windows = {(row["sample_rate"], row["block_frames"]) for row in rows}
+    if len(rows) != len(_REQUIRED_WINDOWS) or windows != _REQUIRED_WINDOWS:
+        raise ValueError(f"{filename} requires 9 unique timing windows")
+    for row in rows:
+        _keys(row, {"sample_rate", "block_frames", "single", "four"}, f"{filename} measured timing")
+
+
 def _verify_measurements(worker: dict[str, Any], timing: bytes, records: dict[str, bytes]) -> tuple[int, int]:
     machine = _keys(worker["machine"], {"hardware_model", "macos_build"}, "worker machine")
     if (machine["hardware_model"], machine["macos_build"]) != _TARGET:
@@ -182,10 +199,9 @@ def _verify_measurements(worker: dict[str, Any], timing: bytes, records: dict[st
         stamps = record["sdk"]
         if (stamps["revision"], stamps["dawn_revision"]) != _SDK_STAMPS[1:]:
             raise ValueError(f"{filename} has unapproved Pulp or Dawn stamps")
-        # The generator allows partial coverage. This release needs every
-        # baseline, every four-stream cell and all nine selectable windows.
-        if not all(cell["passed"] for cell in record["cells"]):
-            raise ValueError(f"{filename} has a failed calibration cell")
+        # The generator validates complete keys but permits failed cells and
+        # worker exclusions. This release needs measured pairs at every key.
+        _require_tier_coverage(filename, record["cells"], rows)
         for row in rows:
             rate, block = row["sample_rate"], row["block_frames"]
             if not _has_selectable_timing_pair(record, [row]):
