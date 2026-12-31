@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+from argparse import Namespace
 from pathlib import Path
 import plistlib
 import shutil
@@ -150,6 +151,14 @@ class PreflightBOMChecks(unittest.TestCase):
                         stage.preflight_bom(root)
                     self.assertEqual(str(caught.exception), expected)
                     self.assertEqual(run.call_count, 3)
+
+
+class ReleaseVersionChecks(unittest.TestCase):
+    def test_default_and_explicit_versions(self):
+        self.assertEqual(stage.release_version(Namespace()), gate.VERSION)
+        self.assertEqual(stage.release_version(Namespace(release_version="0.0.5")), "0.0.5")
+        with self.assertRaisesRegex(ValueError, "invalid release version"):
+            stage.release_version(Namespace(release_version="0.0.5-dev"))
 
 
 class StageChecks(SDKFixture):
