@@ -392,6 +392,28 @@ struct LevelControlsTestAccess {
       if (account->label() != "Logout" || !session.signOut())
         throw std::runtime_error("failed to sign out the shared account");
       clickAccount(); // signOutCatalog throws if this stale Logout is dispatched.
+
+      // Repeat through the actual header menu before this editor's next idle.
+      // Both openCatalog and signOutCatalog reject real work in this harness.
+      editor.catalog_->set_visible(false);
+      auto& main = *editor.main_;
+      main.set_visible(true);
+      for (const bool login : {true, false}) {
+        editor.catalogAuth_.showSession();
+        editor.showAccountMenu();
+        editor.layout_children_if_needed();
+        auto* row = MainScreenTestAccess::accountRow(main);
+        if (!row || main.hit_test({905, 116}) != row || row->label() != (login ? "Login" : "Logout"))
+          throw std::runtime_error("missing shared account menu action");
+        if (!(login ? session.accept({"offline", "fixture"}) : session.signOut()))
+          throw std::runtime_error("failed to change account in peer editor");
+        const vellum::view::Point center{row->local_bounds().width / 2, row->local_bounds().height / 2};
+        row->on_mouse_down(center);
+        row->on_mouse_up(center);
+        if (main.hit_test({905, 116}) == row || !main.visible() || editor.catalog_->visible() ||
+            editor.signIn_->visible() || requests || editor.catalogLogin_.take(false, false))
+          throw std::runtime_error("stale account menu action did not dismiss safely");
+      }
     }
   }
 };

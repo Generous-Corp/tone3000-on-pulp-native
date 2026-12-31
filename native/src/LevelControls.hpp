@@ -1039,6 +1039,7 @@ private:
   }
 
   void openCatalog(CatalogPurpose purpose = CatalogPurpose::browse) {
+    if (offlineTierTest_) throw std::logic_error("the harness must not start a catalog request");
     catalogReplace_ = purpose == CatalogPurpose::replace ? processor_.catalogReplaceTarget(selected_) : std::nullopt;
     if (purpose == CatalogPurpose::replace && !catalogReplace_) {
       showMainNotice("The selected block is no longer available");
