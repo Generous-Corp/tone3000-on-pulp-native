@@ -124,12 +124,26 @@ class LiveHostPreflight(unittest.TestCase):
                              (verify_v004_publication.main, "--checksum-id"),
                              (derive_live_fixture.main, None)):
             argv = ([option] if option else []) + ["private-canary"]
-            with self.subTest(cli=main.__module__, option=option), redirect_stderr(io.StringIO()) as err:
+            with self.subTest(cli=main.__module__, option=option), redirect_stderr(io.StringIO()) as err, \
+                    mock.patch("sys.argv", ["private-canary-program", *argv]):
                 with self.assertRaises(SystemExit) as failure:
                     main(argv)
                 self.assertEqual(failure.exception.code, 2)
                 self.assertNotIn("private-canary", err.getvalue())
                 self.assertIn("invalid evidence arguments", err.getvalue())
+
+    def test_producer_private_cli_diagnostics(self):
+        import produce_live_a2_capture as producer
+        argv = ["private-canary-program", "--tools-dir", ".", "--out", "result"]
+        for role in ("receipt", "observed-cell", "schedule", "source-trace", "audio-map", "raw-lane"):
+            argv.extend(["--" + role, role + ".json", "--" + role + "-sha256", "a" * 64])
+        argv.append("--private-canary-option")
+        with mock.patch("sys.argv", argv), redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit) as failure:
+                producer.main()
+        self.assertEqual(failure.exception.code, 2)
+        self.assertNotIn("private-canary", err.getvalue())
+        self.assertIn("produce_live_a2_capture.py: error: invalid evidence arguments", err.getvalue())
 
     def test_v005_baseline_all_five_formats_pending(self):
         self.prepare_v005()

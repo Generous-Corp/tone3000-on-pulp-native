@@ -321,6 +321,44 @@ class QuadReplay(unittest.TestCase):
                 else:
                     self.check()
 
+    def test_nonquad_exporter_id_widths(self):
+        # Reuse the four synchronized lanes and their audio. Only a four-lane
+        # Standalone recording uses the narrower recorder IDs.
+        from copy import deepcopy
+        maximum = (1 << 63) - 1
+        for fmt, host, count in (("VST3", "reaper", 4), ("Standalone", "standalone", 1)):
+            receipt, observed, raws, schedule, source, audio, _ = deepcopy(self.case)
+            for record in (receipt, observed["cell"]):
+                record.update(format=fmt, host=host, instance_count=count)
+            for lanes in (raws, observed["lanes"], audio["lanes"], receipt["a2_instance_bindings"],
+                          receipt["a2_lane_evidence"]):
+                del lanes[count:]
+            for binding in receipt["a2_instance_bindings"]:
+                del binding["processor_id"], binding["process_id"]
+            for trace in (schedule, source):
+                trace.update(format=fmt, host=host, source_kind=producer.FORMATS[fmt])
+                for cycle in trace["cycles"]:
+                    del cycle["members"][count:]
+            for owner, instance, reason in ((maximum, maximum, None),
+                                            (maximum + 1, maximum, "invalid process ID"),
+                                            (maximum, maximum + 1, "invalid instance ID")):
+                with self.subTest(fmt=fmt, count=count, owner=owner, instance=instance):
+                    for record in (receipt["loaded_module_identity"], observed, schedule, source, *raws):
+                        record["process_id"] = owner
+                    raws[-1]["instance_id"] = instance
+                    for trace in (schedule, source):
+                        for cycle in trace["cycles"]:
+                            cycle["members"][-1]["instance_id"] = instance
+                    pin = schedule["source_artifact_sha256"] = sha(raw_bytes(source))
+                    args = (receipt, observed, raws, schedule, source, audio, pin, replay.TOOLS)
+                    if reason:
+                        with self.assertRaisesRegex(ValueError, reason):
+                            producer.produce(*args, expected_source_sha=self.source_pin)
+                    else:
+                        capture = json.loads(producer.produce(*args, expected_source_sha=self.source_pin))
+                        self.assertEqual(capture["process_id"], maximum)
+                        self.assertEqual(len(capture["lanes"]), count)
+
     def test_quad_clock_fields_are_bounded_before_comparison(self):
         # Isolate the raw checker's inputs. The outer schedule and arm time also
         # pass earlier validation in produce(), so exercise their second use here.

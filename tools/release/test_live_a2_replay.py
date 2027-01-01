@@ -195,6 +195,8 @@ class Replay(unittest.TestCase):
         receipt = json.loads(Path(item["receipt"]).read_bytes())
         maximum = (1 << 32) - 1
         for owner, processor, reason in ((maximum, maximum, None),
+                                          (0, maximum, "loaded app process"),
+                                          (-1, maximum, "loaded app process"),
                                           (maximum + 1, maximum, "loaded app process"),
                                           (maximum, maximum + 1, "distinct positive processor IDs")):
             with self.subTest(owner=owner, processor=processor):
@@ -253,6 +255,21 @@ class Replay(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "invalid " + label):
                     self.check()
                 schedule["monotonic_epoch_ns"] = trace["monotonic_epoch_ns"] = 10_000_000_000
+
+    def test_repinned_steady_sample_type(self):
+        # Both bad values compare equal to the integers in the independent trace.
+        for index, value in ((0, False), (17, float(17 * 128))):
+            row = self.raw["callbacks"][index]
+            original = row["steady_sample"]
+            self.assertEqual(original, value)
+            with self.subTest(index=index):
+                row["steady_sample"] = value
+                self.repin_raw()
+                with self.assertRaisesRegex(ValueError, "invalid raw steady_sample"):
+                    self.check()
+                row["steady_sample"] = original
+                self.repin_raw()
+                self.check()
 
     def test_repinned_native_callback_fields(self):
         # Block stores signed host time and position, even when marked unavailable.
@@ -391,6 +408,7 @@ class Replay(unittest.TestCase):
 
     def test_live_media_limits_precede_read(self):
         import live_tiers
+        self.assertEqual(live_tiers.MEDIA_LIMIT, 512 * 1024 * 1024)
         path = self.sample.root / "private-media"
         with path.open("wb") as stream:
             stream.truncate(512 * 1024 * 1024 + 1)
@@ -410,6 +428,30 @@ class Replay(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "^host Info.plist is too large or changed while reading$"):
             gate.check_host(f.manifests["VST3"], self.receipt, "VST3", release_version="0.0.5")
 
+    def test_plugin_plist_boundary_after_bundle_fingerprinting(self):
+        import plistlib
+        bundle = gate.INSTALLED["VST3"]
+        path = bundle / "Contents/Info.plist"
+        info = plistlib.loads(path.read_bytes())
+        xml = plistlib.dumps(info)
+        manifest = self.sample.manifests["VST3"]
+        approved = self.sample.approved
+        for size in (65536, 65537):
+            with self.subTest(size=size):
+                data = xml.ljust(size)
+                self.assertEqual(len(data), size)
+                self.assertEqual(plistlib.loads(data), info)
+                path.write_bytes(data)
+                digest = gate.bundle_sha256(bundle)
+                manifest["plugin"]["sha256"] = approved.bundle_sha256_by_format["VST3"] = digest
+                self.receipt["plugin_bundle_sha256"] = digest
+                self.receipt["loaded_module_identity"]["bundle_sha256"] = digest
+                if size == 65536:
+                    gate.check_installed(approved, manifest, self.receipt, "VST3")
+                else:
+                    with self.assertRaisesRegex(ValueError, r"^plug-in Info\.plist is too large or changed while reading$"):
+                        gate.check_installed(approved, manifest, self.receipt, "VST3")
+
     def test_bundle_limit_precedes_payload_and_module_reads(self):
         bundle = self.sample.root / "private.app"
         bundle.mkdir()
@@ -420,6 +462,42 @@ class Replay(unittest.TestCase):
             with self.subTest(read=read), mock.patch("os.fdopen", side_effect=AssertionError("read executable")), \
                     self.assertRaisesRegex(ValueError, "^bundle file is too large or changed while reading$"):
                 read()
+
+    def test_bundle_payload_budget_spans_nested_siblings_before_read(self):
+        import tone3000_bundle_hash as bundles
+        root = self.sample.root / "budget.app"
+        for name in ("first", "second", "third"):
+            directory = root / name / "nested"
+            directory.mkdir(parents=True)
+            (directory / "binary").write_bytes(b"abcd")
+        digest = gate.bundle_sha256(root)
+        with mock.patch.object(bundles, "MAX_BUNDLE_BYTES", 12, create=True):
+            self.assertEqual(gate.bundle_sha256(root), digest)
+        for limit, reads in ((11, 2), (7, 1), (3, 0)):
+            observer = mock.Mock()
+            with self.subTest(limit=limit), mock.patch.object(bundles, "MAX_BUNDLE_BYTES", limit, create=True), \
+                    mock.patch.object(bundles, "_read_regular_file_at", wraps=bundles._read_regular_file_at) as read:
+                with self.assertRaisesRegex(ValueError, "^bundle payload exceeds size limit$"):
+                    gate.bundle_sha256(root, observe=observer)
+                self.assertEqual(read.call_count, reads)
+                observer.assert_not_called()
+        self.assertEqual(getattr(bundles, "MAX_BUNDLE_BYTES", None), 1 << 30)
+
+    def test_bundle_budget_includes_link_target_bytes_and_repeated_files(self):
+        import os
+        import tone3000_bundle_hash as bundles
+        root = self.sample.root / "budget.app"
+        root.mkdir()
+        (root / "binary").write_bytes(b"abcd")
+        os.link(root / "binary", root / "again")
+        (root / "link").symlink_to("binary")
+        expected = gate.bundle_sha256(root)
+        with mock.patch.object(bundles, "MAX_BUNDLE_BYTES", 14, create=True):
+            self.assertEqual(gate.bundle_sha256(root), expected)
+        with mock.patch.object(bundles, "MAX_BUNDLE_BYTES", 13, create=True), \
+                self.assertRaisesRegex(ValueError, "^bundle payload exceeds size limit$"):
+            gate.bundle_sha256(root)
+        self.assertEqual(gate.bundle_sha256(root), expected)
 
     def test_no_unbounded_read_after_stat(self):
         import os
