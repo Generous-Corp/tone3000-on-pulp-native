@@ -186,44 +186,76 @@ def build(source_path: Path, out_dir: Path, record_path: Path, *, expected_sha25
     return record
 
 
+def _exact_int(value, label):
+    if type(value) is not int or value < 0:
+        raise FixtureError(f"{label} must be a whole number, not {value!r}")
+    return value
+
+
+def _check_row(row, label, *, rate, channels=2):
+    if not isinstance(row, dict):
+        raise FixtureError(f"{label} is not an object")
+    for key in ("sample_rate", "channels", "frames"):
+        _exact_int(row.get(key), f"{label} {key}")
+    if row["sample_rate"] != rate or row["channels"] != channels:
+        raise FixtureError(f"{label} must be {rate} Hz with {channels} channels, not "
+                           f"{row['sample_rate']} Hz with {row['channels']}")
+    if row["frames"] == 0:
+        raise FixtureError(f"{label} has no frames")
+
+
 def verify(record_path: Path, out_dir: Path, source_path: Path | None = None, *, rebuild: bool = False,
            expected_sha256: str = PINNED_FIXTURE_SHA256):
-    """Refuse unless every derived file matches its record. With a source, also rederive and compare."""
+    """Refuse unless every derived file matches its record. With a source, also rederive and compare.
+
+    Every rate, channel count and frame count in the record must be an exact integer, must be the
+    one this chain defines, and must agree with the bytes of the file it describes."""
     record = json.loads(record_path.read_text())
-    if record.get("schema") != SCHEMA or record.get("method") != METHOD:
+    if not isinstance(record, dict) or record.get("schema") != SCHEMA or record.get("method") != METHOD:
         raise FixtureError("the record is not this tool's schema and method")
-    if record["original"]["sha256"] != expected_sha256:
+    original = record.get("original")
+    _check_row(original, "the original", rate=SOURCE_RATE)
+    if original.get("sha256") != expected_sha256:
         raise FixtureError("the record's original is not the pinned fixture")
-    if [row.get("sample_rate") for row in record["derived"]] != list(TARGETS):
+    derived = record.get("derived")
+    if not isinstance(derived, list) or len(derived) != len(TARGETS):
         raise FixtureError("the record must list the 44100 and 96000 Hz files")
-    for row in record["derived"]:
+    for row, target in zip(derived, TARGETS):
+        _check_row(row, f"the {target} Hz row", rate=target)
+        if row["frames"] != original["frames"] * target // SOURCE_RATE:
+            raise FixtureError(f"the {target} Hz row's frame count does not follow from the original's")
+    for row, target in zip(derived, TARGETS):
         path = out_dir / row["file"]
         data = path.read_bytes()
         if sha256(data) != row["sha256"]:
             raise FixtureError(f"{row['file']} does not match the record's SHA-256")
-        rate, frames = _float_wav_shape(data)
-        if (rate, frames) != (row["sample_rate"], row["frames"]):
-            raise FixtureError(f"{row['file']} does not match the record's rate or frame count")
+        rate, channels, frames = _float_wav_shape(data)
+        if (rate, channels, frames) != (row["sample_rate"], row["channels"], row["frames"]):
+            raise FixtureError(f"{row['file']} does not match the record's rate, channels or frame count")
+    if source_path is not None:
+        source = source_path.read_bytes()
+        rate, channels, samples = check_source(source, expected_sha256)
+        if (sha256(source), rate, channels, len(samples[0])) != (
+                original["sha256"], original["sample_rate"], original["channels"], original["frames"]):
+            raise FixtureError("the source differs from the record's original")
     if rebuild:
         if source_path is None:
             raise FixtureError("--rebuild needs --source")
-        source = source_path.read_bytes()
-        rate, _, channels = check_source(source, expected_sha256)
-        if sha256(source) != record["original"]["sha256"] or len(channels[0]) != record["original"]["frames"]:
-            raise FixtureError("the source differs from the record's original")
-        for row in record["derived"]:
+        for row in derived:
             if derive(source, row["sample_rate"]) != (out_dir / row["file"]).read_bytes():
                 raise FixtureError(f"{row['file']} is not what the method derives from the source")
     return record
 
 
 def _float_wav_shape(data: bytes):
+    """Return (rate, channels, frames) from a derived file's own header and data length."""
     if len(data) < 44 or data[:4] != b"RIFF" or data[36:40] != b"data":
         raise FixtureError("not a derived fixture file")
     code, channels, rate = struct.unpack_from("<HHI", data, 20)
-    if (code, channels) != (3, 2) or (len(data) - 44) % 8 or struct.unpack_from("<I", data, 40)[0] != len(data) - 44:
+    if code != 3 or channels != 2 or (len(data) - 44) % (4 * channels) \
+            or struct.unpack_from("<I", data, 40)[0] != len(data) - 44:
         raise FixtureError("a derived fixture must be float32 stereo")
-    return rate, (len(data) - 44) // 8
+    return rate, channels, (len(data) - 44) // (4 * channels)
 
 
 def main(argv=None):
@@ -244,7 +276,7 @@ def main(argv=None):
             record = build(args.source, args.out_dir, args.record)
         else:
             record = verify(args.record, args.out_dir, args.source, rebuild=args.rebuild)
-    except (FixtureError, OSError, ValueError, KeyError, struct.error) as error:
+    except (FixtureError, OSError, ValueError, KeyError, TypeError, struct.error) as error:
         print(f"refused: {error}", file=sys.stderr)
         return 2
     print(json.dumps(record["derived"], indent=2))

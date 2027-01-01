@@ -132,6 +132,94 @@ def direct(samples, rate):
     return out
 
 
+class RecordContradictions(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(dir=Path(__file__).parent))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.dir, ignore_errors=True))
+        self.source = self.dir / "source.wav"
+        self.source.write_bytes(wav(frames=320))
+        self.pin = tool.sha256(self.source.read_bytes())
+        self.record = self.dir / "record.json"
+        tool.build(self.source, self.dir, self.record, expected_sha256=self.pin)
+        self.clean = json.loads(self.record.read_text())
+        self.check(self.clean, rebuild=True)
+
+    def check(self, data, rebuild=True):
+        self.record.write_text(json.dumps(data))
+        return tool.verify(self.record, self.dir, self.source if rebuild else None, rebuild=rebuild,
+                           expected_sha256=self.pin)
+
+    def mutated(self, where, key, value):
+        data = json.loads(json.dumps(self.clean))
+        (data["original"] if where is None else data["derived"][where])[key] = value
+        return data
+
+    def test_wrong_values_and_types_in_every_row_are_refused_with_or_without_a_rebuild(self):
+        cases = [(None, "sample_rate", 44100), (None, "sample_rate", 48000.0), (None, "sample_rate", True),
+                 (None, "sample_rate", "48000"), (None, "sample_rate", None), (None, "channels", 1),
+                 (None, "channels", 2.0), (None, "channels", True), (None, "frames", 320.0),
+                 (None, "frames", 321), (None, "frames", True), (None, "frames", -1), (None, "frames", 0)]
+        for index, rate in enumerate((44100, 96000)):
+            cases += [(index, "sample_rate", 48000), (index, "sample_rate", float(rate)), (index, "sample_rate", True),
+                      (index, "channels", 1), (index, "channels", 2.0), (index, "channels", True),
+                      (index, "frames", 1), (index, "frames", float(self.clean["derived"][index]["frames"])),
+                      (index, "frames", False)]
+        cases += [(0, "sample_rate", 96000), (1, "sample_rate", 44100)]
+        for where, key, value in cases:
+            for rebuild in (True, False):
+                with self.subTest(row=where, field=key, value=repr(value), rebuild=rebuild):
+                    with self.assertRaises(ValueError):
+                        self.check(self.mutated(where, key, value), rebuild)
+        self.check(self.clean, rebuild=False)
+
+    def test_missing_swapped_or_extra_derived_rows_are_refused(self):
+        for rows in ([], self.clean["derived"][:1], self.clean["derived"][::-1],
+                     self.clean["derived"] + self.clean["derived"][:1]):
+            data = json.loads(json.dumps(self.clean))
+            data["derived"] = rows
+            with self.assertRaises(ValueError):
+                self.check(data)
+        data = json.loads(json.dumps(self.clean))
+        data["original"] = "not an object"
+        with self.assertRaises(ValueError):
+            self.check(data)
+
+    def test_a_file_whose_header_contradicts_its_consistent_record_is_refused(self):
+        # Mono header, repinned record: the record's own numbers agree, the bytes do not.
+        row = self.clean["derived"][0]
+        path = self.dir / row["file"]
+        body = bytearray(path.read_bytes())
+        body[22:24] = struct.pack("<H", 1)
+        path.write_bytes(body)
+        data = json.loads(json.dumps(self.clean))
+        data["derived"][0]["sha256"] = tool.sha256(body)
+        with self.assertRaises(ValueError):
+            self.check(data, rebuild=False)
+        # A file of another rate under the right name, repinned.
+        body = bytearray(path.read_bytes())
+        body[22:24] = struct.pack("<H", 2)
+        body[24:28] = struct.pack("<I", 48000)
+        path.write_bytes(body)
+        data["derived"][0]["sha256"] = tool.sha256(body)
+        with self.assertRaisesRegex(ValueError, "rate, channels or frame count"):
+            self.check(data, rebuild=False)
+        # A truncated data chunk.
+        path.write_bytes(bytes(body[:-3]))
+        data["derived"][0]["sha256"] = tool.sha256(path.read_bytes())
+        with self.assertRaises(ValueError):
+            self.check(data, rebuild=False)
+
+    def test_source_that_differs_from_the_records_original_is_refused(self):
+        other = self.dir / "other.wav"
+        other.write_bytes(wav(frames=640))
+        with self.assertRaises(ValueError):
+            tool.verify(self.record, self.dir, other, rebuild=True, expected_sha256=tool.sha256(other.read_bytes()))
+
+    def test_cli_reports_a_float_rate_instead_of_crashing(self):
+        self.record.write_text(json.dumps(self.mutated(0, "sample_rate", 44100.5)))
+        self.assertEqual(tool.main(["verify", "--record", str(self.record), "--out-dir", str(self.dir)]), 2)
+
+
 class Resampler(unittest.TestCase):
     def test_every_phase_matches_direct_convolution_at_both_rates(self):
         samples = [math.sin(0.8 * i) * math.cos(0.19 * i) for i in range(320)]
