@@ -524,8 +524,11 @@ public:
       auto state = makeCpuState(cpu, observer);
       const auto kernel = makeKernel(*state);
       std::size_t selected = 0;
+      std::string selectedModelId, selectedArtifactSha;
       auto result = makeA2Request(bytes, modelSize, kernel, host, calibration,
-                                  runtime.slots, runtime.maxInflight, &selected);
+                                  runtime.slots, runtime.maxInflight, &selected,
+                                  &pulp::gpu_audio::make_gpu_neural_model,
+                                  &selectedModelId, &selectedArtifactSha);
       if (!result)
         return reject(result.error == GpuNeuralModelError::ShapeMismatch
                           ? GpuA2Refusal::WrongModelOrSlots : GpuA2Refusal::ProviderUnavailable);
@@ -557,6 +560,8 @@ public:
       // Immutable after publication. A timed CPU diagnostic can also have
       // a2_ set, but it never passed provider and worker admission.
       gpu->a2Activated_ = true;
+      gpu->a2CaptureModelId_ = std::move(selectedModelId);
+      gpu->a2CaptureArtifactSha_ = std::move(selectedArtifactSha);
       problem = {};
       refusal = GpuA2Refusal::None;
       return gpu;
@@ -586,6 +591,8 @@ public:
     return status;
   }
 #endif
+  [[nodiscard]] std::string_view a2CaptureModelId() const noexcept { return a2CaptureModelId_; }
+  [[nodiscard]] std::string_view a2CaptureArtifactSha() const noexcept { return a2CaptureArtifactSha_; }
 
   // Audio writer only. Call before the first offline or invalid slice, even
   // if it completes no model block. Drain only the already-staged wet tail.
@@ -1079,6 +1086,7 @@ private:
   Bridge bridge_ = Bridge::None;
   bool a2_ = false;
   bool a2Activated_ = false;
+  std::string a2CaptureModelId_, a2CaptureArtifactSha_;
   bool offline_ = false;
 #if T3K_HAS_A2_PROVIDER_API
   NamBlockTiming lastTiming_{};

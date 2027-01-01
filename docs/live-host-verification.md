@@ -638,6 +638,74 @@ only says the app can host four lanes. The receipt verifier still requires a
 positive `process_id` equal to the loaded module's, and a distinct positive
 `processor_id` for each lane, in the binding and in the capture lane.
 
+### Opt-in one-processor raw callback export
+
+For VST3, AUv2, CLAP, AAX and the ordinary one-processor Standalone, set
+`TONE3000_A2_CAPTURE_DIR` to an existing absolute private directory before
+the plug-in instance is created. Unset or empty leaves the export worker off.
+The directory must belong to the current user and must not be group or world
+writable. Before the worker starts, the processor opens and validates every
+path component without following symlinks. The worker keeps that directory
+descriptor and uses it to create a private
+`a2-FORMAT-pPID-iINSTANCE/raw.json` file with exclusive creation. A short
+window is `raw.partial.json`; a full window detached by release, reprepare or
+destruction is `raw.failed.json` even if its rows are otherwise healthy. A full
+window detached at the worker deadline, or with nonlive, protected, fallback,
+dropout, discontinuous or changing-rig observations, is also `raw.failed.json`.
+These two names are diagnostic inputs, never successful raw captures. The audio
+callback records bounded scalar observations; serialization and file I/O run
+on the control worker. Four-lane Standalone uses the separate recorder below.
+
+The opt-in worker owns one 588-callback window at 44.1 kHz or 512 callbacks
+at 48/96 kHz after a prepared, admitted single A2 rig, confirmed host shape
+and a callback that actually observed live GPU delivery with a positive GPU
+count. The worker consumes one nonzero published rig generation and refuses
+admission if it has not armed within five minutes. Once armed, it never rearms
+behind a queued lifecycle capture. A two-second bounded collection grace lets
+an in-flight callback finish after the deadline. If the worker retires while
+a writer still holds the window, the next quiescent release, reprepare or
+destruction detaches its nonempty rows for diagnostic export. The pending
+handoff is exchanged atomically so the worker and control side cannot write
+the same capture twice. Lifecycle ownership is read and detached under the
+same rig lock as arming, before cancellation. Lifecycle and deadline
+dispositions are frozen at detachment, separate from the callback verdict;
+the serializer reads all three without changing them. Collection rechecks the
+deadline under the rig lock: a lock acquired after expiry gives the detached
+window a diagnostic disposition even if the preceding retry check was early.
+A worker exports only
+the ticket it armed. Public arm and take operations are manual-only, and one
+processor instance selects manual or automatic mode once. Successful file
+creation still depends on a writable validated directory.
+The provider's delivery path
+state stays on the audio thread. Each single instance starts at its own next
+callback after live delivery. `TONE3000_A2_CAPTURE_START_SAMPLE` and the older
+`TONE3000_A2_CAPTURE_START_NS` are retired: setting either variable refuses
+automatic capture. Separate DAW instances do not have a proven common cycle
+origin under host buffering or delay compensation. The shared-context four-lane
+Standalone recorder below supplies the four-lane path. A single-instance raw
+capture is still observed evidence, not an independently planned schedule or
+deadline proof.
+A release, reprepare or destruction preserves a shorter nonempty window.
+Zero-row lifecycle handoffs produce no file and end that worker's one-window
+attempt; a later activation requires a new opt-in instance. A raw file carries model and
+calibration identity, delivery counters and callback entry/exit observations.
+The callback window carries its failure verdict with its lifecycle: completion
+freezes that verdict, collection transfers it with the rows, and a late
+callback cannot change it. Post-publication cancellation discards only an
+empty window; a raced writer's rows remain diagnostic evidence.
+It always has `schedule_valid: false`. Host time and validity remain raw;
+neither a host timestamp nor the first observed entry is a scheduled start.
+
+This export is a diagnostic input to the separately pinned schedule and audio
+join described above. It is not a `tone3000.live-a2-capture.v1` file, a GPU
+delivery verdict or proof of a deadline. The installed-host collection must
+still provide independently observed planned starts, cycle IDs, period and
+clock-domain mapping for the same window. The headless
+`tone3000-test-a2-slot-handoff ... capture-io` control drives the five
+factories with simulated admission and a test-only synthetic promotion,
+including 40-row partial windows and
+allocation-failure containment; it does not replace installed-host proof.
+
 ### Four lanes in one Standalone process
 
 The default Standalone is unchanged: one processor, CPU, the same Login and
@@ -694,6 +762,11 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   protected audio). `lane-evidence.json` carries the SHA-256 of each file, the
   app `process_id`, each lane's `processor_id`, and `complete`,
   `recorder_valid`, `windows_aligned` and `incomplete_reasons`.
+  The quad control worker also serializes each already detached processor
+  window as `lane-N-raw-a2.json` in `tone3000.raw-a2-capture.v1` format, with
+  `instance_id` equal to that lane's `processor_id`. Pin each raw file
+  independently alongside the manifest. An incomplete lane can lack a valid
+  raw file; a complete manifest requires all four.
 - Clock domain. `observed_entry_steady_ns` is `std::chrono::steady_clock` in
   nanoseconds, read once at the start of the wrapper's `process()` (CLOCK_UPTIME_RAW
   on macOS), and `observed_entry_mach_ticks` is `mach_absolute_time` read in the
@@ -926,6 +999,13 @@ observations available during publication.
 Every file in `raw_lanes` must be named exactly `raw.json`. Preserve
 `raw.failed.json`, `raw.partial.json` and `raw.json.partial` as diagnostics.
 Never rename or stage a failed or partial capture as a successful one.
+
+Staging requires a Standalone build that exports all four raw lane files,
+`lane-0-raw-a2.json` through `lane-3-raw-a2.json`. If any file is missing,
+stop and repeat the capture with a build that supports raw export.
+
+Use Python 3.12 or later for staging. The macOS system Python 3.9 cannot
+run this command.
 
 For a complete four-lane Standalone export, retain the originals and copy
 each `lane-N-raw-a2.json` byte for byte to a separate `lane-N/raw.json`

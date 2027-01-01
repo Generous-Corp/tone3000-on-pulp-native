@@ -177,6 +177,7 @@ jobs:
           # An SDK without the timed transport leaves out the switch tests.
           grep -q '^PASS CPU-only adapter and timed transport observer' "$RUNNER_TEMP/adapter.log"
           "$build/tone3000-test-a2-slot-handoff" "$RUNNER_TEMP/handoff.t3k"
+          "$build/tone3000-test-a2-slot-handoff" "$RUNNER_TEMP/handoff-capture-io.t3k" capture-io
       - name: Look for a usable GPU
         id: gpu
         shell: bash

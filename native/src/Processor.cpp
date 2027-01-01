@@ -1,4 +1,5 @@
 #include "Processor.hpp"
+#include "A2CaptureExport.hpp"
 #include "A2ModelIdentity.hpp"
 #if defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS)
 #include T3K_A2_MEASURED_TIMING_HEADER
@@ -13,11 +14,25 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cerrno>
+#include <cstdlib>
 #include <fstream>
+#include <limits>
+#include <new>
 #include <thread>
 #include <type_traits>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace t3k {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+void armCaptureAllocationFailureForTest(int phase) noexcept;
+#endif
 namespace {
 
 #if defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS)
@@ -30,6 +45,56 @@ namespace {
 bool supportsGpuHostRate(double rate) noexcept {
   return rate == 44100.0 || rate == ChainRate::baseRate || rate == 96000.0;
 }
+
+#if !defined(_WIN32)
+class CaptureFd {
+public:
+  explicit CaptureFd(int fd = -1) noexcept : fd_(fd) {}
+  ~CaptureFd() { if (fd_ >= 0) ::close(fd_); }
+  CaptureFd(const CaptureFd&) = delete;
+  CaptureFd& operator=(const CaptureFd&) = delete;
+  CaptureFd(CaptureFd&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
+  CaptureFd& operator=(CaptureFd&& other) noexcept {
+    if (this != &other) {
+      if (fd_ >= 0) ::close(fd_);
+      fd_ = std::exchange(other.fd_, -1);
+    }
+    return *this;
+  }
+  int get() const noexcept { return fd_; }
+  int release() noexcept { return std::exchange(fd_, -1); }
+private:
+  int fd_;
+};
+
+int openCaptureDirectory(const std::filesystem::path& directory) {
+  if (!directory.is_absolute()) return -1;
+  CaptureFd current(::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+  if (current.get() < 0) return -1;
+  for (const auto& component : directory.relative_path()) {
+    const auto name = component.string();
+    if (name.empty() || name == "." || name == "..") return -1;
+    CaptureFd next(::openat(current.get(), name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (next.get() < 0) return -1;
+    current = std::move(next);
+  }
+  struct stat status {};
+  if (::fstat(current.get(), &status) != 0 || !S_ISDIR(status.st_mode) ||
+      status.st_uid != ::geteuid() || (status.st_mode & 0022) != 0) return -1;
+  return current.release();
+}
+
+bool writeCaptureBytes(int fd, const std::string& bytes) noexcept {
+  std::size_t offset = 0;
+  while (offset < bytes.size()) {
+    const auto count = ::write(fd, bytes.data() + offset, bytes.size() - offset);
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) return false;
+    offset += static_cast<std::size_t>(count);
+  }
+  return true;
+}
+#endif
 
 constexpr std::array<uint8_t, 4> blockNamesTag{'T', '3', 'N', '1'};
 constexpr std::array<uint8_t, 4> blockArtworkTag{'T', '3', 'N', '2'};
@@ -455,9 +520,301 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
   return true;
 }
 
-Processor::~Processor() { stopA2Observation(); }
+Processor::~Processor() {
+  stopA2CaptureExport();
+  stopA2Observation();
+}
+
+bool Processor::enableA2CaptureExport(std::filesystem::path directory, std::string_view format) {
+  // This is only called from an explicit host opt-in, before playback.
+  if (captureExportThread_.joinable() || directory.empty() ||
+      std::getenv("TONE3000_A2_CAPTURE_START_SAMPLE") ||
+      std::getenv("TONE3000_A2_CAPTURE_START_NS") ||
+      (format != "vst3" && format != "au" && format != "clap" && format != "aax" &&
+       format != "standalone")) return false;
+#if defined(_WIN32)
+  return false; // The release capture path is macOS only; no insecure pathname fallback.
+#else
+  std::uint8_t unset = 0;
+  if (!captureExportMode_.compare_exchange_strong(unset, 2, std::memory_order_acq_rel)) return false;
+  try {
+    captureExportDirectoryFd_ = openCaptureDirectory(directory);
+    if (captureExportDirectoryFd_ < 0) {
+      captureExportMode_.store(0, std::memory_order_release);
+      return false;
+    }
+    captureExportFormat_ = format;
+    static std::atomic<std::int64_t> nextInstance{0};
+    captureExportInstanceId_ = ++nextInstance;
+    captureExportEnabled_.store(true, std::memory_order_release);
+    captureExportConsumerRunning_.store(true, std::memory_order_release);
+    captureExportThread_ = std::thread([this] { runA2CaptureExport(); });
+    return true;
+  } catch (...) {
+    if (captureExportDirectoryFd_ >= 0) ::close(captureExportDirectoryFd_);
+    captureExportDirectoryFd_ = -1;
+    captureExportEnabled_.store(false, std::memory_order_release);
+    captureExportConsumerRunning_.store(false, std::memory_order_release);
+    captureExportMode_.store(0, std::memory_order_release);
+    return false;
+  }
+#endif
+}
+
+void Processor::queueA2CaptureExport(std::unique_ptr<A2Capture> capture) noexcept {
+  // This is a single-capture ownership handoff. Retirement sets running=false
+  // before its exchange; a concurrent producer rechecks it after publication.
+  if (!capture || !capture->timing || capture->timing->count == 0 ||
+      !capture->automaticExport || !capture->ticket ||
+      capture->ticket != captureExportOwnedTicket_.load(std::memory_order_acquire)) return;
+  try {
+    auto* raw = capture.release();
+    A2Capture* expected = nullptr;
+    if (!captureExportPending_.compare_exchange_strong(expected, raw, std::memory_order_acq_rel)) {
+      writeA2CaptureExport(std::unique_ptr<A2Capture>(raw));
+      return;
+    }
+    if (!captureExportConsumerRunning_.load(std::memory_order_acquire))
+      if (auto* pending = captureExportPending_.exchange(nullptr, std::memory_order_acq_rel))
+        writeA2CaptureExport(std::unique_ptr<A2Capture>(pending));
+  } catch (...) {}
+}
+
+void Processor::finishA2CaptureExportWorker() noexcept {
+  captureExportConsumerRunning_.store(false, std::memory_order_release);
+  if (auto* pending = captureExportPending_.exchange(nullptr, std::memory_order_acq_rel))
+    writeA2CaptureExport(std::unique_ptr<A2Capture>(pending));
+  captureExportEnabled_.store(false, std::memory_order_release);
+}
+
+void Processor::stopA2CaptureExport() noexcept {
+  if (!captureExportThread_.joinable()) return;
+  captureExportSuspended_.store(true, std::memory_order_release);
+  captureExportEnabled_.store(false, std::memory_order_release);
+  captureExportStop_.store(true, std::memory_order_release);
+  captureExportThread_.join();
+  if (auto* pending = captureExportPending_.exchange(nullptr, std::memory_order_acq_rel))
+    writeA2CaptureExport(std::unique_ptr<A2Capture>(pending));
+  // Destruction is control-side and audio is quiescent. Retire any window
+  // that remained Writing at the worker's bounded deadline.
+  if (auto remaining = takeA2CaptureImpl(
+          true, std::chrono::steady_clock::time_point::max(), 0, A2CaptureTake::Lifecycle))
+    writeA2CaptureExport(std::move(remaining));
+#if !defined(_WIN32)
+  if (captureExportDirectoryFd_ >= 0) ::close(captureExportDirectoryFd_);
+  captureExportDirectoryFd_ = -1;
+#endif
+}
+
+void Processor::runA2CaptureExport() noexcept {
+  struct Finished {
+    Processor& owner;
+    ~Finished() { owner.finishA2CaptureExportWorker(); }
+  } finished{*this};
+  const auto warn = []() noexcept {
+    try { pulp::runtime::log_warn("TONE3000 A2 raw capture export failed"); } catch (...) {}
+  };
+  try {
+    bool armed = false;
+    bool publishedWindow = false;
+    std::uint64_t ownedTicket = 0;
+    std::unique_ptr<A2Capture> captured;
+    const auto started = std::chrono::steady_clock::now();
+    const auto armDeadline = [&]() noexcept {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      const auto overrideTicks = testCaptureArmDeadlineTicks_.load(std::memory_order_acquire);
+      if (overrideTicks > 0)
+        return std::chrono::steady_clock::time_point{std::chrono::steady_clock::duration{overrideTicks}};
+#endif
+      return started + std::chrono::minutes(5);
+    };
+    for (;;) {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      if (const auto mode = testCaptureWorkerLoopPauseMode_.load(std::memory_order_acquire);
+          mode == 1 || (mode == 2 && armed)) {
+        if (!testA2CapturePause([this] {
+              return testCaptureWorkerLoopPauseMode_.load(std::memory_order_acquire) != 0 &&
+                  !captureExportStop_.load(std::memory_order_acquire);
+            }, testCaptureWorkerLoopReached_, 1)) return;
+      }
+      if (testCaptureBarrierExpired_.load(std::memory_order_acquire)) return;
+#endif
+      const auto deadline = armDeadline();
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      testCaptureWorkerDeadlineSeenTicks_.store(deadline.time_since_epoch().count(), std::memory_order_release);
+#endif
+      if (auto* pending = captureExportPending_.exchange(nullptr, std::memory_order_acq_rel))
+        captured.reset(pending);
+      if (captureExportStop_.load(std::memory_order_acquire) || captured) break;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      if (testCaptureAfterQueuePause_.load(std::memory_order_acquire)) {
+        if (!testA2CapturePause([this] {
+              return testCaptureAfterQueuePause_.load(std::memory_order_acquire) &&
+                  !captureExportStop_.load(std::memory_order_acquire);
+            }, testCaptureAfterQueueReached_, 3)) return;
+      }
+#endif
+      // An opt-in worker cannot wait indefinitely for admission or a live GPU
+      // delivery, including while a host activation is suspended. The short
+      // override exists only in the headless test.
+      // The same bound covers admission, a suspended activation, collection,
+      // and recovery after an empty window was cancelled by the host.
+      if (publishedWindow && captureExportArmedGeneration_.load(std::memory_order_acquire) == 0) {
+        armed = false;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+        testCaptureWorkerArmed_.store(false, std::memory_order_release);
+        testCaptureWorkerReconciled_.store(true, std::memory_order_release);
+#endif
+        // One worker owns one window. Its finished lifecycle capture may be
+        // queued just after the queue check above; the finalizer drains it.
+        return;
+      }
+      if (std::chrono::steady_clock::now() >= deadline) {
+        if (armed) {
+          auto grace = deadline + std::chrono::seconds(2);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+          if (const auto overrideMs = testCaptureGraceMs_.load(std::memory_order_acquire); overrideMs > 0)
+            grace = deadline + std::chrono::milliseconds(overrideMs);
+#endif
+          do {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+            testCaptureGraceTakeCount_.fetch_add(1, std::memory_order_release);
+#endif
+            captured = takeA2CaptureImpl(true, grace, ownedTicket, A2CaptureTake::Deadline);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+            if (testCaptureBarrierExpired_.load(std::memory_order_acquire)) return;
+#endif
+            if (captured) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          } while (std::chrono::steady_clock::now() < grace);
+        }
+        if (captured) break;
+        warn();
+        return;
+      }
+      if (!captureExportSuspended_.load(std::memory_order_acquire)) {
+        if (!armed) {
+          const auto ready = captureExportReadyGeneration_.load(std::memory_order_acquire);
+          if (ready != 0) {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+            if (testCaptureArmPause_.load(std::memory_order_acquire)) {
+              if (!testA2CapturePause([this] {
+                    return testCaptureArmPause_.load(std::memory_order_acquire) &&
+                        !captureExportStop_.load(std::memory_order_acquire);
+                  }, testCaptureArmReached_, 4)) return;
+            }
+#endif
+            const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            armed = now > 0 && armA2CaptureImpl(static_cast<std::uint64_t>(now), ready, deadline,
+                                                 &publishedWindow);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+            if (testCaptureBarrierExpired_.load(std::memory_order_acquire)) return;
+#endif
+            if (armed) ownedTicket = captureExportOwnedTicket_.load(std::memory_order_acquire);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+            testCaptureWorkerArmed_.store(armed, std::memory_order_release);
+            testCaptureWorkerAttempted_.store(true, std::memory_order_release);
+#endif
+          }
+        } else if ((captured = takeA2CaptureImpl(
+                        false, deadline, ownedTicket, A2CaptureTake::Worker))) {
+          break;
+        } else {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+          if (testCaptureBarrierExpired_.load(std::memory_order_acquire)) return;
+#endif
+          // A host reprepare can cancel an armed window before its first row.
+          // With no partial trace to queue, retire this one-window worker.
+          // No rig lock is needed for cancellation: the lifecycle path clears
+          // this generation after detaching its window under that lock.
+          if (captureExportArmedGeneration_.load(std::memory_order_acquire) == 0) {
+            armed = false;
+            return;
+          }
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+          if (!armed) testCaptureWorkerArmed_.store(false, std::memory_order_release);
+#endif
+        }
+      }
+      std::this_thread::sleep_until(std::min(deadline,
+          std::chrono::steady_clock::now() + std::chrono::milliseconds(25)));
+    }
+    if (!captured && armed) captured = takeA2CaptureImpl(
+        true, armDeadline(), ownedTicket,
+        captureExportStop_.load(std::memory_order_acquire) ? A2CaptureTake::Lifecycle : A2CaptureTake::Worker);
+    writeA2CaptureExport(std::move(captured));
+  } catch (...) {
+    // Optional evidence must never affect host playback or destruction.
+    warn();
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    testCaptureExportCaught_.fetch_add(1, std::memory_order_release);
+#endif
+  }
+}
+
+void Processor::writeA2CaptureExport(std::unique_ptr<const A2Capture> captured) noexcept {
+  const auto warn = []() noexcept {
+    try { pulp::runtime::log_warn("TONE3000 A2 raw capture export failed"); } catch (...) {}
+  };
+  try {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    if (captured && captured->deadlineDetached)
+      testCaptureDeadlineVerdictSeen_.store(captured->exportWindowFailed ? 2 : 1,
+                                             std::memory_order_release);
+#endif
+    if (!captured || !captured->timing || captured->timing->count == 0 ||
+        !captured->automaticExport || !captured->ticket ||
+        captured->ticket != captureExportOwnedTicket_.load(std::memory_order_acquire)) return;
+#if defined(_WIN32)
+    return;
+#else
+    const auto processId = static_cast<std::int64_t>(getpid());
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    const auto fault = [](int phase, void* context) {
+      auto& armed = static_cast<Processor*>(context)->testCaptureExportFault_;
+      int expected = phase;
+      if (armed.compare_exchange_strong(expected, 0)) {
+        if (phase == 7) armCaptureAllocationFailureForTest(phase);
+        else throw std::bad_alloc();
+      }
+    };
+    const auto raw = exportA2CaptureText(*captured, processId, captureExportInstanceId_, fault, this);
+    fault(4, this); // after text construction, before its cleanup
+#else
+    const auto raw = exportA2CaptureText(*captured, processId, captureExportInstanceId_);
+#endif
+    if (!raw) { warn(); return; }
+    const auto folder = "a2-" + captureExportFormat_ + "-p" + std::to_string(processId) +
+                        "-i" + std::to_string(captureExportInstanceId_);
+    if (::mkdirat(captureExportDirectoryFd_, folder.c_str(), 0700) != 0) { warn(); return; }
+    CaptureFd folderFd(::openat(captureExportDirectoryFd_, folder.c_str(),
+                                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (folderFd.get() < 0 || ::fchmod(folderFd.get(), 0700) != 0) { warn(); return; }
+    const auto finalName = a2CaptureFilenameForExport(*captured);
+    CaptureFd output(::openat(folderFd.get(), "raw.json.partial",
+                              O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    if (output.get() < 0 || ::fchmod(output.get(), 0600) != 0) { warn(); return; }
+    if (!writeCaptureBytes(output.get(), *raw) || ::fsync(output.get()) != 0 ||
+        ::linkat(folderFd.get(), "raw.json.partial", folderFd.get(), finalName, 0) != 0) {
+      warn(); // Preserve a failed partial file for diagnosis.
+      return;
+    }
+    if (::unlinkat(folderFd.get(), "raw.json.partial", 0) != 0) warn();
+#endif
+  } catch (...) {
+    warn();
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    testCaptureExportCaught_.fetch_add(1, std::memory_order_release);
+#endif
+  }
+}
 
 void Processor::release() {
+  captureExportSuspended_.store(true, std::memory_order_release);
+  captureExportReadyGeneration_.store(0, std::memory_order_release);
+  if (captureExportThread_.joinable()) queueA2CaptureExport(takeA2CaptureImpl(
+      true, std::chrono::steady_clock::time_point::max(), 0, A2CaptureTake::Lifecycle));
   // No rendering during release. Stop any pending promotion before host
   // deactivation and invalidate observations from this activation.
   {
@@ -710,8 +1067,38 @@ void Processor::updateLatency() {
 }
 
 bool Processor::armA2Capture(std::uint64_t earliestNs) {
-  std::lock_guard lock(rigMutex_);
-  if (!earliestNs || activeCapture_ || !observeHost_ || !rigPrepared_ || !rig_->gpuRequested ||
+  return armA2CaptureImpl(earliestNs, 0, std::chrono::steady_clock::time_point::max());
+}
+
+bool Processor::armA2CaptureImpl(std::uint64_t earliestNs, std::uint64_t expectedGeneration,
+                                 std::chrono::steady_clock::time_point deadline,
+                                 bool* publishedForWorker) {
+  const auto mode = captureExportMode_.load(std::memory_order_acquire);
+  if ((expectedGeneration && mode != 2) || (!expectedGeneration && mode == 2)) return false;
+  std::unique_lock lock(rigMutex_, std::defer_lock);
+  if (expectedGeneration) {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    if (std::chrono::steady_clock::now() < deadline)
+      testCaptureArmStartedBeforeDeadline_.fetch_add(1, std::memory_order_release);
+#endif
+    while (!lock.try_lock()) {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      testCaptureArmTryLockFailures_.fetch_add(1, std::memory_order_release);
+#endif
+      if (std::chrono::steady_clock::now() >= deadline) return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  } else {
+    lock.lock();
+  }
+  const auto automaticReady = [&] {
+    return expectedGeneration && std::chrono::steady_clock::now() < deadline &&
+        rig_->captureGeneration == expectedGeneration &&
+        captureExportReadyGeneration_.load(std::memory_order_acquire) == expectedGeneration;
+  };
+  if (!earliestNs || (expectedGeneration && !automaticReady()) ||
+      captureExportSuspended_.load(std::memory_order_acquire) ||
+      activeCapture_ || !observeHost_ || !rigPrepared_ || !rig_->gpuRequested ||
       !rig_->hasA2Gpu || rig_->route || rig_->blocks.size() != 1 || !supportsGpuHostRate(rigRate_))
     return false;
   const auto shape = controlShape();
@@ -720,29 +1107,229 @@ bool Processor::armA2Capture(std::uint64_t earliestNs) {
   const auto& asset = *std::get<ModelAsset>(block.asset);
   const auto status = asset.stage.a2Status();
   if (!asset.stage.a2Prepared() || !status.providerActive || !status.tier) return false;
-  const auto& bytes = *asset.bytes;
-  const auto selected = importA2Model(bytes, block.settings.modelSize);
-  if (!selected || status.tier->index != selected->index || status.tier->kind != selected->kind)
-    return false;
+  // The provider request already bound the selected tier and artifact digest
+  // while preparing the rig. Do not parse NAM JSON on the export worker.
+  const auto modelId = asset.stage.a2CaptureModelId();
+  const auto artifactSha = asset.stage.a2CaptureArtifactSha();
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  const auto fault = [&](int phase) {
+    int expected = phase;
+    if (testCaptureExportFault_.compare_exchange_strong(expected, 0))
+      armCaptureAllocationFailureForTest(phase);
+  };
+#endif
+  const auto tier = status.tier->kind == A2Model::Kind::Lite ? "tone3000-a2-lite-" : "tone3000-a2-full-";
+  const auto prefix = std::string(tier) + std::to_string(status.tier->index) + "-";
+  if (!modelId.starts_with(prefix) || modelId.size() != prefix.size() + 64 ||
+      artifactSha.size() != 64) return false;
+  if (!expectedGeneration) {
+    std::uint8_t unset = 0;
+    if (!captureExportMode_.compare_exchange_strong(unset, 1, std::memory_order_acq_rel) &&
+        unset != 1) return false;
+  }
   auto result = std::make_unique<A2Capture>();
   result->rigGeneration = rig_->captureGeneration;
-  result->child = selected->index;
-  result->modelId = a2TierId(*selected);
-  result->modelSha256 = pulp::runtime::sha256_hex(bytes.data(), bytes.size());
+  result->child = status.tier->index;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  fault(5); // immediately before allocating the selected model ID string
+#endif
+  result->modelId = modelId;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  fault(6); // immediately before allocating the artifact digest string
+#endif
+  result->modelSha256 = artifactSha;
   result->calibration = asset.stage.a2AdmissionId();
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  // The simulated provider has no record. Exercise recordId validation only
+  // for the targeted fault case with a syntactically valid diagnostic ID.
+  if (testCaptureExportFault_.load(std::memory_order_acquire) == 7)
+    result->calibration = status.tier->kind == A2Model::Kind::Lite
+        ? "Mac17,7-26C62-lite.json" : "Mac17,7-26C62-full.json";
+#endif
   result->worker = status.worker;
   result->addedLatency = gpuHostLatency();
   result->reportedLatency = latency_samples();
+  result->automaticExport = expectedGeneration != 0;
+  // The worker may have spent time allocating identity. Recheck the live
+  // generation while still holding the rig mutex before publishing a ticket.
+  if (expectedGeneration && !automaticReady()) return false;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  bool beforePublishRefused = false;
+  const bool published = shape == controlShape() && callbackWindow_.arm(
+#else
   if (shape != controlShape() || !callbackWindow_.arm(
-          earliestNs, static_cast<std::uint32_t>(rigRate_), a2::ObservedBlock::frames(shape))) return false;
+#endif
+          earliestNs, static_cast<std::uint32_t>(rigRate_), a2::ObservedBlock::frames(shape),
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+          [this, expectedGeneration, &automaticReady, &result, &beforePublishRefused]() noexcept {
+#else
+          [this, expectedGeneration, &automaticReady, &result]() noexcept {
+#endif
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+            if (testCaptureBeforePublishPause_.load(std::memory_order_acquire)) {
+              if (!testA2CapturePause([this] {
+                    return testCaptureBeforePublishPause_.load(std::memory_order_acquire) &&
+                        !captureExportStop_.load(std::memory_order_acquire);
+                  }, testCaptureBeforePublishReached_, 5)) return false;
+            }
+#endif
+            if (expectedGeneration && !automaticReady()) {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+              beforePublishRefused = true;
+#endif
+              return false;
+            }
+            if (expectedGeneration) {
+              // Publish ownership before CallbackWindow publishes its ticket.
+              // Lifecycle detaches under the same rig lock after arming has
+              // finished publishing the ticket and identity.
+              result->ticket = callbackWindow_.publishingTicketForControl();
+              captureExportOwnedTicket_.store(result->ticket, std::memory_order_release);
+              captureExportArmedGeneration_.store(expectedGeneration, std::memory_order_release);
+            }
+            return true;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+          });
+  // CallbackWindow::arm restores Idle before returning false. Acknowledging
+  // inside BeforePublish would let the control observe the old Control state.
+  if (beforePublishRefused)
+    testCaptureBeforePublishRefused_.store(true, std::memory_order_release);
+  if (!published) return false;
+#else
+          })) return false;
+#endif
+  // This worker has spent its one window even if a lifecycle change now
+  // rolls back an empty ticket. A refusal before publication may retry.
+  if (publishedForWorker) *publishedForWorker = true;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  if (testCapturePostArmPause_.load(std::memory_order_acquire)) {
+    // The ticket and ownership are already published. Even an expired test
+    // pause must finish assigning activeCapture_ for lifecycle collection.
+    testA2CapturePause([this] {
+          return testCapturePostArmPause_.load(std::memory_order_acquire) &&
+              !captureExportStop_.load(std::memory_order_acquire);
+        }, testCapturePostArmReached_, 6);
+  }
+#endif
+  if (expectedGeneration && !automaticReady()) {
+    if (callbackWindow_.rollbackEmpty()) {
+      captureExportArmedGeneration_.store(0, std::memory_order_release);
+      captureExportOwnedTicket_.store(0, std::memory_order_release);
+      return false;
+    }
+    // A callback owns or has finished the ticket. Preserve every row and
+    // attach the diagnostic verdict only while the window is still writable.
+    callbackWindow_.markFailed();
+  }
+  if (!expectedGeneration) result->ticket = callbackWindow_.activeTicket();
+  if (!result->ticket) return false;
   activeCapture_ = std::move(result);
   return true;
 }
 
 std::unique_ptr<Processor::A2Capture> Processor::takeA2Capture(bool includePartial) {
-  std::lock_guard lock(rigMutex_);
+  return takeA2CaptureImpl(includePartial, std::chrono::steady_clock::time_point::max(),
+                           0, A2CaptureTake::Manual);
+}
+
+std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
+    bool includePartial, std::chrono::steady_clock::time_point deadline,
+    std::uint64_t expectedTicket, A2CaptureTake disposition) {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  const auto takeSequence = disposition == A2CaptureTake::Worker ?
+      testCaptureTakeSequence_.fetch_add(1, std::memory_order_acq_rel) + 1 : 0;
+  // The crossing test controls only this worker collection clock. Product
+  // builds use the unchanged steady-clock checks below.
+  const auto expiredForTake = [this, deadline, disposition]() noexcept {
+    if (disposition == A2CaptureTake::Worker) {
+      const auto until = testCaptureTakeDeadlineTicks_.load(std::memory_order_acquire);
+      const auto now = testCaptureTakeNowTicks_.load(std::memory_order_acquire);
+      if (until > 0 && now > 0) {
+        testCaptureTakeClockUsed_.store(true, std::memory_order_release);
+        return now >= until;
+      }
+    }
+    return std::chrono::steady_clock::now() >= deadline;
+  };
+#endif
+  std::unique_lock lock(rigMutex_, std::defer_lock);
+  if (deadline == std::chrono::steady_clock::time_point::max()) {
+    lock.lock();
+  } else {
+    while (!lock.try_lock()) {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      if (takeSequence) testCaptureTakeTryLockFailures_.fetch_add(1, std::memory_order_release);
+#endif
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      if (expiredForTake()) {
+        if (takeSequence) testCaptureExpiredTakeSequence_.store(takeSequence, std::memory_order_release);
+        return {};
+      }
+#else
+      if (std::chrono::steady_clock::now() >= deadline) return {};
+#endif
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      if (disposition == A2CaptureTake::Worker &&
+          testCaptureTakeRetryPause_.load(std::memory_order_acquire)) {
+        testCaptureContendedTakeSequence_.store(takeSequence, std::memory_order_release);
+        if (!testA2CapturePause([this] {
+              return testCaptureTakeRetryPause_.load(std::memory_order_acquire) &&
+                  !captureExportStop_.load(std::memory_order_acquire);
+            }, testCaptureTakeRetryReached_, 2)) return {};
+      }
+#endif
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  if (disposition == A2CaptureTake::Worker &&
+      testCaptureBarrierExpired_.load(std::memory_order_acquire)) return {};
+#endif
+  if (!activeCapture_ || callbackWindow_.activeTicket() != activeCapture_->ticket) return {};
+  if (disposition == A2CaptureTake::Manual) {
+    if (activeCapture_->automaticExport) return {};
+  } else if (disposition == A2CaptureTake::Lifecycle) {
+    // Arm and this ownership read use the same rig mutex. A published window
+    // cannot be cancelled before its ticket and identity have been assigned.
+    const auto owned = captureExportOwnedTicket_.load(std::memory_order_acquire);
+    if (!owned || !activeCapture_->automaticExport || activeCapture_->ticket != owned) return {};
+  } else if (!expectedTicket || !activeCapture_->automaticExport ||
+             activeCapture_->ticket != expectedTicket) return {};
+  // The lock may become available just after the last expiry check in the
+  // retry loop. Classify at detachment under that lock, before taking rows.
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  if (disposition == A2CaptureTake::Worker && expiredForTake()) {
+#else
+  if (disposition == A2CaptureTake::Worker && std::chrono::steady_clock::now() >= deadline) {
+#endif
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    testCapturePostAcquireDeadlineCount_.fetch_add(1, std::memory_order_release);
+    testCaptureClassifiedTakeSequence_.store(takeSequence, std::memory_order_release);
+#endif
+    disposition = A2CaptureTake::Deadline;
+    includePartial = true;
+  }
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  const bool graceSawWriting = !takeSequence && disposition == A2CaptureTake::Deadline &&
+      callbackWindow_.writingForTest();
+#endif
   auto snapshot = callbackWindow_.take(includePartial);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  if (!snapshot && graceSawWriting && callbackWindow_.writingForTest())
+    testCaptureGraceSawWritingCount_.fetch_add(1, std::memory_order_release);
+#endif
   if (!snapshot) return {};
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  if (!takeSequence && disposition == A2CaptureTake::Deadline)
+    testCaptureGraceSuccessfulTakeCount_.fetch_add(1, std::memory_order_release);
+  if (takeSequence && disposition == A2CaptureTake::Deadline &&
+      testCaptureClassifiedTakeSequence_.load(std::memory_order_acquire) == takeSequence)
+    testCapturePostAcquireDetachCount_.fetch_add(1, std::memory_order_release);
+#endif
+  captureExportArmedGeneration_.store(0, std::memory_order_release);
+  activeCapture_->exportWindowFailed = snapshot->failed;
+  activeCapture_->lifecycleDetached = disposition == A2CaptureTake::Lifecycle;
+  activeCapture_->deadlineDetached = disposition == A2CaptureTake::Deadline;
   activeCapture_->singleRig = snapshot->count != 0 &&
       std::all_of(snapshot->blocks.begin(), snapshot->blocks.begin() + snapshot->count,
                   [&](const auto& row) { return row.rigGeneration == activeCapture_->rigGeneration; });
@@ -754,6 +1341,10 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2Capture(bool includeParti
 // Also discard completed, unread windows so they cannot outlive their activation.
 void Processor::cancelA2Capture() {
   callbackWindow_.take(true);
+  captureExportArmedGeneration_.store(0, std::memory_order_release);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  testCaptureWorkerArmed_.store(false, std::memory_order_release);
+#endif
   activeCapture_.reset();
 }
 
@@ -999,6 +1590,10 @@ void Processor::prepareRestoredRig(Rig& rig, bool preset) {
 }
 
 void Processor::prepareRig(double rate, int frames, int conversionLatency) {
+  captureExportSuspended_.store(true, std::memory_order_release);
+  captureExportReadyGeneration_.store(0, std::memory_order_release);
+  if (captureExportThread_.joinable()) queueA2CaptureExport(takeA2CaptureImpl(
+      true, std::chrono::steady_clock::time_point::max(), 0, A2CaptureTake::Lifecycle));
   std::lock_guard lock(rigMutex_);
   cancelA2Capture();
   observedBlock_.reset();
@@ -1020,6 +1615,7 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
     prepareBlock(*rig_, block, rig_->gpuRequested && !rig_->route);
   rig_->updateGpuDelay();
   rigPrepared_ = true;
+  captureExportSuspended_.store(false, std::memory_order_release);
   scheduleA2Observation();
   updateTail();
   updateLatency();
@@ -2077,3 +2673,24 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
 std::unique_ptr<pulp::format::Processor> createTone3000() {
   return std::make_unique<t3k::Processor>();
 }
+
+namespace {
+std::unique_ptr<pulp::format::Processor> createTone3000Capture(std::string_view format) {
+  auto processor = std::make_unique<t3k::Processor>();
+  // No directory means no capture thread and no evidence I/O in ordinary sessions.
+  if (const char* directory = std::getenv("TONE3000_A2_CAPTURE_DIR"); directory && *directory)
+    try {
+      if (!processor->enableA2CaptureExport(directory, format))
+        pulp::runtime::log_warn("TONE3000 A2 capture directory is unavailable");
+    } catch (...) {
+      try { pulp::runtime::log_warn("TONE3000 A2 capture directory is unavailable"); } catch (...) {}
+    }
+  return processor;
+}
+} // namespace
+
+std::unique_ptr<pulp::format::Processor> createTone3000Vst3() { return createTone3000Capture("vst3"); }
+std::unique_ptr<pulp::format::Processor> createTone3000Au() { return createTone3000Capture("au"); }
+std::unique_ptr<pulp::format::Processor> createTone3000Clap() { return createTone3000Capture("clap"); }
+std::unique_ptr<pulp::format::Processor> createTone3000Aax() { return createTone3000Capture("aax"); }
+std::unique_ptr<pulp::format::Processor> createTone3000Standalone() { return createTone3000Capture("standalone"); }

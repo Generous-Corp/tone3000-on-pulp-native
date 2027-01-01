@@ -22,6 +22,9 @@
 #include <atomic>
 #include <bitset>
 #include <condition_variable>
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+#include <cstdlib>
+#endif
 #include <thread>
 #include <cmath>
 #include <filesystem>
@@ -336,6 +339,11 @@ public:
     // A failed capture is still useful for diagnosis. Its counters cannot be
     // attributed to the armed model if the rig changed during the window.
     bool singleRig = false;
+    bool exportWindowFailed = false; // Frozen window verdict; not a raw schema field.
+    bool automaticExport = false;
+    bool lifecycleDetached = false; // Frozen at take, independent of worker scheduling.
+    bool deadlineDetached = false; // Frozen at take; window failure remains separate.
+    std::uint64_t ticket = 0; // Internal ownership identity; not a raw schema field.
     std::unique_ptr<a2::CallbackWindow::Window> timing;
   };
   bool armA2Capture(std::uint64_t earliestNs);
@@ -345,6 +353,8 @@ public:
   void setCaptureEntryStamp(std::uint64_t ns) noexcept { captureEntryNs_.store(ns, std::memory_order_relaxed); }
   std::uint64_t captureEntryStamp() const noexcept { return captureEntryNs_.load(std::memory_order_relaxed); }
   std::unique_ptr<A2Capture> takeA2Capture(bool includePartial = false);
+  // Opt-in diagnostic export. The worker owns serialization and disk I/O.
+  bool enableA2CaptureExport(std::filesystem::path directory, std::string_view format);
 
   void setGpuRequested(bool requested);
   // Control/UI idle service for a retry deferred by retired-reader quiescence.
@@ -490,7 +500,20 @@ public:
       const auto shared = captureEntryNs_.load(std::memory_order_relaxed);
       return shared == a2::stopEntryStamp ? 0 : shared ? shared : captureNow();
     };
+    const auto armedAtEntry = captureExportArmedGeneration_.load(std::memory_order_acquire);
+    if (armedAtEntry != 0 &&
+        (!context.is_realtime() || context.reset_requested || context.transport_jump ||
+         context.timing.discontinuity))
+      callbackWindow_.markFailed();
     auto capture = callbackWindow_.begin(beginNow);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    if (capture && testCaptureWriterPause_.load(std::memory_order_acquire) &&
+        !testA2CapturePause([this] {
+              return testCaptureWriterPause_.load(std::memory_order_acquire) &&
+                  !captureExportStop_.load(std::memory_order_acquire);
+            },
+                            testCaptureWriterReached_, 7)) return;
+#endif
     if (capture) {
       // The shared stamp only gated the window and names the cycle. This lane's start is its own reading.
       auto& row = capture.block();
@@ -514,13 +537,17 @@ public:
       auto& row = capture.block();
       row.hostTimeNs = context.host_time_ns;
       row.hostTimeValid = context.has_transport(pulp::format::TransportField::HostTime);
-      row.positionValid = context.has_transport(pulp::format::TransportField::SamplePosition);
       row.position = context.position_samples;
+      row.positionValid = context.has_transport(pulp::format::TransportField::SamplePosition);
+      row.steadySample = context.timing.steady_sample;
+      row.steadySampleValid = context.timing.has_steady_sample;
+      row.timingDiscontinuity = context.timing.discontinuity;
       row.rigGeneration = read.rig->captureGeneration;
       row.sampleRate = context.sample_rate;
       row.frames = output.num_samples();
       row.realtime = realtimeBlock;
-      row.discontinuity = context.reset_requested || context.transport_jump || context.is_bypassed ||
+      row.discontinuity = context.timing.discontinuity || context.reset_requested ||
+                          context.transport_jump || context.is_bypassed ||
                           context.is_tail_drain;
       row.before = captureDelivery(*read.rig);
     }
@@ -837,6 +864,14 @@ public:
       row.endNs = captureNow();
       row.endTicks = a2::machTicks();
     }
+    // The provider's path state belongs to the audio thread. Publish only a
+    // generation after this callback has actually delivered live GPU audio;
+    // the export worker must never inspect that path itself.
+    if (captureExportEnabled_.load(std::memory_order_relaxed) &&
+        !captureExportSuspended_.load(std::memory_order_relaxed) && read.rig->hasA2Gpu) {
+      const auto delivery = capture ? capture.block().after : captureDelivery(*read.rig);
+      observeCaptureExportDelivery(*read.rig, delivery, armedAtEntry);
+    }
   }
 
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
@@ -1076,6 +1111,20 @@ private:
 
   a2::CallbackWindow::Delivery captureDelivery(const Rig& rig) const noexcept {
     a2::CallbackWindow::Delivery delivery;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    if (testCaptureHealthyDelivery_.load(std::memory_order_relaxed)) {
+      delivery.gpuBlocks = 1;
+      delivery.live = true;
+      const auto side = testCaptureCounterSide_.load(std::memory_order_relaxed);
+      const auto call = testCaptureDeliveryCalls_.fetch_add(1, std::memory_order_relaxed);
+      if (side == 0 || side == 1 + static_cast<int>(call & 1)) {
+        delivery.fallbackBlocks = testCaptureFallbackBlocks_.load(std::memory_order_relaxed);
+        delivery.dropouts = testCaptureDropouts_.load(std::memory_order_relaxed);
+        delivery.protectedCpuBlocks = testCaptureProtectedCpuBlocks_.load(std::memory_order_relaxed);
+      }
+      return delivery;
+    }
+#endif
     if (rig.hasA2Gpu && rig.blocks.size() == 1)
       if (const auto* model = std::get_if<ModelAsset>(&rig.blocks.front().asset))
         delivery = (*model)->stage.a2CallbackDelivery();
@@ -1083,6 +1132,15 @@ private:
     // Keep the lifetime count separate from the current stage's delivery mode.
     delivery.protectedCpuBlocks = gpuProtection_.protectedCpuBlocks.load(std::memory_order_relaxed);
     return delivery;
+  }
+
+  void observeCaptureExportDelivery(const Rig& rig, a2::CallbackWindow::Delivery delivery,
+                                    std::uint64_t armedAtEntry) noexcept {
+    const auto ready = delivery.live && delivery.gpuBlocks > 0 && !delivery.protectedAudio;
+    if (!ready && armedAtEntry != 0 &&
+        captureExportArmedGeneration_.load(std::memory_order_acquire) == armedAtEntry)
+      callbackWindow_.markFailed();
+    captureExportReadyGeneration_.store(ready ? rig.captureGeneration : 0, std::memory_order_release);
   }
 
   struct RigRead {
@@ -1099,6 +1157,13 @@ private:
   };
 
   void cancelA2Capture();
+  enum class A2CaptureTake { Manual, Worker, Lifecycle, Deadline };
+  bool armA2CaptureImpl(std::uint64_t earliestNs, std::uint64_t expectedGeneration,
+                        std::chrono::steady_clock::time_point deadline,
+                        bool* publishedForWorker = nullptr);
+  std::unique_ptr<A2Capture> takeA2CaptureImpl(bool includePartial,
+      std::chrono::steady_clock::time_point deadline, std::uint64_t expectedTicket,
+      A2CaptureTake disposition);
   void prepareRig(double rate, int frames, int conversionLatency);
   void prepareRestoredRig(Rig& rig, bool preset);
   void inheritControlEq(Block& block, const Block& previous) const;
@@ -1149,6 +1214,11 @@ private:
   }
   void scheduleA2Observation() noexcept;
   void stopA2Observation() noexcept;
+  void stopA2CaptureExport() noexcept;
+  void queueA2CaptureExport(std::unique_ptr<A2Capture> capture) noexcept;
+  void runA2CaptureExport() noexcept;
+  void writeA2CaptureExport(std::unique_ptr<const A2Capture> capture) noexcept;
+  void finishA2CaptureExportWorker() noexcept;
   static std::optional<HistoryKey> continuousEditKey(std::size_t index, const BlockSettings& before,
                                                      const BlockSettings& after);
   bool restoreRigState(std::span<const uint8_t> bytes, RigChange change);
@@ -1187,6 +1257,124 @@ private:
   a2::CallbackWindow callbackWindow_;
   std::atomic<std::uint64_t> captureEntryNs_{0};
   std::unique_ptr<A2Capture> activeCapture_; // Control only, guarded by rigMutex_.
+  int captureExportDirectoryFd_ = -1; // Retained trusted directory, never reopened by pathname.
+  std::string captureExportFormat_;
+  std::int64_t captureExportInstanceId_ = 0;
+  std::atomic<bool> captureExportEnabled_{false};
+  // 0 unset, 1 manual capture, 2 automatic exporter. Mode is fixed per instance.
+  std::atomic<std::uint8_t> captureExportMode_{0};
+  std::atomic<std::uint64_t> captureExportOwnedTicket_{0};
+  std::atomic<std::uint64_t> captureExportReadyGeneration_{0};
+  std::atomic<std::uint64_t> captureExportArmedGeneration_{0};
+  std::atomic<bool> captureExportSuspended_{false};
+  std::atomic<A2Capture*> captureExportPending_{nullptr}; // One ownership transfer via exchange.
+  std::atomic<bool> captureExportConsumerRunning_{false};
+  std::atomic<bool> captureExportStop_{false};
+  std::thread captureExportThread_;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  // All pause decisions share one word. Its CAS orders expiry classes exactly
+  // while also arbitrating each release against that pause's expiry.
+  enum class TestPauseState : std::uint8_t { Idle, Requested, Reached, Released, Expired };
+  static constexpr unsigned testPauseFirstClassShift = 24;
+  static constexpr std::uint64_t testPauseMask(int kind) noexcept { return 7ull << (kind * 3); }
+  static constexpr TestPauseState testPauseState(std::uint64_t word, int kind) noexcept {
+    return static_cast<TestPauseState>((word >> (kind * 3)) & 7);
+  }
+  static constexpr std::uint64_t testPauseWithState(
+      std::uint64_t word, int kind, TestPauseState state) noexcept {
+    return (word & ~testPauseMask(kind)) | (static_cast<std::uint64_t>(state) << (kind * 3));
+  }
+  std::atomic<std::uint64_t> testCapturePauseWord_{0};
+  void testSetCapturePause(int kind, bool pause) noexcept {
+    if (kind < 1 || kind > 7) std::abort();
+    auto current = testCapturePauseWord_.load(std::memory_order_acquire);
+    for (;;) {
+      const auto state = testPauseState(current, kind);
+      if (pause && state != TestPauseState::Idle) std::abort(); // Single use: no stale reached flag.
+      if (!pause && state != TestPauseState::Requested && state != TestPauseState::Reached) return;
+      const auto next = testPauseWithState(current, kind,
+          pause ? TestPauseState::Requested : TestPauseState::Released);
+      if (testCapturePauseWord_.compare_exchange_weak(current, next,
+                                                      std::memory_order_acq_rel)) return;
+    }
+  }
+  bool testCapturePauseExpired() const noexcept {
+    return testCapturePauseExpiredClass() != 0;
+  }
+  int testCapturePauseExpiredClass() const noexcept {
+    return static_cast<int>((testCapturePauseWord_.load(std::memory_order_acquire) >>
+                             testPauseFirstClassShift) & 7);
+  }
+  template <typename Predicate>
+  bool testA2CapturePause(Predicate&& paused, std::atomic<bool>& reached, int kind) noexcept {
+    const auto budget = testCapturePauseBudget_.load(std::memory_order_acquire);
+    auto current = testCapturePauseWord_.load(std::memory_order_acquire);
+    for (;;) {
+      if (testPauseState(current, kind) != TestPauseState::Requested)
+        return testPauseState(current, kind) != TestPauseState::Expired;
+      const auto next = testPauseWithState(current, kind, TestPauseState::Reached);
+      if (testCapturePauseWord_.compare_exchange_weak(current, next,
+                                                      std::memory_order_acq_rel)) break;
+    }
+    reached.store(true, std::memory_order_release);
+    for (int i = 0; i < budget; ++i) {
+      if (!paused()) { testSetCapturePause(kind, false); return true; }
+      if (testPauseState(testCapturePauseWord_.load(std::memory_order_acquire), kind) ==
+          TestPauseState::Released) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (!paused()) { testSetCapturePause(kind, false); return true; }
+    current = testCapturePauseWord_.load(std::memory_order_acquire);
+    for (;;) {
+      if (testPauseState(current, kind) != TestPauseState::Reached)
+        return testPauseState(current, kind) != TestPauseState::Expired;
+      auto next = testPauseWithState(current, kind, TestPauseState::Expired);
+      if (((current >> testPauseFirstClassShift) & 7) == 0)
+        next |= static_cast<std::uint64_t>(kind) << testPauseFirstClassShift;
+      if (testCapturePauseWord_.compare_exchange_weak(current, next,
+                                                      std::memory_order_acq_rel)) break;
+    }
+    testCaptureBarrierExpired_.store(true, std::memory_order_release);
+    if (auto* observer = testCaptureBarrierExpiredObserver_.load(std::memory_order_acquire))
+      observer->store(true, std::memory_order_release);
+    return false;
+  }
+  std::atomic<int> testCaptureExportFault_{0};
+  std::atomic<int> testCaptureExportCaught_{0};
+  std::atomic<int> testCaptureDeadlineVerdictSeen_{0}; // 1 preserved, 2 changed.
+  std::atomic<bool> testCaptureArmPause_{false}, testCaptureArmReached_{false};
+  std::atomic<bool> testCaptureWorkerArmed_{false}, testCaptureWorkerAttempted_{false},
+      testCaptureWorkerReconciled_{false};
+  std::atomic<bool> testCaptureAfterQueuePause_{false}, testCaptureAfterQueueReached_{false};
+  std::atomic<std::chrono::steady_clock::duration::rep> testCaptureArmDeadlineTicks_{0};
+  std::atomic<int> testCaptureGraceMs_{0};
+  std::atomic<bool> testCaptureHealthyDelivery_{false};
+  std::atomic<std::uint64_t> testCaptureFallbackBlocks_{0}, testCaptureDropouts_{0},
+      testCaptureProtectedCpuBlocks_{0};
+  std::atomic<int> testCaptureCounterSide_{0}; // 0 both, 1 before, 2 after.
+  mutable std::atomic<std::uint64_t> testCaptureDeliveryCalls_{0};
+  std::atomic<bool> testCapturePostArmPause_{false}, testCapturePostArmReached_{false};
+  std::atomic<bool> testCaptureBeforePublishPause_{false}, testCaptureBeforePublishReached_{false};
+  std::atomic<bool> testCaptureBeforePublishRefused_{false};
+  std::atomic<bool> testCaptureWriterPause_{false}, testCaptureWriterReached_{false};
+  std::atomic<bool> testCaptureTakeRetryPause_{false}, testCaptureTakeRetryReached_{false};
+  std::atomic<std::chrono::steady_clock::duration::rep> testCaptureTakeNowTicks_{0},
+      testCaptureTakeDeadlineTicks_{0};
+  std::atomic<bool> testCaptureTakeClockUsed_{false};
+  std::atomic<int> testCaptureWorkerLoopPauseMode_{0}; // 1 before any snapshot, 2 once armed.
+  std::atomic<bool> testCaptureWorkerLoopReached_{false};
+  std::atomic<std::chrono::steady_clock::duration::rep> testCaptureWorkerDeadlineSeenTicks_{0};
+  std::atomic<int> testCapturePostAcquireDeadlineCount_{0}, testCapturePostAcquireDetachCount_{0},
+      testCaptureGraceTakeCount_{0}, testCaptureGraceSawWritingCount_{0},
+      testCaptureGraceSuccessfulTakeCount_{0};
+  std::atomic<bool> testCaptureBarrierExpired_{false};
+  std::atomic<std::atomic<bool>*> testCaptureBarrierExpiredObserver_{nullptr};
+  std::atomic<int> testCapturePauseBudget_{2000};
+  std::atomic<std::uint64_t> testCaptureTakeSequence_{0}, testCaptureContendedTakeSequence_{0},
+      testCaptureClassifiedTakeSequence_{0}, testCaptureExpiredTakeSequence_{0};
+  std::atomic<int> testCaptureArmTryLockFailures_{0}, testCaptureArmStartedBeforeDeadline_{0};
+  std::atomic<int> testCaptureTakeTryLockFailures_{0};
+#endif
   std::uint64_t captureGeneration_ = 0;
   double rigRate_ = 48000.0;
   int rigFrames_ = 128;
@@ -1259,3 +1447,8 @@ private:
 }  // namespace t3k
 
 std::unique_ptr<pulp::format::Processor> createTone3000();
+std::unique_ptr<pulp::format::Processor> createTone3000Vst3();
+std::unique_ptr<pulp::format::Processor> createTone3000Au();
+std::unique_ptr<pulp::format::Processor> createTone3000Clap();
+std::unique_ptr<pulp::format::Processor> createTone3000Aax();
+std::unique_ptr<pulp::format::Processor> createTone3000Standalone();

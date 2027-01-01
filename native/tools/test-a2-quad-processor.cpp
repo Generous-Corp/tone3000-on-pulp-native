@@ -495,12 +495,16 @@ t3k::QuadProcessor::CaptureResult syntheticResult(int sampleRate = rate, std::si
     lane.output.assign(count * blockSize * 2, 0.2f + static_cast<float>(i));
     lane.capture = std::make_unique<t3k::Processor::A2Capture>();
     lane.capture->singleRig = true;
-    lane.capture->modelId = "synthetic";
+    lane.capture->modelId = "tone3000-a2-lite-0-" + std::string(64, 'a');
+    lane.capture->modelSha256 = std::string(64, 'b');
+    lane.capture->rigGeneration = 7;
     // The A2 delay contract: six 128-frame quanta, rounded at the host rate (verify_live_host_receipt A2_ADDED_LATENCY).
     lane.capture->addedLatency = (6 * 128 * sampleRate + 24000) / 48000;
     lane.capture->timing = std::make_unique<t3k::a2::CallbackWindow::Window>();
     auto& window = *lane.capture->timing;
-    window.count = window.target = count;
+    window.earliestNs = 1;
+    window.count = count;
+    window.target = sampleRate == 44100 ? t3k::a2::CallbackWindow::capacity : 512;
     window.rate = sampleRate;
     window.frames = static_cast<std::uint32_t>(blockSize);
     for (std::size_t j = 0; j < count; ++j) {
@@ -573,6 +577,15 @@ void checkRawRowsAndCompleteness() {
           "the manifest names the window and pins the callback entry file");
     for (std::size_t lane = 0; lane < lanes; ++lane) {
       const auto stem = "lane-" + std::to_string(lane);
+      const auto rawPath = directory / (stem + "-raw-a2.json");
+      check(std::filesystem::is_regular_file(rawPath), "the quad control worker wrote each detached lane's raw export");
+      const auto raw = nlohmann::json::parse(bytes(rawPath));
+      check(raw.at("schema") == "tone3000.raw-a2-capture.v1" &&
+            raw.at("process_id") == good.processId && raw.at("instance_id") == good.lanes[lane].processorId &&
+            raw.at("callback_count") == 512 && raw.at("callbacks").size() == 512 &&
+            raw.at("schedule_valid") == false && raw.at("model_id") == good.lanes[lane].capture->modelId &&
+            raw.at("callbacks").at(0).at("before").at("gpu_blocks") == 1000,
+            "each raw lane preserves the process, processor, model and original delivery rows");
       for (const std::string direction : {"input", "output"}) {
         const auto wav = bytes(directory / (stem + "-" + direction + ".wav"));
         const auto pcm = bytes(directory / (stem + "-" + direction + ".f32le"));

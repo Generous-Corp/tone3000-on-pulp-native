@@ -153,8 +153,14 @@ void check(std::span<const uint8_t> bytes) {
   for (double size : {0.0, 1.0}) {
     checkPayload(bytes, cpu, host, size == 1.0);
     std::size_t index = SIZE_MAX;
-    auto result = makeA2Request(bytes, size, cpu, host, {}, 3, 3, &index);
-    require(result && index == static_cast<std::size_t>(size), "wrong selected sibling");
+    std::string modelId, artifactSha;
+    auto result = makeA2Request(bytes, size, cpu, host, {}, 3, 3, &index,
+                                &pulp::gpu_audio::make_gpu_neural_model, &modelId, &artifactSha);
+    const auto selected = importA2Model(bytes, size);
+    require(result && selected && index == static_cast<std::size_t>(size) &&
+                modelId == a2TierId(*selected) &&
+                artifactSha == pulp::runtime::sha256_hex(bytes.data(), bytes.size()),
+            "wrong selected sibling or uncached capture identity");
     GpuNeuralRealtimeNode::Config config;
     config.family = NeuralFamily::Custom;
     config.model = std::move(result.model);

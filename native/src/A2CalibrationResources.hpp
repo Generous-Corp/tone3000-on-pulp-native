@@ -1,6 +1,8 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
+#include <string_view>
 #include <string>
 #include <vector>
 
@@ -9,7 +11,6 @@
 #endif
 
 #if defined(__APPLE__) && TARGET_OS_OSX
-#include <array>
 #include <cerrno>
 #include <cstdint>
 #include <dlfcn.h>
@@ -19,7 +20,6 @@
 #include <libproc.h>
 #include <new>
 #include <optional>
-#include <string_view>
 #include <sys/attr.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -38,26 +38,9 @@ struct A2CalibrationResource {
   std::string recordId{};
 };
 
-#if defined(__APPLE__) && TARGET_OS_OSX
+// The exporter must accept exactly the identifiers the resource reader produces.
 namespace a2_calibration_detail {
-
-using Status = A2CalibrationResourceStatus;
-inline constexpr std::size_t maxBytes = 64 * 1024 * 1024;
-inline constexpr char executableName[] = "TONE3000 Native Preview";
-inline constexpr std::array bundleExtensions{".app", ".component", ".clap", ".vst3", ".aaxplugin"};
 using HostText = std::array<char, 64>;
-
-// Writable, local storage gives dladdr an address in this image even when
-// another copy of TONE3000 is loaded in the process.
-static unsigned char imageMarker;
-
-inline std::string_view sysctlText(const char* key, HostText& storage) noexcept {
-  auto size = storage.size();
-  if (::sysctlbyname(key, storage.data(), &size, nullptr, 0) != 0 ||
-      size < 2 || size > storage.size()) return {};
-  const std::string_view value(storage.data(), size);
-  return value.find('\0') == size - 1 ? value.substr(0, size - 1) : std::string_view{};
-}
 
 inline bool digit(char c) { return c >= '0' && c <= '9'; }
 inline bool upper(char c) { return c >= 'A' && c <= 'Z'; }
@@ -83,6 +66,40 @@ inline bool validBuild(std::string_view build) {
       build.empty() || !upper(build.front())) return false;
   build.remove_prefix(1);
   return consume(build, digit) && (build.empty() || (build.size() == 1 && lower(build.front())));
+}
+
+inline std::string recordId(std::string_view model, std::string_view build, A2CalibrationKind kind) {
+  if (!validModel(model) || !validBuild(build)) return {};
+  std::string name(model);
+  name += '-';
+  name += build;
+  switch (kind) {
+    case A2CalibrationKind::Lite: return name + "-lite.json";
+    case A2CalibrationKind::Full: return name + "-full.json";
+    default: return {};
+  }
+}
+
+} // namespace a2_calibration_detail
+
+#if defined(__APPLE__) && TARGET_OS_OSX
+namespace a2_calibration_detail {
+
+using Status = A2CalibrationResourceStatus;
+inline constexpr std::size_t maxBytes = 64 * 1024 * 1024;
+inline constexpr char executableName[] = "TONE3000 Native Preview";
+inline constexpr std::array bundleExtensions{".app", ".component", ".clap", ".vst3", ".aaxplugin"};
+
+// Writable, local storage gives dladdr an address in this image even when
+// another copy of TONE3000 is loaded in the process.
+static unsigned char imageMarker;
+
+inline std::string_view sysctlText(const char* key, HostText& storage) noexcept {
+  auto size = storage.size();
+  if (::sysctlbyname(key, storage.data(), &size, nullptr, 0) != 0 ||
+      size < 2 || size > storage.size()) return {};
+  const std::string_view value(storage.data(), size);
+  return value.find('\0') == size - 1 ? value.substr(0, size - 1) : std::string_view{};
 }
 
 class Fd {
@@ -216,18 +233,6 @@ inline std::optional<ImageFile> loadedImageFile(const void* header) noexcept {
   if (address < mapping.pri_address || address - mapping.pri_address >= mapping.pri_size ||
       !S_ISREG(file.vst_mode) || !file.vst_ino) return std::nullopt;
   return ImageFile{file.vst_dev, file.vst_ino};
-}
-
-inline std::string recordId(std::string_view model, std::string_view build, A2CalibrationKind kind) {
-  if (!validModel(model) || !validBuild(build)) return {};
-  std::string name(model);
-  name += '-';
-  name += build;
-  switch (kind) {
-    case A2CalibrationKind::Lite: return name + "-lite.json";
-    case A2CalibrationKind::Full: return name + "-full.json";
-    default: return {};
-  }
 }
 
 // Image and host identity come from the OS in production. Fixtures exercise
