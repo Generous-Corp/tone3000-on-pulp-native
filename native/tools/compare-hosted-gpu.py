@@ -14,6 +14,7 @@ import math
 import os
 import re
 import runpy
+import statistics
 import tempfile
 import subprocess
 import wave
@@ -52,6 +53,134 @@ def percentile(values, fraction):
     lower = math.floor(position)
     upper = math.ceil(position)
     return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower)
+
+
+def _mode_runs(cell, mode):
+    return [run for run in cell["runs"] if run["mode"] == mode]
+
+
+def _median_run_value(runs, key):
+    return statistics.median(run[key] for run in runs)
+
+
+def _runtime_gate_passed(runs):
+    return all(
+        run["deadline_misses"] == 0
+        and run["callback_overruns"] == 0
+        and run["max_completion_lateness_ns"] == 0
+        and run["fallback_blocks"] == 0
+        and run["recovery_reason"] == 0
+        for run in runs
+    )
+
+
+def classify_workload(cell, frame_count):
+    """Return a conservative, machine-readable CPU/GPU workload decision.
+
+    The decision is deliberately narrower than a general realtime claim. It
+    only considers this passed A1 48 kHz paced-host cell, and it refuses to
+    call a lower callback p95 an efficiency win when aggregate process CPU is
+    higher. Model sharing is not measured by this runner and is called out as
+    such in every result.
+    """
+    cpu_runs = _mode_runs(cell, "cpu")
+    gpu_runs = _mode_runs(cell, "gpu")
+    cpu_cpu = _median_run_value(cpu_runs, "render_process_cpu_us")
+    gpu_cpu = _median_run_value(gpu_runs, "render_process_cpu_us")
+    cpu_rss = _median_run_value(cpu_runs, "process_peak_rss_bytes")
+    gpu_rss = _median_run_value(gpu_runs, "process_peak_rss_bytes")
+    cpu_p95 = _median_run_value(cpu_runs, "callback_p95_us")
+    gpu_p95 = _median_run_value(gpu_runs, "callback_p95_us")
+    cpu_p99 = _median_run_value(cpu_runs, "callback_p99_us")
+    gpu_p99 = _median_run_value(gpu_runs, "callback_p99_us")
+    cpu_max = _median_run_value(cpu_runs, "callback_max_us")
+    gpu_max = _median_run_value(gpu_runs, "callback_max_us")
+    cpu_ok = _runtime_gate_passed(cpu_runs)
+    gpu_ok = _runtime_gate_passed(gpu_runs)
+    gpu_execution_times = [run.get("gpu_execution_time_us") for run in gpu_runs]
+    gpu_execution_measured = all(isinstance(value, int) and value > 0 for value in gpu_execution_times)
+    audio_ok = (
+        cell["cpu_a_a"]
+        and cell["gpu_a_a"]
+        and cell["residual_samples_above_-95_dbfs"] == 0
+        and cell["residual_compared_frames"] == frame_count - 384
+    )
+    cpu_latency = max(run["total_latency_samples"] for run in cpu_runs)
+    gpu_latency = max(run["total_latency_samples"] for run in gpu_runs)
+    added_latency = gpu_latency - cpu_latency
+    reasons = []
+    if not audio_ok:
+        reasons.append("audio_residual_or_AA_gate_failed")
+    if not cpu_ok:
+        reasons.append("cpu_baseline_failed_realtime_gate")
+    if not gpu_ok:
+        reasons.append("gpu_failed_realtime_gate_or_used_fallback")
+    if added_latency > 384:
+        reasons.append("gpu_added_latency_exceeds_384_sample_contract")
+    if not gpu_execution_measured:
+        reasons.append("gpu_execution_time_unmeasured")
+
+    if audio_ok and cpu_ok and gpu_ok and added_latency <= 384 and gpu_execution_measured:
+        if gpu_cpu < cpu_cpu:
+            decision = "GPU useful"
+            reasons.append("lower_aggregate_process_cpu")
+        elif gpu_p95 < cpu_p95:
+            decision = "inconclusive"
+            reasons.append("lower_callback_p95_but_no_aggregate_process_cpu_win")
+        else:
+            decision = "GPU not useful"
+            reasons.append("no_aggregate_process_cpu_or_callback_p95_win")
+    elif cpu_ok and not gpu_ok:
+        decision = "GPU not useful"
+    else:
+        decision = "inconclusive"
+
+    if gpu_cpu > cpu_cpu:
+        reasons.append("higher_aggregate_process_cpu")
+    if (gpu_p95 < cpu_p95 and gpu_cpu >= cpu_cpu and
+            "lower_callback_p95_but_no_aggregate_process_cpu_win" not in reasons):
+        reasons.append("lower_callback_p95_but_no_aggregate_process_cpu_win")
+    if gpu_rss > cpu_rss:
+        reasons.append("higher_process_peak_rss")
+    if added_latency > 0:
+        reasons.append(f"added_latency_samples={added_latency}")
+
+    return {
+        "decision": decision,
+        "reasons": reasons,
+        "evidence_scope": "paced-headless A1 WaveNet at 48 kHz",
+        "realtime_claim": False,
+        "a2_claim": False,
+        "gpu_execution_time_us": (statistics.median(gpu_execution_times)
+                                   if gpu_execution_measured else None),
+        "model_load_count": None,
+        "model_sharing": "unmeasured",
+        "stable_run_duration_seconds": frame_count / 48000.0,
+        "cpu": {
+            "median_process_cpu_us": cpu_cpu,
+            "median_process_peak_rss_bytes": cpu_rss,
+            "median_callback_p95_us": cpu_p95,
+            "median_callback_p99_us": cpu_p99,
+            "median_callback_max_us": cpu_max,
+            "runtime_gate_passed": cpu_ok,
+        },
+        "gpu": {
+            "median_process_cpu_us": gpu_cpu,
+            "median_process_peak_rss_bytes": gpu_rss,
+            "median_callback_p95_us": gpu_p95,
+            "median_callback_p99_us": gpu_p99,
+            "median_callback_max_us": gpu_max,
+            "runtime_gate_passed": gpu_ok,
+        },
+        "delta": {
+            "process_cpu_us": gpu_cpu - cpu_cpu,
+            "process_peak_rss_bytes": gpu_rss - cpu_rss,
+            "callback_p95_us": gpu_p95 - cpu_p95,
+            "callback_p99_us": gpu_p99 - cpu_p99,
+            "callback_max_us": gpu_max - cpu_max,
+            "added_latency_samples": added_latency,
+        },
+    }
 
 
 def validate_a1_model(path):
@@ -143,9 +272,9 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
     metric_fields = ("render_process_cpu_us", "prerender_rss_bytes",
                      "postrender_rss_bytes", "process_peak_rss_bytes")
     if any(field not in metrics or isinstance(metrics[field], bool) or
-           not isinstance(metrics[field], int) or metrics[field] < 0
+           not isinstance(metrics[field], int) or metrics[field] <= 0
            for field in metric_fields):
-        raise SystemExit(f"missing or invalid process metrics: {metrics_path}")
+        raise SystemExit(f"missing or invalid process metrics (positive integers required): {metrics_path}")
     timing_path = stem.with_suffix(".ns")
     if not timing_path.is_file():
         raise SystemExit(f"renderer did not produce timing telemetry: {timing_path}")
@@ -229,6 +358,7 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
         "wav": str(stem.with_suffix(".wav")),
         "sha256": sha256(stem.with_suffix(".wav")),
         "callback_p95_us": percentile(timings, .95),
+        "callback_p99_us": percentile(timings, .99),
         "callback_max_us": max(timings),
         "host_rate": rate, "total_latency_samples": latency,
         "deadline_misses": misses,
@@ -245,6 +375,7 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
         "completed_blocks": completed,
         "recovery_reason": recovery,
         "fallback_blocks": fallback,
+        "gpu_execution_time_us": None,
         "render_process_cpu_us": metrics["render_process_cpu_us"],
         "prerender_rss_bytes": metrics["prerender_rss_bytes"],
         "postrender_rss_bytes": metrics["postrender_rss_bytes"],
@@ -284,8 +415,20 @@ def run_matrix(host, snapshot_model, snapshot_input, output):
     validate_a1_model(snapshot_model)
     frames = validate_stereo_48k_input(snapshot_input)
     bound_host_identity = executable_identity(host)
-    summary = {"settings": {"instances": [1, 4], "blocks": [32, 64, 128],
-                             "alternation": ["cpu", "gpu", "gpu", "cpu"]},
+    host_uname = os.uname()
+    summary = {"schema_version": 2,
+               "evidence": {"class": "paced-headless-diagnostic",
+                            "realtime_claim": False,
+                            "a2_claim": False,
+                            "model_family": "A1 WaveNet",
+                            "sample_rate_hz": 48000,
+                            "model_sharing": "unmeasured",
+                            "source_commit": os.environ.get("T3K_SOURCE_COMMIT"),
+                            "host_platform": f"{host_uname.sysname} {host_uname.release}",
+                            "host_machine": host_uname.machine},
+               "settings": {"instances": [1, 4], "blocks": [32, 64, 128],
+                             "alternation": ["cpu", "gpu", "gpu", "cpu"],
+                             "allowed_gpu_added_latency_samples": 384},
                "renderer": {"sha256": bound_host_identity[3]},
                "inputs": {"model_sha256": EXPECTED_A1_SHA256,
                           "audio_sha256": EXPECTED_INPUT_SHA256},
@@ -300,7 +443,7 @@ def run_matrix(host, snapshot_model, snapshot_input, output):
             peak, rms, peak_sample, outside, compared_frames = aligned_residual(
                 Path(cpu["wav"]), Path(gpu["wav"]), 384, 0,
                 expected_rate=48000, expected_frames=frames)
-            summary["cells"].append({
+            cell = {
                 "instances": instances, "block_frames": block, "runs": runs,
                 "cpu_a_a": cpu["sha256"] == runs[3]["sha256"],
                 "gpu_a_a": gpu["sha256"] == runs[2]["sha256"],
@@ -308,10 +451,11 @@ def run_matrix(host, snapshot_model, snapshot_input, output):
                 "rms_residual_dbfs": 20 * math.log10(rms) if rms else None,
                 "residual_samples_above_-95_dbfs": outside,
                 "residual_compared_frames": compared_frames,
-            })
-            if not summary["cells"][-1]["cpu_a_a"]:
+            }
+            summary["cells"].append(cell)
+            if not cell["cpu_a_a"]:
                 raise SystemExit(f"CPU A/A mismatch at {instances} instances, {block} frames")
-            if not summary["cells"][-1]["gpu_a_a"]:
+            if not cell["gpu_a_a"]:
                 raise SystemExit(f"GPU A/A mismatch at {instances} instances, {block} frames")
             if outside or compared_frames != frames - 384:
                 raise SystemExit(f"residual gate failed at {instances} instances, {block} frames")
@@ -346,7 +490,7 @@ def run_matrix(host, snapshot_model, snapshot_input, output):
                         cpu_lane, gpu_lane, 384, 0, expected_rate=48000, expected_frames=frames)
                     if lane_outside or lane_frames != compared_frames:
                         raise SystemExit(f"lane residual gate failed at lane {lane}, {block} frames")
-                    summary["cells"][-1].setdefault("extra_lanes", []).append({
+                    cell.setdefault("extra_lanes", []).append({
                         "lane": lane, "cpu_sha256": sha256(cpu_lane), "gpu_sha256": sha256(gpu_lane),
                         "peak_residual_dbfs": 20 * math.log10(lane_peak) if lane_peak else None,
                     })
@@ -354,11 +498,16 @@ def run_matrix(host, snapshot_model, snapshot_input, output):
                     raise SystemExit(f"CPU lane identity gate failed at {instances} instances, {block} frames")
                 if len(set(gpu_lane_hashes)) != instances:
                     raise SystemExit(f"GPU lane identity gate failed at {instances} instances, {block} frames")
+            cell["workload_verdict"] = classify_workload(cell, frames)
     cells = {(cell["instances"], cell["block_frames"]) for cell in summary["cells"]}
     if len(summary["cells"]) != 6 or len(cells) != 6 or any(
             len(run["runs"]) != 4 or len({(item["mode"], item["trial"]) for item in run["runs"]}) != 4
             for run in summary["cells"]):
         raise SystemExit("matrix contains stale or duplicate cases")
+    summary["decision_counts"] = {
+        decision: sum(cell["workload_verdict"]["decision"] == decision for cell in summary["cells"])
+        for decision in ("GPU useful", "GPU not useful", "inconclusive")
+    }
     destination = output / "summary.json"
     destination.write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
     return 0
