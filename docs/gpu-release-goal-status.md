@@ -22,6 +22,30 @@ Astra returned an exact-head PASS after the repair. This improves future
 workload decisions but does not establish A2 realtime support, shared-model
 reuse, signing, live-host behavior or publication.
 
+## 2027-01-01 bounded external-dependency sweep
+
+The read-only M5s/Pulp/PACE sweep found no active TONE3000 A2 build and no
+corrected A2 provider, calibration or timing handoff. The M5s pilot checkout is
+detached at `ba85fe0f135f9ae1ce0d5c12af4df890ddf0a9cd`; its README still limits
+GPU support to compatible A1 WaveNet captures, with A2 NAM, cabinets and IRs on
+CPU. Keep A2 realtime unclaimed.
+
+Pulp v1.333.0 is public. Its annotated tag object is
+`4d070ade1d352c016be08ec62a8dcc372606e658` and it points to source
+`ea830d94af0ac49c5d88d86804153b318785a8be`. The only landed A2-specific item
+found is PR 14330, merged as
+`611ba3b29587537c91a4a5f6c79c7767aad22e2a`. It validates calibration records
+and refuses invalid inputs, but no product code consumes the reader yet. The
+next owner is the Pulp/Vellum coordinator on M5s, who must land the real A2
+provider and provide measured Lite/Full calibration and timing evidence.
+
+The authorized M5 signing owner is the next owner for PACE. The Keychain item
+`pulp-aax-pace-customer-number` was not found, and no wrap/GUID/config file was
+present in the known pilot or PACE directories. The approved route is
+sign-only, so Fusion and wraptool remain out of scope. Once the customer-number
+item and any sign-only configuration are provisioned, that owner must sign the
+corrected package and return the PACE verification receipt.
+
 ## 2026-12-31 PR284 merged and benchmark harness rerun
 
 The steward merged PR284 at exact reviewed source head
