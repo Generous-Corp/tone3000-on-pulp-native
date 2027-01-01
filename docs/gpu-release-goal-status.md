@@ -2,6 +2,26 @@
 
 ## 2026-12-31 v0.0.5 verification in progress
 
+## 2027-01-01 PR288 merged and matrix metrics made fail-closed
+
+PR 288 was reviewed at exact repaired head
+`0b1586e48c38b43452a414558564e2ce951546d3` and merged by the steward as
+`16dc496d547bd59f66401114b70485647834a326`. It adds process-level CPU and RSS
+fields to every paced CPU/GPU matrix trial by invoking the existing renderer
+`--metrics` output. Missing, malformed, boolean, non-integer and negative
+metrics now reject the run before `summary.json` is written. The focused
+synthetic suite passed 32 tests, and all seven required CI checks were green.
+
+The reviewed files are `native/tools/compare-hosted-gpu.py` at SHA-256
+`4e7a21e52d3d886095e8c1522f0ebec899f5a19ebda4faaadadb17ab1e0c034e`,
+`native/tools/test-compare-hosted-gpu.py` at
+`f7e2b0f91920219c82b7d204bb2441ed7b426dc68419c0479de65e6f01840ae3`, and
+`docs/gpu-evaluation.md` at
+`84927e37e3f6e295eb3df3634d1736e06815b3c132c10bc7d0e734e4d3fab318`.
+Astra returned an exact-head PASS after the repair. This improves future
+workload decisions but does not establish A2 realtime support, shared-model
+reuse, signing, live-host behavior or publication.
+
 ## 2026-12-31 PR284 merged and benchmark harness rerun
 
 The steward merged PR284 at exact reviewed source head
