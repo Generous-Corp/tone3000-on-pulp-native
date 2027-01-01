@@ -139,11 +139,13 @@ class MatrixTest(unittest.TestCase):
                     self.exercise(metrics_change=mutate)
 
     def test_invalid_optional_gpu_execution_metric_fails_closed(self):
-        def mutate(metrics):
-            metrics["gpu_execution_time_us"] = 0
+        for value in (0, 1.25, "1000", True, -1):
+            with self.subTest(value=repr(value)):
+                def mutate(metrics, value=value):
+                    metrics["gpu_execution_time_us"] = value
 
-        with self.assertRaisesRegex(SystemExit, "invalid GPU execution metric"):
-            self.exercise(metrics_change=mutate)
+                with self.assertRaisesRegex(SystemExit, "invalid GPU execution metric"):
+                    self.exercise(metrics_change=mutate)
 
     def test_every_cell_has_an_explicit_workload_verdict_and_scope(self):
         summary = self.exercise()

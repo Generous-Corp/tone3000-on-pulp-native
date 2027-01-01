@@ -26,7 +26,7 @@ are `7c8df13a1884b094f44564e2679930cf0aff4bf9b3b1d97b19ad575a894be7c7` for
 `docs/gpu-evaluation.md`,
 `88f2175d3629ad3a71bebd036a6ea748651671bb327184202a5a755f1365747d` for
 `native/tools/compare-hosted-gpu.py`, and
-`b80c156908717450506186d7ffcdaf0145f0a925ebb053175eafb2d8e88c19bc` for
+`b949b7eafa473bb2c75812cbb63976eb40c4cb6ff8997ae3fa663e9c1aef8f44` for
 `native/tools/test-compare-hosted-gpu.py`. This is an unmerged diagnostic PR
 head. It does not establish A2 realtime support, live DAW behavior, shared-model
 reuse, signing, notarization or publication.
