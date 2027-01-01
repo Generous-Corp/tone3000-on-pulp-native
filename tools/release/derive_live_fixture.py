@@ -15,7 +15,6 @@ deriving the files again and comparing bytes, and the record names the Python us
 """
 from __future__ import annotations
 
-import argparse
 from contextlib import ExitStack
 import hashlib
 import json
@@ -306,7 +305,9 @@ def _float_wav_shape(data: bytes):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    import live_a2_evidence as private
+
+    parser = private.EvidenceParser(prog="derive_live_fixture.py", description=__doc__, allow_abbrev=False)
     sub = parser.add_subparsers(dest="command", required=True)
     one = sub.add_parser("derive")
     one.add_argument("--source", type=Path, required=True)

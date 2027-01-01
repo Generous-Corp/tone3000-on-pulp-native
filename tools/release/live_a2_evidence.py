@@ -1,4 +1,5 @@
 """Bound the retained evidence before opening it. Diagnostics use fixed roles."""
+import argparse
 from pathlib import Path
 import stat
 import sys
@@ -21,6 +22,15 @@ QUAD_ROWS_LIMIT = 2 * MIB
 SOURCE_LIMIT = 4 * MIB
 DERIVED_LIMIT = 16 * MIB
 CODE_LIMIT = 128 * KIB
+
+
+class EvidenceParser(argparse.ArgumentParser):
+    """Argparse diagnostics can include the value, even for invalid numeric IDs."""
+
+    def error(self, message):
+        # Usage lists only declared options. Preserve the fixed duplicate-version diagnostic.
+        reason = "duplicate --release-version" if message == "duplicate --release-version" else "invalid evidence arguments"
+        super().error(reason)
 
 
 def physical(path, role):

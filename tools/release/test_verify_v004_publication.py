@@ -151,6 +151,20 @@ class Publication(CalibrationFixture, unittest.TestCase):
                     check_nam(a2_tier="A2Lite")
                 self.assert_local_failure("^FAIL: " + message + "$")
 
+    def test_calibration_filename_is_never_printed(self):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def short_read(directory, name):
+            with stage_a2_calibration.open_file(directory, name) as (_, info):
+                yield io.BytesIO(b""), info
+
+        with patch.object(gate, "open_file", short_read):
+            self.assert_local_failure("^FAIL: A2 record changed while reading$")
+        path = self.directory / next(iter(self.records))
+        path.write_bytes(b"")
+        self.assert_local_failure("^FAIL: invalid A2 calibration record$")
+
     def test_installer_receipt_limit_precedes_any_read(self):
         oversized = self.receipt.read_bytes().ljust(4 * 1024 * 1024 + 1)
         self.receipt.write_bytes(oversized)
@@ -717,6 +731,12 @@ class CpuPublication(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, reject):
                 gate.main([*argv, *extra])
             self.assertEqual((api.call_count, out.getvalue()), (0, ""))
+
+    def test_duplicate_cpu_key_is_never_printed(self):
+        run = dict(self.report["runs"][0], key="private-canary")
+        for phase in ("draft", "public"):
+            self.publish(phase=phase, report=dict(self.report, runs=[run, run]),
+                         reject="^FAIL: unexpected repeat in the A2 CPU sound report$")
 
     def test_a_passed_report_of_the_shipped_bundles_is_enough(self):
         for phase in ("draft", "public"):

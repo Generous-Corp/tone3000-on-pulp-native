@@ -95,6 +95,42 @@ class LiveHostPreflight(unittest.TestCase):
         samples.save(build, record)
         self.select("VST3")
 
+    def test_missing_host_does_not_expose_app_path(self):
+        self.run_preflight()
+        self.manifest["hosts"]["reaper"]["path"] = str(self.sample.root / "private-canary.app")
+        result = self.run_preflight(blocked=True)
+        self.assertNotIn("private-canary", json.dumps(result))
+        self.assertEqual(result["reason"], "host Info.plist is too large or changed while reading")
+        with mock.patch.object(preflight, "check_inputs", side_effect=OSError("private-canary.app")):
+            self.assertEqual(self.run_preflight(blocked=True)["reason"], "invalid or unavailable live evidence")
+
+    def test_host_plist_is_bounded_before_preflight_read(self):
+        path = Path(self.manifest["hosts"]["reaper"]["path"]) / "Contents/Info.plist"
+        with path.open("ab") as stream:
+            stream.truncate(65537)
+        with mock.patch("os.fdopen", side_effect=AssertionError("read preflight plist")), \
+                self.assertRaisesRegex(ValueError, "^host Info.plist is too large or changed while reading$"):
+            preflight.check_host(self.manifest, "VST3")
+
+    def test_private_options_never_echo_supplied_values(self):
+        import derive_live_fixture
+        import verify_v004_publication
+        for main, option in ((preflight.main, "--a2-tier"), (preflight.main, "--release-version"),
+                             (preflight.gate.main, "--a2-tier"), (preflight.gate.main, "--release-version"),
+                             (verify_v004_publication.main, "--phase"),
+                             (verify_v004_publication.main, "--release-version"),
+                             (verify_v004_publication.main, "--release-id"),
+                             (verify_v004_publication.main, "--package-id"),
+                             (verify_v004_publication.main, "--checksum-id"),
+                             (derive_live_fixture.main, None)):
+            argv = ([option] if option else []) + ["private-canary"]
+            with self.subTest(cli=main.__module__, option=option), redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as failure:
+                    main(argv)
+                self.assertEqual(failure.exception.code, 2)
+                self.assertNotIn("private-canary", err.getvalue())
+                self.assertIn("invalid evidence arguments", err.getvalue())
+
     def test_v005_baseline_all_five_formats_pending(self):
         self.prepare_v005()
         cells = set()

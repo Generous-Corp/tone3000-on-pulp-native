@@ -190,6 +190,70 @@ class Replay(unittest.TestCase):
         self.receipt["a2_raw_lane_sha256"] = [ref["sha256"]]
         self.repin()
 
+    def test_quad_receipt_id_widths(self):
+        item, = self.sample.collection("A2Lite", cells=[("Standalone", 48000, 64, 4)], version="0.0.5")
+        receipt = json.loads(Path(item["receipt"]).read_bytes())
+        maximum = (1 << 32) - 1
+        for owner, processor, reason in ((maximum, maximum, None),
+                                          (maximum + 1, maximum, "loaded app process"),
+                                          (maximum, maximum + 1, "distinct positive processor IDs")):
+            with self.subTest(owner=owner, processor=processor):
+                receipt["loaded_module_identity"]["process_id"] = owner
+                for index, binding in enumerate(receipt["a2_instance_bindings"]):
+                    binding.update(process_id=owner, processor_id=index + 1 if index < 3 else processor)
+                if reason:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        gate._verify_a2_receipt(receipt, "A2Lite", require_processor_ids=True)
+                else:
+                    gate._verify_a2_receipt(receipt, "A2Lite", require_processor_ids=True)
+
+    def test_repinned_nonquad_timestamps(self):
+        # These raw fields do not survive in a VST3 v1 capture. Verify their widths at intake.
+        row = self.raw["callbacks"][17]
+        for field, label in (("start_mach_ticks", "lane start mach ticks"),
+                             ("end_mach_ticks", "lane end mach ticks"),
+                             ("outer_cycle_ns", "outer observed entry")):
+            for value in ((1 << 64) - 1, 1 << 64):
+                with self.subTest(field=field, value=value):
+                    row[field] = value
+                    self.repin_raw()
+                    if value < 1 << 64:
+                        self.check()
+                    else:
+                        with self.assertRaisesRegex(ValueError, "invalid " + label):
+                            self.check()
+            row[field] = 0
+
+    def test_raw_clock_overflow_is_rejected_before_ordering(self):
+        for index, field, label in ((None, "earliest_ns", "capture arm time"),
+                                    (0, "monotonic_start_ns", "first callback entry"),
+                                    (17, "monotonic_start_ns", "actual start"),
+                                    (17, "monotonic_end_ns", "actual end")):
+            row = self.raw if index is None else self.raw["callbacks"][index]
+            saved = row[field]
+            with self.subTest(index=index, field=field):
+                row[field] = 1 << 64
+                self.repin_raw()
+                with self.assertRaisesRegex(ValueError, "invalid " + label):
+                    self.check()
+            row[field] = saved
+
+    def test_repinned_schedule_clock_widths(self):
+        trace = json.loads(Path(self.manifest["source_trace"]["path"]).read_bytes())
+        schedule = json.loads(Path(self.manifest["schedule"]["path"]).read_bytes())
+        for key, label in (("monotonic_epoch_ns", "schedule epoch"), ("planned_start_ns", "planned start")):
+            with self.subTest(key=key):
+                for obj in (trace, schedule):
+                    row = obj if key == "monotonic_epoch_ns" else obj["cycles"][17]
+                    row[key] = 1 << 64
+                source = self.write("source", trace)
+                schedule["source_artifact_sha256"] = source["sha256"]
+                self.manifest.update(source_trace=source, schedule=self.write("schedule", schedule))
+                self.repin()
+                with self.assertRaisesRegex(ValueError, "invalid " + label):
+                    self.check()
+                schedule["monotonic_epoch_ns"] = trace["monotonic_epoch_ns"] = 10_000_000_000
+
     def test_repinned_native_callback_fields(self):
         # Block stores signed host time and position, even when marked unavailable.
         # Neither field is copied into v1, so the old capture pin stays valid.
@@ -324,6 +388,38 @@ class Replay(unittest.TestCase):
             stream.write(b"extra")
         with self.assertRaisesRegex(ValueError, "lane 0 input audio exceeds size limit"):
             self.check()
+
+    def test_live_media_limits_precede_read(self):
+        import live_tiers
+        path = self.sample.root / "private-media"
+        with path.open("wb") as stream:
+            stream.truncate(512 * 1024 * 1024 + 1)
+        evidence = dict(path=str(path), sha256="a" * 64)
+        for kinds in (live_tiers.IMAGES, live_tiers.RECORDINGS):
+            with self.subTest(kind=kinds[1]), mock.patch("os.fdopen", side_effect=AssertionError("read media")), \
+                    self.assertRaisesRegex(ValueError, "^live media is too large or changed while reading$"):
+                live_tiers._file(evidence, "sample", kinds)
+
+    def test_host_plist_limit_precedes_read(self):
+        f = self.sample
+        host = self.receipt["host"]
+        path = Path(f.manifests["VST3"]["hosts"][host]["path"]) / "Contents/Info.plist"
+        with path.open("ab") as stream:
+            stream.truncate(65537)
+        with mock.patch("os.fdopen", side_effect=AssertionError("read host plist")), \
+                self.assertRaisesRegex(ValueError, "^host Info.plist is too large or changed while reading$"):
+            gate.check_host(f.manifests["VST3"], self.receipt, "VST3", release_version="0.0.5")
+
+    def test_bundle_limit_precedes_payload_and_module_reads(self):
+        bundle = self.sample.root / "private.app"
+        bundle.mkdir()
+        path = bundle / "binary"
+        with path.open("wb") as stream:
+            stream.truncate(512 * 1024 * 1024 + 1)
+        for read in (lambda: gate.read_regular_file(path), lambda: gate.bundle_sha256(bundle)):
+            with self.subTest(read=read), mock.patch("os.fdopen", side_effect=AssertionError("read executable")), \
+                    self.assertRaisesRegex(ValueError, "^bundle file is too large or changed while reading$"):
+                read()
 
     def test_no_unbounded_read_after_stat(self):
         import os

@@ -8,6 +8,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+# Bundle hashing retains each payload for the observer. Bound each allocation
+# before opening its stream. Streaming hashes of standalone files are unaffected.
+MAX_FILE_BYTES = 512 * 1024 * 1024
+
+
 def _path_parts(path: Path):
     """Return absolute components without following caller-controlled links."""
     # abspath would erase a link or a missing parent in "alias/../bundle"
@@ -78,6 +83,8 @@ def _open_entry_at(directory_fd, name, expected, path):
 def _read_regular_file_at(directory_fd, name, expected, path):
     if not stat.S_ISREG(expected.st_mode):
         raise ValueError("expected a regular file")
+    if not 0 <= expected.st_size <= MAX_FILE_BYTES:
+        raise ValueError("bundle file is too large or changed while reading")
     with _open_entry_at(directory_fd, name, expected, path) as fd:
         with os.fdopen(fd, "rb", closefd=False) as stream:
             data = stream.read(expected.st_size + 1)

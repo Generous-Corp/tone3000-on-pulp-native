@@ -337,7 +337,7 @@ class EvidenceInput(argparse.Action):
 
 
 def publication_parser(on_cpu):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = private.EvidenceParser(prog="verify_v004_publication.py", description=__doc__, allow_abbrev=False)
     parser.add_argument("--release-version", choices=installer.RELEASE_VERSIONS, default=None,
                         action=EvidenceInput, help="expected TONE3000 release version")
     parser.add_argument("--phase", required=True, action=EvidenceInput, choices=("draft", "public"))
@@ -381,7 +381,7 @@ def publication_parser(on_cpu):
 
 
 def selected_release_version(argv):
-    preliminary = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    preliminary = private.EvidenceParser(prog="verify_v004_publication.py", add_help=False, allow_abbrev=False)
     preliminary.add_argument("--release-version", choices=installer.RELEASE_VERSIONS, default=None,
                              action=EvidenceInput)
     return preliminary.parse_known_args(argv)[0].release_version or VERSION

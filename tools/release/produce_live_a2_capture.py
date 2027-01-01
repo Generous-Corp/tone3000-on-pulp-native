@@ -2,7 +2,6 @@
 """Private five-format A2 capture producer; requires an independently pinned host dispatch trace."""
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import math
@@ -237,16 +236,18 @@ def validate_raw(raws: list[dict], cell: dict, observed: dict, lanes: list[dict]
     max_step = min_step + (step_remainder != 0)
     require(len(raws) == len(lanes), "raw processor lane count")
     results = []
+    # The four-lane recorder stores both IDs in uint32 fields. Other raw
+    # exporters use the signed 64-bit arguments of validA2Capture.
+    id_limit = UINT32_MAX if cell["format"] == "Standalone" and cell["instance_count"] == 4 else INT64_MAX
     instance_ids = []
     for index, (raw, lane) in enumerate(zip(raws, lanes, strict=True)):
         exact(raw, RAW_HEADER, "raw processor header")
         require(raw["schema"] == "tone3000.raw-a2-capture.v1" and
                 raw["clock_domain"] == "cxx_steady_clock_ns" and raw["schedule_valid"] is False,
                 "processor raw schema/clock/schedule claim")
-        # validA2Capture exports positive int64 IDs. Block carries an unsigned rig generation.
-        number(raw["instance_id"], "instance ID", 1, INT64_MAX)
+        number(raw["instance_id"], "instance ID", 1, id_limit)
         number(raw["rig_generation"], "rig generation", 1, UINT64_MAX)
-        require(number(raw["process_id"], "process ID", 1, INT64_MAX) == observed["process_id"] and
+        require(number(raw["process_id"], "process ID", 1, id_limit) == observed["process_id"] and
                 raw["single_rig"] is True and
                 number(raw["selected_child_index"], "selected child") == lane["selected_child_index"] and
                 raw["model_id"] == lane["model_id"] and raw["model_sha256"] == cell["model_sha256"] and
@@ -391,7 +392,7 @@ def quad_jsonl(root: Path, name: object, digest: object, count: int,
     return rows
 
 
-FIXTURE_TOOL_SHA256 = "75cdc53199773b74ef121d2b90f2379c47bcc86216429899b5ccd228f1dbdb0b"
+FIXTURE_TOOL_SHA256 = "7c411e937f999ed34378b6f7003dbf4a09b25d18460a3ee0946cde9ca2dc9ef8"
 
 
 def fixture_tool():
@@ -643,7 +644,7 @@ def produce(receipt: dict, observed: dict, raws: list[dict], schedule: dict,
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = private.EvidenceParser(prog="produce_live_a2_capture.py", description=__doc__)
     for name in ("receipt", "observed_cell", "schedule", "source_trace", "audio_map", "tools_dir", "out"):
         parser.add_argument("--" + name.replace("_", "-"), type=Path, required=True)
     for name in ("receipt_sha256", "observed_cell_sha256", "schedule_sha256", "source_trace_sha256",

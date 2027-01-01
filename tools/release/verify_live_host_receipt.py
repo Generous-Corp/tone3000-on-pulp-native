@@ -7,7 +7,6 @@ route checks that supplied live evidence covers one declared tier.
 """
 from __future__ import annotations
 
-import argparse
 from datetime import datetime, timezone
 import hashlib
 from itertools import product
@@ -42,6 +41,7 @@ try:
 finally:
     sys.path.pop(0)
 
+UINT32_MAX = (1 << 32) - 1
 HOSTS = {"Standalone": "standalone", "AU": "logic", "VST3": "reaper",
          "CLAP": "reaper", "AAX": "pro_tools"}
 INSTALLED = {fmt: Path("/") / path for path, fmt in installer.BUNDLES.items()}
@@ -143,6 +143,16 @@ EVIDENCE_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, Rec
 # Only complete, known diagnostics can cross a CLI boundary. Even a printable
 # basename without separators can contain private evidence.
 LIVE_DIAGNOSTICS = {
+    "an A2 tier preflight requires release version 0.0.5",
+    "v0.0.4 requires a2_execution=cpu and no other a2_ installer fields",
+    "v0.0.5 requires A2 GPU evidence",
+    "unexpected fields in provenance", "bundle differs from pinned installer payload",
+    "bundle changed during preflight", "host Info.plist is too large or changed while reading",
+    "bundle file is too large or changed while reading", "live media is too large or changed while reading",
+    *(f"{fmt}: {reason}" for fmt in HOSTS for reason in (
+        "expected the bundle icon to resolve to Resources/AppIcon.icns",
+        "wrong bundle identity, version or executable", "dirty or mismatched product provenance",
+        "dirty or mismatched SDK/Vellum provenance")),
     "A2 calibration arguments require an explicit tier",
     "A2 coverage requires an explicit realtime A2 claim and a verified tier",
     "A2 tier requires calibration receipt, provider build and timing manifest",
@@ -450,6 +460,11 @@ def check_signin(approved, manifest, manifest_pin, receipt, record, pin, fmt):
             "sign-in record postdates the finalized cell receipt")
 
 
+def host_plist(app):
+    data = private.read_input(app / "Contents/Info.plist", installer.INFO_PLIST_MAX_BYTES, "host Info.plist")
+    return plistlib.loads(data, dict_type=installer.PlistDictionary)
+
+
 def check_host(manifest, receipt, fmt, *, release_version):
     host = HOSTS[fmt]
     require(receipt.get("host") == host, "wrong host for format")
@@ -461,7 +476,7 @@ def check_host(manifest, receipt, fmt, *, release_version):
     app = Path(expected["path"])
     require(app.is_absolute() and ".." not in app.parts and app.suffix == ".app", "expected an app path")
     require(observed.get("present", True) is True, "observed host missing")
-    info = plistlib.loads(read_regular_file(app / "Contents/Info.plist"), dict_type=installer.PlistDictionary)
+    info = host_plist(app)
     require(info["CFBundleIdentifier"] == expected["bundle_id"] == HOST_IDS[host]
             and info["CFBundleShortVersionString"] == expected["version"]
             and info["CFBundleVersion"] == expected["build"], "host app identity changed")
@@ -493,7 +508,8 @@ def check_installed(approved, manifest, receipt, fmt):
     require(digest == receipt["plugin_bundle_sha256"] == loaded["bundle_sha256"] == bundle_sha256(bundle),
             "installed bundle SHA-256 mismatch")
     contents = bundle / "Contents"
-    plist = plistlib.loads(read_regular_file(contents / "Info.plist"), dict_type=installer.PlistDictionary)
+    data = private.read_input(contents / "Info.plist", installer.INFO_PLIST_MAX_BYTES, "plug-in Info.plist")
+    plist = plistlib.loads(data, dict_type=installer.PlistDictionary)
     require(plist["CFBundleExecutable"] == installer.NAME
             and plist["CFBundleIdentifier"] == installer.bundle_identifier(fmt)
             and plist["CFBundlePackageType"] == installer.PACKAGE_TYPES[fmt]
@@ -600,10 +616,10 @@ def _verify_a2_receipt(receipt, tier, *, require_processor_ids):
             require(type(row.get("index")) is int and row["index"] == index and
                     row.get("group_identity") == group, f"A2 lane {index} is not bound to its group")
         if require_processor_ids:
-            require(type(binding.get("process_id")) is int and binding["process_id"] == owner,
+            require(type(binding.get("process_id")) is int and 0 < binding["process_id"] == owner <= UINT32_MAX,
                     f"Standalone A2 lane {index} must belong to the loaded app process")
             processor = binding.get("processor_id")
-            require(type(processor) is int and processor > 0 and processor not in processors,
+            require(type(processor) is int and 0 < processor <= UINT32_MAX and processor not in processors,
                     "Standalone A2 lanes require distinct positive processor IDs")
             processors.add(processor)
         require(set(binding) == binding_fields and type(binding.get("active_a2_gpu_stages")) is int
@@ -779,7 +795,7 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = private.EvidenceParser(prog="verify_live_host_receipt.py", description=__doc__, allow_abbrev=False)
     add_release_version(parser)
     parser.add_argument("--installer-receipt", type=Path, required=True)
     parser.add_argument("--installer-receipt-sha256", required=True)

@@ -293,6 +293,83 @@ class QuadReplay(unittest.TestCase):
                 edit(lane, 'callbacks', convert)
         self.repin_quad()
 
+    def test_repinned_quad_id_widths(self):
+        receipt, observed, raws, schedule, source, _, _ = self.case
+        maximum = (1 << 32) - 1
+        for owner, processor, reason in ((maximum, maximum, None),
+                                          (maximum + 1, maximum, 'invalid process ID'),
+                                          (maximum, maximum + 1, 'invalid instance ID')):
+            with self.subTest(owner=owner, processor=processor):
+                for record in (receipt['loaded_module_identity'], observed, schedule, source,
+                               self.capture, *raws, *receipt['a2_instance_bindings'], *self.capture['lanes']):
+                    record['process_id'] = owner
+                raws[-1]['instance_id'] = processor
+                receipt['a2_instance_bindings'][-1]['processor_id'] = processor
+                self.capture['lanes'][-1]['processor_id'] = processor
+                for trace in (source, schedule):
+                    for cycle in trace['cycles']:
+                        cycle['members'][-1]['instance_id'] = processor
+                ref = self.save('source', source)
+                schedule['source_artifact_sha256'] = ref['sha256']
+                self.manifest.update(source_trace=ref, schedule=self.save('schedule', schedule),
+                                     observed_cell=self.save('observed', observed))
+                self.item['a2_capture_sha256'] = sha(raw_bytes(self.capture) + b'\n')
+                self.repin_clocks()
+                if reason:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        self.check()
+                else:
+                    self.check()
+
+    def test_quad_clock_fields_are_bounded_before_comparison(self):
+        # Isolate the raw checker's inputs. The outer schedule and arm time also
+        # pass earlier validation in produce(), so exercise their second use here.
+        _, observed, raws, schedule, _, audio, _ = self.case
+        cycles = schedule['cycles']
+        cell = observed['cell']
+        entries, lane = self.quad, self.quad['lanes'][0]
+
+        def validate():
+            buffers = producer.validate_audio(audio, observed['lanes'], cell, len(cycles))
+            producer.validate_quad(self.quad, self.root, raws, audio, cell, observed, cycles, buffers,
+                                   replay.TOOLS, self.source, None, None, None, self.source_pin)
+
+        validate()
+        for row, key, label in ((self.quad, 'first_cycle_ns', 'first quad cycle'),
+                                (self.quad, 'last_cycle_ns', 'last quad cycle'),
+                                (cycles[17], 'planned_start_ns', 'planned outer start'),
+                                (raws[0], 'earliest_ns', 'quad arm time')):
+            original = row[key]
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, 'invalid ' + label):
+                row[key] = 1 << 64
+                validate()
+            row[key] = original
+
+        for owner, prefix, index, key, label in (
+                (entries, 'callback_entry', 0, 'observed_entry_steady_ns', 'first outer entry'),
+                (entries, 'callback_entry', -1, 'observed_entry_steady_ns', 'last outer entry'),
+                (entries, 'callback_entry', 17, 'observed_entry_steady_ns', 'outer entry'),
+                (entries, 'callback_entry', 17, 'outer_exit_steady_ns', 'outer exit'),
+                (entries, 'callback_entry', 17, 'observed_entry_mach_ticks', 'outer mach entry'),
+                (entries, 'callback_entry', 17, 'outer_exit_mach_ticks', 'outer mach exit'),
+                (lane, 'callbacks', 17, 'start_mach_ticks', 'quad lane mach start'),
+                (lane, 'callbacks', 17, 'end_mach_ticks', 'quad lane mach end'),
+                (lane, 'callbacks', 17, 'start_mach_ns', 'quad converted Mach start'),
+                (lane, 'callbacks', 17, 'end_mach_ns', 'quad converted Mach end')):
+            path = self.root / owner[prefix + '_file']
+            original = path.read_bytes()
+            lines = original.splitlines(keepends=True)
+            row = json.loads(lines[index])
+            row[key] = 1 << 64
+            lines[index] = raw_bytes(row) + b'\n'
+            data = b''.join(lines)
+            path.write_bytes(data)
+            owner[prefix + '_sha256'] = sha(data)
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, 'invalid ' + label):
+                validate()
+            path.write_bytes(original)
+            owner[prefix + '_sha256'] = sha(original)
+
     def test_mach_numeric_limits(self):
         maximum = (1 << 64) - 1
         end = self.raws[-1]['callbacks'][-1]
