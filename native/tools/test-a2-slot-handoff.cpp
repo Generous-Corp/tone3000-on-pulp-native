@@ -322,6 +322,14 @@ struct NamStageTestAccess {
   static bool captureTakeRetryReached(const Processor& p) {
     return p.testCaptureTakeRetryReached_.load(std::memory_order_acquire);
   }
+  static void captureTakeTestClock(Processor& p, std::chrono::steady_clock::time_point now,
+                                   std::chrono::steady_clock::time_point deadline) {
+    p.testCaptureTakeNowTicks_.store(now.time_since_epoch().count(), std::memory_order_release);
+    p.testCaptureTakeDeadlineTicks_.store(deadline.time_since_epoch().count(), std::memory_order_release);
+  }
+  static bool captureTakeClockUsed(const Processor& p) {
+    return p.testCaptureTakeClockUsed_.load(std::memory_order_acquire);
+  }
   static void captureWriterPause(Processor& p, bool pause) {
     p.testCaptureWriterPause_.store(pause, std::memory_order_release);
   }
@@ -3174,17 +3182,18 @@ void checkDeadlineCrossingLock(const Bytes& bytes, const std::filesystem::path& 
 
   auto held = Access::holdCaptureRig(processor);
   Access::pauseCaptureTakeRetry(processor, true);
-  Access::captureArmDeadlineMs(processor, 100);
-  const auto deadline = Access::captureArmDeadline(processor);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  Access::captureTakeTestClock(processor, deadline - std::chrono::nanoseconds(1), deadline);
   Access::suspendCaptureWorker(processor, false);
   const auto enteredBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
   while (!Access::captureTakeRetryReached(processor) && std::chrono::steady_clock::now() < enteredBy)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  const bool entered = Access::captureTakeRetryReached(processor);
-  std::this_thread::sleep_until(deadline + std::chrono::milliseconds(2));
+  const bool entered = Access::captureTakeRetryReached(processor) &&
+                       Access::captureTakeClockUsed(processor);
+  Access::captureTakeTestClock(processor, deadline + std::chrono::nanoseconds(1), deadline);
   held.unlock();
   Access::pauseCaptureTakeRetry(processor, false);
-  check(entered, "deadline crossing worker never contended on the rig lock");
+  check(entered, "deadline crossing worker did not use the test clock while contending");
 
   // The serializer first creates raw.json.partial and publishes its final
   // name afterward. Wait for the worker's post-write retirement signal.

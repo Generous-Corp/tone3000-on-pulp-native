@@ -1286,6 +1286,9 @@ private:
   std::atomic<bool> testCaptureBeforePublishRefused_{false};
   std::atomic<bool> testCaptureWriterPause_{false}, testCaptureWriterReached_{false};
   std::atomic<bool> testCaptureTakeRetryPause_{false}, testCaptureTakeRetryReached_{false};
+  std::atomic<std::chrono::steady_clock::duration::rep> testCaptureTakeNowTicks_{0},
+      testCaptureTakeDeadlineTicks_{0};
+  std::atomic<bool> testCaptureTakeClockUsed_{false};
 #endif
   std::uint64_t captureGeneration_ = 0;
   double rigRate_ = 48000.0;

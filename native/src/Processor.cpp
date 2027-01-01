@@ -1174,12 +1174,31 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2Capture(bool includeParti
 std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
     bool includePartial, std::chrono::steady_clock::time_point deadline,
     std::uint64_t expectedTicket, A2CaptureTake disposition) {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  // The crossing test controls only this worker collection clock. Product
+  // builds use the unchanged steady-clock checks below.
+  const auto expiredForTake = [this, deadline, disposition]() noexcept {
+    if (disposition == A2CaptureTake::Worker) {
+      const auto until = testCaptureTakeDeadlineTicks_.load(std::memory_order_acquire);
+      const auto now = testCaptureTakeNowTicks_.load(std::memory_order_acquire);
+      if (until > 0 && now > 0) {
+        testCaptureTakeClockUsed_.store(true, std::memory_order_release);
+        return now >= until;
+      }
+    }
+    return std::chrono::steady_clock::now() >= deadline;
+  };
+#endif
   std::unique_lock lock(rigMutex_, std::defer_lock);
   if (deadline == std::chrono::steady_clock::time_point::max()) {
     lock.lock();
   } else {
     while (!lock.try_lock()) {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      if (expiredForTake()) return {};
+#else
       if (std::chrono::steady_clock::now() >= deadline) return {};
+#endif
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
       if (disposition == A2CaptureTake::Worker &&
           testCaptureTakeRetryPause_.load(std::memory_order_acquire)) {
@@ -1203,7 +1222,11 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
              activeCapture_->ticket != expectedTicket) return {};
   // The lock may become available just after the last expiry check in the
   // retry loop. Classify at detachment under that lock, before taking rows.
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  if (disposition == A2CaptureTake::Worker && expiredForTake()) {
+#else
   if (disposition == A2CaptureTake::Worker && std::chrono::steady_clock::now() >= deadline) {
+#endif
     disposition = A2CaptureTake::Deadline;
     includePartial = true;
   }
