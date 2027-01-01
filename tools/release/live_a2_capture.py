@@ -14,7 +14,7 @@ CELL_FIELDS = {
     "a2_calibration_record_sha256", "reported_pdc_samples", "rendered_output_sha256",
 }
 RECEIPT_FIELDS = CELL_FIELDS | REQUIRED_RECEIPT_FIELDS.difference(SIGNIN_FIELDS) | {
-    "signin_record_sha256",
+    "signin_record_sha256", "a2_raw_lane_sha256", "a2_replay_sha256",
     "schema", "status", "claims", "prepared_only", "diagnostic_only", "blocking_readback",
     "diagnostic_probe", "private_probe", "provenance", "render_source", "a2_execution_mode",
     "a2_realtime_basis", "a2_nam", "a2_instance_bindings", "a2_lane_evidence",

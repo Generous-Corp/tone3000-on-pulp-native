@@ -1,0 +1,219 @@
+"""Synthetic 0.0.5 receipt intake, with the real pinned producer and raw pacing guard."""
+import hashlib
+import json
+from pathlib import Path
+import struct
+import unittest
+from unittest import mock
+
+import live_a2_replay as replay
+import test_verify_live_host_receipt as fixtures
+import verify_live_host_receipt as gate
+
+
+class Replay(unittest.TestCase):
+    def setUp(self):
+        f = self.sample = fixtures.LiveReceipt()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.select_successor()
+        gate.INSTALLED["VST3"] = f.root / "v005" / f.bundle.name
+        f.manifests = {fmt: f.inventory(fmt, version="0.0.5") for fmt in gate.HOSTS}
+        self.item, = f.collection("A2Lite", cells=[("VST3", 48000, 128, 1)], version="0.0.5")
+        self.receipt = json.loads(Path(self.item["receipt"]).read_bytes())
+
+        # The existing installer fixture uses a generated NAM and WAV. Bind just
+        # these three reference constants after the production source pin check.
+        load = replay.load_producer
+
+        def synthetic_assets(reader):
+            module = load(reader)
+            module.INPUT_SHA = gate.PINNED_FIXTURE_SHA256
+            module.MODEL_SHA = gate.A2_MODEL_SHA256
+            module.MODEL_IDS = gate.A2_MODEL_IDS
+            return module
+
+        patch = mock.patch.object(replay, "load_producer", synthetic_assets)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.prepare(synthetic_assets(gate.read_regular_file))
+
+    def write(self, name, data):
+        path = self.sample.root / (name + ".json")
+        return {"path": str(path), "sha256": fixtures.save(path, data)}
+
+    def audio(self, name, value):
+        path = self.sample.root / (name + ".f32le")
+        path.write_bytes(struct.pack("<f", value) * (512 * 128 * 2))
+        return str(path), fixtures.digest(path)
+
+    def prepare(self, producer):
+        receipt = self.receipt
+        source_path, source_hash = self.audio("input", .1)
+        output_path, output_hash = self.audio("output", .2)
+        audio = dict(schema="tone3000.raw-live-audio.v1", encoding="f32le-interleaved-stereo",
+                     lanes=[dict(index=0, input_path=source_path, input_sha256=source_hash,
+                                 output_path=output_path, output_sha256=output_hash)],
+                     mix_path=output_path, mix_sha256=output_hash)
+        receipt["rendered_output_sha256"] = output_hash
+        lane, = receipt["a2_lane_evidence"]
+        status = gate.a2_status(544, 768)
+        receipt["gpu_status_message"] = status
+        lane.update(excitation_sha256=source_hash, output_sha256=output_hash, gpu_blocks=544, gpu_status=status)
+        binding, = receipt["a2_instance_bindings"]
+        loaded = receipt["loaded_module_identity"]
+        observed = dict(schema="tone3000.raw-live-cell.v1", process_id=loaded["process_id"],
+                        module_path=loaded["module_path"], cell={k: receipt[k] for k in producer.CELL_FIELDS},
+                        lanes=[{k: (lane | binding)[k] for k in producer.LANE_FIELDS}])
+        epoch = 10_000_000_000
+        cycles, rows = [], []
+        for i in range(512):
+            scheduled = epoch + i * 128 * 1_000_000_000 // 48000
+            start = scheduled + 1000
+            member = dict(lane_index=0, instance_id=101, local_callback_index=i,
+                          observed_start_ns=start, observed_end_ns=start + 10000, steady_sample=i * 128)
+            cycles.append(dict(index=i, cycle_id=str(i), planned_start_ns=scheduled, members=[member]))
+            before = dict(gpu_blocks=32+i, fallback_blocks=0, dropouts=0, protected_cpu_blocks=0,
+                          live=True, protected_audio=False)
+            rows.append(dict(monotonic_start_ns=start, monotonic_end_ns=start + 10000, local_callback_index=i,
+                             outer_cycle_ns=0, start_mach_ticks=0, end_mach_ticks=0, host_time_ns=start,
+                             host_time_valid=True, position_samples=i * 128, position_valid=True,
+                             steady_sample=i * 128, steady_sample_valid=True, timing_discontinuity=False,
+                             rig_generation=77, frames=128, sample_rate=48000, realtime=True, discontinuity=False,
+                             sample_rate_bits=struct.unpack("<Q", struct.pack("<d", 48000))[0],
+                             before=before, after=dict(before, gpu_blocks=33+i)))
+        self.raw = dict(schema="tone3000.raw-a2-capture.v1", process_id=loaded["process_id"], instance_id=101,
+                        rig_generation=77, single_rig=True, selected_child_index=0, model_id=binding["model_id"],
+                        model_sha256=receipt["model_sha256"], calibration_id=receipt["a2_calibration_record"],
+                        worker_mode="realtime", added_latency_samples=768, reported_pdc_samples=768,
+                        earliest_ns=1, clock_domain="cxx_steady_clock_ns", schedule_valid=False,
+                        sample_rate=48000, block_size=128, target_count=512, callback_count=512, callbacks=rows)
+        schedule = dict(schema="tone3000.host-schedule.v1", source_kind="reaper_engine",
+                        clock_domain="cxx_steady_clock_ns", process_id=loaded["process_id"],
+                        module_path=loaded["module_path"], a2_session_id=receipt["a2_session_id"],
+                        host="reaper", format="VST3", sample_rate=48000, block_size=128, callback_count=512,
+                        monotonic_epoch_ns=epoch, cycles=cycles)
+        trace = dict(schedule, schema="tone3000.host-dispatch-trace.v1", source_capture_id="test")
+        source = self.write("source", trace)
+        schedule["source_artifact_sha256"] = source["sha256"]
+        self.manifest = dict(schema=replay.SCHEMA, producer_sha256=replay.PRODUCER_SHA256,
+                             observed_cell=self.write("observed", observed), audio_map=self.write("audio", audio),
+                             schedule=self.write("schedule", schedule), source_trace=source,
+                             raw_lanes=[self.write("raw", self.raw)])
+        receipt["a2_raw_lane_sha256"] = [self.manifest["raw_lanes"][0]["sha256"]]
+        self.repin()
+        capture = producer.produce(receipt, observed, [self.raw], schedule, trace, audio, source["sha256"], replay.TOOLS)
+        Path(self.item["a2_capture"]).write_bytes(capture)
+        self.item["a2_capture_sha256"] = hashlib.sha256(capture).hexdigest()
+
+    def repin(self):
+        ref = self.write("replay", self.manifest)
+        self.item.update(a2_replay=ref["path"], a2_replay_sha256=ref["sha256"])
+        self.receipt["a2_replay_sha256"] = ref["sha256"]
+        self.item["receipt_sha256"] = fixtures.save(Path(self.item["receipt"]), self.receipt)
+
+    def check(self):
+        return gate.verify(self.sample.approved, self.item, a2_tier="A2Lite", evidence=self.sample.args)
+
+    def test_clean_cli_and_single_read(self):
+        args = [part for key, val in self.item.items() for part in ("--" + key.replace("_", "-"), val)]
+        with mock.patch.object(gate, "read_json", wraps=gate.read_json) as reader:
+            result = self.sample.cli("--release-version", "0.0.5", "--a2-tier", "A2Lite",
+                                     *self.sample.calibration_args(), *args)
+        self.assertEqual(result["a2_producer_sha256"], replay.PRODUCER_SHA256)
+        self.assertEqual(result["a2_raw_lane_sha256"], self.receipt["a2_raw_lane_sha256"])
+        self.assertEqual(result["a2_replay_sha256"], self.item["a2_replay_sha256"])
+        for key in ("raw.json", "replay.json", Path(self.item["a2_capture"]).name):
+            self.assertEqual(sum(call.args[0].name == key for call in reader.call_args_list), 1)
+
+    def test_missing_receipt_pin(self):
+        del self.receipt["a2_raw_lane_sha256"]
+        self.repin()
+        with self.assertRaisesRegex(ValueError, "raw lane pins"):
+            self.check()
+
+    def test_missing_manifest_pin(self):
+        del self.item["a2_replay_sha256"]
+        with self.assertRaisesRegex(ValueError, "a2_replay"):
+            self.check()
+
+    def test_missing_raw_reference_pin(self):
+        del self.manifest["raw_lanes"][0]["sha256"]
+        self.repin()
+        with self.assertRaisesRegex(ValueError, "raw lane 0"):
+            self.check()
+
+    def test_changed_audio_map(self):
+        Path(self.manifest["audio_map"]["path"]).write_bytes(b"{}")
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            self.check()
+
+    def test_replay_receipt_pin_is_independent(self):
+        self.receipt["a2_replay_sha256"] = "f" * 64
+        self.item["receipt_sha256"] = fixtures.save(Path(self.item["receipt"]), self.receipt)
+        with self.assertRaisesRegex(ValueError, "replay pin differs"):
+            self.check()
+
+    def test_reused_raw_export_is_rejected_by_collection(self):
+        with self.assertRaisesRegex(ValueError, "raw A2 lane export reused"):
+            gate.verify_collection(self.sample.approved, [self.item] * len(gate.CELLS),
+                                   a2_tier="A2Lite", evidence=self.sample.args)
+
+    def test_changed_raw_bytes(self):
+        path = Path(self.manifest["raw_lanes"][0]["path"])
+        path.write_bytes(path.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            self.check()
+
+    def test_independent_pins_must_agree(self):
+        self.manifest["raw_lanes"][0]["sha256"] = "f" * 64
+        self.repin()
+        with self.assertRaisesRegex(ValueError, "raw lane 0 pin"):
+            self.check()
+
+    def test_repinned_callback_zero_burst_is_refused(self):
+        for i, row in enumerate(self.raw["callbacks"]):
+            if i:
+                row["before"]["gpu_blocks"] = 544
+            row["after"]["gpu_blocks"] = 544
+        self.assert_bad_delivery()
+
+    def test_repinned_double_then_zero_on_one_quantum_callbacks(self):
+        first, second = self.raw["callbacks"][:2]
+        first["after"]["gpu_blocks"] += 1
+        second["before"]["gpu_blocks"] += 1
+        self.assert_bad_delivery()
+
+    def assert_bad_delivery(self):
+        pattern = "GPU delivery violates per-callback pacing"
+        ref = self.write("raw", self.raw)
+        self.manifest["raw_lanes"] = [ref]
+        self.receipt["a2_raw_lane_sha256"] = [ref["sha256"]]
+        self.repin()
+        with self.assertRaisesRegex(ValueError, pattern):
+            self.check()
+        # Exercise the same collection entry point used by publication.
+        with self.assertRaisesRegex(ValueError, pattern):
+            gate.verify_collection(self.sample.approved, [self.item] * len(gate.CELLS),
+                                   a2_tier="A2Lite", evidence=self.sample.args)
+
+    def test_repinned_v1_bytes_must_match_replay(self):
+        path = Path(self.item["a2_capture"])
+        path.write_bytes(path.read_bytes() + b" ")
+        self.item["a2_capture_sha256"] = fixtures.digest(path)
+        with self.assertRaisesRegex(ValueError, "replay differs"):
+            self.check()
+
+    def test_manifest_cannot_choose_producer(self):
+        self.manifest["producer_sha256"] = "f" * 64
+        self.repin()
+        with self.assertRaisesRegex(ValueError, "unreviewed A2 producer"):
+            self.check()
+
+    def test_local_producer_must_match_checked_pin(self):
+        with self.assertRaisesRegex(ValueError, "producer SHA-256 mismatch"):
+            replay.load_producer(lambda path: path.read_bytes() + b"\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

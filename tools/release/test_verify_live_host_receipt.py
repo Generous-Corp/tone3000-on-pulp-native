@@ -1797,7 +1797,10 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         path = self.root / f"changed-{key}.json"
         return {**item, key: str(path), key + "_sha256": save(path, data)}
 
-    def test_v005_standalone_a2_requires_four_processors_in_one_process(self):
+    # These short identity-only fixtures predate the full raw windows. The
+    # pinned producer and CLI are exercised separately in test_live_a2_replay.
+    @mock.patch.object(gate.live_a2_replay, "verify", return_value={})
+    def test_v005_standalone_a2_requires_four_processors_in_one_process(self, replay):
         self.select_successor()
         # Leave setUp's synthetic v0.0.4 VST3 intact and prepare all five v0.0.5 products.
         gate.INSTALLED["VST3"] = self.root / "v005" / self.bundle.name
@@ -1834,6 +1837,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
 
             with self.subTest(tier=tier, case="one owner"):
                 self.assertTrue(check(receipt, capture)["realtime_a2_claim"])
+                self.assertEqual(replay.call_args.args[0], receipt)
             for field, values, reason in (
                     ("process_id", range(owner, owner + 4), "loaded app process"),
                     ("process_id", [owner + 1] * 4, "loaded app process"),

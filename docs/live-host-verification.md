@@ -695,18 +695,46 @@ the pinned records. Process mapping, rendered output, playback, UI, sign-in,
 fallback and A2 observations remain operator evidence. A successful check
 alone establishes neither realtime support nor release readiness.
 
-The v0.0.5 baseline collection requires the Lite and Full observations but no
-callback capture. Each A2 tier collection requires `a2_capture` (absolute file
-path) and `a2_capture_sha256` to **each** collection entry before pinning
-the collection. Use only those four file and digest pairs per entry: manifest,
-receipt, sign-in record and capture.
-The result includes the checked capture pin per cell.
-For one A2 cell, add the tier and three calibration options shown below
-to the single-cell command, plus
-`--a2-capture "$A2_CAPTURE" --a2-capture-sha256 "$A2_CAPTURE_SHA256"`. Use
-these two flags only in single-cell mode. Ordinary A1 and CPU observations
-take no capture. Use absolute paths and the independent provider build
-from release approval.
+The v0.0.5 baseline collection requires the Lite and Full observations without
+a callback capture or raw replay. For each explicit tier cell, retain five
+independently pinned file pairs in the collection entry. Use the existing
+manifest, receipt and sign-in record plus `a2_capture`, `a2_capture_sha256`,
+`a2_replay` and `a2_replay_sha256`. Pin the collection after reviewing its
+inputs. In single-cell mode, add these arguments to the tier and calibration
+options shown below.
+
+```sh
+--a2-capture "$A2_CAPTURE" --a2-capture-sha256 "$A2_CAPTURE_SHA256" \
+--a2-replay "$A2_REPLAY" --a2-replay-sha256 "$A2_REPLAY_SHA256"
+```
+
+Retain the original raw processor exports and record their independent hashes
+in the receipt as `a2_raw_lane_sha256`, an ordered array with one distinct
+SHA-256 per instance. Record the reviewed replay manifest hash in the receipt
+as `a2_replay_sha256` too. Never derive these pins from the v1 capture. Its
+initial and final GPU counters alone cannot prove delivery in each callback.
+
+The replay manifest is a closed JSON object. Every file reference below
+uses exactly `path` (absolute physical file path) and `sha256` (lowercase
+hex digest of the original bytes). Keep the referenced audio and all source
+observations available during publication.
+
+| Field | Value |
+| --- | --- |
+| `schema` | `tone3000.live-a2-replay.v1` |
+| `producer_sha256` | Release-controlled producer digest reported by tier preflight |
+| `raw_lanes` | Ordered array of raw processor file references matching the receipt |
+| `observed_cell`, `audio_map`, `schedule`, `source_trace` | One file reference per producer input, including the independently observed schedule source |
+| `quad_evidence`, `fixture_source` | Only for four-lane Standalone. References to `lane-evidence.json` and the original pinned 48 kHz fixture |
+| `fixture_record`, `fixture_derived_dir` | Only for four-lane Standalone at 44.1 or 96 kHz. Derivation record reference and absolute physical directory path |
+
+Receipt intake checks the producer source against its reviewed digest and
+replays the original observations. The SHA-256 of the exact regenerated
+`tone3000.live-a2-capture.v1` bytes must equal the independent capture pin.
+A producer refusal, missing input, reused raw lane or changed byte fails the
+cell. The single-cell and collection results include the raw, replay, producer
+and capture digests. Publication repeats collection intake.
+
 The installer receipt pins the calibration receipt and timing manifest.
 The verifier checks those bytes, every installed calibration resource and
 the linked timing table in all five executables before accepting either

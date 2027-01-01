@@ -23,6 +23,7 @@ from xml.parsers.expat import ExpatError
 import a2_release_timing
 from stage_a2_calibration import RELEASE_A2_PAIRS
 import live_a2_capture
+import live_a2_replay
 import validate_v004 as installer
 from live_receipt_schema import (
     BLOCK_SIZES, INSTANCE_COUNTS, MAX_FUTURE_SKEW, MAX_RECEIPT_AGE,
@@ -73,7 +74,8 @@ HOST_IDS = {"standalone": installer.BUNDLE_ID, "logic": "com.apple.logic10",
 HOST_FIELDS = ("path", "bundle_id", "version", "build")
 ORDINARY_INPUTS = ("manifest", "manifest_sha256", "receipt", "receipt_sha256",
                    "signin_record", "signin_record_sha256")
-CELL_INPUTS = ORDINARY_INPUTS + ("a2_capture", "a2_capture_sha256")
+CAPTURE_INPUTS = ORDINARY_INPUTS + ("a2_capture", "a2_capture_sha256")
+CELL_INPUTS = CAPTURE_INPUTS + ("a2_replay", "a2_replay_sha256")
 # Matched against a key with its separators removed, so no spelling slips past.
 SIGNIN_CLAIM = re.compile(r"catalogauth|log(ged|s)?(in|out)|sign(ed|s)?(in|out)(?!g)")
 # What a cell records itself, and everything an ordinary cell may state.
@@ -658,7 +660,12 @@ def _verify(approved, item, a2_binding):
     else:
         require("a2_capture" not in item and "a2_capture_sha256" not in item,
                 "capture requires an explicit A2 tier")
-    require(set(item) <= set(CELL_INPUTS if a2_binding is not None else ORDINARY_INPUTS),
+    replay_required = a2_binding is not None and approved.version == "0.0.5"
+    if not replay_required:
+        require(not {"a2_replay_sha256", "a2_raw_lane_sha256"}.intersection(receipt),
+                "raw replay requires a 0.0.5 A2 tier")
+    allowed = CELL_INPUTS if replay_required else CAPTURE_INPUTS if a2_binding is not None else ORDINARY_INPUTS
+    require(set(item) <= set(allowed),
             "unexpected cell input fields")
     fmt = text_value(receipt.get("format"), "format")
     require(fmt in HOSTS, "unsupported format")
@@ -668,7 +675,10 @@ def _verify(approved, item, a2_binding):
                  item["signin_record_sha256"], fmt)
     if a2_binding is not None:
         live_a2_capture.verify(pinned("a2_capture"), receipt, require_processor_ids=require_processor_ids)
+    replay = (live_a2_replay.verify(receipt, item, read_json=read_json, read_regular_file=read_regular_file)
+              if replay_required else {})
     return {
+        **replay,
         "mechanical_schema_check": "passed",
         "manifest_sha256": item["manifest_sha256"], "receipt_sha256": item["receipt_sha256"],
         "signin_record_sha256": item["signin_record_sha256"],
@@ -692,8 +702,12 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
             f"expected exactly {len(cells)} release cells")
     binding = _a2_binding(approved, a2_tier, evidence)
     observed, manifests, signins, hosts, results, shown, pressed, taken, offline = set(), {}, {}, {}, [], set(), set(), set(), set()
+    raw_pins = set()
     for item in entries:
         result = _verify(approved, object_value(item, "collection entry"), binding)
+        pins = result.get("a2_raw_lane_sha256", ())
+        require(raw_pins.isdisjoint(pins), "raw A2 lane export reused across cells")
+        raw_pins.update(pins)
         fmt, host = result["format"], result["host"]
         require(manifests.setdefault(fmt, result["manifest_sha256"]) == result["manifest_sha256"],
                 "multiple inventories for one format")

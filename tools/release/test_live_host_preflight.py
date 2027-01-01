@@ -176,6 +176,8 @@ class LiveHostPreflight(unittest.TestCase):
         self.assertEqual(set(report["required_receipt_fields"]), set(cell))
         self.assertEqual(set(report["allowed_receipt_fields"]), set(cell) | {"render_source"})
         self.assertNotIn("a2_capture", report["required_collection_entry_fields"])
+        self.assertNotIn("a2_replay", report)
+        self.assertNotIn("a2_replay_sha256", report["required_collection_entry_fields"])
         self.assertNotIn("a2_tier", report["allowed_receipt_fields"])
 
     def test_a2_tier_preflight_reports_pending_capture_and_pinned_model(self):
@@ -190,6 +192,12 @@ class LiveHostPreflight(unittest.TestCase):
         })
         self.assertIn("a2_capture", report["required_collection_entry_fields"])
         self.assertIn("a2_capture_sha256", report["required_collection_entry_fields"])
+        self.assertIn("a2_replay", report["required_collection_entry_fields"])
+        self.assertIn("a2_replay_sha256", report["required_collection_entry_fields"])
+        self.assertIn("a2_raw_lane_sha256", report["required_receipt_fields"])
+        self.assertIn("a2_replay_sha256", report["required_receipt_fields"])
+        self.assertEqual(report["a2_replay"]["producer_sha256"], preflight.gate.live_a2_replay.PRODUCER_SHA256)
+        self.assertIn("raw_lanes", report["a2_replay"]["input_fields"])
         self.assertIn("a2_nam", report["required_receipt_fields"])
         self.assertIn("a2_model_id", report["required_receipt_fields"])
         self.assertNotIn("tier_observations", report["required_receipt_fields"])
