@@ -23,6 +23,8 @@ LANES = 4
 # window length per rate, and lane i plays fixture[n + offset_i] * gain_i.
 CALLBACK_CAPACITY = {44100: 588, 48000: 512, 96000: 512}
 BLOCK_SIZES = (32, 64, 128)
+# The native loader reads at most 256 MiB (FixtureLoad.hpp) and a stereo frame is at least four bytes.
+MAX_FIXTURE_FRAMES = (256 << 20) // 4
 PATHS = ((0, 1.0), (1, -0.75), (2, 0.5), (3, -0.25))
 
 
@@ -281,8 +283,11 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
         if type(fixture_digest) is not str or len(fixture_digest) != 64 or \
                 any(c not in "0123456789abcdef" for c in fixture_digest):
             raise EvidenceError("fixture_sha256 must be a 64-digit lowercase hex digest")
-        if _uint(manifest.get("fixture_frames"), "fixture_frames", minimum=1) < expected_frames + PATHS[-1][0]:
+        fixture_frames = _uint(manifest.get("fixture_frames"), "fixture_frames", minimum=1)
+        if fixture_frames < expected_frames + PATHS[-1][0]:
             raise EvidenceError("the fixture is too short to have supplied the recorded frames and the path offsets")
+        if fixture_frames > MAX_FIXTURE_FRAMES:
+            raise EvidenceError("the fixture is longer than the 256 MiB the native loader reads")
     ids = set()
     pinned_pcm = {}
     inputs = {}
@@ -366,7 +371,11 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
         lane_records.append(records)
     if manifest["complete"]:
         # Lane j plays fixture[n + offset_j] * gain_j. Lane 0 is the fixture itself at unity gain, so every other
-        # lane's input is fixed by lane 0's, frame for frame, in float32. A lane's files cannot be another lane's.
+        # lane's input is fixed by lane 0's, frame for frame, in float32, wherever lane 0 has the frames. A lane's
+        # files cannot be another lane's, and an input that carries no signal is not a capture of the fixture.
+        for index in range(LANES):
+            if not any(inputs[index]):
+                raise EvidenceError(f"lane {index} input is silent")
         for index in range(1, LANES):
             offset, gain = PATHS[index]
             usable = (expected_frames - offset) * 2
@@ -380,9 +389,12 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
             fixture_rate, fixture = _fixture_samples(data)
             if fixture_rate != rate or len(fixture) // 2 != manifest["fixture_frames"]:
                 raise EvidenceError("the fixture's rate or length differs from the manifest")
-            interleaved = fixture[:expected_frames * 2]
-            if inputs[0] != interleaved:
-                raise EvidenceError("lane 0's input is not the fixture file's samples")
+            # Every lane over its whole window, against the complete transformed fixture.
+            for index in range(LANES):
+                offset, gain = PATHS[index]
+                expected = array("f", [value * gain for value in fixture[offset * 2:(offset + expected_frames) * 2]])
+                if inputs[index] != expected:
+                    raise EvidenceError(f"lane {index} input is not the fixture file at offset {offset} and gain {gain}")
     if len(targets) != 1:
         raise EvidenceError("lane window targets differ")
     if manifest["complete"] and next(iter(targets)) != count:

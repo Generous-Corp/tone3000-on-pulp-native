@@ -23,6 +23,7 @@
 //     silent at the device.
 //   * Nothing here relaxes any verifier check and nothing is synthesized.
 
+#include "A2CallbackTiming.hpp"
 #include "A2LaneAudio.hpp"
 #include "FixtureLoad.hpp"
 #include "Processor.hpp"
@@ -194,11 +195,15 @@ public:
       qualificationSilence_.resize(2, std::max(0, context.max_buffer_size));
       qualificationSilence_.view().clear();
     }
-    for (auto& processor : lanes_) processor->prepare(context);
+    // Device input is never used while qualifying, and Pulp's Standalone may configure zero or one input channel.
+    // The lanes always see the stereo silence, so their context says stereo input.
+    auto laneContext = context;
+    if (qualified_) laneContext.input_channels = 2;
+    for (auto& processor : lanes_) processor->prepare(laneContext);
     pendingRollback_ = 0;  // Every lane has just cancelled its window with audio stopped: nothing is held any more.
     Lane* pointers[laneCount];
     for (std::size_t i = 0; i < laneCount; ++i) pointers[i] = lanes_[i].get();
-    lanesReady_.store(lanes_host_.prepare({pointers[0], pointers[1], pointers[2], pointers[3]}, context),
+    lanesReady_.store(lanes_host_.prepare({pointers[0], pointers[1], pointers[2], pointers[3]}, laneContext),
                       std::memory_order_release);
     sampleRate_ = context.sample_rate;
     observedFrames_.store(0, std::memory_order_relaxed);
@@ -600,7 +605,7 @@ public:
       const std::int64_t pacedDenominator = std::max<std::int64_t>(1, static_cast<std::int64_t>(result.sampleRate) * 128);
       const std::int64_t minStep = pacedNumerator / pacedDenominator;
       const std::int64_t maxStep = minStep + (pacedNumerator % pacedDenominator != 0);
-      std::int64_t phaseLow = 0, phaseHigh = pacedDenominator;
+      std::int64_t phaseBegin = 0, phaseEnd = pacedDenominator;
       const auto& base = first.before;
       const auto steady = [&](const a2::CallbackWindow::Delivery& d) {
         return d.fallbackBlocks != base.fallbackBlocks || d.dropouts != base.dropouts ||
@@ -632,13 +637,10 @@ public:
         // which advances by the resampler's whole model quanta per callback: every step is floor or ceil of
         // block * 48000 / (rate * 128) and one phase must explain every cumulative prefix. The causal lead changes
         // which input produced an output, not how many quanta a callback selects: no latency allowance, no slack.
-        if (row.after.gpuBlocks >= first.before.gpuBlocks && row.after.gpuBlocks >= row.before.gpuBlocks) {
-          const std::int64_t delivered = static_cast<std::int64_t>(row.after.gpuBlocks - first.before.gpuBlocks);
-          const std::int64_t step = static_cast<std::int64_t>(row.after.gpuBlocks - row.before.gpuBlocks);
-          const std::int64_t elapsed = static_cast<std::int64_t>(j + 1) * pacedNumerator;
-          phaseLow = std::max(phaseLow, delivered * pacedDenominator - elapsed);
-          phaseHigh = std::min(phaseHigh, (delivered + 1) * pacedDenominator - elapsed);
-          badPacing = badPacing || step < minStep || step > maxStep || phaseLow >= phaseHigh;
+        if (row.after.gpuBlocks >= row.before.gpuBlocks) {
+          const auto step = static_cast<std::int64_t>(row.after.gpuBlocks - row.before.gpuBlocks);
+          badPacing = badPacing || step < minStep || step > maxStep ||
+                      !a2::advanceContinuousPhase(phaseBegin, phaseEnd, pacedNumerator, pacedDenominator, step);
         }
         shape = shape || row.frames != result.blockFrames;
         rig = rig || row.rigGeneration != first.rigGeneration;

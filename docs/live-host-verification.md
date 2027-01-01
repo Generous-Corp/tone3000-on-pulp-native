@@ -733,14 +733,18 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   max(phase_low, delivered*den - (i+1)*num)` must stay below `phase_high = min(phase_high, (delivered+1)*den -
   (i+1)*num)` (starting at 0 and `den`). The causal lead changes which input produced an output, not how many quanta a
   callback selects, so there is no latency allowance or slack: "2 then 0", every block credited to callback 0, and
-  sorted or bursty legal steps are all refused. The native `evaluate()` and `verify_lane_evidence.py` apply the rule.
+  sorted or bursty legal steps are all refused, as is `0,1,1,0` at 48 kHz / 64 frames, whose prefixes are each in bounds. One
+  initial phase `p` in `[0, den)` must give `delivered(k) = floor((p + k*num)/den)`; the native `evaluate()` calls
+  `a2::advanceContinuousPhase` (`A2CallbackTiming.hpp`, the schedule's own helper) and `verify_lane_evidence.py` mirrors it.
 - The raw checker also enforces what the recorder guarantees. A complete capture has exactly the recorder's window
   (512 callbacks at 48000 and 96000 Hz, 588 at 44100 Hz) of 32, 64 or 128 frame callbacks; a lowercase 64-digit
   `fixture_sha256`; `fixture_frames` of at least `frames + 3`; each lane's `path_offset_frames` and `path_gain` equal to
   the recorder's (0/1, 1/-0.75, 2/0.5, 3/-0.25); every input and output sample finite in the WAV and the PCM; and every
   lane's input equal, frame for frame in float32, to `fixture[n + offset] * gain` of lane 0's input, so one lane's files
   cannot stand in for another's. `check_manifest(directory, expected_heard_lane, fixture_path)` also compares lane 0's
-  input with the fixture file itself when that path is given, after its digest matches `fixture_sha256`.
+  input with the fixture file when that path is given, after its digest, rate and length match the manifest; with the file,
+  every lane is compared over its whole window against the complete transformed fixture. Every input must carry signal (an
+  all-zero input is refused) and `fixture_frames` may not exceed what the native loader's 256 MiB limit can hold (67,108,864).
   An invalid callback while recording (lanes not ready, a shape mismatch, a lane
   dispatch failure) is counted as missed and ends the capture at that callback, incomplete and short
   of capacity, and every armed lane window is told to take nothing from then on (a stop stamp), so no lane

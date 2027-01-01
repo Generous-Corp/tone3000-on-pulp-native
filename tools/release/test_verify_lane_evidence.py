@@ -487,12 +487,12 @@ class LaneEvidence(unittest.TestCase):
                 tool.check_manifest(self.dir)
 
     def test_a_44100_capture_needs_588_callbacks(self):
-        build(self.dir)
-        data = json.loads((self.dir / "lane-evidence.json").read_text())
-        data["sample_rate"] = 44100
-        write(self.dir, data)
-        with self.assertRaises(tool.EvidenceError):
-            tool.check_manifest(self.dir)
+        # A wholly consistent 44.1 kHz window (ids, rate, rows) whose only fault is 512 callbacks instead of 588.
+        build(self.dir, heard=0, callbacks=512, rate=44100)
+        with self.assertRaisesRegex(tool.EvidenceError, "has 588 callbacks, not 512"):
+            tool.check_manifest(self.dir, expected_heard_lane=0)
+        build(self.dir, heard=0, rate=44100)
+        self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])
         self.assertEqual(tool.CALLBACK_CAPACITY, {44100: 588, 48000: 512, 96000: 512})
 
     def test_one_declared_fixture_frame_cannot_supply_the_recorded_frames(self):
@@ -550,22 +550,85 @@ class LaneEvidence(unittest.TestCase):
         with self.assertRaises(tool.EvidenceError):
             tool.check_manifest(self.dir)
 
-    def test_the_fixture_file_is_compared_when_it_is_given(self):
-        build(self.dir)
+    def fixture_file(self, fixture_bytes=None, rate=48000, heard=2):
+        """A fixture file whose digest the manifest names, so that only what is compared can fail."""
         fixture = self.dir.parent / (self.dir.name + "-fixture.wav")
         self.addCleanup(lambda: fixture.unlink() if fixture.exists() else None)
-        fixture.write_bytes(fixture_wav(512 * 128))
+        content = wav_of(payloads(512 * 128)[0] if fixture_bytes is None else fixture_bytes, rate)
+        fixture.write_bytes(content)
+        data = json.loads((self.dir / "lane-evidence.json").read_text())
+        data["fixture_sha256"] = sha(content)
+        write(self.dir, data)
+        return fixture
+
+    def test_the_fixture_file_is_compared_when_it_is_given(self):
+        build(self.dir)
+        fixture = self.fixture_file()
         tool.check_manifest(self.dir, fixture_path=fixture)
-        pcm = bytearray(payloads(512 * 128)[0])
-        pcm[8:12] = struct.pack("<f", 0.123)
-        fixture.write_bytes(wav_of(bytes(pcm)))
+        fixture.write_bytes(fixture.read_bytes() + b"\0")
         with self.assertRaisesRegex(tool.EvidenceError, "not the one the manifest names"):
             tool.check_manifest(self.dir, fixture_path=fixture)
-        data = json.loads((self.dir / "lane-evidence.json").read_text())
-        data["fixture_sha256"] = sha(wav_of(bytes(pcm)))
-        write(self.dir, data)
-        with self.assertRaises(tool.EvidenceError):
+
+    def test_the_fixture_rate_and_length_must_match_the_manifest(self):
+        build(self.dir)
+        fixture = self.fixture_file(rate=44100)
+        with self.assertRaisesRegex(tool.EvidenceError, "rate or length differs"):
             tool.check_manifest(self.dir, fixture_path=fixture)
+        longer = payloads(512 * 128)[0] + struct.pack("<2f", 0.25, 0.5) * 7
+        fixture = self.fixture_file(longer)
+        with self.assertRaisesRegex(tool.EvidenceError, "rate or length differs"):
+            tool.check_manifest(self.dir, fixture_path=fixture)
+
+    def test_every_lane_is_compared_over_its_whole_window_with_the_fixture(self):
+        for lane in range(4):
+            build(self.dir)
+            fixture = self.fixture_file()
+            tool.check_manifest(self.dir, fixture_path=fixture)
+            pcm = bytearray((self.dir / f"lane-{lane}-input.f32le").read_bytes())
+            last = struct.unpack("<f", pcm[-4:])[0]
+            pcm[-4:] = struct.pack("<f", last + 0.015625)  # only the final sample, which the shifted prefix never reads
+            self.repin(lane, "input", bytes(pcm))
+            with self.subTest(lane=lane):
+                if lane:
+                    tool.check_manifest(self.dir)  # without the file the unverifiable tail of a shifted lane is not compared
+                with self.assertRaisesRegex(tool.EvidenceError, "input is not"):
+                    tool.check_manifest(self.dir, fixture_path=fixture)
+
+    def test_inputs_that_carry_no_signal_are_refused(self):
+        build(self.dir)
+        for lane in range(4):
+            self.repin(lane, "input", bytes(len((self.dir / f"lane-{lane}-input.f32le").read_bytes())))
+        with self.assertRaisesRegex(tool.EvidenceError, "silent"):
+            tool.check_manifest(self.dir)
+
+    def test_a_fixture_longer_than_the_native_loader_reads_is_refused(self):
+        for declared in (2 ** 63, 2 ** 32, tool.MAX_FIXTURE_FRAMES + 1):
+            build(self.dir)
+            data = json.loads((self.dir / "lane-evidence.json").read_text())
+            data["fixture_frames"] = declared
+            write(self.dir, data)
+            with self.subTest(declared=declared), self.assertRaisesRegex(tool.EvidenceError, "256 MiB"):
+                tool.check_manifest(self.dir)
+
+    def test_zero_one_one_zero_at_48k_64_is_refused_though_every_prefix_is_in_bounds(self):
+        for lane in range(4):
+            build(self.dir, heard=0, block=64)
+            steps = self.steps_of(lane)
+            self.assertEqual(steps[:4], [0, 1, 0, 1])
+            self.set_steps(lane, [0, 1, 1, 0] + steps[4:])
+            with self.subTest(lane=lane), self.assertRaisesRegex(tool.EvidenceError, "pacing"):
+                tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def test_a_forged_latency_restores_no_bypass(self):
+        build(self.dir)
+        data = json.loads((self.dir / "lane-evidence.json").read_text())
+        for lane in data["lanes"]:
+            lane["added_latency_samples"] = 65536
+        write(self.dir, data)
+        total = self.steps_of(0)
+        self.set_steps(0, [sum(total)] + [0] * (len(total) - 1))
+        with self.assertRaisesRegex(tool.EvidenceError, "pacing"):
+            tool.check_manifest(self.dir, expected_heard_lane=2)
 
     def test_complete_requires_realtime_continuous_callbacks(self):
         for index in range(4):
