@@ -3162,7 +3162,14 @@ void checkDeadlineCrossingLock(const Bytes& bytes, const std::filesystem::path& 
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   check(Access::captureArmed(processor), "deadline crossing worker did not arm");
   Access::suspendCaptureWorker(processor, true);
-  for (int block = 0; block < 512; ++block) processHostBlock(host, 64);
+  for (int block = 0; block < 512; ++block) {
+    pulp::format::ProcessContext context{};
+    context.sample_rate = 48000;
+    context.num_samples = 64;
+    context.position_samples = block * 64;
+    context.transport_validity.set(pulp::format::TransportField::SamplePosition, true);
+    processHostContext(host, 64, context, block * 64);
+  }
   check(Access::completedWindow(processor), "deadline crossing window did not complete");
 
   auto held = Access::holdCaptureRig(processor);
@@ -3179,21 +3186,33 @@ void checkDeadlineCrossingLock(const Bytes& bytes, const std::filesystem::path& 
   Access::pauseCaptureTakeRetry(processor, false);
   check(entered, "deadline crossing worker never contended on the rig lock");
 
-  std::vector<std::filesystem::path> files;
-  const auto writtenBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  do {
-    files.clear();
-    for (const auto& entry : std::filesystem::recursive_directory_iterator(directory))
-      if (entry.is_regular_file()) files.push_back(entry.path());
-    if (files.size() == 1) break;
+  // The serializer first creates raw.json.partial and publishes its final
+  // name afterward. Wait for the worker's post-write retirement signal.
+  const auto retiredBy = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (Access::captureWorkerEnabled(processor) && std::chrono::steady_clock::now() < retiredBy)
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  } while (std::chrono::steady_clock::now() < writtenBy);
-  check(files.size() == 1 && files.front().filename() == "raw.failed.json",
-        "post-deadline lock acquisition produced a healthy or missing capture");
+  check(!Access::captureWorkerEnabled(processor), "deadline crossing worker did not retire");
+  std::vector<std::filesystem::path> files;
+  std::size_t partialFiles = 0;
+  for (const auto& entry : std::filesystem::recursive_directory_iterator(directory)) {
+    if (!entry.is_regular_file()) continue;
+    if (entry.path().extension() == ".partial") ++partialFiles;
+    else files.push_back(entry.path());
+  }
+  if (files.size() != 1 || files.front().filename() != "raw.failed.json" || partialFiles != 0) {
+    const auto observed = files.empty() ? "<none>" : files.front().filename().string();
+    throw std::runtime_error("post-deadline lock acquisition produced a healthy or missing capture; observed=" +
+                             observed + "; partial=" + std::to_string(partialFiles));
+  }
   std::ifstream input(files.front(), std::ios::binary);
   const auto raw = nlohmann::json::parse(input);
   check(raw.at("callback_count") == 512 && raw.at("callbacks").size() == 512,
         "deadline crossing lost or duplicated callback rows");
+  for (int block = 0; block < 512; ++block) {
+    const auto& row = raw.at("callbacks").at(block);
+    check(row.at("position_valid") == true && row.at("position_samples") == block * 64,
+          "deadline crossing changed callback identity or order");
+  }
   check(Access::serializerDeadlineVerdict(processor) == 1,
         "deadline crossing changed the completed callback verdict");
   host.release();
