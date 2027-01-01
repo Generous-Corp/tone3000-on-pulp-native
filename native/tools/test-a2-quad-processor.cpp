@@ -912,6 +912,43 @@ void checkRollbackWithBusyLane() {
   block = 128;
 }
 
+// A partial arm through the real arm(): lane 0 arms and its writer is mid-callback, lane 1 refuses. The rollback must
+// wait for the writer, leave no lane holding a recording, and leave the processor able to arm again.
+void checkPartialArmRollbackThroughArm() {
+  block = 64;
+  auto host = makeQuad();
+  auto& quad = quadOf(*host);
+  host->release();
+  host->prepare(rate, 4096, 2, 2);
+  (void)run(*host, 40);
+  const std::size_t frames = t3k::A2LaneAudioRecorder::maximumCallbacks * 128 + 3;
+  check(quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1), std::string(64, 'a')) && quad.prepareCapture(),
+        "prepare for the injected partial arm");
+  t3k::a2::CallbackWindow window;  // Stands in for lane 0's window.
+  std::unique_ptr<t3k::a2::CallbackWindow::Writer> writer;
+  int takes = 0;
+  quad.armLaneHook = [&](std::size_t lane, std::uint64_t earliest) {
+    if (lane != 0) return false;  // Lane 1 refuses after lane 0 armed.
+    if (!window.arm(earliest, 48000, 64)) return false;
+    writer.reset(new t3k::a2::CallbackWindow::Writer(window.begin([]() noexcept { return std::uint64_t{42}; })));
+    return static_cast<bool>(*writer);  // The audio thread is now mid-write in lane 0.
+  };
+  quad.takeLaneHook = [&](std::size_t lane) {
+    if (lane != 0) return true;
+    if (++takes == 4) writer.reset();  // The writer lets go on the fourth try.
+    return static_cast<bool>(window.take(true));
+  };
+  check(!quad.armCapture(1), "the partial arm is refused");
+  check(takes == 4, "the rollback waited for the busy writer: took " + std::to_string(takes) + " times");
+  check(window.idle() && quad.pendingRollback() == 0, "no lane is left holding a recording after the refusal");
+  // The failure is gone: a later arm, with every lane willing, can go ahead.
+  quad.armLaneHook = [](std::size_t, std::uint64_t) { return true; };
+  check(quad.armCapture(1) && quad.captureActive(), "after the rolled-back arm, the next arm succeeds");
+  quad.armLaneHook = nullptr;
+  quad.takeLaneHook = nullptr;
+  block = 128;
+}
+
 // A rollback that timed out leaves a lane marked held. Release and prepare cancel every window with audio stopped,
 // so the mark must go, or every later arm would refuse forever.
 void checkStaleRollbackMarkClearsAtLifecycleBoundaries() {
@@ -1143,6 +1180,7 @@ int main() {
     section("fixture-freeze", checkFixtureFreeze);
     section("dispatch-failure-ends-capture", checkDispatchFailureEndsCapture);
     section("rollback-with-busy-lane", checkRollbackWithBusyLane);
+    section("partial-arm-rollback-through-arm", checkPartialArmRollbackThroughArm);
     section("stale-rollback-mark-lifecycle", checkStaleRollbackMarkClearsAtLifecycleBoundaries);
     section("concurrent-collection-vs-stop-stamp", checkConcurrentCollectionAgainstStopStamp);
   } catch (const std::exception& error) {

@@ -40,6 +40,7 @@
 #include <iterator>
 #include <span>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -356,7 +357,9 @@ public:
   // Audio only: the same recorder without the processors' callback windows
   // (which exist only for a lane on the A2 GPU). Its result is never complete,
   // because its windows are absent, so it cannot stand in for a GPU capture.
+#if defined(T3K_TEST_QUAD_HOOKS)
   bool armAudioCapture(std::uint64_t earliestNs) { return arm(earliestNs, false); }
+#endif
 
   // Audio thread's view of each lane's last block, until the next callback.
   pulp::audio::BufferView<const float> laneOutput(std::size_t index) const noexcept {
@@ -789,7 +792,9 @@ public:
     std::filesystem::path fixture, evidence;
     std::string requiredSha256;  // Optional: refuse a fixture file whose bytes differ.
     double warmupSeconds = 10.0;
+#if defined(T3K_TEST_QUAD_HOOKS)
     bool audioOnly = false;  // Tests only: skip the lanes' GPU windows. Never complete.
+#endif
   };
   void configureQualification(Qualification value) {
     stopWorker();
@@ -828,7 +833,7 @@ private:
       return refuse("a lane still holds a recording from an earlier arm: its window was busy and is not yet collected");
     std::size_t armed = 0;
     for (; windows && armed < laneCount; ++armed)
-      if (!lanes_[armed]->armA2Capture(earliestNs)) break;
+      if (!armLane(armed, earliestNs)) break;
     if ((windows && armed != laneCount) || !recorder_.startWriting()) {
       // The audio thread may be writing one of these windows right now. Wait for its writer to let go (control
       // thread only, never the audio thread); anything still held is collected before the next arm.
@@ -848,8 +853,19 @@ private:
     return true;
   }
 
-  bool retire(std::size_t lane) { return static_cast<bool>(lanes_[lane]->takeA2Capture(true)); }
+  bool retire(std::size_t lane) {
+#if defined(T3K_TEST_QUAD_HOOKS)
+    if (takeLaneHook) return takeLaneHook(lane);
+#endif
+    return static_cast<bool>(lanes_[lane]->takeA2Capture(true));
+  }
 
+  bool armLane(std::size_t lane, std::uint64_t earliestNs) {
+#if defined(T3K_TEST_QUAD_HOOKS)
+    if (armLaneHook) return armLaneHook(lane, earliestNs);
+#endif
+    return lanes_[lane]->armA2Capture(earliestNs);
+  }
   std::uint32_t pendingRollback_ = 0;  // Control thread only: lanes whose window could not be collected yet.
 
   static std::uint64_t nowNs() noexcept {
@@ -889,6 +905,9 @@ public:
   }
   std::uint32_t pendingRollback() const noexcept { return pendingRollback_; }
 #if defined(T3K_TEST_QUAD_HOOKS)
+  // Tests only: replace a lane's arm and collect, to inject a partial-arm failure through the real arm().
+  std::function<bool(std::size_t, std::uint64_t)> armLaneHook;
+  std::function<bool(std::size_t)> takeLaneHook;
   void holdLaneForTest(std::uint32_t mask) noexcept { pendingRollback_ = mask; }
 #endif
 
@@ -1034,7 +1053,12 @@ private:
       return say("refused: " + lastRefusal());
     if (!pause(qualification_.warmupSeconds)) return;
     const auto earliest = nowNs() + 250'000'000ull;
-    if (!arm(earliest, !qualification_.audioOnly)) return say("refused: " + lastRefusal());
+#if defined(T3K_TEST_QUAD_HOOKS)
+    const bool windows = !qualification_.audioOnly;
+#else
+    const bool windows = true;
+#endif
+    if (!arm(earliest, windows)) return say("refused: " + lastRefusal());
     say("recording all four lanes");
     while (!captureFinished())
       if (!pause(0.02)) return;
