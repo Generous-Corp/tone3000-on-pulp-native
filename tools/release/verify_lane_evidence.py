@@ -23,11 +23,9 @@ LANES = 4
 # window length per rate, and lane i plays fixture[n + offset_i] * gain_i.
 CALLBACK_CAPACITY = {44100: 588, 48000: 512, 96000: 512}
 BLOCK_SIZES = (32, 64, 128)
+# The native loader reads at most 256 MiB (FixtureLoad.hpp) and a stereo frame is at least four bytes.
+MAX_FIXTURE_FRAMES = (256 << 20) // 4
 PATHS = ((0, 1.0), (1, -0.75), (2, 0.5), (3, -0.25))
-
-
-def _ceil_div(numerator, denominator):
-    return -(-numerator // denominator)
 
 
 def _floats(pcm: bytes, label: str) -> array:
@@ -81,7 +79,7 @@ def _wav_shape(wav: bytes, label: str):
         raise EvidenceError(f"{label}: {error}") from error
 
 
-def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, lane=None, heard=None, gpu_bounds=None, single_rig=None, complete=False, quanta=None, latency_blocks=0):
+def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, lane=None, heard=None, gpu_bounds=None, single_rig=None, complete=False, quanta=None):
     """One row per outer callback: first, first + 1, ... with no repeat, gap or extra, from this one buffer."""
     rows = [json.loads(line) for line in data.decode().splitlines() if line]
     if len(rows) != count:
@@ -116,6 +114,7 @@ def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, la
     if complete and lane is not None:
         baseline = None
         previous_gpu = None
+        phase_low, phase_high = 0, rate * 128
         initial_gpu = _uint(rows[0].get("before", {}).get("gpu_blocks") if isinstance(rows[0].get("before"), dict) else None,
                             f"{label} before gpu_blocks")
         for position, row in enumerate(rows):
@@ -135,12 +134,22 @@ def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, la
                 if previous_gpu is not None and ((edge == "before" and gpu != previous_gpu) or gpu < previous_gpu):
                     raise EvidenceError(f"{label} complete capture has discontinuous GPU delivery")
                 previous_gpu = gpu
-            # Causality: the model has only been given (position + 1) callbacks of input, so it cannot have
-            # delivered more whole quanta than that input holds, plus what its latency had already buffered
-            # before the window and one block of resampler phase. All 512 blocks in callback 0 is impossible.
-            ceiling = _ceil_div((position + 1) * frames * 48000, rate * 128) + latency_blocks + 1
-            if row["after"]["gpu_blocks"] - initial_gpu > ceiling:
-                raise EvidenceError(f"{label} credits more GPU blocks by callback {position} than its input allows")
+            # The producer's continuous-phase pacing rule (runtime produce_live_a2_capture.py validate_raw). The
+            # SDK's callback-side selected-output counter (GpuNam.hpp audibleDelivery, Pulp
+            # gpu_audio_transport.cpp) advances by the resampler's whole model quanta in each callback: every step
+            # is floor or ceil of block * 48000 / (rate * 128), and one phase must explain every cumulative prefix.
+            # The causal lead changes which input produced an output, not how many quanta a callback selects, so
+            # there is no latency allowance or slack: "2 then 0" is refused.
+            numerator, denominator = frames * 48000, rate * 128
+            min_step, remainder = divmod(numerator, denominator)
+            max_step = min_step + (remainder != 0)
+            delivered = row["after"]["gpu_blocks"] - initial_gpu
+            phase_low = max(phase_low, delivered * denominator - (position + 1) * numerator)
+            phase_high = min(phase_high, (delivered + 1) * denominator - (position + 1) * numerator)
+            step = row["after"]["gpu_blocks"] - row["before"]["gpu_blocks"]
+            if not min_step <= step <= max_step or phase_low >= phase_high:
+                raise EvidenceError(f"{label} GPU delivery violates per-callback pacing or one continuous resampler phase "
+                                    f"at callback {position}")
         if rows[-1]["after"]["gpu_blocks"] - rows[0]["before"]["gpu_blocks"] != quanta:
             raise EvidenceError(f"{label} complete GPU delivery differs from the model quanta")
     return cycles, rows
@@ -274,8 +283,11 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
         if type(fixture_digest) is not str or len(fixture_digest) != 64 or \
                 any(c not in "0123456789abcdef" for c in fixture_digest):
             raise EvidenceError("fixture_sha256 must be a 64-digit lowercase hex digest")
-        if _uint(manifest.get("fixture_frames"), "fixture_frames", minimum=1) < expected_frames + PATHS[-1][0]:
+        fixture_frames = _uint(manifest.get("fixture_frames"), "fixture_frames", minimum=1)
+        if fixture_frames < expected_frames + PATHS[-1][0]:
             raise EvidenceError("the fixture is too short to have supplied the recorded frames and the path offsets")
+        if fixture_frames > MAX_FIXTURE_FRAMES:
+            raise EvidenceError("the fixture is longer than the 256 MiB the native loader reads")
     ids = set()
     pinned_pcm = {}
     inputs = {}
@@ -314,8 +326,6 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
             if _uint(lane.get("path_offset_frames"), f"lane {index} path_offset_frames") != offset or \
                     type(lane.get("path_gain")) not in (int, float) or lane["path_gain"] != gain:
                 raise EvidenceError(f"lane {index} does not use the recorder's path (offset {offset}, gain {gain})")
-        latency = _uint(lane.get("added_latency_samples", 0), f"lane {index} added_latency_samples")
-        latency_blocks = _ceil_div(latency * 48000, rate * 128)
         if _uint(lane.get("process_id"), f"lane {index} process_id", minimum=1) != process_id:
             raise EvidenceError(f"lane {index} belongs to another process")
         if type(lane.get("window_id")) is not str or not lane["window_id"] or lane["window_id"] != window_id:
@@ -356,13 +366,16 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
             raise EvidenceError(f"lane {index} callbacks file does not match its digest")
         cycles, records = _consecutive(callbacks, "outer_index", first_outer, count,
                                        f"lane {index} callbacks", frames=block_size, rate=rate, lane=index, gpu_bounds=gpu_bounds,
-                                       single_rig=lane["single_rig"], complete=manifest["complete"], quanta=quanta,
-                                       latency_blocks=latency_blocks)
+                                       single_rig=lane["single_rig"], complete=manifest["complete"], quanta=quanta)
         lane_cycles.append(cycles)
         lane_records.append(records)
     if manifest["complete"]:
         # Lane j plays fixture[n + offset_j] * gain_j. Lane 0 is the fixture itself at unity gain, so every other
-        # lane's input is fixed by lane 0's, frame for frame, in float32. A lane's files cannot be another lane's.
+        # lane's input is fixed by lane 0's, frame for frame, in float32, wherever lane 0 has the frames. A lane's
+        # files cannot be another lane's, and an input that carries no signal is not a capture of the fixture.
+        for index in range(LANES):
+            if not any(inputs[index]):
+                raise EvidenceError(f"lane {index} input is silent")
         for index in range(1, LANES):
             offset, gain = PATHS[index]
             usable = (expected_frames - offset) * 2
@@ -376,9 +389,12 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
             fixture_rate, fixture = _fixture_samples(data)
             if fixture_rate != rate or len(fixture) // 2 != manifest["fixture_frames"]:
                 raise EvidenceError("the fixture's rate or length differs from the manifest")
-            interleaved = fixture[:expected_frames * 2]
-            if inputs[0] != interleaved:
-                raise EvidenceError("lane 0's input is not the fixture file's samples")
+            # Every lane over its whole window, against the complete transformed fixture.
+            for index in range(LANES):
+                offset, gain = PATHS[index]
+                expected = array("f", [value * gain for value in fixture[offset * 2:(offset + expected_frames) * 2]])
+                if inputs[index] != expected:
+                    raise EvidenceError(f"lane {index} input is not the fixture file at offset {offset} and gain {gain}")
     if len(targets) != 1:
         raise EvidenceError("lane window targets differ")
     if manifest["complete"] and next(iter(targets)) != count:

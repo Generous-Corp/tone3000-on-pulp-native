@@ -8,6 +8,19 @@ namespace t3k::a2 {
 
 inline constexpr std::uint32_t model_quantum_frames = 128;
 
+// One step of the continuous-phase rule for a single fixed-rate converter. The clock advances `step` (model
+// frames * host Hz) per host callback and each model quantum delivered costs `quantum`. The remaining phase must
+// stay inside [0, quantum): equivalently one initial phase p gives delivered(k) = floor((p + k * step) / quantum)
+// for every cumulative prefix k. `begin` and `end` start at 0 and `quantum`. Returns false once no phase remains.
+// Shared by the callback schedule and by the four-lane capture's raw-row check.
+[[nodiscard]] constexpr bool advanceContinuousPhase(std::int64_t& begin, std::int64_t& end, std::int64_t step,
+                                                    std::int64_t quantum, std::int64_t blocks) noexcept {
+  const auto shift = step - blocks * quantum;
+  begin = std::max<std::int64_t>(0, begin + shift);
+  end = std::min(quantum, end + shift);
+  return begin < end;
+}
+
 struct CallbackTiming {
   bool valid = false;
   std::uint64_t callback_start_ns = 0;
@@ -258,10 +271,7 @@ private:
       // quantum. Every later render must take a full converter step.
       if (startupPadding_ || frames < minimum || !blocks) return true;
     }
-    const auto shift = step - blocks * quantum;
-    phaseBegin_ = std::max<std::int64_t>(0, phaseBegin_ + shift);
-    phaseEnd_ = std::min(quantum, phaseEnd_ + shift);
-    return phaseBegin_ < phaseEnd_;
+    return advanceContinuousPhase(phaseBegin_, phaseEnd_, step, quantum, blocks);
   }
 
   PreparedCallbackTiming cell_{};
