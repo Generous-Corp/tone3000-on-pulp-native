@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -293,6 +295,32 @@ class Staging(unittest.TestCase):
             self.refused(self.args)
         self.assertEqual(list(self.dest.iterdir()), [])
         self.assertFalse(list(self.root.glob(".stage-*")))
+
+    def test_first_directory_open_failure_cli(self):
+        # Fail the actual directory open after mkdir, before a descriptor
+        # exists to identify the directory for safe cleanup.
+        script = """
+import errno
+import os
+import sys
+import stage_a2_raw_lanes
+
+def fail_open(event, args):
+    if event == "open" and str(args[0]).startswith(".stage-") and args[2] & os.O_DIRECTORY:
+        raise OSError(errno.EIO, "private open failure", args[0])
+
+sys.addaudithook(fail_open)
+stage_a2_raw_lanes.main()
+"""
+        result = subprocess.run([sys.executable, "-E", "-B", "-c", script, *self.args],
+                                cwd=Path(staging.__file__).parent, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, "refused: invalid or unavailable quad staging evidence\n")
+        self.assertFalse(self.dest.exists())
+        hidden, = self.root.glob(".stage-*")
+        self.assertEqual(list(hidden.iterdir()), [])
+        hidden.rmdir()
 
     def test_first_transaction_stat_error(self):
         real_stat = os.stat

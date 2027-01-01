@@ -962,10 +962,21 @@ dispatch trace, installer and fixture chain.
 The tool builds the entire set in a hidden directory on the destination
 volume, syncs and verifies it, then publishes it with one exclusive
 directory rename and syncs the parent. Use the set only after exit zero
-and a matching printed report digest. An interruption before the rename
-can leave a hidden temporary directory. After the rename the complete
-set may be visible even if the parent sync or exit failed. Quarantine
-interrupted output and retry with a new destination.
+and a matching printed report digest.
+
+If the tool creates a hidden `.stage-*` directory but cannot open it, it
+cannot verify the directory’s identity for cleanup. It leaves the directory
+in place, publishes nothing and exits nonzero with the fixed message
+`refused: invalid or unavailable quad staging evidence`. After the command
+exits, the operator may use `rmdir` on that specific directory only after
+confirming it belongs to this attempt and is empty. Leave any unidentified
+directory untouched.
+
+An interruption before the rename can also leave a hidden directory with
+partial copies. After the rename the complete set may be visible even if
+the parent sync or exit failed. Quarantine interrupted output and retry
+with a new destination.
+
 Keep `quad_evidence` pointed at the original manifest, reference the four
 copies in `raw_lanes` and run full receipt replay before qualification.
 
