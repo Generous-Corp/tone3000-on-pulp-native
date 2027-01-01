@@ -22,10 +22,17 @@ from a2_measured_timing import (
 _WORKER_SCHEMA = "tone3000.a2-worker-manifest.v1"
 _REVIEW_SCHEMA = "tone3000.a2-worker-review.v1"
 _RELEASE = "0.0.5"
-# This run is for the reviewed M3 target and SDK only. Keep imports pure and
-# check these stamps against the publication policy in the test suite.
+# Each reviewed target is one (hardware model, macOS build) with its GPU
+# identity. The M3 target stays the default. A caller selects another reviewed
+# target explicitly; a manifest, record or review can never select it. Keep
+# imports pure and check these stamps against the publication policy in the
+# test suite.
 _TARGET = ("Mac15,14", "26C91")
 _GPU = ("Apple M3 Ultra", 0x106B, 0)
+_APPROVED_TARGETS = {
+    _TARGET: _GPU,
+    ("Mac17,7", "26C62"): ("Apple M5 Max", 0x106B, 0),
+}
 _SDK_STAMPS = ("1.333.0", "ea830d94af0ac49c5d88d86804153b318785a8be",
                "34b40be8613254ef6e726db2c1f856707f9fbfb5")
 _REVISION = re.compile(r"[a-f0-9]{40}")
@@ -167,13 +174,24 @@ def _require_tier_coverage(filename: str, cells: list[dict[str, Any]], rows: lis
         _keys(row, {"sample_rate", "block_frames", "single", "four"}, f"{filename} measured timing")
 
 
-def _verify_measurements(worker: dict[str, Any], timing: bytes, records: dict[str, bytes]) -> tuple[int, int]:
+def _approved_target(value: Any) -> tuple[tuple[str, str], tuple[str, int, int]]:
+    """Return the exact reviewed target and its GPU, or raise ValueError."""
+    if (type(value) is not tuple or len(value) != 2
+            or any(type(part) is not str for part in value)):
+        raise ValueError("expected_target must be a (hardware model, macOS build) tuple of two strings")
+    if value not in _APPROVED_TARGETS:
+        raise ValueError("expected_target is not a reviewed v0.0.5 target")
+    return value, _APPROVED_TARGETS[value]
+
+
+def _verify_measurements(worker: dict[str, Any], timing: bytes, records: dict[str, bytes],
+                         target: tuple[str, str], expected_gpu: tuple[str, int, int]) -> tuple[int, int]:
     machine = _keys(worker["machine"], {"hardware_model", "macos_build"}, "worker machine")
-    if (machine["hardware_model"], machine["macos_build"]) != _TARGET:
-        raise ValueError("worker machine differs from the v0.0.5 M3 target")
-    names = {f"{_TARGET[0]}-{_TARGET[1]}-{tier}.json" for tier in ("lite", "full")}
+    if (machine["hardware_model"], machine["macos_build"]) != target:
+        raise ValueError("worker machine differs from the expected v0.0.5 target")
+    names = {f"{target[0]}-{target[1]}-{tier}.json" for tier in ("lite", "full")}
     if type(records) is not dict or set(records) != names:
-        raise ValueError("expected the canonical M3 Lite and Full calibration files")
+        raise ValueError("expected the canonical Lite and Full calibration files of the expected target")
 
     sdk = _keys(worker["sdk"], {"version", "provider_build", "source_revision", "lead_blocks"}, "worker SDK")
     if (sdk["version"], sdk["source_revision"]) != _SDK_STAMPS[:2]:
@@ -194,8 +212,8 @@ def _verify_measurements(worker: dict[str, Any], timing: bytes, records: dict[st
     for filename, (tier, rows) in entries.items():
         record = validated[filename]
         gpu = record["gpu"]
-        if (gpu["name"], gpu["vendor_id"], gpu["device_id"]) != _GPU:
-            raise ValueError(f"{filename} does not identify the expected Apple M3 Ultra")
+        if (gpu["name"], gpu["vendor_id"], gpu["device_id"]) != expected_gpu:
+            raise ValueError(f"{filename} does not identify the expected {expected_gpu[0]}")
         stamps = record["sdk"]
         if (stamps["revision"], stamps["dawn_revision"]) != _SDK_STAMPS[1:]:
             raise ValueError(f"{filename} has unapproved Pulp or Dawn stamps")
@@ -223,8 +241,15 @@ def verify_worker_review(
     expected_worker_sha256: str,
     expected_review_sha256: str,
     expected_timing_sha256: str,
+    expected_target: tuple[str, str] = _TARGET,
 ) -> dict[str, Any]:
-    """Return bound observations or raise ValueError for an incomplete review."""
+    """Return bound observations or raise ValueError for an incomplete review.
+
+    expected_target selects one reviewed (hardware model, macOS build) from the
+    caller's independently approved input. It defaults to the historical M3
+    target and never comes from the reviewed bytes.
+    """
+    target, expected_gpu = _approved_target(expected_target)
     for label, raw, pin in (
         ("worker manifest", worker_bytes, expected_worker_sha256),
         ("review receipt", review_bytes, expected_review_sha256),
@@ -251,7 +276,7 @@ def verify_worker_review(
     if _identity(review["reviewer"], "reviewer") == _identity(worker["producer"], "producer"):
         raise ValueError("the worker producer cannot review its own manifest")
 
-    count, allowance = _verify_measurements(worker, timing_bytes, records)
+    count, allowance = _verify_measurements(worker, timing_bytes, records, target, expected_gpu)
     return {
         "release": _RELEASE,
         "worker_sha256": expected_worker_sha256,
@@ -259,8 +284,8 @@ def verify_worker_review(
         "timing_sha256": expected_timing_sha256,
         "reviewer": review["reviewer"],
         "producer": worker["producer"],
-        "hardware_model": _TARGET[0],
-        "macos_build": _TARGET[1],
+        "hardware_model": target[0],
+        "macos_build": target[1],
         "sdk_version": worker["sdk"]["version"],
         "lead_blocks": LEAD_BLOCKS,
         "trial_count": count,
