@@ -9,7 +9,7 @@ import live_a2_evidence as private
 from live_receipt_schema import digest_value, object_value, require, text_value
 
 SCHEMA = "tone3000.live-a2-replay.v1"
-PRODUCER_SHA256 = "26a7ccf89857e48638235a416d0805c718ccbd2e1ee04121c6f7c6a07d565728"
+PRODUCER_SHA256 = "e21b5a1396cc8c02c7b6a1613f2e51b560f17c97b152989aa43eb372197a7bdd"
 TOOLS = Path(__file__).resolve().parent
 INPUTS = ("observed_cell", "audio_map", "schedule", "source_trace")
 

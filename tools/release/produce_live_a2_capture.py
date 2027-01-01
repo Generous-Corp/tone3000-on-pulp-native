@@ -508,12 +508,13 @@ def validate_quad(quad: dict | None, root: Path | None, raws: list[dict], audio:
                 entry.get("host_time_valid") is False and
                 number(entry.get("host_time_ns"), "outer raw host time") == 0,
                 "quad outer row identity/clock mismatch")
-        number(entry.get("observed_entry_mach_ticks"), "outer mach entry", 1)
-        number(entry.get("outer_exit_mach_ticks"), "outer mach exit", 1)
+        entry_ticks = number(entry.get("observed_entry_mach_ticks"), "outer mach entry", 1)
+        number(entry.get("outer_exit_mach_ticks"), "outer mach exit", entry_ticks + 1)
+        require(i == 0 or entry_ticks >= entries[i - 1]["outer_exit_mach_ticks"],
+                "quad outer Mach intervals overlap")
         require(outer >= planned and (exit_ns - planned) * rate <= block * 1_000_000_000 and
                 (i == 0 or outer >= entries[i - 1]["outer_exit_steady_ns"]),
                 "quad outer callback missed budget or overlapped another cycle")
-    lane_intervals = [[] for _ in range(4)]
     for index, (lane, raw) in enumerate(zip(quad["lanes"], raws, strict=True)):
         require(type(lane) is dict, "quad lane is not an object")
         require(number(raw["earliest_ns"], "quad arm time", 1) <= first,
@@ -593,10 +594,12 @@ def validate_quad(quad: dict | None, root: Path | None, raws: list[dict], audio:
                     number(line.get("end_mach_ns"), "quad converted end") ==
                     row["end_mach_ticks"] * numer // denom,
                     "quad mach timebase conversion mismatch")
-            lane_intervals[index].append((row["monotonic_start_ns"], row["monotonic_end_ns"]))
-    for j in range(count):
-        require(all(lane_intervals[i][j][0] >= lane_intervals[i - 1][j][1] for i in range(1, 4)),
-                "quad lanes overlapped inside one outer callback")
+            if index:
+                previous = raws[index - 1]["callbacks"][j]
+                require(row["monotonic_start_ns"] >= previous["monotonic_end_ns"],
+                        "quad lanes overlapped inside one outer callback")
+                require(row["start_mach_ticks"] >= previous["end_mach_ticks"],
+                        "quad lane Mach intervals overlap")
 
 
 def produce(receipt: dict, observed: dict, raws: list[dict], schedule: dict,

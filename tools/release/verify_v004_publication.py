@@ -23,6 +23,7 @@ from stage_a2_calibration import (MAX_RECORD_BYTES, RELEASE_A2_PAIRS, checked_pi
 from validate_v004 import (BUNDLES, HEX64, VERSION, _read_a2_calibration_receipt, require,
                            require_retail_aax, require_retail_bundle_inventory, unique_fields, verify_archive_pins)
 
+PAIR_ERROR = "missing or mismatched supported A2 Lite/Full pair in installer receipt"
 REPO = "repos/Generous-Corp/tone3000-on-pulp-native"
 API = "https://api.github.com/" + REPO
 # The annotated v0.0.5 tag identifies the earlier test candidate. Preserve it.
@@ -138,7 +139,7 @@ def verify_a2_pair(args, receipt, release_version):
             "A2 calibration does not match the approved SDK version, Pulp source and Dawn revision")
     pair = release_pair(timing, records)
     require(pair is not None and pair == receipt.get("a2_release_pair"),
-            "missing or mismatched supported A2 Lite/Full pair in installer receipt")
+            PAIR_ERROR)
     require(pair == list(RELEASE_A2_PAIRS[release_version]),
             "installer A2 pair is not the reviewed calibration pair for this release")
 
@@ -365,8 +366,10 @@ def main(argv=None):
         result = verify(args)
     except RecursionError:
         sys.exit("FAIL: JSON nesting exceeds the parser limit")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
-        sys.exit(f"FAIL: {error}")
+    except (live_gate.EVIDENCE_ERRORS + (subprocess.SubprocessError,)) as error:
+        # The fixed Lite/Full diagnostic contains a slash but never embeds input.
+        message = PAIR_ERROR if str(error) == PAIR_ERROR else live_gate.evidence_error(error)
+        sys.exit(f"FAIL: {message}")
     print(json.dumps(result, sort_keys=True))
 
 

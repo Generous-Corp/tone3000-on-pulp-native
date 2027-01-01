@@ -1,11 +1,13 @@
 """Replay a complete synthetic four-lane window through the real producer and fixture reader."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import wave
 
 import live_a2_replay as replay
@@ -224,7 +226,7 @@ class QuadReplay(unittest.TestCase):
             output.setparams((2, 2, 48000, 0, 'NONE', ''))
             output.writeframes(struct.pack('<hh', 4096, -8192) * (512 * 64 + 3))
         self.source_pin = sha(self.source.read_bytes())
-        case = make_case(self.root, self.source_pin)
+        self.case = case = make_case(self.root, self.source_pin)
         self.quad = make_quad(self.root, case, self.source_pin)
         self.receipt, obs, self.raws, schedule, source, audio, _ = case
         self.manifest = dict(schema=replay.SCHEMA, producer_sha256=replay.PRODUCER_SHA256,
@@ -256,6 +258,96 @@ class QuadReplay(unittest.TestCase):
 
     def test_clean_full_quad(self):
         self.assertEqual(self.check()['a2_raw_lane_sha256'], self.receipt['a2_raw_lane_sha256'])
+
+    def repin_quad(self):
+        self.manifest['quad_evidence'] = self.save('lane-evidence', self.quad)
+        self.repin()
+
+    def test_outer_mach_boundary(self):
+        path = self.root / self.quad['callback_entry_file']
+        rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+        for delta in (0, -1):
+            rows[1]['observed_entry_mach_ticks'] = rows[0]['outer_exit_mach_ticks'] + delta
+            data = b''.join(raw_bytes(row) + b'\n' for row in rows)
+            path.write_bytes(data)
+            self.quad['callback_entry_sha256'] = sha(data)
+            self.repin_quad()
+            if delta == 0:
+                self.check()
+            else:
+                with self.assertRaisesRegex(ValueError, 'outer Mach'):
+                    self.check()
+
+    def test_lane_mach_boundary(self):
+        # Preserve each raw/quad pair and converted ns. Steady time never changes.
+        for i in (1, 2, 3):
+            previous = self.raws[i - 1]['callbacks'][17]['end_mach_ticks']
+            for delta in (0, -1):
+                self.raws[i]['callbacks'][17]['start_mach_ticks'] = previous + delta
+                self.quad = make_quad(self.root, self.case, self.source_pin)
+                self.repin_quad()
+                if delta == 0:
+                    self.check()
+                else:
+                    with self.assertRaisesRegex(ValueError, 'lane Mach'):
+                        self.check()
+            self.raws[i]['callbacks'][17]['start_mach_ticks'] = previous
+
+    def test_live_gpu_counter_bounds(self):
+        # Shift every reading together. The pacing and total stay legal.
+        def produce():
+            return producer.produce(*self.case, replay.TOOLS, quad=self.quad, quad_root=self.root,
+                                    fixture_source=self.source, expected_source_sha=self.source_pin)
+
+        rows = self.raws[2]['callbacks']
+        for final, message in (((1 << 63) - 1, None), (256, 'initial live GPU counter'),
+                               (1 << 63, 'SDK sequence space'), (1 << 64, 'SDK sequence space')):
+            with self.subTest(final=final):
+                shift = final - rows[-1]['after']['gpu_blocks']
+                for row in rows:
+                    for edge in ('before', 'after'):
+                        row[edge]['gpu_blocks'] += shift
+                self.assertEqual(rows[0]['before']['gpu_blocks'], final - 256)
+                self.receipt['a2_lane_evidence'][2]['gpu_blocks'] = final
+                self.quad = make_quad(self.root, self.case, self.source_pin)
+                if message:
+                    with self.assertRaisesRegex(ValueError, message):
+                        produce()
+                else:
+                    self.item['a2_capture_sha256'] = sha(produce())
+                    self.repin_quad()
+                    self.check()
+
+    def test_fixture_executes_only_checked_bytes(self):
+        checked = b'sentinel = 7319\n'
+        with mock.patch.object(producer, 'FIXTURE_TOOL_SHA256', sha(checked)), \
+                mock.patch.object(producer.private, 'bounded', return_value=checked) as read:
+            module = producer.fixture_tool()
+        read.assert_called_once_with(replay.TOOLS / 'derive_live_fixture.py', producer.private.CODE_LIMIT,
+                                     'fixture helper')
+        self.assertEqual(module.sentinel, 7319)
+
+    def test_quad_reads_once_with_size_bound(self):
+        path = self.root / self.quad['callback_entry_file']
+        entry = path.stat()
+        original = os.fdopen
+        limits = []
+
+        def inspect(fd, *args, **kwargs):
+            stream = original(fd, *args, **kwargs)
+            if os.path.samestat(os.fstat(fd), entry):
+                read = stream.read
+
+                def recorded(limit=-1):
+                    limits.append(limit)
+                    return read(limit)
+                stream.read = recorded
+            return stream
+
+        with mock.patch.object(os, 'fdopen', inspect), \
+                mock.patch.object(Path, 'read_bytes', side_effect=AssertionError('unbounded reopen')):
+            self.check()
+        self.assertEqual(limits, [entry.st_size + 1])
 
     def test_missing_or_changed_sibling_is_refused(self):
         module = replay.load_producer(gate.read_regular_file)
@@ -298,8 +390,7 @@ class QuadReplay(unittest.TestCase):
         data = b''.join(raw_bytes(line) + b'\n' for line in lines)
         path.write_bytes(data)
         lane['callbacks_sha256'] = sha(data)
-        self.manifest['quad_evidence'] = self.save('lane-evidence', self.quad)
-        self.repin()
+        self.repin_quad()
         with self.assertRaisesRegex(ValueError, 'continuous resampler phase'):
             self.check()
 
@@ -308,9 +399,16 @@ class QuadReplay(unittest.TestCase):
         with path.open('ab') as out:
             out.truncate(3 * 1024 * 1024)
         self.quad['callback_entry_sha256'] = sha(path.read_bytes())
-        self.manifest['quad_evidence'] = self.save('lane-evidence', self.quad)
-        self.repin()
-        with self.assertRaisesRegex(ValueError, 'quad evidence exceeds size limit'):
+        self.repin_quad()
+        original = os.open
+
+        def reject_open(name, *args, **kwargs):
+            self.assertNotEqual(Path(name).name, path.name, 'oversized evidence opened')
+            return original(name, *args, **kwargs)
+
+        with mock.patch.object(os, 'open', reject_open), \
+                mock.patch.object(Path, 'read_bytes', side_effect=AssertionError('unbounded read')), \
+                self.assertRaisesRegex(ValueError, 'quad evidence exceeds size limit'):
             self.check()
 
 

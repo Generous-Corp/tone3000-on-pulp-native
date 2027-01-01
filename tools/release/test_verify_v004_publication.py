@@ -134,6 +134,29 @@ class Publication(CalibrationFixture, unittest.TestCase):
                 self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
                                             [self.tag], phase, reject=reason), 0)
 
+    def test_private_nam_errors_are_role_only(self):
+        model = self.root / "private-model-canary.nam"
+
+        def check_nam(*args, **kwargs):
+            if kwargs.get("a2_tier") == "A2Lite":
+                gate.live_gate.read_a2_nam(model, gate.live_gate.A2_MODEL_SHA256)
+
+        self.live.side_effect = check_nam
+        for missing, message in ((True, "expected a physical A2 NAM path"),
+                                 (False, "expected a single-link regular file for A2 NAM")):
+            with self.subTest(missing=missing):
+                if not missing:
+                    model.mkdir()
+                with self.assertRaisesRegex(ValueError, "^" + message + "$"):
+                    check_nam(a2_tier="A2Lite")
+                self.assert_local_failure("^FAIL: " + message + "$")
+
+    def test_publication_sanitizes_nested_evidence_errors(self):
+        for error in (ValueError("invalid /private/model.nam"), OSError("private-model-canary.nam")):
+            with self.subTest(error=type(error).__name__):
+                self.live.side_effect = error
+                self.assert_local_failure("^FAIL: invalid or unavailable live evidence$")
+
     def assert_cli_usage_failure(self, argv, text):
         error = io.StringIO()
         with patch.object(subprocess, "check_output") as api, redirect_stderr(error), \

@@ -132,12 +132,21 @@ def read_json(path: Path, pin=None, *, role="evidence JSON", limit=private.JSON_
 
 def read_a2_nam(path: Path, pin: str) -> bytes:
     """Read one independently pinned serialized A2 NAM at the evidence boundary."""
-    require(path.is_absolute() and path.resolve(strict=True) == path, "expected a physical A2 NAM path")
     require(pin == A2_MODEL_SHA256, "A2 model is not bound to the pinned reference NAM")
-    entry = path.lstat()
-    require(stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1 and entry.st_size <= MAX_NAM_BYTES,
-            f"expected a bounded single-link regular A2 NAM at {path}")
-    return read_regular_file(path, entry)
+    return private.bounded(path, MAX_NAM_BYTES, "A2 NAM", reader=read_regular_file)
+
+
+EVIDENCE_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError,
+                   OverflowError, ExpatError, plistlib.InvalidFileException, EOFError)
+
+
+def evidence_error(error):
+    """Keep paths and operating system diagnostics out of both release CLIs."""
+    if isinstance(error, ValueError):
+        message = str(error)
+        if message.isprintable() and "/" not in message and "\\" not in message:
+            return message
+    return "invalid or unavailable live evidence"
 
 
 LIVE_RELEASE_VERSIONS = installer.RELEASE_VERSIONS
@@ -776,13 +785,8 @@ def main(argv=None):
             require(args.collection_sha256 is None, "a collection pin requires --collection")
             result = verify(approved, item, a2_tier=args.a2_tier, evidence=evidence)
         result.update(installer_receipt_sha256=args.installer_receipt_sha256, package_sha256=approved.package_sha256)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError,
-            OverflowError, ExpatError, plistlib.InvalidFileException, EOFError) as error:
-        # Avoid printing paths from OS errors, decoder failures or supplied fields.
-        message = str(error)
-        if not isinstance(error, ValueError) or "/" in message or "\\" in message or "\n" in message:
-            message = "invalid or unavailable live evidence"
-        sys.exit(f"FAIL: {message}")
+    except EVIDENCE_ERRORS as error:
+        sys.exit(f"FAIL: {evidence_error(error)}")
     print(json.dumps(result, sort_keys=True))
 
 
