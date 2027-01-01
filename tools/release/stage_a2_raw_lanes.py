@@ -3,12 +3,13 @@
 Copy verification only. Full receipt replay remains mandatory.
 """
 from contextlib import ExitStack, contextmanager, suppress
-from functools import partial
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import stat
 import sys
 
@@ -16,12 +17,8 @@ import live_a2_evidence as private
 from live_a2_replay import RAW_FILENAME
 from live_receipt_schema import require
 from stage_a2_calibration import DIRECTORY_FLAGS, check_exact_name, open_directory
-from verify_lane_evidence import BLOCK_SIZES, CALLBACK_CAPACITY, LANES, SCHEMA, _evidence_json
-
-
-def read_exact_file(path, limit, role):
-    reader = partial(private.read_regular_file, check_opened=check_exact_name)
-    return private.bounded(path, limit, role, reader=reader)
+import verify_lane_evidence as checker
+from verify_lane_evidence import LANES
 
 
 def digest(data):
@@ -69,133 +66,152 @@ def require_separate(source_fd, parent_fd):
         os.close(current)
 
 
-def write_new(parent, name, data):
-    """Publish only a synced file. linkat fails even for a late destination."""
-    temporary = ".stage-" + secrets.token_hex(16)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-    fd = os.open(temporary, flags, 0o600, dir_fd=parent)
+RAW_NAMES = tuple(f"lane-{i}-raw-a2.json" for i in range(LANES))
+MAX_ENTRIES = 64  # The native export has 26 files. Bound unrelated directory entries too.
+
+
+def read_at(parent, name, expected, limit):
+    """Read a bounded regular file only through the descriptor that matched inventory."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     try:
-        try:
-            with os.fdopen(fd, "wb", closefd=False) as output:
-                require(output.write(data) == len(data), "short staging write")
-                output.flush()
-                os.fsync(fd)
-            require(entry(parent, temporary) == identity(os.fstat(fd)), "temporary file changed")
-            os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
-        finally:
-            os.unlink(temporary, dir_fd=parent)
-        os.fsync(parent)
-        saved = identity(os.fstat(fd))
-        require(saved[-1] == 1 and entry(parent, name) == saved, "staged file changed")
-        return saved
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and identity(info) == expected,
+                "evidence file replaced")
+        check_exact_name(fd, name)
+        data = checker.read_exact_bounded(fd, limit, "quad evidence", minimum=1)
+        require(identity(os.fstat(fd)) == expected and entry(parent, name) == expected,
+                "evidence changed during read")
+        return data
     finally:
         os.close(fd)
 
 
-def fields(record, **expected):
-    require(type(record) is dict and all(type(record.get(key)) is type(value) and record[key] == value
-                                        for key, value in expected.items()), "inconsistent quad export")
+class Export:
+    def __init__(self, fd):
+        self.fd = fd
+        self.root = identity(os.fstat(fd))
+        self.files = {}
+        with os.scandir(fd) as entries:
+            for i, item in enumerate(entries):
+                require(i < MAX_ENTRIES, "too many export entries")
+                self.files[item.name] = identity(item.stat(follow_symlinks=False))
+        require({name for name in self.files if "raw" in name.casefold()} == set(RAW_NAMES),
+                "unexpected raw export inventory")
+
+    def read(self, name, limit):
+        require(name in self.files, "missing quad evidence")
+        return read_at(self.fd, name, self.files[name], limit)
+
+    def check(self):
+        require(identity(os.fstat(self.fd)) == self.root and
+                all(entry(self.fd, name) == saved for name, saved in self.files.items()),
+                "source inventory changed")
+
+    def check_manifest(self, manifest_pin):
+        data = self.read("lane-evidence.json", private.REPLAY_LIMIT)
+        require(digest(data) == manifest_pin, "quad manifest digest mismatch")
+        manifest = checker._evidence_json(data)
+        lanes = manifest.get("lanes") if isinstance(manifest, dict) else None
+        require(isinstance(lanes, list) and len(lanes) == LANES, "expected four manifest lanes")
+        for index, lane in enumerate(lanes):
+            require(isinstance(lane, dict) and type(lane.get("index")) is int and lane["index"] == index,
+                    "unexpected manifest lane order")
 
 
-def identifier(value):
-    require(type(value) is int and 0 < value <= (1 << 32) - 1, "invalid quad identifier")
-    return value
+def write_new(parent, name, data):
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    fd = os.open(name, flags, 0o600, dir_fd=parent)
+    try:
+        with os.fdopen(fd, "wb", closefd=False) as output:
+            require(output.write(data) == len(data), "short staging write")
+            output.flush()
+            os.fsync(fd)
+        return identity(os.fstat(fd))
+    finally:
+        os.close(fd)
 
 
-RAW_NAMES = tuple(f"lane-{i}-raw-a2.json" for i in range(LANES))
+def publish(parent, hidden, name):
+    # Darwin's descriptor-relative renamex_np. RENAME_EXCL also refuses a
+    # concurrently created empty directory. Never fall back to os.replace.
+    rename = ctypes.CDLL(None, use_errno=True).renameatx_np
+    if rename(parent, os.fsencode(hidden), parent, os.fsencode(name), 0x04):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
 
 
-def inventory(directory):
-    names = {name for name in os.listdir(directory) if "raw" in name.casefold()}
-    require(names == set(RAW_NAMES), "unexpected raw export inventory")
-    return {name: entry(directory, name) for name in ("lane-evidence.json", *RAW_NAMES)}
-
-
-def read_originals(source, manifest_pin, pins):
-    require(len(pins) == LANES and len(set(pins)) == LANES, "expected four distinct raw pins")
-    manifest_bytes = read_exact_file(source / "lane-evidence.json", private.REPLAY_LIMIT, "quad manifest")
-    require(digest(manifest_bytes) == manifest_pin, "quad manifest digest mismatch")
-    manifest = _evidence_json(manifest_bytes)
-    fields(manifest, schema=SCHEMA, complete=True, recorder_valid=True, windows_aligned=True,
-           incomplete_reasons=[], heard_lane_index=0, launch_heard_lane_index=0,
-           heard_lane_fixed=True, observed_heard_lane_mask=1)
-    rate, block = manifest.get("sample_rate"), manifest.get("block_size")
-    require(type(rate) is int and rate in CALLBACK_CAPACITY and type(block) is int and block in BLOCK_SIZES,
-            "invalid recorder format")
-    count = CALLBACK_CAPACITY[rate]
-    bounds = dict(frames=count * block, first_outer_index=0, last_outer_index=count - 1)
-    fields(manifest, callback_count=count, **bounds)
-    process = identifier(manifest.get("process_id"))
-    first, last = manifest.get("first_cycle_ns"), manifest.get("last_cycle_ns")
-    require(type(first) is int and type(last) is int and 0 < first <= last < 1 << 64,
-            "invalid cycle boundaries")
-    window = f"w-{process}-{rate}-{first}-{last}"
-    fields(manifest, window_id=window)
-    lanes = manifest.get("lanes")
-    require(type(lanes) is list and len(lanes) == LANES, "expected four lanes")
-
-    originals = []
-    processors = set()
-    for index, (lane, pin) in enumerate(zip(lanes, pins, strict=True)):
-        fields(lane, index=index, process_id=process, single_rig=True, window_callbacks=count,
-               window_target=count, window_id=window, channels=2, **bounds)
-        processor = identifier(lane.get("processor_id"))
-        require(processor not in processors, "duplicate quad processor")
-        processors.add(processor)
-        data = read_exact_file(source / RAW_NAMES[index], private.RAW_LIMIT, f"raw lane {index}")
-        require(digest(data) == pin, f"raw lane {index} digest mismatch")
-        raw = _evidence_json(data)
-        fields(raw, schema="tone3000.raw-a2-capture.v1", process_id=process, instance_id=processor,
-               sample_rate=rate, block_size=block, callback_count=count, target_count=count, single_rig=True)
-        require(type(raw.get("callbacks")) is list and len(raw["callbacks"]) == count, "partial raw lane")
-        originals.append(data)
-    return originals
-
-
-def discard_report(output, saved):
-    # Never unlink a replacement that belongs to another writer.
-    with suppress(FileNotFoundError):
-        if entry(output, "staging.json") == saved:
-            os.unlink("staging.json", dir_fd=output)
-            os.fsync(output)
+@contextmanager
+def transaction(parent, name):
+    require(sys.platform == "darwin" and name not in ("", ".", ".."), "expected a macOS destination")
+    require(b"\x00" not in os.fsencode(name), "invalid destination name")
+    hidden = ".stage-" + secrets.token_hex(16)
+    os.mkdir(hidden, 0o700, dir_fd=parent)
+    # Hold the directory across both the first pathname check and cleanup.
+    # An I/O failure on that check must not strand an empty transaction.
+    fd = os.open(hidden, DIRECTORY_FLAGS, dir_fd=parent)
+    try:
+        initial = os.fstat(fd)
+        require(os.path.samestat(initial, os.stat(hidden, dir_fd=parent, follow_symlinks=False)) and
+                initial.st_uid == os.geteuid() and stat.S_IMODE(initial.st_mode) == 0o700,
+                "expected a private transaction")
+        yield fd
+        require(os.path.samestat(initial, os.stat(hidden, dir_fd=parent, follow_symlinks=False)),
+                "transaction directory changed")
+        publish(parent, hidden, name)
+        os.fsync(parent)
+    except BaseException:
+        # The name disappears on commit. Never clean up a substituted directory.
+        with suppress(FileNotFoundError):
+            if os.path.samestat(os.fstat(fd), os.stat(hidden, dir_fd=parent, follow_symlinks=False)):
+                shutil.rmtree(hidden, dir_fd=parent)
+        raise
+    finally:
+        os.close(fd)
 
 
 def stage(source, destination, manifest_pin, pins):
-    """Keep the native files intact. Only a successful invocation authorizes use of its report."""
     private.physical(source, "quad source")
     private.physical(destination.parent, "staging parent")
+    require(len(pins) == LANES and len(set(pins)) == LANES, "expected four distinct raw pins")
     with open_directory(source) as inputs, open_directory(destination.parent) as parent:
         require_separate(inputs, parent)
-        original_entries = inventory(inputs)
-        originals = read_originals(source, manifest_pin, pins)
-        require(original_entries == inventory(inputs), "quad source changed")
-        report = {"manifest_sha256": manifest_pin, "lanes": []}
-        with new_directory(parent, destination.name) as output, ExitStack() as cleanup, ExitStack() as stack:
-            os.fsync(parent)
+        export = Export(inputs)
+        export.check_manifest(manifest_pin)
+        report = {
+            "scope": "copy_only",
+            "notice": ("Staging does not qualify a capture. The staged set must pass receipt replay. "
+                       "Intake never accepts this report as evidence."),
+            "manifest_sha256": manifest_pin,
+            "lanes": [],
+        }
+        with transaction(parent, destination.name) as output, ExitStack() as directories:
             copies = []
-            for index, original in enumerate(originals):
-                lane_fd = stack.enter_context(new_directory(output, f"lane-{index}"))
-                saved = write_new(lane_fd, RAW_FILENAME, original)
-                copies.append((lane_fd, saved))
-                relative = f"lane-{index}/{RAW_FILENAME}"
-                copy = read_exact_file(destination / relative, private.RAW_LIMIT, f"staged lane {index}")
-                source_sha, copy_sha = digest(original), digest(copy)
-                require(copy_sha == source_sha, f"staged lane {index} digest mismatch")
-                report["lanes"].append({"index": index, "source": RAW_NAMES[index],
-                                        "source_sha256": source_sha, "copy": relative, "copy_sha256": copy_sha})
+            for index, (name, pin) in enumerate(zip(RAW_NAMES, pins, strict=True)):
+                original = export.read(name, private.RAW_LIMIT)
+                source_sha = digest(original)
+                require(source_sha == pin, "raw lane digest mismatch")
+                lane = directories.enter_context(new_directory(output, f"lane-{index}"))
+                saved = write_new(lane, RAW_FILENAME, original)
+                copies.append((lane, saved))
+                copy = read_at(lane, RAW_FILENAME, saved, private.RAW_LIMIT)
+                copy_sha = digest(copy)
+                require(copy_sha == source_sha, "staged lane digest mismatch")
+                checker._evidence_json(copy)
+                os.fsync(lane)
+                report["lanes"].append({"index": index, "source": name, "source_sha256": source_sha,
+                                        "copy": f"lane-{index}/{RAW_FILENAME}", "copy_sha256": copy_sha})
+
             encoded = (json.dumps(report, indent=2, sort_keys=True) + "\n").encode()
             saved_report = write_new(output, "staging.json", encoded)
-            cleanup.callback(discard_report, output, saved_report)
-            require(read_exact_file(destination / "staging.json", private.REPLAY_LIMIT, "staging report") == encoded,
+            require(read_at(output, "staging.json", saved_report, private.REPLAY_LIMIT) == encoded,
                     "staging report mismatch")
+            os.fsync(output)
+            export.check()
             require(entry(output, "staging.json") == saved_report, "staging report changed")
-            require(original_entries == inventory(inputs), "quad source changed")
-            for lane_fd, saved in copies:
-                require(entry(lane_fd, RAW_FILENAME) == saved, "staged lane changed")
-            stack.close()  # Verify that every lane directory is still bound to its original name.
+            for lane, saved in copies:
+                require(entry(lane, RAW_FILENAME) == saved, "staged lane changed")
             require(os.path.samestat(os.fstat(inputs), source.lstat()) and
-                    os.path.samestat(os.fstat(output), destination.lstat()), "staging root changed")
-            cleanup.pop_all()
+                    os.path.samestat(os.fstat(parent), destination.parent.lstat()), "staging root changed")
     return digest(encoded)
 
 
@@ -208,7 +224,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         pin = stage(args.source, args.destination, args.manifest_sha256, args.raw_sha256)
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, RecursionError):
         sys.exit("refused: invalid or unavailable quad staging evidence")
     print(f"staging.json SHA-256 {pin}")
 

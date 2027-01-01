@@ -934,13 +934,15 @@ original SHA-256. Reference the staged paths in lane order, then pin the
 replay manifest and receipt. The lane digests stay unchanged. A path change
 after pinning invalidates the manifest digest.
 
-Run the staging tool only after checking the native manifest and recording
-the SHA-256 of that manifest and each original raw export separately. Supply
-absolute physical paths. Use a new destination outside the original export,
+Record the SHA-256 of the manifest and each original raw export independently.
+Use absolute physical paths and a new destination outside the original export,
 under an existing private directory. Keep both trees under exclusive operator
-control through staging and replay. The export must have exactly the four
-original raw lanes. Preserve diagnostics separately. Staging rejects extra
-raw lanes, diagnostic files and incomplete recorder windows.
+control through staging and replay. Keep diagnostics separate. The tool scans
+the source once, permits at most 64 entries and refuses missing or extra raw
+files. It checks the stored names and identities of the four originals and
+`lane-evidence.json`, reads each relative to the open source directory,
+checks the supplied digests and decodes the JSON strictly. It checks that
+the manifest lists exactly four lanes in order from 0 through 3.
 
 ```sh
 python3 -B tools/release/stage_a2_raw_lanes.py \
@@ -949,14 +951,21 @@ python3 -B tools/release/stage_a2_raw_lanes.py \
   --raw-sha256 "$LANE_0_SHA256" "$LANE_1_SHA256" "$LANE_2_SHA256" "$LANE_3_SHA256"
 ```
 
-Keep the printed digest and the private `staging.json` report with the
-operator records. It pairs each original and copy digest after reading
-back all four copies. Each file is written to a private temporary, synced
-and linked into place without replacement. The tool checks file and directory
-identities through report publication. Use the result only after exit zero
-and a matching printed report digest. After any failure or interruption,
-quarantine the entire destination and retry in a new one. A crash can leave
-temporary files or a subset of complete files. Staging proves copy integrity only.
+Keep the printed digest and private `staging.json` report with the operator
+records. The report pairs the source and copy SHA-256 values after reading
+back all four copies. **Staging does not qualify a capture.** It makes no
+judgment about recorder completeness, callback validity or timing. Intake
+never accepts the report as evidence. The staged set must still pass receipt
+replay with the original lane evidence, independently pinned host schedule,
+dispatch trace, installer and fixture chain.
+
+The tool builds the entire set in a hidden directory on the destination
+volume, syncs and verifies it, then publishes it with one exclusive
+directory rename and syncs the parent. Use the set only after exit zero
+and a matching printed report digest. An interruption before the rename
+can leave a hidden temporary directory. After the rename the complete
+set may be visible even if the parent sync or exit failed. Quarantine
+interrupted output and retry with a new destination.
 Keep `quad_evidence` pointed at the original manifest, reference the four
 copies in `raw_lanes` and run full receipt replay before qualification.
 
