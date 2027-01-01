@@ -4,7 +4,7 @@
 
 The [current product source](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/f476168535e338b0d624845b0cec4ae95c1a4986/native/src/A2Host.hpp#L175-L204)
 contains this sequence in `native/src/A2Host.hpp` at revision
-`f476168535e338b0d624845b0cec4ae95c1a4986` (lines 183 to 196, excerpt):
+`f476168535e338b0d624845b0cec4ae95c1a4986` (lines 183 to 204, excerpt):
 
 ```cpp
     if (const auto held = priorFailure(id); held != TimingSelectionReason::selected)
@@ -21,6 +21,14 @@ contains this sequence in `native/src/A2Host.hpp` at revision
     if (calibration.refusal != GpuA2Refusal::None)
       return refuse(gpu_a2_refusal_name(calibration.refusal));
     if (!calibration.calibration) return refuse("unreadable_record");
+    // Both CPU opt-in and GPU preparation require the same approved bytes,
+    // tier kind and measured schedule. No model bytes are needed for selection.
+    const std::string_view tierId = kind == A2CalibrationKind::Lite ? "lite" : "full";
+    const auto selected = selectApprovedTiming(measuredTimingApprovals(), id, approved, tierId,
+                                               rate, prepared.host_block_frames, runtime.lead);
+    if (!selected) return refuse(timingSelectionReasonName(selected.reason));
+    GpuA2HostSetup setup{};
+    if (!selected.timing.applyTo(setup)) return refuse("no_callback_timing");
 ```
 
 In that excerpt, a recorded prior failure is checked before the approval, and
