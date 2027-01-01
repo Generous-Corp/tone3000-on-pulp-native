@@ -964,7 +964,10 @@ void checkStaleRollbackMarkClearsAtLifecycleBoundaries() {
           "prepare before the stale mark");
     quad.holdLaneForTest(0b0001);
     check(!quad.armAudioCapture(1) && quad.pendingRollback() == 0b0001, "a held lane blocks arm");
-    if (viaRelease) host->release();
+    if (viaRelease) {
+      host->release();
+      check(quad.pendingRollback() == 0, "release() itself clears the stale mark, before any prepare");
+    }
     host->prepare(rate, 4096, 2, 2);
     check(quad.pendingRollback() == 0, "the stale mark is cleared once the lanes cancelled their windows");
     (void)run(*host, 40);
@@ -972,6 +975,28 @@ void checkStaleRollbackMarkClearsAtLifecycleBoundaries() {
               quad.armAudioCapture(1),
           "after the lifecycle boundary, arm works again");
   }
+  block = 128;
+}
+
+// A finished capture that has not been taken is the only copy of its recording: preparing must not erase it.
+void checkPrepareRefusedWhileFinishedCaptureIsUntaken() {
+  block = 64;
+  auto host = makeQuad();
+  auto& quad = quadOf(*host);
+  host->release();
+  host->prepare(rate, 4096, 2, 2);
+  (void)run(*host, 40);
+  const std::size_t frames = t3k::A2LaneAudioRecorder::maximumCallbacks * 128 + 3;
+  check(quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1), std::string(64, 'a')) && quad.prepareCapture() &&
+            quad.armAudioCapture(1),
+        "arm a capture to finish");
+  (void)run(*host, 512, 40);
+  check(quad.captureFinished(), "the capture finished");
+  check(!quad.prepareCapture() && has(quad.lastRefusal(), "not been taken"), "prepareCapture must refuse while the finished capture is untaken");
+  const auto result = quad.takeCapture();
+  check(result && result->callbacks == 512 && result->recorderValid && result->lanes[0].input.size() == 512 * 64 * 2,
+        "the recording is still whole and collectable after the refused prepare");
+  check(quad.prepareCapture() && quad.armAudioCapture(1), "after collection, prepare and re-arm work");
   block = 128;
 }
 
@@ -1181,6 +1206,7 @@ int main() {
     section("dispatch-failure-ends-capture", checkDispatchFailureEndsCapture);
     section("rollback-with-busy-lane", checkRollbackWithBusyLane);
     section("partial-arm-rollback-through-arm", checkPartialArmRollbackThroughArm);
+    section("prepare-refused-while-finished-untaken", checkPrepareRefusedWhileFinishedCaptureIsUntaken);
     section("stale-rollback-mark-lifecycle", checkStaleRollbackMarkClearsAtLifecycleBoundaries);
     section("concurrent-collection-vs-stop-stamp", checkConcurrentCollectionAgainstStopStamp);
   } catch (const std::exception& error) {

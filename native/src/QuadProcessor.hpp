@@ -112,6 +112,8 @@ public:
   ~QuadProcessor() override {
     stopWorker();
     stopCaptureServices();
+    // Cancel any window an earlier rollback left held first, then forget the mark (as release() and prepare() do).
+    pendingRollback_ = retireWindows(pendingRollback_, [&](std::size_t i) { return retire(i); }, [] {}, 1);
     pendingRollback_ = 0;
   }
 
@@ -328,6 +330,8 @@ public:
   // that has varied.
   bool prepareCapture() {
     if (captureActive()) return refuse("a capture is already armed or running");
+    // A finished capture nobody has taken holds the only copy of its recording and its lane windows.
+    if (captureFinished()) return refuse("a finished capture has not been taken yet");
     if (!lanesReady_.load(std::memory_order_acquire)) return refuse("the lanes are not prepared");
     const auto frames = observedFrames_.load(std::memory_order_acquire);
     if (!frames) return refuse("no audio callback has arrived yet");
