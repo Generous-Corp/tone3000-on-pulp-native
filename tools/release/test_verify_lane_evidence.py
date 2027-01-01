@@ -668,56 +668,76 @@ class LaneEvidence(unittest.TestCase):
             with self.subTest(rate=rate), self.assertRaisesRegex(tool.EvidenceError, "added_latency_samples"):
                 tool.check_manifest(self.dir, expected_heard_lane=0)
 
-    class FakeFixture:
-        """What the checker opens: reports one size and returns what the test says, recording every read."""
-        def __init__(self, returned):
-            self.returned, self.reads = returned, []
+    def read_with(self, reported_size, available, limit=None, role="the fixture"):
+        """Run read_exact_bounded on a fake descriptor that reports one size and can supply `available` bytes,
+        recording every read request. Returns (requests, bytes or the error raised)."""
+        requests, position = [], [0]
 
-        def __enter__(self):
-            return self
+        def fake_read(fd, count):
+            requests.append(count)
+            chunk = min(count, 65536, available - position[0])
+            position[0] += chunk
+            return bytes(chunk)
 
-        def __exit__(self, *exc):
-            return False
-
-        def fileno(self):
-            return 3
-
-        def read(self, count):
-            self.reads.append(count)
-            return self.returned if isinstance(self.returned, bytes) else self.returned(count)
-
-    def read_fixture_with(self, reported_size, returned):
-        fake = self.FakeFixture(returned)
-        with mock.patch.object(tool, "open", lambda path, mode: fake, create=True), \
-                mock.patch.object(tool.os, "fstat", lambda fd: mock.Mock(st_size=reported_size)):
+        with mock.patch.object(tool.os, "fstat", lambda fd: mock.Mock(st_size=reported_size)), \
+                mock.patch.object(tool.os, "read", fake_read):
             try:
-                return fake, tool._read_fixture("fixture.wav")
-            except tool.EvidenceError as error:
-                return fake, error
+                return requests, tool.read_exact_bounded(3, tool.MAX_FIXTURE_BYTES if limit is None else limit, role)
+            except ValueError as error:
+                return requests, error
 
     def test_an_oversize_observed_size_is_refused_without_reading(self):
-        for size in (tool.MAX_FIXTURE_BYTES + 1, 2 ** 40, 0):
-            fake, outcome = self.read_fixture_with(size, b"x")
+        for size in (tool.MAX_FIXTURE_BYTES + 1, 2 ** 40):
+            requests, outcome = self.read_with(size, 10)
             with self.subTest(size=size):
-                self.assertIsInstance(outcome, tool.EvidenceError)
-                self.assertRegex(str(outcome), "empty or larger")
-                self.assertEqual(fake.reads, [])
+                self.assertIsInstance(outcome, ValueError)
+                self.assertEqual(str(outcome), "the fixture is too large or changed while reading")
+                self.assertEqual(requests, [])
 
-    def test_bytes_over_the_cap_are_refused_even_when_the_observed_size_was_admissible(self):
-        fake, outcome = self.read_fixture_with(tool.MAX_FIXTURE_BYTES, bytes(tool.MAX_FIXTURE_BYTES + 1))
-        self.assertIsInstance(outcome, tool.EvidenceError)
-        self.assertRegex(str(outcome), "bytes are larger")
-        self.assertEqual(fake.reads, [tool.MAX_FIXTURE_BYTES + 1])
+    def test_more_bytes_than_observed_are_refused_even_at_the_cap(self):
+        requests, outcome = self.read_with(tool.MAX_FIXTURE_BYTES, tool.MAX_FIXTURE_BYTES + 1)
+        self.assertIsInstance(outcome, ValueError)
+        self.assertEqual(requests[0], tool.MAX_FIXTURE_BYTES + 1)
 
     def test_a_file_that_grew_or_shrank_within_the_cap_is_refused(self):
-        for reported, returned in ((268435455, 268435456), (299999, 300000), (300001, 300000), (300000, 299999), (300000, 1)):
-            fake, outcome = self.read_fixture_with(reported, bytes(returned))
-            with self.subTest(reported=reported, returned=returned):
-                self.assertIsInstance(outcome, tool.EvidenceError)
-                self.assertRegex(str(outcome), "changed size")
-                self.assertEqual(fake.reads, [reported + 1])  # never more than one byte past what was observed
-        fake, outcome = self.read_fixture_with(300000, bytes(300000))
+        for reported, available in ((268435455, 268435456), (299999, 300000), (300001, 300000), (300000, 299999), (300000, 1),
+                                    (300000, 300001), (300000, 10 ** 6)):
+            requests, outcome = self.read_with(reported, available)
+            with self.subTest(reported=reported, available=available):
+                self.assertIsInstance(outcome, ValueError)
+                self.assertEqual(str(outcome), "the fixture is too large or changed while reading")
+                self.assertEqual(requests[0], reported + 1)
+        requests, outcome = self.read_with(300000, 300000)
         self.assertEqual(outcome, bytes(300000))
+
+    def test_a_read_never_asks_for_more_than_one_byte_past_the_observed_size(self):
+        requests, _ = self.read_with(300000, 10 ** 6)
+        taken = 0
+        for request in requests:
+            self.assertEqual(request, 300001 - taken)  # always the remainder of size + 1, never more
+            taken += min(request, 65536)
+
+    def test_failures_name_the_role_and_never_a_path_or_value(self):
+        for role in ("the fixture", "evidence file", "lane evidence"):
+            _, outcome = self.read_with(10, 11, role=role)
+            self.assertEqual(str(outcome), f"{role} is too large or changed while reading")
+        _, outcome = self.read_with(11, 10, limit=10, role="evidence file")
+        self.assertEqual(str(outcome), "evidence file is too large or changed while reading")
+
+    def test_the_evidence_read_is_bounded_and_exact(self):
+        build(self.dir)
+        with mock.patch.object(tool, "MAX_EVIDENCE_BYTES", 100):
+            with self.assertRaisesRegex(tool.EvidenceError, "is too large or changed while reading"):
+                tool.check_manifest(self.dir)
+        real_fstat = tool.os.fstat
+
+        def grown(fd):
+            info = real_fstat(fd)
+            return mock.Mock(st_size=info.st_size - 1, st_mode=info.st_mode)
+
+        with mock.patch.object(tool.os, "fstat", grown):
+            with self.assertRaisesRegex(tool.EvidenceError, "is too large or changed while reading"):
+                tool.check_manifest(self.dir)
 
     def test_the_fixture_file_size_is_capped_like_the_native_loader(self):
         import tempfile as temp
@@ -746,7 +766,7 @@ class LaneEvidence(unittest.TestCase):
                 if accepted:
                     self.assertTrue(tool.check_manifest(self.dir, fixture_path=fixture)["complete"])
                 else:
-                    with self.assertRaisesRegex(tool.EvidenceError, "256 MiB"):
+                    with self.assertRaisesRegex(tool.EvidenceError, "too large or changed while reading"):
                         tool.check_manifest(self.dir, fixture_path=fixture)
 
     def test_complete_requires_realtime_continuous_callbacks(self):
@@ -831,6 +851,97 @@ class LaneEvidence(unittest.TestCase):
                     write(self.dir, data)
                     with self.subTest(owner=owner, field=field, value=value), self.assertRaises(tool.EvidenceError):
                         tool.check_manifest(self.dir)
+
+    def mach_capture(self, numer=1, denom=1, offset=0, last_exit_extra=0):
+        """A Mach-clocked capture: every tick is the steady reading plus `offset`, nanoseconds are converted with the
+        timebase, and the last outer exit can be pushed past what the lane intervals need."""
+        build(self.dir, heard=0)
+        data = json.loads((self.dir / "lane-evidence.json").read_text())
+        data["clock"] = {"mach_timebase_numer": numer, "mach_timebase_denom": denom}
+        for index, target, key in [(4, data, "callback_entry")] + [(i, lane, "callbacks") for i, lane in enumerate(data["lanes"])]:
+            path = self.dir / target[key + "_file"]
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            for row in rows:
+                if index == 4:
+                    row["observed_entry_mach_ticks"] = row["cycle_ns"] + offset
+                    row["outer_exit_mach_ticks"] = row["outer_exit_steady_ns"] + offset
+                else:
+                    row["start_mach_ticks"] = row["start_ns"] + offset
+                    row["end_mach_ticks"] = row["end_ns"] + offset
+                    row["start_mach_ns"] = row["start_mach_ticks"] * numer // denom
+                    row["end_mach_ns"] = row["end_mach_ticks"] * numer // denom
+            if index == 4:
+                rows[-1]["outer_exit_mach_ticks"] += last_exit_extra
+            content = "".join(json.dumps(row) + "\n" for row in rows)
+            path.write_text(content)
+            target[key + "_sha256"] = sha(content.encode())
+        write(self.dir, data)
+        return data
+
+    def test_mach_readings_are_unsigned_64_bit(self):
+        last_exit = 100 * 511 + 91
+        offset = tool.MACH_TICKS_MAX - last_exit
+        self.mach_capture(offset=offset)
+        self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])  # the last exit is exactly 2**64 - 1
+        self.mach_capture(offset=offset, last_exit_extra=1)
+        with self.assertRaisesRegex(tool.EvidenceError, "unsigned 64-bit"):
+            tool.check_manifest(self.dir, expected_heard_lane=0)
+        self.mach_capture(offset=offset, last_exit_extra=2 ** 70)
+        with self.assertRaisesRegex(tool.EvidenceError, "unsigned 64-bit"):
+            tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def test_the_mach_timebase_is_unsigned_32_bit(self):
+        limit = tool.MACH_TIMEBASE_MAX
+        self.assertEqual(limit, 2 ** 32 - 1)
+        for numer, denom, accepted in ((limit, 1, True), (1, limit, True), (limit, limit, True),
+                                       (limit + 1, 1, False), (1, limit + 1, False), (2 ** 40, 2 ** 40, False)):
+            self.mach_capture(numer=numer, denom=denom)
+            with self.subTest(numer=numer, denom=denom):
+                if accepted:
+                    self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])
+                else:
+                    with self.assertRaisesRegex(tool.EvidenceError, "32-bit"):
+                        tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def test_missing_inputs_are_reported_by_role_and_never_by_path(self):
+        import contextlib
+        import io
+        canary = "CANARY-PATH-7f3a"
+        root = self.dir.parent / (self.dir.name + "-" + canary)
+        self.addCleanup(lambda: shutil.rmtree(root, ignore_errors=True))
+
+        def stderr_of(*args):
+            buffer = io.StringIO()
+            with contextlib.redirect_stderr(buffer):
+                code = tool.main(list(args))
+            return code, buffer.getvalue()
+
+        code, text = stderr_of(str(root))  # a directory that does not exist
+        self.assertEqual((code, text), (2, "inconsistent: lane evidence is missing\n"))
+        root.mkdir()
+        code, text = stderr_of(str(root))  # an existing directory with no manifest
+        self.assertEqual((code, text), (2, "inconsistent: lane evidence is missing\n"))
+        build(root)
+        (root / "lane-0-input.f32le").unlink()
+        code, text = stderr_of(str(root))
+        self.assertEqual(code, 2)
+        self.assertNotIn(canary, text)
+        self.assertIn("evidence file is missing", text)
+        with self.assertRaises(tool.EvidenceError) as raised:
+            tool.check_manifest(root)
+        self.assertNotIn(canary, str(raised.exception))
+        # A missing fixture file is named by role too, and nothing unexpected leaks through the catch-all.
+        build(self.dir)
+        with self.assertRaises(tool.EvidenceError) as raised:
+            tool.check_manifest(self.dir, fixture_path=root / "absent.wav")
+        self.assertNotIn(canary, str(raised.exception))
+        self.assertEqual(str(raised.exception), "the fixture is missing or cannot be opened")
+        with mock.patch.object(tool, "check_manifest", side_effect=OSError(2, "No such file", f"/x/{canary}")):
+            code, text = stderr_of(str(root))
+        self.assertEqual((code, text), (2, "inconsistent: an input could not be read or is malformed\n"))
+        with mock.patch.object(tool, "check_manifest", side_effect=KeyError(canary)):
+            code, text = stderr_of(str(root))
+        self.assertNotIn(canary, text)
 
     def test_complete_derived_timing_matches_raw_readings(self):
         for index in range(4):
@@ -994,17 +1105,17 @@ class LaneEvidence(unittest.TestCase):
         bad = "".join(json.dumps(row) + "\n" for row in rows).encode()
         entry.write_bytes(bad)
         write(self.dir, dict(self.manifest, callback_entry_sha256=sha(bad)))
-        real = Path.read_bytes
+        real = tool.read_exact_bounded
         reads = []
 
-        def swapped(path):
-            data = real(path)
-            if path == entry:
+        def swapped(fd, limit, role):
+            data = real(fd, limit, role)
+            if data == bad:
                 reads.append(1)
                 entry.write_bytes(good)  # what a second read would see
             return data
 
-        with mock.patch.object(Path, "read_bytes", swapped):
+        with mock.patch.object(tool, "read_exact_bounded", swapped):
             with self.assertRaises(tool.EvidenceError):
                 tool.check_manifest(self.dir, 2)
         self.assertEqual(len(reads), 1)

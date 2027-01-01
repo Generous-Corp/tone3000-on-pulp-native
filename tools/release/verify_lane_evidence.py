@@ -49,30 +49,85 @@ class EvidenceError(ValueError):
     pass
 
 
-def _read(path: Path) -> bytes:
+# Native representation bounds: Mach readings are unsigned 64-bit, the timebase fractions unsigned 32-bit.
+MACH_TICKS_MAX = (1 << 64) - 1
+MACH_TIMEBASE_MAX = (1 << 32) - 1
+# Evidence files are small (the manifest and rows well under 1 MiB, a payload under 1 MiB); this bounds every read.
+MAX_EVIDENCE_BYTES = 64 << 20
+
+
+def read_exact_bounded(fd: int, limit: int, role: str) -> bytes:
+    """Read the whole of an open file exactly as observed: refuse a size above `limit`, read at most size + 1 bytes
+    and refuse any length other than the size, so a file that grew or shrank while it was read is not accepted.
+    Failures name the role only, never a path or a value."""
+    failure = ValueError(f"{role} is too large or changed while reading")
+    size = os.fstat(fd).st_size
+    if size > limit:
+        raise failure
+    chunks, remaining = [], size + 1
+    while remaining > 0:
+        chunk = os.read(fd, remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    data = b"".join(chunks)
+    if len(data) != size:
+        raise failure
+    return data
+
+
+def _read(path: Path, role: str = "evidence file") -> bytes:
     """Every file is read exactly once; the bytes returned are the ones hashed, parsed and compared."""
-    return Path(path).read_bytes()
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        raise EvidenceError(f"{role} is missing") from None
+    except OSError:
+        raise EvidenceError(f"{role} cannot be opened") from None
+    try:
+        return read_exact_bounded(fd, MAX_EVIDENCE_BYTES, role)
+    except EvidenceError:
+        raise
+    except ValueError as error:
+        raise EvidenceError(str(error)) from None
+    except OSError:
+        raise EvidenceError(f"{role} cannot be read") from None
+    finally:
+        os.close(fd)
 
 
 def _read_fixture(path) -> bytes:
     """A fixture file as the native loader reads it (FixtureLoad.hpp loadFixtureFile): one observed size that is
     nonzero and within the cap, then a read of exactly that many bytes with nothing after them. A file that is
     larger than the cap, or grew or shrank while it was read, is refused before anything is hashed."""
-    with open(path, "rb") as handle:
-        size = os.fstat(handle.fileno()).st_size
-        if not size or size > MAX_FIXTURE_BYTES:
-            raise EvidenceError("the fixture file is empty or larger than the 256 MiB the native loader reads")
-        data = handle.read(size + 1)
-    if len(data) > MAX_FIXTURE_BYTES:
-        raise EvidenceError("the fixture file bytes are larger than the 256 MiB the native loader reads")
-    if len(data) != size:
-        raise EvidenceError("the fixture file changed size while it was read, or was read short")
-    return data
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        raise EvidenceError("the fixture is missing or cannot be opened") from None
+    try:
+        if not os.fstat(fd).st_size:
+            raise EvidenceError("the fixture is empty")
+        return read_exact_bounded(fd, MAX_FIXTURE_BYTES, "the fixture")
+    except EvidenceError:
+        raise
+    except ValueError as error:
+        raise EvidenceError(str(error)) from None
+    except OSError:
+        raise EvidenceError("the fixture cannot be read") from None
+    finally:
+        os.close(fd)
 
 
 def _read_child(directory: Path, name: str, identities=None) -> bytes:
     path = directory / name
-    info = path.stat(follow_symlinks=False)
+    role = "lane evidence" if name == "lane-evidence.json" else "evidence file"
+    try:
+        info = path.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        raise EvidenceError(f"{role} is missing") from None
+    except OSError:
+        raise EvidenceError(f"{role} cannot be read") from None
     if path.resolve().parent != directory.resolve() or not stat.S_ISREG(info.st_mode):
         raise EvidenceError(f"{name} must be a regular, nonsymlink file inside the evidence directory")
     if identities is not None:
@@ -80,7 +135,7 @@ def _read_child(directory: Path, name: str, identities=None) -> bytes:
         if identity in identities:
             raise EvidenceError(f"{name} aliases another evidence artifact")
         identities.add(identity)
-    return _read(path)
+    return _read(path, role)
 
 
 def _digest(data: bytes) -> str:
@@ -183,6 +238,8 @@ def _complete_timing(manifest, entries, lanes):
         raise EvidenceError("clock metadata must be an object")
     numer = _uint(clock.get("mach_timebase_numer", 0), "Mach timebase numerator")
     denom = _uint(clock.get("mach_timebase_denom", 0), "Mach timebase denominator")
+    if numer > MACH_TIMEBASE_MAX or denom > MACH_TIMEBASE_MAX:
+        raise EvidenceError("the Mach timebase is outside the 32-bit range the native clock reports")
     ticks_present = numer or denom or any(entry.get("observed_entry_mach_ticks", 0) or entry.get("outer_exit_mach_ticks", 0)
                                         for entry in entries) or any(row.get("start_mach_ticks", 0) or row.get("end_mach_ticks", 0)
                                                                     for lane in lanes for row in lane)
@@ -210,6 +267,8 @@ def _complete_timing(manifest, entries, lanes):
         if ticks_present:
             tick_entry = _uint(entry.get("observed_entry_mach_ticks"), "Mach entry", minimum=1)
             tick_exit = _uint(entry.get("outer_exit_mach_ticks"), "Mach exit", minimum=1)
+            if tick_entry > MACH_TICKS_MAX or tick_exit > MACH_TICKS_MAX:
+                raise EvidenceError("a Mach reading is outside the unsigned 64-bit range")
             if tick_entry <= previous_tick_entry or tick_entry < previous_tick_exit or tick_exit < tick_entry:
                 raise EvidenceError("complete Mach outer intervals must increase without overlap")
             previous_tick_end = tick_entry
@@ -455,8 +514,12 @@ def main(argv=None):
     expected = int(args[1]) if len(args) > 1 else None
     try:
         check_manifest(Path(args[0]), expected)
-    except (EvidenceError, OSError, KeyError, ValueError, TypeError) as error:
+    except (EvidenceError, ValueError) as error:
         print(f"inconsistent: {error}", file=sys.stderr)
+        return 2
+    except (OSError, KeyError, TypeError):
+        # Never echo a path or a value: these carry them. The role of the failure is all a caller needs.
+        print("inconsistent: an input could not be read or is malformed", file=sys.stderr)
         return 2
     print("consistent (raw file agreement only)")
     return 0
