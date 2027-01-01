@@ -19,6 +19,7 @@ from a2_release_timing import release_pair
 import live_a2_evidence as private
 import verify_live_host_receipt as live_gate
 import validate_v004 as installer
+import preview_v005 as preview
 from stage_a2_calibration import (MAX_RECORD_BYTES, RELEASE_A2_PAIRS, checked_pins, open_directory,
                                   open_file, require_release_pair)
 from validate_v004 import (BUNDLES, HEX64, VERSION, _read_a2_calibration_receipt,
@@ -212,6 +213,11 @@ def verify(args):
     require_retail_bundle_inventory(receipt)
     require("release_version" not in receipt, "unexpected installer release_version override")
     verify_archive_pins(SimpleNamespace(**receipt, release_version=release_version), release=True)
+    policy = "preview" if installer.preview_requested(args) else "strict"
+    require(receipt.get("release_class", "strict") == policy, "installer release class mismatch")
+    if policy == "preview":
+        host = preview.check_host(args, receipt, require)
+        return verify_release(args, receipt, None, None, None, release_version, preview_host=host)
     # Recheck both independent pins here so a legacy installer receipt
     # cannot qualify an uncalibrated rehearsal for publication.
     calibration = getattr(args, "a2_calibration_receipt_sha256", None)
@@ -285,7 +291,7 @@ def verify_a2_pins(args, receipt, calibration, timing, release_version):
     verify_a2_pair(args, receipt, release_version)
 
 
-def verify_release(args, receipt, calibration, timing, live, release_version):
+def verify_release(args, receipt, calibration, timing, live, release_version, *, preview_host=None):
     source = receipt["source"]
     tag = RELEASE_TAGS[release_version]
     package = f"TONE3000-{release_version}.pkg"
@@ -321,6 +327,12 @@ def verify_release(args, receipt, calibration, timing, live, release_version):
         require(positive(asset["id"]) and asset["id"] == asset_id and positive(asset["size"])
                 and asset["url"] == f"{API}/releases/assets/{asset_id}" and asset["state"] == "uploaded"
                 and asset["size"] == size and asset["digest"] == f"sha256:{sha}", "release asset changed")
+    if preview_host is not None:
+        body_sha = preview.verify_assets(release, expected, preview_host, require)
+        return {"phase": args.phase, "release_id": release_id, "source": source, "tag": tag,
+                "release_class": "preview", "receipt_sha256": args.receipt_sha256, "assets": expected,
+                "host_receipt_sha256": args.host_receipt_sha256, "sign_in": preview_host["sign_in"],
+                "notes_sha256": body_sha}
     return {"phase": args.phase, "release_id": release_id, "source": source, "tag": tag,
             "receipt_sha256": args.receipt_sha256, "a2_calibration_receipt_sha256": calibration,
             "a2_timing_manifest_sha256": timing,
@@ -336,13 +348,23 @@ class EvidenceInput(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-def publication_parser(on_cpu):
+def publication_parser(on_cpu, *, for_preview=False):
     parser = private.EvidenceParser(prog="verify_v004_publication.py", description=__doc__, allow_abbrev=False)
     parser.add_argument("--release-version", choices=installer.RELEASE_VERSIONS, default=None,
                         action=EvidenceInput, help="expected TONE3000 release version")
     parser.add_argument("--phase", required=True, action=EvidenceInput, choices=("draft", "public"))
     parser.add_argument("--receipt", required=True, action=EvidenceInput, type=Path)
     parser.add_argument("--receipt-sha256", required=True, action=EvidenceInput)
+    parser.add_argument("--release-id", required=True, action=EvidenceInput, type=int)
+    parser.add_argument("--package-id", required=True, action=EvidenceInput, type=int)
+    parser.add_argument("--checksum-id", required=True, action=EvidenceInput, type=int)
+    parser.add_argument("--release-class", choices=("strict", "preview"), action=EvidenceInput)
+    if for_preview:
+        parser.add_argument("--preview-manifest", type=Path, required=True, action=EvidenceInput)
+        parser.add_argument("--preview-manifest-sha256", required=True, action=EvidenceInput)
+        parser.add_argument("--host-receipt", type=Path, required=True, action=EvidenceInput)
+        parser.add_argument("--host-receipt-sha256", required=True, action=EvidenceInput)
+        return parser
     if on_cpu:
         parser.add_argument("--a2-cpu-report", required=True, action=EvidenceInput, type=Path,
                             help="report of the A2 CPU sound check on the shipped VST3, CLAP and AU bundles")
@@ -374,25 +396,26 @@ def publication_parser(on_cpu):
                                 help=f"complete {tier} live collection with callback captures")
             parser.add_argument(option + "-sha256", required=True, action=EvidenceInput,
                                 help=f"independently approved SHA-256 of the {tier} collection")
-    parser.add_argument("--release-id", required=True, action=EvidenceInput, type=int)
-    parser.add_argument("--package-id", required=True, action=EvidenceInput, type=int)
-    parser.add_argument("--checksum-id", required=True, action=EvidenceInput, type=int)
     return parser
 
 
-def selected_release_version(argv):
+def selected_route(argv):
     preliminary = private.EvidenceParser(prog="verify_v004_publication.py", add_help=False, allow_abbrev=False)
     preliminary.add_argument("--release-version", choices=installer.RELEASE_VERSIONS, default=None,
                              action=EvidenceInput)
-    return preliminary.parse_known_args(argv)[0].release_version or VERSION
+    preliminary.add_argument("--release-class", choices=("strict", "preview"), action=EvidenceInput)
+    selected = preliminary.parse_known_args(argv)[0]
+    return selected.release_version or VERSION, selected.release_class or "strict"
 
 
 def main(argv=None):
-    release_version = selected_release_version(argv)
-    parser = publication_parser(installer.a2_on_cpu_for_version(release_version))
+    release_version, policy = selected_route(argv)
+    parser = publication_parser(installer.a2_on_cpu_for_version(release_version), for_preview=policy == "preview")
     try:
         args = parser.parse_args(argv)
         args.release_version = args.release_version or VERSION
+        args.release_class = args.release_class or "strict"
+        require((args.release_version, args.release_class) == (release_version, policy), "ambiguous release policy")
         result = verify(args)
     except RecursionError:
         sys.exit("FAIL: JSON nesting exceeds the parser limit")

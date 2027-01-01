@@ -54,9 +54,8 @@ def timing_link_source(blob):
             b"} // namespace t3k::a2\n")
 
 
-def _linked_section_bounds(data, *, expected_kind=None):
-    """Return the half-open file range of the unique arm64 Mach-O timing section."""
-    error = "invalid linked A2 timing section"
+def linked_section_bounds(data, section_name, error, *, expected_kind=None):
+    """Return the half-open file range of a unique arm64 Mach-O DATA_CONST section."""
     require(len(data) >= 32 and data[:4] == b"\xcf\xfa\xed\xfe",
             "expected a thin arm64 Mach-O timing approval image")
     magic, cpu, subtype, kind, count, command_size, _, _ = struct.unpack_from("<8I", data)
@@ -83,7 +82,7 @@ def _linked_section_bounds(data, *, expected_kind=None):
                 section = position + 72 + index * 80
                 name = data[section:section + 16].split(b"\0", 1)[0]
                 section_segment = data[section + 16:section + 32].split(b"\0", 1)[0]
-                if name != b"__t3k_a2_timing":
+                if name != section_name:
                     continue
                 address, length, offset = struct.unpack_from("<QQI", data, section + 32)
                 flags = struct.unpack_from("<I", data, section + 64)[0]
@@ -115,7 +114,8 @@ def executable_identity(source, expected, *, linked=None, admission=False):
             require(all(data.find(tag) < 0 for tag in (IDENTITY_PREFIX, LINK_PREFIX, b"__t3k_a2_timing")),
                     "linked product retains a withdrawn timing approval")
             return
-        bounds = _linked_section_bounds(data, expected_kind=2 if admission else None)
+        bounds = linked_section_bounds(data, b"__t3k_a2_timing", "invalid linked A2 timing section",
+                                       expected_kind=2 if admission else None)
         mismatch = "linked product has mismatched timing approval or mismatched timing rows"
         require(bounds is not None and linked is not None, mismatch)
         start, end = bounds

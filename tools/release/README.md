@@ -5,6 +5,57 @@ versions without `v`, and the expected Developer ID team. Retain both original a
 Take approved SHA-256 values from the Pulp release record and its Vellum lock file.
 Never derive them from the inputs under test.
 
+## Explicit 0.0.5 preview
+
+Strict validation is the default. A missing class on an installer receipt means strict.
+The preview requires `--release-version 0.0.5 --release-class preview` for staging,
+installer validation and publication. Pass the same `--preview-manifest` and
+`--preview-manifest-sha256` to each. Supply the manifest digest independently.
+
+Use the reviewed `t3k.a2-preview-records.v1` manifest. Its only other fields are
+`sdk_version`, `provider_build` and `records`, an array of objects containing
+`filename` and `sha256`. The list in [preview_records.py](preview_records.py)
+authorizes the exact file set in each of the five bundles. A record controls SDK
+eligibility on the measured Mac model and OS build. It provides no release timing
+approval.
+
+Use a fresh preview build. Set `T3K_A2_PREVIEW_MANIFEST` (FILEPATH),
+`T3K_A2_PREVIEW_MANIFEST_SHA256` and `T3K_A2_PREVIEW_PROVIDER_BUILD` (STRING).
+Leave the five strict calibration and timing strings empty and the admission
+renderer off. Staging checks each cache entry and the governed executable hashes.
+Staging and installer validation both require one mapped
+`__DATA_CONST,__t3k_a2_preview` section per image. It contains the compact,
+sorted JSON identity with `schema`, `manifest_sha256`, `provider_build` and
+`sdk_version` followed by one NUL. The preview runtime emits this identity.
+Builds without that runtime fail closed.
+
+Preview and strict approval macros are mutually exclusive. Each product image
+must be free of both measured timing markers and the strict calibration marker,
+including when a strict object was linked without any timing table. Rebuild all
+objects from the reviewed source so the calibration consumer includes the marker.
+
+All package, signature, PACE sign-only, Gatekeeper, staple and inventory checks
+remain in force. The installer receipt records the preview class, manifest digest
+and file pins. Use the same independently pinned installer receipt for both phases.
+For the preview, replace the live collection arguments with `--host-receipt` and
+`--host-receipt-sha256`. The host summary contains only the following metadata.
+
+- `installer_sha256` is the SHA-256 of the installer **receipt**.
+- `sign_in` is one of `pass`, `fail`, `not tested` for login, restore after reopening
+  and explicit logout. Record the observation without account or Keychain data.
+- Optional `playback` contains exactly `Logic`, `REAPER`, `Pro Tools` and
+  `Standalone` with the same three possible outcomes for playback with GPU off
+  and on. Report untested hosts explicitly. The verifier checks the summary
+  against the notes. It cannot determine whether a tester ran the checks.
+
+Use the title `TONE3000 0.0.5 preview` and leave asset labels empty. Use
+`preview_v005.notes(host, delay=True)` for the exact body, passing the JSON
+summary as `host` and setting `delay=False` if the control is absent. The closed
+wording prevents additional qualification claims. Keep the release draft until
+the evidence and wording are reviewed. The publication check reads the two
+assets by ID and verifies size and SHA-256 against the stapled installer and
+its canonical checksum file, in both draft and public phases. It never publishes.
+
 The v0.0.4 build, staging, installer, live-host and publication checks use
 the historical `APPROVED_SDK` entry. [Pulp 1.321.0](https://github.com/Generous-Corp/pulp/releases/tag/v1.321.0)
 [locks Vellum 0.2.13](https://github.com/Generous-Corp/pulp/blob/235132f6f963a7aed8a2f1f8505a7eb780dca90f/pulp.lock).

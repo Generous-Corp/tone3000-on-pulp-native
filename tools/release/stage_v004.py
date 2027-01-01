@@ -24,6 +24,7 @@ if __name__ == "__main__":
 
 import a2_release_timing as timing_gate
 import validate_v004 as gate
+import preview_records
 from validate_v004 import require
 from verify_sdk_v004 import SOURCE, add_sdk_arguments, read_record, verify as verify_sdk
 from stage_a2_calibration import (BUILD_ID as A2_BUILD_ID,
@@ -806,6 +807,11 @@ def stage(args):
     destination = args.stage.parent.resolve(strict=True) / args.stage.name
     require(not os.path.lexists(destination), f"staging output already exists: {destination}")
     a2_pins, a2_provenance = read_a2_pins(args)
+    preview = gate.preview_requested(args)
+    require(not preview or a2_pins is None, "preview cannot stage timing approvals")
+    preview_pins = preview_records.manifest(args, preview)
+    if preview:
+        preview_records.check_cache(args)
     timing = timing_gate.approved_timing(args, a2_pins is not None)
     receipt_destination = destination.with_name(destination.name + ".a2-calibration-receipt.json")
     if a2_pins is not None:
@@ -871,7 +877,10 @@ def stage(args):
             check_distribution_resources(copy / "Contents/Resources", fmt,
                                          copy / "Contents/MacOS" / gate.NAME,
                                          expected_generated, report_executable=source_executable,
-                                         shipping_checker=shipping_checker, a2_pins=a2_pins)
+                                         shipping_checker=shipping_checker,
+                                         a2_pins=preview_pins if preview else a2_pins)
+            if preview:
+                preview_records.check_files(copy / "Contents/Resources", preview_pins)
             if a2_pins is not None:
                 a2_inventories[fmt], raw = check_a2_resources(copy / "Contents/Resources", fmt, a2_pins)
                 timing_gate.verify_linked_table(
@@ -879,7 +888,8 @@ def stage(args):
                     args.sdk, args.a2_calibration_provider_build, a2_pins, raw, args.pulp,
                     sdk.runtime_pins["dawn"]["commit"])
             else:
-                gate.check_uncalibrated_executable(expected_code[0])
+                gate.check_uncalibrated_executable(
+                    expected_code[0], preview_manifest_sha256=args.preview_manifest_sha256 if preview else None)
             path = copy / "Contents/Resources/pulp-build-info.json"
             record = read_record(path)
             require(gate.provider_path(copy, fmt, record, name).read_bytes() == sdk.provider_bytes,
@@ -949,7 +959,7 @@ def stage(args):
     print(f"Staged {len(gate.BUNDLES)} bundles for signing: {destination}")
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     add_sdk_arguments(parser)
     timing_gate.add_arguments(parser)
@@ -957,7 +967,8 @@ if __name__ == "__main__":
     parser.add_argument("--build-checksums", type=Path, required=True, help="governed build executable checksums")
     parser.add_argument("--build-checksums-sha256", required=True, help="independently retained checksum file digest")
     parser.add_argument("--stage", type=Path, required=True, help="new output directory")
-    parser.add_argument("--release-version", default=gate.VERSION, choices=gate.RELEASE_VERSIONS,
+    gate.add_preview_arguments(parser)
+    parser.add_argument("--release-version", action="append", choices=gate.RELEASE_VERSIONS,
                         help="bundle and package version (defaults to the v0.0.4 gate version)")
     parser.add_argument("--a2-calibration-manifest", type=Path,
                         help="absolute approved A2 calibration manifest")
@@ -966,7 +977,11 @@ if __name__ == "__main__":
     parser.add_argument("--a2-calibration-provider-build",
                         help="approved A2 provider build ID")
     try:
-        stage(parser.parse_args())
+        stage(gate.release_args(parser, argv))
     except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException,
             tarfile.TarError, EOFError, subprocess.CalledProcessError) as error:
         sys.exit(f"FAIL: {error}")
+
+
+if __name__ == "__main__":
+    main()
