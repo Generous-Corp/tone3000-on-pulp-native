@@ -86,13 +86,16 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     lanes = manifest.get("lanes")
     if not isinstance(lanes, list) or len(lanes) != LANES:
         raise EvidenceError("the manifest must hold four lanes")
+    window_id = manifest.get("window_id")
+    if type(window_id) is not str or not window_id:
+        raise EvidenceError("window_id must be a nonempty string")
     ids = set()
     pinned_pcm = {}
     for index, lane in enumerate(lanes):
         if not isinstance(lane, dict) or _uint(lane.get("index"), "lane index") != index:
             raise EvidenceError("lanes must be listed in order")
         ids.add(_uint(lane.get("processor_id"), f"lane {index} processor_id", minimum=1))
-        if lane.get("window_id") != manifest.get("window_id"):
+        if type(lane.get("window_id")) is not str or not lane["window_id"] or lane["window_id"] != window_id:
             raise EvidenceError(f"lane {index} names another window")
         if _uint(lane.get("first_outer_index"), f"lane {index} first_outer_index") != first_outer or \
                 _uint(lane.get("last_outer_index"), f"lane {index} last_outer_index") != manifest["last_outer_index"]:

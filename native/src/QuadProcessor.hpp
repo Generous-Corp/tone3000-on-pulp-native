@@ -819,11 +819,22 @@ private:
     if (!lanesReady_.load(std::memory_order_acquire) || !recorder_.prepared() || !earliestNs ||
         captureMode_.load(std::memory_order_acquire) != CaptureMode::idle)
       return refuse("the capture is not prepared, or one is already armed");
+    // A lane that was still mid-write when an earlier arm was rolled back must be collected first.
+    pendingRollback_ = retireWindows(pendingRollback_, [&](std::size_t i) { return retire(i); }, [] {}, 1);
+    if (pendingRollback_)
+      return refuse("a lane still holds a recording from an earlier arm: its window was busy and is not yet collected");
     std::size_t armed = 0;
     for (; windows && armed < laneCount; ++armed)
       if (!lanes_[armed]->armA2Capture(earliestNs)) break;
     if ((windows && armed != laneCount) || !recorder_.startWriting()) {
-      for (std::size_t i = 0; i < armed; ++i) (void)lanes_[i]->takeA2Capture(true);
+      // The audio thread may be writing one of these windows right now. Wait for its writer to let go (control
+      // thread only, never the audio thread); anything still held is collected before the next arm.
+      std::uint32_t held = 0;
+      for (std::size_t i = 0; i < armed; ++i) held |= 1u << i;
+      pendingRollback_ = retireWindows(held, [&](std::size_t i) { return retire(i); },
+                                       [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }, 2000);
+      if (pendingRollback_)
+        return refuse("could not arm, and a lane's window is still busy; it will be collected before the next arm");
       return refuse("all four lanes must be on the A2 GPU, with one model block each, to arm a capture");
     }
     std::fill(entries_.begin(), entries_.end(), EntryRow{});
@@ -833,6 +844,10 @@ private:
     captureMode_.store(CaptureMode::armed, std::memory_order_release);
     return true;
   }
+
+  bool retire(std::size_t lane) { return static_cast<bool>(lanes_[lane]->takeA2Capture(true)); }
+
+  std::uint32_t pendingRollback_ = 0;  // Control thread only: lanes whose window could not be collected yet.
 
   static std::uint64_t nowNs() noexcept {
     return static_cast<std::uint64_t>(
@@ -856,6 +871,27 @@ private:
     else if (seen != frames) framesVaried_.store(true, std::memory_order_release);
   }
 
+public:
+  // Collect every lane in mask with take(lane), trying up to `attempts` times with pause() between tries. Returns
+  // the lanes still holding a recording. Control thread only. Public so a test can drive it with a busy lane.
+  template <class Take, class Pause>
+  static std::uint32_t retireWindows(std::uint32_t mask, Take&& take, Pause&& pause, int attempts) {
+    for (std::size_t lane = 0; lane < laneCount; ++lane) {
+      if (!(mask & (1u << lane))) continue;
+      for (int attempt = 0; attempt < attempts; ++attempt) {
+        if (take(lane)) {
+          mask &= ~(1u << lane);
+          break;
+        }
+        pause();
+      }
+    }
+    return mask;
+  }
+  std::uint32_t pendingRollback() const noexcept { return pendingRollback_; }
+  void holdLaneForTest(std::uint32_t mask) noexcept { pendingRollback_ = mask; }
+
+private:
   // Audio thread. A callback that cannot be processed while recording is a missing callback: count it
   // and stop, so the capture can never read as whole.
   void missCallback() noexcept {

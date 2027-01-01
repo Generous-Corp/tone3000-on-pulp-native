@@ -227,16 +227,39 @@ class LaneEvidence(unittest.TestCase):
         write(self.dir, data)
         with self.assertRaisesRegex(tool.EvidenceError, "zero-based"):
             tool.check_manifest(self.dir)
+        # The shifted files above must not leak into the cases below: start from a clean capture each time.
         for key, value in (("first_outer_index", 1), ("last_outer_index", 2), ("window_id", "w-other")):
-            data = json.loads(json.dumps(self.manifest))
+            build(self.dir)
+            data = json.loads((self.dir / "lane-evidence.json").read_text())
+            tool.check_manifest(self.dir)  # clean and passing before the one change
             data["lanes"][2][key] = value
             write(self.dir, data)
             with self.subTest(key=key), self.assertRaises(tool.EvidenceError):
                 tool.check_manifest(self.dir)
-        data = json.loads(json.dumps(self.manifest))
+        build(self.dir)
+        data = json.loads((self.dir / "lane-evidence.json").read_text())
         del data["lanes"][3]["last_outer_index"]
         write(self.dir, data)
         with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+
+    def test_missing_null_or_empty_window_ids_are_refused_even_when_shared(self):
+        for bad in (None, "", 7, ["w"]):
+            build(self.dir)
+            data = json.loads((self.dir / "lane-evidence.json").read_text())
+            data["window_id"] = bad
+            for lane in data["lanes"]:
+                lane["window_id"] = bad  # every lane agrees with the top level
+            write(self.dir, data)
+            with self.subTest(top_level=repr(bad)), self.assertRaisesRegex(tool.EvidenceError, "window_id"):
+                tool.check_manifest(self.dir)
+        build(self.dir)
+        data = json.loads((self.dir / "lane-evidence.json").read_text())
+        del data["window_id"]
+        for lane in data["lanes"]:
+            del lane["window_id"]
+        write(self.dir, data)
+        with self.assertRaisesRegex(tool.EvidenceError, "window_id"):
             tool.check_manifest(self.dir)
 
     def test_tampered_payload_wav_or_digest_is_refused(self):

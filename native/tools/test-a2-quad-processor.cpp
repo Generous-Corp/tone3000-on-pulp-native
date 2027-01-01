@@ -879,6 +879,35 @@ void checkConcurrentCollectionAgainstStopStamp() {
   check(empty == 0, "20000 concurrent collections all found their window (none busy or stale): " + std::to_string(empty));
 }
 
+// A lane whose window is busy during an arm rollback is retried, and never left behind while arm reports idle.
+void checkRollbackWithBusyLane() {
+  using Q = t3k::QuadProcessor;
+  int calls[4] = {0, 0, 0, 0};
+  // Lane 1 is busy for three tries (its writer is mid-callback), then lets go.
+  const auto mask = Q::retireWindows(0b0111, [&](std::size_t lane) { return ++calls[lane] > (lane == 1 ? 3 : 0); }, [] {}, 10);
+  check(mask == 0 && calls[1] == 4 && calls[0] == 1 && calls[2] == 1, "a busy window is retried until its writer releases it");
+  int tries = 0;
+  const auto stuck = Q::retireWindows(0b0110, [&](std::size_t lane) { return lane != 2 ? true : (++tries, false); }, [] {}, 5);
+  check(stuck == 0b0100 && tries == 5, "a window that stays busy is reported, not forgotten");
+  // And an arm that finds a lane still held refuses, says why, and arms nothing.
+  auto host = makeQuad();
+  auto& quad = quadOf(*host);
+  block = 64;
+  host->release();
+  host->prepare(rate, 4096, 2, 2);
+  (void)run(*host, 40);
+  const std::size_t frames = t3k::A2LaneAudioRecorder::maximumCallbacks * 128 + 3;
+  check(quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1), std::string(64, 'a')) && quad.prepareCapture(),
+        "prepare for the held-lane arm");
+  quad.holdLaneForTest(0b0010);
+  check(!quad.armAudioCapture(1) && !quad.captureActive() && has(quad.lastRefusal(), "still holds a recording"),
+        "arm must refuse while a lane still holds a recording, and leave nothing armed");
+  check(quad.pendingRollback() == 0b0010, "the held lane stays pending until it is collected");
+  quad.holdLaneForTest(0);
+  check(quad.armAudioCapture(1) && quad.captureActive(), "once nothing is held, arm works");
+  block = 128;
+}
+
 // A callback whose lanes cannot be dispatched ends the capture at once, as missed and incomplete.
 void checkDispatchFailureEndsCapture() {
   block = 64;
@@ -1083,6 +1112,7 @@ int main() {
     section("heard-lane-capture", checkHeardLaneCapture);
     section("fixture-freeze", checkFixtureFreeze);
     section("dispatch-failure-ends-capture", checkDispatchFailureEndsCapture);
+    section("rollback-with-busy-lane", checkRollbackWithBusyLane);
     section("concurrent-collection-vs-stop-stamp", checkConcurrentCollectionAgainstStopStamp);
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << '\n';
