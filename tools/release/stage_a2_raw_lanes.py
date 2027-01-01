@@ -2,14 +2,13 @@
 
 Copy verification only. Full receipt replay remains mandatory.
 """
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import contextmanager, suppress
 import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
-import shutil
 import stat
 import sys
 
@@ -25,20 +24,24 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-@contextmanager
-def new_directory(parent, name):
-    require(name not in ("", ".", ".."), "missing staging directory name")
+def check_roots(source, parent):
+    # A macOS rename binds names. The operator must exclude concurrent
+    # writers under the same uid, including during cleanup and publication.
+    inputs, output = os.fstat(source), os.fstat(parent)
+    require(inputs.st_uid == os.geteuid() and (inputs.st_mode & 0o022) == 0,
+            "expected an operator-owned source without group or other writes")
+    require(output.st_uid == os.geteuid() and stat.S_IMODE(output.st_mode) == 0o700,
+            "expected a private staging parent")
+
+
+def new_directory(parent, name, created):
     os.mkdir(name, 0o700, dir_fd=parent)
     fd = os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
-    try:
-        info = os.fstat(fd)
-        require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
-                "expected a private staging directory")
-        yield fd
-        require(os.path.samestat(info, os.stat(name, dir_fd=parent, follow_symlinks=False)),
-                "staging directory changed")
-    finally:
-        os.close(fd)
+    created.append((parent, name, fd))
+    info = os.fstat(fd)
+    require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
+            "expected a private staging directory")
+    return fd
 
 
 def identity(info):
@@ -67,7 +70,23 @@ def require_separate(source_fd, parent_fd):
 
 
 RAW_NAMES = tuple(f"lane-{i}-raw-a2.json" for i in range(LANES))
-MAX_ENTRIES = 64  # The native export has 26 files. Bound unrelated directory entries too.
+MANIFEST = "lane-evidence.json"
+ENTRY_LOG = "callback-entry.jsonl"
+
+
+def lane_files(index):
+    return {
+        "callbacks_file": f"lane-{index}-callbacks.jsonl",
+        "input_wav_file": f"lane-{index}-input.wav",
+        "output_wav_file": f"lane-{index}-output.wav",
+        "input_f32le_file": f"lane-{index}-input.f32le",
+        "output_f32le_file": f"lane-{index}-output.f32le",
+    }
+
+
+LANE_FILES = tuple(lane_files(i) for i in range(LANES))
+EXPORT_NAMES = {MANIFEST, ENTRY_LOG, *RAW_NAMES} | {name for files in LANE_FILES for name in files.values()}
+MAX_ENTRIES = len(EXPORT_NAMES)
 
 
 def read_at(parent, name, expected, limit):
@@ -94,9 +113,10 @@ class Export:
         with os.scandir(fd) as entries:
             for i, item in enumerate(entries):
                 require(i < MAX_ENTRIES, "too many export entries")
-                self.files[item.name] = identity(item.stat(follow_symlinks=False))
-        require({name for name in self.files if "raw" in name.casefold()} == set(RAW_NAMES),
-                "unexpected raw export inventory")
+                info = item.stat(follow_symlinks=False)
+                require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "expected a regular export file")
+                self.files[item.name] = identity(info)
+        require(self.files.keys() == EXPORT_NAMES, "unexpected export inventory")
 
     def read(self, name, limit):
         require(name in self.files, "missing quad evidence")
@@ -108,27 +128,51 @@ class Export:
                 "source inventory changed")
 
     def check_manifest(self, manifest_pin):
-        data = self.read("lane-evidence.json", private.REPLAY_LIMIT)
+        data = self.read(MANIFEST, private.REPLAY_LIMIT)
         require(digest(data) == manifest_pin, "quad manifest digest mismatch")
         manifest = checker._evidence_json(data)
         lanes = manifest.get("lanes") if isinstance(manifest, dict) else None
         require(isinstance(lanes, list) and len(lanes) == LANES, "expected four manifest lanes")
+        outputs = [files["output_f32le_file"] for files in LANE_FILES]
+        require(manifest.get("callback_entry_file") == ENTRY_LOG and
+                manifest.get("heard_output_f32le_file") in outputs, "unexpected manifest filename")
         for index, lane in enumerate(lanes):
             require(isinstance(lane, dict) and type(lane.get("index")) is int and lane["index"] == index,
                     "unexpected manifest lane order")
+            require(all(lane.get(key) == name for key, name in LANE_FILES[index].items()),
+                    "unexpected lane filename")
 
 
-def write_new(parent, name, data):
+def write_new(parent, name, data, created):
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
     fd = os.open(name, flags, 0o600, dir_fd=parent)
-    try:
-        with os.fdopen(fd, "wb", closefd=False) as output:
-            require(output.write(data) == len(data), "short staging write")
-            output.flush()
-            os.fsync(fd)
-        return identity(os.fstat(fd))
-    finally:
-        os.close(fd)
+    created.append((parent, name, fd))
+    with os.fdopen(fd, "wb", closefd=False) as output:
+        require(output.write(data) == len(data), "short staging write")
+        output.flush()
+        os.fsync(fd)
+    return identity(os.fstat(fd))
+
+
+def still_named(parent, name, fd):
+    return os.path.samestat(os.fstat(fd), os.stat(name, dir_fd=parent, follow_symlinks=False))
+
+
+def cleanup(parent, hidden, fd, created):
+    # A completed rename must survive a subsequent failure. Never walk a
+    # replacement tree or remove an entry just because its name is familiar.
+    with suppress(FileNotFoundError):
+        if not still_named(parent, hidden, fd):
+            return
+        for directory, name, child in reversed(created):
+            with suppress(OSError):
+                if still_named(directory, name, child):
+                    if stat.S_ISDIR(os.fstat(child).st_mode):
+                        os.rmdir(name, dir_fd=directory)
+                    else:
+                        os.unlink(name, dir_fd=directory)
+        if still_named(parent, hidden, fd):
+            os.rmdir(hidden, dir_fd=parent)
 
 
 def publish(parent, hidden, name):
@@ -148,24 +192,31 @@ def transaction(parent, name):
     os.mkdir(hidden, 0o700, dir_fd=parent)
     # Hold the directory across both the first pathname check and cleanup.
     # An I/O failure on that check must not strand an empty transaction.
+    created = []
     fd = os.open(hidden, DIRECTORY_FLAGS, dir_fd=parent)
     try:
         initial = os.fstat(fd)
         require(os.path.samestat(initial, os.stat(hidden, dir_fd=parent, follow_symlinks=False)) and
                 initial.st_uid == os.geteuid() and stat.S_IMODE(initial.st_mode) == 0o700,
                 "expected a private transaction")
-        yield fd
+        with os.scandir(fd) as entries:
+            require(next(entries, None) is None, "expected an empty transaction")
+        yield fd, created
         require(os.path.samestat(initial, os.stat(hidden, dir_fd=parent, follow_symlinks=False)),
                 "transaction directory changed")
         publish(parent, hidden, name)
+        published = os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
+        try:
+            require(os.path.samestat(os.fstat(fd), os.fstat(published)), "published directory changed")
+        finally:
+            os.close(published)
         os.fsync(parent)
     except BaseException:
-        # The name disappears on commit. Never clean up a substituted directory.
-        with suppress(FileNotFoundError):
-            if os.path.samestat(os.fstat(fd), os.stat(hidden, dir_fd=parent, follow_symlinks=False)):
-                shutil.rmtree(hidden, dir_fd=parent)
+        cleanup(parent, hidden, fd, created)
         raise
     finally:
+        for _, _, child in reversed(created):
+            os.close(child)
         os.close(fd)
 
 
@@ -174,6 +225,7 @@ def stage(source, destination, manifest_pin, pins):
     private.physical(destination.parent, "staging parent")
     require(len(pins) == LANES and len(set(pins)) == LANES, "expected four distinct raw pins")
     with open_directory(source) as inputs, open_directory(destination.parent) as parent:
+        check_roots(inputs, parent)
         require_separate(inputs, parent)
         export = Export(inputs)
         export.check_manifest(manifest_pin)
@@ -184,14 +236,14 @@ def stage(source, destination, manifest_pin, pins):
             "manifest_sha256": manifest_pin,
             "lanes": [],
         }
-        with transaction(parent, destination.name) as output, ExitStack() as directories:
+        with transaction(parent, destination.name) as (output, created):
             copies = []
             for index, (name, pin) in enumerate(zip(RAW_NAMES, pins, strict=True)):
                 original = export.read(name, private.RAW_LIMIT)
                 source_sha = digest(original)
                 require(source_sha == pin, "raw lane digest mismatch")
-                lane = directories.enter_context(new_directory(output, f"lane-{index}"))
-                saved = write_new(lane, RAW_FILENAME, original)
+                lane = new_directory(output, f"lane-{index}", created)
+                saved = write_new(lane, RAW_FILENAME, original, created)
                 copies.append((lane, saved))
                 copy = read_at(lane, RAW_FILENAME, saved, private.RAW_LIMIT)
                 copy_sha = digest(copy)
@@ -202,13 +254,15 @@ def stage(source, destination, manifest_pin, pins):
                                         "copy": f"lane-{index}/{RAW_FILENAME}", "copy_sha256": copy_sha})
 
             encoded = (json.dumps(report, indent=2, sort_keys=True) + "\n").encode()
-            saved_report = write_new(output, "staging.json", encoded)
+            saved_report = write_new(output, "staging.json", encoded, created)
             require(read_at(output, "staging.json", saved_report, private.REPLAY_LIMIT) == encoded,
                     "staging report mismatch")
             os.fsync(output)
+            check_roots(inputs, parent)
             export.check()
             require(entry(output, "staging.json") == saved_report, "staging report changed")
-            for lane, saved in copies:
+            for index, (lane, saved) in enumerate(copies):
+                require(still_named(output, f"lane-{index}", lane), "staged directory changed")
                 require(entry(lane, RAW_FILENAME) == saved, "staged lane changed")
             require(os.path.samestat(os.fstat(inputs), source.lstat()) and
                     os.path.samestat(os.fstat(parent), destination.parent.lstat()), "staging root changed")

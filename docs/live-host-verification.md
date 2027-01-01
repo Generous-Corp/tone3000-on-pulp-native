@@ -935,14 +935,25 @@ replay manifest and receipt. The lane digests stay unchanged. A path change
 after pinning invalidates the manifest digest.
 
 Record the SHA-256 of the manifest and each original raw export independently.
-Use absolute physical paths and a new destination outside the original export,
-under an existing private directory. Keep both trees under exclusive operator
-control through staging and replay. Keep diagnostics separate. The tool scans
-the source once, permits at most 64 entries and refuses missing or extra raw
-files. It checks the stored names and identities of the four originals and
-`lane-evidence.json`, reads each relative to the open source directory,
-checks the supplied digests and decodes the JSON strictly. It checks that
-the manifest lists exactly four lanes in order from 0 through 3.
+Use absolute physical paths and a new destination outside the original export.
+The current user must own both the source directory and the existing destination
+parent. The source must deny group and other writes. The destination parent
+must have mode `0700`. The tool checks these permissions on open descriptors.
+
+Keep both trees under exclusive operator control through staging and replay.
+macOS renames resolve names at the time of the call. The tool assumes other
+processes running as the same user cannot concurrently change these trees.
+It cannot guarantee protection against substitution by a same-user process.
+
+Keep diagnostics separate. The tool scans the source once and requires exactly
+26 regular, single-link files. These are `lane-evidence.json`,
+`callback-entry.jsonl`, and six files per lane from 0 through 3. Each lane
+has `lane-N-raw-a2.json`, `lane-N-callbacks.jsonl`, and input and output files
+in both WAV and f32le format. The manifest must list the lanes in order and
+reference the canonical filenames. The tool checks each original raw file
+and the manifest by descriptor, verifies the supplied digests and decodes
+the JSON strictly. For the other 21 files it checks inventory and identity
+only. Receipt replay verifies their contents.
 
 ```sh
 python3 -B tools/release/stage_a2_raw_lanes.py \
@@ -961,8 +972,15 @@ dispatch trace, installer and fixture chain.
 
 The tool builds the entire set in a hidden directory on the destination
 volume, syncs and verifies it, then publishes it with one exclusive
-directory rename and syncs the parent. Use the set only after exit zero
-and a matching printed report digest.
+directory rename and syncs the parent. It reopens the published name relative
+to the destination parent and compares the device and inode with the retained
+transaction directory. A mismatch fails without printing a success digest.
+Use the set only after exit zero and a matching printed report digest.
+
+On failure before publication, cleanup uses retained directory descriptors
+to remove only entries created by this attempt whose identities still match.
+It removes the hidden directory only if its identity still matches and it is
+empty. Quarantine any remaining or unexpected output.
 
 If the tool creates a hidden `.stage-*` directory but cannot open it, it
 cannot verify the directory’s identity for cleanup. It leaves the directory

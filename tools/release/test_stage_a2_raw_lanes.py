@@ -1,5 +1,5 @@
 """Operator staging with the same synthetic quad used by receipt replay."""
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 import errno
 import io
 import json
@@ -23,7 +23,7 @@ class Staging(unittest.TestCase):
         self.case.setUp()
         self.root = self.case.root
         self.source = self.root / "export"
-        self.source.mkdir()
+        self.source.mkdir(mode=0o700)
         for pattern in ("lane-*.wav", "lane-*.f32le", "lane-*-callbacks.jsonl", "callback-entry.jsonl"):
             for path in self.root.glob(pattern):
                 shutil.copyfile(path, self.source / path.name)
@@ -77,13 +77,13 @@ class Staging(unittest.TestCase):
             args[index] = "a" * 64
             with self.subTest(index=index):
                 self.refused(args)
-                self.assertFalse(self.dest.exists())
+                self.assertFalse(os.path.lexists(self.dest))
 
     def test_independent_pins(self):
         data = (self.source / staging.RAW_NAMES[2]).read_bytes()
         (self.source / staging.RAW_NAMES[3]).write_bytes(data)
         self.refused(self.args[:-1] + [fixture.sha(data)])
-        self.assertFalse(self.dest.exists())
+        self.assertFalse(os.path.lexists(self.dest))
 
     def test_report_is_never_replay_evidence(self):
         with redirect_stdout(io.StringIO()):
@@ -124,16 +124,16 @@ class Staging(unittest.TestCase):
                     args = self.args.copy()
                     args[slot] = fixture.sha(data)
                     self.refused(args)
-                    self.assertFalse(self.dest.exists())
+                    self.assertFalse(os.path.lexists(self.dest))
             path.write_bytes(original)
 
     def test_changed_copy_refused_without_report(self):
         original = staging.write_new
         for victim in range(4):
-            def corrupt(parent, name, data):
+            def corrupt(parent, name, data, created):
                 if fixture.sha(data) == self.pins[victim]:
                     data = data + b" "  # Still valid JSON. Only the independent copy digest changes.
-                return original(parent, name, data)
+                return original(parent, name, data, created)
             args = self.args.copy()
             output = self.root / f"corrupt-{victim}"
             args[3] = str(output)
@@ -149,7 +149,7 @@ class Staging(unittest.TestCase):
             try:
                 with self.subTest(file=path.name):
                     self.refused(self.args)
-                    self.assertFalse(self.dest.exists())
+                    self.assertFalse(os.path.lexists(self.dest))
             finally:
                 alias.rename(path)
 
@@ -173,6 +173,40 @@ class Staging(unittest.TestCase):
                     self.assertRaises(ValueError):
                 staging.read_at(fd, alias.name, expected, staging.private.RAW_LIMIT)
 
+    def test_source_and_report_opened_names(self):
+        real = staging.check_exact_name
+        for victim in ("lane-evidence.json", *staging.RAW_NAMES, "staging.json"):
+            seen = []
+            def mismatch(fd, name):
+                if name == victim:
+                    seen.append(name)
+                    raise ValueError("stored name mismatch")
+                real(fd, name)
+            with self.subTest(victim=victim), mock.patch.object(staging, "check_exact_name", mismatch):
+                self.refused(self.args)
+                self.assertEqual(seen, [victim])
+                self.assertFalse(os.path.lexists(self.dest))
+
+    def test_post_read_descriptor_and_path_independently(self):
+        name = staging.RAW_NAMES[0]
+        real = os.fstat
+        with staging.open_directory(self.source) as parent:
+            expected = staging.entry(parent, name)
+            wrong = (expected[0], expected[1] + 1, *expected[2:])
+            for target in ("descriptor", "path"):
+                def read(fd, *args, **kwargs):
+                    # Isolate one observation without changing the other.
+                    if target == "descriptor":
+                        fstat.return_value = self.manifest.stat()
+                    else:
+                        entry.return_value = wrong
+                    return b"{}"
+                with self.subTest(target=target), mock.patch.object(os, "fstat", wraps=real) as fstat, \
+                        mock.patch.object(staging, "entry", wraps=staging.entry) as entry, \
+                        mock.patch.object(staging.checker, "read_exact_bounded", read):
+                    with self.assertRaisesRegex(ValueError, "evidence changed during read"):
+                        staging.read_at(parent, name, expected, staging.private.RAW_LIMIT)
+
     def test_retained_source_detects_in_place_change(self):
         check = staging.Export.check
         def change(export):
@@ -182,7 +216,7 @@ class Staging(unittest.TestCase):
             check(export)
         with mock.patch.object(staging.Export, "check", change):
             self.refused(self.args)
-        self.assertFalse(self.dest.exists())
+        self.assertFalse(os.path.lexists(self.dest))
 
     def test_read_binds_both_file_and_entry(self):
         read = staging.checker.read_exact_bounded
@@ -206,21 +240,50 @@ class Staging(unittest.TestCase):
     def test_manifest_count_and_order(self):
         lanes = self.case.quad["lanes"]
         for bad in (None, {}, lanes[:-1], lanes + [lanes[0]], lanes[::-1], [lanes[1]] + lanes[1:],
-                    [None] + lanes[1:], [{}] + lanes[1:],
+                    [None] + lanes[1:], [{}] + lanes[1:], [lanes[0] | {"index": 1}] + lanes[1:],
                     [lanes[0] | {"index": False}] + lanes[1:], [lanes[0] | {"index": 0.0}] + lanes[1:]):
             with self.subTest(value=type(bad).__name__):
                 self.manifest_refused(lanes=bad)
 
-    def test_only_manifest_lane_order_is_needed(self):
-        for path in self.source.iterdir():
-            if path != self.manifest and path.name not in staging.RAW_NAMES:
-                path.unlink()
-        data = fixture.raw_bytes({"lanes": [{"index": i} for i in range(4)]})
+    def test_manifest_only_needs_names_and_lane_order(self):
+        fields = {"callback_entry_file", "heard_output_f32le_file"}
+        manifest = {key: self.case.quad[key] for key in fields}
+        manifest["lanes"] = [{k: v for k, v in lane.items() if k == "index" or k.endswith("_file")}
+                             for lane in self.case.quad["lanes"]]
+        data = fixture.raw_bytes(manifest)
         self.manifest.write_bytes(data)
         self.args[5] = fixture.sha(data)
         with redirect_stdout(io.StringIO()):
             staging.main(self.args)
         self.assertEqual(json.loads((self.dest / "staging.json").read_bytes())["scope"], "copy_only")
+
+    def test_repinned_manifest_names(self):
+        for key in ("callback_entry_file", "heard_output_f32le_file"):
+            with self.subTest(key=key):
+                self.manifest_refused(**{key: "renamed"})
+        lanes = self.case.quad["lanes"]
+        for i, lane in enumerate(lanes):
+            for key in ("callbacks_file", "input_wav_file", "output_wav_file", "input_f32le_file", "output_f32le_file"):
+                with self.subTest(index=i, key=key):
+                    self.manifest_refused(lanes=lanes[:i] + [lane | {key: "renamed"}] + lanes[i+1:])
+
+    def test_exact_ancillary_inventory(self):
+        other = self.source / "other"
+        for path in sorted(self.source.iterdir()):
+            if path == self.manifest or path.name in staging.RAW_NAMES:
+                continue
+            held = path.rename(self.root / "held")
+            try:
+                with self.subTest(name=path.name):
+                    self.refused(self.args)
+                    other.touch()
+                    self.refused(self.args)
+                    other.unlink()
+            finally:
+                held.rename(path)
+        other.touch()
+        self.refused(self.args)
+        self.assertFalse(os.path.lexists(self.dest))
 
     def test_source_inventory(self):
         src = self.source / staging.RAW_NAMES[3]
@@ -236,10 +299,10 @@ class Staging(unittest.TestCase):
                     self.refused(self.args)
                 finally:
                     extra.rename(src)
-                self.assertFalse(self.dest.exists())
+                self.assertFalse(os.path.lexists(self.dest))
         src.unlink()
         self.refused(self.args)
-        self.assertFalse(self.dest.exists())
+        self.assertFalse(os.path.lexists(self.dest))
 
     def test_oversize_before_read(self):
         for name, size, slot in (("lane-evidence.json", 65536, 5), (staging.RAW_NAMES[3], 2 << 20, 10)):
@@ -253,7 +316,7 @@ class Staging(unittest.TestCase):
                                                            wraps=staging.checker.read_exact_bounded) as read:
                 self.refused(args)
                 self.assertTrue(all(c.args[1] <= staging.private.RAW_LIMIT for c in read.call_args_list))
-                self.assertFalse(self.dest.exists())
+                self.assertFalse(os.path.lexists(self.dest))
             path.write_bytes(original)
 
     def test_source_read_once_and_report_read_back(self):
@@ -296,6 +359,101 @@ class Staging(unittest.TestCase):
         self.assertEqual(list(self.dest.iterdir()), [])
         self.assertFalse(list(self.root.glob(".stage-*")))
 
+    def test_root_modes_and_ownership(self):
+        for path, mode in ((self.source, 0o720), (self.source, 0o702), (self.root, 0o750),
+                           (self.root, 0o701), (self.root, 0o1700)):
+            with self.subTest(path=path.name, mode=mode):
+                path.chmod(mode)
+                try:
+                    with mock.patch.object(staging, "Export", side_effect=AssertionError("opened before mode check")):
+                        self.refused(self.args)
+                finally:
+                    path.chmod(0o700)
+        real = os.fstat
+        for path in (self.source, self.root):
+            def different_uid(fd):
+                info = real(fd)
+                if os.path.samestat(info, path.stat()):
+                    values = list(info)
+                    values[stat.ST_UID] = os.geteuid() + 1
+                    return os.stat_result(values)
+                return info
+            with self.subTest(path=path.name), mock.patch.object(os, "fstat", different_uid), \
+                    mock.patch.object(staging, "Export", side_effect=AssertionError("opened before owner check")):
+                self.refused(self.args)
+        self.assertFalse(os.path.lexists(self.dest))
+
+    def test_destination_mode_changed_before_publish(self):
+        sync = os.fsync
+        def relax(fd):
+            sync(fd)
+            self.root.chmod(0o755)
+        try:
+            with mock.patch.object(os, "fsync", relax):
+                self.refused(self.args)
+        finally:
+            self.root.chmod(0o700)
+        self.assertFalse(os.path.lexists(self.dest))
+
+    def replace_transaction(self, hidden):
+        original = self.root / hidden
+        original.rename(self.root / "retained")
+        original.mkdir(mode=0o700)
+        (original / "keep").write_bytes(b"sentinel")
+        return original
+
+    def test_substitution_before_transaction_open(self):
+        original = os.open
+        def exchange(name, flags, *args, **kwargs):
+            if str(name).startswith(".stage-"):
+                self.replace_transaction(name)
+            return original(name, flags, *args, **kwargs)
+        with mock.patch.object(os, "open", exchange):
+            self.refused(self.args)
+        self.assertFalse(os.path.lexists(self.dest))
+        hidden, = self.root.glob(".stage-*")
+        self.assertTrue((hidden / "keep").is_file())
+        self.assertEqual((hidden / "keep").read_bytes(), b"sentinel")
+
+    def test_substitution_at_cleanup_rmdir(self):
+        original = os.rmdir
+        def exchange(name, *args, **kwargs):
+            if str(name).startswith(".stage-"):
+                self.replace_transaction(name)
+            return original(name, *args, **kwargs)
+        with mock.patch.object(os, "rmdir", exchange), mock.patch.object(os, "fsync", side_effect=OSError(errno.EIO, "sync")):
+            self.refused(self.args)
+        hidden, = self.root.glob(".stage-*")
+        self.assertTrue((hidden / "keep").is_file())
+        self.assertEqual((hidden / "keep").read_bytes(), b"sentinel")
+        self.assertEqual(list((self.root / "retained").iterdir()), [])
+        self.assertFalse(os.path.lexists(self.dest))
+
+    def test_substitution_during_descriptor_cleanup(self):
+        original = os.unlink
+        def exchange(name, *args, **kwargs):
+            hidden, = self.root.glob(".stage-*")
+            self.replace_transaction(hidden.name)
+            lane = hidden / "lane-0"
+            lane.mkdir(mode=0o700)
+            (lane / "raw.json").write_bytes(b"unrelated")
+            return original(name, *args, **kwargs)
+        with mock.patch.object(os, "unlink", exchange), mock.patch.object(os, "fsync", side_effect=OSError(errno.EIO, "sync")):
+            self.refused(self.args)
+        hidden, = self.root.glob(".stage-*")
+        self.assertEqual((hidden / "lane-0/raw.json").read_bytes(), b"unrelated")
+        self.assertEqual(list((self.root / "retained").iterdir()), [])
+
+    def test_substitution_at_exclusive_rename(self):
+        publish = staging.publish
+        def exchange(parent, hidden, name):
+            self.replace_transaction(hidden)
+            publish(parent, hidden, name)
+        with mock.patch.object(staging, "publish", exchange):
+            self.refused(self.args)
+        self.assertEqual((self.dest / "keep").read_bytes(), b"sentinel")
+        self.assertTrue((self.root / "retained/staging.json").is_file())
+
     def test_first_directory_open_failure_cli(self):
         # Fail the actual directory open after mkdir, before a descriptor
         # exists to identify the directory for safe cleanup.
@@ -313,11 +471,11 @@ sys.addaudithook(fail_open)
 stage_a2_raw_lanes.main()
 """
         result = subprocess.run([sys.executable, "-E", "-B", "-c", script, *self.args],
-                                cwd=Path(staging.__file__).parent, capture_output=True, text=True)
+                                cwd=Path(staging.__file__).parent, capture_output=True)
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout, "")
-        self.assertEqual(result.stderr, "refused: invalid or unavailable quad staging evidence\n")
-        self.assertFalse(self.dest.exists())
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(result.stderr, b"refused: invalid or unavailable quad staging evidence\n")
+        self.assertFalse(os.path.lexists(self.dest))
         hidden, = self.root.glob(".stage-*")
         self.assertEqual(list(hidden.iterdir()), [])
         hidden.rmdir()
@@ -341,7 +499,7 @@ stage_a2_raw_lanes.main()
                     mock.patch.object(staging, "write_new", side_effect=AssertionError("write before identity check")):
                 self.refused(self.args)
                 self.assertTrue(injected)
-                self.assertFalse(self.dest.exists())
+                self.assertFalse(os.path.lexists(self.dest))
                 hidden = list(self.root.glob(".stage-*"))
                 self.assertEqual(len(hidden), int(substitute))
                 if substitute:
@@ -351,7 +509,7 @@ stage_a2_raw_lanes.main()
         # Move only an ancestor. The retained export directory and every
         # entry still have their original identities and timestamps.
         parent = self.root / "container"
-        parent.mkdir()
+        parent.mkdir(mode=0o700)
         source = self.source.rename(parent / "export")
         self.args[1] = str(source)
         check = staging.Export.check
@@ -363,7 +521,7 @@ stage_a2_raw_lanes.main()
         with mock.patch.object(staging.Export, "check", swap_ancestor):
             with self.assertRaisesRegex(ValueError, "staging root changed"):
                 staging.stage(source, self.dest, self.args[5], self.pins)
-        self.assertFalse(self.dest.exists())
+        self.assertFalse(os.path.lexists(self.dest))
         self.assertFalse(list(self.root.glob(".stage-*")))
 
     def test_disk_full_after_partial_write(self):
@@ -375,7 +533,7 @@ stage_a2_raw_lanes.main()
             return original_fdopen(fd, mode, **kwargs)
         with mock.patch.object(os, "fdopen", partial):
             self.refused(self.args)
-        self.assertFalse(self.dest.exists())
+        self.assertFalse(os.path.lexists(self.dest))
         self.assertFalse(list(self.root.glob(".stage-*")))
 
     def test_sync_before_publication(self):
@@ -385,7 +543,7 @@ stage_a2_raw_lanes.main()
             order.append("dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file")
             sync(fd)
         def record_publish(parent, temp, name):
-            self.assertFalse(self.dest.exists())
+            self.assertFalse(os.path.lexists(self.dest))
             order.append("rename")
             publish(parent, temp, name)
             self.assertTrue((self.dest / "staging.json").is_file())
@@ -406,7 +564,7 @@ stage_a2_raw_lanes.main()
                 sync(fd)
             with self.subTest(boundary=boundary), mock.patch.object(os, "fsync", fail):
                 self.refused(self.args)
-                self.assertEqual(self.dest.exists(), boundary == 11)
+                self.assertEqual(os.path.lexists(self.dest), boundary == 11)
                 self.assertFalse(list(self.root.glob(".stage-*")))
         self.assertTrue((self.dest / "staging.json").is_file())
         for index, pin in enumerate(self.pins):
@@ -416,6 +574,9 @@ stage_a2_raw_lanes.main()
         sync = os.fsync
         for mode in ("rewrite", "replace", "lane", "report", "source", "root", "transaction"):
             count = 0
+            destination = self.root / ("new-" + mode)
+            args = self.args.copy()
+            args[3] = str(destination)
             def swap(fd):
                 nonlocal count
                 sync(fd)
@@ -437,34 +598,38 @@ stage_a2_raw_lanes.main()
                     lane.mkdir()
                 elif mode == "root":
                     self.source.rename(self.root / "original")
-                    self.source.mkdir()
+                    self.source.mkdir(mode=0o700)
                 else:
                     output.rename(self.root / "our-stage")
                     output.mkdir()
                     (output / "keep").touch()
             with self.subTest(mode=mode), mock.patch.object(os, "fsync", swap):
                 try:
-                    self.refused(self.args)
-                    self.assertFalse(self.dest.exists())
+                    self.refused(args)
+                    self.assertFalse(os.path.lexists(destination))
                 finally:
                     if mode == "root":
                         self.source.rmdir()
                         (self.root / "original").rename(self.source)
                 if mode == "transaction":
                     self.assertTrue(next(self.root.glob(".stage-*/keep")).is_file())
+                elif mode in ("replace", "report", "lane"):
+                    # Unowned replacement entries are left in quarantine.
+                    remaining, = self.root.glob(".stage-*")
+                    remaining.rename(self.root / ("quarantine-" + mode))
                 else:
                     self.assertFalse(list(self.root.glob(".stage-*")))
 
     def test_destination_parent_replaced(self):
         parent = self.root / "parent"
-        parent.mkdir()
+        parent.mkdir(mode=0o700)
         self.args[3] = str(parent / "new")
         write = staging.write_new
-        def move(fd, name, data):
+        def move(fd, name, data, created):
             if name == "staging.json":
                 parent.rename(self.root / "moved")
-                parent.mkdir()
-            return write(fd, name, data)
+                parent.mkdir(mode=0o700)
+            return write(fd, name, data, created)
         with mock.patch.object(staging, "write_new", move):
             self.refused(self.args)
         self.assertEqual(list((self.root / "moved").iterdir()), [])
@@ -472,18 +637,18 @@ stage_a2_raw_lanes.main()
 
     def test_report_readback(self):
         write = staging.write_new
-        def corrupt(fd, name, data):
-            return write(fd, name, b"{}" if name == "staging.json" else data)
+        def corrupt(fd, name, data, created):
+            return write(fd, name, b"{}" if name == "staging.json" else data, created)
         with mock.patch.object(staging, "write_new", corrupt):
             self.refused(self.args)
-        self.assertFalse(self.dest.exists())
+        self.assertFalse(os.path.lexists(self.dest))
 
     def test_exclusive_temporary(self):
         for name in ("raw.json", "staging.json"):
             path = self.root / name
             path.write_bytes(b"prior")
             with staging.open_directory(self.root) as parent, self.assertRaises(FileExistsError):
-                staging.write_new(parent, name, b"candidate")
+                staging.write_new(parent, name, b"candidate", [])
             self.assertEqual(path.read_bytes(), b"prior")
 
     def test_source_inventory_checked_after_read(self):
@@ -494,7 +659,7 @@ stage_a2_raw_lanes.main()
                 (self.source / "raw.failed.json").touch()
         with mock.patch.object(os, "fsync", change):
             self.refused(self.args)
-        self.assertFalse(self.dest.exists())
+        self.assertFalse(os.path.lexists(self.dest))
 
     def test_descriptor_source_swap(self):
         # The retained directory has wrong bytes. A substituted pathname has
@@ -524,7 +689,51 @@ stage_a2_raw_lanes.main()
         with mock.patch.object(staging, "read_at", exchange):
             self.refused(self.args)
         self.assertEqual(calls, [True])
-        self.assertFalse(self.dest.exists())
+        self.assertFalse(os.path.lexists(self.dest))
+
+    def test_single_link_at_read_and_inventory(self):
+        target = self.source / staging.RAW_NAMES[2]
+        os.link(target, self.root / "linked")
+        with staging.open_directory(self.source) as fd:
+            with self.assertRaisesRegex(ValueError, "expected a regular export file"):
+                staging.Export(fd)
+            saved = staging.entry(fd, target.name)
+            with self.assertRaisesRegex(ValueError, "evidence file replaced"):
+                staging.read_at(fd, target.name, saved, staging.private.RAW_LIMIT)
+
+    def test_ancillary_must_be_a_file(self):
+        target = self.source / "lane-1-input.wav"
+        target.unlink()
+        target.mkdir()
+        self.refused(self.args)
+        self.assertFalse(os.path.lexists(self.dest))
+
+    def test_cleanup_skips_replaced_copy(self):
+        def replace(fd):
+            output, = self.root.glob(".stage-*")
+            path = output / "lane-0/raw.json"
+            path.rename(self.root / "moved-copy")
+            path.write_bytes(b"replacement")
+            raise OSError(errno.EIO, "sync")
+        with mock.patch.object(os, "fsync", replace):
+            self.refused(self.args)
+        self.assertFalse(os.path.lexists(self.dest))
+        hidden = list(self.root.glob(".stage-*"))
+        self.assertEqual(len(hidden), 1)
+        self.assertTrue((hidden[0] / "lane-0/raw.json").is_file())
+        self.assertEqual((hidden[0] / "lane-0/raw.json").read_bytes(), b"replacement")
+
+    def test_cleanup_skips_empty_substitute(self):
+        original = os.unlink
+        def substitute(name, *args, **kwargs):
+            hidden, = self.root.glob(".stage-*")
+            hidden.rename(self.root / "moved")
+            hidden.mkdir(mode=0o700)
+            return original(name, *args, **kwargs)
+        with mock.patch.object(os, "unlink", substitute), mock.patch.object(os, "fsync", side_effect=OSError(errno.EIO, "sync")):
+            self.refused(self.args)
+        self.assertEqual(len(list(self.root.glob(".stage-*"))), 1)
+        self.assertEqual(list((self.root / "moved").iterdir()), [])
 
     def test_inode_mismatch_before_read(self):
         with staging.open_directory(self.source) as fd:
@@ -535,19 +744,42 @@ stage_a2_raw_lanes.main()
                 staging.read_at(fd, staging.RAW_NAMES[0], other, staging.private.RAW_LIMIT)
 
     def test_inventory_limit_and_single_scan(self):
-        # A complete export has 26 artifacts. Check both sides of the 64-entry limit.
         self.assertEqual(len(list(self.source.iterdir())), 26)
-        for index in range(38):
-            (self.source / f"note-{index}").touch()
-        with mock.patch.object(os, "scandir", wraps=os.scandir) as scan, redirect_stdout(io.StringIO()):
+        self.assertEqual(staging.MAX_ENTRIES, 26)
+        before = os.scandir
+        scans = []
+        def count(fd):
+            self.assertIsInstance(fd, int)
+            if os.path.samestat(os.fstat(fd), self.source.stat()):
+                scans.append(fd)
+            return before(fd)
+        with mock.patch.object(os, "scandir", count), redirect_stdout(io.StringIO()):
             staging.main(self.args)
-            scan.assert_called_once()
-            self.assertIsInstance(scan.call_args.args[0], int)
-        (self.source / "overflow").touch()
-        args = self.args.copy()
-        args[3] = str(self.root / "over")
-        self.refused(args)
-        self.assertFalse(Path(args[3]).exists())
+        self.assertEqual(len(scans), 1)
+
+    def test_enumeration_stops_at_first_excess_entry(self):
+        @contextmanager
+        def bounded(fd):
+            def items():
+                with scandir(fd) as real:
+                    yield from real
+                yield extra
+                self.fail("consumed beyond the first excess entry")
+            yield items()
+        scandir = os.scandir
+        extra = mock.Mock()
+        extra.stat.side_effect = AssertionError("stat beyond the limit")
+        with staging.open_directory(self.source) as fd, mock.patch.object(os, "scandir", bounded):
+            with self.assertRaisesRegex(ValueError, "too many export entries"):
+                staging.Export(fd)
+
+    def test_canonical_nested_destination(self):
+        nested = self.source / "nested"
+        nested.mkdir(mode=0o700)
+        # Refuse containment before inventory validation can mask it.
+        with mock.patch.object(staging, "Export", side_effect=AssertionError("reached inventory")):
+            with self.assertRaisesRegex(ValueError, "use a separate destination"):
+                staging.stage(self.source, nested / "new", self.args[5], self.pins)
 
     def test_case_alias_cannot_put_output_inside_original(self):
         alias = self.source.with_name(self.source.name.upper())
@@ -580,7 +812,7 @@ stage_a2_raw_lanes.main()
             args[index] = str(value)
             with mock.patch.object(os, "mkdir", side_effect=AssertionError("created before containment check")):
                 self.refused(args)
-            self.assertFalse(self.dest.exists())
+            self.assertFalse(os.path.lexists(self.dest))
         path = self.source / "lane-3-raw-a2.json"
         original = self.root / "original"
         path.rename(original)
@@ -589,7 +821,7 @@ stage_a2_raw_lanes.main()
         path.unlink()
         os.link(original, path)
         self.refused(self.args)
-        self.assertFalse(self.dest.exists())
+        self.assertFalse(os.path.lexists(self.dest))
 
 
 if __name__ == "__main__":
