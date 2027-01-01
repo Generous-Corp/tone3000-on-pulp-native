@@ -316,7 +316,7 @@ class LiveHostPreflight(unittest.TestCase):
                 self.assertEqual(report["required_collection_size"], 90)
                 self.assertNotIn("--a2-lanes", report["manual_checklist"][2]["instruction"])
                 self.assertIn("four-instance row", report["manual_checklist"][2]["instruction"])
-                for placeholder in ("pinned A2 model path", "fixture WAV path", "SHA-256", "evidence output directory",
+                for placeholder in ("pinned A2 model path", "fixture WAV path", "SHA-256", "evidence output directory", "new, nonexistent",
                                     "48000 Hz use the original pinned fixture", "44100 or 96000 Hz use the derived fixture"):
                     self.assertIn(placeholder, report["manual_checklist"][2]["instruction"])
                 for row in report["cells"]:

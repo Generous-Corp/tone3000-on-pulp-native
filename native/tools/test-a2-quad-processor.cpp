@@ -584,6 +584,8 @@ void checkRawRowsAndCompleteness() {
     std::filesystem::remove_all(heardDirectory);
     check(Q::writeEvidence(heard, heardDirectory).has_value(), "evidence for a nonzero heard lane must be written");
     const auto json = readAll(heardDirectory / "lane-evidence.json");
+    check(!Q::writeEvidence(heard, heardDirectory), "existing evidence directories must never be overwritten");
+    check(readAll(heardDirectory / "lane-evidence.json") == json, "refusing an existing destination preserves its manifest");
     const auto key = [&](const std::string& name) {
       const auto at = json.find("\"" + name + "\": \"");
       return at == std::string::npos ? std::string() : json.substr(at + name.size() + 5, 64);
@@ -1122,6 +1124,13 @@ void checkWorkerLifetime() {
     const auto json = readAll(directory / "evidence" / "lane-evidence.json");
     check(has(json, "\"fixture_sha256\": \"") && !has(json, "\"fixture_sha256\": \"\"") && has(json, "\"complete\": false"),
           "the worker's evidence carries the fixture digest and is not complete");
+    host.prepare(rate, 4096, 2, 2);
+    drive(host, 12000, [&] { return has(quad.qualificationStatus(), "could not write the evidence"); });
+    host.release();
+    check(has(quad.qualificationStatus(), "could not write the evidence"),
+          "an audio restart must refuse to overwrite the previous capture");
+    check(readAll(directory / "evidence" / "lane-evidence.json") == json,
+          "the previous capture survives a full release/prepare/record cycle");
   }
   block = 128;
   std::filesystem::remove_all(directory);

@@ -660,8 +660,9 @@ public:
   static std::optional<std::filesystem::path> writeEvidence(const CaptureResult& result,
                                                              const std::filesystem::path& directory) {
     std::error_code error;
-    std::filesystem::create_directories(directory, error);
-    if (error) return std::nullopt;
+    // Exclusive ownership prevents restarts (or concurrent captures) from
+    // truncating earlier evidence or mixing windows after a partial write.
+    if (!std::filesystem::create_directories(directory, error) || error) return std::nullopt;
     const auto flag = [](bool value) { return value ? "true" : "false"; };
     // One name for the window every file below belongs to: the process, the rate and the first and last cycle.
     const auto windowId = "w-" + std::to_string(result.processId) + "-" + std::to_string(result.sampleRate) + "-" +

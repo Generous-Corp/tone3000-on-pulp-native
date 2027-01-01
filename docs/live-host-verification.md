@@ -671,7 +671,10 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   [--a2-lane-fixture-sha256 <hex>] [--a2-lane-warmup <seconds>]` starts a worker
   that the lane processor owns. It starts after audio is prepared, waits for the
   device's callbacks, loads the fixture, records one window of all four lanes
-  after the warmup, and writes the evidence. It is joined before audio is
+  after the warmup, and writes the evidence into a new directory. An existing
+  evidence directory is refused, including after an audio restart; choose a new
+  destination for each capture. A failed write may leave a partial directory,
+  which is also never reused. The worker is joined before audio is
   released or the processor is destroyed. The capture is sized from the callback
   size the device actually delivers, not from the prepare maximum (Pulp prepares
   for at least 4096 frames). It is refused, with the reason printed, when that

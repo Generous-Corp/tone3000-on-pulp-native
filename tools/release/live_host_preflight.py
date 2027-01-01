@@ -57,7 +57,8 @@ def quad_lanes_arguments(tier):
 
 QUAD_LANES_START = ("For each four-instance row, start the app with the arguments given on that row. "
                     "Replace the quoted placeholders with the pinned A2 model path, fixture WAV path, its SHA-256, "
-                    "and an evidence output directory, respectively. For 48000 Hz use the original pinned fixture "
+                    "and a new, nonexistent evidence output directory, respectively. Never reuse an evidence directory, "
+                    "including after restarting audio. For 48000 Hz use the original pinned fixture "
                     "and its digest; for 44100 or 96000 Hz use the derived fixture for that rate and its digest. "
                     "Keep paths shell-quoted. One-instance rows use the ordinary launch. "
                     "Use the app's own settings to stop and restart audio.")

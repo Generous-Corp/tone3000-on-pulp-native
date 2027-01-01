@@ -31,6 +31,7 @@ def build(directory, heard=2, callbacks=4):
                 "callback_entry_sha256": sha(rows.encode()), "lanes": []}
     for lane in range(4):
         entry = {"index": lane, "process_id": 1, "processor_id": lane + 1, "window_id": window, "frames": 4, "channels": 2,
+                 "window_callbacks": callbacks, "window_target": callbacks, "initial_gpu_blocks": 0, "final_gpu_blocks": callbacks,
                  "first_outer_index": 0, "last_outer_index": callbacks - 1}
         for direction in ("input", "output"):
             pcm = struct.pack("<8f", *[lane + 0.1 * n + (0.5 if direction == "output" else 0) for n in range(8)])
@@ -39,7 +40,8 @@ def build(directory, heard=2, callbacks=4):
             entry.update({f"{direction}_wav_file": f"lane-{lane}-{direction}.wav", f"{direction}_wav_sha256": sha(wav_of(pcm)),
                           f"{direction}_f32le_file": f"lane-{lane}-{direction}.f32le", f"{direction}_f32le_sha256": sha(pcm),
                           f"{direction}_f32le_frames": 4, f"{direction}_f32le_channels": 2})
-        text = "".join(json.dumps({"lane": lane, "outer_index": j, "cycle_ns": j + 1, "frames": 1, "sample_rate": 48000}) + "\n" for j in range(callbacks))
+        text = "".join(json.dumps({"lane": lane, "outer_index": j, "cycle_ns": j + 1, "frames": 1, "sample_rate": 48000,
+                                    "before": {"gpu_blocks": j}, "after": {"gpu_blocks": j + 1}}) + "\n" for j in range(callbacks))
         (directory / f"lane-{lane}-callbacks.jsonl").write_text(text)
         entry.update({"callbacks_file": f"lane-{lane}-callbacks.jsonl", "callbacks_sha256": sha(text.encode())})
         manifest["lanes"].append(entry)
@@ -198,6 +200,25 @@ class LaneEvidence(unittest.TestCase):
                     write(self.dir, data)
                     with self.subTest(owner=which, field=field, value=value), self.assertRaises(tool.EvidenceError):
                         tool.check_manifest(self.dir)
+
+    def test_lane_window_declarations_match_callback_rows(self):
+        for index in range(4):
+            for field, wrong in (("window_callbacks", 3), ("window_target", 3),
+                                 ("initial_gpu_blocks", 1), ("final_gpu_blocks", 5)):
+                for value in (None, True, 1.0, -1, wrong):
+                    data = json.loads(json.dumps(self.manifest))
+                    data["lanes"][index][field] = value
+                    if value is None:
+                        del data["lanes"][index][field]
+                    write(self.dir, data)
+                    with self.subTest(lane=index, field=field, value=value), self.assertRaises(tool.EvidenceError):
+                        tool.check_manifest(self.dir)
+        # A partial window can have a larger target; raw consistency does not grant qualification.
+        data = json.loads(json.dumps(self.manifest))
+        for lane in data["lanes"]:
+            lane["window_target"] += 1
+        write(self.dir, data)
+        tool.check_manifest(self.dir)
 
     def test_process_identity_is_positive_and_shared_by_all_lanes(self):
         for which in range(5):
