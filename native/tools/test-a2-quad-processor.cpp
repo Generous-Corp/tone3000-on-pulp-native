@@ -1261,6 +1261,24 @@ void checkFixtureLoader() {
 
 int main() {
   try {
+    // Every fixed evidence name below is scoped to a directory this invocation
+    // exclusively created. Never remove or overwrite paths in the caller's CWD.
+    struct Workspace {
+      std::filesystem::path caller = std::filesystem::current_path();
+      std::filesystem::path owned = caller / ("quad-test-run-" + std::to_string(t3k::currentProcessId()) + "-" +
+          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+      Workspace() {
+        if (!std::filesystem::create_directory(owned))
+          throw std::runtime_error("could not create an exclusive quad test directory");
+        std::filesystem::current_path(owned);
+        std::cout << "quad test artifacts: " << owned.string() << '\n';
+      }
+      ~Workspace() {
+        std::error_code ignored;
+        std::filesystem::current_path(caller, ignored);
+        // Retain the producer output for the independent Python checker.
+      }
+    } workspace;
     const auto section = [](const char* name, void (*fn)()) {
       const auto before = checks, failed = failures;
       fn();

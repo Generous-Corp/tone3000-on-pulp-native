@@ -66,6 +66,9 @@ def _consecutive(data: bytes, key, first, count, label, *, lane=None, heard=None
         if heard is not None and _uint(row.get("heard_lane_index"), f"{label} heard_lane_index") != heard:
             raise EvidenceError("a callback entry row names another heard lane")
         cycles.append(_uint(row.get("cycle_ns"), f"{label} cycle_ns", minimum=1))
+        if heard is not None and _uint(row.get("observed_entry_steady_ns"),
+                                       "observed_entry_steady_ns", minimum=1) != cycles[-1]:
+            raise EvidenceError("callback cycle differs from its observed entry timestamp")
     return cycles
 
 
@@ -101,6 +104,10 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     if type(window_id) is not str or not window_id:
         raise EvidenceError("window_id must be a nonempty string")
     process_id = _uint(manifest.get("process_id"), "process_id", minimum=1)
+    first_cycle = _uint(manifest.get("first_cycle_ns"), "first_cycle_ns", minimum=1)
+    last_cycle = _uint(manifest.get("last_cycle_ns"), "last_cycle_ns", minimum=1)
+    if window_id != f"w-{process_id}-{rate}-{first_cycle}-{last_cycle}":
+        raise EvidenceError("window_id must encode the process, rate and cycle bounds")
     ids = set()
     pinned_pcm = {}
     lane_cycles = []
@@ -160,8 +167,7 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     if _digest(entry) != manifest["callback_entry_sha256"]:
         raise EvidenceError("the callback entry file does not match its digest")
     entry_cycles = _consecutive(entry, "index", first_outer, count, "callback entry", heard=heard)
-    if _uint(manifest.get("first_cycle_ns"), "first_cycle_ns", minimum=1) != entry_cycles[0] or \
-            _uint(manifest.get("last_cycle_ns"), "last_cycle_ns", minimum=1) != entry_cycles[-1]:
+    if first_cycle != entry_cycles[0] or last_cycle != entry_cycles[-1]:
         raise EvidenceError("manifest cycle bounds differ from callback entries")
     for index, cycles in enumerate(lane_cycles):
         if cycles != entry_cycles:

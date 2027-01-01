@@ -22,7 +22,7 @@ def wav_of(pcm):
 def build(directory, heard=2, callbacks=4):
     directory.mkdir(parents=True, exist_ok=True)
     window = "w-1-48000-1-4"
-    rows = "".join(json.dumps({"index": j, "heard_lane_index": heard, "cycle_ns": j + 1}) + "\n" for j in range(callbacks))
+    rows = "".join(json.dumps({"index": j, "heard_lane_index": heard, "cycle_ns": j + 1, "observed_entry_steady_ns": j + 1}) + "\n" for j in range(callbacks))
     (directory / "callback-entry.jsonl").write_text(rows)
     manifest = {"schema": tool.SCHEMA, "window_id": window, "heard_lane_index": heard, "launch_heard_lane_index": heard, "observed_heard_lane_mask": 1 << heard,
                 "heard_lane_fixed": True, "process_id": 1, "first_cycle_ns": 1, "last_cycle_ns": callbacks,
@@ -96,6 +96,8 @@ class LaneEvidence(unittest.TestCase):
                 rows = [json.loads(line) for line in path.read_text().splitlines()]
                 for index in changed:
                     rows[index]["cycle_ns"] += 100
+                    if which == 4:
+                        rows[index]["observed_entry_steady_ns"] += 100
                 content = "".join(json.dumps(row) + "\n" for row in rows)
                 path.write_text(content)
                 owner[hash_key] = sha(content.encode())
@@ -130,6 +132,38 @@ class LaneEvidence(unittest.TestCase):
                 write(self.dir, data)
                 with self.subTest(file=which, value=value), self.assertRaises(tool.EvidenceError):
                     tool.check_manifest(self.dir)
+
+    def test_window_identity_encodes_process_rate_and_cycle_bounds(self):
+        for field, value in (("process_id", 42), ("sample_rate", 96000), ("window_id", "w-other")):
+            data = json.loads(json.dumps(self.manifest))
+            data[field] = value
+            if field in ("process_id", "window_id"):
+                for lane in data["lanes"]:
+                    lane[field] = value
+            write(self.dir, data)
+            with self.subTest(field=field), self.assertRaisesRegex(tool.EvidenceError, "window_id"):
+                tool.check_manifest(self.dir)
+
+    def test_reencoded_window_bounds_must_match_the_entry_file(self):
+        data = json.loads(json.dumps(self.manifest))
+        data.update(first_cycle_ns=101, last_cycle_ns=104, window_id="w-1-48000-101-104")
+        for lane in data["lanes"]:
+            lane["window_id"] = data["window_id"]
+        write(self.dir, data)
+        with self.assertRaisesRegex(tool.EvidenceError, "cycle bounds differ"):
+            tool.check_manifest(self.dir)
+
+    def test_observed_entry_timestamp_must_equal_its_cycle(self):
+        for value in (None, True, 2.0, 0, -1, 500):
+            rows = [json.loads(line) for line in (self.dir / "callback-entry.jsonl").read_text().splitlines()]
+            rows[1]["observed_entry_steady_ns"] = value
+            if value is None:
+                del rows[1]["observed_entry_steady_ns"]
+            content = "".join(json.dumps(row) + "\n" for row in rows)
+            (self.dir / "callback-entry.jsonl").write_text(content)
+            write(self.dir, dict(self.manifest, callback_entry_sha256=sha(content.encode())))
+            with self.subTest(value=value), self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
 
     def test_process_identity_is_positive_and_shared_by_all_lanes(self):
         for which in range(5):
@@ -276,7 +310,7 @@ class LaneEvidence(unittest.TestCase):
             (self.dir / "callback-entry.jsonl").write_text(text)
             write(self.dir, dict(self.manifest, callback_entry_sha256=sha(text.encode())))
 
-        good = [{"index": j, "heard_lane_index": 2, "cycle_ns": j + 1} for j in range(4)]
+        good = [{"index": j, "heard_lane_index": 2, "cycle_ns": j + 1, "observed_entry_steady_ns": j + 1} for j in range(4)]
         for name, rows in (("all zero", [{"index": 0, "heard_lane_index": 2}] * 4),
                            ("gap", [dict(good[0]), dict(good[1]), dict(good[3]), dict(good[3])]),
                            ("reordered", [good[1], good[0], good[2], good[3]]),
