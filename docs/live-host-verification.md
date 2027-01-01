@@ -937,7 +937,10 @@ after pinning invalidates the manifest digest.
 Run the staging tool only after checking the native manifest and recording
 the SHA-256 of that manifest and each original raw export separately. Supply
 absolute physical paths. Use a new destination outside the original export,
-under an existing private directory.
+under an existing private directory. Keep both trees under exclusive operator
+control through staging and replay. The export must have exactly the four
+original raw lanes. Preserve diagnostics separately. Staging rejects extra
+raw lanes, diagnostic files and incomplete recorder windows.
 
 ```sh
 python3 -B tools/release/stage_a2_raw_lanes.py \
@@ -948,8 +951,12 @@ python3 -B tools/release/stage_a2_raw_lanes.py \
 
 Keep the printed digest and the private `staging.json` report with the
 operator records. It pairs each original and copy digest after reading
-back all four copies. A failure leaves any partial output unused. Preserve
-it and retry in a fresh destination. Staging proves copy integrity only.
+back all four copies. Each file is written to a private temporary, synced
+and linked into place without replacement. The tool checks file and directory
+identities through report publication. Use the result only after exit zero
+and a matching printed report digest. After any failure or interruption,
+quarantine the entire destination and retry in a new one. A crash can leave
+temporary files or a subset of complete files. Staging proves copy integrity only.
 Keep `quad_evidence` pointed at the original manifest, reference the four
 copies in `raw_lanes` and run full receipt replay before qualification.
 
