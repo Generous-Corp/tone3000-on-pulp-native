@@ -87,6 +87,8 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     manifest = json.loads(_read_child(directory, "lane-evidence.json"))
     if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
         raise EvidenceError("not a lane-evidence manifest")
+    if type(manifest.get("complete")) is not bool:
+        raise EvidenceError("complete must be a boolean")
     heard = _uint(manifest.get("heard_lane_index"), "heard_lane_index")
     launch = _uint(manifest.get("launch_heard_lane_index"), "launch_heard_lane_index")
     mask = _uint(manifest.get("observed_heard_lane_mask"), "observed_heard_lane_mask")
@@ -124,6 +126,7 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     ids = set()
     pinned_pcm = {}
     lane_cycles = []
+    targets = set()
     for index, lane in enumerate(lanes):
         if not isinstance(lane, dict) or _uint(lane.get("index"), "lane index") != index:
             raise EvidenceError("lanes must be listed in order")
@@ -132,7 +135,9 @@ def check_manifest(directory: Path, expected_heard_lane=None):
             raise EvidenceError(f"lane {index} shape differs from the window")
         if _uint(lane.get("window_callbacks"), f"lane {index} window_callbacks", minimum=1) != count:
             raise EvidenceError(f"lane {index} window_callbacks differs from the callback row count")
-        if _uint(lane.get("window_target"), f"lane {index} window_target", minimum=1) < count:
+        target = _uint(lane.get("window_target"), f"lane {index} window_target", minimum=1)
+        targets.add(target)
+        if target < count:
             raise EvidenceError(f"lane {index} window_target is smaller than its callback count")
         gpu_bounds = (_uint(lane.get("initial_gpu_blocks"), f"lane {index} initial_gpu_blocks"),
                       _uint(lane.get("final_gpu_blocks"), f"lane {index} final_gpu_blocks"))
@@ -174,6 +179,10 @@ def check_manifest(directory: Path, expected_heard_lane=None):
             raise EvidenceError(f"lane {index} callbacks file does not match its digest")
         lane_cycles.append(_consecutive(callbacks, "outer_index", first_outer, count,
                                         f"lane {index} callbacks", frames=block_size, rate=rate, lane=index, gpu_bounds=gpu_bounds))
+    if len(targets) != 1:
+        raise EvidenceError("lane window targets differ")
+    if manifest["complete"] and next(iter(targets)) != count:
+        raise EvidenceError("a complete capture must reach the shared window target")
     if len(ids) != LANES:
         raise EvidenceError("processor ids must be distinct")
     # The lane whose output is pinned as the window's rendered output is the heard lane, and the files agree.

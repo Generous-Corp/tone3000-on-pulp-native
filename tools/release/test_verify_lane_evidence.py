@@ -25,7 +25,7 @@ def build(directory, heard=2, callbacks=4):
     rows = "".join(json.dumps({"index": j, "heard_lane_index": heard, "cycle_ns": j + 1, "observed_entry_steady_ns": j + 1, "frames": 1}) + "\n" for j in range(callbacks))
     (directory / "callback-entry.jsonl").write_text(rows)
     manifest = {"schema": tool.SCHEMA, "window_id": window, "heard_lane_index": heard, "launch_heard_lane_index": heard, "observed_heard_lane_mask": 1 << heard,
-                "heard_lane_fixed": True, "process_id": 1, "first_cycle_ns": 1, "last_cycle_ns": callbacks,
+                "heard_lane_fixed": True, "complete": True, "process_id": 1, "first_cycle_ns": 1, "last_cycle_ns": callbacks,
                 "callback_count": callbacks, "block_size": 1, "sample_rate": 48000, "frames": callbacks,
                 "first_outer_index": 0, "last_outer_index": callbacks - 1, "callback_entry_file": "callback-entry.jsonl",
                 "callback_entry_sha256": sha(rows.encode()), "lanes": []}
@@ -215,10 +215,35 @@ class LaneEvidence(unittest.TestCase):
                         tool.check_manifest(self.dir)
         # A partial window can have a larger target; raw consistency does not grant qualification.
         data = json.loads(json.dumps(self.manifest))
+        data["complete"] = False
         for lane in data["lanes"]:
             lane["window_target"] += 1
         write(self.dir, data)
         tool.check_manifest(self.dir)
+
+    def test_targets_are_shared_and_complete_windows_reach_the_target(self):
+        for index in range(4):
+            for complete in (False, True):
+                data = json.loads(json.dumps(self.manifest))
+                data["complete"] = complete
+                data["lanes"][index]["window_target"] += 1
+                write(self.dir, data)
+                with self.subTest(lane=index, complete=complete), self.assertRaises(tool.EvidenceError):
+                    tool.check_manifest(self.dir)
+        data = json.loads(json.dumps(self.manifest))
+        for lane in data["lanes"]:
+            lane["window_target"] += 1
+        write(self.dir, data)
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+        data["complete"] = False
+        write(self.dir, data)
+        tool.check_manifest(self.dir)
+        for value in (None, 1, "true", []):
+            data["complete"] = value
+            write(self.dir, data)
+            with self.subTest(complete=value), self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
 
     def test_process_identity_is_positive_and_shared_by_all_lanes(self):
         for which in range(5):

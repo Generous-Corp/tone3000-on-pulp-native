@@ -1224,6 +1224,21 @@ void checkQualificationInputIsolation() {
   std::filesystem::remove_all(directory);
 }
 
+void checkBufferedWriteFailure() {
+  struct BufferedFile {
+    bool good, failOnClose;
+    int closes = 0;
+    void close() { ++closes; if (failOnClose) good = false; }
+    explicit operator bool() const { return good; }
+  };
+  for (const auto state : {std::pair{true, false}, std::pair{true, true}, std::pair{false, false}}) {
+    BufferedFile file{state.first, state.second};
+    const bool written = t3k::detail::finishEvidenceFile(file);
+    check(file.closes == 1, "evidence success must be decided after closing the stream");
+    check(written == (state.first && !state.second), "buffered close failures must not report successful evidence writes");
+  }
+}
+
 void checkPersistence() {
   using t3k::parseLaunch;
   const std::vector<std::string_view> ordinary{"--model", "a.nam"};
@@ -1320,6 +1335,7 @@ int main() {
     section("raw-rows-and-completeness", checkRawRowsAndCompleteness);
     section("worker-lifetime-while-recording", checkWorkerLifetime);
     section("qualification-input-isolation", checkQualificationInputIsolation);
+    section("buffered-write-failure", checkBufferedWriteFailure);
     section("persistence", checkPersistence);
     section("fixture-loader", checkFixtureLoader);
     section("missed-callback-path", checkMissedCallbackPath);

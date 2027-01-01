@@ -67,6 +67,16 @@
 
 namespace t3k {
 
+namespace detail {
+// ofstream::close flushes buffered bytes and records close/flush failures in
+// the stream state. Keep this common to text, bare PCM and WAV evidence.
+template <class File>
+bool finishEvidenceFile(File& file) {
+  file.close();
+  return static_cast<bool>(file);
+}
+}  // namespace detail
+
 // Embedded in the Standalone executable and printed by --a2-lanes-support.
 // The release preflight looks for exactly this string in the installed
 // module before it stops blocking the four-instance Standalone tier cells.
@@ -984,7 +994,7 @@ private:
   static bool writeText(const std::filesystem::path& path, const std::string& text) {
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file.write(text.data(), static_cast<std::streamsize>(text.size()));
-    return static_cast<bool>(file);
+    return detail::finishEvidenceFile(file);
   }
 
   // The bare payload: interleaved little-endian float32, exactly the bytes of the WAV's data chunk.
@@ -1040,7 +1050,7 @@ private:
         std::memcpy(&bits, &value, sizeof bits);
         put32(bits);
       }
-    return static_cast<bool>(file);
+    return detail::finishEvidenceFile(file);
   }
 
   static std::string fileSha256(const std::filesystem::path& path) {
