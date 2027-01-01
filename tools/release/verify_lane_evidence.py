@@ -9,6 +9,7 @@ and its entry file both being repinned consistently to another lane.
 """
 import hashlib
 import json
+import stat
 import sys
 from pathlib import Path
 
@@ -27,10 +28,16 @@ def _read(path: Path) -> bytes:
     return Path(path).read_bytes()
 
 
-def _read_child(directory: Path, name: str) -> bytes:
+def _read_child(directory: Path, name: str, identities=None) -> bytes:
     path = directory / name
-    if path.resolve().parent != directory.resolve() or not path.is_file():
-        raise EvidenceError(f"{name} must be a regular file inside the evidence directory")
+    info = path.stat(follow_symlinks=False)
+    if path.resolve().parent != directory.resolve() or not stat.S_ISREG(info.st_mode):
+        raise EvidenceError(f"{name} must be a regular, nonsymlink file inside the evidence directory")
+    if identities is not None:
+        identity = (info.st_dev, info.st_ino)
+        if identity in identities:
+            raise EvidenceError(f"{name} aliases another evidence artifact")
+        identities.add(identity)
     return _read(path)
 
 
@@ -52,7 +59,7 @@ def _wav_shape(wav: bytes, label: str):
         raise EvidenceError(f"{label}: {error}") from error
 
 
-def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, lane=None, heard=None, gpu_bounds=None, single_rig=None):
+def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, lane=None, heard=None, gpu_bounds=None, single_rig=None, complete=False):
     """One row per outer callback: first, first + 1, ... with no repeat, gap or extra, from this one buffer."""
     rows = [json.loads(line) for line in data.decode().splitlines() if line]
     if len(rows) != count:
@@ -84,6 +91,24 @@ def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, la
             if not isinstance(delivery, dict) or \
                     _uint(delivery.get("gpu_blocks"), f"{label} {edge} gpu_blocks") != expected:
                 raise EvidenceError(f"{label} GPU block bounds differ from the manifest")
+    if complete and lane is not None:
+        baseline = None
+        previous_gpu = None
+        for row in rows:
+            for edge in ("before", "after"):
+                delivery = row.get(edge)
+                if not isinstance(delivery, dict):
+                    raise EvidenceError(f"{label} {edge} delivery is missing")
+                gpu = _uint(delivery.get("gpu_blocks"), f"{label} {edge} gpu_blocks")
+                counters = tuple(_uint(delivery.get(key), f"{label} {edge} {key}")
+                                 for key in ("fallback_blocks", "dropouts", "protected_cpu_blocks"))
+                if baseline is None:
+                    baseline = counters
+                if counters != baseline or delivery.get("live") is not True or delivery.get("protected_audio") is not False:
+                    raise EvidenceError(f"{label} complete capture declares a delivery failure")
+                if previous_gpu is not None and ((edge == "before" and gpu != previous_gpu) or gpu < previous_gpu):
+                    raise EvidenceError(f"{label} complete capture has discontinuous GPU delivery")
+                previous_gpu = gpu
     return cycles
 
 
@@ -138,6 +163,7 @@ def check_manifest(directory: Path, expected_heard_lane=None):
         raise EvidenceError("window_id must encode the process, rate and cycle bounds")
     ids = set()
     pinned_pcm = {}
+    identities = set()
     lane_cycles = []
     targets = set()
     for index, lane in enumerate(lanes):
@@ -174,8 +200,8 @@ def check_manifest(directory: Path, expected_heard_lane=None):
         if lane.get("callbacks_file") != f"lane-{index}-callbacks.jsonl":
             raise EvidenceError(f"lane {index} callbacks_file must be lane-{index}-callbacks.jsonl")
         for direction in ("input", "output"):
-            wav = _read_child(directory, lane[f"{direction}_wav_file"])
-            pcm = _read_child(directory, lane[f"{direction}_f32le_file"])
+            wav = _read_child(directory, lane[f"{direction}_wav_file"], identities)
+            pcm = _read_child(directory, lane[f"{direction}_f32le_file"], identities)
             if _digest(wav) != lane[f"{direction}_wav_sha256"]:
                 raise EvidenceError(f"lane {index} {direction} WAV does not match its digest")
             if _digest(pcm) != lane[f"{direction}_f32le_sha256"]:
@@ -191,12 +217,12 @@ def check_manifest(directory: Path, expected_heard_lane=None):
                 raise EvidenceError(f"lane {index} {direction} does not match the window frame count")
             if direction == "output":
                 pinned_pcm[index] = pcm
-        callbacks = _read_child(directory, lane["callbacks_file"])
+        callbacks = _read_child(directory, lane["callbacks_file"], identities)
         if _digest(callbacks) != lane["callbacks_sha256"]:
             raise EvidenceError(f"lane {index} callbacks file does not match its digest")
         lane_cycles.append(_consecutive(callbacks, "outer_index", first_outer, count,
                                         f"lane {index} callbacks", frames=block_size, rate=rate, lane=index, gpu_bounds=gpu_bounds,
-                                        single_rig=lane["single_rig"]))
+                                        single_rig=lane["single_rig"], complete=manifest["complete"]))
     if len(targets) != 1:
         raise EvidenceError("lane window targets differ")
     if manifest["complete"] and next(iter(targets)) != count:
@@ -212,7 +238,7 @@ def check_manifest(directory: Path, expected_heard_lane=None):
         raise EvidenceError("the pinned rendered output is not the heard lane's output")
     if manifest.get("callback_entry_file") != "callback-entry.jsonl":
         raise EvidenceError("callback_entry_file must be callback-entry.jsonl")
-    entry = _read_child(directory, "callback-entry.jsonl")
+    entry = _read_child(directory, "callback-entry.jsonl", identities)
     if _digest(entry) != manifest["callback_entry_sha256"]:
         raise EvidenceError("the callback entry file does not match its digest")
     entry_cycles = _consecutive(entry, "index", first_outer, count, "callback entry", frames=block_size, heard=heard)

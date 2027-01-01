@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import shutil
 import struct
 import tempfile
@@ -41,7 +42,7 @@ def build(directory, heard=2, callbacks=4):
                           f"{direction}_f32le_file": f"lane-{lane}-{direction}.f32le", f"{direction}_f32le_sha256": sha(pcm),
                           f"{direction}_f32le_frames": 4, f"{direction}_f32le_channels": 2})
         text = "".join(json.dumps({"lane": lane, "outer_index": j, "cycle_ns": j + 1, "frames": 1, "sample_rate": 48000, "rig_generation": 7,
-                                    "before": {"gpu_blocks": j}, "after": {"gpu_blocks": j + 1}}) + "\n" for j in range(callbacks))
+                                    "before": {"gpu_blocks": j, "fallback_blocks": 0, "dropouts": 0, "protected_cpu_blocks": 0, "live": True, "protected_audio": False}, "after": {"gpu_blocks": j + 1, "fallback_blocks": 0, "dropouts": 0, "protected_cpu_blocks": 0, "live": True, "protected_audio": False}}) + "\n" for j in range(callbacks))
         (directory / f"lane-{lane}-callbacks.jsonl").write_text(text)
         entry.update({"callbacks_file": f"lane-{lane}-callbacks.jsonl", "callbacks_sha256": sha(text.encode())})
         manifest["lanes"].append(entry)
@@ -267,6 +268,68 @@ class LaneEvidence(unittest.TestCase):
                         lane["single_rig"] = False
                         write(self.dir, data)
                         tool.check_manifest(self.dir)
+
+    def test_complete_delivery_counters_are_consistent_in_every_row(self):
+        mutations = [("gpu_blocks", 0), ("gpu_blocks", 99), ("fallback_blocks", 1),
+                     ("dropouts", 1), ("protected_cpu_blocks", 1), ("live", False),
+                     ("protected_audio", True)]
+        for index in range(4):
+            for edge in ("before", "after"):
+                for field, value in mutations:
+                    build(self.dir)
+                    data = json.loads((self.dir / "lane-evidence.json").read_text())
+                    lane = data["lanes"][index]
+                    path = self.dir / lane["callbacks_file"]
+                    rows = [json.loads(line) for line in path.read_text().splitlines()]
+                    rows[1][edge][field] = value
+                    content = "".join(json.dumps(row) + "\n" for row in rows)
+                    path.write_text(content)
+                    lane["callbacks_sha256"] = sha(content.encode())
+                    write(self.dir, data)
+                    with self.subTest(lane=index, edge=edge, field=field, value=value), self.assertRaises(tool.EvidenceError):
+                        tool.check_manifest(self.dir)
+                    data["complete"] = False
+                    write(self.dir, data)
+                    tool.check_manifest(self.dir)
+
+    def test_complete_delivery_allows_stable_cumulative_counters(self):
+        data = json.loads(json.dumps(self.manifest))
+        for lane in data["lanes"]:
+            path = self.dir / lane["callbacks_file"]
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            for row in rows:
+                for edge in ("before", "after"):
+                    for field in ("fallback_blocks", "dropouts", "protected_cpu_blocks"):
+                        row[edge][field] = 10
+                    row[edge]["gpu_blocks"] += 100
+            content = "".join(json.dumps(row) + "\n" for row in rows)
+            path.write_text(content)
+            lane["callbacks_sha256"] = sha(content.encode())
+            lane["initial_gpu_blocks"] += 100
+            lane["final_gpu_blocks"] += 100
+        write(self.dir, data)
+        tool.check_manifest(self.dir)
+
+    def test_lane_payloads_cannot_alias_other_lanes(self):
+        for link in ("symlink", "hardlink"):
+            for direction in ("input", "output"):
+                with tempfile.TemporaryDirectory(dir=self.dir) as temporary:
+                    directory = Path(temporary)
+                    build(directory)
+                    data = json.loads((directory / "lane-evidence.json").read_text())
+                    for kind in ("wav", "f32le"):
+                        key = f"{direction}_{kind}"
+                        source = directory / data["lanes"][0][key + "_file"]
+                        destination = directory / data["lanes"][1][key + "_file"]
+                        destination.unlink()
+                        if link == "symlink":
+                            destination.symlink_to(source)
+                        else:
+                            os.link(source, destination)
+                        data["lanes"][1][key + "_sha256"] = data["lanes"][0][key + "_sha256"]
+                    write(directory, data)
+                    with self.subTest(link=link, direction=direction), self.assertRaises(tool.EvidenceError):
+                        tool.check_manifest(directory)
 
     def test_complete_requires_a_single_rig_in_every_lane(self):
         for index in range(4):
