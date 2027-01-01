@@ -227,6 +227,15 @@ struct NamStageTestAccess {
     std::lock_guard lock(p.rigMutex_);
     return p.activeCapture_ != nullptr;
   }
+  static std::uint64_t captureReadyGeneration(const Processor& p) {
+    return p.captureExportReadyGeneration_.load(std::memory_order_acquire);
+  }
+  static std::uint64_t captureSharedStart(const Processor& p) { return p.captureExportStartNs_; }
+  static void observeCaptureDeliveryForTest(Processor& p, t3k::a2::CallbackWindow::Delivery delivery) {
+    std::lock_guard lock(p.rigMutex_);
+    if (!p.rig_->captureGeneration) p.rig_->captureGeneration = ++p.captureGeneration_;
+    p.observeCaptureExportDelivery(*p.rig_, delivery);
+  }
   static void cancelCapture(Processor& p) {
     std::lock_guard lock(p.rigMutex_);
     p.cancelA2Capture();
@@ -2382,6 +2391,12 @@ void startObservedForResume(Host& host, const Bytes& bytes, bool pauseCapture = 
   processHostBlock(host, 64); // Preserve half a quantum across the swap.
   check(slots.live == initial + 1 && Access::stage(p, 0).a2ProviderActive() &&
         Access::observation(p) && p.latency_samples() == delay, "Missing confirmed A2 stage");
+  // The headless provider does not emit SDK GPU delivery. Supply a clearly
+  // synthetic positive callback observation solely for export plumbing tests.
+  if (Access::captureWorkerRunning(p)) {
+    Access::observeCaptureDeliveryForTest(p, {.gpuBlocks = 1, .live = true});
+    if (!pauseCapture) std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  }
 }
 
 void checkA2CaptureExport(const Processor::A2Capture& capture) {
@@ -2673,7 +2688,72 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
       {"clap", createTone3000Clap}, {"aax", createTone3000Aax},
       {"standalone", createTone3000Standalone}}};
   const auto ordinaryDirectory = base.string() + "-ordinary";
+  {
+    Processor gate(std::string{});
+    for (int i = 0; i < 120; ++i)
+      Access::observeCaptureDeliveryForTest(gate, {.gpuBlocks = 0, .live = false, .protectedAudio = true});
+    check(Access::captureReadyGeneration(gate) == 0, "warmup observations promoted automatic capture");
+    Access::observeCaptureDeliveryForTest(gate, {.gpuBlocks = 0, .live = true});
+    check(Access::captureReadyGeneration(gate) == 0, "live without an actual GPU delivery promoted capture");
+    Access::observeCaptureDeliveryForTest(gate, {.gpuBlocks = 1, .live = true});
+    check(Access::captureReadyGeneration(gate) != 0, "first live GPU delivery did not promote capture");
+    Access::observeCaptureDeliveryForTest(gate, {.gpuBlocks = 1, .live = false});
+    check(Access::captureReadyGeneration(gate) == 0, "a later nonlive observation kept capture ready");
+  }
+#if !defined(_WIN32)
+  // Four independent format instances admit at different moments but arm on
+  // one operator-supplied future boundary. The test feeds two shared cycle
+  // stamps to each actual Processor::process entry: only cycle index 1 may
+  // enter any window. These stamps are synthetic and prove gating, not host
+  // schedule provenance.
+  {
+    const auto directory = base.string() + "-coordinated";
+    std::filesystem::create_directories(directory);
+    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto boundary = static_cast<std::uint64_t>(now) + 20'000'000'000ull;
+    const auto text = std::to_string(boundary);
+    std::array<std::unique_ptr<Host>, 4> hosts;
+    for (auto& host : hosts) {
+      setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+      setenv("TONE3000_A2_CAPTURE_START_NS", text.c_str(), 1);
+      host = std::make_unique<Host>(createTone3000Vst3);
+      unsetenv("TONE3000_A2_CAPTURE_DIR");
+      unsetenv("TONE3000_A2_CAPTURE_START_NS");
+      startObservedForResume(*host, bytes);
+      auto& processor = static_cast<Processor&>(*host->processor());
+      awaitArmed(processor, "Staggered instance did not arm before the common boundary");
+      check(Access::captureSharedStart(processor) == boundary,
+            "Independent instance used a different capture boundary");
+    }
+    for (const auto stamp : {boundary - 2'666'667ull, boundary}) {
+      for (auto& host : hosts) {
+        auto& processor = static_cast<Processor&>(*host->processor());
+        processor.setCaptureEntryStamp(stamp);
+        processHostBlock(*host, 64);
+        processor.setCaptureEntryStamp(0);
+      }
+    }
+    for (auto& host : hosts) {
+      auto& processor = static_cast<Processor&>(*host->processor());
+      const auto capture = processor.takeA2Capture(true);
+      check(capture && capture->timing && capture->timing->count == 1 &&
+            capture->timing->blocks[0].cycleNs == boundary,
+            "Staggered instances did not begin on the same indexed host cycle");
+    }
+  }
+#endif
   std::filesystem::create_directories(ordinaryDirectory);
+#if !defined(_WIN32)
+  for (const std::string_view invalid : {"0", "-1", "123garbage", "18446744073709551615"}) {
+    setenv("TONE3000_A2_CAPTURE_START_NS", std::string(invalid).c_str(), 1);
+    Processor invalidBoundary(std::string{});
+    check(!invalidBoundary.enableA2CaptureExport(ordinaryDirectory, "vst3") &&
+          !Access::captureWorkerRunning(invalidBoundary),
+          "an invalid common capture boundary started an export worker");
+  }
+  unsetenv("TONE3000_A2_CAPTURE_START_NS");
+#endif
 #if defined(_WIN32)
   _putenv_s("TONE3000_A2_CAPTURE_DIR", "");
 #else
@@ -2752,7 +2832,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
       if (block % 32 == 31) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         for (const auto& entry : std::filesystem::directory_iterator(directory)) {
-          const auto candidate = entry.path() / "raw.json";
+          const auto candidate = entry.path() / "raw.failed.json";
           if (std::filesystem::is_regular_file(candidate)) rawFile = candidate;
         }
       }
@@ -2799,7 +2879,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
   for (int attempt = 0; attempt < 100 && partialFile.empty(); ++attempt) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
     for (const auto& entry : std::filesystem::directory_iterator(partialDirectory)) {
-      const auto candidate = entry.path() / "raw.json";
+      const auto candidate = entry.path() / "raw.partial.json";
       if (std::filesystem::is_regular_file(candidate)) partialFile = candidate;
     }
   }
@@ -2832,7 +2912,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
   }
   std::filesystem::path destructionFile;
   for (const auto& entry : std::filesystem::directory_iterator(destructionDirectory)) {
-    const auto candidate = entry.path() / "raw.json";
+    const auto candidate = entry.path() / "raw.partial.json";
     if (std::filesystem::is_regular_file(candidate)) destructionFile = candidate;
   }
   check(!destructionFile.empty(), "Destruction discarded a pending raw capture");
@@ -2859,13 +2939,14 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
   auto& cancelledProcessor = static_cast<Processor&>(*cancelledHost.processor());
   awaitArmed(cancelledProcessor, "Auto capture did not arm before cancellation control");
   Access::cancelCapture(cancelledProcessor); // Simulates an empty host-lifecycle cancellation.
+  awaitArmed(cancelledProcessor, "Cancelled empty window did not rearm before audio resumed");
   std::filesystem::path rearmedFile;
   for (int block = 0; block < 2048 && rearmedFile.empty(); ++block) {
     processHostBlock(cancelledHost, 64);
     if (block % 32 == 31) {
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
       for (const auto& entry : std::filesystem::directory_iterator(cancelledDirectory)) {
-        const auto candidate = entry.path() / "raw.json";
+        const auto candidate = entry.path() / "raw.failed.json";
         if (std::filesystem::is_regular_file(candidate)) rearmedFile = candidate;
       }
     }
@@ -2904,13 +2985,15 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     Access::awaitIdle(lifecycleProcessor);
     check(Access::stage(lifecycleProcessor, 0).a2ProviderActive(),
           "No fresh A2 admission after empty lifecycle window");
+    Access::observeCaptureDeliveryForTest(lifecycleProcessor, {.gpuBlocks = 1, .live = true});
+    awaitArmed(lifecycleProcessor, "Fresh lifecycle capture did not arm after synthetic live delivery");
     std::filesystem::path lifecycleFile;
     for (int block = 0; block < 2048; ++block) {
       processHostBlock(lifecycleHost, 64);
       if (block % 32 == 31) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         for (const auto& entry : std::filesystem::directory_iterator(lifecycleDirectory)) {
-          const auto candidate = entry.path() / "raw.json";
+          const auto candidate = entry.path() / "raw.failed.json";
           if (std::filesystem::is_regular_file(candidate)) lifecycleFile = candidate;
         }
       }
@@ -2940,7 +3023,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     if (block % 32 == 31) {
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
       for (const auto& entry : std::filesystem::directory_iterator(movedDirectory)) {
-        const auto candidate = entry.path() / "raw.json";
+        const auto candidate = entry.path() / "raw.failed.json";
         if (std::filesystem::is_regular_file(candidate)) movedFile = candidate;
       }
     }

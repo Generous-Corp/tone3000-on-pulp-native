@@ -24,6 +24,7 @@
 //   * Nothing here relaxes any verifier check and nothing is synthesized.
 
 #include "A2CallbackTiming.hpp"
+#include "A2CaptureExport.hpp"
 #include "A2LaneAudio.hpp"
 #include "FixtureLoad.hpp"
 #include "Processor.hpp"
@@ -804,6 +805,14 @@ public:
         }
       }
       if (!writeText(rows, lines.str())) return std::nullopt;
+      // The quad control worker already owns all four detached windows. Keep
+      // their native raw exports beside the separate app-side lane evidence.
+      // An invalid or missing lane remains visible in the incomplete manifest.
+      if (lane.capture && lane.capture->timing) {
+        const auto raw = exportA2CaptureText(*lane.capture, result.processId, lane.processorId);
+        if (!raw && result.complete) return std::nullopt;
+        if (raw && !writeText(directory / (stem + "-raw-a2.json"), *raw)) return std::nullopt;
+      } else if (result.complete) return std::nullopt;
       json << "    {\"index\": " << lane.index << ", \"processor_id\": " << lane.processorId
            << ", \"process_id\": " << result.processId
            << ", \"path_offset_frames\": " << Recorder::pathOffset(lane.index)

@@ -14,9 +14,11 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <cerrno>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <new>
 #include <thread>
 #include <type_traits>
@@ -535,14 +537,30 @@ bool Processor::enableA2CaptureExport(std::filesystem::path directory, std::stri
   try {
     captureExportDirectoryFd_ = openCaptureDirectory(directory);
     if (captureExportDirectoryFd_ < 0) return false;
+    if (const char* shared = std::getenv("TONE3000_A2_CAPTURE_START_NS"); shared && *shared) {
+      const std::string_view text(shared);
+      const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), captureExportStartNs_);
+      const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch()).count();
+      if (error != std::errc{} || end != text.data() + text.size() ||
+          captureExportStartNs_ == 0 ||
+          captureExportStartNs_ > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ||
+          now <= 0 || captureExportStartNs_ <= static_cast<std::uint64_t>(now)) {
+        ::close(captureExportDirectoryFd_);
+        captureExportDirectoryFd_ = -1;
+        return false;
+      }
+    }
     captureExportFormat_ = format;
     static std::atomic<std::int64_t> nextInstance{0};
     captureExportInstanceId_ = ++nextInstance;
+    captureExportEnabled_.store(true, std::memory_order_release);
     captureExportThread_ = std::thread([this] { runA2CaptureExport(); });
     return true;
   } catch (...) {
     if (captureExportDirectoryFd_ >= 0) ::close(captureExportDirectoryFd_);
     captureExportDirectoryFd_ = -1;
+    captureExportEnabled_.store(false, std::memory_order_release);
     return false;
   }
 #endif
@@ -563,6 +581,7 @@ void Processor::queueA2CaptureExport(std::unique_ptr<A2Capture> capture) noexcep
 void Processor::stopA2CaptureExport() noexcept {
   if (!captureExportThread_.joinable()) return;
   captureExportSuspended_.store(true, std::memory_order_release);
+  captureExportEnabled_.store(false, std::memory_order_release);
   {
     std::lock_guard lock(captureExportMutex_);
     captureExportStop_ = true;
@@ -576,6 +595,10 @@ void Processor::stopA2CaptureExport() noexcept {
 }
 
 void Processor::runA2CaptureExport() noexcept {
+  struct Finished {
+    Processor& owner;
+    ~Finished() { owner.captureExportEnabled_.store(false, std::memory_order_release); }
+  } finished{*this};
   const auto warn = []() noexcept {
     try { pulp::runtime::log_warn("TONE3000 A2 raw capture export failed"); } catch (...) {}
   };
@@ -589,10 +612,19 @@ void Processor::runA2CaptureExport() noexcept {
         if (captureExportStop_ || captured) break;
       }
       if (!captureExportSuspended_.load(std::memory_order_acquire)) {
-        if (!armed) {
+        if (!armed && captureExportReadyGeneration_.load(std::memory_order_acquire)) {
+          const auto ready = captureExportReadyGeneration_.load(std::memory_order_acquire);
           const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
               std::chrono::steady_clock::now().time_since_epoch()).count();
-          armed = now > 0 && armA2Capture(static_cast<std::uint64_t>(now));
+          // A common future boundary is useful only while every instance has
+          // time to arm before the same host cycle. Refuse a late join.
+          if (captureExportStartNs_ &&
+              (now <= 0 || captureExportStartNs_ <= static_cast<std::uint64_t>(now) + 50'000'000ull)) {
+            warn();
+            return;
+          }
+          armed = now > 0 && armA2Capture(
+              captureExportStartNs_ ? captureExportStartNs_ : static_cast<std::uint64_t>(now), ready);
         } else if ((captured = takeA2Capture())) {
           break;
         } else {
@@ -634,11 +666,24 @@ void Processor::runA2CaptureExport() noexcept {
     CaptureFd folderFd(::openat(captureExportDirectoryFd_, folder.c_str(),
                                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (folderFd.get() < 0 || ::fchmod(folderFd.get(), 0700) != 0) { warn(); return; }
+    const bool full = captured->timing->count == captured->timing->target;
+    bool healthy = full && captured->singleRig;
+    for (std::size_t i = 0; healthy && i < captured->timing->count; ++i) {
+      const auto& row = captured->timing->blocks[i];
+      healthy = row.rigGeneration == captured->rigGeneration && row.realtime && !row.discontinuity &&
+          row.before.live && row.after.live && row.before.gpuBlocks > 0 &&
+          row.after.gpuBlocks >= row.before.gpuBlocks &&
+          !row.before.protectedAudio && !row.after.protectedAudio &&
+          row.after.fallbackBlocks == row.before.fallbackBlocks &&
+          row.after.dropouts == row.before.dropouts &&
+          row.after.protectedCpuBlocks == row.before.protectedCpuBlocks;
+    }
+    const auto finalName = !full ? "raw.partial.json" : healthy ? "raw.json" : "raw.failed.json";
     CaptureFd output(::openat(folderFd.get(), "raw.json.partial",
                               O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
     if (output.get() < 0 || ::fchmod(output.get(), 0600) != 0) { warn(); return; }
     if (!writeCaptureBytes(output.get(), *raw) || ::fsync(output.get()) != 0 ||
-        ::linkat(folderFd.get(), "raw.json.partial", folderFd.get(), "raw.json", 0) != 0) {
+        ::linkat(folderFd.get(), "raw.json.partial", folderFd.get(), finalName, 0) != 0) {
       warn(); // Preserve a failed partial file for diagnosis.
       return;
     }
@@ -655,6 +700,7 @@ void Processor::runA2CaptureExport() noexcept {
 
 void Processor::release() {
   captureExportSuspended_.store(true, std::memory_order_release);
+  captureExportReadyGeneration_.store(0, std::memory_order_release);
   if (captureExportThread_.joinable()) queueA2CaptureExport(takeA2Capture(true));
   // No rendering during release. Stop any pending promotion before host
   // deactivation and invalidate observations from this activation.
@@ -907,9 +953,12 @@ void Processor::updateLatency() {
   if (latency_.exchange(samples, std::memory_order_relaxed) != samples) flag_latency_changed();
 }
 
-bool Processor::armA2Capture(std::uint64_t earliestNs) {
+bool Processor::armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGeneration) {
   std::lock_guard lock(rigMutex_);
-  if (!earliestNs || captureExportSuspended_.load(std::memory_order_acquire) ||
+  if (!earliestNs || (expectedGeneration &&
+      (rig_->captureGeneration != expectedGeneration ||
+       captureExportReadyGeneration_.load(std::memory_order_acquire) != expectedGeneration)) ||
+      captureExportSuspended_.load(std::memory_order_acquire) ||
       activeCapture_ || !observeHost_ || !rigPrepared_ || !rig_->gpuRequested ||
       !rig_->hasA2Gpu || rig_->route || rig_->blocks.size() != 1 || !supportsGpuHostRate(rigRate_))
     return false;
@@ -1223,6 +1272,7 @@ void Processor::prepareRestoredRig(Rig& rig, bool preset) {
 
 void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   captureExportSuspended_.store(true, std::memory_order_release);
+  captureExportReadyGeneration_.store(0, std::memory_order_release);
   if (captureExportThread_.joinable()) queueA2CaptureExport(takeA2Capture(true));
   std::lock_guard lock(rigMutex_);
   cancelA2Capture();

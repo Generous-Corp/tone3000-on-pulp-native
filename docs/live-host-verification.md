@@ -647,12 +647,26 @@ The directory must belong to the current user and must not be group or world
 writable. Before the worker starts, the processor opens and validates every
 path component without following symlinks. The worker keeps that directory
 descriptor and uses it to create a private
-`a2-FORMAT-pPID-iINSTANCE/raw.json` file with exclusive creation. The audio
+`a2-FORMAT-pPID-iINSTANCE/raw.json` file with exclusive creation. A short
+window is `raw.partial.json`; a full window with nonlive, protected, fallback,
+dropout, discontinuous or changing-rig observations is `raw.failed.json`.
+These two names are diagnostic inputs, never successful raw captures. The audio
 callback records bounded scalar observations; serialization and file I/O run
 on the control worker. Four-lane Standalone uses the separate recorder below.
 
 The opt-in worker takes one 588-callback window at 44.1 kHz or 512 callbacks
-at 48/96 kHz after a prepared, admitted single A2 rig and confirmed host shape.
+at 48/96 kHz after a prepared, admitted single A2 rig, confirmed host shape
+and a callback that actually observed live GPU delivery with a positive GPU
+count. The worker consumes only the published rig generation; the provider's
+delivery path state stays on the audio thread. For four separate DAW instances,
+set `TONE3000_A2_CAPTURE_START_NS` to the same future unsigned nanosecond value
+before creating each instance. It uses the macOS `std::chrono::steady_clock`
+domain (`CLOCK_UPTIME_RAW`). Allow at least 50 ms after the last instance first
+reports live delivery so all four can arm before that boundary. A late or
+invalid boundary is refused. Without this setting, each instance starts at its
+own next callback, so its local index cannot establish a shared host cycle.
+This boundary gates collection; it is not an independently observed host
+schedule or a deadline proof.
 A release, reprepare or destruction
 can preserve a shorter nonempty window. Zero-row lifecycle handoffs are
 discarded so the next activation can arm. A raw file carries model and
@@ -666,7 +680,8 @@ delivery verdict or proof of a deadline. The installed-host collection must
 still provide independently observed planned starts, cycle IDs, period and
 clock-domain mapping for the same window. The headless
 `tone3000-test-a2-slot-handoff ... capture-io` control drives the five
-factories with simulated admission, including 40-row partial windows and
+factories with simulated admission and a test-only synthetic promotion,
+including 40-row partial windows and
 allocation-failure containment; it does not replace installed-host proof.
 
 ### Four lanes in one Standalone process
@@ -725,6 +740,11 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   protected audio). `lane-evidence.json` carries the SHA-256 of each file, the
   app `process_id`, each lane's `processor_id`, and `complete`,
   `recorder_valid`, `windows_aligned` and `incomplete_reasons`.
+  The quad control worker also serializes each already detached processor
+  window as `lane-N-raw-a2.json` in `tone3000.raw-a2-capture.v1` format, with
+  `instance_id` equal to that lane's `processor_id`. Pin each raw file
+  independently alongside the manifest. An incomplete lane can lack a valid
+  raw file; a complete manifest requires all four.
 - Clock domain. `observed_entry_steady_ns` is `std::chrono::steady_clock` in
   nanoseconds, read once at the start of the wrapper's `process()` (CLOCK_UPTIME_RAW
   on macOS), and `observed_entry_mach_ticks` is `mach_absolute_time` read in the

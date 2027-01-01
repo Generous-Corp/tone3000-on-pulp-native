@@ -338,7 +338,7 @@ public:
     bool singleRig = false;
     std::unique_ptr<a2::CallbackWindow::Window> timing;
   };
-  bool armA2Capture(std::uint64_t earliestNs);
+  bool armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGeneration = 0);
   // Audio-thread safe. A host driving several processors from one callback
   // stores that callback's entry time here before it calls process(), and 0 when
   // no shared capture is running. It only decides where a capture window starts.
@@ -843,6 +843,14 @@ public:
       row.endNs = captureNow();
       row.endTicks = a2::machTicks();
     }
+    // The provider's path state belongs to the audio thread. Publish only a
+    // generation after this callback has actually delivered live GPU audio;
+    // the export worker must never inspect that path itself.
+    if (captureExportEnabled_.load(std::memory_order_relaxed) &&
+        !captureExportSuspended_.load(std::memory_order_relaxed) && read.rig->hasA2Gpu) {
+      const auto delivery = capture ? capture.block().after : captureDelivery(*read.rig);
+      observeCaptureExportDelivery(*read.rig, delivery);
+    }
   }
 
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
@@ -1091,6 +1099,12 @@ private:
     return delivery;
   }
 
+  void observeCaptureExportDelivery(const Rig& rig, a2::CallbackWindow::Delivery delivery) noexcept {
+    captureExportReadyGeneration_.store(
+        delivery.live && delivery.gpuBlocks > 0 && !delivery.protectedAudio ? rig.captureGeneration : 0,
+        std::memory_order_release);
+  }
+
   struct RigRead {
     explicit RigRead(Processor& owner) : processor(owner) {
       processor.readers_.fetch_add(1);
@@ -1199,6 +1213,9 @@ private:
   int captureExportDirectoryFd_ = -1; // Retained trusted directory, never reopened by pathname.
   std::string captureExportFormat_;
   std::int64_t captureExportInstanceId_ = 0;
+  std::uint64_t captureExportStartNs_ = 0; // Optional operator-supplied shared future boundary.
+  std::atomic<bool> captureExportEnabled_{false};
+  std::atomic<std::uint64_t> captureExportReadyGeneration_{0};
   std::atomic<bool> captureExportSuspended_{false};
   std::mutex captureExportMutex_;
   std::condition_variable captureExportWake_;
