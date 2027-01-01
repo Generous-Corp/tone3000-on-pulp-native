@@ -504,11 +504,12 @@ public:
       callbackWindow_.markFailed();
     auto capture = callbackWindow_.begin(beginNow);
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
-    if (capture && testCaptureWriterPause_.load(std::memory_order_acquire)) {
-      testCaptureWriterReached_.store(true, std::memory_order_release);
-      for (int i = 0; i < 2000 && testCaptureWriterPause_.load(std::memory_order_acquire); ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+    if (capture && testCaptureWriterPause_.load(std::memory_order_acquire) &&
+        !testA2CapturePause([this] {
+              return testCaptureWriterPause_.load(std::memory_order_acquire) &&
+                  !captureExportStop_.load(std::memory_order_acquire);
+            },
+                            testCaptureWriterReached_, 7)) return;
 #endif
     if (capture) {
       // The shared stamp only gated the window and names the cycle. This lane's start is its own reading.
@@ -1267,6 +1268,23 @@ private:
   std::atomic<bool> captureExportStop_{false};
   std::thread captureExportThread_;
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  template <typename Predicate>
+  bool testA2CapturePause(Predicate&& paused, std::atomic<bool>& reached, int kind) noexcept {
+    reached.store(true, std::memory_order_release);
+    const auto budget = testCapturePauseBudget_.load(std::memory_order_acquire);
+    for (int i = 0; i < budget; ++i) {
+      if (!paused()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (!paused()) return true;
+    int unclaimed = 0;
+    testCaptureBarrierExpiredClass_.compare_exchange_strong(
+        unclaimed, kind, std::memory_order_acq_rel);
+    testCaptureBarrierExpired_.store(true, std::memory_order_release);
+    if (auto* observer = testCaptureBarrierExpiredObserver_.load(std::memory_order_acquire))
+      observer->store(true, std::memory_order_release);
+    return false;
+  }
   std::atomic<int> testCaptureExportFault_{0};
   std::atomic<int> testCaptureExportCaught_{0};
   std::atomic<int> testCaptureDeadlineVerdictSeen_{0}; // 1 preserved, 2 changed.
@@ -1294,6 +1312,9 @@ private:
   std::atomic<std::chrono::steady_clock::duration::rep> testCaptureWorkerDeadlineSeenTicks_{0};
   std::atomic<int> testCapturePostAcquireDeadlineCount_{0}, testCaptureGraceTakeCount_{0};
   std::atomic<bool> testCaptureBarrierExpired_{false};
+  std::atomic<int> testCaptureBarrierExpiredClass_{0};
+  std::atomic<std::atomic<bool>*> testCaptureBarrierExpiredObserver_{nullptr};
+  std::atomic<int> testCapturePauseBudget_{2000};
   std::atomic<std::uint64_t> testCaptureTakeSequence_{0}, testCaptureContendedTakeSequence_{0},
       testCaptureClassifiedTakeSequence_{0}, testCaptureExpiredTakeSequence_{0};
   std::atomic<int> testCaptureArmTryLockFailures_{0}, testCaptureArmStartedBeforeDeadline_{0};

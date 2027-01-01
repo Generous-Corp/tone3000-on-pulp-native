@@ -349,6 +349,15 @@ struct NamStageTestAccess {
   static bool captureBarrierExpired(const Processor& p) {
     return p.testCaptureBarrierExpired_.load(std::memory_order_acquire);
   }
+  static int captureBarrierExpiredClass(const Processor& p) {
+    return p.testCaptureBarrierExpiredClass_.load(std::memory_order_acquire);
+  }
+  static void capturePauseBudget(Processor& p, int iterations) {
+    p.testCapturePauseBudget_.store(iterations, std::memory_order_release);
+  }
+  static void captureBarrierObserver(Processor& p, std::atomic<bool>& observer) {
+    p.testCaptureBarrierExpiredObserver_.store(&observer, std::memory_order_release);
+  }
   static std::uint64_t captureContendedTakeSequence(const Processor& p) {
     return p.testCaptureContendedTakeSequence_.load(std::memory_order_acquire);
   }
@@ -731,6 +740,40 @@ std::unique_ptr<GpuNam> a2::Host::prepare(double rate, int frames, float modelSi
 
 namespace {
 using Access = t3k::NamStageTestAccess;
+
+// A failed acknowledgement must never strand a paused worker or a joinable
+// callback thread while the test unwinds.
+struct CaptureControlScope {
+  Processor& processor;
+  std::thread writer;
+  bool preserveSuspensionForShutdown = false;
+  bool expectBarrierExpiry = false;
+
+  explicit CaptureControlScope(Processor& p) : processor(p) {}
+  CaptureControlScope(const CaptureControlScope&) = delete;
+  CaptureControlScope& operator=(const CaptureControlScope&) = delete;
+  ~CaptureControlScope() noexcept(false) {
+    release();
+    if (writer.joinable()) writer.join();
+    if (!expectBarrierExpiry && std::uncaught_exceptions() == 0)
+      check(!Access::captureBarrierExpired(processor),
+            "capture control completed after its test barrier expired");
+  }
+  void release() noexcept {
+    Access::pauseCaptureWorkerLoop(processor, 0);
+    Access::pauseCaptureTakeRetry(processor, false);
+    Access::captureAfterQueuePause(processor, false);
+    Access::capturePostArmPause(processor, false);
+    Access::captureBeforePublishPause(processor, false);
+    Access::captureWriterPause(processor, false);
+    Access::pauseCaptureArm(processor, false);
+    if (!preserveSuspensionForShutdown) Access::suspendCaptureWorker(processor, false);
+  }
+  void joinWriter() {
+    Access::captureWriterPause(processor, false);
+    if (writer.joinable()) writer.join();
+  }
+};
 using Host = pulp::format::HeadlessHost;
 std::unique_ptr<pulp::format::Processor> makeProcessor() {
   return Access::fixedProcessor();
@@ -3015,6 +3058,7 @@ void checkQueuedReprepare(const Bytes& bytes, const std::filesystem::path& base)
     unsetenv("TONE3000_A2_CAPTURE_DIR");
     startObservedForResume(host, bytes, true, false);
     auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
     Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
     Access::suspendCaptureWorker(processor, false);
     awaitArmed(processor, "queued reprepare control did not arm");
@@ -3060,6 +3104,7 @@ void checkCaptureModeIsolation(const Bytes& bytes, const std::filesystem::path& 
     unsetenv("TONE3000_A2_CAPTURE_DIR");
     startObservedForResume(host, bytes, false, false);
     auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
     Access::captureArmDeadlineMs(processor, 150);
     const auto consumedBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
     while (!Access::captureWorkerSawDeadline(processor, Access::captureArmDeadline(processor)) &&
@@ -3087,6 +3132,7 @@ void checkCaptureModeIsolation(const Bytes& bytes, const std::filesystem::path& 
     Host host(createTone3000Vst3);
     startObservedForResume(host, bytes, false, false);
     auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
     check(processor.armA2Capture(1), "manual-first mode control could not arm");
     check(!processor.enableA2CaptureExport(directory, "vst3") &&
           !Access::captureWorkerRunning(processor),
@@ -3105,6 +3151,7 @@ void checkOwnerPublicationRace(const Bytes& bytes, const std::filesystem::path& 
       unsetenv("TONE3000_A2_CAPTURE_DIR");
       startObservedForResume(host, bytes, true, false);
       auto& processor = static_cast<Processor&>(*host.processor());
+      CaptureControlScope scope{processor};
       Access::captureHealthyDelivery(processor, true);
       Access::capturePostArmPause(processor, true);
       Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
@@ -3166,6 +3213,7 @@ void checkDeadlineDisposition(const Bytes& bytes, const std::filesystem::path& b
   unsetenv("TONE3000_A2_CAPTURE_DIR");
   startObservedForResume(host, bytes, true, false);
   auto& processor = static_cast<Processor&>(*host.processor());
+  CaptureControlScope scope{processor};
   Access::captureHealthyDelivery(processor, true);
   Access::pauseCaptureWorkerLoop(processor, 2);
   Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
@@ -3204,6 +3252,9 @@ void checkDeadlineDisposition(const Bytes& bytes, const std::filesystem::path& b
   std::ifstream input(files.front(), std::ios::binary);
   const auto raw = nlohmann::json::parse(input);
   check(raw.at("callback_count") == 512, "deadline disposition lost callback rows");
+  scope.release();
+  check(!Access::captureBarrierExpired(processor),
+        "deadline disposition passed after its worker barrier expired");
 }
 
 void checkDeadlineCrossingLock(const Bytes& bytes, const std::filesystem::path& base,
@@ -3215,6 +3266,7 @@ void checkDeadlineCrossingLock(const Bytes& bytes, const std::filesystem::path& 
   unsetenv("TONE3000_A2_CAPTURE_DIR");
   startObservedForResume(host, bytes, true, false);
   auto& processor = static_cast<Processor&>(*host.processor());
+  CaptureControlScope scope{processor};
   Access::captureHealthyDelivery(processor, true);
   Access::pauseCaptureWorkerLoop(processor, 2);
   Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
@@ -3324,7 +3376,9 @@ void checkDeadlineBarrierExpiry(const Bytes& bytes, const std::filesystem::path&
     unsetenv("TONE3000_A2_CAPTURE_DIR");
     startObservedForResume(host, bytes, true, false);
     auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
     Access::pauseCaptureWorkerLoop(processor, retry ? 2 : 1);
+    scope.expectBarrierExpiry = true;
     if (retry) {
       Access::captureHealthyDelivery(processor, true);
       Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
@@ -3353,9 +3407,178 @@ void checkDeadlineBarrierExpiry(const Bytes& bytes, const std::filesystem::path&
     const auto retiredBy = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     while (Access::captureWorkerEnabled(processor) && std::chrono::steady_clock::now() < retiredBy)
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    check(expired && !Access::captureWorkerEnabled(processor) && std::filesystem::is_empty(directory),
+    check(expired && Access::captureBarrierExpiredClass(processor) == (retry ? 2 : 1) &&
+          !Access::captureWorkerEnabled(processor) && std::filesystem::is_empty(directory),
           "expired test barrier fell through into collection");
     host.release();
+  }
+}
+
+void checkCapturePauseClassExpiry(const Bytes& bytes, const std::filesystem::path& base) {
+  for (const std::string_view kind : {"queue", "arm", "before-publish", "post-arm", "writer"}) {
+    const auto directory = base.string() + "-pause-expiry-" + std::string(kind);
+    std::filesystem::create_directories(directory);
+    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+    Host host(createTone3000Vst3);
+    unsetenv("TONE3000_A2_CAPTURE_DIR");
+    startObservedForResume(host, bytes, true, false);
+    auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
+    scope.expectBarrierExpiry = true;
+    if (kind == "writer") {
+      Access::pauseCaptureWorkerLoop(processor, 2);
+      Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
+      Access::suspendCaptureWorker(processor, false);
+      const auto armedBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+      while (!Access::captureArmed(processor) && std::chrono::steady_clock::now() < armedBy)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      check(Access::captureArmed(processor), "writer expiry control did not arm");
+      const auto parkedBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+      while (!Access::captureWorkerLoopReached(processor) && std::chrono::steady_clock::now() < parkedBy)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      check(Access::captureWorkerLoopReached(processor), "writer expiry control did not park worker");
+      Access::captureHealthyDelivery(processor, true);
+      for (int block = 0; block < 511; ++block) processHostBlock(host, 64);
+      Access::capturePauseBudget(processor, 20);
+      Access::captureWriterPause(processor, true);
+      scope.writer = std::thread([&] { processHostBlock(host, 64); });
+    } else {
+      Access::capturePauseBudget(processor, 20);
+      if (kind == "queue") Access::captureAfterQueuePause(processor, true);
+      if (kind == "arm") Access::pauseCaptureArm(processor, true);
+      if (kind == "before-publish") Access::captureBeforePublishPause(processor, true);
+      if (kind == "post-arm") Access::capturePostArmPause(processor, true);
+      if (kind != "queue")
+        Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
+      Access::suspendCaptureWorker(processor, false);
+    }
+    const auto reached = [&] {
+      if (kind == "queue") return Access::captureAfterQueueReached(processor);
+      if (kind == "arm") return Access::captureArmReached(processor);
+      if (kind == "before-publish") return Access::captureBeforePublishReached(processor);
+      if (kind == "post-arm") return Access::capturePostArmReached(processor);
+      return Access::captureWriterReached(processor);
+    };
+    const auto expiredBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (!Access::captureBarrierExpired(processor) && std::chrono::steady_clock::now() < expiredBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const int expectedClass = kind == "queue" ? 3 : kind == "arm" ? 4 :
+        kind == "before-publish" ? 5 : kind == "post-arm" ? 6 : 7;
+    const bool expiredAtRequestedClass = reached() && Access::captureBarrierExpired(processor) &&
+        Access::captureBarrierExpiredClass(processor) == expectedClass;
+    scope.joinWriter();
+    scope.release();
+    const auto retiredBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (Access::captureWorkerEnabled(processor) && std::chrono::steady_clock::now() < retiredBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(expiredAtRequestedClass && !Access::captureWorkerEnabled(processor) &&
+          std::filesystem::is_empty(directory),
+          ("pause class silently fell through: " + std::string(kind)).c_str());
+  }
+  // Exercise the final scope assertion with a real expired queue pause. Its
+  // own control is intentionally expected to fail after releasing the pause.
+  bool finalExpiryReported = false;
+  try {
+    const auto directory = base.string() + "-final-expiry-assertion";
+    std::filesystem::create_directories(directory);
+    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+    Host host(createTone3000Vst3);
+    unsetenv("TONE3000_A2_CAPTURE_DIR");
+    startObservedForResume(host, bytes, true, false);
+    auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
+    Access::capturePauseBudget(processor, 20);
+    Access::captureAfterQueuePause(processor, true);
+    Access::suspendCaptureWorker(processor, false);
+    const auto expiredBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (!Access::captureBarrierExpired(processor) && std::chrono::steady_clock::now() < expiredBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(Access::captureBarrierExpired(processor) &&
+          Access::captureBarrierExpiredClass(processor) == 3,
+          "final expiry control did not expire its queue pause");
+  } catch (const std::exception& e) {
+    finalExpiryReported = std::string_view(e.what()) ==
+        "capture control completed after its test barrier expired";
+  }
+  check(finalExpiryReported, "final expiry assertion did not report an expired pause");
+}
+
+void checkWritingGrace(const Bytes& bytes, const std::filesystem::path& base) {
+  const auto awaitArmed = [](Processor& p, const char* failure) {
+    const auto by = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (!Access::captureArmed(p) && std::chrono::steady_clock::now() < by)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(Access::captureArmed(p), failure);
+  };
+  const auto awaitWorkerLoopBarrier = [](Processor& p, const char* failure) {
+    const auto by = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (!Access::captureWorkerLoopReached(p) && std::chrono::steady_clock::now() < by)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(Access::captureWorkerLoopReached(p), failure);
+  };
+  const auto workerSawDeadline = [](Processor& p, std::chrono::steady_clock::time_point deadline) {
+    const auto by = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (!Access::captureWorkerSawDeadline(p, deadline) && std::chrono::steady_clock::now() < by)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return Access::captureWorkerSawDeadline(p, deadline);
+  };
+  // A writer finishing inside the grace is exported by the worker without a
+  // lifecycle call. Removing the grace must make this control fail.
+  {
+    const auto directory = base.string() + "-writing-grace";
+    std::filesystem::create_directories(directory);
+    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+    Host host(createTone3000Vst3);
+    unsetenv("TONE3000_A2_CAPTURE_DIR");
+    startObservedForResume(host, bytes, true, false);
+    auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
+    Access::pauseCaptureWorkerLoop(processor, 2);
+    Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
+    Access::suspendCaptureWorker(processor, false);
+    awaitArmed(processor, "writing grace control did not arm");
+    awaitWorkerLoopBarrier(processor, "writing grace worker missed its pre-snapshot barrier");
+    Access::captureHealthyDelivery(processor, true);
+    for (int block = 0; block < 511; ++block) processHostBlock(host, 64);
+    Access::captureWriterPause(processor, true);
+    scope.writer = std::thread([&] { processHostBlock(host, 64); });
+    const auto enteredBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (!Access::captureWriterReached(processor) && std::chrono::steady_clock::now() < enteredBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const bool entered = Access::captureWriterReached(processor);
+    Access::captureGraceMs(processor, 500);
+    Access::captureArmDeadlineMs(processor, 100);
+    Access::pauseCaptureWorkerLoop(processor, 0);
+    const bool sawDeadline = workerSawDeadline(processor, Access::captureArmDeadline(processor));
+    const auto graceBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+    while (Access::captureGraceTakeCount(processor) == 0 &&
+           std::chrono::steady_clock::now() < graceBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const bool enteredGraceWhileWriterPaused = Access::captureGraceTakeCount(processor) > 0 &&
+        Access::captureWriterReached(processor);
+    scope.joinWriter();
+    scope.release();
+    check(sawDeadline && entered && enteredGraceWhileWriterPaused &&
+          Access::capturePostAcquireDeadlineCount(processor) == 0 &&
+          !Access::captureBarrierExpired(processor),
+          "writing grace did not enter the grace take with the writer paused");
+    std::filesystem::path output;
+    const auto writtenBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (output.empty() && std::chrono::steady_clock::now() < writtenBy) {
+      for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+        const auto candidate = entry.path() / "raw.failed.json";
+        if (std::filesystem::is_regular_file(candidate)) output = candidate;
+      }
+      if (output.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(entered && !output.empty(), "in-grace callback was not exported by its worker");
+    std::ifstream input(output, std::ios::binary);
+    const auto raw = nlohmann::json::parse(input);
+    check(raw.at("callback_count") == 512, "in-grace callback lost its final row");
+    check(Access::captureGraceTakeCount(processor) > 0 &&
+          Access::capturePostAcquireDeadlineCount(processor) == 0 &&
+          !Access::captureBarrierExpired(processor),
+          "writing grace file came from ordinary collection or an expired barrier");
   }
 }
 
@@ -3366,6 +3589,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
   checkDeadlineCrossingLock(bytes, base);
   checkDeadlineCrossingLock(bytes, base, true);
   checkDeadlineBarrierExpiry(bytes, base);
+  checkCapturePauseClassExpiry(bytes, base);
   using Factory = std::unique_ptr<pulp::format::Processor>(*)();
   const auto waitForArmed = [](Processor& processor, std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -3384,13 +3608,17 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     check(Access::captureWorkerLoopReached(processor), failure);
   };
-  const auto awaitWorkerDeadline = [](Processor& processor,
-                                      std::chrono::steady_clock::time_point deadline,
-                                      const char* failure) {
+  const auto workerSawDeadline = [](Processor& processor,
+                                    std::chrono::steady_clock::time_point deadline) {
     const auto by = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
     while (!Access::captureWorkerSawDeadline(processor, deadline) && std::chrono::steady_clock::now() < by)
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    check(Access::captureWorkerSawDeadline(processor, deadline), failure);
+    return Access::captureWorkerSawDeadline(processor, deadline);
+  };
+  const auto awaitWorkerDeadline = [&](Processor& processor,
+                                       std::chrono::steady_clock::time_point deadline,
+                                       const char* failure) {
+    check(workerSawDeadline(processor, deadline), failure);
   };
   const std::array<std::pair<std::string_view, Factory>, 5> formats{{
       {"vst3", createTone3000Vst3}, {"au", createTone3000Au},
@@ -3420,6 +3648,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     unsetenv("TONE3000_A2_CAPTURE_DIR");
     startObservedForResume(host, bytes, false, false);
     auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
     for (int i = 0; i < 120; ++i)
       Access::observeCaptureDeliveryForTest(processor,
           {.gpuBlocks = 0, .live = false, .protectedAudio = true});
@@ -3451,6 +3680,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     Host host(createTone3000Vst3);
     unsetenv("TONE3000_A2_CAPTURE_DIR");
     auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
     Access::captureArmDeadlineMs(processor, 150);
     awaitWorkerDeadline(processor, Access::captureArmDeadline(processor),
                         "unadmitted worker did not consume its short deadline");
@@ -3471,6 +3701,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     unsetenv("TONE3000_A2_CAPTURE_DIR");
     startObservedForResume(host, bytes, true, false);
     auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
     Access::pauseCaptureWorkerLoop(processor, 1);
     awaitWorkerLoopBarrier(processor, "arm-lock worker missed its pre-snapshot barrier");
     Access::captureArmDeadlineMs(processor, 150);
@@ -3501,11 +3732,15 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     unsetenv("TONE3000_A2_CAPTURE_DIR");
     startObservedForResume(host, bytes, true, false);
     auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
+    Access::pauseCaptureWorkerLoop(processor, 2);
     Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
     Access::suspendCaptureWorker(processor, false);
     awaitArmed(processor, "zero-row worker did not arm before suspended cancellation");
+    awaitWorkerLoopBarrier(processor, "zero-row worker missed its armed barrier");
     Access::suspendCaptureWorker(processor, true);
     host.release();
+    Access::pauseCaptureWorkerLoop(processor, 0);
     const auto reconciledBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
     while (!Access::captureWorkerReconciled(processor) && std::chrono::steady_clock::now() < reconciledBy)
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -3515,7 +3750,9 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     const auto refusedBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (Access::captureWorkerEnabled(processor) && std::chrono::steady_clock::now() < refusedBy)
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    check(!Access::captureWorkerEnabled(processor) && std::filesystem::is_empty(directory),
+    scope.release();
+    check(!Access::captureWorkerEnabled(processor) && std::filesystem::is_empty(directory) &&
+          !Access::captureBarrierExpired(processor),
           "suspended empty release exceeded the worker deadline");
   }
   // A completed armed window waiting on a contended rig mutex must also stop
@@ -3528,6 +3765,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     unsetenv("TONE3000_A2_CAPTURE_DIR");
     startObservedForResume(host, bytes, true, false);
     auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
     Access::pauseCaptureWorkerLoop(processor, 2);
     Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
     Access::suspendCaptureWorker(processor, false);
@@ -3576,6 +3814,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
       unsetenv("TONE3000_A2_CAPTURE_DIR");
       startObservedForResume(host, bytes, true, false);
       auto& processor = static_cast<Processor&>(*host.processor());
+      CaptureControlScope scope{processor};
       Access::pauseCaptureWorkerLoop(processor, 2);
       Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
       Access::suspendCaptureWorker(processor, false);
@@ -3619,6 +3858,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     unsetenv("TONE3000_A2_CAPTURE_DIR");
     startObservedForResume(host, bytes, true, false);
     auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
     Access::pauseCaptureWorkerLoop(processor, 2);
     Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
     Access::suspendCaptureWorker(processor, false);
@@ -3627,7 +3867,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     Access::captureHealthyDelivery(processor, true);
     for (int block = 0; block < 511; ++block) processHostBlock(host, 64);
     Access::captureWriterPause(processor, true);
-    std::thread writer([&] { processHostBlock(host, 64); });
+    scope.writer = std::thread([&] { processHostBlock(host, 64); });
     const auto enteredBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
     while (!Access::captureWriterReached(processor) && std::chrono::steady_clock::now() < enteredBy)
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -3635,15 +3875,17 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     Access::captureGraceMs(processor, 120);
     Access::captureArmDeadlineMs(processor, 100);
     Access::pauseCaptureWorkerLoop(processor, 0);
-    awaitWorkerDeadline(processor, Access::captureArmDeadline(processor),
-                        "writing expiry worker used its stale deadline");
+    const bool sawDeadline = workerSawDeadline(processor, Access::captureArmDeadline(processor));
     const auto expiredBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (Access::captureWorkerEnabled(processor) && std::chrono::steady_clock::now() < expiredBy)
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     const bool retired = !Access::captureWorkerEnabled(processor);
-    Access::captureWriterPause(processor, false);
-    writer.join();
-    check(entered && retired && !Access::captureBarrierExpired(processor),
+    scope.joinWriter();
+    const bool retainedBeforeRelease = !Access::captureWindowIdle(processor) &&
+        std::filesystem::is_empty(directory);
+    scope.release();
+    check(entered && sawDeadline && retired && retainedBeforeRelease &&
+          !Access::captureBarrierExpired(processor),
           "writing callback did not outlive the bounded worker");
     host.release();
     std::filesystem::path output;
@@ -3660,52 +3902,9 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     const auto raw = nlohmann::json::parse(input);
     check(raw.at("callback_count") == 512 && raw.at("callbacks").size() == 512,
           "writing expiry lost callback 512");
+    check(!Access::captureBarrierExpired(processor), "writing expiry barrier expired after lifecycle export");
   }
-  // A writer finishing inside the grace is exported by the worker without a
-  // lifecycle call. Removing the grace must make this control fail.
-  {
-    const auto directory = base.string() + "-writing-grace";
-    std::filesystem::create_directories(directory);
-    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
-    Host host(createTone3000Vst3);
-    unsetenv("TONE3000_A2_CAPTURE_DIR");
-    startObservedForResume(host, bytes, true, false);
-    auto& processor = static_cast<Processor&>(*host.processor());
-    Access::pauseCaptureWorkerLoop(processor, 2);
-    Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
-    Access::suspendCaptureWorker(processor, false);
-    awaitArmed(processor, "writing grace control did not arm");
-    awaitWorkerLoopBarrier(processor, "writing grace worker missed its pre-snapshot barrier");
-    Access::captureHealthyDelivery(processor, true);
-    for (int block = 0; block < 511; ++block) processHostBlock(host, 64);
-    Access::captureWriterPause(processor, true);
-    std::thread writer([&] { processHostBlock(host, 64); });
-    const auto enteredBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-    while (!Access::captureWriterReached(processor) && std::chrono::steady_clock::now() < enteredBy)
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    const bool entered = Access::captureWriterReached(processor);
-    Access::captureGraceMs(processor, 500);
-    Access::captureArmDeadlineMs(processor, 100);
-    Access::pauseCaptureWorkerLoop(processor, 0);
-    awaitWorkerDeadline(processor, Access::captureArmDeadline(processor),
-                        "writing grace worker used its stale deadline");
-    std::this_thread::sleep_until(Access::captureArmDeadline(processor) + std::chrono::milliseconds(40));
-    Access::captureWriterPause(processor, false);
-    writer.join();
-    std::filesystem::path output;
-    const auto writtenBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (output.empty() && std::chrono::steady_clock::now() < writtenBy) {
-      for (const auto& entry : std::filesystem::directory_iterator(directory)) {
-        const auto candidate = entry.path() / "raw.failed.json";
-        if (std::filesystem::is_regular_file(candidate)) output = candidate;
-      }
-      if (output.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    check(entered && !output.empty(), "in-grace callback was not exported by its worker");
-    std::ifstream input(output, std::ios::binary);
-    const auto raw = nlohmann::json::parse(input);
-    check(raw.at("callback_count") == 512, "in-grace callback lost its final row");
-  }
+  checkWritingGrace(bytes, base);
   // Clear readiness after window allocation but before its ticket is
   // published. The worker must refuse without ever exposing a ticket.
   for (const bool expired : {false, true}) {
@@ -3716,6 +3915,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     unsetenv("TONE3000_A2_CAPTURE_DIR");
     startObservedForResume(host, bytes, true, false);
     auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
     Access::pauseCaptureWorkerLoop(processor, 1);
     awaitWorkerLoopBarrier(processor, "pre-publication worker missed its pre-snapshot barrier");
     if (expired) Access::captureArmDeadlineMs(processor, 300);
@@ -3856,6 +4056,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     }
     if (rawFile.empty()) {
       auto& processor = static_cast<Processor&>(*host.processor());
+      CaptureControlScope scope{processor};
       const auto status = processor.gpuStatus();
       std::cerr << "capture export missing format=" << format
                 << " armed=" << Access::captureArmed(processor)
@@ -3892,17 +4093,21 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     unsetenv("TONE3000_A2_CAPTURE_DIR");
     startObservedForResume(host, bytes, true, false);
     auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
     Access::captureHealthyDelivery(processor, true, fault == 1 || fault == 2,
                                    fault == 3 || fault == 4, fault == 5 || fault == 6);
+    if (fault == 0) Access::pauseCaptureWorkerLoop(processor, 2);
     Access::suspendCaptureWorker(processor, false);
     processHostBlock(host, 64); // First positive live delivery promotes the worker.
     awaitArmed(processor, "Synthetic healthy delivery did not arm the format worker");
+    if (fault == 0) awaitWorkerLoopBarrier(processor, "healthy filename worker missed its armed barrier");
     Access::captureCounterSide(processor, fault == 0 ? 0 : 1 + ((fault - 1) & 1));
     if (fault == 0) Access::suspendCaptureWorker(processor, true);
     for (int block = 0; block < 512; ++block) processHostBlock(host, 64);
     if (fault == 0) {
       Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = false});
       Access::suspendCaptureWorker(processor, false);
+      Access::pauseCaptureWorkerLoop(processor, 0);
     }
     const auto expected = fault ? "raw.failed.json" : "raw.json";
     std::filesystem::path output;
@@ -3926,6 +4131,9 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
           first.at("before").at("protected_cpu_blocks") == static_cast<int>(fault == 5) &&
           first.at("after").at("protected_cpu_blocks") == static_cast<int>(fault == 6),
           "Filename control did not preserve the planted counter");
+    scope.release();
+    check(!Access::captureBarrierExpired(processor),
+          fault == 0 ? "healthy filename barrier expired" : "counter filename barrier expired");
   }
   // Astra: the raced callback finishes before the post-publication rollback.
   // A partial nonempty window may be failed, but its first row cannot vanish.
@@ -3937,6 +4145,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     unsetenv("TONE3000_A2_CAPTURE_DIR");
     startObservedForResume(host, bytes, true, false);
     auto& processor = static_cast<Processor&>(*host.processor());
+    CaptureControlScope scope{processor};
     Access::captureHealthyDelivery(processor, true);
     Access::capturePostArmPause(processor, true);
     Access::captureWriterPause(processor, true);
@@ -3950,11 +4159,11 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     };
     check(reached([&] { return Access::capturePostArmReached(processor); }, std::chrono::milliseconds(500)),
           "Worker did not reach the post-publication checkpoint");
-    std::thread writer([&] { processHostBlock(host, 64); });
+    scope.writer = std::thread([&] { processHostBlock(host, 64); });
     const bool writerReached = reached([&] { return Access::captureWriterReached(processor); },
                                        std::chrono::milliseconds(500));
     Access::captureWriterPause(processor, false);
-    writer.join();
+    scope.joinWriter();
     Access::clearCaptureReadyForTest(processor);
     Access::capturePostArmPause(processor, false);
     const bool workerReturned = waitForArmed(processor, std::chrono::milliseconds(500));
@@ -3991,6 +4200,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
 #endif
   startObservedForResume(partialHost, bytes, true);
   auto& partialProcessor = static_cast<Processor&>(*partialHost.processor());
+  CaptureControlScope partialScope{partialProcessor};
   Access::suspendCaptureWorker(partialProcessor, false);
   awaitArmed(partialProcessor, "Partial capture did not arm within 500 ms");
   for (int block = 0; block < 40; ++block) processHostBlock(partialHost, 64);
@@ -4026,6 +4236,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
 #endif
     startObservedForResume(destructionHost, bytes, true);
     auto& destructionProcessor = static_cast<Processor&>(*destructionHost.processor());
+    CaptureControlScope destructionScope{destructionProcessor};
     Access::suspendCaptureWorker(destructionProcessor, false);
     awaitArmed(destructionProcessor, "Destruction capture did not arm within 500 ms");
     for (int block = 0; block < 40; ++block) processHostBlock(destructionHost, 64);
@@ -4057,6 +4268,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
 #endif
   startObservedForResume(cancelledHost, bytes);
   auto& cancelledProcessor = static_cast<Processor&>(*cancelledHost.processor());
+  CaptureControlScope cancelledScope{cancelledProcessor};
   awaitArmed(cancelledProcessor, "Auto capture did not arm before cancellation control");
   Access::cancelCapture(cancelledProcessor); // Simulates an empty host-lifecycle cancellation.
   const auto retiredBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -4086,6 +4298,7 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
 #endif
     startObservedForResume(lifecycleHost, bytes, true);
     auto& lifecycleProcessor = static_cast<Processor&>(*lifecycleHost.processor());
+    CaptureControlScope lifecycleScope{lifecycleProcessor};
     Access::suspendCaptureWorker(lifecycleProcessor, false);
     awaitArmed(lifecycleProcessor, "Empty lifecycle window did not arm");
     if (doRelease) lifecycleProcessor.release();
@@ -4110,12 +4323,15 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
   for (int ordering = 0; ordering < 3; ++ordering) {
     const auto directory = base.string() + "-full-lifecycle-" + std::to_string(ordering);
     std::filesystem::create_directories(directory);
+    std::atomic<bool> barrierExpiredAfterDestruction{false};
     {
       setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
       Host host(createTone3000Vst3);
       unsetenv("TONE3000_A2_CAPTURE_DIR");
       startObservedForResume(host, bytes, true, false);
       auto& processor = static_cast<Processor&>(*host.processor());
+      CaptureControlScope scope{processor};
+      Access::captureBarrierObserver(processor, barrierExpiredAfterDestruction);
       Access::pauseCaptureWorkerLoop(processor, 2);
       Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
       Access::suspendCaptureWorker(processor, false);
@@ -4143,8 +4359,11 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
         host.release();
         if (ordering == 1) Access::captureAfterQueuePause(processor, false);
         else Access::pauseCaptureWorkerLoop(processor, 0);
+      } else {
+        Access::suspendCaptureWorker(processor, true);
+        scope.preserveSuspensionForShutdown = true;
       }
-      check(!Access::captureBarrierExpired(processor), "full lifecycle barrier expired");
+      scope.release();
     }
     std::vector<std::filesystem::path> files;
     const auto writtenBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -4161,6 +4380,8 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     const auto raw = nlohmann::json::parse(input);
     check(raw.at("callback_count") == 512 && raw.at("callbacks").size() == 512,
           "lifecycle-disposed full window lost or duplicated rows");
+    check(!barrierExpiredAfterDestruction.load(std::memory_order_acquire),
+          "full lifecycle barrier expired during queueing or destruction");
   }
   checkCaptureModeIsolation(bytes, base);
 #if !defined(_WIN32)
@@ -5763,7 +5984,7 @@ int main(int argc, char** argv) {
     check(argc == 2 || argc == 3,
           "Supply a new preset path and optionally capture, capture-io, pdc, held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, idle-resume, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
     const std::string_view which = argc == 3 ? argv[2] : "";
-    check(which.empty() || which == "capture" || which == "capture-io" || which == "capture-io-queued" || which == "capture-io-foreign" || which == "capture-io-owner-race" || which == "capture-io-deadline" || which == "capture-io-deadline-crossing" || which == "capture-io-deadline-grace" || which == "capture-io-barrier-expiry" || which == "pdc" || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
+    check(which.empty() || which == "capture" || which == "capture-io" || which == "capture-io-queued" || which == "capture-io-foreign" || which == "capture-io-owner-race" || which == "capture-io-deadline" || which == "capture-io-deadline-crossing" || which == "capture-io-deadline-grace" || which == "capture-io-barrier-expiry" || which == "capture-io-pause-expiry" || which == "capture-io-writing-grace" || which == "pdc" || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
           which == "tier" || which == "preset" || which == "preset-reserve" ||
           which == "control-history" || which == "mix-preset" || which == "eq-history" ||
           which == "concurrent" || which == "process-clock" ||
@@ -5818,6 +6039,16 @@ int main(int argc, char** argv) {
       const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
       checkDeadlineBarrierExpiry(bytes, std::filesystem::absolute(
           std::filesystem::path(argv[1]).parent_path() / ("capture-io-barrier-expiry-" + std::to_string(nonce))));
+    }
+    if (which == "capture-io-pause-expiry") {
+      const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+      checkCapturePauseClassExpiry(bytes, std::filesystem::absolute(
+          std::filesystem::path(argv[1]).parent_path() / ("capture-io-pause-expiry-" + std::to_string(nonce))));
+    }
+    if (which == "capture-io-writing-grace") {
+      const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+      checkWritingGrace(bytes, std::filesystem::absolute(
+          std::filesystem::path(argv[1]).parent_path() / ("capture-io-writing-grace-" + std::to_string(nonce))));
     }
     if (which.empty() || which == "pdc") checkParallelPdc(bytes);
     if (which.empty() || which == "tier") {

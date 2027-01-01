@@ -631,14 +631,12 @@ void Processor::runA2CaptureExport() noexcept {
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
       if (const auto mode = testCaptureWorkerLoopPauseMode_.load(std::memory_order_acquire);
           mode == 1 || (mode == 2 && armed)) {
-        testCaptureWorkerLoopReached_.store(true, std::memory_order_release);
-        for (int i = 0; i < 2000 && testCaptureWorkerLoopPauseMode_.load(std::memory_order_acquire) != 0; ++i)
-          std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        if (testCaptureWorkerLoopPauseMode_.load(std::memory_order_acquire) != 0) {
-          testCaptureBarrierExpired_.store(true, std::memory_order_release);
-          return;
-        }
+        if (!testA2CapturePause([this] {
+              return testCaptureWorkerLoopPauseMode_.load(std::memory_order_acquire) != 0 &&
+                  !captureExportStop_.load(std::memory_order_acquire);
+            }, testCaptureWorkerLoopReached_, 1)) return;
       }
+      if (testCaptureBarrierExpired_.load(std::memory_order_acquire)) return;
 #endif
       const auto deadline = armDeadline();
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
@@ -649,10 +647,10 @@ void Processor::runA2CaptureExport() noexcept {
       if (captureExportStop_.load(std::memory_order_acquire) || captured) break;
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
       if (testCaptureAfterQueuePause_.load(std::memory_order_acquire)) {
-        testCaptureAfterQueueReached_.store(true, std::memory_order_release);
-        for (int i = 0; i < 2000 && testCaptureAfterQueuePause_.load(std::memory_order_acquire) &&
-             !captureExportStop_.load(std::memory_order_acquire); ++i)
-          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!testA2CapturePause([this] {
+              return testCaptureAfterQueuePause_.load(std::memory_order_acquire) &&
+                  !captureExportStop_.load(std::memory_order_acquire);
+            }, testCaptureAfterQueueReached_, 3)) return;
       }
 #endif
       // An opt-in worker cannot wait indefinitely for admission or a live GPU
@@ -699,14 +697,18 @@ void Processor::runA2CaptureExport() noexcept {
           if (ready != 0) {
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
             if (testCaptureArmPause_.load(std::memory_order_acquire)) {
-              testCaptureArmReached_.store(true, std::memory_order_release);
-              for (int i = 0; i < 2000 && testCaptureArmPause_.load(std::memory_order_acquire); ++i)
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+              if (!testA2CapturePause([this] {
+                    return testCaptureArmPause_.load(std::memory_order_acquire) &&
+                        !captureExportStop_.load(std::memory_order_acquire);
+                  }, testCaptureArmReached_, 4)) return;
             }
 #endif
             const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
             armed = now > 0 && armA2CaptureImpl(static_cast<std::uint64_t>(now), ready, deadline);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+            if (testCaptureBarrierExpired_.load(std::memory_order_acquire)) return;
+#endif
             if (armed) ownedTicket = captureExportOwnedTicket_.load(std::memory_order_acquire);
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
             testCaptureWorkerArmed_.store(armed, std::memory_order_release);
@@ -1153,9 +1155,10 @@ bool Processor::armA2CaptureImpl(std::uint64_t earliestNs, std::uint64_t expecte
           [this, expectedGeneration, &automaticReady, &result]() noexcept {
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
             if (testCaptureBeforePublishPause_.load(std::memory_order_acquire)) {
-              testCaptureBeforePublishReached_.store(true, std::memory_order_release);
-              for (int i = 0; i < 2000 && testCaptureBeforePublishPause_.load(std::memory_order_acquire); ++i)
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+              if (!testA2CapturePause([this] {
+                    return testCaptureBeforePublishPause_.load(std::memory_order_acquire) &&
+                        !captureExportStop_.load(std::memory_order_acquire);
+                  }, testCaptureBeforePublishReached_, 5)) return false;
             }
 #endif
             if (expectedGeneration && !automaticReady()) {
@@ -1176,9 +1179,10 @@ bool Processor::armA2CaptureImpl(std::uint64_t earliestNs, std::uint64_t expecte
           })) return false;
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
   if (testCapturePostArmPause_.load(std::memory_order_acquire)) {
-    testCapturePostArmReached_.store(true, std::memory_order_release);
-    for (int i = 0; i < 2000 && testCapturePostArmPause_.load(std::memory_order_acquire); ++i)
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (!testA2CapturePause([this] {
+          return testCapturePostArmPause_.load(std::memory_order_acquire) &&
+              !captureExportStop_.load(std::memory_order_acquire);
+        }, testCapturePostArmReached_, 6)) return false;
   }
 #endif
   if (expectedGeneration && !automaticReady()) {
@@ -1241,19 +1245,20 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
       if (disposition == A2CaptureTake::Worker &&
           testCaptureTakeRetryPause_.load(std::memory_order_acquire)) {
-        testCaptureTakeRetryReached_.store(true, std::memory_order_release);
         testCaptureContendedTakeSequence_.store(takeSequence, std::memory_order_release);
-        for (int i = 0; i < 2000 && testCaptureTakeRetryPause_.load(std::memory_order_acquire); ++i)
-          std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        if (testCaptureTakeRetryPause_.load(std::memory_order_acquire)) {
-          testCaptureBarrierExpired_.store(true, std::memory_order_release);
-          return {};
-        }
+        if (!testA2CapturePause([this] {
+              return testCaptureTakeRetryPause_.load(std::memory_order_acquire) &&
+                  !captureExportStop_.load(std::memory_order_acquire);
+            }, testCaptureTakeRetryReached_, 2)) return {};
       }
 #endif
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
   }
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  if (disposition == A2CaptureTake::Worker &&
+      testCaptureBarrierExpired_.load(std::memory_order_acquire)) return {};
+#endif
   if (!activeCapture_ || callbackWindow_.activeTicket() != activeCapture_->ticket) return {};
   if (disposition == A2CaptureTake::Manual) {
     if (activeCapture_->automaticExport) return {};
