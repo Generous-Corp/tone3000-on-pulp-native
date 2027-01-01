@@ -916,6 +916,16 @@ observations available during publication.
 | `quad_evidence`, `fixture_source` | Only for four-lane Standalone. References to `lane-evidence.json` and the original pinned 48 kHz fixture |
 | `fixture_record`, `fixture_derived_dir` | Only for four-lane Standalone at 44.1 or 96 kHz. Derivation record reference and absolute physical directory path |
 
+Preflight checks the producer and its sibling fixture reader against their
+reviewed SHA-256 digests. Keep both in the same release tools directory.
+All retained files must be regular, single-link files. Use absolute physical
+paths without symbolic links or parent traversal for replay and nested audio.
+The verifier bounds each read before parsing. The replay and quad manifests
+and derivation record allow 64 KiB each. Each raw lane or quad JSONL file
+allows 2 MiB. Other JSON inputs allow 4 MiB each. PCM has the exact stereo
+window size, with 44 extra bytes for WAV headers. The original fixture allows
+4 MiB and each derived fixture allows 16 MiB.
+
 Receipt intake checks the producer source against its reviewed digest and
 replays the original observations. The SHA-256 of the exact regenerated
 `tone3000.live-a2-capture.v1` bytes must equal the independent capture pin.

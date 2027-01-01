@@ -24,7 +24,7 @@ class Replay(unittest.TestCase):
 
         # The existing installer fixture uses a generated NAM and WAV. Bind just
         # these three reference constants after the production source pin check.
-        load = replay.load_producer
+        load = self.original_load = replay.load_producer
 
         def synthetic_assets(reader):
             module = load(reader)
@@ -212,7 +212,103 @@ class Replay(unittest.TestCase):
 
     def test_local_producer_must_match_checked_pin(self):
         with self.assertRaisesRegex(ValueError, "producer SHA-256 mismatch"):
-            replay.load_producer(lambda path: path.read_bytes() + b"\n")
+            replay.load_producer(lambda path, entry: path.read_bytes() + b"\n")
+
+    def test_manifest_digest_is_checked_on_actual_bytes(self):
+        path = Path(self.item["a2_replay"])
+        path.write_bytes(path.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch for A2 replay"):
+            self.check()
+
+    def test_parent_link_and_dotdot_refused_for_raw_and_nested_audio(self):
+        root = self.sample.root
+        alias = root / "alias"
+        alias.symlink_to(root, target_is_directory=True)
+        child = root / "child"
+        child.mkdir()
+        raw = self.manifest["raw_lanes"][0]
+        original = Path(raw["path"])
+        audio = json.loads(Path(self.manifest["audio_map"]["path"]).read_bytes())
+        for parent in (alias, child / ".."):
+            with self.subTest(parent=parent.name, role="raw"):
+                raw["path"] = str(parent / original.name)
+                self.repin()
+                with self.assertRaisesRegex(ValueError, "physical raw lane 0"):
+                    self.check()
+                raw["path"] = str(original)
+            for obj, key in ((audio["lanes"][0], "input_path"), (audio, "mix_path")):
+                with self.subTest(parent=parent.name, role=key):
+                    old = obj[key]
+                    obj[key] = str(parent / Path(old).name)
+                    self.manifest["audio_map"] = self.write("audio", audio)
+                    self.repin()
+                    with self.assertRaisesRegex(ValueError, "physical"):
+                        self.check()
+                    obj[key] = old
+                    self.manifest["audio_map"] = self.write("audio", audio)
+
+    def test_oversize_rejected_before_read_even_if_repinned(self):
+        path = Path(self.manifest["raw_lanes"][0]["path"])
+        path.write_bytes(path.read_bytes() + b" " * (8 * 1024 * 1024))
+        pin = fixtures.digest(path)
+        self.manifest["raw_lanes"][0]["sha256"] = pin
+        self.receipt["a2_raw_lane_sha256"] = [pin]
+        self.repin()
+        with mock.patch.object(gate, "read_regular_file", wraps=gate.read_regular_file) as reader:
+            with self.assertRaisesRegex(ValueError, "raw lane 0 exceeds size limit"):
+                self.check()
+        self.assertNotIn(path, [call.args[0] for call in reader.call_args_list])
+
+    def test_pcm_read_limited_by_window(self):
+        audio = json.loads(Path(self.manifest["audio_map"]["path"]).read_bytes())
+        path = Path(audio["lanes"][0]["input_path"])
+        with path.open("ab") as stream:
+            stream.write(b"extra")
+        with self.assertRaisesRegex(ValueError, "lane 0 input audio exceeds size limit"):
+            self.check()
+
+    def test_no_unbounded_read_after_stat(self):
+        import os
+        path = self.sample.root / "bounded"
+        path.write_bytes(b"abcd")
+        original = os.fdopen
+        limits = []
+
+        def inspect(*args, **kwargs):
+            stream = original(*args, **kwargs)
+            read = stream.read
+
+            def recorded(limit=-1):
+                limits.append(limit)
+                return read(limit)
+            stream.read = recorded
+            return stream
+
+        with mock.patch.object(os, "fdopen", inspect):
+            self.assertEqual(gate.read_regular_file(path), b"abcd")
+        self.assertEqual(limits, [5])
+
+    def test_private_filename_cannot_reach_cli_errors(self):
+        canary = "private-canary-165"
+        path = self.sample.root / canary
+        path.write_bytes(b"{}")
+        self.manifest["raw_lanes"][0]["path"] = str(path)
+        self.repin()
+        args = [part for key, val in self.item.items() for part in ("--" + key.replace("_", "-"), val)]
+        for expected in ("SHA-256 mismatch for raw lane 0", "physical raw lane 0"):
+            with self.assertRaisesRegex(SystemExit, expected) as raised:
+                self.sample.cli("--release-version", "0.0.5", "--a2-tier", "A2Lite",
+                                *self.sample.calibration_args(), *args)
+            self.assertNotIn(canary, str(raised.exception))
+            if path.exists():
+                path.unlink()
+
+    def test_executes_only_already_checked_bytes(self):
+        # The checked bytes deliberately differ from the importable source.
+        checked = b"sentinel = 7102\n"
+        with mock.patch.object(replay, "PRODUCER_SHA256", hashlib.sha256(checked).hexdigest()):
+            module = self.original_load(lambda path, entry: checked)
+        self.assertEqual(module.sentinel, 7102)
 
 
 if __name__ == "__main__":

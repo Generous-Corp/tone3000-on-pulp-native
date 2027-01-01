@@ -80,8 +80,8 @@ def _read_regular_file_at(directory_fd, name, expected, path):
         raise ValueError("expected a regular file")
     with _open_entry_at(directory_fd, name, expected, path) as fd:
         with os.fdopen(fd, "rb", closefd=False) as stream:
-            data = stream.read()
-        if os.fstat(fd).st_size != len(data):
+            data = stream.read(expected.st_size + 1)
+        if len(data) != expected.st_size or os.fstat(fd).st_size != len(data):
             raise ValueError(f"file changed during fingerprinting: {path}")
         return data
 

@@ -1,0 +1,318 @@
+"""Replay a complete synthetic four-lane window through the real producer and fixture reader."""
+import hashlib
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+import wave
+
+import live_a2_replay as replay
+import produce_live_a2_capture as producer
+import verify_live_host_receipt as gate
+
+
+def raw_bytes(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def sha(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def make_case(root, source_pin):
+    fmt, tier, width, rate, block = "Standalone", "full", 4, 48000, 64
+    count = 512
+    latency, pdc = 768, 768
+    quanta = count * block * 48000 // (rate * 128)
+    epoch = 10_000_000_000
+    process_id = 321
+    module = '/Applications/TONE3000 Native Preview.app/Contents/MacOS/TONE3000 Native Preview'
+    variant = 'A2Full'
+    model = producer.MODEL_IDS[variant]
+    cell = {key: 'a' * 64 for key in producer.CELL_FIELDS}
+    cell.update(host='standalone', format=fmt,
+                sample_rate=rate, block_size=block, instance_count=width, a2_session_id='synthetic-session',
+                fixture_sha256=source_pin, model_sha256=producer.MODEL_SHA,
+                a2_model_variant=variant, a2_model_id=model,
+                a2_calibration_record=f'Mac17,7-26C62-{tier}.json',
+                a2_calibration_record_sha256='b' * 64,
+                reported_pdc_samples=pdc)
+    receipt = dict(cell)
+    receipt['loaded_module_identity'] = {'process_id': process_id, 'module_path': module}
+    receipt['a2_instance_bindings'] = []
+    receipt['a2_lane_evidence'] = []
+    observed = {'schema': 'tone3000.raw-live-cell.v1', 'cell': cell,
+                'process_id': process_id, 'module_path': module, 'lanes': []}
+    raws = []
+    audio_lanes = []
+    size = count * block * 2 * 4
+    for lane in range(width):
+        def sample_file(label, byte):
+            path = root / f'lane-{lane}-{label}.f32le'
+            data = bytes([byte]) * size
+            path.write_bytes(data)
+            return str(path), sha(data)
+        input_path, input_sha = str(root / f'lane-{lane}-input.f32le'), None
+        output_path, output_sha = sample_file('output', 20 + lane)
+        binding = {'index': lane, 'group_identity': str(lane + 1),
+                   'selected_child_index': 1, 'model_id': model}
+        binding.update(process_id=process_id, processor_id=101 + lane)
+        receipt['a2_instance_bindings'].append(binding)
+        evidence = {'index': lane, 'group_identity': str(lane + 1),
+                    'excitation_sha256': input_sha, 'output_sha256': output_sha,
+                    'gpu_status': 'synthetic status', 'added_latency_samples': latency,
+                    'deadline_met': True, 'fallback_blocks': 0, 'gpu_blocks': 32 + quanta}
+        receipt['a2_lane_evidence'].append(evidence)
+        observed['lanes'].append({key: evidence[key] if key in evidence else binding[key]
+                                  for key in producer.LANE_FIELDS})
+        audio_lanes.append({'index': lane, 'input_path': input_path, 'input_sha256': input_sha,
+                            'output_path': output_path, 'output_sha256': output_sha})
+        callbacks = []
+        for i in range(count):
+            scheduled = epoch + i * block * 1_000_000_000 // rate
+            start = scheduled + 1000 + lane * 20_000
+            end = start + 10000
+            delivery = lambda gpu: dict(gpu_blocks=gpu, fallback_blocks=0, dropouts=0,
+                                        protected_cpu_blocks=0, live=True, protected_audio=False)
+            callbacks.append(dict(monotonic_start_ns=start, monotonic_end_ns=end,
+                                  local_callback_index=i,
+                                  outer_cycle_ns=scheduled + 500,
+                                  start_mach_ticks=start,
+                                  end_mach_ticks=end,
+                                  host_time_ns=0,
+                                  host_time_valid=False, position_samples=i * block,
+                                  position_valid=True, steady_sample=0,
+                                  steady_sample_valid=False, timing_discontinuity=False,
+                                  rig_generation=77 + lane, frames=block,
+                                  sample_rate_bits=struct.unpack('<Q', struct.pack('<d', float(rate)))[0],
+                                  sample_rate=rate, realtime=True, discontinuity=False,
+                                  before=delivery(32 + i * block * 48000 // (rate * 128)),
+                                  after=delivery(32 + (i + 1) * block * 48000 // (rate * 128))))
+        raws.append(dict(schema='tone3000.raw-a2-capture.v1', process_id=process_id,
+                         instance_id=101 + lane, rig_generation=77 + lane, single_rig=True,
+                         selected_child_index=binding['selected_child_index'], model_id=model,
+                         model_sha256=producer.MODEL_SHA, calibration_id=cell['a2_calibration_record'],
+                         worker_mode='realtime', added_latency_samples=latency, reported_pdc_samples=pdc,
+                         earliest_ns=1, clock_domain='cxx_steady_clock_ns', schedule_valid=False,
+                         sample_rate=rate, block_size=block, target_count=count,
+                         callback_count=count, callbacks=callbacks))
+    audio = dict(schema='tone3000.raw-live-audio.v1', encoding='f32le-interleaved-stereo',
+                 lanes=audio_lanes)
+    cycles = []
+    for i in range(count):
+        scheduled = epoch + i * block * 1_000_000_000 // rate
+        cycles.append({'index': i, 'cycle_id': f'host-cycle-{i}', 'planned_start_ns': scheduled,
+                       'members': [{'lane_index': lane, 'instance_id': raws[lane]['instance_id'],
+                                    'local_callback_index': i,
+                                    'observed_start_ns': raws[lane]['callbacks'][i]['monotonic_start_ns'],
+                                    'observed_end_ns': raws[lane]['callbacks'][i]['monotonic_end_ns'],
+                                    'steady_sample': raws[lane]['callbacks'][i]['steady_sample']
+                                    if raws[lane]['callbacks'][i]['steady_sample_valid'] else None}
+                                   for lane in range(width)]})
+    schedule = dict(schema='tone3000.host-schedule.v1', source_kind=producer.FORMATS[fmt],
+                    source_artifact_sha256='0' * 64, clock_domain='cxx_steady_clock_ns',
+                    process_id=process_id, module_path=module, a2_session_id=cell['a2_session_id'],
+                    host=cell['host'], format=fmt, sample_rate=rate, block_size=block,
+                    callback_count=count, monotonic_epoch_ns=epoch, cycles=cycles)
+    source = {key: value for key, value in schedule.items() if key != 'source_artifact_sha256'}
+    source.update(schema='tone3000.host-dispatch-trace.v1', source_capture_id='synthetic-independent-source')
+    source_sha = sha(raw_bytes(source))
+    schedule['source_artifact_sha256'] = source_sha
+    return receipt, observed, raws, schedule, source, audio, source_sha
+
+
+def make_quad(root, case, source_pin):
+    receipt, observed, raws, _, _, audio, _ = case
+    count, block, rate = 512, 64, 48000
+    # Generate the precise PCM16 source, including three trailing offset frames.
+    frames = count * block + 3
+    left, right = [0.125] * frames, [-0.25] * frames
+    loaded_sha = source_pin
+    heard = 0
+    for i, lane in enumerate(audio['lanes']):
+        gain, offset = ((1.0, 0), (-0.75, 1), (0.5, 2), (-0.25, 3))[i]
+        payload = b''.join(struct.pack('<ff', left[j + offset] * gain,
+                                       right[j + offset] * gain) for j in range(count * block))
+        Path(lane['input_path']).write_bytes(payload)
+        lane['input_sha256'] = sha(payload)
+        receipt['a2_lane_evidence'][i]['excitation_sha256'] = lane['input_sha256']
+        observed['lanes'][i]['excitation_sha256'] = lane['input_sha256']
+    audio['mix_path'] = audio['lanes'][heard]['output_path']
+    audio['mix_sha256'] = audio['lanes'][heard]['output_sha256']
+    observed['cell']['rendered_output_sha256'] = audio['mix_sha256']
+    receipt['rendered_output_sha256'] = audio['mix_sha256']
+    first = raws[0]['callbacks'][0]['outer_cycle_ns']
+    last = raws[0]['callbacks'][-1]['outer_cycle_ns']
+    window_id = f'w-{observed["process_id"]}-{rate}-{first}-{last}'
+    def write_lines(name, rows):
+        path = root / name
+        data = b''.join(raw_bytes(row) + b'\n' for row in rows)
+        path.write_bytes(data)
+        return path.name, sha(data)
+    entries = []
+    for j in range(count):
+        row = raws[0]['callbacks'][j]
+        entries.append(dict(index=j, observed_entry_steady_ns=row['outer_cycle_ns'],
+                            heard_lane_index=heard,
+                            observed_entry_mach_ticks=row['outer_cycle_ns'],
+                            outer_exit_steady_ns=max(raw['callbacks'][j]['monotonic_end_ns'] for raw in raws) + 1000,
+                            outer_exit_mach_ticks=max(raw['callbacks'][j]['end_mach_ticks'] for raw in raws) + 1000,
+                            cycle_ns=row['outer_cycle_ns'], schedule_valid=False, frames=block,
+                            host_time_ns=0, host_time_valid=False))
+    entry_file, entry_sha = write_lines('callback-entry.jsonl', entries)
+    lanes = []
+    for i, raw in enumerate(raws):
+        gain, offset = ((1.0, 0), (-0.75, 1), (0.5, 2), (-0.25, 3))[i]
+        lane = dict(index=i, processor_id=raw['instance_id'], process_id=raw['process_id'],
+                    path_gain=gain, path_offset_frames=offset,
+                    window_id=window_id, first_outer_index=0, last_outer_index=count - 1,
+                    channels=2, frames=count * block, model_id=raw['model_id'],
+                    model_sha256=raw['model_sha256'], selected_child_index=raw['selected_child_index'],
+                    added_latency_samples=raw['added_latency_samples'],
+                    reported_latency_samples=raw['reported_pdc_samples'], single_rig=True,
+                    window_callbacks=count, window_target=count,
+                    initial_gpu_blocks=raw['callbacks'][0]['before']['gpu_blocks'],
+                    final_gpu_blocks=raw['callbacks'][-1]['after']['gpu_blocks'])
+        for role in ('input', 'output'):
+            pcm = Path(audio['lanes'][i][f'{role}_path'])
+            payload = pcm.read_bytes()
+            wav = root / f'lane-{i}-{role}.wav'
+            header = struct.pack('<4sI4s4sIHHIIHH4sI', b'RIFF', len(payload) + 36,
+                                 b'WAVE', b'fmt ', 16, 3, 2, rate, rate * 8, 8, 32,
+                                 b'data', len(payload))
+            wav.write_bytes(header + payload)
+            lane.update({f'{role}_f32le_file': pcm.name, f'{role}_f32le_sha256': sha(payload),
+                         f'{role}_f32le_frames': count * block, f'{role}_f32le_channels': 2,
+                         f'{role}_wav_file': wav.name, f'{role}_wav_sha256': sha(wav.read_bytes())})
+        rows = []
+        for j, row in enumerate(raw['callbacks']):
+            rows.append(dict(lane=i, outer_index=j, cycle_ns=row['outer_cycle_ns'],
+                             start_ns=row['monotonic_start_ns'], end_ns=row['monotonic_end_ns'],
+                             since_cycle_entry_ns=row['monotonic_start_ns'] - row['outer_cycle_ns'],
+                             start_mach_ticks=row['start_mach_ticks'], end_mach_ticks=row['end_mach_ticks'],
+                             start_mach_ns=row['start_mach_ticks'], end_mach_ns=row['end_mach_ticks'],
+                             host_time_ns=row['host_time_ns'], host_time_valid=row['host_time_valid'],
+                             position=row['position_samples'], position_valid=row['position_valid'],
+                             schedule_valid=False, rig_generation=row['rig_generation'],
+                             sample_rate=row['sample_rate'], frames=row['frames'],
+                             realtime=row['realtime'], discontinuity=row['discontinuity'],
+                             before=row['before'], after=row['after']))
+        lane['callbacks_file'], lane['callbacks_sha256'] = write_lines(f'lane-{i}-callbacks.jsonl', rows)
+        lanes.append(lane)
+    return dict(schema='tone3000.standalone-lane-evidence.v1', process_id=observed['process_id'],
+                sample_rate=rate, block_size=block, fixture_sha256=loaded_sha,
+                fixture_frames=frames, callback_count=count, frames=count * block, window_id=window_id,
+                first_outer_index=0, last_outer_index=count - 1, first_cycle_ns=first,
+                last_cycle_ns=last, complete=True, recorder_valid=True, windows_aligned=True,
+                incomplete_reasons=[], clock=dict(mach_timebase_numer=1, mach_timebase_denom=1),
+                callback_entry_file=entry_file, callback_entry_sha256=entry_sha,
+                heard_lane_index=heard, launch_heard_lane_index=heard,
+                observed_heard_lane_mask=1 << heard, heard_lane_fixed=True,
+                heard_output_f32le_file=lanes[heard]['output_f32le_file'],
+                heard_output_f32le_sha256=lanes[heard]['output_f32le_sha256'],
+                lanes=lanes)
+
+class QuadReplay(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.source = self.root / 'source.wav'
+        with wave.open(str(self.source), 'wb') as output:
+            output.setparams((2, 2, 48000, 0, 'NONE', ''))
+            output.writeframes(struct.pack('<hh', 4096, -8192) * (512 * 64 + 3))
+        self.source_pin = sha(self.source.read_bytes())
+        case = make_case(self.root, self.source_pin)
+        self.quad = make_quad(self.root, case, self.source_pin)
+        self.receipt, obs, self.raws, schedule, source, audio, _ = case
+        self.manifest = dict(schema=replay.SCHEMA, producer_sha256=replay.PRODUCER_SHA256,
+                             observed_cell=self.save('observed', obs), audio_map=self.save('audio', audio),
+                             schedule=self.save('schedule', schedule), source_trace=self.save('source', source),
+                             fixture_source=dict(path=str(self.source), sha256=self.source_pin),
+                             quad_evidence=self.save('lane-evidence', self.quad))
+        capture = producer.produce(*case, replay.TOOLS, quad=self.quad, quad_root=self.root,
+                                   fixture_source=self.source, expected_source_sha=self.source_pin)
+        self.item = dict(a2_capture_sha256=sha(capture))
+        self.repin()
+
+    def save(self, name, data):
+        path = self.root / (name + '.json')
+        payload = raw_bytes(data)
+        path.write_bytes(payload)
+        return dict(path=str(path), sha256=sha(payload))
+
+    def repin(self):
+        lanes = [self.save(f'raw-{i}', raw) for i, raw in enumerate(self.raws)]
+        self.manifest['raw_lanes'] = lanes
+        ref = self.save('replay', self.manifest)
+        self.item.update(a2_replay=ref['path'], a2_replay_sha256=ref['sha256'])
+        self.receipt.update(a2_replay_sha256=ref['sha256'], a2_raw_lane_sha256=[r['sha256'] for r in lanes])
+
+    def check(self):
+        return replay.verify(self.receipt, self.item, read_json=gate.read_json,
+                             read_regular_file=gate.read_regular_file, expected_source_sha=self.source_pin)
+
+    def test_clean_full_quad(self):
+        self.assertEqual(self.check()['a2_raw_lane_sha256'], self.receipt['a2_raw_lane_sha256'])
+
+    def test_missing_or_changed_sibling_is_refused(self):
+        module = replay.load_producer(gate.read_regular_file)
+        module.__file__ = str(self.root / 'produce_live_a2_capture.py')
+        with self.assertRaisesRegex(ValueError, 'physical fixture helper'):
+            module.fixture_tool()
+        (self.root / 'derive_live_fixture.py').write_text('raise AssertionError("must not run")')
+        with self.assertRaisesRegex(ValueError, 'fixture helper SHA-256 mismatch'):
+            module.fixture_tool()
+
+    def test_full_quad_ignores_ambient_fixture_module(self):
+        old = sys.modules.get('derive_live_fixture')
+        sys.modules['derive_live_fixture'] = None
+        try:
+            result = self.check()
+        finally:
+            if old is None:
+                del sys.modules['derive_live_fixture']
+            else:
+                sys.modules['derive_live_fixture'] = old
+        self.assertEqual(len(set(result['a2_raw_lane_sha256'])), 4)
+        self.assertEqual(result['a2_producer_sha256'], replay.PRODUCER_SHA256)
+
+    def test_distinct_files_with_duplicate_lane_bytes(self):
+        self.raws[3] = self.raws[2]
+        self.repin()
+        with self.assertRaisesRegex(ValueError, 'reused A2 raw lane pin'):
+            self.check()
+
+    def test_spliced_phase_at_48k_64(self):
+        # 0,1,1,0 has individually legal steps and prefixes but cannot result
+        # from one phase. Keep quad rows and all raw pins consistent.
+        rows = self.raws[3]['callbacks']
+        lane = self.quad['lanes'][3]
+        path = self.root / lane['callbacks_file']
+        lines = [json.loads(line) for line in path.read_bytes().splitlines()]
+        for trace in (rows, lines):
+            trace[2]['after']['gpu_blocks'] += 1
+            trace[3]['before']['gpu_blocks'] += 1
+        data = b''.join(raw_bytes(line) + b'\n' for line in lines)
+        path.write_bytes(data)
+        lane['callbacks_sha256'] = sha(data)
+        self.manifest['quad_evidence'] = self.save('lane-evidence', self.quad)
+        self.repin()
+        with self.assertRaisesRegex(ValueError, 'continuous resampler phase'):
+            self.check()
+
+    def test_oversized_quad_callback_file(self):
+        path = self.root / self.quad['callback_entry_file']
+        with path.open('ab') as out:
+            out.truncate(3 * 1024 * 1024)
+        self.quad['callback_entry_sha256'] = sha(path.read_bytes())
+        self.manifest['quad_evidence'] = self.save('lane-evidence', self.quad)
+        self.repin()
+        with self.assertRaisesRegex(ValueError, 'quad evidence exceeds size limit'):
+            self.check()
+
+
+if __name__ == '__main__':
+    unittest.main()

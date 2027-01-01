@@ -1797,10 +1797,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         path = self.root / f"changed-{key}.json"
         return {**item, key: str(path), key + "_sha256": save(path, data)}
 
-    # These short identity-only fixtures predate the full raw windows. The
-    # pinned producer and CLI are exercised separately in test_live_a2_replay.
-    @mock.patch.object(gate.live_a2_replay, "verify", return_value={})
-    def test_v005_standalone_a2_requires_four_processors_in_one_process(self, replay):
+    def test_v005_standalone_a2_requires_four_processors_in_one_process(self):
         self.select_successor()
         # Leave setUp's synthetic v0.0.4 VST3 intact and prepare all five v0.0.5 products.
         gate.INSTALLED["VST3"] = self.root / "v005" / self.bundle.name
@@ -1810,8 +1807,12 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             single, item, plugin = self.collection(tier, cells=cells, version="0.0.5")
             verify = partial(gate.verify, self.approved, a2_tier=tier, evidence=self.args)
             with self.subTest(tier=tier, case="unchanged layouts"):
-                self.assertTrue(verify(single)["realtime_a2_claim"])
-                self.assertTrue(verify(plugin)["realtime_a2_claim"])
+                # These short identity fixtures must clear the layout checks,
+                # then stop at the missing raw evidence. Full replay uses real
+                # windows in test_live_a2_quad_replay.
+                for valid_layout in (single, plugin):
+                    with self.assertRaisesRegex(ValueError, "raw lane pins"):
+                        verify(valid_layout)
             for name, unchanged in (("one Standalone", single), ("four VST3", plugin)):
                 # Additional identity fields belong only to explicit four-lane Standalone.
                 for key, array, reason in (("receipt", "a2_instance_bindings", "one stage per instance"),
@@ -1836,8 +1837,9 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 return verify(self.changed_item(changed, "a2_capture", c))
 
             with self.subTest(tier=tier, case="one owner"):
-                self.assertTrue(check(receipt, capture)["realtime_a2_claim"])
-                self.assertEqual(replay.call_args.args[0], receipt)
+                gate.live_a2_capture.verify(capture, receipt, require_processor_ids=True)
+                with self.assertRaisesRegex(ValueError, "raw lane pins"):
+                    check(receipt, capture)
             for field, values, reason in (
                     ("process_id", range(owner, owner + 4), "loaded app process"),
                     ("process_id", [owner + 1] * 4, "loaded app process"),
@@ -1898,7 +1900,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             result = check(item)
         self.assertEqual(result["a2_capture_sha256"], item["a2_capture_sha256"])
         self.assertEqual([call for call in reader.call_args_list if call.args[0] == path],
-                         [mock.call(path, item["a2_capture_sha256"])])
+                         [mock.call(path, item["a2_capture_sha256"], role="a2_capture")])
         with self.assertRaisesRegex(ValueError, "cell input fields"):
             check(dict(item, a2_tier="A2Full"))
         receipt = json.loads(Path(item["receipt"]).read_bytes())

@@ -225,12 +225,13 @@ def _check_row(row, label, *, rate, channels=2):
 
 
 def verify(record_path: Path, out_dir: Path, source_path: Path | None = None, *, rebuild: bool = False,
-           expected_sha256: str = PINNED_FIXTURE_SHA256):
+           expected_sha256: str = PINNED_FIXTURE_SHA256, read_bytes=None):
     """Refuse unless every derived file matches its record. With a source, also rederive and compare.
 
     Every rate, channel count and frame count in the record must be an exact integer, must be the
     one this chain defines, and must agree with the bytes of the file it describes."""
-    record = json.loads(record_path.read_text())
+    read = read_bytes if read_bytes is not None else Path.read_bytes
+    record = json.loads(read(record_path))
     if not isinstance(record, dict) or record.get("schema") != SCHEMA or not _same(record.get("method"), METHOD):
         raise FixtureError("the record is not this tool's schema and method")
     original = record.get("original")
@@ -252,7 +253,7 @@ def verify(record_path: Path, out_dir: Path, source_path: Path | None = None, *,
         path = out_dir / name
         if path.resolve().parent != out_dir.resolve() or not path.is_file():
             raise FixtureError(f"{name} must be a regular file inside the output directory")
-        data = path.read_bytes()  # The only read of this file: it is hashed, validated and compared from this buffer.
+        data = read(path)  # The only read of this file: it is hashed, validated and compared from this buffer.
         payloads[row["file"]] = data
         if sha256(data) != row["sha256"]:
             raise FixtureError(f"{row['file']} does not match the record's SHA-256")
@@ -260,7 +261,7 @@ def verify(record_path: Path, out_dir: Path, source_path: Path | None = None, *,
         if (rate, channels, frames) != (row["sample_rate"], row["channels"], row["frames"]):
             raise FixtureError(f"{row['file']} does not match the record's rate, channels or frame count")
     if source_path is not None:
-        source = source_path.read_bytes()
+        source = read(source_path)
         rate, channels, samples = check_source(source, expected_sha256)
         if (sha256(source), rate, channels, len(samples[0])) != (
                 original["sha256"], original["sample_rate"], original["channels"], original["frames"]):

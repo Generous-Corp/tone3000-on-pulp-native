@@ -24,6 +24,7 @@ import a2_release_timing
 from stage_a2_calibration import RELEASE_A2_PAIRS
 import live_a2_capture
 import live_a2_replay
+import live_a2_evidence as private
 import validate_v004 as installer
 from live_receipt_schema import (
     BLOCK_SIZES, INSTANCE_COUNTS, MAX_FUTURE_SKEW, MAX_RECEIPT_AGE,
@@ -118,15 +119,12 @@ def check_a2_worker(status, stages=1):
             "the approved timing evidence does not cover that worker")
 
 
-def read_json(path: Path, pin=None):
+def read_json(path: Path, pin=None, *, role="evidence JSON", limit=private.JSON_LIMIT):
     """Use the same checked bytes for hashing and parsing."""
-    entry = path.lstat()
-    require(stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1,
-            f"expected a single-link regular file at {path}")
-    data = read_regular_file(path, entry)
+    data = private.bounded(path, limit, role, reader=read_regular_file, absolute=False)
     if pin is not None:
         require(hashlib.sha256(data).hexdigest() == digest_value(pin, "SHA-256"),
-                f"SHA-256 mismatch at {path}")
+                f"SHA-256 mismatch for {role}")
     result = json.loads(data, object_pairs_hook=installer.unique_fields)
     json.dumps(result, allow_nan=False)
     return result
@@ -618,7 +616,7 @@ def _verify(approved, item, a2_binding):
     def pinned(name):
         path = Path(text_value(item.get(name), name))
         pin = digest_value(item.get(name + "_sha256"), name + " SHA-256")
-        return object_value(read_json(path, pin), name)
+        return object_value(read_json(path, pin, role=name), name)
 
     manifest, receipt = pinned("manifest"), pinned("receipt")
     provenance = check_provenance(approved, manifest, receipt)
@@ -675,7 +673,8 @@ def _verify(approved, item, a2_binding):
                  item["signin_record_sha256"], fmt)
     if a2_binding is not None:
         live_a2_capture.verify(pinned("a2_capture"), receipt, require_processor_ids=require_processor_ids)
-    replay = (live_a2_replay.verify(receipt, item, read_json=read_json, read_regular_file=read_regular_file)
+    replay = (live_a2_replay.verify(receipt, item, read_json=read_json, read_regular_file=read_regular_file,
+                                    expected_source_sha=PINNED_FIXTURE_SHA256)
               if replay_required else {})
     return {
         **replay,
@@ -770,7 +769,7 @@ def main(argv=None):
         if args.collection is not None:
             require(not item, "cannot mix collection and single-cell options")
             pin = digest_value(args.collection_sha256, "collection SHA-256")
-            entries = read_json(args.collection, pin)
+            entries = read_json(args.collection, pin, role="collection")
             result = verify_collection(approved, entries, a2_tier=args.a2_tier, evidence=evidence)
             result["collection_sha256"] = pin
         else:
@@ -779,7 +778,11 @@ def main(argv=None):
         result.update(installer_receipt_sha256=args.installer_receipt_sha256, package_sha256=approved.package_sha256)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError,
             OverflowError, ExpatError, plistlib.InvalidFileException, EOFError) as error:
-        sys.exit(f"FAIL: {error}")
+        # Avoid printing paths from OS errors, decoder failures or supplied fields.
+        message = str(error)
+        if not isinstance(error, ValueError) or "/" in message or "\\" in message or "\n" in message:
+            message = "invalid or unavailable live evidence"
+        sys.exit(f"FAIL: {message}")
     print(json.dumps(result, sort_keys=True))
 
 

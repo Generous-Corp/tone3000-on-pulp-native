@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib
 import json
 import math
 from pathlib import Path
 import re
 import struct
 import sys
+from types import ModuleType
+
+import live_a2_capture
+import live_a2_evidence as private
 
 FORMATS = {"Standalone": "coreaudio_planned_wake", "AU": "logic_engine",
            "VST3": "reaper_engine", "CLAP": "reaper_engine", "AAX": "pro_tools_engine"}
@@ -62,19 +65,18 @@ def finite_f32(data: bytes) -> bool:
 def no_duplicates(pairs: list[tuple[str, object]]) -> dict:
     result = {}
     for key, value in pairs:
-        require(key not in result, f"duplicate JSON key {key}")
+        require(key not in result, "duplicate JSON key")
         result[key] = value
     return result
 
 
-def read_pinned(path: Path, pin: str) -> dict:
-    require(DIGEST.fullmatch(pin) is not None and path.is_file() and not path.is_symlink(),
-            f"invalid pin/path for {path}")
-    raw = path.read_bytes()
-    require(sha(raw) == pin, f"SHA-256 differs for {path}")
+def read_pinned(path: Path, pin: str, role="evidence", limit=private.JSON_LIMIT) -> dict:
+    require(DIGEST.fullmatch(pin) is not None, "invalid evidence pin")
+    raw = private.bounded(path, limit, role)
+    require(sha(raw) == pin, f"SHA-256 differs for {role}")
     value = json.loads(raw, object_pairs_hook=no_duplicates,
-                       parse_constant=lambda value: require(False, f"nonfinite JSON {value}"))
-    require(type(value) is dict, f"expected JSON object in {path}")
+                       parse_constant=lambda value: require(False, "nonfinite JSON"))
+    require(type(value) is dict, f"expected JSON object in {role}")
     return value
 
 
@@ -103,7 +105,7 @@ def positive_digest(value: object, label: str) -> str:
     return value
 
 
-def validate_identity(observed: dict, receipt: dict) -> tuple[dict, list[dict]]:
+def validate_identity(observed: dict, receipt: dict, expected_source_sha: str) -> tuple[dict, list[dict]]:
     exact(observed, {"schema", "cell", "process_id", "module_path", "lanes"}, "observed cell")
     require(observed["schema"] == "tone3000.raw-live-cell.v1", "wrong observed-cell schema")
     cell = observed["cell"]
@@ -118,7 +120,7 @@ def validate_identity(observed: dict, receipt: dict) -> tuple[dict, list[dict]]:
     require(fmt in FORMATS and cell["instance_count"] in (1, 4), "unsupported A2 cell format/width")
     variant = cell["a2_model_variant"]
     require(variant in MODEL_IDS and cell["a2_model_id"] == MODEL_IDS[variant] and
-            cell["model_sha256"] == MODEL_SHA and cell["fixture_sha256"] == INPUT_SHA and
+            cell["model_sha256"] == MODEL_SHA and cell["fixture_sha256"] == expected_source_sha and
             cell["a2_calibration_record"] ==
             f"Mac17,7-26C62-{'lite' if variant == 'A2Lite' else 'full'}.json",
             "A2 model/fixture/calibration identity mismatch")
@@ -151,6 +153,7 @@ def validate_audio(audio: dict, lanes: list[dict], cell: dict, count: int) -> di
             "wrong audio encoding/schema")
     require(type(audio["lanes"]) is list and len(audio["lanes"]) == len(lanes), "audio lane count")
     expected_bytes = count * cell["block_size"] * 2 * 4
+    require(0 < expected_bytes <= private.PCM_LIMIT, "audio exceeds window limit")
     all_hashes = []
     buffers = {}
     for index, entry in enumerate(audio["lanes"]):
@@ -159,9 +162,7 @@ def validate_audio(audio: dict, lanes: list[dict], cell: dict, count: int) -> di
         for role, target in (("input", "excitation_sha256"), ("output", "output_sha256")):
             path = Path(entry[f"{role}_path"])
             digest = positive_digest(entry[f"{role}_sha256"], "audio")
-            require(path.is_absolute() and path.is_file() and not path.is_symlink(),
-                    f"audio {role} path invalid")
-            data = path.read_bytes()
+            data = private.bounded(path, expected_bytes, f"lane {index} {role} audio")
             require(len(data) == expected_bytes and finite_f32(data) and
                     sha(data) == digest == lanes[index][target],
                     f"audio {role} bytes/pin mismatch")
@@ -170,11 +171,9 @@ def validate_audio(audio: dict, lanes: list[dict], cell: dict, count: int) -> di
     require(len(set(all_hashes)) == len(all_hashes), "lane input/output audio hashes alias")
     mix_path = Path(audio["mix_path"])
     mix_sha = positive_digest(audio["mix_sha256"], "mix audio")
-    require(mix_path.is_absolute() and mix_path.is_file() and not mix_path.is_symlink(),
-            "rendered mix path invalid")
     mix = buffers.get(mix_path)
     if mix is None:
-        mix = mix_path.read_bytes()
+        mix = private.bounded(mix_path, expected_bytes, "rendered mix")
     require(len(mix) == expected_bytes and finite_f32(mix) and
             sha(mix) == mix_sha == cell["rendered_output_sha256"],
             "rendered mix bytes/pin mismatch")
@@ -357,15 +356,15 @@ def validate_raw(raws: list[dict], cell: dict, observed: dict, lanes: list[dict]
 
 
 def quad_file(root: Path, name: object, digest: object,
-              buffers: dict[Path, bytes]) -> tuple[Path, bytes]:
+              buffers: dict[Path, bytes], limit: int) -> tuple[Path, bytes]:
     require(type(name) is str and Path(name).name == name and name not in ("", ".", ".."),
             "quad evidence filename is not local")
     path = root / name
-    require(path.is_file() and not path.is_symlink(), "quad evidence file missing or symlinked")
     data = buffers.get(path)
     if data is None:
-        data = path.read_bytes()
+        data = private.bounded(path, limit, "quad evidence")
         buffers[path] = data
+    require(len(data) <= limit, "quad evidence exceeds size limit")
     require(sha(data) == positive_digest(digest, "quad file"), "quad evidence file/pin mismatch")
     return path, data
 
@@ -373,7 +372,7 @@ def quad_file(root: Path, name: object, digest: object,
 def quad_jsonl(root: Path, name: object, digest: object, count: int,
                buffers: dict[Path, bytes]) -> list[dict]:
     rows = []
-    for line in quad_file(root, name, digest, buffers)[1].splitlines():
+    for line in quad_file(root, name, digest, buffers, private.QUAD_ROWS_LIMIT)[1].splitlines():
         row = json.loads(line, object_pairs_hook=no_duplicates,
                          parse_constant=lambda value: require(False, f"nonfinite JSON {value}"))
         require(type(row) is dict, "quad callback row is not an object")
@@ -382,17 +381,28 @@ def quad_jsonl(root: Path, name: object, digest: object, count: int,
     return rows
 
 
+FIXTURE_TOOL_SHA256 = "26af3840852a97020f45f3a6da399afb0a4c73824f7d0ea5c77fb6b821a9334e"
+
+
+def fixture_tool():
+    # The caller may select evidence, never Python code or cached bytecode.
+    path = Path(__file__).resolve().with_name("derive_live_fixture.py")
+    source = private.bounded(path, private.CODE_LIMIT, "fixture helper")
+    require(sha(source) == FIXTURE_TOOL_SHA256, "fixture helper SHA-256 mismatch")
+    module = ModuleType("derive_live_fixture")
+    module.__file__ = str(path)
+    exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)
+    return module
+
+
 def validate_fixture_chain(cell: dict, quad: dict, tools_dir: Path,
                            source_path: Path | None, record_path: Path | None,
                            record_sha: str | None, derived_dir: Path | None,
                            expected_source_sha: str) -> tuple[list[float], list[float]]:
-    require(source_path is not None and source_path.is_file() and not source_path.is_symlink() and
-            positive_digest(expected_source_sha, "original fixture") == expected_source_sha,
-            "missing independently pinned original fixture")
-    source_bytes = source_path.read_bytes()
+    require(source_path is not None, "missing original fixture")
+    source_bytes = private.bounded(source_path, private.SOURCE_LIMIT, "original fixture")
     require(sha(source_bytes) == expected_source_sha, "original fixture bytes differ from independent pin")
-    sys.path.insert(0, str(tools_dir))
-    derive = importlib.import_module("derive_live_fixture")
+    derive = fixture_tool()
     rate = cell["sample_rate"]
     if rate == 48000:
         require(record_path is None and record_sha is None and derived_dir is None,
@@ -404,22 +414,17 @@ def validate_fixture_chain(cell: dict, quad: dict, tools_dir: Path,
                           for channel in samples])
     else:
         require(rate in (44100, 96000) and record_path is not None and
-                record_path.is_file() and not record_path.is_symlink() and
-                derived_dir is not None and derived_dir.is_dir() and
-                record_sha is not None and sha(record_path.read_bytes()) ==
-                positive_digest(record_sha, "derivation record"),
-                "missing pinned fixture derivation record")
+                derived_dir is not None and record_sha is not None, "missing fixture derivation record")
+        record_bytes = private.bounded(record_path, private.REPLAY_LIMIT, "fixture derivation")
+        require(sha(record_bytes) == record_sha, "fixture derivation SHA-256 mismatch")
+        payloads = {source_path: source_bytes, record_path: record_bytes}
+        for target in derive.TARGETS:
+            path = derived_dir / f"fixture-{target}.wav"
+            payloads[path] = private.bounded(path, private.DERIVED_LIMIT, "derived fixture")
         record = derive.verify(record_path, derived_dir, source_path, rebuild=True,
-                               expected_sha256=expected_source_sha)
-        require(sha(source_path.read_bytes()) == expected_source_sha and
-                sha(record_path.read_bytes()) == record_sha,
-                "fixture source or record changed during rebuild")
-        selected = next((row for row in record["derived"] if row["sample_rate"] == rate), None)
-        require(selected is not None and type(selected["file"]) is str and
-                Path(selected["file"]).name == selected["file"], "derived fixture row missing")
-        loaded_path = derived_dir / selected["file"]
-        require(loaded_path.is_file() and not loaded_path.is_symlink(), "derived fixture file missing")
-        loaded = loaded_path.read_bytes()
+                               expected_sha256=expected_source_sha, read_bytes=payloads.__getitem__)
+        selected = next(row for row in record["derived"] if row["sample_rate"] == rate)
+        loaded = payloads[derived_dir / selected["file"]]
         loaded_sha, frames = selected["sha256"], selected["frames"]
         require(sha(loaded) == loaded_sha and len(loaded) == 44 + frames * 8,
                 "loaded fixture changed after derivation replay")
@@ -534,9 +539,9 @@ def validate_quad(quad: dict | None, root: Path | None, raws: list[dict], audio:
                 "quad lane excitation route differs from fixture path")
         for role, target in (("input", "input"), ("output", "output")):
             pcm, payload = quad_file(root, lane.get(f"{role}_f32le_file"),
-                                     lane.get(f"{role}_f32le_sha256"), buffers)
+                                     lane.get(f"{role}_f32le_sha256"), buffers, count * block * 8)
             wav, wave = quad_file(root, lane.get(f"{role}_wav_file"),
-                                  lane.get(f"{role}_wav_sha256"), buffers)
+                                  lane.get(f"{role}_wav_sha256"), buffers, count * block * 8 + 44)
             require(number(lane.get(f"{role}_f32le_frames"), "quad PCM frames") == count * block and
                     number(lane.get(f"{role}_f32le_channels"), "quad PCM channels") == 2 and
                     pcm == Path(audio["lanes"][index][f"{target}_path"]) and
@@ -600,7 +605,9 @@ def produce(receipt: dict, observed: dict, raws: list[dict], schedule: dict,
             fixture_source: Path | None = None, fixture_record: Path | None = None,
             fixture_record_sha: str | None = None, fixture_derived_dir: Path | None = None,
             expected_source_sha: str | None = None) -> bytes:
-    cell, lanes = validate_identity(observed, receipt)
+    if expected_source_sha is None:
+        expected_source_sha = INPUT_SHA
+    cell, lanes = validate_identity(observed, receipt, expected_source_sha)
     require(schedule.get("source_artifact_sha256") == source_sha, "schedule source digest mismatch")
     count = number(schedule.get("callback_count"), "callback count", 1)
     buffers = validate_audio(audio, lanes, cell, count)
@@ -608,16 +615,14 @@ def produce(receipt: dict, observed: dict, raws: list[dict], schedule: dict,
     lane_rows = validate_raw(raws, cell, observed, lanes, cycles)
     validate_quad(quad, quad_root, raws, audio, cell, observed, cycles, buffers,
                   tools_dir, fixture_source, fixture_record, fixture_record_sha,
-                  fixture_derived_dir, INPUT_SHA if expected_source_sha is None else expected_source_sha)
+                  fixture_derived_dir, expected_source_sha)
     capture = dict(cell)
     capture.update(schema="tone3000.live-a2-capture.v1", process_id=observed["process_id"],
                    module_path=observed["module_path"], callback_count=count,
                    frames=count * cell["block_size"], monotonic_epoch_ns=schedule["monotonic_epoch_ns"],
                    lanes=lane_rows)
-    sys.path.insert(0, str(tools_dir))
-    verifier = importlib.import_module("live_a2_capture")
-    verifier.verify(capture, receipt, require_processor_ids=(cell["format"] == "Standalone" and
-                                                            cell["instance_count"] == 4))
+    quad_cell = cell["format"] == "Standalone" and cell["instance_count"] == 4
+    live_a2_capture.verify(capture, receipt, require_processor_ids=quad_cell)
     return (json.dumps(capture, sort_keys=True, separators=(",", ":")) + "\n").encode()
 
 
@@ -646,10 +651,12 @@ def main() -> int:
     schedule = read_pinned(args.schedule, args.schedule_sha256)
     source = read_pinned(args.source_trace, args.source_trace_sha256)
     audio = read_pinned(args.audio_map, args.audio_map_sha256)
-    raws = [read_pinned(path, pin) for path, pin in zip(args.raw_lane, args.raw_lane_sha256, strict=True)]
+    raws = [read_pinned(path, pin, "raw processor lane", private.RAW_LIMIT)
+            for path, pin in zip(args.raw_lane, args.raw_lane_sha256, strict=True)]
     require((args.quad_evidence is None) == (args.quad_evidence_sha256 is None),
             "quad evidence path/pin pair incomplete")
-    quad = read_pinned(args.quad_evidence, args.quad_evidence_sha256) if args.quad_evidence else None
+    quad = (read_pinned(args.quad_evidence, args.quad_evidence_sha256, "quad evidence", private.REPLAY_LIMIT)
+            if args.quad_evidence else None)
     require((args.fixture_source is None) == (args.fixture_source_sha256 is None) and
             (args.fixture_derivation_record is None) == (args.fixture_derivation_record_sha256 is None),
             "fixture source/derivation pin pair incomplete")
@@ -668,6 +675,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (ValueError, KeyError, OSError, UnicodeError, TypeError) as error:
-        print(f"live_a2_capture_producer=failed reason={error}", file=sys.stderr)
+    except (ValueError, KeyError, OSError, TypeError, IndexError, AttributeError, OverflowError, RecursionError):
+        print("live_a2_capture_producer=failed invalid capture evidence", file=sys.stderr)
         raise SystemExit(1)

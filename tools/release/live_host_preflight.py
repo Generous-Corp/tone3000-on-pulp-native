@@ -271,12 +271,14 @@ def check_inputs(args):
     if standalone_lanes:
         report["standalone_four_lane"] = {"marker": QUAD_LANES_MARKER.decode(), "status": "present_in_module"}
     if a2_tier is not None:
-        gate.live_a2_replay.checked_source(gate.read_regular_file)
+        producer = gate.live_a2_replay.load_producer(gate.read_regular_file)
+        producer.fixture_tool()
         report.update(
             a2_tier=a2_tier,
             a2_capture={"required": True, "status": "pending"},
             a2_replay={"required": True, "schema": gate.live_a2_replay.SCHEMA,
                        "producer_sha256": gate.live_a2_replay.PRODUCER_SHA256,
+                       "fixture_tool_sha256": producer.FIXTURE_TOOL_SHA256,
                        "input_fields": [*gate.live_a2_replay.INPUTS, "raw_lanes"],
                        "lane_pins": "a2_raw_lane_sha256 in instance order",
                        "quad_fields": ["quad_evidence", "fixture_source"],
