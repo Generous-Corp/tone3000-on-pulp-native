@@ -91,7 +91,10 @@ private:
 
 public:
   // Control thread. Allocate and touch all storage before publishing it.
-  bool arm(std::uint64_t earliestNs, std::uint32_t rate, std::uint32_t frames) {
+  template<class BeforePublish>
+  bool arm(std::uint64_t earliestNs, std::uint32_t rate, std::uint32_t frames,
+           BeforePublish beforePublish) {
+    static_assert(std::is_nothrow_invocable_r_v<bool, BeforePublish&>);
     if (!earliestNs || (rate != 44100 && rate != 48000 && rate != 96000) ||
         (frames != 32 && frames != 64 && frames != 128)) return false;
     auto next = std::make_unique<Window>();
@@ -107,8 +110,16 @@ public:
     }
     ++ticket_;
     window_ = std::move(next);
+    if (!beforePublish()) {
+      window_.reset();
+      state_.store(empty, std::memory_order_release);
+      return false;
+    }
     state_.store(ticket_, std::memory_order_release);
     return true;
+  }
+  bool arm(std::uint64_t earliestNs, std::uint32_t rate, std::uint32_t frames) {
+    return arm(earliestNs, rate, frames, []() noexcept { return true; });
   }
 
   // Control thread only. A partial window remains identifiable by count.
@@ -123,6 +134,7 @@ public:
   }
 
   bool idle() const noexcept { return state_.load(std::memory_order_relaxed) == empty; }
+  bool finished() const noexcept { return state_.load(std::memory_order_acquire) == complete; }
 
   // One audio writer. The token remains on the callback stack. An early
   // return keeps an invalid entry instead of silently skipping a callback.

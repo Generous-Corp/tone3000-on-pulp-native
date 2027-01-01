@@ -25,7 +25,6 @@
 #include <thread>
 #include <cmath>
 #include <filesystem>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -337,10 +336,12 @@ public:
     // A failed capture is still useful for diagnosis. Its counters cannot be
     // attributed to the armed model if the rig changed during the window.
     bool singleRig = false;
-    bool exportBoundaryFailed = false; // Export filename only; not a raw schema field.
+    bool exportArmRaceFailed = false; // Export filename only; not a raw schema field.
     std::unique_ptr<a2::CallbackWindow::Window> timing;
   };
-  bool armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGeneration = 0);
+  bool armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGeneration = 0,
+                    std::chrono::steady_clock::time_point deadline =
+                        std::chrono::steady_clock::time_point::max());
   // Audio-thread safe. A host driving several processors from one callback
   // stores that callback's entry time here before it calls process(), and 0 when
   // no shared capture is running. It only decides where a capture window starts.
@@ -490,24 +491,23 @@ public:
     // A host that drives several processors from one callback (the four-lane
     // Standalone) gives them one shared entry stamp, so every window starts at
     // the same callback. Zero, the default, reads this processor's own clock.
-    bool captureCycleDiscontinuity = false;
-    const bool coordinatedCapture = captureExportEnabled_.load(std::memory_order_relaxed) &&
-                                    !captureExportSuspended_.load(std::memory_order_relaxed) &&
-                                    captureExportStartSample_ >= 0;
-    const bool captureCycleAllowed = !coordinatedCapture ||
-        observeCaptureCycle(context, output.num_samples(), captureCycleDiscontinuity);
-    const auto beginNow = [this, &captureNow, captureCycleAllowed]() noexcept {
-      if (!captureCycleAllowed) return std::uint64_t{0};
+    const auto beginNow = [this, &captureNow]() noexcept {
       const auto shared = captureEntryNs_.load(std::memory_order_relaxed);
       return shared == a2::stopEntryStamp ? 0 : shared ? shared : captureNow();
     };
+    if (captureExportArmedGeneration_.load(std::memory_order_acquire) != 0 &&
+        !callbackWindow_.finished() &&
+        (!context.is_realtime() || context.reset_requested || context.transport_jump ||
+         context.timing.discontinuity))
+      captureExportWindowFailed_.store(true, std::memory_order_release);
     auto capture = callbackWindow_.begin(beginNow);
-    if (coordinatedCapture && captureCycleAllowed && !capture &&
-        !captureExportWindowStarted_.load(std::memory_order_relaxed) &&
-        context.position_samples == captureExportStartSample_)
-      captureExportBoundaryFailed_.store(true, std::memory_order_release);
-    if (capture && coordinatedCapture)
-      captureExportWindowStarted_.store(true, std::memory_order_release);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    if (capture && testCaptureWriterPause_.load(std::memory_order_acquire)) {
+      testCaptureWriterReached_.store(true, std::memory_order_release);
+      for (int i = 0; i < 2000 && testCaptureWriterPause_.load(std::memory_order_acquire); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+#endif
     if (capture) {
       // The shared stamp only gated the window and names the cycle. This lane's start is its own reading.
       auto& row = capture.block();
@@ -540,7 +540,7 @@ public:
       row.sampleRate = context.sample_rate;
       row.frames = output.num_samples();
       row.realtime = realtimeBlock;
-      row.discontinuity = captureCycleDiscontinuity || context.timing.discontinuity || context.reset_requested ||
+      row.discontinuity = context.timing.discontinuity || context.reset_requested ||
                           context.transport_jump || context.is_bypassed ||
                           context.is_tail_drain;
       row.before = captureDelivery(*read.rig);
@@ -1105,6 +1105,16 @@ private:
 
   a2::CallbackWindow::Delivery captureDelivery(const Rig& rig) const noexcept {
     a2::CallbackWindow::Delivery delivery;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    if (testCaptureHealthyDelivery_.load(std::memory_order_relaxed)) {
+      delivery.gpuBlocks = 1;
+      delivery.live = true;
+      delivery.fallbackBlocks = testCaptureFallbackBlocks_.load(std::memory_order_relaxed);
+      delivery.dropouts = testCaptureDropouts_.load(std::memory_order_relaxed);
+      delivery.protectedCpuBlocks = testCaptureProtectedCpuBlocks_.load(std::memory_order_relaxed);
+      return delivery;
+    }
+#endif
     if (rig.hasA2Gpu && rig.blocks.size() == 1)
       if (const auto* model = std::get_if<ModelAsset>(&rig.blocks.front().asset))
         delivery = (*model)->stage.a2CallbackDelivery();
@@ -1115,52 +1125,11 @@ private:
   }
 
   void observeCaptureExportDelivery(const Rig& rig, a2::CallbackWindow::Delivery delivery) noexcept {
-    captureExportReadyGeneration_.store(
-        delivery.live && delivery.gpuBlocks > 0 && !delivery.protectedAudio &&
-        (captureExportStartSample_ < 0 ||
-         (captureExportLatestSafeSample_.load(std::memory_order_relaxed) >= 0 &&
-          !captureExportBoundaryFailed_.load(std::memory_order_relaxed)))
-            ? rig.captureGeneration : 0,
-        std::memory_order_release);
-  }
-
-  // Audio callback only. The host sample position is the shared cycle ID;
-  // host time is required as an independent validity signal, never used as a
-  // per-instance threshold. All publications are scalar atomics.
-  bool observeCaptureCycle(const pulp::format::ProcessContext& context, std::size_t frames,
-                           bool& discontinuity) noexcept {
-    const bool valid = context.is_realtime() && context.is_playing && frames > 0 &&
-        context.has_transport(pulp::format::TransportField::HostTime) && context.host_time_ns >= 0 &&
-        context.has_transport(pulp::format::TransportField::SamplePosition) && context.position_samples >= 0 &&
-        !context.reset_requested && !context.transport_jump && !context.timing.discontinuity;
-    const auto position = context.position_samples;
-    const auto previous = captureExportPreviousSample_.exchange(valid ? position : -1,
-                                                               std::memory_order_relaxed);
-    const bool advancing = valid && previous >= 0 && position > previous &&
-        static_cast<std::uint64_t>(position - previous) == frames;
-    discontinuity = !advancing;
-    const bool started = captureExportWindowStarted_.load(std::memory_order_relaxed);
-    if (!context.has_transport(pulp::format::TransportField::HostTime) ||
-        !context.has_transport(pulp::format::TransportField::SamplePosition)) {
-      captureExportBoundaryFailed_.store(true, std::memory_order_release);
-      captureExportLatestSafeSample_.store(std::numeric_limits<std::int64_t>::max(),
-                                          std::memory_order_release);
-      return started;
-    }
-    if (started) {
-      if (!advancing) captureExportBoundaryFailed_.store(true, std::memory_order_release);
-      captureExportLatestSafeSample_.store(advancing ? position : -1, std::memory_order_release);
-      return true; // Retain the offending row; the file is diagnostic.
-    }
-    if (position > captureExportStartSample_ ||
-        (position == captureExportStartSample_ && !advancing)) {
-      captureExportBoundaryFailed_.store(true, std::memory_order_release);
-      captureExportLatestSafeSample_.store(std::numeric_limits<std::int64_t>::max(),
-                                          std::memory_order_release);
-      return false;
-    }
-    captureExportLatestSafeSample_.store(advancing ? position : -1, std::memory_order_release);
-    return position == captureExportStartSample_ && advancing;
+    const auto ready = delivery.live && delivery.gpuBlocks > 0 && !delivery.protectedAudio;
+    if (!ready && captureExportArmedGeneration_.load(std::memory_order_acquire) != 0 &&
+        !callbackWindow_.finished())
+      captureExportWindowFailed_.store(true, std::memory_order_release);
+    captureExportReadyGeneration_.store(ready ? rig.captureGeneration : 0, std::memory_order_release);
   }
 
   struct RigRead {
@@ -1271,13 +1240,10 @@ private:
   int captureExportDirectoryFd_ = -1; // Retained trusted directory, never reopened by pathname.
   std::string captureExportFormat_;
   std::int64_t captureExportInstanceId_ = 0;
-  std::int64_t captureExportStartSample_ = -1; // Optional shared future host cycle.
-  std::atomic<std::int64_t> captureExportPreviousSample_{-1};
-  std::atomic<std::int64_t> captureExportLatestSafeSample_{-1};
-  std::atomic<bool> captureExportBoundaryFailed_{false};
-  std::atomic<bool> captureExportWindowStarted_{false};
   std::atomic<bool> captureExportEnabled_{false};
   std::atomic<std::uint64_t> captureExportReadyGeneration_{0};
+  std::atomic<std::uint64_t> captureExportArmedGeneration_{0};
+  std::atomic<bool> captureExportWindowFailed_{false};
   std::atomic<bool> captureExportSuspended_{false};
   std::mutex captureExportMutex_;
   std::condition_variable captureExportWake_;
@@ -1288,6 +1254,15 @@ private:
   std::atomic<int> testCaptureExportFault_{0};
   std::atomic<int> testCaptureExportCaught_{0};
   std::atomic<bool> testCaptureArmPause_{false}, testCaptureArmReached_{false};
+  std::atomic<bool> testCaptureWorkerArmed_{false};
+  std::atomic<std::chrono::steady_clock::duration::rep> testCaptureArmDeadlineTicks_{0};
+  std::atomic<bool> testCaptureHealthyDelivery_{false};
+  std::atomic<std::uint64_t> testCaptureFallbackBlocks_{0}, testCaptureDropouts_{0},
+      testCaptureProtectedCpuBlocks_{0};
+  std::atomic<bool> testCapturePostArmPause_{false}, testCapturePostArmReached_{false};
+  std::atomic<bool> testCaptureBeforePublishPause_{false}, testCaptureBeforePublishReached_{false};
+  std::atomic<bool> testCaptureBeforePublishRefused_{false};
+  std::atomic<bool> testCaptureWriterPause_{false}, testCaptureWriterReached_{false};
 #endif
   std::uint64_t captureGeneration_ = 0;
   double rigRate_ = 48000.0;

@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <charconv>
 #include <cerrno>
 #include <cstdlib>
 #include <fstream>
@@ -529,6 +528,8 @@ Processor::~Processor() {
 bool Processor::enableA2CaptureExport(std::filesystem::path directory, std::string_view format) {
   // This is only called from an explicit host opt-in, before playback.
   if (captureExportThread_.joinable() || directory.empty() ||
+      std::getenv("TONE3000_A2_CAPTURE_START_SAMPLE") ||
+      std::getenv("TONE3000_A2_CAPTURE_START_NS") ||
       (format != "vst3" && format != "au" && format != "clap" && format != "aax" &&
        format != "standalone")) return false;
 #if defined(_WIN32)
@@ -537,16 +538,6 @@ bool Processor::enableA2CaptureExport(std::filesystem::path directory, std::stri
   try {
     captureExportDirectoryFd_ = openCaptureDirectory(directory);
     if (captureExportDirectoryFd_ < 0) return false;
-    if (const char* shared = std::getenv("TONE3000_A2_CAPTURE_START_SAMPLE"); shared && *shared) {
-      const std::string_view text(shared);
-      const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), captureExportStartSample_);
-      if (error != std::errc{} || end != text.data() + text.size() ||
-          captureExportStartSample_ <= 0) {
-        ::close(captureExportDirectoryFd_);
-        captureExportDirectoryFd_ = -1;
-        return false;
-      }
-    }
     captureExportFormat_ = format;
     static std::atomic<std::int64_t> nextInstance{0};
     captureExportInstanceId_ = ++nextInstance;
@@ -601,19 +592,27 @@ void Processor::runA2CaptureExport() noexcept {
   try {
     bool armed = false;
     std::unique_ptr<A2Capture> captured;
+    const auto started = std::chrono::steady_clock::now();
     for (;;) {
       {
         std::lock_guard lock(captureExportMutex_);
         if (captureExportPending_) captured = std::move(captureExportPending_);
         if (captureExportStop_ || captured) break;
       }
+      // An opt-in worker cannot wait indefinitely for admission or a live GPU
+      // delivery, including while a host activation is suspended. The short
+      // override exists only in the headless test.
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      const auto overrideTicks = testCaptureArmDeadlineTicks_.load(std::memory_order_acquire);
+      const auto deadline = overrideTicks > 0 ?
+          std::chrono::steady_clock::time_point{std::chrono::steady_clock::duration{overrideTicks}} :
+          started + std::chrono::minutes(5);
+#else
+      const auto deadline = started + std::chrono::minutes(5);
+#endif
+      if (!armed && std::chrono::steady_clock::now() >= deadline) { warn(); return; }
       if (!captureExportSuspended_.load(std::memory_order_acquire)) {
         if (!armed) {
-          if (captureExportStartSample_ >= 0 &&
-              captureExportBoundaryFailed_.load(std::memory_order_acquire)) {
-            warn();
-            return;
-          }
           const auto ready = captureExportReadyGeneration_.load(std::memory_order_acquire);
           if (ready != 0) {
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
@@ -625,7 +624,10 @@ void Processor::runA2CaptureExport() noexcept {
 #endif
             const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
-            armed = now > 0 && armA2Capture(static_cast<std::uint64_t>(now), ready);
+            armed = now > 0 && armA2Capture(static_cast<std::uint64_t>(now), ready, deadline);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+            testCaptureWorkerArmed_.store(armed, std::memory_order_release);
+#endif
           }
         } else if ((captured = takeA2Capture())) {
           break;
@@ -634,6 +636,9 @@ void Processor::runA2CaptureExport() noexcept {
           // In that case there is no partial trace to queue; arm the next rig.
           std::lock_guard lock(rigMutex_);
           if (!activeCapture_) armed = false;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+          if (!armed) testCaptureWorkerArmed_.store(false, std::memory_order_release);
+#endif
         }
       }
       std::unique_lock lock(captureExportMutex_);
@@ -693,10 +698,6 @@ void Processor::runA2CaptureExport() noexcept {
 void Processor::release() {
   captureExportSuspended_.store(true, std::memory_order_release);
   captureExportReadyGeneration_.store(0, std::memory_order_release);
-  captureExportPreviousSample_.store(-1, std::memory_order_release);
-  captureExportLatestSafeSample_.store(-1, std::memory_order_release);
-  captureExportBoundaryFailed_.store(false, std::memory_order_release);
-  captureExportWindowStarted_.store(false, std::memory_order_release);
   if (captureExportThread_.joinable()) queueA2CaptureExport(takeA2Capture(true));
   // No rendering during release. Stop any pending promotion before host
   // deactivation and invalidate observations from this activation.
@@ -949,17 +950,21 @@ void Processor::updateLatency() {
   if (latency_.exchange(samples, std::memory_order_relaxed) != samples) flag_latency_changed();
 }
 
-bool Processor::armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGeneration) {
-  std::lock_guard lock(rigMutex_);
+bool Processor::armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGeneration,
+                             std::chrono::steady_clock::time_point deadline) {
+  std::unique_lock lock(rigMutex_, std::defer_lock);
+  if (expectedGeneration) {
+    while (!lock.try_lock()) {
+      if (std::chrono::steady_clock::now() >= deadline) return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  } else {
+    lock.lock();
+  }
   const auto automaticReady = [&] {
-    if (!expectedGeneration || rig_->captureGeneration != expectedGeneration ||
-        captureExportReadyGeneration_.load(std::memory_order_acquire) != expectedGeneration)
-      return false;
-    if (captureExportStartSample_ < 0) return true;
-    const auto position = captureExportLatestSafeSample_.load(std::memory_order_acquire);
-    const auto lead = static_cast<std::int64_t>(std::ceil(rigRate_ * 0.05));
-    return !captureExportBoundaryFailed_.load(std::memory_order_acquire) && position >= 0 &&
-        position < captureExportStartSample_ && captureExportStartSample_ - position >= lead;
+    return expectedGeneration && std::chrono::steady_clock::now() < deadline &&
+        rig_->captureGeneration == expectedGeneration &&
+        captureExportReadyGeneration_.load(std::memory_order_acquire) == expectedGeneration;
   };
   if (!earliestNs || (expectedGeneration && !automaticReady()) ||
       captureExportSuspended_.load(std::memory_order_acquire) ||
@@ -1009,18 +1014,49 @@ bool Processor::armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGen
   result->worker = status.worker;
   result->addedLatency = gpuHostLatency();
   result->reportedLatency = latency_samples();
-  // The worker may have spent time allocating identity and window storage.
-  // Recheck the live generation and host cycle while still holding the rig
-  // mutex, then check again after CallbackWindow's own allocation.
+  // The worker may have spent time allocating identity. Recheck the live
+  // generation while still holding the rig mutex before publishing a ticket.
   if (expectedGeneration && !automaticReady()) return false;
   if (shape != controlShape() || !callbackWindow_.arm(
-          earliestNs, static_cast<std::uint32_t>(rigRate_), a2::ObservedBlock::frames(shape))) return false;
+          earliestNs, static_cast<std::uint32_t>(rigRate_), a2::ObservedBlock::frames(shape),
+          [this, expectedGeneration, &automaticReady]() noexcept {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+            if (testCaptureBeforePublishPause_.load(std::memory_order_acquire)) {
+              testCaptureBeforePublishReached_.store(true, std::memory_order_release);
+              for (int i = 0; i < 2000 && testCaptureBeforePublishPause_.load(std::memory_order_acquire); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+#endif
+            if (expectedGeneration && !automaticReady()) {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+              testCaptureBeforePublishRefused_.store(true, std::memory_order_release);
+#endif
+              return false;
+            }
+            if (expectedGeneration) {
+              captureExportWindowFailed_.store(false, std::memory_order_release);
+              captureExportArmedGeneration_.store(expectedGeneration, std::memory_order_release);
+            }
+            return true;
+          })) return false;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  if (testCapturePostArmPause_.load(std::memory_order_acquire)) {
+    testCapturePostArmReached_.store(true, std::memory_order_release);
+    for (int i = 0; i < 2000 && testCapturePostArmPause_.load(std::memory_order_acquire); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+#endif
   if (expectedGeneration && !automaticReady()) {
-    if (captureExportStartSample_ >= 0)
-      captureExportBoundaryFailed_.store(true, std::memory_order_release);
-    if (callbackWindow_.take(true)) return false;
-    // A callback took the ticket concurrently. Keep its rows but force a
-    // diagnostic filename; never publish the raced window as healthy.
+    captureExportWindowFailed_.store(true, std::memory_order_release);
+    if (callbackWindow_.take(true)) {
+      captureExportArmedGeneration_.store(0, std::memory_order_release);
+      captureExportWindowFailed_.store(false, std::memory_order_release);
+      return false;
+    }
+    // A callback took the published ticket concurrently. The failure now
+    // belongs to this capture, so lifecycle resets and later callbacks
+    // cannot turn the finished window into a healthy export.
+    result->exportArmRaceFailed = true;
   }
   activeCapture_ = std::move(result);
   return true;
@@ -1030,10 +1066,11 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2Capture(bool includeParti
   std::lock_guard lock(rigMutex_);
   auto snapshot = callbackWindow_.take(includePartial);
   if (!snapshot) return {};
+  captureExportArmedGeneration_.store(0, std::memory_order_release);
+  activeCapture_->exportArmRaceFailed |= captureExportWindowFailed_.exchange(false, std::memory_order_acq_rel);
   activeCapture_->singleRig = snapshot->count != 0 &&
       std::all_of(snapshot->blocks.begin(), snapshot->blocks.begin() + snapshot->count,
                   [&](const auto& row) { return row.rigGeneration == activeCapture_->rigGeneration; });
-  activeCapture_->exportBoundaryFailed = captureExportBoundaryFailed_.load(std::memory_order_acquire);
   activeCapture_->timing = std::move(snapshot);
   return std::move(activeCapture_);
 }
@@ -1042,6 +1079,11 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2Capture(bool includeParti
 // Also discard completed, unread windows so they cannot outlive their activation.
 void Processor::cancelA2Capture() {
   callbackWindow_.take(true);
+  captureExportArmedGeneration_.store(0, std::memory_order_release);
+  captureExportWindowFailed_.store(false, std::memory_order_release);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  testCaptureWorkerArmed_.store(false, std::memory_order_release);
+#endif
   activeCapture_.reset();
 }
 
@@ -1289,10 +1331,6 @@ void Processor::prepareRestoredRig(Rig& rig, bool preset) {
 void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   captureExportSuspended_.store(true, std::memory_order_release);
   captureExportReadyGeneration_.store(0, std::memory_order_release);
-  captureExportPreviousSample_.store(-1, std::memory_order_release);
-  captureExportLatestSafeSample_.store(-1, std::memory_order_release);
-  captureExportBoundaryFailed_.store(false, std::memory_order_release);
-  captureExportWindowStarted_.store(false, std::memory_order_release);
   if (captureExportThread_.joinable()) queueA2CaptureExport(takeA2Capture(true));
   std::lock_guard lock(rigMutex_);
   cancelA2Capture();

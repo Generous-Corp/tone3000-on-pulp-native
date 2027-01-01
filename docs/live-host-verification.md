@@ -657,20 +657,16 @@ on the control worker. Four-lane Standalone uses the separate recorder below.
 The opt-in worker takes one 588-callback window at 44.1 kHz or 512 callbacks
 at 48/96 kHz after a prepared, admitted single A2 rig, confirmed host shape
 and a callback that actually observed live GPU delivery with a positive GPU
-count. The worker consumes one nonzero published rig generation; the provider's
-delivery path state stays on the audio thread. For four separate DAW instances,
-set `TONE3000_A2_CAPTURE_START_SAMPLE` to the same positive host transport
-sample position before creating each instance. Choose a threshold ahead of the
-playhead, at least 50 ms of samples after every instance has first reported
-live delivery. The first advancing callback at exactly that position starts
-each window, despite per-instance entry-time skew inside one host cycle.
-The host must report valid host time and valid sample position on every callback;
-host time is retained as observed metadata, not compared to the threshold.
-An unavailable clock, paused position at the threshold, missed threshold,
-loop or relocate during the window refuses or marks the capture failed.
-Without this setting, each instance starts at its own next callback, so its
-local index cannot establish a shared host cycle. This sample threshold gates
-collection; it is not an independently observed planned schedule or deadline proof.
+count. The worker consumes one nonzero published rig generation and refuses
+admission if it has not armed within five minutes; the provider's delivery path
+state stays on the audio thread. Each single instance starts at its own next
+callback after live delivery. `TONE3000_A2_CAPTURE_START_SAMPLE` and the older
+`TONE3000_A2_CAPTURE_START_NS` are retired: setting either variable refuses
+automatic capture. Separate DAW instances do not have a proven common cycle
+origin under host buffering or delay compensation. The shared-context four-lane
+Standalone recorder below supplies the four-lane path. A single-instance raw
+capture is still observed evidence, not an independently planned schedule or
+deadline proof.
 A release, reprepare or destruction
 can preserve a shorter nonempty window. Zero-row lifecycle handoffs are
 discarded so the next activation can arm. A raw file carries model and
