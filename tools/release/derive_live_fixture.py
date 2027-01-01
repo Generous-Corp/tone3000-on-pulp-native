@@ -235,7 +235,12 @@ def verify(record_path: Path, out_dir: Path, source_path: Path | None = None, *,
             raise FixtureError(f"the {target} Hz row's frame count does not follow from the original's")
     payloads = {}
     for row, target in zip(derived, TARGETS):
-        path = out_dir / row["file"]
+        name = f"fixture-{target}.wav"
+        if row.get("file") != name:
+            raise FixtureError(f"the {target} Hz file must be {name}")
+        path = out_dir / name
+        if path.resolve().parent != out_dir.resolve() or not path.is_file():
+            raise FixtureError(f"{name} must be a regular file inside the output directory")
         data = path.read_bytes()  # The only read of this file: it is hashed, validated and compared from this buffer.
         payloads[row["file"]] = data
         if sha256(data) != row["sha256"]:

@@ -46,9 +46,21 @@ STANDALONE_TIER_REASON = (
 # read and pinned by this command, so the marker describes exactly the bytes under test. The live
 # verifier still requires the process and processor IDs in every four-instance receipt and capture.
 QUAD_LANES_MARKER = b"tone3000.standalone-quad-lanes.v1"
-QUAD_LANES_ARGUMENTS = "--a2-lanes 4 --a2-heard-lane 0"
-QUAD_LANES_START = ("For each four-instance row, start the app with the arguments given on that row. One-instance rows "
-                    "use the ordinary launch. Use the app's own settings to stop and restart audio.")
+
+
+def quad_lanes_arguments(tier):
+    tier_option = {"A2Lite": "lite", "A2Full": "full"}[tier]
+    return ("--a2-lanes 4 --a2-heard-lane 0 --model '<pinned-a2-model>' "
+            f"--a2-tier {tier_option} --a2-gpu on --a2-lane-fixture '<fixture-wav>' "
+            "--a2-lane-fixture-sha256 '<fixture-sha256>' --a2-lane-evidence '<evidence-directory>'")
+
+
+QUAD_LANES_START = ("For each four-instance row, start the app with the arguments given on that row. "
+                    "Replace the quoted placeholders with the pinned A2 model path, fixture WAV path, its SHA-256, "
+                    "and an evidence output directory, respectively. For 48000 Hz use the original pinned fixture "
+                    "and its digest; for 44100 or 96000 Hz use the derived fixture for that rate and its digest. "
+                    "Keep paths shell-quoted. One-instance rows use the ordinary launch. "
+                    "Use the app's own settings to stop and restart audio.")
 
 
 def has_quad_lanes_marker(module_bytes):
@@ -232,7 +244,7 @@ def check_inputs(args):
         row = {"sample_rate": rate, "block_size": block, "instance_count": instances,
                "result": "pending", "a1_gpu_observation": on_cpu and instances == 1}
         if a2_tier is not None and standalone_lanes and instances == 4:
-            row["launch_arguments"] = QUAD_LANES_ARGUMENTS  # Only the explicit four-processor rows.
+            row["launch_arguments"] = quad_lanes_arguments(a2_tier)  # Only the explicit four-processor rows.
         if a2_tier is not None and cell in BLOCKED_TIER_CELLS and not standalone_lanes:
             row.update(result="blocked", reason=STANDALONE_TIER_REASON)
         cells.append(row)

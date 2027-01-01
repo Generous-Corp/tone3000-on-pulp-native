@@ -633,7 +633,7 @@ Standalone preflight exits 2 with status `blocked`, retains all 18 rows and mark
 the nine one-instance rows `pending`. Both explicit collections then remain
 blocked at 81 usable cells out of 90 each. With the marker, the nine cells are
 `pending`, the report carries `standalone_four_lane`, and the preflight
-checklist tells the operator to start the app with the arguments given on each four-instance row (`--a2-lanes 4 --a2-heard-lane 0`); one-instance rows carry no such arguments. The marker
+checklist tells the operator to start the app with the complete per-tier arguments given on each four-instance row, replacing the quoted model, fixture, fixture digest and evidence directory placeholders; one-instance rows carry no such arguments. The marker
 only says the app can host four lanes. The receipt verifier still requires a
 positive `process_id` equal to the loaded module's, and a distinct positive
 `processor_id` for each lane, in the binding and in the capture lane.

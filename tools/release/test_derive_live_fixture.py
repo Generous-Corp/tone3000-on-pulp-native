@@ -155,6 +155,19 @@ class RecordContradictions(unittest.TestCase):
         (data["original"] if where is None else data["derived"][where])[key] = value
         return data
 
+    def test_derived_names_and_symlinks_cannot_escape_output_directory(self):
+        for name in ("../fixture-44100.wav", str(self.dir / "fixture-44100.wav")):
+            with self.subTest(name=name), self.assertRaises(tool.FixtureError):
+                self.check(self.mutated(0, "file", name), rebuild=False)
+        fixture = self.dir / "fixture-44100.wav"
+        outside = self.dir.parent / (self.dir.name + "-outside.wav")
+        outside.write_bytes(fixture.read_bytes())
+        self.addCleanup(outside.unlink)
+        fixture.unlink()
+        fixture.symlink_to(outside)
+        with self.assertRaises(tool.FixtureError):
+            self.check(self.clean, rebuild=False)
+
     def test_wrong_values_and_types_in_every_row_are_refused_with_or_without_a_rebuild(self):
         cases = [(None, "sample_rate", 44100), (None, "sample_rate", 48000.0), (None, "sample_rate", True),
                  (None, "sample_rate", "48000"), (None, "sample_rate", None), (None, "channels", 1),

@@ -26,7 +26,7 @@ def build(directory, heard=2, callbacks=4):
     (directory / "callback-entry.jsonl").write_text(rows)
     manifest = {"schema": tool.SCHEMA, "window_id": window, "heard_lane_index": heard, "launch_heard_lane_index": heard, "observed_heard_lane_mask": 1 << heard,
                 "heard_lane_fixed": True,
-                "callback_count": callbacks, "sample_rate": 48000,
+                "callback_count": callbacks, "block_size": 1, "sample_rate": 48000,
                 "first_outer_index": 0, "last_outer_index": callbacks - 1, "callback_entry_file": "callback-entry.jsonl",
                 "callback_entry_sha256": sha(rows.encode()), "lanes": []}
     for lane in range(4):
@@ -68,6 +68,39 @@ class LaneEvidence(unittest.TestCase):
         manifest = tool.check_manifest(self.dir, expected_heard_lane=2)
         self.assertEqual(manifest["heard_output_f32le_sha256"], manifest["lanes"][2]["output_f32le_sha256"])
         self.assertNotEqual(manifest["heard_output_f32le_sha256"], manifest["lanes"][0]["output_f32le_sha256"])
+
+    def test_callback_entry_must_be_canonical_and_inside_the_directory(self):
+        for name in ("../callback-entry.jsonl", str(self.dir / "callback-entry.jsonl")):
+            write(self.dir, dict(self.manifest, callback_entry_file=name))
+            with self.subTest(name=name), self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
+        outside = self.dir.parent / (self.dir.name + "-outside")
+        outside.write_bytes((self.dir / "callback-entry.jsonl").read_bytes())
+        self.addCleanup(outside.unlink)
+        (self.dir / "callback-entry.jsonl").unlink()
+        (self.dir / "callback-entry.jsonl").symlink_to(outside)
+        write(self.dir, self.manifest)
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+
+    def test_repinned_short_recordings_are_rejected_for_each_lane_and_direction(self):
+        for index in range(4):
+            for direction in ("input", "output"):
+                build(self.dir)
+                data = json.loads((self.dir / "lane-evidence.json").read_text())
+                lane = data["lanes"][index]
+                pcm = (self.dir / lane[f"{direction}_f32le_file"]).read_bytes()[:-8]
+                wav = wav_of(pcm)
+                (self.dir / lane[f"{direction}_f32le_file"]).write_bytes(pcm)
+                (self.dir / lane[f"{direction}_wav_file"]).write_bytes(wav)
+                lane[f"{direction}_f32le_sha256"] = sha(pcm)
+                lane[f"{direction}_wav_sha256"] = sha(wav)
+                lane[f"{direction}_f32le_frames"] = 3
+                if index == data["heard_lane_index"] and direction == "output":
+                    point(data, index)
+                write(self.dir, data)
+                with self.subTest(lane=index, direction=direction), self.assertRaisesRegex(tool.EvidenceError, "window frame count"):
+                    tool.check_manifest(self.dir)
 
     def test_pointing_at_another_lane_is_refused_even_after_repinning_the_manifest(self):
         data = dict(self.manifest, heard_lane_index=0, launch_heard_lane_index=0, observed_heard_lane_mask=1)

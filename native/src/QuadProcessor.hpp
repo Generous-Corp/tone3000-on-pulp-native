@@ -213,6 +213,10 @@ public:
   void process(pulp::audio::BufferView<float>& output, const pulp::audio::BufferView<const float>& input,
                pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
                const pulp::format::ProcessContext& context) override {
+    // Read the outer entry before any work in this wrapper; every lane shares it.
+    const auto modeAtEntry = captureMode_.load(std::memory_order_acquire);
+    const auto entryNs = (modeAtEntry == CaptureMode::armed || modeAtEntry == CaptureMode::running) ? nowNs() : 0;
+    const auto entryMachTicks = entryNs ? machTicks() : 0;
     output.clear();
     observe(static_cast<std::uint32_t>(output.num_samples()));
     if (!lanesReady_.load(std::memory_order_acquire) || input.num_channels() != 2 || output.num_channels() != 2 ||
@@ -222,7 +226,7 @@ public:
     }
 
     StandaloneLanes::Inputs inputs{input, input, input, input};
-    auto mode = captureMode_.load(std::memory_order_acquire);
+    auto mode = modeAtEntry;
     std::uint64_t stamp = 0;
     // Once the outer recording has ended, for any reason, no armed lane window may take another callback: the
     // stop stamp is below every window's earliest start, so each lane refuses it until the capture is taken.
@@ -230,7 +234,7 @@ public:
     if (mode == CaptureMode::armed || mode == CaptureMode::running) {
       // One clock reading per callback, shared by every lane's own window, so
       // the windows and the recorder start at the same callback.
-      stamp = nowNs();
+      stamp = entryNs;
       if (mode == CaptureMode::armed && stamp >= captureEarliestNs_.load(std::memory_order_relaxed)) {
         captureCallback_ = 0;
         captureMode_.store(CaptureMode::running, std::memory_order_release);
@@ -259,7 +263,7 @@ public:
     } exitStamp{this, captureCallback_, capturing};
     if (capturing) {
       if (captureCallback_ < entries_.size())
-        entries_[captureCallback_] = {stamp, machTicks(), context.host_time_ns,
+        entries_[captureCallback_] = {stamp, entryMachTicks, context.host_time_ns,
                                       static_cast<std::uint32_t>(output.num_samples()),
                                       context.has_transport(pulp::format::TransportField::HostTime)};
       if (!recorder_.inputViews(captureCallback_, inputs)) {

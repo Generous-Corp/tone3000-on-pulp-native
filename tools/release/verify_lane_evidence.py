@@ -27,6 +27,13 @@ def _read(path: Path) -> bytes:
     return Path(path).read_bytes()
 
 
+def _read_child(directory: Path, name: str) -> bytes:
+    path = directory / name
+    if path.resolve().parent != directory.resolve() or not path.is_file():
+        raise EvidenceError(f"{name} must be a regular file inside the evidence directory")
+    return _read(path)
+
+
 def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -61,7 +68,7 @@ def _consecutive(data: bytes, key, first, count, label, *, lane=None, heard=None
 
 def check_manifest(directory: Path, expected_heard_lane=None):
     directory = Path(directory)
-    manifest = json.loads(_read(directory / "lane-evidence.json"))
+    manifest = json.loads(_read_child(directory, "lane-evidence.json"))
     if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
         raise EvidenceError("not a lane-evidence manifest")
     heard = _uint(manifest.get("heard_lane_index"), "heard_lane_index")
@@ -69,6 +76,7 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     mask = _uint(manifest.get("observed_heard_lane_mask"), "observed_heard_lane_mask")
     rate = _uint(manifest.get("sample_rate"), "sample_rate", minimum=1)
     count = _uint(manifest.get("callback_count"), "callback_count", minimum=1)
+    block_size = _uint(manifest.get("block_size"), "block_size", minimum=1)
     first_outer = _uint(manifest.get("first_outer_index"), "first_outer_index")
     if first_outer != 0:
         raise EvidenceError("outer indices are zero-based: first_outer_index must be 0")
@@ -108,8 +116,8 @@ def check_manifest(directory: Path, expected_heard_lane=None):
         if lane.get("callbacks_file") != f"lane-{index}-callbacks.jsonl":
             raise EvidenceError(f"lane {index} callbacks_file must be lane-{index}-callbacks.jsonl")
         for direction in ("input", "output"):
-            wav = _read(directory / lane[f"{direction}_wav_file"])
-            pcm = _read(directory / lane[f"{direction}_f32le_file"])
+            wav = _read_child(directory, lane[f"{direction}_wav_file"])
+            pcm = _read_child(directory, lane[f"{direction}_f32le_file"])
             if _digest(wav) != lane[f"{direction}_wav_sha256"]:
                 raise EvidenceError(f"lane {index} {direction} WAV does not match its digest")
             if _digest(pcm) != lane[f"{direction}_f32le_sha256"]:
@@ -121,9 +129,11 @@ def check_manifest(directory: Path, expected_heard_lane=None):
             if _uint(lane.get(f"{direction}_f32le_channels"), "channels") != channels or declared != frames \
                     or len(pcm) != 8 * declared:
                 raise EvidenceError(f"lane {index} {direction} payload shape is wrong")
+            if frames != count * block_size:
+                raise EvidenceError(f"lane {index} {direction} does not match the window frame count")
             if direction == "output":
                 pinned_pcm[index] = pcm
-        callbacks = _read(directory / lane["callbacks_file"])
+        callbacks = _read_child(directory, lane["callbacks_file"])
         if _digest(callbacks) != lane["callbacks_sha256"]:
             raise EvidenceError(f"lane {index} callbacks file does not match its digest")
         _consecutive(callbacks, "outer_index", first_outer, count, f"lane {index} callbacks", lane=index)
@@ -136,7 +146,9 @@ def check_manifest(directory: Path, expected_heard_lane=None):
             manifest.get("heard_output_f32le_sha256") != pinned["output_f32le_sha256"] or \
             _digest(pinned_pcm[heard]) != manifest["heard_output_f32le_sha256"]:
         raise EvidenceError("the pinned rendered output is not the heard lane's output")
-    entry = _read(directory / manifest["callback_entry_file"])
+    if manifest.get("callback_entry_file") != "callback-entry.jsonl":
+        raise EvidenceError("callback_entry_file must be callback-entry.jsonl")
+    entry = _read_child(directory, "callback-entry.jsonl")
     if _digest(entry) != manifest["callback_entry_sha256"]:
         raise EvidenceError("the callback entry file does not match its digest")
     _consecutive(entry, "index", first_outer, count, "callback entry", heard=heard)
