@@ -1000,6 +1000,13 @@ Every file in `raw_lanes` must be named exactly `raw.json`. Preserve
 `raw.failed.json`, `raw.partial.json` and `raw.json.partial` as diagnostics.
 Never rename or stage a failed or partial capture as a successful one.
 
+Staging requires a Standalone build that exports all four raw lane files,
+`lane-0-raw-a2.json` through `lane-3-raw-a2.json`. If any file is missing,
+stop and repeat the capture with a build that supports raw export.
+
+Use Python 3.12 or later for staging. The macOS system Python 3.9 cannot
+run this command.
+
 For a complete four-lane Standalone export, retain the originals and copy
 each `lane-N-raw-a2.json` byte for byte to a separate `lane-N/raw.json`
 for N from 0 through 3. Compare each copy against its independently recorded
