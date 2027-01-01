@@ -89,6 +89,14 @@ def check_manifest(directory: Path, expected_heard_lane=None):
         raise EvidenceError("not a lane-evidence manifest")
     if type(manifest.get("complete")) is not bool:
         raise EvidenceError("complete must be a boolean")
+    for flag in ("recorder_valid", "windows_aligned"):
+        if type(manifest.get(flag)) is not bool:
+            raise EvidenceError(f"{flag} must be a boolean")
+    reasons = manifest.get("incomplete_reasons")
+    if not isinstance(reasons, list) or any(type(reason) is not str for reason in reasons):
+        raise EvidenceError("incomplete_reasons must be a list of strings")
+    if manifest["complete"] and (not manifest["recorder_valid"] or not manifest["windows_aligned"] or reasons):
+        raise EvidenceError("complete contradicts the recorder, window alignment or incomplete reasons")
     heard = _uint(manifest.get("heard_lane_index"), "heard_lane_index")
     launch = _uint(manifest.get("launch_heard_lane_index"), "launch_heard_lane_index")
     mask = _uint(manifest.get("observed_heard_lane_mask"), "observed_heard_lane_mask")

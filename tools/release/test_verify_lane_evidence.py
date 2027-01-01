@@ -25,7 +25,7 @@ def build(directory, heard=2, callbacks=4):
     rows = "".join(json.dumps({"index": j, "heard_lane_index": heard, "cycle_ns": j + 1, "observed_entry_steady_ns": j + 1, "frames": 1}) + "\n" for j in range(callbacks))
     (directory / "callback-entry.jsonl").write_text(rows)
     manifest = {"schema": tool.SCHEMA, "window_id": window, "heard_lane_index": heard, "launch_heard_lane_index": heard, "observed_heard_lane_mask": 1 << heard,
-                "heard_lane_fixed": True, "complete": True, "process_id": 1, "first_cycle_ns": 1, "last_cycle_ns": callbacks,
+                "heard_lane_fixed": True, "complete": True, "recorder_valid": True, "windows_aligned": True, "incomplete_reasons": [], "process_id": 1, "first_cycle_ns": 1, "last_cycle_ns": callbacks,
                 "callback_count": callbacks, "block_size": 1, "sample_rate": 48000, "frames": callbacks,
                 "first_outer_index": 0, "last_outer_index": callbacks - 1, "callback_entry_file": "callback-entry.jsonl",
                 "callback_entry_sha256": sha(rows.encode()), "lanes": []}
@@ -244,6 +244,21 @@ class LaneEvidence(unittest.TestCase):
             write(self.dir, data)
             with self.subTest(complete=value), self.assertRaises(tool.EvidenceError):
                 tool.check_manifest(self.dir)
+
+    def test_completion_declarations_cannot_contradict_each_other(self):
+        for field in ("recorder_valid", "windows_aligned"):
+            for value in (False, None, 1, "true"):
+                data = dict(self.manifest, **{field: value})
+                write(self.dir, data)
+                with self.subTest(field=field, value=value), self.assertRaises(tool.EvidenceError):
+                    tool.check_manifest(self.dir)
+        for value in (["incomplete"], None, "incomplete", [1]):
+            write(self.dir, dict(self.manifest, incomplete_reasons=value))
+            with self.subTest(reasons=value), self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
+        write(self.dir, dict(self.manifest, complete=False, recorder_valid=False,
+                             windows_aligned=False, incomplete_reasons=["incomplete"]))
+        tool.check_manifest(self.dir)
 
     def test_process_identity_is_positive_and_shared_by_all_lanes(self):
         for which in range(5):

@@ -786,9 +786,9 @@ void checkMissedCallbackPath() {
   }
   const auto result = quad.takeCapture();
   (void)run(*host, 1, 150);
-  bool cleared = true;
-  for (std::size_t i = 0; i < lanes; ++i) cleared = cleared && quad.lane(i).captureEntryStamp() == 0;
-  check(cleared, "taking the capture clears the stop stamp");
+  bool inhibited = true;
+  for (std::size_t i = 0; i < lanes; ++i) inhibited = inhibited && quad.lane(i).captureEntryStamp() == t3k::QuadProcessor::stopStamp;
+  check(inhibited, "taking the capture keeps idle wrapped lanes inhibited");
   check(result && result->missedCallbacks == 1 && !result->complete, "the missed callback is counted and forces incomplete");
   if (!result) return;
   bool whole = result->entries.size() >= 100;
@@ -955,6 +955,46 @@ void checkPartialArmRollbackThroughArm() {
   check(quad.armCapture(1) && quad.captureActive(), "after the rolled-back arm, the next arm succeeds");
   quad.armLaneHook = nullptr;
   quad.takeLaneHook = nullptr;
+  block = 128;
+}
+
+// Dispatch a real wrapper callback between each simulated GPU window arm.
+void checkCallbacksDuringArm() {
+  block = 64;
+  auto host = makeQuad(true, true);
+  auto& quad = quadOf(*host);
+  (void)run(*host, 40);
+  const auto frames = t3k::A2LaneAudioRecorder::maximumCallbacks * 128 + 3;
+  check(quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1)) && quad.prepareCapture(),
+        "prepare for callbacks interleaved with lane arms");
+  std::array<t3k::a2::CallbackWindow, lanes> windows;
+  const auto begin = [&](std::size_t lane) {
+    return windows[lane].begin([&, lane]() noexcept {
+      // The same clock selection as Processor::process: zero means its own clock.
+      const auto stamp = quad.lane(lane).captureEntryStamp();
+      return stamp == t3k::QuadProcessor::stopStamp ? std::uint64_t{0} : stamp ? stamp : std::uint64_t{1000};
+    });
+  };
+  quad.armLaneHook = [&](std::size_t lane, std::uint64_t earliest) {
+    if (!windows[lane].arm(earliest, rate, block)) return false;
+    (void)run(*host, 1, 40 + lane);
+    for (std::size_t armed = 0; armed <= lane; ++armed) {
+      check(quad.lane(armed).captureEntryStamp() == t3k::QuadProcessor::stopStamp,
+            "callbacks during lane arming must keep the shared stop stamp");
+      check(!begin(armed), "no lane window may record before the wrapper commits its armed state");
+    }
+    return true;
+  };
+  check(quad.armCapture(1), "an immediate shared capture can arm all lanes");
+  (void)run(*host, 1, 44);
+  const auto shared = quad.lane(0).captureEntryStamp();
+  for (std::size_t lane = 0; lane < lanes; ++lane) {
+    check(shared > t3k::QuadProcessor::stopStamp && quad.lane(lane).captureEntryStamp() == shared && bool(begin(lane)),
+          "all lanes start on the first shared callback after arming completes");
+    const auto window = windows[lane].take(true);
+    check(window && window->count == 1, "each lane records exactly the one outer capture callback");
+  }
+  quad.armLaneHook = nullptr;
   block = 128;
 }
 
@@ -1345,6 +1385,7 @@ int main() {
     section("dispatch-failure-ends-capture", checkDispatchFailureEndsCapture);
     section("rollback-with-busy-lane", checkRollbackWithBusyLane);
     section("partial-arm-rollback-through-arm", checkPartialArmRollbackThroughArm);
+    section("callbacks-during-arm", checkCallbacksDuringArm);
     section("prepare-refused-while-finished-untaken", checkPrepareRefusedWhileFinishedCaptureIsUntaken);
     section("stale-rollback-mark-lifecycle", checkStaleRollbackMarkClearsAtLifecycleBoundaries);
     section("concurrent-collection-vs-stop-stamp", checkConcurrentCollectionAgainstStopStamp);

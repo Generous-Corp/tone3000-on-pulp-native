@@ -256,10 +256,9 @@ public:
     }
     StandaloneLanes::Inputs inputs{source, source, source, source};
     auto mode = modeAtEntry;
-    std::uint64_t stamp = 0;
-    // Once the outer recording has ended, for any reason, no armed lane window may take another callback: the
-    // stop stamp is below every window's earliest start, so each lane refuses it until the capture is taken.
-    if (mode == CaptureMode::finished) stamp = stopStamp;
+    // Inhibit individual windows until the shared arm is committed, and after
+    // completion. Never give a wrapped lane zero (its independent clock fallback).
+    std::uint64_t stamp = stopStamp;
     if (mode == CaptureMode::armed || mode == CaptureMode::running) {
       // One clock reading per callback, shared by every lane's own window, so
       // the windows and the recorder start at the same callback.
@@ -270,10 +269,7 @@ public:
         mode = CaptureMode::running;
       }
     }
-    if (stamp || stampSet_) {
-      for (auto& lane : lanes_) lane->setCaptureEntryStamp(stamp);
-      stampSet_ = stamp != 0;
-    }
+    for (auto& lane : lanes_) lane->setCaptureEntryStamp(stamp);
     const bool capturing = mode == CaptureMode::running;
     // The outer call is bracketed: its entry is the row below, its exit is written when this
     // function returns, after lane dispatch and the output copy.
@@ -494,7 +490,7 @@ public:
       result.lanes.push_back(std::move(row));
     }
     evaluate(result);
-    for (auto& lane : lanes_) lane->setCaptureEntryStamp(0);
+    for (auto& lane : lanes_) lane->setCaptureEntryStamp(stopStamp);
     captureMode_.store(CaptureMode::idle, std::memory_order_release);
     return result;
   }
@@ -1066,8 +1062,7 @@ private:
       captureMode_.store(CaptureMode::idle, std::memory_order_release);
       for (auto& processor : lanes_) (void)processor->takeA2Capture(true);
     }
-    for (auto& processor : lanes_) processor->setCaptureEntryStamp(0);
-    stampSet_ = false;
+    for (auto& processor : lanes_) processor->setCaptureEntryStamp(stopStamp);
   }
 
   void startWorker() {
@@ -1135,7 +1130,6 @@ private:
   std::atomic<CaptureMode> captureMode_{CaptureMode::idle};
   std::atomic<std::uint64_t> captureEarliestNs_{0};
   std::size_t captureCallback_ = 0;  // audio thread only while running
-  bool stampSet_ = false;            // audio thread only
   std::atomic<std::uint32_t> observedFrames_{0}, callbacksSeen_{0};
   std::atomic<bool> framesVaried_{false};
   std::atomic<std::uint32_t> missedCallbacks_{0};
