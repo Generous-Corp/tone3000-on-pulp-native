@@ -2,6 +2,33 @@
 
 ## 2026-12-31 v0.0.5 verification in progress
 
+## 2027-01-01 benchmark verdict diagnostics repaired
+
+The benchmark diagnostic repair is committed on isolated branch
+`codex/gpu-verdict-20270101` at exact source head
+`0e1f8dc6ef235ff8fa78c684b80e4a3eb52c0126`, based on `origin/main`
+`874439dace9efd6124c56d4b70c5a3de0bd57d71`. `native/tools/compare-hosted-gpu.py`
+now writes schema version 2 verdict data for every completed one/four-instance
+and 32/64/128-frame cell, including explicit `GPU useful`, `GPU not useful` or
+`inconclusive` decisions, exact reasons, process CPU/RSS deltas, callback
+p95/p99/max, latency delta, scope, host identity and source-commit metadata.
+Positive `GPU useful` requires passing aligned audio/A-A, deadline/fallback,
+latency, aggregate CPU and measured GPU execution-time gates. Model load count
+and model sharing remain explicitly unmeasured.
+
+Malformed or failed cells remain fail-closed and abort without a summary. Zero,
+negative, missing, boolean, string or float process metrics reject the run. The
+focused suite passed 37 tests and the VST3 comparison suite passed 26 tests.
+Astra returned exact-head PASS after the fail-closed repair. File SHA-256 values
+are `6a4e3809c5d216551c3a623bb3482d2f1913956da61c3e25360296a508762066` for
+`docs/gpu-evaluation.md`,
+`860656ef5d8d36cfc7e395064db5e35140b9547cd33e809e6eeed1cb5c103629` for
+`native/tools/compare-hosted-gpu.py`, and
+`45c80882d7589124d2cd6f895288fd41d1d09898efec2eaab72acf600b526e5b` for
+`native/tools/test-compare-hosted-gpu.py`. This is an unmerged diagnostic PR
+head. It does not establish A2 realtime support, live DAW behavior, shared-model
+reuse, signing, notarization or publication.
+
 ## 2027-01-01 clean release-preflight suite
 
 On clean `origin/main` at `4b65c588dc63409661141938b3bc2d9df93da97e`, the
