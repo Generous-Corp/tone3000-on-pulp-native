@@ -19,6 +19,7 @@ inline std::function<void()> windowHook;
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <numeric>
 #include <set>
 #include <thread>
 #include <stdexcept>
@@ -458,42 +459,46 @@ void checkRefusals() {
 }
 
 // A complete four-lane result, built from rows, to prove what evaluate() accepts and what it refuses.
-t3k::QuadProcessor::CaptureResult syntheticResult() {
+t3k::QuadProcessor::CaptureResult syntheticResult(int sampleRate = rate, std::size_t blockSize = 128, std::size_t count = 512,
+                                                       std::int64_t startPhase = 0) {
   using Q = t3k::QuadProcessor;
   Q::CaptureResult result;
   result.processId = t3k::currentProcessId();
-  result.sampleRate = rate;
-  result.blockFrames = 128;
-  result.callbacks = 512;
+  result.sampleRate = sampleRate;
+  result.blockFrames = static_cast<std::uint32_t>(blockSize);
+  result.callbacks = count;
+  // One converter phase in [0, den) explains the whole counter: delivered(k) = floor((phase + k * num) / den).
+  const std::int64_t num = static_cast<std::int64_t>(blockSize) * 48000, den = static_cast<std::int64_t>(sampleRate) * 128;
+  const auto delivered = [&](std::size_t k) { return static_cast<std::uint64_t>((startPhase + static_cast<std::int64_t>(k) * num) / den); };
   result.recorderValid = result.recorderComplete = true;
   result.machNumer = result.machDenom = 1;
   result.heardLane = result.launchHeardLane = 0;
   result.heardMask = 1;
   result.fixtureSha256 = std::string(64, 'b');
   result.fixtureFrames = 70000;
-  for (std::size_t j = 0; j < 512; ++j)
-    result.entries.push_back({1'000'000'000ull + j * 2'666'667ull, 5'000'000ull + j * 2'666'667ull, 0, 128, false,
+  for (std::size_t j = 0; j < count; ++j)
+    result.entries.push_back({1'000'000'000ull + j * 2'666'667ull, 5'000'000ull + j * 2'666'667ull, 0, static_cast<std::uint32_t>(blockSize), false,
                               1'000'000'000ull + j * 2'666'667ull + 900'000ull, 5'000'000ull + j * 2'666'667ull + 900'000ull});
   for (std::size_t i = 0; i < lanes; ++i) {
     Q::LaneResult lane;
     lane.index = i;
     lane.processorId = static_cast<std::uint32_t>(i + 1);
     // What the recorder gives lane i: fixture[n + offset] * gain of one lane 0 fixture (stereo planes, frames + 3 long).
-    lane.input.resize(512 * 128 * 2);
-    for (std::size_t n = 0; n < 512 * 128; ++n)
+    lane.input.resize(count * blockSize * 2);
+    for (std::size_t n = 0; n < count * blockSize; ++n)
       for (std::size_t c = 0; c < 2; ++c)
-        lane.input[c * 512 * 128 + n] = (0.1f + 0.0001f * static_cast<float>((n + t3k::A2LaneAudioRecorder::pathOffset(i)) % 997) +
+        lane.input[c * count * blockSize + n] = (0.1f + 0.0001f * static_cast<float>((n + t3k::A2LaneAudioRecorder::pathOffset(i)) % 997) +
                                  0.01f * static_cast<float>(c)) * t3k::A2LaneAudioRecorder::pathGain(i);
-    lane.output.assign(512 * 128 * 2, 0.2f + static_cast<float>(i));
+    lane.output.assign(count * blockSize * 2, 0.2f + static_cast<float>(i));
     lane.capture = std::make_unique<t3k::Processor::A2Capture>();
     lane.capture->singleRig = true;
     lane.capture->modelId = "synthetic";
     lane.capture->timing = std::make_unique<t3k::a2::CallbackWindow::Window>();
     auto& window = *lane.capture->timing;
-    window.count = window.target = 512;
-    window.rate = rate;
-    window.frames = 128;
-    for (std::size_t j = 0; j < 512; ++j) {
+    window.count = window.target = count;
+    window.rate = sampleRate;
+    window.frames = static_cast<std::uint32_t>(blockSize);
+    for (std::size_t j = 0; j < count; ++j) {
       auto& row = window.blocks[j];
       // Each lane starts at its own time inside the shared cycle, later for later lanes.
       row.cycleNs = result.entries[j].steadyNs;
@@ -502,12 +507,12 @@ t3k::QuadProcessor::CaptureResult syntheticResult() {
       row.startTicks = result.entries[j].machTicks + (row.startNs - row.cycleNs);
       row.endTicks = row.startTicks + 100'000;
       row.before.live = row.after.live = true;
-      row.frames = 128;
+      row.frames = static_cast<std::uint32_t>(blockSize);
       row.rigGeneration = 7;
-      row.sampleRate = rate;
+      row.sampleRate = sampleRate;
       row.realtime = true;
-      row.before.gpuBlocks = 1000 + j;
-      row.after.gpuBlocks = 1001 + j;
+      row.before.gpuBlocks = 1000 + delivered(j);
+      row.after.gpuBlocks = 1000 + delivered(j + 1);
     }
     result.lanes.push_back(std::move(lane));
   }
@@ -790,6 +795,69 @@ void checkRawRowsAndCompleteness() {
 }
 
 // A callback that cannot be processed mid-capture ends it as missed, and every recorded row is whole.
+// The pacing rule at other rates and block sizes, and with a nonzero starting phase.
+void checkPacingAtOtherRates() {
+  using Q = t3k::QuadProcessor;
+  struct Cell { int rate; std::size_t block, count; };
+  const auto reasonHas = [](const Q::CaptureResult& r, const char* text) {
+    return std::any_of(r.reasons.begin(), r.reasons.end(), [&](const std::string& reason) { return has(reason, text); });
+  };
+  const auto pace = [](Q::CaptureResult& r, const std::vector<std::uint64_t>& steps) {
+    auto& rows = r.lanes[1].capture->timing->blocks;
+    std::uint64_t count = 1000;
+    for (std::size_t j = 0; j < steps.size(); ++j) {
+      rows[j].before.gpuBlocks = count;
+      count += steps[j];
+      rows[j].after.gpuBlocks = count;
+    }
+    Q::evaluate(r);
+  };
+  for (const Cell cell : {Cell{44100, 128, 588}, Cell{48000, 64, 512}, Cell{96000, 128, 512}}) {
+    const auto label = std::to_string(cell.rate) + "/" + std::to_string(cell.block);
+    const std::int64_t den = static_cast<std::int64_t>(cell.rate) * 128;
+    for (const std::int64_t phase : {std::int64_t{0}, den / 2, den * 7 / 10, den - 1}) {
+      auto result = syntheticResult(cell.rate, cell.block, cell.count, phase);
+      check(result.complete, label + " phase " + std::to_string(phase) + ": a paced capture must be complete: " +
+                                 (result.reasons.empty() ? std::string() : result.reasons.front()));
+    }
+    auto clean = syntheticResult(cell.rate, cell.block, cell.count);
+    std::vector<std::uint64_t> steps(cell.count);
+    for (std::size_t j = 0; j < cell.count; ++j) {
+      const auto& row = clean.lanes[1].capture->timing->blocks[j];
+      steps[j] = row.after.gpuBlocks - row.before.gpuBlocks;
+    }
+    auto sorted = steps;
+    std::sort(sorted.begin(), sorted.end(), std::greater<>());
+    if (sorted != steps) {
+      auto result = syntheticResult(cell.rate, cell.block, cell.count);
+      pace(result, sorted);
+      check(!result.complete && reasonHas(result, "per-callback pacing"), label + ": legal steps front-loaded must break the phase");
+    }
+    auto burst = syntheticResult(cell.rate, cell.block, cell.count);
+    std::vector<std::uint64_t> all(cell.count, 0);
+    all[0] = std::accumulate(steps.begin(), steps.end(), std::uint64_t{0});
+    pace(burst, all);
+    check(!burst.complete && reasonHas(burst, "per-callback pacing"), label + ": every block in the first callback must be refused");
+  }
+  // 48 kHz / 64: 0,1,1,0 then 254 x (0,1). Every step and every prefix bound is legal but no common phase exists.
+  {
+    auto result = syntheticResult(48000, 64, 512);
+    std::vector<std::uint64_t> steps{0, 1, 1, 0};
+    for (int i = 0; i < 254; ++i) { steps.push_back(0); steps.push_back(1); }
+    check(steps.size() == 512, "the impossible schedule is 512 callbacks");
+    pace(result, steps);
+    check(!result.complete && reasonHas(result, "per-callback pacing"), "0,1,1,0 then 254 x 0,1 must be refused");
+  }
+  // A valid nonzero starting phase at 48 kHz / 64 delivers 1,0,1,0...: the same total, a different phase.
+  {
+    auto result = syntheticResult(48000, 64, 512);
+    std::vector<std::uint64_t> steps;
+    for (int i = 0; i < 256; ++i) { steps.push_back(1); steps.push_back(0); }
+    pace(result, steps);
+    check(result.complete, "1,0,1,0... is a legal phase at 48 kHz / 64");
+  }
+}
+
 void checkMissedCallbackPath() {
   block = 64;
   auto host = makeQuad();
@@ -1475,6 +1543,7 @@ int main() {
     section("buffered-write-failure", checkBufferedWriteFailure);
     section("persistence", checkPersistence);
     section("fixture-loader", checkFixtureLoader);
+    section("pacing-at-other-rates", checkPacingAtOtherRates);
     section("missed-callback-path", checkMissedCallbackPath);
     section("mismatched-counts", checkMismatchedCounts);
     section("heard-lane-capture", checkHeardLaneCapture);

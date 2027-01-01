@@ -619,6 +619,29 @@ class LaneEvidence(unittest.TestCase):
             with self.subTest(lane=lane), self.assertRaisesRegex(tool.EvidenceError, "pacing"):
                 tool.check_manifest(self.dir, expected_heard_lane=0)
 
+    def test_zero_one_one_zero_then_254_zero_one_is_refused(self):
+        # Every step is floor or ceil of 1/2 and every independent prefix bound holds, but no one phase explains it.
+        for lane in range(4):
+            build(self.dir, heard=0, block=64)
+            self.set_steps(lane, [0, 1, 1, 0] + [0, 1] * 254)
+            self.assertEqual(sum(self.steps_of(lane)), 256)
+            with self.subTest(lane=lane), self.assertRaisesRegex(tool.EvidenceError, "pacing"):
+                tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def test_a_valid_nonzero_starting_phase_passes(self):
+        # delivered(k) = floor((p + k * S) / Q) for one p in [0, Q): the same total as phase 0, a different schedule.
+        for rate, block in ((48000, 64), (44100, 128), (96000, 128), (96000, 32), (48000, 32)):
+            numerator, denominator = block * 48000, rate * 128
+            for phase in (denominator // 2, denominator * 7 // 10, denominator - 1):
+                build(self.dir, heard=0, block=block, rate=rate)
+                count = len(self.steps_of(0))
+                counts = [(phase + k * numerator) // denominator for k in range(count + 1)]
+                steps = [counts[k + 1] - counts[k] for k in range(count)]
+                for lane in range(4):
+                    self.set_steps(lane, steps)
+                with self.subTest(rate=rate, block=block, phase=phase):
+                    self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])
+
     def test_a_forged_latency_restores_no_bypass(self):
         build(self.dir)
         data = json.loads((self.dir / "lane-evidence.json").read_text())
