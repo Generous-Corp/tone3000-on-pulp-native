@@ -81,12 +81,14 @@ def _open_entry_at(directory_fd, name, expected, path):
         os.close(fd)
 
 
-def _read_regular_file_at(directory_fd, name, expected, path):
+def _read_regular_file_at(directory_fd, name, expected, path, *, check_opened=None):
     if not stat.S_ISREG(expected.st_mode):
         raise ValueError("expected a regular file")
     if not 0 <= expected.st_size <= MAX_FILE_BYTES:
         raise ValueError("bundle file is too large or changed while reading")
     with _open_entry_at(directory_fd, name, expected, path) as fd:
+        if check_opened is not None:
+            check_opened(fd, name)
         with os.fdopen(fd, "rb", closefd=False) as stream:
             data = stream.read(expected.st_size + 1)
         if len(data) != expected.st_size or os.fstat(fd).st_size != len(data):
@@ -94,13 +96,13 @@ def _read_regular_file_at(directory_fd, name, expected, path):
         return data
 
 
-def read_regular_file(path: Path, expected=None) -> bytes:
+def read_regular_file(path: Path, expected=None, *, check_opened=None) -> bytes:
     """Reject a link, FIFO or replacement between enumeration and reading."""
     parts = _path_parts(path)
     with _open_parent(parts) as parent_fd:
         if expected is None:
             expected = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
-        data = _read_regular_file_at(parent_fd, parts[-1], expected, path)
+        data = _read_regular_file_at(parent_fd, parts[-1], expected, path, check_opened=check_opened)
     _check_entry(parts, expected)
     return data
 

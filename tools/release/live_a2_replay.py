@@ -6,6 +6,7 @@ from pathlib import Path
 from types import ModuleType
 
 import live_a2_evidence as private
+from stage_a2_calibration import check_exact_name
 from live_receipt_schema import digest_value, object_value, require, text_value
 
 SCHEMA = "tone3000.live-a2-replay.v1"
@@ -72,7 +73,10 @@ def verify(receipt, item, *, read_json, read_regular_file, expected_source_sha):
         require(path.name == RAW_FILENAME, f"raw lane {index} requires {RAW_FILENAME}")
         require(pin == expected and path not in paths, f"raw lane {index} pin or path mismatch")
         paths.add(path)
-        raws.append(read_json(path, pin, role=f"raw lane {index}", limit=private.RAW_LIMIT))
+        # A canonical reference can open a differently cased entry on APFS.
+        # Check the stored basename on the same descriptor that supplies the bytes.
+        raws.append(read_json(path, pin, role=f"raw lane {index}", limit=private.RAW_LIMIT,
+                              check_opened=check_exact_name))
 
     inputs = {key: read_json(*_file(manifest[key], key), role=key) for key in INPUTS}
     options = {}

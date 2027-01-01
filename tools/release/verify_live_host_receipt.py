@@ -8,6 +8,7 @@ route checks that supplied live evidence covers one declared tier.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import partial
 import hashlib
 from itertools import product
 import json
@@ -119,9 +120,10 @@ def check_a2_worker(status, stages=1):
             "the approved timing evidence does not cover that worker")
 
 
-def read_json(path: Path, pin=None, *, role="evidence JSON", limit=private.JSON_LIMIT):
+def read_json(path: Path, pin=None, *, role="evidence JSON", limit=private.JSON_LIMIT, check_opened=None):
     """Use the same checked bytes for hashing and parsing."""
-    data = private.bounded(path, limit, role, reader=read_regular_file, absolute=False)
+    reader = read_regular_file if check_opened is None else partial(read_regular_file, check_opened=check_opened)
+    data = private.bounded(path, limit, role, reader=reader, absolute=False)
     if pin is not None:
         require(hashlib.sha256(data).hexdigest() == digest_value(pin, "SHA-256"),
                 f"SHA-256 mismatch for {role}")

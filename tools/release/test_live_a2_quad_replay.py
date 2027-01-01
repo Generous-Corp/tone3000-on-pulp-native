@@ -269,6 +269,13 @@ class QuadReplay(unittest.TestCase):
         return replay.verify(self.receipt, self.item, read_json=gate.read_json,
                              read_regular_file=gate.read_regular_file, expected_source_sha=self.source_pin)
 
+    def test_each_stored_raw_case_under_canonical_reference(self):
+        from test_live_a2_replay import check_stored_raw_name
+
+        for index, ref in enumerate(self.manifest['raw_lanes']):
+            check_stored_raw_name(self, Path(ref['path']), index)
+        self.assertEqual(self.check()['a2_raw_lane_sha256'], self.receipt['a2_raw_lane_sha256'])
+
     def test_each_quad_lane_requires_staged_raw_name(self):
         pins = self.receipt['a2_raw_lane_sha256']
         for index, ref in enumerate(self.manifest['raw_lanes']):

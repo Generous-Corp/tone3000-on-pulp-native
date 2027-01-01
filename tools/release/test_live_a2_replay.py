@@ -1,6 +1,7 @@
 """Synthetic 0.0.5 receipt intake, with the real pinned producer and raw pacing guard."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import unittest
@@ -9,6 +10,31 @@ from unittest import mock
 import live_a2_replay as replay
 import test_verify_live_host_receipt as fixtures
 import verify_live_host_receipt as gate
+
+
+def check_stored_raw_name(test, path, index):
+    """Keep the canonical reference and all pins fixed. Change only the stored basename."""
+    for spelling in ("RAW.JSON", "Raw.json"):
+        alias = path.with_name(spelling)
+        path.rename(alias)
+        try:
+            if not path.exists():
+                test.skipTest("case-sensitive filesystem refuses the alias at lookup")
+            test.assertTrue(path.samefile(alias))
+            test.assertIn(spelling, os.listdir(path.parent))
+            original = os.fdopen
+            entry = alias.stat()
+
+            def before_read(fd, *args, **kwargs):
+                if os.path.samestat(os.fstat(fd), entry):
+                    test.fail("wrong-case raw lane reached the byte reader")
+                return original(fd, *args, **kwargs)
+
+            with test.subTest(lane=index, stored=spelling), mock.patch.object(os, "fdopen", before_read):
+                with test.assertRaisesRegex(ValueError, f"cannot read stable raw lane {index} bytes"):
+                    test.check()
+        finally:
+            alias.rename(path)
 
 
 class Replay(unittest.TestCase):
@@ -142,6 +168,10 @@ class Replay(unittest.TestCase):
         ref["path"] = str(original)
         self.repin()
         self.assertEqual(self.check()["a2_raw_lane_sha256"], [ref["sha256"]])
+
+    def test_stored_raw_case_under_canonical_reference(self):
+        check_stored_raw_name(self, Path(self.manifest["raw_lanes"][0]["path"]), 0)
+        self.assertEqual(self.check()["a2_raw_lane_sha256"], self.receipt["a2_raw_lane_sha256"])
 
     def test_missing_receipt_pin(self):
         del self.receipt["a2_raw_lane_sha256"]
