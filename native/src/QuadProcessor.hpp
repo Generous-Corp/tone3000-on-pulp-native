@@ -345,6 +345,8 @@ public:
   bool captureFinished() const noexcept {
     return captureMode_.load(std::memory_order_acquire) == CaptureMode::finished;
   }
+  // True once the audio thread has crossed the arm time and is recording callbacks. Armed is not recording.
+  bool captureRecording() const noexcept { return captureMode_.load(std::memory_order_acquire) == CaptureMode::running; }
   bool captureActive() const noexcept {
     const auto mode = captureMode_.load(std::memory_order_acquire);
     return mode == CaptureMode::armed || mode == CaptureMode::running;
@@ -600,6 +602,10 @@ public:
     std::filesystem::create_directories(directory, error);
     if (error) return std::nullopt;
     const auto flag = [](bool value) { return value ? "true" : "false"; };
+    // One name for the window every file below belongs to: the process, the rate and the first and last cycle.
+    const auto windowId = "w-" + std::to_string(result.processId) + "-" + std::to_string(result.sampleRate) + "-" +
+                          std::to_string(result.entries.empty() ? 0 : result.entries.front().steadyNs) + "-" +
+                          std::to_string(result.entries.empty() ? 0 : result.entries.back().steadyNs);
 
     std::ostringstream entry;
     for (std::size_t j = 0; j < result.entries.size(); ++j) {
@@ -622,6 +628,10 @@ public:
          << "  \"fixture_sha256\": \"" << result.fixtureSha256 << "\",\n"
          << "  \"fixture_frames\": " << result.fixtureFrames << ",\n"
          << "  \"callback_count\": " << result.callbacks << ",\n"
+         << "  \"window_id\": \"" << windowId << "\",\n"
+         << "  \"first_outer_index\": 0,\n  \"last_outer_index\": " << (result.callbacks ? result.callbacks - 1 : 0) << ",\n"
+         << "  \"first_cycle_ns\": " << (result.entries.empty() ? 0 : result.entries.front().steadyNs) << ",\n"
+         << "  \"last_cycle_ns\": " << (result.entries.empty() ? 0 : result.entries.back().steadyNs) << ",\n"
          << "  \"frames\": " << result.callbacks * result.blockFrames << ",\n"
          << "  \"complete\": " << flag(result.complete) << ",\n"
          << "  \"recorder_valid\": " << flag(result.recorderValid) << ",\n"
@@ -655,7 +665,10 @@ public:
       const auto input = directory / (stem + "-input.wav");
       const auto output = directory / (stem + "-output.wav");
       const auto rows = directory / (stem + "-callbacks.jsonl");
-      if (!writeWav(input, lane.input, result.sampleRate) || !writeWav(output, lane.output, result.sampleRate))
+      const auto inputPcm = directory / (stem + "-input.f32le");
+      const auto outputPcm = directory / (stem + "-output.f32le");
+      if (!writeWav(input, lane.input, result.sampleRate) || !writeWav(output, lane.output, result.sampleRate) ||
+          !writeF32le(inputPcm, lane.input) || !writeF32le(outputPcm, lane.output))
         return std::nullopt;
       std::ostringstream lines;
       if (lane.capture && lane.capture->timing) {
@@ -688,10 +701,19 @@ public:
            << ", \"process_id\": " << result.processId
            << ", \"path_offset_frames\": " << Recorder::pathOffset(lane.index)
            << ", \"path_gain\": " << Recorder::pathGain(lane.index)
-           << ", \"input_file\": \"" << input.filename().string() << "\""
-           << ", \"input_sha256\": \"" << fileSha256(input) << "\""
-           << ", \"output_file\": \"" << output.filename().string() << "\""
-           << ", \"output_sha256\": \"" << fileSha256(output) << "\""
+           << ", \"window_id\": \"" << windowId << "\""
+           << ", \"first_outer_index\": 0, \"last_outer_index\": " << (result.callbacks ? result.callbacks - 1 : 0)
+           << ", \"channels\": 2, \"frames\": " << lane.input.size() / 2
+           << ", \"input_wav_file\": \"" << input.filename().string() << "\""
+           << ", \"input_wav_sha256\": \"" << fileSha256(input) << "\""
+           << ", \"input_f32le_file\": \"" << inputPcm.filename().string() << "\""
+           << ", \"input_f32le_sha256\": \"" << fileSha256(inputPcm) << "\""
+           << ", \"input_f32le_frames\": " << lane.input.size() / 2 << ", \"input_f32le_channels\": 2"
+           << ", \"output_wav_file\": \"" << output.filename().string() << "\""
+           << ", \"output_wav_sha256\": \"" << fileSha256(output) << "\""
+           << ", \"output_f32le_file\": \"" << outputPcm.filename().string() << "\""
+           << ", \"output_f32le_sha256\": \"" << fileSha256(outputPcm) << "\""
+           << ", \"output_f32le_frames\": " << lane.output.size() / 2 << ", \"output_f32le_channels\": 2"
            << ", \"callbacks_file\": \"" << rows.filename().string() << "\""
            << ", \"callbacks_sha256\": \"" << fileSha256(rows) << "\"";
       if (lane.capture) {
@@ -833,6 +855,22 @@ private:
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file.write(text.data(), static_cast<std::streamsize>(text.size()));
     return static_cast<bool>(file);
+  }
+
+  // The bare payload: interleaved little-endian float32, exactly the bytes of the WAV's data chunk.
+  static bool writeF32le(const std::filesystem::path& path, const std::vector<float>& planar) {
+    if (planar.empty() || planar.size() % 2) return false;
+    const auto frames = planar.size() / 2;
+    std::string bytes;
+    bytes.reserve(planar.size() * sizeof(float));
+    for (std::size_t frame = 0; frame < frames; ++frame)
+      for (std::size_t channel = 0; channel < 2; ++channel) {
+        const float value = planar[channel * frames + frame];
+        std::uint32_t bits;
+        std::memcpy(&bits, &value, sizeof bits);
+        for (int shift = 0; shift < 32; shift += 8) bytes.push_back(static_cast<char>(bits >> shift));
+      }
+    return writeText(path, bytes);
   }
 
   static bool writeWav(const std::filesystem::path& path, const std::vector<float>& planar, std::uint32_t rate) {

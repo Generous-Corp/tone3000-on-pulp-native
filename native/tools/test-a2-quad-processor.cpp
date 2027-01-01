@@ -27,8 +27,9 @@ constexpr std::size_t lanes = 4;
 constexpr int rate = 48000;
 int block = 128;  // The callback size in use. The capture tests change it.
 
-int failures = 0;
+int failures = 0, checks = 0;
 void check(bool condition, const std::string& message) {
+  ++checks;
   if (!condition) {
     ++failures;
     std::cerr << "FAIL: " << message << '\n';
@@ -525,6 +526,40 @@ void checkRawRowsAndCompleteness() {
     check(has(readAll(directory / "callback-entry.jsonl"), "\"outer_exit_steady_ns\":1000900000"),
           "the outer exit is recorded");
   }
+  {
+    // The bare payload is byte-for-byte the WAV's data chunk, and the manifest links every lane's files for one window.
+    std::filesystem::remove_all(directory);
+    check(Q::writeEvidence(good, directory).has_value(), "evidence must be written for the payload test");
+    const auto json = readAll(directory / "lane-evidence.json");
+    const auto bytes = [&](const std::filesystem::path& path) {
+      std::ifstream file(path, std::ios::binary);
+      return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    };
+    const auto sha = [&](const std::string& data) {
+      return pulp::runtime::sha256_hex(reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
+    };
+    check(has(json, "\"window_id\": \"w-") && has(json, "\"first_outer_index\": 0") &&
+              has(json, "\"last_outer_index\": 511") && has(json, "\"callback_entry_sha256\": \"" + sha(bytes(directory / "callback-entry.jsonl")) + "\""),
+          "the manifest names the window and pins the callback entry file");
+    for (std::size_t lane = 0; lane < lanes; ++lane) {
+      const auto stem = "lane-" + std::to_string(lane);
+      for (const std::string direction : {"input", "output"}) {
+        const auto wav = bytes(directory / (stem + "-" + direction + ".wav"));
+        const auto pcm = bytes(directory / (stem + "-" + direction + ".f32le"));
+        check(wav.size() == 44 + pcm.size() && wav.compare(44, std::string::npos, pcm) == 0 && pcm.size() == 512 * 128 * 2 * 4,
+              stem + " " + direction + ": f32le must equal the WAV data chunk byte for byte");
+        check(has(json, "\"" + direction + "_wav_sha256\": \"" + sha(wav) + "\"") &&
+                  has(json, "\"" + direction + "_f32le_sha256\": \"" + sha(pcm) + "\"") &&
+                  has(json, "\"" + direction + "_f32le_file\": \"" + stem + "-" + direction + ".f32le\"") &&
+                  has(json, "\"" + direction + "_wav_file\": \"" + stem + "-" + direction + ".wav\"") &&
+                  has(json, "\"" + direction + "_f32le_frames\": 65536, \"" + direction + "_f32le_channels\": 2"),
+              stem + " " + direction + ": the manifest links WAV and payload digests, files, frames and channels");
+      }
+      check(has(json, "\"index\": " + std::to_string(lane) + ", \"processor_id\": " + std::to_string(lane + 1)) &&
+                has(json, "\"callbacks_sha256\": \"" + sha(bytes(directory / (stem + "-callbacks.jsonl"))) + "\""),
+            stem + ": processor id and callbacks digest are in the manifest");
+    }
+  }
   struct Plant {
     const char* name;
     void (*apply)(Q::CaptureResult&);
@@ -601,6 +636,13 @@ void checkRawRowsAndCompleteness() {
        "\"outer_index\":0", "not distinct"},
       {"GPU delta moved between callbacks", [](Q::CaptureResult& r) {
          auto& b = r.lanes[1].capture->timing->blocks; b[100].after.gpuBlocks--; },
+       "\"outer_index\":100", "between callbacks"},
+      {"GPU forward jump between rows, total kept", [](Q::CaptureResult& r) {
+         // A zero-block callback followed by a between-callback increment keeps the aggregate at the quanta.
+         auto& b = r.lanes[1].capture->timing->blocks;
+         b[100].after.gpuBlocks = b[100].before.gpuBlocks;
+         for (std::size_t j = 101; j < 512; ++j) { b[j].before.gpuBlocks += 0; }
+         b[101].before.gpuBlocks = b[100].after.gpuBlocks + 1; },
        "\"outer_index\":100", "between callbacks"},
       {"recorder invalid", [](Q::CaptureResult& r) { r.recorderValid = false; }, "\"outer_index\":0", "audio recorder"},
       {"size varied", [](Q::CaptureResult& r) { r.framesVaried = true; }, "\"outer_index\":0", "callback size varied"},
@@ -752,9 +794,11 @@ void checkWorkerLifetime() {
     auto& quad = quadOf(host);
     configure(quad, "");
     host.prepare(rate, 4096, 2, 2);
-    drive(host, 4000, [&] { return has(quad.qualificationStatus(), "recording all four lanes"); });
-    check(has(quad.qualificationStatus(), "recording"), "the worker must start recording");
+    // Not the status line: the worker says "recording" while still in its arm delay. Wait for the audio thread.
+    drive(host, 20000, [&] { return quad.captureRecording(); });
+    check(quad.captureRecording(), "the audio thread must really be recording before shutdown");
     (void)run(host, 20);
+    check(quad.captureRecording() && !quad.captureFinished(), "still recording, not finished, when shutdown begins");
     host.release();  // joins the worker while it records
     check(!quad.captureActive() && !quad.ready(), "release must stop a capture in progress");
     host.prepare(rate, 4096, 2, 2);  // and the lanes can be prepared again
@@ -766,7 +810,8 @@ void checkWorkerLifetime() {
     auto& quad = quadOf(*host);
     configure(quad, "");
     host->prepare(rate, 4096, 2, 2);
-    drive(*host, 4000, [&] { return has(quad.qualificationStatus(), "recording all four lanes"); });
+    drive(*host, 20000, [&] { return quad.captureRecording(); });
+    check(quad.captureRecording(), "the audio thread must really be recording before destruction");
     host.reset();
   }
   // 4. A full audio-only run ends, writes the evidence, and says it is not complete.
@@ -852,19 +897,24 @@ void checkFixtureLoader() {
 
 int main() {
   try {
-    checkLaunch();
-    checkIdentity();
-    checkIsolation();
-    checkStateIsolation();
-    checkReset();
-    checkCapture();
-    checkRefusals();
-    checkRawRowsAndCompleteness();
-    checkWorkerLifetime();
-    checkPersistence();
-    checkMissedCallbackPath();
-    checkMismatchedCounts();
-    checkFixtureLoader();
+    const auto section = [](const char* name, void (*fn)()) {
+      const auto before = checks, failed = failures;
+      fn();
+      std::cout << (failures == failed ? "ok   " : "FAIL ") << name << " (" << checks - before << " checks)\n";
+    };
+    section("launch", checkLaunch);
+    section("identity", checkIdentity);
+    section("isolation", checkIsolation);
+    section("state-isolation", checkStateIsolation);
+    section("reset", checkReset);
+    section("capture", checkCapture);
+    section("refusals", checkRefusals);
+    section("raw-rows-and-completeness", checkRawRowsAndCompleteness);
+    section("worker-lifetime-while-recording", checkWorkerLifetime);
+    section("persistence", checkPersistence);
+    section("fixture-loader", checkFixtureLoader);
+    section("missed-callback-path", checkMissedCallbackPath);
+    section("mismatched-counts", checkMismatchedCounts);
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << '\n';
     return 1;

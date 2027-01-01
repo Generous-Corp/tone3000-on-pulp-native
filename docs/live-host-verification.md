@@ -724,6 +724,24 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   dispatch failure) is counted as missed and ends the capture. Any failure makes
   it false, and `incomplete_reasons` names each cause. Nothing is patched up or
   retried.
+- **`lane-evidence.json` manifest (schema `tone3000.standalone-lane-evidence.v1`).**
+  Raw app-side facts, not an approval. Every file below belongs to the same captured
+  window, named by `window_id` (string, `w-<process_id>-<sample_rate>-<first cycle_ns>-<last cycle_ns>`).
+  Top level: `process_id` (uint), `sample_rate` (uint), `block_size` (uint),
+  `fixture_sha256` (string), `fixture_frames` (uint), `callback_count` (uint),
+  `window_id` (string), `first_outer_index` (uint, 0), `last_outer_index` (uint,
+  `callback_count - 1`), `first_cycle_ns`/`last_cycle_ns` (uint), `complete` (bool),
+  `recorder_valid` (bool), `windows_aligned` (bool), `incomplete_reasons` (array of
+  string), `callback_entry_file` (string) and `callback_entry_sha256` (string, of
+  `callback-entry.jsonl`), and `lanes` (array of four). Each lane object:
+  `index` (uint 0-3), `processor_id` (uint, positive, distinct), `process_id` (uint),
+  `window_id`, `first_outer_index`, `last_outer_index`, `channels` (uint 2), `frames` (uint),
+  `input_wav_file`/`input_wav_sha256`, `input_f32le_file`/`input_f32le_sha256`/
+  `input_f32le_frames`/`input_f32le_channels`, the same four with `output_`, and
+  `callbacks_file`/`callbacks_sha256` (`lane-N-callbacks.jsonl`, whose rows carry `lane` and
+  `outer_index`). The `.f32le` file is the bare interleaved little-endian float32 payload, with no
+  header, and is byte-for-byte the data chunk of the same-named `.wav`. The digests are of file
+  bytes. `fixture_sha256` is the digest of the fixture file the app loaded.
 - **Loading the fixture.** The file is read once into one byte buffer whose size
   was checked, that buffer is hashed, and the same buffer is decoded (stereo PCM
   16/24/32 or float32, at the device rate). A wrong pin, another rate, a
