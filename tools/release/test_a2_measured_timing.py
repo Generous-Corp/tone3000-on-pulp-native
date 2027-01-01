@@ -20,8 +20,8 @@ from a2_measured_timing import (
 from stage_a2_timing import timing_identity
 
 
-MODEL = "Mac123,4"
-OS_BUILD = "25A100a"
+MODEL = "Mac17,7"
+OS_BUILD = "26C62"
 SDK = "1.320.0"
 PROVIDER = "provider-build.7"
 LITE = f"{MODEL}-{OS_BUILD}-lite.json"
@@ -49,10 +49,10 @@ def _record(tier):
         },
         "machine": {"hardware_model": MODEL, "macos_build": OS_BUILD},
         "gpu": {
-            "name": "Apple GPU",
+            "name": "Apple M5 Max",
             "vendor_id": 0x106B,
-            "device_id": 1234,
-            "native_device_id": 1234,
+            "device_id": 0,
+            "native_device_id": 0,
             "native_authenticated": True,
             "registry_id": "IOService:/AppleGPU/0",
         },
@@ -727,23 +727,53 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
                 self.repinned(_json(dict(_record("lite"), measured_at=timestamp)))
 
     def test_registry_id_changes_at_restart_but_stable_device_identity_is_required(self):
+        # An unlisted target reaches the cross-tier check independently of the
+        # per-record reviewed GPU identity policy.
+        manifest = json.loads(self.manifest)
+        records = {}
+        pins = {}
+        for entry in manifest["records"]:
+            record = json.loads(self.records[entry["filename"]])
+            record["machine"]["hardware_model"] = "Mac9,6"
+            entry["filename"] = entry["filename"].replace(MODEL, "Mac9,6")
+            raw = _json(record)
+            entry["sha256"] = pins[entry["filename"]] = hashlib.sha256(raw).hexdigest()
+            records[entry["filename"]] = raw
+        full = FULL.replace(MODEL, "Mac9,6")
+
         def compare(**changes):
-            record = json.loads(self.records[FULL])
+            changed_manifest = copy.deepcopy(manifest)
+            record = json.loads(records[full])
             record["gpu"].update(changes)
             raw = _json(record)
             digest = hashlib.sha256(raw).hexdigest()
-            manifest = json.loads(self.manifest)
-            manifest["records"][1]["sha256"] = digest
-            return self.generate(_json(manifest), {**self.pins, FULL: digest}, {**self.records, FULL: raw})
+            next(entry for entry in changed_manifest["records"] if entry["filename"] == full)["sha256"] = digest
+            return self.generate(_json(changed_manifest), {**pins, full: digest}, {**records, full: raw})
 
         # The original digest still covers the complete record including the registry ID.
-        self.assertNotEqual(compare(registry_id="456"), self.generate())
+        self.assertNotEqual(compare(registry_id="456"), self.generate(_json(manifest), pins, records))
         for changes in (dict(name="Other GPU"), dict(vendor_id=123),
-                        dict(device_id=1235, native_device_id=1235)):
-            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "target GPU"):
+                        dict(device_id=1, native_device_id=1)):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "records disagree on the target GPU"):
                 compare(**changes)
         with self.assertRaisesRegex(ValueError, "native_authenticated"):
             compare(native_authenticated=False)
+
+    def test_reviewed_target_requires_its_reviewed_gpu_identity(self):
+        # M5 filenames and machine fields are not enough. Another GPU, vendor or
+        # device must be refused by both the table and the linked record.
+        for changes in (dict(name="Apple M3 Ultra"), dict(vendor_id=0x10DE),
+                        dict(device_id=1, native_device_id=1), dict(device_id=0x106B, native_device_id=0x106B)):
+            record = json.loads(self.records[FULL])
+            record["gpu"].update(changes)
+            manifest, pins, records = self.inputs(_json(record), FULL)
+            data = _json(manifest)
+            with self.subTest(changes=changes):
+                with self.assertRaisesRegex(ValueError, "reviewed target GPU Apple M5 Max"):
+                    self.generate(data, pins, records)
+                with self.assertRaisesRegex(ValueError, "reviewed target GPU Apple M5 Max"):
+                    timing_link_blob(data, records, SDK, PROVIDER, "a" * 64,
+                                     hashlib.sha256(data).hexdigest(), b"id")
 
     def test_emits_sorted_records_cells_and_timings_deterministically(self):
         first = self.generate()
@@ -861,7 +891,7 @@ static_assert(a2MeasuredTimingApprovals[1].cells[11].instances == 4);
             self.generate(manifest=_json(manifest))
 
         manifest = json.loads(self.manifest)
-        manifest["records"][0]["filename"] = "Mac123,4-25A100a-LITE.json"
+        manifest["records"][0]["filename"] = "Mac17,7-26C62-LITE.json"
         with self.assertRaisesRegex(ValueError, "canonical"):
             self.generate(manifest=_json(manifest))
 

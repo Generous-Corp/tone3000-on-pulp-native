@@ -13,8 +13,10 @@ from unittest.mock import patch
 
 import validate_v004 as installer
 import verify_v004_publication as gate
+import stage_a2_calibration
 from test_stage_a2_timing import DAWN
-from test_validate_v004 import CalibrationFixture, MODEL, OS_BUILD, calibrated_fixture, calibration_targets
+from test_validate_v004 import (CalibrationFixture, MODEL, OS_BUILD, WRONG_M5_GPUS, calibrated_fixture,
+                                calibration_targets, unchecked_gpu_identity, wrong_gpu_targets)
 
 
 def tag_row(name="v0.0.4", kind="commit", sha="a" * 40):
@@ -35,7 +37,7 @@ class Publication(CalibrationFixture, unittest.TestCase):
             "schema": "tone3000.installer-validation.v2", "version": "0.0.4", "team": "D" * 10,
             "pace_verified_aax_sha256": "1" * 64, "pace_verified": True, "copy_protected": False,
             "bundle_sha256_by_format": {fmt: "1" * 64 for fmt in installer.BUNDLES.values()},
-            "a2_release_pair": ["Mac123,4-25A100a-lite.json", "Mac123,4-25A100a-full.json"],
+            "a2_release_pair": ["Mac17,7-26C62-lite.json", "Mac17,7-26C62-full.json"],
             "package_sha256": "f" * 64, "package_size": 23456, "source": "a" * 40,
             **installer.APPROVED_SDK._asdict(),
         }
@@ -44,6 +46,9 @@ class Publication(CalibrationFixture, unittest.TestCase):
         setting = patch.object(installer, "A2_ON_CPU", False)
         setting.start()
         self.addCleanup(setting.stop)
+        reviewed = patch.dict(stage_a2_calibration.RELEASE_A2_PAIRS, {"0.0.4": ("Mac17,7-26C62-lite.json", "Mac17,7-26C62-full.json")})
+        reviewed.start()
+        self.addCleanup(reviewed.stop)
         # Exercise publication's pinned reads. Only the host checks use stand-ins.
         self.collections = {}
         for name in ("live", "lite", "full"):
@@ -419,9 +424,35 @@ class Publication(CalibrationFixture, unittest.TestCase):
         (self.directory / self.record["a2_release_pair"][1]).unlink()
         self.assert_local_failure("inventory mismatch")
 
+    def test_consistently_pinned_alternative_pair_is_not_publishable(self):
+        self.args.a2_calibration_dir = self.directory
+        gate.verify_a2_pair(self.args, self.record, "0.0.4")  # reviewed M5 control
+        other = ["Mac9,6-25A100a-lite.json", "Mac9,6-25A100a-full.json"]
+        for path in self.directory.iterdir():
+            path.unlink()
+        self.record["a2_release_pair"] = other
+        self.prepare_evidence(inputs=calibration_targets(("Mac9,6", "25A100a", None)))
+        with self.assertRaisesRegex(ValueError, "inventory must be exactly"):
+            gate.verify_a2_pair(self.args, self.record, "0.0.4")
+        # Evidence is otherwise publishable when this synthetic target is reviewed.
+        with patch.dict(stage_a2_calibration.RELEASE_A2_PAIRS, {"0.0.4": tuple(other)}):
+            gate.verify_a2_pair(self.args, self.record, "0.0.4")
+        # Isolate the receipt reader from both subsequent publication guards.
+        with patch.object(gate, "require_release_pair", lambda *args: None), \
+                patch.object(gate, "RELEASE_A2_PAIRS", {"0.0.4": tuple(other)}):
+            with self.assertRaisesRegex(ValueError, "inventory must be exactly"):
+                gate.verify_a2_pair(self.args, self.record, "0.0.4")
+        # Independently exercise the publication-level guards beyond receipt parsing.
+        with patch.object(stage_a2_calibration, "require_release_pair", lambda *args: None):
+            with self.assertRaisesRegex(ValueError, "inventory must be exactly"):
+                gate.verify_a2_pair(self.args, self.record, "0.0.4")
+            with patch.object(gate, "require_release_pair", lambda *args: None):
+                with self.assertRaisesRegex(ValueError, "not the reviewed calibration pair"):
+                    gate.verify_a2_pair(self.args, self.record, "0.0.4")
+
     def test_stale_or_ineligible_pair_stops_before_github(self):
         lite, full = self.record["a2_release_pair"]
-        for pair in (None, [lite], [full, full], [lite, "Mac123,4-25A101-full.json"],
+        for pair in (None, [lite], [full, full], [lite, "Mac17,7-26C63-full.json"],
                      [lite, "Mac9,6-25A100a-full.json"], ["bad-lite.json", "bad-full.json"],
                      ["Mac9,6-25A100a-lite.json", "Mac9,6-25A100a-full.json"],
                      ["MacBookPro18,4-26C62-lite.json", "MacBookPro18,4-26C62-full.json"]):
@@ -434,6 +465,15 @@ class Publication(CalibrationFixture, unittest.TestCase):
                 with self.subTest(pair=pair, phase=phase):
                     self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
                                                 [self.tag], phase, reject=True), 0)
+
+    def test_m5_names_with_another_gpu_identity_stop_before_github(self):
+        for gpu in WRONG_M5_GPUS:
+            with unchecked_gpu_identity():
+                self.prepare_evidence(inputs=wrong_gpu_targets(**gpu))
+            for phase in ("draft", "public"):
+                with self.subTest(gpu=gpu, phase=phase):
+                    self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
+                                                [self.tag], phase, reject="target GPU"), 0)
 
     def test_rehearsal_without_calibration_stops_before_github(self):
         record = self.record.copy()

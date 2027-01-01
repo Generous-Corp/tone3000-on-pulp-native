@@ -628,12 +628,12 @@ owner and provide baseline proof only.
 Preflight marks the nine four-instance cells of each tier as `blocked` unless
 the installed Standalone module it pins carries the marker
 `tone3000.standalone-quad-lanes.v1`, which the app embeds only when it can run
-four lanes (`--a2-lanes-support` prints it). Without the marker the explicit
+four lanes (`--a2-lanes-support` prints it). The source holds one copy, stored with an explicit leading NUL, so it is always a whole NUL-delimited string; `tools/release/check_quad_marker.py <Standalone executable>` runs the preflight's own test on the built binary and macOS CI does so. Without the marker the explicit
 Standalone preflight exits 2 with status `blocked`, retains all 18 rows and marks
 the nine one-instance rows `pending`. Both explicit collections then remain
 blocked at 81 usable cells out of 90 each. With the marker, the nine cells are
 `pending`, the report carries `standalone_four_lane`, and the preflight
-checklist tells the operator to start the app with the arguments given on each four-instance row (`--a2-lanes 4 --a2-heard-lane 0`); one-instance rows carry no such arguments. The marker
+checklist tells the operator to start the app with the complete per-tier arguments given on each four-instance row, replacing the quoted model, fixture, fixture digest and evidence directory placeholders; one-instance rows carry no such arguments. The marker
 only says the app can host four lanes. The receipt verifier still requires a
 positive `process_id` equal to the loaded module's, and a distinct positive
 `processor_id` for each lane, in the binding and in the capture lane.
@@ -685,10 +685,14 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   and `--lane-cabinet N=file` override one lane. `--a2-tier lite|full` selects
   the tier in every lane. `--a2-gpu on|off` sets the GPU request in every lane.
 - The four lanes share the one process and so the one A2 GPU owner.
-- Every lane receives the same device input, except during a qualification
-  capture, when each lane receives its own deterministic path of the fixture
-  (offset and gain per lane, see `native/src/A2LaneAudio.hpp`) so the four
-  excitations differ.
+- Ordinary four-lane mode receives device input. With `--a2-lane-fixture`, every
+  lane receives silence from the first callback, including warmup and the armed
+  interval, and again after recording ends or fixture loading fails. Device audio
+  never enters the lane histories or GPU pipeline. During recording, each lane
+  receives its own deterministic fixture path (offset and gain per lane, see
+  `native/src/A2LaneAudio.hpp`). Qualification is configured before the first
+  prepare and cannot be enabled or disabled later on the same processor. The
+  manual production GPU-capture API requires the same launch-time isolation.
 - Lane outputs are never mixed. The device hears one lane, the heard lane,
   lane 0 unless `--a2-heard-lane N` says otherwise. The editor is bound to the
   heard lane, so its controls, model picker and Audio Stats describe that lane
@@ -698,7 +702,10 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   [--a2-lane-fixture-sha256 <hex>] [--a2-lane-warmup <seconds>]` starts a worker
   that the lane processor owns. It starts after audio is prepared, waits for the
   device's callbacks, loads the fixture, records one window of all four lanes
-  after the warmup, and writes the evidence. It is joined before audio is
+  after the warmup, and writes the evidence into a new directory. An existing
+  evidence directory is refused, including after an audio restart; choose a new
+  destination for each capture. A failed write may leave a partial directory,
+  which is also never reused. The worker is joined before audio is
   released or the processor is destroyed. The capture is sized from the callback
   size the device actually delivers, not from the prepare maximum (Pulp prepares
   for at least 4096 frames). It is refused, with the reason printed, when that
@@ -751,6 +758,24 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   `after` must not be below its `before`, the next row's `before` must equal this
   row's `after` (a change between callbacks is a contradiction), and the total must
   advance by exactly the window's 128-frame model quanta (`callbacks * block * 48000 / (rate * 128)`).
+  The counter is the SDK's callback-side selected-output counter, and its pacing is the producer's continuous-phase rule
+  (`produce_live_a2_capture.py validate_raw`): with `num = block * 48000` and `den = rate * 128`, every callback's step
+  is `floor(num/den)` or `ceil(num/den)`, and with `delivered` the blocks since the window start, `phase_low =
+  max(phase_low, delivered*den - (i+1)*num)` must stay below `phase_high = min(phase_high, (delivered+1)*den -
+  (i+1)*num)` (starting at 0 and `den`). The causal lead changes which input produced an output, not how many quanta a
+  callback selects, so there is no latency allowance or slack: "2 then 0", every block credited to callback 0, and
+  sorted or bursty legal steps are all refused, as is `0,1,1,0` at 48 kHz / 64 frames, whose prefixes are each in bounds. One
+  initial phase `p` in `[0, den)` must give `delivered(k) = floor((p + k*num)/den)`; the native `evaluate()` calls
+  `a2::advanceContinuousPhase` (`A2CallbackTiming.hpp`, the schedule's own helper) and `verify_lane_evidence.py` mirrors it.
+- The raw checker also enforces what the recorder guarantees. A complete capture has exactly the recorder's window
+  (512 callbacks at 48000 and 96000 Hz, 588 at 44100 Hz) of 32, 64 or 128 frame callbacks; a lowercase 64-digit
+  `fixture_sha256`; `fixture_frames` of at least `frames + 3`; each lane's `path_offset_frames` and `path_gain` equal to
+  the recorder's (0/1, 1/-0.75, 2/0.5, 3/-0.25); every input and output sample finite in the WAV and the PCM; and every
+  lane's input equal, frame for frame in float32, to `fixture[n + offset] * gain` of lane 0's input, so one lane's files
+  cannot stand in for another's. `check_manifest(directory, expected_heard_lane, fixture_path)` also compares lane 0's
+  input with the fixture file when that path is given, after its digest, rate and length match the manifest; with the file,
+  every lane is compared over its whole window against the complete transformed fixture. Every input must carry signal (an
+  all-zero input is refused) and `fixture_frames` may not exceed what the native loader's 256 MiB limit can hold (67,108,864). Each lane's `added_latency_samples` must be the integer the A2 delay contract gives at the rate (`A2_ADDED_LATENCY`, 768 at 48 kHz; a test pins it to `verify_live_host_receipt.py`), and a supplied fixture file is read as the native loader reads it: one observed size that is nonzero and at most 268,435,456 bytes, then exactly that many bytes with nothing after them; a file that grew or shrank while it was read is refused before it is hashed. Every evidence file is read the same way through `read_exact_bounded(fd, limit, role)` (observed size within the limit, at most size + 1 bytes read, length equal to the size; the error names only the role). Mach readings must be unsigned 64-bit and the timebase fraction unsigned 32-bit, and diagnostics for missing inputs name a role, never a path. Every whole-number field is checked against a native width (unsigned 64-bit unless narrower, for example the 32-bit timebase), and no error message echoes a supplied value: it names the field only. The checker reads no signed native field (host time, position), so it has no int64 check. Process and processor ids, the sample rate, block size and per-callback frames are unsigned 32-bit, and every converted Mach reading (`ticks * numer // denom`) must fit unsigned 64-bit nanoseconds. The size of a fixture is observed once (`read_exact_bounded(..., minimum=1)`); a tick key that is present must be an unsigned integer whatever it holds (only an absent key or an integer zero says no Mach clock was recorded); a Mach lane needs a positive duration; and a heard-lane argument other than the text 0, 1, 2 or 3 is a fixed message with exit 2, whatever its length.
   An invalid callback while recording (lanes not ready, a shape mismatch, a lane
   dispatch failure) is counted as missed and ends the capture at that callback, incomplete and short
   of capacity, and every armed lane window is told to take nothing from then on (a stop stamp), so no lane

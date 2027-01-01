@@ -22,6 +22,8 @@ from urllib.parse import quote, unquote
 import validate_v004 as gate
 from test_a2_measured_timing import FULL, LITE, MODEL, OS_BUILD, _fail, _manifest, _json
 from a2_measured_timing import measured_header, timing_link_blob
+import a2_measured_timing
+import stage_a2_calibration
 from test_stage_a2_timing import arm64_macho
 from stage_a2_timing import timing_identity
 
@@ -236,6 +238,25 @@ def calibration_targets(*targets):
     return records, timing
 
 
+# Each is a GPU that is not the reviewed Apple M5 Max (0x106B, 0).
+WRONG_M5_GPUS = (dict(name="Apple M3 Ultra"), dict(vendor_id=0x10DE), dict(device_id=1, native_device_id=1))
+
+
+def wrong_gpu_targets(**gpu):
+    """Reviewed M5 names and machine fields whose records carry another GPU identity."""
+    records, timing = calibration_targets(("Mac17,7", "26C62", None))
+    for name, raw in list(records.items()):
+        record = json.loads(raw)
+        record["gpu"].update(gpu)
+        records[name] = _json(record)
+    return records, timing
+
+
+def unchecked_gpu_identity():
+    """Build evidence as an attacker would: with the reviewed-GPU check lifted. Checks run unlifted."""
+    return patch.dict(a2_measured_timing.REVIEWED_TARGET_GPUS, clear=True)
+
+
 def calibrated_fixture(root, args, provider, dawn, *, pulp=None, record_dawn=None, inputs=None):
     """Produce synthetic Lite and Full records and their compiled identity for isolated tests."""
     root.mkdir(exist_ok=True)
@@ -329,6 +350,9 @@ class A2CalibrationEvidence(CalibrationFixture, unittest.TestCase):
     """Receipt and extracted-resource checks use synthetic calibration data only."""
 
     def setUp(self):
+        reviewed = patch.dict(stage_a2_calibration.RELEASE_A2_PAIRS, {"0.0.4": ("Mac17,7-26C62-lite.json", "Mac17,7-26C62-full.json")})
+        reviewed.start()
+        self.addCleanup(reviewed.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
@@ -475,6 +499,9 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         on_cpu = patch.object(gate, "A2_ON_CPU", False)
         on_cpu.start()
         self.addCleanup(on_cpu.stop)
+        reviewed = patch.dict(stage_a2_calibration.RELEASE_A2_PAIRS, {"0.0.4": ("Mac17,7-26C62-lite.json", "Mac17,7-26C62-full.json")})
+        reviewed.start()
+        self.addCleanup(reviewed.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -762,7 +789,39 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
     def test_one_failed_original_cell_prevents_release(self):
         self.assert_inspection_only((MODEL, OS_BUILD, "full"))
 
+    def without_release_pair_guard(self):
+        # The receipt reader now refuses any inventory but the reviewed pair. These
+        # tests exercise the supported-pair selection behind it, so lift only that guard.
+        guard = patch.object(stage_a2_calibration, "require_release_pair", lambda *args, **kwargs: None)
+        guard.start()
+        self.addCleanup(guard.stop)
+
+    def test_inventory_beyond_the_reviewed_pair_is_rejected_before_selection(self):
+        self.add_release_evidence(calibration_targets((MODEL, OS_BUILD, None), ("Mac9,6", OS_BUILD, None)))
+        for inspect_only in (False, True):
+            with self.subTest(inspect_only=inspect_only), \
+                    self.assertRaisesRegex(ValueError, "inventory must be exactly"):
+                self.check(inspect_only=inspect_only)
+
+    def assert_wrong_m5_gpu_cannot_qualify(self, gpu):
+        with unchecked_gpu_identity():
+            self.add_release_evidence(wrong_gpu_targets(**gpu))
+        with self.assertRaisesRegex(ValueError, "target GPU"):
+            self.check()
+        with self.assertRaisesRegex(ValueError, "target GPU"):
+            self.check(inspect_only=True)
+
+    def test_m5_names_with_the_m3_gpu_cannot_qualify(self):
+        self.assert_wrong_m5_gpu_cannot_qualify(WRONG_M5_GPUS[0])
+
+    def test_m5_names_with_another_vendor_cannot_qualify(self):
+        self.assert_wrong_m5_gpu_cannot_qualify(WRONG_M5_GPUS[1])
+
+    def test_m5_names_with_another_device_cannot_qualify(self):
+        self.assert_wrong_m5_gpu_cannot_qualify(WRONG_M5_GPUS[2])
+
     def test_complete_tiers_cannot_be_combined_across_builds_or_models(self):
+        self.without_release_pair_guard()
         self.assert_inspection_only((MODEL, OS_BUILD, "lite"), (MODEL, "25A101", "full"),
                                     ("Mac9,6", OS_BUILD, "full"))
 
@@ -798,6 +857,7 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
         self.assertIsNone(self.receipt)
 
     def test_supported_pair_qualifies_alongside_evidence_only_target(self):
+        self.without_release_pair_guard()
         self.add_release_evidence(calibration_targets(("MacBookPro18,4", "26C62", None),
                                                       (MODEL, OS_BUILD, None)))
         self.check()

@@ -858,6 +858,8 @@ def _read_a2_calibration_receipt(args, sdk_hash, vellum_hash):
             isinstance(receipt["dawn_revision"], str) and re.fullmatch("[a-f0-9]{40}", receipt["dawn_revision"]),
             "A2 timing provenance mismatch")
     top = _a2_record_inventory(receipt["records"])
+    from stage_a2_calibration import require_release_pair
+    require_release_pair(expected_release_version(args), [name for name, _ in top.values()])
     require(isinstance(receipt["formats"], list) and len(receipt["formats"]) == len(BUNDLES),
             "A2 calibration receipt must contain exactly five formats")
     by_format = {}

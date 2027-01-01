@@ -11,8 +11,10 @@
 // arrangement the four-instance Standalone A2 cells require.
 //
 // Audio routing, stated plainly:
-//   * Every lane receives the same device input, unless a qualification
-//     capture is running. During a capture every lane instead receives its
+//   * Ordinary four-lane mode receives device input. Qualification mode
+//     receives silence from its first callback until fixture recording starts,
+//     and again after it ends, so device audio never enters CPU or GPU history.
+//     During a capture every lane instead receives its
 //     own deterministic path of an explicit fixture (see A2LaneAudio.hpp),
 //     so that the four excitations are distinct.
 //   * Lane outputs are kept separate and are never mixed. The device hears
@@ -21,6 +23,7 @@
 //     silent at the device.
 //   * Nothing here relaxes any verifier check and nothing is synthesized.
 
+#include "A2CallbackTiming.hpp"
 #include "A2LaneAudio.hpp"
 #include "FixtureLoad.hpp"
 #include "Processor.hpp"
@@ -48,6 +51,7 @@
 #include <optional>
 #include <sstream>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -64,10 +68,24 @@
 
 namespace t3k {
 
+namespace detail {
+// ofstream::close flushes buffered bytes and records close/flush failures in
+// the stream state. Keep this common to text, bare PCM and WAV evidence.
+template <class File>
+bool finishEvidenceFile(File& file) {
+  file.close();
+  return static_cast<bool>(file);
+}
+}  // namespace detail
+
 // Embedded in the Standalone executable and printed by --a2-lanes-support.
 // The release preflight looks for exactly this string in the installed
 // module before it stops blocking the four-instance Standalone tier cells.
-inline constexpr char quadLanesMarker[] = "tone3000.standalone-quad-lanes.v1";
+// The preflight wants the whole literal delimited by NUL bytes, found exactly once. The array itself starts with an
+// explicit NUL, so the delimiter never depends on whatever the linker placed before it; its own terminator is the
+// trailing one. quadLanesMarker points just past the leading NUL and is the same bytes, so there is one copy.
+inline constexpr char quadLanesMarkerStorage[] = "\0tone3000.standalone-quad-lanes.v1";
+inline constexpr const char* quadLanesMarker = quadLanesMarkerStorage + 1;
 
 inline std::uint32_t currentProcessId() noexcept {
 #if defined(_WIN32)
@@ -169,14 +187,23 @@ public:
   }
 
   void prepare(const pulp::format::PrepareContext& context) override {
+    preparedOnce_ = true;
     stopWorker();
     stopCaptureServices();
     lanesReady_.store(false, std::memory_order_release);
-    for (auto& processor : lanes_) processor->prepare(context);
+    if (qualified_) {
+      qualificationSilence_.resize(2, std::max(0, context.max_buffer_size));
+      qualificationSilence_.view().clear();
+    }
+    // Device input is never used while qualifying, and Pulp's Standalone may configure zero or one input channel.
+    // The lanes always see the stereo silence, so their context says stereo input.
+    auto laneContext = context;
+    if (qualified_) laneContext.input_channels = 2;
+    for (auto& processor : lanes_) processor->prepare(laneContext);
     pendingRollback_ = 0;  // Every lane has just cancelled its window with audio stopped: nothing is held any more.
     Lane* pointers[laneCount];
     for (std::size_t i = 0; i < laneCount; ++i) pointers[i] = lanes_[i].get();
-    lanesReady_.store(lanes_host_.prepare({pointers[0], pointers[1], pointers[2], pointers[3]}, context),
+    lanesReady_.store(lanes_host_.prepare({pointers[0], pointers[1], pointers[2], pointers[3]}, laneContext),
                       std::memory_order_release);
     sampleRate_ = context.sample_rate;
     observedFrames_.store(0, std::memory_order_relaxed);
@@ -213,34 +240,49 @@ public:
   void process(pulp::audio::BufferView<float>& output, const pulp::audio::BufferView<const float>& input,
                pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
                const pulp::format::ProcessContext& context) override {
+    // Read the outer entry before any work in this wrapper; every lane shares it.
+    const auto modeAtEntry = captureMode_.load(std::memory_order_acquire);
+    const auto entryNs = (modeAtEntry == CaptureMode::armed || modeAtEntry == CaptureMode::running) ? nowNs() : 0;
+    const auto entryMachTicks = entryNs ? machTicks() : 0;
     output.clear();
     observe(static_cast<std::uint32_t>(output.num_samples()));
-    if (!lanesReady_.load(std::memory_order_acquire) || input.num_channels() != 2 || output.num_channels() != 2 ||
-        input.num_samples() != output.num_samples() || !input.has_valid_channels()) {
+    // A qualification run never uses the device input (silence replaces it below), so the device's input shape, which
+    // Pulp's Standalone may make mono or even absent, cannot decide whether the callback is usable. Otherwise the
+    // input must be the stereo block the lanes expect.
+    const bool inputUsable = qualified_ || (input.num_channels() == 2 && input.num_samples() == output.num_samples() &&
+                                            input.has_valid_channels());
+    if (!lanesReady_.load(std::memory_order_acquire) || output.num_channels() != 2 || !inputUsable) {
       missCallback();
       return;
     }
 
-    StandaloneLanes::Inputs inputs{input, input, input, input};
-    auto mode = captureMode_.load(std::memory_order_acquire);
-    std::uint64_t stamp = 0;
-    // Once the outer recording has ended, for any reason, no armed lane window may take another callback: the
-    // stop stamp is below every window's earliest start, so each lane refuses it until the capture is taken.
-    if (mode == CaptureMode::finished) stamp = stopStamp;
+    // This boundary is upstream of every lane and therefore every CPU history
+    // and GPU submission. Keep device samples out even while warming up, armed,
+    // finished, or after a failed fixture load. The fixture replaces silence below.
+    auto source = input;
+    if (qualified_) {
+      if (output.num_samples() > qualificationSilence_.num_samples()) {
+        missCallback();
+        return;
+      }
+      source = std::as_const(qualificationSilence_).view().slice(0, output.num_samples());
+    }
+    StandaloneLanes::Inputs inputs{source, source, source, source};
+    auto mode = modeAtEntry;
+    // Inhibit individual windows until the shared arm is committed, and after
+    // completion. Never give a wrapped lane zero (its independent clock fallback).
+    std::uint64_t stamp = stopStamp;
     if (mode == CaptureMode::armed || mode == CaptureMode::running) {
       // One clock reading per callback, shared by every lane's own window, so
       // the windows and the recorder start at the same callback.
-      stamp = nowNs();
+      stamp = entryNs;
       if (mode == CaptureMode::armed && stamp >= captureEarliestNs_.load(std::memory_order_relaxed)) {
         captureCallback_ = 0;
         captureMode_.store(CaptureMode::running, std::memory_order_release);
         mode = CaptureMode::running;
       }
     }
-    if (stamp || stampSet_) {
-      for (auto& lane : lanes_) lane->setCaptureEntryStamp(stamp);
-      stampSet_ = stamp != 0;
-    }
+    for (auto& lane : lanes_) lane->setCaptureEntryStamp(stamp);
     const bool capturing = mode == CaptureMode::running;
     // The outer call is bracketed: its entry is the row below, its exit is written when this
     // function returns, after lane dispatch and the output copy.
@@ -259,7 +301,7 @@ public:
     } exitStamp{this, captureCallback_, capturing};
     if (capturing) {
       if (captureCallback_ < entries_.size())
-        entries_[captureCallback_] = {stamp, machTicks(), context.host_time_ns,
+        entries_[captureCallback_] = {stamp, entryMachTicks, context.host_time_ns,
                                       static_cast<std::uint32_t>(output.num_samples()),
                                       context.has_transport(pulp::format::TransportField::HostTime)};
       if (!recorder_.inputViews(captureCallback_, inputs)) {
@@ -461,7 +503,7 @@ public:
       result.lanes.push_back(std::move(row));
     }
     evaluate(result);
-    for (auto& lane : lanes_) lane->setCaptureEntryStamp(0);
+    for (auto& lane : lanes_) lane->setCaptureEntryStamp(stopStamp);
     captureMode_.store(CaptureMode::idle, std::memory_order_release);
     return result;
   }
@@ -558,7 +600,12 @@ public:
       const auto& last = window.blocks[window.count - 1];
       // Every row, both of its delivery snapshots, and the step from each row to the next.
       bool cycle = false, timing = false, flagged = false, counters = false, gpuBackwards = false, shape = false,
-           rig = false, realtime = false, live = false, rate = false;
+           rig = false, realtime = false, live = false, rate = false, badPacing = false;
+      const std::int64_t pacedNumerator = static_cast<std::int64_t>(result.blockFrames) * 48000;
+      const std::int64_t pacedDenominator = std::max<std::int64_t>(1, static_cast<std::int64_t>(result.sampleRate) * 128);
+      const std::int64_t minStep = pacedNumerator / pacedDenominator;
+      const std::int64_t maxStep = minStep + (pacedNumerator % pacedDenominator != 0);
+      std::int64_t phaseBegin = 0, phaseEnd = pacedDenominator;
       const auto& base = first.before;
       const auto steady = [&](const a2::CallbackWindow::Delivery& d) {
         return d.fallbackBlocks != base.fallbackBlocks || d.dropouts != base.dropouts ||
@@ -585,6 +632,16 @@ public:
         // a row, and any change between one row's after and the next row's before is a contradiction.
         gpuBackwards = gpuBackwards || row.after.gpuBlocks < row.before.gpuBlocks ||
                        (j && row.before.gpuBlocks != window.blocks[j - 1].after.gpuBlocks);
+        // The producer's continuous-phase pacing rule (runtime produce_live_a2_capture.py validate_raw). This counter is
+        // the SDK callback-side selected-output counter (GpuNam.hpp audibleDelivery, Pulp gpu_audio_transport.cpp),
+        // which advances by the resampler's whole model quanta per callback: every step is floor or ceil of
+        // block * 48000 / (rate * 128) and one phase must explain every cumulative prefix. The causal lead changes
+        // which input produced an output, not how many quanta a callback selects: no latency allowance, no slack.
+        if (row.after.gpuBlocks >= row.before.gpuBlocks) {
+          const auto step = static_cast<std::int64_t>(row.after.gpuBlocks - row.before.gpuBlocks);
+          badPacing = badPacing || step < minStep || step > maxStep ||
+                      !a2::advanceContinuousPhase(phaseBegin, phaseEnd, pacedNumerator, pacedDenominator, step);
+        }
         shape = shape || row.frames != result.blockFrames;
         rig = rig || row.rigGeneration != first.rigGeneration;
         realtime = realtime || !row.realtime;
@@ -599,6 +656,7 @@ public:
       if (flagged) no(name + "reported a discontinuity or protected audio");
       if (counters) no(name + "delivered a fallback or protected CPU block, or dropped out, at some callback");
       if (gpuBackwards) no(name + "GPU counter went backwards or changed between callbacks");
+      if (badPacing) no(name + "GPU delivery violates per-callback pacing or one continuous resampler phase");
       if (shape) no(name + "window has a callback of another size");
       if (rig) no(name + "window spans more than one rig");
       if (realtime) no(name + "ran a callback that was not realtime");
@@ -637,8 +695,9 @@ public:
   static std::optional<std::filesystem::path> writeEvidence(const CaptureResult& result,
                                                              const std::filesystem::path& directory) {
     std::error_code error;
-    std::filesystem::create_directories(directory, error);
-    if (error) return std::nullopt;
+    // Exclusive ownership prevents restarts (or concurrent captures) from
+    // truncating earlier evidence or mixing windows after a partial write.
+    if (!std::filesystem::create_directories(directory, error) || error) return std::nullopt;
     const auto flag = [](bool value) { return value ? "true" : "false"; };
     // One name for the window every file below belongs to: the process, the rate and the first and last cycle.
     const auto windowId = "w-" + std::to_string(result.processId) + "-" + std::to_string(result.sampleRate) + "-" +
@@ -800,7 +859,10 @@ public:
     bool audioOnly = false;  // Tests only: skip the lanes' GPU windows. Never complete.
 #endif
   };
+  // Launch-time only: enabling qualification after ordinary processing would
+  // retain device samples in model histories and the asynchronous GPU pipeline.
   void configureQualification(Qualification value) {
+    if (preparedOnce_) throw std::logic_error("qualification must be configured before the first prepare");
     stopWorker();
     qualification_ = std::move(value);
     qualified_ = !qualification_.fixture.empty();
@@ -828,6 +890,10 @@ private:
   }
 
   bool arm(std::uint64_t earliestNs, bool windows) {
+    // All production window paths, including the public manual API, need the
+    // same launch-time isolation. Audio-only test captures cannot be complete.
+    if (windows && !qualified_)
+      return refuse("A2 GPU capture requires launch-time qualification input isolation");
     if (!lanesReady_.load(std::memory_order_acquire) || !recorder_.prepared() || !earliestNs ||
         captureMode_.load(std::memory_order_acquire) != CaptureMode::idle)
       return refuse("the capture is not prepared, or one is already armed");
@@ -937,8 +1003,14 @@ private:
 
   // Ticks to nanoseconds with a wide intermediate. 0 when there is no timebase.
   static std::uint64_t machNs(std::uint64_t ticks, const CaptureResult& result) noexcept {
+#if defined(__APPLE__)
     if (!result.machNumer || !result.machDenom) return 0;
     return static_cast<std::uint64_t>(static_cast<unsigned __int128>(ticks) * result.machNumer / result.machDenom);
+#else
+    (void)ticks;
+    (void)result;
+    return 0;
+#endif
   }
 
   static std::string escape(const std::string& text) {
@@ -953,7 +1025,7 @@ private:
   static bool writeText(const std::filesystem::path& path, const std::string& text) {
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file.write(text.data(), static_cast<std::streamsize>(text.size()));
-    return static_cast<bool>(file);
+    return detail::finishEvidenceFile(file);
   }
 
   // The bare payload: interleaved little-endian float32, exactly the bytes of the WAV's data chunk.
@@ -1009,7 +1081,7 @@ private:
         std::memcpy(&bits, &value, sizeof bits);
         put32(bits);
       }
-    return static_cast<bool>(file);
+    return detail::finishEvidenceFile(file);
   }
 
   static std::string fileSha256(const std::filesystem::path& path) {
@@ -1025,8 +1097,7 @@ private:
       captureMode_.store(CaptureMode::idle, std::memory_order_release);
       for (auto& processor : lanes_) (void)processor->takeA2Capture(true);
     }
-    for (auto& processor : lanes_) processor->setCaptureEntryStamp(0);
-    stampSet_ = false;
+    for (auto& processor : lanes_) processor->setCaptureEntryStamp(stopStamp);
   }
 
   void startWorker() {
@@ -1079,6 +1150,8 @@ private:
   std::array<std::unique_ptr<pulp::state::StateStore>, laneCount> stores_;
   std::array<std::uint32_t, laneCount> processorIds_{};
   StandaloneLanes lanes_host_;
+  pulp::audio::Buffer<float> qualificationSilence_;  // Sized and zeroed with audio stopped.
+  bool preparedOnce_ = false;  // Control thread; qualification configuration is immutable after prepare.
   std::atomic<bool> lanesReady_{false};
   double sampleRate_ = 0;
 
@@ -1092,7 +1165,6 @@ private:
   std::atomic<CaptureMode> captureMode_{CaptureMode::idle};
   std::atomic<std::uint64_t> captureEarliestNs_{0};
   std::size_t captureCallback_ = 0;  // audio thread only while running
-  bool stampSet_ = false;            // audio thread only
   std::atomic<std::uint32_t> observedFrames_{0}, callbacksSeen_{0};
   std::atomic<bool> framesVaried_{false};
   std::atomic<std::uint32_t> missedCallbacks_{0};

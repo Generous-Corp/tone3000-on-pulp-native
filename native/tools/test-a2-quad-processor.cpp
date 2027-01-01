@@ -19,6 +19,7 @@ inline std::function<void()> windowHook;
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <numeric>
 #include <set>
 #include <thread>
 #include <stdexcept>
@@ -133,11 +134,18 @@ float peak(const std::vector<float>& a, const std::vector<float>& b) {
   return worst;
 }
 
-std::unique_ptr<Host> makeQuad(bool seedLanes = true) {
+std::unique_ptr<Host> makeQuad(bool seedLanes = true, bool qualification = false) {
   auto host = std::make_unique<Host>(createQuad);
   if (seedLanes) {
     const auto models = laneModels();
     for (std::size_t i = 0; i < lanes; ++i) seed(quadOf(*host).lane(i), models[i], i % 2 == 1);
+  }
+  if (qualification) {
+    t3k::QuadProcessor::Qualification config;
+    // Isolation is active from launch. The worker refuses this absent fixture;
+    // tests exercise the manual capture and window rollback APIs themselves.
+    config.fixture = "absent-manual-capture-fixture.wav";
+    quadOf(*host).configureQualification(std::move(config));
   }
   host->prepare(rate, block, 2, 2);
   return host;
@@ -451,37 +459,51 @@ void checkRefusals() {
 }
 
 // A complete four-lane result, built from rows, to prove what evaluate() accepts and what it refuses.
-t3k::QuadProcessor::CaptureResult syntheticResult() {
+t3k::QuadProcessor::CaptureResult syntheticResult(int sampleRate = rate, std::size_t blockSize = 128, std::size_t count = 512,
+                                                       std::int64_t startPhase = 0) {
   using Q = t3k::QuadProcessor;
   Q::CaptureResult result;
   result.processId = t3k::currentProcessId();
-  result.sampleRate = rate;
-  result.blockFrames = 128;
-  result.callbacks = 512;
+  result.sampleRate = sampleRate;
+  result.blockFrames = static_cast<std::uint32_t>(blockSize);
+  result.callbacks = count;
+  // One converter phase in [0, den) explains the whole counter: delivered(k) = floor((phase + k * num) / den).
+  const std::int64_t num = static_cast<std::int64_t>(blockSize) * 48000, den = static_cast<std::int64_t>(sampleRate) * 128;
+  const auto delivered = [&](std::size_t k) { return static_cast<std::uint64_t>((startPhase + static_cast<std::int64_t>(k) * num) / den); };
   result.recorderValid = result.recorderComplete = true;
   result.machNumer = result.machDenom = 1;
   result.heardLane = result.launchHeardLane = 0;
   result.heardMask = 1;
   result.fixtureSha256 = std::string(64, 'b');
-  result.fixtureFrames = 70000;
-  for (std::size_t j = 0; j < 512; ++j)
-    result.entries.push_back({1'000'000'000ull + j * 2'666'667ull, 5'000'000ull + j * 2'666'667ull, 0, 128, false,
+  // The recorder needs count * block frames plus the largest path offset (3).
+  result.fixtureFrames = count * blockSize + 3;
+  if (result.fixtureFrames != count * blockSize + t3k::A2LaneAudioRecorder::pathOffset(lanes - 1))
+    throw std::logic_error("the synthetic fixture must be frames + the largest path offset long");
+  for (std::size_t j = 0; j < count; ++j)
+    result.entries.push_back({1'000'000'000ull + j * 2'666'667ull, 5'000'000ull + j * 2'666'667ull, 0, static_cast<std::uint32_t>(blockSize), false,
                               1'000'000'000ull + j * 2'666'667ull + 900'000ull, 5'000'000ull + j * 2'666'667ull + 900'000ull});
   for (std::size_t i = 0; i < lanes; ++i) {
     Q::LaneResult lane;
     lane.index = i;
     lane.processorId = static_cast<std::uint32_t>(i + 1);
-    lane.input.assign(512 * 128 * 2, 0.1f + static_cast<float>(i));
-    lane.output.assign(512 * 128 * 2, 0.2f + static_cast<float>(i));
+    // What the recorder gives lane i: fixture[n + offset] * gain of one lane 0 fixture (stereo planes, frames + 3 long).
+    lane.input.resize(count * blockSize * 2);
+    for (std::size_t n = 0; n < count * blockSize; ++n)
+      for (std::size_t c = 0; c < 2; ++c)
+        lane.input[c * count * blockSize + n] = (0.1f + 0.0001f * static_cast<float>((n + t3k::A2LaneAudioRecorder::pathOffset(i)) % 997) +
+                                 0.01f * static_cast<float>(c)) * t3k::A2LaneAudioRecorder::pathGain(i);
+    lane.output.assign(count * blockSize * 2, 0.2f + static_cast<float>(i));
     lane.capture = std::make_unique<t3k::Processor::A2Capture>();
     lane.capture->singleRig = true;
     lane.capture->modelId = "synthetic";
+    // The A2 delay contract: six 128-frame quanta, rounded at the host rate (verify_live_host_receipt A2_ADDED_LATENCY).
+    lane.capture->addedLatency = (6 * 128 * sampleRate + 24000) / 48000;
     lane.capture->timing = std::make_unique<t3k::a2::CallbackWindow::Window>();
     auto& window = *lane.capture->timing;
-    window.count = window.target = 512;
-    window.rate = rate;
-    window.frames = 128;
-    for (std::size_t j = 0; j < 512; ++j) {
+    window.count = window.target = count;
+    window.rate = sampleRate;
+    window.frames = static_cast<std::uint32_t>(blockSize);
+    for (std::size_t j = 0; j < count; ++j) {
       auto& row = window.blocks[j];
       // Each lane starts at its own time inside the shared cycle, later for later lanes.
       row.cycleNs = result.entries[j].steadyNs;
@@ -490,12 +512,12 @@ t3k::QuadProcessor::CaptureResult syntheticResult() {
       row.startTicks = result.entries[j].machTicks + (row.startNs - row.cycleNs);
       row.endTicks = row.startTicks + 100'000;
       row.before.live = row.after.live = true;
-      row.frames = 128;
+      row.frames = static_cast<std::uint32_t>(blockSize);
       row.rigGeneration = 7;
-      row.sampleRate = rate;
+      row.sampleRate = sampleRate;
       row.realtime = true;
-      row.before.gpuBlocks = 1000 + j;
-      row.after.gpuBlocks = 1001 + j;
+      row.before.gpuBlocks = 1000 + delivered(j);
+      row.after.gpuBlocks = 1000 + delivered(j + 1);
     }
     result.lanes.push_back(std::move(lane));
   }
@@ -573,10 +595,22 @@ void checkRawRowsAndCompleteness() {
     auto heard = syntheticResult();
     heard.heardLane = heard.launchHeardLane = 2;
     heard.heardMask = 4;
+#if !defined(__APPLE__)
+    // This retained fixture is consumed by the raw-evidence checker. Match the
+    // non-Apple producer, whose Mach conversion has no clock and returns zero.
+    heard.machNumer = heard.machDenom = 0;
+    for (auto& entry : heard.entries) entry.machTicks = entry.exitMachTicks = 0;
+    for (auto& lane : heard.lanes)
+      for (auto& row : lane.capture->timing->blocks) row.startTicks = row.endTicks = 0;
+    Q::evaluate(heard);
+#endif
+    check(heard.complete, "the retained interoperability fixture is complete on its own platform");
     const auto heardDirectory = std::filesystem::path("quad-heard2-evidence");  // Kept: the Python checker reads it.
     std::filesystem::remove_all(heardDirectory);
     check(Q::writeEvidence(heard, heardDirectory).has_value(), "evidence for a nonzero heard lane must be written");
     const auto json = readAll(heardDirectory / "lane-evidence.json");
+    check(!Q::writeEvidence(heard, heardDirectory), "existing evidence directories must never be overwritten");
+    check(readAll(heardDirectory / "lane-evidence.json") == json, "refusing an existing destination preserves its manifest");
     const auto key = [&](const std::string& name) {
       const auto at = json.find("\"" + name + "\": \"");
       return at == std::string::npos ? std::string() : json.substr(at + name.size() + 5, 64);
@@ -659,11 +693,13 @@ void checkRawRowsAndCompleteness() {
        "\"gpu_blocks\":5", "GPU counter went backwards"},
       {"lane end ticks after the outer exit", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].endTicks = r.entries[100].exitMachTicks + 1; },
        "\"outer_index\":100", "own valid start and end"},
+#if defined(__APPLE__)
       {"no timebase", [](Q::CaptureResult& r) { r.machDenom = 0; }, "\"outer_index\":0", "mach timebase"},
       {"all tick fields absent", [](Q::CaptureResult& r) {
          for (auto& e : r.entries) e.machTicks = e.exitMachTicks = 0;
          for (auto& lane : r.lanes) for (auto& row : lane.capture->timing->blocks) row.startTicks = row.endTicks = 0; },
        "\"outer_index\":0", "own valid start and end"},
+#endif
       {"overlapping outer cycles", [](Q::CaptureResult& r) { r.entries[100].exitSteadyNs = r.entries[101].steadyNs + 1; },
        "\"outer_index\":100", "before the previous one ended"},
       {"serial lanes overlap", [](Q::CaptureResult& r) {
@@ -681,6 +717,16 @@ void checkRawRowsAndCompleteness() {
          for (std::size_t j = 101; j < 512; ++j) { b[j].before.gpuBlocks += 0; }
          b[101].before.gpuBlocks = b[100].after.gpuBlocks + 1; },
        "\"outer_index\":100", "between callbacks"},
+      {"every GPU block credited to the first callback", [](Q::CaptureResult& r) {
+         // Continuous and exact in aggregate, but 512 quanta cannot have come out of one 128-frame callback.
+         auto& b = r.lanes[1].capture->timing->blocks;
+         for (std::size_t j = 0; j < 512; ++j) { b[j].before.gpuBlocks = j ? 1512 : 1000; b[j].after.gpuBlocks = 1512; } },
+       "\"gpu_blocks\":1512", "per-callback pacing"},
+      {"two deliveries then none", [](Q::CaptureResult& r) {
+         // Endpoints, continuity and the total are kept; a 48 kHz / 128 frame callback selects exactly one quantum.
+         auto& b = r.lanes[1].capture->timing->blocks;
+         b[100].after.gpuBlocks++; b[101].before.gpuBlocks++; },
+       "\"outer_index\":100", "per-callback pacing"},
       {"device copy lane differs from launch", [](Q::CaptureResult& r) { r.launchHeardLane = 1; },
        "\"outer_index\":0", "chosen at launch"},
       {"device copy saw another lane too", [](Q::CaptureResult& r) { r.heardMask = 3; }, "\"outer_index\":0", "chosen at launch"},
@@ -715,6 +761,19 @@ void checkRawRowsAndCompleteness() {
     check(has(readAll(directory / "callback-entry.jsonl"), "\"host_time_ns\":12,\"host_time_valid\":false"),
           "the host time validity flag is recorded with it");
   }
+#if !defined(__APPLE__)
+  // Other platforms have no Mach clock. Its absence must not invalidate the
+  // steady-clock evidence or require fields their producer cannot emit.
+  {
+    auto result = syntheticResult();
+    result.machNumer = result.machDenom = 0;
+    for (auto& entry : result.entries) entry.machTicks = entry.exitMachTicks = 0;
+    for (auto& lane : result.lanes)
+      for (auto& row : lane.capture->timing->blocks) row.startTicks = row.endTicks = 0;
+    Q::evaluate(result);
+    check(result.complete && result.reasons.empty(), "non-Apple capture needs no Mach readings");
+  }
+#endif
   // A missing lane window or lane.
   {
     auto result = syntheticResult();
@@ -730,6 +789,86 @@ void checkRawRowsAndCompleteness() {
 }
 
 // A callback that cannot be processed mid-capture ends it as missed, and every recorded row is whole.
+// The pacing rule at other rates and block sizes, and with a nonzero starting phase.
+void checkPacingAtOtherRates() {
+  using Q = t3k::QuadProcessor;
+  struct Cell { int rate; std::size_t block, count; };
+  // Lanes whose own reasons name the pacing rule.
+  const auto pacingLanes = [](const Q::CaptureResult& r) {
+    std::set<std::string> named;
+    for (const auto& reason : r.reasons)
+      if (has(reason, "per-callback pacing")) named.insert(reason.substr(0, 7));
+    return named;
+  };
+  const auto pace = [](Q::CaptureResult& r, std::size_t lane, const std::vector<std::uint64_t>& steps) {
+    auto& rows = r.lanes[lane].capture->timing->blocks;
+    std::uint64_t count = 1000;
+    for (std::size_t j = 0; j < steps.size(); ++j) {
+      rows[j].before.gpuBlocks = count;
+      count += steps[j];
+      rows[j].after.gpuBlocks = count;
+    }
+    Q::evaluate(r);
+  };
+  const auto only = [](std::size_t lane) { return std::set<std::string>{"lane " + std::to_string(lane) + " "}; };
+  for (const Cell cell : {Cell{44100, 128, 588}, Cell{48000, 64, 512}, Cell{96000, 128, 512}}) {
+    const auto label = std::to_string(cell.rate) + "/" + std::to_string(cell.block);
+    const std::int64_t den = static_cast<std::int64_t>(cell.rate) * 128;
+    for (const std::int64_t phase : {std::int64_t{0}, den / 2, den * 7 / 10, den - 1}) {
+      auto result = syntheticResult(cell.rate, cell.block, cell.count, phase);
+      check(result.complete, label + " phase " + std::to_string(phase) + ": a paced capture must be complete: " +
+                                 (result.reasons.empty() ? std::string() : result.reasons.front()));
+    }
+    auto clean = syntheticResult(cell.rate, cell.block, cell.count);
+    std::vector<std::uint64_t> steps(cell.count);
+    for (std::size_t j = 0; j < cell.count; ++j) {
+      const auto& row = clean.lanes[1].capture->timing->blocks[j];
+      steps[j] = row.after.gpuBlocks - row.before.gpuBlocks;
+    }
+    auto sorted = steps;
+    std::sort(sorted.begin(), sorted.end(), std::greater<>());
+    std::vector<std::uint64_t> all(cell.count, 0);
+    all[0] = std::accumulate(steps.begin(), steps.end(), std::uint64_t{0});
+    // Every negative schedule on each lane in turn: disabling phase enforcement on any one lane fails a check.
+    for (std::size_t lane = 0; lane < lanes; ++lane) {
+      if (sorted != steps) {
+        auto result = syntheticResult(cell.rate, cell.block, cell.count);
+        pace(result, lane, sorted);
+        check(!result.complete && pacingLanes(result) == only(lane),
+              label + ": legal steps front-loaded on lane " + std::to_string(lane) + " must break that lane's phase only");
+      }
+      auto burst = syntheticResult(cell.rate, cell.block, cell.count);
+      pace(burst, lane, all);
+      check(!burst.complete && pacingLanes(burst) == only(lane),
+            label + ": every block in lane " + std::to_string(lane) + "'s first callback must be refused on that lane only");
+    }
+  }
+  // 48 kHz / 64: 0,1,1,0 then 254 x (0,1). Every step and every prefix bound is legal but no common phase exists.
+  {
+    auto baseline = syntheticResult(48000, 64, 512);
+    check(baseline.complete && baseline.reasons.empty(), "the valid four-lane 48 kHz / 64 baseline must be complete");
+    for (std::size_t i = 0; i < lanes; ++i)
+      check(baseline.lanes[i].capture->timing->blocks[0].frames == 64, "every baseline lane is at 64 frames");
+    std::vector<std::uint64_t> steps{0, 1, 1, 0};
+    for (int i = 0; i < 254; ++i) { steps.push_back(0); steps.push_back(1); }
+    check(steps.size() == 512, "the impossible schedule is 512 callbacks");
+    for (std::size_t lane = 0; lane < lanes; ++lane) {
+      auto result = syntheticResult(48000, 64, 512);
+      pace(result, lane, steps);
+      check(!result.complete && pacingLanes(result) == only(lane),
+            "0,1,1,0 then 254 x 0,1 on lane " + std::to_string(lane) + " must be refused on that lane only");
+    }
+  }
+  // A valid nonzero starting phase at 48 kHz / 64 delivers 1,0,1,0...: the same total, a different phase.
+  {
+    auto result = syntheticResult(48000, 64, 512);
+    std::vector<std::uint64_t> steps;
+    for (int i = 0; i < 256; ++i) { steps.push_back(1); steps.push_back(0); }
+    pace(result, 1, steps);
+    check(result.complete, "1,0,1,0... is a legal phase at 48 kHz / 64");
+  }
+}
+
 void checkMissedCallbackPath() {
   block = 64;
   auto host = makeQuad();
@@ -777,9 +916,9 @@ void checkMissedCallbackPath() {
   }
   const auto result = quad.takeCapture();
   (void)run(*host, 1, 150);
-  bool cleared = true;
-  for (std::size_t i = 0; i < lanes; ++i) cleared = cleared && quad.lane(i).captureEntryStamp() == 0;
-  check(cleared, "taking the capture clears the stop stamp");
+  bool inhibited = true;
+  for (std::size_t i = 0; i < lanes; ++i) inhibited = inhibited && quad.lane(i).captureEntryStamp() == t3k::QuadProcessor::stopStamp;
+  check(inhibited, "taking the capture keeps idle wrapped lanes inhibited");
   check(result && result->missedCallbacks == 1 && !result->complete, "the missed callback is counted and forces incomplete");
   if (!result) return;
   bool whole = result->entries.size() >= 100;
@@ -916,7 +1055,7 @@ void checkRollbackWithBusyLane() {
 // wait for the writer, leave no lane holding a recording, and leave the processor able to arm again.
 void checkPartialArmRollbackThroughArm() {
   block = 64;
-  auto host = makeQuad();
+  auto host = makeQuad(true, true);
   auto& quad = quadOf(*host);
   host->release();
   host->prepare(rate, 4096, 2, 2);
@@ -946,6 +1085,46 @@ void checkPartialArmRollbackThroughArm() {
   check(quad.armCapture(1) && quad.captureActive(), "after the rolled-back arm, the next arm succeeds");
   quad.armLaneHook = nullptr;
   quad.takeLaneHook = nullptr;
+  block = 128;
+}
+
+// Dispatch a real wrapper callback between each simulated GPU window arm.
+void checkCallbacksDuringArm() {
+  block = 64;
+  auto host = makeQuad(true, true);
+  auto& quad = quadOf(*host);
+  (void)run(*host, 40);
+  const auto frames = t3k::A2LaneAudioRecorder::maximumCallbacks * 128 + 3;
+  check(quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1)) && quad.prepareCapture(),
+        "prepare for callbacks interleaved with lane arms");
+  std::array<t3k::a2::CallbackWindow, lanes> windows;
+  const auto begin = [&](std::size_t lane) {
+    return windows[lane].begin([&, lane]() noexcept {
+      // The same clock selection as Processor::process: zero means its own clock.
+      const auto stamp = quad.lane(lane).captureEntryStamp();
+      return stamp == t3k::QuadProcessor::stopStamp ? std::uint64_t{0} : stamp ? stamp : std::uint64_t{1000};
+    });
+  };
+  quad.armLaneHook = [&](std::size_t lane, std::uint64_t earliest) {
+    if (!windows[lane].arm(earliest, rate, block)) return false;
+    (void)run(*host, 1, 40 + lane);
+    for (std::size_t armed = 0; armed <= lane; ++armed) {
+      check(quad.lane(armed).captureEntryStamp() == t3k::QuadProcessor::stopStamp,
+            "callbacks during lane arming must keep the shared stop stamp");
+      check(!begin(armed), "no lane window may record before the wrapper commits its armed state");
+    }
+    return true;
+  };
+  check(quad.armCapture(1), "an immediate shared capture can arm all lanes");
+  (void)run(*host, 1, 44);
+  const auto shared = quad.lane(0).captureEntryStamp();
+  for (std::size_t lane = 0; lane < lanes; ++lane) {
+    check(shared > t3k::QuadProcessor::stopStamp && quad.lane(lane).captureEntryStamp() == shared && bool(begin(lane)),
+          "all lanes start on the first shared callback after arming completes");
+    const auto window = windows[lane].take(true);
+    check(window && window->count == 1, "each lane records exactly the one outer capture callback");
+  }
+  quad.armLaneHook = nullptr;
   block = 128;
 }
 
@@ -1115,9 +1294,164 @@ void checkWorkerLifetime() {
     const auto json = readAll(directory / "evidence" / "lane-evidence.json");
     check(has(json, "\"fixture_sha256\": \"") && !has(json, "\"fixture_sha256\": \"\"") && has(json, "\"complete\": false"),
           "the worker's evidence carries the fixture digest and is not complete");
+    host.prepare(rate, 4096, 2, 2);
+    drive(host, 12000, [&] { return has(quad.qualificationStatus(), "could not write the evidence"); });
+    host.release();
+    check(has(quad.qualificationStatus(), "could not write the evidence"),
+          "an audio restart must refuse to overwrite the previous capture");
+    check(readAll(directory / "evidence" / "lane-evidence.json") == json,
+          "the previous capture survives a full release/prepare/record cycle");
   }
   block = 128;
   std::filesystem::remove_all(directory);
+}
+
+// Exercise the real worker and four processors with different device samples.
+// Silence at the shared dispatch boundary keeps both CPU and GPU history private;
+// this replay is CPU evidence, not a successful GPU qualification receipt.
+void checkQualificationInputIsolation() {
+  const auto directory = std::filesystem::path("quad-input-isolation-test");
+  std::filesystem::remove_all(directory);
+  std::filesystem::create_directories(directory);
+  const auto fixture = directory / "fixture.wav";
+  writeFixtureWav(fixture, 512 * 64 + 16);
+  block = 64;
+  std::array<std::string, lanes> previous;
+  for (std::size_t attempt = 0; attempt < 2; ++attempt) {
+    Host host(createQuad);
+    auto& quad = quadOf(host);
+    const auto models = laneModels();
+    for (std::size_t i = 0; i < lanes; ++i) {
+      seed(quad.lane(i), models[i], i % 2 == 1);
+      quad.lane(i).setMetering(true);
+    }
+    t3k::QuadProcessor::Qualification qualification;
+    qualification.fixture = fixture;
+    qualification.evidence = directory / std::to_string(attempt);
+    qualification.warmupSeconds = 0;
+    qualification.audioOnly = true;
+    quad.configureQualification(qualification);
+    host.prepare(rate, 4096, 2, 2);
+    const auto pre = run(host, 16, attempt * 10000);
+    for (const auto& values : pre.lane)
+      check(std::all_of(values.begin(), values.end(), [](float x) { return x == 0; }),
+            "every qualification lane must receive silence from its first callback");
+    bool rejected = false;
+    try { quad.configureQualification({}); } catch (const std::logic_error&) { rejected = true; }
+    check(rejected, "qualification cannot be disabled after preparation");
+    for (std::size_t index = 16; index < 12000; ++index) {
+      (void)run(host, 1, attempt * 10000 + index);
+      std::this_thread::sleep_for(std::chrono::microseconds(500));
+      if (has(quad.qualificationStatus(), "evidence at")) break;
+    }
+    check(has(quad.qualificationStatus(), "INCOMPLETE, evidence at"), "isolation replay must finish its audio-only capture");
+    for (std::size_t i = 0; i < lanes; ++i) {
+      const auto payload = readAll(qualification.evidence / ("lane-" + std::to_string(i) + "-output.f32le"));
+      check(!payload.empty(), "isolation replay must record each lane output");
+      if (attempt) check(payload == previous[i], "changing device input must not change any recorded lane output");
+      previous[i] = payload;
+    }
+    // Read the actual input meter, not the output: legitimate fixture tails
+    // can persist after recording ends even though device input is excluded.
+    for (std::size_t i = 0; i < lanes; ++i) (void)quad.lane(i).takeMeterPeaks();
+    (void)run(host, 32, attempt * 20000);
+    for (std::size_t i = 0; i < lanes; ++i)
+      check(quad.lane(i).takeMeterPeaks().input == 0,
+            "qualification must keep device input out after the capture ends");
+    host.release();
+    rejected = false;
+    try { quad.configureQualification({}); } catch (const std::logic_error&) { rejected = true; }
+    check(rejected, "release cannot unlock qualification configuration");
+    host.prepare(rate, 4096, 2, 2);
+    const auto restarted = run(host, 16, attempt * 20000 + 3000);
+    for (const auto& values : restarted.lane)
+      check(std::all_of(values.begin(), values.end(), [](float x) { return x == 0; }),
+            "qualification isolation survives release and reprepare");
+    host.release();
+  }
+  // A processor that already handled device audio cannot acquire a qualification
+  // label later, even after release: its model/GPU history was not isolated.
+  auto ordinary = makeQuad();
+  (void)run(*ordinary, 2);
+  auto& unisolated = quadOf(*ordinary);
+  const auto frames = t3k::A2LaneAudioRecorder::maximumCallbacks * 128 + 3;
+  check(unisolated.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1)) && unisolated.prepareCapture(),
+        "manual capture is prepared after live device callbacks");
+  int armedLanes = 0;
+  unisolated.armLaneHook = [&](std::size_t, std::uint64_t) { ++armedLanes; return true; };
+  check(!unisolated.armCapture(1) && !unisolated.captureActive() && has(unisolated.lastRefusal(), "isolation"),
+        "production GPU arm must reject a processor with prior live device history");
+  check(armedLanes == 0, "unisolated production capture must be refused before arming any GPU lane");
+  unisolated.armLaneHook = nullptr;
+  ordinary->release();
+  bool rejected = false;
+  t3k::QuadProcessor::Qualification qualification;
+  qualification.fixture = fixture;
+  try { quadOf(*ordinary).configureQualification(qualification); }
+  catch (const std::logic_error&) { rejected = true; }
+  check(rejected, "late qualification must reject pre-existing device audio history");
+  block = 128;
+  std::filesystem::remove_all(directory);
+}
+
+// A Standalone device may deliver one channel, or be configured with none. Qualification ignores device input, so
+// it must still prepare, start its worker and record every callback; the input shape must not be refused before
+// silence replaces it.
+void checkQualificationDeviceInputShapes() {
+  struct Shape { int prepared; int supplied; };
+  for (const Shape shape : {Shape{2, 1}, Shape{1, 1}, Shape{0, 0}, Shape{1, 0}}) {
+    const auto label = std::string("prepared ") + std::to_string(shape.prepared) + " supplied " + std::to_string(shape.supplied);
+    const auto directory = std::filesystem::path("quad-mono-input-test") / (std::to_string(shape.prepared) + std::to_string(shape.supplied));
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    const auto fixture = directory / "fixture.wav";
+    writeFixtureWav(fixture, 512 * 64 + 16);
+    block = 64;
+    Host host(createQuad);
+    auto& quad = quadOf(host);
+    const auto models = laneModels();
+    for (std::size_t i = 0; i < lanes; ++i) seed(quad.lane(i), models[i], i % 2 == 1);
+    t3k::QuadProcessor::Qualification qualification;
+    qualification.fixture = fixture;
+    qualification.evidence = directory / "evidence";
+    qualification.warmupSeconds = 0;
+    qualification.audioOnly = true;
+    quad.configureQualification(qualification);
+    host.prepare(rate, 4096, shape.prepared, 2);
+    bool finished = false;
+    for (std::size_t index = 0; index < 12000 && !finished; ++index) {
+      pulp::audio::Buffer<float> source(shape.supplied, block), destination(2, block);
+      for (int channel = 0; channel < shape.supplied; ++channel)
+        for (std::size_t frame = 0; frame < block; ++frame) source.channel(channel)[frame] = 0.3f;
+      auto view = destination.view();
+      host.process(view, std::as_const(source).view());
+      std::this_thread::sleep_for(std::chrono::microseconds(500));
+      finished = has(quad.qualificationStatus(), "evidence at");
+    }
+    check(finished, label + ": the qualification capture must finish");
+    const auto manifest = readAll(qualification.evidence / "lane-evidence.json");
+    check(has(manifest, "\"recorder_valid\": true"), label + ": the recorder must stay valid");
+    check(!has(manifest, "invalid, missing or misordered callback"), label + ": no callback may be missed");
+    for (std::size_t i = 0; i < lanes; ++i)
+      check(!readAll(qualification.evidence / ("lane-" + std::to_string(i) + "-output.f32le")).empty(),
+            label + ": each lane output must be recorded");
+    host.release();
+  }
+}
+
+void checkBufferedWriteFailure() {
+  struct BufferedFile {
+    bool good, failOnClose;
+    int closes = 0;
+    void close() { ++closes; if (failOnClose) good = false; }
+    explicit operator bool() const { return good; }
+  };
+  for (const auto state : {std::pair{true, false}, std::pair{true, true}, std::pair{false, false}}) {
+    BufferedFile file{state.first, state.second};
+    const bool written = t3k::detail::finishEvidenceFile(file);
+    check(file.closes == 1, "evidence success must be decided after closing the stream");
+    check(written == (state.first && !state.second), "buffered close failures must not report successful evidence writes");
+  }
 }
 
 void checkPersistence() {
@@ -1183,6 +1517,24 @@ void checkFixtureLoader() {
 
 int main() {
   try {
+    // Every fixed evidence name below is scoped to a directory this invocation
+    // exclusively created. Never remove or overwrite paths in the caller's CWD.
+    struct Workspace {
+      std::filesystem::path caller = std::filesystem::current_path();
+      std::filesystem::path owned = caller / ("quad-test-run-" + std::to_string(t3k::currentProcessId()) + "-" +
+          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+      Workspace() {
+        if (!std::filesystem::create_directory(owned))
+          throw std::runtime_error("could not create an exclusive quad test directory");
+        std::filesystem::current_path(owned);
+        std::cout << "quad test artifacts: " << owned.string() << '\n';
+      }
+      ~Workspace() {
+        std::error_code ignored;
+        std::filesystem::current_path(caller, ignored);
+        // Retain the producer output for the independent Python checker.
+      }
+    } workspace;
     const auto section = [](const char* name, void (*fn)()) {
       const auto before = checks, failed = failures;
       fn();
@@ -1197,8 +1549,12 @@ int main() {
     section("refusals", checkRefusals);
     section("raw-rows-and-completeness", checkRawRowsAndCompleteness);
     section("worker-lifetime-while-recording", checkWorkerLifetime);
+    section("qualification-input-isolation", checkQualificationInputIsolation);
+    section("qualification-device-input-shapes", checkQualificationDeviceInputShapes);
+    section("buffered-write-failure", checkBufferedWriteFailure);
     section("persistence", checkPersistence);
     section("fixture-loader", checkFixtureLoader);
+    section("pacing-at-other-rates", checkPacingAtOtherRates);
     section("missed-callback-path", checkMissedCallbackPath);
     section("mismatched-counts", checkMismatchedCounts);
     section("heard-lane-capture", checkHeardLaneCapture);
@@ -1206,6 +1562,7 @@ int main() {
     section("dispatch-failure-ends-capture", checkDispatchFailureEndsCapture);
     section("rollback-with-busy-lane", checkRollbackWithBusyLane);
     section("partial-arm-rollback-through-arm", checkPartialArmRollbackThroughArm);
+    section("callbacks-during-arm", checkCallbacksDuringArm);
     section("prepare-refused-while-finished-untaken", checkPrepareRefusedWhileFinishedCaptureIsUntaken);
     section("stale-rollback-mark-lifecycle", checkStaleRollbackMarkClearsAtLifecycleBoundaries);
     section("concurrent-collection-vs-stop-stamp", checkConcurrentCollectionAgainstStopStamp);

@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import plistlib
+import shlex
 import struct
 import subprocess
 import unittest
@@ -315,9 +316,21 @@ class LiveHostPreflight(unittest.TestCase):
                 self.assertEqual(report["required_collection_size"], 90)
                 self.assertNotIn("--a2-lanes", report["manual_checklist"][2]["instruction"])
                 self.assertIn("four-instance row", report["manual_checklist"][2]["instruction"])
+                for placeholder in ("pinned A2 model path", "fixture WAV path", "SHA-256", "evidence output directory", "new, nonexistent",
+                                    "48000 Hz use the original pinned fixture", "44100 or 96000 Hz use the derived fixture"):
+                    self.assertIn(placeholder, report["manual_checklist"][2]["instruction"])
                 for row in report["cells"]:
                     if row["instance_count"] == 4:
-                        self.assertEqual(row["launch_arguments"], "--a2-lanes 4 --a2-heard-lane 0")
+                        args = shlex.split(row["launch_arguments"])
+                        options = dict(zip(args[::2], args[1::2]))
+                        self.assertEqual(options["--a2-lanes"], "4")
+                        self.assertEqual(options["--a2-heard-lane"], "0")
+                        self.assertEqual(options["--model"], "<pinned-a2-model>")
+                        self.assertEqual(options["--a2-tier"], {"A2Lite": "lite", "A2Full": "full"}[tier])
+                        self.assertEqual(options["--a2-gpu"], "on")
+                        self.assertEqual(options["--a2-lane-fixture"], "<fixture-wav>")
+                        self.assertEqual(options["--a2-lane-fixture-sha256"], "<fixture-sha256>")
+                        self.assertEqual(options["--a2-lane-evidence"], "<evidence-directory>")
                     else:
                         self.assertNotIn("launch_arguments", row)
                 self.assertTrue(any(row["instance_count"] == 1 for row in report["cells"]))
@@ -354,7 +367,8 @@ class LiveHostPreflight(unittest.TestCase):
 
     def test_marker_is_the_exact_string_the_app_embeds_and_prints(self):
         header = (Path(__file__).resolve().parents[2] / "native/src/QuadProcessor.hpp").read_text()
-        self.assertIn('inline constexpr char quadLanesMarker[] = "%s";' % preflight.QUAD_LANES_MARKER.decode(), header)
+        self.assertIn('inline constexpr char quadLanesMarkerStorage[] = "\\0%s";' % preflight.QUAD_LANES_MARKER.decode(), header)
+        self.assertIn("quadLanesMarker = quadLanesMarkerStorage + 1;", header)
         main = (Path(__file__).resolve().parents[2] / "native/src/main.cpp").read_text()
         self.assertIn("std::cout << t3k::quadLanesMarker", main)
 

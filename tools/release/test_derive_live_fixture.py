@@ -33,6 +33,30 @@ class DeriveLiveFixture(unittest.TestCase):
         record = tool.build(self.source, out, self.dir / f"{name}.json", expected_sha256=self.pin)
         return out, record
 
+    def test_destination_collisions_preserve_the_pinned_source(self):
+        for case in ("source-name", "wav-symlink", "record-source", "record-symlink", "record-wav"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(dir=self.dir) as folder:
+                out = Path(folder)
+                source = out / ("fixture-44100.wav" if case == "source-name" else "source.wav")
+                original = wav(frames=128)
+                source.write_bytes(original)
+                record = out / "record.json"
+                if case == "wav-symlink":
+                    (out / "fixture-96000.wav").symlink_to(source)
+                elif case == "record-source":
+                    record = source
+                elif case == "record-symlink":
+                    record.symlink_to(source)
+                elif case == "record-wav":
+                    record = out / "fixture-44100.wav"
+                rejected = False
+                try:
+                    tool.build(source, out, record, expected_sha256=tool.sha256(original))
+                except (tool.FixtureError, FileExistsError):
+                    rejected = True
+                self.assertEqual(source.read_bytes(), original)
+                self.assertTrue(rejected, "colliding destinations must be rejected")
+
     def test_reproducible_bytes_and_record(self):
         first, record = self.build("a")
         second, _ = self.build("b")
@@ -154,6 +178,19 @@ class RecordContradictions(unittest.TestCase):
         data = json.loads(json.dumps(self.clean))
         (data["original"] if where is None else data["derived"][where])[key] = value
         return data
+
+    def test_derived_names_and_symlinks_cannot_escape_output_directory(self):
+        for name in ("../fixture-44100.wav", str(self.dir / "fixture-44100.wav")):
+            with self.subTest(name=name), self.assertRaises(tool.FixtureError):
+                self.check(self.mutated(0, "file", name), rebuild=False)
+        fixture = self.dir / "fixture-44100.wav"
+        outside = self.dir.parent / (self.dir.name + "-outside.wav")
+        outside.write_bytes(fixture.read_bytes())
+        self.addCleanup(outside.unlink)
+        fixture.unlink()
+        fixture.symlink_to(outside)
+        with self.assertRaises(tool.FixtureError):
+            self.check(self.clean, rebuild=False)
 
     def test_wrong_values_and_types_in_every_row_are_refused_with_or_without_a_rebuild(self):
         cases = [(None, "sample_rate", 44100), (None, "sample_rate", 48000.0), (None, "sample_rate", True),
