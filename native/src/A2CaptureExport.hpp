@@ -36,6 +36,11 @@ namespace t3k {
   return true;
 }
 
+[[nodiscard]] inline const char* a2CaptureFilenameForExport(const Processor::A2Capture& capture) noexcept {
+  if (!capture.timing || capture.timing->count != capture.timing->target) return "raw.partial.json";
+  return healthyA2CaptureForExport(capture) ? "raw.json" : "raw.failed.json";
+}
+
 // Control thread only, after takeA2Capture(). The host owns both IDs and keeps
 // the instance ID stable for this processor. Null means malformed controls.
 // A short or failed trace is still raw evidence, with no schedule or verdict.

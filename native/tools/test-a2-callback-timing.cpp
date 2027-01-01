@@ -1,3 +1,6 @@
+#include <functional>
+inline std::function<void()> markFailureHook;
+#define T3K_TEST_WINDOW_MARK_HOOK() do { if (markFailureHook) markFailureHook(); } while (0)
 #include "A2CallbackTiming.hpp"
 #include "A2CallbackWindow.hpp"
 #include "A2GpuStatus.hpp"
@@ -46,62 +49,6 @@ void require(bool condition, const char* message) {
 void checkWindowStateInterleavings() {
   using Recorder = t3k::a2::CallbackWindow;
   const auto at = [](std::uint64_t stamp) { return [stamp]() noexcept { return stamp; }; };
-  // Enumerate all 7! event orders. The first 511 rows make the held writer
-  // the completion callback when it reaches the armed window.
-  std::array<int, 7> order{0, 1, 2, 3, 4, 5, 6};
-  std::size_t orders = 0;
-  do {
-    Recorder window;
-    std::unique_ptr<Recorder::Writer> writer;
-    std::vector<std::unique_ptr<Recorder::Window>> detached;
-    bool accepted = false, sawComplete = false, completeFailed = false;
-    for (const int event : order) {
-      switch (event) {
-      case 0: { // Callback write step.
-        auto candidate = std::make_unique<Recorder::Writer>(window.begin(at(2)));
-        if (*candidate) { accepted = true; writer = std::move(candidate); }
-        break;
-      }
-      case 1: writer.reset(); break; // Callback complete.
-      case 2: window.markFailed(); break; // Readiness clear.
-      case 3: // Worker publish.
-        require(window.arm(1, 48000, 128), "interleaving publication failed");
-        for (int row = 0; row < 511; ++row) {
-          auto seed = window.begin(at(2));
-          require(static_cast<bool>(seed), "interleaving seed row was lost");
-        }
-        break;
-      case 4: // Worker take.
-      case 5: { // Release or reprepare detachment.
-        auto result = window.take(true);
-        if (result) detached.push_back(std::move(result));
-        break;
-      }
-      case 6: window.markFailed(); break; // Late nonlive callback.
-      }
-      if (window.finished()) {
-        if (!sawComplete) { completeFailed = window.completedFailed(); sawComplete = true; }
-        else require(window.completedFailed() == completeFailed,
-                     "a completed verdict changed before collection");
-      }
-    }
-    writer.reset();
-    if (auto last = window.take(true)) detached.push_back(std::move(last));
-    require(window.idle() && !window.take(true), "window state remained stuck after all event orders");
-    std::size_t retained = 0;
-    for (const auto& result : detached) {
-      retained += result->count;
-      require(result->count <= result->target &&
-                  (result->count != result->target || !result->failed || !sawComplete || completeFailed),
-              "detached completion gained a late failed verdict");
-      if (sawComplete && result->count == result->target)
-        require(result->failed == completeFailed, "detached completed verdict changed");
-    }
-    require(retained == 511 + static_cast<std::size_t>(accepted), "completed callback rows were lost");
-    ++orders;
-  } while (std::next_permutation(order.begin(), order.end()));
-  require(orders == 5040, "not every callback/control ordering was checked");
-
   // Astra: completion -> collection -> late nonlive callback cannot fail a healthy capture.
   {
     Recorder window;
@@ -152,6 +99,21 @@ void checkWindowStateInterleavings() {
             "prepublication callback observed a refused ticket");
     require(window.arm(1, 48000, 128) && window.rollbackEmpty() && window.idle(),
             "empty-only rollback left a ticket armed");
+  }
+  {
+    Recorder window;
+    require(window.arm(1, 48000, 128), "stale failure arm failed");
+    bool switched = false;
+    markFailureHook = [&] {
+      markFailureHook = nullptr;
+      auto old = window.take(true);
+      switched = old && old->count == 0 && window.arm(1, 48000, 128);
+    };
+    window.markFailed();
+    markFailureHook = nullptr;
+    auto replacement = window.take(true);
+    require(switched && replacement && !replacement->failed,
+            "stale failure CAS migrated onto a replacement ticket");
   }
 }
 

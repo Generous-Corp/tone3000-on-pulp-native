@@ -1205,6 +1205,8 @@ private:
   void stopA2CaptureExport() noexcept;
   void queueA2CaptureExport(std::unique_ptr<A2Capture> capture) noexcept;
   void runA2CaptureExport() noexcept;
+  void writeA2CaptureExport(std::unique_ptr<A2Capture> capture, bool diagnostic) noexcept;
+  void finishA2CaptureExportWorker() noexcept;
   static std::optional<HistoryKey> continuousEditKey(std::size_t index, const BlockSettings& before,
                                                      const BlockSettings& after);
   bool restoreRigState(std::span<const uint8_t> bytes, RigChange change);
@@ -1250,9 +1252,9 @@ private:
   std::atomic<std::uint64_t> captureExportReadyGeneration_{0};
   std::atomic<std::uint64_t> captureExportArmedGeneration_{0};
   std::atomic<bool> captureExportSuspended_{false};
-  std::mutex captureExportMutex_;
-  std::unique_ptr<A2Capture> captureExportPending_;
-  bool captureExportStop_ = false;
+  std::atomic<A2Capture*> captureExportPending_{nullptr}; // One ownership transfer via exchange.
+  std::atomic<bool> captureExportConsumerRunning_{false};
+  std::atomic<bool> captureExportStop_{false};
   std::thread captureExportThread_;
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
   std::atomic<int> testCaptureExportFault_{0};
@@ -1260,7 +1262,9 @@ private:
   std::atomic<bool> testCaptureArmPause_{false}, testCaptureArmReached_{false};
   std::atomic<bool> testCaptureWorkerArmed_{false}, testCaptureWorkerAttempted_{false},
       testCaptureWorkerReconciled_{false};
+  std::atomic<bool> testCaptureAfterQueuePause_{false}, testCaptureAfterQueueReached_{false};
   std::atomic<std::chrono::steady_clock::duration::rep> testCaptureArmDeadlineTicks_{0};
+  std::atomic<int> testCaptureGraceMs_{0};
   std::atomic<bool> testCaptureHealthyDelivery_{false};
   std::atomic<std::uint64_t> testCaptureFallbackBlocks_{0}, testCaptureDropouts_{0},
       testCaptureProtectedCpuBlocks_{0};

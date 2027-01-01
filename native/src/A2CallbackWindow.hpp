@@ -183,11 +183,16 @@ public:
 
   void markFailed() noexcept {
     auto current = state_.load(std::memory_order_acquire);
+    const auto observedTicket = ticket(current);
     for (;;) {
       const auto currentPhase = phase(current);
-      if (currentPhase != Phase::ArmedEmpty && currentPhase != Phase::ArmedPartial &&
-          currentPhase != Phase::Writing) return;
+      if (ticket(current) != observedTicket ||
+          (currentPhase != Phase::ArmedEmpty && currentPhase != Phase::ArmedPartial &&
+           currentPhase != Phase::Writing)) return;
       if (failed(current)) return;
+#if defined(T3K_TEST_WINDOW_MARK_HOOK)
+      T3K_TEST_WINDOW_MARK_HOOK();
+#endif
       if (state_.compare_exchange_weak(current, current | failureBit,
                                        std::memory_order_acq_rel, std::memory_order_acquire)) return;
     }

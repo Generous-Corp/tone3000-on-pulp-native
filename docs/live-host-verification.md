@@ -654,12 +654,16 @@ These two names are diagnostic inputs, never successful raw captures. The audio
 callback records bounded scalar observations; serialization and file I/O run
 on the control worker. Four-lane Standalone uses the separate recorder below.
 
-The opt-in worker takes one 588-callback window at 44.1 kHz or 512 callbacks
+The opt-in worker owns one 588-callback window at 44.1 kHz or 512 callbacks
 at 48/96 kHz after a prepared, admitted single A2 rig, confirmed host shape
 and a callback that actually observed live GPU delivery with a positive GPU
 count. The worker consumes one nonzero published rig generation and refuses
-admission or collection if it has not finished within five minutes, including
-while the host has suspended an empty window or the rig lock is contended.
+admission if it has not armed within five minutes. Once armed, it never rearms
+behind a queued lifecycle capture. A two-second bounded collection grace lets
+an in-flight callback finish after the deadline. If the worker retires while
+rows remain, release, reprepare or destruction takes and writes them from its
+control thread under a diagnostic filename. The pending handoff is exchanged
+atomically, so the worker and control side cannot write the same capture twice.
 The provider's delivery path
 state stays on the audio thread. Each single instance starts at its own next
 callback after live delivery. `TONE3000_A2_CAPTURE_START_SAMPLE` and the older
@@ -669,9 +673,9 @@ origin under host buffering or delay compensation. The shared-context four-lane
 Standalone recorder below supplies the four-lane path. A single-instance raw
 capture is still observed evidence, not an independently planned schedule or
 deadline proof.
-A release, reprepare or destruction
-can preserve a shorter nonempty window. Zero-row lifecycle handoffs are
-discarded so the next activation can arm. A raw file carries model and
+A release, reprepare or destruction preserves a shorter nonempty window.
+Zero-row lifecycle handoffs produce no file and end that worker's one-window
+attempt; a later activation requires a new opt-in instance. A raw file carries model and
 calibration identity, delivery counters and callback entry/exit observations.
 The callback window carries its failure verdict with its lifecycle: completion
 freezes that verdict, collection transfers it with the rows, and a late
