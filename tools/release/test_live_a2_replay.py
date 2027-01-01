@@ -173,11 +173,23 @@ class Replay(unittest.TestCase):
         check_stored_raw_name(self, Path(self.manifest["raw_lanes"][0]["path"]), 0)
         self.assertEqual(self.check()["a2_raw_lane_sha256"], self.receipt["a2_raw_lane_sha256"])
 
+    def assert_cli_reason(self, reason, *, collection=False):
+        if collection:
+            ref = self.write("collection", [self.item] * len(gate.CELLS))
+            args = ["--collection", ref["path"], "--collection-sha256", ref["sha256"]]
+        else:
+            args = [part for key, val in self.item.items() for part in ("--" + key.replace("_", "-"), val)]
+        with self.assertRaises(SystemExit) as failure:
+            self.sample.cli("--release-version", "0.0.5", "--a2-tier", "A2Lite",
+                            *self.sample.calibration_args(), *args)
+        self.assertEqual(str(failure.exception), "FAIL: " + reason)
+
     def test_missing_receipt_pin(self):
         del self.receipt["a2_raw_lane_sha256"]
         self.repin()
         with self.assertRaisesRegex(ValueError, "raw lane pins"):
             self.check()
+        self.assert_cli_reason("missing or incomplete A2 raw lane pins")
 
     def test_missing_manifest_pin(self):
         del self.item["a2_replay_sha256"]
@@ -200,11 +212,13 @@ class Replay(unittest.TestCase):
         self.item["receipt_sha256"] = fixtures.save(Path(self.item["receipt"]), self.receipt)
         with self.assertRaisesRegex(ValueError, "replay pin differs"):
             self.check()
+        self.assert_cli_reason("A2 replay pin differs from receipt")
 
     def test_reused_raw_export_is_rejected_by_collection(self):
         with self.assertRaisesRegex(ValueError, "raw A2 lane export reused"):
             gate.verify_collection(self.sample.approved, [self.item] * len(gate.CELLS),
                                    a2_tier="A2Lite", evidence=self.sample.args)
+        self.assert_cli_reason("raw A2 lane export reused across cells", collection=True)
 
     def test_changed_raw_bytes(self):
         path = Path(self.manifest["raw_lanes"][0]["path"])
@@ -389,6 +403,7 @@ class Replay(unittest.TestCase):
         self.item["a2_capture_sha256"] = fixtures.digest(path)
         with self.assertRaisesRegex(ValueError, "replay differs"):
             self.check()
+        self.assert_cli_reason("A2 producer replay differs from the pinned capture bytes")
 
     def test_manifest_cannot_choose_producer(self):
         self.manifest["producer_sha256"] = "f" * 64
