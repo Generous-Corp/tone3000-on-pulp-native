@@ -143,6 +143,8 @@ def _complete_timing(manifest, entries, lanes):
             end = _uint(row.get("end_ns"), "lane end", minimum=1)
             if start < previous_end or end <= start or end > outer_exit:
                 raise EvidenceError("complete lane intervals must be ordered inside their outer callback")
+            if _uint(row.get("since_cycle_entry_ns"), "time since cycle entry") != start - cycle:
+                raise EvidenceError("derived lane delay differs from its clock readings")
             previous_end = end
         if ticks_present:
             tick_entry = _uint(entry.get("observed_entry_mach_ticks"), "Mach entry", minimum=1)
@@ -156,8 +158,16 @@ def _complete_timing(manifest, entries, lanes):
                 end = _uint(row.get("end_mach_ticks"), "Mach lane end", minimum=1)
                 if start < previous_tick_end or end < start or end > tick_exit:
                     raise EvidenceError("complete Mach lane intervals must be ordered inside the outer callback")
+                for field, ticks in (("start_mach_ns", start), ("end_mach_ns", end)):
+                    if _uint(row.get(field), field) != ticks * numer // denom:
+                        raise EvidenceError("derived Mach nanoseconds differ from the timebase conversion")
                 previous_tick_end = end
             previous_tick_entry, previous_tick_exit = tick_entry, tick_exit
+        else:
+            for lane in lanes:
+                for field in ("start_mach_ns", "end_mach_ns"):
+                    if _uint(lane[index].get(field), field) != 0:
+                        raise EvidenceError("Mach nanoseconds must be zero when no Mach clock was recorded")
         previous_cycle, previous_exit = cycle, outer_exit
 
 

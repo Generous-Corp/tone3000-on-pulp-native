@@ -5,7 +5,8 @@ The Standalone four-lane capture refuses a fixture whose rate differs from the d
 so the other rates need a documented, reproducible conversion. This standard-library tool
 reads the pinned stereo 48 kHz WAV, converts it with one fixed windowed-sinc polyphase
 resampler, writes each result as a 32-bit float stereo WAV, and writes a JSON record of the
-original, the method, and each derived file. `verify` recomputes everything from the record.
+original, the method, and each derived file. All output files must be new; existing files
+are never replaced. `verify` recomputes everything from the record.
 
 Output is deterministic: no clock, no randomness, no host paths other than the ones given.
 The taps come from math.sin, math.cos and math.exp. If a platform's libm differed in the last
@@ -15,6 +16,7 @@ deriving the files again and comparing bytes, and the record names the Python us
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import math
@@ -175,14 +177,23 @@ def build(source_path: Path, out_dir: Path, record_path: Path, *, expected_sha25
         "producer": {"tool": Path(__file__).name, "python": platform.python_version()},
         "derived": [],
     }
+    destinations = [out_dir / f"fixture-{target}.wav" for target in TARGETS] + [record_path]
+    resolved = [path.resolve() for path in destinations]
+    if source_path.resolve() in resolved or len(set(resolved)) != len(resolved):
+        raise FixtureError("fixture destinations must be distinct from the source and each other")
+    if any(path.exists() or path.is_symlink() for path in destinations):
+        raise FixtureError("fixture destinations must be new files; existing outputs are never replaced")
     out_dir.mkdir(parents=True, exist_ok=True)
-    for target in TARGETS:
-        data = write_wav(target, [resample(ch, target) for ch in channels])
-        name = f"fixture-{target}.wav"
-        (out_dir / name).write_bytes(data)
-        record["derived"].append({"file": name, "sha256": sha256(data), "sample_rate": target,
-                                  "channels": 2, "frames": (len(data) - 44) // 8})
-    record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    # Reserve every destination exclusively before deriving. A concurrent creator
+    # or symlink cannot cause a source or prior artifact to be overwritten.
+    with ExitStack() as stack:
+        outputs = [stack.enter_context(path.open("xb")) for path in destinations]
+        for target, output in zip(TARGETS, outputs):
+            data = write_wav(target, [resample(ch, target) for ch in channels])
+            output.write(data)
+            record["derived"].append({"file": f"fixture-{target}.wav", "sha256": sha256(data), "sample_rate": target,
+                                      "channels": 2, "frames": (len(data) - 44) // 8})
+        outputs[-1].write((json.dumps(record, indent=2, sort_keys=True) + "\n").encode())
     return record
 
 

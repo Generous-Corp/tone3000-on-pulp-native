@@ -42,7 +42,7 @@ def build(directory, heard=2, callbacks=4, block=128):
                           f"{direction}_f32le_file": f"lane-{lane}-{direction}.f32le", f"{direction}_f32le_sha256": sha(pcm),
                           f"{direction}_f32le_frames": callbacks * block, f"{direction}_f32le_channels": 2})
         text = "".join(json.dumps({"lane": lane, "outer_index": j, "cycle_ns": 100 * j + 1, "frames": block, "sample_rate": 48000, "rig_generation": 7,
-                                    "start_ns": 100 * j + 2 + 10 * lane, "end_ns": 100 * j + 7 + 10 * lane, "realtime": True, "discontinuity": False,
+                                    "start_ns": 100 * j + 2 + 10 * lane, "end_ns": 100 * j + 7 + 10 * lane, "realtime": True, "discontinuity": False, "since_cycle_entry_ns": 1 + 10 * lane, "start_mach_ns": 0, "end_mach_ns": 0,
                                     "before": {"gpu_blocks": j, "fallback_blocks": 0, "dropouts": 0, "protected_cpu_blocks": 0, "live": True, "protected_audio": False}, "after": {"gpu_blocks": j + 1, "fallback_blocks": 0, "dropouts": 0, "protected_cpu_blocks": 0, "live": True, "protected_audio": False}}) + "\n" for j in range(callbacks))
         (directory / f"lane-{lane}-callbacks.jsonl").write_text(text)
         entry.update({"callbacks_file": f"lane-{lane}-callbacks.jsonl", "callbacks_sha256": sha(text.encode())})
@@ -426,6 +426,8 @@ class LaneEvidence(unittest.TestCase):
                             else:
                                 row["start_mach_ticks"] = row["start_ns"]
                                 row["end_mach_ticks"] = row["end_ns"]
+                                row["start_mach_ns"] = row["start_ns"]
+                                row["end_mach_ns"] = row["end_ns"]
                         if index == owner:
                             rows[1][field] = value
                         content = "".join(json.dumps(row) + "\n" for row in rows)
@@ -433,6 +435,35 @@ class LaneEvidence(unittest.TestCase):
                         target[key + "_sha256"] = sha(content.encode())
                     write(self.dir, data)
                     with self.subTest(owner=owner, field=field, value=value), self.assertRaises(tool.EvidenceError):
+                        tool.check_manifest(self.dir)
+
+    def test_complete_derived_timing_matches_raw_readings(self):
+        for index in range(4):
+            for field in ("since_cycle_entry_ns", "start_mach_ns", "end_mach_ns"):
+                for mach in (False, True):
+                    build(self.dir)
+                    data = json.loads((self.dir / "lane-evidence.json").read_text())
+                    if mach:
+                        data["clock"] = {"mach_timebase_numer": 3, "mach_timebase_denom": 2}
+                    for owner, target, key in [(4, data, "callback_entry")] + [(i, lane, "callbacks") for i, lane in enumerate(data["lanes"])]:
+                        path = self.dir / target[key + "_file"]
+                        rows = [json.loads(line) for line in path.read_text().splitlines()]
+                        for row in rows:
+                            if mach and owner == 4:
+                                row["observed_entry_mach_ticks"] = row["cycle_ns"]
+                                row["outer_exit_mach_ticks"] = row["outer_exit_steady_ns"]
+                            elif mach:
+                                row["start_mach_ticks"] = row["start_ns"]
+                                row["end_mach_ticks"] = row["end_ns"]
+                                row["start_mach_ns"] = row["start_ns"] * 3 // 2
+                                row["end_mach_ns"] = row["end_ns"] * 3 // 2
+                        if owner == index:
+                            rows[1][field] = 999
+                        content = "".join(json.dumps(row) + "\n" for row in rows)
+                        path.write_text(content)
+                        target[key + "_sha256"] = sha(content.encode())
+                    write(self.dir, data)
+                    with self.subTest(lane=index, field=field, mach=mach), self.assertRaises(tool.EvidenceError):
                         tool.check_manifest(self.dir)
 
     def test_complete_requires_a_single_rig_in_every_lane(self):
