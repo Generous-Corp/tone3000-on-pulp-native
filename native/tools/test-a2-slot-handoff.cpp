@@ -230,7 +230,19 @@ struct NamStageTestAccess {
   static std::uint64_t captureReadyGeneration(const Processor& p) {
     return p.captureExportReadyGeneration_.load(std::memory_order_acquire);
   }
-  static std::uint64_t captureSharedStart(const Processor& p) { return p.captureExportStartNs_; }
+  static std::int64_t captureSharedStart(const Processor& p) { return p.captureExportStartSample_; }
+  static std::int64_t captureLatestSafeSample(const Processor& p) {
+    return p.captureExportLatestSafeSample_.load(std::memory_order_acquire);
+  }
+  static bool captureBoundaryFailed(const Processor& p) {
+    return p.captureExportBoundaryFailed_.load(std::memory_order_acquire);
+  }
+  static void pauseCaptureArm(Processor& p, bool pause) {
+    p.testCaptureArmPause_.store(pause, std::memory_order_release);
+  }
+  static bool captureArmReached(const Processor& p) {
+    return p.testCaptureArmReached_.load(std::memory_order_acquire);
+  }
   static void observeCaptureDeliveryForTest(Processor& p, t3k::a2::CallbackWindow::Delivery delivery) {
     std::lock_guard lock(p.rigMutex_);
     if (!p.rig_->captureGeneration) p.rig_->captureGeneration = ++p.captureGeneration_;
@@ -2377,7 +2389,8 @@ void checkObservedIdle(const Bytes& bytes) {
   }
 }
 
-void startObservedForResume(Host& host, const Bytes& bytes, bool pauseCapture = false) {
+void startObservedForResume(Host& host, const Bytes& bytes, bool pauseCapture = false,
+                            bool synthesizeCaptureReady = true, bool waitAfterDelivery = true) {
   auto& p = static_cast<Processor&>(*host.processor());
   const auto initial = slots.live;
   p.loadCatalogAsset(bytes, true, false);
@@ -2393,9 +2406,9 @@ void startObservedForResume(Host& host, const Bytes& bytes, bool pauseCapture = 
         Access::observation(p) && p.latency_samples() == delay, "Missing confirmed A2 stage");
   // The headless provider does not emit SDK GPU delivery. Supply a clearly
   // synthetic positive callback observation solely for export plumbing tests.
-  if (Access::captureWorkerRunning(p)) {
+  if (synthesizeCaptureReady && Access::captureWorkerRunning(p)) {
     Access::observeCaptureDeliveryForTest(p, {.gpuBlocks = 1, .live = true});
-    if (!pauseCapture) std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    if (!pauseCapture && waitAfterDelivery) std::this_thread::sleep_for(std::chrono::milliseconds(30));
   }
 }
 
@@ -2492,6 +2505,23 @@ void checkA2CaptureActivation(const Bytes& bytes) {
           fresh->timing->blocks[0].rigGeneration == fresh->rigGeneration,
           "New activation included a callback from the previous one");
     checkA2CaptureExport(*fresh);
+    // A complete trace with constant nonzero protection counters remains
+    // diagnostic even when no counter changes within its single callback.
+    fresh->timing->target = fresh->timing->count;
+    auto& row = fresh->timing->blocks[0];
+    row.realtime = true;
+    row.discontinuity = false;
+    row.before = {.gpuBlocks = 1, .live = true};
+    row.after = {.gpuBlocks = 2, .live = true};
+    check(t3k::healthyA2CaptureForExport(*fresh), "Healthy complete window classified as diagnostic");
+    row.before.protectedCpuBlocks = row.after.protectedCpuBlocks = 1;
+    check(!t3k::healthyA2CaptureForExport(*fresh), "Constant protected CPU count classified as healthy");
+    row.before.protectedCpuBlocks = row.after.protectedCpuBlocks = 0;
+    row.before.fallbackBlocks = row.after.fallbackBlocks = 1;
+    check(!t3k::healthyA2CaptureForExport(*fresh), "Constant fallback count classified as healthy");
+    row.before.fallbackBlocks = row.after.fallbackBlocks = 0;
+    row.before.dropouts = row.after.dropouts = 1;
+    check(!t3k::healthyA2CaptureForExport(*fresh), "Constant dropout count classified as healthy");
     check(p.armA2Capture(1), "Could not rearm for an empty window");
     auto empty = p.takeA2Capture(true);
     check(empty && empty->timing && !empty->timing->count && !empty->singleRig, "Lost empty capture");
@@ -2678,10 +2708,16 @@ void checkA2Capture(const Bytes& bytes) {
 
 void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path& base) {
   using Factory = std::unique_ptr<pulp::format::Processor>(*)();
-  const auto awaitArmed = [](Processor& processor, std::string_view control) {
-    for (int attempt = 0; attempt < 100 && !Access::captureArmed(processor); ++attempt)
+  const auto waitForArmed = [](Processor& processor, std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    do {
+      if (Access::captureArmed(processor)) return true;
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    check(Access::captureArmed(processor), control.data());
+    } while (std::chrono::steady_clock::now() < deadline);
+    return Access::captureArmed(processor);
+  };
+  const auto awaitArmed = [&](Processor& processor, std::string_view control) {
+    check(waitForArmed(processor, std::chrono::milliseconds(500)), control.data());
   };
   const std::array<std::pair<std::string_view, Factory>, 5> formats{{
       {"vst3", createTone3000Vst3}, {"au", createTone3000Au},
@@ -2701,58 +2737,159 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     check(Access::captureReadyGeneration(gate) == 0, "a later nonlive observation kept capture ready");
   }
 #if !defined(_WIN32)
-  // Four independent format instances admit at different moments but arm on
-  // one operator-supplied future boundary. The test feeds two shared cycle
-  // stamps to each actual Processor::process entry: only cycle index 1 may
-  // enter any window. These stamps are synthetic and prove gating, not host
-  // schedule provenance.
+  // Exercise the actual export worker, not only its predicate. Removing the
+  // worker readiness gate would arm during this simulated 120-callback warmup.
+  {
+    const auto directory = base.string() + "-worker-promotion";
+    std::filesystem::create_directories(directory);
+    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+    Host host(createTone3000Vst3);
+    unsetenv("TONE3000_A2_CAPTURE_DIR");
+    startObservedForResume(host, bytes, false, false);
+    auto& processor = static_cast<Processor&>(*host.processor());
+    for (int i = 0; i < 120; ++i)
+      Access::observeCaptureDeliveryForTest(processor,
+          {.gpuBlocks = 0, .live = false, .protectedAudio = true});
+    check(!waitForArmed(processor, std::chrono::milliseconds(80)) &&
+          std::filesystem::is_empty(directory),
+          "the bounded wait did not refuse arming before live GPU delivery");
+    Access::pauseCaptureArm(processor, true);
+    Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
+    for (int i = 0; i < 100 && !Access::captureArmReached(processor); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    check(Access::captureArmReached(processor), "worker did not reach delayed arm checkpoint");
+    Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = false});
+    Access::pauseCaptureArm(processor, false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    check(!Access::captureArmed(processor), "cleared readiness armed through the worker race");
+    Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 2, .live = true});
+    awaitArmed(processor, "worker did not arm after positive live delivery");
+  }
+#endif
+#if !defined(_WIN32)
+  const auto hostCycle = [](std::int64_t sample, int lane, bool playing = true,
+                            bool hostClock = true) {
+    pulp::format::ProcessContext context{};
+    context.sample_rate = 48000;
+    context.num_samples = 64;
+    context.is_playing = playing;
+    context.position_samples = sample;
+    context.host_time_ns = 1'000'000'000 + sample * 1'000'000'000 / 48000 + lane * 32'000;
+    context.transport_validity.set(pulp::format::TransportField::SamplePosition);
+    context.transport_validity.set(pulp::format::TransportField::HostTime, hostClock);
+    return context;
+  };
+  // Separate instances admit on staggered worker clocks. Their AU/VST3 host
+  // times differ by 32 us within a cycle, but the shared sample position
+  // names one exact host cycle for every instance.
   {
     const auto directory = base.string() + "-coordinated";
     std::filesystem::create_directories(directory);
-    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-    const auto boundary = static_cast<std::uint64_t>(now) + 20'000'000'000ull;
+    constexpr std::int64_t boundary = 6400;
     const auto text = std::to_string(boundary);
     std::array<std::unique_ptr<Host>, 4> hosts;
-    for (auto& host : hosts) {
+    for (std::size_t lane = 0; lane < hosts.size(); ++lane) {
       setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
-      setenv("TONE3000_A2_CAPTURE_START_NS", text.c_str(), 1);
-      host = std::make_unique<Host>(createTone3000Vst3);
+      setenv("TONE3000_A2_CAPTURE_START_SAMPLE", text.c_str(), 1);
+      hosts[lane] = std::make_unique<Host>(createTone3000Vst3);
       unsetenv("TONE3000_A2_CAPTURE_DIR");
-      unsetenv("TONE3000_A2_CAPTURE_START_NS");
-      startObservedForResume(*host, bytes);
-      auto& processor = static_cast<Processor&>(*host->processor());
+      unsetenv("TONE3000_A2_CAPTURE_START_SAMPLE");
+      startObservedForResume(*hosts[lane], bytes, true, false);
+      auto& processor = static_cast<Processor&>(*hosts[lane]->processor());
+      Access::suspendCaptureWorker(processor, false);
+      processHostContext(*hosts[lane], 64, hostCycle(static_cast<std::int64_t>(lane) * 64, lane), 0);
+      processHostContext(*hosts[lane], 64, hostCycle(static_cast<std::int64_t>(lane + 1) * 64, lane), 0);
+      Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
       awaitArmed(processor, "Staggered instance did not arm before the common boundary");
       check(Access::captureSharedStart(processor) == boundary,
             "Independent instance used a different capture boundary");
     }
-    for (const auto stamp : {boundary - 2'666'667ull, boundary}) {
-      for (auto& host : hosts) {
-        auto& processor = static_cast<Processor&>(*host->processor());
-        processor.setCaptureEntryStamp(stamp);
-        processHostBlock(*host, 64);
-        processor.setCaptureEntryStamp(0);
+    for (std::size_t lane = 0; lane < hosts.size(); ++lane)
+      for (std::int64_t k = static_cast<std::int64_t>(lane) + 2; k <= 4; ++k)
+        processHostContext(*hosts[lane], 64, hostCycle(k * 64, static_cast<int>(lane)), 0);
+    for (std::int64_t k = 5; k <= 100; ++k) {
+      for (std::size_t lane = 0; lane < hosts.size(); ++lane) {
+        auto& host = *hosts[lane];
+        if (k == 15 && lane == 0) {
+          processHostContext(host, 64, hostCycle((k - 1) * 64, 0, false), 0);
+          check(Access::captureLatestSafeSample(static_cast<Processor&>(*host.processor())) == -1,
+                "paused transport remained eligible to arm");
+        }
+        processHostContext(host, 64, hostCycle(k * 64, static_cast<int>(lane)), 0);
       }
     }
-    for (auto& host : hosts) {
-      auto& processor = static_cast<Processor&>(*host->processor());
+    processHostContext(*hosts[0], 64, hostCycle(boundary + 64, 0), 0);
+    processHostContext(*hosts[0], 64, hostCycle(boundary, 0), 0); // loop backward inside the window
+    processHostContext(*hosts[1], 64, hostCycle(boundary + 128, 1), 0); // relocate forward
+    for (std::size_t lane = 0; lane < hosts.size(); ++lane) {
+      auto& processor = static_cast<Processor&>(*hosts[lane]->processor());
       const auto capture = processor.takeA2Capture(true);
-      check(capture && capture->timing && capture->timing->count == 1 &&
-            capture->timing->blocks[0].cycleNs == boundary,
+      check(capture && capture->timing && capture->timing->count == (lane == 0 ? 3 : lane == 1 ? 2 : 1) &&
+            capture->timing->blocks[0].position == boundary && capture->timing->blocks[0].hostTimeValid &&
+            (lane < 2 ? capture->exportBoundaryFailed &&
+                            capture->timing->blocks[capture->timing->count - 1].discontinuity
+                      : !capture->exportBoundaryFailed),
             "Staggered instances did not begin on the same indexed host cycle");
     }
+  }
+  // Hold the worker after its positive generation snapshot. The audio callback
+  // crosses the threshold before the worker may publish a window: late arm
+  // must be refused even though the earlier snapshot was live.
+  {
+    const auto directory = base.string() + "-late-publication";
+    std::filesystem::create_directories(directory);
+    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+    setenv("TONE3000_A2_CAPTURE_START_SAMPLE", "6400", 1);
+    Host host(createTone3000Vst3);
+    unsetenv("TONE3000_A2_CAPTURE_DIR");
+    unsetenv("TONE3000_A2_CAPTURE_START_SAMPLE");
+    startObservedForResume(host, bytes, true, false);
+    auto& processor = static_cast<Processor&>(*host.processor());
+    Access::suspendCaptureWorker(processor, false);
+    processHostContext(host, 64, hostCycle(0, 0), 0);
+    processHostContext(host, 64, hostCycle(64, 0), 0);
+    Access::pauseCaptureArm(processor, true);
+    Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
+    for (int i = 0; i < 100 && !Access::captureArmReached(processor); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    check(Access::captureArmReached(processor), "late-publication worker did not snapshot readiness");
+    for (std::int64_t k = 2; k <= 100; ++k)
+      processHostContext(host, 64, hostCycle(k * 64, 0), 0);
+    Access::pauseCaptureArm(processor, false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    check(Access::captureBoundaryFailed(processor) && !Access::captureArmed(processor) &&
+          std::filesystem::is_empty(directory),
+          "worker published after the common host cycle had passed");
+  }
+  // A first published position beyond the threshold cannot arm late, and a
+  // missing host clock refuses coordinated mode even if sample position moves.
+  for (const bool missingClock : {false, true}) {
+    const auto directory = base.string() + (missingClock ? "-missing-clock" : "-passed-threshold");
+    std::filesystem::create_directories(directory);
+    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+    setenv("TONE3000_A2_CAPTURE_START_SAMPLE", "64", 1);
+    Host host(createTone3000Vst3);
+    unsetenv("TONE3000_A2_CAPTURE_DIR");
+    unsetenv("TONE3000_A2_CAPTURE_START_SAMPLE");
+    startObservedForResume(host, bytes, true, false);
+    auto& processor = static_cast<Processor&>(*host.processor());
+    Access::suspendCaptureWorker(processor, false);
+    processHostContext(host, 64, hostCycle(128, 0, true, !missingClock), 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    check(Access::captureBoundaryFailed(processor) && !Access::captureArmed(processor),
+          "expired sample threshold or invalid host clock armed a coordinated capture");
   }
 #endif
   std::filesystem::create_directories(ordinaryDirectory);
 #if !defined(_WIN32)
   for (const std::string_view invalid : {"0", "-1", "123garbage", "18446744073709551615"}) {
-    setenv("TONE3000_A2_CAPTURE_START_NS", std::string(invalid).c_str(), 1);
+    setenv("TONE3000_A2_CAPTURE_START_SAMPLE", std::string(invalid).c_str(), 1);
     Processor invalidBoundary(std::string{});
     check(!invalidBoundary.enableA2CaptureExport(ordinaryDirectory, "vst3") &&
           !Access::captureWorkerRunning(invalidBoundary),
           "an invalid common capture boundary started an export worker");
   }
-  unsetenv("TONE3000_A2_CAPTURE_START_NS");
+  unsetenv("TONE3000_A2_CAPTURE_START_SAMPLE");
 #endif
 #if defined(_WIN32)
   _putenv_s("TONE3000_A2_CAPTURE_DIR", "");
@@ -2825,7 +2962,9 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
 #else
     unsetenv("TONE3000_A2_CAPTURE_DIR");
 #endif
-    startObservedForResume(host, bytes);
+    startObservedForResume(host, bytes, false, true, false);
+    awaitArmed(static_cast<Processor&>(*host.processor()),
+               "Opt-in format worker did not arm after synthetic live delivery");
     std::filesystem::path rawFile;
     for (int block = 0; block < 2048 && rawFile.empty(); ++block) {
       processHostBlock(host, 64);
@@ -2836,6 +2975,14 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
           if (std::filesystem::is_regular_file(candidate)) rawFile = candidate;
         }
       }
+    }
+    if (rawFile.empty()) {
+      auto& processor = static_cast<Processor&>(*host.processor());
+      const auto status = processor.gpuStatus();
+      std::cerr << "capture export missing format=" << format
+                << " armed=" << Access::captureArmed(processor)
+                << " ready=" << Access::captureReadyGeneration(processor)
+                << " active=" << status.activeA2GpuStages << '\n';
     }
     check(!rawFile.empty(), "Opt-in format factory never wrote its actual callback capture");
 #if !defined(_WIN32)
@@ -3016,7 +3163,9 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
   unsetenv("TONE3000_A2_CAPTURE_DIR");
   std::filesystem::rename(swapDirectory, movedDirectory);
   std::filesystem::create_directory_symlink(decoyDirectory, swapDirectory);
-  startObservedForResume(swappedHost, bytes);
+  startObservedForResume(swappedHost, bytes, false, true, false);
+  awaitArmed(static_cast<Processor&>(*swappedHost.processor()),
+             "Directory-swap worker did not arm after synthetic live delivery");
   std::filesystem::path movedFile;
   for (int block = 0; block < 2048 && movedFile.empty(); ++block) {
     processHostBlock(swappedHost, 64);
@@ -3060,6 +3209,24 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
         !identityStringSite(5, digestAllocation) &&
         !identityStringSite(6, modelIdAllocation),
         "Identity allocation control accepted A2Capture or swapped string sites");
+  // Plant a real extra allocation at each one-shot hook. The sweep's site
+  // check must refuse the allocation it would consume before the intended
+  // model string copy, rather than accepting a caught failure anywhere.
+  const auto plantedAllocation = [&](int phase, std::size_t size) {
+    failNextCaptureAllocationPhase = phase;
+    bool caught = false;
+    try {
+      void* unexpected = ::operator new(size);
+      ::operator delete(unexpected);
+    } catch (const std::bad_alloc&) { caught = true; }
+    check(caught && actualCaptureAllocationSizes[phase].load(std::memory_order_relaxed) == size &&
+          !identityStringSite(phase, size),
+          "Sweep accepted a planted allocation before the intended identity copy");
+  };
+  plantedAllocation(5, sizeof(Processor::A2Capture));
+  plantedAllocation(6, sizeof(Processor::A2Capture));
+  plantedAllocation(5, digestAllocation);
+  plantedAllocation(6, modelIdAllocation);
   for (const int phase : {1, 2, 3, 4, 5, 6, 7}) {
     const auto directory = base.string() + "-fault-" + std::to_string(phase);
     std::filesystem::create_directories(directory);
@@ -3071,7 +3238,15 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
       auto& processor = static_cast<Processor&>(*faultHost.processor());
       const int beforeCaught = Access::captureExportCaught(processor);
       Access::captureExportFault(processor, phase);
-      startObservedForResume(faultHost, bytes);
+      startObservedForResume(faultHost, bytes, false, true, false);
+      // Arm first for serializer faults. Identity faults (5/6) may instead
+      // fire during armA2Capture, so either event ends this bounded wait.
+      const auto armDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+      while (!Access::captureArmed(processor) && Access::pendingCaptureExportFault(processor) != 0 &&
+             std::chrono::steady_clock::now() < armDeadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      check(Access::captureArmed(processor) || Access::pendingCaptureExportFault(processor) == 0,
+            "format export fault never reached an armed window or the identity stage");
       for (int block = 0; block < 2048 &&
            Access::pendingCaptureExportFault(processor) != 0; ++block) {
         processHostBlock(faultHost, 64);

@@ -657,16 +657,20 @@ on the control worker. Four-lane Standalone uses the separate recorder below.
 The opt-in worker takes one 588-callback window at 44.1 kHz or 512 callbacks
 at 48/96 kHz after a prepared, admitted single A2 rig, confirmed host shape
 and a callback that actually observed live GPU delivery with a positive GPU
-count. The worker consumes only the published rig generation; the provider's
+count. The worker consumes one nonzero published rig generation; the provider's
 delivery path state stays on the audio thread. For four separate DAW instances,
-set `TONE3000_A2_CAPTURE_START_NS` to the same future unsigned nanosecond value
-before creating each instance. It uses the macOS `std::chrono::steady_clock`
-domain (`CLOCK_UPTIME_RAW`). Allow at least 50 ms after the last instance first
-reports live delivery so all four can arm before that boundary. A late or
-invalid boundary is refused. Without this setting, each instance starts at its
-own next callback, so its local index cannot establish a shared host cycle.
-This boundary gates collection; it is not an independently observed host
-schedule or a deadline proof.
+set `TONE3000_A2_CAPTURE_START_SAMPLE` to the same positive host transport
+sample position before creating each instance. Choose a threshold ahead of the
+playhead, at least 50 ms of samples after every instance has first reported
+live delivery. The first advancing callback at exactly that position starts
+each window, despite per-instance entry-time skew inside one host cycle.
+The host must report valid host time and valid sample position on every callback;
+host time is retained as observed metadata, not compared to the threshold.
+An unavailable clock, paused position at the threshold, missed threshold,
+loop or relocate during the window refuses or marks the capture failed.
+Without this setting, each instance starts at its own next callback, so its
+local index cannot establish a shared host cycle. This sample threshold gates
+collection; it is not an independently observed planned schedule or deadline proof.
 A release, reprepare or destruction
 can preserve a shorter nonempty window. Zero-row lifecycle handoffs are
 discarded so the next activation can arm. A raw file carries model and

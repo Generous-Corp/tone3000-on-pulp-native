@@ -18,6 +18,24 @@
 
 namespace t3k {
 
+// Control worker only. A complete but unhealthy trace is still serialized,
+// under a diagnostic filename. These counter checks match release intake.
+[[nodiscard]] inline bool healthyA2CaptureForExport(const Processor::A2Capture& capture) noexcept {
+  if (!capture.timing || capture.timing->count != capture.timing->target ||
+      !capture.singleRig || capture.exportBoundaryFailed) return false;
+  for (std::size_t i = 0; i < capture.timing->count; ++i) {
+    const auto& row = capture.timing->blocks[i];
+    if (row.rigGeneration != capture.rigGeneration || !row.realtime || row.discontinuity ||
+        !row.before.live || !row.after.live || row.before.gpuBlocks == 0 ||
+        row.after.gpuBlocks < row.before.gpuBlocks || row.before.protectedAudio ||
+        row.after.protectedAudio || row.before.fallbackBlocks != 0 ||
+        row.after.fallbackBlocks != 0 || row.before.dropouts != 0 ||
+        row.after.dropouts != 0 || row.before.protectedCpuBlocks != 0 ||
+        row.after.protectedCpuBlocks != 0) return false;
+  }
+  return true;
+}
+
 // Control thread only, after takeA2Capture(). The host owns both IDs and keeps
 // the instance ID stable for this processor. Null means malformed controls.
 // A short or failed trace is still raw evidence, with no schedule or verdict.

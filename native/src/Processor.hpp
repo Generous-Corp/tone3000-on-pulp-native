@@ -25,6 +25,7 @@
 #include <thread>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -336,6 +337,7 @@ public:
     // A failed capture is still useful for diagnosis. Its counters cannot be
     // attributed to the armed model if the rig changed during the window.
     bool singleRig = false;
+    bool exportBoundaryFailed = false; // Export filename only; not a raw schema field.
     std::unique_ptr<a2::CallbackWindow::Window> timing;
   };
   bool armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGeneration = 0);
@@ -488,11 +490,24 @@ public:
     // A host that drives several processors from one callback (the four-lane
     // Standalone) gives them one shared entry stamp, so every window starts at
     // the same callback. Zero, the default, reads this processor's own clock.
-    const auto beginNow = [this, &captureNow]() noexcept {
+    bool captureCycleDiscontinuity = false;
+    const bool coordinatedCapture = captureExportEnabled_.load(std::memory_order_relaxed) &&
+                                    !captureExportSuspended_.load(std::memory_order_relaxed) &&
+                                    captureExportStartSample_ >= 0;
+    const bool captureCycleAllowed = !coordinatedCapture ||
+        observeCaptureCycle(context, output.num_samples(), captureCycleDiscontinuity);
+    const auto beginNow = [this, &captureNow, captureCycleAllowed]() noexcept {
+      if (!captureCycleAllowed) return std::uint64_t{0};
       const auto shared = captureEntryNs_.load(std::memory_order_relaxed);
       return shared == a2::stopEntryStamp ? 0 : shared ? shared : captureNow();
     };
     auto capture = callbackWindow_.begin(beginNow);
+    if (coordinatedCapture && captureCycleAllowed && !capture &&
+        !captureExportWindowStarted_.load(std::memory_order_relaxed) &&
+        context.position_samples == captureExportStartSample_)
+      captureExportBoundaryFailed_.store(true, std::memory_order_release);
+    if (capture && coordinatedCapture)
+      captureExportWindowStarted_.store(true, std::memory_order_release);
     if (capture) {
       // The shared stamp only gated the window and names the cycle. This lane's start is its own reading.
       auto& row = capture.block();
@@ -525,7 +540,7 @@ public:
       row.sampleRate = context.sample_rate;
       row.frames = output.num_samples();
       row.realtime = realtimeBlock;
-      row.discontinuity = context.timing.discontinuity || context.reset_requested ||
+      row.discontinuity = captureCycleDiscontinuity || context.timing.discontinuity || context.reset_requested ||
                           context.transport_jump || context.is_bypassed ||
                           context.is_tail_drain;
       row.before = captureDelivery(*read.rig);
@@ -1101,8 +1116,51 @@ private:
 
   void observeCaptureExportDelivery(const Rig& rig, a2::CallbackWindow::Delivery delivery) noexcept {
     captureExportReadyGeneration_.store(
-        delivery.live && delivery.gpuBlocks > 0 && !delivery.protectedAudio ? rig.captureGeneration : 0,
+        delivery.live && delivery.gpuBlocks > 0 && !delivery.protectedAudio &&
+        (captureExportStartSample_ < 0 ||
+         (captureExportLatestSafeSample_.load(std::memory_order_relaxed) >= 0 &&
+          !captureExportBoundaryFailed_.load(std::memory_order_relaxed)))
+            ? rig.captureGeneration : 0,
         std::memory_order_release);
+  }
+
+  // Audio callback only. The host sample position is the shared cycle ID;
+  // host time is required as an independent validity signal, never used as a
+  // per-instance threshold. All publications are scalar atomics.
+  bool observeCaptureCycle(const pulp::format::ProcessContext& context, std::size_t frames,
+                           bool& discontinuity) noexcept {
+    const bool valid = context.is_realtime() && context.is_playing && frames > 0 &&
+        context.has_transport(pulp::format::TransportField::HostTime) && context.host_time_ns >= 0 &&
+        context.has_transport(pulp::format::TransportField::SamplePosition) && context.position_samples >= 0 &&
+        !context.reset_requested && !context.transport_jump && !context.timing.discontinuity;
+    const auto position = context.position_samples;
+    const auto previous = captureExportPreviousSample_.exchange(valid ? position : -1,
+                                                               std::memory_order_relaxed);
+    const bool advancing = valid && previous >= 0 && position > previous &&
+        static_cast<std::uint64_t>(position - previous) == frames;
+    discontinuity = !advancing;
+    const bool started = captureExportWindowStarted_.load(std::memory_order_relaxed);
+    if (!context.has_transport(pulp::format::TransportField::HostTime) ||
+        !context.has_transport(pulp::format::TransportField::SamplePosition)) {
+      captureExportBoundaryFailed_.store(true, std::memory_order_release);
+      captureExportLatestSafeSample_.store(std::numeric_limits<std::int64_t>::max(),
+                                          std::memory_order_release);
+      return started;
+    }
+    if (started) {
+      if (!advancing) captureExportBoundaryFailed_.store(true, std::memory_order_release);
+      captureExportLatestSafeSample_.store(advancing ? position : -1, std::memory_order_release);
+      return true; // Retain the offending row; the file is diagnostic.
+    }
+    if (position > captureExportStartSample_ ||
+        (position == captureExportStartSample_ && !advancing)) {
+      captureExportBoundaryFailed_.store(true, std::memory_order_release);
+      captureExportLatestSafeSample_.store(std::numeric_limits<std::int64_t>::max(),
+                                          std::memory_order_release);
+      return false;
+    }
+    captureExportLatestSafeSample_.store(advancing ? position : -1, std::memory_order_release);
+    return position == captureExportStartSample_ && advancing;
   }
 
   struct RigRead {
@@ -1213,7 +1271,11 @@ private:
   int captureExportDirectoryFd_ = -1; // Retained trusted directory, never reopened by pathname.
   std::string captureExportFormat_;
   std::int64_t captureExportInstanceId_ = 0;
-  std::uint64_t captureExportStartNs_ = 0; // Optional operator-supplied shared future boundary.
+  std::int64_t captureExportStartSample_ = -1; // Optional shared future host cycle.
+  std::atomic<std::int64_t> captureExportPreviousSample_{-1};
+  std::atomic<std::int64_t> captureExportLatestSafeSample_{-1};
+  std::atomic<bool> captureExportBoundaryFailed_{false};
+  std::atomic<bool> captureExportWindowStarted_{false};
   std::atomic<bool> captureExportEnabled_{false};
   std::atomic<std::uint64_t> captureExportReadyGeneration_{0};
   std::atomic<bool> captureExportSuspended_{false};
@@ -1225,6 +1287,7 @@ private:
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
   std::atomic<int> testCaptureExportFault_{0};
   std::atomic<int> testCaptureExportCaught_{0};
+  std::atomic<bool> testCaptureArmPause_{false}, testCaptureArmReached_{false};
 #endif
   std::uint64_t captureGeneration_ = 0;
   double rigRate_ = 48000.0;
