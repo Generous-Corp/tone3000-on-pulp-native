@@ -1072,7 +1072,11 @@ class LaneEvidence(unittest.TestCase):
         empty.write_bytes(b"")
         with self.assertRaisesRegex(tool.EvidenceError, "smaller than its minimum size"):
             tool._read_fixture(empty)
-        self.assertEqual(tool.read_exact_bounded(os.open(empty, os.O_RDONLY), 10, "role"), b"")
+        fd = os.open(empty, os.O_RDONLY)
+        try:
+            self.assertEqual(tool.read_exact_bounded(fd, 10, "role"), b"")
+        finally:
+            os.close(fd)
 
     def test_the_fixture_caller_enforces_the_exact_length(self):
         build(self.dir)
@@ -1128,7 +1132,6 @@ class LaneEvidence(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertNotIn("CANARY", buffer.getvalue())
                 self.assertNotIn("Traceback", buffer.getvalue())
-                self.assertNotIn(argument, buffer.getvalue())
         for arguments in ([], [str(self.dir), "2", "CANARY-EXTRA"]):
             buffer = io.StringIO()
             with contextlib.redirect_stderr(buffer):
@@ -1161,6 +1164,72 @@ class LaneEvidence(unittest.TestCase):
                 self.mach_tick_capture(owner, field, value)
                 with self.subTest(field=field, value=value), self.assertRaisesRegex(tool.EvidenceError, "must be a whole number"):
                     tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def test_a_tick_reading_without_a_timebase_is_refused_in_each_field(self):
+        build(self.dir, heard=0)
+        self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])  # no clock at all is legitimate
+        for owner, field in (("entry", "observed_entry_mach_ticks"), ("entry", "outer_exit_mach_ticks"),
+                             ("lane", "start_mach_ticks"), ("lane", "end_mach_ticks")):
+            self.mach_tick_capture(owner, field, 1)
+            with self.subTest(field=field), self.assertRaisesRegex(tool.EvidenceError, "Mach readings require a positive timebase"):
+                tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def test_a_partial_timebase_is_refused(self):
+        for clock in ({"mach_timebase_numer": 1}, {"mach_timebase_denom": 1}, {"mach_timebase_numer": 1, "mach_timebase_denom": 0},
+                      {"mach_timebase_numer": 0, "mach_timebase_denom": 1}, {"mach_timebase_numer": 3, "mach_timebase_denom": 2, "x": 1}):
+            build(self.dir, heard=0)
+            data = json.loads((self.dir / "lane-evidence.json").read_text())
+            data["clock"] = clock
+            write(self.dir, data)
+            with self.subTest(clock=clock):
+                if "x" in clock:
+                    with self.assertRaises(tool.EvidenceError):  # a full timebase with no tick readings is also inconsistent
+                        tool.check_manifest(self.dir, expected_heard_lane=0)
+                else:
+                    with self.assertRaisesRegex(tool.EvidenceError, "Mach readings require a positive timebase"):
+                        tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def test_a_late_not_found_after_inspection_is_reported_as_missing(self):
+        canary = "/CANARY-PATH-8810/lane-evidence.json"
+        build(self.dir)
+        with mock.patch.object(tool.os, "open", side_effect=FileNotFoundError(2, "No such file or directory", canary)):
+            with self.assertRaises(tool.EvidenceError) as raised:
+                tool.check_manifest(self.dir)
+        self.assertEqual(str(raised.exception), "lane evidence is missing")
+
+    def test_the_command_line_exits_0_only_for_the_matching_heard_lane(self):
+        import contextlib
+        import io
+
+        def run(*args):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                return tool.main(list(args)), out.getvalue(), err.getvalue()
+
+        for heard in range(4):
+            build(self.dir, heard=heard)
+            with self.subTest(heard=heard):
+                self.assertEqual(run(str(self.dir), str(heard)), (0, "consistent (raw file agreement only)\n", ""))
+                for other in range(4):
+                    if other != heard:
+                        self.assertEqual(run(str(self.dir), str(other)),
+                                         (2, "", "inconsistent: heard_lane_index is not the requested lane\n"))
+        for argument in ("4", "-1", "01", "", " 1", "1 ", "x", "\u0663", "1e0"):
+            with self.subTest(argument=argument):
+                self.assertEqual(run(str(self.dir), argument),
+                                 (2, "", "inconsistent: the requested heard lane must be 0, 1, 2 or 3\n"))
+
+    def test_a_huge_lane_argument_is_a_fixed_message_never_a_traceback(self):
+        import contextlib
+        import io
+        build(self.dir)
+        for digits in (4301, 10000, 100000):
+            buffer = io.StringIO()
+            with contextlib.redirect_stderr(buffer):
+                code = tool.main([str(self.dir), "9" * digits])
+            with self.subTest(digits=digits):
+                self.assertEqual(code, 2)
+                self.assertEqual(buffer.getvalue(), "inconsistent: the requested heard lane must be 0, 1, 2 or 3\n")
 
     def test_a_mach_lane_must_have_a_positive_duration(self):
         self.mach_capture()

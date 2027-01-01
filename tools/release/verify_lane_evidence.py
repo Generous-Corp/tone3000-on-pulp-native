@@ -530,8 +530,8 @@ def main(argv=None):
         return 2
     expected = None
     if len(args) == 2:
-        if not args[1].isascii() or not args[1].isdigit():
-            print("inconsistent: the requested heard lane must be a whole number", file=sys.stderr)
+        if args[1] not in ("0", "1", "2", "3"):  # checked as text, so no digit count can reach int()
+            print("inconsistent: the requested heard lane must be 0, 1, 2 or 3", file=sys.stderr)
             return 2
         expected = int(args[1])
     try:
