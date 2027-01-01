@@ -2,6 +2,18 @@
 
 ## 2026-12-31 v0.0.5 verification in progress
 
+## 2027-01-01 clean release-preflight suite
+
+On clean `origin/main` at `4b65c588dc63409661141938b3bc2d9df93da97e`, the
+release preflight command
+`PYTHONPATH=tools/release python3 -B -m unittest -v test_a2_provider test_distribution_resources test_stage_v004 test_verify_v004_publication`
+passed 121 tests with one documented native-BOM skip. The exact transcript is
+`docs/release-evidence/receipts/t3k-release-preflight-20270101.log`, 19,279 bytes,
+SHA-256 `83850d4be4f7f47a6c7d3c9dd6dbe4453cf87d8939666483e7fd5251c1462915`.
+This proves local staging, refusal and publication-verifier behavior only. It
+does not provide A2 calibration, signing credentials, live-host receipts or
+publication authority.
+
 ## 2027-01-01 PR288 merged and matrix metrics made fail-closed
 
 PR 288 was reviewed at exact repaired head
