@@ -616,6 +616,7 @@ void Processor::runA2CaptureExport() noexcept {
   };
   try {
     bool armed = false;
+    bool publishedWindow = false;
     std::uint64_t ownedTicket = 0;
     std::unique_ptr<A2Capture> captured;
     const auto started = std::chrono::steady_clock::now();
@@ -658,7 +659,7 @@ void Processor::runA2CaptureExport() noexcept {
       // override exists only in the headless test.
       // The same bound covers admission, a suspended activation, collection,
       // and recovery after an empty window was cancelled by the host.
-      if (armed && captureExportArmedGeneration_.load(std::memory_order_acquire) == 0) {
+      if (publishedWindow && captureExportArmedGeneration_.load(std::memory_order_acquire) == 0) {
         armed = false;
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
         testCaptureWorkerArmed_.store(false, std::memory_order_release);
@@ -705,7 +706,8 @@ void Processor::runA2CaptureExport() noexcept {
 #endif
             const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
-            armed = now > 0 && armA2CaptureImpl(static_cast<std::uint64_t>(now), ready, deadline);
+            armed = now > 0 && armA2CaptureImpl(static_cast<std::uint64_t>(now), ready, deadline,
+                                                 &publishedWindow);
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
             if (testCaptureBarrierExpired_.load(std::memory_order_acquire)) return;
 #endif
@@ -723,7 +725,7 @@ void Processor::runA2CaptureExport() noexcept {
           if (testCaptureBarrierExpired_.load(std::memory_order_acquire)) return;
 #endif
           // A host reprepare can cancel an armed window before its first row.
-          // In that case there is no partial trace to queue; arm the next rig.
+          // With no partial trace to queue, retire this one-window worker.
           // No rig lock is needed for cancellation: the lifecycle path clears
           // this generation after detaching its window under that lock.
           if (captureExportArmedGeneration_.load(std::memory_order_acquire) == 0) {
@@ -1069,7 +1071,8 @@ bool Processor::armA2Capture(std::uint64_t earliestNs) {
 }
 
 bool Processor::armA2CaptureImpl(std::uint64_t earliestNs, std::uint64_t expectedGeneration,
-                                 std::chrono::steady_clock::time_point deadline) {
+                                 std::chrono::steady_clock::time_point deadline,
+                                 bool* publishedForWorker) {
   const auto mode = captureExportMode_.load(std::memory_order_acquire);
   if ((expectedGeneration && mode != 2) || (!expectedGeneration && mode == 2)) return false;
   std::unique_lock lock(rigMutex_, std::defer_lock);
@@ -1195,6 +1198,9 @@ bool Processor::armA2CaptureImpl(std::uint64_t earliestNs, std::uint64_t expecte
 #else
           })) return false;
 #endif
+  // This worker has spent its one window even if a lifecycle change now
+  // rolls back an empty ticket. A refusal before publication may retry.
+  if (publishedForWorker) *publishedForWorker = true;
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
   if (testCapturePostArmPause_.load(std::memory_order_acquire)) {
     // The ticket and ownership are already published. Even an expired test
@@ -1304,12 +1310,20 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
     includePartial = true;
   }
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
-  if (!takeSequence && disposition == A2CaptureTake::Deadline && callbackWindow_.writingForTest())
-    testCaptureGraceSawWritingCount_.fetch_add(1, std::memory_order_release);
+  const bool graceSawWriting = !takeSequence && disposition == A2CaptureTake::Deadline &&
+      callbackWindow_.writingForTest();
 #endif
   auto snapshot = callbackWindow_.take(includePartial);
-  if (!snapshot) return {};
+  if (!snapshot) {
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    if (graceSawWriting && callbackWindow_.writingForTest())
+      testCaptureGraceSawWritingCount_.fetch_add(1, std::memory_order_release);
+#endif
+    return {};
+  }
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  if (!takeSequence && disposition == A2CaptureTake::Deadline)
+    testCaptureGraceSuccessfulTakeCount_.fetch_add(1, std::memory_order_release);
   if (takeSequence && disposition == A2CaptureTake::Deadline &&
       testCaptureClassifiedTakeSequence_.load(std::memory_order_acquire) == takeSequence)
     testCapturePostAcquireDetachCount_.fetch_add(1, std::memory_order_release);

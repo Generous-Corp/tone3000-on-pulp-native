@@ -22,6 +22,9 @@
 #include <atomic>
 #include <bitset>
 #include <condition_variable>
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+#include <cstdlib>
+#endif
 #include <thread>
 #include <cmath>
 #include <filesystem>
@@ -1156,7 +1159,8 @@ private:
   void cancelA2Capture();
   enum class A2CaptureTake { Manual, Worker, Lifecycle, Deadline };
   bool armA2CaptureImpl(std::uint64_t earliestNs, std::uint64_t expectedGeneration,
-                        std::chrono::steady_clock::time_point deadline);
+                        std::chrono::steady_clock::time_point deadline,
+                        bool* publishedForWorker = nullptr);
   std::unique_ptr<A2Capture> takeA2CaptureImpl(bool includePartial,
       std::chrono::steady_clock::time_point deadline, std::uint64_t expectedTicket,
       A2CaptureTake disposition);
@@ -1268,65 +1272,68 @@ private:
   std::atomic<bool> captureExportStop_{false};
   std::thread captureExportThread_;
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
-  // A pause has one terminal verdict. The test releases it with the same CAS
-  // that the worker uses to expire it, so a late expiry cannot be hidden.
+  // All pause decisions share one word. Its CAS orders expiry classes exactly
+  // while also arbitrating each release against that pause's expiry.
   enum class TestPauseState : std::uint8_t { Idle, Requested, Reached, Released, Expired };
-  std::array<std::atomic<TestPauseState>, 8> testCapturePauseStates_{};
+  static constexpr unsigned testPauseFirstClassShift = 24;
+  static constexpr std::uint64_t testPauseMask(int kind) noexcept { return 7ull << (kind * 3); }
+  static constexpr TestPauseState testPauseState(std::uint64_t word, int kind) noexcept {
+    return static_cast<TestPauseState>((word >> (kind * 3)) & 7);
+  }
+  static constexpr std::uint64_t testPauseWithState(
+      std::uint64_t word, int kind, TestPauseState state) noexcept {
+    return (word & ~testPauseMask(kind)) | (static_cast<std::uint64_t>(state) << (kind * 3));
+  }
+  std::atomic<std::uint64_t> testCapturePauseWord_{0};
   void testSetCapturePause(int kind, bool pause) noexcept {
-    auto& state = testCapturePauseStates_[kind];
-    if (pause) {
-      auto current = state.load(std::memory_order_acquire);
-      while (current != TestPauseState::Expired &&
-             !state.compare_exchange_weak(current, TestPauseState::Requested,
-                                          std::memory_order_acq_rel)) {}
-    } else {
-      auto current = state.load(std::memory_order_acquire);
-      while ((current == TestPauseState::Requested || current == TestPauseState::Reached) &&
-             !state.compare_exchange_weak(current, TestPauseState::Released,
-                                          std::memory_order_acq_rel)) {}
+    if (kind < 1 || kind > 7) std::abort();
+    auto current = testCapturePauseWord_.load(std::memory_order_acquire);
+    for (;;) {
+      const auto state = testPauseState(current, kind);
+      if (pause && state != TestPauseState::Idle) std::abort(); // Single use: no stale reached flag.
+      if (!pause && state != TestPauseState::Requested && state != TestPauseState::Reached) return;
+      const auto next = testPauseWithState(current, kind,
+          pause ? TestPauseState::Requested : TestPauseState::Released);
+      if (testCapturePauseWord_.compare_exchange_weak(current, next,
+                                                      std::memory_order_acq_rel)) return;
     }
   }
   bool testCapturePauseExpired() const noexcept {
     return testCapturePauseExpiredClass() != 0;
   }
   int testCapturePauseExpiredClass() const noexcept {
-    for (int kind = 1; kind < static_cast<int>(testCapturePauseStates_.size()); ++kind)
-      if (testCapturePauseStates_[kind].load(std::memory_order_acquire) == TestPauseState::Expired)
-        return kind;
-    return 0;
+    return static_cast<int>((testCapturePauseWord_.load(std::memory_order_acquire) >>
+                             testPauseFirstClassShift) & 7);
   }
   template <typename Predicate>
   bool testA2CapturePause(Predicate&& paused, std::atomic<bool>& reached, int kind) noexcept {
     const auto budget = testCapturePauseBudget_.load(std::memory_order_acquire);
-    auto& state = testCapturePauseStates_[kind];
-    auto requested = TestPauseState::Requested;
-    if (!state.compare_exchange_strong(requested, TestPauseState::Reached,
-                                       std::memory_order_acq_rel))
-      return requested != TestPauseState::Expired;
+    auto current = testCapturePauseWord_.load(std::memory_order_acquire);
+    for (;;) {
+      if (testPauseState(current, kind) != TestPauseState::Requested)
+        return testPauseState(current, kind) != TestPauseState::Expired;
+      const auto next = testPauseWithState(current, kind, TestPauseState::Reached);
+      if (testCapturePauseWord_.compare_exchange_weak(current, next,
+                                                      std::memory_order_acq_rel)) break;
+    }
     reached.store(true, std::memory_order_release);
     for (int i = 0; i < budget; ++i) {
-      if (!paused()) {
-        auto entered = TestPauseState::Reached;
-        state.compare_exchange_strong(entered, TestPauseState::Released,
-                                      std::memory_order_acq_rel);
-        return true;
-      }
-      if (state.load(std::memory_order_acquire) == TestPauseState::Released) return true;
+      if (!paused()) { testSetCapturePause(kind, false); return true; }
+      if (testPauseState(testCapturePauseWord_.load(std::memory_order_acquire), kind) ==
+          TestPauseState::Released) return true;
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    if (!paused()) {
-      auto entered = TestPauseState::Reached;
-      state.compare_exchange_strong(entered, TestPauseState::Released,
-                                    std::memory_order_acq_rel);
-      return true;
+    if (!paused()) { testSetCapturePause(kind, false); return true; }
+    current = testCapturePauseWord_.load(std::memory_order_acquire);
+    for (;;) {
+      if (testPauseState(current, kind) != TestPauseState::Reached)
+        return testPauseState(current, kind) != TestPauseState::Expired;
+      auto next = testPauseWithState(current, kind, TestPauseState::Expired);
+      if (((current >> testPauseFirstClassShift) & 7) == 0)
+        next |= static_cast<std::uint64_t>(kind) << testPauseFirstClassShift;
+      if (testCapturePauseWord_.compare_exchange_weak(current, next,
+                                                      std::memory_order_acq_rel)) break;
     }
-    auto entered = TestPauseState::Reached;
-    if (!state.compare_exchange_strong(entered, TestPauseState::Expired,
-                                       std::memory_order_acq_rel))
-      return entered != TestPauseState::Expired;
-    int unclaimed = 0;
-    testCaptureBarrierExpiredClass_.compare_exchange_strong(
-        unclaimed, kind, std::memory_order_acq_rel);
     testCaptureBarrierExpired_.store(true, std::memory_order_release);
     if (auto* observer = testCaptureBarrierExpiredObserver_.load(std::memory_order_acquire))
       observer->store(true, std::memory_order_release);
@@ -1358,9 +1365,9 @@ private:
   std::atomic<bool> testCaptureWorkerLoopReached_{false};
   std::atomic<std::chrono::steady_clock::duration::rep> testCaptureWorkerDeadlineSeenTicks_{0};
   std::atomic<int> testCapturePostAcquireDeadlineCount_{0}, testCapturePostAcquireDetachCount_{0},
-      testCaptureGraceTakeCount_{0}, testCaptureGraceSawWritingCount_{0};
+      testCaptureGraceTakeCount_{0}, testCaptureGraceSawWritingCount_{0},
+      testCaptureGraceSuccessfulTakeCount_{0};
   std::atomic<bool> testCaptureBarrierExpired_{false};
-  std::atomic<int> testCaptureBarrierExpiredClass_{0};
   std::atomic<std::atomic<bool>*> testCaptureBarrierExpiredObserver_{nullptr};
   std::atomic<int> testCapturePauseBudget_{2000};
   std::atomic<std::uint64_t> testCaptureTakeSequence_{0}, testCaptureContendedTakeSequence_{0},
