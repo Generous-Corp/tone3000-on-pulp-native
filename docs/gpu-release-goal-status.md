@@ -2,6 +2,10 @@
 
 ## 2026-12-31 v0.0.5 verification in progress
 
+The v0.0.5 verification remains open. A corrected A2 provider and measured
+calibration/timing handoff, PACE provisioning, and live-host receipts are still
+required before signing or publication.
+
 ## 2027-01-01 benchmark verdict diagnostics repaired
 
 The benchmark diagnostic repair is committed on isolated branch
