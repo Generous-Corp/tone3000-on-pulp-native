@@ -711,7 +711,12 @@ void checkRawRowsAndCompleteness() {
          // Continuous and exact in aggregate, but 512 quanta cannot have come out of one 128-frame callback.
          auto& b = r.lanes[1].capture->timing->blocks;
          for (std::size_t j = 0; j < 512; ++j) { b[j].before.gpuBlocks = j ? 1512 : 1000; b[j].after.gpuBlocks = 1512; } },
-       "\"gpu_blocks\":1512", "input given so far"},
+       "\"gpu_blocks\":1512", "per-callback pacing"},
+      {"two deliveries then none", [](Q::CaptureResult& r) {
+         // Endpoints, continuity and the total are kept; a 48 kHz / 128 frame callback selects exactly one quantum.
+         auto& b = r.lanes[1].capture->timing->blocks;
+         b[100].after.gpuBlocks++; b[101].before.gpuBlocks++; },
+       "\"outer_index\":100", "per-callback pacing"},
       {"device copy lane differs from launch", [](Q::CaptureResult& r) { r.launchHeardLane = 1; },
        "\"outer_index\":0", "chosen at launch"},
       {"device copy saw another lane too", [](Q::CaptureResult& r) { r.heardMask = 3; }, "\"outer_index\":0", "chosen at launch"},

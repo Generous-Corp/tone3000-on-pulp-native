@@ -727,10 +727,13 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   `after` must not be below its `before`, the next row's `before` must equal this
   row's `after` (a change between callbacks is a contradiction), and the total must
   advance by exactly the window's 128-frame model quanta (`callbacks * block * 48000 / (rate * 128)`).
-  By callback `j` (counting from zero) the model has been given only `j + 1` callbacks of input, so `after - initial`
-  may not exceed `ceil((j + 1) * block * 48000 / (rate * 128))` plus the lane's `added_latency_samples` in quanta plus one
-  block of resampler phase. A trace that credits every block to callback 0 is refused even though its counters are
-  continuous and its total is exact. The native `evaluate()` and `verify_lane_evidence.py` apply the same bound.
+  The counter is the SDK's callback-side selected-output counter, and its pacing is the producer's continuous-phase rule
+  (`produce_live_a2_capture.py validate_raw`): with `num = block * 48000` and `den = rate * 128`, every callback's step
+  is `floor(num/den)` or `ceil(num/den)`, and with `delivered` the blocks since the window start, `phase_low =
+  max(phase_low, delivered*den - (i+1)*num)` must stay below `phase_high = min(phase_high, (delivered+1)*den -
+  (i+1)*num)` (starting at 0 and `den`). The causal lead changes which input produced an output, not how many quanta a
+  callback selects, so there is no latency allowance or slack: "2 then 0", every block credited to callback 0, and
+  sorted or bursty legal steps are all refused. The native `evaluate()` and `verify_lane_evidence.py` apply the rule.
 - The raw checker also enforces what the recorder guarantees. A complete capture has exactly the recorder's window
   (512 callbacks at 48000 and 96000 Hz, 588 at 44100 Hz) of 32, 64 or 128 frame callbacks; a lowercase 64-digit
   `fixture_sha256`; `fixture_frames` of at least `frames + 3`; each lane's `path_offset_frames` and `path_gain` equal to

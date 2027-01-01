@@ -595,16 +595,12 @@ public:
       const auto& last = window.blocks[window.count - 1];
       // Every row, both of its delivery snapshots, and the step from each row to the next.
       bool cycle = false, timing = false, flagged = false, counters = false, gpuBackwards = false, shape = false,
-           rig = false, realtime = false, live = false, rate = false, tooEarly = false;
-      const std::uint64_t latencyBlocks =
-          result.sampleRate ? (static_cast<std::uint64_t>(std::max(0, lane.capture->addedLatency)) * 48000u +
-                               static_cast<std::uint64_t>(result.sampleRate) * 128u - 1) /
-                                  (static_cast<std::uint64_t>(result.sampleRate) * 128u)
-                            : 0;
-      const auto ceiling = [&](std::size_t j) -> std::uint64_t {
-        const std::uint64_t rate = result.sampleRate ? result.sampleRate : 1;
-        return ((j + 1) * result.blockFrames * 48000u + rate * 128u - 1) / (rate * 128u) + latencyBlocks + 1;
-      };
+           rig = false, realtime = false, live = false, rate = false, badPacing = false;
+      const std::int64_t pacedNumerator = static_cast<std::int64_t>(result.blockFrames) * 48000;
+      const std::int64_t pacedDenominator = std::max<std::int64_t>(1, static_cast<std::int64_t>(result.sampleRate) * 128);
+      const std::int64_t minStep = pacedNumerator / pacedDenominator;
+      const std::int64_t maxStep = minStep + (pacedNumerator % pacedDenominator != 0);
+      std::int64_t phaseLow = 0, phaseHigh = pacedDenominator;
       const auto& base = first.before;
       const auto steady = [&](const a2::CallbackWindow::Delivery& d) {
         return d.fallbackBlocks != base.fallbackBlocks || d.dropouts != base.dropouts ||
@@ -631,12 +627,19 @@ public:
         // a row, and any change between one row's after and the next row's before is a contradiction.
         gpuBackwards = gpuBackwards || row.after.gpuBlocks < row.before.gpuBlocks ||
                        (j && row.before.gpuBlocks != window.blocks[j - 1].after.gpuBlocks);
-        // Causality: by callback j the model has been given only j + 1 callbacks of input, so it cannot have delivered
-        // more whole 128-frame quanta than that input holds, plus what its latency had already buffered and one
-        // block of resampler phase. All the window's blocks credited to callback 0 is impossible, however
-        // continuous the counters look.
-        tooEarly = tooEarly || row.after.gpuBlocks < first.before.gpuBlocks ||
-                   row.after.gpuBlocks - first.before.gpuBlocks > ceiling(j);
+        // The producer's continuous-phase pacing rule (runtime produce_live_a2_capture.py validate_raw). This counter is
+        // the SDK callback-side selected-output counter (GpuNam.hpp audibleDelivery, Pulp gpu_audio_transport.cpp),
+        // which advances by the resampler's whole model quanta per callback: every step is floor or ceil of
+        // block * 48000 / (rate * 128) and one phase must explain every cumulative prefix. The causal lead changes
+        // which input produced an output, not how many quanta a callback selects: no latency allowance, no slack.
+        if (row.after.gpuBlocks >= first.before.gpuBlocks && row.after.gpuBlocks >= row.before.gpuBlocks) {
+          const std::int64_t delivered = static_cast<std::int64_t>(row.after.gpuBlocks - first.before.gpuBlocks);
+          const std::int64_t step = static_cast<std::int64_t>(row.after.gpuBlocks - row.before.gpuBlocks);
+          const std::int64_t elapsed = static_cast<std::int64_t>(j + 1) * pacedNumerator;
+          phaseLow = std::max(phaseLow, delivered * pacedDenominator - elapsed);
+          phaseHigh = std::min(phaseHigh, (delivered + 1) * pacedDenominator - elapsed);
+          badPacing = badPacing || step < minStep || step > maxStep || phaseLow >= phaseHigh;
+        }
         shape = shape || row.frames != result.blockFrames;
         rig = rig || row.rigGeneration != first.rigGeneration;
         realtime = realtime || !row.realtime;
@@ -651,7 +654,7 @@ public:
       if (flagged) no(name + "reported a discontinuity or protected audio");
       if (counters) no(name + "delivered a fallback or protected CPU block, or dropped out, at some callback");
       if (gpuBackwards) no(name + "GPU counter went backwards or changed between callbacks");
-      if (tooEarly) no(name + "credits more GPU blocks by some callback than the input given so far allows");
+      if (badPacing) no(name + "GPU delivery violates per-callback pacing or one continuous resampler phase");
       if (shape) no(name + "window has a callback of another size");
       if (rig) no(name + "window spans more than one rig");
       if (realtime) no(name + "ran a callback that was not realtime");
