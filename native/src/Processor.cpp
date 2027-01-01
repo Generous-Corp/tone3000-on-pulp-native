@@ -1150,9 +1150,18 @@ bool Processor::armA2CaptureImpl(std::uint64_t earliestNs, std::uint64_t expecte
   // The worker may have spent time allocating identity. Recheck the live
   // generation while still holding the rig mutex before publishing a ticket.
   if (expectedGeneration && !automaticReady()) return false;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  bool beforePublishRefused = false;
+  const bool published = shape == controlShape() && callbackWindow_.arm(
+#else
   if (shape != controlShape() || !callbackWindow_.arm(
+#endif
           earliestNs, static_cast<std::uint32_t>(rigRate_), a2::ObservedBlock::frames(shape),
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+          [this, expectedGeneration, &automaticReady, &result, &beforePublishRefused]() noexcept {
+#else
           [this, expectedGeneration, &automaticReady, &result]() noexcept {
+#endif
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
             if (testCaptureBeforePublishPause_.load(std::memory_order_acquire)) {
               if (!testA2CapturePause([this] {
@@ -1163,7 +1172,7 @@ bool Processor::armA2CaptureImpl(std::uint64_t earliestNs, std::uint64_t expecte
 #endif
             if (expectedGeneration && !automaticReady()) {
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
-              testCaptureBeforePublishRefused_.store(true, std::memory_order_release);
+              beforePublishRefused = true;
 #endif
               return false;
             }
@@ -1176,13 +1185,24 @@ bool Processor::armA2CaptureImpl(std::uint64_t earliestNs, std::uint64_t expecte
               captureExportArmedGeneration_.store(expectedGeneration, std::memory_order_release);
             }
             return true;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+          });
+  // CallbackWindow::arm restores Idle before returning false. Acknowledging
+  // inside BeforePublish would let the control observe the old Control state.
+  if (beforePublishRefused)
+    testCaptureBeforePublishRefused_.store(true, std::memory_order_release);
+  if (!published) return false;
+#else
           })) return false;
+#endif
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
   if (testCapturePostArmPause_.load(std::memory_order_acquire)) {
-    if (!testA2CapturePause([this] {
+    // The ticket and ownership are already published. Even an expired test
+    // pause must finish assigning activeCapture_ for lifecycle collection.
+    testA2CapturePause([this] {
           return testCapturePostArmPause_.load(std::memory_order_acquire) &&
               !captureExportStop_.load(std::memory_order_acquire);
-        }, testCapturePostArmReached_, 6)) return false;
+        }, testCapturePostArmReached_, 6);
   }
 #endif
   if (expectedGeneration && !automaticReady()) {
@@ -1283,8 +1303,17 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
     disposition = A2CaptureTake::Deadline;
     includePartial = true;
   }
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  if (!takeSequence && disposition == A2CaptureTake::Deadline && callbackWindow_.writingForTest())
+    testCaptureGraceSawWritingCount_.fetch_add(1, std::memory_order_release);
+#endif
   auto snapshot = callbackWindow_.take(includePartial);
   if (!snapshot) return {};
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  if (takeSequence && disposition == A2CaptureTake::Deadline &&
+      testCaptureClassifiedTakeSequence_.load(std::memory_order_acquire) == takeSequence)
+    testCapturePostAcquireDetachCount_.fetch_add(1, std::memory_order_release);
+#endif
   captureExportArmedGeneration_.store(0, std::memory_order_release);
   activeCapture_->exportWindowFailed = snapshot->failed;
   activeCapture_->lifecycleDetached = disposition == A2CaptureTake::Lifecycle;

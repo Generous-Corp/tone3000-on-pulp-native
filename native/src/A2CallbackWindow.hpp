@@ -200,6 +200,11 @@ public:
 
   bool idle() const noexcept { return phase(state_.load(std::memory_order_relaxed)) == Phase::Idle; }
   bool finished() const noexcept { return phase(state_.load(std::memory_order_acquire)) == Phase::Complete; }
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  bool writingForTest() const noexcept {
+    return phase(state_.load(std::memory_order_acquire)) == Phase::Writing;
+  }
+#endif
   bool completedFailed() const noexcept {
     const auto current = state_.load(std::memory_order_acquire);
     return phase(current) == Phase::Complete && failed(current);

@@ -1268,15 +1268,62 @@ private:
   std::atomic<bool> captureExportStop_{false};
   std::thread captureExportThread_;
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  // A pause has one terminal verdict. The test releases it with the same CAS
+  // that the worker uses to expire it, so a late expiry cannot be hidden.
+  enum class TestPauseState : std::uint8_t { Idle, Requested, Reached, Released, Expired };
+  std::array<std::atomic<TestPauseState>, 8> testCapturePauseStates_{};
+  void testSetCapturePause(int kind, bool pause) noexcept {
+    auto& state = testCapturePauseStates_[kind];
+    if (pause) {
+      auto current = state.load(std::memory_order_acquire);
+      while (current != TestPauseState::Expired &&
+             !state.compare_exchange_weak(current, TestPauseState::Requested,
+                                          std::memory_order_acq_rel)) {}
+    } else {
+      auto current = state.load(std::memory_order_acquire);
+      while ((current == TestPauseState::Requested || current == TestPauseState::Reached) &&
+             !state.compare_exchange_weak(current, TestPauseState::Released,
+                                          std::memory_order_acq_rel)) {}
+    }
+  }
+  bool testCapturePauseExpired() const noexcept {
+    return testCapturePauseExpiredClass() != 0;
+  }
+  int testCapturePauseExpiredClass() const noexcept {
+    for (int kind = 1; kind < static_cast<int>(testCapturePauseStates_.size()); ++kind)
+      if (testCapturePauseStates_[kind].load(std::memory_order_acquire) == TestPauseState::Expired)
+        return kind;
+    return 0;
+  }
   template <typename Predicate>
   bool testA2CapturePause(Predicate&& paused, std::atomic<bool>& reached, int kind) noexcept {
-    reached.store(true, std::memory_order_release);
     const auto budget = testCapturePauseBudget_.load(std::memory_order_acquire);
+    auto& state = testCapturePauseStates_[kind];
+    auto requested = TestPauseState::Requested;
+    if (!state.compare_exchange_strong(requested, TestPauseState::Reached,
+                                       std::memory_order_acq_rel))
+      return requested != TestPauseState::Expired;
+    reached.store(true, std::memory_order_release);
     for (int i = 0; i < budget; ++i) {
-      if (!paused()) return true;
+      if (!paused()) {
+        auto entered = TestPauseState::Reached;
+        state.compare_exchange_strong(entered, TestPauseState::Released,
+                                      std::memory_order_acq_rel);
+        return true;
+      }
+      if (state.load(std::memory_order_acquire) == TestPauseState::Released) return true;
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    if (!paused()) return true;
+    if (!paused()) {
+      auto entered = TestPauseState::Reached;
+      state.compare_exchange_strong(entered, TestPauseState::Released,
+                                    std::memory_order_acq_rel);
+      return true;
+    }
+    auto entered = TestPauseState::Reached;
+    if (!state.compare_exchange_strong(entered, TestPauseState::Expired,
+                                       std::memory_order_acq_rel))
+      return entered != TestPauseState::Expired;
     int unclaimed = 0;
     testCaptureBarrierExpiredClass_.compare_exchange_strong(
         unclaimed, kind, std::memory_order_acq_rel);
@@ -1310,7 +1357,8 @@ private:
   std::atomic<int> testCaptureWorkerLoopPauseMode_{0}; // 1 before any snapshot, 2 once armed.
   std::atomic<bool> testCaptureWorkerLoopReached_{false};
   std::atomic<std::chrono::steady_clock::duration::rep> testCaptureWorkerDeadlineSeenTicks_{0};
-  std::atomic<int> testCapturePostAcquireDeadlineCount_{0}, testCaptureGraceTakeCount_{0};
+  std::atomic<int> testCapturePostAcquireDeadlineCount_{0}, testCapturePostAcquireDetachCount_{0},
+      testCaptureGraceTakeCount_{0}, testCaptureGraceSawWritingCount_{0};
   std::atomic<bool> testCaptureBarrierExpired_{false};
   std::atomic<int> testCaptureBarrierExpiredClass_{0};
   std::atomic<std::atomic<bool>*> testCaptureBarrierExpiredObserver_{nullptr};
