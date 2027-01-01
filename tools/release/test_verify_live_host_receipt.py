@@ -66,7 +66,7 @@ def wav(name):
 
 
 class LiveReceipt(CalibrationFixture, unittest.TestCase):
-    A2_PAIR = ["Mac123,4-25A100a-lite.json", "Mac123,4-25A100a-full.json"]
+    A2_PAIR = ["Mac17,7-26C62-lite.json", "Mac17,7-26C62-full.json"]
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -2303,7 +2303,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             gate.verify(self.approved, first, a2_tier="A2Lite", evidence=self.args)
 
     def test_incomplete_calibration_cannot_supply_a_live_pair(self):
-        inputs = calibration_targets(("Mac123,4", "25A100a", "full"))
+        inputs = calibration_targets(("Mac17,7", "26C62", "full"))
         first = self.collection("A2Lite", inputs)[0]
         with self.assertRaisesRegex(ValueError, "does not qualify"):
             gate.verify(self.approved, first, a2_tier="A2Lite", evidence=self.args)

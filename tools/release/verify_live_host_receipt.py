@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from xml.parsers.expat import ExpatError
 
 import a2_release_timing
+from stage_a2_calibration import RELEASE_A2_PAIRS
 import live_a2_capture
 import validate_v004 as installer
 from live_receipt_schema import (
@@ -490,6 +491,9 @@ def check_a2_installer_pins(approved):
     require(isinstance(pair, list) and len(pair) == 2 and all(isinstance(name, str) for name in pair)
             and pair == a2_release_timing.supported_pair(pair),
             "expected an approved, ordered Lite/Full pair for one model and OS build")
+    reviewed = RELEASE_A2_PAIRS.get(getattr(approved, "version", None))
+    require(reviewed is not None and pair == list(reviewed),
+            "installer A2 pair is not the reviewed calibration pair for this release")
     for key, name in (("a2_calibration_receipt_sha256", "installer A2 calibration receipt SHA-256"),
                       ("a2_timing_manifest_sha256", "installer A2 timing manifest SHA-256")):
         digest = digest_value(getattr(approved, key, None), name)
@@ -511,7 +515,8 @@ def _a2_binding(approved, tier, evidence):
         a2_calibration_provider_build=evidence.a2_calibration_provider_build,
         a2_timing_manifest=evidence.a2_timing_manifest,
         a2_calibration_receipt_sha256=approved.a2_calibration_receipt_sha256,
-        a2_timing_manifest_sha256=approved.a2_timing_manifest_sha256)
+        a2_timing_manifest_sha256=approved.a2_timing_manifest_sha256,
+        release_version=approved.version)
     checked = installer._read_a2_calibration_receipt(
         args, approved.sdk_archive_sha256, approved.vellum_archive_sha256)
     found = {path: (INSTALLED[fmt], False) for path, fmt in installer.BUNDLES.items()}

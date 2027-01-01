@@ -20,8 +20,8 @@ from a2_measured_timing import (
 from stage_a2_timing import timing_identity
 
 
-MODEL = "Mac123,4"
-OS_BUILD = "25A100a"
+MODEL = "Mac17,7"
+OS_BUILD = "26C62"
 SDK = "1.320.0"
 PROVIDER = "provider-build.7"
 LITE = f"{MODEL}-{OS_BUILD}-lite.json"
@@ -861,7 +861,7 @@ static_assert(a2MeasuredTimingApprovals[1].cells[11].instances == 4);
             self.generate(manifest=_json(manifest))
 
         manifest = json.loads(self.manifest)
-        manifest["records"][0]["filename"] = "Mac123,4-25A100a-LITE.json"
+        manifest["records"][0]["filename"] = "Mac17,7-26C62-LITE.json"
         with self.assertRaisesRegex(ValueError, "canonical"):
             self.generate(manifest=_json(manifest))
 

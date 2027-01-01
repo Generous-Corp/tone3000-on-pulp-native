@@ -35,7 +35,7 @@ class Publication(CalibrationFixture, unittest.TestCase):
             "schema": "tone3000.installer-validation.v2", "version": "0.0.4", "team": "D" * 10,
             "pace_verified_aax_sha256": "1" * 64, "pace_verified": True, "copy_protected": False,
             "bundle_sha256_by_format": {fmt: "1" * 64 for fmt in installer.BUNDLES.values()},
-            "a2_release_pair": ["Mac123,4-25A100a-lite.json", "Mac123,4-25A100a-full.json"],
+            "a2_release_pair": ["Mac17,7-26C62-lite.json", "Mac17,7-26C62-full.json"],
             "package_sha256": "f" * 64, "package_size": 23456, "source": "a" * 40,
             **installer.APPROVED_SDK._asdict(),
         }
@@ -421,7 +421,7 @@ class Publication(CalibrationFixture, unittest.TestCase):
 
     def test_stale_or_ineligible_pair_stops_before_github(self):
         lite, full = self.record["a2_release_pair"]
-        for pair in (None, [lite], [full, full], [lite, "Mac123,4-25A101-full.json"],
+        for pair in (None, [lite], [full, full], [lite, "Mac17,7-26C63-full.json"],
                      [lite, "Mac9,6-25A100a-full.json"], ["bad-lite.json", "bad-full.json"],
                      ["Mac9,6-25A100a-lite.json", "Mac9,6-25A100a-full.json"],
                      ["MacBookPro18,4-26C62-lite.json", "MacBookPro18,4-26C62-full.json"]):

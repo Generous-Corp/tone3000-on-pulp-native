@@ -286,6 +286,25 @@ def install_generation(inputs, destination, metadata, receipt, pins, *, bundle=F
             generated.write(lookup_header(pins).encode("utf-8"))
 
 
+# A GPU release ships exactly one reviewed Lite/Full calibration pair: the
+# target whose worker trials and live hosts were verified. Records from other
+# machines stay evidence and never reach a stage, installer or publication,
+# whatever their hashes. Ordered Lite, Full.
+RELEASE_A2_PAIRS = {
+    "0.0.5": ("Mac17,7-26C62-lite.json", "Mac17,7-26C62-full.json"),
+}
+
+
+def require_release_pair(release_version, names):
+    """Require exactly the reviewed pair for this release. Order-insensitive."""
+    expected = RELEASE_A2_PAIRS.get(release_version)
+    require(expected is not None, f"release {release_version} has no reviewed A2 calibration pair")
+    names = list(names)
+    require(len(names) == len(expected) and all(isinstance(name, str) for name in names)
+            and set(names) == set(expected),
+            f"release {release_version} A2 calibration inventory must be exactly {', '.join(expected)}")
+
+
 def check_release_sdk(release_version, sdk_version):
     # The installer imports this module through the timing verifier.
     from validate_v004 import approved_sdk_for_version
@@ -307,6 +326,7 @@ def stage(args):
             data = source.read()
         require(hashlib.sha256(data).hexdigest() == args.manifest_sha256, "manifest SHA-256 mismatch")
         pins = approval_pins(data, args.sdk_version, args.provider_build)
+        require_release_pair(args.release_version, pins)
         verify_sources(inputs, pins)
         with open_directory(output.parent) as parent, subdirectory(parent, output.name) as stage_dir:
             install_generation(inputs, stage_dir, stage_dir, HEADER_NAME, pins)

@@ -24,8 +24,10 @@ SCRIPT = Path(__file__).with_name("stage_a2_calibration.py").resolve()
 CMAKE_MODULE = SCRIPT.parents[2] / "native/cmake/A2CalibrationResources.cmake"
 SDK = APPROVED_SDK.sdk
 PROVIDER = "fixture-provider.456"
-LITE = "Mac123,4-25A100a-lite.json"
-FULL = "Mac123,4-25A100a-full.json"
+# v0.0.5 stages only the reviewed M5 pair; filename grammar tests keep a synthetic name.
+LITE = "Mac17,7-26C62-lite.json"
+FULL = "Mac17,7-26C62-full.json"
+SYNTHETIC_LITE = "Mac123,4-25A100a-lite.json"
 PAYLOADS = {LITE: b"opaque\x00lite\r\n", FULL: b"opaque\xfffull\n"}
 
 
@@ -145,25 +147,25 @@ class StagingTest(unittest.TestCase):
 
     def test_canonical_filename_and_digest_rules(self):
         pin = sha256(b"fixture")
-        self.assertEqual(parse_pin(LITE, pin), ("Mac123,4", "25A100a", "lite"))
+        self.assertEqual(parse_pin(SYNTHETIC_LITE, pin), ("Mac123,4", "25A100a", "lite"))
         self.assertEqual(parse_pin("A" * 60 + "0,1-1A0-full.json", pin)[0], "A" * 60 + "0,1")
         self.assertEqual(parse_pin("Mac0,1-" + "1" * 61 + "A0-full.json", pin)[1], "1" * 61 + "A0")
         for name in (
-            "./" + LITE, "../" + LITE, "/" + LITE, "dir/" + LITE, "dir\\" + LITE,
-            LITE.replace("-lite", "-Lite"), LITE.replace(".json", ".JSON"),
-            LITE.replace("Mac", "Mác"), LITE.replace("123,4", "123.4"),
-            LITE.replace("25A100a", "25a100a"), LITE.replace("25A100a", "25A100aa"),
-            LITE.replace("25A100a", "25A100A"), "A" * 61 + "0,1-1A0-full.json",
-            "Mac1,0-" + "1" * 62 + "A0-full.json", LITE + "\n",
+            "./" + SYNTHETIC_LITE, "../" + SYNTHETIC_LITE, "/" + SYNTHETIC_LITE, "dir/" + SYNTHETIC_LITE, "dir\\" + SYNTHETIC_LITE,
+            SYNTHETIC_LITE.replace("-lite", "-Lite"), SYNTHETIC_LITE.replace(".json", ".JSON"),
+            SYNTHETIC_LITE.replace("Mac", "Mác"), SYNTHETIC_LITE.replace("123,4", "123.4"),
+            SYNTHETIC_LITE.replace("25A100a", "25a100a"), SYNTHETIC_LITE.replace("25A100a", "25A100aa"),
+            SYNTHETIC_LITE.replace("25A100a", "25A100A"), "A" * 61 + "0,1-1A0-full.json",
+            "Mac1,0-" + "1" * 62 + "A0-full.json", SYNTHETIC_LITE + "\n",
         ):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "canonical record filename"):
                 parse_pin(name, pin)
         for invalid in ("", pin.upper(), pin[:-1], "g" + pin[1:], None):
             with self.subTest(pin=invalid), self.assertRaisesRegex(ValueError, "lowercase SHA-256"):
-                parse_pin(LITE, invalid)
+                parse_pin(SYNTHETIC_LITE, invalid)
 
     def test_requires_both_tiers_for_each_model_and_os_build(self):
-        for filename in (None, FULL.replace("123", "999"), FULL.replace("25A100a", "25A101")):
+        for filename in (None, FULL.replace("17,7", "99,9"), FULL.replace("26C62", "26C63")):
             approvals = deepcopy(self.approvals)
             if filename is None:
                 approvals["records"].pop()
