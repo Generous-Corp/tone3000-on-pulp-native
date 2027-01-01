@@ -49,10 +49,10 @@ def _record(tier):
         },
         "machine": {"hardware_model": MODEL, "macos_build": OS_BUILD},
         "gpu": {
-            "name": "Apple GPU",
+            "name": "Apple M5 Max",
             "vendor_id": 0x106B,
-            "device_id": 1234,
-            "native_device_id": 1234,
+            "device_id": 0,
+            "native_device_id": 0,
             "native_authenticated": True,
             "registry_id": "IOService:/AppleGPU/0",
         },
@@ -739,11 +739,27 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
         # The original digest still covers the complete record including the registry ID.
         self.assertNotEqual(compare(registry_id="456"), self.generate())
         for changes in (dict(name="Other GPU"), dict(vendor_id=123),
-                        dict(device_id=1235, native_device_id=1235)):
+                        dict(device_id=1, native_device_id=1)):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "target GPU"):
                 compare(**changes)
         with self.assertRaisesRegex(ValueError, "native_authenticated"):
             compare(native_authenticated=False)
+
+    def test_reviewed_target_requires_its_reviewed_gpu_identity(self):
+        # M5 filenames and machine fields are not enough. Another GPU, vendor or
+        # device must be refused by both the table and the linked record.
+        for changes in (dict(name="Apple M3 Ultra"), dict(vendor_id=0x10DE),
+                        dict(device_id=1, native_device_id=1), dict(device_id=0x106B, native_device_id=0x106B)):
+            record = json.loads(self.records[FULL])
+            record["gpu"].update(changes)
+            manifest, pins, records = self.inputs(_json(record), FULL)
+            data = _json(manifest)
+            with self.subTest(changes=changes):
+                with self.assertRaisesRegex(ValueError, "reviewed target GPU Apple M5 Max"):
+                    self.generate(data, pins, records)
+                with self.assertRaisesRegex(ValueError, "reviewed target GPU Apple M5 Max"):
+                    timing_link_blob(data, records, SDK, PROVIDER, "a" * 64,
+                                     hashlib.sha256(data).hexdigest(), b"id")
 
     def test_emits_sorted_records_cells_and_timings_deterministically(self):
         first = self.generate()

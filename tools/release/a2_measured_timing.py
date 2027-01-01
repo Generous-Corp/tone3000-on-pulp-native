@@ -27,6 +27,12 @@ _ONE_STREAM_CELLS = frozenset((rate, 128, 1) for rate in _RATES)
 _EXPECTED_CELLS = _FOUR_STREAM_CELLS | _ONE_STREAM_CELLS
 _EXPECTED_TIMINGS = frozenset((rate, block) for rate in _RATES for block in _BLOCKS)
 _CALIBRATION_WARMUP = 375
+# Reviewed GPU identity (name, vendor, device) for each reviewed target. A record
+# for a reviewed target must carry it, whatever its filename and machine fields say.
+REVIEWED_TARGET_GPUS = {
+    ("Mac15,14", "26C91"): ("Apple M3 Ultra", 0x106B, 0),
+    ("Mac17,7", "26C62"): ("Apple M5 Max", 0x106B, 0),
+}
 LEAD_BLOCKS = 5  # a2LeadBlocks in native/src/A2CallbackTiming.hpp
 _CALIBRATION_QUANTA_PER_LANE = 112_500
 
@@ -258,6 +264,9 @@ def _validate_record(raw: bytes, tier: str, filename: str) -> dict[str, Any]:
     if native_device_id != device_id:
         raise ValueError(f"record {filename} has mismatched GPU device identities")
     _text(gpu["registry_id"], f"record {filename}.gpu.registry_id")
+    reviewed_gpu = REVIEWED_TARGET_GPUS.get((expected_model, expected_os_build))
+    if reviewed_gpu is not None and (gpu["name"], vendor_id, device_id) != reviewed_gpu:
+        raise ValueError(f"record {filename} does not identify the reviewed target GPU {reviewed_gpu[0]}")
 
     model = _keys(value["model"], {"kind", "sample_rate", "block_size", "slots"}, f"record {filename}.model")
     if _text(model["kind"], f"record {filename}.model.kind") != tier:

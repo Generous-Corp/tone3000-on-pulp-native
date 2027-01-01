@@ -14,7 +14,7 @@ from a2_measured_timing import (
 from stage_a2_calibration import (
     HEADER_NAME, MAX_RECORD_BYTES, RESOURCE_NAME, SHA256, approval_pins,
     audit_stage, lookup_header, open_directory, open_file,
-    replacement, require,
+    replacement, require, require_reviewed_pair,
 )
 
 TIMING_HEADER = "A2MeasuredTimingApprovals.hpp"
@@ -162,6 +162,7 @@ def staged_table(args):
     approved = manifest(args.calibration, args.calibration_sha256, output)
     timing = manifest(args.timing, args.timing_sha256, output)
     pins = approval_pins(approved, args.sdk_version, args.provider_build)
+    require_reviewed_pair(pins)
     audit_stage(output, pins)
     with open_directory(output / RESOURCE_NAME) as resources:
         records = {name: read_checked(resources, name, MAX_RECORD_BYTES, pin)

@@ -15,7 +15,8 @@ import validate_v004 as installer
 import verify_v004_publication as gate
 import stage_a2_calibration
 from test_stage_a2_timing import DAWN
-from test_validate_v004 import CalibrationFixture, MODEL, OS_BUILD, calibrated_fixture, calibration_targets
+from test_validate_v004 import (CalibrationFixture, MODEL, OS_BUILD, WRONG_M5_GPUS, calibrated_fixture,
+                                calibration_targets, unchecked_gpu_identity, wrong_gpu_targets)
 
 
 def tag_row(name="v0.0.4", kind="commit", sha="a" * 40):
@@ -438,6 +439,15 @@ class Publication(CalibrationFixture, unittest.TestCase):
                 with self.subTest(pair=pair, phase=phase):
                     self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
                                                 [self.tag], phase, reject=True), 0)
+
+    def test_m5_names_with_another_gpu_identity_stop_before_github(self):
+        for gpu in WRONG_M5_GPUS:
+            with unchecked_gpu_identity():
+                self.prepare_evidence(inputs=wrong_gpu_targets(**gpu))
+            for phase in ("draft", "public"):
+                with self.subTest(gpu=gpu, phase=phase):
+                    self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
+                                                [self.tag], phase, reject="target GPU"), 0)
 
     def test_rehearsal_without_calibration_stops_before_github(self):
         record = self.record.copy()

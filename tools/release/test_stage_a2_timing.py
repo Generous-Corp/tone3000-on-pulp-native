@@ -466,11 +466,25 @@ class TimingStaging(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("exactly 64 lowercase hexadecimal characters", result.stderr)
 
+    def test_direct_timing_commands_refuse_pins_no_release_reviewed(self):
+        # The stage and both manifests are intact. Only release eligibility differs.
+        for mode in ("generate", "audit"):
+            self.assertTrue(self.invoke(mode))
+        with mock.patch.dict(records.RELEASE_A2_PAIRS, {"0.0.5": ("Mac15,14-26C91-lite.json",
+                                                                  "Mac15,14-26C91-full.json")}, clear=True):
+            for mode in ("generate", "audit"):
+                with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "not a reviewed release pair"):
+                    self.invoke(mode)
+
     def test_governed_incremental_build_checks_the_table_and_can_retire_it(self):
         wrapper = os.environ.get("T3K_GOVERNED_BUILD") or shutil.which("governed-build.sh")
         if not wrapper:
             self.skipTest("set T3K_GOVERNED_BUILD for the incremental CMake check")
         module = Path(__file__).resolve().parents[2] / "native/cmake/A2CalibrationResources.cmake"
+        # CMake stages in a child process, so use the release that reviews this pair.
+        self.options = fixtures(self.root / "v005 files", sdk=APPROVED_SDK_V005.sdk,
+                                revision=APPROVED_SDK_V005.pulp)
+        self.args.timing = str(self.options["T3K_A2_TIMING_MANIFEST"])
         # Compile an actual exclusion and a positive tier for the same key.
         # The header's static assertion binds both to the linked image.
         manifest_path = Path(self.args.timing)
@@ -485,8 +499,8 @@ class TimingStaging(unittest.TestCase):
         (generated / timing.TIMING_HEADER).write_text("#error shadow timing table won the search order\n")
         (self.root / "CMakeLists.txt").write_text(
             f'cmake_minimum_required(VERSION 3.24)\nproject(TimingFixture LANGUAGES CXX)\n'
-            'set(T3K_BUILD_VERSION "0.0.4")\n'
-            f'set(Pulp_VERSION "{SDK}")\ninclude("{module}")\n'
+            'set(T3K_BUILD_VERSION "0.0.5")\n'
+            f'set(Pulp_VERSION "{APPROVED_SDK_V005.sdk}")\ninclude("{module}")\n'
             'add_library(Fixture_Core STATIC main.cpp)\n'
             'target_compile_features(Fixture_Core PRIVATE cxx_std_23)\n'
             f'target_include_directories(Fixture_Core PRIVATE "{generated}")\n'

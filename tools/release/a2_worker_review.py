@@ -15,7 +15,7 @@ from typing import Any
 import unicodedata
 
 from a2_measured_timing import (
-    LEAD_BLOCKS, _BUILD_ID, _boolean, _digest, _has_selectable_timing_pair,
+    LEAD_BLOCKS, REVIEWED_TARGET_GPUS, _BUILD_ID, _boolean, _digest, _has_selectable_timing_pair,
     _integer, _keys, _load_json, _text, _validated_approvals,
 )
 
@@ -28,11 +28,8 @@ _RELEASE = "0.0.5"
 # imports pure and check these stamps against the publication policy in the
 # test suite.
 _TARGET = ("Mac15,14", "26C91")
-_GPU = ("Apple M3 Ultra", 0x106B, 0)
-_APPROVED_TARGETS = {
-    _TARGET: _GPU,
-    ("Mac17,7", "26C62"): ("Apple M5 Max", 0x106B, 0),
-}
+_APPROVED_TARGETS = dict(REVIEWED_TARGET_GPUS)
+_GPU = _APPROVED_TARGETS[_TARGET]
 _SDK_STAMPS = ("1.333.0", "ea830d94af0ac49c5d88d86804153b318785a8be",
                "34b40be8613254ef6e726db2c1f856707f9fbfb5")
 _REVISION = re.compile(r"[a-f0-9]{40}")

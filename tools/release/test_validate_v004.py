@@ -22,6 +22,7 @@ from urllib.parse import quote, unquote
 import validate_v004 as gate
 from test_a2_measured_timing import FULL, LITE, MODEL, OS_BUILD, _fail, _manifest, _json
 from a2_measured_timing import measured_header, timing_link_blob
+import a2_measured_timing
 import stage_a2_calibration
 from test_stage_a2_timing import arm64_macho
 from stage_a2_timing import timing_identity
@@ -235,6 +236,25 @@ def calibration_targets(*targets):
             records[item["filename"]] = _json(record)
             timing["records"].append(item)
     return records, timing
+
+
+# Each is a GPU that is not the reviewed Apple M5 Max (0x106B, 0).
+WRONG_M5_GPUS = (dict(name="Apple M3 Ultra"), dict(vendor_id=0x10DE), dict(device_id=1, native_device_id=1))
+
+
+def wrong_gpu_targets(**gpu):
+    """Reviewed M5 names and machine fields whose records carry another GPU identity."""
+    records, timing = calibration_targets(("Mac17,7", "26C62", None))
+    for name, raw in list(records.items()):
+        record = json.loads(raw)
+        record["gpu"].update(gpu)
+        records[name] = _json(record)
+    return records, timing
+
+
+def unchecked_gpu_identity():
+    """Build evidence as an attacker would: with the reviewed-GPU check lifted. Checks run unlifted."""
+    return patch.dict(a2_measured_timing.REVIEWED_TARGET_GPUS, clear=True)
 
 
 def calibrated_fixture(root, args, provider, dawn, *, pulp=None, record_dawn=None, inputs=None):
@@ -782,6 +802,23 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
             with self.subTest(inspect_only=inspect_only), \
                     self.assertRaisesRegex(ValueError, "inventory must be exactly"):
                 self.check(inspect_only=inspect_only)
+
+    def assert_wrong_m5_gpu_cannot_qualify(self, gpu):
+        with unchecked_gpu_identity():
+            self.add_release_evidence(wrong_gpu_targets(**gpu))
+        with self.assertRaisesRegex(ValueError, "target GPU"):
+            self.check()
+        with self.assertRaisesRegex(ValueError, "target GPU"):
+            self.check(inspect_only=True)
+
+    def test_m5_names_with_the_m3_gpu_cannot_qualify(self):
+        self.assert_wrong_m5_gpu_cannot_qualify(WRONG_M5_GPUS[0])
+
+    def test_m5_names_with_another_vendor_cannot_qualify(self):
+        self.assert_wrong_m5_gpu_cannot_qualify(WRONG_M5_GPUS[1])
+
+    def test_m5_names_with_another_device_cannot_qualify(self):
+        self.assert_wrong_m5_gpu_cannot_qualify(WRONG_M5_GPUS[2])
 
     def test_complete_tiers_cannot_be_combined_across_builds_or_models(self):
         self.without_release_pair_guard()

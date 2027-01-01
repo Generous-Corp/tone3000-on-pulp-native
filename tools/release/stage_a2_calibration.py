@@ -305,6 +305,18 @@ def require_release_pair(release_version, names):
             f"release {release_version} A2 calibration inventory must be exactly {', '.join(expected)}")
 
 
+def require_reviewed_pair(names):
+    """Direct commands carry no release. Accept only a pair some release reviewed."""
+    names = list(names)
+    for release in RELEASE_A2_PAIRS:
+        try:
+            require_release_pair(release, names)
+            return
+        except ValueError:
+            pass
+    require(False, "A2 calibration inventory is not a reviewed release pair")
+
+
 def check_release_sdk(release_version, sdk_version):
     # The installer imports this module through the timing verifier.
     from validate_v004 import approved_sdk_for_version
@@ -347,6 +359,7 @@ def audit(args, *, populate=False):
     pins = checked_pins(entry.split(":", 1) if ":" in entry else (entry, "") for entry in args.pin)
     output = Path(args.output)
     contents = Path(args.bundle_contents)
+    require_reviewed_pair(pins)
     audit_stage(output, pins)
     if populate:
         # Only this build's product directories can receive generated data.

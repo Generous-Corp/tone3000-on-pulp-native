@@ -31,6 +31,7 @@ SYNTHETIC_LITE = "Mac123,4-25A100a-lite.json"
 # Seeds a previous generation that holds more than the reviewed pair, so retirement
 # can be exercised. Only the release-pair guard is bypassed; everything else runs.
 UNGUARDED = ("import sys, stage_a2_calibration as m; m.require_release_pair = lambda *a, **k: None; "
+             "m.require_reviewed_pair = lambda *a, **k: None; "
              "sys.argv = ['stage_a2_calibration.py', *sys.argv[1:]]; m.main()")
 PAYLOADS = {LITE: b"opaque\x00lite\r\n", FULL: b"opaque\xfffull\n"}
 
@@ -284,6 +285,26 @@ class StagingTest(unittest.TestCase):
         (self.records_dir / FULL).unlink()
         self.command([*audit, *pins], "missing approved records")
 
+    def test_direct_commands_refuse_a_previously_staged_pair_no_release_reviewed(self):
+        # An earlier generation staged for another machine stays on disk. Neither the
+        # populate nor the audit command may accept it, though its hashes are intact.
+        other = {name.replace("17,7-26C62", "15,14-26C91"): data for name, data in PAYLOADS.items()}
+        for name, data in other.items():
+            (self.inputs / name).write_bytes(data)
+        pin = self.write_manifest(dict(self.approvals, records=[
+            {"filename": name, "sha256": sha256(data)} for name, data in other.items()]))
+        stage = self.stage_args(**{"manifest-sha256": pin})
+        self.command(stage, "must be exactly")
+        pins = self.command(stage, unguarded=True).splitlines()
+        self.assertEqual(len(pins), 2)
+        shutil.copytree(self.records_dir, self.bundle / "Resources" / RESOURCE_NAME)
+        for mode in ("audit", "populate"):
+            command = [mode, f"--output={self.output}", f"--bundle-contents={self.bundle}", *pins]
+            with self.subTest(mode=mode):
+                self.command(command, "not a reviewed release pair")
+                # Only the release policy stops it: the same staged bytes pass with it lifted.
+                self.command(command, unguarded=True)
+
     def test_audit_rejects_malformed_pin_sets_before_lookup(self):
         pins = self.command(self.stage_args()).splitlines()
         audit = ["audit", f"--output={self.output}", f"--bundle-contents={self.bundle}"]
@@ -306,7 +327,7 @@ class StagingTest(unittest.TestCase):
         pins = self.command(self.stage_args(**{"manifest-sha256": self.write_manifest(large)}),
                             unguarded=True).splitlines()
         bundle = [f"--output={self.output}", f"--bundle-contents={self.bundle}"]
-        self.command(["populate", *bundle, *pins])
+        self.command(["populate", *bundle, *pins], unguarded=True)
         self.write_manifest(self.approvals)
         pins = self.command(self.stage_args()).splitlines()
         self.command(["populate", *bundle, *pins])
@@ -857,12 +878,32 @@ class StagingTest(unittest.TestCase):
         # reconfigure and still retire its own approved pair later.
         larger = dict(PAYLOADS)
         for name, data in PAYLOADS.items():
-            new_name = name.replace("123,4", "222,2")
+            new_name = name.replace("17,7", "222,2")
+            self.assertNotEqual(new_name, name)
             larger[new_name] = data + b"second"
             (inputs / new_name).write_bytes(larger[new_name])
-        configure(write_manifest_for(larger))
+        self.assertEqual(len(larger), 4)
+        # An earlier generation that held a second pair can only be seeded with the
+        # release-pair guard lifted; everything after this runs the real guard.
+        unguarded = fixture / "python-unguarded"
+        unguarded.write_text(
+            f'#!/bin/sh\ncase "$2" in\n*/stage_a2_calibration.py) shift; shift; PYTHONPATH="{SCRIPT.parent}" exec "{sys.executable}" -B -c '
+            f'"{UNGUARDED}" "$@";;\n*) exec "{sys.executable}" "$@";;\nesac\n')
+        unguarded.chmod(0o755)
+        configure(write_manifest_for(larger), Python3_EXECUTABLE=unguarded)
         build_all(targets=release)
         self.assertEqual(set(os.listdir(resource_dir)), set(larger))
+        for name, data in larger.items():
+            self.assertEqual((resource_dir / name).read_bytes(), data)
+        # The real guard refuses that second pair outright.
+        rejected = subprocess.run(
+            ["cmake", "-S", fixture, "-B", fixture / "guarded", "-G", "Ninja",
+             f"-DPython3_EXECUTABLE={sys.executable}", f"-DT3K_A2_CALIBRATION_MANIFEST={manifest}",
+             f"-DT3K_A2_CALIBRATION_MANIFEST_SHA256={write_manifest_for(larger)}",
+             f"-DT3K_A2_CALIBRATION_PROVIDER_BUILD={PROVIDER}"],
+            text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("must be exactly", rejected.stdout + rejected.stderr)
         # Removed optional targets must not silently keep a revoked pair.
         configure(write_manifest_for(PAYLOADS), T3K_AAX_PREVIEW="OFF", T3K_MACOS_AUV3="OFF")
         omitted = build_all(expected=1, targets=("Tone3000Native_Standalone",))
