@@ -6,8 +6,10 @@
 
 The benchmark diagnostic repair is committed on isolated branch
 `codex/gpu-verdict-20270101` at exact source head
-`0e1f8dc6ef235ff8fa78c684b80e4a3eb52c0126`, based on `origin/main`
-`874439dace9efd6124c56d4b70c5a3de0bd57d71`. `native/tools/compare-hosted-gpu.py`
+`7898d36dd07c984fa4c75ba6fa6f315fe6cce4ac`, based on `origin/main`
+`874439dace9efd6124c56d4b70c5a3de0bd57d71`. The initial implementation was
+`0e1f8dc6ef235ff8fa78c684b80e4a3eb52c0126`; the current head also accepts
+optional renderer GPU timing telemetry. `native/tools/compare-hosted-gpu.py`
 now writes schema version 2 verdict data for every completed one/four-instance
 and 32/64/128-frame cell, including explicit `GPU useful`, `GPU not useful` or
 `inconclusive` decisions, exact reasons, process CPU/RSS deltas, callback
@@ -18,9 +20,9 @@ and model sharing remain explicitly unmeasured.
 
 Malformed or failed cells remain fail-closed and abort without a summary. Zero,
 negative, missing, boolean, string or float process metrics reject the run. The
-focused suite passed 37 tests and the VST3 comparison suite passed 26 tests.
+focused suite passed 38 tests and the VST3 comparison suite passed 26 tests.
 Astra returned exact-head PASS after the fail-closed repair. File SHA-256 values
-are `6a4e3809c5d216551c3a623bb3482d2f1913956da61c3e25360296a508762066` for
+are `7c8df13a1884b094f44564e2679930cf0aff4bf9b3b1d97b19ad575a894be7c7` for
 `docs/gpu-evaluation.md`,
 `88f2175d3629ad3a71bebd036a6ea748651671bb327184202a5a755f1365747d` for
 `native/tools/compare-hosted-gpu.py`, and

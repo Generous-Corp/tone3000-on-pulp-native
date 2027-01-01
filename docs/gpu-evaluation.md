@@ -129,11 +129,12 @@ CPU control. A lower callback p95 with higher aggregate process CPU is
 **inconclusive**. When a completed cell is evaluated with a failed GPU runtime
 gate, it is **GPU not useful** for that workload. Each result states that model
 sharing is unmeasured and that the evidence is a paced-headless A1 diagnostic.
-It never implies A2 support or
-live DAW performance. The current runner does not yet expose GPU execution
-time or model-load count, so its fully passing captures remain **inconclusive**
-until that instrumentation is provided. A malformed or failed cell aborts the
-run without writing a summary, preserving the fail-closed matrix gate. The
+It never implies A2 support or live DAW performance. The runner accepts
+optional renderer-provided GPU
+execution time, but model-load count remains unmeasured. Captures without the
+GPU timing field remain **inconclusive** until that instrumentation is
+provided. A malformed or failed cell aborts the run without writing a summary,
+preserving the fail-closed matrix gate. The
 runner rejects missing, malformed, zero or negative process CPU/RSS metrics
 before producing a verdict.
 
