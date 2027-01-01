@@ -1,3 +1,4 @@
+#define T3K_TEST_QUAD_HOOKS 1
 #include <functional>
 // Tests only: a synchronous observation point inside CallbackWindow::begin, after it holds the writing state.
 inline std::function<void()> windowHook;
@@ -884,11 +885,14 @@ void checkRollbackWithBusyLane() {
   using Q = t3k::QuadProcessor;
   int calls[4] = {0, 0, 0, 0};
   // Lane 1 is busy for three tries (its writer is mid-callback), then lets go.
-  const auto mask = Q::retireWindows(0b0111, [&](std::size_t lane) { return ++calls[lane] > (lane == 1 ? 3 : 0); }, [] {}, 10);
+  int pauses = 0;
+  const auto mask = Q::retireWindows(0b0111, [&](std::size_t lane) { return ++calls[lane] > (lane == 1 ? 3 : 0); }, [&] { ++pauses; }, 10);
   check(mask == 0 && calls[1] == 4 && calls[0] == 1 && calls[2] == 1, "a busy window is retried until its writer releases it");
+  // The bound is one total budget of rounds, however many lanes are stuck.
   int tries = 0;
-  const auto stuck = Q::retireWindows(0b0110, [&](std::size_t lane) { return lane != 2 ? true : (++tries, false); }, [] {}, 5);
-  check(stuck == 0b0100 && tries == 5, "a window that stays busy is reported, not forgotten");
+  pauses = 0;
+  const auto stuck = Q::retireWindows(0b1111, [&](std::size_t) { ++tries; return false; }, [&] { ++pauses; }, 5);
+  check(stuck == 0b1111 && tries == 20 && pauses == 4, "four stuck lanes share one budget of rounds, not one each");
   // And an arm that finds a lane still held refuses, says why, and arms nothing.
   auto host = makeQuad();
   auto& quad = quadOf(*host);
@@ -905,6 +909,32 @@ void checkRollbackWithBusyLane() {
   check(quad.pendingRollback() == 0b0010, "the held lane stays pending until it is collected");
   quad.holdLaneForTest(0);
   check(quad.armAudioCapture(1) && quad.captureActive(), "once nothing is held, arm works");
+  block = 128;
+}
+
+// A rollback that timed out leaves a lane marked held. Release and prepare cancel every window with audio stopped,
+// so the mark must go, or every later arm would refuse forever.
+void checkStaleRollbackMarkClearsAtLifecycleBoundaries() {
+  block = 64;
+  for (const bool viaRelease : {true, false}) {
+    auto host = makeQuad();
+    auto& quad = quadOf(*host);
+    host->release();
+    host->prepare(rate, 4096, 2, 2);
+    (void)run(*host, 40);
+    const std::size_t frames = t3k::A2LaneAudioRecorder::maximumCallbacks * 128 + 3;
+    check(quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1), std::string(64, 'a')) && quad.prepareCapture(),
+          "prepare before the stale mark");
+    quad.holdLaneForTest(0b0001);
+    check(!quad.armAudioCapture(1) && quad.pendingRollback() == 0b0001, "a held lane blocks arm");
+    if (viaRelease) host->release();
+    host->prepare(rate, 4096, 2, 2);
+    check(quad.pendingRollback() == 0, "the stale mark is cleared once the lanes cancelled their windows");
+    (void)run(*host, 40);
+    check(quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1), std::string(64, 'a')) && quad.prepareCapture() &&
+              quad.armAudioCapture(1),
+          "after the lifecycle boundary, arm works again");
+  }
   block = 128;
 }
 
@@ -1113,6 +1143,7 @@ int main() {
     section("fixture-freeze", checkFixtureFreeze);
     section("dispatch-failure-ends-capture", checkDispatchFailureEndsCapture);
     section("rollback-with-busy-lane", checkRollbackWithBusyLane);
+    section("stale-rollback-mark-lifecycle", checkStaleRollbackMarkClearsAtLifecycleBoundaries);
     section("concurrent-collection-vs-stop-stamp", checkConcurrentCollectionAgainstStopStamp);
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << '\n';

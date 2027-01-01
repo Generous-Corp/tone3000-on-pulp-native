@@ -111,6 +111,7 @@ public:
   ~QuadProcessor() override {
     stopWorker();
     stopCaptureServices();
+    pendingRollback_ = 0;
   }
 
   // ---- identity ----------------------------------------------------------
@@ -169,6 +170,7 @@ public:
     stopCaptureServices();
     lanesReady_.store(false, std::memory_order_release);
     for (auto& processor : lanes_) processor->prepare(context);
+    pendingRollback_ = 0;  // Every lane has just cancelled its window with audio stopped: nothing is held any more.
     Lane* pointers[laneCount];
     for (std::size_t i = 0; i < laneCount; ++i) pointers[i] = lanes_[i].get();
     lanesReady_.store(lanes_host_.prepare({pointers[0], pointers[1], pointers[2], pointers[3]}, context),
@@ -193,6 +195,7 @@ public:
     entries_.clear();
     captureMode_.store(CaptureMode::idle, std::memory_order_relaxed);
     for (auto& processor : lanes_) processor->release();
+    pendingRollback_ = 0;  // As in prepare(): the lanes cancelled their windows while audio was stopped.
   }
 
   int latency_samples() const override { return lanes_[heardLane_]->latency_samples(); }
@@ -875,21 +878,19 @@ public:
   // Collect every lane in mask with take(lane), trying up to `attempts` times with pause() between tries. Returns
   // the lanes still holding a recording. Control thread only. Public so a test can drive it with a busy lane.
   template <class Take, class Pause>
-  static std::uint32_t retireWindows(std::uint32_t mask, Take&& take, Pause&& pause, int attempts) {
-    for (std::size_t lane = 0; lane < laneCount; ++lane) {
-      if (!(mask & (1u << lane))) continue;
-      for (int attempt = 0; attempt < attempts; ++attempt) {
-        if (take(lane)) {
-          mask &= ~(1u << lane);
-          break;
-        }
-        pause();
-      }
+  static std::uint32_t retireWindows(std::uint32_t mask, Take&& take, Pause&& pause, int rounds) {
+    // `rounds` bounds the whole call, not each lane: every round tries each lane still held, then pauses once.
+    for (int round = 0; mask && round < rounds; ++round) {
+      for (std::size_t lane = 0; lane < laneCount; ++lane)
+        if ((mask & (1u << lane)) && take(lane)) mask &= ~(1u << lane);
+      if (mask && round + 1 < rounds) pause();
     }
     return mask;
   }
   std::uint32_t pendingRollback() const noexcept { return pendingRollback_; }
+#if defined(T3K_TEST_QUAD_HOOKS)
   void holdLaneForTest(std::uint32_t mask) noexcept { pendingRollback_ = mask; }
+#endif
 
 private:
   // Audio thread. A callback that cannot be processed while recording is a missing callback: count it
