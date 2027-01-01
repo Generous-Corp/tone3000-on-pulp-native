@@ -10,7 +10,7 @@ from types import ModuleType
 from live_receipt_schema import digest_value, object_value, require, text_value
 
 SCHEMA = "tone3000.live-a2-replay.v1"
-PRODUCER_SHA256 = "cfd5441897076b7a3adf911d395818379ae152aa668c9451ec1aa4ac14029e4c"
+PRODUCER_SHA256 = "f26d611795c13613104e3b0a5fb83c9efdd21d27caa65eb4e47fcc0ffa24a585"
 TOOLS = Path(__file__).resolve().parent
 INPUTS = ("observed_cell", "audio_map", "schedule", "source_trace")
 

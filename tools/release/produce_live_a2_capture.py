@@ -38,6 +38,8 @@ MODEL_IDS = {
     "A2Full": "tone3000-a2-full-1-bfe83dd1e3054eedc1ac98c388735ddb379ce1ba70ce2359785d4b965aa73949",
 }
 INT64_MAX = (1 << 63) - 1
+# The stamped bridge reserves sequence values from 2^63 onward. Its delivery
+# count is uint64, but a qualifying active window cannot cross that boundary.
 # GpuNam reads the SDK transport's callback-side selected-output counter.
 # The five-block causal lead changes which input produced that output, not the
 # number of model quanta selected in a host callback. Across a continuous
@@ -305,9 +307,12 @@ def validate_raw(raws: list[dict], cell: dict, observed: dict, lanes: list[dict]
             require(after["gpu_blocks"] >= before["gpu_blocks"] and
                     (previous_after is None or before["gpu_blocks"] == previous_after),
                     "GPU counter changed outside captured callback window")
-            previous_after = after["gpu_blocks"]
             if before_first is None:
                 before_first = before["gpu_blocks"]
+                require(before_first > 0, "initial live GPU counter has no prior selected delivery")
+            require(before["gpu_blocks"] <= INT64_MAX and after["gpu_blocks"] <= INT64_MAX,
+                    "GPU counter exceeds the SDK sequence space")
+            previous_after = after["gpu_blocks"]
             delivered = after["gpu_blocks"] - before_first
             phase_low = max(phase_low, delivered * paced_denominator - (i + 1) * paced_numerator)
             phase_high = min(phase_high, (delivered + 1) * paced_denominator -
