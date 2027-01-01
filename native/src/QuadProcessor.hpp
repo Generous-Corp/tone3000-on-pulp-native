@@ -22,10 +22,10 @@
 //   * Nothing here relaxes any verifier check and nothing is synthesized.
 
 #include "A2LaneAudio.hpp"
+#include "FixtureLoad.hpp"
 #include "Processor.hpp"
 #include "StandaloneLanes.hpp"
 
-#include <pulp/audio/audio_file.hpp>
 #include <pulp/format/runtime_context.hpp>
 #include <pulp/runtime/crypto.hpp>
 #include <pulp/state/store.hpp>
@@ -783,21 +783,11 @@ private:
     // A stable callback size must be seen before the recorder can be sized.
     while (callbacksSeen() < 32)
       if (!pause(0.05)) return;
-    std::string sha;
-    {
-      std::ifstream file(qualification_.fixture, std::ios::binary);
-      const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-      if (bytes.empty()) return say("cannot read the fixture");
-      sha = pulp::runtime::sha256_hex(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
-    }
-    if (!qualification_.requiredSha256.empty() && qualification_.requiredSha256 != sha)
-      return say("the fixture SHA-256 is " + sha + ", not the one required");
-    const auto audio = pulp::audio::read_audio_file(qualification_.fixture.string());
-    if (!audio || audio->num_channels() != 2) return say("the fixture must be a readable stereo WAV");
-    if (audio->sample_rate != static_cast<std::uint32_t>(sampleRate_))
-      return say("the fixture is " + std::to_string(audio->sample_rate) + " Hz but the device runs at " +
-                 std::to_string(sampleRate_) + " Hz. Convert it first");
-    if (!setCaptureFixture(audio->channels[0], audio->channels[1], sha) || !prepareCapture())
+    // One read, one buffer: the digest is of the bytes that were decoded.
+    auto fixture = loadFixtureFile(qualification_.fixture, static_cast<std::uint32_t>(sampleRate_),
+                                   qualification_.requiredSha256);
+    if (!fixture.ok()) return say(fixture.error);
+    if (!setCaptureFixture(std::move(fixture.left), std::move(fixture.right), fixture.sha256) || !prepareCapture())
       return say("refused: " + lastRefusal());
     if (!pause(qualification_.warmupSeconds)) return;
     const auto earliest = nowNs() + 250'000'000ull;

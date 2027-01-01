@@ -3,6 +3,7 @@
 #include "A2Fixture.hpp"
 
 #include <pulp/format/headless.hpp>
+#include <pulp/runtime/crypto.hpp>
 
 #include <algorithm>
 #include <array>
@@ -677,6 +678,55 @@ void checkPersistence() {
   check(!parseLaunch(quad).persistsPluginState(), "four-lane mode must neither restore nor save plug-in state");
 }
 
+std::string fileSha(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  return pulp::runtime::sha256_hex(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+}
+
+// The real loader: one read into one buffer, hashed and decoded from that buffer.
+void checkFixtureLoader() {
+  const auto directory = std::filesystem::path("quad-loader-test");
+  std::filesystem::remove_all(directory);
+  std::filesystem::create_directories(directory);
+  const auto a = directory / "a.wav", b = directory / "b.wav";
+  writeFixtureWav(a, 2000);
+  const auto shaA = fileSha(a);
+  const auto rateU = static_cast<std::uint32_t>(rate);
+  {
+    const auto loaded = t3k::loadFixtureFile(a, rateU, shaA);
+    check(loaded.ok() && loaded.left.size() == 2000 && loaded.right.size() == 2000 && loaded.sha256 == shaA,
+          "a stereo WAV at the device rate with the right pin must load: " + loaded.error);
+    const auto expected = toneFixture(2000, 1);
+    check(std::abs(loaded.right[700] - expected[700]) < 1e-3f, "the right channel must hold the right samples");
+    check(t3k::loadFixtureFile(a, rateU).ok(), "an unpinned load must also succeed");
+  }
+  check(!t3k::loadFixtureFile(a, rateU, std::string(64, '0')).ok(), "a wrong pin must be refused");
+  check(!t3k::loadFixtureFile(a, rateU * 2, shaA).ok(), "a fixture at another rate than the device must be refused");
+  check(!t3k::loadFixtureFile(directory / "missing.wav", rateU, shaA).ok(), "a missing file must be refused");
+  {
+    // Truncated: the header promises more data than the file holds.
+    std::ifstream in(a, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const auto cut = directory / "cut.wav";
+    std::ofstream(cut, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size() - 1000));
+    check(!t3k::loadFixtureFile(cut, rateU).ok(), "a truncated file must be refused");
+    // Mono: same header with one channel.
+    bytes[22] = 1;
+    const auto mono = directory / "mono.wav";
+    std::ofstream(mono, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    check(!t3k::loadFixtureFile(mono, rateU).ok(), "a mono file must be refused");
+  }
+  {
+    // The pin names file A's bytes. B replaces it before the load; B's bytes must not be played.
+    writeFixtureWav(b, 2400);
+    std::filesystem::copy_file(b, a, std::filesystem::copy_options::overwrite_existing);
+    const auto loaded = t3k::loadFixtureFile(a, rateU, shaA);
+    check(!loaded.ok() && loaded.left.empty(), "a file replaced between pin and load must be refused");
+    check(t3k::loadFixtureFile(a, rateU, fileSha(b)).ok(), "the replacement loads only against its own digest");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -691,6 +741,7 @@ int main() {
     checkRawRowsAndCompleteness();
     checkWorkerLifetime();
     checkPersistence();
+    checkFixtureLoader();
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << '\n';
     return 1;
