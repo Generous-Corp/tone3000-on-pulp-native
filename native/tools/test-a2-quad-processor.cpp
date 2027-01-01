@@ -1120,6 +1120,84 @@ void checkWorkerLifetime() {
   std::filesystem::remove_all(directory);
 }
 
+// Exercise the real worker and four processors with different device samples.
+// Silence at the shared dispatch boundary keeps both CPU and GPU history private;
+// this replay is CPU evidence, not a successful GPU qualification receipt.
+void checkQualificationInputIsolation() {
+  const auto directory = std::filesystem::path("quad-input-isolation-test");
+  std::filesystem::remove_all(directory);
+  std::filesystem::create_directories(directory);
+  const auto fixture = directory / "fixture.wav";
+  writeFixtureWav(fixture, 512 * 64 + 16);
+  block = 64;
+  std::array<std::string, lanes> previous;
+  for (std::size_t attempt = 0; attempt < 2; ++attempt) {
+    Host host(createQuad);
+    auto& quad = quadOf(host);
+    const auto models = laneModels();
+    for (std::size_t i = 0; i < lanes; ++i) {
+      seed(quad.lane(i), models[i], i % 2 == 1);
+      quad.lane(i).setMetering(true);
+    }
+    t3k::QuadProcessor::Qualification qualification;
+    qualification.fixture = fixture;
+    qualification.evidence = directory / std::to_string(attempt);
+    qualification.warmupSeconds = 0;
+    qualification.audioOnly = true;
+    quad.configureQualification(qualification);
+    host.prepare(rate, 4096, 2, 2);
+    const auto pre = run(host, 16, attempt * 10000);
+    for (const auto& values : pre.lane)
+      check(std::all_of(values.begin(), values.end(), [](float x) { return x == 0; }),
+            "every qualification lane must receive silence from its first callback");
+    bool rejected = false;
+    try { quad.configureQualification({}); } catch (const std::logic_error&) { rejected = true; }
+    check(rejected, "qualification cannot be disabled after preparation");
+    for (std::size_t index = 16; index < 12000; ++index) {
+      (void)run(host, 1, attempt * 10000 + index);
+      std::this_thread::sleep_for(std::chrono::microseconds(500));
+      if (has(quad.qualificationStatus(), "evidence at")) break;
+    }
+    check(has(quad.qualificationStatus(), "INCOMPLETE, evidence at"), "isolation replay must finish its audio-only capture");
+    for (std::size_t i = 0; i < lanes; ++i) {
+      const auto payload = readAll(qualification.evidence / ("lane-" + std::to_string(i) + "-output.f32le"));
+      check(!payload.empty(), "isolation replay must record each lane output");
+      if (attempt) check(payload == previous[i], "changing device input must not change any recorded lane output");
+      previous[i] = payload;
+    }
+    // Read the actual input meter, not the output: legitimate fixture tails
+    // can persist after recording ends even though device input is excluded.
+    for (std::size_t i = 0; i < lanes; ++i) (void)quad.lane(i).takeMeterPeaks();
+    (void)run(host, 32, attempt * 20000);
+    for (std::size_t i = 0; i < lanes; ++i)
+      check(quad.lane(i).takeMeterPeaks().input == 0,
+            "qualification must keep device input out after the capture ends");
+    host.release();
+    rejected = false;
+    try { quad.configureQualification({}); } catch (const std::logic_error&) { rejected = true; }
+    check(rejected, "release cannot unlock qualification configuration");
+    host.prepare(rate, 4096, 2, 2);
+    const auto restarted = run(host, 16, attempt * 20000 + 3000);
+    for (const auto& values : restarted.lane)
+      check(std::all_of(values.begin(), values.end(), [](float x) { return x == 0; }),
+            "qualification isolation survives release and reprepare");
+    host.release();
+  }
+  // A processor that already handled device audio cannot acquire a qualification
+  // label later, even after release: its model/GPU history was not isolated.
+  auto ordinary = makeQuad();
+  (void)run(*ordinary, 2);
+  ordinary->release();
+  bool rejected = false;
+  t3k::QuadProcessor::Qualification qualification;
+  qualification.fixture = fixture;
+  try { quadOf(*ordinary).configureQualification(qualification); }
+  catch (const std::logic_error&) { rejected = true; }
+  check(rejected, "late qualification must reject pre-existing device audio history");
+  block = 128;
+  std::filesystem::remove_all(directory);
+}
+
 void checkPersistence() {
   using t3k::parseLaunch;
   const std::vector<std::string_view> ordinary{"--model", "a.nam"};
@@ -1197,6 +1275,7 @@ int main() {
     section("refusals", checkRefusals);
     section("raw-rows-and-completeness", checkRawRowsAndCompleteness);
     section("worker-lifetime-while-recording", checkWorkerLifetime);
+    section("qualification-input-isolation", checkQualificationInputIsolation);
     section("persistence", checkPersistence);
     section("fixture-loader", checkFixtureLoader);
     section("missed-callback-path", checkMissedCallbackPath);

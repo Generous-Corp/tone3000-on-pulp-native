@@ -11,8 +11,10 @@
 // arrangement the four-instance Standalone A2 cells require.
 //
 // Audio routing, stated plainly:
-//   * Every lane receives the same device input, unless a qualification
-//     capture is running. During a capture every lane instead receives its
+//   * Ordinary four-lane mode receives device input. Qualification mode
+//     receives silence from its first callback until fixture recording starts,
+//     and again after it ends, so device audio never enters CPU or GPU history.
+//     During a capture every lane instead receives its
 //     own deterministic path of an explicit fixture (see A2LaneAudio.hpp),
 //     so that the four excitations are distinct.
 //   * Lane outputs are kept separate and are never mixed. The device hears
@@ -48,6 +50,7 @@
 #include <optional>
 #include <sstream>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -169,9 +172,14 @@ public:
   }
 
   void prepare(const pulp::format::PrepareContext& context) override {
+    preparedOnce_ = true;
     stopWorker();
     stopCaptureServices();
     lanesReady_.store(false, std::memory_order_release);
+    if (qualified_) {
+      qualificationSilence_.resize(2, std::max(0, context.max_buffer_size));
+      qualificationSilence_.view().clear();
+    }
     for (auto& processor : lanes_) processor->prepare(context);
     pendingRollback_ = 0;  // Every lane has just cancelled its window with audio stopped: nothing is held any more.
     Lane* pointers[laneCount];
@@ -225,7 +233,18 @@ public:
       return;
     }
 
-    StandaloneLanes::Inputs inputs{input, input, input, input};
+    // This boundary is upstream of every lane and therefore every CPU history
+    // and GPU submission. Keep device samples out even while warming up, armed,
+    // finished, or after a failed fixture load. The fixture replaces silence below.
+    auto source = input;
+    if (qualified_) {
+      if (output.num_samples() > qualificationSilence_.num_samples()) {
+        missCallback();
+        return;
+      }
+      source = std::as_const(qualificationSilence_).view().slice(0, output.num_samples());
+    }
+    StandaloneLanes::Inputs inputs{source, source, source, source};
     auto mode = modeAtEntry;
     std::uint64_t stamp = 0;
     // Once the outer recording has ended, for any reason, no armed lane window may take another callback: the
@@ -804,7 +823,10 @@ public:
     bool audioOnly = false;  // Tests only: skip the lanes' GPU windows. Never complete.
 #endif
   };
+  // Launch-time only: enabling qualification after ordinary processing would
+  // retain device samples in model histories and the asynchronous GPU pipeline.
   void configureQualification(Qualification value) {
+    if (preparedOnce_) throw std::logic_error("qualification must be configured before the first prepare");
     stopWorker();
     qualification_ = std::move(value);
     qualified_ = !qualification_.fixture.empty();
@@ -1083,6 +1105,8 @@ private:
   std::array<std::unique_ptr<pulp::state::StateStore>, laneCount> stores_;
   std::array<std::uint32_t, laneCount> processorIds_{};
   StandaloneLanes lanes_host_;
+  pulp::audio::Buffer<float> qualificationSilence_;  // Sized and zeroed with audio stopped.
+  bool preparedOnce_ = false;  // Control thread; qualification configuration is immutable after prepare.
   std::atomic<bool> lanesReady_{false};
   double sampleRate_ = 0;
 
