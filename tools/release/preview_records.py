@@ -48,7 +48,7 @@ def manifest(args, preview):
     return dict(REVIEWED)
 
 
-def check_cache(args):
+def check_cache(args, *, lines=None):
     """Require typed preview inputs and an expressly inactive strict configuration."""
     expected = {
         "PREVIEW_MANIFEST": f"FILEPATH={args.preview_manifest}",
@@ -61,11 +61,20 @@ def check_cache(args):
         "TIMING_MANIFEST_SHA256": "STRING=",
         "ADMISSION_RENDERER": "BOOL=OFF",
     }
-    lines = (args.build / "CMakeCache.txt").read_text().splitlines()
+    if lines is None:
+        lines = (args.build / "CMakeCache.txt").read_text().splitlines()
+    entries = {}
+    for line in lines:
+        key = line.partition(":")[0].strip().strip('"')
+        if not key.startswith("T3K_A2_"):
+            continue
+        suffix = key.removeprefix("T3K_A2_")
+        if suffix.partition("_")[0] in ("PREVIEW", "CALIBRATION", "TIMING", "ADMISSION"):
+            entries.setdefault(suffix, []).append(line)
+    require(entries.keys() <= expected.keys(), "unexpected A2 release setting")
     for suffix, setting in expected.items():
         key = "T3K_A2_" + suffix
-        entries = [line for line in lines if line.partition(":")[0].strip().strip('"') == key]
-        require(entries == [f"{key}:{setting}"], f"invalid preview build setting: {key}")
+        require(entries.get(suffix) == [f"{key}:{setting}"], f"invalid preview build setting: {key}")
 
 
 def check_identity(source, manifest_sha256):

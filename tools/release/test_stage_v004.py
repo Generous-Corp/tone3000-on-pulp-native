@@ -846,6 +846,53 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         with self.fixture.successor_sdk_approval(), self.assertRaisesRegex(ValueError, "T3K_A2_TIMING_MANIFEST"):
             self.check()
 
+    def test_preview_cache_rejects_extra_release_settings(self):
+        self.prepare_preview()
+        valid = self.cache.read_text()
+        for validate in (stage.preview_records.check_cache, stage.verify_build_configuration):
+            self.cache.write_text(valid)
+            validate(self.args)
+            for extra in ("T3K_A2_PREVIEW_MANIFEST_SHA25:UNINITIALIZED=/stale.json",
+                          "T3K_A2_TIMING_MANIFEST_PATH:UNINITIALIZED=/unused.json",
+                          "T3K_A2_PREVIEW_UNUSED:STRING=ignored",
+                          "T3K_A2_CALIBRATION_EXTRA:STRING=",
+                          "T3K_A2_ADMISSION_RENDER:BOOL=OFF",
+                          '"T3K_A2_PREVIEW_OLD":STRING=ignored',
+                          "  T3K_A2_TIMING_UNUSED:INTERNAL=1",
+                          "T3K_A2_ADMISSION:STRING=unused"):
+                self.cache.write_text(valid + extra + "\n")
+                with self.subTest(validator=validate.__name__, extra=extra), \
+                        self.assertRaisesRegex(ValueError, "unexpected A2 release setting"):
+                    validate(self.args)
+
+    def test_preview_cache_allows_unrelated_settings_and_preserves_strict(self):
+        self.prepare_preview()
+        with self.cache.open("a") as output:
+            output.write("T3K_A2_PROVIDER_API_AVAILABLE:BOOL=ON\n"
+                         "T3K_A2_PREVIEWER_THEME:STRING=dark\n"
+                         "OTHER_T3K_A2_TIMING_OPTION:STRING=T3K_A2_PREVIEW_UNUSED\n"
+                         "// T3K_A2_CALIBRATION_UNUSED:STRING=example\n"
+                         "# T3K_A2_ADMISSION_UNUSED:BOOL=OFF\n")
+        stage.preview_records.check_cache(self.args)
+        stage.verify_build_configuration(self.args)
+        with self.cache.open("a") as output:
+            output.write("T3K_A2_PREVIEW_UNUSED:STRING=ignored\n")
+        for policy in ("strict", None):
+            with self.subTest(policy=policy):
+                if policy is None:
+                    del self.args.release_class
+                else:
+                    self.args.release_class = policy
+                stage.verify_build_configuration(self.args)
+
+    def test_preview_staging_rejects_unused_cache_setting(self):
+        self.prepare_preview()
+        with self.cache.open("a") as output:
+            output.write("T3K_A2_PREVIEW_MANIFEST_SHA25:UNINITIALIZED=/stale.json\n")
+        with self.fixture.successor_sdk_approval(), self.assertRaisesRegex(ValueError, "unexpected A2 release setting"):
+            self.check()
+        self.assertFalse(os.path.lexists(self.args.stage))
+
     def test_preview_staging_refuses_calibration_alone_in_each_format(self):
         self.prepare_preview()
         with self.fixture.successor_sdk_approval():

@@ -93,6 +93,8 @@ def verify_build_configuration(args):
     if version == "0.0.5":
         expected["T3K_REQUIRE_A2_PROVIDER"] = "ON"
     lines = (args.build / "CMakeCache.txt").read_text().splitlines()
+    if gate.preview_requested(args):
+        preview_records.check_cache(args, lines=lines)
     clients = [line for line in lines if line.startswith("T3K_CATALOG_CLIENT_ID:")]
     require(len(clients) == 1 and re.fullmatch(r"T3K_CATALOG_CLIENT_ID:STRING=[A-Za-z0-9._~-]+", clients[0]),
             "missing, duplicate or invalid CMake setting: T3K_CATALOG_CLIENT_ID")
@@ -810,8 +812,6 @@ def stage(args):
     preview = gate.preview_requested(args)
     require(not preview or a2_pins is None, "preview cannot stage timing approvals")
     preview_pins = preview_records.manifest(args, preview)
-    if preview:
-        preview_records.check_cache(args)
     timing = timing_gate.approved_timing(args, a2_pins is not None)
     receipt_destination = destination.with_name(destination.name + ".a2-calibration-receipt.json")
     if a2_pins is not None:
