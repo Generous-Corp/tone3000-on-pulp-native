@@ -339,20 +339,17 @@ public:
     bool exportWindowFailed = false; // Frozen window verdict; not a raw schema field.
     bool automaticExport = false;
     bool lifecycleDetached = false; // Frozen at take, independent of worker scheduling.
+    bool deadlineDetached = false; // Frozen at take; window failure remains separate.
     std::uint64_t ticket = 0; // Internal ownership identity; not a raw schema field.
     std::unique_ptr<a2::CallbackWindow::Window> timing;
   };
-  bool armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGeneration = 0,
-                    std::chrono::steady_clock::time_point deadline =
-                        std::chrono::steady_clock::time_point::max());
+  bool armA2Capture(std::uint64_t earliestNs);
   // Audio-thread safe. A host driving several processors from one callback
   // stores that callback's entry time here before it calls process(), and 0 when
   // no shared capture is running. It only decides where a capture window starts.
   void setCaptureEntryStamp(std::uint64_t ns) noexcept { captureEntryNs_.store(ns, std::memory_order_relaxed); }
   std::uint64_t captureEntryStamp() const noexcept { return captureEntryNs_.load(std::memory_order_relaxed); }
-  std::unique_ptr<A2Capture> takeA2Capture(bool includePartial = false,
-      std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max(),
-      std::uint64_t expectedTicket = 0, bool lifecycleDetached = false);
+  std::unique_ptr<A2Capture> takeA2Capture(bool includePartial = false);
   // Opt-in diagnostic export. The worker owns serialization and disk I/O.
   bool enableA2CaptureExport(std::filesystem::path directory, std::string_view format);
 
@@ -1156,6 +1153,12 @@ private:
   };
 
   void cancelA2Capture();
+  enum class A2CaptureTake { Manual, Worker, Lifecycle, Deadline };
+  bool armA2CaptureImpl(std::uint64_t earliestNs, std::uint64_t expectedGeneration,
+                        std::chrono::steady_clock::time_point deadline);
+  std::unique_ptr<A2Capture> takeA2CaptureImpl(bool includePartial,
+      std::chrono::steady_clock::time_point deadline, std::uint64_t expectedTicket,
+      A2CaptureTake disposition);
   void prepareRig(double rate, int frames, int conversionLatency);
   void prepareRestoredRig(Rig& rig, bool preset);
   void inheritControlEq(Block& block, const Block& previous) const;
@@ -1209,7 +1212,7 @@ private:
   void stopA2CaptureExport() noexcept;
   void queueA2CaptureExport(std::unique_ptr<A2Capture> capture) noexcept;
   void runA2CaptureExport() noexcept;
-  void writeA2CaptureExport(std::unique_ptr<A2Capture> capture, bool diagnostic) noexcept;
+  void writeA2CaptureExport(std::unique_ptr<const A2Capture> capture) noexcept;
   void finishA2CaptureExportWorker() noexcept;
   static std::optional<HistoryKey> continuousEditKey(std::size_t index, const BlockSettings& before,
                                                      const BlockSettings& after);
@@ -1266,6 +1269,7 @@ private:
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
   std::atomic<int> testCaptureExportFault_{0};
   std::atomic<int> testCaptureExportCaught_{0};
+  std::atomic<int> testCaptureDeadlineVerdictSeen_{0}; // 1 preserved, 2 changed.
   std::atomic<bool> testCaptureArmPause_{false}, testCaptureArmReached_{false};
   std::atomic<bool> testCaptureWorkerArmed_{false}, testCaptureWorkerAttempted_{false},
       testCaptureWorkerReconciled_{false};

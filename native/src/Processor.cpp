@@ -571,19 +571,19 @@ void Processor::queueA2CaptureExport(std::unique_ptr<A2Capture> capture) noexcep
     auto* raw = capture.release();
     A2Capture* expected = nullptr;
     if (!captureExportPending_.compare_exchange_strong(expected, raw, std::memory_order_acq_rel)) {
-      writeA2CaptureExport(std::unique_ptr<A2Capture>(raw), false);
+      writeA2CaptureExport(std::unique_ptr<A2Capture>(raw));
       return;
     }
     if (!captureExportConsumerRunning_.load(std::memory_order_acquire))
       if (auto* pending = captureExportPending_.exchange(nullptr, std::memory_order_acq_rel))
-        writeA2CaptureExport(std::unique_ptr<A2Capture>(pending), false);
+        writeA2CaptureExport(std::unique_ptr<A2Capture>(pending));
   } catch (...) {}
 }
 
 void Processor::finishA2CaptureExportWorker() noexcept {
   captureExportConsumerRunning_.store(false, std::memory_order_release);
   if (auto* pending = captureExportPending_.exchange(nullptr, std::memory_order_acq_rel))
-    writeA2CaptureExport(std::unique_ptr<A2Capture>(pending), false);
+    writeA2CaptureExport(std::unique_ptr<A2Capture>(pending));
   captureExportEnabled_.store(false, std::memory_order_release);
 }
 
@@ -594,13 +594,12 @@ void Processor::stopA2CaptureExport() noexcept {
   captureExportStop_.store(true, std::memory_order_release);
   captureExportThread_.join();
   if (auto* pending = captureExportPending_.exchange(nullptr, std::memory_order_acq_rel))
-    writeA2CaptureExport(std::unique_ptr<A2Capture>(pending), false);
+    writeA2CaptureExport(std::unique_ptr<A2Capture>(pending));
   // Destruction is control-side and audio is quiescent. Retire any window
   // that remained Writing at the worker's bounded deadline.
-  const auto owned = captureExportOwnedTicket_.load(std::memory_order_acquire);
-  if (owned)
-    if (auto remaining = takeA2Capture(true, std::chrono::steady_clock::time_point::max(), owned, true))
-      writeA2CaptureExport(std::move(remaining), false);
+  if (auto remaining = takeA2CaptureImpl(
+          true, std::chrono::steady_clock::time_point::max(), 0, A2CaptureTake::Lifecycle))
+    writeA2CaptureExport(std::move(remaining));
 #if !defined(_WIN32)
   if (captureExportDirectoryFd_ >= 0) ::close(captureExportDirectoryFd_);
   captureExportDirectoryFd_ = -1;
@@ -618,7 +617,6 @@ void Processor::runA2CaptureExport() noexcept {
   try {
     bool armed = false;
     std::uint64_t ownedTicket = 0;
-    bool deadlineDiagnostic = false;
     std::unique_ptr<A2Capture> captured;
     const auto started = std::chrono::steady_clock::now();
     const auto armDeadline = [&]() noexcept {
@@ -659,15 +657,13 @@ void Processor::runA2CaptureExport() noexcept {
       }
       if (std::chrono::steady_clock::now() >= deadline) {
         if (armed) {
-          deadlineDiagnostic = true;
-          callbackWindow_.markFailed();
           auto grace = deadline + std::chrono::seconds(2);
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
           if (const auto overrideMs = testCaptureGraceMs_.load(std::memory_order_acquire); overrideMs > 0)
             grace = deadline + std::chrono::milliseconds(overrideMs);
 #endif
           do {
-            captured = takeA2Capture(true, grace, ownedTicket);
+            captured = takeA2CaptureImpl(true, grace, ownedTicket, A2CaptureTake::Deadline);
             if (captured) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
           } while (std::chrono::steady_clock::now() < grace);
@@ -689,14 +685,15 @@ void Processor::runA2CaptureExport() noexcept {
 #endif
             const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
-            armed = now > 0 && armA2Capture(static_cast<std::uint64_t>(now), ready, deadline);
+            armed = now > 0 && armA2CaptureImpl(static_cast<std::uint64_t>(now), ready, deadline);
             if (armed) ownedTicket = captureExportOwnedTicket_.load(std::memory_order_acquire);
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
             testCaptureWorkerArmed_.store(armed, std::memory_order_release);
             testCaptureWorkerAttempted_.store(true, std::memory_order_release);
 #endif
           }
-        } else if ((captured = takeA2Capture(false, deadline, ownedTicket))) {
+        } else if ((captured = takeA2CaptureImpl(
+                        false, deadline, ownedTicket, A2CaptureTake::Worker))) {
           break;
         } else {
           // A host reprepare can cancel an armed window before its first row.
@@ -715,9 +712,10 @@ void Processor::runA2CaptureExport() noexcept {
       std::this_thread::sleep_until(std::min(deadline,
           std::chrono::steady_clock::now() + std::chrono::milliseconds(25)));
     }
-    if (!captured && armed) captured = takeA2Capture(
-        true, armDeadline(), ownedTicket, captureExportStop_.load(std::memory_order_acquire));
-    writeA2CaptureExport(std::move(captured), deadlineDiagnostic);
+    if (!captured && armed) captured = takeA2CaptureImpl(
+        true, armDeadline(), ownedTicket,
+        captureExportStop_.load(std::memory_order_acquire) ? A2CaptureTake::Lifecycle : A2CaptureTake::Worker);
+    writeA2CaptureExport(std::move(captured));
   } catch (...) {
     // Optional evidence must never affect host playback or destruction.
     warn();
@@ -727,12 +725,16 @@ void Processor::runA2CaptureExport() noexcept {
   }
 }
 
-void Processor::writeA2CaptureExport(std::unique_ptr<A2Capture> captured, bool diagnostic) noexcept {
+void Processor::writeA2CaptureExport(std::unique_ptr<const A2Capture> captured) noexcept {
   const auto warn = []() noexcept {
     try { pulp::runtime::log_warn("TONE3000 A2 raw capture export failed"); } catch (...) {}
   };
   try {
-    if (captured) captured->exportWindowFailed |= diagnostic;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    if (captured && captured->deadlineDetached)
+      testCaptureDeadlineVerdictSeen_.store(captured->exportWindowFailed ? 2 : 1,
+                                             std::memory_order_release);
+#endif
     if (!captured || !captured->timing || captured->timing->count == 0 ||
         !captured->automaticExport || !captured->ticket ||
         captured->ticket != captureExportOwnedTicket_.load(std::memory_order_acquire)) return;
@@ -783,11 +785,8 @@ void Processor::writeA2CaptureExport(std::unique_ptr<A2Capture> captured, bool d
 void Processor::release() {
   captureExportSuspended_.store(true, std::memory_order_release);
   captureExportReadyGeneration_.store(0, std::memory_order_release);
-  if (captureExportThread_.joinable()) {
-    const auto owned = captureExportOwnedTicket_.load(std::memory_order_acquire);
-    if (owned) queueA2CaptureExport(takeA2Capture(
-        true, std::chrono::steady_clock::time_point::max(), owned, true));
-  }
+  if (captureExportThread_.joinable()) queueA2CaptureExport(takeA2CaptureImpl(
+      true, std::chrono::steady_clock::time_point::max(), 0, A2CaptureTake::Lifecycle));
   // No rendering during release. Stop any pending promotion before host
   // deactivation and invalidate observations from this activation.
   {
@@ -1039,8 +1038,12 @@ void Processor::updateLatency() {
   if (latency_.exchange(samples, std::memory_order_relaxed) != samples) flag_latency_changed();
 }
 
-bool Processor::armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGeneration,
-                             std::chrono::steady_clock::time_point deadline) {
+bool Processor::armA2Capture(std::uint64_t earliestNs) {
+  return armA2CaptureImpl(earliestNs, 0, std::chrono::steady_clock::time_point::max());
+}
+
+bool Processor::armA2CaptureImpl(std::uint64_t earliestNs, std::uint64_t expectedGeneration,
+                                 std::chrono::steady_clock::time_point deadline) {
   const auto mode = captureExportMode_.load(std::memory_order_acquire);
   if ((expectedGeneration && mode != 2) || (!expectedGeneration && mode == 2)) return false;
   std::unique_lock lock(rigMutex_, std::defer_lock);
@@ -1110,12 +1113,13 @@ bool Processor::armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGen
   result->worker = status.worker;
   result->addedLatency = gpuHostLatency();
   result->reportedLatency = latency_samples();
+  result->automaticExport = expectedGeneration != 0;
   // The worker may have spent time allocating identity. Recheck the live
   // generation while still holding the rig mutex before publishing a ticket.
   if (expectedGeneration && !automaticReady()) return false;
   if (shape != controlShape() || !callbackWindow_.arm(
           earliestNs, static_cast<std::uint32_t>(rigRate_), a2::ObservedBlock::frames(shape),
-          [this, expectedGeneration, &automaticReady]() noexcept {
+          [this, expectedGeneration, &automaticReady, &result]() noexcept {
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
             if (testCaptureBeforePublishPause_.load(std::memory_order_acquire)) {
               testCaptureBeforePublishReached_.store(true, std::memory_order_release);
@@ -1130,6 +1134,11 @@ bool Processor::armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGen
               return false;
             }
             if (expectedGeneration) {
+              // Publish ownership before CallbackWindow publishes its ticket.
+              // Lifecycle detaches under the same rig lock after arming has
+              // finished publishing the ticket and identity.
+              result->ticket = callbackWindow_.publishingTicketForControl();
+              captureExportOwnedTicket_.store(result->ticket, std::memory_order_release);
               captureExportArmedGeneration_.store(expectedGeneration, std::memory_order_release);
             }
             return true;
@@ -1144,23 +1153,27 @@ bool Processor::armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGen
   if (expectedGeneration && !automaticReady()) {
     if (callbackWindow_.rollbackEmpty()) {
       captureExportArmedGeneration_.store(0, std::memory_order_release);
+      captureExportOwnedTicket_.store(0, std::memory_order_release);
       return false;
     }
     // A callback owns or has finished the ticket. Preserve every row and
     // attach the diagnostic verdict only while the window is still writable.
     callbackWindow_.markFailed();
   }
-  result->automaticExport = expectedGeneration != 0;
-  result->ticket = callbackWindow_.activeTicket();
+  if (!expectedGeneration) result->ticket = callbackWindow_.activeTicket();
   if (!result->ticket) return false;
-  if (expectedGeneration) captureExportOwnedTicket_.store(result->ticket, std::memory_order_release);
   activeCapture_ = std::move(result);
   return true;
 }
 
-std::unique_ptr<Processor::A2Capture> Processor::takeA2Capture(
+std::unique_ptr<Processor::A2Capture> Processor::takeA2Capture(bool includePartial) {
+  return takeA2CaptureImpl(includePartial, std::chrono::steady_clock::time_point::max(),
+                           0, A2CaptureTake::Manual);
+}
+
+std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
     bool includePartial, std::chrono::steady_clock::time_point deadline,
-    std::uint64_t expectedTicket, bool lifecycleDetached) {
+    std::uint64_t expectedTicket, A2CaptureTake disposition) {
   std::unique_lock lock(rigMutex_, std::defer_lock);
   if (deadline == std::chrono::steady_clock::time_point::max()) {
     lock.lock();
@@ -1170,14 +1183,22 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2Capture(
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
   }
-  if (!activeCapture_ || callbackWindow_.activeTicket() != activeCapture_->ticket ||
-      (expectedTicket && (!activeCapture_->automaticExport ||
-                          activeCapture_->ticket != expectedTicket))) return {};
+  if (!activeCapture_ || callbackWindow_.activeTicket() != activeCapture_->ticket) return {};
+  if (disposition == A2CaptureTake::Manual) {
+    if (activeCapture_->automaticExport) return {};
+  } else if (disposition == A2CaptureTake::Lifecycle) {
+    // Arm and this ownership read use the same rig mutex. A published window
+    // cannot be cancelled before its ticket and identity have been assigned.
+    const auto owned = captureExportOwnedTicket_.load(std::memory_order_acquire);
+    if (!owned || !activeCapture_->automaticExport || activeCapture_->ticket != owned) return {};
+  } else if (!expectedTicket || !activeCapture_->automaticExport ||
+             activeCapture_->ticket != expectedTicket) return {};
   auto snapshot = callbackWindow_.take(includePartial);
   if (!snapshot) return {};
   captureExportArmedGeneration_.store(0, std::memory_order_release);
   activeCapture_->exportWindowFailed = snapshot->failed;
-  activeCapture_->lifecycleDetached = lifecycleDetached;
+  activeCapture_->lifecycleDetached = disposition == A2CaptureTake::Lifecycle;
+  activeCapture_->deadlineDetached = disposition == A2CaptureTake::Deadline;
   activeCapture_->singleRig = snapshot->count != 0 &&
       std::all_of(snapshot->blocks.begin(), snapshot->blocks.begin() + snapshot->count,
                   [&](const auto& row) { return row.rigGeneration == activeCapture_->rigGeneration; });
@@ -1440,11 +1461,8 @@ void Processor::prepareRestoredRig(Rig& rig, bool preset) {
 void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   captureExportSuspended_.store(true, std::memory_order_release);
   captureExportReadyGeneration_.store(0, std::memory_order_release);
-  if (captureExportThread_.joinable()) {
-    const auto owned = captureExportOwnedTicket_.load(std::memory_order_acquire);
-    if (owned) queueA2CaptureExport(takeA2Capture(
-        true, std::chrono::steady_clock::time_point::max(), owned, true));
-  }
+  if (captureExportThread_.joinable()) queueA2CaptureExport(takeA2CaptureImpl(
+      true, std::chrono::steady_clock::time_point::max(), 0, A2CaptureTake::Lifecycle));
   std::lock_guard lock(rigMutex_);
   cancelA2Capture();
   observedBlock_.reset();

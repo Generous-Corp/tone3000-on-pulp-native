@@ -22,7 +22,8 @@ namespace t3k {
 // under a diagnostic filename. These counter checks match release intake.
 [[nodiscard]] inline bool healthyA2CaptureForExport(const Processor::A2Capture& capture) noexcept {
   if (!capture.timing || capture.timing->count != capture.timing->target ||
-      !capture.singleRig || capture.exportWindowFailed || capture.lifecycleDetached) return false;
+      !capture.singleRig || capture.exportWindowFailed || capture.lifecycleDetached ||
+      capture.deadlineDetached) return false;
   for (std::size_t i = 0; i < capture.timing->count; ++i) {
     const auto& row = capture.timing->blocks[i];
     if (row.rigGeneration != capture.rigGeneration || !row.realtime || row.discontinuity ||

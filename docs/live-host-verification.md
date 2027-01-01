@@ -650,8 +650,8 @@ descriptor and uses it to create a private
 `a2-FORMAT-pPID-iINSTANCE/raw.json` file with exclusive creation. A short
 window is `raw.partial.json`; a full window detached by release, reprepare or
 destruction is `raw.failed.json` even if its rows are otherwise healthy. A full
-window with nonlive, protected, fallback, dropout, discontinuous or
-changing-rig observations is also `raw.failed.json`.
+window detached at the worker deadline, or with nonlive, protected, fallback,
+dropout, discontinuous or changing-rig observations, is also `raw.failed.json`.
 These two names are diagnostic inputs, never successful raw captures. The audio
 callback records bounded scalar observations; serialization and file I/O run
 on the control worker. Four-lane Standalone uses the separate recorder below.
@@ -663,13 +663,16 @@ count. The worker consumes one nonzero published rig generation and refuses
 admission if it has not armed within five minutes. Once armed, it never rearms
 behind a queued lifecycle capture. A two-second bounded collection grace lets
 an in-flight callback finish after the deadline. If the worker retires while
-rows remain, release, reprepare or destruction takes and writes them from its
-control thread under a diagnostic filename. The pending handoff is exchanged
-atomically, so the worker and control side cannot write the same capture twice.
-The lifecycle disposition is recorded at detachment and does not depend on
-which side writes the file. A worker exports only the ticket it armed. Each
-processor instance selects manual or automatic capture mode once; a manual
-capture cannot use a retired automatic worker's export identity.
+a writer still holds the window, the next quiescent release, reprepare or
+destruction detaches its nonempty rows for diagnostic export. The pending
+handoff is exchanged atomically so the worker and control side cannot write
+the same capture twice. Lifecycle ownership is read and detached under the
+same rig lock as arming, before cancellation. Lifecycle and deadline
+dispositions are frozen at detachment, separate from the callback verdict;
+the serializer reads all three without changing them. A worker exports only
+the ticket it armed. Public arm and take operations are manual-only, and one
+processor instance selects manual or automatic mode once. Successful file
+creation still depends on a writable validated directory.
 The provider's delivery path
 state stays on the audio thread. Each single instance starts at its own next
 callback after live delivery. `TONE3000_A2_CAPTURE_START_SAMPLE` and the older

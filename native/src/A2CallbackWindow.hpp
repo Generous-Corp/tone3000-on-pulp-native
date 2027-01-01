@@ -208,6 +208,9 @@ public:
     const auto current = state_.load(std::memory_order_acquire);
     return phase(current) == Phase::Idle || phase(current) == Phase::Control ? 0 : ticket(current);
   }
+  // Control thread only, while arm() calls BeforePublish and before the
+  // Armed ticket becomes visible to the audio callback.
+  std::uint64_t publishingTicketForControl() const noexcept { return ticket_; }
 
   // One audio writer. The token remains on the callback stack. An early
   // return keeps an invalid entry instead of silently skipping a callback.
