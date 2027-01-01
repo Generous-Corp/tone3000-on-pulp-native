@@ -126,9 +126,11 @@ def resample(samples, out_rate: int):
     kernels = {}
     for phase in range(up):
         frac = phase / up
-        first = math.floor(-half - frac) + 1
+        # Tap i sits at distance t = i - frac from the output's source position base + frac,
+        # so the taps are the integers with frac - half < i < frac + half.
+        first = math.floor(frac - half) + 1
         taps = []
-        for i in range(first, math.ceil(half - frac) + 1):
+        for i in range(first, math.ceil(frac + half)):
             t = i - frac
             if abs(t) >= half:
                 continue

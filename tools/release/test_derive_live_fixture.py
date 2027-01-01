@@ -108,5 +108,58 @@ class DeriveLiveFixture(unittest.TestCase):
         self.assertEqual(tool.main(["verify", "--record", str(self.dir / "a.json"), "--out-dir", str(out)]), 2)
 
 
+def direct(samples, rate):
+    """Windowed-sinc convolution straight from the definition, with no polyphase tables:
+    every source sample within 16 zero crossings of the output's source position."""
+    scale = min(1.0, rate / 48000)
+    radius = 16 / scale
+    beta = 8.6
+    out = []
+    for n in range(len(samples) * rate // 48000):
+        center = n * 48000 / rate
+        taps = []
+        for k in range(math.floor(center - radius), math.ceil(center + radius) + 1):
+            d = k - center
+            if abs(d) >= radius:
+                continue
+            x = math.pi * scale * d
+            sinc = math.sin(x) / x if x else 1.0
+            arg = beta * math.sqrt(1 - (d / radius) ** 2)
+            window = math.fsum((arg / 2) ** (2 * j) / math.factorial(j) ** 2 for j in range(40))
+            taps.append((k, sinc * window))
+        total = math.fsum(w for _, w in taps)
+        out.append(math.fsum(samples[k] * w for k, w in taps if 0 <= k < len(samples)) / total)
+    return out
+
+
+class Resampler(unittest.TestCase):
+    def test_every_phase_matches_direct_convolution_at_both_rates(self):
+        samples = [math.sin(0.8 * i) * math.cos(0.19 * i) for i in range(320)]
+        for rate in tool.TARGETS:
+            with self.subTest(rate=rate):
+                actual, expected = tool.resample(samples, rate), direct(samples, rate)
+                self.assertEqual(len(actual), len(expected))
+                wrong = [n for n, (a, e) in enumerate(zip(actual, expected)) if abs(a - e) > 1e-10]
+                self.assertEqual(wrong, [], f"{len(wrong)} frames differ from direct convolution")
+        # 147 phases of the 44.1 kHz kernel all occur in 320 input frames.
+        self.assertGreaterEqual(len(tool.resample(samples, 44100)), 294)
+
+    def test_rightmost_tap_of_44100_phases_is_used(self):
+        # Output 11 has source position 11 + 143/147, so the tap at +18 lies inside the 17.4 radius.
+        samples = [0.0] * 64
+        samples[29] = 1.0
+        value = tool.resample(samples, 44100)[11]
+        self.assertAlmostEqual(value, -4.473097112521384e-05, delta=1e-12)
+        self.assertAlmostEqual(value, direct(samples, 44100)[11], delta=1e-12)
+
+    def test_96000_impulse_is_symmetric_about_its_exact_source_position(self):
+        samples = [0.0] * 200
+        samples[100] = 1.0
+        out = tool.resample(samples, 96000)
+        self.assertAlmostEqual(out[200], 1.0, delta=1e-9)
+        for k in range(1, 40):
+            self.assertAlmostEqual(out[200 + k], out[200 - k], delta=1e-12)
+
+
 if __name__ == "__main__":
     unittest.main()
