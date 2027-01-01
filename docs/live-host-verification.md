@@ -644,8 +644,9 @@ For VST3, AUv2, CLAP, AAX and the ordinary one-processor Standalone, set
 `TONE3000_A2_CAPTURE_DIR` to an existing absolute private directory before
 the plug-in instance is created. Unset or empty leaves the export worker off.
 The directory must belong to the current user and must not be group or world
-writable. The worker opens every path component without following symlinks and
-uses its retained directory descriptor to create a private
+writable. Before the worker starts, the processor opens and validates every
+path component without following symlinks. The worker keeps that directory
+descriptor and uses it to create a private
 `a2-FORMAT-pPID-iINSTANCE/raw.json` file with exclusive creation. The audio
 callback records bounded scalar observations; serialization and file I/O run
 on the control worker. Four-lane Standalone uses the separate recorder below.
