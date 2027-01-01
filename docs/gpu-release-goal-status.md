@@ -8,11 +8,11 @@ required before signing or publication.
 
 ## 2027-01-01 benchmark verdict diagnostics repaired
 
-The benchmark diagnostic repair is committed on isolated branch
-`codex/gpu-verdict-20270101` at exact source head
-`7898d36dd07c984fa4c75ba6fa6f315fe6cce4ac`, based on `origin/main`
+The benchmark diagnostic repair was steward-merged through PR 292 at exact
+PR head `75ec7895e778236a629008c231470cd7d4754127` as merge commit
+`35534de138634f2793dfb8eea7684434adb0965b`, onto base
 `874439dace9efd6124c56d4b70c5a3de0bd57d71`. The initial implementation was
-`0e1f8dc6ef235ff8fa78c684b80e4a3eb52c0126`; the current head also accepts
+`0e1f8dc6ef235ff8fa78c684b80e4a3eb52c0126`; the merged head also accepts
 optional renderer GPU timing telemetry. `native/tools/compare-hosted-gpu.py`
 now writes schema version 2 verdict data for every completed one/four-instance
 and 32/64/128-frame cell, including explicit `GPU useful`, `GPU not useful` or
@@ -31,8 +31,8 @@ are `7c8df13a1884b094f44564e2679930cf0aff4bf9b3b1d97b19ad575a894be7c7` for
 `88f2175d3629ad3a71bebd036a6ea748651671bb327184202a5a755f1365747d` for
 `native/tools/compare-hosted-gpu.py`, and
 `b949b7eafa473bb2c75812cbb63976eb40c4cb6ff8997ae3fa663e9c1aef8f44` for
-`native/tools/test-compare-hosted-gpu.py`. This is an unmerged diagnostic PR
-head. It does not establish A2 realtime support, live DAW behavior, shared-model
+`native/tools/test-compare-hosted-gpu.py`. This is merged diagnostic tooling.
+It does not establish A2 realtime support, live DAW behavior, shared-model
 reuse, signing, notarization or publication.
 
 ## 2027-01-01 clean release-preflight suite
