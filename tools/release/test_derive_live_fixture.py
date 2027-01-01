@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 import derive_live_fixture as tool
+import live_a2_evidence as private
 
 
 def wav(rate=48000, channels=2, frames=2400, freq=1000.0, bits=16):
@@ -32,6 +33,50 @@ class DeriveLiveFixture(unittest.TestCase):
         out = self.dir / name
         record = tool.build(self.source, out, self.dir / f"{name}.json", expected_sha256=self.pin)
         return out, record
+
+    def test_missing_fixture_has_no_private_diagnostic(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        for command, flag in (("derive", "--source"), ("verify", "--record")):
+            args = [command, flag, str(self.dir / "private-take-canary.wav"), "--out-dir", str(self.dir)]
+            if command == "derive":
+                args.extend(["--record", str(self.dir / "record.json")])
+            with self.subTest(command=command), redirect_stderr(StringIO()) as err:
+                self.assertEqual(tool.main(args), 2)
+                self.assertEqual(err.getvalue().strip(), "refused: invalid or unavailable fixture evidence")
+
+    def test_cli_read_matches_observed_size(self):
+        import os
+        original = os.fdopen
+        size = self.source.stat().st_size
+        lengths = []
+
+        def inspect(*args, **kwargs):
+            stream = original(*args, **kwargs)
+            read = stream.read
+
+            def recorded(limit=-1):
+                lengths.append(limit)
+                return (read(limit) + b"!")[:size + delta]
+            stream.read = recorded
+            return stream
+
+        for delta in (0, -1, 1):
+            with self.subTest(delta=delta), mock.patch.object(os, "fdopen", inspect):
+                if not delta:
+                    self.assertEqual(len(private.read_input(self.source, size, "fixture")), size)
+                else:
+                    with self.assertRaisesRegex(ValueError, "fixture is too large or changed while reading"):
+                        private.read_input(self.source, size + 1, "fixture")
+        self.assertEqual(lengths, [size + 1] * 3)
+
+    def test_source_limit_precedes_the_read(self):
+        with self.source.open("ab") as stream:
+            stream.truncate(4 * 1024 * 1024 + 1)
+        with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("unbounded source read")), \
+                mock.patch("os.fdopen", side_effect=AssertionError("opened oversized source")), \
+                self.assertRaisesRegex(ValueError, "original fixture is too large or changed while reading"):
+            self.build()
 
     def test_destination_collisions_preserve_the_pinned_source(self):
         for case in ("source-name", "wav-symlink", "record-source", "record-symlink", "record-wav"):
@@ -179,6 +224,12 @@ class RecordContradictions(unittest.TestCase):
         (data["original"] if where is None else data["derived"][where])[key] = value
         return data
 
+    def test_record_surrogate_bytes_are_refused_before_rebuild(self):
+        clean = self.record.read_bytes()
+        self.record.write_bytes(b'{"unused":"\xed\xa0\x80",' + clean[1:])
+        with self.assertRaisesRegex(ValueError, "^invalid JSON encoding$"):
+            tool.verify(self.record, self.dir, self.source, rebuild=True, expected_sha256=self.pin)
+
     def test_derived_names_and_symlinks_cannot_escape_output_directory(self):
         for name in ("../fixture-44100.wav", str(self.dir / "fixture-44100.wav")):
             with self.subTest(name=name), self.assertRaises(tool.FixtureError):
@@ -282,18 +333,65 @@ class RecordContradictions(unittest.TestCase):
         data["derived"][0]["sha256"] = tool.sha256(bytes(altered))
         self.record.write_text(json.dumps(data))
         reads = []
-        real = Path.read_bytes
+        real = private.read_input
 
-        def swapped(target):
+        def swapped(target, limit, role):
             if target == path:
                 reads.append(1)
                 return bytes(altered) if len(reads) == 1 else genuine
-            return real(target)
+            return real(target, limit, role)
 
-        with mock.patch.object(Path, "read_bytes", swapped):
+        with mock.patch.object(private, "read_input", swapped):
             with self.assertRaises(ValueError):
                 tool.verify(self.record, self.dir, self.source, rebuild=True, expected_sha256=self.pin)
         self.assertEqual(len(reads), 1, "each derived file is read exactly once")
+
+    def test_record_numbers_never_echo_supplied_values(self):
+        for where in (None, 0, 1):
+            with self.subTest(where=where), self.assertRaisesRegex(tool.FixtureError, "whole number$"):
+                self.check(self.mutated(where, "frames", "private-take-canary.wav"))
+
+    def test_verification_source_limit_precedes_descriptor_read(self):
+        import os
+        with self.source.open("ab") as stream:
+            stream.truncate(4 * 1024 * 1024 + 1)
+        original = os.fdopen
+
+        def checked(fd, *args, **kwargs):
+            self.assertFalse(os.path.samestat(os.fstat(fd), self.source.stat()), "opened oversized source")
+            return original(fd, *args, **kwargs)
+
+        with mock.patch("os.fdopen", side_effect=checked), \
+                self.assertRaisesRegex(ValueError, "^original fixture is too large or changed while reading$"):
+            tool.verify(self.record, self.dir, self.source, expected_sha256=self.pin)
+
+    def test_fixture_success_only_reports_verified_fields(self):
+        from contextlib import redirect_stdout
+        import io
+        self.clean["derived"][1]["private"] = "private-canary.wav"
+        self.record.write_text(json.dumps(self.clean))
+        verify = tool.verify
+
+        def synthetic_pin(*args, **kwargs):
+            return verify(*args, **kwargs, expected_sha256=self.pin)
+
+        with mock.patch.object(tool, "verify", synthetic_pin), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(tool.main(["verify", "--record", str(self.record), "--out-dir", str(self.dir)]), 0)
+        self.assertNotIn("private-canary", out.getvalue())
+        for row in json.loads(out.getvalue()):
+            self.assertEqual(set(row), {"file", "sha256", "sample_rate", "channels", "frames"})
+
+    def test_record_and_derived_limits_precede_read(self):
+        for path, limit, role in ((self.record, 65536, "fixture derivation"),
+                                  (self.dir / "fixture-44100.wav", 16 * 1024 * 1024, "derived fixture")):
+            original = path.read_bytes()
+            with path.open("ab") as stream:
+                stream.truncate(limit + 1)
+            with self.subTest(role=role), mock.patch.object(
+                    Path, "read_bytes", side_effect=AssertionError("unbounded fixture read")), \
+                    self.assertRaisesRegex(ValueError, role + " is too large or changed while reading"):
+                tool.verify(self.record, self.dir, self.source, expected_sha256=self.pin)
+            path.write_bytes(original)
 
     def test_method_fields_need_their_exact_json_types(self):
         for key, bad in (("version", True), ("version", 1.0), ("zero_crossings_each_side", 16.0),

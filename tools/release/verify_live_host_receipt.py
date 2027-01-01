@@ -7,8 +7,8 @@ route checks that supplied live evidence covers one declared tier.
 """
 from __future__ import annotations
 
-import argparse
 from datetime import datetime, timezone
+from functools import partial
 import hashlib
 from itertools import product
 import json
@@ -23,6 +23,8 @@ from xml.parsers.expat import ExpatError
 import a2_release_timing
 from stage_a2_calibration import RELEASE_A2_PAIRS
 import live_a2_capture
+import live_a2_replay
+import live_a2_evidence as private
 import validate_v004 as installer
 from live_receipt_schema import (
     BLOCK_SIZES, INSTANCE_COUNTS, MAX_FUTURE_SKEW, MAX_RECEIPT_AGE,
@@ -40,6 +42,7 @@ try:
 finally:
     sys.path.pop(0)
 
+UINT32_MAX = (1 << 32) - 1
 HOSTS = {"Standalone": "standalone", "AU": "logic", "VST3": "reaper",
          "CLAP": "reaper", "AAX": "pro_tools"}
 INSTALLED = {fmt: Path("/") / path for path, fmt in installer.BUNDLES.items()}
@@ -73,7 +76,8 @@ HOST_IDS = {"standalone": installer.BUNDLE_ID, "logic": "com.apple.logic10",
 HOST_FIELDS = ("path", "bundle_id", "version", "build")
 ORDINARY_INPUTS = ("manifest", "manifest_sha256", "receipt", "receipt_sha256",
                    "signin_record", "signin_record_sha256")
-CELL_INPUTS = ORDINARY_INPUTS + ("a2_capture", "a2_capture_sha256")
+CAPTURE_INPUTS = ORDINARY_INPUTS + ("a2_capture", "a2_capture_sha256")
+CELL_INPUTS = CAPTURE_INPUTS + ("a2_replay", "a2_replay_sha256")
 # Matched against a key with its separators removed, so no spelling slips past.
 SIGNIN_CLAIM = re.compile(r"catalogauth|log(ged|s)?(in|out)|sign(ed|s)?(in|out)(?!g)")
 # What a cell records itself, and everything an ordinary cell may state.
@@ -116,28 +120,78 @@ def check_a2_worker(status, stages=1):
             "the approved timing evidence does not cover that worker")
 
 
-def read_json(path: Path, pin=None):
+def read_json(path: Path, pin=None, *, role="evidence JSON", limit=private.JSON_LIMIT, check_opened=None):
     """Use the same checked bytes for hashing and parsing."""
-    entry = path.lstat()
-    require(stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1,
-            f"expected a single-link regular file at {path}")
-    data = read_regular_file(path, entry)
+    reader = read_regular_file if check_opened is None else partial(read_regular_file, check_opened=check_opened)
+    data = private.bounded(path, limit, role, reader=reader, absolute=False)
     if pin is not None:
         require(hashlib.sha256(data).hexdigest() == digest_value(pin, "SHA-256"),
-                f"SHA-256 mismatch at {path}")
-    result = json.loads(data, object_pairs_hook=installer.unique_fields)
+                f"SHA-256 mismatch for {role}")
+    result = json.loads(private.json_text(data), object_pairs_hook=installer.unique_fields)
     json.dumps(result, allow_nan=False)
     return result
 
 
 def read_a2_nam(path: Path, pin: str) -> bytes:
     """Read one independently pinned serialized A2 NAM at the evidence boundary."""
-    require(path.is_absolute() and path.resolve(strict=True) == path, "expected a physical A2 NAM path")
     require(pin == A2_MODEL_SHA256, "A2 model is not bound to the pinned reference NAM")
-    entry = path.lstat()
-    require(stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1 and entry.st_size <= MAX_NAM_BYTES,
-            f"expected a bounded single-link regular A2 NAM at {path}")
-    return read_regular_file(path, entry)
+    return private.bounded(path, MAX_NAM_BYTES, "A2 NAM", reader=read_regular_file)
+
+
+EVIDENCE_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError,
+                   OverflowError, ExpatError, plistlib.InvalidFileException, EOFError)
+
+
+# Only complete, known diagnostics can cross a CLI boundary. Even a printable
+# basename without separators can contain private evidence.
+LIVE_DIAGNOSTICS = {
+    "an A2 tier preflight requires release version 0.0.5",
+    "v0.0.4 requires a2_execution=cpu and no other a2_ installer fields",
+    "v0.0.5 requires A2 GPU evidence",
+    "unexpected fields in provenance", "bundle differs from pinned installer payload",
+    "bundle changed during preflight", "host Info.plist is too large or changed while reading",
+    "bundle file is too large or changed while reading", "live media is too large or changed while reading",
+    *(f"{fmt}: {reason}" for fmt in HOSTS for reason in (
+        "expected the bundle icon to resolve to Resources/AppIcon.icns",
+        "wrong bundle identity, version or executable", "dirty or mismatched product provenance",
+        "dirty or mismatched SDK/Vellum provenance")),
+    "A2 calibration arguments require an explicit tier",
+    "A2 coverage requires an explicit realtime A2 claim and a verified tier",
+    "A2 tier requires calibration receipt, provider build and timing manifest",
+    "a2_capture SHA-256 must be non-empty text", "a2_capture must be non-empty text",
+    "cannot mix collection and single-cell options", "incomplete release matrix",
+    "expected a physical A2 NAM path", "expected a single-link regular file for A2 NAM",
+    "A2 NAM exceeds size limit", "installer receipt is too large or changed while reading",
+    "wrong host for format", "host missing or malformed", "observed host differs from manifest",
+    "expected an app path", "expected an absolute host app path", "observed host missing",
+    "host app identity changed", "standalone must be its own host", "host build changed across formats",
+    *(f"{host} host {reason}" for host in HOSTS.values() for reason in ("missing or malformed", "identity changed")),
+    "missing or incomplete A2 raw lane pins", "empty A2 raw lane pin", "reused A2 raw lane pin",
+    "A2 replay pin differs from receipt", "incorrect A2 replay fields or schema", "unreviewed A2 producer pin",
+    "incorrect A2 raw lane count", "A2 fixture source pin mismatch", "invalid A2 replay evidence",
+    "A2 producer replay differs from the pinned capture bytes", "raw A2 lane export reused across cells",
+    "release A2 producer SHA-256 mismatch", "expected lane-evidence.json",
+    *(f"raw lane {i} {reason}" for i in range(4) for reason in ("requires raw.json", "pin or path mismatch")),
+    "the original frames must be a whole number",
+    "quad outer Mach intervals overlap", "quad lane Mach intervals overlap",
+    "invalid Mach timebase components", "Mach timebase conversion exceeds uint64",
+    "quad lanes overlapped inside one outer callback",
+    "GPU delivery violates per-callback pacing or one continuous resampler phase",
+    *(f"expected installer receipt for TONE3000 {version}" for version in installer.RELEASE_VERSIONS),
+    *(f"expected a physical raw lane {i} path" for i in range(4)),
+    *(f"SHA-256 mismatch for raw lane {i}" for i in range(4)),
+}
+
+
+def evidence_error(error):
+    """Return only fixed role labels, never arbitrary exception text."""
+    if isinstance(error, ValueError):
+        message = str(error)
+        if message in LIVE_DIAGNOSTICS:
+            return message
+        if message.startswith("SHA-256 mismatch for "):
+            return "live evidence SHA-256 mismatch"
+    return "invalid or unavailable live evidence"
 
 
 LIVE_RELEASE_VERSIONS = installer.RELEASE_VERSIONS
@@ -418,6 +472,11 @@ def check_signin(approved, manifest, manifest_pin, receipt, record, pin, fmt):
             "sign-in record postdates the finalized cell receipt")
 
 
+def host_plist(app):
+    data = private.read_input(app / "Contents/Info.plist", installer.INFO_PLIST_MAX_BYTES, "host Info.plist")
+    return plistlib.loads(data, dict_type=installer.PlistDictionary)
+
+
 def check_host(manifest, receipt, fmt, *, release_version):
     host = HOSTS[fmt]
     require(receipt.get("host") == host, "wrong host for format")
@@ -429,7 +488,7 @@ def check_host(manifest, receipt, fmt, *, release_version):
     app = Path(expected["path"])
     require(app.is_absolute() and ".." not in app.parts and app.suffix == ".app", "expected an app path")
     require(observed.get("present", True) is True, "observed host missing")
-    info = plistlib.loads(read_regular_file(app / "Contents/Info.plist"), dict_type=installer.PlistDictionary)
+    info = host_plist(app)
     require(info["CFBundleIdentifier"] == expected["bundle_id"] == HOST_IDS[host]
             and info["CFBundleShortVersionString"] == expected["version"]
             and info["CFBundleVersion"] == expected["build"], "host app identity changed")
@@ -461,7 +520,8 @@ def check_installed(approved, manifest, receipt, fmt):
     require(digest == receipt["plugin_bundle_sha256"] == loaded["bundle_sha256"] == bundle_sha256(bundle),
             "installed bundle SHA-256 mismatch")
     contents = bundle / "Contents"
-    plist = plistlib.loads(read_regular_file(contents / "Info.plist"), dict_type=installer.PlistDictionary)
+    data = private.read_input(contents / "Info.plist", installer.INFO_PLIST_MAX_BYTES, "plug-in Info.plist")
+    plist = plistlib.loads(data, dict_type=installer.PlistDictionary)
     require(plist["CFBundleExecutable"] == installer.NAME
             and plist["CFBundleIdentifier"] == installer.bundle_identifier(fmt)
             and plist["CFBundlePackageType"] == installer.PACKAGE_TYPES[fmt]
@@ -568,10 +628,10 @@ def _verify_a2_receipt(receipt, tier, *, require_processor_ids):
             require(type(row.get("index")) is int and row["index"] == index and
                     row.get("group_identity") == group, f"A2 lane {index} is not bound to its group")
         if require_processor_ids:
-            require(type(binding.get("process_id")) is int and binding["process_id"] == owner,
+            require(type(binding.get("process_id")) is int and 0 < binding["process_id"] == owner <= UINT32_MAX,
                     f"Standalone A2 lane {index} must belong to the loaded app process")
             processor = binding.get("processor_id")
-            require(type(processor) is int and processor > 0 and processor not in processors,
+            require(type(processor) is int and 0 < processor <= UINT32_MAX and processor not in processors,
                     "Standalone A2 lanes require distinct positive processor IDs")
             processors.add(processor)
         require(set(binding) == binding_fields and type(binding.get("active_a2_gpu_stages")) is int
@@ -616,7 +676,7 @@ def _verify(approved, item, a2_binding):
     def pinned(name):
         path = Path(text_value(item.get(name), name))
         pin = digest_value(item.get(name + "_sha256"), name + " SHA-256")
-        return object_value(read_json(path, pin), name)
+        return object_value(read_json(path, pin, role=name), name)
 
     manifest, receipt = pinned("manifest"), pinned("receipt")
     provenance = check_provenance(approved, manifest, receipt)
@@ -658,7 +718,12 @@ def _verify(approved, item, a2_binding):
     else:
         require("a2_capture" not in item and "a2_capture_sha256" not in item,
                 "capture requires an explicit A2 tier")
-    require(set(item) <= set(CELL_INPUTS if a2_binding is not None else ORDINARY_INPUTS),
+    replay_required = a2_binding is not None and approved.version == "0.0.5"
+    if not replay_required:
+        require(not {"a2_replay_sha256", "a2_raw_lane_sha256"}.intersection(receipt),
+                "raw replay requires a 0.0.5 A2 tier")
+    allowed = CELL_INPUTS if replay_required else CAPTURE_INPUTS if a2_binding is not None else ORDINARY_INPUTS
+    require(set(item) <= set(allowed),
             "unexpected cell input fields")
     fmt = text_value(receipt.get("format"), "format")
     require(fmt in HOSTS, "unsupported format")
@@ -668,7 +733,11 @@ def _verify(approved, item, a2_binding):
                  item["signin_record_sha256"], fmt)
     if a2_binding is not None:
         live_a2_capture.verify(pinned("a2_capture"), receipt, require_processor_ids=require_processor_ids)
+    replay = (live_a2_replay.verify(receipt, item, read_json=read_json, read_regular_file=read_regular_file,
+                                    expected_source_sha=PINNED_FIXTURE_SHA256)
+              if replay_required else {})
     return {
+        **replay,
         "mechanical_schema_check": "passed",
         "manifest_sha256": item["manifest_sha256"], "receipt_sha256": item["receipt_sha256"],
         "signin_record_sha256": item["signin_record_sha256"],
@@ -692,8 +761,12 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
             f"expected exactly {len(cells)} release cells")
     binding = _a2_binding(approved, a2_tier, evidence)
     observed, manifests, signins, hosts, results, shown, pressed, taken, offline = set(), {}, {}, {}, [], set(), set(), set(), set()
+    raw_pins = set()
     for item in entries:
         result = _verify(approved, object_value(item, "collection entry"), binding)
+        pins = result.get("a2_raw_lane_sha256", ())
+        require(raw_pins.isdisjoint(pins), "raw A2 lane export reused across cells")
+        raw_pins.update(pins)
         fmt, host = result["format"], result["host"]
         require(manifests.setdefault(fmt, result["manifest_sha256"]) == result["manifest_sha256"],
                 "multiple inventories for one format")
@@ -734,7 +807,7 @@ def verify_collection(approved, entries, *, a2_tier=None, evidence=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = private.EvidenceParser(prog="verify_live_host_receipt.py", description=__doc__, allow_abbrev=False)
     add_release_version(parser)
     parser.add_argument("--installer-receipt", type=Path, required=True)
     parser.add_argument("--installer-receipt-sha256", required=True)
@@ -756,16 +829,15 @@ def main(argv=None):
         if args.collection is not None:
             require(not item, "cannot mix collection and single-cell options")
             pin = digest_value(args.collection_sha256, "collection SHA-256")
-            entries = read_json(args.collection, pin)
+            entries = read_json(args.collection, pin, role="collection")
             result = verify_collection(approved, entries, a2_tier=args.a2_tier, evidence=evidence)
             result["collection_sha256"] = pin
         else:
             require(args.collection_sha256 is None, "a collection pin requires --collection")
             result = verify(approved, item, a2_tier=args.a2_tier, evidence=evidence)
         result.update(installer_receipt_sha256=args.installer_receipt_sha256, package_sha256=approved.package_sha256)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError,
-            OverflowError, ExpatError, plistlib.InvalidFileException, EOFError) as error:
-        sys.exit(f"FAIL: {error}")
+    except EVIDENCE_ERRORS as error:
+        sys.exit(f"FAIL: {evidence_error(error)}")
     print(json.dumps(result, sort_keys=True))
 
 

@@ -17,6 +17,7 @@ from array import array
 from pathlib import Path
 
 import derive_live_fixture
+import live_a2_evidence as private
 
 SCHEMA = "tone3000.standalone-lane-evidence.v1"
 LANES = 4
@@ -162,9 +163,29 @@ def _wav_shape(wav: bytes, label: str):
         raise EvidenceError(f"{label} is not a valid WAV file") from error
 
 
+def _unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("duplicate field")
+        fields[key] = value
+    return fields
+
+
+def _reject_constant(_):
+    raise ValueError("nonfinite constant")
+
+
+def _evidence_json(data: bytes):
+    try:
+        return json.loads(private.json_text(data), object_pairs_hook=_unique_fields, parse_constant=_reject_constant)
+    except (ValueError, RecursionError):
+        raise EvidenceError("invalid lane evidence JSON") from None
+
+
 def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, lane=None, heard=None, gpu_bounds=None, single_rig=None, complete=False, quanta=None):
     """One row per outer callback: first, first + 1, ... with no repeat, gap or extra, from this one buffer."""
-    rows = [json.loads(line) for line in data.decode().splitlines() if line]
+    rows = [_evidence_json(line) for line in data.splitlines()]
     if len(rows) != count:
         raise EvidenceError(f"{label} rows are missing or extra")
     cycles = []
@@ -181,7 +202,7 @@ def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, la
         if rate is not None and _uint(row.get("sample_rate"), f"{label} sample_rate", minimum=1, maximum=UINT32_MAX) != rate:
             raise EvidenceError(f"{label} sample rate differs from the window")
         if single_rig is not None:
-            generations.add(_uint(row.get("rig_generation"), f"{label} rig_generation"))
+            generations.add(_uint(row.get("rig_generation"), f"{label} rig_generation", minimum=1))
         cycles.append(_uint(row.get("cycle_ns"), f"{label} cycle_ns", minimum=1))
         if heard is not None and _uint(row.get("observed_entry_steady_ns"),
                                        "observed_entry_steady_ns", minimum=1) != cycles[-1]:
@@ -321,7 +342,7 @@ def _fixture_samples(data: bytes):
 
 def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None):
     directory = Path(directory)
-    manifest = json.loads(_read_child(directory, "lane-evidence.json"))
+    manifest = _evidence_json(_read_child(directory, "lane-evidence.json"))
     if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
         raise EvidenceError("not a lane-evidence manifest")
     if type(manifest.get("complete")) is not bool:
@@ -413,8 +434,8 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
         targets.add(target)
         if target < count:
             raise EvidenceError(f"lane {index} window_target is smaller than its callback count")
-        gpu_bounds = (_uint(lane.get("initial_gpu_blocks"), f"lane {index} initial_gpu_blocks"),
-                      _uint(lane.get("final_gpu_blocks"), f"lane {index} final_gpu_blocks"))
+        gpu_bounds = (_uint(lane.get("initial_gpu_blocks"), f"lane {index} initial_gpu_blocks", minimum=1),
+                      _uint(lane.get("final_gpu_blocks"), f"lane {index} final_gpu_blocks", maximum=(1 << 63) - 1))
         ids.add(_uint(lane.get("processor_id"), f"lane {index} processor_id", minimum=1, maximum=UINT32_MAX))
         if manifest["complete"]:
             latency = lane.get("added_latency_samples")
@@ -536,10 +557,10 @@ def main(argv=None):
         expected = int(args[1])
     try:
         check_manifest(Path(args[0]), expected)
-    except (EvidenceError, ValueError) as error:
+    except EvidenceError as error:
         print(f"inconsistent: {error}", file=sys.stderr)
         return 2
-    except (OSError, KeyError, TypeError):
+    except (OSError, KeyError, TypeError, ValueError, RecursionError):
         # Never echo a path or a value: these carry them. The role of the failure is all a caller needs.
         print("inconsistent: an input could not be read or is malformed", file=sys.stderr)
         return 2
