@@ -336,7 +336,7 @@ public:
     // A failed capture is still useful for diagnosis. Its counters cannot be
     // attributed to the armed model if the rig changed during the window.
     bool singleRig = false;
-    bool exportArmRaceFailed = false; // Export filename only; not a raw schema field.
+    bool exportWindowFailed = false; // Frozen window verdict; not a raw schema field.
     std::unique_ptr<a2::CallbackWindow::Window> timing;
   };
   bool armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGeneration = 0,
@@ -347,7 +347,8 @@ public:
   // no shared capture is running. It only decides where a capture window starts.
   void setCaptureEntryStamp(std::uint64_t ns) noexcept { captureEntryNs_.store(ns, std::memory_order_relaxed); }
   std::uint64_t captureEntryStamp() const noexcept { return captureEntryNs_.load(std::memory_order_relaxed); }
-  std::unique_ptr<A2Capture> takeA2Capture(bool includePartial = false);
+  std::unique_ptr<A2Capture> takeA2Capture(bool includePartial = false,
+      std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max());
   // Opt-in diagnostic export. The worker owns serialization and disk I/O.
   bool enableA2CaptureExport(std::filesystem::path directory, std::string_view format);
 
@@ -495,11 +496,11 @@ public:
       const auto shared = captureEntryNs_.load(std::memory_order_relaxed);
       return shared == a2::stopEntryStamp ? 0 : shared ? shared : captureNow();
     };
-    if (captureExportArmedGeneration_.load(std::memory_order_acquire) != 0 &&
-        !callbackWindow_.finished() &&
+    const auto armedAtEntry = captureExportArmedGeneration_.load(std::memory_order_acquire);
+    if (armedAtEntry != 0 &&
         (!context.is_realtime() || context.reset_requested || context.transport_jump ||
          context.timing.discontinuity))
-      captureExportWindowFailed_.store(true, std::memory_order_release);
+      callbackWindow_.markFailed();
     auto capture = callbackWindow_.begin(beginNow);
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
     if (capture && testCaptureWriterPause_.load(std::memory_order_acquire)) {
@@ -864,7 +865,7 @@ public:
     if (captureExportEnabled_.load(std::memory_order_relaxed) &&
         !captureExportSuspended_.load(std::memory_order_relaxed) && read.rig->hasA2Gpu) {
       const auto delivery = capture ? capture.block().after : captureDelivery(*read.rig);
-      observeCaptureExportDelivery(*read.rig, delivery);
+      observeCaptureExportDelivery(*read.rig, delivery, armedAtEntry);
     }
   }
 
@@ -1109,9 +1110,13 @@ private:
     if (testCaptureHealthyDelivery_.load(std::memory_order_relaxed)) {
       delivery.gpuBlocks = 1;
       delivery.live = true;
-      delivery.fallbackBlocks = testCaptureFallbackBlocks_.load(std::memory_order_relaxed);
-      delivery.dropouts = testCaptureDropouts_.load(std::memory_order_relaxed);
-      delivery.protectedCpuBlocks = testCaptureProtectedCpuBlocks_.load(std::memory_order_relaxed);
+      const auto side = testCaptureCounterSide_.load(std::memory_order_relaxed);
+      const auto call = testCaptureDeliveryCalls_.fetch_add(1, std::memory_order_relaxed);
+      if (side == 0 || side == 1 + static_cast<int>(call & 1)) {
+        delivery.fallbackBlocks = testCaptureFallbackBlocks_.load(std::memory_order_relaxed);
+        delivery.dropouts = testCaptureDropouts_.load(std::memory_order_relaxed);
+        delivery.protectedCpuBlocks = testCaptureProtectedCpuBlocks_.load(std::memory_order_relaxed);
+      }
       return delivery;
     }
 #endif
@@ -1124,11 +1129,12 @@ private:
     return delivery;
   }
 
-  void observeCaptureExportDelivery(const Rig& rig, a2::CallbackWindow::Delivery delivery) noexcept {
+  void observeCaptureExportDelivery(const Rig& rig, a2::CallbackWindow::Delivery delivery,
+                                    std::uint64_t armedAtEntry) noexcept {
     const auto ready = delivery.live && delivery.gpuBlocks > 0 && !delivery.protectedAudio;
-    if (!ready && captureExportArmedGeneration_.load(std::memory_order_acquire) != 0 &&
-        !callbackWindow_.finished())
-      captureExportWindowFailed_.store(true, std::memory_order_release);
+    if (!ready && armedAtEntry != 0 &&
+        captureExportArmedGeneration_.load(std::memory_order_acquire) == armedAtEntry)
+      callbackWindow_.markFailed();
     captureExportReadyGeneration_.store(ready ? rig.captureGeneration : 0, std::memory_order_release);
   }
 
@@ -1243,10 +1249,8 @@ private:
   std::atomic<bool> captureExportEnabled_{false};
   std::atomic<std::uint64_t> captureExportReadyGeneration_{0};
   std::atomic<std::uint64_t> captureExportArmedGeneration_{0};
-  std::atomic<bool> captureExportWindowFailed_{false};
   std::atomic<bool> captureExportSuspended_{false};
   std::mutex captureExportMutex_;
-  std::condition_variable captureExportWake_;
   std::unique_ptr<A2Capture> captureExportPending_;
   bool captureExportStop_ = false;
   std::thread captureExportThread_;
@@ -1254,11 +1258,14 @@ private:
   std::atomic<int> testCaptureExportFault_{0};
   std::atomic<int> testCaptureExportCaught_{0};
   std::atomic<bool> testCaptureArmPause_{false}, testCaptureArmReached_{false};
-  std::atomic<bool> testCaptureWorkerArmed_{false};
+  std::atomic<bool> testCaptureWorkerArmed_{false}, testCaptureWorkerAttempted_{false},
+      testCaptureWorkerReconciled_{false};
   std::atomic<std::chrono::steady_clock::duration::rep> testCaptureArmDeadlineTicks_{0};
   std::atomic<bool> testCaptureHealthyDelivery_{false};
   std::atomic<std::uint64_t> testCaptureFallbackBlocks_{0}, testCaptureDropouts_{0},
       testCaptureProtectedCpuBlocks_{0};
+  std::atomic<int> testCaptureCounterSide_{0}; // 0 both, 1 before, 2 after.
+  mutable std::atomic<std::uint64_t> testCaptureDeliveryCalls_{0};
   std::atomic<bool> testCapturePostArmPause_{false}, testCapturePostArmReached_{false};
   std::atomic<bool> testCaptureBeforePublishPause_{false}, testCaptureBeforePublishReached_{false};
   std::atomic<bool> testCaptureBeforePublishRefused_{false};

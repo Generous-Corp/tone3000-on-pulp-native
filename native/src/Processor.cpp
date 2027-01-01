@@ -561,7 +561,6 @@ void Processor::queueA2CaptureExport(std::unique_ptr<A2Capture> capture) noexcep
   try {
     std::lock_guard lock(captureExportMutex_);
     if (!captureExportPending_) captureExportPending_ = std::move(capture);
-    captureExportWake_.notify_one();
   } catch (...) {}
 }
 
@@ -573,7 +572,6 @@ void Processor::stopA2CaptureExport() noexcept {
     std::lock_guard lock(captureExportMutex_);
     captureExportStop_ = true;
   }
-  captureExportWake_.notify_one();
   captureExportThread_.join();
 #if !defined(_WIN32)
   if (captureExportDirectoryFd_ >= 0) ::close(captureExportDirectoryFd_);
@@ -593,24 +591,43 @@ void Processor::runA2CaptureExport() noexcept {
     bool armed = false;
     std::unique_ptr<A2Capture> captured;
     const auto started = std::chrono::steady_clock::now();
+    const auto armDeadline = [&]() noexcept {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      const auto overrideTicks = testCaptureArmDeadlineTicks_.load(std::memory_order_acquire);
+      if (overrideTicks > 0)
+        return std::chrono::steady_clock::time_point{std::chrono::steady_clock::duration{overrideTicks}};
+#endif
+      return started + std::chrono::minutes(5);
+    };
     for (;;) {
+      const auto deadline = armDeadline();
       {
-        std::lock_guard lock(captureExportMutex_);
+        std::unique_lock lock(captureExportMutex_, std::defer_lock);
+        while (!lock.try_lock()) {
+          if (std::chrono::steady_clock::now() >= deadline) { warn(); return; }
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         if (captureExportPending_) captured = std::move(captureExportPending_);
         if (captureExportStop_ || captured) break;
       }
       // An opt-in worker cannot wait indefinitely for admission or a live GPU
       // delivery, including while a host activation is suspended. The short
       // override exists only in the headless test.
+      // The same bound covers admission, a suspended activation, collection,
+      // and recovery after an empty window was cancelled by the host.
+      if (armed && captureExportArmedGeneration_.load(std::memory_order_acquire) == 0) {
+        armed = false;
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
-      const auto overrideTicks = testCaptureArmDeadlineTicks_.load(std::memory_order_acquire);
-      const auto deadline = overrideTicks > 0 ?
-          std::chrono::steady_clock::time_point{std::chrono::steady_clock::duration{overrideTicks}} :
-          started + std::chrono::minutes(5);
-#else
-      const auto deadline = started + std::chrono::minutes(5);
+        testCaptureWorkerArmed_.store(false, std::memory_order_release);
+        testCaptureWorkerReconciled_.store(true, std::memory_order_release);
 #endif
-      if (!armed && std::chrono::steady_clock::now() >= deadline) { warn(); return; }
+      }
+      if (std::chrono::steady_clock::now() >= deadline) {
+        if (armed) captured = takeA2Capture(true, deadline);
+        if (captured) break;
+        warn();
+        return;
+      }
       if (!captureExportSuspended_.load(std::memory_order_acquire)) {
         if (!armed) {
           const auto ready = captureExportReadyGeneration_.load(std::memory_order_acquire);
@@ -627,26 +644,26 @@ void Processor::runA2CaptureExport() noexcept {
             armed = now > 0 && armA2Capture(static_cast<std::uint64_t>(now), ready, deadline);
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
             testCaptureWorkerArmed_.store(armed, std::memory_order_release);
+            testCaptureWorkerAttempted_.store(true, std::memory_order_release);
 #endif
           }
-        } else if ((captured = takeA2Capture())) {
+        } else if ((captured = takeA2Capture(false, deadline))) {
           break;
         } else {
           // A host reprepare can cancel an armed window before its first row.
           // In that case there is no partial trace to queue; arm the next rig.
-          std::lock_guard lock(rigMutex_);
-          if (!activeCapture_) armed = false;
+          // No rig lock is needed for cancellation: the lifecycle path clears
+          // this generation after detaching its window under that lock.
+          if (captureExportArmedGeneration_.load(std::memory_order_acquire) == 0) armed = false;
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
           if (!armed) testCaptureWorkerArmed_.store(false, std::memory_order_release);
 #endif
         }
       }
-      std::unique_lock lock(captureExportMutex_);
-      captureExportWake_.wait_for(lock, std::chrono::milliseconds(25), [this] {
-        return captureExportStop_ || captureExportPending_ != nullptr;
-      });
+      std::this_thread::sleep_until(std::min(deadline,
+          std::chrono::steady_clock::now() + std::chrono::milliseconds(25)));
     }
-    if (!captured && armed) captured = takeA2Capture(true);
+    if (!captured && armed) captured = takeA2Capture(true, armDeadline());
     if (!captured || !captured->timing || captured->timing->count == 0) return;
 #if defined(_WIN32)
     return;
@@ -1034,7 +1051,6 @@ bool Processor::armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGen
               return false;
             }
             if (expectedGeneration) {
-              captureExportWindowFailed_.store(false, std::memory_order_release);
               captureExportArmedGeneration_.store(expectedGeneration, std::memory_order_release);
             }
             return true;
@@ -1047,27 +1063,33 @@ bool Processor::armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGen
   }
 #endif
   if (expectedGeneration && !automaticReady()) {
-    captureExportWindowFailed_.store(true, std::memory_order_release);
-    if (callbackWindow_.take(true)) {
+    if (callbackWindow_.rollbackEmpty()) {
       captureExportArmedGeneration_.store(0, std::memory_order_release);
-      captureExportWindowFailed_.store(false, std::memory_order_release);
       return false;
     }
-    // A callback took the published ticket concurrently. The failure now
-    // belongs to this capture, so lifecycle resets and later callbacks
-    // cannot turn the finished window into a healthy export.
-    result->exportArmRaceFailed = true;
+    // A callback owns or has finished the ticket. Preserve every row and
+    // attach the diagnostic verdict only while the window is still writable.
+    callbackWindow_.markFailed();
   }
   activeCapture_ = std::move(result);
   return true;
 }
 
-std::unique_ptr<Processor::A2Capture> Processor::takeA2Capture(bool includePartial) {
-  std::lock_guard lock(rigMutex_);
+std::unique_ptr<Processor::A2Capture> Processor::takeA2Capture(
+    bool includePartial, std::chrono::steady_clock::time_point deadline) {
+  std::unique_lock lock(rigMutex_, std::defer_lock);
+  if (deadline == std::chrono::steady_clock::time_point::max()) {
+    lock.lock();
+  } else {
+    while (!lock.try_lock()) {
+      if (std::chrono::steady_clock::now() >= deadline) return {};
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
   auto snapshot = callbackWindow_.take(includePartial);
   if (!snapshot) return {};
   captureExportArmedGeneration_.store(0, std::memory_order_release);
-  activeCapture_->exportArmRaceFailed |= captureExportWindowFailed_.exchange(false, std::memory_order_acq_rel);
+  activeCapture_->exportWindowFailed = snapshot->failed;
   activeCapture_->singleRig = snapshot->count != 0 &&
       std::all_of(snapshot->blocks.begin(), snapshot->blocks.begin() + snapshot->count,
                   [&](const auto& row) { return row.rigGeneration == activeCapture_->rigGeneration; });
@@ -1080,7 +1102,6 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2Capture(bool includeParti
 void Processor::cancelA2Capture() {
   callbackWindow_.take(true);
   captureExportArmedGeneration_.store(0, std::memory_order_release);
-  captureExportWindowFailed_.store(false, std::memory_order_release);
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
   testCaptureWorkerArmed_.store(false, std::memory_order_release);
 #endif

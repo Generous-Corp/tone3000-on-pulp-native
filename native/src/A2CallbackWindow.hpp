@@ -76,18 +76,41 @@ public:
     std::size_t target = 0;
     std::uint32_t rate = 0;
     std::uint32_t frames = 0;
+    bool failed = false; // Frozen in the same transition that detaches the window.
     std::array<Block, capacity> blocks{};
   };
 
 private:
-  // The armed state is a fresh ticket. If control cancels and re-arms
-  // while the writer reads its clock, that writer cannot enter the new window.
-  using Ticket = std::uint64_t;
-  enum State : Ticket { empty, control, writing, complete, firstTicket };
-  static_assert(std::atomic<Ticket>::is_always_lock_free);
-  std::atomic<Ticket> state_{empty};
-  Ticket ticket_ = firstTicket - 1; // Only accessed under control or writing.
+  // The entire lifecycle, ticket and failure verdict travel in one lock-free
+  // word. A callback with an old ticket cannot enter a rearmed window. Once
+  // Complete or Taken is published, no callback can change its verdict.
+  using Word = std::uint64_t;
+  enum class Phase : Word { Idle, Control, ArmedEmpty, ArmedPartial, Writing, Complete, Taken };
+  static constexpr Word phaseMask = 7;
+  static constexpr Word failureBit = 8;
+  static constexpr unsigned ticketShift = 4;
+  static constexpr Word encode(Word ticket, Phase phase, bool failed = false) noexcept {
+    return (ticket << ticketShift) | static_cast<Word>(phase) | (failed ? failureBit : 0);
+  }
+  static constexpr Phase phase(Word word) noexcept { return static_cast<Phase>(word & phaseMask); }
+  static constexpr bool failed(Word word) noexcept { return (word & failureBit) != 0; }
+  static constexpr Word ticket(Word word) noexcept { return word >> ticketShift; }
+  static_assert(std::atomic<Word>::is_always_lock_free);
+  std::atomic<Word> state_{encode(0, Phase::Idle)};
+  Word ticket_ = 0; // Control thread only; never reused.
   std::unique_ptr<Window> window_;
+
+  void finishWriting(bool wrote) noexcept {
+    if (wrote) ++window_->count;
+    auto current = state_.load(std::memory_order_relaxed);
+    for (;;) {
+      const auto nextPhase = window_->count == window_->target ? Phase::Complete :
+          window_->count == 0 ? Phase::ArmedEmpty : Phase::ArmedPartial;
+      const auto next = encode(ticket(current), nextPhase, failed(current));
+      if (state_.compare_exchange_weak(current, next, std::memory_order_release,
+                                       std::memory_order_relaxed)) return;
+    }
+  }
 
 public:
   // Control thread. Allocate and touch all storage before publishing it.
@@ -102,20 +125,21 @@ public:
     next->rate = rate;
     next->frames = frames;
     next->target = rate == 44100 ? capacity : 512;
-    Ticket expected = empty;
-    if (!state_.compare_exchange_strong(expected, control, std::memory_order_acquire)) return false;
-    if (ticket_ == UINT64_MAX) {
-      state_.store(empty, std::memory_order_release);
+    Word expected = encode(0, Phase::Idle);
+    if (!state_.compare_exchange_strong(expected, encode(0, Phase::Control),
+                                        std::memory_order_acquire)) return false;
+    if (ticket_ == (UINT64_MAX >> ticketShift)) {
+      state_.store(encode(0, Phase::Idle), std::memory_order_release);
       return false;
     }
     ++ticket_;
     window_ = std::move(next);
     if (!beforePublish()) {
       window_.reset();
-      state_.store(empty, std::memory_order_release);
+      state_.store(encode(0, Phase::Idle), std::memory_order_release);
       return false;
     }
-    state_.store(ticket_, std::memory_order_release);
+    state_.store(encode(ticket_, Phase::ArmedEmpty), std::memory_order_release);
     return true;
   }
   bool arm(std::uint64_t earliestNs, std::uint32_t rate, std::uint32_t frames) {
@@ -126,15 +150,55 @@ public:
   // Never wait for a callback or free its storage from the audio thread.
   std::unique_ptr<Window> take(bool includePartial = false) noexcept {
     auto expected = state_.load(std::memory_order_relaxed);
-    if (expected != complete && !(includePartial && expected >= firstTicket)) return {};
-    if (!state_.compare_exchange_strong(expected, control, std::memory_order_acquire)) return {};
+    const auto observedTicket = ticket(expected);
+    for (;;) {
+      const auto currentPhase = phase(expected);
+      if (ticket(expected) != observedTicket ||
+          (currentPhase != Phase::Complete &&
+           !(includePartial && (currentPhase == Phase::ArmedEmpty || currentPhase == Phase::ArmedPartial))))
+        return {};
+      if (state_.compare_exchange_weak(expected, encode(observedTicket, Phase::Taken, failed(expected)),
+                                       std::memory_order_acquire, std::memory_order_relaxed)) break;
+    }
+    window_->failed = failed(expected);
     auto result = std::move(window_);
-    state_.store(empty, std::memory_order_release);
+    state_.store(encode(0, Phase::Idle), std::memory_order_release);
     return result;
   }
 
-  bool idle() const noexcept { return state_.load(std::memory_order_relaxed) == empty; }
-  bool finished() const noexcept { return state_.load(std::memory_order_acquire) == complete; }
+  // Post-publication rollback may discard only a demonstrably empty window.
+  // A writer or completed callback keeps its rows for diagnostic export.
+  bool rollbackEmpty() noexcept {
+    auto expected = state_.load(std::memory_order_acquire);
+    const auto observedTicket = ticket(expected);
+    while (phase(expected) == Phase::ArmedEmpty && ticket(expected) == observedTicket) {
+      if (state_.compare_exchange_weak(expected, encode(0, Phase::Idle),
+                                       std::memory_order_acq_rel, std::memory_order_acquire)) {
+        window_.reset();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void markFailed() noexcept {
+    auto current = state_.load(std::memory_order_acquire);
+    for (;;) {
+      const auto currentPhase = phase(current);
+      if (currentPhase != Phase::ArmedEmpty && currentPhase != Phase::ArmedPartial &&
+          currentPhase != Phase::Writing) return;
+      if (failed(current)) return;
+      if (state_.compare_exchange_weak(current, current | failureBit,
+                                       std::memory_order_acq_rel, std::memory_order_acquire)) return;
+    }
+  }
+
+  bool idle() const noexcept { return phase(state_.load(std::memory_order_relaxed)) == Phase::Idle; }
+  bool finished() const noexcept { return phase(state_.load(std::memory_order_acquire)) == Phase::Complete; }
+  bool completedFailed() const noexcept {
+    const auto current = state_.load(std::memory_order_acquire);
+    return phase(current) == Phase::Complete && failed(current);
+  }
 
   // One audio writer. The token remains on the callback stack. An early
   // return keeps an invalid entry instead of silently skipping a callback.
@@ -145,13 +209,10 @@ public:
   public:
     Writer(const Writer&) = delete;
     Writer& operator=(const Writer&) = delete;
+    Writer(Writer&& other) noexcept : owner_(std::exchange(other.owner_, nullptr)) {}
+    Writer& operator=(Writer&&) = delete;
     ~Writer() {
-      if (owner_) {
-        auto& window = *owner_->window_;
-        ++window.count;
-        owner_->state_.store(window.count == window.target ? Ticket{complete} : owner_->ticket_,
-                             std::memory_order_release);
-      }
+      if (owner_) owner_->finishWriting(true);
     }
     explicit operator bool() const noexcept { return owner_ != nullptr; }
     Block& block() const noexcept {
@@ -164,18 +225,25 @@ public:
   Writer begin(Clock now) noexcept {
     static_assert(std::is_nothrow_invocable_r_v<std::uint64_t, Clock&>);
     auto expected = state_.load(std::memory_order_relaxed);
-    if (expected < firstTicket) return Writer(nullptr);
+    if (phase(expected) != Phase::ArmedEmpty && phase(expected) != Phase::ArmedPartial)
+      return Writer(nullptr);
+    const auto observedTicket = ticket(expected);
     const std::uint64_t startNs = now();
     // A zero reading (the stop stamp) is refused before the window is touched. arm() never accepts zero, so it
     // could never start a block, and taking the writing state first would let a control-thread take() see nothing.
     if (!startNs) return Writer(nullptr);
-    if (!state_.compare_exchange_strong(expected, writing, std::memory_order_acquire))
-      return Writer(nullptr);
+    for (;;) {
+      if (ticket(expected) != observedTicket ||
+          (phase(expected) != Phase::ArmedEmpty && phase(expected) != Phase::ArmedPartial))
+        return Writer(nullptr);
+      if (state_.compare_exchange_weak(expected, encode(ticket(expected), Phase::Writing, failed(expected)),
+                                       std::memory_order_acquire, std::memory_order_relaxed)) break;
+    }
 #if defined(T3K_TEST_WINDOW_HOOK)
     T3K_TEST_WINDOW_HOOK();  // Tests only: a synchronous observation point while the writer holds the window.
 #endif
     if (startNs < window_->earliestNs) {
-      state_.store(ticket_, std::memory_order_release);
+      finishWriting(false);
       return Writer(nullptr);
     }
     window_->blocks[window_->count].startNs = startNs;

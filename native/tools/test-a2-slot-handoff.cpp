@@ -226,6 +226,12 @@ struct NamStageTestAccess {
   static bool captureArmed(const Processor& p) {
     return p.testCaptureWorkerArmed_.load(std::memory_order_acquire);
   }
+  static bool captureWorkerAttempted(const Processor& p) {
+    return p.testCaptureWorkerAttempted_.load(std::memory_order_acquire);
+  }
+  static bool captureWorkerReconciled(const Processor& p) {
+    return p.testCaptureWorkerReconciled_.load(std::memory_order_acquire);
+  }
   static bool captureWorkerEnabled(const Processor& p) {
     return p.captureExportEnabled_.load(std::memory_order_acquire);
   }
@@ -245,6 +251,10 @@ struct NamStageTestAccess {
     p.testCaptureProtectedCpuBlocks_.store(protectedCpu, std::memory_order_release);
     p.testCaptureHealthyDelivery_.store(enabled, std::memory_order_release);
   }
+  static void captureCounterSide(Processor& p, int side) {
+    p.testCaptureCounterSide_.store(side, std::memory_order_release);
+    p.testCaptureDeliveryCalls_.store(0, std::memory_order_release);
+  }
   static void capturePostArmPause(Processor& p, bool pause) {
     p.testCapturePostArmPause_.store(pause, std::memory_order_release);
   }
@@ -263,6 +273,9 @@ struct NamStageTestAccess {
   static bool captureWindowIdle(const Processor& p) { return p.callbackWindow_.idle(); }
   static std::unique_lock<std::mutex> holdCaptureRig(Processor& p) {
     return std::unique_lock<std::mutex>(p.rigMutex_);
+  }
+  static std::unique_lock<std::mutex> holdCaptureExportQueue(Processor& p) {
+    return std::unique_lock<std::mutex>(p.captureExportMutex_);
   }
   static void captureWriterPause(Processor& p, bool pause) {
     p.testCaptureWriterPause_.store(pause, std::memory_order_release);
@@ -285,7 +298,8 @@ struct NamStageTestAccess {
   static void observeCaptureDeliveryForTest(Processor& p, t3k::a2::CallbackWindow::Delivery delivery) {
     std::lock_guard lock(p.rigMutex_);
     if (!p.rig_->captureGeneration) p.rig_->captureGeneration = ++p.captureGeneration_;
-    p.observeCaptureExportDelivery(*p.rig_, delivery);
+    p.observeCaptureExportDelivery(*p.rig_, delivery,
+        p.captureExportArmedGeneration_.load(std::memory_order_acquire));
   }
   static void cancelCapture(Processor& p) {
     std::lock_guard lock(p.rigMutex_);
@@ -2446,8 +2460,18 @@ void startObservedForResume(Host& host, const Bytes& bytes, bool pauseCapture = 
   // The headless provider does not emit SDK GPU delivery. Supply a clearly
   // synthetic positive callback observation solely for export plumbing tests.
   if (synthesizeCaptureReady && Access::captureWorkerRunning(p)) {
+    const bool faultPending = Access::pendingCaptureExportFault(p) != 0;
     Access::observeCaptureDeliveryForTest(p, {.gpuBlocks = 1, .live = true});
-    if (!pauseCapture && waitAfterDelivery) std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    if (!pauseCapture && waitAfterDelivery) {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+      while (!Access::captureArmed(p) &&
+             !(faultPending && Access::pendingCaptureExportFault(p) == 0) &&
+             std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      check(Access::captureArmed(p) ||
+            (faultPending && Access::pendingCaptureExportFault(p) == 0),
+            "opt-in worker did not acknowledge synthetic readiness");
+    }
   }
 }
 
@@ -2799,8 +2823,11 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     check(Access::captureArmReached(processor), "worker did not reach delayed arm checkpoint");
     Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = false});
     Access::pauseCaptureArm(processor, false);
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    check(!Access::captureArmed(processor), "cleared readiness armed through the worker race");
+    const auto refusedBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (!Access::captureWorkerAttempted(processor) && std::chrono::steady_clock::now() < refusedBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    check(Access::captureWorkerAttempted(processor) && !Access::captureArmed(processor),
+          "cleared readiness armed through the worker race");
     Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 2, .live = true});
     awaitArmed(processor, "worker did not arm after positive live delivery");
   }
@@ -2843,6 +2870,81 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     held.unlock();
     check(refused && std::filesystem::is_empty(directory),
           "rig mutex contention exceeded the production arm deadline");
+  }
+  // Astra: release of a zero-row armed window while suspended must reconcile
+  // cancellation without reactivation, then terminate at the same deadline.
+  {
+    const auto directory = base.string() + "-suspended-empty-cancel";
+    std::filesystem::create_directories(directory);
+    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+    Host host(createTone3000Vst3);
+    unsetenv("TONE3000_A2_CAPTURE_DIR");
+    startObservedForResume(host, bytes, true, false);
+    auto& processor = static_cast<Processor&>(*host.processor());
+    Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
+    Access::suspendCaptureWorker(processor, false);
+    awaitArmed(processor, "zero-row worker did not arm before suspended cancellation");
+    Access::suspendCaptureWorker(processor, true);
+    host.release();
+    Access::captureArmDeadlineMs(processor, 400);
+    const auto reconciledBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    while (!Access::captureWorkerReconciled(processor) && std::chrono::steady_clock::now() < reconciledBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    check(Access::captureWorkerReconciled(processor) && !Access::captureArmed(processor) &&
+          Access::captureWindowIdle(processor),
+          "suspended empty release left the worker armed");
+    const auto refusedBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (Access::captureWorkerEnabled(processor) && std::chrono::steady_clock::now() < refusedBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    check(!Access::captureWorkerEnabled(processor) && std::filesystem::is_empty(directory),
+          "suspended empty release exceeded the worker deadline");
+  }
+  // A stalled lifecycle queue mutex is also bounded by the worker deadline.
+  {
+    const auto directory = base.string() + "-queue-lock-timeout";
+    std::filesystem::create_directories(directory);
+    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+    Host host(createTone3000Vst3);
+    unsetenv("TONE3000_A2_CAPTURE_DIR");
+    auto& processor = static_cast<Processor&>(*host.processor());
+    Access::captureArmDeadlineMs(processor, 150);
+    auto held = Access::holdCaptureExportQueue(processor);
+    const auto refusedBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (Access::captureWorkerEnabled(processor) && std::chrono::steady_clock::now() < refusedBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const bool bounded = !Access::captureWorkerEnabled(processor);
+    held.unlock();
+    check(bounded && std::filesystem::is_empty(directory),
+          "export queue lock exceeded the worker deadline");
+  }
+  // A completed armed window waiting on a contended rig mutex must also stop
+  // at the same deadline. The rows remain available for later control take.
+  {
+    const auto directory = base.string() + "-collection-lock-timeout";
+    std::filesystem::create_directories(directory);
+    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+    Host host(createTone3000Vst3);
+    unsetenv("TONE3000_A2_CAPTURE_DIR");
+    startObservedForResume(host, bytes, true, false);
+    auto& processor = static_cast<Processor&>(*host.processor());
+    Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
+    Access::suspendCaptureWorker(processor, false);
+    awaitArmed(processor, "collection lock control did not arm");
+    Access::captureHealthyDelivery(processor, true);
+    Access::suspendCaptureWorker(processor, true);
+    for (int block = 0; block < 512; ++block) processHostBlock(host, 64);
+    auto held = Access::holdCaptureRig(processor);
+    Access::captureArmDeadlineMs(processor, 150);
+    Access::suspendCaptureWorker(processor, false);
+    const auto refusedBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (Access::captureWorkerEnabled(processor) && std::chrono::steady_clock::now() < refusedBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const bool bounded = !Access::captureWorkerEnabled(processor);
+    held.unlock();
+    auto retained = processor.takeA2Capture();
+    check(bounded && retained && retained->timing && retained->timing->count == 512 &&
+          std::filesystem::is_empty(directory),
+          "armed collection rig lock exceeded deadline or discarded rows");
   }
   // Clear readiness after window allocation but before its ticket is
   // published. The worker must refuse without ever exposing a ticket.
@@ -3014,10 +3116,9 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
           "Format export did not preserve the raw 512-callback window");
   }
 #if !defined(_WIN32)
-  // A synthetic delivery override makes the complete filename decision
-  // observable through the actual format worker. Constant nonzero counters
-  // must not be mistaken for healthy merely because they never increment.
-  for (int fault = 0; fault < 6; ++fault) {
+  // Each of the six counter checks gets a separate before/after fault so
+  // removing any one check changes the actual worker's output filename.
+  for (int fault = 0; fault < 7; ++fault) {
     const auto directory = base.string() + "-filename-" + std::to_string(fault);
     std::filesystem::create_directories(directory);
     setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
@@ -3025,21 +3126,18 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     unsetenv("TONE3000_A2_CAPTURE_DIR");
     startObservedForResume(host, bytes, true, false);
     auto& processor = static_cast<Processor&>(*host.processor());
-    Access::captureHealthyDelivery(processor, true, fault == 1, fault == 2, fault == 3);
+    Access::captureHealthyDelivery(processor, true, fault == 1 || fault == 2,
+                                   fault == 3 || fault == 4, fault == 5 || fault == 6);
     Access::suspendCaptureWorker(processor, false);
     processHostBlock(host, 64); // First positive live delivery promotes the worker.
     awaitArmed(processor, "Synthetic healthy delivery did not arm the format worker");
-    if (fault >= 4) {
-      Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = false});
-      Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
-    }
-    if (fault == 0 || fault == 5) Access::suspendCaptureWorker(processor, true);
+    Access::captureCounterSide(processor, fault == 0 ? 0 : 1 + ((fault - 1) & 1));
+    if (fault == 0) Access::suspendCaptureWorker(processor, true);
     for (int block = 0; block < 512; ++block) processHostBlock(host, 64);
     if (fault == 0) {
       Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = false});
       Access::suspendCaptureWorker(processor, false);
     }
-    if (fault == 5) processor.release(); // Verdict survives lifecycle detachment.
     const auto expected = fault ? "raw.failed.json" : "raw.json";
     std::filesystem::path output;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -3053,15 +3151,18 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     check(!output.empty(), "Complete healthy/failed trace got the wrong export filename");
     std::ifstream input(output, std::ios::binary);
     const auto raw = nlohmann::json::parse(input);
+    const auto& first = raw.at("callbacks").at(0);
     check(raw.at("callback_count") == 512 && raw.at("callbacks").size() == 512 &&
-          raw.at("callbacks").at(0).at("before").at("fallback_blocks") == static_cast<int>(fault == 1) &&
-          raw.at("callbacks").at(0).at("before").at("dropouts") == static_cast<int>(fault == 2) &&
-          raw.at("callbacks").at(0).at("before").at("protected_cpu_blocks") == static_cast<int>(fault == 3),
+          first.at("before").at("fallback_blocks") == static_cast<int>(fault == 1) &&
+          first.at("after").at("fallback_blocks") == static_cast<int>(fault == 2) &&
+          first.at("before").at("dropouts") == static_cast<int>(fault == 3) &&
+          first.at("after").at("dropouts") == static_cast<int>(fault == 4) &&
+          first.at("before").at("protected_cpu_blocks") == static_cast<int>(fault == 5) &&
+          first.at("after").at("protected_cpu_blocks") == static_cast<int>(fault == 6),
           "Filename control did not preserve the planted counter");
   }
-  // Interleave one real callback with the post-publication readiness check.
-  // take(true) cannot detach while the callback writes; the retained capture
-  // must carry an irrevocable diagnostic verdict through completion.
+  // Astra: the raced callback finishes before the post-publication rollback.
+  // A partial nonempty window may be failed, but its first row cannot vanish.
   {
     const auto directory = base.string() + "-ticket-race";
     std::filesystem::create_directories(directory);
@@ -3086,11 +3187,11 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
     std::thread writer([&] { processHostBlock(host, 64); });
     const bool writerReached = reached([&] { return Access::captureWriterReached(processor); },
                                        std::chrono::milliseconds(500));
+    Access::captureWriterPause(processor, false);
+    writer.join();
     Access::clearCaptureReadyForTest(processor);
     Access::capturePostArmPause(processor, false);
     const bool workerReturned = waitForArmed(processor, std::chrono::milliseconds(500));
-    Access::captureWriterPause(processor, false);
-    writer.join();
     check(writerReached && workerReturned, "Concurrent callback did not retain the raced capture");
     for (int block = 1; block < 512; ++block) processHostBlock(host, 64);
     std::filesystem::path failed;

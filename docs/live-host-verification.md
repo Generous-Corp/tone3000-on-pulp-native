@@ -658,7 +658,9 @@ The opt-in worker takes one 588-callback window at 44.1 kHz or 512 callbacks
 at 48/96 kHz after a prepared, admitted single A2 rig, confirmed host shape
 and a callback that actually observed live GPU delivery with a positive GPU
 count. The worker consumes one nonzero published rig generation and refuses
-admission if it has not armed within five minutes; the provider's delivery path
+admission or collection if it has not finished within five minutes, including
+while the host has suspended an empty window or the rig lock is contended.
+The provider's delivery path
 state stays on the audio thread. Each single instance starts at its own next
 callback after live delivery. `TONE3000_A2_CAPTURE_START_SAMPLE` and the older
 `TONE3000_A2_CAPTURE_START_NS` are retired: setting either variable refuses
@@ -671,6 +673,10 @@ A release, reprepare or destruction
 can preserve a shorter nonempty window. Zero-row lifecycle handoffs are
 discarded so the next activation can arm. A raw file carries model and
 calibration identity, delivery counters and callback entry/exit observations.
+The callback window carries its failure verdict with its lifecycle: completion
+freezes that verdict, collection transfers it with the rows, and a late
+callback cannot change it. Post-publication cancellation discards only an
+empty window; a raced writer's rows remain diagnostic evidence.
 It always has `schedule_valid: false`. Host time and validity remain raw;
 neither a host timestamp nor the first observed entry is a scheduled start.
 

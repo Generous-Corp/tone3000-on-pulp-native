@@ -43,6 +43,118 @@ void require(bool condition, const char* message) {
   if (!condition) throw std::runtime_error(message);
 }
 
+void checkWindowStateInterleavings() {
+  using Recorder = t3k::a2::CallbackWindow;
+  const auto at = [](std::uint64_t stamp) { return [stamp]() noexcept { return stamp; }; };
+  // Enumerate all 7! event orders. The first 511 rows make the held writer
+  // the completion callback when it reaches the armed window.
+  std::array<int, 7> order{0, 1, 2, 3, 4, 5, 6};
+  std::size_t orders = 0;
+  do {
+    Recorder window;
+    std::unique_ptr<Recorder::Writer> writer;
+    std::vector<std::unique_ptr<Recorder::Window>> detached;
+    bool accepted = false, sawComplete = false, completeFailed = false;
+    for (const int event : order) {
+      switch (event) {
+      case 0: { // Callback write step.
+        auto candidate = std::make_unique<Recorder::Writer>(window.begin(at(2)));
+        if (*candidate) { accepted = true; writer = std::move(candidate); }
+        break;
+      }
+      case 1: writer.reset(); break; // Callback complete.
+      case 2: window.markFailed(); break; // Readiness clear.
+      case 3: // Worker publish.
+        require(window.arm(1, 48000, 128), "interleaving publication failed");
+        for (int row = 0; row < 511; ++row) {
+          auto seed = window.begin(at(2));
+          require(static_cast<bool>(seed), "interleaving seed row was lost");
+        }
+        break;
+      case 4: // Worker take.
+      case 5: { // Release or reprepare detachment.
+        auto result = window.take(true);
+        if (result) detached.push_back(std::move(result));
+        break;
+      }
+      case 6: window.markFailed(); break; // Late nonlive callback.
+      }
+      if (window.finished()) {
+        if (!sawComplete) { completeFailed = window.completedFailed(); sawComplete = true; }
+        else require(window.completedFailed() == completeFailed,
+                     "a completed verdict changed before collection");
+      }
+    }
+    writer.reset();
+    if (auto last = window.take(true)) detached.push_back(std::move(last));
+    require(window.idle() && !window.take(true), "window state remained stuck after all event orders");
+    std::size_t retained = 0;
+    for (const auto& result : detached) {
+      retained += result->count;
+      require(result->count <= result->target &&
+                  (result->count != result->target || !result->failed || !sawComplete || completeFailed),
+              "detached completion gained a late failed verdict");
+      if (sawComplete && result->count == result->target)
+        require(result->failed == completeFailed, "detached completed verdict changed");
+    }
+    require(retained == 511 + static_cast<std::size_t>(accepted), "completed callback rows were lost");
+    ++orders;
+  } while (std::next_permutation(order.begin(), order.end()));
+  require(orders == 5040, "not every callback/control ordering was checked");
+
+  // Astra: completion -> collection -> late nonlive callback cannot fail a healthy capture.
+  {
+    Recorder window;
+    require(window.arm(1, 48000, 128), "completion-freeze arm failed");
+    for (int i = 0; i < 512; ++i) { auto writer = window.begin(at(2)); require(bool(writer), "completion row"); }
+    require(window.finished() && !window.completedFailed(), "healthy completion was not published");
+    auto taken = window.take();
+    window.markFailed();
+    require(taken && taken->count == 512 && !taken->failed && window.idle(),
+            "completion -> take -> late callback changed the verdict");
+  }
+  // Astra: rollback after a raced writer or a completed callback must retain rows.
+  for (const bool completeBeforeRollback : {false, true}) {
+    Recorder window;
+    require(window.arm(1, 48000, 128), "rollback arm failed");
+    for (int i = 0; i < 511; ++i) { auto seed = window.begin(at(2)); require(bool(seed), "rollback seed"); }
+    {
+      auto writer = window.begin(at(2));
+      require(bool(writer), "rollback writer did not acquire the ticket");
+      if (!completeBeforeRollback) {
+        window.markFailed();
+        require(!window.rollbackEmpty(), "rollback discarded an owned callback");
+      }
+    }
+    if (completeBeforeRollback)
+      require(!window.rollbackEmpty(), "rollback discarded a completed callback");
+    auto taken = window.take();
+    require(taken && taken->count == 512 && taken->failed == !completeBeforeRollback,
+            "raced callback rows or the completion verdict were lost");
+  }
+  {
+    Recorder window;
+    require(window.arm(1, 48000, 128), "partial rollback arm failed");
+    { auto writer = window.begin(at(2)); require(bool(writer), "partial rollback writer failed"); }
+    require(!window.rollbackEmpty(), "rollback discarded an already finished partial callback");
+    auto partial = window.take(true);
+    require(partial && partial->count == 1 && window.idle(),
+            "partial callback was not collectable after refused rollback");
+  }
+  // Astra: a ticket cannot be observed before the final publication check.
+  {
+    Recorder window;
+    bool visible = false;
+    require(!window.arm(1, 48000, 128, [&]() noexcept {
+      visible = bool(window.begin(at(2)));
+      return false;
+    }) && !visible && window.idle() && !window.take(true),
+            "prepublication callback observed a refused ticket");
+    require(window.arm(1, 48000, 128) && window.rollbackEmpty() && window.idle(),
+            "empty-only rollback left a ticket armed");
+  }
+}
+
 void checkCallbackWindows() {
   using Recorder = t3k::a2::CallbackWindow;
   const auto at = [](std::uint64_t stamp) { return [stamp]() noexcept { return stamp; }; };
@@ -1114,6 +1226,7 @@ void checkCell(const CellExpectation& cell) {
 } // namespace
 
 int main() try {
+  checkWindowStateInterleavings();
   checkCallbackWindows();
   checkCallbackHandoff();
   std::cout << "A2 callback window storage passed for four independent lanes at all nine shapes\n";
