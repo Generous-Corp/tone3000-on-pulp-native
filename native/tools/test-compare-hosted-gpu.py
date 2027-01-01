@@ -11,7 +11,9 @@ import wave
 from pathlib import Path
 from unittest.mock import patch
 
-matrix = runpy.run_path(str(Path(__file__).with_name("compare-hosted-gpu.py")))["main"]
+driver = runpy.run_path(str(Path(__file__).with_name("compare-hosted-gpu.py")))
+matrix = driver["main"]
+classify_workload = driver["classify_workload"]
 
 
 class MatrixTest(unittest.TestCase):
@@ -20,7 +22,7 @@ class MatrixTest(unittest.TestCase):
                  first_delay_ns=1, final_delay_ns=1, extra_budget_ns=0,
                  mutate_after_validation=None, deadline_change=None, input_path=None, model_path=None,
                  captured_inputs=None, zero_callback=False, captured_environments=None,
-                 metrics_change=None):
+                 metrics_change=None, captured_summary=None):
         def render(cmd, stdout, **kwargs):
             wav, timing = Path(cmd[3]), Path(cmd[4])
             if captured_environments is not None:
@@ -92,7 +94,12 @@ class MatrixTest(unittest.TestCase):
                            validate_stereo_48k_input=(mutate_after_validation or (lambda _: frames))), \
                 patch.object(sys, "argv", ["matrix", __file__, str(model_path or __file__),
                                            str(input_path or __file__), tmp]):
-            matrix()
+            try:
+                matrix()
+            except BaseException:
+                if captured_summary is not None:
+                    captured_summary.append((Path(tmp) / "summary.json").exists())
+                raise
             return json.loads((Path(tmp) / "summary.json").read_text(), parse_constant=self.fail)
 
     def test_exact_residual_is_strict_json(self):
@@ -122,14 +129,83 @@ class MatrixTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "missing or invalid process metrics"):
             self.exercise(metrics_change=remove_cpu)
 
-    def test_invalid_process_metric_types_and_sign_fail_closed(self):
-        for value in (1.25, "1000", True, -1):
+    def test_invalid_process_metric_types_sign_and_zero_fail_closed(self):
+        for value in (1.25, "1000", True, 0, -1):
             with self.subTest(value=repr(value)):
                 def mutate(metrics, value=value):
                     metrics["render_process_cpu_us"] = value
 
                 with self.assertRaisesRegex(SystemExit, "missing or invalid process metrics"):
                     self.exercise(metrics_change=mutate)
+
+    def test_invalid_optional_gpu_execution_metric_fails_closed(self):
+        for value in (0, 1.25, "1000", True, -1):
+            with self.subTest(value=repr(value)):
+                def mutate(metrics, value=value):
+                    metrics["gpu_execution_time_us"] = value
+
+                with self.assertRaisesRegex(SystemExit, "invalid GPU execution metric"):
+                    self.exercise(metrics_change=mutate)
+
+    def test_every_cell_has_an_explicit_workload_verdict_and_scope(self):
+        summary = self.exercise()
+        self.assertEqual(summary["schema_version"], 2)
+        self.assertFalse(summary["evidence"]["realtime_claim"])
+        self.assertFalse(summary["evidence"]["a2_claim"])
+        self.assertEqual(summary["decision_counts"], {"GPU useful": 0,
+                                                        "GPU not useful": 0,
+                                                        "inconclusive": 6})
+        for cell in summary["cells"]:
+            verdict = cell["workload_verdict"]
+            self.assertIn(verdict["decision"], {"GPU useful", "GPU not useful", "inconclusive"})
+            self.assertEqual(verdict["model_sharing"], "unmeasured")
+            self.assertIsNone(verdict["model_load_count"])
+            self.assertIn("process_cpu_us", verdict["delta"])
+
+    def test_verdict_requires_aggregate_cpu_win_for_positive_gpu_result(self):
+        summary = self.exercise()
+        cell = summary["cells"][0]
+        for run in cell["runs"]:
+            if run["mode"] == "cpu":
+                run["render_process_cpu_us"] = 2000
+                run["callback_p95_us"] = 800
+            else:
+                run["render_process_cpu_us"] = 1000
+                run["callback_p95_us"] = 900
+                run["gpu_execution_time_us"] = 100
+        verdict = classify_workload(cell, 500)
+        self.assertEqual(verdict["decision"], "GPU useful")
+        self.assertIn("lower_aggregate_process_cpu", verdict["reasons"])
+
+    def test_lower_callback_p95_with_higher_process_cpu_is_inconclusive(self):
+        summary = self.exercise()
+        cell = summary["cells"][0]
+        for run in cell["runs"]:
+            if run["mode"] == "cpu":
+                run["render_process_cpu_us"] = 1000
+                run["callback_p95_us"] = 900
+            else:
+                run["render_process_cpu_us"] = 2000
+                run["callback_p95_us"] = 700
+        verdict = classify_workload(cell, 500)
+        self.assertEqual(verdict["decision"], "inconclusive")
+        self.assertIn("lower_callback_p95_but_no_aggregate_process_cpu_win", verdict["reasons"])
+
+    def test_gpu_failed_runtime_gate_is_explicitly_not_useful(self):
+        summary = self.exercise()
+        cell = summary["cells"][0]
+        cell["runs"][1]["deadline_misses"] = 1
+        verdict = classify_workload(cell, 500)
+        self.assertEqual(verdict["decision"], "GPU not useful")
+        self.assertIn("gpu_failed_realtime_gate_or_used_fallback", verdict["reasons"])
+
+    def test_failed_matrix_is_fail_closed_without_a_summary(self):
+        captured = []
+        with self.assertRaisesRegex(SystemExit, "callback deadline gate failed"):
+            self.exercise(lambda path, log: log.replace("callback_overruns=0", "callback_overruns=1")
+                          if path == "1inst-32frames-cpu-1.wav" else log,
+                          captured_summary=captured)
+        self.assertEqual(captured, [False])
 
     def test_each_paced_trial_ignores_inherited_trace_path(self):
         environments = []

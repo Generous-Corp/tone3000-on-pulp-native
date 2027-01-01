@@ -112,6 +112,32 @@ Do not collapse these rows into a single “GPU is faster” headline. The first
 row concerns callback headroom, the second concerns a failed realtime scale,
 and the last two concern offline throughput with different audio gates.
 
+### Machine-readable decision output
+
+`native/tools/compare-hosted-gpu.py` writes `summary.json` with
+`schema_version: 2`. Every one/four-instance and 32/64/128-frame cell has a
+`workload_verdict` object containing `decision`, exact reasons, median process
+CPU and peak RSS for both modes, callback p95/p99/max values, latency delta, and
+the duration represented by the fixture. The top-level `decision_counts` makes
+it easy for a report or CI job to show how many cases were useful, rejected, or
+inconclusive without interpreting a timing column by hand.
+
+The driver emits **GPU useful** only when the aligned audio and A/A gates pass,
+the CPU and GPU runtime gates pass without fallback, the GPU added latency is
+within the 384-sample A1 contract, and aggregate process CPU is lower than the
+CPU control. A lower callback p95 with higher aggregate process CPU is
+**inconclusive**. When a completed cell is evaluated with a failed GPU runtime
+gate, it is **GPU not useful** for that workload. Each result states that model
+sharing is unmeasured and that the evidence is a paced-headless A1 diagnostic.
+It never implies A2 support or live DAW performance. The runner accepts
+optional renderer-provided GPU
+execution time, but model-load count remains unmeasured. Captures without the
+GPU timing field remain **inconclusive** until that instrumentation is
+provided. A malformed or failed cell aborts the run without writing a summary,
+preserving the fail-closed matrix gate. The
+runner rejects missing, malformed, zero or negative process CPU/RSS metrics
+before producing a verdict.
+
 ## Comparisons to ship with the evaluation
 
 | Comparison | Fixture | What it establishes |
