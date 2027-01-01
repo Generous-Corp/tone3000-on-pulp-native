@@ -57,6 +57,7 @@ def _consecutive(data: bytes, key, first, count, label, *, lane=None, heard=None
     rows = [json.loads(line) for line in data.decode().splitlines() if line]
     if len(rows) != count:
         raise EvidenceError(f"{label} rows are missing or extra")
+    cycles = []
     for offset, row in enumerate(rows):
         if not isinstance(row, dict) or _uint(row.get(key), f"{label} {key}") != first + offset:
             raise EvidenceError(f"{label} outer indices must run {first}..{first + count - 1} once each, in order")
@@ -64,6 +65,8 @@ def _consecutive(data: bytes, key, first, count, label, *, lane=None, heard=None
             raise EvidenceError(f"{label} row names another lane")
         if heard is not None and _uint(row.get("heard_lane_index"), f"{label} heard_lane_index") != heard:
             raise EvidenceError("a callback entry row names another heard lane")
+        cycles.append(_uint(row.get("cycle_ns"), f"{label} cycle_ns", minimum=1))
+    return cycles
 
 
 def check_manifest(directory: Path, expected_heard_lane=None):
@@ -97,12 +100,16 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     window_id = manifest.get("window_id")
     if type(window_id) is not str or not window_id:
         raise EvidenceError("window_id must be a nonempty string")
+    process_id = _uint(manifest.get("process_id"), "process_id", minimum=1)
     ids = set()
     pinned_pcm = {}
+    lane_cycles = []
     for index, lane in enumerate(lanes):
         if not isinstance(lane, dict) or _uint(lane.get("index"), "lane index") != index:
             raise EvidenceError("lanes must be listed in order")
         ids.add(_uint(lane.get("processor_id"), f"lane {index} processor_id", minimum=1))
+        if _uint(lane.get("process_id"), f"lane {index} process_id", minimum=1) != process_id:
+            raise EvidenceError(f"lane {index} belongs to another process")
         if type(lane.get("window_id")) is not str or not lane["window_id"] or lane["window_id"] != window_id:
             raise EvidenceError(f"lane {index} names another window")
         if _uint(lane.get("first_outer_index"), f"lane {index} first_outer_index") != first_outer or \
@@ -136,7 +143,8 @@ def check_manifest(directory: Path, expected_heard_lane=None):
         callbacks = _read_child(directory, lane["callbacks_file"])
         if _digest(callbacks) != lane["callbacks_sha256"]:
             raise EvidenceError(f"lane {index} callbacks file does not match its digest")
-        _consecutive(callbacks, "outer_index", first_outer, count, f"lane {index} callbacks", lane=index)
+        lane_cycles.append(_consecutive(callbacks, "outer_index", first_outer, count,
+                                        f"lane {index} callbacks", lane=index))
     if len(ids) != LANES:
         raise EvidenceError("processor ids must be distinct")
     # The lane whose output is pinned as the window's rendered output is the heard lane, and the files agree.
@@ -151,7 +159,13 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     entry = _read_child(directory, "callback-entry.jsonl")
     if _digest(entry) != manifest["callback_entry_sha256"]:
         raise EvidenceError("the callback entry file does not match its digest")
-    _consecutive(entry, "index", first_outer, count, "callback entry", heard=heard)
+    entry_cycles = _consecutive(entry, "index", first_outer, count, "callback entry", heard=heard)
+    if _uint(manifest.get("first_cycle_ns"), "first_cycle_ns", minimum=1) != entry_cycles[0] or \
+            _uint(manifest.get("last_cycle_ns"), "last_cycle_ns", minimum=1) != entry_cycles[-1]:
+        raise EvidenceError("manifest cycle bounds differ from callback entries")
+    for index, cycles in enumerate(lane_cycles):
+        if cycles != entry_cycles:
+            raise EvidenceError(f"lane {index} callback cycles differ from callback entries")
     return manifest
 
 
