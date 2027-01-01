@@ -448,7 +448,8 @@ t3k::QuadProcessor::CaptureResult syntheticResult() {
   result.fixtureSha256 = std::string(64, 'b');
   result.fixtureFrames = 70000;
   for (std::size_t j = 0; j < 512; ++j)
-    result.entries.push_back({1'000'000'000ull + j * 2'666'667ull, 5'000'000ull + j * 64'000ull, 0, 128, false});
+    result.entries.push_back({1'000'000'000ull + j * 2'666'667ull, 5'000'000ull + j * 64'000ull, 0, 128, false,
+                              1'000'000'000ull + j * 2'666'667ull + 900'000ull, 5'000'000ull + j * 64'000ull + 40'000ull});
   for (std::size_t i = 0; i < lanes; ++i) {
     Q::LaneResult lane;
     lane.index = i;
@@ -465,8 +466,13 @@ t3k::QuadProcessor::CaptureResult syntheticResult() {
     window.frames = 128;
     for (std::size_t j = 0; j < 512; ++j) {
       auto& row = window.blocks[j];
-      row.startNs = result.entries[j].steadyNs;
+      // Each lane starts at its own time inside the shared cycle, later for later lanes.
+      row.cycleNs = result.entries[j].steadyNs;
+      row.startNs = row.cycleNs + 1000 * (i + 1) + 234 * (i == 3);
       row.endNs = row.startNs + 100'000;
+      row.startTicks = result.entries[j].machTicks + 100 * (i + 1);
+      row.endTicks = row.startTicks + 4000;
+      row.before.live = row.after.live = true;
       row.frames = 128;
       row.rigGeneration = 7;
       row.sampleRate = rate;
@@ -499,6 +505,18 @@ void checkRawRowsAndCompleteness() {
     check(has(json, "\"complete\": true") && has(json, "\"incomplete_reasons\": []") && has(json, "\"callbacks_sha256\""),
           "a complete window says so and lists the rows' digests");
   }
+  {
+    // Each lane's own start survives: lane 3 was planted 1234 ns after the cycle, and is not collapsed onto it.
+    const auto text = rowsOf(good, 3);
+    check(has(text, "\"start_delay_ns\":4234,") && !has(text, "\"start_delay_ns\":0,"),
+          "lane 3's own start delay must be kept, not the shared cycle time");
+    check(has(text, "\"cycle_ns\":1000000000,\"start_ns\":1000004234") && has(text, "\"schedule_valid\":false") &&
+              has(text, "\"host_time_valid\":false") && has(text, "\"position_valid\":false") &&
+              has(text, "\"outer_index\":511") && has(text, "\"lane\":3"),
+          "rows carry lane, outer index, cycle, own start and the validity bits");
+    check(has(readAll(directory / "callback-entry.jsonl"), "\"outer_exit_steady_ns\":1000900000"),
+          "the outer exit is recorded");
+  }
   struct Plant {
     const char* name;
     void (*apply)(Q::CaptureResult&);
@@ -507,31 +525,60 @@ void checkRawRowsAndCompleteness() {
   };
   const Plant plants[] = {
       {"protected CPU blocks", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[300].after.protectedCpuBlocks = 7; },
-       "\"protected_cpu_blocks\":7", "protected CPU blocks"},
+       "\"protected_cpu_blocks\":7", "protected CPU block"},
       {"dropouts", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[300].after.dropouts = 3; },
-       "\"dropouts\":3", "dropouts"},
+       "\"dropouts\":3", "dropped out"},
       {"fallback", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[5].after.fallbackBlocks = 2; },
-       "\"fallback_blocks\":2", "fallback blocks"},
+       "\"fallback_blocks\":2", "fallback"},
       {"discontinuity", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[9].discontinuity = true; },
        "\"discontinuity\":true", "discontinuity"},
       {"protected audio", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[9].after.protectedAudio = true; },
        "\"protected_audio\":true", "protected audio"},
       {"no GPU progress", [](Q::CaptureResult& r) {
          for (auto& row : r.lanes[1].capture->timing->blocks) row.after.gpuBlocks = row.before.gpuBlocks = 1000;
-       }, "\"gpu_blocks\":1000", "no GPU progress"},
+       }, "\"gpu_blocks\":1000", "GPU blocks advanced by 0"},
       {"missing callback", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->count = 511; },
-       "\"index\":510", "window holds 511"},
+       "\"outer_index\":510", "window holds 511"},
       {"window one callback late", [](Q::CaptureResult& r) {
          for (std::size_t j = 0; j < 512; ++j)
-           r.lanes[1].capture->timing->blocks[j].startNs = j + 1 < 512 ? r.entries[j + 1].steadyNs : 1;
-       }, "\"index\":0", "not the recorded callbacks"},
+           r.lanes[1].capture->timing->blocks[j].cycleNs = j + 1 < 512 ? r.entries[j + 1].steadyNs : 1;
+       }, "\"outer_index\":0", "not the recorded callbacks"},
       {"non-monotonic observed entry time", [](Q::CaptureResult& r) { r.entries[200].steadyNs = r.entries[150].steadyNs; },
-       "\"index\":199", "observed entry time does not increase"},
+       "\"outer_index\":199", "observed entry time does not increase"},
       {"rig change", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[40].rigGeneration = 8; },
        "\"rig_generation\":8", "more than one rig"},
-      {"callback of another size", [](Q::CaptureResult& r) { r.entries[3].frames = 64; }, "\"index\":3", "callback 3 had 64 frames"},
-      {"recorder invalid", [](Q::CaptureResult& r) { r.recorderValid = false; }, "\"index\":0", "audio recorder"},
-      {"size varied", [](Q::CaptureResult& r) { r.framesVaried = true; }, "\"index\":0", "callback size varied"},
+      {"callback of another size", [](Q::CaptureResult& r) { r.entries[3].frames = 64; }, "\"outer_index\":3", "callback 3 had 64 frames"},
+      // Counters that rise in one callback and are reset before the next still fail, everywhere they appear.
+      {"dropout that resets", [](Q::CaptureResult& r) {
+         auto& b = r.lanes[1].capture->timing->blocks; b[100].after.dropouts = 1; b[101].before.dropouts = 0; },
+       "\"dropouts\":1", "dropped out"},
+      {"fallback that resets", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].after.fallbackBlocks = 1; },
+       "\"fallback_blocks\":1", "fallback"},
+      {"protected CPU that resets", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].before.protectedCpuBlocks = 1; },
+       "\"protected_cpu_blocks\":1", "protected CPU"},
+      {"callback without an end", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].endNs = 0; },
+       "\"end_ns\":0", "own valid start and end"},
+      {"offline callback", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].realtime = false; },
+       "\"realtime\":false", "not realtime"},
+      {"wrong sample rate", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].sampleRate = 44100; },
+       "\"sample_rate\":44100", "sample rate other than"},
+      {"GPU delta short of the quanta", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[511].after.gpuBlocks--; },
+       "\"gpu_blocks\":1511", "not exactly the window's 512 quanta"},
+      {"GPU delta above the quanta", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[511].after.gpuBlocks += 3; },
+       "\"gpu_blocks\":1515", "not exactly the window's 512 quanta"},
+      {"live false", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].after.live = false; },
+       "\"live\":false", "not live"},
+      {"lane start before its cycle", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].startNs -= 5000; },
+       "\"outer_index\":100", "own valid start and end"},
+      {"lane end after the outer exit", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].endNs += 5'000'000; },
+       "\"outer_index\":100", "own valid start and end"},
+      {"outer exit missing", [](Q::CaptureResult& r) { r.entries[100].exitSteadyNs = 0; },
+       "\"outer_index\":100", "no valid exit"},
+      {"missed callback", [](Q::CaptureResult& r) { r.missedCallbacks = 1; }, "\"outer_index\":0", "could not be processed"},
+      {"GPU counter reset between rows", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[200].before.gpuBlocks = 5; },
+       "\"gpu_blocks\":5", "GPU counter went backwards"},
+      {"recorder invalid", [](Q::CaptureResult& r) { r.recorderValid = false; }, "\"outer_index\":0", "audio recorder"},
+      {"size varied", [](Q::CaptureResult& r) { r.framesVaried = true; }, "\"outer_index\":0", "callback size varied"},
   };
   for (const auto& plant : plants) {
     auto result = syntheticResult();

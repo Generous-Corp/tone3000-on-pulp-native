@@ -205,8 +205,10 @@ public:
     output.clear();
     observe(static_cast<std::uint32_t>(output.num_samples()));
     if (!lanesReady_.load(std::memory_order_acquire) || input.num_channels() != 2 || output.num_channels() != 2 ||
-        input.num_samples() != output.num_samples() || !input.has_valid_channels())
+        input.num_samples() != output.num_samples() || !input.has_valid_channels()) {
+      missCallback();
       return;
+    }
 
     StandaloneLanes::Inputs inputs{input, input, input, input};
     auto mode = captureMode_.load(std::memory_order_acquire);
@@ -226,12 +228,26 @@ public:
       stampSet_ = stamp != 0;
     }
     const bool capturing = mode == CaptureMode::running;
+    // The outer call is bracketed: its entry is the row below, its exit is written when this
+    // function returns, after lane dispatch and the output copy.
+    struct ExitStamp {
+      QuadProcessor* owner;
+      std::size_t index;
+      bool on;
+      ~ExitStamp() {
+        if (on && index < owner->entries_.size()) {
+          owner->entries_[index].exitSteadyNs = nowNs();
+          owner->entries_[index].exitMachTicks = machTicks();
+        }
+      }
+    } exitStamp{this, captureCallback_, capturing};
     if (capturing) {
       if (captureCallback_ < entries_.size())
         entries_[captureCallback_] = {stamp, machTicks(), context.host_time_ns,
                                       static_cast<std::uint32_t>(output.num_samples()),
                                       context.has_transport(pulp::format::TransportField::HostTime)};
       if (!recorder_.inputViews(captureCallback_, inputs)) {
+        missedCallbacks_.fetch_add(1, std::memory_order_relaxed);
         captureMode_.store(CaptureMode::finished, std::memory_order_release);
         return;
       }
@@ -239,7 +255,8 @@ public:
 
     if (!lanes_host_.process(inputs, context)) {
       if (capturing) {
-        // A failed callback is recorded as such, never skipped or replaced.
+        // A failed callback is recorded as such, never skipped or replaced, and it makes the capture incomplete.
+        missedCallbacks_.fetch_add(1, std::memory_order_relaxed);
         StandaloneLanes::Inputs none{};
         (void)recorder_.write(captureCallback_, inputs, none);
         advanceCapture();
@@ -338,6 +355,7 @@ public:
     std::int64_t hostTimeNs = 0;
     std::uint32_t frames = 0;
     bool hostTimeValid = false;
+    std::uint64_t exitSteadyNs = 0, exitMachTicks = 0;  // After lane dispatch and the output copy.
   };
   struct LaneResult {
     std::size_t index = 0;
@@ -355,6 +373,7 @@ public:
     std::size_t callbacks = 0;
     std::uint32_t machNumer = 0, machDenom = 0;  // mach_timebase_info, 0 when not on macOS.
     bool framesVaried = false, recorderComplete = false;
+    std::uint32_t missedCallbacks = 0;  // Callbacks that could not be processed while recording.
     // complete is evaluate()'s verdict: recorder valid, every callback present, every lane's own
     // window exactly the recorded callbacks, and no fallback, protected CPU delivery, dropout or
     // discontinuity, and GPU progress on every lane. reasons says why not.
@@ -382,6 +401,7 @@ public:
     result.recorderValid = status.valid;
     result.recorderComplete = status.complete;
     result.framesVaried = framesVaried_.load(std::memory_order_acquire);
+    result.missedCallbacks = missedCallbacks_.load(std::memory_order_acquire);
     result.entries.assign(entries_.begin(),
                           entries_.begin() + static_cast<std::ptrdiff_t>(std::min(entries_.size(), status.callbacks)));
 #if defined(__APPLE__)
@@ -431,6 +451,22 @@ public:
         no("observed entry time does not increase at callback " + std::to_string(j));
         break;
       }
+    if (result.missedCallbacks) no(std::to_string(result.missedCallbacks) + " callback(s) could not be processed while recording");
+    for (std::size_t j = 0; j < result.entries.size(); ++j) {
+      const auto& row = result.entries[j];
+      if (!row.exitSteadyNs || row.exitSteadyNs < row.steadyNs || (row.machTicks && row.exitMachTicks < row.machTicks)) {
+        no("the outer callback " + std::to_string(j) + " has no valid exit time");
+        break;
+      }
+    }
+    // Every model quantum is 128 frames at 48 kHz. The window must hold a whole number of them.
+    std::uint64_t quanta = 0;
+    {
+      const std::uint64_t numerator = static_cast<std::uint64_t>(result.callbacks) * result.blockFrames * 48000u;
+      const std::uint64_t denominator = static_cast<std::uint64_t>(result.sampleRate) * 128u;
+      if (!denominator || numerator % denominator) no("the window is not a whole number of 128-frame model quanta");
+      else quanta = numerator / denominator;
+    }
     for (const auto& lane : result.lanes) {
       const auto name = "lane " + std::to_string(lane.index) + " ";
       if (!lane.capture || !lane.capture->timing) {
@@ -446,43 +482,52 @@ public:
         continue;
       }
       if (!lane.capture->singleRig) no(name + "changed rig during the window");
-      bool aligned = window.count == result.entries.size();
-      for (std::size_t j = 0; aligned && j < window.count; ++j)
-        aligned = window.blocks[j].startNs == result.entries[j].steadyNs;
-      if (!aligned) {
+      const auto& first = window.blocks[0];
+      const auto& last = window.blocks[window.count - 1];
+      // Every row, both of its delivery snapshots, and the step from each row to the next.
+      bool cycle = false, timing = false, flagged = false, counters = false, gpuBackwards = false, shape = false,
+           rig = false, realtime = false, live = false, rate = false;
+      const auto& base = first.before;
+      const auto steady = [&](const a2::CallbackWindow::Delivery& d) {
+        return d.fallbackBlocks != base.fallbackBlocks || d.dropouts != base.dropouts ||
+               d.protectedCpuBlocks != base.protectedCpuBlocks;
+      };
+      for (std::size_t j = 0; j < window.count; ++j) {
+        const auto& row = window.blocks[j];
+        const auto& entry = result.entries[j];
+        // The shared entry stamp names the cycle. A lane's own start is its own, and is never earlier.
+        cycle = cycle || row.cycleNs != entry.steadyNs;
+        timing = timing || !row.startNs || row.startNs < row.cycleNs || row.endNs <= row.startNs ||
+                 (entry.exitSteadyNs && row.endNs > entry.exitSteadyNs) ||
+                 (entry.machTicks && (row.startTicks < entry.machTicks || row.endTicks < row.startTicks));
+        flagged = flagged || row.discontinuity || row.before.protectedAudio || row.after.protectedAudio;
+        counters = counters || steady(row.before) || steady(row.after);
+        gpuBackwards = gpuBackwards || row.after.gpuBlocks < row.before.gpuBlocks ||
+                       (j && row.before.gpuBlocks < window.blocks[j - 1].after.gpuBlocks);
+        shape = shape || row.frames != result.blockFrames;
+        rig = rig || row.rigGeneration != first.rigGeneration;
+        realtime = realtime || !row.realtime;
+        live = live || !row.before.live || !row.after.live;
+        rate = rate || row.sampleRate != static_cast<double>(result.sampleRate);
+      }
+      if (cycle || result.entries.size() != window.count) {
         no(name + "window is not the recorded callbacks");
         result.windowsAligned = false;
       }
-      const auto& first = window.blocks[0];
-      const auto& last = window.blocks[window.count - 1];
-      bool flagged = false, counters = false, shape = false, rig = false;
-      for (std::size_t j = 0; j < window.count; ++j) {
-        const auto& row = window.blocks[j];
-        flagged = flagged || row.discontinuity || row.before.protectedAudio || row.after.protectedAudio;
-        counters = counters || row.after.gpuBlocks < row.before.gpuBlocks ||
-                   row.after.fallbackBlocks < row.before.fallbackBlocks || row.after.dropouts < row.before.dropouts ||
-                   row.after.protectedCpuBlocks < row.before.protectedCpuBlocks;
-        shape = shape || row.frames != result.blockFrames;
-        rig = rig || row.rigGeneration != first.rigGeneration;
-      }
+      if (timing) no(name + "has a callback without its own valid start and end inside the outer callback");
       if (flagged) no(name + "reported a discontinuity or protected audio");
-      if (counters) no(name + "delivery counters went backwards");
+      if (counters) no(name + "delivered a fallback or protected CPU block, or dropped out, at some callback");
+      if (gpuBackwards) no(name + "GPU counter went backwards");
       if (shape) no(name + "window has a callback of another size");
       if (rig) no(name + "window spans more than one rig");
-      // Counters are cumulative. Any rise in any row, before or after, is a rise in the window.
-      const auto rise = [&](auto member) {
-        std::uint64_t highest = first.before.*member;
-        for (std::size_t j = 0; j < window.count; ++j)
-          highest = std::max({highest, window.blocks[j].before.*member, window.blocks[j].after.*member});
-        return highest - first.before.*member;
-      };
-      if (const auto n = rise(&a2::CallbackWindow::Delivery::fallbackBlocks))
-        no(name + "delivered " + std::to_string(n) + " fallback blocks");
-      if (const auto n = rise(&a2::CallbackWindow::Delivery::protectedCpuBlocks))
-        no(name + "delivered " + std::to_string(n) + " protected CPU blocks");
-      if (const auto n = rise(&a2::CallbackWindow::Delivery::dropouts))
-        no(name + "had " + std::to_string(n) + " dropouts");
-      if (last.after.gpuBlocks <= first.before.gpuBlocks) no(name + "made no GPU progress");
+      if (realtime) no(name + "ran a callback that was not realtime");
+      if (live) no(name + "was not live for every callback");
+      if (rate) no(name + "saw a sample rate other than " + std::to_string(result.sampleRate));
+      if (last.after.gpuBlocks < first.before.gpuBlocks ||
+          last.after.gpuBlocks - first.before.gpuBlocks != quanta)
+        no(name + "GPU blocks advanced by " +
+           std::to_string(last.after.gpuBlocks >= first.before.gpuBlocks ? last.after.gpuBlocks - first.before.gpuBlocks : 0) +
+           ", not exactly the window's " + std::to_string(quanta) + " quanta");
     }
     result.complete = result.reasons.empty();
   }
@@ -504,7 +549,9 @@ public:
     for (std::size_t j = 0; j < result.entries.size(); ++j) {
       const auto& row = result.entries[j];
       entry << "{\"index\":" << j << ",\"observed_entry_steady_ns\":" << row.steadyNs
-            << ",\"observed_entry_mach_ticks\":" << row.machTicks << ",\"frames\":" << row.frames
+            << ",\"observed_entry_mach_ticks\":" << row.machTicks << ",\"outer_exit_steady_ns\":" << row.exitSteadyNs
+            << ",\"outer_exit_mach_ticks\":" << row.exitMachTicks << ",\"cycle_ns\":" << row.steadyNs
+            << ",\"schedule_valid\":false,\"frames\":" << row.frames
             << ",\"host_time_ns\":" << row.hostTimeNs << ",\"host_time_valid\":" << flag(row.hostTimeValid) << "}\n";
     }
     const auto entryPath = directory / "callback-entry.jsonl";
@@ -534,8 +581,11 @@ public:
             "it.\",\n"
          << "    \"mach_timebase_numer\": " << result.machNumer << ",\n"
          << "    \"mach_timebase_denom\": " << result.machDenom << ",\n"
-         << "    \"lane_window_start_ns\": \"each lane's window start_ns is that same shared observed entry stamp; "
-            "end_ns is the lane's own steady_clock reading at the end of its process()\",\n"
+         << "    \"lane_window_start_ns\": \"cycle_ns is the outer callback's observed entry stamp, shared by all four "
+            "lanes of one cycle; it gates the windows and names the cycle. start_ns and end_ns are each lane's OWN "
+            "steady_clock readings at the entry and exit of its process(), and start_delay_ns is start_ns - cycle_ns. "
+            "start_mach_ticks and end_mach_ticks are the same instants in mach_absolute_time. Outer exit is read "
+            "after lane dispatch and the output copy. schedule_valid is always false: no schedule is claimed.\",\n"
          << "    \"host_time\": \"host_time_ns and host_time_valid are ProcessContext values exactly as given. The "
             "Pulp 1.333.0 Standalone supplies none, so 0 and false are expected. They are never used for "
             "completeness.\"\n"
@@ -563,8 +613,14 @@ public:
         };
         for (std::size_t j = 0; j < window.count; ++j) {
           const auto& row = window.blocks[j];
-          lines << "{\"index\":" << j << ",\"start_ns\":" << row.startNs << ",\"end_ns\":" << row.endNs
-                << ",\"host_time_ns\":" << row.hostTimeNs << ",\"position\":" << row.position
+          lines << "{\"lane\":" << lane.index << ",\"outer_index\":" << j << ",\"cycle_ns\":" << row.cycleNs
+                << ",\"start_ns\":" << row.startNs << ",\"end_ns\":" << row.endNs
+                << ",\"start_delay_ns\":" << (row.startNs >= row.cycleNs ? row.startNs - row.cycleNs : 0)
+                << ",\"start_mach_ticks\":" << row.startTicks << ",\"end_mach_ticks\":" << row.endTicks
+                << ",\"start_mach_ns\":" << machNs(row.startTicks, result) << ",\"end_mach_ns\":" << machNs(row.endTicks, result)
+                << ",\"host_time_ns\":" << row.hostTimeNs << ",\"host_time_valid\":" << flag(row.hostTimeValid)
+                << ",\"position\":" << row.position << ",\"position_valid\":" << flag(row.positionValid)
+                << ",\"schedule_valid\":false"
                 << ",\"rig_generation\":" << row.rigGeneration << ",\"sample_rate\":" << row.sampleRate
                 << ",\"frames\":" << row.frames << ",\"realtime\":" << flag(row.realtime)
                 << ",\"discontinuity\":" << flag(row.discontinuity) << ",\"before\":" << delivery(row.before)
@@ -655,6 +711,7 @@ private:
       return refuse("all four lanes must be on the A2 GPU, with one model block each, to arm a capture");
     }
     std::fill(entries_.begin(), entries_.end(), EntryRow{});
+    missedCallbacks_.store(0, std::memory_order_relaxed);
     captureEarliestNs_.store(earliestNs, std::memory_order_relaxed);
     captureMode_.store(CaptureMode::armed, std::memory_order_release);
     return true;
@@ -682,6 +739,14 @@ private:
     else if (seen != frames) framesVaried_.store(true, std::memory_order_release);
   }
 
+  // Audio thread. A callback that cannot be processed while recording is a missing callback: count it
+  // and stop, so the capture can never read as whole.
+  void missCallback() noexcept {
+    if (captureMode_.load(std::memory_order_acquire) != CaptureMode::running) return;
+    missedCallbacks_.fetch_add(1, std::memory_order_relaxed);
+    captureMode_.store(CaptureMode::finished, std::memory_order_release);
+  }
+
   void advanceCapture() noexcept {
     if (++captureCallback_ >= recorder_.status().capacityCallbacks)
       captureMode_.store(CaptureMode::finished, std::memory_order_release);
@@ -693,6 +758,12 @@ private:
     destination.reserve(view.num_samples() * 2);
     for (std::size_t channel = 0; channel < 2; ++channel)
       destination.insert(destination.end(), view.channel_ptr(channel), view.channel_ptr(channel) + view.num_samples());
+  }
+
+  // Ticks to nanoseconds with a wide intermediate. 0 when there is no timebase.
+  static std::uint64_t machNs(std::uint64_t ticks, const CaptureResult& result) noexcept {
+    if (!result.machNumer || !result.machDenom) return 0;
+    return static_cast<std::uint64_t>(static_cast<unsigned __int128>(ticks) * result.machNumer / result.machDenom);
   }
 
   static std::string escape(const std::string& text) {
@@ -819,6 +890,7 @@ private:
   bool stampSet_ = false;            // audio thread only
   std::atomic<std::uint32_t> observedFrames_{0}, callbacksSeen_{0};
   std::atomic<bool> framesVaried_{false};
+  std::atomic<std::uint32_t> missedCallbacks_{0};
 
   Qualification qualification_;
   bool qualified_ = false;

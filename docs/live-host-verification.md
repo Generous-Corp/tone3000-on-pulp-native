@@ -693,17 +693,40 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   same callback. The evidence records the `mach_timebase_info` numerator and
   denominator, so nanoseconds = ticks * numer / denom. These are observed entry
   times, never scheduled starts: the schedule and deadlines belong to the capture
-  producer. Every lane window starts from that same shared entry stamp, so all four
-  windows and the recorded audio begin at the same callback.
+  producer. The shared entry stamp gates all four lane windows and the recorder so
+  they begin at the same callback, and it is each row's `cycle_ns`, the identity of
+  the outer cycle bound to all four lanes. It is never a lane's start. Each lane
+  rows (`lane-N-callbacks.jsonl`) carry `lane`, `outer_index`, `cycle_ns`, the
+  lane's own `start_ns` and `end_ns` (its own `steady_clock` readings at the entry
+  and exit of its `process()`), `start_delay_ns` (= `start_ns - cycle_ns`), the
+  same instants in `mach_absolute_time` ticks and nanoseconds (wide-integer
+  conversion with the timebase cached off the audio thread), raw `host_time_ns`
+  and `position` with their own validity bits, discontinuity, rig generation, and
+  `schedule_valid: false` (no schedule is claimed). `callback-entry.jsonl` adds
+  the outer exit, read after lane dispatch and the output copy.
 - Host time. The Pulp 1.333.0 Standalone supplies no host time, so `host_time_ns`
   and `host_time_valid` are recorded exactly as given (0 and false) and are never
   used as evidence or to decide `complete`.
-- `complete` is true only when the recorder saw every callback valid, each lane's
-  window is exactly the recorded callbacks, observed entry time increases, and no
-  lane shows fallback blocks, protected CPU blocks, dropouts, a discontinuity or
-  protected audio, and every lane made GPU progress. A missing callback or any of
-  those flags makes it false, and `incomplete_reasons` names each cause. Nothing
-  is patched up or retried.
+- `complete` is true only when the recorder saw every callback valid, no callback
+  was missed while recording, every lane's window is exactly the recorded
+  callbacks (each row's `cycle_ns` equals that callback's entry), and for every
+  row of every lane: a start not before its cycle, an end after its start and
+  not after the outer exit, realtime, live before and after, the exact sample
+  rate and block size, one rig, and no discontinuity or protected audio. Fallback,
+  protected-CPU and dropout counters must equal their first value in every
+  before and after snapshot, so a rise that is reset before the next callback
+  still fails. GPU blocks must never go backwards and must advance by exactly
+  the window's 128-frame model quanta (`callbacks * block * 48000 / (rate * 128)`).
+  An invalid callback while recording (lanes not ready, a shape mismatch, a lane
+  dispatch failure) is counted as missed and ends the capture. Any failure makes
+  it false, and `incomplete_reasons` names each cause. Nothing is patched up or
+  retried.
+- **Loading the fixture.** The file is read once into one byte buffer whose size
+  was checked, that buffer is hashed, and the same buffer is decoded (stereo PCM
+  16/24/32 or float32, at the device rate). A wrong pin, another rate, a
+  truncated or mono file, or a file replaced between pin and load is refused.
+  The release pin (`--a2-lane-fixture-sha256`) is the SHA-256 of the selected
+  derived WAV, never the hash of the JSON record.
 - **Fixture chain for 44.1 and 96 kHz.** The preflight pins one 48 kHz stereo
   fixture, and the capture refuses a fixture at another rate than the device.
   `tools/release/derive_live_fixture.py derive --source <pinned.wav> --out-dir <dir>

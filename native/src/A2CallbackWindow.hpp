@@ -8,7 +8,21 @@
 #include <type_traits>
 #include <utility>
 
+#if defined(__APPLE__)
+#include <mach/mach_time.h>
+#endif
+
 namespace t3k::a2 {
+
+// mach_absolute_time in ticks, or 0 where there is none. Convert ticks with the timebase
+// (read off the audio thread) using wide integers: ns = ticks * numer / denom.
+inline std::uint64_t machTicks() noexcept {
+#if defined(__APPLE__)
+  return mach_absolute_time();
+#else
+  return 0;
+#endif
+}
 
 // One explicitly requested interval for one processor. No audio samples,
 // model data or account information. Retain original clock readings even
@@ -25,8 +39,15 @@ public:
   };
 
   struct Block {
+    // startNs and endNs are this processor's own steady_clock readings at entry and exit
+    // of its process(). cycleNs is nonzero only for a processor driven from a shared outer
+    // callback: the outer callback's entry stamp, the same for every lane in that cycle. It
+    // gates the window and identifies the cycle. It is never a lane's start.
     std::uint64_t startNs = 0;
     std::uint64_t endNs = 0;
+    std::uint64_t cycleNs = 0;
+    std::uint64_t startTicks = 0;  // mach_absolute_time at entry and exit; 0 where unavailable.
+    std::uint64_t endTicks = 0;
     std::int64_t hostTimeNs = 0;
     std::int64_t position = 0;
     std::uint64_t rigGeneration = 0;
@@ -34,6 +55,8 @@ public:
     std::uint32_t frames = 0;
     bool realtime = false;
     bool discontinuity = false;
+    bool hostTimeValid = false;  // ProcessContext's own validity for host_time_ns and position.
+    bool positionValid = false;
     Delivery before, after;
   };
 

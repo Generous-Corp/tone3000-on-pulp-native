@@ -490,6 +490,15 @@ public:
       return shared ? shared : captureNow();
     };
     auto capture = callbackWindow_.begin(beginNow);
+    if (capture) {
+      // The shared stamp only gated the window and names the cycle. This lane's start is its own reading.
+      auto& row = capture.block();
+      if (const auto shared = captureEntryNs_.load(std::memory_order_relaxed)) {
+        row.cycleNs = shared;
+        row.startNs = captureNow();
+      }
+      row.startTicks = a2::machTicks();
+    }
     // Require four stable callbacks before admission. Once confirmed, keep
     // processing the incoming samples across seeks and resets just as the CPU
     // does. A changed size, invalid frame report or offline mode still stops it.
@@ -503,6 +512,8 @@ public:
     if (capture) {
       auto& row = capture.block();
       row.hostTimeNs = context.host_time_ns;
+      row.hostTimeValid = context.has_transport(pulp::format::TransportField::HostTime);
+      row.positionValid = context.has_transport(pulp::format::TransportField::SamplePosition);
       row.position = context.position_samples;
       row.rigGeneration = read.rig->captureGeneration;
       row.sampleRate = context.sample_rate;
@@ -823,6 +834,7 @@ public:
       auto& row = capture.block();
       row.after = captureDelivery(*read.rig);
       row.endNs = captureNow();
+      row.endTicks = a2::machTicks();
     }
   }
 
