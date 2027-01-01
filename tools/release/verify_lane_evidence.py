@@ -59,7 +59,7 @@ def _wav_shape(wav: bytes, label: str):
         raise EvidenceError(f"{label}: {error}") from error
 
 
-def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, lane=None, heard=None, gpu_bounds=None, single_rig=None, complete=False):
+def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, lane=None, heard=None, gpu_bounds=None, single_rig=None, complete=False, quanta=None):
     """One row per outer callback: first, first + 1, ... with no repeat, gap or extra, from this one buffer."""
     rows = [json.loads(line) for line in data.decode().splitlines() if line]
     if len(rows) != count:
@@ -95,6 +95,8 @@ def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, la
         baseline = None
         previous_gpu = None
         for row in rows:
+            if row.get("realtime") is not True or row.get("discontinuity") is not False:
+                raise EvidenceError(f"{label} complete capture is offline or discontinuous")
             for edge in ("before", "after"):
                 delivery = row.get(edge)
                 if not isinstance(delivery, dict):
@@ -109,7 +111,54 @@ def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, la
                 if previous_gpu is not None and ((edge == "before" and gpu != previous_gpu) or gpu < previous_gpu):
                     raise EvidenceError(f"{label} complete capture has discontinuous GPU delivery")
                 previous_gpu = gpu
-    return cycles
+        if rows[-1]["after"]["gpu_blocks"] - rows[0]["before"]["gpu_blocks"] != quanta:
+            raise EvidenceError(f"{label} complete GPU delivery differs from the model quanta")
+    return cycles, rows
+
+
+def _complete_timing(manifest, entries, lanes):
+    clock = manifest.get("clock", {})
+    if not isinstance(clock, dict):
+        raise EvidenceError("clock metadata must be an object")
+    numer = _uint(clock.get("mach_timebase_numer", 0), "Mach timebase numerator")
+    denom = _uint(clock.get("mach_timebase_denom", 0), "Mach timebase denominator")
+    ticks_present = numer or denom or any(entry.get("observed_entry_mach_ticks", 0) or entry.get("outer_exit_mach_ticks", 0)
+                                        for entry in entries) or any(row.get("start_mach_ticks", 0) or row.get("end_mach_ticks", 0)
+                                                                    for lane in lanes for row in lane)
+    if ticks_present and (not numer or not denom):
+        raise EvidenceError("Mach readings require a positive timebase")
+    previous_exit = 0
+    previous_cycle = 0
+    previous_tick_exit = 0
+    previous_tick_entry = 0
+    for index, entry in enumerate(entries):
+        cycle = entry["cycle_ns"]
+        outer_exit = _uint(entry.get("outer_exit_steady_ns"), "outer exit", minimum=1)
+        if cycle <= previous_cycle or cycle < previous_exit or outer_exit < cycle:
+            raise EvidenceError("complete outer intervals must increase without overlap")
+        previous_end = cycle
+        for lane in lanes:
+            row = lane[index]
+            start = _uint(row.get("start_ns"), "lane start", minimum=1)
+            end = _uint(row.get("end_ns"), "lane end", minimum=1)
+            if start < previous_end or end <= start or end > outer_exit:
+                raise EvidenceError("complete lane intervals must be ordered inside their outer callback")
+            previous_end = end
+        if ticks_present:
+            tick_entry = _uint(entry.get("observed_entry_mach_ticks"), "Mach entry", minimum=1)
+            tick_exit = _uint(entry.get("outer_exit_mach_ticks"), "Mach exit", minimum=1)
+            if tick_entry <= previous_tick_entry or tick_entry < previous_tick_exit or tick_exit < tick_entry:
+                raise EvidenceError("complete Mach outer intervals must increase without overlap")
+            previous_tick_end = tick_entry
+            for lane in lanes:
+                row = lane[index]
+                start = _uint(row.get("start_mach_ticks"), "Mach lane start", minimum=1)
+                end = _uint(row.get("end_mach_ticks"), "Mach lane end", minimum=1)
+                if start < previous_tick_end or end < start or end > tick_exit:
+                    raise EvidenceError("complete Mach lane intervals must be ordered inside the outer callback")
+                previous_tick_end = end
+            previous_tick_entry, previous_tick_exit = tick_entry, tick_exit
+        previous_cycle, previous_exit = cycle, outer_exit
 
 
 def check_manifest(directory: Path, expected_heard_lane=None):
@@ -165,6 +214,14 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     pinned_pcm = {}
     identities = set()
     lane_cycles = []
+    lane_records = []
+    quanta = None
+    if manifest["complete"]:
+        numerator = count * block_size * 48000
+        denominator = rate * 128
+        if numerator % denominator:
+            raise EvidenceError("complete capture must contain whole model quanta")
+        quanta = numerator // denominator
     targets = set()
     for index, lane in enumerate(lanes):
         if not isinstance(lane, dict) or _uint(lane.get("index"), "lane index") != index:
@@ -220,9 +277,11 @@ def check_manifest(directory: Path, expected_heard_lane=None):
         callbacks = _read_child(directory, lane["callbacks_file"], identities)
         if _digest(callbacks) != lane["callbacks_sha256"]:
             raise EvidenceError(f"lane {index} callbacks file does not match its digest")
-        lane_cycles.append(_consecutive(callbacks, "outer_index", first_outer, count,
-                                        f"lane {index} callbacks", frames=block_size, rate=rate, lane=index, gpu_bounds=gpu_bounds,
-                                        single_rig=lane["single_rig"], complete=manifest["complete"]))
+        cycles, records = _consecutive(callbacks, "outer_index", first_outer, count,
+                                       f"lane {index} callbacks", frames=block_size, rate=rate, lane=index, gpu_bounds=gpu_bounds,
+                                       single_rig=lane["single_rig"], complete=manifest["complete"], quanta=quanta)
+        lane_cycles.append(cycles)
+        lane_records.append(records)
     if len(targets) != 1:
         raise EvidenceError("lane window targets differ")
     if manifest["complete"] and next(iter(targets)) != count:
@@ -241,12 +300,14 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     entry = _read_child(directory, "callback-entry.jsonl", identities)
     if _digest(entry) != manifest["callback_entry_sha256"]:
         raise EvidenceError("the callback entry file does not match its digest")
-    entry_cycles = _consecutive(entry, "index", first_outer, count, "callback entry", frames=block_size, heard=heard)
+    entry_cycles, entry_records = _consecutive(entry, "index", first_outer, count, "callback entry", frames=block_size, heard=heard)
     if first_cycle != entry_cycles[0] or last_cycle != entry_cycles[-1]:
         raise EvidenceError("manifest cycle bounds differ from callback entries")
     for index, cycles in enumerate(lane_cycles):
         if cycles != entry_cycles:
             raise EvidenceError(f"lane {index} callback cycles differ from callback entries")
+    if manifest["complete"]:
+        _complete_timing(manifest, entry_records, lane_records)
     return manifest
 
 

@@ -20,28 +20,29 @@ def wav_of(pcm):
             + b"data" + struct.pack("<I", len(pcm)) + pcm)
 
 
-def build(directory, heard=2, callbacks=4):
+def build(directory, heard=2, callbacks=4, block=128):
     directory.mkdir(parents=True, exist_ok=True)
-    window = "w-1-48000-1-4"
-    rows = "".join(json.dumps({"index": j, "heard_lane_index": heard, "cycle_ns": j + 1, "observed_entry_steady_ns": j + 1, "frames": 1}) + "\n" for j in range(callbacks))
+    window = f"w-1-48000-1-{100 * (callbacks - 1) + 1}"
+    rows = "".join(json.dumps({"index": j, "heard_lane_index": heard, "cycle_ns": 100 * j + 1, "observed_entry_steady_ns": 100 * j + 1, "outer_exit_steady_ns": 100 * j + 91, "frames": block}) + "\n" for j in range(callbacks))
     (directory / "callback-entry.jsonl").write_text(rows)
     manifest = {"schema": tool.SCHEMA, "window_id": window, "heard_lane_index": heard, "launch_heard_lane_index": heard, "observed_heard_lane_mask": 1 << heard,
-                "heard_lane_fixed": True, "complete": True, "recorder_valid": True, "windows_aligned": True, "incomplete_reasons": [], "process_id": 1, "first_cycle_ns": 1, "last_cycle_ns": callbacks,
-                "callback_count": callbacks, "block_size": 1, "sample_rate": 48000, "frames": callbacks,
+                "heard_lane_fixed": True, "complete": True, "recorder_valid": True, "windows_aligned": True, "incomplete_reasons": [], "process_id": 1, "first_cycle_ns": 1, "last_cycle_ns": 100 * (callbacks - 1) + 1,
+                "callback_count": callbacks, "block_size": block, "sample_rate": 48000, "frames": callbacks * block,
                 "first_outer_index": 0, "last_outer_index": callbacks - 1, "callback_entry_file": "callback-entry.jsonl",
                 "callback_entry_sha256": sha(rows.encode()), "lanes": []}
     for lane in range(4):
-        entry = {"index": lane, "process_id": 1, "processor_id": lane + 1, "window_id": window, "frames": 4, "channels": 2,
+        entry = {"index": lane, "process_id": 1, "processor_id": lane + 1, "window_id": window, "frames": callbacks * block, "channels": 2,
                  "single_rig": True, "window_callbacks": callbacks, "window_target": callbacks, "initial_gpu_blocks": 0, "final_gpu_blocks": callbacks,
                  "first_outer_index": 0, "last_outer_index": callbacks - 1}
         for direction in ("input", "output"):
-            pcm = struct.pack("<8f", *[lane + 0.1 * n + (0.5 if direction == "output" else 0) for n in range(8)])
+            pcm = struct.pack(f"<{2 * callbacks * block}f", *[lane + 0.1 * n + (0.5 if direction == "output" else 0) for n in range(2 * callbacks * block)])
             (directory / f"lane-{lane}-{direction}.f32le").write_bytes(pcm)
             (directory / f"lane-{lane}-{direction}.wav").write_bytes(wav_of(pcm))
             entry.update({f"{direction}_wav_file": f"lane-{lane}-{direction}.wav", f"{direction}_wav_sha256": sha(wav_of(pcm)),
                           f"{direction}_f32le_file": f"lane-{lane}-{direction}.f32le", f"{direction}_f32le_sha256": sha(pcm),
-                          f"{direction}_f32le_frames": 4, f"{direction}_f32le_channels": 2})
-        text = "".join(json.dumps({"lane": lane, "outer_index": j, "cycle_ns": j + 1, "frames": 1, "sample_rate": 48000, "rig_generation": 7,
+                          f"{direction}_f32le_frames": callbacks * block, f"{direction}_f32le_channels": 2})
+        text = "".join(json.dumps({"lane": lane, "outer_index": j, "cycle_ns": 100 * j + 1, "frames": block, "sample_rate": 48000, "rig_generation": 7,
+                                    "start_ns": 100 * j + 2 + 10 * lane, "end_ns": 100 * j + 7 + 10 * lane, "realtime": True, "discontinuity": False,
                                     "before": {"gpu_blocks": j, "fallback_blocks": 0, "dropouts": 0, "protected_cpu_blocks": 0, "live": True, "protected_audio": False}, "after": {"gpu_blocks": j + 1, "fallback_blocks": 0, "dropouts": 0, "protected_cpu_blocks": 0, "live": True, "protected_audio": False}}) + "\n" for j in range(callbacks))
         (directory / f"lane-{lane}-callbacks.jsonl").write_text(text)
         entry.update({"callbacks_file": f"lane-{lane}-callbacks.jsonl", "callbacks_sha256": sha(text.encode())})
@@ -331,6 +332,109 @@ class LaneEvidence(unittest.TestCase):
                     with self.subTest(link=link, direction=direction), self.assertRaises(tool.EvidenceError):
                         tool.check_manifest(directory)
 
+    def test_complete_gpu_delivery_matches_whole_model_quanta(self):
+        for index in range(4):
+            for total in (0, 3, 5):
+                build(self.dir)
+                data = json.loads((self.dir / "lane-evidence.json").read_text())
+                lane = data["lanes"][index]
+                path = self.dir / lane["callbacks_file"]
+                rows = [json.loads(line) for line in path.read_text().splitlines()]
+                for j, row in enumerate(rows):
+                    row["before"]["gpu_blocks"] = min(j, total)
+                    row["after"]["gpu_blocks"] = min(j + 1, total) if j < 3 else total
+                content = "".join(json.dumps(row) + "\n" for row in rows)
+                path.write_text(content)
+                lane["callbacks_sha256"] = sha(content.encode())
+                lane["final_gpu_blocks"] = total
+                write(self.dir, data)
+                with self.subTest(lane=index, total=total), self.assertRaises(tool.EvidenceError):
+                    tool.check_manifest(self.dir)
+        build(self.dir, block=127)
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+
+    def test_complete_requires_realtime_continuous_callbacks(self):
+        for index in range(4):
+            for field, value in (("realtime", False), ("discontinuity", True), ("realtime", 1), ("discontinuity", 0)):
+                build(self.dir)
+                data = json.loads((self.dir / "lane-evidence.json").read_text())
+                lane = data["lanes"][index]
+                path = self.dir / lane["callbacks_file"]
+                rows = [json.loads(line) for line in path.read_text().splitlines()]
+                rows[1][field] = value
+                content = "".join(json.dumps(row) + "\n" for row in rows)
+                path.write_text(content)
+                lane["callbacks_sha256"] = sha(content.encode())
+                write(self.dir, data)
+                with self.subTest(lane=index, field=field, value=value), self.assertRaises(tool.EvidenceError):
+                    tool.check_manifest(self.dir)
+                data["complete"] = False
+                write(self.dir, data)
+                tool.check_manifest(self.dir)
+
+    def test_complete_requires_ordered_nested_timing(self):
+        for owner in range(5):
+            cases = [("outer_exit_steady_ns", 0), ("outer_exit_steady_ns", 202)] if owner == 4 else [
+                ("start_ns", 0), ("end_ns", None), ("start_ns", 100), ("end_ns", 100),
+                ("end_ns", 192), ("start_ns", 102 if owner else 200)]
+            for field, value in cases:
+                build(self.dir)
+                data = json.loads((self.dir / "lane-evidence.json").read_text())
+                target = data if owner == 4 else data["lanes"][owner]
+                key = "callback_entry" if owner == 4 else "callbacks"
+                path = self.dir / target[key + "_file"]
+                rows = [json.loads(line) for line in path.read_text().splitlines()]
+                rows[1][field] = value
+                content = "".join(json.dumps(row) + "\n" for row in rows)
+                path.write_text(content)
+                target[key + "_sha256"] = sha(content.encode())
+                write(self.dir, data)
+                with self.subTest(owner=owner, field=field, value=value), self.assertRaises(tool.EvidenceError):
+                    tool.check_manifest(self.dir)
+        for cycle in (1, 0):
+            build(self.dir)
+            data = json.loads((self.dir / "lane-evidence.json").read_text())
+            for target, key in [(data, "callback_entry")] + [(lane, "callbacks") for lane in data["lanes"]]:
+                path = self.dir / target[key + "_file"]
+                rows = [json.loads(line) for line in path.read_text().splitlines()]
+                rows[1]["cycle_ns"] = cycle
+                if key == "callback_entry":
+                    rows[1]["observed_entry_steady_ns"] = cycle
+                content = "".join(json.dumps(row) + "\n" for row in rows)
+                path.write_text(content)
+                target[key + "_sha256"] = sha(content.encode())
+            write(self.dir, data)
+            with self.subTest(cycle=cycle), self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
+
+    def test_complete_mach_intervals_match_the_outer_window(self):
+        for owner in range(5):
+            fields = ("observed_entry_mach_ticks", "outer_exit_mach_ticks") if owner == 4 else ("start_mach_ticks", "end_mach_ticks")
+            for field in fields:
+                for value in (0, 999):
+                    build(self.dir)
+                    data = json.loads((self.dir / "lane-evidence.json").read_text())
+                    data["clock"] = {"mach_timebase_numer": 1, "mach_timebase_denom": 1}
+                    for index, target, key in [(4, data, "callback_entry")] + [(i, lane, "callbacks") for i, lane in enumerate(data["lanes"])]:
+                        path = self.dir / target[key + "_file"]
+                        rows = [json.loads(line) for line in path.read_text().splitlines()]
+                        for row in rows:
+                            if index == 4:
+                                row["observed_entry_mach_ticks"] = row["cycle_ns"]
+                                row["outer_exit_mach_ticks"] = row["outer_exit_steady_ns"]
+                            else:
+                                row["start_mach_ticks"] = row["start_ns"]
+                                row["end_mach_ticks"] = row["end_ns"]
+                        if index == owner:
+                            rows[1][field] = value
+                        content = "".join(json.dumps(row) + "\n" for row in rows)
+                        path.write_text(content)
+                        target[key + "_sha256"] = sha(content.encode())
+                    write(self.dir, data)
+                    with self.subTest(owner=owner, field=field, value=value), self.assertRaises(tool.EvidenceError):
+                        tool.check_manifest(self.dir)
+
     def test_complete_requires_a_single_rig_in_every_lane(self):
         for index in range(4):
             for value in (False, None, 1, "true"):
@@ -385,7 +489,7 @@ class LaneEvidence(unittest.TestCase):
                 (self.dir / lane[f"{direction}_wav_file"]).write_bytes(wav)
                 lane[f"{direction}_f32le_sha256"] = sha(pcm)
                 lane[f"{direction}_wav_sha256"] = sha(wav)
-                lane[f"{direction}_f32le_frames"] = 3
+                lane[f"{direction}_f32le_frames"] = len(pcm) // 8
                 if index == data["heard_lane_index"] and direction == "output":
                     point(data, index)
                 write(self.dir, data)
@@ -506,7 +610,7 @@ class LaneEvidence(unittest.TestCase):
             (self.dir / "callback-entry.jsonl").write_text(text)
             write(self.dir, dict(self.manifest, callback_entry_sha256=sha(text.encode())))
 
-        good = [{"index": j, "heard_lane_index": 2, "cycle_ns": j + 1, "observed_entry_steady_ns": j + 1, "frames": 1} for j in range(4)]
+        good = [json.loads(line) for line in (self.dir / "callback-entry.jsonl").read_text().splitlines()]
         for name, rows in (("all zero", [{"index": 0, "heard_lane_index": 2}] * 4),
                            ("gap", [dict(good[0]), dict(good[1]), dict(good[3]), dict(good[3])]),
                            ("reordered", [good[1], good[0], good[2], good[3]]),
