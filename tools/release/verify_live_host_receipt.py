@@ -125,7 +125,7 @@ def read_json(path: Path, pin=None, *, role="evidence JSON", limit=private.JSON_
     if pin is not None:
         require(hashlib.sha256(data).hexdigest() == digest_value(pin, "SHA-256"),
                 f"SHA-256 mismatch for {role}")
-    result = json.loads(data, object_pairs_hook=installer.unique_fields)
+    result = json.loads(private.json_text(data), object_pairs_hook=installer.unique_fields)
     json.dumps(result, allow_nan=False)
     return result
 

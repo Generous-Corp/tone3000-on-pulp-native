@@ -224,6 +224,12 @@ class RecordContradictions(unittest.TestCase):
         (data["original"] if where is None else data["derived"][where])[key] = value
         return data
 
+    def test_record_surrogate_bytes_are_refused_before_rebuild(self):
+        clean = self.record.read_bytes()
+        self.record.write_bytes(b'{"unused":"\xed\xa0\x80",' + clean[1:])
+        with self.assertRaisesRegex(ValueError, "^invalid JSON encoding$"):
+            tool.verify(self.record, self.dir, self.source, rebuild=True, expected_sha256=self.pin)
+
     def test_derived_names_and_symlinks_cannot_escape_output_directory(self):
         for name in ("../fixture-44100.wav", str(self.dir / "fixture-44100.wav")):
             with self.subTest(name=name), self.assertRaises(tool.FixtureError):

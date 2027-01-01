@@ -241,7 +241,8 @@ def verify(record_path: Path, out_dir: Path, source_path: Path | None = None, *,
             raise FixtureError(f"{role} is too large or changed while reading")
         return data
 
-    record = json.loads(read(record_path, private.REPLAY_LIMIT, "fixture derivation"))
+    record_bytes = read(record_path, private.REPLAY_LIMIT, "fixture derivation")
+    record = json.loads(private.json_text(record_bytes))
     if not isinstance(record, dict) or record.get("schema") != SCHEMA or not _same(record.get("method"), METHOD):
         raise FixtureError("the record is not this tool's schema and method")
     original = record.get("original")

@@ -1,5 +1,6 @@
 """Bound the retained evidence before opening it. Diagnostics use fixed roles."""
 import argparse
+import json
 from pathlib import Path
 import stat
 import sys
@@ -22,6 +23,14 @@ QUAD_ROWS_LIMIT = 2 * MIB
 SOURCE_LIMIT = 4 * MIB
 DERIVED_LIMIT = 16 * MIB
 CODE_LIMIT = 128 * KIB
+
+
+def json_text(data: bytes) -> str:
+    """Preserve JSON encoding detection without the byte parser's surrogatepass."""
+    try:
+        return data.decode(json.detect_encoding(data), errors="strict")
+    except UnicodeError:
+        raise ValueError("invalid JSON encoding") from None
 
 
 class EvidenceParser(argparse.ArgumentParser):

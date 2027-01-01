@@ -16,6 +16,10 @@ import verify_lane_evidence as checker
 import verify_live_host_receipt as gate
 
 
+MANIFEST_ENCODINGS = ('utf-8', 'utf-8-sig', 'utf-16', 'utf-32',
+                      'utf-16-le', 'utf-16-be', 'utf-32-le', 'utf-32-be')
+
+
 def raw_bytes(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
@@ -262,7 +266,7 @@ class QuadReplay(unittest.TestCase):
         ref = self.manifest['quad_evidence']
         path = Path(ref['path'])
         text = raw_bytes(self.quad).decode('utf-8')
-        for encoding in ('utf-8', 'utf-8-sig', 'utf-16', 'utf-32'):
+        for encoding in MANIFEST_ENCODINGS:
             with self.subTest(encoding=encoding):
                 payload = text.encode(encoding)
                 path.write_bytes(payload)
@@ -274,6 +278,47 @@ class QuadReplay(unittest.TestCase):
                 self.assertEqual(expected, self.quad)
                 self.assertEqual(self.check()['a2_replay_sha256'], self.item['a2_replay_sha256'])
                 self.assertEqual(checker.check_manifest(self.root, 0, self.source), expected)
+
+    def test_repinned_surrogate_bytes_in_manifest(self):
+        ref = self.manifest['quad_evidence']
+        path = Path(ref['path'])
+        original = raw_bytes(self.quad).decode('utf-8')
+        # A field unused by validation isolates the decoder from later checks.
+        for encoding in MANIFEST_ENCODINGS:
+            for code in (0xd800, 0xdbff, 0xdc00, 0xdfff):
+                text = '{"unused":"' + chr(code) + '",' + original[1:]
+                payload = text.encode(encoding, errors='surrogatepass')
+                path.write_bytes(payload)
+                ref['sha256'] = sha(payload)
+                self.repin()
+                for reader, operation in (
+                        ('checker', lambda: checker.check_manifest(self.root, 0, self.source)),
+                        ('producer', lambda: producer.read_pinned(path, ref['sha256'])),
+                        ('replay', self.check)):
+                    with self.subTest(encoding=encoding, code=code, reader=reader):
+                        with self.assertRaisesRegex(ValueError, '^invalid (lane evidence JSON|JSON encoding)$'):
+                            operation()
+
+    def test_repinned_surrogate_bytes_in_callback_files(self):
+        for owner, field in ((self.quad, 'callback_entry'), (self.quad['lanes'][2], 'callbacks')):
+            path = self.root / owner[field + '_file']
+            original = path.read_bytes()
+            payload = b'{"unused":"\xed\xa0\x80",' + original[1:]
+            path.write_bytes(payload)
+            owner[field + '_sha256'] = sha(payload)
+            self.repin_quad()
+            for reader, operation in (
+                    ('checker', lambda: checker.check_manifest(self.root, 0, self.source)),
+                    ('producer', lambda: producer.quad_jsonl(
+                        self.root, path.name, sha(payload), self.quad['callback_count'], {})),
+                    ('replay', self.check)):
+                with self.subTest(field=field, reader=reader):
+                    with self.assertRaisesRegex(ValueError, '^invalid (lane evidence JSON|JSON encoding)$'):
+                        operation()
+            path.write_bytes(original)
+            owner[field + '_sha256'] = sha(original)
+            self.repin_quad()
+            self.check()
 
     def test_quad_callback_rate_requires_native_integer(self):
         lane = self.quad['lanes'][2]

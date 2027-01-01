@@ -75,7 +75,7 @@ def read_pinned(path: Path, pin: str, role="evidence", limit=private.JSON_LIMIT)
     require(DIGEST.fullmatch(pin) is not None, "invalid evidence pin")
     raw = private.bounded(path, limit, role)
     require(sha(raw) == pin, f"SHA-256 differs for {role}")
-    value = json.loads(raw, object_pairs_hook=no_duplicates,
+    value = json.loads(private.json_text(raw), object_pairs_hook=no_duplicates,
                        parse_constant=lambda value: require(False, "nonfinite JSON"))
     require(type(value) is dict, f"expected JSON object in {role}")
     return value
@@ -384,7 +384,7 @@ def quad_jsonl(root: Path, name: object, digest: object, count: int,
                buffers: dict[Path, bytes]) -> list[dict]:
     rows = []
     for line in quad_file(root, name, digest, buffers, private.QUAD_ROWS_LIMIT)[1].splitlines():
-        row = json.loads(line, object_pairs_hook=no_duplicates,
+        row = json.loads(private.json_text(line), object_pairs_hook=no_duplicates,
                          parse_constant=lambda value: require(False, f"nonfinite JSON {value}"))
         require(type(row) is dict, "quad callback row is not an object")
         rows.append(row)
@@ -392,7 +392,7 @@ def quad_jsonl(root: Path, name: object, digest: object, count: int,
     return rows
 
 
-FIXTURE_TOOL_SHA256 = "7c411e937f999ed34378b6f7003dbf4a09b25d18460a3ee0946cde9ca2dc9ef8"
+FIXTURE_TOOL_SHA256 = "2fba053e585a09b1372484581db2d9c09455097ba8560fa2b51ce47cb5fdbad1"
 
 
 def fixture_tool():
