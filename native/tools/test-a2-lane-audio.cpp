@@ -100,7 +100,8 @@ void testAllShapes() {
     const auto callbacks = rate == 44100 ? 588u : 512u;
     for (unsigned frames : {32u, 64u, 128u}) {
       for (unsigned count : {1u, 4u}) {
-        std::vector<float> source(callbacks * frames + count - 1, .125f);
+        const std::size_t total = std::size_t{callbacks} * frames;
+        std::vector<float> source(total + count - 1, .125f);
         require(recorder.prepare({source, source}, rate, frames, count),
                 "exact-size fixture failed");
         require(recorder.status().capacityCallbacks == callbacks, "unexpected window");
@@ -122,7 +123,7 @@ void testAllShapes() {
         }
         recorder.stopWriting();
         const auto status = recorder.status();
-        require(status.valid && status.complete && status.frames == callbacks * frames,
+        require(status.valid && status.complete && status.frames == total,
                 "shape did not complete");
         require(recorder.capturedOutput(count - 1).channel_ptr(0)[status.frames - 1] ==
                     static_cast<float>(callbacks + count - 2), "last output sample lost");
