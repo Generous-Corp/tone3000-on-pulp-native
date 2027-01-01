@@ -1293,6 +1293,11 @@ private:
   std::atomic<bool> testCaptureWorkerLoopReached_{false};
   std::atomic<std::chrono::steady_clock::duration::rep> testCaptureWorkerDeadlineSeenTicks_{0};
   std::atomic<int> testCapturePostAcquireDeadlineCount_{0}, testCaptureGraceTakeCount_{0};
+  std::atomic<bool> testCaptureBarrierExpired_{false};
+  std::atomic<std::uint64_t> testCaptureTakeSequence_{0}, testCaptureContendedTakeSequence_{0},
+      testCaptureClassifiedTakeSequence_{0}, testCaptureExpiredTakeSequence_{0};
+  std::atomic<int> testCaptureArmTryLockFailures_{0}, testCaptureArmStartedBeforeDeadline_{0};
+  std::atomic<int> testCaptureTakeTryLockFailures_{0};
 #endif
   std::uint64_t captureGeneration_ = 0;
   double rigRate_ = 48000.0;

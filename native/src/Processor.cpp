@@ -634,6 +634,10 @@ void Processor::runA2CaptureExport() noexcept {
         testCaptureWorkerLoopReached_.store(true, std::memory_order_release);
         for (int i = 0; i < 2000 && testCaptureWorkerLoopPauseMode_.load(std::memory_order_acquire) != 0; ++i)
           std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (testCaptureWorkerLoopPauseMode_.load(std::memory_order_acquire) != 0) {
+          testCaptureBarrierExpired_.store(true, std::memory_order_release);
+          return;
+        }
       }
 #endif
       const auto deadline = armDeadline();
@@ -678,6 +682,9 @@ void Processor::runA2CaptureExport() noexcept {
             testCaptureGraceTakeCount_.fetch_add(1, std::memory_order_release);
 #endif
             captured = takeA2CaptureImpl(true, grace, ownedTicket, A2CaptureTake::Deadline);
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+            if (testCaptureBarrierExpired_.load(std::memory_order_acquire)) return;
+#endif
             if (captured) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
           } while (std::chrono::steady_clock::now() < grace);
@@ -710,6 +717,9 @@ void Processor::runA2CaptureExport() noexcept {
                         false, deadline, ownedTicket, A2CaptureTake::Worker))) {
           break;
         } else {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+          if (testCaptureBarrierExpired_.load(std::memory_order_acquire)) return;
+#endif
           // A host reprepare can cancel an armed window before its first row.
           // In that case there is no partial trace to queue; arm the next rig.
           // No rig lock is needed for cancellation: the lifecycle path clears
@@ -1062,7 +1072,14 @@ bool Processor::armA2CaptureImpl(std::uint64_t earliestNs, std::uint64_t expecte
   if ((expectedGeneration && mode != 2) || (!expectedGeneration && mode == 2)) return false;
   std::unique_lock lock(rigMutex_, std::defer_lock);
   if (expectedGeneration) {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    if (std::chrono::steady_clock::now() < deadline)
+      testCaptureArmStartedBeforeDeadline_.fetch_add(1, std::memory_order_release);
+#endif
     while (!lock.try_lock()) {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      testCaptureArmTryLockFailures_.fetch_add(1, std::memory_order_release);
+#endif
       if (std::chrono::steady_clock::now() >= deadline) return false;
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
@@ -1189,6 +1206,8 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
     bool includePartial, std::chrono::steady_clock::time_point deadline,
     std::uint64_t expectedTicket, A2CaptureTake disposition) {
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  const auto takeSequence = disposition == A2CaptureTake::Worker ?
+      testCaptureTakeSequence_.fetch_add(1, std::memory_order_acq_rel) + 1 : 0;
   // The crossing test controls only this worker collection clock. Product
   // builds use the unchanged steady-clock checks below.
   const auto expiredForTake = [this, deadline, disposition]() noexcept {
@@ -1209,7 +1228,13 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
   } else {
     while (!lock.try_lock()) {
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
-      if (expiredForTake()) return {};
+      if (takeSequence) testCaptureTakeTryLockFailures_.fetch_add(1, std::memory_order_release);
+#endif
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      if (expiredForTake()) {
+        if (takeSequence) testCaptureExpiredTakeSequence_.store(takeSequence, std::memory_order_release);
+        return {};
+      }
 #else
       if (std::chrono::steady_clock::now() >= deadline) return {};
 #endif
@@ -1217,8 +1242,13 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
       if (disposition == A2CaptureTake::Worker &&
           testCaptureTakeRetryPause_.load(std::memory_order_acquire)) {
         testCaptureTakeRetryReached_.store(true, std::memory_order_release);
+        testCaptureContendedTakeSequence_.store(takeSequence, std::memory_order_release);
         for (int i = 0; i < 2000 && testCaptureTakeRetryPause_.load(std::memory_order_acquire); ++i)
           std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (testCaptureTakeRetryPause_.load(std::memory_order_acquire)) {
+          testCaptureBarrierExpired_.store(true, std::memory_order_release);
+          return {};
+        }
       }
 #endif
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -1243,6 +1273,7 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
 #endif
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
     testCapturePostAcquireDeadlineCount_.fetch_add(1, std::memory_order_release);
+    testCaptureClassifiedTakeSequence_.store(takeSequence, std::memory_order_release);
 #endif
     disposition = A2CaptureTake::Deadline;
     includePartial = true;
