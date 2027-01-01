@@ -312,6 +312,12 @@ public:
     return Input(capturedOutputPointers_[lane].data(), 2, writtenCallbacks_ * blockFrames_);
   }
 
+  // The deterministic source path of a lane: frame n of lane L is
+  // fixture[n + pathOffset(L)] * pathGain(L). Evidence records both so a
+  // reviewer can rebuild every lane's input from the fixture.
+  static constexpr std::size_t pathOffset(std::size_t lane) noexcept { return lane < laneCount ? paths[lane].offset : 0; }
+  static constexpr float pathGain(std::size_t lane) noexcept { return lane < laneCount ? paths[lane].gain : 0.0f; }
+
 private:
   struct Path {
     std::size_t offset;

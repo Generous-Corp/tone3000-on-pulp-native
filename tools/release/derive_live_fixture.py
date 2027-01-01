@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Derive the 44.1 kHz and 96 kHz live fixtures from the pinned 48 kHz fixture.
+
+The Standalone four-lane capture refuses a fixture whose rate differs from the device rate,
+so the other rates need a documented, reproducible conversion. This standard-library tool
+reads the pinned stereo 48 kHz WAV, converts it with one fixed windowed-sinc polyphase
+resampler, writes each result as a 32-bit float stereo WAV, and writes a JSON record of the
+original, the method, and each derived file. `verify` recomputes everything from the record.
+
+Output is deterministic: no clock, no randomness, no host paths other than the ones given.
+The taps come from math.sin, math.cos and math.exp. If a platform's libm differed in the last
+bit, the float32 rounding would almost always hide it, but `verify --rebuild` proves it by
+deriving the files again and comparing bytes, and the record names the Python used.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import platform
+import struct
+import sys
+
+from live_receipt_schema import PINNED_FIXTURE_SHA256
+
+SCHEMA = "tone3000.live-fixture-derivation.v1"
+SOURCE_RATE = 48000
+TARGETS = (44100, 96000)
+METHOD = {
+    "name": "kaiser-windowed-sinc-polyphase",
+    "version": 1,
+    "zero_crossings_each_side": 16,
+    "kaiser_beta": 8.6,
+    "cutoff": "min(1, output_rate / input_rate) of the input Nyquist frequency",
+    "dc_gain": "every phase kernel normalized to sum 1",
+    "edges": "input treated as zero outside the file",
+    "output_frames": "floor(input_frames * output_rate / 48000)",
+    "arithmetic": "IEEE double, rounded once to float32 (round to nearest even) at output",
+    "output_format": "RIFF WAVE IEEE float 32-bit, 2 channels, 44-byte header",
+}
+
+
+class FixtureError(ValueError):
+    pass
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_wav(data: bytes):
+    """Return (rate, channels, samples) where samples[c] is a list of floats in [-1, 1]."""
+    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        raise FixtureError("the source is not a RIFF WAVE file")
+    pos, fmt, payload = 12, None, None
+    while pos + 8 <= len(data):
+        tag, size = data[pos:pos + 4], struct.unpack_from("<I", data, pos + 4)[0]
+        body = data[pos + 8:pos + 8 + size]
+        if len(body) != size:
+            raise FixtureError("truncated WAVE chunk")
+        if tag == b"fmt ":
+            fmt = body
+        elif tag == b"data":
+            payload = body
+        pos += 8 + size + (size & 1)
+    if fmt is None or payload is None or len(fmt) < 16:
+        raise FixtureError("the WAVE file lacks a format or data chunk")
+    code, channels, rate, _, align, bits = struct.unpack_from("<HHIIHH", fmt)
+    if code == 0xFFFE and len(fmt) >= 26:
+        code = struct.unpack_from("<H", fmt, 24)[0]
+    if channels != 2:
+        raise FixtureError(f"the source must be stereo, not {channels} channel(s)")
+    if rate != SOURCE_RATE:
+        raise FixtureError(f"the source must be {SOURCE_RATE} Hz, not {rate} Hz")
+    width = bits // 8
+    if align != width * channels or bits % 8 or len(payload) % align:
+        raise FixtureError("unsupported WAVE layout")
+    frames = len(payload) // align
+    if code == 1 and bits == 16:
+        values = struct.unpack(f"<{frames * 2}h", payload)
+        scale = 1 / 32768
+    elif code == 1 and bits == 24:
+        values = [int.from_bytes(payload[i:i + 3], "little", signed=True) for i in range(0, len(payload), 3)]
+        scale = 1 / 8388608
+    elif code == 1 and bits == 32:
+        values = struct.unpack(f"<{frames * 2}i", payload)
+        scale = 1 / 2147483648
+    elif code == 3 and bits == 32:
+        values = struct.unpack(f"<{frames * 2}f", payload)
+        scale = 1.0
+        if not all(math.isfinite(v) for v in values):
+            raise FixtureError("the source holds a non-finite sample")
+    else:
+        raise FixtureError(f"unsupported sample format (code {code}, {bits} bits)")
+    return rate, 2, [[v * scale for v in values[c::2]] for c in range(2)]
+
+
+def write_wav(rate: int, channels) -> bytes:
+    frames = len(channels[0])
+    body = struct.pack(f"<{frames * 2}f", *[v for pair in zip(*channels) for v in pair])
+    header = (b"RIFF" + struct.pack("<I", 36 + len(body)) + b"WAVEfmt " +
+              struct.pack("<IHHIIHH", 16, 3, 2, rate, rate * 8, 8, 32) + b"data" + struct.pack("<I", len(body)))
+    return header + body
+
+
+def _i0(x: float) -> float:
+    total = term = 1.0
+    k = 1
+    while term > 1e-17 * total:
+        term *= (x / (2 * k)) ** 2
+        total += term
+        k += 1
+    return total
+
+
+def resample(samples, out_rate: int):
+    """Resample one channel list from 48 kHz to out_rate by the method above."""
+    g = math.gcd(SOURCE_RATE, out_rate)
+    up, down = out_rate // g, SOURCE_RATE // g
+    scale = min(1.0, out_rate / SOURCE_RATE)
+    half = METHOD["zero_crossings_each_side"] / scale
+    beta = METHOD["kaiser_beta"]
+    norm = _i0(beta)
+    kernels = {}
+    for phase in range(up):
+        frac = phase / up
+        first = math.floor(-half - frac) + 1
+        taps = []
+        for i in range(first, math.ceil(half - frac) + 1):
+            t = i - frac
+            if abs(t) >= half:
+                continue
+            x = math.pi * scale * t
+            sinc = 1.0 if x == 0 else math.sin(x) / x
+            taps.append((i, scale * sinc * _i0(beta * math.sqrt(1 - (t / half) ** 2)) / norm))
+        total = sum(c for _, c in taps)
+        kernels[phase] = [(i, c / total) for i, c in taps]
+    frames = len(samples)
+    count = frames * up // down
+    out = []
+    for n in range(count):
+        base, phase = divmod(n * down, up)
+        acc = 0.0
+        for i, c in kernels[phase]:
+            j = base + i
+            if 0 <= j < frames:
+                acc += samples[j] * c
+        out.append(acc)
+    return out
+
+
+def derive(source: bytes, out_rate: int) -> bytes:
+    _, _, channels = read_wav(source)
+    return write_wav(out_rate, [resample(ch, out_rate) for ch in channels])
+
+
+def check_source(source: bytes, expected_sha256: str):
+    if sha256(source) != expected_sha256:
+        raise FixtureError("the source is not the pinned fixture: SHA-256 differs")
+    return read_wav(source)
+
+
+def build(source_path: Path, out_dir: Path, record_path: Path, *, expected_sha256: str = PINNED_FIXTURE_SHA256):
+    source = source_path.read_bytes()
+    rate, _, channels = check_source(source, expected_sha256)
+    record = {
+        "schema": SCHEMA,
+        "original": {"file": source_path.name, "sha256": sha256(source), "sample_rate": rate,
+                     "channels": 2, "frames": len(channels[0])},
+        "method": METHOD,
+        "producer": {"tool": Path(__file__).name, "python": platform.python_version()},
+        "derived": [],
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for target in TARGETS:
+        data = write_wav(target, [resample(ch, target) for ch in channels])
+        name = f"fixture-{target}.wav"
+        (out_dir / name).write_bytes(data)
+        record["derived"].append({"file": name, "sha256": sha256(data), "sample_rate": target,
+                                  "channels": 2, "frames": (len(data) - 44) // 8})
+    record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    return record
+
+
+def verify(record_path: Path, out_dir: Path, source_path: Path | None = None, *, rebuild: bool = False,
+           expected_sha256: str = PINNED_FIXTURE_SHA256):
+    """Refuse unless every derived file matches its record. With a source, also rederive and compare."""
+    record = json.loads(record_path.read_text())
+    if record.get("schema") != SCHEMA or record.get("method") != METHOD:
+        raise FixtureError("the record is not this tool's schema and method")
+    if record["original"]["sha256"] != expected_sha256:
+        raise FixtureError("the record's original is not the pinned fixture")
+    if [row.get("sample_rate") for row in record["derived"]] != list(TARGETS):
+        raise FixtureError("the record must list the 44100 and 96000 Hz files")
+    for row in record["derived"]:
+        path = out_dir / row["file"]
+        data = path.read_bytes()
+        if sha256(data) != row["sha256"]:
+            raise FixtureError(f"{row['file']} does not match the record's SHA-256")
+        rate, frames = _float_wav_shape(data)
+        if (rate, frames) != (row["sample_rate"], row["frames"]):
+            raise FixtureError(f"{row['file']} does not match the record's rate or frame count")
+    if rebuild:
+        if source_path is None:
+            raise FixtureError("--rebuild needs --source")
+        source = source_path.read_bytes()
+        rate, _, channels = check_source(source, expected_sha256)
+        if sha256(source) != record["original"]["sha256"] or len(channels[0]) != record["original"]["frames"]:
+            raise FixtureError("the source differs from the record's original")
+        for row in record["derived"]:
+            if derive(source, row["sample_rate"]) != (out_dir / row["file"]).read_bytes():
+                raise FixtureError(f"{row['file']} is not what the method derives from the source")
+    return record
+
+
+def _float_wav_shape(data: bytes):
+    if len(data) < 44 or data[:4] != b"RIFF" or data[36:40] != b"data":
+        raise FixtureError("not a derived fixture file")
+    code, channels, rate = struct.unpack_from("<HHI", data, 20)
+    if (code, channels) != (3, 2) or (len(data) - 44) % 8 or struct.unpack_from("<I", data, 40)[0] != len(data) - 44:
+        raise FixtureError("a derived fixture must be float32 stereo")
+    return rate, (len(data) - 44) // 8
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    sub = parser.add_subparsers(dest="command", required=True)
+    one = sub.add_parser("derive")
+    one.add_argument("--source", type=Path, required=True)
+    one.add_argument("--out-dir", type=Path, required=True)
+    one.add_argument("--record", type=Path, required=True)
+    two = sub.add_parser("verify")
+    two.add_argument("--record", type=Path, required=True)
+    two.add_argument("--out-dir", type=Path, required=True)
+    two.add_argument("--source", type=Path)
+    two.add_argument("--rebuild", action="store_true", help="derive again from --source and compare bytes")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "derive":
+            record = build(args.source, args.out_dir, args.record)
+        else:
+            record = verify(args.record, args.out_dir, args.source, rebuild=args.rebuild)
+    except (FixtureError, OSError, ValueError, KeyError, struct.error) as error:
+        print(f"refused: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(record["derived"], indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

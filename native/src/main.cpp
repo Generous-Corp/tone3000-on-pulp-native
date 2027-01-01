@@ -3,10 +3,13 @@
 #include "QuadProcessor.hpp"
 #include "UpstreamSource.hpp"
 #include <pulp/audio/audio_file.hpp>
+#include <pulp/runtime/crypto.hpp>
 #include <pulp/format/standalone.hpp>
 
 #include <atomic>
 #include <chrono>
+#include <fstream>
+#include <iterator>
 #include <iostream>
 #include <string_view>
 #include <thread>
@@ -54,6 +57,21 @@ std::unique_ptr<pulp::format::Processor> createStandalone() {
 // it saw, including an incomplete or misaligned window, and never retries.
 void qualificationCapture() {
   using namespace std::chrono;
+  // Hash the exact bytes that are decoded, from one read, so the evidence names what was loaded.
+  std::string fixtureSha;
+  {
+    std::ifstream file(launch.fixture, std::ios::binary);
+    const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (!file.eof() || bytes.empty()) {
+      std::cerr << "TONE3000 lane capture: cannot read the fixture\n";
+      return;
+    }
+    fixtureSha = pulp::runtime::sha256_hex(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+  }
+  if (!launch.fixtureSha256.empty() && launch.fixtureSha256 != fixtureSha) {
+    std::cerr << "TONE3000 lane capture: the fixture SHA-256 is " << fixtureSha << ", not the one required\n";
+    return;
+  }
   const auto audio = pulp::audio::read_audio_file(launch.fixture.string());
   if (!audio || audio->num_channels() != 2) {
     std::cerr << "TONE3000 lane capture: the fixture must be a readable stereo WAV\n";
@@ -66,7 +84,7 @@ void qualificationCapture() {
               << " Hz but the device runs at " << quad->sampleRate() << " Hz. Convert it first.\n";
     return;
   }
-  if (!quad->setCaptureFixture(audio->channels[0], audio->channels[1]) || !quad->prepareCapture()) {
+  if (!quad->setCaptureFixture(audio->channels[0], audio->channels[1], fixtureSha) || !quad->prepareCapture()) {
     std::cerr << "TONE3000 lane capture: the fixture or the device block size cannot be captured\n";
     return;
   }
@@ -98,7 +116,7 @@ int main(int argc, char** argv) {
               << " [--upstream | --a2-lanes-support | [--model <file.nam>] [--cabinet <file.wav>]"
                  " [--a2-lanes 4 [--a2-heard-lane <0-3>] [--lane-model <0-3>=<file.nam>]"
                  " [--lane-cabinet <0-3>=<file.wav>] [--a2-gpu on|off] [--a2-tier lite|full]"
-                 " [--a2-lane-fixture <48k stereo.wav> --a2-lane-evidence <directory> [--a2-lane-warmup <s>]]]]\n";
+                 " [--a2-lane-fixture <48k stereo.wav> --a2-lane-evidence <directory> [--a2-lane-fixture-sha256 <hex>] [--a2-lane-warmup <s>]]]]\n";
     return 2;
   }
   if (launch.upstream) {

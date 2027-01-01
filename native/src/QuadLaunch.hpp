@@ -25,6 +25,7 @@ struct LaunchOptions {
   std::optional<bool> gpu;
   std::optional<bool> fullTier;
   std::filesystem::path fixture, evidenceDirectory;
+  std::string fixtureSha256;  // Optional: refuse a fixture whose bytes differ.
   double warmupSeconds = 10.0;
   std::string error;  // Non-empty: refuse to start.
 
@@ -97,6 +98,11 @@ inline LaunchOptions parseLaunch(const std::vector<std::string_view>& args) {
     } else if (option == "--a2-lane-fixture") {
       quadOnly = true;
       result.fixture = value;
+    } else if (option == "--a2-lane-fixture-sha256") {
+      quadOnly = true;
+      if (value.size() != 64 || value.find_first_not_of("0123456789abcdef") != std::string_view::npos)
+        return fail("--a2-lane-fixture-sha256 takes 64 lowercase hexadecimal digits");
+      result.fixtureSha256 = value;
     } else if (option == "--a2-lane-evidence") {
       quadOnly = true;
       result.evidenceDirectory = value;

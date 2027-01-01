@@ -228,12 +228,15 @@ public:
   // ---- qualification capture ----------------------------------------------
   // Control thread only. The fixture is already decoded, at the host rate,
   // and owned here. prepare() (audio stopped) makes it available.
-  bool setCaptureFixture(std::vector<float> left, std::vector<float> right) {
+  // fileSha256 is the SHA-256 of the fixture file bytes as loaded. It is carried
+  // into the evidence so a reviewer can chain original, derived fixture and lanes.
+  bool setCaptureFixture(std::vector<float> left, std::vector<float> right, std::string fileSha256 = {}) {
     if (captureMode_.load(std::memory_order_acquire) == CaptureMode::running ||
         captureMode_.load(std::memory_order_acquire) == CaptureMode::armed)
       return false;
     fixtureLeft_ = std::move(left);
     fixtureRight_ = std::move(right);
+    fixtureSha256_ = std::move(fileSha256);
     return true;
   }
 
@@ -282,6 +285,8 @@ public:
     std::uint32_t processId = 0;
     std::uint32_t sampleRate = 0;
     std::uint32_t blockFrames = 0;
+    std::string fixtureSha256;  // Empty when the caller did not supply it.
+    std::size_t fixtureFrames = 0;
     std::size_t callbacks = 0;
     // Recorder finished with every callback valid, and every lane's own window
     // covered the same callbacks at the same time.
@@ -302,6 +307,8 @@ public:
     result.sampleRate = status.sampleRate;
     result.blockFrames = static_cast<std::uint32_t>(status.blockFrames);
     result.callbacks = status.callbacks;
+    result.fixtureSha256 = fixtureSha256_;
+    result.fixtureFrames = fixtureLeft_.size();
     result.recorderValid = status.valid;
     result.complete = status.complete;
     for (std::size_t i = 0; i < laneCount; ++i) {
@@ -334,6 +341,8 @@ public:
          << "  \"process_id\": " << result.processId << ",\n"
          << "  \"sample_rate\": " << result.sampleRate << ",\n"
          << "  \"block_size\": " << result.blockFrames << ",\n"
+         << "  \"fixture_sha256\": \"" << result.fixtureSha256 << "\",\n"
+         << "  \"fixture_frames\": " << result.fixtureFrames << ",\n"
          << "  \"callback_count\": " << result.callbacks << ",\n"
          << "  \"frames\": " << result.callbacks * result.blockFrames << ",\n"
          << "  \"complete\": " << (result.complete ? "true" : "false") << ",\n"
@@ -349,6 +358,8 @@ public:
         return std::nullopt;
       json << "    {\"index\": " << lane.index << ", \"processor_id\": " << lane.processorId
            << ", \"process_id\": " << result.processId
+           << ", \"path_offset_frames\": " << Recorder::pathOffset(lane.index)
+           << ", \"path_gain\": " << Recorder::pathGain(lane.index)
            << ", \"input_file\": \"" << input.filename().string() << "\""
            << ", \"input_sha256\": \"" << fileSha256(input) << "\""
            << ", \"output_file\": \"" << output.filename().string() << "\""
@@ -513,6 +524,7 @@ private:
 
   Recorder recorder_;
   std::vector<float> fixtureLeft_, fixtureRight_;
+  std::string fixtureSha256_;
   std::atomic<CaptureMode> captureMode_{CaptureMode::idle};
   std::atomic<std::uint64_t> captureEarliestNs_{0};
   std::size_t captureCallback_ = 0;  // audio thread only while running

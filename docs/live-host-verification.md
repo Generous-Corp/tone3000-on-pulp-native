@@ -675,6 +675,23 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   `complete`, `recorder_valid` and `windows_aligned` flags. A capture whose
   lanes did not all cover the same callbacks, or any of whose callbacks was
   invalid, is reported as `complete: false`. It is never patched up.
+- **Fixture chain for 44.1 and 96 kHz.** The preflight pins one 48 kHz stereo
+  fixture, and the capture refuses a fixture at another rate than the device.
+  `tools/release/derive_live_fixture.py derive --source <pinned.wav> --out-dir <dir>
+  --record <record.json>` converts the pinned file (refused unless its SHA-256 is
+  the pinned one, and unless it is stereo 48 kHz) with a fixed Kaiser-windowed-sinc
+  polyphase resampler (16 zero crossings each side, beta 8.6, float32 stereo WAV
+  out) and writes `fixture-44100.wav`, `fixture-96000.wav` and a record with the
+  original's path, SHA-256, rate and frames, the method and its parameters, and
+  each derived file's SHA-256, rate and frames. The record has no clock and the
+  output is byte-reproducible. `verify --record ... --out-dir ... [--source ...
+  --rebuild]` refuses any file that differs from its record and, with `--rebuild`,
+  any file that the method does not derive from the source. Start the app with
+  the derived file and `--a2-lane-fixture-sha256 <record sha>`, which refuses a
+  different file. `lane-evidence.json` then carries `fixture_sha256` (the bytes
+  the app loaded), `fixture_frames`, and per lane `path_offset_frames`,
+  `path_gain` and `input_sha256`, so a reviewer chains original, derived fixture
+  and each lane's input. Lane input is `fixture[n + offset] * gain`.
 - This file is raw app-side evidence. It is not a `tone3000.live-a2-capture.v1`
   record: the host schedule (`scheduled_start_ns`, deadlines) and the
   receipt's observations are still supplied independently, and the verifier's

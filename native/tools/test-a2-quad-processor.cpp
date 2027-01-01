@@ -156,6 +156,11 @@ void checkLaunch() {
   check(!parse({"--a2-lanes", "4", "--lane-model", "7=x.nam"}).error.empty(), "lane 7 is refused");
   check(!parse({"--a2-lanes", "4", "--lane-model", "x.nam"}).error.empty(), "a lane model needs a lane");
   check(!parse({"--a2-lanes", "4", "--a2-lane-fixture", "f.wav"}).error.empty(), "fixture without evidence directory is refused");
+  check(!parse({"--a2-lanes", "4", "--a2-lane-fixture-sha256", "ABC"}).error.empty(), "a malformed fixture SHA-256 is refused");
+  const std::string digest(64, 'a');
+  check(!parse({"--a2-lane-fixture-sha256", digest}).error.empty(), "a fixture digest without four lanes is refused");
+  const auto pinned = parse({"--a2-lanes", "4", "--a2-lane-fixture-sha256", digest});
+  check(pinned.error.empty() && pinned.fixtureSha256 == digest, "a fixture digest must parse");
   const auto full = parse({"--a2-lanes", "4", "--a2-heard-lane", "2", "--lane-model", "1=m.nam", "--a2-gpu", "on",
                            "--a2-tier", "full", "--a2-lane-fixture", "f.wav", "--a2-lane-evidence", "out"});
   check(full.error.empty() && full.heardLane == 2 && full.laneModel[1] == "m.nam" && full.gpu && *full.gpu &&
@@ -265,7 +270,7 @@ void checkCapture() {
     left[n] = 0.2f * std::sin(static_cast<float>(n) * 0.013f) + 0.01f;
     right[n] = 0.15f * std::cos(static_cast<float>(n) * 0.017f) - 0.01f;
   }
-  check(quad.setCaptureFixture(left, right) && quad.prepareCapture(), "capture fixture must prepare at 48 kHz, 128");
+  check(quad.setCaptureFixture(left, right, std::string(64, 'a')) && quad.prepareCapture(), "capture fixture must prepare at 48 kHz, 128");
   // On the CPU no lane has a GPU window, so the full capture cannot arm and leaves nothing armed.
   check(!quad.armCapture(1) && !quad.captureActive(), "a full capture must refuse lanes that are not on the A2 GPU");
   check(quad.armAudioCapture(1) && quad.captureActive(), "an audio-only capture must arm");
@@ -316,6 +321,11 @@ void checkCapture() {
   check(path.has_value(), "evidence must be written");
   if (!path) return;
   const auto json = readAll(*path);
+  check(json.find("\"fixture_sha256\": \"" + std::string(64, 'a') + "\"") != std::string::npos &&
+            json.find("\"fixture_frames\": " + std::to_string(frames)) != std::string::npos &&
+            json.find("\"path_offset_frames\": 3") != std::string::npos &&
+            json.find("\"path_gain\": -0.25") != std::string::npos,
+        "evidence must carry the loaded fixture SHA-256, its length and each lane's path");
   check(json.find("\"process_id\": " + std::to_string(t3k::currentProcessId())) != std::string::npos &&
             json.find("\"windows_aligned\": false") != std::string::npos &&
             json.find("\"complete\": false") != std::string::npos,
