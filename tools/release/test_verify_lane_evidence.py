@@ -42,15 +42,15 @@ def fixture_wav(frames):
     return wav_of(payloads(frames)[0])
 
 
-def build(directory, heard=2, callbacks=None, block=128, rate=48000):
+def build(directory, heard=2, callbacks=None, block=128, rate=48000, process=1, processor_base=0):
     callbacks = tool.CALLBACK_CAPACITY[rate] if callbacks is None else callbacks
     directory.mkdir(parents=True, exist_ok=True)
-    window = f"w-1-{rate}-1-{100 * (callbacks - 1) + 1}"
+    window = f"w-{process}-{rate}-1-{100 * (callbacks - 1) + 1}"
     rows = "".join(json.dumps({"index": j, "heard_lane_index": heard, "cycle_ns": 100 * j + 1, "observed_entry_steady_ns": 100 * j + 1, "outer_exit_steady_ns": 100 * j + 91, "frames": block}) + "\n" for j in range(callbacks))
     (directory / "callback-entry.jsonl").write_text(rows)
     fixture, lane_payloads = payloads(callbacks * block)
     manifest = {"schema": tool.SCHEMA, "window_id": window, "heard_lane_index": heard, "launch_heard_lane_index": heard, "observed_heard_lane_mask": 1 << heard,
-                "heard_lane_fixed": True, "complete": True, "recorder_valid": True, "windows_aligned": True, "incomplete_reasons": [], "process_id": 1, "first_cycle_ns": 1, "last_cycle_ns": 100 * (callbacks - 1) + 1,
+                "heard_lane_fixed": True, "complete": True, "recorder_valid": True, "windows_aligned": True, "incomplete_reasons": [], "process_id": process, "first_cycle_ns": 1, "last_cycle_ns": 100 * (callbacks - 1) + 1,
                 "callback_count": callbacks, "block_size": block, "sample_rate": rate, "frames": callbacks * block,
                 "fixture_sha256": sha(wav_of(fixture)), "fixture_frames": callbacks * block + 3,
                 "first_outer_index": 0, "last_outer_index": callbacks - 1, "callback_entry_file": "callback-entry.jsonl",
@@ -58,7 +58,7 @@ def build(directory, heard=2, callbacks=None, block=128, rate=48000):
     quanta = callbacks * block * 48000 // (rate * 128)
     paced = lambda j: j * block * 48000 // (rate * 128)
     for lane in range(4):
-        entry = {"index": lane, "process_id": 1, "processor_id": lane + 1, "window_id": window, "frames": callbacks * block, "channels": 2,
+        entry = {"index": lane, "process_id": process, "processor_id": processor_base + lane + 1, "window_id": window, "frames": callbacks * block, "channels": 2,
                  "single_rig": True, "window_callbacks": callbacks, "window_target": callbacks, "initial_gpu_blocks": 0, "final_gpu_blocks": quanta,
                  "path_offset_frames": tool.PATHS[lane][0], "path_gain": tool.PATHS[lane][1], "added_latency_samples": tool.A2_ADDED_LATENCY[rate],
                  "first_outer_index": 0, "last_outer_index": callbacks - 1}
@@ -961,6 +961,57 @@ class LaneEvidence(unittest.TestCase):
         with self.assertRaises(tool.EvidenceError) as raised:
             tool.check_manifest(self.dir, expected_heard_lane=0)
         self.assertNotIn("CANARY", str(raised.exception))
+
+    def test_converted_mach_nanoseconds_fit_unsigned_64_bit(self):
+        # 3/2 turns 12297829382473034410 ticks into exactly 2**64 - 1 ns, and one tick more into 2**64.
+        top = 12297829382473034410
+        self.assertEqual(top * 3 // 2, tool.UINT64_MAX)
+        offset = top - (100 * 511 + 91)
+        self.mach_capture(numer=3, denom=2, offset=offset)
+        self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])
+        self.mach_capture(numer=3, denom=2, offset=offset, last_exit_extra=1)
+        self.assertEqual((top + 1) * 3 // 2, 2 ** 64)
+        self.assertLess(top + 1, 2 ** 64)  # the tick itself is a legal uint64; only its conversion overflows
+        with self.assertRaisesRegex(tool.EvidenceError, "converted Mach outer reading exceeds"):
+            tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def test_process_and_processor_ids_are_unsigned_32_bit(self):
+        top = 2 ** 32 - 1
+        build(self.dir, heard=0, process=top, processor_base=top - 4)
+        self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])
+        build(self.dir, heard=0, process=top + 1)
+        with self.assertRaisesRegex(tool.EvidenceError, "^process_id must be a whole number"):
+            tool.check_manifest(self.dir, expected_heard_lane=0)
+        build(self.dir, heard=0, processor_base=top - 3)  # lane 3 is 2**32
+        with self.assertRaisesRegex(tool.EvidenceError, "lane 3 processor_id must be a whole number"):
+            tool.check_manifest(self.dir, expected_heard_lane=0)
+        build(self.dir, heard=0)
+        data = json.loads((self.dir / "lane-evidence.json").read_text())
+        data["lanes"][1]["process_id"] = top + 1
+        write(self.dir, data)
+        with self.assertRaisesRegex(tool.EvidenceError, "lane 1 process_id must be a whole number"):
+            tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def test_sample_rate_block_size_and_row_frames_are_unsigned_32_bit(self):
+        for field, regex in (("sample_rate", "sample_rate must be a whole number"), ("block_size", "block_size must be a whole number")):
+            build(self.dir, heard=0)
+            data = json.loads((self.dir / "lane-evidence.json").read_text())
+            data[field] = 2 ** 32
+            write(self.dir, data)
+            with self.subTest(field=field), self.assertRaisesRegex(tool.EvidenceError, regex):
+                tool.check_manifest(self.dir, expected_heard_lane=0)
+        for key in ("frames", "sample_rate"):
+            build(self.dir, heard=0)
+            data = json.loads((self.dir / "lane-evidence.json").read_text())
+            path = self.dir / data["lanes"][0]["callbacks_file"]
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            rows[3][key] = 2 ** 32
+            content = "".join(json.dumps(row) + "\n" for row in rows)
+            path.write_text(content)
+            data["lanes"][0]["callbacks_sha256"] = sha(content.encode())
+            write(self.dir, data)
+            with self.subTest(row=key), self.assertRaisesRegex(tool.EvidenceError, f"callbacks {key} must be a whole number"):
+                tool.check_manifest(self.dir, expected_heard_lane=0)
 
     def test_missing_inputs_are_reported_by_role_and_never_by_path(self):
         import contextlib

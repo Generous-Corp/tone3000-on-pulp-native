@@ -143,6 +143,7 @@ def _digest(data: bytes) -> str:
 
 
 UINT64_MAX = (1 << 64) - 1
+UINT32_MAX = (1 << 32) - 1  # process and processor ids, sample rate, block size and per-callback frames are uint32
 
 
 def _uint(value, label, *, minimum=0, maximum=UINT64_MAX):
@@ -175,9 +176,9 @@ def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, la
             raise EvidenceError(f"{label} row names another lane")
         if heard is not None and _uint(row.get("heard_lane_index"), f"{label} heard_lane_index") != heard:
             raise EvidenceError("a callback entry row names another heard lane")
-        if _uint(row.get("frames"), f"{label} frames", minimum=1) != frames:
+        if _uint(row.get("frames"), f"{label} frames", minimum=1, maximum=UINT32_MAX) != frames:
             raise EvidenceError(f"{label} frames differ from the window block size")
-        if rate is not None and _uint(row.get("sample_rate"), f"{label} sample_rate", minimum=1) != rate:
+        if rate is not None and _uint(row.get("sample_rate"), f"{label} sample_rate", minimum=1, maximum=UINT32_MAX) != rate:
             raise EvidenceError(f"{label} sample rate differs from the window")
         if single_rig is not None:
             generations.add(_uint(row.get("rig_generation"), f"{label} rig_generation"))
@@ -272,6 +273,9 @@ def _complete_timing(manifest, entries, lanes):
             tick_exit = _uint(entry.get("outer_exit_mach_ticks"), "Mach exit", minimum=1)
             if tick_entry <= previous_tick_entry or tick_entry < previous_tick_exit or tick_exit < tick_entry:
                 raise EvidenceError("complete Mach outer intervals must increase without overlap")
+            # Every converted reading is a native uint64 of nanoseconds; the producer refuses one that overflows.
+            if tick_entry * numer // denom > UINT64_MAX or tick_exit * numer // denom > UINT64_MAX:
+                raise EvidenceError("a converted Mach outer reading exceeds unsigned 64-bit nanoseconds")
             previous_tick_end = tick_entry
             for lane in lanes:
                 row = lane[index]
@@ -324,9 +328,9 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
     heard = _uint(manifest.get("heard_lane_index"), "heard_lane_index")
     launch = _uint(manifest.get("launch_heard_lane_index"), "launch_heard_lane_index")
     mask = _uint(manifest.get("observed_heard_lane_mask"), "observed_heard_lane_mask")
-    rate = _uint(manifest.get("sample_rate"), "sample_rate", minimum=1)
+    rate = _uint(manifest.get("sample_rate"), "sample_rate", minimum=1, maximum=UINT32_MAX)
     count = _uint(manifest.get("callback_count"), "callback_count", minimum=1)
-    block_size = _uint(manifest.get("block_size"), "block_size", minimum=1)
+    block_size = _uint(manifest.get("block_size"), "block_size", minimum=1, maximum=UINT32_MAX)
     expected_frames = count * block_size
     if _uint(manifest.get("frames"), "frames", minimum=1) != expected_frames:
         raise EvidenceError("manifest frames differ from the window frame count")
@@ -350,7 +354,7 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
     window_id = manifest.get("window_id")
     if type(window_id) is not str or not window_id:
         raise EvidenceError("window_id must be a nonempty string")
-    process_id = _uint(manifest.get("process_id"), "process_id", minimum=1)
+    process_id = _uint(manifest.get("process_id"), "process_id", minimum=1, maximum=UINT32_MAX)
     first_cycle = _uint(manifest.get("first_cycle_ns"), "first_cycle_ns", minimum=1)
     last_cycle = _uint(manifest.get("last_cycle_ns"), "last_cycle_ns", minimum=1)
     if window_id != f"w-{process_id}-{rate}-{first_cycle}-{last_cycle}":
@@ -402,7 +406,7 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
             raise EvidenceError(f"lane {index} window_target is smaller than its callback count")
         gpu_bounds = (_uint(lane.get("initial_gpu_blocks"), f"lane {index} initial_gpu_blocks"),
                       _uint(lane.get("final_gpu_blocks"), f"lane {index} final_gpu_blocks"))
-        ids.add(_uint(lane.get("processor_id"), f"lane {index} processor_id", minimum=1))
+        ids.add(_uint(lane.get("processor_id"), f"lane {index} processor_id", minimum=1, maximum=UINT32_MAX))
         if manifest["complete"]:
             latency = lane.get("added_latency_samples")
             if type(latency) is not int or latency != A2_ADDED_LATENCY[rate]:
@@ -412,7 +416,7 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
             if _uint(lane.get("path_offset_frames"), f"lane {index} path_offset_frames") != offset or \
                     type(lane.get("path_gain")) not in (int, float) or lane["path_gain"] != gain:
                 raise EvidenceError(f"lane {index} does not use the recorder's path (offset {offset}, gain {gain})")
-        if _uint(lane.get("process_id"), f"lane {index} process_id", minimum=1) != process_id:
+        if _uint(lane.get("process_id"), f"lane {index} process_id", minimum=1, maximum=UINT32_MAX) != process_id:
             raise EvidenceError(f"lane {index} belongs to another process")
         if type(lane.get("window_id")) is not str or not lane["window_id"] or lane["window_id"] != window_id:
             raise EvidenceError(f"lane {index} names another window")
