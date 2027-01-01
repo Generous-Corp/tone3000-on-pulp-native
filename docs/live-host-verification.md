@@ -698,7 +698,7 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   the outer cycle bound to all four lanes. It is never a lane's start. Each lane's
   rows (`lane-N-callbacks.jsonl`) carry `lane`, `outer_index`, `cycle_ns`, the
   lane's own `start_ns` and `end_ns` (its own `steady_clock` readings at the entry
-  and exit of its `process()`), `start_delay_ns` (= `start_ns - cycle_ns`), the
+  and exit of its `process()`), `since_cycle_entry_ns` (= `start_ns - cycle_ns`, the time since the observed cycle entry; it is not a scheduled delay and must never be copied into a live `start_delay_ns` field), the
   same instants in `mach_absolute_time` ticks and nanoseconds (wide-integer
   conversion with the timebase cached off the audio thread), raw `host_time_ns`
   and `position` with their own validity bits, discontinuity, rig generation, and
@@ -715,8 +715,11 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   rate and block size, one rig, and no discontinuity or protected audio. Fallback,
   protected-CPU and dropout counters must equal their first value in every
   before and after snapshot, so a rise that is reset before the next callback
-  still fails. GPU blocks must never go backwards and must advance by exactly
-  the window's 128-frame model quanta (`callbacks * block * 48000 / (rate * 128)`).
+  still fails. GPU blocks advance only inside a callback (the audible delivery
+  counter is credited by the process path, not by the worker), so each row's
+  `after` must not be below its `before`, the next row's `before` must equal this
+  row's `after` (a change between callbacks is a contradiction), and the total must
+  advance by exactly the window's 128-frame model quanta (`callbacks * block * 48000 / (rate * 128)`).
   An invalid callback while recording (lanes not ready, a shape mismatch, a lane
   dispatch failure) is counted as missed and ends the capture. Any failure makes
   it false, and `incomplete_reasons` names each cause. Nothing is patched up or
@@ -739,7 +742,7 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   output is byte-reproducible. `verify --record ... --out-dir ... [--source ...
   --rebuild]` refuses any file that differs from its record and, with `--rebuild`,
   any file that the method does not derive from the source. Start the app with
-  the derived file and `--a2-lane-fixture-sha256 <record sha>`, which refuses a
+  the derived file and `--a2-lane-fixture-sha256 <selected WAV sha256>`, which refuses a
   different file. `lane-evidence.json` then carries `fixture_sha256` (the bytes
   the app loaded), `fixture_frames`, and per lane `path_offset_frames`,
   `path_gain` and `input_sha256`, so a reviewer chains original, derived fixture

@@ -46,6 +46,7 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -461,6 +462,28 @@ public:
         break;
       }
     }
+#if defined(__APPLE__)
+    if (!result.machNumer || !result.machDenom) no("no mach timebase was recorded");
+#endif
+    for (std::size_t j = 1; j < result.entries.size(); ++j) {
+      // One outer callback is over before the next begins.
+      const auto& a = result.entries[j - 1];
+      const auto& b = result.entries[j];
+      if ((a.exitSteadyNs && b.steadyNs < a.exitSteadyNs) || (a.exitMachTicks && b.machTicks < a.exitMachTicks)) {
+        no("outer callback " + std::to_string(j) + " began before the previous one ended");
+        break;
+      }
+    }
+    if (!result.processId) no("the process id is missing");
+    {
+      bool bad = false;
+      for (std::size_t a = 0; a < result.lanes.size(); ++a) {
+        bad = bad || !result.lanes[a].processorId;
+        for (std::size_t b = a + 1; b < result.lanes.size(); ++b)
+          bad = bad || result.lanes[a].processorId == result.lanes[b].processorId;
+      }
+      if (bad) no("lane processor ids are not distinct and positive");
+    }
     // Every model quantum is 128 frames at 48 kHz. The window must hold a whole number of them.
     std::uint64_t quanta = 0;
     {
@@ -508,11 +531,20 @@ public:
         cycle = cycle || row.cycleNs != entry.steadyNs;
         timing = timing || !row.startNs || row.startNs < row.cycleNs || row.endNs <= row.startNs ||
                  (entry.exitSteadyNs && row.endNs > entry.exitSteadyNs) ||
-                 (entry.machTicks && (row.startTicks < entry.machTicks || row.endTicks < row.startTicks));
+                 (entry.machTicks && (row.startTicks < entry.machTicks || row.endTicks < row.startTicks)) ||
+                 (entry.exitMachTicks && row.endTicks > entry.exitMachTicks);
+#if defined(__APPLE__)
+        // On macOS every reading has a mach tick twin, and a missing one is a missing reading.
+        timing = timing || !entry.machTicks || !entry.exitMachTicks || !row.startTicks || !row.endTicks;
+#endif
         flagged = flagged || row.discontinuity || row.before.protectedAudio || row.after.protectedAudio;
         counters = counters || steady(row.before) || steady(row.after);
+        // The audible delivery counter (NamStage.hpp 217-224 reads GpuNam.hpp 752-762 audibleDelivery, which is
+        // delivery_gpu_) is advanced only inside the process path (Pulp 1.333.0 gpu_audio_transport.cpp 929-964,
+        // via the calls at lines 581 and 739). The worker has its own counter. So the GPU delta belongs inside
+        // a row, and any change between one row's after and the next row's before is a contradiction.
         gpuBackwards = gpuBackwards || row.after.gpuBlocks < row.before.gpuBlocks ||
-                       (j && row.before.gpuBlocks < window.blocks[j - 1].after.gpuBlocks);
+                       (j && row.before.gpuBlocks != window.blocks[j - 1].after.gpuBlocks);
         shape = shape || row.frames != result.blockFrames;
         rig = rig || row.rigGeneration != first.rigGeneration;
         realtime = realtime || !row.realtime;
@@ -526,7 +558,7 @@ public:
       if (timing) no(name + "has a callback without its own valid start and end inside the outer callback");
       if (flagged) no(name + "reported a discontinuity or protected audio");
       if (counters) no(name + "delivered a fallback or protected CPU block, or dropped out, at some callback");
-      if (gpuBackwards) no(name + "GPU counter went backwards");
+      if (gpuBackwards) no(name + "GPU counter went backwards or changed between callbacks");
       if (shape) no(name + "window has a callback of another size");
       if (rig) no(name + "window spans more than one rig");
       if (realtime) no(name + "ran a callback that was not realtime");
@@ -537,6 +569,21 @@ public:
         no(name + "GPU blocks advanced by " +
            std::to_string(last.after.gpuBlocks >= first.before.gpuBlocks ? last.after.gpuBlocks - first.before.gpuBlocks : 0) +
            ", not exactly the window's " + std::to_string(quanta) + " quanta");
+    }
+    // The lanes run one after another inside a cycle, in lane order: each starts after the last one ended.
+    if (result.lanes.size() == laneCount) {
+      bool serial = true, usable = true;
+      for (std::size_t k = 0; k < laneCount; ++k)
+        usable = usable && result.lanes[k].index == k && result.lanes[k].capture && result.lanes[k].capture->timing &&
+                 result.lanes[k].capture->timing->count == result.callbacks;
+      for (std::size_t j = 0; usable && j < result.callbacks; ++j)
+        for (std::size_t k = 1; k < laneCount; ++k) {
+          const auto& before = result.lanes[k - 1].capture->timing->blocks[j];
+          const auto& after = result.lanes[k].capture->timing->blocks[j];
+          serial = serial && after.startNs >= before.endNs && after.startTicks >= before.endTicks;
+        }
+      if (!usable) no("lanes are not in order, or a lane window is missing, so lane order cannot be checked");
+      else if (!serial) no("a lane started before the previous lane of its cycle ended");
     }
     result.complete = result.reasons.empty();
   }
@@ -592,7 +639,7 @@ public:
          << "    \"mach_timebase_denom\": " << result.machDenom << ",\n"
          << "    \"lane_window_start_ns\": \"cycle_ns is the outer callback's observed entry stamp, shared by all four "
             "lanes of one cycle; it gates the windows and names the cycle. start_ns and end_ns are each lane's OWN "
-            "steady_clock readings at the entry and exit of its process(), and start_delay_ns is start_ns - cycle_ns. "
+            "steady_clock readings at the entry and exit of its process(), and since_cycle_entry_ns is start_ns - cycle_ns: time since the observed cycle entry, never a scheduled delay, and it must not be copied into any scheduled-delay field. "
             "start_mach_ticks and end_mach_ticks are the same instants in mach_absolute_time. Outer exit is read "
             "after lane dispatch and the output copy. schedule_valid is always false: no schedule is claimed.\",\n"
          << "    \"host_time\": \"host_time_ns and host_time_valid are ProcessContext values exactly as given. The "
@@ -624,7 +671,7 @@ public:
           const auto& row = window.blocks[j];
           lines << "{\"lane\":" << lane.index << ",\"outer_index\":" << j << ",\"cycle_ns\":" << row.cycleNs
                 << ",\"start_ns\":" << row.startNs << ",\"end_ns\":" << row.endNs
-                << ",\"start_delay_ns\":" << (row.startNs >= row.cycleNs ? row.startNs - row.cycleNs : 0)
+                << ",\"since_cycle_entry_ns\":" << (row.startNs >= row.cycleNs ? row.startNs - row.cycleNs : 0)
                 << ",\"start_mach_ticks\":" << row.startTicks << ",\"end_mach_ticks\":" << row.endTicks
                 << ",\"start_mach_ns\":" << machNs(row.startTicks, result) << ",\"end_mach_ns\":" << machNs(row.endTicks, result)
                 << ",\"host_time_ns\":" << row.hostTimeNs << ",\"host_time_valid\":" << flag(row.hostTimeValid)

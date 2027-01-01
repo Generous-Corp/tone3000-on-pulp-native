@@ -452,11 +452,12 @@ t3k::QuadProcessor::CaptureResult syntheticResult() {
   result.blockFrames = 128;
   result.callbacks = 512;
   result.recorderValid = result.recorderComplete = true;
+  result.machNumer = result.machDenom = 1;
   result.fixtureSha256 = std::string(64, 'b');
   result.fixtureFrames = 70000;
   for (std::size_t j = 0; j < 512; ++j)
-    result.entries.push_back({1'000'000'000ull + j * 2'666'667ull, 5'000'000ull + j * 64'000ull, 0, 128, false,
-                              1'000'000'000ull + j * 2'666'667ull + 900'000ull, 5'000'000ull + j * 64'000ull + 40'000ull});
+    result.entries.push_back({1'000'000'000ull + j * 2'666'667ull, 5'000'000ull + j * 2'666'667ull, 0, 128, false,
+                              1'000'000'000ull + j * 2'666'667ull + 900'000ull, 5'000'000ull + j * 2'666'667ull + 900'000ull});
   for (std::size_t i = 0; i < lanes; ++i) {
     Q::LaneResult lane;
     lane.index = i;
@@ -475,10 +476,10 @@ t3k::QuadProcessor::CaptureResult syntheticResult() {
       auto& row = window.blocks[j];
       // Each lane starts at its own time inside the shared cycle, later for later lanes.
       row.cycleNs = result.entries[j].steadyNs;
-      row.startNs = row.cycleNs + 1000 * (i + 1) + 234 * (i == 3);
+      row.startNs = row.cycleNs + 1000 + 120'000 * i + 234 * (i == 3);
       row.endNs = row.startNs + 100'000;
-      row.startTicks = result.entries[j].machTicks + 100 * (i + 1);
-      row.endTicks = row.startTicks + 4000;
+      row.startTicks = result.entries[j].machTicks + (row.startNs - row.cycleNs);
+      row.endTicks = row.startTicks + 100'000;
       row.before.live = row.after.live = true;
       row.frames = 128;
       row.rigGeneration = 7;
@@ -513,11 +514,11 @@ void checkRawRowsAndCompleteness() {
           "a complete window says so and lists the rows' digests");
   }
   {
-    // Each lane's own start survives: lane 3 was planted 1234 ns after the cycle, and is not collapsed onto it.
+    // Each lane's own start survives: lane 3 was planted 361234 ns after the cycle, and is not collapsed onto it.
     const auto text = rowsOf(good, 3);
-    check(has(text, "\"start_delay_ns\":4234,") && !has(text, "\"start_delay_ns\":0,"),
+    check(has(text, "\"since_cycle_entry_ns\":361234,") && !has(text, "\"since_cycle_entry_ns\":0,"),
           "lane 3's own start delay must be kept, not the shared cycle time");
-    check(has(text, "\"cycle_ns\":1000000000,\"start_ns\":1000004234") && has(text, "\"schedule_valid\":false") &&
+    check(has(text, "\"cycle_ns\":1000000000,\"start_ns\":1000361234") && has(text, "\"schedule_valid\":false") &&
               has(text, "\"host_time_valid\":false") && has(text, "\"position_valid\":false") &&
               has(text, "\"outer_index\":511") && has(text, "\"lane\":3"),
           "rows carry lane, outer index, cycle, own start and the validity bits");
@@ -575,7 +576,7 @@ void checkRawRowsAndCompleteness() {
        "\"gpu_blocks\":1515", "not exactly the window's 512 quanta"},
       {"live false", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].after.live = false; },
        "\"live\":false", "not live"},
-      {"lane start before its cycle", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].startNs -= 5000; },
+      {"lane start before its cycle", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].startNs = r.lanes[1].capture->timing->blocks[100].cycleNs - 1; },
        "\"outer_index\":100", "own valid start and end"},
       {"lane end after the outer exit", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].endNs += 5'000'000; },
        "\"outer_index\":100", "own valid start and end"},
@@ -584,6 +585,23 @@ void checkRawRowsAndCompleteness() {
       {"missed callback", [](Q::CaptureResult& r) { r.missedCallbacks = 1; }, "\"outer_index\":0", "could not be processed"},
       {"GPU counter reset between rows", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[200].before.gpuBlocks = 5; },
        "\"gpu_blocks\":5", "GPU counter went backwards"},
+      {"lane end ticks after the outer exit", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].endTicks = r.entries[100].exitMachTicks + 1; },
+       "\"outer_index\":100", "own valid start and end"},
+      {"no timebase", [](Q::CaptureResult& r) { r.machDenom = 0; }, "\"outer_index\":0", "mach timebase"},
+      {"all tick fields absent", [](Q::CaptureResult& r) {
+         for (auto& e : r.entries) e.machTicks = e.exitMachTicks = 0;
+         for (auto& lane : r.lanes) for (auto& row : lane.capture->timing->blocks) row.startTicks = row.endTicks = 0; },
+       "\"outer_index\":0", "own valid start and end"},
+      {"overlapping outer cycles", [](Q::CaptureResult& r) { r.entries[100].exitSteadyNs = r.entries[101].steadyNs + 1; },
+       "\"outer_index\":100", "before the previous one ended"},
+      {"serial lanes overlap", [](Q::CaptureResult& r) {
+         auto& row = r.lanes[2].capture->timing->blocks[100]; row.startNs = row.cycleNs + 1000; row.startTicks = r.entries[100].machTicks + 1000; },
+       "\"outer_index\":100", "before the previous lane"},
+      {"reused processor id", [](Q::CaptureResult& r) { r.lanes[3].processorId = r.lanes[2].processorId; },
+       "\"outer_index\":0", "not distinct"},
+      {"GPU delta moved between callbacks", [](Q::CaptureResult& r) {
+         auto& b = r.lanes[1].capture->timing->blocks; b[100].after.gpuBlocks--; },
+       "\"outer_index\":100", "between callbacks"},
       {"recorder invalid", [](Q::CaptureResult& r) { r.recorderValid = false; }, "\"outer_index\":0", "audio recorder"},
       {"size varied", [](Q::CaptureResult& r) { r.framesVaried = true; }, "\"outer_index\":0", "callback size varied"},
   };
