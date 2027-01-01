@@ -70,6 +70,8 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     rate = _uint(manifest.get("sample_rate"), "sample_rate", minimum=1)
     count = _uint(manifest.get("callback_count"), "callback_count", minimum=1)
     first_outer = _uint(manifest.get("first_outer_index"), "first_outer_index")
+    if first_outer != 0:
+        raise EvidenceError("outer indices are zero-based: first_outer_index must be 0")
     if _uint(manifest.get("last_outer_index"), "last_outer_index") != first_outer + count - 1:
         raise EvidenceError("first and last outer index do not span exactly the callback count")
     if heard >= LANES:
@@ -92,6 +94,9 @@ def check_manifest(directory: Path, expected_heard_lane=None):
         ids.add(_uint(lane.get("processor_id"), f"lane {index} processor_id", minimum=1))
         if lane.get("window_id") != manifest.get("window_id"):
             raise EvidenceError(f"lane {index} names another window")
+        if _uint(lane.get("first_outer_index"), f"lane {index} first_outer_index") != first_outer or \
+                _uint(lane.get("last_outer_index"), f"lane {index} last_outer_index") != manifest["last_outer_index"]:
+            raise EvidenceError(f"lane {index} outer bounds differ from the window's")
         # Canonical, lane-specific names: a file of another lane cannot stand in, even with its digest repinned.
         for key, name in ((f"{d}_{kind}_file", f"lane-{index}-{d}.{kind}") for d in ("input", "output")
                           for kind in ("wav", "f32le")):

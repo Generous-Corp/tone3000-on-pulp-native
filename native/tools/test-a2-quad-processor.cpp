@@ -861,6 +861,24 @@ void checkFixtureFreeze() {
   block = 128;
 }
 
+// A control thread collecting an armed window while the audio thread keeps offering stop-stamp readings must
+// always get the window, never find it busy.
+void checkConcurrentCollectionAgainstStopStamp() {
+  t3k::a2::CallbackWindow window;
+  std::atomic<bool> stop{false};
+  std::thread audio([&] {
+    while (!stop.load(std::memory_order_relaxed)) (void)window.begin([]() noexcept { return std::uint64_t{0}; });
+  });
+  std::size_t empty = 0;
+  for (int i = 0; i < 20000; ++i) {
+    if (!window.arm(1, 48000, 64)) { ++empty; continue; }
+    if (!window.take(true)) ++empty;  // The window is armed and nothing has written: it must be there.
+  }
+  stop.store(true);
+  audio.join();
+  check(empty == 0, "20000 concurrent collections all found their window (none busy or stale): " + std::to_string(empty));
+}
+
 // A callback whose lanes cannot be dispatched ends the capture at once, as missed and incomplete.
 void checkDispatchFailureEndsCapture() {
   block = 64;
@@ -1065,6 +1083,7 @@ int main() {
     section("heard-lane-capture", checkHeardLaneCapture);
     section("fixture-freeze", checkFixtureFreeze);
     section("dispatch-failure-ends-capture", checkDispatchFailureEndsCapture);
+    section("concurrent-collection-vs-stop-stamp", checkConcurrentCollectionAgainstStopStamp);
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << '\n';
     return 1;

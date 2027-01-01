@@ -30,7 +30,8 @@ def build(directory, heard=2, callbacks=4):
                 "first_outer_index": 0, "last_outer_index": callbacks - 1, "callback_entry_file": "callback-entry.jsonl",
                 "callback_entry_sha256": sha(rows.encode()), "lanes": []}
     for lane in range(4):
-        entry = {"index": lane, "processor_id": lane + 1, "window_id": window}
+        entry = {"index": lane, "processor_id": lane + 1, "window_id": window,
+                 "first_outer_index": 0, "last_outer_index": callbacks - 1}
         for direction in ("input", "output"):
             pcm = struct.pack("<8f", *[lane + 0.1 * n + (0.5 if direction == "output" else 0) for n in range(8)])
             (directory / f"lane-{lane}-{direction}.f32le").write_bytes(pcm)
@@ -208,6 +209,33 @@ class LaneEvidence(unittest.TestCase):
         with self.assertRaises(tool.EvidenceError):
             tool.check_manifest(self.dir)
         write(self.dir, dict(self.manifest, last_outer_index=9))
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+
+    def test_shifted_indices_and_contradicting_lane_bounds_are_refused(self):
+        # A whole capture renumbered 1..4 in every file and both bounds is still not zero-based.
+        rows = [{"index": j + 1, "heard_lane_index": 2} for j in range(4)]
+        text = "".join(json.dumps(row) + "\n" for row in rows)
+        (self.dir / "callback-entry.jsonl").write_text(text)
+        data = json.loads(json.dumps(self.manifest))
+        data.update(first_outer_index=1, last_outer_index=4, callback_entry_sha256=sha(text.encode()))
+        for lane in data["lanes"]:
+            lane.update(first_outer_index=1, last_outer_index=4)
+            body = "".join(json.dumps({"lane": lane["index"], "outer_index": j + 1}) + "\n" for j in range(4))
+            (self.dir / lane["callbacks_file"]).write_text(body)
+            lane["callbacks_sha256"] = sha(body.encode())
+        write(self.dir, data)
+        with self.assertRaisesRegex(tool.EvidenceError, "zero-based"):
+            tool.check_manifest(self.dir)
+        for key, value in (("first_outer_index", 1), ("last_outer_index", 2), ("window_id", "w-other")):
+            data = json.loads(json.dumps(self.manifest))
+            data["lanes"][2][key] = value
+            write(self.dir, data)
+            with self.subTest(key=key), self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
+        data = json.loads(json.dumps(self.manifest))
+        del data["lanes"][3]["last_outer_index"]
+        write(self.dir, data)
         with self.assertRaises(tool.EvidenceError):
             tool.check_manifest(self.dir)
 
