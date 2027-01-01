@@ -18,7 +18,8 @@ from a2_measured_timing import measured_header
 from a2_release_timing import release_pair
 import verify_live_host_receipt as live_gate
 import validate_v004 as installer
-from stage_a2_calibration import MAX_RECORD_BYTES, checked_pins, open_directory, open_file
+from stage_a2_calibration import (MAX_RECORD_BYTES, RELEASE_A2_PAIRS, checked_pins, open_directory,
+                                  open_file, require_release_pair)
 from validate_v004 import (BUNDLES, HEX64, VERSION, _read_a2_calibration_receipt, require,
                            require_retail_aax, require_retail_bundle_inventory, unique_fields, verify_archive_pins)
 
@@ -101,10 +102,12 @@ def verify_a2_pair(args, receipt, release_version):
     for field in ("source", "pulp", "sdk", "sdk_archive_sha256", "vellum_version",
                   "vellum_archive_sha256"):
         setattr(inputs, field, receipt[field])
+    inputs.release_version = release_version
     evidence = _read_a2_calibration_receipt(
         inputs, receipt["sdk_archive_sha256"], receipt["vellum_archive_sha256"])
     approval = evidence["approved"]
     pins = checked_pins(evidence["records"].values())
+    require_release_pair(release_version, pins)
     records = {}
     with open_directory(args.a2_calibration_dir) as directory:
         require(sorted(os.listdir(directory)) == sorted(pins), "A2 calibration inventory mismatch")
@@ -136,6 +139,8 @@ def verify_a2_pair(args, receipt, release_version):
     pair = release_pair(timing, records)
     require(pair is not None and pair == receipt.get("a2_release_pair"),
             "missing or mismatched supported A2 Lite/Full pair in installer receipt")
+    require(pair == list(RELEASE_A2_PAIRS[release_version]),
+            "installer A2 pair is not the reviewed calibration pair for this release")
 
 
 def verify_live_cells(args):

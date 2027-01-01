@@ -26,6 +26,7 @@ import verify_live_host_receipt as gate
 from live_media import is_image, is_recording
 from live_tiers import CPU_RELEASE_STATUS
 import verify_v004_publication as publication
+import stage_a2_calibration
 from test_validate_v004 import CalibrationFixture, calibration_targets
 from live_receipt_schema import A1_MODEL_SHA256, A1_PDC, STRICT_OBSERVATIONS
 
@@ -66,7 +67,7 @@ def wav(name):
 
 
 class LiveReceipt(CalibrationFixture, unittest.TestCase):
-    A2_PAIR = ["Mac123,4-25A100a-lite.json", "Mac123,4-25A100a-full.json"]
+    A2_PAIR = ["Mac17,7-26C62-lite.json", "Mac17,7-26C62-full.json"]
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -83,6 +84,9 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         approval = mock.patch.object(installer, "APPROVED_SDK", pin)
         approval.start()
         self.addCleanup(approval.stop)
+        reviewed = mock.patch.dict(stage_a2_calibration.RELEASE_A2_PAIRS, {"0.0.4": ("Mac17,7-26C62-lite.json", "Mac17,7-26C62-full.json")})
+        reviewed.start()
+        self.addCleanup(reviewed.stop)
         self.approval_path = self.root / "approved.json"
         self.pin = save(self.approval_path, self.approval)
         self.approved = gate.read_installer(self.approval_path, self.pin)
@@ -344,6 +348,18 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             pin = save(self.approval_path, {key: value for key, value in changed.items() if value is not None})
             with self.subTest(change=change), self.assertRaises(ValueError):
                 gate.read_installer(self.approval_path, pin, release_version="0.0.5")
+
+    def test_v005_live_installer_rejects_supported_alternative_pair(self):
+        self.select_successor()
+        pin = save(self.approval_path, self.approval)
+        gate.read_installer(self.approval_path, pin, release_version="0.0.5")
+        other = ["Mac9,6-25A100a-lite.json", "Mac9,6-25A100a-full.json"]
+        self.approval["a2_release_pair"] = other
+        pin = save(self.approval_path, self.approval)
+        with self.assertRaisesRegex(ValueError, "not the reviewed calibration pair"):
+            gate.read_installer(self.approval_path, pin, release_version="0.0.5")
+        with mock.patch.dict(stage_a2_calibration.RELEASE_A2_PAIRS, {"0.0.5": tuple(other)}):
+            self.assertEqual(gate.read_installer(self.approval_path, pin, release_version="0.0.5").a2_release_pair, other)
 
     def test_v005_requires_explicit_selection_and_checks_standalone_version(self):
         self.select_successor()
@@ -2298,12 +2314,18 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                     gate.verify(self.approved, first, a2_tier="A2Lite", evidence=self.args)
             finally:
                 target.write_bytes(original)
-        self.approved.a2_release_pair = ["Mac9,6-25A100a-lite.json", "Mac9,6-25A100a-full.json"]
-        with self.assertRaisesRegex(ValueError, "does not qualify"):
+        # An approved pair from another machine is refused by the reviewed-pair policy
+        # (covered by the exact-pair test above). Lift that policy here, and only here, so the
+        # check that the installed calibration must qualify the approved pair still runs.
+        other = ["Mac9,6-25A100a-lite.json", "Mac9,6-25A100a-full.json"]
+        self.approved.a2_release_pair = other
+        with mock.patch.dict(stage_a2_calibration.RELEASE_A2_PAIRS, {"0.0.4": tuple(other)}), \
+                mock.patch.object(stage_a2_calibration, "require_release_pair", lambda *args, **kwargs: None), \
+                self.assertRaisesRegex(ValueError, "does not qualify"):
             gate.verify(self.approved, first, a2_tier="A2Lite", evidence=self.args)
 
     def test_incomplete_calibration_cannot_supply_a_live_pair(self):
-        inputs = calibration_targets(("Mac123,4", "25A100a", "full"))
+        inputs = calibration_targets(("Mac17,7", "26C62", "full"))
         first = self.collection("A2Lite", inputs)[0]
         with self.assertRaisesRegex(ValueError, "does not qualify"):
             gate.verify(self.approved, first, a2_tier="A2Lite", evidence=self.args)

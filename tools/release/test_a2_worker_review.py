@@ -16,6 +16,10 @@ from verify_v004_publication import APPROVED_SDK_STAMPS_V005
 
 MODEL = "Mac15,14"
 OS_BUILD = "26C91"
+GPU_NAME = "Apple M3 Ultra"
+M5_MODEL = "Mac17,7"
+M5_OS_BUILD = "26C62"
+M5_GPU_NAME = "Apple M5 Max"
 SDK_VERSION, SDK_SOURCE, DAWN = APPROVED_SDK_STAMPS_V005
 PROVIDER_BUILD = "provider-build.7"
 WORKER_SOURCE = "b" * 40
@@ -94,7 +98,7 @@ def _cell(rate, block, instances):
     }
 
 
-def _calibration(tier):
+def _calibration(tier, model=MODEL, os_build=OS_BUILD, gpu_name=GPU_NAME):
     cells = []
     for rate in RATES:
         for block in BLOCKS:
@@ -111,9 +115,9 @@ def _calibration(tier):
             "dawn_revision": DAWN,
             "a2_program_sha256": "e" * 64,
         },
-        "machine": {"hardware_model": MODEL, "macos_build": OS_BUILD},
+        "machine": {"hardware_model": model, "macos_build": os_build},
         "gpu": {
-            "name": "Apple M3 Ultra",
+            "name": gpu_name,
             "vendor_id": 4203,
             "device_id": 0,
             "native_device_id": 0,
@@ -143,11 +147,12 @@ def _plan_trial(row, calibration_sha, index):
     }
 
 
-def _fixture():
-    calibration_values = {tier: _json(_calibration(tier)) for tier in ("lite", "full")}
+def _fixture(model=MODEL, os_build=OS_BUILD, gpu_name=GPU_NAME):
+    calibration_values = {tier: _json(_calibration(tier, model, os_build, gpu_name))
+                          for tier in ("lite", "full")}
     calibration_digests = {tier: hashlib.sha256(raw).hexdigest() for tier, raw in calibration_values.items()}
     names = {
-        tier: f"{MODEL}-{OS_BUILD}-{tier}.json" for tier in ("lite", "full")
+        tier: f"{model}-{os_build}-{tier}.json" for tier in ("lite", "full")
     }
     records = {names[tier]: calibration_values[tier] for tier in ("lite", "full")}
     trials = []
@@ -158,7 +163,7 @@ def _fixture():
         "schema": verifier._WORKER_SCHEMA,
         "release": "0.0.5",
         "producer": PRODUCER,
-        "machine": {"hardware_model": MODEL, "macos_build": OS_BUILD},
+        "machine": {"hardware_model": model, "macos_build": os_build},
         "sdk": {
             "version": SDK_VERSION,
             "provider_build": PROVIDER_BUILD,
@@ -470,6 +475,73 @@ class WorkerReviewTests(unittest.TestCase):
         for name in ("expected_worker_sha256", "expected_review_sha256", "expected_timing_sha256"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.verify(**{name: "f" * 64})
+
+
+
+class ExplicitTargetTests(unittest.TestCase):
+    """The M3 default stays intact; M5 is accepted only when the caller asks."""
+
+    M3 = (MODEL, OS_BUILD)
+    M5 = (M5_MODEL, M5_OS_BUILD)
+
+    @staticmethod
+    def pins(worker, review, timing):
+        return dict(expected_worker_sha256=hashlib.sha256(worker).hexdigest(),
+                    expected_review_sha256=hashlib.sha256(review).hexdigest(),
+                    expected_timing_sha256=hashlib.sha256(timing).hexdigest())
+
+    def run_fixture(self, fixture, **target):
+        worker, review, timing, records = fixture
+        return verifier.verify_worker_review(worker, review, timing, records,
+                                             **self.pins(worker, review, timing), **target)
+
+    def test_m3_default_and_explicit_m3_agree(self):
+        fixture = _fixture()
+        default = self.run_fixture(fixture)
+        explicit = self.run_fixture(fixture, expected_target=self.M3)
+        self.assertEqual(default, explicit)
+        self.assertEqual((default["hardware_model"], default["macos_build"]), self.M3)
+
+    def test_explicit_m5_target_is_accepted_and_reported(self):
+        result = self.run_fixture(_fixture(M5_MODEL, M5_OS_BUILD, M5_GPU_NAME), expected_target=self.M5)
+        self.assertEqual((result["hardware_model"], result["macos_build"]), self.M5)
+        self.assertEqual(result["record_names"],
+                         (f"{M5_MODEL}-{M5_OS_BUILD}-full.json", f"{M5_MODEL}-{M5_OS_BUILD}-lite.json"))
+        self.assertEqual(result["trial_count"], 36)
+
+    def test_m5_bytes_are_rejected_without_an_explicit_m5_target(self):
+        with self.assertRaisesRegex(ValueError, "expected v0.0.5 target"):
+            self.run_fixture(_fixture(M5_MODEL, M5_OS_BUILD, M5_GPU_NAME))
+
+    def test_m3_bytes_are_rejected_under_the_m5_target(self):
+        with self.assertRaisesRegex(ValueError, "expected v0.0.5 target"):
+            self.run_fixture(_fixture(), expected_target=self.M5)
+
+    def test_m5_machine_with_the_m3_gpu_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Apple M5 Max"):
+            self.run_fixture(_fixture(M5_MODEL, M5_OS_BUILD, GPU_NAME), expected_target=self.M5)
+
+    def test_mixed_target_records_are_rejected(self):
+        worker, review, timing, records = _fixture(M5_MODEL, M5_OS_BUILD, M5_GPU_NAME)
+        m3_records = _fixture()[3]
+        mixed = {f"{M5_MODEL}-{M5_OS_BUILD}-lite.json": records[f"{M5_MODEL}-{M5_OS_BUILD}-lite.json"],
+                 f"{MODEL}-{OS_BUILD}-full.json": m3_records[f"{MODEL}-{OS_BUILD}-full.json"]}
+        with self.assertRaisesRegex(ValueError, "canonical Lite and Full"):
+            self.run_fixture((worker, review, timing, mixed), expected_target=self.M5)
+
+    def test_unknown_or_malformed_targets_are_rejected_before_reading_bytes(self):
+        fixture = _fixture()
+        for target in (("Mac17,7", "26C91"), ("Mac15,14", "26C62"), ("Mac99,1", "26C62"),
+                       ["Mac15,14", "26C91"], "Mac15,14-26C91", ("Mac15,14",),
+                       ("Mac15,14", "26C91", "extra"), (b"Mac15,14", "26C91"), None):
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "expected_target"):
+                self.run_fixture(fixture, expected_target=target)
+
+    def test_the_approved_table_is_exactly_m3_and_m5(self):
+        self.assertEqual(verifier._APPROVED_TARGETS, {
+            self.M3: (GPU_NAME, 0x106B, 0),
+            self.M5: (M5_GPU_NAME, 0x106B, 0),
+        })
 
 
 if __name__ == "__main__":

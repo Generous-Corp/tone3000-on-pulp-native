@@ -32,7 +32,8 @@ from stage_a2_calibration import (BUILD_ID as A2_BUILD_ID,
                                   approval_pins as a2_approval_pins,
                                   check_resources as a2_check_resources,
                                   open_directory as a2_open_directory,
-                                  open_file as a2_open_file)
+                                  open_file as a2_open_file,
+                                  require_release_pair as a2_require_release_pair)
 
 
 def release_version(args):
@@ -590,6 +591,7 @@ def read_a2_pins(args):
     digest = hashlib.sha256(data).hexdigest()
     require(digest == supplied[1], "A2 calibration manifest SHA-256 mismatch")
     pins = a2_approval_pins(data, args.sdk, supplied[2])
+    a2_require_release_pair(release_version(args), pins)
     provenance = {
         "manifest_name": manifest.name,
         "manifest_sha256": digest,
