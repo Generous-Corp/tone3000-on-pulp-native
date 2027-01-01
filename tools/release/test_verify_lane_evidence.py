@@ -479,7 +479,7 @@ class LaneEvidence(unittest.TestCase):
     def test_a_44100_capture_needs_588_callbacks(self):
         # A wholly consistent 44.1 kHz window (ids, rate, rows) whose only fault is 512 callbacks instead of 588.
         build(self.dir, heard=0, callbacks=512, rate=44100)
-        with self.assertRaisesRegex(tool.EvidenceError, "has 588 callbacks, not 512"):
+        with self.assertRaisesRegex(tool.EvidenceError, "has 588 callbacks, and this one does not"):
             tool.check_manifest(self.dir, expected_heard_lane=0)
         build(self.dir, heard=0, rate=44100)
         self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])
@@ -884,10 +884,10 @@ class LaneEvidence(unittest.TestCase):
         self.mach_capture(offset=offset)
         self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])  # the last exit is exactly 2**64 - 1
         self.mach_capture(offset=offset, last_exit_extra=1)
-        with self.assertRaisesRegex(tool.EvidenceError, "unsigned 64-bit"):
+        with self.assertRaisesRegex(tool.EvidenceError, "Mach exit must be a whole number"):
             tool.check_manifest(self.dir, expected_heard_lane=0)
         self.mach_capture(offset=offset, last_exit_extra=2 ** 70)
-        with self.assertRaisesRegex(tool.EvidenceError, "unsigned 64-bit"):
+        with self.assertRaisesRegex(tool.EvidenceError, "Mach exit must be a whole number"):
             tool.check_manifest(self.dir, expected_heard_lane=0)
 
     def test_the_mach_timebase_is_unsigned_32_bit(self):
@@ -900,8 +900,67 @@ class LaneEvidence(unittest.TestCase):
                 if accepted:
                     self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])
                 else:
-                    with self.assertRaisesRegex(tool.EvidenceError, "32-bit"):
+                    with self.assertRaisesRegex(tool.EvidenceError, "Mach timebase .* must be a whole number"):
                         tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def set_rig_generation(self, lane, value):
+        data = json.loads((self.dir / "lane-evidence.json").read_text())
+        path = self.dir / data["lanes"][lane]["callbacks_file"]
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for row in rows:
+            row["rig_generation"] = value
+        content = "".join(json.dumps(row) + "\n" for row in rows)
+        path.write_text(content)
+        data["lanes"][lane]["callbacks_sha256"] = sha(content.encode())
+        write(self.dir, data)
+
+    def test_rig_generation_is_unsigned_64_bit(self):
+        for lane in range(4):
+            build(self.dir, heard=0)
+            self.set_rig_generation(lane, 2 ** 64 - 1)
+            self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])
+            for value in (2 ** 64, 2 ** 64 + 5, 2 ** 200, -1):
+                self.set_rig_generation(lane, value)
+                with self.subTest(lane=lane, value=value), self.assertRaisesRegex(tool.EvidenceError, "rig_generation must be a whole number"):
+                    tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def test_every_count_and_id_field_stops_at_unsigned_64_bit(self):
+        for key in ("callback_count", "frames", "process_id", "first_cycle_ns", "last_cycle_ns", "first_outer_index"):
+            build(self.dir, heard=0)
+            data = json.loads((self.dir / "lane-evidence.json").read_text())
+            data[key] = 2 ** 64
+            write(self.dir, data)
+            with self.subTest(key=key), self.assertRaisesRegex(tool.EvidenceError, "must be a whole number within its native range"):
+                tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def test_a_supplied_value_is_never_echoed_in_a_message(self):
+        canaries = ["CANARY-VALUE-91c2", 2 ** 64 + 987654321, -424242424242, 3.14159265, [7, "CANARY-VALUE-91c2"], {"k": "CANARY-VALUE-91c2"}]
+        manifest_fields = ("callback_count", "frames", "process_id", "first_cycle_ns", "last_cycle_ns", "block_size", "sample_rate",
+                           "heard_lane_index", "fixture_frames", "first_outer_index", "last_outer_index")
+        lane_fields = ("processor_id", "process_id", "frames", "initial_gpu_blocks", "final_gpu_blocks", "window_callbacks",
+                       "window_target", "path_offset_frames", "added_latency_samples", "output_f32le_frames")
+        for canary in canaries:
+            needles = [str(canary)] + ([str(canary[1])] if isinstance(canary, list) else []) + ([canary["k"]] if isinstance(canary, dict) else [])
+            for target, fields in (("manifest", manifest_fields), ("lane", lane_fields)):
+                for field in fields:
+                    build(self.dir, heard=0)
+                    data = json.loads((self.dir / "lane-evidence.json").read_text())
+                    (data if target == "manifest" else data["lanes"][2])[field] = canary
+                    write(self.dir, data)
+                    try:
+                        tool.check_manifest(self.dir, expected_heard_lane=0)
+                    except tool.EvidenceError as error:
+                        with self.subTest(field=field, canary=canary):
+                            for needle in needles:
+                                self.assertNotIn(needle, str(error))
+                    except (KeyError, TypeError):
+                        pass  # reported by main() as a fixed line, never with the value
+                    else:
+                        self.fail(f"{field}={canary!r} was accepted")
+        self.set_rig_generation(1, "CANARY-VALUE-91c2")
+        with self.assertRaises(tool.EvidenceError) as raised:
+            tool.check_manifest(self.dir, expected_heard_lane=0)
+        self.assertNotIn("CANARY", str(raised.exception))
 
     def test_missing_inputs_are_reported_by_role_and_never_by_path(self):
         import contextlib
@@ -1051,7 +1110,7 @@ class LaneEvidence(unittest.TestCase):
     def test_a_fully_repinned_manifest_and_entry_file_is_caught_by_the_requested_lane(self):
         build(self.dir, heard=0)  # wholly consistent, about lane 0
         tool.check_manifest(self.dir)
-        with self.assertRaisesRegex(tool.EvidenceError, "requested 2"):
+        with self.assertRaisesRegex(tool.EvidenceError, "not the requested lane"):
             tool.check_manifest(self.dir, expected_heard_lane=2)
 
     def test_launch_selection_and_observed_lane_must_agree_with_the_heard_lane(self):
