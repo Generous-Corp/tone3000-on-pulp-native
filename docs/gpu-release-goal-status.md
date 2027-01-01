@@ -8,7 +8,7 @@ target has an approved record with matching bytes. Preparation checks prior
 failures first. For example, MacBookPro18,4 on build 26C62 retains its
 [recorded tier refusal](a2-measured-timing-input-schema.md). If preparation
 reaches the approval and resource checks, an absent approval or missing
-resource returns `no_record` before the reader runs. Successful parsing
+resource returns `no_record` before the reader runs. After parsing, GPU admission
 still requires matching measured timing and successful GPU preparation.
 
 The next step is to run the [Pulp 1.333.0 calibrator](https://github.com/Generous-Corp/pulp/blob/ea830d94af0ac49c5d88d86804153b318785a8be/tools/gpu_a2_calibrate/main.cpp)
