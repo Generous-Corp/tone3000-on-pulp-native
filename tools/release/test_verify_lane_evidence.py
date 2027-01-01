@@ -637,22 +637,26 @@ class LaneEvidence(unittest.TestCase):
     def test_the_added_latency_is_the_a2_delay_contract_and_nothing_else(self):
         import verify_live_host_receipt as receipt
         self.assertEqual(tool.A2_ADDED_LATENCY, {rate: receipt.A2_ADDED_LATENCY[rate] for rate in (44100, 48000, 96000)})
-        self.assertEqual(tool.A2_ADDED_LATENCY[48000], 768)
-        # Legal 48 kHz / 128 delivery throughout, with no burst: only the declared latency changes.
-        for lane in range(4):
-            for value in (65536, -1, True, False, {}, [], "65536", None, 768.0, 0, 767, 769):
-                build(self.dir)
-                data = json.loads((self.dir / "lane-evidence.json").read_text())
-                data["lanes"][lane]["added_latency_samples"] = value
-                write(self.dir, data)
-                with self.subTest(lane=lane, value=value), self.assertRaisesRegex(tool.EvidenceError, "added_latency_samples"):
-                    tool.check_manifest(self.dir, expected_heard_lane=2)
-            build(self.dir)
-            data = json.loads((self.dir / "lane-evidence.json").read_text())
-            del data["lanes"][lane]["added_latency_samples"]
-            write(self.dir, data)
-            with self.subTest(lane=lane, value="missing"), self.assertRaisesRegex(tool.EvidenceError, "added_latency_samples"):
-                tool.check_manifest(self.dir, expected_heard_lane=2)
+        self.assertEqual(tool.A2_ADDED_LATENCY, {44100: 706, 48000: 768, 96000: 1536})
+        # Legal delivery throughout, with no burst: only one lane's declared latency changes, at every rate.
+        for rate in (44100, 48000, 96000):
+            expected = tool.A2_ADDED_LATENCY[rate]
+            build(self.dir, heard=0, rate=rate)
+            good = json.loads((self.dir / "lane-evidence.json").read_text())
+            self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])
+            values = [float(expected), True, False, str(expected), None, {}, [], expected - 1, expected + 1, -expected,
+                      -1, 0, 65536, expected * 2 ** 32]
+            for lane in (0, 1, 2, 3):
+                for value in values + ["missing"]:
+                    data = json.loads(json.dumps(good))
+                    if value == "missing":
+                        del data["lanes"][lane]["added_latency_samples"]
+                    else:
+                        data["lanes"][lane]["added_latency_samples"] = value
+                    write(self.dir, data)
+                    with self.subTest(rate=rate, lane=lane, value=value), \
+                            self.assertRaisesRegex(tool.EvidenceError, "added_latency_samples"):
+                        tool.check_manifest(self.dir, expected_heard_lane=0)
 
     def test_each_rate_has_its_own_added_latency(self):
         for rate in (44100, 96000):
@@ -663,6 +667,57 @@ class LaneEvidence(unittest.TestCase):
             write(self.dir, data)
             with self.subTest(rate=rate), self.assertRaisesRegex(tool.EvidenceError, "added_latency_samples"):
                 tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    class FakeFixture:
+        """What the checker opens: reports one size and returns what the test says, recording every read."""
+        def __init__(self, returned):
+            self.returned, self.reads = returned, []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def fileno(self):
+            return 3
+
+        def read(self, count):
+            self.reads.append(count)
+            return self.returned if isinstance(self.returned, bytes) else self.returned(count)
+
+    def read_fixture_with(self, reported_size, returned):
+        fake = self.FakeFixture(returned)
+        with mock.patch.object(tool, "open", lambda path, mode: fake, create=True), \
+                mock.patch.object(tool.os, "fstat", lambda fd: mock.Mock(st_size=reported_size)):
+            try:
+                return fake, tool._read_fixture("fixture.wav")
+            except tool.EvidenceError as error:
+                return fake, error
+
+    def test_an_oversize_observed_size_is_refused_without_reading(self):
+        for size in (tool.MAX_FIXTURE_BYTES + 1, 2 ** 40, 0):
+            fake, outcome = self.read_fixture_with(size, b"x")
+            with self.subTest(size=size):
+                self.assertIsInstance(outcome, tool.EvidenceError)
+                self.assertRegex(str(outcome), "empty or larger")
+                self.assertEqual(fake.reads, [])
+
+    def test_bytes_over_the_cap_are_refused_even_when_the_observed_size_was_admissible(self):
+        fake, outcome = self.read_fixture_with(tool.MAX_FIXTURE_BYTES, bytes(tool.MAX_FIXTURE_BYTES + 1))
+        self.assertIsInstance(outcome, tool.EvidenceError)
+        self.assertRegex(str(outcome), "bytes are larger")
+        self.assertEqual(fake.reads, [tool.MAX_FIXTURE_BYTES + 1])
+
+    def test_a_file_that_grew_or_shrank_within_the_cap_is_refused(self):
+        for reported, returned in ((268435455, 268435456), (299999, 300000), (300001, 300000), (300000, 299999), (300000, 1)):
+            fake, outcome = self.read_fixture_with(reported, bytes(returned))
+            with self.subTest(reported=reported, returned=returned):
+                self.assertIsInstance(outcome, tool.EvidenceError)
+                self.assertRegex(str(outcome), "changed size")
+                self.assertEqual(fake.reads, [reported + 1])  # never more than one byte past what was observed
+        fake, outcome = self.read_fixture_with(300000, bytes(300000))
+        self.assertEqual(outcome, bytes(300000))
 
     def test_the_fixture_file_size_is_capped_like_the_native_loader(self):
         import tempfile as temp

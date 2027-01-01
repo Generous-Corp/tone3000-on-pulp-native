@@ -10,6 +10,7 @@ and its entry file both being repinned consistently to another lane.
 import hashlib
 import json
 import math
+import os
 import stat
 import sys
 from array import array
@@ -51,6 +52,22 @@ class EvidenceError(ValueError):
 def _read(path: Path) -> bytes:
     """Every file is read exactly once; the bytes returned are the ones hashed, parsed and compared."""
     return Path(path).read_bytes()
+
+
+def _read_fixture(path) -> bytes:
+    """A fixture file as the native loader reads it (FixtureLoad.hpp loadFixtureFile): one observed size that is
+    nonzero and within the cap, then a read of exactly that many bytes with nothing after them. A file that is
+    larger than the cap, or grew or shrank while it was read, is refused before anything is hashed."""
+    with open(path, "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        if not size or size > MAX_FIXTURE_BYTES:
+            raise EvidenceError("the fixture file is empty or larger than the 256 MiB the native loader reads")
+        data = handle.read(size + 1)
+    if len(data) > MAX_FIXTURE_BYTES:
+        raise EvidenceError("the fixture file bytes are larger than the 256 MiB the native loader reads")
+    if len(data) != size:
+        raise EvidenceError("the fixture file changed size while it was read, or was read short")
+    return data
 
 
 def _read_child(directory: Path, name: str, identities=None) -> bytes:
@@ -392,11 +409,7 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
             if inputs[index][:usable] != expected:
                 raise EvidenceError(f"lane {index} input is not fixture[n + {offset}] * {gain} of lane 0's fixture")
         if fixture_path is not None:
-            if Path(fixture_path).stat().st_size > MAX_FIXTURE_BYTES:
-                raise EvidenceError("the fixture file is larger than the 256 MiB the native loader reads")
-            data = _read(Path(fixture_path))
-            if len(data) > MAX_FIXTURE_BYTES:
-                raise EvidenceError("the fixture file is larger than the 256 MiB the native loader reads")
+            data = _read_fixture(fixture_path)
             if _digest(data) != manifest["fixture_sha256"]:
                 raise EvidenceError("the fixture file is not the one the manifest names")
             fixture_rate, fixture = _fixture_samples(data)
